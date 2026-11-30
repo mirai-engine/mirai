@@ -6,6 +6,19 @@ import "mirai:asset"
 import "mirai:std/geom"
 import mm "mirai:std/math"
 
+@(test)
+a_provider_can_resolve_named_collision_meshes_itself :: proc(t:^testing.T) {
+    r:=Reader{out=context.temp_allocator,options={keep_named_collision_meshes=true}}
+    r.nodes.allocator,r.meshes.allocator=context.temp_allocator,context.temp_allocator
+    append(&r.meshes,Imported_Mesh{name="Box"},Imported_Mesh{name="UCX_Box"})
+    append(&r.nodes,Imported_Node{name="Box",mesh=0,parent=-1},
+                    Imported_Node{name="UCX_Box",mesh=1,parent=-1})
+    testing.expect(t,colliders_resolve(&r))
+    if !testing.expect_value(t,len(r.meshes),2) {return}
+    testing.expect_value(t,r.meshes[1].name,"UCX_Box")
+    testing.expect_value(t,len(r.meshes[0].collision.colliders),0)
+}
+
 // The nodes that the names of a source make collision only are colliders of
 // the mesh they name, placed where they are in its space, and leave the
 // model with the meshes only they show: each piece of a UCX_ a hull, a UBX_

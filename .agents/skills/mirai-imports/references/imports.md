@@ -249,6 +249,8 @@ Import stores only source-authored `asset.Collider` rows (never auto-generates; 
 - glTF: `KHR_physics_rigid_bodies` / `KHR_implicit_shapes` and `OMI_physics_body`/`shape`.
 - USD: `PhysicsCollisionAPI` (`Mesh` approximation, `Cube`/`Sphere`/`Capsule`/`Cylinder`/`Cone`).
 - Plugins: fill `Imported_Mesh.collision` directly (e.g. Unreal `BodySetup`).
+  A whole-source provider whose components refer to named collision meshes reads the model
+  with `keep_named_collision_meshes` so their names and geometry remain available.
 
 ## Textures (`cook/textures`)
 
