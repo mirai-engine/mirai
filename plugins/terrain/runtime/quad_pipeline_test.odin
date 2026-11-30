@@ -41,6 +41,7 @@ quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.A
         quad_tick(w,resident,app,settings,view,frame)
         idle:=!work_busy(&w.data,nil)
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
+        for &owner in resident.owners {if len(owner.fading)>0 {idle=false}}
         if idle {break}
     }
     app.stats.frames+=1
@@ -216,7 +217,7 @@ a_piece_that_takes_the_place_of_another_fades_with_it_in_shares_that_sum_to_one 
         }
         testing.expectf(t,both && coming_chunk && coming_node,"%s: two pieces fade over one chunk (%v), chunks come over a node (%v) and a node over chunks (%v)",c.name,both,coming_chunk,coming_node)
         // Once the fades end, one piece draws each chunk, whole.
-        walk(t,&w,&resident,&app,settings,frame,c.to,8)
+        walk(t,&w,&resident,&app,settings,frame,c.to,64)
         a,_,_,ok:=shares(&w,resident.owners[0].quad.counts[0])
         testing.expectf(t,ok && !a,"%s: after the fades one piece draws each chunk",c.name)
         for look in w.looks.values[:core.count(&w.looks)] {testing.expect_value(t,look.color.a,1)}

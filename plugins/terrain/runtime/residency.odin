@@ -654,6 +654,15 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
         node.can=true
         for child in quad_children(q,i) {if child>=0 && !stands(source,nodes,chunks,child) {node.can=false;break}}
     }
+    // Where a piece fades nothing above or under it changes until it ends: two
+    // pieces share a place at most.
+    fades :: #force_inline proc "contextless" (n:^Owner_Node) -> bool {return n.shown!=(n.visible?1:0)}
+    for at in visit {nodes[at].busy=false}
+    for at in owner.fading {for up:=int(at);up>=0 && !nodes[up].busy;up=quad_parent(q,up) {nodes[up].busy=true}}
+    #reverse for at in visit {
+        parent:=quad_parent(q,int(at))
+        nodes[at].under=parent>=0 && (fades(&nodes[parent]) || nodes[parent].under)
+    }
     // From the roots down: a node shows its children once all of them stand,
     // a node in place of what is not built yet; until then what showed there
     // stays.
@@ -666,14 +675,14 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
         opened:=parent<0 || !nodes[parent].covering && nodes[parent].can && !nodes[parent].cut
         switch {
         case parent>=0 && nodes[parent].covering: node.visible,node.covering=false,true
+        case node.busy || node.under: node.covering=node.visible
         case node.can: node.visible,node.covering=node.cut,node.cut
         case opened && i>=chunks && source.chunks[i].shown: node.visible,node.covering=true,true
         case: node.covering=node.visible
         }
         if node.visible!=was {
             append(&owner.changed,u32(i))
-            // At the end it had: it begins to fade, which one that reverses does already.
-            if node.shown==(was?1:0) {append(&owner.fading,u32(i))}
+            append(&owner.fading,u32(i))
         }
     }
     for at in visit {

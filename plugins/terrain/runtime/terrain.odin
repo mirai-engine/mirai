@@ -348,6 +348,7 @@ Owner_Node :: struct {
     cut:bool,           // wanted as a piece
     visible:bool,       // shown
     shown:f32,          // the share of it drawn, 0 to 1: toward 1 while visible and toward 0 after, over PIECE_FADE while a view looks
+    busy,under:bool,    // it or a node under it fades, a node above it does: it keeps what it shows (owner_cut)
     covering:bool,      // it or a node above it is shown
     covered:bool,       // what it covers is shown
     can:bool,           // what it covers can show as wanted

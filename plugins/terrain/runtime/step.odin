@@ -1122,7 +1122,8 @@ terrain_update :: proc(
         for &entry in data.entries {pages_leave(data,resident,&entry)}
         seen:=!shown_touched(terrains,&c,&resident.shown)
         step:=f32(1)
-        if view.size.x>0 && view.size.y>0 {step=first?frame.dt/PIECE_FADE:0}
+        // A long frame (one that builds, a hitch) moves a fade by an eighth at most: it shows over frames.
+        if view.size.x>0 && view.size.y>0 {step=first?min(frame.dt/PIECE_FADE,0.125):0}
         for marker,row in terrains.values[:core.count(terrains)] {
             entry:=data_find(data,marker.source)
             if entry==nil {continue}

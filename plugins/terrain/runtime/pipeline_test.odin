@@ -36,6 +36,7 @@ pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^ho
         pipeline_tick(w,resident,app,settings,view,dt=PIECE_FADE)
         idle:=!work_busy(&w.data,nil)
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
+        for &owner in resident.owners {if len(owner.fading)>0 {idle=false}}
         if idle {break}
     }
 }
@@ -51,6 +52,7 @@ pipeline_built :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^hos
         pipeline_tick(w,resident,app,settings)
         idle:=!work_busy(&w.data,nil) && w.collision_meshes.built==trees
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
+        for &owner in resident.owners {if len(owner.fading)>0 {idle=false}}
         if idle {break}
     }
 }
