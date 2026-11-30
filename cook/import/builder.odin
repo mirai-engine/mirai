@@ -93,7 +93,9 @@ builder_slot :: proc(b:^Mesh_Builder,id:u32,label:string,material:int) -> (row:i
     for slot,at in b.slots {
         if slot.id==id {return at,true}
     }
-    if len(b.slots)>=asset.MESH_MAX_SLOTS {return 0,fail(b.r,.Limit,"the mesh uses more than %d material slots",asset.MESH_MAX_SLOTS)}
+    limit:=asset.MESH_MAX_SLOTS
+    if b.r.options.keep_oversized_material_meshes {limit=256}
+    if len(b.slots)>=limit {return 0,fail(b.r,.Limit,"the mesh uses more than %d material slots",limit)}
     name:=label if label!="" else fmt.aprintf("Slot %d",id,allocator=b.r.out)
     append(&b.slots,Imported_Slot{id=id,label=own(b.r,name),material=material})
     append(&b.slot_indices,make([dynamic]u32,context.temp_allocator))

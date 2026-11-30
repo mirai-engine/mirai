@@ -57,6 +57,8 @@ Import_Options :: struct {
     ignore_stored:bool,
     // The source provider resolves collision from component references to these meshes.
     keep_named_collision_meshes:bool,
+    // A whole-source provider partitions these meshes before it writes the assets.
+    keep_oversized_material_meshes:bool,
     // The machine store: where the import puts the blobs of its build and the
     // records of its package (package.odin), and whose caches keep textures
     // and meshes built before by what they are built from (tex.cache_read,
