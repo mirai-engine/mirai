@@ -257,6 +257,56 @@ a_node_that_does_not_inherit_a_squashed_parent_scale_keeps_its_own_pose :: proc(
 }
 
 @(test)
+an_fbx_keeps_the_nodes_of_meshes_without_triangles :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"fbx")
+    if folder=="" {return}
+    path:=fmt.tprintf("%s/empty-meshes.fbx",folder)
+    text:=`; FBX 7.4.0 project file
+FBXHeaderExtension: {
+    FBXHeaderVersion: 1003
+    FBXVersion: 7400
+}
+Objects: {
+    Model: 100, "Model::Line", "Mesh" {}
+    Model: 101, "Model::Flat", "Mesh" {}
+    Model: 102, "Model::Triangle", "Mesh" {}
+    Geometry: 200, "Geometry::Line", "Mesh" {
+        Vertices: *6 { a: 0,0,0,1,0,0 }
+        PolygonVertexIndex: *2 { a: 0,-2 }
+    }
+    Geometry: 201, "Geometry::Flat", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,2,0,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+    Geometry: 202, "Geometry::Triangle", "Mesh" {
+        Vertices: *9 { a: 0,0,0,1,0,0,0,1,0 }
+        PolygonVertexIndex: *3 { a: 0,1,-3 }
+    }
+}
+Connections: {
+    C: "OO", 200, 100
+    C: "OO", 201, 101
+    C: "OO", 202, 102
+    C: "OO", 100, 0
+    C: "OO", 101, 100
+    C: "OO", 102, 101
+}
+`
+    if !testing.expect(t,os.write_entire_file(path,text)==nil) {return}
+    model,ok:=import_ok(t,path)
+    defer importer.model_destroy(&model)
+    if !ok || !testing.expect_value(t,len(model.meshes),1) {return}
+    line,flat,triangle:=find_node(&model,"Line"),find_node(&model,"Flat"),
+        find_node(&model,"Triangle")
+    if !testing.expect(t,line>=0 && flat>=0 && triangle>=0) {return}
+    testing.expect_value(t,model.nodes[line].mesh,-1)
+    testing.expect_value(t,model.nodes[flat].mesh,-1)
+    testing.expect_value(t,model.nodes[flat].parent,line)
+    testing.expect_value(t,model.nodes[triangle].parent,flat)
+    testing.expect_value(t,model.nodes[triangle].mesh,0)
+}
+
+@(test)
 an_fbx_6_is_refused_saying_why :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"fbx")
     if folder=="" {return}

@@ -23,7 +23,7 @@ import ufbx "mirai:third_party/ufbx"
 FORMAT :: importer.Format{
     name="FBX",
     extensions={0=".fbx"},
-    version=1,
+    version=2,
     space={meters_per_unit=0.01,axes=importer.FACING_PLUS_Z,v_origin=.Bottom}, // what FBX means when a file does not say
     sniff=sniff,
     read=read,
@@ -323,6 +323,10 @@ fbx_mesh :: proc(f:^Fbx,node:^ufbx.Node,mesh:^ufbx.Mesh) -> (row:int,ok:bool) {
     for deformer in mesh.blend_deformers {append(&channels,..deformer.channels[:])}
     if len(channels)>asset.MESH_MAX_MORPHS {return 0,importer.fail(r,.Limit,"FBX mesh %s has %d blend shapes; the engine keeps up to %d",name,len(channels),asset.MESH_MAX_MORPHS)}
     fbx_faces(f,&builder,node,mesh,geometry,skins,len(channels)>0) or_return
+    if importer.builder_triangles(&builder)==0 {
+        importer.warn(r,"FBX mesh %s has no triangles with area; its transform was kept",name)
+        return -1,true
+    }
     imported:=importer.builder_finish(&builder,name)
     if len(channels)>0 {fbx_morphs(f,&builder,&imported,mesh,channels[:],geometry,name) or_return}
     if skinned {imported.joints,imported.skeleton=joints,skeleton}
