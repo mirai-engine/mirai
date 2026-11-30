@@ -173,12 +173,14 @@ file_hash :: proc(path:string) -> (hash:store.Hash,read:bool) {
 // cannot be read.
 @(private="file")
 file_address :: proc(hashes:^Source_Hashes,file:string) -> store.Hash {
-    info,stat_error:=os.stat(file,context.temp_allocator)
+    native,path_error:=base.file_path(file)
+    if path_error!=nil {return store.address_of_bytes(nil)}
+    info,stat_error:=os.stat(native,context.temp_allocator)
     size,modified:=info.size,time.time_to_unix_nano(info.modification_time)
     if hashes!=nil && stat_error==nil {
         if known,found:=hashes.files[file];found && known.size==size && known.modified==modified {return known.hash}
     }
-    hash,read:=file_hash(file)
+    hash,read:=file_hash(native)
     if !read {return store.address_of_bytes(nil)}
     if hashes!=nil && stat_error==nil && time.time_to_unix_nano(time.now())-modified>SETTLED_NANOSECONDS {
         if _,found:=hashes.files[file];!found {hashes.files[strings.clone(file,hashes.files.allocator)]={}}

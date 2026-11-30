@@ -119,8 +119,11 @@ model_front :: proc(r:^Reader) {
 
 @(private="file")
 read_model :: proc(r:^Reader,formats:[]Format,model:^Imported_Model) -> bool {
-    _,stat_error:=os.stat(r.path,context.temp_allocator)
-    if stat_error!=nil || unsafe_path(r.path) {return fail(r,.Not_Found,"%s does not exist",r.path)}
+    if unsafe_path(r.path) {return fail(r,.Not_Found,"%s does not exist",r.path)}
+    native,path_error:=base.file_path(r.path)
+    if path_error!=nil {return fail(r,.Read,"%s: %v",r.path,path_error)}
+    _,stat_error:=os.stat(native,context.temp_allocator)
+    if stat_error!=nil {return fail(r,.Not_Found,"%s does not exist",r.path)}
     bytes:[]u8
     {
         zone(r.options,"import.source")
