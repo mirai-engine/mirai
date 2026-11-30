@@ -71,6 +71,8 @@ Plugin editor packages provide
 - `Import_Source_Provider{source}`: claims files via `claims(path, head)` before formats and emits
   whole scenes/assets via `Outputs`. `importer.build_key` hashes `name`, `version` and plugin code.
   Example: external `unreal` catalog plugin.
+  Providers can read meshes with `keep_oversized_material_meshes` and partition their slots with
+  `mesh_material_part` before writing. Each cooked mesh holds up to 32 slots.
 
 ## Import cache
 
@@ -258,6 +260,7 @@ Import stores only source-authored `asset.Collider` rows (never auto-generates; 
 formats (`RGBA8`; no EXR). `build` generates full per-layer mip chains (linear-light color,
 renormalized normals with optional `green_down` flip, direct HDR average, optional `channels`
 swizzle/invert, bisected `alpha_coverage` preservation; rejects sides > `asset.TEXTURE_MAX_SIZE`).
+`channels.decode_srgb` linearizes source RGB before remapping, leaving source alpha linear.
 - Formats (`stored_format`): `BC5` normals and `vectors` (two linear channels averaged as they
   are, `Image_Use.Vectors`, `Texture_Flag.Vectors`), `BC6H` opaque non-negative HDR (else
   `RGBA16F`), `BC7` color/alpha-data, `BC1` opaque data (or uncompressed `RGBA8`/`RGBA16`/`RGBA16F`
