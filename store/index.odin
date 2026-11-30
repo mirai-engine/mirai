@@ -509,7 +509,12 @@ packs_read_locked :: proc(s:^Store) -> Error {
         p:=&state.packs[index]
         if p.indexed || p.own || p.damaged || p.gone || (p.sealed && p.view!=nil) {continue}
         if !p.sealed && p.size>0 && e.size<=p.size {continue}
+        // A tail that is no whole commit, as a writer that ended leaves it, is
+        // read again only when its file changed: a commit always makes it longer.
+        seen:=[2]i64{e.size,e.modification_time._nsec}
+        if !p.sealed && p.size>0 && seen==p.seen {continue}
         pack_load_locked(s,index) or_return
+        state.packs[index].seen=seen
     }
     // A pack a sweep removed is no longer read, though this value may hold it mapped.
     w:=&state.writer
@@ -556,6 +561,7 @@ pack_load_locked :: proc(s:^Store,index:int) -> Error {
         delete(scan.frames)
         delete(scan.payloads)
     }
+    if h:=hooks_of(s);h!=nil {intrinsics.atomic_add(&h.scans,1)}
     pack_scan(file,p.size,size,&scan,proc(data:rawptr,scan:^Scan,time:i64) -> Error {
         a:=(^Apply)(data)
         for f in scan.frames {

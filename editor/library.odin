@@ -139,13 +139,15 @@ library_repin :: proc(s:^Session,root:Library_Root,entry:asset.Project_Package) 
 @(private)
 library_list :: proc(s:^Session,root:string,allocator:=context.allocator) -> (list:[]Library_Package,problem:string) {
     if s.store.root=="" {return nil,"The editor has no store, where the library keeps its packages: start it with --store <folder>"}
-    refs,error:=store.ref_list(&s.store,asset.REF_PACKAGES,context.temp_allocator)
+    // One read pass: every call on the store itself reads its root again.
+    index:=store.read_index(&s.store)
+    refs,error:=store.ref_list(&index,asset.REF_PACKAGES,context.temp_allocator)
     if error!=.None && error!=.Missing {return nil,fmt.tprintf("The packages of the store at %s could not be listed (%v): check that the folder reads",s.store.root,error)}
     pins:asset.Packages
     if root!="" {pins,_,_=asset.packages_load(root,context.temp_allocator)}
     out:=make([dynamic]Library_Package,0,len(refs),allocator)
     for ref in refs {
-        p,read_error:=asset.package_get(&s.store,ref.hash,allocator)
+        p,read_error:=asset.package_get(&index,ref.hash,allocator)
         if read_error!=.None {continue}
         entry:=Library_Package{id=p.id,manifest=ref.hash,name=p.name,
             origin=p.origin.path,catalog_path=p.catalog_path}
@@ -158,8 +160,8 @@ library_list :: proc(s:^Session,root:string,allocator:=context.allocator) -> (li
         }
         outputs:=make(map[base.Asset_Id]asset.Build_Output,context.temp_allocator)
         digits:[64]u8
-        if built,ref_error:=store.ref_get(&s.store,asset.REF_BUILDS,store.hex(asset.build_select(ref.hash,&p),&digits));ref_error==.None {
-            if b,build_error:=asset.build_get(&s.store,built,context.temp_allocator);build_error==.None && b.package_id==p.id {
+        if built,ref_error:=store.ref_get(&index,asset.REF_BUILDS,store.hex(asset.build_select(ref.hash,&p),&digits));ref_error==.None {
+            if b,build_error:=asset.build_get(&index,built,context.temp_allocator);build_error==.None && b.package_id==p.id {
                 reserve(&outputs,len(b.outputs))
                 for o in b.outputs {outputs[o.id]=o}
                 entry.root,entry.objects,entry.shown=library_build_preview(&b,&p,{},allocator)
@@ -169,9 +171,9 @@ library_list :: proc(s:^Session,root:string,allocator:=context.allocator) -> (li
         for &a,at in p.assets {
             assets[at]={id=a.id,name=a.name,kind=a.kind,pinned=at<len(selected) && selected[at]}
             o,found:=outputs[a.id]
-            if found && o.kind==a.kind && asset.object_whole(&s.store,o.object,refresh=false) {
+            if found && o.kind==a.kind && asset.object_whole(&index,o.object,refresh=false) {
                 assets[at].built=true
-                if header,error:=asset.object_header(&s.store,o.object);error==.None {
+                if header,error:=asset.object_header(&index,o.object);error==.None {
                     assets[at].bytes=i64(header.total_size)
                 }
             }

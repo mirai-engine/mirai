@@ -100,6 +100,7 @@ State :: struct {
 @(private)
 Hooks :: struct {
     creates,opens,renames,flushes,writes,listings:int,
+    scans:int, // packs without trailer read for their commits
     limited:bool,
     undeletable:bool, // removing a file fails, as one mapped by a process on Windows
     space:i64, // bytes the volume still takes while limited

@@ -154,6 +154,49 @@ a_pack_cut_anywhere_in_its_tail_opens_to_its_last_commit :: proc(t:^testing.T) {
     testing.expect(t,error==.None && got==last_address,"what follows the last commit is ignored")
 }
 
+// The tail a writer that ended left without its commit is read once: a
+// refresh reads the pack again only when its file changed, as when its writer
+// goes on and commits.
+@(test)
+a_tail_without_its_commit_is_read_again_only_when_its_file_changes :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-torn-once");if folder=="" {return}
+    source,ok:=test_store(t,strings.concatenate({folder,"/source"},context.temp_allocator));if !ok {return}
+    first_address,_:=put(&source,test_bytes(5000,1))
+    testing.expect_value(t,ref_set(&source,"torn","first",first_address),Error.None)
+    last_address,_:=put(&source,test_bytes(700,2))
+    testing.expect_value(t,ref_set(&source,"torn","last",last_address),Error.None)
+    end:=source.state.writer.committed
+    pack_buffer:[PATH_BYTES]u8
+    pack:=pack_path(&source,"packs",source.state.packs[source.state.writer.pack].id,&pack_buffer) or_else ""
+    bytes,read_error:=os.read_entire_file(pack,context.temp_allocator)
+    close(&source)
+    if !testing.expect(t,read_error==nil && i64(len(bytes))>=end) {return}
+    root:=strings.concatenate({folder,"/cut"},context.temp_allocator)
+    s,opened:=test_store(t,root);if !opened {return}
+    defer close(&s)
+    name:[PACK_NAME]u8
+    target:=strings.concatenate({root,"/packs/",pack_name(source_id(bytes),&name)},context.temp_allocator)
+    testing.expect(t,os.write_entire_file(target,bytes[:end-1])==nil)
+    hooks:Hooks
+    s.state.hooks=&hooks
+    defer s.state.hooks=nil
+    for _ in 0..<8 {
+        got,error:=ref_get(&s,"torn","first")
+        testing.expect(t,error==.None && got==first_address)
+        _,missing:=ref_get(&s,"torn","last")
+        testing.expect_value(t,missing,Error.Missing)
+    }
+    testing.expect_value(t,hooks.scans,1)
+    file,open_error:=os.open(target,{.Read,.Write})
+    if !testing.expect(t,open_error==nil) {return}
+    _,write_error:=os.write_at(file,bytes[end-1:end],end-1)
+    os.close(file)
+    testing.expect(t,write_error==nil)
+    got,error:=ref_get(&s,"torn","last")
+    testing.expect(t,error==.None && got==last_address,"the commit its writer adds is read")
+    testing.expect_value(t,hooks.scans,2)
+}
+
 @(private)
 source_id :: proc(bytes:[]u8) -> Pack_Id {
     head:=(^Pack_Head)(raw_data(bytes))^

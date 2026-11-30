@@ -116,6 +116,7 @@ Pack :: struct {
     size:i64,      // sealed: of the file; otherwise the end of its last commit read
     created:i64,
     last:i64,      // time of its last commit known
+    seen:[2]i64,   // still being written: the size and the time of its file when it was last read
     used:u64,      // the state's clock when its file was last used
     sealed,indexed,own,gone,damaged:bool,
     dead:bool,     // still being written by a writer that ended: a sweep folds what it committed
