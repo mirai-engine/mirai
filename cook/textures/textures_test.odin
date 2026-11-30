@@ -125,6 +125,20 @@ channels_make_a_roughness_texture_of_a_gloss_map :: proc(t:^testing.T) {
 }
 
 @(test)
+channels_can_remap_srgb_input_as_linear_data :: proc(t:^testing.T) {
+    pixels:=[4]u8{128,128,128,128}
+    options:=Build_Options{encoding=.Uncompressed,channels={from={.A,.R,.B,.A},invert={1}}}
+    raw_key:=settings_hash(options)
+    options.channels.decode_srgb=true
+    built,error:=build(rgba8(pixels[:],1,1),options)
+    defer built_destroy(&built)
+    if !testing.expect_value(t,error,Error.None) {return}
+    testing.expectf(t,built.mips[0][0]==128 && built.mips[0][1]==200 &&
+        built.mips[0][2]==55 && built.mips[0][3]==128,"texel %v",built.mips[0][:4])
+    testing.expect(t,raw_key!=settings_hash(options) && .Srgb not_in built.flags)
+}
+
+@(test)
 a_normal_map_stays_normalized_in_every_level :: proc(t:^testing.T) {
     size:=16
     pixels:=make([]u8,size*size*4);defer delete(pixels)

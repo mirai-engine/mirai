@@ -222,6 +222,7 @@ Channel :: enum u8 {Same,R,G,B,A,Zero,One}
 Channels :: struct {
     from:[4]Channel,
     invert:bit_set[0..<4;u8],
+    decode_srgb:bool, // linearize source RGB before remapping, without changing alpha
 }
 
 Build_Options :: struct {
@@ -281,7 +282,7 @@ settings_hash :: proc(options:Build_Options) -> u64 {
     if options.encoding==.Blocks {hash=base.hash_combine(hash,base.name_hash("gpu-bcn"))}
     if options.channels!={} {
         c:=options.channels
-        packed:=u64(c.from[0])|u64(c.from[1])<<8|u64(c.from[2])<<16|u64(c.from[3])<<24|u64(transmute(u8)c.invert)<<32
+        packed:=u64(c.from[0])|u64(c.from[1])<<8|u64(c.from[2])<<16|u64(c.from[3])<<24|u64(transmute(u8)c.invert)<<32|u64(c.decode_srgb)<<40
         hash=base.hash_combine(hash,packed)
     }
     return base.hash_combine(hash,0x66617374) if options.speed==.Fast else hash
@@ -346,10 +347,11 @@ build :: proc(
         if owned.texels,alloc_error=make([]u8,len(level.texels),allocator);alloc_error!=nil {
             return {},.Out_Of_Memory
         }
-        linear:=transfer_make(false)
+        input:=transfer_make(options.channels.decode_srgb)
+        output:=transfer_make(options.channels.decode_srgb && transfer.srgb)
         for at in 0..<owned.width*owned.height*layers {
-            value:=channels_apply(options.channels,texel_read(level.texels,level.format,at,&linear))
-            texel_write(owned.texels,owned.format,at,value,&linear)
+            value:=channels_apply(options.channels,texel_read(level.texels,level.format,at,&input))
+            texel_write(owned.texels,owned.format,at,value,&output)
         }
         level=owned
     }
