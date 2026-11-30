@@ -186,6 +186,11 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 (`quad.odin`). `Terrain` is `@(component,far)`: unloaded sections keep far nodes without colliders
 (`scene.Far_Kept`). Traversal opens nearest chunks within `Terrain_Settings.chunks` (root overflow
 -> `terrain.chunks_full`), keeping old coverage until replacements finish.
+- **Swaps fade:** while a view looks, a piece that replaces others (chunks over their node, or the
+  node back over them) fades in over `PIECE_FADE` (0.3 s, at most an eighth a frame) as they fade
+  out in the inverse pattern, so every pixel is drawn once; nothing above or under a fading piece
+  changes until it ends. The first pieces of a terrain, and any without a view, show at once.
+  Test: `a_piece_that_takes_the_place_of_another_fades_with_it_in_shares_that_sum_to_one`.
 - **Streaming residency:** with `resident_distance > 0`, chunks and disk pages (`terrain_read`
   `paged=true`, `scene.resident` hysteresis) stream around `scene.Streaming_Sources`. Edited pages
   spill to in-memory coded blocks on evict and restore on reload.

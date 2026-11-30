@@ -29,6 +29,10 @@ unlit mode.
   phase, TAA resolves smoothly), shadows use fixed thresholds, rays use direction-hashed
   `ray_fade_left`. Fade 1 is culled; fading slots are tested like masked; alpha-changing
   overrides reclassify instances (`instance_alpha`, `instance_material`).
+- **Inverse fade:** below 0 (`Material_Values.color.a` below 0), `-fade` is left out by the other
+  end of the thresholds (`fade_left`): two instances at fades `f` and `f - 1` draw every pixel
+  once between them (terrain pieces that take each other's place). Focal test:
+  `two_instances_that_fade_by_inverse_patterns_draw_each_pixel_once` (GPU).
 
 ```odin
 // Override a Surface parameter, a standard field, or fade per entity (engine/render).
