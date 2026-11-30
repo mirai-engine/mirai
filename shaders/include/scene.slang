@@ -36,7 +36,23 @@ static const uint FADE_ORDER[16] = {0u, 8u, 2u, 10u, 12u, 4u, 14u, 6u, 3u, 11u, 
 float fade_threshold(uint2 cell) {
     return (float(FADE_ORDER[(cell.y & 3u) * 4u + (cell.x & 3u)]) + 0.5) / 16.0;
 }
-// Whether a pixel of what fades out by `fade` (0 to 1) is left out. The
+// Whether a cell of threshold x (0 to 1) of what fades out by `fade` is left
+// out: those below it, and below 0 -fade of it from the other end, which
+// keeps those the same fade above 0 leaves out. Two pieces that take each
+// other's place by fades f and f - 1 cover every cell once.
+bool fade_left(float x, float fade) {
+    return fade >= 0.0 ? x < fade : x >= 1.0 + fade;
+}
+// A fade as one word: unorm16 of its size, and FADE_INVERSE below 0.
+#define FADE_INVERSE 0x10000u
+uint fade_pack(float fade) {
+    return uint(saturate(abs(fade)) * 65535.0 + 0.5) | (fade < 0.0 ? FADE_INVERSE : 0u);
+}
+float fade_unpack(uint packed) {
+    float size = float(packed & 0xffffu) / 65535.0;
+    return (packed & FADE_INVERSE) != 0u ? -size : size;
+}
+// Whether a pixel of what fades out by `fade` (fade_left) is left out. The
 // thresholds move each frame of the view by the bits of its turn reversed
 // (van der Corput): from a cut, every 2, 4, 8 or 16 frames give each pixel
 // thresholds spaced evenly over the whole range, so the frames the TAA
@@ -44,7 +60,7 @@ float fade_threshold(uint2 cell) {
 // of the fade at every pixel and no pattern stays.
 bool fade_pixel_left(uint2 pixel, float fade) {
     float turn = float(reversebits(frame.frame_index) >> 8u) * (1.0 / 16777216.0);
-    return frac(fade_threshold(pixel) + turn) < fade;
+    return fade_left(frac(fade_threshold(pixel) + turn), fade);
 }
 [[vk::binding(SLOT_LINEAR_SAMPLER, 0)]] SamplerState linear_sampler : register(MIRAI_REGISTER(s, SLOT_LINEAR_SAMPLER), space0);
 [[vk::binding(SLOT_POINT_SAMPLER, 0)]] SamplerState point_sampler : register(MIRAI_REGISTER(s, SLOT_POINT_SAMPLER), space0);
@@ -504,8 +520,9 @@ T material_words<T, let N : int>(uint at) {
     return reinterpret<T>(words);
 }
 // How much an instance fades out by what it gives its rows (block:
-// Instance.material_values), 0 none to 1 all: its blended rows by their
-// opacity, the others by pixels (instance_fade).
+// Instance.material_values), 0 none to 1 all, below 0 by the inverse pattern
+// (fade_left): its blended rows by their opacity, the others by pixels
+// (instance_fade).
 float material_values_fade(uint block) {
 #ifdef MIRAI_NO_INSTANCES
     return 0.0;
@@ -520,7 +537,7 @@ Material material_row(uint row, uint block) {
     if (at == 0u) m = material_row(row);
     else m = material_words<Material, MATERIAL_WORDS>(at);
     m.row = row;
-    if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
+    if (material_apart(m)) m.opacity *= 1.0 - abs(material_values_fade(block));
     return m;
 }
 // The parameters the program of a row reads at a point of an instance: those

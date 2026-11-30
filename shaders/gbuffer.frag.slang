@@ -23,7 +23,7 @@
 [shader("fragment")]
 Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool front_facing : SV_IsFrontFace) {
     input = raster_facing(input, front_facing);
-    if ((input.in_flags & RASTER_FLAG_FADING) != 0u && fade_pixel_left(uint2(pixel_position.xy), float(input.in_flags >> RASTER_FADE_SHIFT) / 65535.0)) discard;
+    if ((input.in_flags & RASTER_FLAG_FADING) != 0u && fade_pixel_left(uint2(pixel_position.xy), fade_unpack((input.in_flags >> RASTER_FADE_SHIFT) | ((input.in_flags & RASTER_FLAG_INVERSE) != 0u ? FADE_INVERSE : 0u)))) discard;
     Fragment f = fragment_evaluate(input);
     // Blended surfaces are drawn after the scene is lit; the holes of a masked one show what is behind.
     if (!material_covers(f.material, f.values.alpha)) discard;

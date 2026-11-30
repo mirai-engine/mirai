@@ -302,7 +302,7 @@ Post_Process_Layer :: struct {
 // is its Material_Live, over this.
 @(component,shared,description="What this entity alone shows of its materials: a color that multiplies theirs, light added to theirs, and values and textures by name.")
 Material_Values :: struct {
-    color:[4]f32 `mirai:"color"`,
+    color:[4]f32 `mirai:"color"`, // its alpha the share of it shown; below 0, -alpha of it in the pixels alpha 1+alpha leaves out (two pieces that take each other's place)
     emission:[3]f32 `mirai:"color"`, // added to the emission of its materials: a luminance, nits
     count:u32 `mirai:"hidden"`,
     slots:[MATERIAL_VALUES_CAPACITY]u8 `mirai:"hidden"`,
@@ -1745,7 +1745,8 @@ mesh_instance :: proc(a:^host.Assets,static:Mesh_Renderer,transform:mm.Mat4,valu
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.handle==host.ASSETS_MESH_NONE {return {},false}
     instance=gpu.Instance_Desc{mesh=mesh.handle,transform=transform,tint=values.color.rgb,emission=values.emission,shadowless=!static.shadows}
-    instance.material_values.fade=1-clamp(values.color.a,0,1)
+    alpha:=clamp(values.color.a,-1,1)
+    instance.material_values.fade=alpha>=0?1-alpha:-1-alpha
     shown:=static.materials[0]
     if mesh.slot_count==0 {
         row:=host.assets_material_row(a,shown)

@@ -322,6 +322,7 @@ Resident_Owner :: struct {
     chunks:[]core.Entity, // by node: the entity that shows it, NONE while it does not
     nodes:[]Owner_Node,   // by node: what this terrain wants and shows of it
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
+    fading:[dynamic]u32,  // nodes whose drawn share (Owner_Node.shown) has not reached whether they show
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
     kept:[dynamic]u32,
     sides:[4]Owner_Side,  // the Heightfields beside it (adjacency.odin)
@@ -332,6 +333,7 @@ Resident_Owner :: struct {
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
     pass:u32,
     full:bool, // shows every chunk again, not only the changed ones
+    drawn:bool, // it showed pieces: those after them fade (PIECE_FADE), the first show at once
 }
 // A node as one terrain sees it. The pieces it wants (cut) cover its source
 // once: the roots, and the children of each node it opens. What it shows
@@ -345,6 +347,7 @@ Owner_Node :: struct {
     open:bool,          // its children are wanted in its place
     cut:bool,           // wanted as a piece
     visible:bool,       // shown
+    shown:f32,          // the share of it drawn, 0 to 1: toward 1 while visible and toward 0 after, over PIECE_FADE while a view looks
     covering:bool,      // it or a node above it is shown
     covered:bool,       // what it covers is shown
     can:bool,           // what it covers can show as wanted
@@ -776,7 +779,7 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {
-    delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
+    delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.fading);delete(owner.visit);delete(owner.kept)
 }
 @(private)
 resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source) {

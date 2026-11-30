@@ -122,7 +122,7 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
         InterlockedAdd(stats[0].dropped[CULL_LIST_VISIBLE], 1u);
         return;
     }
-    uint bin = (m.two_sided != 0u ? RASTER_BIN_TWO_SIDED : 0u) | (m.alpha_mode == ALPHA_MASK || instance_fade(index, inst) > 0.0 ? RASTER_BIN_TESTED : 0u);
+    uint bin = (m.two_sided != 0u ? RASTER_BIN_TWO_SIDED : 0u) | (m.alpha_mode == ALPHA_MASK || instance_fade(index, inst) != 0.0 ? RASTER_BIN_TESTED : 0u);
     // A program past those the renderer has resolves as its row.
     uint program = m.program_id < params.programs ? m.program_id : 0u;
     uint bucket = 0u;

@@ -209,6 +209,42 @@ a_view_fades_out_the_body_of_its_player_by_a_share_of_its_pixels :: proc(t: ^tes
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// Two instances over one place that fade by f and f - 1 (Instance_Material_Values.fade
+// below 0: the inverse pattern) draw every pixel once between them: one takes 1 - f of
+// them, the other the rest, whichever is in front.
+@(test)
+two_instances_that_fade_by_inverse_patterns_draw_each_pixel_once :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, material_settings(), reference = {.Lights}) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	red, green := DEFAULT_MATERIAL, DEFAULT_MATERIAL
+	red.base_color, green.base_color = {1, 0, 0}, {0, 1, 0}
+	materials_set(r, {red, green})
+	low, high := ground_quad(r, 1), ground_quad(r, 2)
+	wide := Mat4{4, 0, 0, 0, 0, 1, 0, 0, 0, 0, 4, 0, 0, 0, 0, 1}
+	above := wide
+	above[1, 3] = 0.1
+	ALL :: 64 * 64
+	pixels := make([]u8, ALL * 4, context.temp_allocator)
+	for fade in ([?]f32{0, 0.25, 0.5, 0.75, 1}) {
+		scene_given(r, {
+			{object_id = 1, mesh = low, transform = wide, tint = {1, 1, 1}, material_values = {fade = fade}},
+			{object_id = 2, mesh = high, transform = above, tint = {1, 1, 1}, material_values = {fade = fade - 1}},
+		}, nil, {}, {})
+		frames(t, &f, OVERHEAD, 2)
+		rhi.device_wait_idle(f.device)
+		albedo_drawn(t, f.device, r, pixels)
+		reds, greens := 0, 0
+		for i in 0 ..< ALL {
+			if pixels[i * 4] > 200 {reds += 1}
+			if pixels[i * 4 + 1] > 200 {greens += 1}
+		}
+		testing.expectf(t, reds + greens == ALL && reds == int(f32(ALL) * (1 - fade)), "fade %v: %d red and %d green of %d pixels", fade, reds, greens, ALL)
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
 // A view leaves out the layers it does not draw of its own body only: the
 // head of another body in the same view, and the own head in a view that
 // leaves out nothing, are drawn; the layers it does not draw at all it does

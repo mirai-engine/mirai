@@ -75,7 +75,7 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster c = cluster_at(entry.cluster);
     output.out_material = uint2(entry.material, inst.material_values);
-    output.out_fade = uint(saturate(instance_fade(entry.instance, inst)) * 65535.0 + 0.5);
+    output.out_fade = fade_pack(instance_fade(entry.instance, inst));
     output.out_uv = block_uv_at(mesh, c, visible_block(mesh, c, entry), raster_source_local(vertex.source), mask_uv_set(entry.material));
 #endif
     output.position = view_clip(vertex.world);

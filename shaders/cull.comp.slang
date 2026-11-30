@@ -65,7 +65,7 @@ void cull_start(uint i) {
 // where it fails, every instance fails.
 bool view_draws_box(Instance inst, bool batched, Instance row, float3 low, float3 high) {
     float3 clipped = lerp(low, high, step(float3(0.0), frame.clip_plane.xyz));
-    bool own = max(view_body_fade(inst.meta.w), material_values_fade(inst.material_values)) >= 1.0;
+    bool own = max(view_body_fade(inst.meta.w), abs(material_values_fade(inst.material_values))) >= 1.0;
     bool gone = batched && batch_faded(row, low, high) >= 1.0;
     return (inst.meta.w & INSTANCE_FLAG_HIDDEN) == 0u && !own && !gone && (MIRAI_CULL_VIEWMODEL || view_draws_layers(inst.meta.w >> INSTANCE_LAYERS_SHIFT, inst.meta.w))
         && dot(frame.clip_plane.xyz, clipped) + frame.clip_plane.w >= 0.0 && frustum_visible(low, high);

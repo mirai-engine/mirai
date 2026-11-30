@@ -242,7 +242,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
 @(private)
 node_held :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i:int) -> bool {
     n:=&owner.nodes[i]
-    if n.want || n.open || n.cut || n.visible || n.covering || n.covered || n.can || n.collide || n.resident {return true}
+    if n.want || n.open || n.cut || n.visible || n.shown>0 || n.covering || n.covered || n.can || n.collide || n.resident {return true}
     if i>=len(place.chunks) {return false}
     c:=&place.chunks[i]
     return c.resident || c.visible || c.shown || c.mesh!={} || c.working || c.urgent
@@ -465,7 +465,7 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             i:=int(at)
             node:=&owner.nodes[i]
             chunk:=&source.chunks[i]
-            chunk.visible=node.visible
+            chunk.visible=node.visible || node.shown>0
             needed:=node.cut && node.collide && (node.ground<=GROUND_REACH || body_over(resident,&entry.source,&owner.quad,&bodies,i))
             switch {
             case chunk.shown:
@@ -670,7 +670,11 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
         case opened && i>=chunks && source.chunks[i].shown: node.visible,node.covering=true,true
         case: node.covering=node.visible
         }
-        if node.visible!=was {append(&owner.changed,u32(i))}
+        if node.visible!=was {
+            append(&owner.changed,u32(i))
+            // At the end it had: it begins to fade, which one that reverses does already.
+            if node.shown==(was?1:0) {append(&owner.fading,u32(i))}
+        }
     }
     for at in visit {
         i:=int(at)

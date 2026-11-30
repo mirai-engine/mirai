@@ -44,7 +44,7 @@ bool thin_passes(Material m, uint instance_index, float t) {
 // crosses and a ray traced again the same way meets the same.
 bool ray_fade_left(uint instance_index, float3 direction, float fade) {
     uint2 cell = uint2((oct_encode(direction) * 0.5 + 0.5) * 127.0 + 0.5);
-    return float(hash_u32(hash_u32(instance_index) ^ (cell.x | cell.y << 7u)) >> 8u) * (1.0 / 16777216.0) < fade;
+    return fade_left(float(hash_u32(hash_u32(instance_index) ^ (cell.x | cell.y << 7u)) >> 8u) * (1.0 / 16777216.0), fade);
 }
 
 // What a ray that finds this triangle at distance t, along `direction` in
@@ -59,7 +59,7 @@ bool hit_covers(uint instance_index, uint primitive, float2 bary, float t, float
     Material m = material_row(material_of(instance_row(instance_index), inst, mesh_primitive_material(mesh, primitive)), inst.material_values);
     if (material_apart(m)) return false;
     float fade = material_values_fade(inst.material_values);
-    if (fade > 0.0 && ray_fade_left(instance_index, direction, fade)) return false;
+    if (fade != 0.0 && ray_fade_left(instance_index, direction, fade)) return false;
     if (m.alpha_mode != ALPHA_OPAQUE) {
         Mesh_Triangle tri = mesh_triangle(inst, mesh, primitive);
         float3 weights = float3(1.0 - bary.x - bary.y, bary.x, bary.y);

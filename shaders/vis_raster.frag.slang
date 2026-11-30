@@ -29,7 +29,7 @@ struct Stage_Input {
 // Whether a fragment of a tested cluster is there: not left out by its fade,
 // and not a hole of the mask of its masked material.
 bool vis_covers(Stage_Input input, uint2 pixel) {
-    if (input.in_fade != 0u && fade_pixel_left(pixel, float(input.in_fade) / 65535.0)) return false;
+    if (input.in_fade != 0u && fade_pixel_left(pixel, fade_unpack(input.in_fade))) return false;
     Material m = material_row(input.in_material.x, input.in_material.y);
     if (m.alpha_mode != ALPHA_MASK) return true;
     return material_covers(m, material_mask(m, input.in_uv, input.in_uv, float2(frame.texturing.x), false));

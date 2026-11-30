@@ -107,7 +107,7 @@ glass_visible :: proc(s: ^Scene_State, frame: ^Gpu_Frame) -> []Translucent {
 		box, listed := viewmodel_drawn(s, frame, entry.instance)
 		if (inst.meta.x & INSTANCE_VIEWMODEL != 0 ? !listed : layers & frame.layers & LAYERS_ALL == 0 ||
 		   own && (layers & (frame.layers >> 16) != 0 || frame.own >> 16 == 65535)) ||
-		   instance_values_fade(s, inst.material_values) >= 1 {continue}
+		   abs(instance_values_fade(s, inst.material_values)) >= 1 {continue}
 		if !mm.frustum_overlaps_aabb(frustum, box) {continue}
 		offset := (box.min + box.max) * 0.5 - frame.camera_position.xyz
 		entry.distance = linalg.dot(offset, offset)

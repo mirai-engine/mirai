@@ -680,11 +680,17 @@ piece_release :: proc(a:^host.Assets,chunk:^Resident_Chunk) {
     chunk.mesh,chunk.shape={},{}
 }
 
+// s a piece takes to take the place of those it replaces, or to give way to
+// them: both are drawn meanwhile, each in the pixels the other leaves out.
+PIECE_FADE :: f32(0.3)
+
 // Shows the pieces of a source for an owner: every one when its appearance,
 // its count or the chunk tables changed; otherwise only those published or
-// let go since the last call, and those it began or stopped showing.
+// let go since the last call, and those it began or stopped showing. step:
+// the share a fading piece moves by in this call (PIECE_FADE), 1 when no
+// view looks; the first pieces of an owner show at once.
 @(private)
-owner_publish :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,marker:Terrain,physics:phys.Physics_Settings,problems:^core.Problems,seen:bool) {
+owner_publish :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,marker:Terrain,physics:phys.Physics_Settings,problems:^core.Problems,seen:bool,step:f32) {
     tint:=owner.tint
     if !seen || owner.full {
         tint=render.MATERIAL_VALUES_DEFAULT
@@ -702,6 +708,12 @@ owner_publish :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident
     owner.override=override
     owner.solid=solid
     owner.full=false
+    by:=owner.drawn?step:1
+    owner.drawn||=len(owner.changed)>0
+    for at in owner.fading {
+        node:=&owner.nodes[at]
+        node.shown=node.visible?min(node.shown+by,1):max(node.shown-by,0)
+    }
     if full {
         for index in 0..<len(source.chunks) {owner_chunk_show(c,resident,owner,entry,source,index,appearance,physics,problems)}
     } else {
@@ -709,6 +721,15 @@ owner_publish :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident
         for index in owner.changed {owner_chunk_show(c,resident,owner,entry,source,int(index),false,physics,problems)}
     }
     clear(&owner.changed)
+    // What finished fading leaves the list; what gave way lets go of its mesh.
+    write:=0
+    for at in owner.fading {
+        node:=&owner.nodes[at]
+        owner_chunk_show(c,resident,owner,entry,source,int(at),false,physics,problems)
+        if node.shown!=(node.visible?1:0) {owner.fading[write]=at;write+=1;continue}
+        if !node.visible {source.chunks[at].visible=false;source_pending(source,int(at))}
+    }
+    base.truncate(&owner.fading,write)
 }
 
 @(private)
@@ -722,7 +743,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resid
     depth:=u8(quad_depth(q,index))
     coord:=quad_place(s,q,index)
     e:=owner.chunks[index]
-    if !node.visible || !chunk.shown {
+    if !node.visible && node.shown<=0 || !chunk.shown {
         if e==core.NONE {return}
         if chunk_entity_matches(c,e,owner.entity,coord,depth) {
             if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
@@ -759,12 +780,16 @@ owner_chunk_show :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resid
         created=true
     }
     kind:=piece_collider_kind(s,q.first[1],index)
-    wants:=owner.solid && chunk.built.collision && node.collide && chunk.mesh!={}
+    // What gives way collides no more.
+    wants:=owner.solid && chunk.built.collision && node.collide && chunk.mesh!={} && node.visible
     old,has_old:=core.get(c.chunks,e)
     held,_:=core.get(c.meshes,e)
     collider,has:=core.get(c.colliders,e)
     joined:=depth==0 && chunk.built.join!=0
-    if has_old && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && (has && collider.kind==kind)==wants && !appearance && !created {resident.stats.reused+=1;return}
+    looked,_:=core.get(c.looks,e)
+    // Coming, it shows its share in the pixels of a fade; going, in those it leaves (Material_Values.color).
+    alpha:=owner.tint.color.a*(node.visible?node.shown:-node.shown)
+    if has_old && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && (has && collider.kind==kind)==wants && looked.color.a==alpha && !appearance && !created {resident.stats.reused+=1;return}
     core.add(c.chunks,e,Terrain_Chunk{owner.entity,coord,chunk.revision,chunk.built.lod,depth,joined})
     if chunk.mesh=={} {
         if core.has(c.meshes,e) {core.remove(c.meshes,e)}
@@ -786,6 +811,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resid
     look:=owner.tint
     render.material_values_over(&look,&owner.override)
     piece_values(&look,chunk.maps,chunk.shape)
+    look.color.a=alpha
     core.add(c.looks,e,look)
     if wants {
         made:=phys.COLLIDER_DEFAULT
@@ -1095,6 +1121,8 @@ terrain_update :: proc(
         }
         for &entry in data.entries {pages_leave(data,resident,&entry)}
         seen:=!shown_touched(terrains,&c,&resident.shown)
+        step:=f32(1)
+        if view.size.x>0 && view.size.y>0 {step=first?frame.dt/PIECE_FADE:0}
         for marker,row in terrains.values[:core.count(terrains)] {
             entry:=data_find(data,marker.source)
             if entry==nil {continue}
@@ -1103,7 +1131,7 @@ terrain_update :: proc(
             owner:=resident_owner(resident,terrains.entities[row],entry,problems)
             if owner==nil {continue}
             if full {owner.full=true}
-            owner_publish(&c,resident,owner,entry,source,marker,physics,problems,seen)
+            owner_publish(&c,resident,owner,entry,source,marker,physics,problems,seen,step)
         }
         for &source in resident.sources {clear(&source.changed)}
         for i:=len(resident.owners)-1;i>=0;i-=1 {
@@ -1164,13 +1192,14 @@ resident_owner :: proc(resident:^Terrain_Resident,e:core.Entity,entry:^Data_Sour
     allocator:=resident.assets.allocator
     count:=quad_total(&entry.quad)
     owner:=Resident_Owner{entity=e,source=entry.id,quad=entry.quad,full=true}
-    e0,e1,e2:runtime.Allocator_Error
+    e0,e1,e2,e3:runtime.Allocator_Error
     owner.chunks,e0=make([]core.Entity,count,allocator)
     owner.nodes,e1=make([]Owner_Node,count,allocator)
     owner.changed,e2=make([dynamic]u32,0,2*count,allocator)
+    owner.fading,e3=make([dynamic]u32,0,count,allocator)
     owner.visit,owner.kept=make([dynamic]u32,allocator),make([dynamic]u32,allocator)
     reserved:=reserve(&resident.places,len(resident.owners)+1)==nil
-    if e0!=nil || e1!=nil || e2!=nil || !reserved || append(&resident.owners,owner)!=1 {
+    if e0!=nil || e1!=nil || e2!=nil || e3!=nil || !reserved || append(&resident.owners,owner)!=1 {
         resident_owner_free(&owner)
         source_memory(problems,e,resident.assets,entry.id)
         return nil

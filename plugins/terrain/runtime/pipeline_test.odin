@@ -15,10 +15,10 @@ import "mirai:std/jobs"
 
 // One call of terrain_update in a phase, and the physics that follows it.
 @(private="file")
-pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true) {
+pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true,dt:=f32(0)) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
     if view.size.x>0 && view.size.y>0 {source_place(w,view.position)}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing},{phase=phase},view)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing},{phase=phase,dt=dt},view)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -26,12 +26,14 @@ pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host
 
 // Ticks, each once the jobs of the one before ended, until what the terrain
 // wants is built: the first shows its roots and the ground near bodies, the
-// others what comes from the jobs.
+// others what comes from the jobs. Each tick is a frame as long as a fade, so
+// what a view sees fades in one.
 @(private="file")
 pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},ticks:=64) {
     for _ in 0..<ticks {
         work_wait(&w.data,nil)
-        pipeline_tick(w,resident,app,settings,view)
+        app.stats.frames+=1
+        pipeline_tick(w,resident,app,settings,view,dt=PIECE_FADE)
         idle:=!work_busy(&w.data,nil)
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
         if idle {break}

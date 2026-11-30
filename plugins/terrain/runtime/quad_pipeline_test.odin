@@ -15,9 +15,9 @@ import "mirai:std/jobs"
 // One call of terrain_update and the physics after it, with the one
 // streaming source at viewer when it is given.
 @(private="file")
-quad_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{}) {
+quad_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{},frame:=core.Frame_Time{phase=.Fixed}) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,view=view)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,frame=frame,view=view)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -31,16 +31,20 @@ quad_viewer :: proc(w:^Terrain_Test_World,position:[3]f32) {
     w.streaming.revision+=1
 }
 
+// Each tick a frame as long as a fade, so what a view sees fades in one.
 @(private="file")
 quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{},ticks:=64) {
+    frame:=core.Frame_Time{phase=.Fixed,dt=PIECE_FADE}
     for _ in 0..<ticks {
         work_wait(&w.data,nil)
-        quad_tick(w,resident,app,settings,view)
+        app.stats.frames+=1
+        quad_tick(w,resident,app,settings,view,frame)
         idle:=!work_busy(&w.data,nil)
         for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
         if idle {break}
     }
-    quad_tick(w,resident,app,settings,view)
+    app.stats.frames+=1
+    quad_tick(w,resident,app,settings,view,frame)
 }
 
 // How many chunks of an owner no piece it shows covers, and how many more than one does.
@@ -139,6 +143,85 @@ a_streamed_terrain_never_disappears_far_away_and_covers_itself_once_as_the_viewe
     hit,ok=phys.raycast({&w.state},corner+{0,20,0},{0,-1,0})
     testing.expect(t,ok && piece_depth(&w,hit)>0,"the corner it left collides with its node")
     testing.expect_value(t,w.problems.count,0)
+}
+
+// While a view looks, a piece that takes the place of others, or gives way
+// to them, fades over PIECE_FADE: at every frame each chunk of the source is
+// drawn by shares that sum to one, by one piece or by two whose patterns are
+// each other's inverse (Material_Values.color below 0), and once a fade ends
+// by one piece alone. A walk sees chunks come over a node ahead of the
+// viewer and a node come over chunks behind it, both ways.
+@(test)
+a_piece_that_takes_the_place_of_another_fades_with_it_in_shares_that_sum_to_one :: proc(t:^testing.T) {
+    Case :: struct {name:string,from,to:[3]f32}
+    cases:=[]Case{
+        {"toward the far corner",{-110,0,-110},{110,0,110}},
+        {"back to the near corner",{110,0,110},{-110,0,-110}},
+    }
+    for c,k in cases {
+        root:=base.test_folder(t,"terrain")
+        id:=base.Asset_Id{u64(331+2*k),u64(332+2*k)}
+        quad_source(t,root,257,16,id)
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        quad_owner(&w,id)
+        settings:=Terrain_Settings{resident_distance=40}
+        frame:=core.Frame_Time{phase=.Fixed,dt=0.075} // s: a fade over four frames
+        // The share of each chunk each entity draws; false where they do not sum to one.
+        shares :: proc(w:^Terrain_Test_World,counts:[2]int) -> (both,coming_chunk,coming_node,ok:bool) {
+            total:=make([]f32,counts.x*counts.y,context.temp_allocator)
+            drawn:=make([]int,counts.x*counts.y,context.temp_allocator)
+            inverse:=make([]int,counts.x*counts.y,context.temp_allocator)
+            for piece,row in w.chunks.values[:core.count(&w.chunks)] {
+                look,_:=core.get(&w.looks,w.chunks.entities[row])
+                share:=abs(look.color.a)
+                span:=1<<uint(piece.depth)
+                for z in int(piece.coord.z)..<min(int(piece.coord.z)+span,counts.y) {for x in int(piece.coord.x)..<min(int(piece.coord.x)+span,counts.x) {
+                    at:=x+counts.x*z
+                    total[at]+=share;drawn[at]+=1
+                    if look.color.a<0 {inverse[at]+=1} else if share<1 {
+                        if piece.depth==0 {coming_chunk=true} else {coming_node=true}
+                    }
+                }}
+            }
+            ok=true
+            for at in 0..<len(total) {
+                ok&&=abs(total[at]-1)<1e-4 && drawn[at]<=2 && (drawn[at]<2 || inverse[at]==1)
+                both||=drawn[at]==2
+            }
+            return
+        }
+        walk :: proc(t:^testing.T,w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,frame:core.Frame_Time,at:[3]f32,ticks:int) -> (both,coming_chunk,coming_node:bool) {
+            quad_viewer(w,at)
+            view:=core.View{position=at+{0,2,0},size={64,64}}
+            for _ in 0..<ticks {
+                work_wait(&w.data,nil)
+                app.stats.frames+=1
+                quad_tick(w,resident,app,settings,view,frame)
+                a,b,d,ok:=shares(w,resident.owners[0].quad.counts[0])
+                testing.expectf(t,ok,"at %v the chunks are drawn by shares that sum to one, by at most two pieces of inverse patterns",at)
+                both||=a;coming_chunk||=b;coming_node||=d
+            }
+            return
+        }
+        walk(t,&w,&resident,&app,settings,frame,c.from,64)
+        both,coming_chunk,coming_node:=false,false,false
+        for step in 1..=8 {
+            a,b,d:=walk(t,&w,&resident,&app,settings,frame,c.from+(c.to-c.from)*f32(step)/8,12)
+            both||=a;coming_chunk||=b;coming_node||=d
+        }
+        testing.expectf(t,both && coming_chunk && coming_node,"%s: two pieces fade over one chunk (%v), chunks come over a node (%v) and a node over chunks (%v)",c.name,both,coming_chunk,coming_node)
+        // Once the fades end, one piece draws each chunk, whole.
+        walk(t,&w,&resident,&app,settings,frame,c.to,8)
+        a,_,_,ok:=shares(&w,resident.owners[0].quad.counts[0])
+        testing.expectf(t,ok && !a,"%s: after the fades one piece draws each chunk",c.name)
+        for look in w.looks.values[:core.count(&w.looks)] {testing.expect_value(t,look.color.a,1)}
+        testing.expect_value(t,w.problems.count,0)
+    }
 }
 
 // A chunk of a terrain far above 0 is resident near a viewer before it is

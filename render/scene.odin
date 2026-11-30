@@ -1084,7 +1084,7 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, slots:
     a.translucent.slots = u8(max(mesh.slot_count, 1))
     blended_seen := false
     // A fade leaves out, by a pattern, what rays and the maps of the shadows meet of every row.
-    faded:=instance_values_fade(s,given)>0
+    faded:=instance_values_fade(s,given)!=0
     for packed, k in s.indices[mesh.slot_word:][:mesh.slot_count] {
         row:=instance_row(packed,material,&palette)
         m:=asset.Alpha_Mode.Opaque
@@ -1869,11 +1869,11 @@ instance_row_words :: proc "contextless" (s: ^Scene_State, values, row: u32) -> 
 instance_material :: proc "contextless" (s: ^Scene_State, values, row: u32) -> (m: Gpu_Material) {
 	m = s.materials[row].shared
 	if shown := instance_row_words(s, values, row); shown != nil {m = (cast(^Gpu_Material)raw_data(shown))^}
-	if alpha_apart(m.alpha_mode) {m.opacity *= 1 - instance_values_fade(s, values)}
+	if alpha_apart(m.alpha_mode) {m.opacity *= 1 - abs(instance_values_fade(s, values))}
 	return
 }
 
-// How much an instance fades out by its values (Instance_Material_Values.fade).
+// How much an instance fades out by its values (Instance_Material_Values.fade), below 0 by the inverse pattern.
 @(private)
 instance_values_fade :: proc "contextless" (s: ^Scene_State, values: u32) -> f32 {
 	block := instance_material_values_block(s, values)
@@ -1939,7 +1939,7 @@ instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^In
 			if to < len(words) {words[to] = word}
 		}
 	}
-	fade := min(given.fade, 1) if given.fade > 0 else 0
+	fade := clamp(given.fade, -1, 1) if given.fade == given.fade else 0
 	if size == INSTANCE_VALUES_HEADER && fade == 0 {return nil}
 	block[0], block[1] = u32((size - INSTANCE_VALUES_HEADER) / INSTANCE_ROW_WORDS), transmute(u32)fade
 	return block[:size]
