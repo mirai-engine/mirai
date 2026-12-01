@@ -34,9 +34,8 @@ float2 ripples(float2 x, int3 origin, float scale, float t, int octaves, float2 
 }
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s=mirai_surface_default(ctx);
-    // A ray gathers the surface over a footprint: the shortest ripples average out.
     float height,variance;
-    float2 slope=ripples(ctx.world_position.xz*p.frequency,ctx.origin,p.frequency,ctx.time*p.speed,ctx.ray?3:6,ctx.position_dx.xz,ctx.position_dy.xz,height,variance)*p.normal_strength;
+    float2 slope=ripples(ctx.world_position.xz*p.frequency,ctx.origin,p.frequency,ctx.time*p.speed,6,ctx.position_dx.xz,ctx.position_dy.xz,height,variance)*p.normal_strength;
     s.normal=normalize(ctx.normal+float3(-slope.x,0,-slope.y));
     // Light crosses the thin water of a crest: steep and high water is lighter,
     // and the steepest of it breaks into foam.
