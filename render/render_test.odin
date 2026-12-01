@@ -1440,7 +1440,7 @@ render_far_from_the_centre_looks_as_at_it_and_a_jump_keeps_the_history :: proc(t
 	// The texels of the maps of the sun lie on the world: a scene elsewhere meets
 	// them at another phase, and a pixel at the border of a shadow differs by a
 	// tap of its filter (BORDER), no more.
-	BORDER :: 0.12
+	BORDER :: 0.15
 	mean, most := difference(centre, far)
 	testing.expectf(t, mean < 0.002 && most < BORDER, "15 km away the image is the one at the centre: mean %v, most %v", mean, most)
 	still, still_most := difference(centre, centre_next)

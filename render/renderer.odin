@@ -1085,16 +1085,17 @@ create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale: 
 
 // The targets the surfaces of a view are drawn into, of the sizes it has.
 @(private)
-geometry_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
+geometry_targets :: proc(r: ^Renderer, t: ^Targets, around := false) -> bool {
 	full :: proc(r: ^Renderer, t: ^Targets, texture: ^rhi.Texture, format: rhi.Format, usage: rhi.Texture_Usage, name: string) -> bool {
 		return target(r, nil, texture, t.width, t.height, format, usage, name, shared = true)
 	}
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
-	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
-	ok &&= full(r, t, &t.visibility, VISIBILITY_FORMAT, attachment + {.Transfer_Src}, "visibility") // read back by renderer_cost
-	ok &&= full(r, t, &t.program_depth, PROGRAM_DEPTH_FORMAT, {.Depth_Target}, "program depth")
-	ok &&= full(r, t, &t.image, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "image") // copied into scene_copy
+	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "around depth" if around else "depth") // sampled: a custom pass of a pipeline reads it
+	ok &&= full(r, t, &t.visibility, VISIBILITY_FORMAT, attachment + {.Transfer_Src}, "around visibility" if around else "visibility") // read back by renderer_cost
+	ok &&= full(r, t, &t.program_depth, PROGRAM_DEPTH_FORMAT, {.Depth_Target}, "around program depth" if around else "program depth")
+	ok &&= full(r, t, &t.image, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "around image" if around else "image") // copied into scene_copy
 	formats, names := GBUFFER_FORMATS, GBUFFER_NAMES
+	if around {names = AROUND_NAMES}
 	for target, kind in ([Gbuffer_Target]^rhi.Texture{.Image = nil, .Albedo = &t.albedo, .Normal = &t.normal, .Surface = &t.surface, .Extra = &t.extra, .Motion = &t.motion, .Linear_Depth = &t.linear_depth}) {
 		if target != nil {ok &&= full(r, t, target, formats[kind], attachment, names[kind])}
 	}

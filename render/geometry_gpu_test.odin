@@ -249,6 +249,6 @@ gpu_the_cull_draws_the_copies_in_sight_and_grows_to_the_view_that_needs_most :: 
 	if !testing.expect_value(t, problem, "") {return}
 	scene_given(r, nil, nil, {}, {sky = {1, 1, 1}})
 	stats = frames_drawn(t, &f, GEOMETRY_CAMERA, 8)
-	testing.expectf(t, int(stats.copies_drawn) == len(many) && r.scene.cull.capacity > CULL_COPIES_LEAST, "%d of %d copies drawn, room for %d", stats.copies_drawn, len(many), r.scene.cull.capacity)
+	testing.expectf(t, int(stats.copies_drawn) == len(many) && r.scene.cull.copies_capacity > CULL_COPIES_LEAST, "%d of %d copies drawn, room for %d", stats.copies_drawn, len(many), r.scene.cull.copies_capacity)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

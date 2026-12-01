@@ -235,5 +235,5 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
     }
     GroupMemoryBarrierWithGroupSync();
     if (lane < LIGHT_TILE_LIGHTS / 2u) light_words[tile + 1u + lane] = words[lane];
-    if (lane == 0u) light_words[tile] = min(listed, LIGHT_TILE_LIGHTS) | (first > 0u ? f32tof16(step_gives(first)) << 16u : 0u);
+    if (lane == 0u) light_words[tile] = min(listed, LIGHT_TILE_LIGHTS) | (first > 0u ? half_bits(step_gives(first)) << 16u : 0u);
 }

@@ -490,9 +490,8 @@ uint2 half_bits(float4 value) {
     return uint2(half_bits(value.x) | (half_bits(value.y) << 16u), half_bits(value.z) | (half_bits(value.w) << 16u));
 }
 
-// What of the light of a light the probes gather (x) and media scatter (y),
-// from the halves in its axis.w (render.light_shares); a pass that writes a
-// light gives them with light_shares_bits.
+// What of the light of a light comes back from what it lights (x) and media
+// scatter (y), from the halves in its axis.w (render.light_shares).
 float2 light_shares(Light light) {
     uint bits = asuint(light.axis.w);
     return float2(half_value(bits & 0xffffu), half_value(bits >> 16u));

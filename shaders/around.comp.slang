@@ -124,14 +124,14 @@ float3 local_gives(float3 world, float3 n) {
             float3 away = reach.xyz - world;
             if (dot(away, away) >= reach.w * reach.w || dot(away, n) <= 0.0) continue;
             Light_Row row = light_row(r);
-            float share = light_row_share(row, world) * f16tof32(row.fades & 0xffffu);
+            float share = light_row_share(row, world) * half_value(row.fades & 0xffffu);
             if (!(share > 0.0)) continue;
             taken++;
             float3 direction;
             float distance;
             float3 sent = light_contribution(row.light, world, n, direction, distance) * (share * light_shares(row.light).x);
             if (!(luminance(sent) > 0.0)) continue;
-            float shaded = f16tof32(row.fades >> 16u);
+            float shaded = half_value(row.fades >> 16u);
             sum += sent * (shaded > 0.0 ? lerp(1.0, light_shadow(r, row, world, n, 0.0, 0.0), shaded) : 1.0);
         }
     }

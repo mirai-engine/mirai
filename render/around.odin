@@ -17,9 +17,13 @@ AROUND_NEAR :: f32(0.1)
 AROUND_NEAREST :: f32(8)  // metres: what is nearer is as detailed as at them, for what is read of it is wide
 AROUND_JUMP :: f32(4)     // metres the eye moves in a frame from which none of its faces stands
 
+// Of the targets of its faces.
+@(private)
+AROUND_NAMES :: [Gbuffer_Target]string{.Image = "around image", .Albedo = "around base color", .Normal = "around normal", .Surface = "around surface", .Extra = "around extra", .Motion = "around motion", .Linear_Depth = "around linear depth"}
+
 @(private)
 Around :: struct {
-	view:      View_State,   // of a face: its targets, shared with the ground and one after another
+	view:      View_State,   // of a face: its targets, which no view shares, for they are written between its G-buffer and its light
 	atlas:     rhi.Texture,  // around.slang
 	nearness:  rhi.Texture,
 	colors, normals, emissions: rhi.Texture, // of its first level, as the resolve left it
@@ -32,6 +36,7 @@ Around :: struct {
 
 @(private)
 around_destroy :: proc(r: ^Renderer, a: ^Around) {
+	destroy_targets(r, &a.view.targets)
 	for t in ([]rhi.Texture{a.atlas, a.nearness, a.colors, a.normals, a.emissions}) {if t != 0 {rhi.texture_destroy(r.device, t)}}
 	a^ = {}
 }
@@ -56,7 +61,7 @@ around_ready :: proc(r: ^Renderer, cmd: ^rhi.Command_List, a: ^Around) -> bool {
 	}
 	t := &a.view.targets
 	t.width, t.height, t.output_width, t.output_height = abi.AROUND_SIDE, abi.AROUND_SIDE, abi.AROUND_SIDE, abi.AROUND_SIDE
-	return geometry_targets(r, t)
+	return geometry_targets(r, t, around = true)
 }
 
 // The faces the view draws of what surrounds its eye, and what their cull takes

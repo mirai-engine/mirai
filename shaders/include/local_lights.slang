@@ -99,7 +99,7 @@ float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
     float4 cluster = light_row_cluster(r);
     float reach = light_row_reach(r);
     uint fades = light_words[at + 27u];
-    float share = light_share_at(sphere.xyz, reach, cluster, s.position) * f16tof32(fades & 0xffffu);
+    float share = light_share_at(sphere.xyz, reach, cluster, s.position) * half_value(fades & 0xffffu);
     if (!(share > 0.0)) return float3(0.0);
     Light_Row row = light_row(r);
     float3 direction;
@@ -111,13 +111,13 @@ float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
     if (least > 0.0) irradiance *= saturate(gives / least - 1.0);
     float3 diffuse, specular;
     light_lobes_of(row.light, s, irradiance, direction, distance, diffuse, specular);
-    float shaded = f16tof32(fades >> 16u);
+    float shaded = half_value(fades >> 16u);
     float lit = shaded > 0.0 ? lerp(1.0, light_shadow(r, row, s.position, dot(face, direction) < 0.0 ? -face : face, light_extent(row.light), off), shaded) : 1.0;
     return (diffuse + specular) * lit;
 }
 
 // What gives at least where a tile leaves lights out (light_tiles.comp), between those of the tiles about a pixel.
-float light_tile_least(uint2 tile) { return f16tof32(light_words[light_tile_at(min(tile, uint2(light_tiles_across(), light_words[6]) - 1u))] >> 16u); }
+float light_tile_least(uint2 tile) { return half_value(light_words[light_tile_at(min(tile, uint2(light_tiles_across(), light_words[6]) - 1u))] >> 16u); }
 float light_least(uint2 pixel) {
     float2 at = max((float2(pixel) + 0.5) / float(LIGHT_TILE) - 0.5, float2(0.0));
     uint2 corner = uint2(at);
@@ -162,14 +162,14 @@ float3 local_lights_cluster(Shading s, float3 face, uint cluster, uint most) {
         float4 sphere = row.light.position_range;
         float3 to = sphere.xyz - s.position;
         if (dot(to, to) >= sphere.w * sphere.w) continue;
-        float share = light_row_share(row, s.position) * f16tof32(row.fades & 0xffffu);
+        float share = light_row_share(row, s.position) * half_value(row.fades & 0xffffu);
         if (!(share > 0.0)) continue;
         float3 direction;
         float distance;
         float3 sent = light_contribution(row.light, s.position, s.normal, direction, distance, shading_footprint(s)) * share;
         if (s.medium) sent *= light_shares(row.light).y;
         if (!(luminance(sent) > 0.0)) continue;
-        float shaded = f16tof32(row.fades >> 16u);
+        float shaded = half_value(row.fades >> 16u);
         if (shaded > 0.0 && most > 0u) {
             sent *= lerp(1.0, light_shadow(r, row, s.position, dot(face, direction) < 0.0 ? -face : face, 0.0, 0.0), shaded);
             most--;
