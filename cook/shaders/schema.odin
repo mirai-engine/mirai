@@ -277,6 +277,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"AROUND_LEVELS",abi.AROUND_LEVELS)
     u(&b,"LIGHT_TILE",abi.LIGHT_TILE)
     u(&b,"LIGHT_TILE_LIGHTS",abi.LIGHT_TILE_LIGHTS)
+    u(&b,"LIGHT_TILE_WORDS",abi.LIGHT_TILE_WORDS)
     u(&b,"LIGHT_GROUP",abi.LIGHT_GROUP)
     u(&b,"LIGHT_GROUPS",abi.LIGHT_GROUPS)
     u(&b,"LIGHT_ROW_WORDS",abi.LIGHT_ROW_WORDS)

@@ -130,8 +130,10 @@ bool sun_shown(uint k, float2 low, float2 high) {
     }
     return false;
 }
-// The place of the threshold of a tile, past the lists of them all.
+// A tile: how far from the eye its far half begins, and the list of a half of it (how many it lists, and what gives at least where it leaves some out).
 #ifdef MIRAI_LIGHT_SLANG
-uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light.local.y + tile.x) * (LIGHT_TILE_LIGHTS / 2u + 1u); }
+uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light.local.y + tile.x) * LIGHT_TILE_WORDS; }
+uint light_half_at(uint tile, uint half_of) { return tile + 1u + half_of * (LIGHT_TILE_LIGHTS / 2u + 1u); }
+uint light_half_of(uint tile, float away) { return light_half_at(tile, away > asfloat(light_words[tile]) ? 1u : 0u); }
 #endif
 #endif

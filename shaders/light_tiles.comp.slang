@@ -1,11 +1,12 @@
 #include "native.slang"
 // Of each tile of LIGHT_TILE pixels of the view, what it may read of the maps of
 // the sun (sun_shown), and the rows of the local lights (light_lists.slang) that
-// reach what it shows, a row a lane: those whose sphere meets the box of the
-// places of the tile, or of its near and of its far ones where they are apart,
-// but those every place of it faces away from, clusters
+// reach what it shows, a row a lane: of its near and of its far places where
+// they are apart, a list each, of all of them in the near one where they are
+// not: those whose sphere meets their box, but those every place of the tile
+// faces away from, clusters
 // every place of it is too near to take, and what they hold where every place
-// takes them whole. Of a tile with more than it takes, those that may give the
+// takes them whole. Of a half with more than it takes, those that may give the
 // most, and the least of what the others may (local_lights.slang). The faces of
 // each keep how far they shade (light_far_at).
 #include "pixel.slang"
@@ -31,12 +32,12 @@ groupshared uint shown[3];
 groupshared float3 facing[256 / 4]; // of the waves of the group, the sum of the normals
 groupshared uint waves;
 groupshared uint apart_bits;         // the least cosine of a normal to their middle
-groupshared uint held;
-groupshared uint held_rows[HELD];
-groupshared float held_gives[HELD];
-groupshared uint steps[STEPS];
-groupshared uint listed;
-groupshared uint words[LIGHT_TILE_LIGHTS / 2u];
+groupshared uint held[2];             // of each half
+groupshared uint held_rows[2u * HELD];
+groupshared float held_gives[2u * HELD];
+groupshared uint steps[2u * STEPS];
+groupshared uint listed[2];
+groupshared uint words[LIGHT_TILE_LIGHTS];
 
 // A float as a word that orders as it does.
 uint ordered(float value) {
@@ -48,12 +49,12 @@ float unordered(uint order) { return asfloat((order & 0x80000000u) != 0u ? order
 uint step_of(float gives) { return uint(clamp(log2(max(gives, 1e-30)) * 4.0 + 48.0, 0.0, float(STEPS - 1u))); }
 float step_gives(uint step) { return exp2((float(step) - 48.0) * 0.25); }
 
-void hold(uint entry, float gives) {
+void hold(uint h, uint entry, float gives) {
     uint at;
-    InterlockedAdd(held, 1u, at);
+    InterlockedAdd(held[h], 1u, at);
     if (at >= HELD) return;
-    held_rows[at] = entry;
-    held_gives[at] = gives;
+    held_rows[h * HELD + at] = entry;
+    held_gives[h * HELD + at] = gives;
 }
 
 static const float SUN_REACH = 26.0; // texels about a place its penumbra reads
@@ -105,15 +106,14 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         high_bits[lane] = 0u;
     }
     if (lane < 3u) shown[lane] = 0u;
-    if (lane < STEPS) steps[lane] = 0u;
-    if (lane < LIGHT_TILE_LIGHTS / 2u) words[lane] = 0u;
+    if (lane < 2u * STEPS) steps[lane] = 0u;
+    if (lane < LIGHT_TILE_LIGHTS) words[lane] = 0u;
+    if (lane < 2u) held[lane] = listed[lane] = 0u;
     if (lane == 0u) {
         near_bits = asuint(FLT_MAX);
         far_bits = 0u;
         waves = 0u;
         apart_bits = 0xffffffffu;
-        held = 0u;
-        listed = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
     bool here = false, over = false;
@@ -187,56 +187,62 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         if (rows > 0u && lights_meet(low, high)) {
             for (uint r = lane; r < rows; r += 256u) {
                 float4 sphere = light_row_sphere(r);
-                float near2 = FLT_MAX;
-                [unroll] for (uint h = 0u; h < 2u; h++) {
-                    if (shown[h] == 0u || !light_row_meets(r, lows[h], highs[h])) continue;
-                    float3 to = max(max(lows[h] - sphere.xyz, sphere.xyz - highs[h]), float3(0.0));
-                    near2 = min(near2, dot(to, to));
-                }
-                if (near2 == FLT_MAX) continue;
+                bool meets[2];
+                [unroll] for (uint h = 0u; h < 2u; h++) meets[h] = shown[h] != 0u && light_row_meets(r, lows[h], highs[h]);
+                if (!meets[0] && !meets[1]) continue;
                 // How far in front of the plane of any of its places, past its middle, its light can be.
                 float radius = asfloat(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 12u]);
                 float3 to = sphere.xyz - center;
                 float along = dot(to, middle), across = sqrt(max(dot(to, to) - along * along, 0.0));
                 if (cosine > 0.0 && along * cosine + across * sine + wide + light_row_extent(r) < 0.0) continue;
                 float4 color = light_words4(LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 4u);
-                float window = saturate(1.0 - near2 * near2 / pow(sphere.w, 4.0));
-                hold(r, luminance(color.rgb) * color.w * window * window / max(near2, max(radius * radius, 1e-4)));
+                [unroll] for (uint h = 0u; h < 2u; h++) {
+                    if (!meets[h]) continue;
+                    float3 off = max(max(lows[h] - sphere.xyz, sphere.xyz - highs[h]), float3(0.0));
+                    float near2 = dot(off, off);
+                    float window = saturate(1.0 - near2 * near2 / pow(sphere.w, 4.0));
+                    hold(h, r, luminance(color.rgb) * color.w * window * window / max(near2, max(radius * radius, 1e-4)));
+                }
             }
         }
         uint dynamic = frame.dynamic_lights.x == 0u ? 0u : min(asuint(lights[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);
         for (uint k = lane; k < dynamic; k += 256u) {
             float4 sphere = lights[frame.dynamic_lights.z + k].position_range;
-            float3 to = max(max(low - sphere.xyz, sphere.xyz - high), float3(0.0));
-            if (dot(to, to) <= sphere.w * sphere.w) hold(k | LIGHT_DYNAMIC, 1e30);
-        }
-    }
-    GroupMemoryBarrierWithGroupSync();
-    uint count = min(held, HELD);
-    if (count > LIGHT_TILE_LIGHTS && lane < count) InterlockedAdd(steps[step_of(held_gives[lane])], 1u);
-    GroupMemoryBarrierWithGroupSync();
-    // The steps from the one that gives the most down that fit whole.
-    uint first = 0u;
-    if (count > LIGHT_TILE_LIGHTS) {
-        uint sum = 0u;
-        first = STEPS;
-        while (first > 0u && sum + steps[first - 1u] <= LIGHT_TILE_LIGHTS) {
-            first--;
-            sum += steps[first];
-        }
-        first = min(first, STEPS - 1u);
-    }
-    if (lane < count && (count <= LIGHT_TILE_LIGHTS || step_of(held_gives[lane]) >= first)) {
-        uint at;
-        InterlockedAdd(listed, 1u, at);
-        if (at < LIGHT_TILE_LIGHTS) InterlockedOr(words[at >> 1u], held_rows[lane] << ((at & 1u) * 16u));
-        if ((held_rows[lane] & LIGHT_DYNAMIC) == 0u) {
             [unroll] for (uint h = 0u; h < 2u; h++) {
-                if (shown[h] != 0u) far_keep(held_rows[lane], lows[h], highs[h]);
+                float3 to = max(max(lows[h] - sphere.xyz, sphere.xyz - highs[h]), float3(0.0));
+                if (shown[h] != 0u && dot(to, to) <= sphere.w * sphere.w) hold(h, k | LIGHT_DYNAMIC, 1e30);
             }
         }
     }
     GroupMemoryBarrierWithGroupSync();
-    if (lane < LIGHT_TILE_LIGHTS / 2u) light_words[tile + 1u + lane] = words[lane];
-    if (lane == 0u) light_words[tile] = min(listed, LIGHT_TILE_LIGHTS) | (first > 0u ? half_bits(step_gives(first)) << 16u : 0u);
+    [unroll] for (uint h = 0u; h < 2u; h++) {
+        if (held[h] > LIGHT_TILE_LIGHTS && lane < min(held[h], HELD)) InterlockedAdd(steps[h * STEPS + step_of(held_gives[h * HELD + lane])], 1u);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    uint firsts[2];
+    [unroll] for (uint h = 0u; h < 2u; h++) {
+        uint count = min(held[h], HELD), first = 0u;
+        // The steps from the one that gives the most down that fit whole.
+        if (count > LIGHT_TILE_LIGHTS) {
+            uint sum = 0u;
+            first = STEPS;
+            while (first > 0u && sum + steps[h * STEPS + first - 1u] <= LIGHT_TILE_LIGHTS) {
+                first--;
+                sum += steps[h * STEPS + first];
+            }
+            first = min(first, STEPS - 1u);
+        }
+        firsts[h] = first;
+        if (lane >= count || count > LIGHT_TILE_LIGHTS && step_of(held_gives[h * HELD + lane]) < first) continue;
+        uint entry = held_rows[h * HELD + lane], at;
+        InterlockedAdd(listed[h], 1u, at);
+        if (at < LIGHT_TILE_LIGHTS) InterlockedOr(words[(h * LIGHT_TILE_LIGHTS + at) >> 1u], entry << ((at & 1u) * 16u));
+        if ((entry & LIGHT_DYNAMIC) == 0u) far_keep(entry, lows[h], highs[h]);
+    }
+    GroupMemoryBarrierWithGroupSync();
+    const uint WORDS = LIGHT_TILE_LIGHTS / 2u;
+    if (lane < LIGHT_TILE_LIGHTS) light_words[light_half_at(tile, lane / WORDS) + 1u + lane % WORDS] = words[lane];
+    // Past the farthest where they are not apart: the half there lists nothing.
+    if (lane == 0u) light_words[tile] = asuint(farthest > 1.25 * nearest ? sqrt(nearest * farthest) : 1.25 * farthest);
+    if (lane < 2u) light_words[light_half_at(tile, lane)] = min(listed[lane], LIGHT_TILE_LIGHTS) | (firsts[lane] > 0u ? half_bits(step_gives(firsts[lane])) << 16u : 0u);
 }

@@ -1498,3 +1498,142 @@ taa_weighs_the_light_as_it_shows :: proc(t: ^testing.T) {
 	testing.expectf(t, change[0] > 0 && abs(change[1] / change[0] - 1) < 0.05, "the highlight changes as much from frame to frame under either light scale: %v nits", change)
 }
 
+// A foreground object casts no shadow from lights without shadows: every
+// unobstructed floor pixel inside a tile straddling the object's depth
+// silhouette must receive the same direct light as without the object, where
+// more lights reach the tile than it lists.
+@(test)
+render_light_list_tiles_agree_across_a_depth_edge :: proc(t: ^testing.T) {
+	f: Cube_Fixture
+	settings := test_settings()
+	settings.taa = false
+	if !cube_fixture_init(t, &f, 256, 192, settings, programs = true) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+
+	lights := make([dynamic]Light_Desc, context.temp_allocator)
+	// Bright orange wall lights spanning the alley, mid-alley fill lights, and
+	// short-range lights near the foreground post (z = 8.5) so that the tiles
+	// straddling its silhouette take more than abi.LIGHT_TILE_LIGHTS.
+	for i in 0 ..< 8 {
+		side := f32(-1) if i % 2 == 0 else f32(1)
+		append(&lights, Light_Desc{
+			position   = {side * (8.0 + 2.0 * f32(i % 2)), 0.35, 0.5 + f32(i / 2) * 1.4},
+			color      = {1, 0.45, 0.1},
+			intensity  = 120 * math.PI,
+			range      = 24,
+			radius     = 0.08,
+			indirect   = 1,
+			scattering = 1,
+			shadowless = true,
+		})
+	}
+	for side in ([2]f32{-1, 1}) {
+		append(&lights, Light_Desc{
+			position   = {side * 45.0, 0.35, 2.0},
+			color      = {1, 0.45, 0.1},
+			intensity  = 0.1 * math.PI,
+			range      = 24,
+			radius     = 0.08,
+			indirect   = 1,
+			scattering = 1,
+			shadowless = true,
+		})
+	}
+	for i in 0 ..< 44 {
+		x := (f32(i % 7) - 3.0) * 2.8 + 0.3 * math.sin(f32(i) * 1.7)
+		z := 2.0 + (f32(i / 7) - 2.5) * 2.3 + 0.3 * math.cos(f32(i) * 2.3)
+		rng := f32(5.5) if i % 3 == 0 else (f32(12.0) if i % 3 == 1 else f32(20.0))
+		bright := (i % 11 == 0)
+		inten := (f32(14.0) if bright else f32(0.25)) * math.PI
+		col := Vec3{1, 0.5, 0.15} if bright else Vec3{0.3, 0.5, 1.0}
+		l := Light_Desc{position = {x, 0.5 + 0.3 * f32(i % 6), z}, color = col, intensity = inten, range = rng, radius = 0.06, indirect = 1, scattering = 1, shadowless = true}
+		if i % 2 == 1 {
+			l.position.y += 0.4
+			l.direction = linalg.normalize(Vec3{math.sin(f32(i) * 1.1) * 0.45, -1, math.cos(f32(i) * 1.3) * 0.45})
+			l.cone = 0.8
+			l.inner = 0.6
+		}
+		append(&lights, l)
+	}
+	for i in 0 ..< 64 {
+		x := 0.35 + (f32(i % 8) - 3.5) * 0.25
+		z := 8.5 + (f32(i / 8) - 3.5) * 0.25
+		append(&lights, Light_Desc{
+			position   = {x, 2.35 + 0.1 * f32(i % 4), z},
+			color      = {0.5, 0.7, 1.0},
+			intensity  = 0.2 * math.PI,
+			range      = 1.6,
+			radius     = 0.05,
+			indirect   = 1,
+			scattering = 1,
+			shadowless = true,
+		})
+	}
+
+	camera := Camera{position = {0, 2.2, 12}, forward = {0, -0.32, -1}, up = {0, 1, 0}, fov_y = 50, near = 0.1, far = 100, exposure = UNIT_EXPOSURE}
+	post_pos := Vec3{0.35, 1.0, 8.5}
+	post_size := Vec3{0.35, 2.0, 0.35}
+	instances := [2]Instance_Desc{
+		{object_id = 1, mesh = f.cube, transform = trs({0, -0.1, 0}, {32, 0.2, 32}), tint = {0.5, 0.5, 0.5}},
+		{object_id = 2, mesh = f.cube, transform = trs(post_pos, post_size), tint = {0.5, 0.5, 0.5}},
+	}
+
+	// Render unobstructed floor without the foreground post.
+	scene_given(r, instances[:1], lights[:], {}, {})
+	renderer_camera_cut(r)
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Local_Lights}}), r.error)}
+	rhi.device_wait_idle(f.device)
+	without_post, w, h, ok1 := golden_capture(r)
+	testing.expect(t, ok1, r.error)
+	if !ok1 {return}
+	defer delete(without_post)
+
+	// Render with the foreground post creating a sharp depth silhouette.
+	scene_given(r, instances[:2], lights[:], {}, {})
+	renderer_camera_cut(r)
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera, inspection = {mode = .Local_Lights}}), r.error)}
+	rhi.device_wait_idle(f.device)
+	with_post, _, _, ok2 := golden_capture(r)
+	testing.expect(t, ok2, r.error)
+	if !ok2 {return}
+	defer delete(with_post)
+
+	// Project the post's 8 corners to exclude pixels covered by the post itself.
+	x0, y0, x1, y1 := w, h, 0, 0
+	half := 0.5 * post_size
+	for sx in ([2]f32{-1, 1}) {
+		for sy in ([2]f32{-1, 1}) {
+			for sz in ([2]f32{-1, 1}) {
+				pt := project(r, camera, post_pos + {sx * half.x, sy * half.y, sz * half.z})
+				x0 = min(x0, pt.x)
+				y0 = min(y0, pt.y)
+				x1 = max(x1, pt.x)
+				y1 = max(y1, pt.y)
+			}
+		}
+	}
+	// Margin of 2 px around the projected post; still well inside the tiles straddling x0 and x1.
+	x0 -= 2; y0 -= 2; x1 += 2; y1 += 2
+
+	max_tile_diff := 0
+	checked := 0
+	for y in max(y0, 0) ..< min(y1, h) {
+		for x in 0 ..< w {
+			if x >= x0 && x <= x1 {continue}
+			// Check floor pixels in the tiles straddling the post silhouette
+			// and one tile beside them.
+			tx := x / abi.LIGHT_TILE
+			if tx < x0 / abi.LIGHT_TILE - 1 || tx > x1 / abi.LIGHT_TILE + 1 {continue}
+			idx := (y * w + x) * 4
+			if max(without_post[idx], without_post[idx + 1], without_post[idx + 2]) < 4 {continue}
+			checked += 1
+			for c in 0 ..< 3 {
+				max_tile_diff = max(max_tile_diff, abs(int(with_post[idx + c]) - int(without_post[idx + c])))
+			}
+		}
+	}
+	testing.expect(t, checked > 32, "floor pixels inside silhouette-straddling tiles were checked")
+	testing.expectf(t, max_tile_diff <= 1, "unobstructed floor pixels beside the depth edge changed by %d of 255 across its tile", max_tile_diff)
+	expect_clean(t, f.device)
+}

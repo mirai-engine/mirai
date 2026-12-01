@@ -116,14 +116,14 @@ float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
     return (diffuse + specular) * lit;
 }
 
-// What gives at least where a tile leaves lights out (light_tiles.comp), between those of the tiles about a pixel.
-float light_tile_least(uint2 tile) { return half_value(light_words[light_tile_at(min(tile, light.local.yz - 1u))] >> 16u); }
-float light_least(uint2 pixel) {
+// What gives at least where a tile leaves lights out (light_tiles.comp), between those of the tiles about a pixel `away` from the eye.
+float light_tile_least(uint2 tile, float away) { return half_value(light_words[light_half_of(light_tile_at(min(tile, light.local.yz - 1u)), away)] >> 16u); }
+float light_least(uint2 pixel, float away) {
     float2 at = max((float2(pixel) + 0.5) / float(LIGHT_TILE) - 0.5, float2(0.0));
     uint2 corner = uint2(at);
     float2 f = at - float2(corner);
-    float2 top = float2(light_tile_least(corner), light_tile_least(corner + uint2(1u, 0u)));
-    float2 bottom = float2(light_tile_least(corner + uint2(0u, 1u)), light_tile_least(corner + uint2(1u, 1u)));
+    float2 top = float2(light_tile_least(corner, away), light_tile_least(corner + uint2(1u, 0u), away));
+    float2 bottom = float2(light_tile_least(corner + uint2(0u, 1u), away), light_tile_least(corner + uint2(1u, 1u), away));
     float2 side = lerp(top, bottom, f.y);
     return lerp(side.x, side.y, f.x);
 }
@@ -131,11 +131,12 @@ float light_least(uint2 pixel) {
 // What the local lights a tile holds send from a place to its viewer, in render units. width: of a pixel there, metres.
 float3 local_lights_send(Shading s, float3 face, uint2 pixel, float width) {
     float3 sum = float3(0.0);
-    uint tile = light_tile_at(pixel / LIGHT_TILE);
+    float away = length(s.position - frame.camera_position.xyz);
+    uint tile = light_half_of(light_tile_at(pixel / LIGHT_TILE), away);
     uint count = light_words[tile] & 0xffffu;
     if (count == 0u) return sum;
     // Tiles leave lights out only where there are more than one takes.
-    float least = light_rows() > LIGHT_TILE_LIGHTS || frame.dynamic_lights.x != 0u ? light_least(pixel) : 0.0, off = light.local_off.x * width;
+    float least = light_rows() > LIGHT_TILE_LIGHTS || frame.dynamic_lights.x != 0u ? light_least(pixel, away) : 0.0, off = light.local_off.x * width;
     for (uint i = 0u; i < count; i++) {
         uint entry = (light_words[tile + 1u + (i >> 1u)] >> ((i & 1u) * 16u)) & 0xffffu;
         if ((entry & LIGHT_DYNAMIC) != 0u) {

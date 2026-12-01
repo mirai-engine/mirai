@@ -412,7 +412,7 @@ local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 	rows_at := u64(abi.LIGHT_WORDS_GROUPS + abi.LIGHT_GROUPS * 4)
 	far_at := rows_at + u64(LIGHT_ROWS * abi.LIGHT_ROW_WORDS)
 	shown_at := far_at + u64(LIGHT_ROWS * 6)
-	words := shown_at + SUN_LEVELS * abi.SUN_SHOWN + LIGHT_CLUSTERS * (abi.LIGHT_CLUSTER_LIGHTS / 2 + 1) + u64(across * down) * (abi.LIGHT_TILE_LIGHTS / 2 + 1)
+	words := shown_at + SUN_LEVELS * abi.SUN_SHOWN + LIGHT_CLUSTERS * (abi.LIGHT_CLUSTER_LIGHTS / 2 + 1) + u64(across * down) * abi.LIGHT_TILE_WORDS
 	ok, _ := ensure_buffer(r, &l.lists, words * size_of(u32), {.Storage, .Transfer_Dst}, "local lights")
 	if !ok {set_error(r, "local lights: %s", rhi.device_error(r.device)); return false}
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}

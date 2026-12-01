@@ -55,7 +55,8 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint index :
     GroupMemoryBarrierWithGroupSync();
     if (index != 0u) return;
     if (empty != 0u) list_tile(2u, group.xy);
-    bool lights = (light_words[light_tile_at(group.xy * 8u / LIGHT_TILE)] & 0xffffu) != 0u;
+    uint tile = light_tile_at(group.xy * 8u / LIGHT_TILE);
+    bool lights = ((light_words[light_half_at(tile, 0u)] | light_words[light_half_at(tile, 1u)]) & 0xffffu) != 0u;
 #ifdef MIRAI_HOOK_LIGHTS
     lights = lights || mirai_extension_light_count() > 0u;
 #endif

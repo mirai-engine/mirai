@@ -246,7 +246,8 @@ AROUND_LEVELS           :: 5
 // The local lights of a view (light_lists.slang, render/local_lights.odin), in
 // words of their buffer.
 LIGHT_TILE              :: 16 // pixels a side of a tile of the view
-LIGHT_TILE_LIGHTS       :: 64 // rows a tile takes
+LIGHT_TILE_LIGHTS       :: 64 // rows a half of a tile takes
+LIGHT_TILE_WORDS        :: 1 + 2 * (LIGHT_TILE_LIGHTS / 2 + 1) // how far from the eye its far half begins, then of each half the list
 LIGHT_GROUP             :: 16 // rows of a group
 LIGHT_GROUPS            :: 256
 LIGHT_ROW_WORDS         :: 28
