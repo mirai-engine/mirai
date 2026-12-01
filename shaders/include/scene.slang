@@ -594,7 +594,7 @@ void material_texel_feedback(uint texture_index, float2 dx, float2 dy, float lod
     float across = max(x.x, x.y), down = max(y.x, y.y);
     float longer = max(across, down);
     // Where the uv do not change no level is asked.
-    if (longer > 0.0) texture_feedback(texture_index, log2(max(min(across, down), longer / MATERIAL_ANISOTROPY)) + lod - log2(size.x));
+    if (longer > 0.0) texture_feedback(texture_index, log2(max(min(across, down), longer / frame.texturing.y)) + lod - log2(size.x));
 #endif
 }
 // Rasterized surfaces (MATERIAL_RASTER, fragment shaders only) filter with the
@@ -710,7 +710,7 @@ float4 mirai_sample_texture_grad(uint index, float2 uv, float2 dx, float2 dy) {
         float2 across2 = abs(dx * size), down2 = abs(dy * size);
         float across = max(across2.x, across2.y), down = max(down2.x, down2.y);
         float longer = max(across, down);
-        if (longer > 0.0) texture_feedback(index, log2(max(min(across, down), longer / MATERIAL_ANISOTROPY)) - log2(size.x));
+        if (longer > 0.0) texture_feedback(index, log2(max(min(across, down), longer / frame.texturing.y)) - log2(size.x));
     }
 #endif
     return material_textures[mirai_nonuniform(index)].SampleGrad(material_sampler, uv, dx, dy);

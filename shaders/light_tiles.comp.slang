@@ -67,7 +67,7 @@ void sun_mark(float3 low, float3 high, uint least) {
     float3 eye = frame.camera_position.xyz;
     float nearest = length(max(max(low - eye, eye - high), float3(0.0))), farthest = length(max(abs(low - eye), abs(high - eye)));
     float first = max(log2(max(view_width(nearest), 1e-6) / light.sun_right.w), 0.0), last = max(log2(max(view_width(farthest), 1e-6) / light.sun_right.w), 0.0);
-    for (uint k = max(uint(first), least); k < SUN_LEVELS; k++) {
+    for (uint k = max(uint(first), least); k < light.quality.w; k++) {
         float texel = light.sun_right.w * float(1u << k), scale = 1.0 / (texel * light.sun_above.w);
         float2 plane = (at - light.sun_levels[k].xy) * scale + 0.5, wide = (spread + SUN_REACH * texel) * scale;
         float2 from = (plane - wide) * float(SUN_SHOWN), to = (plane + wide) * float(SUN_SHOWN);

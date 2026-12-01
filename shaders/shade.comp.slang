@@ -119,10 +119,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 [[vk::binding(SLOT_PASS9, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> scattered : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 #endif
 
-// What of the light around it reaches a pixel: of the four pixels of the half resolution about it, those nearest in depth.
+// What of the light around it reaches a pixel: of the four pixels about it of the half resolution, where it is at that, those nearest in depth.
 float4 ambient_at(uint2 pixel, float depth) {
     uint2 size;
     ambient.GetDimensions(size.x, size.y);
+    if (size.x == uint(frame.resolution.x)) return ambient.Load(int3(int2(pixel), 0));
     float2 at = (float2(pixel) - 1.0) * 0.5;
     int2 corner = int2(floor(at));
     float4 off = abs(ambient_depth.Gather(point_sampler, (float2(corner) + 1.0) / float2(size)) - depth);
@@ -168,7 +169,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         if ((thin ? above : dot(g.normal, g.face)) < 0.0) sunward = -sunward;
         float reaches = facing > 0.0 || (behind > 0.0 && thin) ? sun_reaches(world, sunward, width, true) : 0.0;
         float3 sent = float3(reaches);
-        if (reaches > 0.0 && !depth_nested(depth)) sent *= contact_reaches(g_depth, world, sunward, width);
+        if (reaches > 0.0 && light_draws(QUALITY_CONTACT) && !depth_nested(depth)) sent *= contact_reaches(g_depth, world, sunward, width);
         sent *= sun_light(world);
         if (reaches > 0.0) sent *= sun_tinted(world);
         direct = shading_response(s, light.sun.xyz) * sent * facing;
@@ -190,7 +191,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         hit = reflect_image(world, r, frame.prev_view_proj, frame.prev_eye.xyz, frame.prev_depth_plane);
         hit.a *= saturate(1.0 - g.roughness / REFLECT_ROUGH);
     }
-    if (s.glossy && hit.a < 1.0) {
+    if (s.glossy && hit.a < 1.0 && light_draws(QUALITY_AROUND)) {
         float4 met = around_met(world, r, g.roughness);
         env = env * (1.0 - met.a) + met.rgb * lerp(1.0, open, 0.5 * g.roughness);
     }

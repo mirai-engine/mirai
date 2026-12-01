@@ -15,9 +15,8 @@ import "mirai:rhi"
 
 SUN_LEVELS :: abi.SUN_LEVELS // each twice as wide as the one before
 SKY_TURNS :: abi.SKY_TURNS   // directions of the sky
-SUN_NEAREST :: f32(16)       // metres from the middle of the finest level of the sun to its sides
+SUN_NEAREST :: f32(16)       // metres from the middle of the finest level of the sun to its sides, more where all of them reach no farther than Settings.sun_distance (sun_nearest)
 SUN_DEPTH :: f32(1500)       // metres a map takes toward its light from its middle, and as many away from it
-SKY_SIDE :: 256              // texels a side of the map of a direction of the sky
 SKY_REACH :: f32(64)         // metres from its middle to its sides
 SKY_ABOUT :: f32(76)         // metres about the eye what may hide the sky is taken from
 SKY_KEEP :: f32(5)           // texels across the smallest caster it holds
@@ -47,6 +46,7 @@ Map_State :: struct {
 	faces:   rhi.Buffer,  // Gpu_Map_Face: of the sun, of the sky and of the local lights
 	atlas:   rhi.Texture, // of the sun and the sky
 	side:    u32,         // texels a side of a level of the sun there
+	sky_side: u32,        // and of the map of a direction of the sky
 	params:  Map_Params,  // of the view being recorded
 	counted: [rhi.MAX_FRAMES_IN_FLIGHT]bool, // the readback of a slot holds what the last view of its frame counted
 }
@@ -87,14 +87,14 @@ map_pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 maps_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	s := &r.scene
 	m := &s.maps
-	side := max(r.settings.sun_side, 256)
-	if m.atlas != 0 && m.side != side {
+	side, sky := max(r.settings.sun_side, 256), r.settings.sky_side
+	if m.atlas != 0 && (m.side != side || m.sky_side != sky) {
 		rhi.texture_destroy(r.device, m.atlas)
 		m.atlas = 0
 	}
 	if m.atlas == 0 {
-		m.atlas = rhi.texture_create(r.device, {width = SUN_LEVELS / 2 * side, height = 2 * side + SKY_SIDE, format = .D32_Float, usage = {.Sampled, .Depth_Target}, name = "sun and sky maps"})
-		m.side = side
+		m.atlas = rhi.texture_create(r.device, {width = SUN_LEVELS / 2 * side, height = 2 * side + sky, format = .D32_Float, usage = {.Sampled, .Depth_Target}, name = "sun and sky maps"})
+		m.side, m.sky_side = side, sky
 	}
 	ok, _ := ensure_buffer(r, &m.faces, MAP_FACES_LIGHTS * size_of(Gpu_Map_Face), {.Storage, .Transfer_Dst}, "map faces")
 	ok &&= m.atlas != 0
@@ -115,7 +115,7 @@ map_axes :: proc "contextless" (toward: Vec3) -> (right, above: Vec3) {
 // A square of the atlas of the sun and the sky, as the faces place theirs in it.
 @(private = "file")
 atlas_square :: proc(m: ^Map_State, x, y, side: u32) -> Vec4 {
-	width, height := f32(SUN_LEVELS / 2 * m.side), f32(2 * m.side + SKY_SIDE)
+	width, height := f32(SUN_LEVELS / 2 * m.side), f32(2 * m.side + m.sky_side)
 	return {
 		f32(side) / width, f32(side) / height,
 		2 * (f32(x) + 0.5 * f32(side)) / width - 1, 1 - 2 * (f32(y) + 0.5 * f32(side)) / height,
@@ -127,6 +127,17 @@ atlas_square :: proc(m: ^Map_State, x, y, side: u32) -> Vec4 {
 map_face :: proc(right, above, toward, middle: Vec3, half, texel: f32, square: Vec4) -> Gpu_Map_Face {
 	x, y, z := right / half, above / half, toward / (2 * SUN_DEPTH)
 	return {x = {x.x, x.y, x.z, 0}, y = {y.x, y.y, y.z, 0}, z = {z.x, z.y, z.z, 0.5}, w = {0, 0, 0, 1}, eye = {middle.x, middle.y, middle.z, texel}, square = square}
+}
+
+// Metres from the middle of the finest level of the sun to its sides, and how
+// many levels, each twice as wide as the one before, take it to a distance.
+@(private)
+sun_nearest :: proc "contextless" (distance: f32) -> f32 {return max(SUN_NEAREST, distance / f32(u32(1) << (SUN_LEVELS - 1)))}
+@(private)
+sun_levels :: proc "contextless" (distance: f32) -> (levels: u32) {
+	reach := sun_nearest(distance)
+	for levels = 1; levels < SUN_LEVELS && reach < distance; levels += 1 {reach *= 2}
+	return
 }
 
 // Where the maps of the sun and the sky of a view are: their faces, what their
@@ -142,20 +153,22 @@ maps_place :: proc(p: ^Pass, light: ^Gpu_Light_Frame, sun: bool) -> (faces: [MAP
 	toward := light.sun.xyz
 	right, above := map_axes(toward)
 	side := f32(m.side)
-	texel := 2 * SUN_NEAREST / side
+	nearest, sky_side := sun_nearest(r.settings.sun_distance), f32(m.sky_side)
+	texel := 2 * nearest / side
 	light.sun_right = {right.x, right.y, right.z, texel if sun else 0}
 	light.sun_above = {above.x, above.y, above.z, side}
 	light.sun_toward = {toward.x, toward.y, toward.z, SUN_DEPTH}
-	light.map_atlas = {SUN_LEVELS / 2 * side, 2 * side + SKY_SIDE, 1 / (SUN_LEVELS / 2 * side), 1 / (2 * side + SKY_SIDE)}
+	light.map_atlas = {SUN_LEVELS / 2 * side, 2 * side + sky_side, 1 / (SUN_LEVELS / 2 * side), 1 / (2 * side + sky_side)}
 	for k in u32(0) ..< SUN_LEVELS {
 		wide := texel * f32(u32(1) << k)
 		at := Vec3{math.round(linalg.dot(eye, right) / wide) * wide, math.round(linalg.dot(eye, above) / wide) * wide, linalg.dot(eye, toward)}
 		light.sun_levels[k] = {at.x, at.y, at.z, 0}
-		faces[k] = map_face(right, above, toward, right * at.x + above * at.y + toward * at.z, SUN_NEAREST * f32(u32(1) << k), wide, atlas_square(m, k % (SUN_LEVELS / 2) * m.side, k / (SUN_LEVELS / 2) * m.side, m.side))
+		faces[k] = map_face(right, above, toward, right * at.x + above * at.y + toward * at.z, nearest * f32(u32(1) << k), wide, atlas_square(m, k % (SUN_LEVELS / 2) * m.side, k / (SUN_LEVELS / 2) * m.side, m.side))
 	}
-	params.sun = SUN_LEVELS if sun else 0
+	params.sun = light.quality.w if sun else 0
 	params.sun_right, params.sun_above, params.sun_toward, params.sun_levels = light.sun_right, light.sun_above, light.sun_toward, light.sun_levels
-	sky_texel := 2 * SKY_REACH / SKY_SIDE
+	if m.sky_side == 0 {return}
+	sky_texel := 2 * SKY_REACH / sky_side
 	for k in 0 ..< SKY_TURNS {
 		turn := (f32(k) + 0.5) * math.PI * 0.5
 		to := linalg.normalize(Vec3{math.cos(turn) * 0.64, 0.77, math.sin(turn) * 0.64})
@@ -164,9 +177,9 @@ maps_place :: proc(p: ^Pass, light: ^Gpu_Light_Frame, sun: bool) -> (faces: [MAP
 		light.sky_right[k] = {across.x, across.y, across.z, at.x}
 		light.sky_above[k] = {over.x, over.y, over.z, at.y}
 		light.sky_toward[k] = {to.x, to.y, to.z, at.z}
-		faces[SUN_LEVELS + k] = map_face(across, over, to, across * at.x + over * at.y + to * at.z, SKY_REACH, sky_texel, atlas_square(m, u32(k) * SKY_SIDE, 2 * m.side, SKY_SIDE))
+		faces[SUN_LEVELS + k] = map_face(across, over, to, across * at.x + over * at.y + to * at.z, SKY_REACH, sky_texel, atlas_square(m, u32(k) * m.sky_side, 2 * m.side, m.sky_side))
 	}
-	light.sky_reach = {SKY_REACH, SKY_SIDE, SUN_DEPTH, 1}
+	light.sky_reach = {SKY_REACH, sky_side, SUN_DEPTH, 1}
 	params.sky = {eye.x, eye.y, eye.z, SKY_ABOUT}
 	params.sky_detail = {sky_texel, SKY_ERROR, SKY_KEEP * sky_texel, 0}
 	return

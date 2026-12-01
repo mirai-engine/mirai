@@ -35,7 +35,7 @@ Gpu_Frame :: struct {
 	flags:           u32,
 	ground:          [3]f32, // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (ground.odin)
 	jitter:          Vec4, // xy current jitter (render pixels), zw previous
-	texturing:       Vec4, // x mip bias of rasterized material textures
+	texturing:       Vec4, // x mip bias of rasterized material textures, y the samples of the material sampler along the longer axis of a footprint
 	time: Vec4, // current seconds, previous seconds, frame dt, reserved
 	// The ray of the pixel at uv: a point at linear depth d along it is
 	// (eye_origin + eye_du * u + eye_dv * v) + d * (ray_origin + ray_du * u + ray_dv * v).

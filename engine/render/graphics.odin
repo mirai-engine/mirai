@@ -15,6 +15,13 @@ import "mirai:std/base"
 
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
 Textures :: enum u8 {Low,Medium,High,Ultra}
+// The samples of a texture along the longer axis of a footprint: GRAPHICS_FILTER_SAMPLES.
+Texture_Filter :: enum u8 {Low,Medium,High}
+// How much of a part of the light a machine draws: the same algorithm with
+// more of it, what each stands for in the tables of this file and, of the fog,
+// in its plugin.
+Graphics_Level :: enum u8 {Off,Low,Medium,High,Ultra}
+Graphics_Step :: enum u8 {Off,Low,Medium,High}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
@@ -26,6 +33,20 @@ Graphics_Settings :: struct {
     scatter_density:f32 `mirai:"min=0.2,max=1,graphics=Scattered detail density,choices=0.2|0.4|0.6|0.8|1"`, // the share of it that only fills
     wind_distance:f32 `mirai:"min=0,max=250,unit=m,graphics=Wind,choices=Off:0|30|60|120|250"`, // metres from the eye within which the wind moves foliage; 0: it stands still
     textures:Textures `mirai:"graphics=Textures,choices=1K|2K|4K|8K"`,
+    texture_filter:Texture_Filter `mirai:"graphics=Texture filtering"`,
+    sun_shadows:Graphics_Level `mirai:"section=Shadows,graphics=Sun shadows"`, // Off: the sun lights everything that faces it
+    sun_shadow_distance:f32 `mirai:"min=256,max=4096,unit=m,graphics=Sun shadow distance,choices=256|512|1024|2048|4096"`,
+    sun_soft:bool `mirai:"graphics=Soft shadows"`, // softer the farther from what casts them
+    contact_shadows:bool `mirai:"graphics=Contact shadows"`, // of what is too thin or too near for the maps of the sun
+    colored_shadows:bool `mirai:"graphics=Colored glass shadows"`,
+    light_shadows:Graphics_Level `mirai:"graphics=Shadows of lights"`,
+    ambient:Graphics_Step `mirai:"section=Ambient and reflections,graphics=Ambient occlusion"`,
+    sky_openness:Graphics_Step `mirai:"graphics=Sky openness"`, // what roofs, crowns and walls about the eye hide of the sky
+    bounce:bool `mirai:"graphics=Bounced light"`, // the light that comes back from the ground and from what surrounds the eye
+    reflections:Graphics_Level `mirai:"graphics=Reflections"`, // Off: of the sky; Low: of what surrounds the eye too; then of the image, in more steps
+    fog:Graphics_Level `mirai:"section=Effects,graphics=Volumetric fog"`,
+    refraction:bool `mirai:"graphics=Glass refraction"`,
+    subsurface:bool `mirai:"graphics=Skin"`,
     frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none
     vsync:bool `mirai:"graphics=VSync"`,
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
@@ -37,7 +58,9 @@ Graphics_Settings :: struct {
 // Without a device: the High preset. The views draw 1080 lines, so a
 // larger display costs what a 1080 one does, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    resolution=1080,antialiasing={0='t',1='a',2='a'},geometry_detail=2,object_size=1.5,scatter_distance=1,scatter_density=1,wind_distance=120,textures=.High,
+    resolution=1080,antialiasing={0='t',1='a',2='a'},geometry_detail=2,object_size=1.5,scatter_distance=1,scatter_density=1,wind_distance=120,textures=.High,texture_filter=.Medium,
+    sun_shadows=.High,sun_shadow_distance=2048,sun_soft=true,contact_shadows=true,colored_shadows=true,light_shadows=.High,
+    ambient=.Medium,sky_openness=.Medium,bounce=true,reflections=.High,fog=.High,refraction=true,subsurface=true,
     frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -45,14 +68,21 @@ GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
 // preset is the values graphics_preset_apply writes, and the one the fields
 // are at is graphics_quality_of.
 Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
-// Of each preset only the fields of the quality count: graphics_preset_apply.
-// The technique of antialiasing and the resolution are not of them: a preset
-// leaves them where they are.
+// Of each preset only the fields of the quality count: graphics_preset_apply
+// leaves the resolution, the technique of antialiasing, the pacing and the
+// memory where they are.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={geometry_detail=4,object_size=3,scatter_distance=0.5,scatter_density=0.4,wind_distance=30,textures=.Low},
-    .Medium={geometry_detail=3,object_size=2,scatter_distance=0.75,scatter_density=0.8,wind_distance=60,textures=.Medium},
-    .High  ={geometry_detail=2,object_size=1.5,scatter_distance=1,scatter_density=1,wind_distance=120,textures=.High,frame_generation=true},
-    .Ultra ={geometry_detail=1,object_size=1,scatter_distance=1.5,scatter_density=1,wind_distance=250,textures=.Ultra,frame_generation=true},
+    .Low   ={geometry_detail=4,object_size=3,scatter_distance=0.5,scatter_density=0.4,wind_distance=30,textures=.Low,
+        sun_shadows=.Low,sun_shadow_distance=512,light_shadows=.Low,ambient=.Low,sky_openness=.Low,fog=.Low},
+    .Medium={geometry_detail=3,object_size=2,scatter_distance=0.75,scatter_density=0.8,wind_distance=60,textures=.Medium,texture_filter=.Medium,
+        sun_shadows=.Medium,sun_shadow_distance=2048,sun_soft=true,contact_shadows=true,colored_shadows=true,light_shadows=.Medium,
+        ambient=.Medium,sky_openness=.Medium,bounce=true,reflections=.Medium,fog=.Medium,refraction=true,subsurface=true},
+    .High  ={geometry_detail=2,object_size=1.5,scatter_distance=1,scatter_density=1,wind_distance=120,textures=.High,texture_filter=.Medium,
+        sun_shadows=.High,sun_shadow_distance=2048,sun_soft=true,contact_shadows=true,colored_shadows=true,light_shadows=.High,
+        ambient=.Medium,sky_openness=.Medium,bounce=true,reflections=.High,fog=.High,refraction=true,subsurface=true,frame_generation=true},
+    .Ultra ={geometry_detail=1,object_size=1,scatter_distance=1.5,scatter_density=1,wind_distance=250,textures=.Ultra,texture_filter=.High,
+        sun_shadows=.Ultra,sun_shadow_distance=4096,sun_soft=true,contact_shadows=true,colored_shadows=true,light_shadows=.Ultra,
+        ambient=.High,sky_openness=.High,bounce=true,reflections=.Ultra,fog=.Ultra,refraction=true,subsurface=true,frame_generation=true},
 }
 
 // The frames per second of its own a game needs under generated ones (AMD's
@@ -77,10 +107,10 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     if preset==.Custom {return}
     presets:=GRAPHICS_PRESETS
     p:=presets[preset]
-    g.geometry_detail,g.object_size=p.geometry_detail,p.object_size
-    g.scatter_distance,g.scatter_density=p.scatter_distance,p.scatter_density
-    g.wind_distance,g.textures=p.wind_distance,p.textures
-    g.frame_generation=p.frame_generation
+    p.resolution,p.antialiasing=g.resolution,g.antialiasing
+    p.frame_limit,p.vsync,p.show_fps=g.frame_limit,g.vsync,g.show_fps
+    p.texture_memory,p.geometry_memory=g.texture_memory,g.geometry_memory
+    g^=p
 }
 
 // The preset the fields of g are at, or Custom: what a control shows, computed
@@ -107,6 +137,17 @@ graphics_settings_for_device :: proc(device:rhi.Device_Info) -> Graphics_Setting
 
 GRAPHICS_HIGH_MEMORY :: u64(10)<<30
 GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra=8192}
+GRAPHICS_FILTER_SAMPLES :: [Texture_Filter]u32{.Low=4,.Medium=8,.High=16}
+// Texels a side of a level of the maps of the sun, of the maps of the local
+// lights together, and the radius in pixels from which a light casts shadows.
+GRAPHICS_SUN_SIDES :: [Graphics_Level]u32{.Off=0,.Low=768,.Medium=1024,.High=1536,.Ultra=2048}
+GRAPHICS_LIGHT_ATLASES :: [Graphics_Level]u32{.Off=0,.Low=2048,.Medium=4096,.High=4096,.Ultra=8192}
+GRAPHICS_LIGHT_PIXELS :: [Graphics_Level]f32{.Off=0,.Low=96,.Medium=48,.High=24,.Ultra=12}
+// Slices of the ambient occlusion, at half the resolution but in High, and texels a side of the maps of the sky.
+GRAPHICS_AMBIENT_SLICES :: [Graphics_Step]u32{.Off=0,.Low=1,.Medium=2,.High=2}
+GRAPHICS_SKY_SIDES :: [Graphics_Step]u32{.Off=0,.Low=128,.Medium=256,.High=512}
+// gpu.Settings.reflections.
+GRAPHICS_REFLECTIONS :: [Graphics_Level]u32{.Off=0,.Low=1,.Medium=16,.High=24,.Ultra=32}
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
@@ -114,14 +155,22 @@ GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    sizes:=GRAPHICS_TEXTURE_SIZES
+    sizes,samples:=GRAPHICS_TEXTURE_SIZES,GRAPHICS_FILTER_SAMPLES
+    suns,atlases,pixels:=GRAPHICS_SUN_SIDES,GRAPHICS_LIGHT_ATLASES,GRAPHICS_LIGHT_PIXELS
+    slices,skies,reflections:=GRAPHICS_AMBIENT_SLICES,GRAPHICS_SKY_SIDES,GRAPHICS_REFLECTIONS
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
     s.taa=base.text_get(technique[:])!=gpu.ANTIALIASING_OFF
     s.geometry_detail,s.object_size,s.wind_distance=quality.geometry_detail,quality.object_size,quality.wind_distance
     s.geometry_memory=u64(quality.geometry_memory)<<20
-    s.texture_max_size=sizes[quality.textures]
+    s.texture_max_size,s.anisotropy=sizes[quality.textures],samples[quality.texture_filter]
+    s.sun_side,s.sun_distance=suns[quality.sun_shadows],quality.sun_shadow_distance
+    s.sun_soft,s.contact_shadows,s.colored_shadows=quality.sun_soft,quality.contact_shadows,quality.colored_shadows
+    s.light_atlas,s.light_pixels=atlases[quality.light_shadows],pixels[quality.light_shadows]
+    s.ambient_slices,s.ambient_full=slices[quality.ambient],quality.ambient==.High
+    s.sky_side,s.bounce,s.reflections=skies[quality.sky_openness],quality.bounce,reflections[quality.reflections]
+    s.refraction,s.subsurface=quality.refraction,quality.subsurface
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=max(u32(f64(device.memory)*GRAPHICS_TEXTURE_POOL_SHARE/(1024*1024)),GRAPHICS_TEXTURE_POOL_MIN)

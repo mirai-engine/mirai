@@ -16,15 +16,14 @@ import "mirai:rhi"
 
 LIGHT_ROWS :: abi.LIGHT_GROUP * abi.LIGHT_GROUPS // rows a view takes at the most, those that span the most pixels
 LIGHT_FACES :: 2048          // and faces
-LIGHT_ATLASES :: [2]u32{2048, 4096} // texels a side of the atlas of the faces: the first that holds them
+LIGHT_ATLASES :: [3]u32{2048, 4096, 8192} // texels a side of the atlas of the faces: the first that holds them, up to Settings.light_atlas
 LIGHT_FACE_SIDE :: f32(512)  // texels of the largest face
 LIGHT_FACE_STEP :: f32(16)   // the sides of the faces are a multiple of this many texels
 LIGHT_FILL :: f32(0.85)      // of the atlas, the share the faces are asked to take: the smaller squares leave what they do not fill
 LIGHT_OFF :: f32(0.75)       // of the error the levels of the view may show, how far a lookup moves off its surface: the maps draw levels of their own
 LIGHT_GUARD :: f32(6)        // texels a face of a cube draws past its neighbors, all a lookup reads there
 LIGHT_CLEARANCE :: f32(1.75) // radii of a light within which nothing casts its shadow: the lamp that holds it
-LIGHT_SHADOW_PIXELS :: f32(24) // radius in pixels from which a light casts shadows, all of them at twice it
-LIGHT_LEAST_PIXELS :: f32(0.5) // and from which it lights, all of it a pixel past
+LIGHT_LEAST_PIXELS :: f32(0.5) // radius in pixels from which a light lights, all of it a pixel past
 @(private)
 LIGHT_CLUSTERS :: abi.LIGHT_CLUSTERS_X * abi.LIGHT_CLUSTERS_Y * abi.LIGHT_CLUSTERS_Z
 LIGHT_WHOLE :: f32(0.8)      // of the reach of a cluster, where a place starts to take it whole (light_whole of light_lists.slang)
@@ -66,7 +65,7 @@ Light_Keyed :: struct {at: u32, code: u64}
 @(private)
 Local_Lights :: struct {
 	lists:    rhi.Buffer, // light_lists.slang
-	atlases:  [2]rhi.Texture,
+	atlases:  [len(LIGHT_ATLASES)]rhi.Texture,
 	which:    int, // of them, the one of the view
 	clusters: [dynamic]Light_Cluster, // of the scene: its lights and then their clusters
 	built:    bool, // clusters are those of the lights of now
@@ -279,10 +278,13 @@ faces_add :: proc(l: ^Local_Lights, row: ^Gpu_Light_Row, reach, pixels: f32, fru
 // The squares of the faces in the atlas, the largest first along shelves, all
 // smaller by as much as they take more than fits.
 @(private = "file")
-faces_pack :: proc(l: ^Local_Lights) -> bool {
+faces_pack :: proc(l: ^Local_Lights, most: u32) -> bool {
 	area: f32
 	for side in l.sides {area += side * side}
-	sizes := LIGHT_ATLASES
+	all := LIGHT_ATLASES
+	fit := 1
+	for fit < len(all) && all[fit] <= most {fit += 1}
+	sizes := all[:fit]
 	l.which = len(sizes) - 1
 	for side, i in sizes {if area <= f32(side * side) * LIGHT_FILL {l.which = i; break}}
 	atlas := f32(sizes[l.which])
@@ -374,7 +376,7 @@ local_lights_pick :: proc(p: ^Pass) -> bool {
 	for pick in picks {
 		c := &l.clusters[pick.cluster]
 		shows := clamp(pick.pixels - max(LIGHT_LEAST_PIXELS, least), 0, 1)
-		shades := clamp(pick.pixels / LIGHT_SHADOW_PIXELS - 1, 0, 1) if !c.shadowless else 0
+		shades := clamp(pick.pixels / max(r.settings.light_pixels, 1) - 1, 0, 1) if !c.shadowless && r.settings.light_atlas > 0 else 0
 		row := Gpu_Light_Row{light = c.light, reach = c.reach}
 		if c.over >= 0 {
 			over := &l.clusters[c.over]
@@ -394,7 +396,7 @@ local_lights_pick :: proc(p: ^Pass) -> bool {
 		for row in rows {radius = max(radius, linalg.length(row.light.position_range.xyz - center) + row.light.position_range.w)}
 		append(&l.groups, Vec4{center.x, center.y, center.z, radius})
 	}
-	return faces_pack(l)
+	return faces_pack(l, r.settings.light_atlas)
 }
 
 // The rows of the local lights of the view, to their buffer, and the faces of
@@ -447,6 +449,17 @@ local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 		rhi.cmd_dispatch(cmd, abi.LIGHT_CLUSTERS_X * abi.LIGHT_CLUSTERS_Y, abi.LIGHT_CLUSTERS_Z)
 	}
 	return true
+}
+
+// Lets go of the atlases larger than the settings take. No frame may be in flight.
+@(private)
+local_lights_trim :: proc(r: ^Renderer) {
+	sizes := LIGHT_ATLASES
+	for &atlas, i in r.scene.local.atlases {
+		if atlas == 0 || sizes[i] <= r.settings.light_atlas {continue}
+		rhi.texture_destroy(r.device, atlas)
+		atlas = 0
+	}
 }
 
 // The maps of the local lights.

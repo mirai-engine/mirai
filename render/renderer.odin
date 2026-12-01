@@ -33,7 +33,22 @@ Settings :: struct {
 	texture_pool_megabytes: u32,  // GPU memory for textures; past it they load without their largest levels (0: no limit)
 	ground_chunks:          u32,  // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
 	sun_radius:             f32,  // angular radius of the sun, radians
-	sun_side:               u32,  // texels a side of a level of the maps of the sun
+	anisotropy:             u32,  // samples the material sampler spreads along the longer axis of a footprint
+	// Of the light of the views (light.odin):
+	sun_side:               u32,  // texels a side of a level of the maps of the sun; 0: it casts no shadow
+	sun_distance:           f32,  // metres from the eye to the sides of the widest of them
+	sun_soft:               bool, // its shadows have a penumbra
+	contact_shadows:        bool, // the image casts those its maps leave out
+	colored_shadows:        bool, // glass colors the sun
+	light_atlas:            u32,  // the most texels a side of the maps of the local lights; 0: they cast no shadow
+	light_pixels:           f32,  // radius in pixels from which a local light casts shadows, all of them at twice it
+	ambient_slices:         u32,  // of the ambient occlusion; 0: none
+	ambient_full:           bool, // it is at the resolution of the view
+	sky_side:               u32,  // texels a side of the map of a direction of the sky; 0: none
+	bounce:                 bool, // light comes back from what surrounds the eye and from the ground
+	reflections:            u32,  // 0: of the sky; 1: of what surrounds the eye too; more: the steps of a ray over the image before
+	refraction:             bool, // glass bends and spreads what shows through it
+	subsurface:             bool, // light spreads under the surfaces that let it
 }
 
 // Outlines drawn after tonemapping around instances with an outline level:
@@ -59,8 +74,9 @@ DEFAULT_HIGHLIGHT_STYLE :: Highlight_Style{
 
 DEFAULT_SETTINGS :: Settings{
 	taa = true, geometry_detail = 3, object_size = 2, wind_distance = 60,
-	texture_max_size = 2048, texture_pool_megabytes = 1024,
-	ground_chunks = 16, sun_radius = SUN_RADIUS, sun_side = 1024,
+	texture_max_size = 2048, texture_pool_megabytes = 1024, anisotropy = 8,
+	ground_chunks = 16, sun_radius = SUN_RADIUS, sun_side = 1024, sun_distance = 2048, sun_soft = true, contact_shadows = true, colored_shadows = true,
+	light_atlas = 4096, light_pixels = 48, ambient_slices = 2, sky_side = 256, bounce = true, reflections = 16, refraction = true, subsurface = true,
 }
 
 // The sun as seen from the Earth: 0.27 degrees.
@@ -69,8 +85,9 @@ SUN_RADIUS :: f32(0.0047)
 // Conservative budgets for software rasterizers (lavapipe, SwiftShader).
 CPU_DEVICE_SETTINGS :: Settings{
 	resolution = 360, taa = true, geometry_detail = 4, object_size = 3, wind_distance = 30,
-	texture_max_size = 1024, texture_pool_megabytes = 256,
-	ground_chunks = 4, sun_radius = SUN_RADIUS, sun_side = 512,
+	texture_max_size = 1024, texture_pool_megabytes = 256, anisotropy = 4,
+	ground_chunks = 4, sun_radius = SUN_RADIUS, sun_side = 512, sun_distance = 512,
+	light_atlas = 2048, light_pixels = 96, ambient_slices = 1, sky_side = 128,
 }
 
 // How a camera turns what is in front of it into an image.
@@ -572,7 +589,6 @@ set_error :: proc(r: ^Renderer, format: string, args: ..any) {
 
 UI_VERTEX_CAPACITY :: 524288
 DEBUG_VERTEX_CAPACITY :: 131072
-MATERIAL_ANISOTROPY :: abi.MATERIAL_ANISOTROPY
 
 // ---------------------------------------------------------------- lifecycle
 
@@ -601,7 +617,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.highlight = DEFAULT_HIGHLIGHT_STYLE
 	r.linear_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, name = "linear clamp"})
 	r.point_sampler = rhi.sampler_create(device, {filter = .Nearest, mip_filter = .Nearest, name = "point clamp"})
-	r.material_sampler = rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, address = .Repeat, anisotropy = MATERIAL_ANISOTROPY, name = "material"})
+	r.material_sampler = material_sampler_create(device, r.settings)
 	r.dummy_buffer = rhi.buffer_create(device, {size = 256, usage = {.Storage}, name = "dummy"})
 	r.frame_layout = frame_layout_of(&r.shader_assets)
 	r.dummy_texture = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "dummy"})
@@ -787,18 +803,41 @@ renderer_set_thumbnails :: proc(r: ^Renderer, pixels: []u8, width, height: int, 
 	return true
 }
 
+@(private)
+material_sampler_create :: proc(device: ^rhi.Device, settings: Settings) -> rhi.Sampler {
+	return rhi.sampler_create(device, {filter = .Linear, mip_filter = .Linear, address = .Repeat, anisotropy = f32(clamp(settings.anisotropy, 1, 16)), name = "material"})
+}
+
+@(private)
+settings_valid :: proc "contextless" (s: Settings) -> bool {
+	return s.wind_distance >= 0 && s.geometry_detail >= 0 && s.object_size >= 0 && s.sun_distance >= 0 && s.light_pixels >= 0 && s.anisotropy >= 1 && s.anisotropy <= 16 &&
+		s.sun_side <= 4096 && s.light_atlas <= 8192 && s.sky_side <= 512 && s.ambient_slices <= 4 && s.reflections <= 64
+}
+
 // Changes settings between frames. Returns false (and keeps the old settings)
 // when the request is invalid. A change starts again only what was made with
 // the fields that changed: histories and targets that do not depend on them
 // stay.
 renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
-	if !(settings.wind_distance >= 0) || !(settings.geometry_detail >= 0) || !(settings.object_size >= 0) {return false}
+	if !settings_valid(settings) {return false}
 	old := r.settings
 	r.settings = settings
 	if old.texture_max_size != settings.texture_max_size || old.texture_pool_megabytes != settings.texture_pool_megabytes {r.textures.residency.retarget = true}
-	if old.resolution == settings.resolution {return true}
-	// Targets a frame in flight may still read. The views of several are made again at their next frame, at the scale it gives them.
+	sampled, sized := old.anisotropy == settings.anisotropy, old.resolution == settings.resolution && old.ambient_full == settings.ambient_full
+	if sampled && sized && old.light_atlas <= settings.light_atlas {return true}
+	// What a frame in flight may still read.
 	rhi.device_wait_idle(r.device)
+	if !sampled {
+		made := material_sampler_create(r.device, settings)
+		if made == 0 {r.settings.anisotropy = old.anisotropy} else {
+			rhi.sampler_destroy(r.device, r.material_sampler)
+			r.material_sampler = made
+		}
+	}
+	local_lights_trim(r)
+	if sized {return true}
+	// The views of several are made again at their next frame, at the scale it gives them.
+	if old.ambient_full != settings.ambient_full {for &view in r.views {destroy_targets(r, &view.targets)}}
 	destroy_targets(r, &r.main.targets)
 	return create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), true)
 }

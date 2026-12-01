@@ -584,7 +584,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 		indirect = s.indirect,
 		exposure = view_exposure(p),
 		// Rendering below the output resolution samples the mips the output would use.
-		texturing = {clamp(math.log2(f32(t.width) / f32(t.output_width)), -2, 0), 0, 0, 0},
+		texturing = {clamp(math.log2(f32(t.width) / f32(t.output_width)), -2, 0), f32(r.settings.anisotropy), 0, 0},
 	}
 	frame_view_constants(&f, camera, view, shift * proj, proj, forward, f32(t.height))
 	if viewmodel_shown(p) {f.own |= abi.FRAME_OWN_VIEWMODEL}

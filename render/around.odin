@@ -66,6 +66,11 @@ around_place :: proc(p: ^Pass, light: ^Gpu_Light_Frame) {
 	r := p.r
 	a := &r.scene.lighting.around
 	params := &r.scene.maps.params
+	q := &r.settings
+	if !q.bounce && q.reflections == 0 {
+		a.drawn, a.eyes = false, {}
+		return
+	}
 	a.drawn = p.draw && (p.first || p.texture && r.scene.lighting.around.atlas == 0) && around_ready(r, p.cmd, a)
 	if a.drawn {
 		eye := p.camera.position
@@ -102,7 +107,7 @@ around_view :: proc(p: ^Pass, face: u32) -> bool {
 	f.frustum = frustum_from_eye(view_proj, eye)
 	f.resolution, f.inv_resolution = abi.AROUND_SIDE, 1.0 / abi.AROUND_SIDE
 	f.jitter = {}
-	f.texturing = {}
+	f.texturing.x = 0
 	f.flags &~= FRAME_FLAG_NESTED
 	frame_view_constants(f, p.camera, view, proj, proj, along, abi.AROUND_SIDE)
 	f.prev_depth_plane, f.prev_eye = f.depth_plane, {eye.x, eye.y, eye.z, 0}

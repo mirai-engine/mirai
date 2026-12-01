@@ -12,7 +12,7 @@ import "mirai:rhi"
 @(private)
 subsurface_begin :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
-	if !r.scene.scatters && !r.scene.scatters_own {return false}
+	if !r.settings.subsurface || !r.scene.scatters && !r.scene.scatters_own {return false}
 	for &texture, i in t.subsurface {
 		if !target(r, nil, &texture, t.width, t.height, .RGBA16_Float, {.Sampled, .Storage, .Color_Target}, "subsurface spread" if i == 1 else "subsurface light", shared = true) {return false}
 	}

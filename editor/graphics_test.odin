@@ -13,23 +13,27 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),12) {return}
-    Case :: struct {label:string, change:proc(g:^erender.Graphics_Settings), choice:string, rate:bool}
+    if !testing.expect_value(t,len(rows),26) {return}
+    Case :: struct {label:string, change:proc(g:^erender.Graphics_Settings), choice:string, section:string}
     cases:=[?]Case{
-        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=0},"Native",false},
-        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=1440},"1440",false},
-        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=600},"",false},
-        {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='o',1='f',2='f'}},"Off",false},
-        {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='x'}},"TAA",false},
-        {"Geometry detail",proc(g:^erender.Graphics_Settings) {g.geometry_detail=0.5},"0.5",false},
-        {"Geometry detail",proc(g:^erender.Graphics_Settings) {g.geometry_detail=2.5},"",false},
-        {"Small objects",proc(g:^erender.Graphics_Settings) {g.object_size=4},"4",false},
-        {"Scattered detail density",proc(g:^erender.Graphics_Settings) {g.scatter_density=0.4},"0.4",false},
-        {"Textures",proc(g:^erender.Graphics_Settings) {g.textures=.Ultra},"8K",false},
-        {"Wind",proc(g:^erender.Graphics_Settings) {g.wind_distance=0},"Off",false},
-        {"Frame limit",proc(g:^erender.Graphics_Settings) {g.frame_limit=0},"Off",true},
-        {"Frame generation",proc(g:^erender.Graphics_Settings) {g.frame_generation=false},"Off",true},
-        {"Show FPS",proc(g:^erender.Graphics_Settings) {g.show_fps=true},"On",true},
+        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=0},"Native","Resolution"},
+        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=1440},"1440","Resolution"},
+        {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=600},"","Resolution"},
+        {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='o',1='f',2='f'}},"Off","Resolution"},
+        {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='x'}},"TAA","Resolution"},
+        {"Geometry detail",proc(g:^erender.Graphics_Settings) {g.geometry_detail=0.5},"0.5","Detail"},
+        {"Geometry detail",proc(g:^erender.Graphics_Settings) {g.geometry_detail=2.5},"","Detail"},
+        {"Small objects",proc(g:^erender.Graphics_Settings) {g.object_size=4},"4","Detail"},
+        {"Scattered detail density",proc(g:^erender.Graphics_Settings) {g.scatter_density=0.4},"0.4","Detail"},
+        {"Textures",proc(g:^erender.Graphics_Settings) {g.textures=.Ultra},"8K","Detail"},
+        {"Wind",proc(g:^erender.Graphics_Settings) {g.wind_distance=0},"Off","Detail"},
+        {"Sun shadow distance",proc(g:^erender.Graphics_Settings) {g.sun_shadow_distance=512},"512","Shadows"},
+        {"Shadows of lights",proc(g:^erender.Graphics_Settings) {g.light_shadows=.Off},"Off","Shadows"},
+        {"Ambient occlusion",proc(g:^erender.Graphics_Settings) {g.ambient=.High},"High","Ambient and reflections"},
+        {"Skin",proc(g:^erender.Graphics_Settings) {g.subsurface=false},"Off","Effects"},
+        {"Frame limit",proc(g:^erender.Graphics_Settings) {g.frame_limit=0},"Off","Frames"},
+        {"Frame generation",proc(g:^erender.Graphics_Settings) {g.frame_generation=false},"Off","Frames"},
+        {"Show FPS",proc(g:^erender.Graphics_Settings) {g.show_fps=true},"On","Frames"},
     }
     for c in cases {
         g:=erender.GRAPHICS_SETTINGS_DEFAULT
@@ -40,7 +44,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
             found=true
             choice:=graphics_row_choice(&row,&g)
             testing.expectf(t,(choice>=0?row.choices[choice]:"")==c.choice,"%s: %d of %v",c.label,choice,row.choices)
-            testing.expectf(t,row.rate==c.rate,"%s goes to the card of the frame rate: %v",c.label,row.rate)
+            testing.expectf(t,row.section==c.section,"%s goes to the card %q, not to %q",c.label,row.section,c.section)
         }
         testing.expectf(t,found,"a row %s",c.label)
     }

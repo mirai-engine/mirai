@@ -22,6 +22,7 @@ Gpu_Light_Frame :: struct {
 	around_eyes: [3]Vec4,
 	around:      [4]u32,
 	tint_right, tint_above, tint_reach: Vec4,
+	quality:     [4]u32, // x abi.QUALITY_*, y steps of a reflected ray, z slices of the ambient occlusion, w levels of the sun
 }
 
 // The rows of the light of the sun and the Sky at the eye, and of what surrounds it (sky_light_rows of light.slang).
@@ -50,9 +51,10 @@ light_destroy :: proc(r: ^Renderer) {
 @(private)
 light_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	half := [2]u32{groups(t.width, 2), groups(t.height, 2)}
+	around := ambient_size(r, t)
 	ok := true
-	for &a, i in t.ambient {ok &&= target(r, nil, &a, half.x, half.y, .RGBA16_Float, {.Sampled, .Storage}, "ambient" if i == 0 else "ambient samples", shared = true)}
-	ok &&= target(r, nil, &t.ambient_depth, half.x, half.y, .R32_Float, {.Sampled, .Storage}, "ambient depth", shared = true)
+	for &a, i in t.ambient {ok &&= target(r, nil, &a, around.x, around.y, .RGBA16_Float, {.Sampled, .Storage}, "ambient" if i == 0 else "ambient samples", shared = true)}
+	ok &&= target(r, nil, &t.ambient_depth, around.x, around.y, .R32_Float, {.Sampled, .Storage}, "ambient depth", shared = true)
 	if t.scene_before == 0 {
 		t.scene_before = rhi.texture_create(r.device, {width = t.width, height = t.height, format = .RGBA16_Float, usage = {.Sampled, .Storage}, name = "scene before"})
 		t.scene_before_depth = rhi.texture_create(r.device, {width = half.x, height = half.y, format = .R16_Float, usage = {.Sampled, .Storage}, name = "scene before depth"})
@@ -61,6 +63,22 @@ light_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	ok &&= t.scene_before != 0 && t.scene_before_depth != 0
 	if !ok {set_error(r, "targets of the light: %s", rhi.device_error(r.device))}
 	return ok
+}
+
+// What the light around each pixel is drawn at.
+@(private = "file")
+ambient_size :: proc(r: ^Renderer, t: ^Targets) -> [2]u32 {return {t.width, t.height} if r.settings.ambient_full else {groups(t.width, 2), groups(t.height, 2)}}
+
+// What the settings draw of the light of a view (light.slang, light_draws).
+@(private = "file")
+light_quality :: proc(r: ^Renderer) -> [4]u32 {
+	q := &r.settings
+	bits := abi.QUALITY_SOFT if q.sun_soft else 0
+	bits |= abi.QUALITY_CONTACT if q.contact_shadows else 0
+	bits |= abi.QUALITY_BOUNCE if q.bounce else 0
+	bits |= abi.QUALITY_AROUND if q.reflections > 0 else 0
+	bits |= abi.QUALITY_REFRACT if q.refraction else 0
+	return {u32(bits), q.reflections if q.reflections > 1 else 0, q.ambient_slices, sun_levels(q.sun_distance)}
 }
 
 // Whether a view is lit: one that shows a mode of inspection is not.
@@ -84,12 +102,13 @@ light_record :: proc(p: ^Pass) -> bool {
 	shines := sun.w > 0.5 && luminance_of(color) > 0
 	toward := linalg.normalize(sun.xyz) if shines else Vec3{0, 1, 0}
 	light.sun = {toward.x, toward.y, toward.z, math.tan(max(r.settings.sun_radius, SUN_RADIUS))}
-	casts := shines && sun.w < SUN_UNSHADOWED && p.draw
+	light.quality = light_quality(r)
+	casts := shines && sun.w < SUN_UNSHADOWED && p.draw && r.settings.sun_side > 0
 	faces := maps_place(p, &light, casts)
 	around_place(p, &light)
 	if !upload_transient(r, cmd, faces[:], s.maps.faces) {return false}
 	if !p.draw {light.sky_reach.w = 0}
-	if casts {pass_tint(p, &light, toward)}
+	if casts && r.settings.colored_shadows {pass_tint(p, &light, toward)}
 	l.constants = rhi.frame_alloc(r.device, size_of(Gpu_Light_Frame), 256)
 	if l.constants.ptr == nil {set_error(r, "light constants: %s", rhi.device_error(r.device)); return false}
 	(cast(^Gpu_Light_Frame)l.constants.ptr)^ = light
@@ -112,8 +131,8 @@ light_record :: proc(p: ^Pass) -> bool {
 	light_bind(p)
 	around_light(p)
 	rhi.cmd_timestamp(cmd, "ambient")
-	Params :: struct {size, pad0: [2]u32}
-	params := Params{size = {groups(t.width, 2), groups(t.height, 2)}}
+	Params :: struct {size: [2]u32, full, pad: u32}
+	params := Params{size = ambient_size(r, t), full = 1 if r.settings.ambient_full else 0}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Ambient])
 	set_params(cmd, &params)
 	light_bind(p)

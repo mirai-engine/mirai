@@ -101,7 +101,7 @@ Stage_Output main(Raster_Input input, float4 pixel : SV_Position, bool front_fac
         float3 env = sky_reflected(r, f.values.roughness);
         if (!sheet) {
             float4 hit = reflect_image(world, r, frame.view_proj, frame.camera_position.xyz, frame.depth_plane);
-            float4 met = around_met(world, r, f.values.roughness);
+            float4 met = light_draws(QUALITY_AROUND) ? around_met(world, r, f.values.roughness) : float4(0.0);
             env = lerp(env * (1.0 - met.a) + met.rgb, hit.rgb, hit.a);
         }
         reflected = env * specular_albedo(s);
@@ -134,10 +134,12 @@ Stage_Output main(Raster_Input input, float4 pixel : SV_Position, bool front_fac
         float4 clip = view_clip(left);
         bent = clip.xy / max(clip.w, 1e-4) * float2(0.5, -0.5) + 0.5;
     }
+    bool bends = light_draws(QUALITY_REFRACT);
+    if (!bends) bent = uv;
     float4 through = behind_at(int2(saturate(bent) * float2(size - 1u)));
     if (through.a > 0.0 && through.a < own) through = behind;
     // Of rough glass, spread over the lobe it lets through.
-    float spread = m.transmission > 0.0 ? min(f.values.roughness * f.values.roughness * saturate(deep / max(own, 1e-3)), BLUR_MOST) : 0.0;
+    float spread = bends && m.transmission > 0.0 ? min(f.values.roughness * f.values.roughness * saturate(deep / max(own, 1e-3)), BLUR_MOST) : 0.0;
     if (spread * float(size.y) > 1.0) {
         float4 sum = float4(through.rgb, 1.0);
         for (uint i = 1u; i < BLUR_TAPS; i++) {

@@ -26,6 +26,7 @@ struct Light_Frame {
     float4 tint_right;             // the axes of the map of what glass lets through of the sun, w where its middle is along each
     float4 tint_above;
     float4 tint_reach;             // x the metres from its middle to its sides, 0 where none is drawn
+    uint4 quality;                 // x QUALITY_* bits, y the steps of a reflected ray over the image, 0 none, z the slices of the ambient occlusion, w the levels of the sun
 };
 [[vk::binding(SLOT_LIGHT, 0)]] ConstantBuffer<Light_Frame> light : register(MIRAI_REGISTER(b, SLOT_LIGHT), space0);
 [[vk::binding(SLOT_SKY_LIGHT, 0)]] StructuredBuffer<float4> sky_light_rows : register(MIRAI_REGISTER(t, SLOT_SKY_LIGHT), space0);
@@ -39,6 +40,7 @@ struct Light_Frame {
 static const uint SKY_LIGHT_HARMONICS = 2u;
 static const uint SKY_LIGHT_AROUND = 11u;
 static const uint SKY_LIGHT_GROUND = 15u;
+bool light_draws(uint bit) { return (light.quality.x & bit) != 0u; }
 float3 sun_at_eye() { return sky_light_rows[0].rgb; }
 float3 sky_open_air() { return sky_light_rows[1].rgb; }
 // What the Sky gives a surface with that normal, as the white Lambert surface it lights.
@@ -50,6 +52,7 @@ float3 sky_gives(float3 n) {
 }
 // The mean light of the surfaces that surround the eye, about a direction: that of what hides the sky of a place.
 float3 around_gives(float3 n) {
+    if (!light_draws(QUALITY_BOUNCE)) return float3(0.0);
     float4 lean = float4(1.0, n);
     uint r = SKY_LIGHT_AROUND;
     return max(float3(dot(sky_light_rows[r], lean), dot(sky_light_rows[r + 1u], lean), dot(sky_light_rows[r + 2u], lean)), float3(0.0)) / max(dot(sky_light_rows[r + 3u], lean), 0.05);
@@ -60,6 +63,7 @@ float3 around_gives(float3 n) {
 // sky that reaches the place (open) stands for how open the ground about it is,
 // and what of the sun does (reaches) for half of that of the ground.
 float3 ground_gives(float3 n, float open, float reaches) {
+    if (!light_draws(QUALITY_BOUNCE)) return float3(0.0);
     float3 sun = frame.sun_direction.w > 0.5 ? sun_at_eye() * (saturate(light.sun.y) * (0.5 + 0.5 * reaches) * frame.sun_shares.x) : float3(0.0);
     return sky_light_rows[SKY_LIGHT_GROUND].rgb * (sun + sky_gives(float3(0.0, 1.0, 0.0))) * (open * (0.5 - 0.5 * n.y));
 }
@@ -129,8 +133,10 @@ float sun_in(uint k, float3 world, float3 face, bool soft, float share, out floa
     held = share * saturate((min(min(uv.x, uv.y), min(1.0 - uv.x, 1.0 - uv.y)) - SUN_MARGIN) / SUN_BAND);
     if (held <= 0.0) return 1.0;
     float z = 0.5 + (dot(p, light.sun_toward.xyz) - light.sun_levels[k].z) / (2.0 * light.sun_toward.w);
-    if (soft) return sun_soft(k, uv * side, z);
-    return dot(float4(sun_gather(k, uv * side) <= z), float4(0.25));
+    if (soft && light_draws(QUALITY_SOFT)) return sun_soft(k, uv * side, z);
+    float4 lit = float4(sun_gather(k, uv * side) <= z);
+    float2 f = frac(uv * side - 0.5);
+    return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
 }
 
 // What of the sun the maps let reach a place whose pixel spans `width` metres,
@@ -141,11 +147,11 @@ float sun_in(uint k, float3 world, float3 face, bool soft, float share, out floa
 float sun_reaches(float3 world, float3 face, float width, bool soft) {
     if (light.sun_right.w <= 0.0) return 1.0;
     float level = max(log2(max(width, 1e-6) / light.sun_right.w), 0.0);
-    if (level >= float(SUN_LEVELS)) return 1.0;
+    if (level >= float(light.quality.w)) return 1.0;
     uint k = uint(level);
     float share = 1.0 - (level - float(k));
     float result = 0.0, rest = 1.0;
-    for (; k < SUN_LEVELS && rest > 0.0; k++) {
+    for (; k < light.quality.w && rest > 0.0; k++) {
         float held;
         float s = sun_in(k, world, face, soft, share, held);
         result += rest * held * s;

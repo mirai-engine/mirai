@@ -67,8 +67,6 @@ TEXTURE_FEEDBACK_FIRST :: 1
 TEXTURE_FEEDBACK_LOW   :: -32
 TEXTURE_FEEDBACK_STEPS :: 16
 TEXTURE_FEEDBACK_CODES :: 64 * TEXTURE_FEEDBACK_STEPS
-// Of the material sampler: the samples anisotropic filtering spreads along the longer axis of a footprint.
-MATERIAL_ANISOTROPY    :: 8
 
 // The texture table: its first entries hold the tables of the renderer.
 TEXTURE_RESERVED          :: 4
@@ -235,6 +233,12 @@ MAP_ARGUMENTS           :: (MAP_TARGETS + MAP_TARGET_AROUND) * CLASSES // words 
 PART_FACE_BITS          :: 12      // of the last word of a large pick: its face; above, its parts by PARTS_LARGE
 // What surrounds the eye (render/around.odin): texels a side of a face of its
 // cube, and the levels of each, each half the one before.
+// What a machine draws of the light of a view (Light_Frame.quality.x of light.slang).
+QUALITY_SOFT            :: 1  // shadows of the sun with a penumbra
+QUALITY_CONTACT         :: 2  // and those of the image
+QUALITY_BOUNCE          :: 4  // light comes back from what surrounds the eye and from the ground
+QUALITY_AROUND          :: 8  // reflections show what surrounds the eye
+QUALITY_REFRACT         :: 16 // glass bends and spreads what shows through it
 AROUND_SIDE             :: 128
 AROUND_LEVELS           :: 5
 

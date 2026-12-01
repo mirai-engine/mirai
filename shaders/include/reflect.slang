@@ -4,7 +4,7 @@
 // ray is marched over across the image of its camera: where it goes behind what
 // the image shows, between two of its steps, the place is refined, and it sees
 // that pixel of the copy if it is behind it there by no more than a thickness
-// that grows with the depth.
+// that grows with the depth. After light.slang, whose quality says in how many steps.
 #ifndef MIRAI_REFLECT_SLANG
 #define MIRAI_REFLECT_SLANG
 #include "scene.slang"
@@ -12,7 +12,6 @@
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> scene_copy : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float> scene_copy_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
-static const uint REFLECT_STEPS = 16u;
 static const uint REFLECT_REFINE = 5u;
 static const float REFLECT_REACH = 120.0; // metres a ray goes at most
 static const float REFLECT_ROUGH = 0.2;   // the roughness past which a surface reflects what surrounds it alone
@@ -25,7 +24,8 @@ float4 reflect_image(float3 world, float3 d, float4x4 view_proj, float3 eye, flo
     uint2 size, half_size;
     scene_copy.GetDimensions(size.x, size.y);
     scene_copy_depth.GetDimensions(half_size.x, half_size.y);
-    if (size.x < 2u || half_size.x < 2u) return float4(0.0);
+    uint steps = light.quality.y;
+    if (steps == 0u || size.x < 2u || half_size.x < 2u) return float4(0.0);
     float near = 0.25;
     float depth0 = dot(depth_plane.xyz, world) + depth_plane.w;
     if (depth0 <= near) return float4(0.0);
@@ -39,8 +39,8 @@ float4 reflect_image(float3 world, float3 d, float4x4 view_proj, float3 eye, flo
     float k0 = 1.0 / depth0, k1 = 1.0 / max(depth1, near);
     float before = 0.0;
     bool front = true; // it was before what the image shows at its last step
-    for (uint i = 1u; i <= REFLECT_STEPS; i++) {
-        float t = (float(i) - 0.5) / float(REFLECT_STEPS);
+    for (uint i = 1u; i <= steps; i++) {
+        float t = (float(i) - 0.5) / float(steps);
         float2 s = lerp(s0, s1, t);
         if (any(s < 0.0) || any(s >= 1.0)) break;
         float ray = 1.0 / lerp(k0, k1, t);

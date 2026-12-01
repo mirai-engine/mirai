@@ -134,9 +134,9 @@ Gpu_Params :: struct {
 }
 #assert(size_of(Gpu_Params)==48+size_of(volume.Gpu_Outlines))
 
-// The cells of a view: columns and rows over it and slices along it, and metres
+// The cells of a view, by how much of the fog the machine draws: columns and rows over it and slices along it; and metres
 // along it where they begin and end; past it what is seen takes all the fog to there.
-CELLS :: [3]u32{128,72,48}
+CELLS :: #partial [render.Graphics_Level][3]u32{.Low={96,54,32},.Medium={128,72,48},.High={160,90,64},.Ultra={240,135,96}}
 REACH :: [2]f32{0.5,1200}
 
 // The fog of the frame, for what draws it.
@@ -147,6 +147,7 @@ Fog_Gpu :: struct {
     drift:[CAPACITY][3]f32, // of the wisps of each variable volume, m/s
     count:int,
     time:f64,   // seconds of the world the frame shows
+    cells:[3]u32,
     dry:bool,   // some volume of the frame is a dry box
     shade:bool, // some volume of the frame takes the light of the sun
     outlines:volume.Gpu_Outlines,
@@ -164,12 +165,14 @@ medium_add :: proc(media:^Fog_Media,medium:Medium) {core.push(&media.queue,mediu
 @(step="render",loops="game editor",after="render_sync")
 fog_render :: proc(
     state:^Fog_Gpu,volumes:^core.Table(Fog_Volume,.Read),places:^core.Table(volume.Volume,.Read),media:^Fog_Media,worlds:^core.Table(core.World_Transform,.Read),
-    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),app:^host.App,problems:^core.Problems,
+    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),app:^host.App,problems:^core.Problems,graphics:render.Graphics_Settings,
 ) {
     zones:=volume.Where{places,worlds,parents,sections,splines}
     state.count,state.dry,state.shade,state.outlines.count=0,false,false,{}
     added:=core.take(&media.queue)
-    if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {return}
+    cells:=CELLS
+    state.cells=cells[graphics.fog]
+    if app.renderer==nil || graphics.fog==.Off || core.count(volumes)==0 && len(added)==0 {return}
     // The media keep their room: the lowest priorities of the world are left out first.
     rows:[CAPACITY]i32
     for row in rows[:volume.ordered(zones,volumes,rows[:CAPACITY-min(len(added),CAPACITY)])] {
@@ -255,7 +258,7 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
 @(private)
 fog_record :: proc(pass:^render.Pass,user:rawptr) {
     state:=cast(^Fog_Gpu)user
-    cells:=CELLS
+    cells:=state.cells
     params:=Gpu_Params{cells={cells.x,cells.y,cells.z,u32(state.count)},reach={REACH.x,REACH.y,0,0},dry=state.dry?1:0,shade=state.shade?1:0,side=u32(pass.glass),outlines=state.outlines}
     light:=render.Pass_Texture_Desc{name="fog light",format=.RGBA16_Float,width=cells.x,height=cells.y,depth=cells.z}
     sum:=render.Pass_Texture_Desc{name="fog sum",format=.RGBA16_Float,width=cells.x,height=cells.y,depth=cells.z}
