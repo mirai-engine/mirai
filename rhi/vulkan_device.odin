@@ -18,7 +18,6 @@ Vk_Buffer :: struct {
 	memory:   Vk_Memory,
 	size:     u64,
 	mapped:   rawptr,
-	address:  u64,
 	usage:    Buffer_Usage,
 	kind:     Memory,
 	hazard:   Vk_Hazard,
@@ -89,27 +88,6 @@ Vk_Pipeline :: struct {
 	module_keys: [2]u64,
 }
 
-Vk_Accel :: struct {
-	handle:        vk.AccelerationStructureKHR,
-	buffer:        Buffer, // the block of the arena it lives in
-	block:         i32,    // that block + 1
-	offset, size:  u64,    // its range of the block
-	address:       u64,
-	top_level:     bool,
-	blas:          Blas_Desc,
-	max_instances: u32,
-	scratch_size:  u64,
-	built:         bool, // a build was recorded; tracing an unbuilt structure is undefined
-	// TLAS: the native instances its builds translate, kept and grown to the count asked.
-	native:        Buffer,
-	native_room:   u32,
-	// BLAS of Blas_Desc.compact: the slot + 1 its compacted size waits in, and the frame that wrote it.
-	compact_slot:      i32,
-	compact_frame:     u64,
-	compact_immediate: bool,
-	name:              Resource_Name,
-}
-
 // Raw objects whose destruction waits until the frame slot that may still use
 // them has completed on the GPU.
 Vk_Deferred :: struct {
@@ -123,11 +101,6 @@ Vk_Deferred :: struct {
 	layout:     vk.PipelineLayout,
 	set_layout: vk.DescriptorSetLayout,
 	descriptor_pool: vk.DescriptorPool, // of copies of the texture table it outgrew
-	accel:      vk.AccelerationStructureKHR,
-	// The range of the arena the structure took: block + 1, 0 for none.
-	arena_block:  i32,
-	arena_offset: u64,
-	arena_size:   u64,
 }
 
 Vk_Frame :: struct {
@@ -222,18 +195,11 @@ Device :: struct {
 	debug_utils:       bool,
 	surface_ext:       bool,
 	swapchain_ext:     bool,
-	scratch_alignment: u64,
 	memory:            Vk_Memory_Pools,  // where buffers and textures live
 	staging:           [VK_IMMEDIATE_SLOTS]Buffer, // what the uploads of each slot copy from (vk_staging_take), kept for its next ones
 	staging_once:      [VK_IMMEDIATE_SLOTS]Buffer, // of an upload larger than VK_STAGING_KEPT_BYTES: released once it ended
 	fresh:             [dynamic]Buffer,  // of GPU memory, made between lists: the next list zeroes them (vk_zero_new)
 	immediate_open:    bool,             // between immediate_begin and immediate_end
-	accel_arena:       Arena,            // where acceleration structures live
-	accel_blocks:      [dynamic]Buffer,  // the buffer of each block of the arena
-	accel_empty:       [dynamic]int,     // blocks a deletion left empty, which go at the next creation
-	compact_pool:      vk.QueryPool,     // the compacted sizes of BLASes (accel_compact.odin)
-	compact_free:      [dynamic]u32,     // its free slots
-	tlas_translator:   Pipeline, // tlas_translator_set
 	timeline:          vk.Semaphore,
 	timeline_value:    u64,
 	frames:            [MAX_FRAMES_IN_FLIGHT]Vk_Frame,
@@ -246,7 +212,6 @@ Device :: struct {
 	textures:          Pool(Vk_Texture),
 	samplers:          Pool(vk.Sampler),
 	pipelines:         Pool(Vk_Pipeline),
-	accels:            Pool(Vk_Accel),
 	heaps:             Pool(Vk_Heap),
 	immediate_pool:    vk.CommandPool,
 	immediate_cmds:    [VK_IMMEDIATE_SLOTS]vk.CommandBuffer,
@@ -255,8 +220,6 @@ Device :: struct {
 	immediate_at:      int,                      // the slot of the next transaction
 	immediate:         Command_List,
 	unframed:          [dynamic]Vk_Deferred,     // deleted between frames after an upload: they wait for the next frame (vk_defer)
-	scratch:           Buffer,
-	scratch_size:      u64,
 	anisotropy:        bool, // samplerAnisotropy is enabled
 	cube_arrays:       bool, // imageCubeArray is enabled
 	table_layout:      vk.DescriptorSetLayout,
@@ -433,7 +396,6 @@ vk_create_pools :: proc(d: ^Device) -> bool {
 	ok &&= pool_init(&d.textures, c.textures, d.allocator)
 	ok &&= pool_init(&d.samplers, c.samplers, d.allocator)
 	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
-	ok &&= pool_init(&d.accels, c.accels, d.allocator)
 	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
 		err: runtime.Allocator_Error
@@ -794,13 +756,9 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	d.ivk.EnumerateDeviceExtensionProperties(d.physical, nil, &ext_count, raw_data(exts))
 
 	// Query everything we may enable.
-	as_features := vk.PhysicalDeviceAccelerationStructureFeaturesKHR{sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR}
-	rq_features := vk.PhysicalDeviceRayQueryFeaturesKHR{sType = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, pNext = &as_features}
 	v13 := vk.PhysicalDeviceVulkan13Features{sType = .PHYSICAL_DEVICE_VULKAN_1_3_FEATURES}
 	v12 := vk.PhysicalDeviceVulkan12Features{sType = .PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, pNext = &v13}
 	v11 := vk.PhysicalDeviceVulkan11Features{sType = .PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, pNext = &v12}
-	rt_exts_present := has_extension(exts, "VK_KHR_acceleration_structure") && has_extension(exts, "VK_KHR_ray_query") && has_extension(exts, "VK_KHR_deferred_host_operations")
-	if rt_exts_present {v13.pNext = &rq_features}
 	supported := vk.PhysicalDeviceFeatures2{sType = .PHYSICAL_DEVICE_FEATURES_2, pNext = &v11}
 	// A loss then comes with what the driver says of its fault.
 	fault := vk.PhysicalDeviceFaultFeaturesEXT{sType = .PHYSICAL_DEVICE_FAULT_FEATURES_EXT, pNext = &v11}
@@ -817,7 +775,7 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		set_error(d, "device lacks the geometry shader feature, which gives a fragment stage the primitive of its draw")
 		return false
 	}
-	// The texture table is indexed per pixel and per ray hit.
+	// The texture table is indexed per pixel.
 	limits := &d.properties.limits
 	if !v12.scalarBlockLayout {
 		set_error(d, "device lacks scalar block layout required by the shared shader data ABI")
@@ -834,8 +792,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		set_error(d, "device draws to %d color targets at once and the G-buffer needs %d", limits.maxColorAttachments, MAX_COLOR_TARGETS)
 		return false
 	}
-	rt_env := env_flag("MIRAI_RT")
-	ray_query := rt_exts_present && bool(rq_features.rayQuery) && bool(as_features.accelerationStructure) && bool(v12.bufferDeviceAddress) && desc.allow_hardware_ray_tracing && rt_env != "software" && rt_env != "0"
 
 	// Demote to helper: what a fragment stage asks of whether it is a helper of its quad (IsHelperLane).
 	enable_v13 := vk.PhysicalDeviceVulkan13Features{sType = .PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, dynamicRendering = true, synchronization2 = true, maintenance4 = v13.maintenance4, shaderDemoteToHelperInvocation = v13.shaderDemoteToHelperInvocation}
@@ -843,7 +799,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		sType = .PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, pNext = &enable_v13,
 		timelineSemaphore = true,
 		drawIndirectCount = v12.drawIndirectCount,
-		bufferDeviceAddress = b32(ray_query),
 		hostQueryReset = v12.hostQueryReset,
 		samplerFilterMinmax = v12.samplerFilterMinmax,
 		scalarBlockLayout = v12.scalarBlockLayout,
@@ -852,9 +807,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		descriptorBindingVariableDescriptorCount = true,
 	}
 	enable_v11 := vk.PhysicalDeviceVulkan11Features{sType = .PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, pNext = &enable_v12, shaderDrawParameters = v11.shaderDrawParameters}
-	enable_as := vk.PhysicalDeviceAccelerationStructureFeaturesKHR{sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_FEATURES_KHR, accelerationStructure = true}
-	enable_rq := vk.PhysicalDeviceRayQueryFeaturesKHR{sType = .PHYSICAL_DEVICE_RAY_QUERY_FEATURES_KHR, pNext = &enable_as, rayQuery = true}
-	if ray_query {enable_v13.pNext = &enable_rq}
 	core_features := vk.PhysicalDeviceFeatures{
 		multiDrawIndirect = true,
 		drawIndirectFirstInstance = true,
@@ -879,7 +831,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	// Headless devices (tests, offline capture) skip presentation entirely.
 	d.swapchain_ext = d.surface_ext && has_extension(exts, "VK_KHR_swapchain")
 	if d.swapchain_ext {append(&device_exts, "VK_KHR_swapchain")}
-	if ray_query {append(&device_exts, "VK_KHR_acceleration_structure", "VK_KHR_ray_query", "VK_KHR_deferred_host_operations")}
 	d.shared_memory = has_extension(exts, VK_SHARED_EXTENSION)
 	if d.shared_memory {append(&device_exts, VK_SHARED_EXTENSION)}
 	if d.fault_info {append(&device_exts, vk.EXT_DEVICE_FAULT_EXTENSION_NAME)}
@@ -907,7 +858,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	d.anisotropy = bool(supported.features.samplerAnisotropy)
 	d.cube_arrays = bool(supported.features.imageCubeArray)
 	d.info.features.texture_bc = bool(supported.features.textureCompressionBC)
-	d.info.features.ray_query = ray_query
 	d.info.features.clip_distance = bool(supported.features.shaderClipDistance)
 	d.info.features.draw_indirect_count = bool(v12.drawIndirectCount)
 	family_count: u32
@@ -922,12 +872,6 @@ vk_create_logical_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 		d.calibrate = d.dvk.GetCalibratedTimestampsEXT
 	}
 	d.host_clock_rate = vk_host_clock_rate()
-	if ray_query {
-		as_props := vk.PhysicalDeviceAccelerationStructurePropertiesKHR{sType = .PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR}
-		props2 := vk.PhysicalDeviceProperties2{sType = .PHYSICAL_DEVICE_PROPERTIES_2, pNext = &as_props}
-		d.ivk.GetPhysicalDeviceProperties2(d.physical, &props2)
-		d.scratch_alignment = max(u64(as_props.minAccelerationStructureScratchOffsetAlignment), 256)
-	}
 	// A path that does not fit, cut, would name another file: nothing is kept.
 	if len(desc.pipeline_cache_path) <= len(d.store_path) {d.store_path_len = copy(d.store_path[:], desc.pipeline_cache_path)}
 	p := d.properties
@@ -1001,13 +945,6 @@ device_destroy :: proc(d: ^Device) {
 			if f.upload != 0 {buffer_destroy(d, f.upload)}
 			if f.marks.buffer != 0 {buffer_destroy(d, f.marks.buffer)}
 		}
-		if d.scratch != 0 {buffer_destroy(d, d.scratch)}
-		// The blocks of the arena are buffers, released below with the others.
-		arena_destroy(&d.accel_arena)
-		delete(d.accel_blocks)
-		delete(d.accel_empty)
-		if d.compact_pool != 0 {d.dvk.DestroyQueryPool(d.handle, d.compact_pool, nil)}
-		delete(d.compact_free)
 		// Resources the caller did not destroy are released here so shutdown
 		// stays clean under validation.
 		if d.table_pool != 0 {d.dvk.DestroyDescriptorPool(d.handle, d.table_pool, nil)}
@@ -1015,7 +952,6 @@ device_destroy :: proc(d: ^Device) {
 		delete(d.table_taken, d.allocator)
 		table_changes_destroy(&d.table_changes)
 		if d.table_layout != 0 {d.dvk.DestroyDescriptorSetLayout(d.handle, d.table_layout, nil)}
-		for &a, i in d.accels.items {if d.accels.alive[i] && a.handle != 0 {d.dvk.DestroyAccelerationStructureKHR(d.handle, a.handle, nil)}}
 		for &p, i in d.pipelines.items {if d.pipelines.alive[i] {vk_release_pipeline(d, &p)}}
 		modules := base.hash_map_iterator(&d.modules)
 		for _, m in base.hash_map_iterate(&modules) {d.dvk.DestroyShaderModule(d.handle, m.handle, nil)}
@@ -1064,7 +1000,6 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.textures, d.allocator)
 	pool_destroy(&d.samplers, d.allocator)
 	pool_destroy(&d.pipelines, d.allocator)
-	pool_destroy(&d.accels, d.allocator)
 	pool_destroy(&d.heaps, d.allocator)
 	watchdog_stop(d)
 	free(d, d.allocator)
@@ -1112,12 +1047,9 @@ device_validation_messages :: proc(d: ^Device, out: []string) -> int {
 @(private)
 device_own :: proc(d: ^Device) -> (buffers, textures, pipelines: int) {
 	for f in d.frames {buffers += int(f.upload != 0) + int(f.marks.buffer != 0) + f.oversized_count}
-	for block in d.accel_blocks {if block != 0 {buffers += 1}}
-	if d.scratch != 0 {buffers += 1}
 	for staging in d.staging {if staging != 0 {buffers += 1}}
 	for staging in d.staging_once {if staging != 0 {buffers += 1}}
 	if d.table_default != 0 {textures += 1}
-	if d.tlas_translator != 0 {pipelines += 1}
 	return
 }
 
@@ -1139,11 +1071,6 @@ device_timestamps_calibrated :: proc(d: ^Device) -> bool {return d.calibrate != 
 
 @(private)
 vk_release_deferred :: proc(d: ^Device, e: ^Vk_Deferred) {
-	if e.accel != 0 {d.dvk.DestroyAccelerationStructureKHR(d.handle, e.accel, nil)}
-	// The block of an empty range goes later: destroying it here would defer it into the list being released.
-	if e.arena_block > 0 && arena_give(&d.accel_arena, int(e.arena_block - 1), e.arena_offset, e.arena_size) {
-		append(&d.accel_empty, int(e.arena_block - 1))
-	}
 	if e.pipeline != 0 {d.dvk.DestroyPipeline(d.handle, e.pipeline, nil)}
 	if e.layout != 0 {d.dvk.DestroyPipelineLayout(d.handle, e.layout, nil)}
 	if e.set_layout != 0 {d.dvk.DestroyDescriptorSetLayout(d.handle, e.set_layout, nil)}
@@ -1428,7 +1355,7 @@ frame_number :: proc(d: ^Device) -> u64 {return d.frame_number}
 
 // ---------------------------------------------------------------- immediate transactions
 
-// Begins a blocking command list for load-time work (uploads, BLAS builds,
+// Begins a blocking command list for load-time work (uploads,
 // readback). nil, with the error of the device, while a frame is being
 // recorded: immediate_end of it fails.
 immediate_begin :: proc(d: ^Device) -> ^Command_List {

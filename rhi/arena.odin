@@ -5,8 +5,7 @@ import "mirai:std/base"
 
 // Ranges of large blocks of GPU memory, which many resources share instead of
 // taking an object of the driver each: the device memory of buffers and
-// textures on Vulkan (vulkan_memory.odin) and the acceleration structures of
-// both backends (accel_arena.odin). The arena keeps the free ranges of each
+// textures on Vulkan (vulkan_memory.odin). The arena keeps the free ranges of each
 // block; what a block is, and letting an empty one go, is for its owner.
 @(private)
 Arena :: struct {

@@ -6,7 +6,7 @@ import "mirai:std/base"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
 
-Mtl_Encoder_Kind :: enum u8 {None, Render, Compute, Blit, Accel}
+Mtl_Encoder_Kind :: enum u8 {None, Render, Compute, Blit}
 
 Slot_Binding :: struct {
 	set:     bool,
@@ -16,7 +16,6 @@ Slot_Binding :: struct {
 	texture: Texture,
 	mip:     i32,
 	sampler: Sampler,
-	accel:   Accel,
 }
 
 // A command list records into one MTLCommandBuffer. Encoders are opened lazily
@@ -33,7 +32,6 @@ Command_List :: struct {
 	render:           ^MTL.RenderCommandEncoder,
 	compute:          ^MTL.ComputeCommandEncoder,
 	blit:             ^MTL.BlitCommandEncoder,
-	accel:            ^MTL.AccelerationStructureCommandEncoder,
 	in_render_pass:   bool,
 	pass_width:       u32,
 	pass_height:      u32,
@@ -45,7 +43,6 @@ Command_List :: struct {
 	index_buffer:     Buffer,
 	index_short:      bool,
 	index_offset:     u64,
-	scratch_used:     u64, // acceleration structure scratch bytes used by the current encoder
 	// Debug labels form a stack that every encoder mirrors as debug groups:
 	// an encoder pushes the whole stack when it opens and pops it before it
 	// ends, so groups stay balanced whatever the encoder boundaries are.
@@ -62,7 +59,6 @@ mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.render = nil
 	c.compute = nil
 	c.blit = nil
-	c.accel = nil
 	c.in_render_pass = false
 	c.pipeline = 0
 	c.pipeline_applied = false
@@ -71,7 +67,6 @@ mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.table = {}
 	c.index_buffer = 0
 	c.index_offset = 0
-	c.scratch_used = 0
 	c.label_count = 0
 	c.label_overflow = 0
 }
@@ -104,7 +99,6 @@ mtl_end_encoder :: proc(c: ^Command_List) {
 	c.render = nil
 	c.compute = nil
 	c.blit = nil
-	c.accel = nil
 	c.encoder_kind = .None
 	c.pipeline_applied = false
 	c.dirty = ~Mtl_Slots{}
@@ -121,7 +115,6 @@ mtl_opened_encoder :: proc(c: ^Command_List, encoder: ^MTL.CommandEncoder, kind:
 	c.pipeline_applied = false
 	c.dirty = ~Mtl_Slots{}
 	c.table = {}
-	c.scratch_used = 0
 }
 
 // Metal's MTLCounterDontSample.
@@ -179,25 +172,6 @@ mtl_blit_encoder :: proc(c: ^Command_List) -> ^MTL.BlitCommandEncoder {
 	}
 	mtl_opened_encoder(c, cast(^MTL.CommandEncoder)c.blit, .Blit)
 	return c.blit
-}
-
-@(private)
-mtl_accel_encoder :: proc(c: ^Command_List) -> ^MTL.AccelerationStructureCommandEncoder {
-	if c.encoder_kind == .Accel {return c.accel}
-	assert(!c.in_render_pass, "rhi: acceleration structure builds inside a render pass")
-	mtl_end_encoder(c)
-	if buffer, index, sampled := mtl_sample_slot(c); sampled {
-		desc := MTL.AccelerationStructurePassDescriptor_accelerationStructurePassDescriptor()
-		attachment := MTL.AccelerationStructurePassSampleBufferAttachmentDescriptorArray_object(MTL.AccelerationStructurePassDescriptor_sampleBufferAttachments(desc), 0)
-		MTL.AccelerationStructurePassSampleBufferAttachmentDescriptor_setSampleBuffer(attachment, buffer)
-		MTL.AccelerationStructurePassSampleBufferAttachmentDescriptor_setStartOfEncoderSampleIndex(attachment, index)
-		MTL.AccelerationStructurePassSampleBufferAttachmentDescriptor_setEndOfEncoderSampleIndex(attachment, index + 1)
-		c.accel = MTL.CommandBuffer_accelerationStructureCommandEncoderWithDescriptor(c.cmd, desc)
-	} else {
-		c.accel = MTL.CommandBuffer_accelerationStructureCommandEncoder(c.cmd)
-	}
-	mtl_opened_encoder(c, cast(^MTL.CommandEncoder)c.accel, .Accel)
-	return c.accel
 }
 
 // ---------------------------------------------------------------- hazards
@@ -394,11 +368,6 @@ cmd_bind_sampler :: proc(c: ^Command_List, slot: u32, sampler: Sampler) {
 	mtl_slot_set(c, slot, {set = true, sampler = sampler})
 }
 
-cmd_bind_accel :: proc(c: ^Command_List, slot: u32, accel: Accel) {
-	if pool_get(&c.device.accels, base.Handle(accel)) == nil || !binding_slot_valid(slot, .Accel) {set_error(c.device, "invalid acceleration structure binding at slot %d", slot); return}
-	mtl_slot_set(c, slot, {set = true, accel = accel})
-}
-
 @(private)
 mtl_texture_view :: proc(t: ^Mtl_Texture, mip: i32) -> ^MTL.Texture {
 	if mip >= 0 && t.desc.mip_levels > 1 {
@@ -406,20 +375,6 @@ mtl_texture_view :: proc(t: ^Mtl_Texture, mip: i32) -> ^MTL.Texture {
 		return t.mip_views[mip]
 	}
 	return t.handle
-}
-
-// An instance acceleration structure reaches its primitive structures
-// indirectly; Metal requires them to be made resident on the encoder.
-@(private)
-mtl_use_accel :: proc(c: ^Command_List, a: ^Mtl_Accel) {
-	read := MTL.ResourceUsage{.Read}
-	if c.encoder_kind == .Compute {
-		for blas in a.referenced {MTL.ComputeCommandEncoder_useResource(c.compute, cast(^MTL.Resource)blas, read)}
-		if a.instance_buffer != nil {MTL.ComputeCommandEncoder_useResource(c.compute, cast(^MTL.Resource)a.instance_buffer, read)}
-	} else if c.encoder_kind == .Render {
-		for blas in a.referenced {MTL.RenderCommandEncoder_useResource(c.render, cast(^MTL.Resource)blas, read)}
-		if a.instance_buffer != nil {MTL.RenderCommandEncoder_useResource(c.render, cast(^MTL.Resource)a.instance_buffer, read)}
-	}
 }
 
 // Applies the bound pipeline and every dirty slot it uses to the current
@@ -491,17 +446,6 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 				if vertex {MTL.RenderCommandEncoder_setVertexSamplerState(c.render, sampler^, index)}
 				if fragment {MTL.RenderCommandEncoder_setFragmentSamplerState(c.render, sampler^, index)}
 			}
-		case .Accel:
-			a := pool_get(&d.accels, base.Handle(s.accel))
-			if a == nil {set_error(d, "pipeline %s: slot %d acceleration structure was destroyed", p.name, i); return false}
-			if !a.built {set_error(d, "pipeline %s: slot %d acceleration structure was never built successfully", p.name, i); return false}
-			if compute {
-				MTL.ComputeCommandEncoder_setAccelerationStructure(c.compute, a.handle, index)
-			} else {
-				if vertex {MTL.RenderCommandEncoder_setVertexAccelerationStructure(c.render, a.handle, index)}
-				if fragment {MTL.RenderCommandEncoder_setFragmentAccelerationStructure(c.render, a.handle, index)}
-			}
-			mtl_use_accel(c, a)
 		case .Texture_Table:
 		}
 	}

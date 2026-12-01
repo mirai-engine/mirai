@@ -20,7 +20,6 @@ Slot_Binding :: struct {
 	texture: Texture,
 	mip:     i32,
 	sampler: Sampler,
-	accel:   Accel,
 }
 
 @(private)
@@ -120,9 +119,6 @@ vk_access_info :: proc(a: Access, stages: Shader_Stages) -> Access_Info {
 	case .Depth_Read:        return {shader, {.SHADER_READ}}
 	case .Transfer_Read:     return {{.ALL_TRANSFER}, {.TRANSFER_READ}}
 	case .Transfer_Write:    return {{.ALL_TRANSFER}, {.TRANSFER_WRITE}}
-	case .Accel_Build_Input: return {{.ACCELERATION_STRUCTURE_BUILD_KHR}, {.SHADER_READ, .ACCELERATION_STRUCTURE_READ_KHR}}
-	case .Accel_Build_Write: return {{.ACCELERATION_STRUCTURE_BUILD_KHR}, {.ACCELERATION_STRUCTURE_READ_KHR, .ACCELERATION_STRUCTURE_WRITE_KHR}}
-	case .Accel_Read:        return {shader, {.ACCELERATION_STRUCTURE_READ_KHR}}
 	case .Present:           return {{.BOTTOM_OF_PIPE}, {}}
 	case .Host_Read:         return {{.HOST}, {.HOST_READ}}
 	}
@@ -145,7 +141,7 @@ vk_layout_for :: proc(t: ^Vk_Texture, layout: vk.ImageLayout, a: Access) -> vk.I
 }
 
 @(private)
-WRITE_ACCESS :: vk.AccessFlags2{.SHADER_WRITE, .SHADER_STORAGE_WRITE, .COLOR_ATTACHMENT_WRITE, .DEPTH_STENCIL_ATTACHMENT_WRITE, .TRANSFER_WRITE, .HOST_WRITE, .MEMORY_WRITE, .ACCELERATION_STRUCTURE_WRITE_KHR}
+WRITE_ACCESS :: vk.AccessFlags2{.SHADER_WRITE, .SHADER_STORAGE_WRITE, .COLOR_ATTACHMENT_WRITE, .DEPTH_STENCIL_ATTACHMENT_WRITE, .TRANSFER_WRITE, .HOST_WRITE, .MEMORY_WRITE}
 
 // Source scope of a dependency: the stages of the last write (or layout
 // transition), plus those of every read since when the access must wait for
@@ -535,8 +531,6 @@ vk_pass_draw :: proc(c: ^Command_List) -> bool {
 		case .Sampled_Texture:                 vk_pass_use(c, s.texture, 0, .Shader_Read, s.mip, slot.stages)
 		case .Storage_Texture:                 vk_pass_use(c, s.texture, 0, .Shader_Write, s.mip, slot.stages)
 		case .Sampler, .Texture_Table:
-		case .Accel:
-			if a := pool_get(&d.accels, base.Handle(s.accel)); a != nil {vk_pass_use(c, 0, a.buffer, .Accel_Read, stages = slot.stages)}
 		}
 	}
 	return !c.pass_failed
@@ -643,11 +637,6 @@ cmd_bind_sampler :: proc(c: ^Command_List, slot: u32, sampler: Sampler) {
 	vk_slot_set(c, slot, {set = true, sampler = sampler})
 }
 
-cmd_bind_accel :: proc(c: ^Command_List, slot: u32, accel: Accel) {
-	if pool_get(&c.device.accels, base.Handle(accel)) == nil || !binding_slot_valid(slot, .Accel) {set_error(c.device, "invalid acceleration structure binding at slot %d", slot); return}
-	vk_slot_set(c, slot, {set = true, accel = accel})
-}
-
 // A resource a slot of the bound compute pipeline writes: its write barrier
 // already covers reads of the same buffer or texture mip(s) by other slots.
 @(private)
@@ -694,8 +683,6 @@ vk_auto_transitions :: proc(c: ^Command_List) {
 			covered := false
 			for w in written {if w.texture != 0 && w.texture == s.texture && (w.mip < 0 || w.mip == s.mip) {covered = true; break}}
 			if !covered {vk_barrier_texture(c, s.texture, .Shader_Read, s.mip, {.Compute})}
-		case .Accel:
-			if a := pool_get(&d.accels, base.Handle(s.accel)); a != nil {vk_barrier_buffer(c, a.buffer, .Accel_Read, {.Compute})}
 		}
 	}
 }
@@ -717,8 +704,6 @@ vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) ->
 	writes: [MAX_BINDING_SLOTS]vk.WriteDescriptorSet
 	buffers: [MAX_BINDING_SLOTS]vk.DescriptorBufferInfo
 	images: [MAX_BINDING_SLOTS]vk.DescriptorImageInfo
-	accels: [MAX_BINDING_SLOTS]vk.WriteDescriptorSetAccelerationStructureKHR
-	accel_handles: [MAX_BINDING_SLOTS]vk.AccelerationStructureKHR
 	count: u32
 	for i in p.used_slots[:p.used_count] {
 		slot := p.slots[i]
@@ -757,13 +742,6 @@ vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) ->
 			if sampler == nil {set_error(d, "pipeline %s: slot %d sampler was destroyed", vk_pipeline_name(p), i); return false}
 			images[i] = {sampler = sampler^}
 			w.pImageInfo = &images[i]
-		case .Accel:
-			a := pool_get(&d.accels, base.Handle(s.accel))
-			if a == nil {set_error(d, "pipeline %s: slot %d acceleration structure was destroyed", vk_pipeline_name(p), i); return false}
-			if !a.built {set_error(d, "pipeline %s: slot %d acceleration structure was never built successfully", vk_pipeline_name(p), i); return false}
-			accel_handles[i] = a.handle
-			accels[i] = {sType = .WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR, accelerationStructureCount = 1, pAccelerationStructures = &accel_handles[i]}
-			w.pNext = &accels[i]
 		case .Texture_Table:
 		}
 		writes[count] = w

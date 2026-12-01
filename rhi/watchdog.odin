@@ -23,7 +23,7 @@ import "core:time"
 // algorithm is one; each backend gives watchdog_gpu_wait and watchdog_stopped
 // and calls watchdog_sent after each submission.
 
-// Off unless set: first frames that build acceleration structures and slow
+// Off unless set: first frames that load and slow
 // devices wait for the GPU long and validly.
 WATCHDOG_VARIABLE :: "MIRAI_GPU_WATCHDOG_MS"
 // The limit the tools set for a program no person watches, ms: under the time

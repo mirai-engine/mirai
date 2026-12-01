@@ -15,7 +15,7 @@ import "mirai:rhi/shared_device"
 
 @(private = "file")
 test_device :: proc(t: ^testing.T) -> ^rhi.Device {
-	return shared_device.create_or_skip(t, {on_message = rhi.message_print, app_name = "mirai rhi tests", validation = true, allow_hardware_ray_tracing = true, upload_bytes_per_frame = 1 << 20})
+	return shared_device.create_or_skip(t, {on_message = rhi.message_print, app_name = "mirai rhi tests", validation = true, upload_bytes_per_frame = 1 << 20})
 }
 
 @(private = "file")
@@ -991,7 +991,7 @@ rhi_device_without_memory_is_refused_and_keeps_its_texture_table :: proc(t:^test
     shared_device.hold(t)
     limit:=Memory_Limit{owner=context.allocator,remaining=max(int)}
     limited:=runtime.Allocator{memory_limit_proc,&limit}
-    desc:=rhi.Device_Desc{app_name="mirai rhi memory tests",validation=true,upload_bytes_per_frame=1<<20,capacities={buffers=16,textures=16,samplers=4,pipelines=4,accels=4,deletions=16},allocator=limited}
+    desc:=rhi.Device_Desc{app_name="mirai rhi memory tests",validation=true,upload_bytes_per_frame=1<<20,capacities={buffers=16,textures=16,samplers=4,pipelines=4,deletions=16},allocator=limited}
     d:^rhi.Device
     defer if d!=nil {rhi.device_destroy(d)}
     texture:rhi.Texture

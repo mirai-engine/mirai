@@ -2,8 +2,8 @@ package rhi
 
 import "core:slice"
 
-// Where the memory of a device goes, resource by resource: every buffer,
-// texture and acceleration structure it holds, by the name it was made with,
+// Where the memory of a device goes, resource by resource: every buffer and
+// texture it holds, by the name it was made with,
 // against what the driver says the process holds. Each resource keeps its name
 // and size from its creation; the report walks the pools when asked.
 
@@ -21,12 +21,10 @@ resource_name_set :: proc "contextless" (n: ^Resource_Name, name: string) {n.len
 @(private)
 resource_name :: proc "contextless" (n: ^Resource_Name) -> string {return string(n.bytes[:n.length])}
 
-Resource_Kind :: enum u8 {Buffer, Texture, Accel}
+Resource_Kind :: enum u8 {Buffer, Texture}
 
 // What resources made without a name show as.
-RESOURCE_UNNAMED :: [Resource_Kind]string{.Buffer = "unnamed buffer", .Texture = "unnamed texture", .Accel = "unnamed acceleration structure"}
-// The room of the blocks of the acceleration structures that none of them takes.
-ACCEL_UNUSED_NAME :: "acceleration blocks unused"
+RESOURCE_UNNAMED :: [Resource_Kind]string{.Buffer = "unnamed buffer", .Texture = "unnamed texture"}
 
 // One resource as the backend counts it.
 @(private)
@@ -44,7 +42,7 @@ Memory_Group :: struct {
 	kind:       Resource_Kind,
 	format:     Format, // of textures that all have it; Undefined otherwise
 	count:      int,
-	bytes:      u64, // of the memory of the device they hold; an acceleration structure, its range of the blocks
+	bytes:      u64, // of the memory of the device they hold
 	host_bytes: u64, // of system memory they hold
 }
 
@@ -71,9 +69,8 @@ Memory_Report :: struct {
 // frames or on the thread that records them; it allocates in allocator, and
 // is false without memory there.
 device_memory_report :: proc(d: ^Device, groups: []Memory_Group, allocator := context.temp_allocator) -> (report: Memory_Report, ok: bool) {
-	// Every resource, and the room of the blocks of the acceleration structures.
 	entries := make([dynamic]Resource_Entry, allocator)
-	if reserve(&entries, d.buffers.count + d.textures.count + d.accels.count + d.heaps.count + 1) != nil {return}
+	if reserve(&entries, d.buffers.count + d.textures.count + d.heaps.count) != nil {return}
 	report.free_bytes, report.deleting_bytes = device_resource_list(d, &entries)
 	found := make([dynamic]Memory_Group, allocator)
 	index: [Resource_Kind]map[string]int

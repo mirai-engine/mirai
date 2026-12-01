@@ -49,7 +49,6 @@ Buffer   :: distinct base.Handle
 Texture  :: distinct base.Handle
 Sampler  :: distinct base.Handle
 Pipeline :: distinct base.Handle
-Accel    :: distinct base.Handle
 Heap     :: distinct base.Handle
 
 MAX_FRAMES_IN_FLIGHT :: 2
@@ -213,11 +212,11 @@ Memory :: enum u8 {
 	Staging,  // host visible + coherent, persistently mapped, in the memory of the host when it can be: what the GPU copies from once, which takes no device memory
 }
 
-Buffer_Usage_Flag :: enum u8 {Index, Uniform, Storage, Indirect, Transfer_Src, Transfer_Dst, Accel_Input}
+Buffer_Usage_Flag :: enum u8 {Index, Uniform, Storage, Indirect, Transfer_Src, Transfer_Dst}
 Buffer_Usage :: bit_set[Buffer_Usage_Flag; u16]
 // What transient memory may be bound or copied as.
 @(private)
-TRANSIENT_USAGE :: Buffer_Usage{.Uniform, .Storage, .Index, .Indirect, .Transfer_Src, .Transfer_Dst, .Accel_Input}
+TRANSIENT_USAGE :: Buffer_Usage{.Uniform, .Storage, .Index, .Indirect, .Transfer_Src, .Transfer_Dst}
 
 // A new buffer reads zero in every byte, whatever its memory. One of GPU
 // memory is zeroed by the GPU unless an upload writes all of it first, and is
@@ -323,13 +322,12 @@ Binding_Kind :: enum u8 {
 	Sampled_Texture,
 	Storage_Texture,   // read/write image
 	Sampler,
-	Accel,
 	Texture_Table,     // the device's texture table; its slot is TEXTURE_TABLE_SLOT
 }
 
 binding_slot_valid :: proc "contextless" (slot: u32, kind: Binding_Kind) -> bool {
 	switch kind {
-	case .Uniform_Buffer, .Storage_Buffer, .Storage_Buffer_RW, .Accel:
+	case .Uniform_Buffer, .Storage_Buffer, .Storage_Buffer_RW:
 		return slot < MAX_BUFFER_BINDING_SLOTS
 	case .Sampler:
 		return slot < MAX_SAMPLER_BINDING_SLOTS
@@ -465,16 +463,13 @@ Access :: enum u8 {
 	Depth_Read,       // depth sampled as a texture
 	Transfer_Read,
 	Transfer_Write,
-	Accel_Build_Input,
-	Accel_Build_Write,
-	Accel_Read,       // ray queries
 	Present,
 	Host_Read,
 }
 
 access_is_write :: proc "contextless" (a: Access) -> bool {
 	#partial switch a {
-	case .Shader_Write, .Color_Target, .Depth_Target, .Transfer_Write, .Accel_Build_Write: return true
+	case .Shader_Write, .Color_Target, .Depth_Target, .Transfer_Write: return true
 	}
 	return false
 }
@@ -536,87 +531,7 @@ Draw_Indirect :: struct {
 	first_instance: u32,
 }
 
-// Triangle geometry for a bottom level acceleration structure. Positions are
-// three f32 at the start of each vertex; indices are u32.
-Blas_Desc :: struct {
-	vertex_buffer:  Buffer,
-	vertex_offset:  u64,
-	vertex_stride:  u32,
-	vertex_count:   u32,
-	index_buffer:   Buffer,
-	index_offset:   u64,
-	triangle_count: u32,
-	masked_count:   u32,  // the last triangles, a geometry of their own that ray queries report as candidates; the others are opaque
-	deformable:     bool, // fixed topology, positions can be refitted
-	compact:        bool, // made smaller once built (cmd_compact_blases); not with deformable
-	name:           string,
-}
-
-// An instance of a TLAS as cmd_build_tlas reads it from a buffer, the same
-// on every backend: the CPU or a compute of the caller writes it, and the
-// translation of the RHI (tlas_translator_set) makes it native.
-Tlas_Instance :: struct {
-	transform:    [3][4]f32, // row-major 3x4 object-to-world
-	custom_index: u32,       // 24 bits, returned by ray queries as the instance custom index
-	blas:         u32,       // accel_id of its BLAS; 0, or a BLAS gone or not built: no ray meets it
-	mask_flags:   u32,       // the mask rays test (bits 0-7), and TLAS_ALPHA_TESTED or TLAS_ALPHA_GEOMETRY
-	pad:          u32,
-}
-#assert(size_of(Tlas_Instance) == 64)
-// Ray queries report every triangle of the instance as a candidate for the
-// shader to confirm. With TLAS_ALPHA_GEOMETRY, those of the masked geometry
-// of its BLAS (Blas_Desc.masked_count). With neither, every hit is committed.
-TLAS_ALPHA_TESTED :: u32(1) << 8
-TLAS_ALPHA_GEOMETRY :: u32(1) << 9
-
-// The translation of instances (tlas_instances.comp.slang): its bindings, the
-// words of its table before the native value of each BLAS, and its dispatch,
-// TLAS_GROUP threads a group and up to TLAS_DISPATCH_X groups along x.
-TLAS_SLOT_TABLE :: 0
-TLAS_SLOT_SOURCE :: 1
-TLAS_SLOT_NATIVE :: 2
-TLAS_TABLE_HEADER :: 8
-TLAS_GROUP :: 64
-TLAS_DISPATCH_X :: 32768
-// Where a native instance keeps its transform: by rows (Vulkan) or by columns (Metal).
-TLAS_LAYOUT_ROWS :: 0
-TLAS_LAYOUT_COLUMNS :: 1
-
-// The words of the table of a translation: how many instances from which of
-// the buffer, how the backend lays one out, and the word of its flags for an
-// opaque instance, for one alpha tested and for one whose geometries decide.
-// After it, a pair of words by BLAS
-// id: the native value its instances take (Vulkan: its address; Metal: its
-// place among the structures of the build + 1), 0 for none.
-@(private)
-Tlas_Table_Header :: struct {count, layout, stride, first, ids, opaque, tested, geometry: u32}
-#assert(size_of(Tlas_Table_Header) == TLAS_TABLE_HEADER * 4)
-
-// The id of a BLAS in Tlas_Instance.blas, while it lives; 0 for anything else.
-accel_id :: proc(d: ^Device, accel: Accel) -> u32 {
-	a := pool_get(&d.accels, base.Handle(accel))
-	if a == nil || a.top_level {return 0}
-	return base.handle_index(base.Handle(accel)) + 1
-}
-
-// What the translation of TLAS instances needs of its shader: the bindings
-// of tlas_instances.comp.slang. Empty when it has them.
-@(private)
-tlas_translator_problem :: proc(code: ^Shader_Code) -> string {
-	if code == nil || code.stage != .Compute {return "the translation of TLAS instances needs a compute shader"}
-	if code.threadgroup != {TLAS_GROUP, 1, 1} {return "the translation of TLAS instances runs TLAS_GROUP threads a group"}
-	wanted := [3]Binding_Info{{slot = TLAS_SLOT_TABLE, kind = .Storage_Buffer}, {slot = TLAS_SLOT_SOURCE, kind = .Storage_Buffer}, {slot = TLAS_SLOT_NATIVE, kind = .Storage_Buffer_RW}}
-	if len(code.bindings) != len(wanted) {return "the translation of TLAS instances binds its table, its source and its output alone"}
-	for want in wanted {
-		found := false
-		for binding in code.bindings {found ||= binding.slot == want.slot && binding.kind == want.kind}
-		if !found {return "the translation of TLAS instances binds them at TLAS_SLOT_TABLE, TLAS_SLOT_SOURCE and TLAS_SLOT_NATIVE"}
-	}
-	return ""
-}
-
 Features :: struct {
-	ray_query:           bool, // hardware acceleration structures + inline ray queries
 	draw_indirect_count: bool,
 	texture_bc:          bool, // the BC block compressed formats can be sampled
 	timestamps:          bool, // cmd_timestamp intervals while timestamps_want is on; else one "frame" interval
@@ -658,16 +573,15 @@ Surface_Desc :: struct {
 // How many resources of each kind a device holds at once; a kind left at zero
 // takes its default. Creating one more returns the zero handle.
 Device_Capacities :: struct {
-	buffers, textures, samplers, pipelines, accels: int,
+	buffers, textures, samplers, pipelines: int,
 	deletions: int, // destroyed objects a frame slot keeps until the GPU finished it
 }
 
-DEFAULT_DEVICE_CAPACITIES :: Device_Capacities{buffers = 4096, textures = 8192, samplers = 64, pipelines = 2048, accels = 16384, deletions = 4096}
+DEFAULT_DEVICE_CAPACITIES :: Device_Capacities{buffers = 4096, textures = 8192, samplers = 64, pipelines = 2048, deletions = 4096}
 
 Device_Desc :: struct {
 	app_name:                   cstring,
 	validation:                 bool,     // also enabled with MIRAI_VALIDATION=1
-	allow_hardware_ray_tracing: bool,     // Vulkan: false, or MIRAI_RT=software, has the device report no ray queries, so rays are traced by software; Metal always traces them by hardware
 	vulkan_instance_extensions: []cstring, // window system extensions from the platform layer
 	upload_bytes_per_frame:     u64,      // transient ring capacity per frame in flight
 	preferred_device:           string,   // substring of the adapter name; MIRAI_GPU overrides
@@ -767,7 +681,7 @@ device_fail :: proc(d: ^Device, failure: Device_Failure, format: string, args: .
 }
 
 Device_Stats :: struct {
-	buffers, textures, samplers, pipelines, accels: int, // alive, of those the user made: what it has to destroy
+	buffers, textures, samplers, pipelines: int, // alive, of those the user made: what it has to destroy
 	exhausted:          int, // creations refused because a pool was full, and transients refused
 	deletion_overflows: int, // times a frame slot held more destroyed objects than its capacity
 	oversized:          int, // transients past the frame ring, each given a buffer for its frame
@@ -802,7 +716,6 @@ device_capacities :: proc "contextless" (requested: Device_Capacities) -> Device
 	if c.textures <= 0 {c.textures = defaults.textures}
 	if c.samplers <= 0 {c.samplers = defaults.samplers}
 	if c.pipelines <= 0 {c.pipelines = defaults.pipelines}
-	if c.accels <= 0 {c.accels = defaults.accels}
 	if c.deletions <= 0 {c.deletions = defaults.deletions}
 	return c
 }
@@ -820,7 +733,7 @@ device_stats :: proc(d: ^Device) -> Device_Stats {
 	sync.mutex_lock(&d.pipeline_lock)
 	s := Device_Stats{
 		buffers = d.buffers.count, textures = d.textures.count,
-		samplers = d.samplers.count, pipelines = d.pipelines.count, accels = d.accels.count,
+		samplers = d.samplers.count, pipelines = d.pipelines.count,
 		exhausted = sync.atomic_load(&d.stats.exhausted),
 		deletion_overflows = d.stats.deletion_overflows, oversized = d.stats.oversized,
 		host_memory = sync.atomic_load(&d.stats.host_memory),

@@ -72,13 +72,13 @@ rhi_kept_pipelines_are_read_back_and_do_not_grow :: proc(t: ^testing.T) {
 rhi_devices_of_gpu_tests_read_back_what_the_shared_one_compiled :: proc(t: ^testing.T) {
 	shared := shared_device.take_or_skip(t)
 	if shared == nil {return}
-	path := shared_device.pipeline_store_path(os.get_env(project.PIPELINES_PATH_ENV, context.temp_allocator), os.args[0], true, context.temp_allocator)
+	path := shared_device.pipeline_store_path(os.get_env(project.PIPELINES_PATH_ENV, context.temp_allocator), os.args[0], context.temp_allocator)
 	if !testing.expect(t, path != "", "the shared device keeps a store") {return}
 	compiled := rhi.pipeline_create_compute(shared, {shader = rhi.test_shader("fill.comp"), name = "fill"})
 	testing.expect(t, compiled != 0, rhi.device_error(shared))
 	rhi.pipeline_destroy(shared, compiled)
 	rhi.device_pipelines_keep(shared)
-	d := shared_device.create_or_skip(t, {on_message = rhi.message_print, app_name = "mirai pipeline store test", validation = true, upload_bytes_per_frame = 1 << 20, allow_hardware_ray_tracing = true, pipeline_cache_path = path})
+	d := shared_device.create_or_skip(t, {on_message = rhi.message_print, app_name = "mirai pipeline store test", validation = true, upload_bytes_per_frame = 1 << 20, pipeline_cache_path = path})
 	if d == nil {return}
 	defer rhi.device_destroy(d)
 	kept := len(d.pipelines_kept.entries)

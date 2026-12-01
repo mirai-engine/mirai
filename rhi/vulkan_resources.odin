@@ -87,29 +87,22 @@ vk_memory_candidates :: proc "contextless" (properties: ^vk.PhysicalDeviceMemory
 }
 
 @(private)
-vk_create_buffer :: proc(d: ^Device, desc: Buffer_Desc, extra_usage: vk.BufferUsageFlags = {}, zero := true) -> Buffer {
+vk_create_buffer :: proc(d: ^Device, desc: Buffer_Desc, zero := true) -> Buffer {
 	if !device_room(d, &d.buffers, "buffers") {return 0}
-	usage := extra_usage | {.TRANSFER_DST, .TRANSFER_SRC}
+	usage := vk.BufferUsageFlags{.TRANSFER_DST, .TRANSFER_SRC}
 	if .Index in desc.usage {usage += {.INDEX_BUFFER}}
 	if .Uniform in desc.usage {usage += {.UNIFORM_BUFFER}}
 	if .Storage in desc.usage {usage += {.STORAGE_BUFFER}}
 	if .Indirect in desc.usage {usage += {.INDIRECT_BUFFER}}
-	device_address := d.info.features.ray_query && (.Accel_Input in desc.usage || .SHADER_DEVICE_ADDRESS in extra_usage)
-	if d.info.features.ray_query && .Accel_Input in desc.usage {usage += {.ACCELERATION_STRUCTURE_BUILD_INPUT_READ_ONLY_KHR}}
-	if device_address {usage += {.SHADER_DEVICE_ADDRESS}}
 	size := max(desc.size, 16)
 	// Whole words: the fill that zeroes a buffer writes no less.
 	info := vk.BufferCreateInfo{sType = .BUFFER_CREATE_INFO, size = vk.DeviceSize(align_up(size, 4)), usage = usage, sharingMode = .EXCLUSIVE}
 	b: Vk_Buffer
 	if !vk_check(d, d.dvk.CreateBuffer(d.handle, &info, nil, &b.handle), "vkCreateBuffer") {return 0}
 	bound: bool
-	b.memory, b.mapped, bound = vk_memory_bind(d, b.handle, 0, desc.memory, device_address, desc.name)
+	b.memory, b.mapped, bound = vk_memory_bind(d, b.handle, 0, desc.memory, desc.name)
 	if !bound {d.dvk.DestroyBuffer(d.handle, b.handle, nil); return 0}
 	if b.mapped != nil && zero {mem.zero(b.mapped, int(size))}
-	if device_address {
-		address_info := vk.BufferDeviceAddressInfo{sType = .BUFFER_DEVICE_ADDRESS_INFO, buffer = b.handle}
-		b.address = u64(d.dvk.GetBufferDeviceAddress(d.handle, &address_info))
-	}
 	b.size = size
 	b.usage = desc.usage
 	b.kind = desc.memory
@@ -267,7 +260,7 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 		if !vk_heap_place(d, heap, &t) {d.dvk.DestroyImage(d.handle, t.image, nil); return 0}
 	} else {
 		bound: bool
-		t.memory, _, bound = vk_memory_bind(d, 0, t.image, .GPU, false, desc.name)
+		t.memory, _, bound = vk_memory_bind(d, 0, t.image, .GPU, desc.name)
 		if !bound {d.dvk.DestroyImage(d.handle, t.image, nil); return 0}
 	}
 	view_info := vk.ImageViewCreateInfo{
@@ -595,7 +588,6 @@ vk_descriptor_type :: proc "contextless" (kind: Binding_Kind) -> vk.DescriptorTy
 	case .Sampled_Texture:                    return .SAMPLED_IMAGE
 	case .Storage_Texture:                    return .STORAGE_IMAGE
 	case .Sampler:                            return .SAMPLER
-	case .Accel:                              return .ACCELERATION_STRUCTURE_KHR
 	case .Texture_Table:                      return .SAMPLED_IMAGE
 	}
 	return .UNIFORM_BUFFER

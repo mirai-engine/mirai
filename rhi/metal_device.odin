@@ -78,29 +78,6 @@ Mtl_Shader :: struct {
 	waiters: u32, // threads that wait for it while it compiles (shader_claim)
 }
 
-Mtl_Accel :: struct {
-	handle:          ^MTL.AccelerationStructure,
-	descriptor:      ^MTL.AccelerationStructureDescriptor, // BLAS: retained primitive descriptor reused by every build
-	top_level:       bool,
-	blas:            Blas_Desc,
-	max_instances:   u32,
-	scratch_size:    u64,
-	instanced:       ^NS.Array, // TLAS: retained array of the BLASes referenced by the last build
-	referenced:      [dynamic]^MTL.AccelerationStructure, // contents of instanced (kept alive by it), for useResource
-	instance_buffer: ^MTL.Buffer, // TLAS: retained instance descriptor buffer of the last build
-	built:           bool,        // a build was recorded; tracing an unbuilt structure is undefined
-	// TLAS: the instance descriptors its builds translate, kept and grown to the count asked.
-	native:          Buffer,
-	native_room:     u32,
-	block:           i32, // the heap of the arena it lives in + 1
-	offset, size:    u64, // its range of that heap
-	// BLAS of Blas_Desc.compact: the slot + 1 its compacted size waits in, and the frame that wrote it.
-	compact_slot:      i32,
-	compact_frame:     u64,
-	compact_immediate: bool,
-	name:              Resource_Name,
-}
-
 Mtl_Frame :: struct {
 	cmd:         ^MTL.CommandBuffer, // retained; the last command buffer committed from this slot
 	list:        Command_List,
@@ -112,7 +89,6 @@ Mtl_Frame :: struct {
 	oversized:       [MAX_FRAME_OVERSIZED]Buffer, // see frame_alloc
 	oversized_count: int,
 	deletions:   [dynamic]^NS.Object, // released once the slot's command buffer completed
-	ranges:      [dynamic][3]u64,     // block, offset and size of the arena given back then
 	queries:     ^MTL.CounterSampleBuffer, // two samples per encoder, at its start and its end; nil without stage boundary sampling
 	passes:      bool, // the frame samples its encoders: timestamps_want was on when it began
 	recorded:    Frame_Passes, // its cmd_timestamp marks
@@ -232,18 +208,9 @@ Device :: struct {
 	samplers:       Pool(^MTL.SamplerState),
 	pipelines:      Pool(Mtl_Pipeline),
 	shaders:        Pool(Mtl_Shader),
-	accels:         Pool(Mtl_Accel),
 	heaps:          Pool(Mtl_Heap),
 	immediate:      Command_List,
 	immediate_pool: ^NS.AutoreleasePool,
-	scratch:        Buffer,
-	tlas_translator: Pipeline, // tlas_translator_set
-	accel_arena:    Arena,                  // where acceleration structures live
-	accel_heaps:    [dynamic]^MTL.Heap,     // the placement heap of each block of the arena
-	accel_empty:    [dynamic]int,           // blocks a release left empty, which go at the next creation
-	compact_sizes:  Buffer,                 // the compacted sizes of BLASes, a u32 a slot (accel_compact.odin)
-	compact_free:   [dynamic]u32,           // its free slots
-	scratch_size:   u64,
 	table_textures: [dynamic]Texture, // an entry per entry of the table; 0: it shows table_default
 	table_views:    [dynamic]^MTL.Texture,
 	table_default:  Texture,
@@ -371,7 +338,6 @@ mtl_create_pools :: proc(d: ^Device) -> bool {
 	ok &&= pool_init(&d.samplers, c.samplers, d.allocator)
 	ok &&= pool_init(&d.pipelines, c.pipelines, d.allocator)
 	ok &&= pool_init(&d.shaders, c.pipelines * 2, d.allocator)
-	ok &&= pool_init(&d.accels, c.accels, d.allocator)
 	ok &&= pool_init(&d.heaps, HEAP_CAPACITY, d.allocator)
 	for &f in d.frames {
 		err: runtime.Allocator_Error
@@ -429,8 +395,6 @@ mtl_create_device :: proc(d: ^Device, desc: Device_Desc) -> bool {
 	if (desc.validation || env_flag("MIRAI_VALIDATION") == "1") && !d.info.features.validation {
 		if d.on_message != nil {d.on_message(.Validation_Warning, "validation requested; run with MTL_DEBUG_LAYER=1 to enable Metal API validation", d.message_user)}
 	}
-	// Metal traces rays by hardware alone: allow_hardware_ray_tracing and MIRAI_RT choose the tracer only on Vulkan.
-	d.info.features.ray_query = bool(MTL.Device_supportsRaytracing(d.device))
 	d.info.features.draw_indirect_count = false
 	d.info.features.texture_bc = bool(MTL.Device_supportsBCTextureCompression(d.device))
 	d.info.features.timestamps = false
@@ -623,14 +587,6 @@ device_destroy :: proc(d: ^Device) {
 	watchdog_stop(d)
 	mtl_release(d.watchdog_event)
 	// Resources the caller did not destroy are released here.
-	for &a, i in d.accels.items {
-		if !d.accels.alive[i] {continue}
-		mtl_release(a.handle)
-		mtl_release(a.descriptor)
-		mtl_release(a.instanced)
-		mtl_release(a.instance_buffer)
-		delete(a.referenced)
-	}
 	for &p, i in d.pipelines.items {
 		if !d.pipelines.alive[i] {continue}
 		mtl_release_pipeline(d,&p)
@@ -653,14 +609,7 @@ device_destroy :: proc(d: ^Device) {
 	for &f in d.frames {
 		mtl_flush_deletions(&f)
 		delete(f.deletions)
-		delete(f.ranges)
 	}
-	for heap in d.accel_heaps {mtl_release(heap)}
-	arena_destroy(&d.accel_arena)
-	delete(d.accel_heaps)
-	delete(d.accel_empty)
-	if d.compact_sizes != 0 {buffer_destroy(d, d.compact_sizes)}
-	delete(d.compact_free)
 	mtl_release(d.table_encoder)
 	for buffer in d.table_buffers {mtl_release(buffer)}
 	delete(d.table_textures)
@@ -676,7 +625,6 @@ device_destroy :: proc(d: ^Device) {
 	pool_destroy(&d.samplers, d.allocator)
 	pool_destroy(&d.pipelines, d.allocator)
 	pool_destroy(&d.shaders, d.allocator)
-	pool_destroy(&d.accels, d.allocator)
 	pool_destroy(&d.heaps, d.allocator)
 	free(d, d.allocator)
 }
@@ -701,10 +649,7 @@ device_validation_forget :: proc(d: ^Device) {}
 @(private)
 device_own :: proc(d: ^Device) -> (buffers, textures, pipelines: int) {
 	for f in d.frames {buffers += int(f.upload != 0) + f.oversized_count}
-	if d.scratch != 0 {buffers += 1}
-	if d.compact_sizes != 0 {buffers += 1}
 	if d.table_default != 0 {textures += 1}
-	if d.tlas_translator != 0 {pipelines += 1}
 	return
 }
 
@@ -808,30 +753,10 @@ mtl_defer :: proc(d: ^Device, object: ^$T) {
 		// object that waits can go. Inside a frame the list grows instead.
 		if !d.in_frame {
 			device_wait_idle(d)
-			for &f in d.frames {mtl_flush_deletions(&f);mtl_flush_ranges(d, &f)}
+			for &f in d.frames {mtl_flush_deletions(&f)}
 		}
 	}
 	append(list, cast(^NS.Object)object)
-}
-
-// Gives a range of the arena back once the GPU finished every frame that
-// could use it, as mtl_defer releases an object.
-@(private)
-mtl_defer_range :: proc(d: ^Device, block: i32, offset, size: u64) {
-	if block <= 0 {return}
-	slot := d.slot if d.in_frame else (d.slot + MAX_FRAMES_IN_FLIGHT - 1) % MAX_FRAMES_IN_FLIGHT
-	f := &d.frames[slot]
-	if f.ranges == nil {f.ranges = make([dynamic][3]u64, d.allocator)}
-	append(&f.ranges, [3]u64{u64(block - 1), offset, size})
-}
-
-// The ranges a frame slot held back; the blocks they leave empty go at the next creation.
-@(private)
-mtl_flush_ranges :: proc(d: ^Device, f: ^Mtl_Frame) {
-	for r in f.ranges {
-		if arena_give(&d.accel_arena, int(r[0]), r[1], r[2]) {append(&d.accel_empty, int(r[0]))}
-	}
-	clear(&f.ranges)
 }
 
 // ---------------------------------------------------------------- frames
@@ -939,7 +864,6 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	if d.failure != .None {return nil, false}
 	mtl_table_take(d, table_copy(false, d.slot))
 	mtl_flush_deletions(f)
-	mtl_flush_ranges(d, f)
 	f.upload_used = 0
 	f.pool = NS.AutoreleasePool.alloc()->init()
 	f.paced = false
@@ -1043,7 +967,7 @@ frame_number :: proc(d: ^Device) -> u64 {return d.frame_number}
 
 // ---------------------------------------------------------------- immediate transactions
 
-// Begins a blocking command list for load-time work (uploads, BLAS builds,
+// Begins a blocking command list for load-time work (uploads,
 // readback). nil, with the error of the device, while a frame is being
 // recorded: immediate_end of it fails.
 immediate_begin :: proc(d: ^Device) -> ^Command_List {

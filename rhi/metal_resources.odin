@@ -476,8 +476,7 @@ mtl_library :: proc(d:^Device,code:^Shader_Code) -> ^MTL.Library {
 	defer mtl_release(source)
 	options := MTL.CompileOptions.alloc()->init()
 	defer mtl_release(options)
-	// cook/shaders emits MSL 2.4 (inline ray queries need it), and 3.1 for the
-	// stages with atomics on textures.
+	// cook/shaders emits MSL 2.4, and 3.1 for the stages with atomics on textures.
 	MTL.CompileOptions_setLanguageVersion(options, ._3_1)
 	library, err := MTL.Device_newLibraryWithSource(d.device, source, options)
 	if library == nil {mtl_set_ns_error(d, err, "shader %s does not compile", code.name)}
@@ -823,10 +822,8 @@ texture_read :: proc(d: ^Device, texture: Texture, out: []u8) -> bool {
 	return true
 }
 
-// The resources of the device for device_memory_report, the heaps of the
-// acceleration structures by what their structures take and the room they
-// leave. Metal keeps no blocks for the others and releases what waits for its
-// frames by itself: free and deleting are 0.
+// The resources of the device for device_memory_report. Metal keeps no blocks
+// and releases what waits for its frames by itself: free and deleting are 0.
 @(private)
 device_resource_list :: proc(d: ^Device, list: ^[dynamic]Resource_Entry) -> (free, deleting: u64) {
 	for &b, i in d.buffers.items[:d.buffers.used] {
@@ -842,13 +839,5 @@ device_resource_list :: proc(d: ^Device, list: ^[dynamic]Resource_Entry) -> (fre
 		if !d.heaps.alive[i] {continue}
 		append(list, Resource_Entry{name = resource_name(&h.name), kind = .Texture, bytes = u64(MTL.Heap_size(h.handle))})
 	}
-	structures: u64
-	for &a, i in d.accels.items[:d.accels.used] {
-		if !d.accels.alive[i] {continue}
-		append(list, Resource_Entry{name = resource_name(&a.name), kind = .Accel, bytes = a.size})
-		structures += a.size
-	}
-	heaps, _ := arena_bytes(&d.accel_arena)
-	if heaps > structures {append(list, Resource_Entry{name = ACCEL_UNUSED_NAME, kind = .Accel, bytes = heaps - structures})}
 	return
 }

@@ -288,7 +288,6 @@ Vk_Memory_Ask :: struct {
 	d:       ^Device,
 	buffer:  vk.Buffer,
 	image:   vk.Image,
-	address: bool, // shaders take the address of the buffer
 }
 
 @(private = "file")
@@ -299,10 +298,7 @@ vk_memory_source :: proc "contextless" (ask: ^Vk_Memory_Ask) -> Vk_Memory_Source
 			ask := cast(^Vk_Memory_Ask)user
 			d := ask.d
 			info := vk.MemoryAllocateInfo{sType = .MEMORY_ALLOCATE_INFO, allocationSize = vk.DeviceSize(size), memoryTypeIndex = type}
-			// A block may come to hold a buffer whose address shaders take.
-			flags := vk.MemoryAllocateFlagsInfo{sType = .MEMORY_ALLOCATE_FLAGS_INFO, flags = {.DEVICE_ADDRESS}}
-			if (ask.address if alone else d.info.features.ray_query) {info.pNext = &flags}
-			dedicated := vk.MemoryDedicatedAllocateInfo{sType = .MEMORY_DEDICATED_ALLOCATE_INFO, pNext = info.pNext, buffer = ask.buffer, image = ask.image}
+			dedicated := vk.MemoryDedicatedAllocateInfo{sType = .MEMORY_DEDICATED_ALLOCATE_INFO, buffer = ask.buffer, image = ask.image}
 			if alone {info.pNext = &dedicated}
 			result = d.dvk.AllocateMemory(d.handle, &info, nil, &memory)
 			return
@@ -322,7 +318,7 @@ vk_memory_source :: proc "contextless" (ask: ^Vk_Memory_Ask) -> Vk_Memory_Source
 // Takes the memory of a buffer or of an image and binds it. mapped: where the
 // CPU reads and writes it, for every kind but GPU.
 @(private)
-vk_memory_bind :: proc(d: ^Device, buffer: vk.Buffer, image: vk.Image, kind: Memory, address: bool, name: string) -> (memory: Vk_Memory, mapped: rawptr, ok: bool) {
+vk_memory_bind :: proc(d: ^Device, buffer: vk.Buffer, image: vk.Image, kind: Memory, name: string) -> (memory: Vk_Memory, mapped: rawptr, ok: bool) {
 	wants := vk.MemoryDedicatedRequirements{sType = .MEMORY_DEDICATED_REQUIREMENTS}
 	asked := vk.MemoryRequirements2{sType = .MEMORY_REQUIREMENTS_2, pNext = &wants}
 	if image != 0 {
@@ -335,7 +331,7 @@ vk_memory_bind :: proc(d: ^Device, buffer: vk.Buffer, image: vk.Image, kind: Mem
 	requirements := asked.memoryRequirements
 	types, count := vk_memory_candidates(&d.memory_properties, requirements.memoryTypeBits, kind)
 	if count == 0 {set_error(d, "%s: no Vulkan memory type for %v", name, kind); return}
-	ask := Vk_Memory_Ask{d = d, buffer = buffer, image = image, address = address}
+	ask := Vk_Memory_Ask{d = d, buffer = buffer, image = image}
 	source := vk_memory_source(&ask)
 	request := Vk_Memory_Request{
 		size = u64(requirements.size), align = u64(requirements.alignment), types = types[:count],
@@ -406,22 +402,16 @@ vk_memory_shutdown :: proc(d: ^Device, release: bool) {
 	vk_memory_destroy(&d.memory, vk_memory_source(&ask), release)
 }
 
-// The resources of the device for device_memory_report, the blocks of the
-// acceleration structures by what their structures take and the room they
-// leave, and the bytes of its blocks of device memory that no resource holds
-// and of resources destroyed that wait for the frames that may use them.
+// The resources of the device for device_memory_report, and the bytes of its
+// blocks of device memory that no resource holds and of resources destroyed
+// that wait for the frames that may use them.
 @(private)
 device_resource_list :: proc(d: ^Device, list: ^[dynamic]Resource_Entry) -> (free, deleting: u64) {
 	local :: proc "contextless" (d: ^Device, memory: Vk_Memory) -> bool {
 		return .DEVICE_LOCAL in d.memory_properties.memoryTypes[memory.type].propertyFlags
 	}
-	blocks: u64
-	buffers: for &b, i in d.buffers.items[:d.buffers.used] {
+	for &b, i in d.buffers.items[:d.buffers.used] {
 		if !d.buffers.alive[i] || b.memory.handle == 0 {continue}
-		handle := Buffer(base.handle_make(u32(i), d.buffers.generations[i]))
-		for block in d.accel_blocks {
-			if block == handle {blocks += b.memory.size; continue buffers}
-		}
 		append(list, Resource_Entry{name = resource_name(&b.name), kind = .Buffer, bytes = b.memory.size, host = !local(d, b.memory)})
 	}
 	for &t, i in d.textures.items[:d.textures.used] {
@@ -433,13 +423,6 @@ device_resource_list :: proc(d: ^Device, list: ^[dynamic]Resource_Entry) -> (fre
 		if !d.heaps.alive[i] {continue}
 		append(list, Resource_Entry{name = resource_name(&h.name), kind = .Texture, bytes = h.memory.size, host = !local(d, h.memory)})
 	}
-	structures: u64
-	for &a, i in d.accels.items[:d.accels.used] {
-		if !d.accels.alive[i] {continue}
-		append(list, Resource_Entry{name = resource_name(&a.name), kind = .Accel, bytes = a.size})
-		structures += a.size
-	}
-	if blocks > structures {append(list, Resource_Entry{name = ACCEL_UNUSED_NAME, kind = .Accel, bytes = blocks - structures})}
 	for &pool, index in d.memory.pools {
 		type := index / len(Vk_Memory_Class)
 		if .DEVICE_LOCAL not_in d.memory_properties.memoryTypes[type].propertyFlags {continue}
