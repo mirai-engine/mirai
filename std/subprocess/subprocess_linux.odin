@@ -46,6 +46,10 @@ _memory_held :: proc(pid:int) -> (now,peak:i64,ok:bool) {
     return now,peak,found[0] && found[1]
 }
 
-descriptors_close :: proc() {_=linux.close_range(0,max(linux.Fd),{})}
+descriptors_close :: proc(ready:posix.FD) {
+    fd:=linux.Fd(ready)
+    if fd>0 {_=linux.close_range(0,fd-1,{})}
+    _=linux.close_range(fd+1,max(linux.Fd),{})
+}
 
 process_close :: proc(process:os.Process) {_=linux.close(linux.Fd(process.handle))}

@@ -36,7 +36,7 @@ _start :: proc(desc:os.Process_Desc,limits:Limits,inherit:[]uintptr) -> (process
     for fd in closed {_=posix.fcntl(fd,.SETFD,posix.FD_CLOEXEC)}
     parent:=posix.getpid()
     watcher:=posix.fork()
-    if watcher==0 {watch(posix.pid_t(process.pid),parent)}
+    if watcher==0 {watch(posix.pid_t(process.pid),parent,closed[1])}
     posix.close(closed[1])
     defer posix.close(closed[0])
     if watcher<0 {error=os.Platform_Error(posix.errno());release(&process);return}
@@ -185,11 +185,12 @@ executable :: proc(name:string,allocator:=context.allocator) -> (program:cstring
 // The watcher: in the group of the child, holding nothing of this process,
 // until parent ends; then it kills the group, itself with it.
 @(private="file")
-watch :: proc(group,parent:posix.pid_t) -> ! {
+watch :: proc(group,parent:posix.pid_t,ready:posix.FD) -> ! {
     _=posix.setpgid(0,group)
     _=posix.signal(.SIGTERM,transmute(proc "c" (posix.Signal))posix.SIG_IGN)
     _=posix.signal(.SIGINT,transmute(proc "c" (posix.Signal))posix.SIG_IGN)
-    descriptors_close()
+    descriptors_close(ready)
+    _=posix.close(ready)
     parent_wait(parent)
     _=posix.killpg(group,.SIGKILL)
     posix._exit(0)
