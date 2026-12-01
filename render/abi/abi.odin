@@ -307,6 +307,7 @@ WIND_VOLUMES :: 8
 // What a view shows instead of its lit image (DEBUG_* in the shaders).
 Debug_View :: enum u32 {
 	None, Albedo, Normal, Motion, Depth, Roughness, Metallic, Emission, Occlusion, Unlit, Levels,
+	Sun, Local_Lights, Ambient, Around, // the light of each pixel on a white surface there
 }
 
 // What an instance alone shows, in the index pool: a word with how many rows

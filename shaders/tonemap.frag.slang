@@ -36,7 +36,7 @@ float3 dither(float3 color, float2 pixel) {
 // is, so that it is seen under any light scale; a buffer, as it is.
 float3 inspected(float3 value) {
     switch (frame.debug_view) {
-    case DEBUG_EMISSION:
+    case DEBUG_EMISSION: case DEBUG_SUN: case DEBUG_LOCAL_LIGHTS: case DEBUG_AMBIENT: case DEBUG_AROUND:
         value *= exposure[0].exposure;
         break;
     default: break;

@@ -208,7 +208,7 @@ blend_shown :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> (shown: [SUN_LEVELS * 
 pass_transparent :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	distortion_targets_settle(r, t)
-	drawn := view_lit(p) && r.pipelines[.Blend_Surfaces] != 0 && blend_view(p)
+	drawn := r.pipelines[.Blend_Surfaces] != 0 && blend_view(p)
 	drawn &&= target(r, nil, &t.blend_depth, t.width, t.height, .R32_Float, {.Color_Target, .Sampled}, "blend depth", shared = true) &&
 		target(r, nil, &t.blend_test, t.width, t.height, .D32_Float, {.Depth_Target}, "blend depth test", shared = true) &&
 		target(r, nil, &t.linear_depth_behind, t.width, t.height, .R32_Float, {.Sampled, .Transfer_Dst}, "opaque linear depth", shared = true) &&
@@ -232,7 +232,7 @@ pass_transparent :: proc(p: ^Pass) {
 		}
 		p.glass = .Front
 	}
-	if view_lit(p) {
+	if !view_inspected(p.inspection) {
 		scene_before_record(p)
 		if drawn {
 			rhi.cmd_timestamp(cmd, "blend")

@@ -81,9 +81,9 @@ light_quality :: proc(r: ^Renderer) -> [4]u32 {
 	return {u32(bits), q.reflections if q.reflections > 1 else 0, q.ambient_slices, sun_levels(q.sun_distance)}
 }
 
-// Whether a view is lit: one that shows a mode of inspection is not.
+// Whether a view is lit: one that shows a mode of inspection is not, but for a part of its light.
 @(private)
-view_lit :: proc(p: ^Pass) -> bool {return !view_inspected(p.inspection)}
+view_lit :: proc(p: ^Pass) -> bool {return !view_inspected(p.inspection) || p.inspection.mode >= .Sun}
 
 // What lights the view before its shade: its constants, the light of the sky
 // at its eye, the maps, what surrounds it and the light around each pixel.
@@ -193,13 +193,13 @@ pass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.image)
 	}
 	p.shown = t.image
+	if view_inspected(p.inspection) {t.scene_before_valid = false}
 	if !view_lit(p) {
 		rhi.cmd_timestamp(cmd, "shade")
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shade_Inspect])
 		gbuffer(p)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.motion)
 		rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-		t.scene_before_valid = false
 		if p.inspection.record != nil {stage_inspect(p)}
 		return true
 	}

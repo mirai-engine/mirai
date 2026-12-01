@@ -9,7 +9,8 @@
 // shade_tiles.comp; plain: of the tiles that need no layer but what a thin
 // surface lets through, which keeps this small where most pixels are; sky: of
 // those with a pixel nothing is drawn in, and the others left as they are;
-// inspect: of every tile, what the mode of inspection of the view shows.
+// inspect: of every tile, what the mode of inspection of the view shows, but
+// those of a part of its light, which the others show in its place.
 //! variant plain MIRAI_SHADE_PLAIN=1
 //! variant sky MIRAI_SHADE_SKY=1
 //! variant inspect MIRAI_SHADE_SKY=1 MIRAI_SHADE_INSPECT=1
@@ -150,7 +151,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     }
     float4 around = ambient_at(id, depth);
     float open = g.occlusion * around.a;
-    float3 direct = float3(0.0);
+    float3 direct = float3(0.0), sunlight = float3(0.0);
 #ifndef MIRAI_SHADE_PLAIN
     // Of a subsurface, the share of its diffuse light that spreads is what it takes here, reflected after the spread.
     bool scatters = params.scatters != 0u && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
@@ -172,14 +173,25 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         if (reaches > 0.0 && light_draws(QUALITY_CONTACT) && !depth_nested(depth)) sent *= contact_reaches(g_depth, world, sunward, width);
         sent *= sun_light(world);
         if (reaches > 0.0) sent *= sun_tinted(world);
-        direct = shading_response(s, light.sun.xyz) * sent * facing;
+        sunlight = sent * facing;
+        direct = shading_response(s, light.sun.xyz) * sunlight;
 #ifndef MIRAI_SHADE_PLAIN
-        taken = sent * facing;
+        taken = sunlight;
 #endif
         // Of a thin surface, how much the side the view sees is the one the sun is on: what reaches the other comes through
         // it, whatever way its shading normal points.
         float through_it = thin ? 1.0 - smoothstep(-0.08, 0.08, above * dot(g.face, to_camera)) : 0.0;
         if (thin) direct = lerp(direct + s.diffuse * sent * behind, s.transmit * sent * (facing + behind), through_it);
+    }
+    if (frame.debug_view != DEBUG_NONE) {
+        float3 toward = reflect(-to_camera, g.normal);
+        switch (frame.debug_view) {
+        case DEBUG_SUN: return sunlight;
+        case DEBUG_LOCAL_LIGHTS: return local_lights_send(shading_diffuse(world, g.normal, float3(1.0)), g.face, id, width);
+        case DEBUG_AMBIENT: return sky_gives(g.normal) * open + around.rgb * g.occlusion;
+        case DEBUG_AROUND: return lerp(sky_reflected(toward, 0.0), around_met(world, toward, 0.0).rgb, around_met(world, toward, 0.0).a);
+        default: return float3(0.0);
+        }
     }
     float3 bounced = occlusion_bounced(g.base_color, open);
     // A thin surface lets through, from its other side, what it does not reflect (leaves, grass).
@@ -235,6 +247,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     float4 emitted = image[id];
     // What is unlit shows what it emits alone.
     float3 color = emitted.rgb + ((g.bits & MATERIAL_LAYER_UNLIT) != 0u ? float3(0.0) : finite_or_zero(lit(g, pixel, id, depth)));
+    if (frame.debug_view != DEBUG_NONE) {
+        image[id] = float4(lit(g, pixel, id, depth), 0.0);
+        return;
+    }
     Air_Between air = air_between(uv, pixel.distance);
     // Its alpha: what of the image is emission, as a meter counts it (exposure_histogram.comp).
     image[id] = float4(color * air.kept + air.sent, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u ? -1.0 : luminance(emitted.rgb) * air.kept);
