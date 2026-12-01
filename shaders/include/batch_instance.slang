@@ -1,8 +1,7 @@
 // An instance of a batch as the pool holds it (render.Batch_Instance),
 // BATCH_WORDS words: its position, its rotation (quat_pack of std/math, 10
 // bits) and its scale along its x, y and z, half floats in two words.
-// Decoded here alone: by the scene, and by the instances of the native TLAS;
-// encoded on the GPU here alone, by the extensions that fill a batch
+// Decoded and encoded on the GPU here alone, by the extensions that fill a batch
 // (batch_instance_write), as render.batch_instance encodes it on the CPU.
 #ifndef MIRAI_BATCH_INSTANCE_SLANG
 #define MIRAI_BATCH_INSTANCE_SLANG

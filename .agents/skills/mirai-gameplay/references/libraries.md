@@ -92,8 +92,8 @@ navmesh and foliage collision.
   section (10k sections, dev: ~0 us at 16, under 50 us at 100, ~0.8 ms at 1000 loaded and staying).
   Shipped games read cooked `asset.far_mesh_id`; dev
   projects build on demand into `project.FAR_CACHE` keyed by `asset.far_key`
-  (`streaming_far_build`). Includes static opaque/cutout meshes (`far.FAR_ERROR`, made and streamed like
-  archive meshes); skips hidden/dynamic/skinned meshes, terrain and foliage.
+  (`streaming_far_build`). Includes static opaque/cutout meshes (`far.FAR_ERROR`, made and streamed
+  like archive meshes); skips hidden/dynamic/skinned meshes, terrain and foliage.
 
 ## `render`
 

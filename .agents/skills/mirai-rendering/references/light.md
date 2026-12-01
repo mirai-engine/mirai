@@ -8,8 +8,8 @@ everywhere.
 ## What the scene holds
 
 - `Light_Desc`: spheres, capsules and spots in candelas, rectangles in nits
-  ([units](display.md#units)); `texture` it projects, `indirect` and `scattering` shares, `shadowless`.
-  `Gpu_Light` keeps them (`render/lights.odin`).
+  ([units](display.md#units)); `texture` it projects, `indirect` and `scattering` shares,
+  `shadowless`. `Gpu_Light` keeps them (`render/lights.odin`).
 - **Dynamic lights** (`frame_dynamic_lights`, `pass_dynamic_lights_copy`): up to
   `DYNAMIC_LIGHTS_MAX` shadowless point lights an extension writes on the GPU each frame, in the
   tail of `SLOT_LIGHTS`.

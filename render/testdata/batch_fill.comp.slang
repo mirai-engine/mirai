@@ -23,5 +23,5 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     uint k;
     InterlockedAdd(pool[fill.target.y], 1u, k);
     if (k >= fill.target.z) return;
-    batch_instance_write(pool, fill.target.x + k * BATCH_WORDS, float3(float(i) * 2.0, 0.5, 0.0) - fill.anchor.xyz, float4(0.0, 0.0, 0.0, 1.0), float3(1.0, 1.0, 1.0));
+    batch_instance_write(pool, fill.target.x + k * BATCH_WORDS, float3(float(k) * 2.0, 0.5, 0.0) - fill.anchor.xyz, float4(0.0, 0.0, 0.0, 1.0), float3(1.0, 1.0, 1.0));
 }

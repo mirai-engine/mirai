@@ -864,7 +864,7 @@ alpha_probe :: proc(
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
     reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
-    append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
+    append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
@@ -946,7 +946,7 @@ surface_probe :: proc(
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
     reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
-    append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
+    append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
@@ -980,7 +980,7 @@ sky_probe :: proc(
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,slangc,wrapper)
     reflection_include_dirs(&command,root,copied,source_folder,plugins,content)
-    append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100,41035")
+    append(&command,"-entry","probe_main","-o",compiled,"-warnings-disable","40100")
     append(&command,..SPIRV_FLAGS)
     append(&command,..PROBE_OPTIMIZATION)
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}

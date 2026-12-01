@@ -25,12 +25,12 @@ Protocol and errors: [api.md](api.md).
   (`programs`, `pipelines`, `assets` currently drawing stand-ins; wait with
   `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
   - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
-    `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); of the first window view, `copies` its cull found in sight, `copies_drawn`,
-    `draws` and `triangles`. `pipelines_compiled` since the frame before is 0
-    when stable; `transient` is what the last frame took of its upload ring. Particles do not pass
-    through the cull: the `particles` counter and the commands of their passes give them.
-    `allocations` is what the allocator of the application gave in the last frame (count and bytes,
-    the temporary allocator aside): 0 in a stable frame.
+    `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); of the first window
+    view, `copies` its cull found in sight, `copies_drawn`, `draws` and `triangles`.
+    `pipelines_compiled` since the frame before is 0 when stable; `transient` is what the last frame
+    took of its upload ring. Particles do not pass through the cull: the `particles` counter and the
+    commands of their passes give them. `allocations` is what the allocator of the application gave
+    in the last frame (count and bytes, the temporary allocator aside): 0 in a stable frame.
 - `engine.step`: manual editor only; advances editor, game and render by fixed `dt`.
 - `engine.shutdown`: stops Play and exits after replying; fails if a file dialog is open.
 - `engine.gpu_lose`: simulates device loss on next submission so the editor restarts

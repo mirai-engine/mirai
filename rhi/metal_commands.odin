@@ -19,7 +19,7 @@ Slot_Binding :: struct {
 }
 
 // A command list records into one MTLCommandBuffer. Encoders are opened lazily
-// (compute for dispatches, blit for copies, acceleration structure for builds)
+// (compute for dispatches, blit for copies)
 // and ended when another kind is needed; a render encoder exists exactly
 // between cmd_begin_render_pass and cmd_end_render_pass. Bindings are recorded
 // per slot and applied to the encoder at the next draw or dispatch.

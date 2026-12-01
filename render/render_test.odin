@@ -936,17 +936,7 @@ render_highlight_is_stable_with_retina_taa_downscale_and_coplanar_geometry :: pr
     expect_clean(t, f.device)
 }
 
-// ---------------------------------------------------------------- tracers
-
 // ---------------------------------------------------------------- moves
-
-@(private = "file")
-move_settings :: proc() -> Settings {
-	s := test_settings()
-	// The probe volume traces the probes what changed reaches, in an order
-	// two renderers do not share: they do not give it byte for byte.
-	return s
-}
 
 MOVE_TEST_SUN :: Sun_Desc{direction = {0.05, 1, 0.02}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
 MOVE_TEST_ENVIRONMENT :: Environment{sky = {0.3, 0.4, 0.6}}
@@ -972,7 +962,7 @@ move_frames :: proc(t: ^testing.T, r: ^Renderer, count: int) {
 @(test)
 scene_move_leaves_the_scene_that_setting_it_again_would :: proc(t: ^testing.T) {
 	moved, set: Cube_Fixture
-	settings := move_settings()
+	settings := test_settings()
 	if !cube_fixture_init(t, &moved, 96, 64, settings, programs = true) {return}
 	defer fixture_destroy(&moved)
 	if !cube_fixture_init(t, &set, 96, 64, settings, programs = true) {return}
@@ -1040,7 +1030,7 @@ scene_move_leaves_the_scene_that_setting_it_again_would :: proc(t: ^testing.T) {
 @(test)
 an_instance_scaled_to_zero_is_drawn_as_a_hidden_one :: proc(t: ^testing.T) {
 	zero, hidden: Cube_Fixture
-	settings := move_settings()
+	settings := test_settings()
 	if !cube_fixture_init(t, &zero, 96, 64, settings, programs = true) {return}
 	defer fixture_destroy(&zero)
 	if !cube_fixture_init(t, &hidden, 96, 64, settings, programs = true) {return}
@@ -1116,9 +1106,9 @@ an_instance_scaled_to_zero_is_drawn_as_a_hidden_one :: proc(t: ^testing.T) {
 @(test)
 scene_tint_leaves_the_scene_that_setting_it_again_would :: proc(t: ^testing.T) {
 	tinted, set: Cube_Fixture
-	if !cube_fixture_init(t, &tinted, 96, 64, move_settings(), programs = true) {return}
+	if !cube_fixture_init(t, &tinted, 96, 64, test_settings(), programs = true) {return}
 	defer fixture_destroy(&tinted)
-	if !cube_fixture_init(t, &set, 96, 64, move_settings(), programs = true) {return}
+	if !cube_fixture_init(t, &set, 96, 64, test_settings(), programs = true) {return}
 	defer fixture_destroy(&set)
 	instances: [5]Instance_Desc
 	move_scene(tinted.cube, &instances)
@@ -1165,7 +1155,7 @@ scene_tint_leaves_the_scene_that_setting_it_again_would :: proc(t: ^testing.T) {
 @(test)
 the_lights_given_alone_change_nothing_else :: proc(t: ^testing.T) {
 	f: Cube_Fixture
-	if !cube_fixture_init(t, &f, 96, 64, move_settings(), programs = true) {return}
+	if !cube_fixture_init(t, &f, 96, 64, test_settings(), programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
 	s := &r.scene
@@ -1186,7 +1176,7 @@ the_lights_given_alone_change_nothing_else :: proc(t: ^testing.T) {
 @(test)
 a_light_that_changes_goes_alone_and_the_gpu_holds_the_lights_of_the_scene :: proc(t: ^testing.T) {
 	f: Cube_Fixture
-	if !cube_fixture_init(t, &f, 96, 64, move_settings(), programs = true) {return}
+	if !cube_fixture_init(t, &f, 96, 64, test_settings(), programs = true) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
 	s := &r.scene

@@ -99,7 +99,7 @@ shaders_publish_editor :: proc(folder:string,port:int,root:string) -> int {
     if reply.engine!="" && !project.path_same(reply.engine,root) {
         fmt.printfln("shaders: that editor compiles the shaders of the engine at %s, not of this checkout (%s): edits here are not in them; start its session from this checkout",reply.engine,root)
     }
-    if reply.settling {fmt.println("shaders: the GI probes or the exposure still gather (a changed Ddgi stage starts the probes anew): mirai capture --frames 0 waits for them")}
+    if reply.settling {fmt.println("shaders: the exposure still adapts: mirai capture --frames 0 waits for it")}
     return 0
 }
 

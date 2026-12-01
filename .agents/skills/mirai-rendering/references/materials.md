@@ -42,8 +42,8 @@ unlit mode.
   populated even at weight 0 so instance overrides work.
 - **Fade (`Instance_Material_Values.fade`):** Scales opacity on blended rows. Opaque/masked rows
   stay out of blend passes: raster dithers pixels via `fade_pixel_left` (bit-reversed temporal
-  phase, TAA resolves smoothly). Fade 1 is culled; fading slots are tested like masked; alpha-changing
-  overrides reclassify instances (`instance_alpha`, `instance_material`).
+  phase, TAA resolves smoothly). Fade 1 is culled; fading slots are tested like masked;
+  alpha-changing overrides reclassify instances (`instance_alpha`, `instance_material`).
 
 ```odin
 // Override a Surface parameter, a standard field, or fade per entity (engine/render).
@@ -154,8 +154,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 - **Source:** `Texture_Data.source` and `level` link streamed mips back to `.tex`.
 - **Feedback (`MIRAI_TEXTURE_FEEDBACK`):** G-buffer resolve (including nested views/programs),
   extension `Gbuffer` and mesh decals record per-texture
-  atomic-min finest mip (one pixel of each 4x4, anisotropic derivatives + bias). `mirai_sample_texture_level` and `mirai_texture_size`
-  pin all mips; `mirai_load_texture` skips feedback.
+  atomic-min finest mip (one pixel of each 4x4, anisotropic derivatives + bias).
+  `mirai_sample_texture_level` and `mirai_texture_size` pin all mips; `mirai_load_texture` skips
+  feedback.
 - **Cadence:** Runs on window frames and `Frame_Desc.streamed` offscreen frames. Programs and
   standard resolve rotate feedback every `TEXTURE_FEEDBACK_TURNS` frames (other turns run the
   `quiet` pipeline without recording). Mesh decals report it; projected decals, particles, sky,
@@ -169,10 +170,10 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   jobs ([texture ranges](../../mirai-assets/references/kinds.md#texture),
   [load budget](../../mirai-core/references/host.md#loaded-assets)) and submits via
   `texture_levels_queue` (stale `stamp` dropped; `texture_stream_stop` halts missing files).
-  Up to `TEXTURE_UPLOADS` textures stage rows within `UPLOAD_FRAME_BYTES`, copy resident mips on GPU, and
-  swap atomically via `texture_uploads_install` (same handle/rows). `textures_shrink` copies on
-  GPU without disk reads. Section loads and `texture_add_over_frames` enter at `TEXTURE_TAIL`
-  first, never showing half mips.
+  Up to `TEXTURE_UPLOADS` textures stage rows within `UPLOAD_FRAME_BYTES`, copy resident mips on
+  GPU, and swap atomically via `texture_uploads_install` (same handle/rows). `textures_shrink`
+  copies on GPU without disk reads. Section loads and `texture_add_over_frames` enter at
+  `TEXTURE_TAIL` first, never showing half mips.
 - Single-layer BC textures may upload in field planes staged within the upload budget and
   reassembled by compute into scratch; CPU readers and layered textures join planes on load.
 
@@ -191,7 +192,8 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   unset) vs `alpha_cutoff`; discarded everywhere (visibility, outlines). Programs
   cannot control mask coverage: writing alpha on a masked material raises asset error `Coverage`
   (`engine.diagnostics`). Instances override masks via `maps.mask` in `Material_Values`. Only
-  tested slots and fading instances pay for mask reads (their class of pipeline). Masked mips preserve alpha-test coverage ratio.
+  tested slots and fading instances pay for mask reads (their class of pipeline). Masked mips
+  preserve alpha-test coverage ratio.
 - **Blend (`blend`):** Not drawn in the world until the phase of blends of the
   [plan](../../../../docs/PLAN_RENDER_REWRITE.md); skips the G-buffer.
 - **Additive (`additive`):** Routed as a blend everywhere (`asset.alpha_blended`,
@@ -221,8 +223,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   indirect draw each; a run of one program is one multi-draw (`Entry_List.runs`).
 - **Draw:** after the depth pyramid, before the resolve, against `t.depth` (no write,
   `Greater_Equal`); `decal.vert` pulls clip depth toward the eye by `DECAL_SLACK` pixels of
-  footprint over the facing (receivers drawn at another detail), a layer by `LAYER_SLACK`; the fragment evaluates the
-  material only (`emissive` variant while the emission target exists, `quiet` constant).
+  footprint over the facing (receivers drawn at another detail), a layer by `LAYER_SLACK`; the
+  fragment evaluates the material only (`emissive` variant while the emission target exists, `quiet`
+  constant).
 - **Targets (`Targets.decal_targets`, shared by size):** `decal_color` RGBA8 sRGB, `decal_normal`
   RGBA16F (shading normal minus smooth normal), `decal_surface` RGBA8, `decal_emission` RGBA16F
   only while a decal writes emission or `frame_decal_emission` asks, `decal_filter` while a layer

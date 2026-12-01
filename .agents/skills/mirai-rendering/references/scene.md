@@ -50,7 +50,7 @@
   comes down one level in `GEOMETRY_ARRIVAL` seconds (`Gpu_Chain.detail`).
 - **Posed meshes** (skinned, deformed, displaced) draw one level a frame, the finest the views ask
   (`poses_levels`), whose morph their posed vertices hold already.
-- **Verification.** `render/geometry_gpu_test.odin`, `asset/mesh_chain_test.odin`.
+- **Verification.** `render/geometry_gpu_test.odin`, `asset/mesh_pieces_test.odin`.
 
 ## Partial scene changes
 
@@ -93,9 +93,10 @@ render.materials_update(r, materials[:], []u32{row}) // row n reads materials[n 
 G-buffer with scene instances.
 
 - **API.** `batch_set(r, handle, world, desc, instances, colors)` (handle 0 = new; load
-  transaction; descriptive error without mutating on bad mesh, non-finite values or negative distances; set to what it holds,
-  `batch_holds`, it changes nothing), `batch_remove` (generational), `batch_count`,
-  `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
+  transaction; descriptive error without mutating on bad mesh, non-finite values or negative
+  distances; set to what it holds, `batch_holds`, it changes nothing), `batch_remove`
+  (generational), `batch_count`, `batch_records`, `batch_info`, `batches_revision`, `batches_wind`,
+  `batch_ray` (CPU level-0 pick).
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
   optional `batch_color(tint, wet)`. Stored in the pool of words relative to snapped `ORIGIN_STEP`
@@ -115,7 +116,8 @@ G-buffer with scene instances.
   Each view zeroes the counts of those drawn (`Batch_State.counts`) and runs the `Instances`
   stage before its cull; `pass_batch_target`
   binds the pool to write and gives `first`, `count`, `capacity` and `anchor`, and the cull reads
-  `batch_count` (the count, up to the room; row `world_inv[2].z` = first word). No flags: `batch_ray` never meets them. Nested views draw what the main view wrote.
+  `batch_count` (the count, up to the room; row `world_inv[2].z` = first word). No flags:
+  `batch_ray` never meets them. Nested views draw what the main view wrote.
 - **Cull.** Box of the batch, then copy by copy; past `fade_distance` a copy takes coarser levels
   until `cull_distance`, where it takes the one without triangles. Blended triangles are ignored.
   `Batch_Flags`: `Casts_Shadow`.

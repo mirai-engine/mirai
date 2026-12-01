@@ -17,8 +17,9 @@
     ([player](../../mirai-core/references/host.md#the-player)); `texture_add_shared` /
     `texture_remove` expose [shared textures](rhi.md#textures-shared-between-processes) to UI.
   - `Frame_Desc.ui_only` / `App.ui_only`: draws screen UI over black without touching GPU scene.
-  - `Frame_Desc.offscreen`: skips swapchain acquire/present (`present=false`). `host.app_capture_world` captures off-window worlds and leaves a camera cut.
-    All-texture-view offscreen frames skip window targets (`host.app_world_draw` for previews).
+  - `Frame_Desc.offscreen`: skips swapchain acquire/present (`present=false`).
+    `host.app_capture_world` captures off-window worlds and leaves a camera cut. All-texture-view
+    offscreen frames skip window targets (`host.app_world_draw` for previews).
   - `Frame_View.inspection` / `Frame_Desc.inspection`:
     [inspection modes](settings.md#inspection-modes) preserve targets and histories.
   - `Frame_Desc.time`: world seconds (`frame.time`); renderer derives `delta_time` from it.
@@ -53,8 +54,9 @@
   and culls as the 6th frustum plane. `Instance_Desc.layers` filters the cull.
 - **Own body & parts:** `Instance_Desc.owner` (`1 + slot`, sets `INSTANCE_FLAG_OWNED`) lets
   `core.View.own` cull `own_hidden` layers (`Gpu_Frame.layers` bits 16..31) and dither `fade`
-  (`Gpu_Frame.own`, 4x4 Bayer -> TAA, fade 1 culled). Renders whole in nested views (`own=0`). Skinned meshes with a part keep a collapsed-part
-  vertex copy for views hiding those layers ([skinning](scene.md#gpu-skinning)).
+  (`Gpu_Frame.own`, 4x4 Bayer -> TAA, fade 1 culled). Renders whole in nested views (`own=0`).
+  Skinned meshes with a part keep a collapsed-part vertex copy for views hiding those layers
+  ([skinning](scene.md#gpu-skinning)).
 
 ## Carried camera
 

@@ -72,13 +72,12 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   read at a pixel, ray against a mesh → [offscreen UI](references/ui.md#offscreen-ui)
 - Materials, textures, BRDF, previews and thumbnails →
   [materials](references/materials.md#material-row); Surface programs (`program_stages.odin`,
-  pipelines on the renderer thread) → [programs](references/materials.md#surface-programs); programs that
-  move vertices (`//! vertex`, `displace.odin`) →
-  [vertex functions](references/materials.md#vertex-functions); the color of the ground under
-  what stands on a terrain (`mirai_ground_color`, `ground.odin`) →
-  [ground color](references/materials.md#ground-color); texture levels
-  by what the GPU samples, `textures_pending` →
-  [residency](references/materials.md#residency-by-sampling)
+  pipelines on the renderer thread) → [programs](references/materials.md#surface-programs); programs
+  that move vertices (`//! vertex`, `displace.odin`) → [vertex
+  functions](references/materials.md#vertex-functions); the color of the ground under what stands on
+  a terrain (`mirai_ground_color`, `ground.odin`) → [ground
+  color](references/materials.md#ground-color); texture levels by what the GPU samples,
+  `textures_pending` → [residency](references/materials.md#residency-by-sampling)
 - Decals (`Alpha_Mode.Decal`, what they write, their order, decal targets, the `Decal` stage) →
   [decals](references/materials.md#decals)
 - OpenPBR layers (coat, fuzz, anisotropy, diffuse transmission, stylized, unlit), tangents and
@@ -202,7 +201,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 - `Renderer_Desc.ui_only` (the project launcher) makes only the screen UI pipelines
   (`pipeline_ui`) and Blit with the embedded shaders: no DFG, scene
   targets, features or variants, and every frame is drawn as `Frame_Desc.ui_only`.
-- A masked material is cut by its mask map alone: no raster runs a program for coverage ([alpha](references/materials.md#alpha)).
+- A masked material is cut by its mask map alone: no raster runs a program for coverage
+  ([alpha](references/materials.md#alpha)).
 - The material of opaque scene geometry runs once per visible pixel: it is rasterized
   into the visibility target and resolved per program; no forward path draws them into the
   G-buffer. Back faces are drawn only of two-sided materials.
@@ -216,9 +216,10 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 
 - **A change of light, materials, exposure or render cost is accepted at integration/close
   (never inside parallel subagents) with `mirai render check demo` without regressions against
-  `main` and without load warnings** ([check](references/verification.md#render-check)); use `--fast` for batch integration or `--quality` when cost cannot
-  move. Subagents run only `mirai check` and focal `mirai test render <file>_test.odin`.
-  Fixtures are not enough to assert quality or cost.
+  `main` and without load warnings** ([check](references/verification.md#render-check)); use
+  `--fast` for batch integration or `--quality` when cost cannot move. Subagents run only
+  `mirai check` and focal `mirai test render <file>_test.odin`. Fixtures are not enough to assert
+  quality or cost.
 - The image is judged close up and in motion, frame by frame, not by one still.
 - Test only the affected packages (`rhi`, `rhi/tests`, `render`, `engine/render`, `cook/shaders`)
   with `MIRAI_VALIDATION=1` (Vulkan) or `MTL_DEBUG_LAYER=1` (Metal). No GPU test may report

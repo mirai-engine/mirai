@@ -196,7 +196,7 @@ instances, registry).
 - `.character` is verified in its [plugin](../mirai-animation/SKILL.md).
 - Compression: `asset/compress_test.odin` (every profile and codecs, hostile streams, range reads
   of covering pieces, parallel pieces, block tables), `asset/container_test.odin` (chunks with
-  alignment and pieces) and the pages in `asset/mesh_page_code_test.odin`. Codecs:
+  alignment and pieces) and the chains of meshes in `asset/mesh_pieces_test.odin`. Codecs:
   `mirai test std/compressor/data`. The
   [imports skill](../mirai-imports/SKILL.md#verification) covers GPU block encoding.
 - Benchmark (not routine):

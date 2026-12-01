@@ -140,10 +140,7 @@ frame by `sound_mix_step` outside Play); `audio.snapshot` does the same by code.
 - `preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_poses`
   (`plugins/previews/editor`): bones, mesh index order, inverse bind, framing, rest,
   `Pose_Source` and authored poses intact.
-- Run it with graphics validation together with
-  `gpu_skin_preview_reuses_compute_and_buffers_without_mutating_the_scene` (`render`): eight
-  influences, normals, buffer reuse and isolation of scene and history.
-  Per backend: [rendering verification][render-verif].
+- Run it with graphics validation. Per backend: [rendering verification][render-verif].
 - With the gallery assets generated:
   `preview_loads_and_samples_the_imported_mirai_avatar_assets -define:PREVIEW_MIRAI_AVATAR=true`
   loads from the registry, shares the skeleton cache and advances the `walk` clip, without

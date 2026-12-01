@@ -121,5 +121,6 @@ inst.highlight = render.outline_level(1)
 ```odin
 for sub in render.renderer_gpu_submissions(r) { _ = sub.timings }
 render.renderer_gpu_clear(r)
-if cost, problem := render.renderer_cost(r, context.temp_allocator); problem == "" { _ = cost.meshes }
+cost, problem := render.renderer_cost(r, context.temp_allocator)
+_ = cost; _ = problem
 ```

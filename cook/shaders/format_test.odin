@@ -59,8 +59,8 @@ shader_entry_survives_the_manifest :: proc(t:^testing.T) {
 
 @(test)
 stage_and_identifier_come_from_the_file_name :: proc(t:^testing.T) {
-    stem,stage,ok:=stage_of("ddgi_trace.comp.slang")
-    testing.expect(t,ok && stem=="ddgi_trace" && stage==.Compute)
+    stem,stage,ok:=stage_of("cull_late.comp.slang")
+    testing.expect(t,ok && stem=="cull_late" && stage==.Compute)
     stem,stage,ok=stage_of("gbuffer.vert.slang")
     testing.expect(t,ok && stem=="gbuffer" && stage==.Vertex)
     _,_,ok=stage_of("brdf.slang")
@@ -69,7 +69,7 @@ stage_and_identifier_come_from_the_file_name :: proc(t:^testing.T) {
     testing.expect(t,!ok)
     _,_,ok=stage_of("notes.comp.txt")
     testing.expect(t,!ok)
-    testing.expect_value(t,identifier("ddgi_trace_color_hw.comp",context.temp_allocator),"Ddgi_Trace_Color_Hw_Comp")
+    testing.expect_value(t,identifier("cull_late_list.comp",context.temp_allocator),"Cull_Late_List_Comp")
     testing.expect_value(t,identifier("blit.frag",context.temp_allocator),"Blit_Frag")
     testing.expect_value(t,identifier("a--b..9c",context.temp_allocator),"A_B_9c")
 }

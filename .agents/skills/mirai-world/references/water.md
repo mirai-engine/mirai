@@ -48,8 +48,8 @@ names the Surface program of a water without its own material (empty or unknown:
   that only gives the sun shafts (`shafts`), that is cut by the dry boxes of higher priority and
   that turns off the sunlight on the way down according to the water's absorption ([media from other
   plugins](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)).
-- **Light under the water and caustics** (`Water_Surface.caustics`): absent until the phase of blends
-  of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md), as the glass surface itself.
+- **Light under the water and caustics** (`Water_Surface.caustics`): absent until the phase of
+  blends of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md), as the glass surface itself.
 - **Exposure under the water.** With the eye in a fluid, `water_render` gives the renderer
   (`frame_eye_medium`) what diffuse light loses from the surface down to the eye: the meter takes
   the sky as that light, so a submerged view exposes for the light down there.
@@ -136,9 +136,7 @@ and a river that bends on open ground.
   between levels; one splash per body that enters fast and none from a still one; the bodies carry
   to the shaders the waves measured from the pass origin; bubbles from one that moves under water
   and none from a still one; wetness rises in the water and dries in `WET_SECONDS`; the medium
-  under the surface (`interaction_test.odin`), one per listener of a split screen; what the water
-  takes of the light at a depth, per color, along the bent sun and the view
-  (`the_water_takes_the_light_on_its_way_down`).
+  under the surface (`interaction_test.odin`), one per listener of a split screen.
 - The waves in physics: `mirai test plugins/physics/runtime/sim` (`fluid_waves_test.odin`) and
   `mirai test plugins/physics/runtime the_waves_of_a_plane_are_its_own_and_the_sea_of_the_wind`.
 - `mirai test render how_wet_an_instance_is_stays_with_its_identity_and_changes_no_light` and

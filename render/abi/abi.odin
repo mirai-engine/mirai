@@ -46,8 +46,6 @@ SLOT_VISIBILITY       :: 32
 // The aerial perspective of the view (render/air.odin): what the air between the eye and each place does to its light.
 SLOT_AERIAL           :: 38
 // The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
-SLOT_MEDIA            :: 40
-SLOT_GLASS_DEPTH      :: 41
 SLOT_DRAW             :: SLOT_PASS9
 
 // The finest level the passes that shade surfaces sample of each texture

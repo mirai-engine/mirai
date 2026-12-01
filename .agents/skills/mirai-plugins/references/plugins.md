@@ -186,10 +186,10 @@ demo enables. How an `editor/` adds steps, panels and tools:
 
 - **`paint`** (`Runtime`, `Editor`)
   - Game: `Painted{colors}` names a `.paint`, the colors of the entity over the shared mesh its
-    `Mesh_Renderer` shows: one per vertex by index in the mesh (of every level, one after another), with
-    the position of each and the content hash of the mesh file painted on. The runtime gives them
-    to the instance through `engine/render` (`colors_load`, `instance_colors_set`); the mesh and
-    its levels stay shared and untouched. Colors of another number of vertices than the mesh has
+    `Mesh_Renderer` shows: one per vertex by index in the mesh (of every level, one after another),
+    with the position of each and the content hash of the mesh file painted on. The runtime gives
+    them to the instance through `engine/render` (`colors_load`, `instance_colors_set`); the mesh
+    and its levels stay shared and untouched. Colors of another number of vertices than the mesh has
     are not shown and reported as `paint.mismatch`.
   - Editor: vertex color brush that writes a `.paint` per stroke. API: [Paint](#paint).
 - **`terrain`** (`Runtime`, `Editor`, `Shaders`, `Assets`)

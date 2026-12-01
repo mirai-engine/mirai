@@ -665,7 +665,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
             // its constants (`//! constant`) as the build gives them.
             command :: proc(slangc,source,stage,output:string,own,include,root,project,folder:string,sources:[]Source,constants:[]Constant=nil) -> []string {
                 out:=make([dynamic]string,context.temp_allocator)
-                append(&out,slangc,source,"-entry","main","-matrix-layout-column-major","-O0","-line-directive-mode","none","-warnings-disable","40100,41035",SLANG_DIAGNOSTICS_FLAG,"-stage",stage)
+                append(&out,slangc,source,"-entry","main","-matrix-layout-column-major","-O0","-line-directive-mode","none","-warnings-disable","40100",SLANG_DIAGNOSTICS_FLAG,"-stage",stage)
                 for constant,id in constants {append(&out,fmt.tprintf("-D%s="+CONSTANT_SYMBOL,constant.define,id))}
                 if own!="" {append(&out,"-I",own)}
                 append(&out,"-I",include)

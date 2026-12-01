@@ -154,8 +154,8 @@ Resource rows per emitter list the shape surface first, then `//! resource name
 surface|channel|grid|bones|transform` in declaration order.
 
 - **Surface**: rendered mesh (`Render_Sync`; skinned meshes move triangles with barycentrics).
-  Triangle area CDF is built on GPU (`particle_surface.comp`, the finest levels via `geometry.slang`)
-  once and rebuilt on `erender.vertices_made`.
+  Triangle area CDF is built on GPU (`particle_surface.comp`, the finest levels via
+  `geometry.slang`) once and rebuilt on `erender.vertices_made`.
 - **Bones**: the world pose of the skeleton the bound entity shows (`mirai_vfx_bone`, `_count`,
   `_sample`: position, turn, signed scale, velocity, angular velocity, parent; `valid` false past
   the bones or unbound). `vfx_animation_bones` (render, after `animation_skin`) publishes into
@@ -240,8 +240,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 
 ## Volumes
 
-`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`): kept in scenes, not drawn
-until the phase of media of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md).
+`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`): kept in scenes, not
+drawn until the phase of media of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md).
 
 ## Channels
 
@@ -387,17 +387,16 @@ Local-space meshes take motion vectors from the emitter's `previous` rows
   (`two_ribbons.slang`), `Surface` on a posed skin (`testdata/stick.slang`), `World`
   hits/friction, sprite Surface programs (`hand_over.slang`, `particle_data.slang`,
   `particle_seen.slang`: life, color, mesh vertex color, view direction), grid
-  stages/splats (`tally.slang`, `spread.slang`), weighted velocity-facing meshes, stage rays
-  (`probe.slang`), program births (`sprinkle.slang`), volumes (`puff.slang`), world textures
-  (`count_ground.slang`), channel rollback (`testdata/gather.slang`), bones (`bone_probe.slang`,
-  TRS + negative scale), transforms and degenerate `particle_turn_of` (`transform_probe.slang`),
-  fog/glass sorting, zero-alloc frames, debugger (`glitch.slang`),
-  additive meshes, `Multiply`, ribbon segments, `Emitter_Up` and tiles (`trail_stripes.slang`),
-  `Emitter` facing with `scale`, program turn and scale of meshes (`lay_across.slang`),
-  local-space motion vectors and inheritance, distortion (shift, overlaps without a double image,
-  foreground kept, reactive, targets freed) and both sides of glass, per-pixel normal-mapped sun on
-  billboards, horizontal quads and ribbons with transmission from behind, flipbook motion
-  (`flip_probe.slang`: still motion, tile clamp, `ctx.particle_frame`).
+  stages/splats (`tally.slang`, `spread.slang`), weighted velocity-facing meshes, program births
+  (`sprinkle.slang`), world textures (`count_ground.slang`), channel rollback
+  (`testdata/gather.slang`), bones (`bone_probe.slang`, TRS + negative scale), transforms and
+  degenerate `particle_turn_of` (`transform_probe.slang`), zero-alloc frames, debugger
+  (`glitch.slang`), additive meshes, `Multiply`, ribbon segments, `Emitter_Up` and tiles
+  (`trail_stripes.slang`), `Emitter` facing with `scale`, program turn and scale of meshes
+  (`lay_across.slang`), local-space motion vectors and inheritance, distortion (shift, overlaps
+  without a double image, foreground kept, reactive, targets freed) and both sides of glass,
+  per-pixel normal-mapped sun on billboards, horizontal quads and ribbons with transmission from
+  behind, flipbook motion (`flip_probe.slang`: still motion, tile clamp, `ctx.particle_frame`).
 - `mirai test plugins/vfx/editor -collection:plugins=<root>/plugins`: `document_test.odin`.
 - `mirai test plugins/vfx_animation/runtime --no-gpu`: `span_test.odin` (duration spans, paired
   markers, action filtering, interruption, source destruction, zero-alloc steady ticks),

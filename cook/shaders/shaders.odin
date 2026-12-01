@@ -51,9 +51,7 @@ SAMPLER_SLOTS :: rhi.MAX_SAMPLER_BINDING_SLOTS
 @(private)
 SLANG_FLAGS :: []string{
     "-entry","main","-matrix-layout-column-major","-line-directive-mode","none",
-    // 41035: the stack of a BVH walk is written before it is read, and
-    // initializing it for every ray is work no ray needs.
-    "-warnings-disable","40100,41035",
+    "-warnings-disable","40100",
 }
 // The passes of spirv-opt that Slang runs at -O3 (its -O) but three, after
 // which both backends take the SPIR-V as it is:
@@ -64,7 +62,7 @@ SLANG_FLAGS :: []string{
 //     unroll on their own.
 //   - the first redundancy elimination, which took most of the time of a large
 //     stage. The one after the dead code goes stays.
-// --strip-debug: numeric names avoid Metal keywords such as the DDGI resource
+// --strip-debug: numeric names avoid Metal keywords such as a resource named
 // ray_data. -O0 leaves Slang only these.
 @(private)
 SLANG_OPTIMIZATION :: []string{
