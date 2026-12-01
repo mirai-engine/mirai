@@ -80,6 +80,8 @@ probe_run :: proc "contextless" () {
             count,error:=os.read(os.stdin,buffer[:])
             if error!=nil || count==0 {break}
         }
+    case "pipe-isolation":
+        code=probe_pipe_isolation(os.args[3])
     case:
         when ODIN_OS==.Windows {code=probe_windows(os.args[2:])} else {code=2}
     }
@@ -343,33 +345,43 @@ a_detached_child_writes_its_output_to_the_log :: proc(t:^testing.T) {
     testing.expect_value(t,string(written),"outerr")
 }
 
-// A child that held the write end of a pipe of this process would keep its
-// reader open. The check does not block: the started child waits on a stdin
-// of its own that the test holds, and the detached one sleeps, so both are
-// alive when the reader is polled.
+// Run the check in its own process so unrelated tests cannot fork while it has the pipe open.
 @(test)
 children_hold_no_pipe_of_this_process :: proc(t:^testing.T) {
     for kind in ([]string{"start","detached"}) {
-        reader,writer,pipe_error:=os.pipe()
-        testing.expect(t,pipe_error==nil)
-        if pipe_error!=nil {return}
-        child_in,child_in_writer,in_error:=os.pipe()
-        testing.expect(t,in_error==nil)
-        if in_error!=nil {os.close(reader);os.close(writer);return}
-        process:Process
-        error:os.Error
-        if kind=="start" {process,error=start({command=probe_command("stdin"),stdin=child_in})} else {process,error=detached({command=probe_command("sleep")})}
-        os.close(child_in)
-        os.close(writer)
-        testing.expectf(t,error==nil,"%s: %v",kind,error)
-        if error==nil {
-            ready,poll_error:=pipe_has_data(reader)
-            testing.expectf(t,poll_error==.Broken_Pipe && !ready,"%s: a child holds the write end (%v)",kind,poll_error)
-        }
-        os.close(reader)
-        os.close(child_in_writer)
-        release(&process)
+        command:=probe_command("pipe-isolation",kind)
+        state,_,stderr,error:=exec({command=command},context.temp_allocator)
+        testing.expectf(t,error==nil && state.exit_code==0,"%s: %v %s",kind,error,stderr)
     }
+}
+
+// A child that held the writer would keep the reader open. The child waits on
+// its own stdin or sleeps, so it is alive while the reader is polled.
+@(private="file")
+probe_pipe_isolation :: proc(kind:string) -> int {
+    reader,writer,pipe_error:=os.pipe()
+    if pipe_error!=nil {fmt.eprintfln("pipe: %v",pipe_error);return 1}
+    defer os.close(reader)
+    child_in,child_in_writer,in_error:=os.pipe()
+    if in_error!=nil {os.close(writer);fmt.eprintfln("stdin pipe: %v",in_error);return 1}
+    defer os.close(child_in_writer)
+    process:Process
+    error:os.Error
+    if kind=="start" {
+        process,error=start({command=probe_command("stdin"),stdin=child_in})
+    } else {
+        process,error=detached({command=probe_command("sleep")})
+    }
+    os.close(child_in)
+    os.close(writer)
+    if error!=nil {fmt.eprintfln("launch: %v",error);return 1}
+    defer release(&process)
+    ready,poll_error:=pipe_has_data(reader)
+    if ready || poll_error!=.Broken_Pipe {
+        fmt.eprintfln("a child holds the write end (%v)",poll_error)
+        return 1
+    }
+    return 0
 }
 
 // A handle named in inherit stays open in the child after this process

@@ -246,6 +246,9 @@ plugin_collection :: proc(lib:^Plugin_Library) -> string {return "project" if li
 @(private)
 plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,index:int,compiler:string,flags:[]string,engine:Engine_Paths,declared:Declared,parsed:^Parsed=nil) -> (hash,compile:u64) {
 	lib:=&libraries[index]
+	local:Source_Inputs
+	inputs:=&parsed.inputs if parsed!=nil else &local
+	if parsed==nil {local=source_inputs_make(context.temp_allocator)}
 	collection:=plugin_collection(lib)
 	skip:=make([]string,len(lib.packages),context.temp_allocator)
 	for path,at in lib.packages {skip[at]=fmt.tprintf("%s:%s",collection,path)}
@@ -256,14 +259,13 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 		declared_named(files,skip,&names)
 	}
 	sources:=make([dynamic]string,context.temp_allocator)
-	texts:=make(map[string][]byte,context.temp_allocator)
-	append(&sources,..engine_sources(lib.root,lib.packages,texts=&texts))
+	append(&sources,..engine_sources(lib.root,lib.packages,inputs=inputs))
 	// Without the hashes of what it names, every build of the engine builds it again.
 	if !os.is_file(engine.declared) {append(&sources,engine.stamp)}
 	hashed:=make([dynamic]string,context.temp_allocator)
 	append(&hashed,..flags)
 	append(&hashed,fmt.tprintf("<declare %d>",DECLARE_VERSION),fmt.tprintf("<declarations %v %x>",engine.mode,declared_key(declared,names)))
-	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,texts=texts)
+	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,inputs=inputs)
 	hash=compile
 	// In the order of their names: a project lists its plugins in its own.
 	linked:=make([dynamic]string,context.temp_allocator)

@@ -280,14 +280,15 @@ manifest_defines :: proc(m:^project.Manifest,allocator:=context.allocator) -> []
 
 // Those of defines whose name a #config of the sources of the packages reads, sorted.
 @(private)
-defines_read :: proc(root:string,packages,defines:[]string,allocator:=context.allocator) -> []string {
+defines_read :: proc(root:string,packages,defines:[]string,allocator:=context.allocator,
+    inputs:^Source_Inputs=nil) -> []string {
     if len(defines)==0 {return nil}
     read:=make([dynamic]string,allocator)
     for path in packages {
-        entries,_:=os.read_all_directory_by_path(project.path(root,path,allocator=context.temp_allocator),context.temp_allocator)
+        entries,_:=source_directory(project.path(root,path,allocator=context.temp_allocator),inputs)
         for entry in entries {
             if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
-            text,_:=os.read_entire_file(entry.fullpath,context.temp_allocator)
+            text,_:=source_text(slashes(entry.fullpath,context.temp_allocator),context.temp_allocator,inputs)
             rest:=string(text)
             for {
                 at:=strings.index(rest,"#config(")
@@ -403,14 +404,16 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
     plan.programs,_=fingerprint(root,compiler,plan.flags[:],nil)
     plan.libraries=make([]Library_Stamp,len(libraries),context.temp_allocator)
     plan.library_flags=make([][]string,len(libraries),context.temp_allocator)
+    inputs:=source_inputs_make(context.temp_allocator)
     for &library,which in plan.libraries {
         flags:=slice.clone_to_dynamic(plan.flags[:],context.temp_allocator)
-        for define in defines_read(root,libraries[which].packages,paths.defines,context.temp_allocator) {append(&flags,fmt.tprintf("-define:%s",define))}
+        for define in defines_read(root,libraries[which].packages,paths.defines,context.temp_allocator,&inputs) {
+            append(&flags,fmt.tprintf("-define:%s",define))
+        }
         plan.library_flags[which]=flags[:]
         loads:[]string
         if slice.contains(libraries[which].packages,ENGINE_EMBEDS_SHADERS) {loads=embedded[:] if mode==.Release else embedded[:1]}
-        texts:=make(map[string][]byte,context.temp_allocator)
-        raw_sources:=engine_sources(root,libraries[which].packages,loads,&texts)
+        raw_sources:=engine_sources(root,libraries[which].packages,loads,&inputs)
         sources:=make([dynamic]string,0,len(raw_sources),context.temp_allocator)
         // A loaded file leaves the stage as it was: what the library embeds compiles it again.
         // In Dev, render loads shaders from shaders/build on disk instead of the embedded pack,
@@ -421,7 +424,7 @@ engine_plan :: proc(root,compiler:string,mode:Engine_Mode,paths:Engine_Paths,lib
             append(&sources,source)
             if !strings.has_suffix(source,".odin") {append(&embeds,source)}
         }
-        library.sources,_=fingerprint(root,compiler,flags[:],sources[:],texts=texts)
+        library.sources,_=fingerprint(root,compiler,flags[:],sources[:],inputs=&inputs)
         library.tools,_=fingerprint(root,compiler,flags[:],embeds[:])
         if slice.contains(libraries[which].packages,ENGINE_EMBEDS_SHADERS) {
             library.tools=base.hash_mix(library.tools,u64(asset.STREAM_VERSION))
@@ -1218,20 +1221,18 @@ engine_flags :: proc(root:string,dev:bool) -> [dynamic]string {
 
 // The sources of some packages under root, sorted, with the files they load
 // (#load and its kin: what is built from them reads those too), and the files
-// given besides. texts: where the text of each source read goes, by its path,
-// for the fingerprint of them not to read it again.
+// given besides.
 @(private)
-engine_sources :: proc(root:string,packages:[]string,files:[]string={},texts:^map[string][]byte=nil) -> []string {
+engine_sources :: proc(root:string,packages:[]string,files:[]string={},inputs:^Source_Inputs=nil) -> []string {
     list:=make([dynamic]string,context.temp_allocator)
     for path in packages {
         folder:=project.path(root,path,allocator=context.temp_allocator)
-        entries,_:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,_:=source_directory(folder,inputs)
         for entry in entries {
             if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") || strings.has_suffix(entry.name,"_test.odin") {continue}
             path:=slashes(entry.fullpath,context.temp_allocator)
             append(&list,path)
-            text,error:=os.read_entire_file(entry.fullpath,context.temp_allocator)
-            if texts!=nil && error==nil {texts[path]=text}
+            text,_:=source_text(path,context.temp_allocator,inputs)
             for loaded in loaded_files(string(text),folder) {
                 if !slice.contains(list[:],loaded) {append(&list,loaded)}
             }

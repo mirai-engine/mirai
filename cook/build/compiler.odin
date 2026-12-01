@@ -282,6 +282,50 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
     return false,true
 }
 
+// A build reads each source directory and source text once. These inputs live
+// only through planning and are separate from the files read to stamp a build.
+@(private)
+Source_Inputs :: struct {
+    allocator:runtime.Allocator,
+    directories:map[string][]os.File_Info,
+    texts:map[string][]byte,
+}
+
+@(private)
+source_inputs_make :: proc(allocator:runtime.Allocator) -> Source_Inputs {
+    return {
+        allocator=allocator,
+        directories=make(map[string][]os.File_Info,allocator),
+        texts=make(map[string][]byte,allocator),
+    }
+}
+
+@(private)
+source_directory :: proc(folder:string,inputs:^Source_Inputs=nil) -> ([]os.File_Info,os.Error) {
+    allocator:=context.temp_allocator
+    if inputs!=nil {
+        if held,found:=inputs.directories[folder];found {return held,nil}
+        allocator=inputs.allocator
+    }
+    entries,error:=os.read_all_directory_by_path(folder,allocator)
+    if error!=nil {return nil,error}
+    slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
+    if inputs!=nil {inputs.directories[strings.clone(folder,allocator)]=entries}
+    return entries,nil
+}
+
+@(private)
+source_text :: proc(path:string,a:runtime.Allocator,inputs:^Source_Inputs=nil) -> ([]u8,os.Error) {
+    allocator:=a
+    if inputs!=nil {
+        if held,found:=inputs.texts[path];found {return held,nil}
+        allocator=inputs.allocator
+    }
+    data,error:=os.read_entire_file(path,allocator)
+    if inputs!=nil && error==nil {inputs.texts[strings.clone(path,allocator)]=data}
+    return data,error
+}
+
 // Identity of a build: the compiler, its flags, and the non-test Odin files
 // of every folder the last build read a source from, by name and content, so
 // a file added to a package counts and a checkout or a merge that leaves the
@@ -296,28 +340,29 @@ sources_newer :: proc(sources_file,output,root:string) -> (newer,known:bool) {
 // imports masked (link_names_mask): what tells a compile from a link (relink.odin).
 // tests: the build is of tests, which also reads the _test.odin files.
 @(private)
-fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",tests:=false,project_folder:="",texts:map[string][]byte=nil) -> (hash:u64,latest:time.Time) {
+fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:="",tests:=false,
+    project_folder:="",inputs:^Source_Inputs=nil,stamping:=false) -> (hash:u64,latest:time.Time) {
     root:=slashes(root,context.temp_allocator)
     project_root:=slashes(project_folder,context.temp_allocator)
     masked:=slashes(masked,context.temp_allocator)
-    file_mix :: proc(hash:u64,name,path:string,latest:^time.Time,masked:string,texts:map[string][]byte) -> u64 {
+    file_mix :: proc(hash:u64,name,path:string,masked:string,inputs:^Source_Inputs) -> u64 {
         hash:=base.hash_combine(hash,base.name_hash(name))
-        if latest!=nil {
-            if changed,error:=os.modification_time_by_path(path);error==nil && time.diff(latest^,changed)>0 {latest^=changed}
-        }
-        // What the caller read already stays as it read it.
-        data,held:=texts[path]
-        error:os.Error
-        if !held {data,error=os.read_entire_file(path,context.temp_allocator)}
-        else if slice.contains(data,'\r') {data=slice.clone(data,context.temp_allocator)}
+        data,error:=source_text(path,context.temp_allocator,inputs)
         if error!=nil {return base.hash_combine(hash,0)}
         // Checkouts of the same commit can differ in their line endings.
-        kept:=0
-        for b in data {
-            if b!='\r' {data[kept]=b;kept+=1}
+        dos:=slice.contains(data,'\r')
+        mask:=masked!="" && len(path)>len(masked) && path[len(masked)]=='/' &&
+            project.path_same(path[:len(masked)],masked)
+        if inputs!=nil && (dos || mask) {data=slice.clone(data,context.temp_allocator)}
+        if dos {
+            kept:=0
+            for b in data {
+                if b!='\r' {data[kept]=b;kept+=1}
+            }
+            data=data[:kept]
         }
-        if masked!="" && len(path)>len(masked) && path[len(masked)]=='/' && project.path_same(path[:len(masked)],masked) {link_names_mask(data[:kept])}
-        return base.hash_combine(hash,base.hash64(data[:kept]))
+        if mask {link_names_mask(data)}
+        return base.hash_combine(hash,base.hash64(data))
     }
     // The compiler counts by its file, wherever it is reached from.
     if info,error:=os.stat(compiler,context.temp_allocator);error==nil {
@@ -336,18 +381,26 @@ fingerprint :: proc(root,compiler:string,flags:[]string,sources:[]string,masked:
             continue
         }
         // What a source loads with #load.
-        hash=file_mix(hash,root_relative(source,root,project_root),source,&latest,masked,texts)
+        hash=file_mix(hash,root_relative(source,root,project_root),source,masked,nil)
+        changed,error:=os.modification_time_by_path(source)
+        if error==nil && time.diff(latest,changed)>0 {
+            latest=changed
+        }
     }
     listed,_:=slice.map_keys(folders,context.temp_allocator)
     slice.sort(listed)
     for folder in listed {
         hash=base.hash_combine(hash,base.name_hash(root_relative(folder,root,project_root)))
-        if !os.is_dir(folder) {continue}
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
+        entries,error:=source_directory(folder,inputs)
         if error!=nil {continue}
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_suffix(entry.name,".odin") && (tests || !strings.has_suffix(entry.name,"_test.odin")) {hash=file_mix(hash,entry.name,slashes(entry.fullpath,context.temp_allocator),&latest,masked,texts)}
+            if !strings.has_suffix(entry.name,".odin") ||
+                !tests && strings.has_suffix(entry.name,"_test.odin") {continue}
+            hash=file_mix(hash,entry.name,slashes(entry.fullpath,context.temp_allocator),masked,inputs)
+            changed:=entry.modification_time
+            // For publication, check each file after reading its content into the hash.
+            if stamping || entry.type==.Symlink {changed,_=os.modification_time_by_path(entry.fullpath)}
+            if time.diff(latest,changed)>0 {latest=changed}
         }
     }
     return
@@ -479,7 +532,8 @@ Stamp_Desc :: struct {
 @(private)
 publish_and_stamp :: proc(staged,published,retired:string,sources:[]string,stamp:Stamp_Desc) -> (published_ok,stamped:bool) {
     if !publish(staged,published,retired) {return false,false}
-    hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,tests=stamp.tests,project_folder=stamp.project)
+    hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,tests=stamp.tests,
+        project_folder=stamp.project,stamping=true)
     if stamp.sources_staged!="" {_=os.remove(stamp.sources_file)}
     stamped=len(sources)>0 && time.diff(latest,stamp.started)>=0 && (stamp.sources_staged=="" || os.rename(stamp.sources_staged,stamp.sources_file)==nil)
     if stamped {stamped=os.write_entire_file(stamp.file,fmt.tprintf("%x %s",hash,published))==nil}

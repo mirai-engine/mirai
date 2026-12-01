@@ -430,17 +430,17 @@ world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) 
 @(private="file")
 packages_find :: proc(g:^Generator,p:^project.Project) {
     add_tree :: proc(g:^Generator,folder,path:string,editor:bool,plugin:=-1) {
-        if !os.is_dir(folder) {return}
-        if has_sources(folder) {
+        inputs:=&g.parsed.inputs if g.parsed!=nil else nil
+        entries,error:=source_directory(folder,inputs)
+        if error!=nil {return}
+        if has_sources(entries) {
             pkg:=new(Package)
             pkg.folder,pkg.path,pkg.editor,pkg.plugin=folder,path,editor,plugin
             append(&g.packages,pkg)
         }
-        entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-        if error!=nil {return}
-        slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_prefix(entry.name,".") || entry.name=="testdata" || !os.is_dir(entry.fullpath) {continue}
+            if strings.has_prefix(entry.name,".") || entry.name=="testdata" {continue}
+            if entry.type!=.Directory && (entry.type!=.Symlink || !os.is_dir(entry.fullpath)) {continue}
             add_tree(g,project.path(folder,entry.name),fmt.aprintf("%s/%s",path,entry.name),editor,plugin)
         }
     }
@@ -492,9 +492,7 @@ plugin_imports_check :: proc(plugins:[]project.Plugin,index:int,files:[]^ast.Fil
 }
 
 @(private="file")
-has_sources :: proc(folder:string) -> bool {
-    entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-    if error!=nil {return false}
+has_sources :: proc(entries:[]os.File_Info) -> bool {
     for entry in entries {
         if entry.type!=.Directory && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {return true}
     }
@@ -508,6 +506,7 @@ has_sources :: proc(folder:string) -> bool {
 Parsed :: struct {
     allocator:runtime.Allocator,
     packages:map[Parsed_Key]Parsed_Package,
+    inputs:Source_Inputs,
 }
 
 @(private)
@@ -522,7 +521,11 @@ Parsed_Package :: struct {
 }
 
 parsed_make :: proc(allocator:=context.allocator) -> Parsed {
-    return {allocator=allocator,packages=make(map[Parsed_Key]Parsed_Package,allocator)}
+    return {
+        allocator=allocator,
+        packages=make(map[Parsed_Key]Parsed_Package,allocator),
+        inputs=source_inputs_make(allocator),
+    }
 }
 
 // Reads and parses the sources of a package folder, its tests only when asked, and returns its
@@ -538,7 +541,7 @@ sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.al
         own:=make([dynamic]string,parsed.allocator)
         {
             context.allocator=parsed.allocator
-            held.name,held.files,held.ok=sources_parse(folder,&own,parsed.allocator,tests)
+            held.name,held.files,held.ok=sources_parse(folder,&own,parsed.allocator,tests,&parsed.inputs)
         }
         held.errors=own[:]
         key.folder=strings.clone(key.folder,parsed.allocator)
@@ -549,17 +552,33 @@ sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.al
 }
 
 @(private="file")
-sources_parse :: proc(folder:string,errors:^[dynamic]string,allocator:=context.allocator,tests:=false) -> (name:string,files:[]^ast.File,ok:bool) {
-    collected,collected_ok:=parser.collect_package(folder)
-    if !collected_ok {
+sources_parse :: proc(folder:string,errors:^[dynamic]string,allocator:=context.allocator,
+    tests:=false,inputs:^Source_Inputs=nil) -> (name:string,files:[]^ast.File,ok:bool) {
+    folder:=project.path(folder,allocator=allocator)
+    entries,error:=source_directory(folder,inputs)
+    if error!=nil {
         append(errors,fmt.aprintf("%s: the package could not be read",folder))
         return
     }
-    sorted:=make([dynamic]^ast.File,0,len(collected.files),allocator)
-    for path,file in collected.files {
-        if (tests || !strings.has_suffix(path,"_test.odin")) && !strings.has_suffix(path,TEST_WORLDS_FILE) {append(&sorted,file)}
+    pkg:=ast.new(ast.Package,tokenizer.Pos{},tokenizer.Pos{})
+    pkg.fullpath=folder
+    sorted:=make([dynamic]^ast.File,0,len(entries),allocator)
+    for entry in entries {
+        if entry.type==.Directory || !strings.has_suffix(entry.name,".odin") ||
+            !tests && strings.has_suffix(entry.name,"_test.odin") ||
+            strings.has_suffix(entry.name,TEST_WORLDS_FILE) {continue}
+        path:=slashes(entry.fullpath,allocator)
+        data,read_error:=source_text(path,allocator,inputs)
+        if read_error!=nil {
+            append(errors,fmt.aprintf("%s: the package could not be read",folder))
+            return
+        }
+        if strings.trim_space(string(data))=="" {continue}
+        file:=ast.new(ast.File,tokenizer.Pos{},tokenizer.Pos{})
+        file.pkg,file.fullpath,file.src=pkg,path,string(data)
+        pkg.files[path]=file
+        append(&sorted,file)
     }
-    slice.sort_by(sorted[:],proc(a,b:^ast.File) -> bool {return a.fullpath<b.fullpath})
     p:=parser.default_parser()
     // The handler takes no data of its own: it finds the problem through the context it is called in.
     problem:string

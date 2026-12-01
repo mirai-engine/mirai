@@ -33,6 +33,8 @@ other package.
 - POSIX: a process group per child and a watcher process in that group, forked from this one, that
   waits for this process to end (`pidfd` on Linux, `kqueue` on macOS) and then kills the group. The
   watcher ignores SIGTERM; `release` and `wait` reap it.
+- `start` waits for the watcher to close the descriptors it inherited. The watcher closes its
+  readiness pipe last. On macOS it asks the kernel for the open descriptors in batches.
 - On POSIX the group of a child is not the terminal's: Ctrl+C reaches only this process, whose end
   ends the child, and a child that reads the terminal stops. Writing to the stdin pipe of a child
   that ended returns an error: this process ignores SIGPIPE once it starts a child with pipes.
