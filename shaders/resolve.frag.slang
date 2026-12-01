@@ -234,6 +234,8 @@ Instance resolve_instance(Copy copy, uint index) {
     return inst;
 }
 
+static const float STEADY_LEAST = 0.9; // cosine between the interpolated normals of two pixels of one surface
+
 [shader("fragment")]
 [earlydepthstencil]
 Stage_Output main(float4 pixel : SV_Position) {
@@ -246,8 +248,9 @@ Stage_Output main(float4 pixel : SV_Position) {
     Copy copy = copies[id.x - 1u];
     Resolve_Point s = resolve_point(copy, id, pixel.xy);
 
-    // Along each axis, whether the neighbor of the quad shows the same copy, whose surface goes on.
-    bool2 steady = bool2(QuadReadAcrossX(id.x) == id.x, QuadReadAcrossY(id.x) == id.x);
+    // Along each axis, whether the neighbor of the quad shows the same copy and its surface goes on: not past a hard edge.
+    float3 smooth = normalize(s.input.in_normal);
+    bool2 steady = bool2(QuadReadAcrossX(id.x) == id.x && dot(QuadReadAcrossX(smooth), smooth) > STEADY_LEAST, QuadReadAcrossY(id.x) == id.x && dot(QuadReadAcrossY(smooth), smooth) > STEADY_LEAST);
     // One pixel of each 4x4 records what it samples, another each frame.
     uint turn = frame.frame_index;
     texture_feedback_quiet = helper || any((uint2(at) & 3u) != (uint2(turn, turn >> 2u) & 3u));
@@ -272,7 +275,6 @@ Stage_Output main(float4 pixel : SV_Position) {
     }
     Fragment f = fragment_evaluate(s.input, m, to_camera, ctx, n);
     if (MIRAI_DECALS) {
-        float3 smooth = normalize(s.input.in_normal);
         decal_apply(f, at, fragment_turned(s.input, to_camera) ? -smooth : smooth, draw.filtered != 0u);
     }
     float face_length2 = dot(s.face, s.face);
