@@ -40,7 +40,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     bool hidden = (flags & INSTANCE_FLAG_HIDDEN) != 0u;
     if (params.outlined != 0u) hidden = hidden && (flags & (INSTANCE_FLAG_OUTLINE_ONLY | INSTANCE_FLAG_COLLAPSED)) != INSTANCE_FLAG_OUTLINE_ONLY;
     bool shown = !hidden && max(view_body_fade(flags), material_values_fade(inst.material_values)) < 1.0
-        && view_draws_layers(flags >> INSTANCE_LAYERS_SHIFT, flags) && planes_hold(inst.bounds_min, inst.bounds_max.xyz)
+        && view_draws(inst.meta.x, flags) && planes_hold(inst.bounds_min, inst.bounds_max.xyz)
         && !(params.pyramid_levels != 0u && pyramid_hides(pyramid, params.pyramid_levels, inst.bounds_min, inst.bounds_max.xyz, frame.view_proj_unjittered, frame.camera_position.xyz));
     bool posed = mesh.posed_word != INVALID;
     float last = float(c.level_count - 1u);

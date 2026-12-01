@@ -24,8 +24,8 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     // A level may have no triangle of a slot.
     if (d.index_count == 0u) return;
     uint slot;
-    InterlockedAdd(cull_state[CULL_DRAW_COUNTS + params.late * CLASSES + d.draw_class], 1u, slot);
-    uint word = (class_first_draw(d.draw_class) + slot + params.late * params.draws) * DRAW_WORDS;
+    InterlockedAdd(arguments[params.late * CLASSES + d.draw_class], 1u, slot);
+    uint word = DRAWS_FIRST + (class_first_draw(d.draw_class) + slot + params.late * params.draws) * DRAW_WORDS;
     Level l = levels[d.level];
     arguments[word] = d.index_count;
     arguments[word + 1u] = count;

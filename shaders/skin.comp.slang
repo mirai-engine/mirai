@@ -12,10 +12,13 @@
 #define MIRAI_GROUP_Z 1
 struct Skin_Joint { float4 current[3]; float4 previous[3]; };
 // level: its row; output, previous: where its vertices go, words of vertex_words;
-// morph_step: of the positions of the morph deltas; morph: its way to the next level.
-struct Params_Block { uint chain; uint level; uint output; uint previous; uint morph_count; float morph_step; float morph; uint pad; };
+// morph_step: of the positions of the morph deltas; morph: its way to the next level;
+// next: `nexts` says which vertex of its level each goes towards.
+struct Params_Block { uint chain; uint level; uint output; uint previous; uint morph_count; float morph_step; float morph; uint next; };
 struct Morph_Range { uint first; uint count; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
+// Of each vertex of the mesh by its number (asset.Skin_Vertex): eight joints in four words, eight weights of 255ths in two.
+[[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<uint> influences : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Skin_Joint> joints : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 // Of each vertex of the mesh by its number.
 [[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<Morph_Range> morph_ranges : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
@@ -25,18 +28,20 @@ struct Morph_Range { uint first; uint count; };
 // Of each target, its weight now and in the frame before.
 [[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<float2> morph_weights : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
+// Of each vertex of the mesh by its number, the vertex of its level at its next place, two to a word.
+[[vk::binding(SLOT_PASS5, 0)]] StructuredBuffer<uint> nexts : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
+
 struct Posed { float3 now; float3 before; float3 normal; float4 tangent; };
 
 Posed pose_of(Chain c, Level l, uint vertex) {
-    // The influences of the vertex (asset.Skin_Vertex): eight joints in four words, eight weights of 255ths in two.
-    uint skin = level_skin(c, l) + vertex * SKIN_WORDS;
+    uint skin = (l.first_number + vertex) * SKIN_WORDS;
     float4 rows[3] = { float4(0.0), float4(0.0), float4(0.0) };
     float4 old_rows[3] = { float4(0.0), float4(0.0), float4(0.0) };
-    uint packed_weights[2] = { vertex_words[skin + 4u], vertex_words[skin + 5u] };
+    uint packed_weights[2] = { influences[skin + 4u], influences[skin + 5u] };
     for (uint i = 0u; i < 8u; ++i) {
         float weight = float((packed_weights[i >> 2u] >> ((i & 3u) * 8u)) & 255u) / 255.0;
         if (weight == 0.0) continue;
-        uint id = (vertex_words[skin + (i >> 1u)] >> ((i & 1u) * 16u)) & 65535u;
+        uint id = (influences[skin + (i >> 1u)] >> ((i & 1u) * 16u)) & 65535u;
         Skin_Joint joint = joints[id];
         for (uint row = 0u; row < 3u; ++row) {
             rows[row] += joint.current[row] * weight;
@@ -94,9 +99,9 @@ void main(uint3 thread : SV_DispatchThreadID) {
     uint vertex = thread.x;
     if (vertex >= l.vertex_count) return;
     Posed p = pose_of(c, l, vertex);
-    if (params.morph > 0.0) {
-        uint word = vertex_words[level_next(c, l) + (vertex >> 1u)];
-        uint next = (word >> ((vertex & 1u) * 16u)) & 0xffffu;
+    if (params.morph > 0.0 && params.next != 0u) {
+        uint number = l.first_number + vertex;
+        uint next = (nexts[number >> 1u] >> ((number & 1u) * 16u)) & 0xffffu;
         if (next != 0xffffu && next != vertex) {
             Posed q = pose_of(c, l, next);
             p.now = lerp(p.now, q.now, params.morph);

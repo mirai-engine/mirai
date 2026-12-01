@@ -408,7 +408,6 @@ Gpu_Cull_State :: struct {
 	copies:             u32, // past the capacity too
 	listed:             u32,
 	pad0, pad1:         u32,
-	draw_counts:        [2][abi.CLASSES]u32,
 	draws, drawn, triangles: u32, // of both phases: draws, copies and triangles drawn
 	pad2:               u32,
 }
@@ -419,7 +418,6 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, candidate_dispatch) == abi.CULL_CANDIDATE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, copies) == abi.CULL_COPIES * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, listed) == abi.CULL_LISTED * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, draw_counts) == abi.CULL_DRAW_COUNTS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_STATS * size_of(u32))
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
 

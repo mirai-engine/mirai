@@ -99,7 +99,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint2 chunk = chunks[at];
     Cull_Item item = items[chunk.x];
     uint k = chunk.y + local.x;
-    if (k >= min(item.count, batch_count(batch_row(batch_of(item.base))))) return;
+    if (k >= min(item.count, batch_count(batch_row(batch_of(frame.instance_count + item.base))))) return;
     take_copy(item, k);
 #else
     uint at = dispatch_thread(group, local, CULL_GROUP);

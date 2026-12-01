@@ -3,10 +3,9 @@
 // their triangles, 16 bits each, in index_words. A level has the streams
 // asset.mesh_level_layout says, less its indices: the place of each vertex and
 // its place in the next level, then its attributes, its second uv set, its
-// color and its surface; after them, on a skinned mesh, its skin and the
-// vertex of the level whose place its place in the next level is. A posed mesh
-// has its vertices where a pose put them, a Posed_Vertex each, of one level a
-// frame, with its way to the next one already in them.
+// color and its surface. A posed mesh has its vertices where a pose put them, a
+// Posed_Vertex each, of one level a frame, with its way to the next one already
+// in them.
 #ifndef MIRAI_GEOMETRY_SLANG
 #define MIRAI_GEOMETRY_SLANG
 #include "posed.slang"
@@ -27,8 +26,6 @@ uint level_attributes(Level l) { return l.word + l.vertex_count * PLACE_WORDS; }
 uint level_uv1s(Chain c, Level l) { return level_attributes(l) + l.vertex_count * chain_attribute_words(c); }
 uint level_colors(Chain c, Level l) { return level_uv1s(c, l) + l.vertex_count * chain_uv1_words(c); }
 uint level_surfaces(Chain c, Level l) { return level_colors(c, l) + ((c.flags & CHAIN_FLAG_COLORS) != 0u ? l.vertex_count : 0u); }
-uint level_skin(Chain c, Level l) { return level_surfaces(c, l) + ((c.flags & CHAIN_FLAG_SURFACE) != 0u ? l.vertex_count * SURFACE_WORDS : 0u); }
-uint level_next(Chain c, Level l) { return level_skin(c, l) + l.vertex_count * SKIN_WORDS; }
 
 // The place of a vertex in the unit cube of its chain, `morph` of its way to the next level.
 float3 place_unit(uint places, uint vertex, float morph) {

@@ -21,9 +21,9 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     Cull_Item item = items[at];
     if (item.count == 0u) return;
     bool batched = (item.flags & ITEM_BATCH) != 0u;
-    Instance inst = batched ? batch_row(batch_of(item.base)) : instances[item.base];
+    Instance inst = batched ? batch_row(batch_of(frame.instance_count + item.base)) : instances[item.base];
     uint flags = inst.meta.w;
-    if ((flags & INSTANCE_FLAG_HIDDEN) != 0u || !view_draws_layers(flags >> INSTANCE_LAYERS_SHIFT, flags)) return;
+    if ((flags & INSTANCE_FLAG_HIDDEN) != 0u || !view_draws(inst.meta.x, flags)) return;
     if (!box_in_view(inst.bounds_min, inst.bounds_max.xyz)) return;
     if (!batched) {
         uint place = list_place(CULL_SINGLES, CULL_SINGLE_DISPATCH, CULL_GROUP);

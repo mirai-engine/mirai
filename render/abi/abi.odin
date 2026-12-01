@@ -87,6 +87,7 @@ ORIGIN_STEP          :: f32(1024)
 // Gpu_Frame.flags.
 FRAME_FLAG_STUDIO :: 8   // a preview lit by the analytic studio
 FRAME_FLAG_GRID   :: 16
+FRAME_OWN_VIEWMODEL :: u32(1) << 8 // of Gpu_Frame.own: the view draws the viewmodel of its body
 FRAME_FLAG_NESTED :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
 
 // Gpu_Instance.meta: the mesh in x, the flags in w.
@@ -174,10 +175,12 @@ CULL_CANDIDATE_DISPATCH :: 16
 CULL_CANDIDATES         :: 19
 CULL_COPIES             :: 20
 CULL_LISTED             :: 21
-CULL_DRAW_COUNTS        :: 24 // the draws of each class, of the early phase and of the late one
-CULL_STATS              :: 24 + 2 * CLASSES // of both phases: draws, copies and triangles drawn
+CULL_STATS              :: 24 // of both phases: draws, copies and triangles drawn
 CULL_STATE_WORDS        :: CULL_STATS + 4
-// The words of a draw of an indirect list: indices, instances, first index, first vertex, first instance.
+// The words of the arguments of a view: the draws of each class, of the early
+// phase and of the late one, then the draws, DRAW_WORDS each: indices,
+// instances, first index, first vertex, first instance.
+DRAWS_FIRST             :: 2 * CLASSES
 DRAW_WORDS              :: 5
 
 // Gpu_Entry.flags: an entry is a layer its instance shows over its own surface; it adds what it gives.

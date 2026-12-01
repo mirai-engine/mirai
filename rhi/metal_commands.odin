@@ -43,6 +43,7 @@ Command_List :: struct {
 	dirty:            Mtl_Slots, // slots to apply to the current encoder
 	table:            Shader_Stages, // stages of the current encoder that have the texture table
 	index_buffer:     Buffer,
+	index_short:      bool,
 	index_offset:     u64,
 	scratch_used:     u64, // acceleration structure scratch bytes used by the current encoder
 	// Debug labels form a stack that every encoder mirrors as debug groups:
@@ -528,10 +529,11 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 
 // ---------------------------------------------------------------- draws and dispatches
 
-cmd_bind_index_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64 = 0) {
+cmd_bind_index_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64 = 0, short := false) {
 	if pool_get(&c.device.buffers, base.Handle(buffer)) == nil {return}
 	c.index_buffer = buffer
 	c.index_offset = offset
+	c.index_short = short
 }
 
 @(private)
@@ -563,7 +565,7 @@ cmd_draw_indexed :: proc(c: ^Command_List, index_count: u32, instance_count: u32
 	if index_buffer == nil || !mtl_flush_bindings(c, false) {return}
 	offset := NS.UInteger(c.index_offset + u64(first_index) * size_of(u32))
 	mtl_count(c, .Draw)
-	MTL.RenderCommandEncoder_drawIndexedPrimitives(c.render, mtl_primitive(c), NS.UInteger(index_count), .UInt32, index_buffer, offset, NS.UInteger(instance_count), 0, NS.UInteger(first_instance))
+	MTL.RenderCommandEncoder_drawIndexedPrimitives(c.render, mtl_primitive(c), NS.UInteger(index_count), .UInt16 if c.index_short else .UInt32, index_buffer, offset, NS.UInteger(instance_count), 0, NS.UInteger(first_instance))
 }
 
 // Metal has no multi-draw indirect without indirect command buffers; each
@@ -578,8 +580,15 @@ cmd_draw_indexed_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64,
 	mtl_count(c, .Indirect_Draw, draw_count)
 	primitive := mtl_primitive(c)
 	for i in 0 ..< u64(draw_count) {
-		MTL.RenderCommandEncoder_drawIndexedPrimitives(c.render, primitive, .UInt32, index_buffer, NS.UInteger(c.index_offset), b.handle, NS.UInteger(offset + i * u64(stride)))
+		MTL.RenderCommandEncoder_drawIndexedPrimitives(c.render, primitive, .UInt16 if c.index_short else .UInt32, index_buffer, NS.UInteger(c.index_offset), b.handle, NS.UInteger(offset + i * u64(stride)))
 	}
+}
+
+// Indexed draws whose arguments and count the GPU wrote: at most max_draws.
+// There is no count here: those past it have no instances, as whoever wrote
+// them left them.
+cmd_draw_indexed_indirect_count :: proc(c: ^Command_List, buffer: Buffer, offset, count_offset: u64, max_draws: u32, stride: u32 = size_of(Draw_Indexed_Indirect)) {
+	cmd_draw_indexed_indirect(c, buffer, offset, max_draws, stride)
 }
 
 // Draws whose arguments (Draw_Indirect, MTLDrawPrimitivesIndirectArguments)

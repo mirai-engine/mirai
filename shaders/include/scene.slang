@@ -29,6 +29,13 @@ bool view_draws_layers(uint layers, uint flags) {
     return (layers & frame.layers & 0xffffu) != 0u && !(view_owns(flags) && (layers & (frame.layers >> 16u)) != 0u);
 }
 
+// Whether the view draws an instance of those words (Instance.meta.x and w):
+// what its layers hold, and the viewmodel of its own body, which is in none.
+bool view_draws(uint word, uint flags) {
+    if ((word & INSTANCE_VIEWMODEL) != 0u) return (frame.own & FRAME_OWN_VIEWMODEL) != 0u && ((flags >> INSTANCE_OWNER_SHIFT) & 3u) + 1u == (frame.own & 0xffu);
+    return view_draws_layers(flags >> INSTANCE_LAYERS_SHIFT, flags);
+}
+
 // The threshold of a cell of a 4x4, 0 to 1, in an order that keeps the
 // cells below any threshold far apart (Bayer): what fades out by `fade`
 // leaves out the cells whose threshold is below it.

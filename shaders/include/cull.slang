@@ -66,7 +66,7 @@ struct Copy_Place {
 };
 Copy_Place copy_place(Cull_Item item, Chain c, uint k) {
     Copy_Place p;
-    p.index = item.base + k;
+    p.index = item.base + k + ((item.flags & ITEM_BATCH) != 0u ? frame.instance_count : 0u);
     p.inst = scene_instance(p.index);
     if ((item.flags & ITEM_POSED) != 0u) {
         p.low = p.inst.bounds_min;

@@ -24,7 +24,7 @@ Slot_Binding :: struct {
 }
 
 @(private)
-Pass_Command_Kind :: enum u8 {Pipeline, Slot, Index, Viewport, Scissor, Draw, Draw_Indexed, Draw_Indirect, Draw_Indexed_Indirect, Push_Label, Pop_Label, Timestamp}
+Pass_Command_Kind :: enum u8 {Pipeline, Slot, Index, Viewport, Scissor, Draw, Draw_Indexed, Draw_Indirect, Draw_Indexed_Indirect, Draw_Indexed_Indirect_Count, Push_Label, Pop_Label, Timestamp}
 
 @(private)
 Pass_Command :: struct {
@@ -435,7 +435,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 			c.slots[command.slot] = command.binding
 			c.dirty = true
 		case .Index:
-			if b := pool_get(&d.buffers, base.Handle(command.draw.buffer)); b != nil {d.dvk.CmdBindIndexBuffer(c.cmd, b.handle, vk.DeviceSize(command.draw.offset), .UINT32)}
+			if b := pool_get(&d.buffers, base.Handle(command.draw.buffer)); b != nil {d.dvk.CmdBindIndexBuffer(c.cmd, b.handle, vk.DeviceSize(command.draw.offset), .UINT16 if command.draw.values.x != 0 else .UINT32)}
 		case .Viewport:
 			vk_viewport(c, command.rect.x, command.rect.y, command.rect.z, command.rect.w)
 		case .Scissor:
@@ -453,6 +453,11 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 			offset, count, stride := vk.DeviceSize(command.draw.offset), command.draw.values.x, command.draw.values.y
 			vk_count(c, .Indirect_Draw, count)
 			if command.kind == .Draw_Indirect {d.dvk.CmdDrawIndirect(c.cmd, b.handle, offset, count, stride)} else {d.dvk.CmdDrawIndexedIndirect(c.cmd, b.handle, offset, count, stride)}
+		case .Draw_Indexed_Indirect_Count:
+			b := pool_get(&d.buffers, base.Handle(command.draw.buffer))
+			if b == nil || !vk_flush_bindings(c, .GRAPHICS) {continue}
+			v := command.draw.values
+			d.dvk.CmdDrawIndexedIndirectCount(c.cmd, b.handle, vk.DeviceSize(command.draw.offset), b.handle, vk.DeviceSize(v.z), v.x, v.y)
 		case .Push_Label: vk_label_push(c, command.name)
 		case .Pop_Label:  vk_label_pop(c)
 		case .Timestamp:  vk_section(c, command.name)
@@ -771,11 +776,11 @@ vk_flush_bindings :: proc(c: ^Command_List, bind_point: vk.PipelineBindPoint) ->
 
 // ---------------------------------------------------------------- draws and dispatches
 
-cmd_bind_index_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64 = 0) {
+cmd_bind_index_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64 = 0, short := false) {
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	if b == nil {return}
 	c.index_buffer = buffer
-	if c.in_render_pass {vk_pass_record(c, {kind = .Index, draw = {buffer = buffer, offset = offset}})} else {c.device.dvk.CmdBindIndexBuffer(c.cmd, b.handle, vk.DeviceSize(offset), .UINT32)}
+	if c.in_render_pass {vk_pass_record(c, {kind = .Index, draw = {buffer = buffer, offset = offset, values = {1 if short else 0, 0, 0, 0}}})} else {c.device.dvk.CmdBindIndexBuffer(c.cmd, b.handle, vk.DeviceSize(offset), .UINT16 if short else .UINT32)}
 }
 
 cmd_draw :: proc(c: ^Command_List, vertex_count: u32, instance_count: u32 = 1, first_vertex: u32 = 0, first_instance: u32 = 0) {
@@ -802,6 +807,17 @@ cmd_draw_indexed_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64,
 	vk_pass_use(c, 0, c.index_buffer, .Index_Read)
 	vk_pass_use(c, 0, buffer, .Indirect_Read)
 	vk_pass_record(c, {kind = .Draw_Indexed_Indirect, draw = {buffer = buffer, offset = offset, values = {draw_count, stride, 0, 0}}})
+}
+
+// Indexed draws whose arguments and count, in the same buffer, the GPU wrote: at most max_draws.
+cmd_draw_indexed_indirect_count :: proc(c: ^Command_List, buffer: Buffer, offset, count_offset: u64, max_draws: u32, stride: u32 = size_of(Draw_Indexed_Indirect)) {
+	assert(c.in_render_pass)
+	if pool_get(&c.device.buffers, base.Handle(buffer)) == nil || max_draws == 0 {return}
+	if pool_get(&c.device.buffers, base.Handle(c.index_buffer)) == nil {set_error(c.device, "indexed draw in render pass %s without an index buffer", c.pass.name); return}
+	if !vk_pass_draw(c) {return}
+	vk_pass_use(c, 0, c.index_buffer, .Index_Read)
+	vk_pass_use(c, 0, buffer, .Indirect_Read)
+	vk_pass_record(c, {kind = .Draw_Indexed_Indirect_Count, draw = {buffer = buffer, offset = offset, values = {max_draws, stride, u32(count_offset), 0}}})
 }
 
 // Draws whose arguments (Draw_Indirect) the GPU wrote.
