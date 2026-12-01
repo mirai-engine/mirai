@@ -142,7 +142,7 @@ skeleton_assets_free :: proc(cache:^Skeleton_Assets) {
 // of the registry, on disk or in its memory, or what the host gave out
 // of one. A content looks at its record again only then. Never 0.
 @(private)
-assets_stamp :: proc "contextless" (assets:^host.Assets) -> u64 {return assets.revision+assets.registry.revision+1}
+assets_stamp :: proc "contextless" (assets:^host.Assets) -> u64 {return assets.revision-assets.released+assets.registry.revision+1}
 
 skeleton_content :: proc(cache:^Skeleton_Assets,assets:^host.Assets,allocator:runtime.Allocator,id:base.Asset_Id) -> ^Skeleton_Content {
     if cache==nil || assets==nil || id=={} {return nil}

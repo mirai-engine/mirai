@@ -235,6 +235,9 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     if level==.Large {key=thumbnail_key(mem.ptr_to_bytes(&key))}
     frame:=s.frame
     if p.loaded!=frame {p.loaded,p.loads=frame,0}
+    // What its stored key is made of; what is loaded is looked at again without it.
+    subject.revision=a.registry.revision
+    named:=thumbnail_key(mem.ptr_to_bytes(subject))
     subject.revision=base.hash_combine(a.revision,a.registry.revision)
     signature:=thumbnail_key(mem.ptr_to_bytes(subject))
     slot,free,oldest:=-1,-1,-1
@@ -262,8 +265,8 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     cell.seen=frame
     if cell.signature==signature || s.edits.open {return thumbnail_quad(cell,slot)}
     kept:=stored!={} && s.store.root!=""
-    if kept && cell.checked!=signature {
-        cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),signature
+    if kept && cell.checked!=named {
+        cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),named
     }
     wanted:=cell.wanted if kept else 0
     sides:=THUMBNAIL_SIDES

@@ -232,6 +232,7 @@ Assets :: struct {
     store:store.Store,         // where the listed outputs of packages are read: opened when something is listed
     store_root:string,         // Assets_Desc.store_root, owned
     revision:u64,   // advances when something that was given out changes: who holds handles or rows asks again
+    released:u64,   // of those, the generated meshes and textures that went: who reads files alone leaves them out
     structure:u64,  // advances when the instances of a scene are no longer what they need: who extracted it does it again
     structure_changes:[ASSETS_STRUCTURE_LOG]Assets_Structure_Change,
     structure_change_count:int,
@@ -1207,6 +1208,7 @@ assets_mesh_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.meshes-=1
     a.stats.generated-=1
     a.revision+=1
+    a.released+=1
     assets_structure_changed(a,id)
     return true
 }
@@ -1567,6 +1569,7 @@ assets_texture_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     a.stats.textures-=1
     a.stats.generated-=1
     a.revision+=1
+    a.released+=1
     assets_structure_changed(a,id)
     return true
 }
