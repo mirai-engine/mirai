@@ -507,34 +507,30 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
     testing.expect(t,mapped.coverage)
 }
 
-// The probe of a Surface program says whether its evaluation takes
-// derivatives across the pixels of a quad (in its include): a sample by a
-// plain uv or a derivative of its own does; one by a dual uv, by the
-// footprint of the point or by the standard model of its material does not.
-// And what it and its function vertex read of their contexts, a read behind a
-// branch a parameter turns off included; the cache keeps both.
+// The probe of a Surface program says what it and its function vertex read of
+// their contexts, a read behind a branch a parameter turns off included; the
+// cache keeps it.
 @(test)
-the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:^testing.T) {
+the_probe_of_a_surface_program_says_what_it_reads :: proc(t:^testing.T) {
     f:Programs_Fixture
     if !programs_fixture(t,&f) {return}
-    Case :: struct {name,body,vertex:string,derivatives:bool,reads,vertex_reads:abi.Program_Reads}
+    Case :: struct {name,body,vertex:string,reads,vertex_reads:abi.Program_Reads}
     cases:=[]Case{
-        {"Implicit","s.base_color=mirai_sample_texture(ctx,p.map,ctx.uv0*4.0,ctx.lod).rgb;","",true,{},{}},
-        {"Differenced","s.roughness=length(ddx(ctx.world_position));","",true,{.Place},{}},
-        {"Dual","Mirai_Dual2 uv=mirai_uv0(ctx)*4.0+sin(mirai_uv1(ctx));if (p.tint.x>0.5) {s.base_color=mirai_sample_texture(ctx,p.map,uv).rgb;}","",false,{},{}},
-        {"Projected","s.base_color=mirai_sample_triplanar(ctx,p.map,2.0,4.0).rgb;","",false,{.Place},{}},
-        {"Standard","s=mirai_surface_standard(ctx);s.emission+=p.tint;","",false,{},{}},
-        {"Plain","s.base_color=p.tint;","",false,{},{}},
-        {"Pulse","if (p.tint.x>2.0) {s.emission=p.tint*sin(ctx.time);}","",false,{.Time},{}},
-        {"Faded","s.alpha=saturate((ctx.scene_depth-ctx.depth)*p.tint.x);","",false,{.View},{}},
-        {"Sized","s.base_color=p.tint*mirai_object_scale(ctx).x;","",false,{.Place},{}},
-        {"Sparked","s.emission=ctx.particle_data[0].rgb*ctx.particle_random;","",false,{.Particle},{}},
-        {"Rimmed","s.emission=p.tint*pow(1.0-saturate(dot(ctx.normal,ctx.view_direction)),4.0);","",false,{.View},{}},
-        {"Near","s.alpha=saturate(ctx.eye_distance*p.tint.x);","",false,{.View},{}},
-        {"Aged","s.emission=ctx.particle_color.rgb*(1.0-ctx.particle_life);","",false,{.Particle},{}},
-        {"Framed","s.emission=float3(ctx.particle_frame);","",false,{.Particle},{}},
-        {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",false,{},{.Time}},
-        {"Spread","s.base_color=p.tint;","v.position+=v.normal*mirai_noise(ctx,1.0)*0.1;",false,{},{.Place}},
+        {"Differenced","s.roughness=length(ddx(ctx.world_position));","",{.Place},{}},
+        {"Dual","Mirai_Dual2 uv=mirai_uv0(ctx)*4.0+sin(mirai_uv1(ctx));if (p.tint.x>0.5) {s.base_color=mirai_sample_texture(ctx,p.map,uv).rgb;}","",{},{}},
+        {"Projected","s.base_color=mirai_sample_triplanar(ctx,p.map,2.0,4.0).rgb;","",{.Place},{}},
+        {"Standard","s=mirai_surface_standard(ctx);s.emission+=p.tint;","",{},{}},
+        {"Plain","s.base_color=p.tint;","",{},{}},
+        {"Pulse","if (p.tint.x>2.0) {s.emission=p.tint*sin(ctx.time);}","",{.Time},{}},
+        {"Faded","s.alpha=saturate((ctx.scene_depth-ctx.depth)*p.tint.x);","",{.View},{}},
+        {"Sized","s.base_color=p.tint*mirai_object_scale(ctx).x;","",{.Place},{}},
+        {"Sparked","s.emission=ctx.particle_data[0].rgb*ctx.particle_random;","",{.Particle},{}},
+        {"Rimmed","s.emission=p.tint*pow(1.0-saturate(dot(ctx.normal,ctx.view_direction)),4.0);","",{.View},{}},
+        {"Near","s.alpha=saturate(ctx.eye_distance*p.tint.x);","",{.View},{}},
+        {"Aged","s.emission=ctx.particle_color.rgb*(1.0-ctx.particle_life);","",{.Particle},{}},
+        {"Framed","s.emission=float3(ctx.particle_frame);","",{.Particle},{}},
+        {"Sway","s.base_color=p.tint;","v.position.x+=sin(ctx.time)*0.1;",{},{.Time}},
+        {"Spread","s.base_color=p.tint;","v.position+=v.normal*mirai_noise(ctx,1.0)*0.1;",{},{.Place}},
     }
     for c in cases {
         vertex,line:="",""
@@ -550,9 +546,6 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
     warm,_:=programs_of(&f)
     testing.expect_value(t,f.runner.runs,0)
     for c in cases {
-        own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
-        said:=fmt.tprintf("mirai_program_derivatives = %v;",c.derivatives)
-        testing.expectf(t,strings.contains(string(own),said),"%s: its include says %s",c.name,said)
         for read in ([]Catalog{catalog,warm}) {
             program,found:=program_named(read,c.name)
             testing.expectf(t,found && program.reads==c.reads && program.vertex.reads==c.vertex_reads,"%s reads %v and its vertex %v, not %v and %v",c.name,c.reads,c.vertex_reads,program.reads,program.vertex.reads)

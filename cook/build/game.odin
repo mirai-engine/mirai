@@ -30,13 +30,7 @@ game_copies :: proc(p:^project.Project,folder,compiler:string,a:runtime.Allocato
             append(&copies,Copy{from=from,to=project.path(folder,icon,allocator=a)})
         }
     }
-    // What the lists of the renderer asked for in each scene the runs of the
-    // project opened: the game starts its lists there and goes on filling it.
-    if capacities:=project.cache_path(p.root,project.CAPACITY_CACHE,allocator=a);!server && os.is_file(capacities) {
-        append(&copies,Copy{
-            from=capacities,to=project.cache_path(folder,project.CAPACITY_CACHE,allocator=a),
-        })
-    }
+
     if sdl:=sdl_copy(p.engine_root,folder,compiler,a);sdl.from!="" {append(&copies,sdl)}
     return copies[:]
 }

@@ -410,13 +410,12 @@ reflected_resources :: proc(data:json.Object,allocator:=context.allocator) -> (r
             switch json_text(type["baseShape"]) {
             case "structuredBuffer","byteAddressBuffer": kind="Storage_Buffer_RW" if read_write else "Storage_Buffer"
             case "texture2D","texture3D": kind="Storage_Texture" if read_write else "Sampled_Texture"
-            case "accelerationStructure": kind="Accel"
             case: return nil,fmt.aprintf("unsupported resource type: %s",json_text(type["baseShape"]),allocator=allocator)
             }
         case: return nil,fmt.aprintf("unsupported parameter type: %s",type_kind,allocator=allocator)
         }
         switch kind {
-        case "Uniform_Buffer","Storage_Buffer","Storage_Buffer_RW","Accel":
+        case "Uniform_Buffer","Storage_Buffer","Storage_Buffer_RW":
             if slot>=BUFFER_SLOTS {return nil,fmt.aprintf("binding %d exceeds the %d portable slots",slot,BUFFER_SLOTS,allocator=allocator)}
         case "Sampler":
             if slot>=SAMPLER_SLOTS {return nil,fmt.aprintf("sampler binding %d exceeds %d Metal indices",slot,SAMPLER_SLOTS,allocator=allocator)}

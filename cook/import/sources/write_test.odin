@@ -86,7 +86,7 @@ a_written_obj_is_read_back_with_its_material_and_its_dependencies :: proc(t:^tes
     view,view_error:=asset.mesh_view(&a,&types)
     testing.expect_value(t,view_error,asset.Error.None)
     testing.expect(t,asset.mesh_check_indices(view))
-    testing.expect_value(t,len(view.vertices),6)
+    testing.expect_value(t,view.levels[0].vertex_count,6)
     testing.expect_value(t,view.info.triangle_count,4)
     testing.expect(t,close_to(view.info.bounds_max,{0,2,0}))
     testing.expect_value(t,len(view.slots),1)
@@ -177,7 +177,7 @@ a_skinned_mesh_is_written_with_its_rig :: proc(t:^testing.T) {
     view,view_error:=asset.mesh_view(&a,&types)
     testing.expect_value(t,view_error,asset.Error.None)
     testing.expect(t,asset.mesh_check_indices(view) && .Skinned in view.info.flags)
-    testing.expect_value(t,len(view.skin),len(view.vertices))
+    testing.expect_value(t,len(view.skin),int(view.info.vertex_count))
     testing.expect_value(t,len(view.joints),2)
     testing.expect_value(t,view.info.skeleton,report.skeleton_ids[model.meshes[0].skeleton])
     skeleton_written,has_skeleton:=written_of(&report,asset.KIND_SKELETON,model.skeletons[0].name)
@@ -705,7 +705,7 @@ gltf_and_glb_write_pbr_maps_with_color_spaces_channels_and_independent_uvs :: pr
                 testing.expect(t,len(mesh.slots)==2 && mesh.slots[0].material==report.material_ids[0] && mesh.slots[1].material==report.material_ids[1])
                 vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
                 indices:=make([dynamic]u32,context.temp_allocator)
-                if testing.expect(t,asset.mesh_level_decode(mesh.geometry,0,&vertices,&indices)) {testing.expect_value(t,vertices[0].uv1,[2]f32{0.25,0.75})}
+                if testing.expect(t,asset.mesh_level_decode(mesh.geometry,0,0,&vertices,&indices)) {testing.expect_value(t,vertices[0].uv1,[2]f32{0.25,0.75})}
             }
         }
         blocks,blocks_error:=write_into(t,&model,fmt.tprintf("%s/%s",folder,"glb-out" if binary else "gltf-out"),{textures=.Blocks,ignore_stored=true})

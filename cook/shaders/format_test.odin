@@ -193,7 +193,6 @@ resources_are_the_used_parameters_sorted_by_slot :: proc(t:^testing.T) {
         {"name":"table","binding":{"kind":"descriptorTableSlot","space":1,"index":TABLE},"type":{"kind":"array","elementCount":0,"elementType":{"kind":"resource","baseShape":"texture2D"}}},
         {"name":"params","binding":{"kind":"descriptorTableSlot","index":1},"type":{"kind":"constantBuffer"}},
         {"name":"image","binding":{"kind":"descriptorTableSlot","index":20},"type":{"kind":"resource","baseShape":"texture2D","access":"readWrite"}},
-        {"name":"scene","binding":{"kind":"descriptorTableSlot","index":29},"type":{"kind":"resource","baseShape":"accelerationStructure"}},
         {"name":"filter","binding":{"kind":"descriptorTableSlot","index":2},"type":{"kind":"samplerState"}}],
       "entryPoints":[{"name":"main","bindings":[
         {"name":"results","binding":{"kind":"descriptorTableSlot","index":4,"used":1}},
@@ -201,11 +200,10 @@ resources_are_the_used_parameters_sorted_by_slot :: proc(t:^testing.T) {
         {"name":"table","binding":{"kind":"descriptorTableSlot","space":1,"index":TABLE,"used":1}},
         {"name":"params","binding":{"kind":"descriptorTableSlot","index":1,"used":true}},
         {"name":"image","binding":{"kind":"descriptorTableSlot","index":20,"used":1}},
-        {"name":"scene","binding":{"kind":"descriptorTableSlot","index":29,"used":1}},
         {"name":"filter","binding":{"kind":"descriptorTableSlot","index":2,"used":1}}]}]}`)
     resources,problem:=reflected_resources(data,context.temp_allocator)
     testing.expect_value(t,problem,"")
-    expected:=[]Binding{{1,"Uniform_Buffer"},{2,"Sampler"},{4,"Storage_Buffer_RW"},{20,"Storage_Texture"},{29,"Accel"},{TABLE_SLOT,"Texture_Table"}}
+    expected:=[]Binding{{1,"Uniform_Buffer"},{2,"Sampler"},{4,"Storage_Buffer_RW"},{20,"Storage_Texture"},{TABLE_SLOT,"Texture_Table"}}
     testing.expect_value(t,len(resources),len(expected))
     for binding,i in expected {if i<len(resources) {testing.expect_value(t,resources[i],binding)}}
     // A table with a size is not the one of the RHI, which grows.

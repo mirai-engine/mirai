@@ -164,7 +164,6 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     s.roughness=0;
     s.normal=mirai_sample_texture(ctx,p.map,ctx.uv0,0).xyz*2-1;
     s.coat_normal=ctx.normal+float3(0,w,0);
-    for (int i=0;i<16;i++) {tint+=float3(0.01*float(i));}
     s.specular_color=tint*float(p.broken);
     return s;
 }
@@ -181,7 +180,7 @@ the_check_names_the_mistakes_of_a_program_with_their_fix :: proc(t:^testing.T) {
     expect_rule(t,result,"mirai.parameter_metadata",6,.Error)
     expect_rule(t,result,"mirai.parameter_missing",8)
     expect_rule(t,result,"mirai.parameter_unused",8)
-    expect_rule(t,result,"mirai.ray_derivatives",11,.Error)
+    expect_rule(t,result,"mirai.derivatives",11)
     expect_rule(t,result,"mirai.srgb_conversion",12)
     base:=expect_rule(t,result,"mirai.base_color_range",13)
     testing.expect_value(t,base.node,"Rules/evaluate/out.base_color")
@@ -189,7 +188,6 @@ the_check_names_the_mistakes_of_a_program_with_their_fix :: proc(t:^testing.T) {
     expect_rule(t,result,"mirai.roughness_minimum",15)
     expect_rule(t,result,"mirai.normal_tangent_space",16)
     expect_rule(t,result,"mirai.normal_unnormalized",17)
-    expect_rule(t,result,"mirai.ray_cost",18,.Info)
     testing.expect(t,result.errors>0)
 }
 
@@ -323,7 +321,7 @@ float4 evaluate(Mirai_PostProcess_Context ctx, Parameters p) {
 }
 }
 `)
-    _,derivatives:=diagnostic_find(post,"mirai.ray_derivatives")
+    _,derivatives:=diagnostic_find(post,"mirai.derivatives")
     testing.expect(t,!derivatives)
     d,found:=diagnostic_find(post,"E30015")
     testing.expect(t,found && d.line==7 && strings.contains(d.fix,"mirai_scene_color"),diagnostics_text(post.diagnostics,context.temp_allocator))
