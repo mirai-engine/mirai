@@ -914,7 +914,7 @@ surface_probe :: proc(
     }
     strings.write_string(&text,"Mirai_Surface_Context mirai_probe_surface_context() {Mirai_Surface_Context c=(Mirai_Surface_Context)0;\n")
     strings.write_string(&text,"c.normal=mirai_probe_inputs[0].xyz;c.vertex_normal=mirai_probe_inputs[1].xyz;c.tangent=mirai_probe_inputs[2];c.uv0=mirai_probe_inputs[3].xy;c.uv1=mirai_probe_inputs[3].zw;\n")
-    strings.write_string(&text,"c.lod=mirai_probe_inputs[4].x;c.lod1=mirai_probe_inputs[4].y;c.ray=mirai_probe_inputs[4].z>0.0;c.wet=mirai_probe_inputs[4].w;c.position_dx=mirai_probe_inputs[5].xyz;c.position_dy=mirai_probe_inputs[6].xyz;\n")
+    strings.write_string(&text,"c.lod=mirai_probe_inputs[4].x;c.lod1=mirai_probe_inputs[4].y;c.wet=mirai_probe_inputs[4].w;c.position_dx=mirai_probe_inputs[5].xyz;c.position_dy=mirai_probe_inputs[6].xyz;\n")
     strings.write_string(&text,"c.vertex_color=mirai_probe_inputs[7];c.material_values=asuint(mirai_probe_inputs[8].x);c.material=asuint(mirai_probe_inputs[8].y);\n")
     strings.write_string(&text,"c.time=mirai_probe_time[0].x;c.previous_time=mirai_probe_time[0].y;\n")
     strings.write_string(&text,"c.screen=mirai_probe_view[0].xy;c.screen_size=mirai_probe_view[0].zw;c.depth=mirai_probe_view[1].x;c.scene_depth=mirai_probe_view[1].y;c.eye_distance=mirai_probe_view[1].z;c.view_direction=mirai_probe_view[2].xyz;\n")
@@ -1535,9 +1535,9 @@ programs_generate :: proc(
             parameters[index]=parameter
         }
         id:=len(programs)+1
-        if (of==.Surface || of==.Sky) && id>=abi.POINTS_PROGRAM_CAPACITY {
+        if (of==.Surface || of==.Sky) && id>=abi.PROGRAM_CAPACITY {
             domains:=PROGRAM_DOMAINS
-            append(&refused,fmt.aprintf("%s: it would be program %d and a %s program has an id below %d; share one program among materials and vary its Parameters in each .mat, or remove programs",name,id,domains[of],abi.POINTS_PROGRAM_CAPACITY,allocator=allocator))
+            append(&refused,fmt.aprintf("%s: it would be program %d and a %s program has an id below %d; share one program among materials and vary its Parameters in each .mat, or remove programs",name,id,domains[of],abi.PROGRAM_CAPACITY,allocator=allocator))
             continue
         }
         layers:asset.Material_Layers
@@ -1599,15 +1599,14 @@ programs_generate :: proc(
             vfx_uses:Vfx_Uses={.Emit,.Simulate}
             if len(stages)>0 {vfx_uses+={.Stage}}
             if e.said.rebase {vfx_uses+={.Rebase}}
-            if word_in(e.text,"mirai_vfx_trace") {vfx_uses+={.Trace}}
-            valid:=true
-            for use in e.said.uses {
-                if use=="trace" {vfx_uses+={.Trace};continue}
-                append(&refused,fmt.aprintf("%s: `//! use %s` names no Vfx use; use trace for ray queries",name,use,allocator=allocator))
-                valid=false
-                break
+            if word_in(e.text,"mirai_vfx_trace") {
+                append(&refused,fmt.aprintf("%s: mirai_vfx_trace is gone: nothing traces rays; read the depth of what the view shows with mirai_vfx_scene_depth",name,allocator=allocator))
+                continue
             }
-            if !valid {continue}
+            if len(e.said.uses)>0 {
+                append(&refused,fmt.aprintf("%s: `//! use %s` names no Vfx use",name,e.said.uses[0],allocator=allocator))
+                continue
+            }
             append(&vfx_names,Vfx_Program_Uses{strings.clone(name,allocator),vfx_uses})
         } else {
             // The include of a Surface program alone: the stages of each program are compiled with it.
@@ -1657,7 +1656,7 @@ programs_generate :: proc(
 @(private)
 catalog_text :: proc(catalog:Catalog) -> []u8 {
     e:=catalog.extensions
-    frame:=abi.Frame_Catalog{size=e.frame_size,nested=e.nested,instance_ids=e.instance_ids,extensions=make([]abi.Frame_Extension,len(e.fields),context.temp_allocator)}
+    frame:=abi.Frame_Catalog{size=e.frame_size,nested=e.nested,extensions=make([]abi.Frame_Extension,len(e.fields),context.temp_allocator)}
     for field,i in e.fields {frame.extensions[i]={field.name,field.offset,field.size}}
     text,_:=serial.text_encode(abi.Shader_Catalog{abi.SHADER_CATALOG_VERSION,catalog.fingerprint,catalog.compiler,catalog.programs,frame,catalog.surface_stages},.Pretty,context.temp_allocator)
     return text

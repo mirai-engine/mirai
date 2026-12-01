@@ -1,53 +1,53 @@
-// The G-buffer as the passes after the geometry read it: each target is
-// encoded by gbuffer_output.slang and decoded here alone. A pass defines the slots
+// The G-buffer as the passes after the geometry read it: what
+// gbuffer_output.slang encodes is decoded here alone. A pass defines the slots
 // it binds the targets it reads to before it includes this:
 //   GBUFFER_ALBEDO   RGBA8 sRGB: base color, a metallic
-//   GBUFFER_NORMAL   RGBA16F: xy the shading normal (octahedral), z its
-//                    roughness widened by specular antialiasing, w its
-//                    MATERIAL_LAYER_* bits and GBUFFER_EMISSION_RELATIVE
-//   GBUFFER_EMISSION RGBA16F: emission in render units, a ambient occlusion
-// The other targets of the G-buffer are bound for every pass: the views
-// target pixel_views (pixel_view), the reflectance target surface_specular
-// (pixel_reflectance), and while an instance with layers is in sight, the
-// layers target gbuffer_layers_target, and while a batch gives the vertex
-// hook values (FRAME_FLAG_SWAY), the rest target pixel_rests, which rest.comp
-// writes after the resolve (pixel_rest). The motion target (RG16F, the offset
-// of each pixel to the previous frame in UV) is bound by the passes that read
-// it. The linear depth keeps its own decoders (depth_* of common.slang).
+//   GBUFFER_NORMAL   RG16: the shading normal, octahedral
+//   GBUFFER_SURFACE  RGBA8: roughness widened by specular antialiasing,
+//                    occlusion, and the normal of the triangle, octahedral
+// The emission is in the image, in render units, where the light is added to
+// it. What a pixel has past those is in the extra target, which is bound for
+// every pass and holds 0 for most pixels: what it reflects at normal and
+// grazing incidence where its color and metallic do not say it, the bits of
+// its layers (MATERIAL_LAYER_*) and their values. The views target
+// (pixel_view) is bound too, and the linear depth keeps its own decoders
+// (depth.slang). The motion target (RG16F, the offset of each pixel to the
+// previous frame in UV) is bound by the passes that read it.
 #ifndef MIRAI_GBUFFER_SLANG
 #define MIRAI_GBUFFER_SLANG
 #include "scene.slang"
+#include "pixel.slang"
 
-float4 gbuffer_normal_pack(float3 normal, float roughness, uint layers) {
-    return float4(oct_encode(normal), roughness, float(layers));
-}
-float3 gbuffer_normal_unpack(float4 texel) { return oct_decode(texel.xy); }
-// The layer bits are a whole number below 2048, exact in a half float.
-uint gbuffer_bits_unpack(float4 texel) { return uint(texel.w + 0.5); }
+float2 gbuffer_normal_pack(float3 normal) { return oct_encode(normal) * 0.5 + 0.5; }
+float3 gbuffer_normal_unpack(float2 texel) { return oct_decode(texel * 2.0 - 1.0); }
 
-// The bits of the normal target besides the layers of the material
-// (MATERIAL_LAYER_*):
+// The bits of the first word of the extra target besides the layers of the material (MATERIAL_LAYER_*).
 // Its emission is relative to the exposure (EMISSION_RELATIVE): it shows in
 // the image, but neither lights the scene nor is metered.
 #define GBUFFER_EMISSION_RELATIVE 128u
-// A layer of glass that is a back face of the solid the camera is in: the view leaves the solid there.
-#define GBUFFER_GLASS_EXIT 256u
+// It holds what the pixel reflects: without it, a dielectric of the default IOR or the metal of its color.
+#define GBUFFER_REFLECTANCE 256u
+#define GBUFFER_HEAD_BITS 9u
 
-// The layers target (RGBA32 uint), while some instance with layers is in
-// sight: its 128 bits in this order, from the low bits of x up, each value
-// in as many bits as it says: the normal of the coat (octahedral, 11 per
-// axis), the tangent (octahedral, 9 per axis), the weight, roughness and IOR
-// ((ior - 1) / 2) of the coat (7, 7 and 6), the amount of anisotropy (6), the
-// weight and roughness of the fuzz (6 each), the weight of the diffuse
-// transmission (6), and the colors of the coat (4, 5, 5), of the fuzz and of
-// the diffuse transmission (5 per channel each), as their square roots. A
-// subsurface, which a pixel holds in place of a diffuse transmission, keeps
-// its weight where that weight goes and the radius of each channel where its
-// color goes (subsurface_radius_code). A stylized pixel, which has none of the
-// others, holds its softness (8) and the square roots of its shade (8 per
-// channel) alone.
-// The layers whose values the layers target holds.
+// The extra target (RGBA32 uint): its 128 bits in this order, from the low
+// bits of x up, each value in as many bits as it says, and only what its head
+// says it has: the head (GBUFFER_HEAD_BITS); the reflectance at normal
+// incidence as square roots and at grazing (8 each); of a coat, its normal
+// (octahedral, 11 an axis), weight, roughness and IOR ((ior - 1) / 2) (7, 7 and
+// 6) and color (4, 5, 5); of a fuzz, its weight and roughness (6 each) and
+// color (5 a channel); of an anisotropy, its tangent (octahedral, 9 an axis)
+// and amount (6); of a diffuse transmission or, in its place, a subsurface,
+// its weight (6) and color, or the radius of each channel
+// (subsurface_radius_code), 5 a channel. A stylized pixel, which has none of
+// the others, holds its softness (8) and shade (8 a channel). Colors are as
+// their square roots. What does not fit in the 128 bits after what comes
+// before it is left out, its bit too.
+// The layers whose values it holds.
 #define MATERIAL_LAYERS_HELD (MATERIAL_LAYER_COAT | MATERIAL_LAYER_FUZZ | MATERIAL_LAYER_ANISOTROPY | MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_SUBSURFACE | MATERIAL_LAYER_STYLIZED)
+#define GBUFFER_COAT_BITS 56u
+#define GBUFFER_FUZZ_BITS 27u
+#define GBUFFER_ANISOTROPY_BITS 24u
+#define GBUFFER_TRANSMISSION_BITS 21u
 uint gbuffer_unorm(float value, uint bits) { return uint(round(saturate(value) * float((1u << bits) - 1u))); }
 // `bits` of `value` at bit `at` of the 128, which may cross from one word into the next.
 void gbuffer_put(inout uint4 v, inout uint at, uint value, uint bits) {
@@ -101,142 +101,141 @@ float subsurface_radius_of(uint code) {
     if (code == 0u) return 0.0;
     return SUBSURFACE_RADIUS_LOW * exp2(float(code - 1u) / 30.0 * log2(MATERIAL_SUBSURFACE_RADIUS_MAX / SUBSURFACE_RADIUS_LOW));
 }
-uint4 gbuffer_layers_pack(Material_Layers l) {
-    bool scatters = (l.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+
+// What the color and metallic of a pixel say it reflects.
+bool reflectance_plain(float3 base_color, float metallic, float3 f0, float f90) {
+    float3 plain = specular_f0(base_color, metallic);
+    return all(abs(f0 - plain) <= float3(1.0 / 255.0)) && f90 >= 254.0 / 255.0;
+}
+
+uint4 gbuffer_extra_pack(float3 base_color, float metallic, float3 f0, float f90, bool relative, Material_Layers l) {
+    uint bits = l.bits & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT);
     uint4 v = uint4(0u);
+    bool reflects = !reflectance_plain(base_color, metallic, f0, f90);
+    if (bits == 0u && !relative && !reflects) return v;
+    uint room = 128u - GBUFFER_HEAD_BITS - (reflects ? 32u : 0u);
+    if ((bits & MATERIAL_LAYER_STYLIZED) != 0u) bits = MATERIAL_LAYER_STYLIZED;
+    if ((bits & MATERIAL_LAYER_COAT) != 0u) room -= GBUFFER_COAT_BITS;
+    if ((bits & MATERIAL_LAYER_FUZZ) != 0u) {
+        if (room >= GBUFFER_FUZZ_BITS) room -= GBUFFER_FUZZ_BITS; else bits &= ~MATERIAL_LAYER_FUZZ;
+    }
+    if ((bits & MATERIAL_LAYER_ANISOTROPY) != 0u) {
+        if (room >= GBUFFER_ANISOTROPY_BITS) room -= GBUFFER_ANISOTROPY_BITS; else bits &= ~MATERIAL_LAYER_ANISOTROPY;
+    }
+    uint thin = MATERIAL_LAYER_DIFFUSE_TRANSMISSION | MATERIAL_LAYER_SUBSURFACE;
+    if ((bits & thin) != 0u && room < GBUFFER_TRANSMISSION_BITS) bits &= ~thin;
     uint at = 0u;
-    if ((l.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
+    gbuffer_put(v, at, bits | (relative ? GBUFFER_EMISSION_RELATIVE : 0u) | (reflects ? GBUFFER_REFLECTANCE : 0u), GBUFFER_HEAD_BITS);
+    if (reflects) {
+        gbuffer_put_color(v, at, f0, uint3(8u, 8u, 8u));
+        gbuffer_put_unorm(v, at, f90, 8u);
+    }
+    if ((bits & MATERIAL_LAYER_STYLIZED) != 0u) {
         gbuffer_put_unorm(v, at, l.stylized_softness, 8u);
         gbuffer_put_color(v, at, l.stylized_shade, uint3(8u, 8u, 8u));
         return v;
     }
-    gbuffer_put_oct(v, at, l.coat_normal, 11u);
-    gbuffer_put_oct(v, at, l.tangent, 9u);
-    gbuffer_put_unorm(v, at, l.coat, 7u);
-    gbuffer_put_unorm(v, at, l.coat_roughness, 7u);
-    gbuffer_put_unorm(v, at, (l.coat_ior - 1.0) * 0.5, 6u);
-    gbuffer_put_unorm(v, at, l.anisotropy, 6u);
-    gbuffer_put_unorm(v, at, l.fuzz, 6u);
-    gbuffer_put_unorm(v, at, l.fuzz_roughness, 6u);
-    gbuffer_put_unorm(v, at, scatters ? l.subsurface : l.diffuse_transmission, 6u);
-    gbuffer_put_color(v, at, l.coat_color, uint3(4u, 5u, 5u));
-    gbuffer_put_color(v, at, l.fuzz_color, uint3(5u, 5u, 5u));
-    if (scatters) {
+    if ((bits & MATERIAL_LAYER_COAT) != 0u) {
+        gbuffer_put_oct(v, at, l.coat_normal, 11u);
+        gbuffer_put_unorm(v, at, l.coat, 7u);
+        gbuffer_put_unorm(v, at, l.coat_roughness, 7u);
+        gbuffer_put_unorm(v, at, (l.coat_ior - 1.0) * 0.5, 6u);
+        gbuffer_put_color(v, at, l.coat_color, uint3(4u, 5u, 5u));
+    }
+    if ((bits & MATERIAL_LAYER_FUZZ) != 0u) {
+        gbuffer_put_unorm(v, at, l.fuzz, 6u);
+        gbuffer_put_unorm(v, at, l.fuzz_roughness, 6u);
+        gbuffer_put_color(v, at, l.fuzz_color, uint3(5u, 5u, 5u));
+    }
+    if ((bits & MATERIAL_LAYER_ANISOTROPY) != 0u) {
+        gbuffer_put_oct(v, at, l.tangent, 9u);
+        gbuffer_put_unorm(v, at, l.anisotropy, 6u);
+    }
+    if ((bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
         float3 radius = l.subsurface_radius * saturate(l.subsurface_color);
+        gbuffer_put_unorm(v, at, l.subsurface, 6u);
         gbuffer_put(v, at, subsurface_radius_code(radius.r), 5u);
         gbuffer_put(v, at, subsurface_radius_code(radius.g), 5u);
         gbuffer_put(v, at, subsurface_radius_code(radius.b), 5u);
-    } else {
+    } else if ((bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u) {
+        gbuffer_put_unorm(v, at, l.diffuse_transmission, 6u);
         gbuffer_put_color(v, at, l.diffuse_transmission_color, uint3(5u, 5u, 5u));
     }
     return v;
 }
-Material_Layers gbuffer_layers_unpack(uint4 v, uint bits) {
-    Material_Layers l = material_layers_none();
-    uint held = MATERIAL_LAYERS_HELD;
-    l.bits = bits & (held | MATERIAL_LAYER_UNLIT);
-    if ((l.bits & held) == 0u) return l;
-    uint at = 0u;
-    if ((l.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
-        l.stylized_softness = gbuffer_take_unorm(v, at, 8u);
-        l.stylized_shade = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));
-        return l;
-    }
-    l.coat_normal = gbuffer_take_oct(v, at, 11u);
-    l.tangent = gbuffer_take_oct(v, at, 9u);
-    l.coat = gbuffer_take_unorm(v, at, 7u);
-    l.coat_roughness = gbuffer_take_unorm(v, at, 7u);
-    l.coat_ior = 1.0 + 2.0 * gbuffer_take_unorm(v, at, 6u);
-    l.anisotropy = gbuffer_take_unorm(v, at, 6u);
-    l.fuzz = gbuffer_take_unorm(v, at, 6u);
-    l.fuzz_roughness = gbuffer_take_unorm(v, at, 6u);
-    float share = gbuffer_take_unorm(v, at, 6u);
-    l.coat_color = gbuffer_take_color(v, at, uint3(4u, 5u, 5u));
-    l.fuzz_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
-    if ((bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
-        float3 radius;
-        radius.r = subsurface_radius_of(gbuffer_take(v, at, 5u));
-        radius.g = subsurface_radius_of(gbuffer_take(v, at, 5u));
-        radius.b = subsurface_radius_of(gbuffer_take(v, at, 5u));
-        l.subsurface = share;
-        l.subsurface_radius = max(radius.r, max(radius.g, radius.b));
-        l.subsurface_color = l.subsurface_radius > 0.0 ? radius / l.subsurface_radius : float3(1.0);
-    } else {
-        l.diffuse_transmission = share;
-        l.diffuse_transmission_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
-    }
-    if ((bits & MATERIAL_LAYER_COAT) == 0u) l.coat = 0.0;
-    if ((bits & MATERIAL_LAYER_ANISOTROPY) == 0u) l.anisotropy = 0.0;
-    if ((bits & MATERIAL_LAYER_FUZZ) == 0u) l.fuzz = 0.0;
-    if ((bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) == 0u) l.diffuse_transmission = 0.0;
-    return l;
-}
-[[vk::binding(SLOT_LAYERS, 0)]] Texture2D<uint4> gbuffer_layers_target : register(MIRAI_REGISTER(t, SLOT_LAYERS), space0);
-// The layers of the pixel `p` whose normal target holds `bits`: the unlit bit
-// alone without the others, or a pass that reads none.
-Material_Layers gbuffer_layers(int2 p, uint bits) {
-    Material_Layers l = material_layers_none();
-    l.bits = bits & MATERIAL_LAYER_UNLIT;
-    // A pass that runs while no instance with layers is in sight reads none
-    // (its constant MIRAI_GBUFFER_NO_LAYERS): its shading of them folds away,
-    // and with it what it would hold.
-#ifdef MIRAI_GBUFFER_NO_LAYERS
-    if (MIRAI_GBUFFER_NO_LAYERS) return l;
-#endif
-    if ((bits & MATERIAL_LAYERS_HELD) != 0u) l = gbuffer_layers_unpack(gbuffer_layers_target.Load(int3(p, 0)), bits);
-    return l;
-}
 
-// The rest target (RG32 uint): x where the vertex hook moved the point of a
-// pixel from where it rests, each axis in 10 bits, signed, in 511ths of the
-// range of 0.25, 1, 4 or 16 m the top 2 bits choose; y the bits of the linear
-// depth of the pixel it was written for, so that a pixel a surface of the
-// Gbuffer stage of an extension drew over after the resolve reads none.
-uint rest_pack(float3 moved) {
-    float most = max(abs(moved.x), max(abs(moved.y), abs(moved.z)));
-    uint range = most <= 0.25 ? 0u : most <= 1.0 ? 1u : most <= 4.0 ? 2u : 3u;
-    uint3 q = uint3(int3(round(clamp(moved / (0.25 * exp2(2.0 * float(range))), -1.0, 1.0) * 511.0))) & 1023u;
-    return q.x | (q.y << 10u) | (q.z << 20u) | (range << 30u);
+// What the extra target says of a pixel of that color and metallic.
+struct Gbuffer_Extra { uint bits; float3 f0; float f90; Material_Layers layers; };
+Gbuffer_Extra gbuffer_extra_unpack(uint4 v, float3 base_color, float metallic) {
+    Gbuffer_Extra e;
+    e.bits = 0u;
+    e.f0 = specular_f0(base_color, metallic);
+    e.f90 = 1.0;
+    Material_Layers l = material_layers_none();
+    if (v.x != 0u) {
+        uint at = 0u;
+        e.bits = gbuffer_take(v, at, GBUFFER_HEAD_BITS);
+        if ((e.bits & GBUFFER_REFLECTANCE) != 0u) {
+            e.f0 = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));
+            e.f90 = gbuffer_take_unorm(v, at, 8u);
+        }
+        l.bits = e.bits & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT);
+        if ((l.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
+            l.stylized_softness = gbuffer_take_unorm(v, at, 8u);
+            l.stylized_shade = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));
+        } else {
+            if ((l.bits & MATERIAL_LAYER_COAT) != 0u) {
+                l.coat_normal = gbuffer_take_oct(v, at, 11u);
+                l.coat = gbuffer_take_unorm(v, at, 7u);
+                l.coat_roughness = gbuffer_take_unorm(v, at, 7u);
+                l.coat_ior = 1.0 + 2.0 * gbuffer_take_unorm(v, at, 6u);
+                l.coat_color = gbuffer_take_color(v, at, uint3(4u, 5u, 5u));
+            }
+            if ((l.bits & MATERIAL_LAYER_FUZZ) != 0u) {
+                l.fuzz = gbuffer_take_unorm(v, at, 6u);
+                l.fuzz_roughness = gbuffer_take_unorm(v, at, 6u);
+                l.fuzz_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
+            }
+            if ((l.bits & MATERIAL_LAYER_ANISOTROPY) != 0u) {
+                l.tangent = gbuffer_take_oct(v, at, 9u);
+                l.anisotropy = gbuffer_take_unorm(v, at, 6u);
+            }
+            if ((l.bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
+                l.subsurface = gbuffer_take_unorm(v, at, 6u);
+                float3 radius;
+                radius.r = subsurface_radius_of(gbuffer_take(v, at, 5u));
+                radius.g = subsurface_radius_of(gbuffer_take(v, at, 5u));
+                radius.b = subsurface_radius_of(gbuffer_take(v, at, 5u));
+                l.subsurface_radius = max(radius.r, max(radius.g, radius.b));
+                l.subsurface_color = l.subsurface_radius > 0.0 ? radius / l.subsurface_radius : float3(1.0);
+            } else if ((l.bits & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u) {
+                l.diffuse_transmission = gbuffer_take_unorm(v, at, 6u);
+                l.diffuse_transmission_color = gbuffer_take_color(v, at, uint3(5u, 5u, 5u));
+            }
+        }
+    }
+    e.layers = l;
+    return e;
 }
-float3 rest_unpack(uint v) {
-    int3 q = int3(uint3(v << 22u, v << 12u, v << 2u)) >> 22;
-    return float3(q) * (0.25 * exp2(2.0 * float(v >> 30u)) / 511.0);
-}
-[[vk::binding(SLOT_REST, 0)]] Texture2D<uint2> pixel_rests : register(MIRAI_REGISTER(t, SLOT_REST), space0);
-// What the vertex hook moved the point of pixel p, of linear depth `depth`
-// as the G-buffer holds it, from where it rests: what rays and the maps that
-// draw it at rest meet is tested from there. 0 for every other pixel.
-float3 pixel_rest(int2 p, float depth) {
-    if ((frame.flags & FRAME_FLAG_SWAY) == 0u) return float3(0.0);
-    uint2 v = pixel_rests.Load(int3(p, 0));
-    return v.y == asuint(depth) ? rest_unpack(v.x) : float3(0.0);
-}
-#ifdef GBUFFER_REST_OUT
-// The rest target, for a pass that draws pixels the vertex hook or a wind
-// moved (rest.comp, and an extension through pass_rest_write).
-[[vk::binding(GBUFFER_REST_OUT, 0)]] [[vk::image_format("rg32ui")]] RWTexture2D<uint2> gbuffer_rest_out : register(MIRAI_REGISTER(u, GBUFFER_REST_OUT), space0);
-// What pixel p shows, of linear depth `depth` as the G-buffer holds it, was
-// moved by `moved` from where it rests.
-void gbuffer_rest_write(int2 p, float3 moved, float depth) {
-    if ((frame.flags & FRAME_FLAG_SWAY) != 0u) gbuffer_rest_out[p] = uint2(rest_pack(moved), asuint(depth));
-}
-#endif
+[[vk::binding(SLOT_EXTRA, 0)]] Texture2D<uint4> gbuffer_extra_target : register(MIRAI_REGISTER(t, SLOT_EXTRA), space0);
+// Whether the emission of a pixel is relative to the exposure: it lights
+// nothing and is not metered.
+bool gbuffer_relative(int2 p) { return (gbuffer_extra_target.Load(int3(p, 0)).x & GBUFFER_EMISSION_RELATIVE) != 0u; }
 
 #ifdef GBUFFER_NORMAL
 [[vk::binding(GBUFFER_NORMAL, 0)]] Texture2D<float4> gbuffer_normal_target : register(MIRAI_REGISTER(t, GBUFFER_NORMAL), space0);
-float4 gbuffer_normal_texel(int2 p) { return gbuffer_normal_target.Load(int3(p, 0)); }
-float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_texel(p)); }
+float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_target.Load(int3(p, 0)).xy); }
+#endif
+#ifdef GBUFFER_SURFACE
+[[vk::binding(GBUFFER_SURFACE, 0)]] Texture2D<float4> gbuffer_surface_target : register(MIRAI_REGISTER(t, GBUFFER_SURFACE), space0);
+float gbuffer_roughness(int2 p) { return gbuffer_surface_target.Load(int3(p, 0)).x; }
+#endif
+#if defined(GBUFFER_NORMAL) && defined(GBUFFER_SURFACE)
 // The shading normal in xyz and its roughness in w.
-float4 gbuffer_normal_roughness(int2 p) {
-    float4 texel = gbuffer_normal_texel(p);
-    return float4(gbuffer_normal_unpack(texel), texel.z);
-}
+float4 gbuffer_normal_roughness(int2 p) { return float4(gbuffer_normal(p), gbuffer_roughness(p)); }
 #endif
 #ifdef GBUFFER_ALBEDO
 [[vk::binding(GBUFFER_ALBEDO, 0)]] Texture2D<float4> gbuffer_albedo_target : register(MIRAI_REGISTER(t, GBUFFER_ALBEDO), space0);
-#endif
-#ifdef GBUFFER_EMISSION
-[[vk::binding(GBUFFER_EMISSION, 0)]] Texture2D<float4> gbuffer_emission_target : register(MIRAI_REGISTER(t, GBUFFER_EMISSION), space0);
 #endif
 
 // A pixel of the G-buffer.
@@ -244,57 +243,32 @@ struct Gbuffer_Pixel {
     float3 base_color;
     float metallic;
     float3 normal;
+    float3 face;      // the normal of its triangle
     float roughness;  // widened by specular antialiasing
+    float occlusion;
     float3 f0;
     float f90;        // the grazing reflectance of its specular lobe
-    float3 emission;  // render units
-    float occlusion;
-    uint bits;        // MATERIAL_LAYER_* and GBUFFER_EMISSION_RELATIVE
+    uint bits;        // MATERIAL_LAYER_* and GBUFFER_*
     Material_Layers layers;
 };
 
-#if defined(GBUFFER_ALBEDO) && defined(GBUFFER_NORMAL)
-// stored: the reflectance target holds what each pixel reflects. Without
-// GBUFFER_EMISSION, the pixel has no emission and no occlusion.
-Gbuffer_Pixel gbuffer_read(int2 p, bool stored, float4 normal) {
+#if defined(GBUFFER_ALBEDO) && defined(GBUFFER_NORMAL) && defined(GBUFFER_SURFACE)
+Gbuffer_Pixel gbuffer_read(int2 p) {
     Gbuffer_Pixel g;
     float4 albedo = gbuffer_albedo_target.Load(int3(p, 0));
+    float4 surface = gbuffer_surface_target.Load(int3(p, 0));
     g.base_color = albedo.rgb;
     g.metallic = albedo.a;
-    g.normal = gbuffer_normal_unpack(normal);
-    g.roughness = normal.z;
-    g.bits = gbuffer_bits_unpack(normal);
-    g.layers = gbuffer_layers(p, g.bits);
-    float4 specular = pixel_reflectance(p, albedo, stored);
-    g.f0 = specular.rgb;
-    g.f90 = specular.a;
-#ifdef GBUFFER_EMISSION
-    float4 emission = gbuffer_emission_target.Load(int3(p, 0));
-    g.emission = emission.rgb;
-    g.occlusion = emission.a;
-#else
-    g.emission = float3(0.0);
-    g.occlusion = 1.0;
-#endif
+    g.normal = gbuffer_normal(p);
+    g.roughness = surface.x;
+    g.occlusion = surface.y;
+    g.face = oct_decode(surface.zw * 2.0 - 1.0);
+    Gbuffer_Extra e = gbuffer_extra_unpack(gbuffer_extra_target.Load(int3(p, 0)), g.base_color, g.metallic);
+    g.bits = e.bits;
+    g.f0 = e.f0;
+    g.f90 = e.f90;
+    g.layers = e.layers;
     return g;
-}
-Gbuffer_Pixel gbuffer_read(int2 p) { return gbuffer_read(p, (frame.flags & FRAME_FLAG_REFLECTANCE) != 0u, gbuffer_normal_texel(p)); }
-#endif
-
-// The emission of a pixel that shows in the image but lights nothing and is
-// not metered (GBUFFER_EMISSION_RELATIVE); zero for a physical one.
-float3 gbuffer_relative_emission(Gbuffer_Pixel g) { return (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u ? g.emission : float3(0.0); }
-#if defined(GBUFFER_NORMAL) && defined(GBUFFER_EMISSION)
-// A pixel's emission by how it is measured: physical, light that lights the
-// scene and that a meter counts, or relative to the exposure, which a meter
-// takes away from what the pixel shows and counts as nothing.
-float3 gbuffer_relative_emission(int2 p) {
-    if ((gbuffer_bits_unpack(gbuffer_normal_target.Load(int3(p, 0))) & GBUFFER_EMISSION_RELATIVE) == 0u) return float3(0.0);
-    return gbuffer_emission_target.Load(int3(p, 0)).rgb;
-}
-float3 gbuffer_physical_emission(int2 p) {
-    if ((gbuffer_bits_unpack(gbuffer_normal_target.Load(int3(p, 0))) & GBUFFER_EMISSION_RELATIVE) != 0u) return float3(0.0);
-    return gbuffer_emission_target.Load(int3(p, 0)).rgb;
 }
 #endif
 

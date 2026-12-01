@@ -1,7 +1,7 @@
-// What a vertex of the G-buffer gives its fragment: the stage of the engine
-// (gbuffer.vert, gbuffer_build.slang) and those an extension draws into the
-// G-buffer with (render.pass_gbuffer_pipeline, gbuffer.frag) fill it and
-// place it with gbuffer_vertex_place.
+// What a vertex of a surface drawn gives its fragment (raster.slang): the
+// entries of a view (entry.slang) and what an extension draws into the G-buffer
+// (render.pass_gbuffer_pipeline, gbuffer.frag) fill it and place it with
+// gbuffer_vertex_place.
 #ifndef MIRAI_GBUFFER_VERTEX_SLANG
 #define MIRAI_GBUFFER_VERTEX_SLANG
 #include "scene.slang"
@@ -22,16 +22,12 @@ struct Gbuffer_Vertex {
     [[vk::location(11)]] float4 out_tangent : TEXCOORD11; // xyz in the world, w the sign of the bitangent there
     [[vk::location(12)]] nointerpolation uint out_surface : TEXCOORD12; // of a far mesh (Mesh_Point.surface.x); 0 for the others
     [[vk::location(13)]] float4 out_vertex_color : TEXCOORD13; // of the mesh, white without one: a program reads it as data
-#ifdef MIRAI_VISIBILITY
-    [[vk::location(14)]] nointerpolation uint out_first : TEXCOORD14; // the first triangle of the draw among those listed (raster_lists.slang)
-#endif
 #ifdef MIRAI_CLIP_PLANE
     float clip : SV_ClipDistance0;
 #endif
 };
 
-// A vertex at world in this frame, rasterized jittered: what the raster of
-// the visibility target places.
+// A vertex at world in this frame, rasterized jittered.
 void gbuffer_vertex_place_now(inout Gbuffer_Vertex output, float3 world) {
     output.out_world = world;
 #ifdef MIRAI_CLIP_PLANE

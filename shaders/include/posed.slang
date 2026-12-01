@@ -1,8 +1,8 @@
 // Where the vertices of a skinned or deformed mesh are now
-// (render.Gpu_Posed_Vertex, Posed_Vertex), read and written here alone: by
-// geometry.slang, the skin and the stages that deform meshes. The includer
-// declares vertex_words (SLOT_VERTICES) before it, and defines
-// MIRAI_POSED_STORE when it writes them, with vertex_words writable.
+// (render.Gpu_Posed_Vertex, Posed_Vertex), by the number of the vertex among
+// those of its finest levels. The includer declares vertex_words
+// (SLOT_VERTICES) before it, and defines MIRAI_POSED_STORE when it writes
+// them, with vertex_words writable.
 #ifndef MIRAI_POSED_SLANG
 #define MIRAI_POSED_SLANG
 #include <shared_constants.slang>

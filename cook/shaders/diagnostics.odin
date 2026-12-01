@@ -13,7 +13,7 @@ SEVERITY_NAMES :: [Severity]string{.Error="error",.Warning="warning",.Info="info
 
 Diagnostic :: struct {
     severity:Severity,
-    code:string,     // Slang's (E30015) or a rule of the check (mirai.ray_derivatives)
+    code:string,     // Slang's (E30015) or a rule of the check (mirai.derivatives)
     file:string,     // relative to the project or the engine, with forward slashes; or as the compiler named it
     line,column:int, // from 1; zero for what is not at a place
     end_line,end_column:int,

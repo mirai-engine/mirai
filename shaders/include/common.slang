@@ -62,25 +62,20 @@ struct Frame_Data {
     float4x4 view_proj_unjittered; // current frame without the TAA sub-pixel jitter
     float4 camera_position;   // xyz, w = near plane
     float4 camera_forward;    // xyz, w = far plane
-    float4 sun_direction;     // xyz towards the sun, w = 0 no sun, 1 active, SUN_UNSHADOWED active and no ray goes to it
+    float4 sun_direction;     // xyz towards the sun, w = 0 no sun, 1 active, SUN_UNSHADOWED active and it casts no shadows
     float4 sun_color;         // rgb its illuminance over pi, render units (above the air of an atmosphere: sun_light), w = the angular radius of its disc in the sky; 0: it is not seen
     float4 sky_color;         // rgb the luminance of the sky, render units, w = the light scale: render units per nit
     float4 background;        // rgb luminance shown where no geometry is visible, render units (with an image, what multiplies it), w = 1 to use it instead of the sky
     float4 frustum[6];        // world planes (xyz normal, w distance), inside when dot >= 0
-    float4 volume_cascades[VOLUME_CASCADES_MAX]; // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
-    uint4 volume_counts;    // xyz probes of a cascade along each axis, w cascades
-    uint4 volume_atlas;     // x = probes per atlas row, y = irradiance tile, z = distance tile, w = 1 when the volume holds light
     float2 resolution;
     float2 inv_resolution;
     uint frame_index;
-    uint light_nodes;       // of the light tree; 0: no local light
     uint instance_count;
     uint debug_view;
-    float indirect;         // what multiplies the light of the probe volume, or of the sky that stands for it without GI, where a view or a medium takes it (render.scene_set_indirect); the probes gather without it
+    float indirect;         // what multiplies the light the surroundings give, where a view or a medium takes it (render.scene_set_indirect)
     float exposure;         // the scene-linear value of one render unit, as a frame before exposed the view
     uint own;               // bits 0-7: 1 + the local slot whose body (INSTANCE_FLAG_OWNED) is the view's own, 0: none; bits 16-31: how much of it the view fades out, unorm
     uint flags;             // FRAME_FLAG_*
-    uint shadowless_lights;  // the root of the tree of the local lights that cast no shadows (render/light_tree.odin), which ends at light_nodes; 0: none
     float3 ground;          // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (mirai_ground_color)
     float4 jitter;            // xy current TAA jitter in render pixels, zw previous
     float4 texturing;         // x = mip bias of rasterized material textures
@@ -110,20 +105,12 @@ struct Frame_Data {
     float4 tint;             // rgb what the image is multiplied by before the display
     Air_Data air;            // the air of an atmosphere (sky_map.y), with sun_color the light of the sun above it
     int4 origin;             // xyz what every place of the frame is relative to (render/origin.odin), in steps of ORIGIN_STEP: what it adds to a place, origin.slang
-    float4 scene_box[2];     // xyz the lowest corner of what rays meet, relative to the origin, then the highest; low above high: nothing (scene_reach)
-    int4 volume_cells[VOLUME_CASCADES_MAX]; // xyz the cell of the world of the probe at the lowest corner of each cascade
-    float4 volume_center;    // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
     float4 detail_eye;       // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of render.Frame_Detail
     float4 detail_footprint; // xy the footprint of a pixel of that eye, as footprint; zw 0
-    float4 cut;              // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z the metres from the eye the wind moves things within (Settings.wind_distance); 0: none
-    uint4 batches;           // the batches drawn (scene.slang): x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
-    uint4 moved;             // what casts shadows and changed since the frame before (occluder_changed of trace.slang): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits
-    float4 moved_boxes[OCCLUDER_CHANGES_MAX * 2]; // low (w: the instance, as bits; OCCLUDERS_MANY: several), then high, relative to the origin
-    uint4 moved_lights[LIGHT_MOVES_MAX / 4];
-    float4 sun_shares;       // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+    float4 cut;              // x the pixels the error of a level may span (Settings.geometry_detail); y the pixels across below which a copy is gone (Settings.object_size); zw 0
+    uint4 batches;           // the batches drawn (scene.slang): x their instance slots, y the first word of their group table in the pool of words, z how many
+    float4 sun_shares;       // x what of the light of the sun the surroundings give back, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
     uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)
-    uint4 sun_maps;          // x the levels of the sun the view drew this frame, the finest first (sun_shadow_seen of shadow_maps.slang), 0: none; y where the rows of the maps start in their buffer; z 1 while the view drew maps, else 0; w 0
-    uint4 sun_map_rows[SUN_MAP_ROWS];
 #ifdef MIRAI_FRAME_NESTED
     Nested_View nested[NESTED_VIEW_CAPACITY]; // nested[i - 1] for the pixels whose view index is i
 #endif
@@ -134,7 +121,7 @@ struct Frame_Data {
 
 // ---------------------------------------------------------------- scene data
 // A whole vertex, which thumbnails and previews upload for themselves. The
-// scene keeps its vertices in clusters, read by geometry.slang alone.
+// scene keeps its vertices in levels, read by geometry.slang alone.
 struct Vertex {
     float3 position;
     uint normal;       // octahedral snorm16x2
@@ -154,24 +141,6 @@ struct Ui_Vertex { float3 position; float4 color; uint material; float2 uv; };
 // outlined: the outline mask holds this frame (mirai_outline).
 struct Post_Parameters { uint program; uint exposed; uint outlined; float fade; float4 values[16]; };
 
-// Up to 128 triangles of one slot of a mesh, with their vertices
-// (asset.Cluster): in the index pool, CLUSTER_WORDS each, read by geometry.slang.
-struct Cluster {
-    int3 position;       // its lowest corner, in steps of the position grid of its mesh
-    uint vertex_first;   // its first vertex, of those of the mesh
-    int2 uv;             // the lowest uv of its vertices, in steps of the uv grid
-    int2 uv1;
-    uint triangle_first; // its first word of triangles, from those of the mesh
-    uint counts;         // vertices - 1 (bits 0-7), triangles (8-15), slot (16-20), CLUSTER_CONE, cutoff of the cone (24-31, snorm8)
-    uint size_xy;        // the size of its box in steps: x (0-15), y (16-31)
-    uint size_z_cone;    // z (0-15), the axis of its cone, octahedral snorm8 (16-31)
-    float4 lod;          // the sphere its error is seen from, in the space of the mesh
-    float error;
-    float4 parent;       // the sphere of the clusters that replace it
-    float parent_error;  // their error; FLT_MAX: nothing replaces it
-    uint page;           // the page of its mesh that holds it
-    uint child_page;     // the page of the group it was simplified from; INVALID at level 0
-};
 // A vertex of a skinned or deformed mesh where it is now (render.Gpu_Posed_Vertex).
 struct Posed_Vertex { float3 position; uint normal; uint tangent; };
 
@@ -179,48 +148,30 @@ struct Instance {
     float4 world[3];      // rows of the object-to-world 3x4 matrix
     float4 world_inv[3];  // rows of the world-to-object 3x4 matrix
     float4 prev_world[3];
-    uint4 meta;         // x mesh (bits 0-23) and the cut rays trace it with (24-25), y material in place of the slots' (INVALID: theirs), z object id, w flags
+    uint4 meta;         // x mesh (bits 0-23) and INSTANCE_UNSHADOWED.., y material in place of the slots' (INVALID: theirs), z object id, w flags
     float3 bounds_min;    // world space AABB
-    uint tested;          // the slots of its mesh whose materials rays and the maps of the shadows ask, a bit each (render.instance_alpha)
+    uint pad0;
     float4 bounds_max;
     float wet;            // 0 dry to 1 soaked (render.scene_set_instance_wet)
-    uint material_values; // 1 + the word of the index pool where what it alone shows starts: its tint, its emission, the rows of its slots and its values over the rows of its materials; 0: its mesh as it is
-    uint colors;          // its own color of each vertex of its mesh in vertex_words, by index in the mesh (render.scene_set_instance_colors)
+    uint material_values; // 1 + the word of the pool where what it alone shows starts: its tint, its emission, the rows of its slots and its values over the rows of its materials; 0: nothing
+    uint colors;          // its own color of each vertex of its mesh in vertex_words, by its number (render.scene_set_instance_colors)
     uint color_count;     // 0: the colors of its mesh
 };
 uint instance_mesh(Instance inst) { return inst.meta.x & INSTANCE_MESH_MASK; }
-uint instance_ray_cut(Instance inst) { return (inst.meta.x >> INSTANCE_RAY_SHIFT) & 3u; }
 
-// A cut of a mesh rays trace (render.Gpu_Mesh_Ray): the root of its tree and
-// its first triangle by software; with hardware, the table of the primitives
-// of its BLAS and how many of them lead, the opaque geometry of the BLAS.
-struct Mesh_Ray { uint bvh_root; uint triangle_offset; uint table_word; uint table_opaque; };
 struct Mesh {
-    uint cluster_word;   // its first cluster in the index pool
-    uint cluster_count;
-    uint level_word;     // its levels in the index pool: first cluster, count, error, parent error
-    uint level_count;
-    uint page_word;      // its page table in the index pool (geometry.slang, page_at)
-    uint page_count;
-    uint vertex_count;
-    uint slot_word;      // the material word of each slot in the index pool
-    uint posed_word;     // INVALID: as its clusters
+    uint chain_first;
+    uint chain_count;
+    uint slot_word;      // the material word of each slot in the pool of words
+    uint slot_count;
+    uint posed_word;     // where its vertices are posed, by their numbers; INVALID: as its levels
     uint previous_word;
     uint part_word;      // posed with its part collapsed, then where that was; INVALID: none
     uint part_layers;    // of its part: a view that does not draw them draws those vertices
-    uint flags;          // MESH_FLAG_*
-    uint slab_axes;      // bit per object axis across which every vertex lies on a face of the box
-    float position_step; // of the grids of its clusters
-    float uv_step;
-    float uv1_step;
-    float lod_reach;     // how far a sphere of its levels reaches past its box
-    uint bounds_word;    // of a pose: the box and the cone of the normals of each cluster it poses, as posed now (geometry.slang, posed_bounds); INVALID: none
-    uint pad0;
-    float4 bounds_min;   // object space
-    float4 bounds_max;
-    Mesh_Ray rays[MESH_RAY_LEVELS];
-    uint draw_first;     // where its clusters start in the indices of the meshes drawn whole this frame (render/mesh_draws.odin), CLUSTER_DRAW_VERTICES each; INVALID: not there
-    uint pad1; uint pad2; uint pad3;
+    float3 bounds_min;   // object space
+    uint posed_level;    // the level of its chains that is posed
+    float3 bounds_max;
+    uint number_count;   // the vertices of its finest levels, which the first numbers name
 };
 
 // The maps of a material (MATERIAL_MAP_* of the schema, asset.Material_Maps
@@ -233,12 +184,12 @@ struct Mesh {
 
 // Where a map reads its texture: uv' = linear * uv + offset, the transform of
 // the material and the scale, rotation and offset of the map composed once on
-// the CPU. ray_lod is the level a ray adds for what that transform shrinks.
+// the CPU.
 struct Material_Map_Transform {
     float4 linear;  // xy and zw: the rows of the 2x2 matrix
     float2 offset;
     uint uv_set;
-    float ray_lod;
+    float pad0;
 };
 
 // The values of a material that shading holds by value (render.Gpu_Material).
@@ -267,12 +218,12 @@ struct Material {
     uint row;                   // of the material table, where the rest of it follows
 };
 // Whether a material is drawn over the lit scene by the passes of the blends
-// (asset.alpha_blended): out of the G-buffer, the maps of the shadows and rays.
+// (asset.alpha_blended): out of the G-buffer and the maps of the shadows.
 bool material_blended(Material m) { return m.alpha_mode == ALPHA_BLEND || m.alpha_mode == ALPHA_ADDITIVE; }
 // Whether a material changes the surface under it before it is lit (decal.frag).
 bool material_decal(Material m) { return m.alpha_mode == ALPHA_DECAL; }
 // Whether a material is drawn apart from the opaque scene, blended or as a
-// decal: out of the G-buffer, the maps of the shadows and rays.
+// decal: out of the G-buffer and the maps of the shadows.
 bool material_apart(Material m) { return material_blended(m) || material_decal(m); }
 // A row of the material table. Shading code holds its Material by value; where
 // a map is placed and what a program reads are fetched from the row at the
@@ -316,63 +267,6 @@ struct Light {
     float4 direction_cone;   // spot: xyz direction, w cos(half-angle); a rectangle: xyz the side it lights, w LIGHT_RECT; w LIGHT_POINT for the others
     float4 size;             // x the radius of the sphere, or of the capsule, metres; y half the segment of a capsule along axis, or half the width of a rectangle; z half its height, or the bits of a spot (light_spot_right, light_spot_inner): the right of the texture it projects and the share of its half-angle it shines whole within; w its image as uint bits: with LIGHT_TEXTURE the entry of the texture it projects, else the material row whose emission a rectangle shows (0: none)
     float4 axis;             // xyz along the segment of a capsule, or the width of a rectangle; w the bits of two halves: what of its light the probes gather (low) and what media scatter (high), light_shares
-};
-
-// A node of the tree of the local lights (render/light_tree.odin): a leaf is
-// a light, a group stands for the lights under it as one sphere of light.
-// The first child of a group follows it.
-struct Light_Node {
-    float4 center_radius; // xyz the center of its lights, weighed by how bright each is; w the radius of the sphere around it that holds them
-    float4 power_reach;   // rgb the sum of their colors times their intensities; w how far from the center the farthest of them reaches
-    float4 cone;          // xyz the axis of the directions they face; w the half-angle around it that holds the directions they shine whole, radians; PI: any
-    uint widths;          // two 16-bit steps of PI / 65535: how far past the cone their light fades out, and how far around its own axis each shines whole (node_falloff, node_inner)
-    float range_low;      // the shortest of their ranges
-    float range_high;     // the longest of their ranges
-    float spread;         // root of the mean square of how far their light lies from the center, their sizes included
-    uint child;           // a leaf: its light; a group: its second child
-    uint flags;           // LIGHT_NODE_*, and the number of its lights
-    float indirect;       // what of their light the probes gather, the mean of their shares weighed by how bright each is; 0 only if none of it
-    float scattering;     // what of their light media scatter, the same way
-};
-
-struct Bvh_Node {
-    float3 bounds_min;
-    uint left_first;   // inner: left child (right = left + 1); leaf: first item
-    float3 bounds_max;
-    uint count;        // 0 for inner nodes
-};
-
-struct Bvh_Triangle {
-    float3 v0;
-    uint primitive; // index within the mesh (integer, never float bits)
-    float3 v1;
-    uint slot;      // of its cluster among those of the mesh
-    float4 v2;      // w unused
-};
-
-// Probe.cell.w flags: traced for its cell and seeing out of geometry; inside
-// geometry; chosen to be traced this frame (ddgi_select.comp, until
-// ddgi_relocate.comp); what is kept of its rays is what they found from where
-// it is (probe_hits.slang); the times it moved in its cell, PROBE_MOVE each;
-// and one of its rays met what changes with nothing that says so (a program
-// that reads the time, the gate or a light of an extension), which keeps it
-// traced by turns; and the frames it waits for its next turn, 1 << this
-// field (PROBE_WAIT each), longer while its turns leave its light where it
-// was (ddgi_relocate.comp).
-#define PROBE_VALID 1
-#define PROBE_BURIED 2
-#define PROBE_CHOSEN 4
-#define PROBE_KEPT 8
-#define PROBE_MOVE 16
-#define PROBE_MOVES 0x70
-#define PROBE_PASSING 0x80
-#define PROBE_WAIT 0x100
-#define PROBE_WAITS 0xF00
-struct Probe {
-    float4 offset; // xyz from the center of its cell, metres; w how near it is to the change that keeps it awake, 0 to 1 (ddgi_touch.comp)
-    int4 cell;     // xyz the cell of the world it was last traced for, w PROBE_* flags
-    uint4 frames;  // x when it was last traced, y last used by a pixel, z last reached by a change
-    uint4 hits;    // of what it keeps of its rays (probe_hits.slang), the update, plus one, that last traced them all (x), lit them all (y) and checked them against the changes of the scene (z)
 };
 
 // ---------------------------------------------------------------- helpers
@@ -512,23 +406,6 @@ float3 from_ycocg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.
 
 // Histories never recover from NaN/Inf, so values entering them are guarded.
 float3 finite_or_zero(float3 v) { return (any(isnan(v)) || any(isinf(v))) ? float3(0.0) : v; }
-
-// The irradiance atlases of the probe volume and the radiance of its rays
-// hold the light raised to 1/PROBE_LIGHT_GAMMA, as RTXGI: in half floats, the
-// light of a room hundreds of times dimmer than the strongest light of the
-// scene (whose light scale it is) stays out of the denormals, where it faded.
-// The encoded value is the nearest half float: the device may store a float
-// in a half by cutting it toward zero, and then a probe whose light rises by
-// less than a step of the half never takes it, and settles short. A light
-// that is not finite is none, not the largest half.
-#define PROBE_LIGHT_GAMMA 5.0
-float3 probe_light_encode(float3 light) {
-    float3 e = pow(max(finite_or_zero(light), float3(0.0)), float3(1.0 / PROBE_LIGHT_GAMMA));
-    return float3(half_value(half_bits(e.x)), half_value(half_bits(e.y)), half_value(half_bits(e.z)));
-}
-float3 probe_light_decode(float3 stored) { return pow(max(stored, float3(0.0)), float3(PROBE_LIGHT_GAMMA)); }
-// The square root of the irradiance a stored value stands for, which a read blends.
-float3 probe_light_root(float3 stored) { return pow(max(stored, float3(0.0)), float3(0.5 * PROBE_LIGHT_GAMMA)); }
 
 // Integer hash (PCG) and uniform random numbers in [0,1).
 uint hash_u32(uint v) {

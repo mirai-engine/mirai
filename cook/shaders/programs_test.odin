@@ -981,25 +981,20 @@ programs_with_a_detail_are_those_their_rows_stand_for :: proc(t:^testing.T) {
 }
 
 @(test)
-vfx_variants_are_selected_for_the_programs_that_use_them :: proc(t:^testing.T) {
+vfx_stages_are_compiled_for_the_programs_that_use_them :: proc(t:^testing.T) {
     plain:Vfx_Uses={.Emit,.Simulate}
-    staged:=plain+{.Stage,.Trace,.Rebase}
-    cases:=[?]struct{stage,variant:string,uses:Vfx_Uses,present,rays:bool}{
-        {"particle_emit","",plain,true,false},
-        {"particle_emit","hw",plain,false,false},
-        {"particle_simulate","hw",plain,true,true},
-        {"particle_stage","",plain,false,false},
-        {"particle_stage","",plain+{.Stage},true,false},
-        {"particle_stage","hw",staged,true,true},
-        {"particle_shift","",staged,true,false},
-        {"particle_shift","",plain,false,false},
-        {"particle_mesh","",staged,false,false},
-        {"particle_mesh_blend","",staged,false,false},
+    staged:=plain+{.Stage,.Rebase}
+    cases:=[?]struct{stage:string,uses:Vfx_Uses,present:bool}{
+        {"particle_emit",plain,true},
+        {"particle_simulate",plain,true},
+        {"particle_stage",plain,false},
+        {"particle_stage",staged,true},
+        {"particle_shift",staged,true},
+        {"particle_shift",plain,false},
+        {"particle_mesh",staged,false},
+        {"particle_mesh_blend",staged,false},
     }
-    for c in cases {
-        used,rays:=vfx_stage_uses(c.stage,c.variant,c.uses)
-        testing.expectf(t,used==c.present && rays==c.rays,"%s %s",c.stage,c.variant)
-    }
+    for c in cases {testing.expectf(t,vfx_stage_used(c.stage,c.uses)==c.present,"%s",c.stage)}
 }
 
 // The micro layers of a pcg graph (foliage) and the meshes of an effect (vfx)

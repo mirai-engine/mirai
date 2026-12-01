@@ -15,12 +15,12 @@
 // of them there are follows the framing, not the light; a pixel without
 // light, or whose surface reflects next to nothing and does not glow, says
 // nothing of the light: none of them is counted. An
-// emission relative to the exposure (GBUFFER_EMISSION_RELATIVE) follows the
-// exposure instead of setting it: it is neither light nor surface, and it is
-// taken away first.
+// emission relative to the exposure follows the exposure instead of setting it:
+// what shows it is not counted. The alpha of the image says what of it is
+// emission, below 0 a relative one (shade.comp).
 #define GBUFFER_ALBEDO SLOT_PASS3
-#define GBUFFER_EMISSION SLOT_PASS4
 #define GBUFFER_NORMAL SLOT_PASS5
+#define GBUFFER_SURFACE SLOT_PASS4
 #include "gbuffer.slang"
 #include "exposure.slang"
 #include "depth.slang"
@@ -47,14 +47,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint index : SV_GroupIndex) {
         bool sky = depth_empty(g_depth.Load(int3(p, 0)).r);
         if (sky && frame.background.w <= 0.5 && frame.eye.w > 0.5) InterlockedAdd(counts[EXPOSURE_SKY], 1u);
         if (!sky) {
-            float3 shown = image.Load(int3(p, 0)).rgb;
-            Gbuffer_Pixel g = gbuffer_read(p);
-            float3 relative = gbuffer_relative_emission(g);
-            float emitted = luminance(g.emission - relative);
-            // What the surface reflects: its diffuse color, and as it turns metal its specular one.
-            float reflectance = (g.layers.bits & MATERIAL_LAYER_UNLIT) != 0u ? 0.0 : luminance(lerp(g.base_color, g.f0, g.metallic));
-            float lit = max(luminance(shown - relative) - emitted, 0.0);
-            nits = MIDDLE_GRAY * (emitted + (reflectance >= 0.01 ? lit / reflectance : 0.0));
+            float4 shown = image.Load(int3(p, 0));
+            if (shown.a >= 0.0) {
+                Gbuffer_Pixel g = gbuffer_read(p);
+                // What the surface reflects: its diffuse color, and as it turns metal its specular one.
+                float reflectance = (g.bits & MATERIAL_LAYER_UNLIT) != 0u ? 0.0 : luminance(lerp(g.base_color, g.f0, g.metallic));
+                float lit = max(luminance(shown.rgb) - shown.a, 0.0);
+                nits = MIDDLE_GRAY * (shown.a + (reflectance >= 0.01 ? lit / reflectance : 0.0));
+            }
         }
         nits /= params.light_scale;
     }

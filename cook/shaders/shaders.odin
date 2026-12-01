@@ -263,7 +263,7 @@ Job :: struct {
     includes: []string, // those of the generation, or before them a folder with the extensions.slang of the stage
     bases:    []Base,
     out,staging:string,
-    backends: Backends, // of the generation, without Metal for a stage of the rays traced by software (software_rays)
+    backends: Backends, // of the generation
     prior:    Shader, // the stage as the previous output has it
     has_prior:bool,
     engine:   Shader, // the stage as the build of the engine has it: what first_write shows of a stage the output lacks
@@ -325,16 +325,6 @@ variants :: proc(text:string,allocator:=context.allocator) -> []Variant {
         if len(words)>=2 && words[0]=="variant" {append(&found,Variant{words[1],words[2:]})}
     }
     return found[:]
-}
-
-// Whether a stage serves only the rays traced by software: the source itself
-// of one with the variant hw, or one that says so (`//! software rays`).
-// Metal traces rays by hardware alone, so it gets no code of these.
-@(private)
-software_rays :: proc(text:string,variant:Variant) -> bool {
-    if variant.name!="" {return false}
-    for other in variants(text,context.temp_allocator) {if other.name=="hw" {return true}}
-    return strings.contains(text,"//! software rays")
 }
 
 // A boolean a pipeline of the stage chooses (rhi.Shader_Constants), false
@@ -527,8 +517,7 @@ compilation_memory :: proc(g:^Generation,key:string,stage:="",job:^Job=nil) -> M
 }
 
 // Whether the generation takes no code of a stage of these backends: its
-// SPIR-V serves only to reflect it (Metal and a stage of the rays traced by
-// software). It is compiled without the optimizer (SLANG_REFLECTION), so what
+// SPIR-V serves only to reflect it (Metal). It is compiled without the optimizer (SLANG_REFLECTION), so what
 // it leaves in the shared cache, its entry and its peak, is kept apart
 // (REFLECTED) from what a compilation that gives code leaves.
 @(private)
@@ -801,12 +790,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         }
         for program in programs do for variant in variants(text,allocator) {
             if per_surface && program.folder==SURFACE_FOLDER && surface_problem=="" && surface_variant_uses(text,variant.name)&program.uses=={} {continue}
-            rays:=software_rays(text,variant)
-            if program.folder==VFX_FOLDER {
-                used,needs_rays:=vfx_stage_uses(stem,variant.name,program.vfx)
-                if !used {continue}
-                rays&&=needs_rays
-            }
+            if program.folder==VFX_FOLDER && !vfx_stage_used(stem,program.vfx) {continue}
             named:=stem if program.name=="" else fmt.tprintf("%s__%s",stem,program.name)
             name:=fmt.aprintf("%s%s%s%s",named,"_" if variant.name!="" else "",variant.name,suffixes[stage],allocator=allocator)
             itself:=name if program.name=="" else fmt.aprintf("%s%s%s%s",stem,"_" if variant.name!="" else "",variant.name,suffixes[stage],allocator=allocator)
@@ -822,7 +806,6 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             append(&defines,..constant_defines)
             job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
             job.generated=g.generated[program.name]
-            if rays {job.backends-={.Metal}}
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
             for &built in engine {

@@ -228,7 +228,7 @@ rules_code :: proc(c:^Checker) {
             for name in DERIVATIVES {
                 if callee.text!=name {continue}
                 #partial switch c.domain {
-                case .Surface: report(c,.Error,"mirai.ray_derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and Surface programs also run on ray hits (ctx.ray), which have none",name,allocator=c.allocator),"sample with mirai_sample_texture(ctx, index, uv, lod), which takes the level from ctx, and widen filters with ctx.lod")
+                case .Surface: report(c,.Warning,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and the pixels of a quad of a Surface program may be of different triangles: they go wrong along their edges",name,allocator=c.allocator),"take them from mirai_uv0(ctx), mirai_vertex_normal(ctx) and ctx.position_dx, which are those of the triangle")
                 case .Vfx: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and Vfx programs run in compute and vertex stages, which have none",name,allocator=c.allocator),"read textures with mirai_vfx_texture(p.<texture parameter>, uv, level), which takes the level")
                 case .Sky: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s needs screen derivatives, and a Sky program draws an image of the sky in a compute stage, which has none",name,allocator=c.allocator),"soften an edge over ctx.texel, the angle from one direction drawn to the next, and read textures with mirai_sample_texture_level(p.<texture parameter>, uv, level)")
                 }
@@ -248,7 +248,7 @@ rules_code :: proc(c:^Checker) {
             for name in IMPLICIT_SAMPLES {
                 if callee.text!=name {continue}
                 #partial switch c.domain {
-                case .Surface: report(c,.Error,"mirai.ray_derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and Surface programs also run on ray hits",name,allocator=c.allocator),"use mirai_sample_texture(ctx, p.<texture parameter>, uv, 0)")
+                case .Surface: report(c,.Warning,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and the pixels of a quad of a Surface program may be of different triangles",name,allocator=c.allocator),"use mirai_sample_texture(ctx, p.<texture parameter>, mirai_uv0(ctx))")
                 case .Vfx: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and Vfx programs run in compute and vertex stages",name,allocator=c.allocator),"use mirai_vfx_texture(p.<texture parameter>, uv, level)")
                 case .Sky: report(c,.Error,"mirai.derivatives",at.line,at.column,fmt.aprintf("%s takes its level from screen derivatives, and a Sky program draws in a compute stage",name,allocator=c.allocator),"use mirai_sample_texture_level(p.<texture parameter>, uv, level)")
                 }
@@ -328,20 +328,6 @@ rules_outputs :: proc(c:^Checker) {
         case "out.specular_tangent":
             if !f.normalized {report(c,.Warning,"mirai.normal_unnormalized",line,1,"specular_tangent may not be of length 1","s.specular_tangent=normalize(...);")}
         }
-    }
-}
-
-// Programs run on every ray hit of the light and the reflections too: a loop
-// that does not look at ctx.ray costs the same there.
-@(private="file")
-rules_cost :: proc(c:^Checker) {
-    for t,i in c.src.tokens {
-        if t.text=="ray" && i>0 && c.src.tokens[i-1].text=="." {return}
-    }
-    for node in c.graph.nodes {
-        if node.kind!=.Loop {continue}
-        report(c,.Info,"mirai.ray_cost",node.first_line,1,"this loop runs as long on every ray hit of the light and the reflections","do less of it where ctx.ray is true (Ocean takes 3 octaves there and 6 in raster)")
-        return
     }
 }
 
@@ -497,22 +483,6 @@ float4 main(Check_Input input) : SV_Target0 {
 `
 
 @(private="file")
-CHECK_RAY :: `#include "native.slang"
-#include "scene.slang"
-#include <surface_programs.slang>
-` + CHECK_USE + `[[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<float4> check_result : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
-[shader("compute")]
-[numthreads(32, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
-    float3 n = normalize(float3(float(id.x), 1.0, 0.0));
-    Mirai_Surface_Context ctx = material_context_instance(material_context(float3(id), n, n, float4(1, 0, 0, 1), float2(id.xy), float2(id.yx), float2(0.0), true), id.x, float4(float3(id), 1.0));
-    Mirai_Surface s = mirai_surface_default(ctx);
-    mirai_evaluate_program(1u, materials[0].custom_params, ctx, s);
-    check_result[id.x] = mirai_check_use(s);
-}
-`
-
-@(private="file")
 Check_Compile :: struct {
     runner:^Runner,
     stage:string, // as its diagnostics name it
@@ -566,7 +536,6 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
     rules_code(&c)
     if c.domain==.Surface {
         rules_outputs(&c)
-        rules_cost(&c)
     }
     static_count:=len(diagnostics)
 
@@ -711,13 +680,11 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
             compiles:=make([dynamic]Check_Compile,context.temp_allocator)
             if c.domain==.Surface {
                 raster_path:=path_join(temporary,"check_raster.frag.slang",allocator=context.temp_allocator)
-                ray_path:=path_join(temporary,"check_ray.comp.slang",allocator=context.temp_allocator)
-                if !write_file(raster_path,transmute([]u8)string(CHECK_RASTER)) || !write_file(ray_path,transmute([]u8)string(CHECK_RAY)) {
+                if !write_file(raster_path,transmute([]u8)string(CHECK_RASTER)) {
                     result.error=strings.clone("the stages of the check could not be written",allocator)
                     return
                 }
                 append(&compiles,Check_Compile{runner=&runner,stage="raster",command=command(slangc,raster_path,"fragment",raster_path,"",include,options.root,options.project,folder,options.sources)})
-                append(&compiles,Check_Compile{runner=&runner,stage="ray",command=command(slangc,ray_path,"compute",ray_path,"",include,options.root,options.project,folder,options.sources)})
             }
             stages,kinds:=CHECK_STAGES,SLANG_STAGES
             sources:=make([dynamic]string,context.temp_allocator)

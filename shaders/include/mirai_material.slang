@@ -5,7 +5,7 @@
 // Shared authoring contract: programs never own render passes or native handles.
 struct Mirai_Surface_Context {
     float3 world_position; // relative to the origin of the render, which follows the eye far from the centre of the world
-    float3 view_direction; // unit, from the point toward the eye of the view that draws it, also where a ray finds the point
+    float3 view_direction; // unit, from the point toward the eye of the view that draws it, 
     float eye_distance;    // how far that eye is along view_direction (in an orthographic view, the depth): world_position + view_direction * eye_distance is the eye
     int3 origin;           // that origin in steps: what it adds to a wave, a pattern or a lattice of the world is in origin.slang
     float3 normal;        // the input normal: the interpolated one under the normal map of the material
@@ -15,11 +15,9 @@ struct Mirai_Surface_Context {
     float2 uv1;
     float time;
     float previous_time;
-    float lod;
+    float lod;  // the bias of the levels of the textures
     float lod1;
-    bool ray;
-    // How far world_position moves to the next pixel of the image along x and
-    // along y; for a ray, across the width of its cone at the point.
+    // How far world_position moves to the next pixel of the image along x and along y.
     float3 position_dx;
     float3 position_dy;
     // The color of the mesh at the point, as data (a mask, a blend): white
@@ -39,8 +37,7 @@ struct Mirai_Surface_Context {
     float3 object_low;    // the corners of the bounds of its mesh in its own space; zero without an object
     float3 object_high;
     // The point in the image of the view: screen from 0 to 1 from its top
-    // left corner (for a ray, where the view would draw the point, outside 0
-    // to 1 off the image) and screen_size that image in pixels; depth the
+    // left corner and screen_size that image in pixels; depth the
     // distance of the point along the view, and scene_depth that of the
     // opaque surface behind it where a pass draws over one (blended
     // surfaces), elsewhere the far end of the view.

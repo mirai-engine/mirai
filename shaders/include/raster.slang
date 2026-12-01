@@ -20,9 +20,6 @@ struct Raster_Input {
     [[vk::location(11)]] float4 in_tangent : TEXCOORD11; // xyz in the world, w the sign of the bitangent
     [[vk::location(12)]] nointerpolation uint in_surface : TEXCOORD12; // of a far mesh: its roughness and metallic
     [[vk::location(13)]] float4 in_vertex_color : TEXCOORD13; // of the mesh, as data for a program; in_color has it for the others
-#ifdef MIRAI_VISIBILITY
-    [[vk::location(14)]] nointerpolation uint in_first : TEXCOORD14; // the first triangle of the draw among those listed (raster_lists.slang)
-#endif
 };
 
 float fragment_depth(Raster_Input input) { return dot(input.in_world - frame.camera_position.xyz, frame.camera_forward.xyz); }
@@ -30,7 +27,7 @@ float fragment_depth(Raster_Input input) { return dot(input.in_world - frame.cam
 // The input of a fragment with the side of its triangle it shows: a stage
 // sets it before it evaluates the material. The winding of an instance that
 // mirrors its mesh: the raster of the view and the resolve turn its triangles
-// back; a draw by the list of its mesh says so in its flags (gbuffer.vert).
+// back; an entry (entry.slang) says so in its flags.
 Raster_Input raster_facing(Raster_Input input, bool front) {
     if (front == ((input.in_flags & RASTER_FLAG_TURNED) != 0u)) input.in_flags |= RASTER_FLAG_BACK;
     return input;
@@ -58,7 +55,7 @@ bool fragment_turned(Raster_Input input, float3 to_camera) { return dot(input.in
 float3 fragment_surface_normal(Raster_Input input, Material material, float3 to_camera, float bias) {
     bool turned = fragment_turned(input, to_camera);
     if (material_has(material.textures[MATERIAL_MAP_NORMAL])) {
-        float3 mapped = tangent_frame_normal(input.in_normal, input.in_tangent, material_map_normal(material, input.in_uv, input.in_uv1, float2(bias), false));
+        float3 mapped = tangent_frame_normal(input.in_normal, input.in_tangent, material_map_normal(material, input.in_uv, input.in_uv1, float2(bias)));
         return fragment_facing(turned ? -mapped : mapped, to_camera);
     }
     float3 n = normalize(input.in_normal);
@@ -104,32 +101,16 @@ Material fragment_material(Raster_Input input) {
 bool fragment_mask_covers(Raster_Input input, float mip_bias) {
     Material material = fragment_material(input);
     if (material.alpha_mode == ALPHA_OPAQUE) return true;
-    if (material.alpha_mode == ALPHA_MASK) return material_covers(material, material_mask(material, input.in_uv, input.in_uv1, float2(mip_bias), false));
+    if (material.alpha_mode == ALPHA_MASK) return material_covers(material, material_mask(material, input.in_uv, input.in_uv1, float2(mip_bias)));
     float alpha;
     if (material.program_id == 0u) {
-        alpha = material_base_color(material, input.in_uv, input.in_uv1, float2(mip_bias), input.in_color, false).a;
+        alpha = material_base_color(material, input.in_uv, input.in_uv1, float2(mip_bias), input.in_color).a;
     } else {
         float3 view = to_eye(input.in_world);
         float3 normal = fragment_surface_normal(input, material, view, mip_bias);
-        alpha = material_alpha(material, fragment_footprint(fragment_instance(material_context(input.in_world, normal, input.in_uv, input.in_uv1, float2(mip_bias), false), input), input), input.in_color, input.in_emission);
+        alpha = material_alpha(material, fragment_footprint(fragment_instance(material_context(input.in_world, normal, input.in_uv, input.in_uv1, float2(mip_bias)), input), input), input.in_color, input.in_emission);
     }
     return alpha > 0.001;
-}
-
-// Whether a surface at this linear depth is behind a glass layer (0: there is none).
-bool behind_layer(float depth, float layer) { return layer > 0.0 && depth > layer * 1.0001 + 1e-4; }
-
-bool fragment_blended(Raster_Input input, Material m) {
-    return material_blended(m) && (!material_solid(m) || !raster_back(input));
-}
-
-bool fragment_forward(Raster_Input input, Material m, bool overflow) {
-    return fragment_blended(input, m) && (m.transmission > 0.0) == overflow;
-}
-
-bool fragment_forward(Raster_Input input, Material m, float opaque, bool overflow) {
-    return fragment_forward(input, m, overflow)
-        && (depth_empty(opaque) || fragment_depth(input) < depth_distance(opaque));
 }
 
 struct Fragment {
@@ -157,7 +138,7 @@ Mirai_Surface_Context fragment_surface_context(Raster_Input input, Material mate
         material_normal_gradients[1] = -material_normal_gradients[1];
 #endif
     }
-    return material_context(input.in_world, normal, vertex_normal, tangent, input.in_uv, input.in_uv1, float2(bias), false);
+    return material_context(input.in_world, normal, vertex_normal, tangent, input.in_uv, input.in_uv1, float2(bias));
 }
 Mirai_Surface_Context fragment_context(Raster_Input input, Material material, float3 to_camera, out float3 normal) {
     return fragment_footprint(fragment_instance(fragment_surface_context(input, material, to_camera, normal), input), input);

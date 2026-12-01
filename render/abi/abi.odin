@@ -20,19 +20,16 @@ SLOT_LINEAR_SAMPLER   :: 2
 SLOT_POINT_SAMPLER    :: 3
 SLOT_INSTANCES        :: 4
 SLOT_MESHES           :: 5
-SLOT_VERTICES         :: 6
-SLOT_INDICES          :: 7
+SLOT_VERTICES         :: 6  // the words of the geometry
+SLOT_VALUES           :: 7  // the pool of words of the scene
 SLOT_MATERIALS        :: 8
 SLOT_LIGHTS           :: 9
-SLOT_LIGHT_TREE       :: 10
-SLOT_BLAS_NODES       :: 11
-SLOT_BLAS_TRIANGLES   :: 12
-SLOT_TLAS_NODES       :: 13
-SLOT_TLAS_REFS        :: 14
+SLOT_CHAINS           :: 10
+SLOT_LEVELS           :: 11
+SLOT_INDICES          :: 12
+SLOT_COPIES           :: 13 // what the cull of the view leaves of each copy it draws
 SLOT_MATERIAL_SAMPLER :: 15
-SLOT_PROBES           :: 16
 TEXTURE_FEEDBACK_SLOT :: 17
-SLOT_POINTS           :: 18
 SLOT_PASS0            :: 19
 SLOT_PASS1            :: 20
 SLOT_PASS2            :: 21
@@ -43,20 +40,11 @@ SLOT_PASS6            :: 25
 SLOT_PASS7            :: 26
 SLOT_PASS8            :: 27
 SLOT_PASS9            :: 28
-SLOT_TLAS             :: 29
-SLOT_SURFACE          :: 30
+SLOT_EXTRA            :: 30 // what a pixel of the G-buffer has past its color, normal and surface (gbuffer.slang)
 SLOT_VIEWS            :: 31
-SLOT_LAYERS           :: 32
-SLOT_DISTANCE         :: 33
-SLOT_IRRADIANCE       :: 34
-// The lists of the lights that cast no shadows of the view (render/light_lists.odin).
-SLOT_LIGHT_LISTS      :: 36
-// Where the vertex hook moved each pixel of the view from where it rests (gbuffer.slang).
-SLOT_REST             :: 37
+SLOT_VISIBILITY       :: 32
 // The aerial perspective of the view (render/air.odin): what the air between the eye and each place does to its light.
 SLOT_AERIAL           :: 38
-// What stopped the ray of each point of the direct light of the view, as direct_samples.comp reads it (direct_rays.comp).
-SLOT_DIRECT_BLOCKERS  :: 39
 // The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
 SLOT_MEDIA            :: 40
 SLOT_GLASS_DEPTH      :: 41
@@ -66,8 +54,7 @@ SLOT_DRAW             :: SLOT_PASS9
 // (render/texture_residency.odin): words before the first texture (the first
 // says how many textures the passes may write), and the code of a level:
 // steps of 1/TEXTURE_FEEDBACK_STEPS from TEXTURE_FEEDBACK_LOW, below
-// TEXTURE_FEEDBACK_CODES. Its buffer has a slot of its own, not a SLOT_PASS
-// one: the material points bind it between the dispatches of any pass.
+// TEXTURE_FEEDBACK_CODES.
 TEXTURE_FEEDBACK_FIRST :: 1
 TEXTURE_FEEDBACK_LOW   :: -32
 TEXTURE_FEEDBACK_STEPS :: 16
@@ -94,40 +81,26 @@ SKY_BAKE_WIDTH :: 2048
 // The constants of a frame (Gpu_Frame).
 VIEW_CAPACITY        :: 4
 NESTED_VIEW_CAPACITY :: 4
-VOLUME_CASCADES_MAX  :: 6
-OCCLUDER_CHANGES_MAX :: 16
-LIGHT_MOVES_MAX      :: 16
-OCCLUDERS_MANY       :: max(u32)
 SUN_UNSHADOWED       :: f32(2)
-MOVED_SUN            :: 1
-MOVED_LIGHTS_ALL     :: 2
 ORIGIN_STEP          :: f32(1024)
 
 // Gpu_Frame.flags.
-FRAME_FLAG_GI           :: 1
-FRAME_FLAG_GI_GIVEN     :: 2   // a custom pass of the pipeline wrote Gi: the composite takes it as the diffuse indirect light
-FRAME_FLAG_HW_RT        :: 4
-FRAME_FLAG_STUDIO       :: 8   // a preview lit by the analytic studio
-FRAME_FLAG_GRID         :: 16
-FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.resolved_pixels)
-FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
-FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
-FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
+FRAME_FLAG_STUDIO :: 8   // a preview lit by the analytic studio
+FRAME_FLAG_GRID   :: 16
+FRAME_FLAG_NESTED :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
 
-// Gpu_Instance.meta: the mesh and the cut rays trace in x, the flags in w.
+// Gpu_Instance.meta: the mesh in x, the flags in w.
 INSTANCE_MESH_MASK          :: u32(0xffffff)
-INSTANCE_RAY_SHIFT          :: 24
 INSTANCE_UNSHADOWED         :: u32(1) << 26
 // Of the viewmodel of a local body (with INSTANCE_FLAG_OWNED), which the view
 // of that body alone draws, at the place render.Gpu_Frame.viewmodel gives it,
-// and which casts no shadow and is in no ray structure.
+// and which casts no shadow.
 INSTANCE_VIEWMODEL          :: u32(1) << 29
-#assert(INSTANCE_VIEWMODEL & (INSTANCE_MESH_MASK | 3 << INSTANCE_RAY_SHIFT | INSTANCE_UNSHADOWED | INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) == 0)
 INSTANCE_FLAG_GLASS         :: u32(1) << 27
 INSTANCE_FLAG_DECAL         :: u32(1) << 28
+#assert(INSTANCE_VIEWMODEL & (INSTANCE_MESH_MASK | INSTANCE_UNSHADOWED | INSTANCE_FLAG_GLASS | INSTANCE_FLAG_DECAL) == 0)
 INSTANCE_FLAG_HIDDEN        :: 1
 INSTANCE_FLAG_COLLAPSED     :: 2
-INSTANCE_FLAG_SMALL         :: 4
 INSTANCE_FLAG_ALPHA_TESTED  :: 8
 INSTANCE_FLAG_UNIFORM_COLOR :: 16
 INSTANCE_FLAG_BLENDED       :: 32
@@ -140,57 +113,86 @@ INSTANCE_LAYERS_SHIFT       :: 16
 HIGHLIGHT_LEVELS            :: 15
 OUTLINE_STYLES              :: 15
 
-// Gpu_Mesh.flags.
-MESH_FLAG_CLOSED   :: 1 // asset.Mesh_Flag.Closed: it bounds a solid (glass walks inside it)
-MESH_FLAG_LEVEL0   :: 2
-MESH_FLAG_SURFACE  :: 4
-MESH_FLAG_UV1      :: 8
-MESH_FLAG_COLORS   :: 16
-MESH_FLAG_STREAMED :: 32
-MESH_FLAG_ISLANDS  :: 64
+// The streams of the blocks of the levels of a chain (Gpu_Chain.flags): those
+// of asset.Mesh_Flag, and what moves it.
+CHAIN_FLAG_COLORS  :: 1
+CHAIN_FLAG_UV1     :: 2
+CHAIN_FLAG_SURFACE :: 4
+CHAIN_FLAG_WIDE    :: 8  // its uvs are f32
+CHAIN_FLAG_SKINNED :: 16 // a skin and a next vertex follow the block of each level
 
-// The geometry pools, in u32 words.
+// The words of the geometry.
 Gpu_Posed_Vertex :: struct {
 	position: [3]f32,
 	normal:   u32, // octahedral snorm16x2
 	tangent:  u32, // std/math tangent_pack
 }
-Gpu_Mesh_Page :: struct {
-	base, first_vertex, vertex_count, first_triangle: u32,
-}
-CLUSTER_WORDS           :: size_of(asset.Cluster) / 4
-VERTEX_WORDS            :: size_of(asset.Cluster_Vertex) / 4
-POSED_WORDS             :: size_of(Gpu_Posed_Vertex) / 4
-PAGE_ENTRY_WORDS        :: size_of(Gpu_Mesh_Page) / 4
-LEVEL_WORDS             :: 5
-CLUSTER_DRAW_VERTICES   :: asset.CLUSTER_TRIANGLES * 3
-// An index of the list a mesh is drawn indexed with (render.Mesh_Draw_List):
-// its cluster << DRAW_VERTEX_BITS | the vertex in it.
-DRAW_VERTEX_BITS        :: 8
-#assert(1 << DRAW_VERTEX_BITS == asset.CLUSTER_VERTICES)
-PRIMITIVE_TRIANGLE_BITS :: 7
-PAGE_SLOT_WORDS         :: asset.MESH_PAGE_WORDS
-PAGE_REQUEST_FIRST      :: 4
-BATCH_GROUP             :: 64
-BATCH_WORDS             :: 6
-// Of a pose, from Gpu_Mesh.bounds_word, POSED_BOUNDS_WORDS for each cluster it
-// poses as the skin wrote them this frame: the low corner of its box and its
-// flags (POSED_BOUNDS_BOX, POSED_BOUNDS_CONE, and in bits 8-15 the cutoff of
-// the cone, snorm8, as Cluster.counts holds it), then the high corner and the
-// axis of the cone (octahedral snorm8), in the space of the mesh.
-POSED_BOUNDS_WORDS      :: 8
-POSED_BOUNDS_BOX        :: 1
-POSED_BOUNDS_CONE       :: 2
+PLACE_WORDS      :: size_of(asset.Vertex_Place) / 4
+ATTRIBUTE_WORDS  :: size_of(asset.Vertex_Attributes) / 4
+ATTRIBUTE_WORDS_WIDE :: size_of(asset.Vertex_Attributes_Wide) / 4
+UV1_WORDS        :: size_of(asset.Vertex_Uv1) / 4
+UV1_WORDS_WIDE   :: size_of(asset.Vertex_Uv1_Wide) / 4
+SURFACE_WORDS    :: size_of(asset.Surface_Vertex) / 4
+SKIN_WORDS       :: size_of(asset.Skin_Vertex) / 4
+POSED_WORDS      :: size_of(Gpu_Posed_Vertex) / 4
+LEVELS_MAX       :: asset.MESH_MAX_LEVELS // of a chain
+BATCH_GROUP      :: 64
+BATCH_WORDS      :: 6
 
-// The classes of instances for rays.
-RAY_SOLID       :: 1
-RAY_GLASS       :: 2
-RAY_SMALL       :: 4
-RAY_SHADOW_ONLY :: 8
-RAY_UNSHADOWED  :: 16
-TLAS_REF_GLASS  :: u32(1) << 31
+// The cull (render/cull.odin). A copy is an instance or an instance of a
+// batch, of one slot of one chain of its mesh: an item is the copies of an
+// instance or of a batch. A draw is a run of triangles of one level drawn by
+// one pipeline: the items of one slot, chain and class share the draws of
+// their levels, one after another.
+CLASS_FRONT   :: 1 // drawn by its back faces: of copies that mirror their mesh
+CLASS_BOTH    :: 2 // seen from both sides; with neither, its back faces are left out
+CLASS_TESTED  :: 4 // its pixels are cut, by its mask or by what fades it
+CLASS_POSED   :: 8 // its vertices are where a pose put them
+CLASSES       :: 16
+// Gpu_Cull_Item.flags.
+ITEM_BATCH    :: 1 // the copies of a batch: base is the slot of its first instance
+ITEM_POSED    :: 2 // it draws the level its pose is of
+ITEM_SHADOW   :: 4 // it casts shadows
+// The word of a copy that holds its instance, and the words of its morph and level.
+COPY_MIRRORED     :: u32(1) << 31 // its transform turns its triangles around
+COPY_INSTANCE     :: u32(0x7fffffff)
+COPY_LEVEL_SHIFT  :: 16 // its level, over its morph (unorm16)
+COPY_POSED        :: u32(1) << 20
+// A pixel of the visibility target: its copy + 1 and, from VISIBILITY_LEVEL_SHIFT, its level; and its triangle of the indices.
+VISIBILITY_LEVEL_SHIFT :: 28
+CULL_GROUP        :: 64 // copies or items a group of the cull takes
+CULL_DISPATCH_X   :: u32(32768) // the groups in a row of a dispatch of the cull that takes more of them than a dispatch has across
+// The words of the state of a cull (render.Gpu_Cull_State).
+CULL_SINGLE_DISPATCH    :: 0
+CULL_SINGLES            :: 3
+CULL_CHUNK_DISPATCH     :: 4
+CULL_CHUNKS             :: 7
+CULL_PICK_DISPATCH      :: 8  // of the early and of the late picks, three words and their count
+CULL_PICKS              :: 11
+CULL_LATE_DISPATCH      :: 12
+CULL_LATE_PICKS         :: 15
+CULL_CANDIDATE_DISPATCH :: 16
+CULL_CANDIDATES         :: 19
+CULL_COPIES             :: 20
+CULL_LISTED             :: 21
+CULL_DRAW_COUNTS        :: 24 // the draws of each class, of the early phase and of the late one
+CULL_STATS              :: 24 + 2 * CLASSES // of both phases: draws, copies and triangles drawn
+CULL_STATE_WORDS        :: CULL_STATS + 4
+// The words of a draw of an indirect list: indices, instances, first index, first vertex, first instance.
+DRAW_WORDS              :: 5
 
-// Local lights and their tree.
+// Gpu_Entry.flags: an entry is a layer its instance shows over its own surface; it adds what it gives.
+ENTRY_LAYER             :: 1
+ENTRY_ADDS              :: 2
+
+// The tiles of the programs of a view (program_tiles.comp).
+PROGRAM_TILE            :: 8
+PROGRAM_TILE_PROGRAMS   :: 16 // programs a tile lists at most
+
+// The levels of the depth pyramid a dispatch of hiz.comp makes.
+DEPTH_PYRAMID_BATCH :: 4
+
+// Local lights.
 GPU_LIGHT_POINT            :: -2.0
 GPU_LIGHT_RECT             :: -3.0
 // No sphere or capsule of light is narrower than this radius, metres: a light
@@ -200,117 +202,9 @@ LIGHT_RADIUS_MIN           :: f32(0.01)
 // are the entry of the texture table it projects; without it, those of a
 // rectangle are the material row whose emission it shows.
 GPU_LIGHT_TEXTURE          :: u32(1) << 31
-GPU_LIGHT_NODE_LEAF        :: 1
-GPU_LIGHT_NODE_COUNT_SHIFT :: 1
-LIGHT_TREE_DEPTH           :: 48
-LIGHT_CUT_MAX              :: 32
-// The rows of the grid of the lights a light keeps for a pixel to weigh it by.
-LIGHT_WEIGHT_ROWS          :: 2
-// The lists of the lights that cast no shadows (render/light_lists.odin): the
-// pixels a side of a screen tile, which are the texels across the block of a
-// list, and the words of a list, its count and its entries, a texel each.
-LIGHT_LIST_TILE            :: 8
-LIGHT_LIST_WORDS           :: 128
 // The lights an extension writes on the GPU each frame (frame_dynamic_lights):
-// at most this many, after a header in the tail of the buffer of the lights,
-// and an entry of a list that names one of them has LIGHT_ENTRY_DYNAMIC and
-// its index below.
+// at most this many, after a header in the tail of the buffer of the lights.
 DYNAMIC_LIGHTS_MAX         :: 512
-LIGHT_ENTRY_DYNAMIC        :: u32(1) << 31
-// The lights of the blended instances a view draws (translucent_draws.comp):
-// the blocks of their lists across the texture of those lists, a block as a
-// list of a tile takes, and the words of the nodes of the lights with shadows
-// each keeps for its points, their count first. One whose box reaches more
-// than a list holds is split into cells, at most TRANSLUCENT_CELL_SPLIT along
-// its longest side, with lists of the TRANSLUCENT_CELLS a view keeps for them.
-TRANSLUCENT_LIST_COLUMNS   :: 128
-TRANSLUCENT_CELL_SPLIT     :: 4
-TRANSLUCENT_CELLS          :: 4096
-
-// The tiles of the direct light of a view (render/frame.odin pass_direct)
-// while it draws maps: direct_maps.comp lists the tiles of DIRECT_TILE points
-// a side that take samples, the tiles of twice that whose rays those read
-// (direct_rays.comp) and the blocks of DIRECT_SPREAD_RUN points a side whose
-// penumbrae spread (direct_spread.comp), and the passes after take only those.
-// Its buffer: the dispatches of the three, three words each, from
-// DIRECT_TILES_SAMPLES, _RAYS and _SPREAD; then DIRECT_TILES_REGIONS regions
-// of a word for each tile of the view: whether each tile of the rays and each
-// block is listed, and the three lists, a tile x | y << 16 a word.
-DIRECT_TILE                :: 8
-DIRECT_SPREAD_RUN          :: 64
-DIRECT_TILES_SAMPLES       :: 0
-DIRECT_TILES_RAYS          :: 3
-DIRECT_TILES_SPREAD        :: 6
-DIRECT_TILES_HEADER        :: 9
-DIRECT_TILES_RAYS_LISTED   :: 0
-DIRECT_TILES_SPREAD_LISTED :: 1
-DIRECT_TILES_SAMPLES_LIST  :: 2
-DIRECT_TILES_RAYS_LIST     :: 3
-DIRECT_TILES_SPREAD_LIST   :: 4
-DIRECT_TILES_REGIONS       :: 5
-
-// The maps of the shadows of a view, all in one atlas of depth (render/
-// shadow_atlas.odin): the levels of the sun, squares around the eye each twice
-// as wide as the one before, drawn again every frame, and the tiles of the
-// local lights that light much of the view, a map for each face of the cube
-// around a light or one along the cone of a spot, drawn again only when what
-// they hold changed. The buffer of the maps (uint4 rows): a word for each
-// light, four to a row, 0 for a light without maps, else its first map + 1
-// and, from bit SHADOW_LIGHT_FACES, which faces of its cube have one
-// (SHADOW_SPOT_FACE: the one map of a spot, its first); then SHADOW_MAP_ROWS
-// for each map, and the maps a frame draws, a word each. The constants of a
-// view hold the rows of the levels of the sun, SUN_MAP_ROWS.
-SHADOW_MAP_ROWS            :: 6
-SHADOW_LIGHT_FACES         :: 16
-SHADOW_SPOT_FACE           :: 6
-SHADOW_MAP_ORTHOGRAPHIC    :: 1
-// The levels of the sun, at most, and the side of each, texels: they fill the
-// top of the atlas, SHADOW_ATLAS texels wide, in rows.
-SHADOW_SUN_MAPS            :: 12
-SHADOW_SUN_SIDE            :: u32(1024)
-SUN_MAP_ROWS               :: SHADOW_SUN_MAPS * SHADOW_MAP_ROWS
-SHADOW_ATLAS               :: u32(4096)
-SHADOW_SUN_HEIGHT          :: (SHADOW_SUN_MAPS * SHADOW_SUN_SIDE + SHADOW_ATLAS - 1) / SHADOW_ATLAS * SHADOW_SUN_SIDE
-// The tiles of the lights lie under the levels, in cells of SHADOW_TILE
-// texels a side, SHADOW_TILE_ROWS rows of them: a tile is a square of 1, 2, 4
-// or 8 cells a side (SHADOW_TILE_STEPS sizes).
-SHADOW_TILE                :: u32(128)
-SHADOW_TILE_STEPS          :: 4
-SHADOW_TILE_COLUMNS        :: SHADOW_ATLAS / SHADOW_TILE
-SHADOW_TILE_ROWS           :: u32(16)
-SHADOW_ATLAS_HEIGHT        :: SHADOW_SUN_HEIGHT + SHADOW_TILE_ROWS * SHADOW_TILE
-// The lights that hold tiles at once, at most, and the maps of each: the
-// faces of its cube.
-SHADOW_LIGHTS              :: 32
-SHADOW_LIGHT_MAPS          :: 6
-SHADOW_MAPS                :: SHADOW_SUN_MAPS + SHADOW_LIGHTS * SHADOW_LIGHT_MAPS
-#assert(SHADOW_MAPS < 0x10000 && SHADOW_SUN_MAPS * SHADOW_SUN_SIDE % SHADOW_ATLAS == 0)
-// What the maps of a view drew in a frame is counted for each level of the
-// sun and for each light with tiles (render.Shadow_Map_Stats), a row each.
-SHADOW_STAT_ROWS           :: SHADOW_SUN_MAPS + SHADOW_LIGHTS
-
-// The levels of the depth pyramid a dispatch of hiz.comp makes.
-DEPTH_PYRAMID_BATCH :: 4
-
-// The probe volume, and the rays of its contact occlusion at each pixel.
-DISTANCE_TILE :: 16
-PROBE_BUCKETS :: 22
-// The most times a probe whose rays meet what changes with nothing that says
-// so doubles the frames it waits for its next turn while its light stays:
-// 1 << it is the most frames before a light that starts moving is gathered.
-PROBE_WAIT_MOST :: 8
-// Texels across the tile of the narrow lobes of a probe, with its border of one.
-PROBE_GLOSS_TILE :: 12
-// What the probes keep of their rays (probe_hits.slang): the words of a ray,
-// and the changes of the scene they check it against (render.Probe_Changes):
-// how many it lists, the newest first, and what each is.
-PROBE_HIT_WORDS      :: 5
-PROBE_CHANGES_MAX    :: 1024
-PROBE_CHANGE_SEEN    :: 0 // a box in which what a ray may meet changed
-PROBE_CHANGE_CASTER  :: 1 // one of what casts shadows: also the shadow the sun gives it
-PROBE_CHANGE_SHADOW  :: 2 // one of what casts shadows, and a light that reaches it: the shadow that light gives it
-PROBE_CHANGE_LIGHT   :: 3 // a sphere in which a light changed what it gives
-CONTACT_RAYS  :: 2
 
 // The tables of the lobe and of the air, and the display.
 DFG_SIZE               :: 64
@@ -343,125 +237,8 @@ WIND_VOLUMES :: 8
 
 // What a view shows instead of its lit image (DEBUG_* in the shaders).
 Debug_View :: enum u32 {
-	None, Albedo, Normal, Direct, Indirect, Probes, Motion, Depth, Roughness, Metallic, Emission, Unlit, Lighting,
-	Shadows, Lights,
+	None, Albedo, Normal, Motion, Depth, Roughness, Metallic, Emission, Occlusion, Unlit, Levels,
 }
-
-// The header of the material points, in words. Points and heads go round the
-// buffer: a round appends past the window the resume reads, in the larger
-// room before or after it; those that do not fit are dropped.
-POINTS_CAPACITY    :: 0  // points a batch holds at once; a head per point at most
-POINTS_PROGRAMS    :: 1  // bins: the largest program id, plus one
-POINTS_WANTED      :: 2  // the most room a round of the frame asked for: the buffer grows to it
-POINTS_COUNT       :: 3  // points appended since the last resolve
-POINTS_BASE        :: 4  // where they go: from the base up to the limit
-POINTS_LIMIT       :: 5
-POINTS_HEADS       :: 6  // and the same of heads
-POINTS_HEADS_BASE  :: 7
-POINTS_HEADS_LIMIT :: 8
-POINTS_FROM        :: 9  // the window of points the last resolve evaluated
-POINTS_TO          :: 10
-POINTS_HEADS_FROM  :: 11 // and the heads of the round it ended, which the resume reads
-POINTS_HEADS_TO    :: 12
-POINTS_ARGS        :: 13 // three words: a thread per point of the window
-POINTS_HEAD_ARGS   :: 16 // three words: a thread per head of the round, in groups of POINTS_HEAD_GROUP
-POINTS_PROGRAM_CAPACITY :: 1024 // bins the groups of points.comp aggregate (BINS_MAX of bins.slang), and draws of the resolve of programs; Surface and Sky programs have ids below it
-POINTS_HEADER      :: 20
-POINT_WORDS        :: 9
-RECORD_WORDS       :: 18
-HEAD_WORDS         :: 8
-
-// The raster bins of the visible clusters (render.Gpu_Cull_State.draws): a
-// cluster of a two-sided material is drawn without leaving its back faces
-// out, and one of a masked material or of an instance that fades is tested
-// by its alpha and its fade before it writes its pixels.
-RASTER_BIN_TWO_SIDED :: 1
-RASTER_BIN_TESTED    :: 2
-RASTER_BINS          :: 4
-// The kinds of what instances draw (render.Draw_Kind), which the counts of
-// the cull and of the raster split their numbers by.
-DRAW_KINDS           :: 6
-// The tested bins draw their clusters nearest first: by buckets of the
-// logarithm of their depth from the near plane of the view to its far one.
-RASTER_DEPTH_BUCKETS :: 256
-
-// The most rounds a view lists and draws the triangles of its visible
-// clusters in (raster_lists.slang): one after each phase of its cull, then
-// those that take the clusters whose vertices or triangles found no room in
-// their lists the round before.
-RASTER_ROUNDS :: 4
-
-// The words of render.Gpu_Cull_State.
-CULL_DRAWS              :: 0  // of each round and raster bin, CULL_DRAW_WORDS: indices, instances (1), first index, first vertex (0), first instance (its first triangle)
-CULL_DRAW_WORDS         :: 5
-CULL_CHUNK_DISPATCH     :: 80
-CULL_CHUNK_COUNT        :: 83
-CULL_CANDIDATE_DISPATCH :: 84
-CULL_CANDIDATE_COUNT    :: 87
-CULL_LISTED             :: 88 // of each phase, the clusters the cull listed, past the capacity too
-CULL_BINS_DISPATCH      :: 90 // of each phase, three words: the groups of cull_bins.comp over its clusters
-CULL_BIN_COUNTS         :: 96 // of each phase, the clusters of each raster bin
-CULL_BIN_CURSORS        :: 104
-CULL_RASTER_DISPATCH    :: 112 // three words: the groups of the passes that list the triangles of the round, a group a cluster
-CULL_RASTER_FIRST       :: 115 // the entry of the visible list the first of those groups takes
-CULL_RASTER_COUNT       :: 116 // and how many entries they take
-CULL_RASTER_PENDING     :: 117 // two words: the first entry the next round takes, and one past its last
-CULL_RASTER_VERTICES    :: 119 // the vertices the round wrote, past the capacity too
-CULL_RASTER_TRIANGLES   :: 120 // the triangles it listed, past the capacity too
-CULL_RASTER_COUNTS      :: 121 // the triangles it listed of each raster bin
-CULL_RASTER_CURSORS     :: 125 // where the next triangle of each raster bin goes
-CULL_DROPPED            :: 129 // of each list of the cull (render.Cull_List)
-CULL_RASTER_NEED        :: 137 // two words: the vertices and the triangles the rounds of the view wrote and its last left out
-CULL_SHADOW_GROUPS      :: 139 // of a cull of the maps of the shadows, the groups of instances of batches it listed (shadow_maps.comp)
-CULL_INSTANCE_DISPATCH  :: 140 // three words: the groups of the cull by instance, those of the instances of the scene, then those of the batches listed
-// The groups in a row of a dispatch of the cull that takes more of them than a dispatch has across.
-CULL_DISPATCH_X         :: u32(32768)
-// The phase of cull.comp, and of shadow_maps.comp, that tests each batch by its box before phase 0.
-CULL_PHASE_BATCHES      :: 2
-
-// How cull.comp treated the instance it probes (Gpu_Cull_Stats.probe): phase 0
-// tested it, the view draws its box (not hidden, in its layers, in front of its
-// clip plane, in its frustum), its box is in the frustum, and a phase found it
-// not hidden by the depth pyramid.
-CULL_PROBE_TESTED  :: 1
-CULL_PROBE_DRAWS   :: 2
-CULL_PROBE_FRUSTUM :: 4
-CULL_PROBE_VISIBLE :: 8
-
-// What the raster of the visibility target draws of the visible clusters
-// (raster_lists.slang): a vertex is RASTER_VERTEX_WORDS, where it is in the
-// world and, in its last word, its entry of the visible list << 8 | which of
-// its cluster it is; a triangle, three indices of those vertices and the word
-// the visibility target names it by. An entry of the visible list keeps
-// between the passes that list them RASTER_ENTRY_WORDS: where its vertices
-// start, how many of its triangles show, its raster bin and depth bucket
-// (cull_listed_word), the round that listed it, plus one, << 1 (0: none yet)
-// | whether its instance mirrors it, then a bit a triangle that shows and a
-// bit a vertex one of them uses.
-RASTER_VERTEX_WORDS    :: 4
-RASTER_ENTRY_WORDS     :: 16
-RASTER_ENTRY_VERTICES  :: 0
-RASTER_ENTRY_TRIANGLES :: 1
-RASTER_ENTRY_BIN       :: 2
-RASTER_ENTRY_ROUND     :: 3
-RASTER_ENTRY_SHOWN     :: 4
-RASTER_ENTRY_USED      :: 8
-
-// The words of the count of a frame of a view by mesh and by material
-// (render/cost.odin, cost.slang): COST_FIRST_ROW words, the first the rows
-// of the meshes and the second those of the materials, then a row of
-// COST_ROW_WORDS for each mesh and after them one for each material, a word
-// for each count (render.Cost_Row).
-COST_FIRST_ROW        :: 4
-COST_ROW_WORDS        :: 8
-COST_INSTANCES        :: 0
-COST_CLUSTERS         :: 1
-COST_TRIANGLES        :: 2
-COST_RASTER_TRIANGLES :: 3
-COST_PIXELS           :: 4
-COST_SHADOW_CLUSTERS  :: 5
-COST_SHADOW_TRIANGLES :: 6
-COST_TRANSLUCENT_FRAGMENTS :: 7
 
 // What an instance alone shows, in the index pool: a word with how many rows
 // it shows otherwise than the table holds them and, from INSTANCE_SLOTS_SHIFT,
@@ -487,13 +264,13 @@ MATERIAL_BLOCK_WORDS     :: 28
 MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind)
 // The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
-MATERIAL_PROGRAM_REFLECTANCE :: 2 // it may give a reflectance its base color and metallic do not (Program.reflectance)
 // From this bit of those flags, what a decal row writes (asset.Decal_Writes),
 // and from MATERIAL_DECAL_ORDER_SHIFT its order (asset.Material_Decal.order, 16 bits).
 MATERIAL_DECAL_SHIFT       :: 2
 MATERIAL_DECAL_ORDER_SHIFT :: 16
 
-// The limits of a program of the catalog.
+// The limits of a program of the catalog, and how many programs a view draws.
+PROGRAM_CAPACITY         :: 1024
 PROGRAM_PARAMETER_BYTES  :: 256
 PARTICLE_ATTRIBUTE_BYTES :: 1024
 PROGRAM_RESOURCES        :: 16
@@ -550,14 +327,14 @@ Shader_Catalog :: struct {
 // compiles for a program only when it is built for one of their uses: by the
 // assets of the project that draw it so, or by `//! use <uses>` in its source.
 // Opaque: the rows of opaque and masked materials; Blend: those of blended
-// ones; Overlay: an overlay layer; Particle_Sprite: the sprites of an effect;
+// ones; Particle_Sprite: the sprites of an effect;
 // Mesh: the mesh instances a plugin draws into the G-buffer (the meshes of an
 // effect, the micro layers of a pcg graph); Preview: the previews and
 // thumbnails of the editor; Impostor: the frames of a far impostor; Decal: the
-// rows of decal materials.
-Program_Use :: enum u8 {Opaque,Blend,Overlay,Particle_Sprite,Mesh,Preview,Impostor,Decal}
+// rows of decal materials, and those an instance shows over its own.
+Program_Use :: enum u8 {Opaque,Blend,Particle_Sprite,Mesh,Preview,Impostor,Decal}
 Program_Uses :: bit_set[Program_Use;u8]
-PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Overlay="overlay",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
+PROGRAM_USE_NAMES :: [Program_Use]string{.Opaque="opaque",.Blend="blend",.Particle_Sprite="particle_sprite",.Mesh="mesh",.Preview="preview",.Impostor="impostor",.Decal="decal"}
 
 program_use_named :: proc(name:string) -> (use:Program_Use,ok:bool) {
     for text,each in PROGRAM_USE_NAMES {if text==name {return each,true}}
@@ -617,9 +394,7 @@ material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Featur
 // the manifest: a shipped game carries neither them nor what they were
 // compiled for a Surface program as (<stem>__<program>[_<variant>]).
 TOOL_STAGES :: [?]string{
-    "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag","debug_views.comp",
-    "cost_pixels.comp","cull_cost.comp","raster_vertices_cost.comp","raster_vertices_shadow_cost.comp",
-    "shadow_clusters_cost.comp","translucent_cost.frag",
+    "thumbnail.frag","thumbnail_values.frag","preview_backdrop.frag",
 }
 
 // A stage compiled for each Surface program built for one of its uses, by
@@ -632,7 +407,6 @@ Surface_Stage :: struct {name:string,uses:Program_Uses}
 Frame_Catalog :: struct {
     size:int,
     nested:bool,
-    instance_ids:bool, // the G-buffer keeps the instance that drew each pixel
     extensions:[]Frame_Extension,
 }
 Frame_Extension :: struct {name:string,offset,size:int}

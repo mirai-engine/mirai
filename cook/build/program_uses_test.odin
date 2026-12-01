@@ -114,7 +114,7 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     uses,features,problem:=program_uses(&p,context.temp_allocator)
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
-    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Blend}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque,.Blend}},{"Tile",{.Opaque,.Blend}}}
+    want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Blend}},{"Moss",{.Opaque,.Decal}},{"Rune",{.Opaque,.Decal}},{"Stone",{.Opaque,.Blend}},{"Tile",{.Opaque,.Blend}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}

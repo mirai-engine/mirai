@@ -1,14 +1,13 @@
 #include "native.slang"
 //! per vertex program
 // Moves the vertices of the pose of one instance by the function vertex of
-// one Surface program (`//! vertex`, render/displace.odin): a group a cluster
-// of those it poses, a thread a vertex of it. Only the clusters whose
-// material in the instance has this program move; the others keep what they
-// have. A vertex comes from its rest (input INVALID) or from where its skin
-// posed it, and goes to output; before says what it writes at output_before:
-// nothing (0), the same (1, a pose written for the first time), or the
-// vertex of input_before at the time and place of the frame before (2, the
-// previous vertices its skin wrote).
+// one Surface program (`//! vertex`, render/displace.odin): the vertices the
+// triangles of one slot name in the level that is posed, a thread an index. A
+// vertex comes from its rest (input INVALID) or from where its skin posed it,
+// and goes to output; before says what it writes at output_before: nothing
+// (0), the same (1, a pose written for the first time), or the vertex of
+// input_before at the time and place of the frame before (2, the previous
+// vertices its skin wrote).
 #define VERTICES_WRITABLE
 #define MIRAI_POSED_STORE
 #include "scene.slang"
@@ -17,7 +16,8 @@
 #define MIRAI_GROUP_Z 1
 
 struct Params_Block {
-    uint mesh; uint clusters; uint instance; uint program;
+    uint chain; uint level; uint instance; uint program;
+    uint first; uint count; uint row; float morph; // the indices of the slot, and the row it shows
     uint input; uint output; uint input_before; uint output_before;
     uint before; float time; float previous_time; uint pad;
     int4 origin;
@@ -57,26 +57,24 @@ Posed_Vertex vertex_packed(Mirai_Vertex v, Mesh_Point rest) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
-    if (group.x >= params.clusters) return;
-    Mesh mesh = meshes[params.mesh];
-    Cluster c = mesh_cluster(mesh, group.x);
+    uint at_index = group.x * MIRAI_GROUP_X + lane.x;
+    if (at_index >= params.count) return;
+    Chain c = chains[params.chain];
+    Level l = levels[params.level];
     Instance inst = instances[params.instance];
-    uint row = material_of(inst, cluster_material(mesh, c));
-    if (materials[row].shared.program_id != params.program) return;
+    Mesh mesh = meshes[instance_mesh(inst)];
     bool posed = params.input != INVALID;
     float4 parameters[16];
-    material_parameters(row, inst.material_values, parameters);
-    for (uint local = lane.x; local < cluster_vertex_count(c); local += MIRAI_GROUP_X) {
-        uint index = c.vertex_first + local;
-        Mesh_Point rest = cluster_point_at(mesh, c, local, INVALID);
-        rest.color = instance_vertex_color(inst, index, rest.color);
-        Posed_Vertex at = posed ? posed_load(params.input, index) : (Posed_Vertex)0;
-        Posed_Vertex now = vertex_packed(vertex_moved(mesh, rest, at, posed, inst.world, params.time, parameters), rest);
-        if (params.before == 2u) {
-            Posed_Vertex then = posed_load(params.input_before, index);
-            posed_store(params.output_before, index, vertex_packed(vertex_moved(mesh, rest, then, true, inst.prev_world, params.previous_time, parameters), rest));
-        }
-        posed_store(params.output, index, now);
-        if (params.before == 1u) posed_store(params.output_before, index, now);
+    material_parameters(params.row, inst.material_values, parameters);
+    uint index = level_index(params.first + at_index);
+    Mesh_Point rest = level_point(c, l, index, params.morph, INVALID);
+    rest.color = instance_vertex_color(inst, l.first_number + index, rest.color);
+    Posed_Vertex at = posed ? posed_load(params.input, index) : (Posed_Vertex)0;
+    Posed_Vertex now = vertex_packed(vertex_moved(mesh, rest, at, posed, inst.world, params.time, parameters), rest);
+    if (params.before == 2u) {
+        Posed_Vertex then = posed_load(params.input_before, index);
+        posed_store(params.output_before, index, vertex_packed(vertex_moved(mesh, rest, then, true, inst.prev_world, params.previous_time, parameters), rest));
     }
+    posed_store(params.output, index, now);
+    if (params.before == 1u) posed_store(params.output_before, index, now);
 }

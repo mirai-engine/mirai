@@ -120,12 +120,12 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
     for id,m in materials {
         features+=abi.material_features(m.info)
         add(&found,materials,id,drawn_as(m.info))
-        for overlay in m.overlays {add(&found,materials,overlay,{.Overlay})}
+        for overlay in m.overlays {add(&found,materials,overlay,{.Decal})}
     }
     for &look in looks {
         v:=&look.values
         if v.own_overlays {
-            for overlay in v.overlays[:min(int(v.overlay_count),len(v.overlays))] {add(&found,materials,overlay.material,{.Overlay})}
+            for overlay in v.overlays[:min(int(v.overlay_count),len(v.overlays))] {add(&found,materials,overlay.material,{.Decal})}
         }
         // The values of a slot over its material, or over every material of
         // the mesh when the slot takes the mesh's, whose slots it does not know.

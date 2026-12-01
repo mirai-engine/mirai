@@ -16,9 +16,7 @@
 // translating surfaces crisp, with contrast-adaptive sharpening offsetting
 // subpixel resampling blur on mid-contrast detail. High-contrast flickering
 // edges whose history remains inside the local neighborhood damp their blend
-// rate so thin foliage and shadow borders stay stable while moving. A pixel
-// whose shadow changed because its caster moved (direct_marks) suppresses
-// extra accumulation so moving shadows leave no trail.
+// rate so thin foliage and shadow borders stay stable while moving.
 #include "scene.slang"
 #include "grid.slang"
 #include "pixel.slang"
@@ -31,10 +29,6 @@ struct Params_Block {
     float feedback;      // base weight of the current frame at full sample coverage
     float clip_gamma;    // base variance box size in standard deviations
     float reactive;      // 1: reactive holds where the Blend stage drew this frame
-    float shadows;       // 1: direct_marks holds the marks of the direct light of this frame
-    float pad0;
-    float pad1;
-    float pad2;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> current_color : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
@@ -47,8 +41,6 @@ struct Params_Block {
 // The frames the history of each pixel holds: of the last frame, and of this one.
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float> previous_frames : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
 [[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("r16f")]] RWTexture2D<float> out_frames : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
-// 1 where a sample of the direct light of the pixel met what changed.
-[[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> direct_marks : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
 // Output-pixel speed range over which accumulation transitions from still to fast motion.
 static const float TAA_MOTION_START = 0.02;
@@ -197,9 +189,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         float2 moved = motion * float2(out_size);
         float speed = length(moved);
         float motion_t = smoothstep(TAA_MOTION_START, TAA_MOTION_END, speed);
-        bool shadow_changed = params.shadows > 0.5 && direct_marks.Load(int3(min(at, texture_size(direct_marks, 0) - 1), 0)).r >= 0.5;
-        float stillness = shadow_changed ? 0.0 : (1.0 - motion_t);
-        float clamp_tight = shadow_changed ? 1.0 : motion_t;
+        float stillness = 1.0 - motion_t;
+        float clamp_tight = motion_t;
 
         float before_frames = max(previous_frames.SampleLevel(linear_sampler, previous_uv, 0.0), 0.0);
         float gamma = lerp(params.clip_gamma, TAA_STILL_GAMMA, stillness * saturate(before_frames / TAA_STILL_WIDEN));
@@ -231,12 +222,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         float cur_luma = to_ycocg(current).x;
         float prev_luma = clipped_ycocg.x;
         float luma_diff = abs(cur_luma - prev_luma) / max(max(cur_luma, prev_luma), 0.05);
-        float flicker_damp = smoothstep(0.08, 0.55, luma_diff) * in_box * (shadow_changed ? 0.0 : 1.0);
+        float flicker_damp = smoothstep(0.08, 0.55, luma_diff) * in_box;
 
         float base_feedback = max(params.feedback, 1e-4);
         float fast_feedback = max(base_feedback * 1.5, 0.15);
         float target_frames = 1.0 / lerp(1.0 / TAA_STILL_FRAMES, fast_feedback, motion_t);
-        if (shadow_changed) target_frames = min(target_frames, 1.0 / base_feedback);
         float max_frames = max(target_frames, lerp(target_frames, TAA_FLICKER_FRAMES, flicker_damp));
 
         // Upscaling: output pixels far from any new sample keep more history.
@@ -276,13 +266,13 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
 
         // Subtle contrast-adaptive sharpening of fresh samples during motion,
         // suppressed on high-contrast edges, flickering borders, reactive pixels,
-        // shadow-change marks, and disocclusions.
+        // and disocclusions.
         float l_center = luminance(c_center);
         float l_min = min(l_center, cardinal_luma_min);
         float l_max = max(l_center, cardinal_luma_max);
         float cas_amp = sqrt(saturate(min(l_min, 1.0 - l_max) / max(l_max, 1e-4)));
         float edge_guard = 1.0 - smoothstep(0.25, 0.65, l_max - l_min);
-        float sharpen_mask = motion_t * edge_guard * (1.0 - flicker_damp) * (1.0 - reactive_weight) * (shadow_changed || disoccluded ? 0.0 : 1.0);
+        float sharpen_mask = motion_t * edge_guard * (1.0 - flicker_damp) * (1.0 - reactive_weight) * (disoccluded ? 0.0 : 1.0);
         float cas_w = -cas_amp * TAA_SHARPEN * sharpen_mask;
         float3 c_sharp = (c_center + cas_w * cardinal_sum) / max(1.0 + 4.0 * cas_w, 0.25);
         float3 sharpened_current = max(current + (c_sharp - c_center), float3(0.0));
