@@ -1,7 +1,7 @@
 // The visibility target: of each pixel of a view, the copy of the cull nearest
 // there plus one (0: none) and its triangle of the indices, by the depth test
-// of the hardware. program_tiles.comp lists the tiles of each Surface program
-// and resolve.frag runs the material of each pixel once.
+// of the hardware. program_depth.frag gives each pixel the depth of the class
+// of its Surface program, and resolve.frag runs the material of each pixel once.
 #ifndef MIRAI_VISIBILITY_SLANG
 #define MIRAI_VISIBILITY_SLANG
 #include "copy.slang"
@@ -18,6 +18,12 @@ uint pixel_program(uint program, float detail, uint2 pixel, float span) {
     if (program == 0u || detail <= 0.0) return program;
     return fade_pixel_left(pixel, saturate(span / detail - 1.0)) ? 0u : program;
 }
+// The depth of a class of the pixels of a program, past that of no class: a
+// device that rounds to the nearest step of the depth and one that truncates
+// store the same one, from what program_depth.frag writes and from what the
+// resolve draws.
+float resolve_depth(uint resolve_class) { return (float(resolve_class + 1u) + 0.25) * (1.0 / 65535.0); }
+
 // How wide a pixel is at a depth the raster left.
 float pixel_span(float2 pixel, float depth) {
     float2 ndc = float2(pixel.x * frame.inv_resolution.x * 2.0 - 1.0, 1.0 - pixel.y * frame.inv_resolution.y * 2.0);
@@ -47,6 +53,19 @@ float3 visibility_barycentrics(Visibility_Edges e, float2 pixel) {
     float3 w = float3(dot(e.a, p), dot(e.b, p), dot(e.c, p));
     float sum = w.x + w.y + w.z;
     return abs(sum) > 1e-30 ? w / sum : float3(1.0, 0.0, 0.0);
+}
+// The weights at a pixel, and how they change to the next ones along x and y.
+void visibility_barycentrics(Visibility_Edges e, float2 pixel, out float3 w, out float3 wx, out float3 wy) {
+    float2 step = frame.inv_resolution * float2(2.0, -2.0);
+    float3 p = float3(pixel * step + float2(-1.0, 1.0), 1.0);
+    float3 here = float3(dot(e.a, p), dot(e.b, p), dot(e.c, p));
+    float3 right = here + float3(e.a.x, e.b.x, e.c.x) * step.x;
+    float3 down = here + float3(e.a.y, e.b.y, e.c.y) * step.y;
+    float sum = here.x + here.y + here.z;
+    bool held = abs(sum) > 1e-30;
+    w = held ? here / sum : float3(1.0, 0.0, 0.0);
+    wx = held ? right / (right.x + right.y + right.z) - w : float3(0.0);
+    wy = held ? down / (down.x + down.y + down.z) - w : float3(0.0);
 }
 // Whether the triangle whose first corner is at `a` is counter-clockwise on
 // the screen: the sign of the homogeneous determinant, which holds behind

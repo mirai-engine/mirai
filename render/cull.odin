@@ -63,7 +63,7 @@ Item_Source :: struct {
 // The class of pipelines that draws the triangles of a row.
 @(private)
 draw_class :: proc "contextless" (m: ^Gpu_Material, turned, posed, faded: bool) -> (class: u32) {
-	if m.two_sided != 0 {class = abi.CLASS_BOTH} else if turned {class = abi.CLASS_FRONT}
+	if m.two_sided & 1 != 0 {class = abi.CLASS_BOTH} else if turned {class = abi.CLASS_FRONT}
 	if faded || m.alpha_mode == u32(asset.Alpha_Mode.Mask) {class |= abi.CLASS_TESTED}
 	if posed {class |= abi.CLASS_POSED}
 	return
@@ -210,7 +210,7 @@ cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	ok &&= buffer(r, &c.picks, n * size_of([2]u32), {.Storage}, "picks")
 	ok &&= buffer(r, &c.candidates, n * size_of([2]u32), {.Storage}, "cull candidates")
 	ok &&= buffer(r, &c.lists, n * size_of(Gpu_Listed), {.Storage, .Transfer_Src}, "draw lists")
-	ok &&= buffer(r, &c.moved, n * size_of([2]Vec4) if vertex_hooked(r) else 256, {.Storage}, "moved copies")
+	ok &&= buffer(r, &c.moved, n * size_of([3]Vec4) if vertex_hooked(r) else 256, {.Storage}, "moved copies")
 	grown :: proc(r: ^Renderer, b: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string) -> bool {
 		made, _ := ensure_buffer(r, b, size, usage, name)
 		return made

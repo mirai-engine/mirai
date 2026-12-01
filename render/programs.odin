@@ -100,7 +100,7 @@ renderer_programs :: proc(r:^Renderer) -> []Program {
 }
 
 // The detail of each Surface program by its id (abi.Program.detail), in
-// metres, as program_tiles.comp reads it: copied in the frame cmd records
+// metres, as program_depth.frag reads it: copied in the frame cmd records
 // when the programs change. detailed: a program has one.
 @(private)
 program_details :: proc(r:^Renderer,cmd:^rhi.Command_List) -> (buffer:rhi.Buffer,detailed:bool) {

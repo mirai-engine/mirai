@@ -262,7 +262,7 @@ instance_emission :: proc "contextless" (s: ^Scene_State, values: u32) -> Vec3 {
 instance_row_words :: proc "contextless" (s: ^Scene_State, values, row: u32) -> []u32 {
 	rows := instance_block_rows(instance_material_values_block(s, values))
 	for at := 0; at < len(rows); at += INSTANCE_ROW_WORDS {
-		if rows[at] == row {return rows[at + 1:][:INSTANCE_ROW_WORDS - 1]}
+		if rows[at] &~ abi.INSTANCE_ROW_SHARED == row {return rows[at + 1:][:INSTANCE_ROW_WORDS - 1]}
 	}
 	return nil
 }
@@ -318,7 +318,7 @@ instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^In
 	for &entry in given.entries[:min(int(given.count), len(given.entries))] {
 		if int(entry.row) >= len(s.materials) {continue}
 		at := 0
-		for at < size && rows[at] != entry.row {at += INSTANCE_ROW_WORDS}
+		for at < size && rows[at] &~ abi.INSTANCE_ROW_SHARED != entry.row {at += INSTANCE_ROW_WORDS}
 		words := rows[at + 1:][:INSTANCE_ROW_WORDS - 1]
 		if at == size {
 			held := cast([^]u32)&s.materials[entry.row]
@@ -331,6 +331,7 @@ instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^In
 			// Of a row, an instance shows its own of what the shaders read of it by the point: not where its maps are placed.
 			to := int(entry.word & (1 << INSTANCE_VALUE_COUNT_SHIFT - 1)) + c
 			if to >= abi.MATERIAL_PARAMETERS_WORD {to -= abi.MATERIAL_PARAMETERS_WORD - PARAMETERS_AT} else if to >= PARAMETERS_AT {continue}
+			if to < PARAMETERS_AT {rows[at] |= abi.INSTANCE_ROW_SHARED}
 			if to < len(words) {words[to] = word}
 		}
 	}

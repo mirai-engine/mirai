@@ -21,6 +21,20 @@ uint shape_pack(float level, bool posed) {
     uint whole = uint(level);
     return uint(frac(level) * 65535.0 + 0.5) | (whole << COPY_LEVEL_SHIFT) | (posed ? COPY_POSED : 0u);
 }
+bool copy_rich(Copy c) { return (c.shape & COPY_RICH) != 0u; }
+bool copy_wide(Copy c) { return (c.shape & COPY_WIDE) != 0u; }
+bool copy_colored(Copy c) { return (c.shape & COPY_COLORED) != 0u; }
+bool copy_swayed(Copy c) { return (c.shape & COPY_SWAYED) != 0u; }
+float copy_wet(Copy c) { return float(c.shape >> COPY_WET_SHIFT) / 127.0; }
+
+// Where a view has the vertices of a chain of a posed mesh of an instance with
+// those flags, now and in the frame before: the part of a skinned mesh it does
+// not draw is collapsed.
+uint2 chain_posed_words(Mesh mesh, Chain c, uint flags) {
+    if (mesh.part_word == INVALID || view_draws_layers(mesh.part_layers, flags)) return uint2(chain_posed(mesh, c), chain_posed_before(mesh, c));
+    uint now = mesh.part_word + c.first_number * POSED_WORDS;
+    return uint2(now, now + mesh.number_count * POSED_WORDS);
+}
 
 // From the unit cube of a chain to the world, through the transform of its mesh.
 void chain_world(Chain c, float4 world[3], out float4 unit[3]) {
@@ -36,15 +50,14 @@ float3 cofactor_normal(float4 m[3], float3 n, bool mirrored) {
 
 // What the vertex hook moves a copy by, now and in the frame before (cull_copies.comp).
 #ifdef MIRAI_HOOK_VERTEX
-struct Copy_Moved { float4 now; float4 before; };
-float3 copy_hooked(Copy c, float3 world, float4 color, float4 moved) {
-    if (all(moved == 0.0)) return world;
-    // The place of its instance is that of the corner of its mesh.
-    Chain chain = chains[c.chain];
-    float3 pivot = transform_point(c.world, -chain.corner / chain.span);
-    return mirai_batch_vertex(world, pivot, color, moved);
-}
+// pivot: the place of its instance.
+struct Copy_Moved { float4 now; float4 before; float4 pivot; };
+float3 copy_hooked(Copy_Moved hook, float3 world, float4 color) { return all(hook.now == 0.0) ? world : mirai_batch_vertex(world, hook.pivot.xyz, color, hook.now); }
+float3 copy_hooked_before(Copy_Moved hook, float3 world, float4 color) { return all(hook.before == 0.0) ? world : mirai_batch_vertex(world, hook.pivot.xyz, color, hook.before); }
 #endif
+
+// The color of its mesh at a vertex of its level, which the hook sways by: white where the mesh has none.
+float4 copy_vertex_color(Copy c, uint vertex) { return c.colors != INVALID ? unpack_rgba8(vertex_words[c.colors + vertex]) : float4(1.0); }
 
 // Two copies at one depth are drawn in no order: each is nearer by steps of
 // its own, the same in every pass, under what a depth holds.

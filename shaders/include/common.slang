@@ -226,7 +226,16 @@ struct Copy {
     uint instance;    // an instance index (scene_instance), | COPY_MIRRORED
     uint material;    // the row it shows
     uint chain;
-    uint shape;       // its way to the next level, unorm16 | its level << COPY_LEVEL_SHIFT | COPY_POSED
+    uint shape;       // its way to the next level, unorm16 | its level << COPY_LEVEL_SHIFT | COPY_* | its wetness << COPY_WET_SHIFT
+    float4 uv;        // the box of the uvs of its chain
+    uint places;      // the word of the places of its level, or of its posed vertices
+    uint attributes;  // the word of the attributes of its level
+    uint colors;      // the word of the colors of its level; INVALID: its mesh has none
+    uint tint;        // what multiplies the base color of its material, rgb9e5
+    uint emission;    // what its instance adds to that of its material, nits, rgb9e5
+    uint given;       // the word of its row as its instance shows it (material_given); 0: as the table holds it
+    uint uv1;         // the word of the second uvs of its level; INVALID: its material reads none
+    uint pad0;
 };
 // Of a draw: the copy of each of its instances.
 struct Listed {
@@ -287,9 +296,10 @@ struct Material {
     uint emission_mode;         // EMISSION_*
     uint program_id;            // Surface program that replaces the values above; 0 for none
     uint textures[MATERIAL_MAPS];
-    uint two_sided;             // 1: seen from behind too (asset.Material_Info.two_sided); 0: its back faces are not drawn
+    uint two_sided;             // 1: seen from behind too (asset.Material_Info.two_sided); 0: its back faces are not drawn. MATERIAL_UV1: a map of it reads the second uv set
     uint row;                   // of the material table, where the rest of it follows
 };
+#define MATERIAL_UV1 2u
 // Whether a material is drawn over the lit scene by the passes of the blends
 // (asset.alpha_blended): out of the G-buffer and the maps of the shadows.
 bool material_blended(Material m) { return m.alpha_mode == ALPHA_BLEND || m.alpha_mode == ALPHA_ADDITIVE; }
@@ -324,6 +334,7 @@ struct Material_Row {
     Material_Blocks blocks;
     Material_Volume volume;
     Material_Map_Transform map_transforms[MATERIAL_MAPS];
+    uint pad0[MATERIAL_PARAMETERS_PAD];
     float4 custom_params[16];
 };
 
@@ -416,6 +427,22 @@ uint pack_tangent(float3 tangent, float sign) {
     return uint(q.x) | (uint(q.y) << 15u) | (sign < 0.0 ? (1u << 30u) : 0u);
 }
 float4 unpack_rgba8(uint packed) { return unpackUnorm4x8(packed); }
+// Three values from 0 to RGB9E5_MAX that share their exponent (std/math rgb9e5_pack).
+float3 unpack_rgb9e5(uint packed) {
+    return float3(float(packed & 511u), float((packed >> 9u) & 511u), float((packed >> 18u) & 511u)) * asfloat(((packed >> 27u) + 103u) << 23u);
+}
+uint pack_rgb9e5(float3 c) {
+    c = clamp(c, 0.0, 65408.0);
+    float most = max(c.r, max(c.g, c.b));
+    int exponent = max(int(asuint(most) >> 23u) - 127, -16) + 16;
+    float step = exp2(float(exponent - 24));
+    if (floor(most / step + 0.5) >= 512.0) {
+        step *= 2.0;
+        exponent++;
+    }
+    uint3 v = uint3(floor(c / step + 0.5));
+    return v.r | (v.g << 9u) | (v.b << 18u) | (uint(exponent) << 27u);
+}
 // The tangent of a vertex of a cluster about its packed normal: its angle in
 // bits 0-14 and the sign of its bitangent in bit 15 (std/math
 // tangent_angle_pack). The axis the angle turns from is decided on the

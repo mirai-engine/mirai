@@ -64,19 +64,38 @@ void take_copy(Cull_Item item, uint k) {
     copy.material = item.material;
     copy.chain = item.chain;
     copy.shape = shape_pack(level, posed);
-    copies[at] = copy;
+    Level l = levels[c.first_level + uint(level)];
+    copy.uv = c.uv;
+    copy.places = posed ? chain_posed_words(meshes[instance_mesh(p.inst)], c, p.inst.meta.w).x : l.word;
+    copy.attributes = level_attributes(l);
+    copy.colors = (c.flags & CHAIN_FLAG_COLORS) != 0u ? level_colors(c, l) : INVALID;
+    copy.emission = pack_rgb9e5(instance_emission(p.inst));
+    copy.given = material_given(p.inst.material_values, item.material);
+    copy.tint = pack_rgb9e5(instance_tint(p.index, p.inst));
+    Material material = materials[item.material].shared;
+    copy.uv1 = (c.flags & CHAIN_FLAG_UV1) != 0u && (material.program_id != 0u || (material.two_sided & MATERIAL_UV1) != 0u) ? level_uv1s(c, l) : INVALID;
+    copy.pad0 = 0u;
+    // Its colors are data of a program, or multiply what its row shows.
+    if (((c.flags & CHAIN_FLAG_COLORS) != 0u || p.inst.color_count != 0u) && (material.program_id != 0u || (p.inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) == 0u)) copy.shape |= COPY_COLORED;
+    if ((c.flags & CHAIN_FLAG_WIDE) != 0u) copy.shape |= COPY_WIDE;
+    copy.shape |= uint(saturate(p.inst.wet) * 127.0 + 0.5) << COPY_WET_SHIFT;
+    bool rich = posed || (c.flags & CHAIN_FLAG_SURFACE) != 0u || (material.layers & ~MATERIAL_LAYERS_PLAIN) != 0u
+        || p.inst.color_count != 0u || material_given_shared(copy.given);
+    if ((item.flags & ITEM_BATCH) == 0u) rich = rich || any(p.inst.prev_world[0] != p.inst.world[0]) || any(p.inst.prev_world[1] != p.inst.world[1]) || any(p.inst.prev_world[2] != p.inst.world[2]);
 #ifdef MIRAI_HOOK_VERTEX
-    Copy_Moved hook;
-    hook.now = float4(0.0);
-    hook.before = float4(0.0);
+    Copy_Moved hook = (Copy_Moved)0;
     if ((item.flags & ITEM_BATCH) != 0u) {
         float3 pivot = float3(p.inst.world[0].w, p.inst.world[1].w, p.inst.world[2].w);
         float4 given = batch_vertex(batch_row(batch_of(p.index)));
         hook.now = mirai_batch_instance(pivot, given, frame.time.x);
         hook.before = mirai_batch_instance(pivot, given, frame.time.y);
+        hook.pivot = float4(pivot, 0.0);
     }
     moved[at] = hook;
+    if (any(hook.now != 0.0) || any(hook.before != 0.0)) copy.shape |= COPY_SWAYED;
 #endif
+    if (rich) copy.shape |= COPY_RICH;
+    copies[at] = copy;
     uint2 pick = uint2(at, item.draw + shape_level(copy.shape));
     if (params.pyramid_levels != 0u) {
         float3 low = p.low, high = p.high;

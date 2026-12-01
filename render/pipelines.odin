@@ -25,7 +25,7 @@ Pipeline_Id :: enum {
 	Nested_Visibility_Tested, Nested_Visibility_Tested_Front, Nested_Visibility_Tested_Both,
 	Nested_Visibility_Posed, Nested_Visibility_Posed_Front, Nested_Visibility_Posed_Both,
 	Nested_Visibility_Posed_Tested, Nested_Visibility_Posed_Tested_Front, Nested_Visibility_Posed_Tested_Both,
-	Program_Tiles, Resolve, Resolve_Nested, Nested_Prime,
+	Program_Depth, Resolve, Resolve_Nested, Nested_Prime,
 	Entry_Draws, // the draws of decals, layers and outlines (entries.odin)
 	Decal, Decal_Emissive, Decal_Filtered, Decal_Multiply, Decal_Multiply_Emissive, Decal_Multiply_Filtered, // without the emission target, with it, and with the filter target too
 	Shade,
@@ -121,7 +121,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Cull_Late, .Cull_Late_Comp)
 	compute(list, r, .Hiz, .Hiz_Comp)
 	visibility_pipelines_list(r, list)
-	compute(list, r, .Program_Tiles, .Program_Tiles_Comp)
 	resolve_pipelines_list(r, list)
 	graphics(list, r, .Nested_Prime, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],

@@ -439,7 +439,7 @@ uint material_given(uint block, uint row) {
         uint first = block - 1u + INSTANCE_VALUES_HEADER + (head >> INSTANCE_SLOTS_SHIFT);
         for (uint i = 0u; i < rows; i++) {
             uint at = first + i * INSTANCE_ROW_WORDS;
-            if (value_word(at) == row) return at + 1u;
+            if ((value_word(at) & ~INSTANCE_ROW_SHARED) == row) return at + 1u;
         }
     }
 #endif
@@ -469,10 +469,9 @@ float3 instance_tint(uint index, Instance inst) {
 #endif
     return tint;
 }
-// The radiance an instance adds to that of its materials.
-float3 instance_emission(Instance inst) {
-    return inst.material_values != 0u ? material_values_color(inst.material_values, INSTANCE_EMISSION_WORD) : float3(0.0);
-}
+// The radiance an instance adds to that of its materials (block: Instance.material_values).
+float3 material_values_emission(uint block) { return block != 0u ? material_values_color(block, INSTANCE_EMISSION_WORD) : float3(0.0); }
+float3 instance_emission(Instance inst) { return material_values_emission(inst.material_values); }
 // What the pool holds from word `at`, as a T: a stage loads the fields it reads.
 T material_words<T>(uint at) { return values.Load<T>(at * 4u); }
 // How much an instance fades out by what it gives its rows (block:
@@ -485,20 +484,32 @@ float material_values_fade(uint block) {
     return block != 0u ? asfloat(value_word(block)) : 0.0;
 #endif
 }
-// A row as an instance shows it: its own of it, and the fade of a blended one.
-Material material_row(uint row, uint block) {
-    uint at = material_given(block, row);
+// A row as its words at `at` (material_given) say.
+Material material_row_given(uint row, uint at) {
     Material m;
     if (at == 0u) m = material_row(row);
     else m = material_words<Material>(at);
     m.row = row;
+    return m;
+}
+// A row as an instance shows it: its own of it, and the fade of a blended one.
+Material material_row(uint row, uint block) {
+    Material m = material_row_given(row, material_given(block, row));
     if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
     return m;
 }
+// Where the words of the row of a point are as its instance shows it
+// (material_given): what its stage says, or what the values of its instance do.
+#ifdef MIRAI_GIVEN
+#define MATERIAL_GIVEN(ctx, row) MIRAI_GIVEN
+#else
+#define MATERIAL_GIVEN(ctx, row) material_given(ctx.material_values, row)
+#endif
+// Whether those words change more of the row than the parameters of its program.
+bool material_given_shared(uint at) { return at != 0u && (value_word(at - 1u) & INSTANCE_ROW_SHARED) != 0u; }
 // The parameters the program of a row reads at a point of an instance: those
-// of the row, or the instance's own of it.
-void material_parameters(uint row, uint block, out float4 parameters[16]) {
-    uint at = material_given(block, row);
+// of the row, or the instance's own of it (at: material_given).
+void material_parameters(uint row, uint at, out float4 parameters[16]) {
     if (at == 0u) parameters = materials[row].custom_params;
     else parameters = material_words<float4[16]>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
 }
@@ -794,11 +805,12 @@ float material_mask(Material m, float2 uv0, float2 uv1, float2 lod) {
 uint mask_uv_set(uint row) { return materials[row].map_transforms[MATERIAL_MAP_MASK].uv_set; }
 
 // The layers a pass shades of those a material holds: all of them, or the
-// unlit bit alone in a pass that only sees surfaces without layers
-// (MIRAI_MATERIAL_NO_LAYERS: true, or a constant of the stage).
+// plain ones alone in a pass that only sees surfaces without the others
+// (MIRAI_MATERIAL_PLAIN: true, or a constant of the stage).
+#define MATERIAL_LAYERS_PLAIN (MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION)
 uint material_layers_allowed(uint layers) {
-#ifdef MIRAI_MATERIAL_NO_LAYERS
-    if (MIRAI_MATERIAL_NO_LAYERS) return layers & MATERIAL_LAYER_UNLIT;
+#ifdef MIRAI_MATERIAL_PLAIN
+    if (MIRAI_MATERIAL_PLAIN) return layers & MATERIAL_LAYERS_PLAIN;
 #endif
     return layers;
 }
@@ -828,7 +840,7 @@ Material_Layers material_layers(Material m, Mirai_Surface_Context ctx) {
     l.bits = bits;
     if (bits == 0u || (bits & MATERIAL_LAYER_UNLIT) != 0u) return l;
     float2 lod = float2(ctx.lod, ctx.lod1);
-    uint given = material_given(ctx.material_values, m.row);
+    uint given = MATERIAL_GIVEN(ctx, m.row);
     Material_Blocks blocks;
     if (given == 0u) blocks = materials[m.row].blocks;
     else blocks = material_words<Material_Blocks>(given + MATERIAL_WORDS);
@@ -1083,7 +1095,7 @@ bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
     float4 parameters[16];
-    material_parameters(m.row, ctx.material_values, parameters);
+    material_parameters(m.row, MATERIAL_GIVEN(ctx, m.row), parameters);
     if (!mirai_evaluate_program(m.program_id, parameters, ctx, result)) return false;
     material_program_apply(m, result, tint, added_emission, values, normal);
     return true;
@@ -1143,12 +1155,6 @@ Material_Sample material_sample_given(Material m, Mirai_Surface_Context ctx, flo
     return material_sample_finish(values, m, ctx);
 }
 
-// The emission of a far mesh at a vertex (Mesh_Point.surface.y): nits, as
-// rgb9e5 (math.rgb9e5_pack).
-float3 surface_emission(uint packed) {
-    float scale = exp2(float(int(packed >> 27u) - 24));
-    return float3(float(packed & 511u), float((packed >> 9u) & 511u), float((packed >> 18u) & 511u)) * scale;
-}
 // The roughness and metallic a far mesh gives a point (Mesh_Point.surface.x)
 // in place of those of its material, and the specular that follows them.
 void material_surface_apply(inout Material_Sample s, Material m, uint surface) {

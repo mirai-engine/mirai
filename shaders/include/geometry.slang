@@ -36,13 +36,16 @@ float3 place_unit(uint places, uint vertex, float morph) {
     return lerp(here, next, morph) * (1.0 / 65535.0);
 }
 
-float2 uv_unpack(Chain c, uint at, float4 box, float morph) {
-    if ((c.flags & CHAIN_FLAG_WIDE) != 0u) {
-        return lerp(asfloat(uint2(vertex_words[at], vertex_words[at + 1u])), asfloat(uint2(vertex_words[at + 2u], vertex_words[at + 3u])), morph);
-    }
-    uint here = vertex_words[at], next = vertex_words[at + 1u];
+float2 uv_narrow(uint here, uint next, float4 box, float morph) {
     float2 unit = lerp(float2(float(here & 0xffffu), float(here >> 16u)), float2(float(next & 0xffffu), float(next >> 16u)), morph);
     return box.xy + unit * (1.0 / 65535.0) * box.zw;
+}
+float2 uv_wide(uint at, float morph) {
+    return lerp(asfloat(uint2(vertex_words[at], vertex_words[at + 1u])), asfloat(uint2(vertex_words[at + 2u], vertex_words[at + 3u])), morph);
+}
+float2 uv_unpack(Chain c, uint at, float4 box, float morph) {
+    if ((c.flags & CHAIN_FLAG_WIDE) != 0u) return uv_wide(at, morph);
+    return uv_narrow(vertex_words[at], vertex_words[at + 1u], box, morph);
 }
 // The uv of a vertex, `morph` of its way there.
 float2 level_uv(Chain c, Level l, uint vertex, float morph) {
@@ -68,18 +71,20 @@ struct Mesh_Point {
     float4 color;
     // A far mesh says its surface at each vertex (asset.Surface_Vertex):
     // roughness and metallic in x, MESH_SURFACE_SET with them, and the
-    // emission in y; 0 for the others, whose material says it.
+    // emission in y (nits, rgb9e5); 0 for the others, whose material says it.
     uint2 surface;
 };
 #define MESH_SURFACE_SET (1u << 31u)
 
-// Its normal and tangent, the normal `morph` of its way to the next level.
-void level_frame(Chain c, Level l, uint vertex, float morph, out float3 normal, out float4 tangent) {
-    uint at = level_attributes(l) + vertex * chain_attribute_words(c);
-    uint packed = vertex_words[at], next_tangent = vertex_words[at + 1u];
+void frame_unpack(uint packed, uint next_tangent, float morph, out float3 normal, out float4 tangent) {
     int2 far = int2(int(next_tangent << 24u) >> 24, int(next_tangent << 16u) >> 24);
     normal = normalize(lerp(unpack_normal(packed), oct_decode(clamp(float2(far) / 127.0, -1.0, 1.0)), morph));
     tangent = unpack_tangent_angle(packed, next_tangent >> 16u);
+}
+// Its normal and tangent, the normal `morph` of its way to the next level.
+void level_frame(Chain c, Level l, uint vertex, float morph, out float3 normal, out float4 tangent) {
+    uint at = level_attributes(l) + vertex * chain_attribute_words(c);
+    frame_unpack(vertex_words[at], vertex_words[at + 1u], morph, normal, tangent);
 }
 
 // A vertex of a level. posed: the first word of its chain as posed now

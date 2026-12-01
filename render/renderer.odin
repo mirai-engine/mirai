@@ -221,6 +221,7 @@ Stats :: struct {
 Frame_Targets :: struct {
 	depth:                   rhi.Texture,
 	visibility:              rhi.Texture, // RG32 uint: the copy and the triangle nearest at each pixel (visibility.slang)
+	program_depth:           rhi.Texture, // D16: the class of each pixel (program_depth.frag)
 	image:                   rhi.Texture, // the light of each pixel: its emission until the shade adds the rest (shade.comp)
 	albedo:                  rhi.Texture, // the G-buffer (gbuffer.slang)
 	normal:                  rhi.Texture,
@@ -490,7 +491,7 @@ Renderer :: struct {
 	ui_vertex_cache:[64]Ui_Shape_Upload, // vertices uploaded in this frame: drawn again over a generated image, they are not copied twice
 	debug_buffers:   [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
 	debug_capacity:  int,
-	program_tiles:   Program_Tiles,
+	class_draws:     rhi.Buffer, // Gpu_Draw of each class of the programs (program_depth.frag), which the views of a frame share
 	light_rescale:        f32,  // what the histories of the views hold, by it, is in the light scale of the scene (0: they are)
 	world_key:            u64,  // the world shown (scene_world)
 	origin:               Vec3, // what every place the renderer keeps is relative to (origin.odin), a multiple of ORIGIN_STEP
@@ -640,7 +641,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	extension_counters_destroy(r)
 	extension_readbacks_destroy(r)
 	program_computes_destroy(r, &r.vertex_stages)
-	program_tiles_destroy(r)
+	if r.class_draws != 0 {rhi.buffer_destroy(r.device, r.class_draws)}
 	ground_destroy(r)
 	sky_bakes_destroy(r)
 	ui_offscreen_destroy(r)
@@ -1042,6 +1043,7 @@ geometry_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
 	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
 	ok &&= full(r, t, &t.visibility, VISIBILITY_FORMAT, attachment + {.Transfer_Src}, "visibility") // read back by renderer_cost
+	ok &&= full(r, t, &t.program_depth, PROGRAM_DEPTH_FORMAT, {.Depth_Target}, "program depth")
 	ok &&= full(r, t, &t.image, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "image") // copied into scene_copy
 	formats, names := GBUFFER_FORMATS, GBUFFER_NAMES
 	for target, kind in ([Gbuffer_Target]^rhi.Texture{.Image = nil, .Albedo = &t.albedo, .Normal = &t.normal, .Surface = &t.surface, .Extra = &t.extra, .Motion = &t.motion, .Linear_Depth = &t.linear_depth}) {

@@ -69,10 +69,9 @@ float3 sample_catmull_rom(float2 uv, float2 size) {
     float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
     float2 w3 = f * f * (-0.5 + 0.5 * f);
     float2 w12 = w1 + w2;
-    float2 half_texel = 0.5 / size;
-    float2 tc12 = clamp((center + w2 / w12) / size, half_texel, 1.0 - half_texel);
-    float2 tc0 = clamp((center - 1.0) / size, half_texel, 1.0 - half_texel);
-    float2 tc3 = clamp((center + 2.0) / size, half_texel, 1.0 - half_texel);
+    float2 tc12 = (center + w2 / w12) / size;
+    float2 tc0 = (center - 1.0) / size;
+    float2 tc3 = (center + 2.0) / size;
     float3 s0 = compress(history.SampleLevel(linear_sampler, float2(tc12.x, tc0.y), 0.0).rgb);
     float3 s1 = compress(history.SampleLevel(linear_sampler, float2(tc0.x, tc12.y), 0.0).rgb);
     float3 s2 = compress(history.SampleLevel(linear_sampler, float2(tc12.x, tc12.y), 0.0).rgb);
@@ -98,73 +97,81 @@ float3 clip_to_box(float3 history_value, float3 box_min, float3 box_max) {
     return largest > 1.0 ? center + offset / largest : history_value;
 }
 
+// The samples about the pixels of a group, which never has fewer of them than
+// samples across: their colors compressed, in the axes of to_ycocg, and how
+// far they are, TAA_NOTHING where nothing is drawn.
+static const float TAA_NOTHING = 1e29;
+static const int TAA_HELD = int(MIRAI_GROUP_X) + 2;
+groupshared float4 held_samples[TAA_HELD * TAA_HELD];
+
+// Continuous position of an output pixel in the render grid. The jittered
+// projection moves content by +jitter, so sample i shows the unjittered point
+// i + 0.5 - jitter.
+float2 render_place(int2 p, int2 out_size) { return (float2(p) + 0.5) / float2(out_size) * frame.resolution - 0.5 + frame.jitter.xy; }
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 dispatch_id : SV_DispatchThreadID) {
+void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     int2 p = int2(dispatch_id.xy);
     int2 out_size = texture_size(out_color);
-    if (any(((p) >= (out_size)))) return;
-    float2 uv = (float2(p) + 0.5) / float2(out_size);
     int2 in_size = int2(frame.resolution);
-    // Continuous position in the render grid. The jittered projection moves
-    // content by +jitter, so sample i shows the unjittered point i + 0.5 - jitter.
-    float2 ip = uv * frame.resolution - 0.5 + frame.jitter.xy;
+    int2 first = int2(floor(render_place(int2(group.xy) * int2(MIRAI_GROUP_X, MIRAI_GROUP_Y), out_size) + 0.5)) - 1;
+    for (int i = int(lane); i < TAA_HELD * TAA_HELD; i += int(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
+        int3 q = int3(clamp(first + int2(i % TAA_HELD, i / TAA_HELD), int2(0), in_size - 1), 0);
+        float depth = g_depth.Load(q).r;
+        held_samples[i] = float4(to_ycocg(compress(current_color.Load(q).rgb)), depth_empty(depth) ? TAA_NOTHING : depth_distance(depth));
+    }
+    GroupMemoryBarrierWithGroupSync();
+    if (any(p >= out_size)) return;
+    float2 uv = (float2(p) + 0.5) / float2(out_size);
+    float2 ip = render_place(p, out_size);
     int2 base = int2(floor(ip + 0.5));
     float3 sum = float3(0.0);
-    float weight_sum = 0.0;
     float peak = 0.0;
     float3 m1 = float3(0.0), m2 = float3(0.0);
-    float3 y_min_3x3 = float3(1e30), y_max_3x3 = float3(-1e30);
-    float3 y_min_cross = float3(1e30), y_max_cross = float3(-1e30);
-    float3 c_center = float3(0.0);
+    float all_min = 1e30, all_max = -1e30;     // of their first axis, the luma
+    float cross_min = 1e30, cross_max = -1e30;
     float3 cardinal_sum = float3(0.0);
-    float cardinal_luma_min = 1e30;
-    float cardinal_luma_max = 0.0;
     float closest = 1e30;
-    float closest_depth = 0.0;
-    float center = 0.0;
-    int2 closest_pixel = clamp(base, int2(0), in_size - 1);
-    for (int dy = -1; dy <= 1; dy++) {
-        for (int dx = -1; dx <= 1; dx++) {
-            int2 q = clamp(base + int2(dx, dy), int2(0), in_size - 1);
-            float3 c = compress(current_color.Load(int3(q, 0)).rgb);
-            float2 d = float2(q) - ip;
-            float w = exp(-2.29 * dot(d, d));
-            sum += c * w;
-            weight_sum += w;
+    uint closest_at = 4u;
+    int2 from = base - first;
+    float4 middle = held_samples[from.y * TAA_HELD + from.x];
+    // The weight of a sample: a Gaussian of how far it is, along each axis.
+    float2 near = float2(base) - ip;
+    float3 across = exp(-2.29 * (float3(-1.0, 0.0, 1.0) + near.x) * (float3(-1.0, 0.0, 1.0) + near.x));
+    float3 along_y = exp(-2.29 * (float3(-1.0, 0.0, 1.0) + near.y) * (float3(-1.0, 0.0, 1.0) + near.y));
+    [unroll] for (int dy = -1; dy <= 1; dy++) {
+        [unroll] for (int dx = -1; dx <= 1; dx++) {
+            float4 taken = dx == 0 && dy == 0 ? middle : held_samples[(from.y + dy) * TAA_HELD + from.x + dx];
+            float w = across[dx + 1] * along_y[dy + 1];
+            float3 y = taken.xyz;
+            sum += y * w;
             peak = max(peak, w);
-            float3 y = to_ycocg(c);
             m1 += y;
             m2 += y * y;
-            y_min_3x3 = min(y_min_3x3, y);
-            y_max_3x3 = max(y_max_3x3, y);
-            int manhattan = abs(dx) + abs(dy);
-            if (manhattan <= 1) {
-                y_min_cross = min(y_min_cross, y);
-                y_max_cross = max(y_max_cross, y);
+            all_min = min(all_min, y.x);
+            all_max = max(all_max, y.x);
+            if (abs(dx) + abs(dy) <= 1) {
+                cross_min = min(cross_min, y.x);
+                cross_max = max(cross_max, y.x);
+                if (dx != 0 || dy != 0) cardinal_sum += y;
             }
-            float depth = g_depth.Load(int3(q, 0)).r;
-            float z = depth_empty(depth) ? 1e29 : depth_distance(depth);
-            if (z < closest) { closest = z; closest_depth = depth; closest_pixel = q; }
-            if (manhattan == 0) {
-                center = z;
-                c_center = c;
-            } else if (manhattan == 1) {
-                cardinal_sum += c;
-                float l = luminance(c);
-                cardinal_luma_min = min(cardinal_luma_min, l);
-                cardinal_luma_max = max(cardinal_luma_max, l);
-            }
+            if (taken.w < closest) closest_at = uint((dy + 1) * 3 + dx + 1);
+            closest = min(closest, taken.w);
         }
     }
-    float3 current = sum / max(weight_sum, 1e-6);
+    int2 closest_pixel = clamp(base + int2(int(closest_at % 3u) - 1, int(closest_at / 3u) - 1), int2(0), in_size - 1);
+    float center = middle.w;
+    float3 c_center = from_ycocg(middle.xyz);
+    float3 current_y = sum / max((across.x + across.y + across.z) * (along_y.x + along_y.y + along_y.z), 1e-6);
+    float3 current = from_ycocg(current_y);
     float3 result = current;
     float2 motion = g_motion.Load(int3(closest_pixel, 0)).rg;
     float2 previous_uv = uv + motion;
     // Empty G-buffer samples have no object motion. The reference plane has a
     // finite world position, so reproject it with the previous camera instead
     // of retaining lines at their old screen position during translation.
-    if (closest >= 1e28) {
+    if (closest >= TAA_NOTHING) {
         float3 point;
         float distance;
         if (ground_grid_point(uv + frame.jitter.xy * frame.inv_resolution, point, distance)) {
@@ -183,31 +190,28 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float2 own_motion = g_motion.Load(int3(at, 0)).rg;
     bool follows = dot((motion - own_motion) * float2(out_size), (motion - own_motion) * float2(out_size)) > 0.25;
     float held = follows ? closest : center;
-    float seen = held >= 1e28 ? 0.0 : min(held, 6e4);
+    float seen = held >= TAA_NOTHING ? 0.0 : min(held, 6e4);
     float frames = 1.0;
     if (params.history_valid > 0.5 && inside) {
         float2 moved = motion * float2(out_size);
         float speed = length(moved);
         float motion_t = smoothstep(TAA_MOTION_START, TAA_MOTION_END, speed);
         float stillness = 1.0 - motion_t;
-        float clamp_tight = motion_t;
 
         float before_frames = max(previous_frames.SampleLevel(linear_sampler, previous_uv, 0.0), 0.0);
         float gamma = lerp(params.clip_gamma, TAA_STILL_GAMMA, stillness * saturate(before_frames / TAA_STILL_WIDEN));
         float3 mean = m1 / 9.0;
         float3 sigma = sqrt(max(m2 / 9.0 - mean * mean, float3(0.0)));
-        float3 var_min = mean - gamma * sigma;
-        float3 var_max = mean + gamma * sigma;
-        float3 round_min = 0.5 * (y_min_3x3 + y_min_cross);
-        float3 round_max = 0.5 * (y_max_3x3 + y_max_cross);
-        float3 bound_min = lerp(y_min_3x3, round_min, clamp_tight);
-        float3 bound_max = lerp(y_max_3x3, round_max, clamp_tight);
-        float3 tight_min = min(max(var_min, bound_min), bound_max);
-        float3 tight_max = max(min(var_max, bound_max), tight_min);
-        float3 box_min = lerp(var_min, tight_min, clamp_tight);
-        float3 box_max = lerp(var_max, tight_max, clamp_tight);
+        float3 box_min = mean - gamma * sigma;
+        float3 box_max = mean + gamma * sigma;
+        // In motion its luma stays between those of the samples around, rounded off at the corners.
+        float low = lerp(all_min, 0.5 * (all_min + cross_min), motion_t), high = lerp(all_max, 0.5 * (all_max + cross_max), motion_t);
+        float tight_low = min(max(box_min.x, low), high);
+        box_max.x = lerp(box_max.x, max(min(box_max.x, high), tight_low), motion_t);
+        box_min.x = lerp(box_min.x, tight_low, motion_t);
 
-        float3 previous_raw = sample_catmull_rom(previous_uv, float2(out_size));
+        // Of a pixel that stays, the filter is the texel itself.
+        float3 previous_raw = all(abs(previous_uv * float2(out_size) - 0.5 - float2(p)) < 1e-3) ? compress(history.Load(int3(p, 0)).rgb) : sample_catmull_rom(previous_uv, float2(out_size));
         float3 prev_ycocg = to_ycocg(previous_raw);
         float3 clipped_ycocg = clip_to_box(prev_ycocg, box_min, box_max);
         float3 previous = from_ycocg(clipped_ycocg);
@@ -219,7 +223,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
 
         // Dampen temporal flicker on high-contrast moving edges whose history
         // stays consistent with the neighborhood (foliage, static shadow borders).
-        float cur_luma = to_ycocg(current).x;
+        float cur_luma = current_y.x;
         float prev_luma = clipped_ycocg.x;
         float luma_diff = abs(cur_luma - prev_luma) / max(max(cur_luma, prev_luma), 0.05);
         float flicker_damp = smoothstep(0.08, 0.55, luma_diff) * in_box;
@@ -241,9 +245,10 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         if (kept > 0.0) {
             // How deep what is seen now was for the previous camera.
             float before = 1e30;
-            if (closest < 1e28) {
+            if (closest < TAA_NOTHING) {
                 float2 depth_uv = (float2(closest_pixel) + 0.5) * frame.inv_resolution;
-                before = previous_depth(closest_pixel, closest_depth, pixel_at(closest_pixel, depth_uv, closest_depth).position);
+                float depth = g_depth.Load(int3(closest_pixel, 0)).r;
+                before = previous_depth(closest_pixel, depth, pixel_at(closest_pixel, depth_uv, depth).position);
             }
             float limit = 0.9 * before;
             if (kept < limit) {
@@ -267,17 +272,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
         // Subtle contrast-adaptive sharpening of fresh samples during motion,
         // suppressed on high-contrast edges, flickering borders, reactive pixels,
         // and disocclusions.
-        float l_center = luminance(c_center);
-        float l_min = min(l_center, cardinal_luma_min);
-        float l_max = max(l_center, cardinal_luma_max);
-        float cas_amp = sqrt(saturate(min(l_min, 1.0 - l_max) / max(l_max, 1e-4)));
-        float edge_guard = 1.0 - smoothstep(0.25, 0.65, l_max - l_min);
+        float cas_amp = sqrt(saturate(min(cross_min, 1.0 - cross_max) / max(cross_max, 1e-4)));
+        float edge_guard = 1.0 - smoothstep(0.25, 0.65, cross_max - cross_min);
         float sharpen_mask = motion_t * edge_guard * (1.0 - flicker_damp) * (1.0 - reactive_weight) * (disoccluded ? 0.0 : 1.0);
         float cas_w = -cas_amp * TAA_SHARPEN * sharpen_mask;
-        float3 c_sharp = (c_center + cas_w * cardinal_sum) / max(1.0 + 4.0 * cas_w, 0.25);
+        float3 c_sharp = from_ycocg((middle.xyz + cas_w * cardinal_sum) / max(1.0 + 4.0 * cas_w, 0.25));
         float3 sharpened_current = max(current + (c_sharp - c_center), float3(0.0));
         float l_sharp = luminance(sharpened_current);
-        float l_cap = max(luminance(current), l_max);
+        float l_cap = max(luminance(current), cross_max);
         if (l_sharp > l_cap && l_sharp > 1e-5) {
             sharpened_current *= min(l_sharp, 0.5 * (l_cap + 1.0)) / l_sharp;
         }

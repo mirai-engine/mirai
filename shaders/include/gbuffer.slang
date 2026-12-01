@@ -112,7 +112,7 @@ bool reflectance_plain(float3 base_color, float metallic, float3 f0, float f90) 
 }
 
 uint4 gbuffer_extra_pack(float3 base_color, float metallic, float3 f0, float f90, bool relative, Material_Layers l) {
-    uint bits = l.bits & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT);
+    uint bits = material_layers_allowed(l.bits & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT));
     uint4 v = uint4(0u);
     bool reflects = !reflectance_plain(base_color, metallic, f0, f90);
     if (bits == 0u && !relative && !reflects) return v;

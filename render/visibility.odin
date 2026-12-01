@@ -8,7 +8,8 @@ import "mirai:rhi"
 // The surfaces of a view: the raster of what its cull lists into the
 // visibility target (the copy and the triangle nearest at each pixel), and the
 // resolve, which evaluates the material of each pixel once into the G-buffer,
-// a draw for each Surface program over the tiles that show it. The nested
+// a draw over the view for each class of the pixels of a Surface program, at
+// the depth that only they have. The nested
 // views of a view take the same way over the pixels their masks gave them.
 
 // The pipelines of the visibility target: of each class, the faces it leaves
@@ -107,64 +108,55 @@ gbuffer_pass :: proc(p: ^Pass, name: string, load: rhi.Load_Op) -> (pass: rhi.Re
 	return
 }
 
+// The depths of the classes of the programs (program_depth.frag).
+PROGRAM_DEPTH_FORMAT :: rhi.Format.D16_Unorm
+
 @(private)
 resolve_pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
+	pipeline_graphics_listed(list, r, .Program_Depth, {
+		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Program_Depth_Frag],
+		depth_format = PROGRAM_DEPTH_FORMAT, depth_test = true, depth_write = true, depth_compare = .Always, name = "program depth",
+	})
 	desc := gbuffer_pipeline()
 	desc.vertex, desc.fragment = &r.shader_codes[.Resolve_Vert], &r.shader_codes[.Resolve_Frag]
+	desc.depth_format, desc.depth_test, desc.depth_compare = PROGRAM_DEPTH_FORMAT, true, .Equal
 	desc.cull, desc.name = .None, "resolve"
 	pipeline_graphics_listed(list, r, .Resolve, desc)
 	desc.fragment_constants, desc.name = {RESOLVE_FRAG_NESTED}, "resolve of a nested view"
 	pipeline_graphics_listed(list, r, .Resolve_Nested, desc)
 }
 
-// What the program tiles of a view are written to (program_tiles.comp), which
-// the views of a frame share.
-@(private)
-Program_Tiles :: struct {
-	programs: rhi.Buffer, // of each tile
-	draws:    rhi.Buffer,
-	tiles:    rhi.Buffer, // of each program
-	count:    u32,        // of programs: the largest id, plus one
+// The classes of the pixels of the programs: those of the largest id, and past them none.
+@(private = "file")
+resolve_classes :: proc(r: ^Renderer) -> u32 {
+	programs: u32 = 1
+	for program in renderer_programs(r) {if program.domain == .Surface && program.id < PROGRAM_CAPACITY {programs = max(programs, program.id + 1)}}
+	return programs * abi.RESOLVE_CLASSES
 }
 
-@(private)
-program_tiles_destroy :: proc(r: ^Renderer) {
-	t := &r.program_tiles
-	for b in ([]rhi.Buffer{t.programs, t.draws, t.tiles}) {if b != 0 {rhi.buffer_destroy(r.device, b)}}
-	t^ = {}
-}
-
-// The tiles of each Surface program of the visibility target and the draw of
-// each. detailed: the programs take their detail (program_details).
-@(private)
-program_tiles_record :: proc(p: ^Pass, details: rhi.Buffer, detailed: bool) -> bool {
-	r, cmd := p.r, p.cmd
-	t := &r.program_tiles
-	tiles := [2]u32{groups(p.t.width, abi.PROGRAM_TILE), groups(p.t.height, abi.PROGRAM_TILE)}
-	t.count = 1
-	for program in renderer_programs(r) {if program.domain == .Surface && program.id < PROGRAM_CAPACITY {t.count = max(t.count, program.id + 1)}}
-	entries := u64(tiles.x * tiles.y) * abi.PROGRAM_TILE_PROGRAMS * size_of(u32)
-	ok, _ := ensure_buffer(r, &t.programs, entries, {.Storage}, "programs of the tiles")
-	if ok {ok, _ = ensure_buffer(r, &t.tiles, entries, {.Storage}, "tiles of the programs")}
-	if ok {ok, _ = ensure_buffer(r, &t.draws, u64(t.count) * (size_of(Gpu_Draw) + size_of(u32)), {.Storage, .Indirect, .Transfer_Dst}, "draws of the programs")}
-	if !ok {set_error(r, "program tiles: %s", rhi.device_error(r.device)); return false}
-	Params :: struct {tiles: [2]u32, programs, phase, detailed, pad0, pad1, pad2: u32}
-	rhi.cmd_fill_buffer(cmd, t.draws, 0, u64(t.count) * (size_of(Gpu_Draw) + size_of(u32)), 0)
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Program_Tiles])
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, t.programs)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, t.draws)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, t.tiles)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, details))
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, p.t.depth if detailed else r.dummy_texture)
-	for phase in u32(0) ..< 3 {
-		params := Params{tiles = tiles, programs = t.count, phase = phase, detailed = 1 if detailed else 0}
+// The depth of the class of each pixel of the visibility target, and the draw
+// of each class with a pixel. detailed: the programs take their detail
+// (program_details).
+@(private = "file")
+program_depth_record :: proc(p: ^Pass, classes: u32, details: rhi.Buffer, detailed: bool) -> bool {
+	r, cmd, t := p.r, p.cmd, p.t
+	ok, _ := ensure_buffer(r, &r.class_draws, u64(classes) * size_of(Gpu_Draw), {.Storage, .Indirect, .Transfer_Dst}, "draws of the classes")
+	if !ok {set_error(r, "draws of the classes: %s", rhi.device_error(r.device)); return false}
+	rhi.cmd_fill_buffer(cmd, r.class_draws, 0, u64(classes) * size_of(Gpu_Draw), 0)
+	pass := rhi.Render_Pass_Desc{name = "program depth"}
+	pass.depth = {texture = t.program_depth, load = .Clear, store = .Store, clear = 0}
+	rhi.cmd_begin_render_pass(cmd, &pass)
+	if p.draw {
+		Params :: struct {classes, detailed, pad0, pad1: u32}
+		params := Params{classes = classes, detailed = 1 if detailed else 0}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Program_Depth])
 		set_params(cmd, &params)
-		switch phase {
-		case 0: rhi.cmd_dispatch(cmd, tiles.x, tiles.y)
-		case 1: rhi.cmd_dispatch(cmd, 1)
-		case 2: rhi.cmd_dispatch(cmd, groups(tiles.x, 8), groups(tiles.y, 8))
-		}
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, r.class_draws)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, or_dummy(r, details))
+		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.depth if detailed else r.dummy_texture)
+		rhi.cmd_draw(cmd, 3)
 	}
+	rhi.cmd_end_render_pass(cmd)
 	return true
 }
 
@@ -175,32 +167,27 @@ program_tiles_record :: proc(p: ^Pass, details: rhi.Buffer, detailed: bool) -> b
 resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	render_zone(r, "material resolve")
-	c := &r.scene.cull
 	details, detailed := program_details(r, cmd)
 	detailed &&= !nested && r.scene.programmed_rows > 0
-	if p.draw {
-		rhi.cmd_timestamp(cmd, "program tiles")
-		if !program_tiles_record(p, details, detailed) {return false}
-	}
+	classes := resolve_classes(r)
+	rhi.cmd_timestamp(cmd, "program depth")
+	if !program_depth_record(p, classes, details, detailed) {return false}
 	rhi.cmd_timestamp(cmd, "resolve")
 	pass := gbuffer_pass(p, "nested view resolve" if nested else "resolve", .Load if nested else .Clear)
+	pass.depth = {texture = t.program_depth, load = .Load, store = .Dont_Care}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, r.program_tiles.tiles)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.depth if detailed else r.dummy_texture)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, c.moved)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, or_dummy(r, details))
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.scene.cull.moved)
 		// The decals of the view, which a nested view does not show.
 		decals := p.decals && !nested
 		textures, drawn := decal_textures(p)
-		filtered := decals && .Filter in drawn
 		slots := DECAL_SLOTS
 		for texture, target in textures {
 			held := decals && target in drawn
 			rhi.cmd_bind_texture(cmd, slots[target], texture if held else r.dummy_texture)
 		}
 		textures_feedback_bind(r, cmd)
-		resolve_programs_draw(r, cmd, .Resolve_Nested if nested else .Resolve, decals, filtered, detailed)
+		resolve_programs_draw(r, cmd, .Resolve_Nested if nested else .Resolve, classes, decals, decals && .Filter in drawn)
 	}
 	rhi.cmd_end_render_pass(cmd)
 	return true
@@ -208,29 +195,40 @@ resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
 
 // The resolve of the materials without a program, then that of each Surface
 // program of the scene, with the stage of the program, or with that of
-// `target` while the shaders in use have none. The draw of a program has no
-// tile where the view shows none of it. Off its feedback turn a program takes
-// the pipeline without the recording, once it is made
+// `target` while the shaders in use have none. The draw of a class without a
+// pixel in the view draws nothing. The plain pixels, and off its feedback turn
+// a program, take the pipelines without what they spare once they are made
 // (textures_feedback_turn). decals: it applies what the decals of the view
 // left (decal_buffer.slang), once its pipelines are made.
 @(private = "file")
-resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals, filtered, detailed: bool) {
+resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, classes: u32, decals, filtered: bool) {
 	s := &r.scene
 	applied := rhi.Shader_Constants{RESOLVE_FRAG_DECALS} if decals else {}
-	target := pipeline_of(r, id, applied, optional = applied)
-	quiet := pipeline_of(r, id, applied + {RESOLVE_FRAG_QUIET}, optional = applied + {RESOLVE_FRAG_QUIET})
-	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target, quiet: ^rhi.Pipeline, program: u32, filtered, detailed: bool) {
-		rhi.cmd_bind_pipeline(cmd, program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program))
-		drawn := [4]u32{program, 1 if detailed else 0, 1 if filtered else 0, 0}
-		rhi.cmd_set_constants(cmd, SLOT_DRAW, &drawn, size_of(drawn))
-		rhi.cmd_draw_indirect(cmd, r.program_tiles.draws, u64(program) * size_of(Gpu_Draw), 1, size_of(Gpu_Draw))
+	Pipelines :: struct {base: ^rhi.Pipeline, spared: [abi.RESOLVE_CLASSES][2]^rhi.Pipeline}
+	pipelines := Pipelines{base = pipeline_of(r, id, applied, optional = applied)}
+	for &class, k in pipelines.spared {
+		for &pipeline, recorded in class {
+			spared := rhi.Shader_Constants{}
+			if k != abi.RESOLVE_RICH {spared += {RESOLVE_FRAG_PLAIN}}
+			if k == abi.RESOLVE_SWAYED {spared += {RESOLVE_FRAG_SWAYED}}
+			if recorded == 0 {spared += {RESOLVE_FRAG_QUIET}}
+			pipeline = pipeline_of(r, id, applied + spared, optional = applied + spared)
+		}
 	}
-	draw(r, cmd, target, quiet, 0, filtered, detailed)
+	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, pipelines: ^Pipelines, program: u32, filtered: bool) {
+		for class, k in pipelines.spared {
+			rhi.cmd_bind_pipeline(cmd, program_spared(r, pipelines.base, class[1 if textures_feedback_turn(r, program) else 0], program))
+			drawn := [4]u32{1 if filtered else 0, 0, 0, 0}
+			rhi.cmd_set_constants(cmd, SLOT_DRAW, &drawn, size_of(drawn))
+			rhi.cmd_draw_indirect(cmd, r.class_draws, u64(program * abi.RESOLVE_CLASSES + u32(k)) * size_of(Gpu_Draw), 1, size_of(Gpu_Draw))
+		}
+	}
+	draw(r, cmd, &pipelines, 0, filtered)
 	if s.programmed_rows == 0 {return}
 	for program in renderer_programs(r) {
 		// A program only blended rows show has no pixel there.
-		if program.domain != .Surface || program.id == 0 || program.id >= r.program_tiles.count || s.program_opaque_rows[program.id] == 0 && !s.program_shown_opaque[program.id] {continue}
-		draw(r, cmd, target, quiet, program.id, filtered, detailed)
+		if program.domain != .Surface || program.id == 0 || program.id * abi.RESOLVE_CLASSES >= classes || s.program_opaque_rows[program.id] == 0 && !s.program_shown_opaque[program.id] {continue}
+		draw(r, cmd, &pipelines, program.id, filtered)
 	}
 }
 

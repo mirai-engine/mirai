@@ -21,7 +21,7 @@
 //! variant filtered MIRAI_DECAL_EMISSIVE=1 MIRAI_DECAL_FILTERED=1
 //! constant quiet MIRAI_TEXTURE_FEEDBACK_QUIET
 //! constant multiplies MIRAI_DECAL_MULTIPLIES
-#define MIRAI_MATERIAL_NO_LAYERS true
+#define MIRAI_MATERIAL_PLAIN true
 #define MIRAI_TEXTURE_FEEDBACK
 #define MIRAI_DECAL_STAGE
 #include "raster.slang"
@@ -54,14 +54,14 @@ Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool 
     if (layer) {
         // A layer is the row as it is, over what its instance shows there.
         Material base = material_row(input.in_base.x, inst.material_values);
-        if (base.two_sided == 0u && raster_back(input)) discard;
+        if ((base.two_sided & 1u) == 0u && raster_back(input)) discard;
         if (base.alpha_mode == ALPHA_MASK && !material_covers(base, material_mask(base, input.in_uv, input.in_uv1, float2(frame.texturing.x)))) discard;
         material = material_row(input.in_material);
         input.in_color = float3(1.0);
         input.in_emission = float3(0.0);
     } else {
         material = material_row(input.in_material, inst.material_values);
-        if (!material_decal(material) || material.two_sided == 0u && raster_back(input)) discard;
+        if (!material_decal(material) || (material.two_sided & 1u) == 0u && raster_back(input)) discard;
     }
     float3 to_camera = to_eye(input.in_world);
     Fragment f = fragment_evaluate(input, material, inst, 0.0);

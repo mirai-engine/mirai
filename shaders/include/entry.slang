@@ -41,7 +41,7 @@ Gbuffer_Vertex entry_vertex(uint vertex_id, uint index, out Entry e) {
     bool tinted = (inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) == 0u && materials[e.material].shared.program_id == 0u;
     output.out_color = (tinted ? color.rgb : float3(1.0)) * instance_tint(e.instance, inst);
     output.out_vertex_color = color;
-    output.out_emission = instance_emission(inst) + ((p.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(p.surface.y) : float3(0.0));
+    output.out_emission = instance_emission(inst) + ((p.surface.x & MESH_SURFACE_SET) != 0u ? unpack_rgb9e5(p.surface.y) : float3(0.0));
     output.out_surface = p.surface.x;
     output.out_flags = ((inst.meta.w >> INSTANCE_HIGHLIGHT_SHIFT) & RASTER_HIGHLIGHT_MASK) | (mirrored ? RASTER_FLAG_TURNED : 0u);
     output.out_instance = e.instance;

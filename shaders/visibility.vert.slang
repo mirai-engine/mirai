@@ -40,13 +40,7 @@ Stage_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vulk
     float3 world = transform_point(c.world, place_unit(entry.word, vertex_id, morph));
 #endif
 #if defined(MIRAI_HOOK_VERTEX) && !defined(MIRAI_POSED)
-    if (instance_batched(copy_index(c))) {
-        Copy_Moved hook = moved[entry.copy];
-        Chain hooked = chains[c.chain];
-        Level level = levels[hooked.first_level + shape_level(entry.shape)];
-        float4 color = (hooked.flags & CHAIN_FLAG_COLORS) != 0u ? unpack_rgba8(vertex_words[level_colors(hooked, level) + vertex_id]) : float4(1.0);
-        world = copy_hooked(c, world, color, hook.now);
-    }
+    if (copy_swayed(c)) world = copy_hooked(moved[entry.copy], world, copy_vertex_color(c, vertex_id));
 #endif
     Stage_Vertex output = (Stage_Vertex)0;
     output.position = copy_clip(c, world);

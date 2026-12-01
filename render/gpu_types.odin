@@ -161,8 +161,11 @@ Gpu_Copy :: struct {
 	material: u32,
 	chain:    u32,
 	shape:    u32,
+	uv:       Vec4,
+	places, attributes, colors, tint: u32,
+	emission, given, uv1, pad0: u32,
 }
-#assert(size_of(Gpu_Copy) == 64)
+#assert(size_of(Gpu_Copy) == 112)
 Gpu_Listed :: struct {
 	copy, word, shape, triangle: u32,
 }
@@ -315,9 +318,13 @@ Gpu_Material :: struct {
 	emission_mode:        u32, // asset.Emission_Mode
 	program_id:           u32,
 	textures:             [asset.Material_Map_Kind]u32,
-	two_sided:            u32, // 1: seen from behind too, its normal turned to the viewer; 0: its back faces are not drawn
+	two_sided:            u32, // 1: seen from behind too, its normal turned to the viewer; 0: its back faces are not drawn. MATERIAL_UV1: a map of it reads the second uv set
 	row:                  u32, // shaders write the index they fetched it by; the CPU leaves it zero
 }
+
+// Of Gpu_Material.two_sided.
+@(private)
+MATERIAL_UV1 :: u32(2)
 
 // The blocks of a row read only when the bit of their layer is set.
 Gpu_Material_Coat :: struct {
@@ -374,6 +381,7 @@ Gpu_Material_Row :: struct {
 	using blocks:   Gpu_Material_Blocks,
 	volume:         Gpu_Material_Volume,
 	map_transforms: [asset.Material_Map_Kind]Gpu_Material_Map_Transform,
+	pad0:           [abi.MATERIAL_PARAMETERS_WORD - (abi.MATERIAL_WORDS + abi.MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind))]u32, // a device loads what follows four words at once
 	custom_params:  [16]Vec4,
 }
 

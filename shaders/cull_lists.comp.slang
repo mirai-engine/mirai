@@ -20,7 +20,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     Level l = levels[d.level];
     Listed entry;
     entry.copy = pick.x;
-    entry.word = copy_posed(c.shape) ? chain_posed(meshes[instance_mesh(scene_instance(copy_index(c)))], chains[c.chain]) : l.word;
+    entry.word = c.places;
     entry.shape = c.shape;
     entry.triangle = (l.first_index + d.first) / 3u;
     lists[place] = entry;

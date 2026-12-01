@@ -118,6 +118,7 @@ gpu_material :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row {
 			offset = transform.offset,
 			uv_set = transform.uv_set,
 		}
+		if transform.uv_set == 1 && result.textures[kind] != GPU_NONE {result.two_sided |= MATERIAL_UV1}
 	}
 	return result
 }

@@ -65,7 +65,7 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     Mesh mesh = meshes[instance_mesh(inst)];
     bool posed = params.input != INVALID;
     float4 parameters[16];
-    material_parameters(params.row, inst.material_values, parameters);
+    material_parameters(params.row, material_given(inst.material_values, params.row), parameters);
     uint index = level_index(params.first + at_index);
     Mesh_Point rest = level_point(c, l, index, params.morph, INVALID);
     rest.color = instance_vertex_color(inst, l.first_number + index, rest.color);

@@ -28,8 +28,11 @@ SLOT_CHAINS           :: 10
 SLOT_LEVELS           :: 11
 SLOT_INDICES          :: 12
 SLOT_COPIES           :: 13 // what the cull of the view leaves of each copy it draws
+SLOT_LIGHT            :: 14 // the constants of the light of a view (light.slang)
 SLOT_MATERIAL_SAMPLER :: 15
+SLOT_LIGHT_LISTS      :: 16 // the local lights of a view and which of them each place takes
 TEXTURE_FEEDBACK_SLOT :: 17
+SLOT_SKY_LIGHT        :: 18 // the light of the sun and the Sky at the eye, and of what surrounds it
 SLOT_PASS0            :: 19
 SLOT_PASS1            :: 20
 SLOT_PASS2            :: 21
@@ -43,9 +46,15 @@ SLOT_PASS9            :: 28
 SLOT_EXTRA            :: 30 // what a pixel of the G-buffer has past its color, normal and surface (gbuffer.slang)
 SLOT_VIEWS            :: 31
 SLOT_VISIBILITY       :: 32
+SLOT_SUN_MAPS         :: 33
+SLOT_SKY_MAPS         :: 34
+SLOT_LIGHT_ATLAS      :: 35 // the maps of the local lights
+SLOT_AROUND           :: 36 // what surrounds the eye, lit
+SLOT_AROUND_NEAR      :: 37 // and how near each of its texels is
 // The aerial perspective of the view (render/air.odin): what the air between the eye and each place does to its light.
 SLOT_AERIAL           :: 38
-// The media of the view (render/media.odin) and the linear depth of its nearest layer of glass, for forward blends.
+SLOT_AMBIENT          :: 39 // the share of the sky that reaches each pixel and the light that comes back to it
+SLOT_SUN_TINT         :: 40 // what glass lets through of the sun
 SLOT_DRAW             :: SLOT_PASS9
 
 // The finest level the passes that shade surfaces sample of each texture
@@ -157,6 +166,11 @@ COPY_MIRRORED     :: u32(1) << 31 // its transform turns its triangles around
 COPY_INSTANCE     :: u32(0x7fffffff)
 COPY_LEVEL_SHIFT  :: 16 // its level, over its morph (unorm16)
 COPY_POSED        :: u32(1) << 20
+COPY_RICH         :: u32(1) << 21 // the resolve of its pixels takes all it may have (resolve.frag)
+COPY_COLORED      :: u32(1) << 22 // the colors of its vertices count
+COPY_WIDE         :: u32(1) << 23 // its uvs are of 32 bits
+COPY_SWAYED       :: u32(1) << 24 // the vertex hook moves it
+COPY_WET_SHIFT    :: 25 // unorm7
 CULL_GROUP        :: 64 // copies or items a group of the cull takes
 CULL_DISPATCH_X   :: u32(32768) // the groups in a row of a dispatch of the cull that takes more of them than a dispatch has across
 // The words of the state of a cull (render.Gpu_Cull_State).
@@ -192,9 +206,11 @@ ENTRY_LAYER             :: 1
 ENTRY_ADDS              :: 2
 ENTRY_MASKED            :: 4
 
-// The tiles of the programs of a view (program_tiles.comp).
-PROGRAM_TILE            :: 8
-PROGRAM_TILE_PROGRAMS   :: 16 // programs a tile lists at most
+// The classes of the pixels of a Surface program (program_depth.frag).
+RESOLVE_CLASSES         :: 3
+RESOLVE_PLAIN           :: 0
+RESOLVE_SWAYED          :: 1 // plain but for the vertex hook
+RESOLVE_RICH            :: 2
 
 // The levels of the depth pyramid a dispatch of hiz.comp makes.
 DEPTH_PYRAMID_BATCH :: 4
@@ -262,13 +278,14 @@ INSTANCE_VALUES_HEADER :: 8
 INSTANCE_TINT_WORD     :: 2
 INSTANCE_EMISSION_WORD :: 5
 INSTANCE_SLOTS_SHIFT   :: 16
+INSTANCE_ROW_SHARED    :: u32(1) << 31 // of the word that says a row: the instance shows otherwise more of it than the parameters of its program
 INSTANCE_ROW_WORDS     :: 1 + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + PROGRAM_PARAMETER_BYTES / 4
 // The words of a row of the material table (render.Gpu_Material_Row): the
 // values shading holds, then the blocks of its layers, and from
 // MATERIAL_PARAMETERS_WORD the parameters of its program.
 MATERIAL_WORDS           :: 29 + len(asset.Material_Map_Kind)
 MATERIAL_BLOCK_WORDS     :: 28
-MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind)
+MATERIAL_PARAMETERS_WORD :: (MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(asset.Material_Map_Kind) + 3) &~ 3
 // The bits of what the program of a row does (render.Gpu_Material_Volume.flags).
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
 // From this bit of those flags, what a decal row writes (asset.Decal_Writes),
@@ -504,3 +521,6 @@ Program_Vertex :: struct {
     reach:f32,
     reach_offset:i32, // -1: reach
 }
+
+PROGRAM_TILE            :: 8
+PROGRAM_TILE_PROGRAMS   :: 16 // programs a tile lists at most
