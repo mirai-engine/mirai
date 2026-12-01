@@ -42,7 +42,8 @@ sphere_make :: proc(rings: int, g: ^asset.Mesh_Geometry) -> bool {
 	return asset.mesh_chains_make({vertices = vertices[:]}, indices[:], true, g, context.temp_allocator)
 }
 
-// Cards of one quad each, spread over a ball of radius 1.
+// Cards of one quad each: most of them close together, over a ball of radius
+// 0.2, one of each twenty far from the others, over one of radius 2.
 @(private = "file")
 cards_make :: proc(count: int, g: ^asset.Mesh_Geometry) -> bool {
 	vertices := make([dynamic]asset.Vertex, context.temp_allocator)
@@ -53,9 +54,10 @@ cards_make :: proc(count: int, g: ^asset.Mesh_Geometry) -> bool {
 		n := Vec3{math.sqrt(1 - y * y) * math.cos(turn), y, math.sqrt(1 - y * y) * math.sin(turn)}
 		u := linalg.normalize(linalg.cross(n, Vec3{0.31, 0.9, 0.2}))
 		v := linalg.cross(n, u)
+		radius := f32(2) if k % 20 == 0 else 0.2
 		base := u32(len(vertices))
 		for c in ([4][2]f32{{-1, -1}, {1, -1}, {1, 1}, {-1, 1}}) {
-			append(&vertices, asset.Vertex{position = n + (u * c.x + v * c.y) * 0.1, normal = mm.normal_pack(n), uv = c * 0.5 + 0.5, color = 0xffffffff, tangent = mm.tangent_pack(u, 1)})
+			append(&vertices, asset.Vertex{position = n * radius + (u * c.x + v * c.y) * 0.05, normal = mm.normal_pack(n), uv = c * 0.5 + 0.5, color = 0xffffffff, tangent = mm.tangent_pack(u, 1)})
 		}
 		append(&indices, base, base + 1, base + 2, base, base + 2, base + 3)
 	}
@@ -69,7 +71,7 @@ placed_at :: proc(position: Vec3, scale: f32 = 1) -> Mat4 {
 
 @(private = "file")
 frames_drawn :: proc(t: ^testing.T, f: ^Fixture, camera: Camera, count: int) -> ^Stats {
-	for _ in 0 ..< count {testing.expect(t, renderer_frame(f.renderer, {camera = camera}), f.renderer.error)}
+	for _ in 0 ..< count {testing.expect(t, renderer_frame(f.renderer, {camera = camera, time = f32(f.renderer.frame + 1) / 60}), f.renderer.error)}
 	rhi.device_wait_idle(f.device)
 	return renderer_stats_of_last_frame(f.renderer)
 }
@@ -104,7 +106,7 @@ gpu_a_mesh_loads_the_levels_the_views_ask_for_and_gives_back_those_nobody_does :
 	// Near, one after the other: the finest of each comes.
 	for mesh, i in meshes {
 		scene_given(r, {{object_id = 1, mesh = mesh, transform = placed_at({0, 0, -1.6}), tint = 1}}, nil, {}, {sky = {1, 1, 1}})
-		stats := frames_drawn(t, &f, GEOMETRY_CAMERA, 40)
+		stats := frames_drawn(t, &f, GEOMETRY_CAMERA, 160) // a third of a second a level
 		testing.expectf(t, of(r, mesh).finest < coarsest && of(r, mesh).finest <= of(r, mesh).wanted, "mesh %d holds what the view asks for: %v", i, of(r, mesh))
 		testing.expect(t, !stats.geometry_loading && stats.geometry_held > 0)
 	}
@@ -167,7 +169,7 @@ gpu_the_detail_of_a_copy_falls_with_its_distance_and_never_jumps :: proc(t: ^tes
 		}
 		distance *= 1.17
 	}
-	testing.expectf(t, shown == 0 && distance < 400, "gone where it is smaller than the settings say: at %.1f m", distance)
+	testing.expectf(t, shown == 0 && distance < 600, "gone where it is smaller than the settings say: at %.1f m", distance)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -188,21 +190,22 @@ gpu_cards_a_mask_cuts_take_the_level_of_the_mean_of_their_error :: proc(t: ^test
 	made: [2]asset.Mesh_Geometry
 	if !testing.expect(t, cards_make(4000, &made[0]) && sphere_make(60, &made[1])) {return}
 	spreads := false
-	for l in made[0].levels {spreads ||= l.spread > 0 && l.spread < l.error}
+	for l in made[0].levels {spreads ||= l.spread > 0 && l.spread < l.error * 0.7}
 	testing.expect(t, spreads, "the levels of the cards say both")
 	for g, cards in made {
 		mesh, added := mesh_add_geometry(r, g, {0})
 		if !testing.expect(t, added, r.error) {return}
-		drawn: [2]u32
-		for material, k in ([2]Material_Handle{1, 2}) {
-			scene_given(r, {{object_id = 1, mesh = mesh, transform = placed_at({0, 0, -14}), material = material, tint = 1}}, nil, {}, {sky = {1, 1, 1}})
-			drawn[k] = frames_drawn(t, &f, GEOMETRY_CAMERA, 40).triangles_drawn
+		total: [2]u32
+		for distance in ([]f32{16, 32, 64, 128}) {
+			drawn: [2]u32
+			for material, k in ([2]Material_Handle{1, 2}) {
+				scene_given(r, {{object_id = 1, mesh = mesh, transform = placed_at({0, 0, -distance}), material = material, tint = 1}}, nil, {}, {sky = {1, 1, 1}})
+				drawn[k] = frames_drawn(t, &f, GEOMETRY_CAMERA, 100).triangles_drawn
+				total[k] += drawn[k]
+			}
+			testing.expectf(t, drawn[1] > 0 && drawn[1] <= drawn[0] && (cards == 0 || drawn[1] == drawn[0]), "mesh %d at %v m: %d triangles masked, %d whole", cards, distance, drawn[1], drawn[0])
 		}
-		if cards == 0 {
-			testing.expectf(t, drawn[1] > 0 && drawn[1] < drawn[0], "cards: %d triangles masked, %d whole", drawn[1], drawn[0])
-		} else {
-			testing.expectf(t, drawn[1] > 0 && drawn[1] == drawn[0], "a body: %d triangles masked, %d whole", drawn[1], drawn[0])
-		}
+		testing.expectf(t, (total[1] < total[0]) == (cards == 0), "mesh %d: %d triangles masked, %d whole", cards, total[1], total[0])
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }

@@ -218,12 +218,17 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 	// As a change of the shaders that the driver fails to compile.
 	rhi.device_refuse_pipeline(f.device, r.shader_codes[.Resolve_Frag].name, spare)
 	defer rhi.device_refuse_pipeline(f.device, "", {})
+	corners := [3]Vec3{{-4, 0, -4}, {4, 0, 4}, {4, 0, -4}}
+	vertices: [3]Mesh_Vertex
+	for c, i in corners {vertices[i] = {position = c, normal = {0, 1, 0}, color = {1, 1, 1}}}
+	floor, _ := mesh_add(r, vertices[:], {0, 1, 2})
+	scene_given(r, {{object_id = 1, mesh = floor, transform = Mat4(1), tint = 1}}, nil, {}, {})
 	camera := Camera{position = {0, 2, 2}, forward = {0, -2, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 100 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	renderer_pipelines_wait(r, all = true)
 	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, rhi.device_refused_pipelines(f.device) == 1, "the refused variant was asked for %d times in 102 frames", rhi.device_refused_pipelines(f.device))
-	testing.expectf(t, strings.contains(renderer_stats(r).problem, "refused the pipeline Resolve"), "the frames say it: %s", renderer_stats(r).problem)
+	testing.expectf(t, strings.contains(renderer_stats(r).problem, "refused the pipeline resolve"), "the frames say it: %s", renderer_stats(r).problem)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

@@ -254,9 +254,11 @@ ground_view :: proc(p: ^Pass, slot: ^Ground_Slot) -> bool {
 	step := r.ground.size / (GROUND_TEXELS - 1)
 	half := r.ground.size * 0.5
 	middle := [2]f32{f32(f64(slot.chunk.low.x) - f64(r.origin.x)) + half, f32(f64(slot.chunk.low.y) - f64(r.origin.z)) + half}
+	// Its edges are those of its mesh, which owns no pixel whose middle is on one: they are looked at a hair inside.
+	span := step * GROUND_TEXELS * (1 - 1.0 / 4096)
 	p.camera = {
 		position = {middle.x, inst.bounds_max.y + 1, middle.y}, forward = {0, -1, 0}, up = {0, 0, -1},
-		near = 0.01, far = inst.bounds_max.y - inst.bounds_min.y + 2, projection = .Orthographic, height = step * GROUND_TEXELS,
+		near = 0.01, far = inst.bounds_max.y - inst.bounds_min.y + 2, projection = .Orthographic, height = span,
 	}
 	view, proj, forward := camera_matrices(p.camera, 1)
 	view = matrix_from_eye(view)

@@ -188,9 +188,11 @@ CULL_STATE_WORDS        :: CULL_STATS + 4
 DRAWS_FIRST             :: 2 * CLASSES
 DRAW_WORDS              :: 5
 
-// Gpu_Entry.flags: an entry is a layer its instance shows over its own surface; it adds what it gives.
+// Gpu_Entry.flags: an entry is a layer its instance shows over its own surface; it adds what it gives;
+// its instance draws its triangles there cut by a mask, at the level of those.
 ENTRY_LAYER             :: 1
 ENTRY_ADDS              :: 2
+ENTRY_MASKED            :: 4
 
 // The tiles of the programs of a view (program_tiles.comp).
 PROGRAM_TILE            :: 8

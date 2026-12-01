@@ -63,7 +63,10 @@ gpu_transient_targets_share_one_heap_of_the_stage_that_needs_most :: proc(t: ^te
 	for c, i in corners {vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, color = {1, 1, 1}}}
 	floor, _ := mesh_add(r, vertices[:], {0, 2, 1, 0, 3, 2})
 	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 3, enabled = true, indirect = 1, scattering = 1}
-	testing.expect(t, scene_given(r, {{object_id = 1, mesh = floor, transform = Mat4(1), tint = {1, 1, 1}}}, nil, sun, {sky = {0.2, 0.3, 0.5}}), r.error)
+	decal := DEFAULT_MATERIAL
+	decal.alpha_mode, decal.decal = .Decal, {writes = {.Color}}
+	materials_set(r, {decal})
+	testing.expect(t, scene_given(r, {{object_id = 1, mesh = floor, transform = Mat4(1), tint = {1, 1, 1}}, {object_id = 2, mesh = floor, transform = Mat4(1), material = 1, tint = {1, 1, 1}}}, nil, sun, {sky = {0.2, 0.3, 0.5}}), r.error)
 	camera := Camera{position = {0, 2, 4}, forward = {0, -2, -4}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	rhi.device_wait_idle(device)

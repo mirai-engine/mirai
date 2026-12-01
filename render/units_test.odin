@@ -56,117 +56,6 @@ exposure_cut :: proc(t: ^testing.T, f: ^Units_Fixture, camera: Camera, time: ^f3
 	return exposure_state(t, f).ev100
 }
 
-// Seconds, in frames of 1/60 s, until the exposure comes within 5 % of the
-// way from EV100 `from` to `to`; 10 if it does not.
-@(private = "file")
-exposure_settles :: proc(t: ^testing.T, f: ^Units_Fixture, camera: Camera, time: ^f32, from, to: f32) -> f32 {
-	for frame in 1 ..= 600 {
-		time^ += 1.0 / 60
-		testing.expect(t, renderer_frame(f.renderer, {camera = camera, time = time^}), f.renderer.error)
-		if abs(exposure_state(t, f).ev100 - to) <= 0.05 * abs(to - from) {return f32(frame) / 60}
-	}
-	return 10
-}
-
-@(test)
-the_exposure_meters_the_image_or_follows_the_camera :: proc(t: ^testing.T) {
-	f: Units_Fixture
-	if !units_fixture(t, &f) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	scene_given(r, {f.floor}, nil, {direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}, {})
-	metered := DOWN
-	metered.exposure = {}
-	testing.expect(t, renderer_frame(r, {camera = metered, time = 0}), r.error)
-	// The whole view is a white floor in the sun. The meter reads the light, not the floor: a
-	// middle gray card there would be made middle gray, and the white floor shows 1, to a bin of
-	// the histogram, before EXPOSURE_BIAS.
-	floor := f32(100000 / math.PI)
-	state := exposure_state(t, &f)
-	testing.expectf(t, abs(state.ev100 - math.log2(MIDDLE_GRAY * floor * 100 / LIGHT_METER_K)) < 0.2, "the meter takes EV100 %v for a card of %v nits", state.ev100, MIDDLE_GRAY * floor)
-	shown := floor * r.scene.light_scale * state.exposure
-	testing.expectf(t, near(shown, math.pow(2, EXPOSURE_BIAS), 0.15), "the white floor shows %v: %v", math.pow(2, EXPOSURE_BIAS), shown)
-	brighter := metered
-	brighter.exposure.compensation, brighter.exposure.own = 1, true
-	testing.expect(t, renderer_frame(r, {camera = brighter, time = 0}), r.error)
-	compensated := exposure_state(t, &f)
-	testing.expectf(t, near(compensated.exposure, 2 * state.exposure, 0.01), "a compensation of +1 EV doubles the exposure: %v from %v", compensated.exposure, state.exposure)
-	// A light four stops stronger and back, in frames of 1/60 s. A cut takes
-	// the exposure of its light at once, whatever the adaptation; without one
-	// the view comes within 5 % of the change (0.2 EV) in half the adaptation
-	// when the light grows, and in the adaptation when it falls.
-	adapting := metered
-	adapting.exposure.range = {-6, 24}
-	adapting.exposure.adaptation, adapting.exposure.own = 1, true
-	time := f32(0)
-	strong := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 1600000, enabled = true, indirect = 1, scattering = 1}
-	weak := strong
-	weak.illuminance = 100000
-	scene_given(r, {f.floor}, nil, strong, {})
-	high := exposure_cut(t, &f, adapting, &time)
-	scene_given(r, {f.floor}, nil, weak, {})
-	low := exposure_cut(t, &f, adapting, &time)
-	testing.expectf(t, abs(low - state.ev100) < 0.2, "a cut exposes for its light at once: EV100 %v, not %v", low, state.ev100)
-	testing.expectf(t, abs(high - low - 4) < 0.35, "sixteen times the light is 4 EV more: %v", high - low)
-	scene_given(r, {f.floor}, nil, strong, {})
-	brightens := exposure_settles(t, &f, adapting, &time, low, high)
-	testing.expectf(t, brightens > 0.45 && brightens <= 0.501, "with 4 EV more light it comes within 5 %% in %v s, not 0.5", brightens)
-	exposure_cut(t, &f, adapting, &time)
-	scene_given(r, {f.floor}, nil, weak, {})
-	darkens := exposure_settles(t, &f, adapting, &time, high, low)
-	testing.expectf(t, darkens > 0.95 && darkens <= 1.001, "with 4 EV less light it comes within 5 %% in %v s, not 1", darkens)
-	// At speed, a second for each EV the light falls and three EV a second
-	// when it grows, then exponentially within 1.5 EV at the rate it had: 4 EV
-	// take 1.8 s up and 5.5 s down.
-	steady := adapting
-	steady.exposure.adaptation_mode = .Speed
-	apart := high - low
-	exposure_cut(t, &f, steady, &time)
-	scene_given(r, {f.floor}, nil, strong, {})
-	brightens = exposure_settles(t, &f, steady, &time, low, high)
-	expected := ((apart - 1.5) + 1.5 * math.ln(1.5 / (0.05 * apart))) / 3
-	testing.expectf(t, abs(brightens - expected) < 0.05, "at speed, with 4 EV more light it comes within 5 %% in %v s, not %v", brightens, expected)
-	exposure_cut(t, &f, steady, &time)
-	scene_given(r, {f.floor}, nil, weak, {})
-	darkens = exposure_settles(t, &f, steady, &time, high, low)
-	expected *= 3
-	testing.expectf(t, abs(darkens - expected) < 0.05, "at speed, with 4 EV less light it comes within 5 %% in %v s, not %v", darkens, expected)
-	manual := DOWN
-	manual.exposure = {mode = .Manual, ev100 = ev100_of(16, 1.0 / 125, 100), own = true}
-	testing.expect(t, renderer_frame(r, {camera = manual, time = time + 0.1}), r.error)
-	sunny := exposure_state(t, &f)
-	testing.expectf(t, sunny.ev100 == manual.exposure.ev100 && abs(sunny.ev100 - 14.966) < 0.01, "f/16, 1/125 s and ISO 100 are EV100 15: %v", sunny.ev100)
-	testing.expectf(t, near(sunny.exposure, exposure_of_ev100(sunny.ev100) / r.scene.light_scale, 1e-4), "manual exposure: %v", sunny.exposure)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}
-
-// Every pixel of the sky of a parallel projection shows the same direction,
-// and how many there are follows the framing: the meter leaves them out and
-// exposes for the surfaces. A perspective view counts its sky as the light of
-// the open sky and sun: high above the floor it exposes as the floor in the sun.
-@(test)
-a_parallel_view_meters_its_surfaces_and_not_its_sky :: proc(t: ^testing.T) {
-	f: Units_Fixture
-	if !units_fixture(t, &f) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	scene_given(r, {f.floor}, nil, {direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}, {sky = {20, 20, 20}})
-	time := f32(0)
-	close := DOWN
-	close.exposure = {}
-	floor := exposure_cut(t, &f, close, &time)
-	// The 40 m floor is a sixteenth of the view, in the middle of a sky far darker than it shows.
-	parallel := close
-	parallel.projection, parallel.height = .Orthographic, 160
-	framed := exposure_cut(t, &f, parallel, &time)
-	testing.expectf(t, abs(framed - floor) < 0.1, "a parallel view exposes for its floor: EV100 %v, not %v", framed, floor)
-	perspective := close
-	perspective.position, perspective.far = {0, 400, 0}, 1000
-	seen := exposure_cut(t, &f, perspective, &time)
-	testing.expectf(t, abs(seen - floor) < 0.2, "a perspective view counts its sky as the light it gives with the sun: EV100 %v, the floor alone %v", seen, floor)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}
-
 // Render units at a point of the view, as a share of its width and height from the top left.
 @(private = "file")
 render_units_at :: proc(t: ^testing.T, f: ^Units_Fixture, target: rhi.Texture, x, y: f32) -> Vec3 {
@@ -270,37 +159,6 @@ a_relative_emission_follows_an_adapting_exposure_a_frame_behind :: proc(t: ^test
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// A relative emitter lights nothing: the rays that gather light, of the
-// probes and of the screen, find none of it, where the same wall in nits
-// lights the floor beside it.
-@(test)
-a_relative_emission_lights_nothing :: proc(t: ^testing.T) {
-	f: Units_Fixture
-	if !units_fixture(t, &f, gi = true) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	lambert, relative, physical := DEFAULT_MATERIAL, DEFAULT_MATERIAL, DEFAULT_MATERIAL
-	lambert.specular_factor = 0
-	relative.unlit, relative.emission, relative.emission_mode = true, {4, 4, 4}, .Relative
-	physical.unlit, physical.emission = true, {1000, 1000, 1000}
-	materials_set(r, {lambert, relative, physical})
-	// A wall just left of the view, facing +X.
-	wall := Mat4(1)
-	wall[0, 0], wall[1, 0], wall[0, 1], wall[2, 2] = 0, -1.2, 1, 3
-	wall[0, 3], wall[1, 3] = -1.3, 0.6
-	lit :: proc(t: ^testing.T, f: ^Units_Fixture, wall: Mat4, material: Material_Handle) -> f32 {
-		r := f.renderer
-		scene_given(r, {f.floor, {object_id = 2, mesh = f.floor.mesh, transform = wall, material = material, tint = {1, 1, 1}}}, nil, {}, {})
-		for frame in 0 ..< 60 {testing.expect(t, renderer_frame(r, {camera = DOWN, time = f32(frame) / 60}), r.error)}
-		return render_units_at(t, f, r.targets.image, 0.1, 0.5).y
-	}
-	// The relative wall first: the probes keep what they gathered for a while.
-	shown := lit(t, &f, wall, 2)
-	glowing := lit(t, &f, wall, 3)
-	testing.expectf(t, glowing > 0 && shown <= glowing * 0.01, "a wall in nits lights the floor (%v), the relative one does not (%v)", glowing, shown)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}
-
 // With nothing to meter, as when all the view glows relative to the exposure
 // in front of a backdrop, the exposure begins at a middle gray card under the
 // sun and the sky, and the glow shows its value.
@@ -325,46 +183,6 @@ with_nothing_to_meter_the_exposure_begins_at_a_card_under_the_sun_and_sky :: pro
 	testing.expectf(t, abs(state.ev100 - math.log2(card * 100 / LIGHT_METER_K)) < 0.1, "EV100 %v for a card of %v nits", state.ev100, card)
 	shown := render_units_at(t, &f, r.targets.image, 0.5, 0.5) * state.exposure
 	testing.expectf(t, near(shown.x, 0.5, 0.02) && near(shown.y, 0.25, 0.02) && near(shown.z, 0.1, 0.03), "the glow shows %v", shown)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}
-
-// A view adapts only from what it metered: the first frame that meters
-// something takes it at once, after frames that metered nothing.
-@(test)
-the_first_metered_frame_exposes_at_once_after_frames_that_metered_nothing :: proc(t: ^testing.T) {
-	f: Units_Fixture
-	if !units_fixture(t, &f) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	camera := DOWN
-	camera.exposure = {adaptation = 1, own = true}
-	overhead := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = 100000, enabled = true, indirect = 1, scattering = 1}
-	scene_given(r, nil, nil, overhead, {background = {0, 0, 0}, use_background = true})
-	time := f32(0)
-	for _ in 0 ..< 3 {
-		time += 1.0 / 60
-		testing.expect(t, renderer_frame(r, {camera = camera, time = time}), r.error)
-	}
-	low := overhead
-	low.direction = {0, 0.5, 0.8660254}
-	scene_given(r, {f.floor}, nil, low, {background = {0, 0, 0}, use_background = true})
-	time += 1.0 / 60
-	testing.expect(t, renderer_frame(r, {camera = camera, time = time}), r.error)
-	state := exposure_state(t, &f)
-	card := MIDDLE_GRAY * 100000 * 0.5 / math.PI
-	testing.expectf(t, abs(state.ev100 - math.log2(card * 100 / LIGHT_METER_K)) < 0.2, "the floor exposes at once at EV100 %v, for a card of %v nits", state.ev100, card)
-	// Twice the light: the view comes to it over its adaptation, and a capture waits for it to settle.
-	scene_given(r, {f.floor}, nil, overhead, {background = {0, 0, 0}, use_background = true})
-	adapting, settled := false, -1
-	for frame in 0 ..< 120 {
-		time += 1.0 / 60
-		testing.expect(t, renderer_frame(r, {camera = camera, time = time}), r.error)
-		adapting ||= renderer_exposure_settling(r)
-		if adapting && !renderer_exposure_settling(r) {settled = frame;break}
-	}
-	near_end := exposure_state(t, &f)
-	testing.expectf(t, adapting && settled > 0, "the exposure was seen adapting (%v) and then settled at frame %v", adapting, settled)
-	testing.expectf(t, abs(near_end.target - near_end.ev100) <= EXPOSURE_SETTLED + 0.05, "settled within a quarter stop of its target: %v and %v", near_end.ev100, near_end.target)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 

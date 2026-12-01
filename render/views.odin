@@ -303,6 +303,7 @@ compose_views :: proc(r:^Renderer,cmd:^rhi.Command_List,frame:Frame_Desc,slot:in
     rhi.cmd_bind_sampler(cmd,SLOT_MATERIAL_SAMPLER,r.material_sampler)
     materials:=or_dummy(r,r.scene.material_buffer)
     rhi.cmd_bind_buffer(cmd,SLOT_MATERIALS,materials)
+    rhi.cmd_bind_buffer(cmd,SLOT_VALUES,or_dummy(r,r.scene.values.buffer))
     rhi.cmd_bind_transient(cmd,SLOT_FRAME,frame_constants(r,{time={r.time,r.previous_time,r.delta_time,0},resolution={f32(r.window_width),f32(r.window_height)}}))
     t:=&r.main.targets
     // The layers of the screen draw into t.ldr: the generated image takes its place.

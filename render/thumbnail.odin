@@ -190,6 +190,7 @@ renderer_thumbnail :: proc(r:^Renderer,state:^Thumbnail_GPU,vertices:[]Thumbnail
     rhi.cmd_bind_buffer(cmd,SLOT_FRAME,state.frame)
     rhi.cmd_bind_buffer(cmd,SLOT_PASS0,state.vertices)
     rhi.cmd_bind_buffer(cmd,SLOT_MATERIALS,state.materials)
+    rhi.cmd_bind_buffer(cmd,SLOT_VALUES,r.dummy_buffer)
     thumbnail_record(r,cmd,state.color,state.depth,u32(len(gpu_vertices)),gpu_materials,now=true)
     if !rhi.immediate_end(device,cmd) {return false}
     return rhi.texture_read(device,state.color,pixels)
@@ -253,6 +254,7 @@ renderer_thumbnail_values :: proc(r:^Renderer,state:^Thumbnail_Values_GPU,vertic
     rhi.cmd_bind_buffer(cmd,SLOT_FRAME,state.frame)
     rhi.cmd_bind_buffer(cmd,SLOT_PASS0,state.vertices)
     rhi.cmd_bind_buffer(cmd,SLOT_MATERIALS,state.materials)
+    rhi.cmd_bind_buffer(cmd,SLOT_VALUES,r.dummy_buffer)
     rhi.cmd_bind_sampler(cmd,SLOT_MATERIAL_SAMPLER,r.material_sampler)
     rhi.cmd_bind_sampler(cmd,SLOT_LINEAR_SAMPLER,r.linear_sampler)
     pass:=rhi.Render_Pass_Desc{color_count=1+len(Thumbnail_Target),name="material capture"}
@@ -397,6 +399,7 @@ previews_pass :: proc(r:^Renderer,cmd:^rhi.Command_List,slot:int) {
         rhi.cmd_bind_transient(cmd,SLOT_FRAME,view)
         rhi.cmd_bind_buffer(cmd,SLOT_PASS0,gpu.vertices[slot])
         rhi.cmd_bind_buffer(cmd,SLOT_MATERIALS,gpu.materials[slot])
+        rhi.cmd_bind_buffer(cmd,SLOT_VALUES,r.dummy_buffer)
         thumbnail_record(r,cmd,gpu.color,gpu.depth,u32(len(request.vertices)),rows[:len(request.materials)],{request.background.x,request.background.y,request.background.z,1},request.light.outdoor,request.size)
         image:=r.textures.textures[request.texture-1]
         rhi.cmd_copy_texture(cmd,gpu.color,image)

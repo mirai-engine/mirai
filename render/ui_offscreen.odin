@@ -209,6 +209,7 @@ ui_textures_record :: proc(r:^Renderer,cmd:^rhi.Command_List,slot:int,written:^i
     rhi.cmd_bind_sampler(cmd,SLOT_MATERIAL_SAMPLER,r.material_sampler)
     materials:=or_dummy(r,r.scene.material_buffer)
     rhi.cmd_bind_buffer(cmd,SLOT_MATERIALS,materials)
+    rhi.cmd_bind_buffer(cmd,SLOT_VALUES,or_dummy(r,r.scene.values.buffer))
     rhi.cmd_bind_transient(cmd,SLOT_FRAME,frame_constants(r,{time={r.time,r.previous_time,r.delta_time,0},resolution={f32(r.window_width),f32(r.window_height)}}))
     // A texture drawn twice in the frame is shown once, after its last draw.
     shown:[UI_TEXTURE_CAPACITY]bool

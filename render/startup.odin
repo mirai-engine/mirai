@@ -44,6 +44,7 @@ renderer_startup_frame :: proc(r: ^Renderer, ui: []Ui_Layer, width, height: u32,
 		rhi.cmd_bind_sampler(cmd, SLOT_POINT_SAMPLER, r.point_sampler)
 		rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
 		rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, s.materials)
+		rhi.cmd_bind_buffer(cmd, SLOT_VALUES, r.dummy_buffer)
 		rhi.cmd_bind_transient(cmd, SLOT_FRAME, frame_constants(r, {resolution = {f32(width), f32(height)}}))
 		pass := rhi.Render_Pass_Desc{color_count = 1, name = "startup screen"}
 		pass.colors[0] = {texture = s.target, load = .Clear, store = .Store, clear = clear}

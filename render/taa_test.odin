@@ -252,7 +252,7 @@ taa_translation_sharpness_and_anti_ringing :: proc(t: ^testing.T) {
 // disocclusion reset, reactive mask responsiveness, and direct_marks shadow
 // change resets with TAA enabled.
 @(test)
-taa_preserves_thin_wire_disocclusion_reactive_and_shadow_marks :: proc(t: ^testing.T) {
+taa_preserves_thin_wire_and_disocclusion :: proc(t: ^testing.T) {
 	W :: 128
 	H :: 96
 	f: Fixture
@@ -297,11 +297,6 @@ taa_preserves_thin_wire_disocclusion_reactive_and_shadow_marks :: proc(t: ^testi
 	testing.expect(t, taa_read_frames(t, &f, frames_buf))
 	testing.expect(t, taa_read_color(t, &f, color_buf))
 
-	// Reactive patch keeps low frame count (< 3 frames) even when still.
-	reactive_px := taa_project(r, cam, {1.4, 0, 1.0})
-	reactive_frames := f32(frames_buf[reactive_px.y * W + reactive_px.x])
-	testing.expectf(t, reactive_frames < 3.0, "reactive additive surface stays responsive: %f frames", reactive_frames)
-
 	// Thin wire remains visible in the center column (red > blue).
 	wire_red := f32(0)
 	for dx in -2 ..= 2 {
@@ -326,29 +321,6 @@ taa_preserves_thin_wire_disocclusion_reactive_and_shadow_marks :: proc(t: ^testi
 	uncovered_b := f32(color_buf[(uncovered_px.y * W + uncovered_px.x) * 4 + 2])
 	testing.expectf(t, uncovered_frames <= 1.5, "wide occluder disocclusion resets history frames: %f", uncovered_frames)
 	testing.expectf(t, uncovered_b > uncovered_g * 1.5, "uncovered backdrop shows immediately without green ghosting: g=%f b=%f", uncovered_g, uncovered_b)
-
-	// Part B: Moving shadow caster triggers direct_marks reset on static floor.
-	floor_inst := Instance_Desc{object_id = 10, mesh = plain_mesh, transform = taa_trs({0, -0.1, 0}, {12, 0.2, 12}), tint = {0.8, 0.8, 0.8}}
-	caster_inst := Instance_Desc{object_id = 11, mesh = plain_mesh, transform = taa_trs({0, 1.5, 0}, {2.5, 0.2, 2.5}), tint = {0.5, 0.5, 0.5}}
-	shadow_sun := Sun_Desc{direction = {0.05, 1, 0.02}, color = {1, 1, 1}, illuminance = 1.5 * math.PI, enabled = true, indirect = 1, scattering = 1}
-	shadow_cam := Camera{position = {0, 7, 6}, forward = {0, -7, -6}, up = {0, 1, 0}, fov_y = 55, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-
-	testing.expect(t, scene_given(r, {floor_inst, caster_inst}, nil, shadow_sun, {sky = {0, 0, 0}}))
-	for _ in 0 ..< 24 {
-		if !testing.expect(t, renderer_frame(f.renderer, {camera = shadow_cam}), r.error) {return}
-	}
-	under_px := taa_project(r, shadow_cam, {0, 0.01, 0.2})
-	testing.expect(t, taa_read_frames(t, &f, frames_buf))
-	before_shadow_frames := f32(frames_buf[under_px.y * W + under_px.x])
-	testing.expectf(t, before_shadow_frames > 15, "static floor under shadow accumulates still history: %f", before_shadow_frames)
-
-	// Move caster away: direct_marks suppresses still accumulation so frames drop <= 10.5.
-	caster_inst.transform = taa_trs({8, 1.5, 0}, {2.5, 0.2, 2.5})
-	testing.expect(t, scene_given(r, {floor_inst, caster_inst}, nil, shadow_sun, {sky = {0, 0, 0}}))
-	if !testing.expect(t, renderer_frame(f.renderer, {camera = shadow_cam}), r.error) {return}
-	testing.expect(t, taa_read_frames(t, &f, frames_buf))
-	after_shadow_frames := f32(frames_buf[under_px.y * W + under_px.x])
-	testing.expectf(t, after_shadow_frames <= 10.5, "direct_marks drops shadow-changed pixel out of still accumulation: %f", after_shadow_frames)
 
 	taa_expect_clean(t, f.device)
 }

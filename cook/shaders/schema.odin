@@ -237,6 +237,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"DRAW_WORDS",abi.DRAW_WORDS)
     u(&b,"ENTRY_LAYER",abi.ENTRY_LAYER)
     u(&b,"ENTRY_ADDS",abi.ENTRY_ADDS)
+    u(&b,"ENTRY_MASKED",abi.ENTRY_MASKED)
     u(&b,"PROGRAM_TILE",abi.PROGRAM_TILE)
     u(&b,"PROGRAM_TILE_PROGRAMS",abi.PROGRAM_TILE_PROGRAMS)
     u(&b,"BATCH_GROUP",abi.BATCH_GROUP)

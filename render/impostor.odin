@@ -242,6 +242,7 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 	if cmd == nil {return}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, state.vertices)
 	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, state.materials)
+	rhi.cmd_bind_buffer(cmd, SLOT_VALUES, r.dummy_buffer)
 	rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
 	rhi.cmd_bind_sampler(cmd, SLOT_LINEAR_SAMPLER, r.linear_sampler)
 	pass := rhi.Render_Pass_Desc{color_count = 4, name = "impostor capture"}

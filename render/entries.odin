@@ -150,6 +150,7 @@ entry_add :: proc(r: ^Renderer, list: ^Entry_List, inst: ^Gpu_Instance, instance
 	entry.at = u32(len(list.sorted))
 	entry.row.instance, entry.row.chain, entry.row.draw = instance, r.scene.meshes[mesh].chain_first + slot.chain, draw
 	entry.row.base = slot.row
+	if slot.shown.alpha_mode == u32(asset.Alpha_Mode.Mask) {entry.row.flags |= abi.ENTRY_MASKED}
 	_, error := append(&list.sorted, entry)
 	return error == nil
 }

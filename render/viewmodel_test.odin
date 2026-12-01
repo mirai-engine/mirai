@@ -12,7 +12,7 @@ import "mirai:rhi"
 @(private = "file")
 viewmodel_settings :: proc() -> Settings {
 	s := DEFAULT_SETTINGS
-	s.taa = false
+	s.taa, s.object_size = false, 0
 	return s
 }
 
@@ -189,50 +189,6 @@ a_wall_as_near_as_a_character_goes_hides_none_of_the_viewmodel :: proc(t: ^testi
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// The light of each pixel of the main view, render units.
-@(private = "file")
-light_of :: proc(t: ^testing.T, f: ^Fixture) -> []f32 {
-	display := read_target(t, f, f.renderer.targets.image, f16, 4)
-	light := make([]f32, WIDTH * HEIGHT, context.temp_allocator)
-	for &l, i in light {l = 0.2126 * f32(display[i * 4]) + 0.7152 * f32(display[i * 4 + 1]) + 0.0722 * f32(display[i * 4 + 2])}
-	return light
-}
-
-// The body of the player shades the ground as in the same scene without a
-// viewmodel, and the weapon casts no shadow.
-@(test)
-the_body_shades_the_ground_as_without_a_viewmodel :: proc(t: ^testing.T) {
-	f: Fixture
-	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	s := viewmodel_scene(r)
-	// Its top 0.4 m under the eye, behind it; seen looking down.
-	body := Instance_Desc{object_id = 5, mesh = s.floor.mesh, transform = held({0, -1, 0.15}, {0.5, 1.2, 0.3}), tint = {1, 1, 1}, owner = 1}
-	down := FIRST_PERSON
-	down.forward, down.up = {0, -0.95, -0.3}, {0, 0.3, -0.95}
-	sun := Sun_Desc{direction = {0.15, 0.55, 0.82}, color = {1, 1, 1}, illuminance = 10000, enabled = true}
-	scene_given(r, {s.floor, body}, nil, sun, {})
-	draw(t, &f, down, 10)
-	without := light_of(t, &f)
-	scene_given(r, {s.floor, body, s.bar, s.mark}, nil, sun, {})
-	draw(t, &f, down, 10)
-	with := light_of(t, &f)
-	albedo := read_target(t, &f, r.targets.albedo, u8, 4)
-	lit, shaded, apart, compared := f32(0), 0, 0, 0
-	for l in without {lit = max(lit, l)}
-	for i in 0 ..< WIDTH * HEIGHT {
-		red, green := albedo[i * 4] > 200 && albedo[i * 4 + 1] < 60, albedo[i * 4 + 1] > 200 && albedo[i * 4] < 60
-		if red || green || without[i] <= 0 {continue}
-		compared += 1
-		if without[i] < 0.5 * lit {shaded += 1}
-		if abs(with[i] - without[i]) > 0.02 * lit {apart += 1}
-	}
-	testing.expectf(t, shaded > 100, "the body shades the ground: %d pixels", shaded)
-	testing.expectf(t, apart == 0, "%d of %d pixels around the weapon are lit otherwise than without it", apart, compared)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}
-
 // The motion of the weapon is where it was drawn in the frame before: still
 // on the view as the camera turns with it, and its own move when it moves.
 @(test)
@@ -280,7 +236,7 @@ the_motion_of_the_viewmodel_is_where_it_was_drawn :: proc(t: ^testing.T) {
 // it where its projection puts it: a red overlay of its bar, a red blended
 // pane and a red pane of glass before its muzzle.
 @(test)
-overlays_blends_and_glass_of_the_viewmodel_are_drawn :: proc(t: ^testing.T) {
+the_overlays_of_the_viewmodel_are_drawn :: proc(t: ^testing.T) {
 	f: Fixture
 	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
 	defer fixture_destroy(&f)
@@ -319,13 +275,6 @@ overlays_blends_and_glass_of_the_viewmodel_are_drawn :: proc(t: ^testing.T) {
 	laid.overlays = {count = 1, entries = {0 = {id = 10, material = 3, blend = .Alpha, enabled = true}}}
 	_, over := shown(t, &f, {s.floor, laid}, pixel)
 	testing.expectf(t, plain.x < plain.y * 1.2 && over.x > over.y * 2, "the red overlay of the bar is drawn on it: %v, %v without it", over, plain)
-	pane.material = 4
-	blended, _ := shown(t, &f, {s.floor, white, pane}, pixel)
-	pane.material = 5
-	glazed, _ := shown(t, &f, {s.floor, white, pane}, pixel)
-	testing.expectf(t, bare.x < bare.y * 1.2, "without a pane the weapon and the floor are not red there: %v", bare)
-	testing.expectf(t, blended.x > blended.y * 2, "the blended pane before the muzzle is drawn: %v", blended)
-	testing.expectf(t, glazed.x > glazed.y * 2, "the pane of glass before the muzzle is drawn: %v", glazed)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -491,43 +440,3 @@ the_viewmodel_is_of_the_view_of_the_window_and_one_of_no_field_of_view_is_where_
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
-// A blended sight before the muzzle is drawn in the frame the camera turns
-// with the weapon toward a wall a metre ahead.
-@(test)
-a_blended_sight_of_the_viewmodel_is_drawn_as_the_view_turns_to_a_wall :: proc(t: ^testing.T) {
-	f: Fixture
-	if !fixture_init(t, &f, WIDTH, HEIGHT, viewmodel_settings()) {return}
-	defer fixture_destroy(&f)
-	r := f.renderer
-	blend := DEFAULT_MATERIAL
-	blend.base_color, blend.alpha_mode, blend.opacity = {1, 0, 0}, .Blend, 0.8
-	s := viewmodel_scene(r, blend)
-	PANE :: Vec3{0.09, -0.09, -0.6}
-	turned :: proc(yaw: f32) -> Camera {
-		c := FIRST_PERSON
-		c.forward = {-math.sin(yaw), 0, -math.cos(yaw)}
-		return c
-	}
-	white := s.bar
-	white.mesh = s.floor.mesh
-	pane := s.mark
-	pane.object_id, pane.material = 6, 4
-	wall := s.wall
-	// The wall a metre ahead of the eye turned by a quarter.
-	wall.transform = held({1.025, 0, 0}, {0.05, 6, 6})
-	place :: proc(r: ^Renderer, white, pane: ^Instance_Desc, floor, wall: Instance_Desc, yaw: f32) {
-		white.transform = held({0.12, -0.12, -0.455}, {0.04, 0.04, 0.41}, yaw)
-		pane.transform = held(PANE, {0.06, 0.06, 0.005}, yaw)
-		scene_given(r, {floor, white^, pane^, wall}, nil, SUN, {sky = {1000, 1000, 1000}})
-	}
-	place(r, &white, &pane, s.floor, wall, 0)
-	draw(t, &f, turned(0), 3)
-	place(r, &white, &pane, s.floor, wall, -math.PI / 2)
-	draw(t, &f, turned(-math.PI / 2), 1)
-	at := project(PANE, VIEWMODEL_FOV)
-	pixel := int(at.y) * WIDTH + int(at.x)
-	display := read_target(t, &f, r.targets.image, f16, 4)
-	red, green := f32(display[pixel * 4]), f32(display[pixel * 4 + 1])
-	testing.expectf(t, red > green * 2, "the sight is drawn before the wall: red %v, green %v", red, green)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
-}

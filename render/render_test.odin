@@ -1488,11 +1488,11 @@ taa_weighs_the_light_as_it_shows :: proc(t: ^testing.T) {
 		stripe := Instance_Desc{object_id = 1, mesh = mesh, transform = linalg.matrix4_translate_f32({0.01, 0, 0}) * linalg.matrix4_scale_f32({0.05, 2, 0.05}), tint = {0, 0, 0}, emission = {50, 50, 50}}
 		key := []Light_Desc{{position = {0, 0, -500}, color = {1, 1, 1}, intensity = 4096, range = 1, indirect = 1, scattering = 1}}
 		testing.expect(t, scene_given(r, {stripe}, key if dim else nil, {}, {}))
-		scale[c] = r.scene.light_scale
 		pixels := make([]f16, WIDTH * 48 * 4, context.temp_allocator)
 		before: [WIDE]f32
 		for frame in 0 ..< 24 {
 			if !testing.expect(t, renderer_frame(f.renderer, {camera = camera}), r.error) {return}
+			scale[c] = r.scene.light_scale
 			rhi.device_wait_idle(f.device)
 			testing.expect(t, golden_read_texture(f.device, r.main.targets.taa[(r.main.frames - 1) % 2], mem.slice_data_cast([]u8, pixels)))
 			for x in 0 ..< WIDE {

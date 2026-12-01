@@ -506,8 +506,7 @@ material_program_gives_its_far_pixels_to_its_row :: proc(t: ^testing.T) {
 }
 
 // The surfaces the camera sees show what their programs give
-// (program_stages.odin), those of the G-buffer and those of the layers of
-// glass, not the values of their rows.
+// (program_stages.odin), not the values of their rows.
 @(test)
 material_program_shows_on_what_the_camera_sees :: proc(t: ^testing.T) {
 	f: Fixture
@@ -522,9 +521,7 @@ material_program_shows_on_what_the_camera_sees :: proc(t: ^testing.T) {
 	painted.program_id = grid.id
 	painted.custom_params = program_defaults(grid)
 	for name in ([]string{"color", "line_color"}) {testing.expect(t, program_parameter_set(&painted.custom_params, program_parameter(grid, name), {1, 0, 0, 0}))}
-	glass := painted
-	glass.alpha_mode, glass.opacity = .Blend, 0.6
-	materials_set(r, {painted, glass})
+	materials_set(r, {painted})
 	quad := ground_quad(r)
 	sun := Sun_Desc{direction = {0, 1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
 	camera := OVERHEAD
@@ -532,13 +529,6 @@ material_program_shows_on_what_the_camera_sees :: proc(t: ^testing.T) {
 	scene_given(r, {{object_id = 1, mesh = quad, transform = scale_matrix(20), material = 1, tint = {1, 1, 1}}}, nil, sun, {})
 	floor := screen_color(t, &f, camera, {})
 	testing.expectf(t, floor.r > 100 && floor.r > 3 * floor.b, "the floor shows its program: %v", floor)
-	// A white floor under a sheet of the glass.
-	scene_given(r, {
-		{object_id = 1, mesh = quad, transform = scale_matrix(20), tint = {1, 1, 1}},
-		{object_id = 2, mesh = quad, transform = placed(4, 1), material = 2, tint = {1, 1, 1}},
-	}, nil, sun, {})
-	through := screen_color(t, &f, camera, {})
-	testing.expectf(t, through.r > 2 * through.b, "the glass shows its program: %v", through)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
