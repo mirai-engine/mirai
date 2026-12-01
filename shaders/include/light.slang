@@ -94,6 +94,13 @@ float4 sun_gather(uint k, float2 texel) {
     return map_atlas.Gather(linear_sampler, (corner + texel) * light.map_atlas.zw);
 }
 
+// Of the four texels about a place of level k, the share its depth is not behind.
+float sun_lit(uint k, float2 texel, float z) {
+    float4 lit = float4(sun_gather(k, texel) <= z);
+    float2 f = frac(texel - 0.5);
+    return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
+}
+
 // What of the sun reaches a place of level k at texel, z its depth there (1
 // nearest the sun): how far above it what blocks the sun about it stands sets
 // the width of the filter, its penumbra (percentage closer soft shadows).
@@ -111,11 +118,8 @@ float sun_soft(uint k, float2 texel, float z) {
     float apart = (sum / count - z) * depth;
     float width = clamp(apart * tangent / metres, 1.0, 24.0);
     float lit = 0.0;
-    for (uint i = 0u; i < SUN_FILTER; i++) {
-        float4 d = sun_gather(k, texel + filter_tap(i, SUN_FILTER) * width);
-        lit += dot(float4(d <= z), float4(1.0));
-    }
-    return lit / float(4u * SUN_FILTER);
+    for (uint i = 0u; i < SUN_FILTER; i++) lit += sun_lit(k, texel + filter_tap(i, SUN_FILTER) * width, z);
+    return lit / float(SUN_FILTER);
 }
 
 // What of the sun level k lets reach a place, moved off its face (on the side
@@ -134,9 +138,7 @@ float sun_in(uint k, float3 world, float3 face, bool soft, float share, out floa
     if (held <= 0.0) return 1.0;
     float z = 0.5 + (dot(p, light.sun_toward.xyz) - light.sun_levels[k].z) / (2.0 * light.sun_toward.w);
     if (soft && light_draws(QUALITY_SOFT)) return sun_soft(k, uv * side, z);
-    float4 lit = float4(sun_gather(k, uv * side) <= z);
-    float2 f = frac(uv * side - 0.5);
-    return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
+    return sun_lit(k, uv * side, z);
 }
 
 // What of the sun the maps let reach a place whose pixel spans `width` metres,
