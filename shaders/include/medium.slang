@@ -16,4 +16,12 @@ float4 medium_before(float4 reach, float2 uv, float depth) {
     float slice = log(max(depth, 1e-4) / reach.x) / log(reach.y / reach.x) * reach.z;
     return slice <= 0.0 ? float4(0.0, 0.0, 0.0, 1.0) : medium_sum.SampleLevel(linear_sampler, float3(uv, saturate((slice - 0.5) / reach.z)), 0.0);
 }
+
+// Between two depths along the view, as it is laid over what lies before the first.
+float4 medium_between(float4 reach, float2 uv, float from, float to) {
+    float4 seen = medium_before(reach, uv, to);
+    if (!(from > 0.0)) return seen;
+    float4 before = medium_before(reach, uv, from);
+    return float4(max(seen.rgb - before.rgb, float3(0.0)), seen.a) / max(before.a, 1e-4);
+}
 #endif

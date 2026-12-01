@@ -12,7 +12,7 @@
 #define MIRAI_NO_INSTANCES
 #include "particle_fragment.slang"
 
-struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; };
+struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; float4 medium; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
 struct Stage_Output {
@@ -27,7 +27,8 @@ Stage_Output main(Particle_Varyings input) {
     Stage_Output output;
     int2 pixel = int2(input.position.xy);
     float depth = input.blend_depth_life.y;
-    if (!particle_glass_side(params.pass, pixel, depth)) discard;
+    float from;
+    if (!particle_glass_side(params.pass, pixel, depth, from)) discard;
     Material m = material_row(input.given_material.y);
     uint kind = particle_emitters[params.emitter].kinds.y;
     bool band = kind == PARTICLE_RENDER_RIBBON || kind == PARTICLE_RENDER_BEAM;

@@ -13,8 +13,9 @@
 // Surface program and the sun of a lit one shade by.
 #define PARTICLE_STATES_READ
 #include "particle_programs.slang"
+#include "particle_light.slang"
 
-struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; };
+struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; float4 medium; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
 float2 flipbook_uv(uint2 tiles, float2 corner, float frame_index) {
@@ -38,6 +39,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     Particle_Look look;
     uint index;
     float half_size;
+    float3 center;
     float life;
     float share = 1.0;
     float3 normal;
@@ -82,7 +84,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float3 m0 = (length(ta) > 1e-6 ? normalize(ta) : float3(0.0)) * chord;
         float3 m1 = (length(tb) > 1e-6 ? normalize(tb) : float3(0.0)) * chord;
         float u = along_t, u2 = along_t * along_t, u3 = u2 * along_t;
-        float3 center = (2.0 * u3 - 3.0 * u2 + 1.0) * a + (u3 - 2.0 * u2 + u) * m0 + (3.0 * u2 - 2.0 * u3) * b + (u3 - u2) * m1;
+        center = (2.0 * u3 - 3.0 * u2 + 1.0) * a + (u3 - 2.0 * u2 + u) * m0 + (3.0 * u2 - 2.0 * u3) * b + (u3 - u2) * m1;
         float3 along = (6.0 * u2 - 6.0 * u) * a + (3.0 * u2 - 4.0 * u + 1.0) * m0 + (6.0 * u - 6.0 * u2) * b + (3.0 * u2 - 2.0 * u) * m1;
         if (length(along) <= 1e-6) along = b - a;
         // What both ends show, as the frame kept it: no program runs per vertex.
@@ -119,7 +121,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float3 path = particle_unit(along, side);
         normal = particle_unit(cross(side, path), to_eye(center));
         tangent = particle_tangent(normal, side, trail_b.x >= trail_a.x ? -path : path);
-            } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
+    } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
         uint slot = params.emitter;
         index = particle_drawn(slot, instance_id / BEAM_PIECES);
         p = particles[index];
@@ -129,7 +131,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float4 beam = particle_emitters[slot].beam;
         float3 end = transform_vector(particle_emitters[slot].world, beam.xyz);
         float3 arc = transform_vector(particle_emitters[slot].world, float3(0, beam.w, 0));
-        float3 center = particle_world(slot, p.position) + t * end + 4.0 * t * (1.0 - t) * arc;
+        center = particle_world(slot, p.position) + t * end + 4.0 * t * (1.0 - t) * arc;
         float3 side = cross(end + 4.0 * (1.0 - 2.0 * t) * arc, to_eye(center));
         side = dot(side, side) > 1e-12 ? normalize(side) : frame.view[0].xyz;
         half_size = look.size * 0.5 * particle_look_scale(slot, look).x;
@@ -138,7 +140,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float3 path = particle_unit(end + 4.0 * (1.0 - 2.0 * t) * arc, side);
         normal = particle_unit(cross(side, path), to_eye(center));
         tangent = particle_tangent(normal, side, -path);
-            } else {
+    } else {
         uint cutout_n = particle_emitters[params.emitter].light_limit.y;
         if (cutout_n >= 3u) {
             uint tri = vertex_id / 3u;
@@ -152,7 +154,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         p = particles[index];
         look = particle_draw_look(params.emitter, index);
         life = particle_life(p);
-        float3 center = particle_world(params.emitter, p.position);
+        center = particle_world(params.emitter, p.position);
         float3 to_camera = to_eye(center);
         half_size = look.size * 0.5;
         float3 right = frame.view[0].xyz;
@@ -192,11 +194,11 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         normal = particle_unit(cross(r, u), to_camera);
         if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BILLBOARD) normal = particle_unit(to_camera, normal);
         tangent = particle_tangent(normal, particle_unit(r - normal * dot(r, normal), r) * sign(extent.x), u * sign(extent.y));
-}
+    }
     output.position = view_clip(world);
     output.given_material = uint2(look.given, particle_emitters[params.emitter].mesh.w);
     output.color = look.color;
-    output.light = particle_light(params.emitter);
+    output.light = particle_light(params.emitter, center, half_size);
     float frame_index = floor(look.frame);
     output.uv = float4(flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index), flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index + 1.0));
     output.blend_depth_life = float3(look.frame - frame_index, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), life);

@@ -43,6 +43,7 @@ SLOT_PASS6            :: 25
 SLOT_PASS7            :: 26
 SLOT_PASS8            :: 27
 SLOT_PASS9            :: 28
+SLOT_LIGHT_FACES      :: 29 // the faces of the maps of the local lights
 SLOT_EXTRA            :: 30 // what a pixel of the G-buffer has past its color, normal and surface (gbuffer.slang)
 SLOT_VIEWS            :: 31
 SLOT_VISIBILITY       :: 32

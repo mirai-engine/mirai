@@ -2,8 +2,9 @@
 // Blended meshes share the sprite fragment shader and carry the material of their slot.
 #include "gbuffer_vertex.slang"
 #include "particle_programs.slang"
+#include "particle_light.slang"
 
-struct Params_Block { uint emitter; uint pass; uint mesh; uint pad1; };
+struct Params_Block { uint emitter; uint pass; uint mesh; uint pad1; float4 medium; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
 [shader("vertex")]
@@ -42,7 +43,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     // program tints by both, as the G-buffer does; a program reads each.
     output.color = look.color;
     output.vertex_color = v.color;
-    output.light = particle_light(params.emitter);
+    output.light = particle_light(params.emitter, world, look.size * 0.5);
     output.uv = float4(v.uv, v.uv1);
     output.blend_depth_life = float3(0.0, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), particle_life(p));
     output.particle = float4(float(p.seed & 1023u) * 0.37, look.random, look.size * 0.5, 1.0);

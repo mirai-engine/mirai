@@ -50,6 +50,7 @@ SLOT_MEDIUM           :: abi.SLOT_MEDIUM
 SLOT_AROUND_NEAR      :: abi.SLOT_AROUND_NEAR
 SLOT_AMBIENT          :: abi.SLOT_AMBIENT
 // Of the draw of a Surface program by the resolve.
+SLOT_LIGHT_FACES      :: abi.SLOT_LIGHT_FACES
 SLOT_DRAW             :: abi.SLOT_DRAW
 
 // What the passes of a view record with: the frame, the view with its
@@ -273,7 +274,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     recorded_ok=recorded_ok && upload_scene(r,cmd) && viewmodels_place(r,cmd,frame)
     base.profile_end(zone)
     zone=render_zone_begin(r,"cull tables")
-    recorded_ok=recorded_ok && cull_prepare(r,cmd) && entries_settle(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
+    recorded_ok=recorded_ok && cull_prepare(r,cmd) && (frame.ui_only || air_frame(r,cmd) && sky_bakes_record(r,cmd))
     recorded_ok=recorded_ok && textures_feedback_begin(r,cmd,frame)
     base.profile_end(zone)
     histories_rescale(r,cmd)

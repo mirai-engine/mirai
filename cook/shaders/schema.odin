@@ -135,6 +135,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     i(&b,"SLOT_PASS7",abi.SLOT_PASS7)
     i(&b,"SLOT_PASS8",abi.SLOT_PASS8)
     i(&b,"SLOT_PASS9",abi.SLOT_PASS9)
+    i(&b,"SLOT_LIGHT_FACES",abi.SLOT_LIGHT_FACES)
     i(&b,"SLOT_VIEWS",abi.SLOT_VIEWS)
     i(&b,"SLOT_DRAW",abi.SLOT_DRAW)
     i(&b,"MATERIAL_TEXTURE_SLOT",rhi.TEXTURE_TABLE_SLOT)

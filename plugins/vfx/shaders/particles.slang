@@ -353,6 +353,24 @@ float3 particle_grid_middle(Particle_Grid_Row g, int3 index) {
     return g.corner + (float3(index - g.first) + 0.5) * g.cell_size;
 }
 
+// A volume (vfx.Gpu_Volume): the bytes of its grid in particle_frame and of the light of
+// its cells in particle_world_bytes, and its medium.
+struct Particle_Volume_Row {
+    uint grid; uint light; float density; float anisotropy;
+    float3 albedo;
+    float3 emission;
+};
+#define PARTICLE_VOLUME_ROW_BYTES 48u
+
+Particle_Volume_Row particle_volume_at(uint at) {
+    Particle_Volume_Row v;
+    uint4 a = particle_frame.Load4(at);
+    v.grid = a.x; v.light = a.y; v.density = asfloat(a.z); v.anisotropy = asfloat(a.w);
+    v.albedo = asfloat(particle_frame.Load3(at + 16u));
+    v.emission = asfloat(particle_frame.Load3(at + 32u));
+    return v;
+}
+
 // A stage of an emitter (vfx.Gpu_Stage): its kind, the resource row of its grid, its
 // iterations, the grid resources it writes besides its own and those of them that
 // start the stage at zero, a bit each.
@@ -709,11 +727,15 @@ float particle_puff(float2 tile, float seed) {
     return disc * disc * saturate(0.35 + n * 1.1);
 }
 
-// What the color of a particle of an emitter is multiplied by: the light around
-// a lit one; of an unlit one, a luminance in nits, or what the exposed image shows.
-float3 particle_light(uint slot) {
-    uint flags = particle_emitters[slot].range.w;
-    return (flags & PARTICLE_FLAG_LIT) != 0u ? light_around() : emission_render_units(float3(1.0), (flags & PARTICLE_FLAG_RELATIVE) != 0u);
+// Whether the sun of a lit particle is shaded where it is drawn, by the normal
+// of each fragment, instead of as a puff with no surface: a mesh, and a sprite
+// whose material has a normal map, a Surface program or diffuse transmission,
+// which takes the sun from behind.
+bool particle_shaded(uint slot) {
+    if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH) return true;
+    Material m = material_row(particle_emitters[slot].mesh.w);
+    return material_has(m.textures[MATERIAL_MAP_NORMAL]) || m.program_id != 0u
+        || (material_layers_allowed(m.layers) & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;
 }
 
 // The tangent of what a particle draws along u of its texture, with in w the
@@ -728,7 +750,7 @@ float4 particle_tangent(float3 normal, float3 along_u, float3 up_v) {
 struct Particle_Varyings {
     float4 position : SV_Position;
     [[vk::location(0)]] float4 color : TEXCOORD0;
-    [[vk::location(1)]] float3 light : TEXCOORD1;   // what its color is multiplied by
+    [[vk::location(1)]] float4 light : TEXCOORD1;   // what its color is multiplied by; w what of the sun the fragment shades by its normal (particle_shaded)
     [[vk::location(2)]] float4 uv : TEXCOORD2;      // two frames of the flipbook, or the uv sets of a mesh
     [[vk::location(3)]] float3 blend_depth_life : TEXCOORD3; // between the frames, the view depth, and the share of its life the particle lived
     [[vk::location(4)]] nointerpolation float4 particle : TEXCOORD4; // its seed, random value, radius, and of what it draws the share it covers

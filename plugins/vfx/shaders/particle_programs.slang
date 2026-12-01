@@ -171,6 +171,16 @@ float4 mirai_vfx_grid_sample(Mirai_Vfx_Context ctx, uint resource, float3 positi
     return particle_grid_sample_row(g, particle_grid_copy(g), position, layer);
 }
 
+// What the cells of a volume around a point receive, between them: rgb from around and
+// the local lights, a from the sun.
+float4 particle_volume_light(Particle_Volume_Row v, Particle_Grid_Corners c) {
+    float4 sum = float4(0.0);
+    for (uint corner = 0u; corner < 8u; corner++) {
+        if (c.weight[corner] > 0.0) sum += c.weight[corner] * asfloat(particle_world_bytes.Load4(v.light + c.at[corner] * 16u));
+    }
+    return sum;
+}
+
 float4 mirai_vfx_grid_splatted(Mirai_Vfx_Context ctx, uint resource, int3 index, uint layer) {
     Particle_Grid_Row g;
     uint at;

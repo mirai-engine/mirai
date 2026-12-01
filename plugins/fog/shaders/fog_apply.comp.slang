@@ -20,8 +20,6 @@
 // Of what an rgba16f image holds.
 #define FOG_IMAGE_MOST 65000.0
 
-float4 fog_to(float2 uv, float depth) { return medium_before(float4(fog.reach.xy, float(fog.cells.z), 0.0), uv, depth); }
-
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID) {
@@ -33,10 +31,6 @@ void main(uint3 id : SV_DispatchThreadID) {
     float held = linear_depth.Load(int3(p, 0)).r;
     float depth = depth_empty(held) ? fog.reach.y : depth_distance(held);
     float4 color = image[p];
-    float4 seen = fog_to(uv, fog.side == FOG_SIDE_FRONT && layer > 0.0 ? layer : depth);
-    if (fog.side == FOG_SIDE_BEHIND) {
-        float4 before = fog_to(uv, layer);
-        seen = float4(max(seen.rgb - before.rgb, float3(0.0)), seen.a) / max(before.a, 1e-4);
-    }
+    float4 seen = medium_between(float4(fog.reach.xy, float(fog.cells.z), 0.0), uv, fog.side == FOG_SIDE_BEHIND ? layer : 0.0, fog.side == FOG_SIDE_FRONT && layer > 0.0 ? layer : depth);
     image[p] = float4(min(color.rgb * seen.a + seen.rgb, FOG_IMAGE_MOST), color.a);
 }

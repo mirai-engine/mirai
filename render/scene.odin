@@ -215,8 +215,9 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 			if upload_touched(r, cmd) {touched_settle(s)} else {ok = false}
 		}
 	}
+	// What lists the draws of the scene makes those it lacks: before they are uploaded and counted.
 	items_settle(r)
-	ok &&= meshes_upload(r, cmd) && table_upload(r, cmd, &s.items, "cull items")
+	ok &&= entries_settle(r, cmd) && meshes_upload(r, cmd) && table_upload(r, cmd, &s.items, "cull items")
 	ok &&= lights_upload(r, cmd)
 	dynamic_lights_settle(r, cmd)
 	zone = render_zone_begin(r, "poses")

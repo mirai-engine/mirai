@@ -244,9 +244,6 @@ float3 sky_irradiance(float3 normal) {
     return sky_mixed(normal, 1.0, 2.0);
 }
 
-// What a white surface shows of the sun and the sky, whichever way it faces.
-float3 light_around() { return frame.sun_color.rgb * (frame.sun_direction.w > 0.5 ? 0.5 : 0.0) + sky_irradiance(float3(0.0, 1.0, 0.0)); }
-
 // No pixel of the sun is brighter than this many times its light: the disc is
 // a few pixels wide, and what filters the image has to hold it.
 static const float SUN_DISC_MAX = 400.0;

@@ -146,6 +146,18 @@ light_bind :: proc(p: ^Pass) {
 	local_lights_bind(r, cmd)
 }
 
+// The light of nothing, as the passes that light read it.
+@(private)
+light_bind_none :: proc(p: ^Pass) {
+	r, cmd := p.r, p.cmd
+	constants := rhi.frame_alloc(r.device, size_of(Gpu_Light_Frame), 256)
+	if constants.ptr == nil {return}
+	(cast(^Gpu_Light_Frame)constants.ptr)^ = {}
+	rhi.cmd_bind_transient(cmd, SLOT_LIGHT, constants)
+	for slot in ([]u32{SLOT_SKY_LIGHT, SLOT_LIGHT_LISTS, SLOT_LIGHT_FACES}) {rhi.cmd_bind_buffer(cmd, slot, r.dummy_buffer)}
+	for slot in ([]u32{SLOT_SUN_MAPS, SLOT_SUN_TINT, SLOT_AROUND, SLOT_AROUND_NEAR, SLOT_AMBIENT, SLOT_LIGHT_ATLAS}) {rhi.cmd_bind_texture(cmd, slot, r.dummy_texture)}
+}
+
 // The image of the view, in t.image: its light over the emission the resolve
 // left there, the sky where nothing is, or what the mode of inspection of the
 // view shows in their place.

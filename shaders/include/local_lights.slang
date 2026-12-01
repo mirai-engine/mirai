@@ -9,7 +9,7 @@
 
 // The maps of the local lights: the depth from each light of what its faces hold, 1 nearest it.
 [[vk::binding(SLOT_LIGHT_ATLAS, 0)]] Texture2D<float> light_maps : register(MIRAI_REGISTER(t, SLOT_LIGHT_ATLAS), space0);
-[[vk::binding(SLOT_PASS9, 0)]] StructuredBuffer<Map_Face> map_faces : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+[[vk::binding(SLOT_LIGHT_FACES, 0)]] StructuredBuffer<Map_Face> map_faces : register(MIRAI_REGISTER(t, SLOT_LIGHT_FACES), space0);
 
 // The share of the four texels about a point of the atlas, in texels, that a depth there is not behind.
 float light_map_lit(float2 at, float z) {
@@ -151,7 +151,7 @@ float3 local_lights_send(Shading s, float3 face, uint2 pixel, float width) {
 
 // What the local lights of a cluster of the view (light_cluster_of) send from a
 // place at any depth to its viewer: of the first `most` that reach it, their
-// shadow; all as of lights without size. face: zero for a place of a medium.
+// shadow; all as of lights without size. face: zero where there is none.
 float3 local_lights_cluster(Shading s, float3 face, uint cluster, uint most) {
     float3 sum = float3(0.0);
     uint at = light_cluster_at(cluster);
@@ -167,7 +167,7 @@ float3 local_lights_cluster(Shading s, float3 face, uint cluster, uint most) {
         float3 direction;
         float distance;
         float3 sent = light_contribution(row.light, s.position, s.normal, direction, distance, shading_footprint(s)) * share;
-        if (all(face == 0.0)) sent *= light_shares(row.light).y;
+        if (s.medium) sent *= light_shares(row.light).y;
         if (!(luminance(sent) > 0.0)) continue;
         float shaded = f16tof32(row.fades >> 16u);
         if (shaded > 0.0 && most > 0u) {

@@ -27,6 +27,11 @@ float3 media_ambient(float3 position) {
 }
 // Of the local lights, and those of extensions. uv and depth: where the point is in the view.
 float3 media_local(float3 position, float3 eye_ray, float g, float width, float2 uv, float depth) {
-    return local_lights_cluster(shading_medium(position, -eye_ray, g, width), float3(0.0), light_cluster_of(uv, depth), MEDIA_SHADOWS);
+    Shading s = shading_medium(position, -eye_ray, g, width);
+    float3 sum = local_lights_cluster(s, float3(0.0), light_cluster_of(uv, depth), MEDIA_SHADOWS);
+#ifdef MIRAI_HOOK_LIGHTS
+    sum += extension_lights_send(s);
+#endif
+    return sum;
 }
 #endif

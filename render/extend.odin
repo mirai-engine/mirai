@@ -696,9 +696,10 @@ pass_end :: proc(s: ^Stage_Pass) {rhi.cmd_end_render_pass(s.pass.cmd)}
 
 // Binds the light of the view (media.slang) for the pipeline bound, after it:
 // what of the sun reaches it, the local lights of its clusters, the sky and what
-// surrounds the eye. SLOT_PASS9 and the slots of the light are its. False in a
-// stage that comes before it.
+// surrounds the eye. In an effect view it binds none, for the pipelines that
+// read it. False there and in a stage that comes before it.
 pass_light_bind :: proc(s: ^Stage_Pass) -> bool {
+	if s.stage == .Effect {light_bind_none(s.pass)}
 	if s.stage != .Lit && s.stage != .Blend || s.pass.view == nil || s.pass.r.scene.lighting.constants.ptr == nil {return false}
 	light_bind(s.pass)
 	return true

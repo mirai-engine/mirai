@@ -464,5 +464,5 @@ local_lights_bind :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	l := &r.scene.local
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_LISTS, or_dummy(r, l.lists))
 	rhi.cmd_bind_texture(cmd, SLOT_LIGHT_ATLAS, texture_or_dummy(r, l.atlases[l.which] if len(l.faces) > 0 else 0))
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS9, or_dummy(r, r.scene.maps.faces))
+	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_FACES, or_dummy(r, r.scene.maps.faces))
 }

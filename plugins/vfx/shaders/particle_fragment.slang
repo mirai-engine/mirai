@@ -10,12 +10,17 @@
 [[vk::binding(SLOT_PASS8, 0)]] Texture2D<float4> glass_depth : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
 
 // Whether a fragment at view depth `depth` lies on the side of the nearest
-// glass a pass draws (PARTICLE_PASS_*; 0 without glass in view).
-bool particle_glass_side(uint pass, int2 pixel, float depth) {
+// glass a pass draws (PARTICLE_PASS_*; 0 without glass in view). Behind it,
+// `from` is the depth of that layer: what of the medium of the view lies before
+// it is laid over all that is behind it.
+bool particle_glass_side(uint pass, int2 pixel, float depth, out float from) {
+    from = 0.0;
     if (pass == 0u) return true;
     float layer = glass_depth.Load(int3(pixel, 0)).r;
     bool in_front = layer > 0.0 && depth <= layer * 1.0001 + 1e-4;
-    return in_front == (pass == PARTICLE_PASS_FRONT_OF_GLASS);
+    if (in_front != (pass == PARTICLE_PASS_FRONT_OF_GLASS)) return false;
+    if (!in_front) from = layer;
+    return true;
 }
 
 // A texel of a texture of the flipbook at uv, filtered by the gradients of the

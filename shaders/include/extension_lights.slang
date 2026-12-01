@@ -21,7 +21,7 @@ float3 extension_lights_send(Shading s) {
         if (!mirai_extension_light(i, s.position, s.normal, e)) continue;
         if (e.light.position_range.w <= 0.0) {
             float3 direction = e.light.position_range.xyz;
-            sum += shading_response(s, direction) * e.light.color_intensity.rgb * (e.light.color_intensity.w * saturate(dot(s.normal, direction)) * e.share);
+            sum += shading_response(s, direction) * e.light.color_intensity.rgb * (e.light.color_intensity.w * (s.medium ? 1.0 : saturate(dot(s.normal, direction))) * e.share);
         } else {
             float3 diffuse, specular;
             light_lobes(e.light, s, diffuse, specular);
