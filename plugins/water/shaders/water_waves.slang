@@ -90,6 +90,14 @@ float water_surface_at(Water_Body b, float2 xz) {
     return water_surface_at(b, xz, normal);
 }
 
+// About the height of the surface of a body over x and z of the place of the
+// frame, of its waves where the water rests there: what the light under it needs.
+float water_surface_near(Water_Body b, float2 xz) {
+    float height = b.surface.x;
+    for (uint i = 0u; i < water_wave_count(b); i++) height += b.waves[i].z * cos(dot(b.waves[i].xy, xz) + water_wave_phase(b, i));
+    return height;
+}
+
 // How far the waves of a body reach over and under its still surface.
 float water_wave_reach(Water_Body b) {
     float reach = 0.0;

@@ -83,7 +83,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 lit = float3(0.0);
     if (sun && facing > 0.0) {
         float3 face = gbuffer_face(p);
-        lit = sent * (facing * sun_reaches(position, dot(n, face) < 0.0 ? -face : face, view_width(depth_distance(depth)), true));
+        lit = sent * (facing * sun_reaches(position, dot(n, face) < 0.0 ? -face : face, view_width(depth_distance(depth)), false));
         if (any(lit > 0.0)) lit *= sun_tinted(position);
     }
     float3 rest = max(color.rgb - lit, 0.0);
