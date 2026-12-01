@@ -153,6 +153,7 @@ CLASSES       :: 16
 ITEM_BATCH    :: 1 // the copies of a batch: base is the slot of its first instance
 ITEM_POSED    :: 2 // it draws the level its pose is of
 ITEM_SHADOW   :: 4 // it casts shadows
+ITEM_MASKED   :: 8 // its material cuts its triangles by a mask
 // The word of a copy that holds its instance, and the words of its morph and level.
 COPY_MIRRORED     :: u32(1) << 31 // its transform turns its triangles around
 COPY_INSTANCE     :: u32(0x7fffffff)

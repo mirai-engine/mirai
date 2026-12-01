@@ -33,7 +33,7 @@ void take_copy(Cull_Item item, uint k) {
     float radius = length(p.high - p.low) * 0.5;
     Detail detail = view_detail();
     float last = float(c.level_count - 1u);
-    float level = detail_level(c, detail, center, radius, transform_scale(p.inst.world));
+    float level = detail_level(c, detail, center, radius, transform_scale(p.inst.world), (item.flags & ITEM_MASKED) != 0u);
     bool posed = (item.flags & ITEM_POSED) != 0u;
     if ((item.flags & ITEM_BATCH) != 0u) {
         // A copy of a batch goes through its levels to nothing as it nears the distance it is gone at.

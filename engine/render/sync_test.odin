@@ -12,6 +12,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:host"
 import gpu "mirai:render"
+import "mirai:render/abi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -36,7 +37,7 @@ the_sync_gives_the_renderer_only_what_changed :: proc(t:^testing.T) {
     s:=&f.renderer.scene
     testing.expect(t,f.sync.synced && len(s.instances)==len(cubes) && len(s.lights)==len(lights))
     testing.expect_value(t,sync_frame(f),0)
-    testing.expect(t,!s.lights_changed && s.changes.count==0 && !s.changes.all,"a frame where nothing changed gives nothing")
+    testing.expect(t,!s.lights_changed,"a frame where nothing changed gives nothing")
 
     moved:=[10]int{3,17,18,40,41,42,99,150,151,199}
     for at in moved {
@@ -55,10 +56,10 @@ the_sync_gives_the_renderer_only_what_changed :: proc(t:^testing.T) {
     for _,i in cubes {testing.expect_value(t,s.instances[i].meta.x&gpu.INSTANCE_UNSHADOWED!=0,i==7)}
     testing.expect_value(t,sync_frame(f),0)
 
-    // A light moved alone: the renderer changes the light around it and where it was, and no instance.
+    // A light moved alone: no instance.
     core.edit(&f.world.worlds,lights[5]).transform.position.z=1
     testing.expect_value(t,sync_frame(f),0)
-    testing.expect(t,s.lights_changed && s.changes.count==2,"the light that moved goes to the renderer alone")
+    testing.expect(t,s.lights_changed,"the light that moved goes to the renderer alone")
     for light,i in s.lights {testing.expect_value(t,light.position_range.z,f32(f.sync.light_owners[i].entity==lights[5]?1:0))}
     // One that goes gives its place to the last, and one hidden with what it hangs from is no light.
     core.add(&f.world.hidden,lights[0],Hidden{})
@@ -82,7 +83,9 @@ given :: proc(t:^testing.T,s:^gpu.Scene_State) -> (by_object:map[u64]gpu.Gpu_Ins
         testing.expectf(t,object not_in by_object,"object %x is drawn twice",object)
         held:=instance
         if at:=held.material_values;at!=0 {
-            block:=s.indices[at-1:][:gpu.INSTANCE_VALUES_HEADER+int(s.indices[at-1])*gpu.INSTANCE_ROW_WORDS]
+            head:=s.values.rows[at-1]
+            rows,slots:=head&(1<<abi.INSTANCE_SLOTS_SHIFT-1),head>>abi.INSTANCE_SLOTS_SHIFT
+            block:=s.values.rows[at-1:][:gpu.INSTANCE_VALUES_HEADER+int(slots)+int(rows)*gpu.INSTANCE_ROW_WORDS]
             held.material_values=u32(base.hash64(mem.slice_to_bytes(block)))|1
         }
         by_object[object]=held
@@ -97,9 +100,6 @@ same :: proc(t:^testing.T,a,b:map[u64]gpu.Gpu_Instance,what:string) {
     for object,instance in a {
         one,other:=instance,b[object]
         if !testing.expectf(t,object in b,"%s: object %x is missing",what,object) {continue}
-        // The cut its rays trace it with is chosen from the eye, in the frame.
-        one.meta.x&=gpu.INSTANCE_MESH_MASK
-        other.meta.x&=gpu.INSTANCE_MESH_MASK
         one.prev_world,other.prev_world={},{}
         testing.expectf(t,one==other,"%s: object %x is drawn as %v, not %v",what,object,one,other)
     }
@@ -318,7 +318,7 @@ a_sync_without_memory_leaves_an_empty_scene_until_a_frame_makes_it :: proc(t:^te
 // as they were.
 @(test)
 an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     root:=base.test_folder(t,"arrivals")
     if root=="" {return}
@@ -363,9 +363,8 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
 }
 
 // A Viewmodel under the body of a local player marks its meshes as the
-// viewmodel of that player's slot, which no ray meets, and gives the
-// renderer its field of view; the body stays in the rays. Without the body,
-// or without the Viewmodel, they are ordinary meshes.
+// viewmodel of that player's slot, and gives the renderer its field of view.
+// Without the body, or without the Viewmodel, they are ordinary meshes.
 @(test)
 a_viewmodel_under_a_local_body_marks_its_meshes :: proc(t:^testing.T) {
     f:=new(Sync_Fixture);defer free(f)
@@ -378,17 +377,15 @@ a_viewmodel_under_a_local_body_marks_its_meshes :: proc(t:^testing.T) {
     s:=&f.renderer.scene
     flags :: proc(f:^Sync_Fixture,e:core.Entity) -> u32 {return f.renderer.scene.instances[instance_of(&f.sync,e)].meta.w}
     word :: proc(f:^Sync_Fixture,e:core.Entity) -> u32 {return f.renderer.scene.instances[instance_of(&f.sync,e)].meta.x}
-    mask :: proc(f:^Sync_Fixture,e:core.Entity) -> u32 {return f.renderer.scene.hw_instances[instance_of(&f.sync,e)].mask_flags&255}
     sync_frame(f)
-    for e in ([]core.Entity{body,rifle,hand}) {testing.expect(t,flags(f,e)&gpu.INSTANCE_FLAG_OWNED==0 && word(f,e)&gpu.INSTANCE_VIEWMODEL==0 && mask(f,e)!=0,"without a local body nothing is marked")}
+    for e in ([]core.Entity{body,rifle,hand}) {testing.expect(t,flags(f,e)&gpu.INSTANCE_FLAG_OWNED==0 && word(f,e)&gpu.INSTANCE_VIEWMODEL==0,"without a local body nothing is marked")}
     testing.expect_value(t,s.viewmodels,[gpu.OWNER_SLOTS]f32{})
 
     bodies:=View_Bodies{bodies={1=body}}
     sync_frame(f,bodies=&bodies)
-    testing.expect(t,word(f,body)&gpu.INSTANCE_VIEWMODEL==0 && flags(f,body)&gpu.INSTANCE_FLAG_OWNED!=0 && mask(f,body)!=0,"the body is in the rays")
+    testing.expect(t,word(f,body)&gpu.INSTANCE_VIEWMODEL==0 && flags(f,body)&gpu.INSTANCE_FLAG_OWNED!=0)
     for e in ([]core.Entity{rifle,hand}) {
         testing.expect(t,word(f,e)&gpu.INSTANCE_VIEWMODEL!=0 && flags(f,e)>>gpu.INSTANCE_OWNER_SHIFT&3==1,"the viewmodel and what hangs from it are of slot 1")
-        testing.expect_value(t,mask(f,e),u32(0))
     }
     testing.expect_value(t,s.viewmodels,[gpu.OWNER_SLOTS]f32{0,1,0,0})
     core.edit(&f.world.viewmodels,rifle).fov=0.5
@@ -397,7 +394,7 @@ a_viewmodel_under_a_local_body_marks_its_meshes :: proc(t:^testing.T) {
     core.remove(&f.world.viewmodels,rifle)
     sync_frame(f,bodies=&bodies)
     testing.expect_value(t,s.viewmodels,[gpu.OWNER_SLOTS]f32{})
-    testing.expect(t,word(f,rifle)&gpu.INSTANCE_VIEWMODEL==0 && mask(f,rifle)!=0,"without its Viewmodel it is of the body")
+    testing.expect(t,word(f,rifle)&gpu.INSTANCE_VIEWMODEL==0,"without its Viewmodel it is of the body")
 }
 
 // The place of the world a viewmodel's point shows at: on the axis of the

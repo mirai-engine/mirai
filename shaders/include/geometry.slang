@@ -54,6 +54,10 @@ float2 level_uv1(Chain c, Level l, uint vertex, float morph, float2 uv) {
     return uv_unpack(c, level_uv1s(c, l) + vertex * chain_uv1_words(c), c.uv1, morph);
 }
 
+float4 chain_color(Chain c, Level l, uint vertex) {
+    return (c.flags & CHAIN_FLAG_COLORS) != 0u ? unpack_rgba8(vertex_words[level_colors(c, l) + vertex]) : float4(1.0);
+}
+
 // A vertex as shading reads it, in the space of its mesh.
 struct Mesh_Point {
     float3 position;
@@ -93,7 +97,7 @@ Mesh_Point level_point(Chain c, Level l, uint vertex, float morph, uint posed) {
     }
     p.uv = level_uv(c, l, vertex, morph);
     p.uv1 = level_uv1(c, l, vertex, morph, p.uv);
-    p.color = (c.flags & CHAIN_FLAG_COLORS) != 0u ? unpack_rgba8(vertex_words[level_colors(c, l) + vertex]) : float4(1.0);
+    p.color = chain_color(c, l, vertex);
     p.surface = uint2(0u);
     if ((c.flags & CHAIN_FLAG_SURFACE) != 0u) {
         uint at = level_surfaces(c, l) + vertex * SURFACE_WORDS;

@@ -15,7 +15,7 @@ import mm "mirai:std/math"
 @(test)
 values_of_an_entity_show_from_its_instance_without_a_row_of_their_own :: proc(t:^testing.T) {
     settings:=gpu.DEFAULT_SETTINGS
-    settings.gi_enabled,settings.taa=false,false
+    settings.taa=false
     app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={160,120}},threads=1,render_settings=settings})
     if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
     defer host.app_destroy(app)

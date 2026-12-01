@@ -158,8 +158,7 @@ a_far_mesh_made_ahead_is_published_and_released :: proc(t:^testing.T) {
     assets_render_geometry_init(&made)
     defer assets_render_geometry_destroy(&made)
     normals:=[4]geom.Vec3{{0,1,0},{0,1,0},{0,1,0},{0,1,0}}
-    testing.expect(t,assets_render_geometry_make({positions=positions[:],normals=normals[:],indices=indices[:]},nil,0,&made,assets_limits(&assets)))
-    testing.expect(t,assets_render_geometry_rays(&made,assets_limits(&assets)))
+    testing.expect(t,assets_render_geometry_make({positions=positions[:],normals=normals[:],indices=indices[:]},nil,0,&made))
     id,published:=assets_mesh_publish(&assets,&made)
     if !testing.expect(t,published && assets_mesh_generated(&assets,id)) {return}
     entry:=assets_mesh(&assets,id)

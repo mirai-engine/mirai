@@ -21,10 +21,10 @@ Skin_World :: struct {
 
 @(test)
 preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_poses :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     renderer:gpu.Renderer
-    settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled=false
+    settings:=gpu.DEFAULT_SETTINGS
     if !testing.expect(t,gpu.renderer_init(&renderer,{device=device,width=64,height=64,settings=settings}),renderer.error) {return}
     defer gpu.renderer_destroy(&renderer)
     p:Animation

@@ -108,7 +108,8 @@ items_make :: proc(r: ^Renderer, source: Item_Source) -> (made: Pool_Range) {
 			draw := mesh_draws(r, source.mesh, u32(chain), run.slot, draw_class(&shown, source.turned, m.skin != nil, faded))
 			s.items.rows[at] = {
 				base = source.base, count = source.count if draw != GPU_NONE else 0, chain = m.chain_first + u32(chain),
-				draw = draw, material = row, flags = source.flags | (abi.ITEM_POSED if m.skin != nil else 0),
+				draw = draw, material = row,
+				flags = source.flags | (abi.ITEM_POSED if m.skin != nil else 0) | (abi.ITEM_MASKED if shown.alpha_mode == u32(asset.Alpha_Mode.Mask) else 0),
 			}
 			at += 1
 		}

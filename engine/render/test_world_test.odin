@@ -109,7 +109,7 @@ sync_frame :: proc(f:^Sync_Fixture,id:core.World_Id={},posed:^Posed_Meshes=nil,b
     core.hierarchy_settle(&f.world.hierarchy,core.read(&f.world.parents),&f.world.entities)
     s:=&f.renderer.scene
     for &word in s.touched {word=0}
-    s.touched_count,s.lights_changed,s.changes=0,false,{}
+    s.touched_count,s.lights_changed=0,false
     world_sync(&f.world,&f.sync,&f.app,id,core.ref(&f.world.hierarchy),posed,problems,bodies)
     clear(&f.app.extras.instances)
     return s.touched_count

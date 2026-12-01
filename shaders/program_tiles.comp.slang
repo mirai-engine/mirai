@@ -22,7 +22,8 @@ struct Params_Block { uint2 tiles; uint programs; uint phase; uint detailed; uin
 [[vk::binding(SLOT_PASS3, 0)]] StructuredBuffer<float> program_details : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float> depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
-groupshared uint shown[MIRAI_GROUP_X * MIRAI_GROUP_Y]; // the program of each pixel plus one
+#define PROGRAM_WORDS (PROGRAM_CAPACITY / 32u)
+groupshared uint shown[PROGRAM_WORDS]; // a bit for each program the tile shows
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -52,31 +53,30 @@ void main(uint3 group : SV_GroupID, uint3 thread : SV_DispatchThreadID, uint loc
         }
         return;
     }
-    uint program = 0u;
+    uint words = (params.programs + 31u) / 32u;
+    if (local < words) shown[local] = 0u;
+    GroupMemoryBarrierWithGroupSync();
     if (all(thread.xy < uint2(frame.resolution))) {
         uint2 id = visibility.Load(int3(int2(thread.xy), 0));
         if (id.x != 0u) {
-            Material m = materials[copies[id.x - 1u].material].shared;
-            float detail = params.detailed != 0u && m.program_id != 0u ? program_details[m.program_id] : 0.0;
+            uint shows = materials[copies[id.x - 1u].material].shared.program_id;
+            float detail = params.detailed != 0u && shows != 0u ? program_details[shows] : 0.0;
             float span = detail > 0.0 ? pixel_span(float2(thread.xy) + 0.5, depth.Load(int3(int2(thread.xy), 0))) : 0.0;
-            program = pixel_program(m, detail, thread.xy, span) + 1u;
+            uint program = pixel_program(shows, detail, thread.xy, span);
+            InterlockedOr(shown[program >> 5u], 1u << (program & 31u));
         }
     }
-    shown[local] = program;
     GroupMemoryBarrierWithGroupSync();
     if (local != 0u) return;
     uint first = (group.y * params.tiles.x + group.x) * PROGRAM_TILE_PROGRAMS;
-    uint found[PROGRAM_TILE_PROGRAMS];
     uint count = 0u;
-    for (uint i = 0u; i < MIRAI_GROUP_X * MIRAI_GROUP_Y; i++) {
-        uint p = shown[i];
-        if (p == 0u || (count > 0u && p == found[count - 1u])) continue;
-        bool known = false;
-        for (uint k = 0u; k < count; k++) known = known || found[k] == p;
-        if (known || count >= PROGRAM_TILE_PROGRAMS) continue;
-        found[count++] = p;
-        InterlockedAdd(program_draws[(p - 1u) * 4u + 1u], 1u);
-        tile_programs[first + count - 1u] = p;
+    for (uint word = 0u; word < words; word++) {
+        for (uint bits = shown[word]; bits != 0u && count < PROGRAM_TILE_PROGRAMS; bits &= bits - 1u) {
+            uint program = word * 32u + firstbitlow(bits);
+            InterlockedAdd(program_draws[program * 4u + 1u], 1u);
+            tile_programs[first + count] = program + 1u;
+            count++;
+        }
     }
     if (count < PROGRAM_TILE_PROGRAMS) tile_programs[first + count] = 0u;
 }

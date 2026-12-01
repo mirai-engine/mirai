@@ -157,7 +157,7 @@ capture_without_ui_draws_the_world_alone_at_the_size_asked_for :: proc(t:^testin
     if !test_world_init(t,&shown) {return}
     defer test_world_destroy(&shown)
     settings:=gpu.DEFAULT_SETTINGS
-    settings.gi_enabled,settings.taa=false,false
+    settings.taa=false
     app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={128,96}},threads=1,render_settings=settings})
     if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
     defer host.app_destroy(app)
@@ -194,7 +194,7 @@ capture_without_ui_draws_the_world_alone_at_the_size_asked_for :: proc(t:^testin
     defer delete(sized,app.allocator)
     if !testing.expect(t,ui_read && read && sized_read,app.renderer.error) {return}
     seen:=api_capture_seen(app)
-    testing.expectf(t,seen.instances_drawn>0 && seen.instances_culled==0,"the camera sees the cube: %v",seen)
+    testing.expectf(t,seen.instances>0 && seen.copies_seen>0 && seen.copies_drawn==seen.copies_seen,"the camera sees the cube: %v",seen)
     testing.expect_value(t,[2]int{ui_width,ui_height},[2]int{128,96})
     testing.expect_value(t,[2]int{width,height},[2]int{128,96})
     testing.expect_value(t,[2]int{sized_width,sized_height},[2]int{64,48})
@@ -212,7 +212,7 @@ capture_without_ui_draws_the_world_alone_at_the_size_asked_for :: proc(t:^testin
     away,_,_,away_read:=api_capture_image(&session,false,{64,48})
     defer delete(away,app.allocator)
     seen=api_capture_seen(app)
-    testing.expectf(t,away_read && seen.instances_drawn==0 && seen.instances_culled>0,"the camera looks away from what is there: %v",seen)
+    testing.expectf(t,away_read && seen.instances>0 && seen.copies_seen==0,"the camera looks away from what is there: %v",seen)
     testing.expect_value(t,api_capture_size({1280,720},0,360),[2]i32{640,360})
     testing.expect_value(t,api_capture_size({1280,720},0,0),[2]i32{1280,720})
     app.scene={0,24,app.drawable.x,app.drawable.y-24}

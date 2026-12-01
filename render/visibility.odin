@@ -193,13 +193,14 @@ resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
 		// The decals of the view, which a nested view does not show.
 		decals := p.decals && !nested
 		textures, drawn := decal_textures(p)
+		filtered := decals && .Filter in drawn
 		slots := DECAL_SLOTS
 		for texture, target in textures {
 			held := decals && target in drawn
-			rhi.cmd_bind_texture(cmd, slots[target], texture if held else r.white_texture if target == .Filter else r.dummy_texture)
+			rhi.cmd_bind_texture(cmd, slots[target], texture if held else r.dummy_texture)
 		}
 		textures_feedback_bind(r, cmd)
-		resolve_programs_draw(r, cmd, .Resolve_Nested if nested else .Resolve, decals, detailed)
+		resolve_programs_draw(r, cmd, .Resolve_Nested if nested else .Resolve, decals, filtered, detailed)
 	}
 	rhi.cmd_end_render_pass(cmd)
 	return true
@@ -213,23 +214,23 @@ resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
 // (textures_feedback_turn). decals: it applies what the decals of the view
 // left (decal_buffer.slang), once its pipelines are made.
 @(private = "file")
-resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals, detailed: bool) {
+resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals, filtered, detailed: bool) {
 	s := &r.scene
 	applied := rhi.Shader_Constants{RESOLVE_FRAG_DECALS} if decals else {}
 	target := pipeline_of(r, id, applied, optional = applied)
 	quiet := pipeline_of(r, id, applied + {RESOLVE_FRAG_QUIET}, optional = applied + {RESOLVE_FRAG_QUIET})
-	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target, quiet: ^rhi.Pipeline, program: u32, detailed: bool) {
+	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target, quiet: ^rhi.Pipeline, program: u32, filtered, detailed: bool) {
 		rhi.cmd_bind_pipeline(cmd, program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program))
-		drawn := [4]u32{program, 1 if detailed else 0, 0, 0}
+		drawn := [4]u32{program, 1 if detailed else 0, 1 if filtered else 0, 0}
 		rhi.cmd_set_constants(cmd, SLOT_DRAW, &drawn, size_of(drawn))
 		rhi.cmd_draw_indirect(cmd, r.program_tiles.draws, u64(program) * size_of(Gpu_Draw), 1, size_of(Gpu_Draw))
 	}
-	draw(r, cmd, target, quiet, 0, detailed)
+	draw(r, cmd, target, quiet, 0, filtered, detailed)
 	if s.programmed_rows == 0 {return}
 	for program in renderer_programs(r) {
 		// A program only blended rows show has no pixel there.
 		if program.domain != .Surface || program.id == 0 || program.id >= r.program_tiles.count || s.program_opaque_rows[program.id] == 0 && !s.program_shown_opaque[program.id] {continue}
-		draw(r, cmd, target, quiet, program.id, detailed)
+		draw(r, cmd, target, quiet, program.id, filtered, detailed)
 	}
 }
 

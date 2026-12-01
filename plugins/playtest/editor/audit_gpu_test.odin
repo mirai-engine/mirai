@@ -14,7 +14,7 @@ import "mirai:std/base"
 // the shaders have, or a Surface material with a PostProcess program, is not.
 @(test)
 a_material_whose_program_the_shaders_lack_is_flagged :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     r:=new(render.Renderer);defer free(r)
     if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}

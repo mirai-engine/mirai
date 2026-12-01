@@ -80,10 +80,10 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
     skeleton_id:=base.Asset_Id{0x518,0x98}
     if !testing.expect_value(t,asset.skeleton_save(skeleton_path,&types,{id=skeleton_id,bones=nodes[:]}),asset.Error.None) {return}
     if !testing.expect_value(t,rig_mesh_save(path,&types,{id=id,skeleton=skeleton_id,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) {return}
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     renderer:=new(gpu.Renderer);defer free(renderer)
-    settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
+    settings:=gpu.DEFAULT_SETTINGS;settings.taa=false
     if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=96,height=64,settings=settings}),renderer.error) {return}
     defer gpu.renderer_destroy(renderer)
     assets:host.Assets
@@ -234,10 +234,10 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
     skeleton_id:=base.Asset_Id{0x51a,0x96}
     if !testing.expect_value(t,asset.skeleton_save(skeleton_path,&types,{id=skeleton_id,bones=nodes[:]}),asset.Error.None) {return}
     if !testing.expect_value(t,rig_mesh_save(path,&types,{id=id,skeleton=skeleton_id,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) {return}
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     renderer:=new(gpu.Renderer);defer free(renderer)
-    settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
+    settings:=gpu.DEFAULT_SETTINGS;settings.taa=false
     if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=96,height=64,settings=settings}),renderer.error) {return}
     defer gpu.renderer_destroy(renderer)
     assets:host.Assets
@@ -348,10 +348,10 @@ the_automatic_period_leaves_the_simulation_as_it_is :: proc(t:^testing.T) {
     if !testing.expect_value(t,asset.skeleton_save(fmt.tprintf("%s/rig.skeleton",directory),&types,{id=skeleton,bones=bones[:]}),asset.Error.None) ||
        !testing.expect_value(t,rig_mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,{id=mesh,skeleton=skeleton,joints=joints[:]},vertices[:],{0,1,2},influences[:]),asset.Error.None) ||
        !testing.expect_value(t,asset.animation_save(fmt.tprintf("%s/rig.anim",directory),&types,{id=clips,clips={{name="lift",tracks={{target="upper/lower",property=.Rotation,keys=turn[:]}}}}}),asset.Error.None) {return}
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     renderer:=new(gpu.Renderer);defer free(renderer)
-    settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
+    settings:=gpu.DEFAULT_SETTINGS;settings.taa=false
     if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=96,height=64,settings=settings}),renderer.error) {return}
     defer gpu.renderer_destroy(renderer)
     assets:host.Assets
@@ -430,10 +430,10 @@ multi_mesh_rig_parts_share_one_budget_decision :: proc(t:^testing.T) {
     if !testing.expect_value(t,asset.skeleton_save(fmt.tprintf("%s/rig.skeleton",directory),&types,{id=skeleton,bones=bones[:]}),asset.Error.None) ||
        !testing.expect_value(t,rig_mesh_save(fmt.tprintf("%s/body.mesh",directory),&types,{id=body_id,skeleton=skeleton,joints=joints[:]},body_verts[:],{0,1,2},influences[:]),asset.Error.None) ||
        !testing.expect_value(t,rig_mesh_save(fmt.tprintf("%s/eye.mesh",directory),&types,{id=eye_id,skeleton=skeleton,joints=joints[:]},eye_verts[:],{0,1,2},influences[:]),asset.Error.None) {return}
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     renderer:=new(gpu.Renderer);defer free(renderer)
-    settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled,settings.taa=false,false
+    settings:=gpu.DEFAULT_SETTINGS;settings.taa=false
     if !testing.expect(t,gpu.renderer_init(renderer,{device=device,width=96,height=64,settings=settings}),renderer.error) {return}
     defer gpu.renderer_destroy(renderer)
     assets:host.Assets

@@ -64,17 +64,15 @@ a_load_with_the_whole_frame_takes_more_than_a_shared_part :: proc(t:^testing.T) 
     testing.expect_value(t,a.loads.whole,0)
 }
 
-// A mesh larger than the bytes of a frame, read and checked on another
-// thread and given to the assets on this one, loads as asking for it would;
-// one whose file changed after it was read is left to whoever asks for it.
-// Taken over frames it costs its frame nothing: the renderer sends its
-// geometry with the frames that follow.
+// A mesh read and checked on another thread and given to the assets on this
+// one loads as asking for it would; one whose file changed after it was read is
+// left to whoever asks for it.
 @(test)
 a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     root:=base.test_folder(t,"prepared")
     if root=="" {return}
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
+    COUNT :: 1<<16
     vertices:=make([]asset.Vertex,COUNT)
     defer delete(vertices)
     indices:=make([]u32,COUNT-COUNT%3)
@@ -105,15 +103,7 @@ a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     thread.destroy(worker)
     defer {for &prepared in work.prepared {assets_prepared_free(&prepared)}}
     big:=&work.prepared[0]
-    testing.expect(t,big.ok && big.cost>LOAD_FRAME_BYTES)
-    testing.expect(t,!assets_prepared_split(big),"read for no renderer, it goes whole")
-    big.renderer=true
-    testing.expect(t,assets_prepared_split(big) && assets_prepared_cost(big)==big.cost)
-    testing.expect_value(t,assets_prepared_cost(big,over_frames=true),0)
-    big.renderer=false
-    small:=&work.prepared[1]
-    small.renderer=true
-    testing.expect(t,!assets_prepared_split(small) && assets_prepared_cost(small,over_frames=true)==small.cost)
+    testing.expect(t,big.ok && big.cost>0 && !assets_prepared_split(big))
     assets_take(&a,big)
     testing.expect(t,assets_loaded(&a,BIG))
     mesh:=assets_mesh(&a,BIG)
@@ -125,21 +115,6 @@ a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     testing.expect(t,assets_refresh(&a,{"small.mesh"}))
     assets_take(&a,&work.prepared[1])
     testing.expect(t,!assets_loaded(&a,SMALL))
-}
-
-// A load waits while the geometry of a mesh it took over frames goes to the
-// GPU, and what it read stays for the renderer to copy from; what the
-// renderer no longer sends, or a renderer that is not there, leaves it.
-@(test)
-a_load_waits_for_the_geometry_of_the_meshes_it_took_over_frames :: proc(t:^testing.T) {
-    app:=App{allocator=context.allocator}
-    defer app_assets_releases_stop(&app)
-    testing.expect(t,!app_assets_uploading(&app))
-    app.asset_releases.uploading=make([dynamic]Assets_Prepared)
-    append(&app.asset_releases.uploading,Assets_Prepared{kind=.Mesh,mesh_upload={mesh=1,serial=1}})
-    testing.expect(t,app_assets_uploading(&app))
-    app_assets_releases_step(&app)
-    testing.expect(t,!app_assets_uploading(&app) && len(app.asset_releases.uploading)==0)
 }
 
 @(private) Building_Model :: struct {mesh:base.Asset_Id}

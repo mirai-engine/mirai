@@ -254,7 +254,7 @@ skin_rig_read :: proc(assets:^host.Assets,allocator:runtime.Allocator,id:base.As
     if error!=.None {return {},error}
     if (len(view.skin)==0 || len(view.joints)==0) && len(view.morphs)==0 {return {},.None}
     if !asset.mesh_check_indices(view) {return {},.Corrupt}
-    vertices:=len(view.vertices)
+    vertices:=int(view.info.vertex_count)
     joints,joint_error:=make([]asset.Rig_Joint,len(view.joints),allocator)
     influences,influence_error:=make([]erender.Skin_Influence,vertices,allocator)
     rig:=Skin_Rig{skeleton=view.info.skeleton,joints=joints,influences=influences}

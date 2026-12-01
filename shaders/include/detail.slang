@@ -1,5 +1,6 @@
 // The level of its chain a copy is drawn at. A level is fine enough where its
-// error spans at most frame.cut.x pixels; from there to where that of the next
+// error spans at most frame.cut.x pixels (of cards a mask cuts, the mean of how
+// far they are from those that stand for them); from there to where that of the next
 // one does, its vertices move to their places in the next, so a copy never
 // changes shape of a sudden: the levels are one number, its whole part the
 // level and the rest how far it is on its way to the next. The last level of a
@@ -42,9 +43,13 @@ float transform_scale(float4 m[3]) {
     return sqrt(max(dot(x, x), max(dot(y, y), dot(z, z))));
 }
 
+// What a level is judged by: its error, or what of it shows where a mask cuts it.
+float level_error(Level l, bool masked) { return masked && l.spread > 0.0 ? l.spread : l.error; }
+
 // The level, with its way to the next, of a copy scaled by `scale` whose box
-// is in that sphere of the world. count-1 and past it: it is gone.
-float detail_level(Chain c, Detail d, float3 center, float radius, float scale) {
+// is in that sphere of the world. count-1 and past it: it is gone. masked: its
+// material cuts its triangles by a mask.
+float detail_level(Chain c, Detail d, float3 center, float radius, float scale, bool masked) {
     float width = detail_width(d, center, radius);
     uint last = c.level_count - 1u;
     if (d.error <= 0.0) return 0.0;
@@ -54,7 +59,7 @@ float detail_level(Chain c, Detail d, float3 center, float radius, float scale) 
     uint level = 0u;
     float here = 0.0;
     for (uint k = 1u; k < last; k++) {
-        float pixels = levels[c.first_level + k].error * scale / width;
+        float pixels = level_error(levels[c.first_level + k], masked) * scale / width;
         if (pixels > d.error) {
             return float(level) + saturate((d.error - here) / max(pixels - here, 1e-6));
         }

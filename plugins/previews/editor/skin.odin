@@ -65,7 +65,7 @@ skin_vertex_place :: proc(placed:^editor.Thumbnail_Vertex,skin:^Subject_Skin,ind
     vertex,influence:=skin.geometry.vertices[index],skin.geometry.influences[index]
     m:mm.Mat4
     for weight,i in influence.weights {
-        if weight>0 && int(influence.joints[i])<len(skin.palette) {m+=skin.palette[influence.joints[i]]*(f32(weight)/255)}
+        if weight>0 && int(influence.joints[i])<len(skin.palette) {m+=skin.palette[influence.joints[i]]*mm.Mat4(f32(weight)/255)}
     }
     turn:=mm.Mat3(m)
     tangent,sign:=mm.tangent_unpack(vertex.tangent)

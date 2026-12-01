@@ -69,7 +69,7 @@ Shape_Build :: struct {
     key:u64,
     collider:physics.Collider,
     collides:bool,  // the child collides: the shape has no Collider of its own kind
-    limits:host.Assets_Limits,
+    drawn:bool,     // a renderer takes its mesh
     error:Shape_Error,
     geometry:Shape_Geometry,
     render:host.Mesh_Render_Geometry,
@@ -212,7 +212,6 @@ shapes_update :: proc(
     if len(cache.dirty)==0 {return}
 
     used:=0
-    limits:=host.assets_limits(assets)
     for e in cache.dirty {
         entry:=core.entity_map_get(&cache.entries,e)
         if entry==nil {continue}
@@ -312,7 +311,7 @@ shapes_update :: proc(
         }
         b:=&cache.builds[used]
         clear(&b.brushes)
-        b.entity,b.body,b.spline,b.bent,b.material,b.cut_first,b.key,b.limits=e,body,entry.spline,entry.bend,material,cut_first,key,limits
+        b.entity,b.body,b.spline,b.bent,b.material,b.cut_first,b.key,b.drawn=e,body,entry.spline,entry.bend,material,cut_first,key,assets.renderer!=nil
         // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         b.collider=collider
         b.collides=collides
@@ -527,8 +526,8 @@ build_range :: proc(builds:^[]Shape_Build,first,last,worker:int) {
         case b.bent:   b.error=bend_build(&b.bend,&b.geometry.mesh)
         case:          b.error=shape_geometry_build(&b.shape,b.brushes[:],b.body,&b.geometry)
         }
-        if b.error==.None && b.limits.renderer {
-            b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,1,&b.render,b.limits)
+        if b.error==.None && b.drawn {
+            b.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&b.geometry.mesh),nil,1,&b.render)
         }
     }
 }

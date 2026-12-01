@@ -13,7 +13,7 @@ import "mirai:std/geom"
 import "mirai:std/spatial"
 
 // The vertices of the mesh an entity shows as the renderer numbers them, by
-// index in the mesh (those of its clusters, every level of detail), with the
+// number (asset.Mesh_Level.first_vertex), of every level of detail, with the
 // colors the entity shows now.
 Canvas :: struct {
     allocator:runtime.Allocator,
@@ -104,19 +104,25 @@ canvas_bytes :: proc(c:^Canvas,a:^host.Assets,id:base.Asset_Id,allocator:runtime
 
 @(private)
 canvas_take :: proc(c:^Canvas,g:asset.Mesh_Geometry) -> bool {
-    count:=len(g.vertices)
+    count:=int(g.vertex_count)
     if count==0 {return false}
     c.positions=make([][3]f32,count,c.allocator)
     c.colors=make([]u32,count,c.allocator)
-    for cluster in g.clusters {
-        for local in 0..<asset.cluster_vertex_count(cluster) {
-            at:=int(cluster.vertex_first+local)
-            if at>=count {
+    vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
+    indices:=make([dynamic]u32,context.temp_allocator)
+    for chain,at in g.chains {
+        for level in 0..<int(chain.level_count) {
+            l:=g.levels[int(chain.first_level)+level]
+            if l.vertex_count==0 {continue}
+            clear(&vertices);clear(&indices)
+            if !asset.mesh_level_decode(g,at,level,&vertices,&indices) || int(l.first_vertex)+len(vertices)>count {
                 canvas_destroy(c)
                 return false
             }
-            c.positions[at]=asset.cluster_position(g,cluster,local)
-            c.colors[at]=len(g.colors)>0?g.colors[at]:0xffffffff
+            for vertex,k in vertices {
+                c.positions[int(l.first_vertex)+k]=vertex.position
+                c.colors[int(l.first_vertex)+k]=vertex.color if .Has_Colors in g.flags else 0xffffffff
+            }
         }
     }
     return true

@@ -13,7 +13,7 @@ import "mirai:store"
 
 @(test)
 loaded_textures_take_the_limits_the_renderer_changes_to :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     r:=new(render.Renderer);defer free(r)
     if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}
@@ -78,7 +78,7 @@ loaded_textures_take_the_limits_the_renderer_changes_to :: proc(t:^testing.T) {
 // Its handle stays, and the materials that name it with it.
 @(test)
 a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     r:=new(render.Renderer)
     defer free(r)
@@ -214,7 +214,7 @@ a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
 // texture has them all, with the same handle.
 @(test)
 a_texture_a_load_takes_over_frames_shows_its_small_levels_until_the_rest_went :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     r:=new(render.Renderer)
     defer free(r)
@@ -265,137 +265,11 @@ a_texture_a_load_takes_over_frames_shows_its_small_levels_until_the_rest_went ::
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }
 
-// The words of the vertex block (its first vertex_words) and of the index
-// block of a mesh the GPU holds are those of the pools of the CPU.
-@(private="file")
-pools_hold :: proc(device:^rhi.Device,r:^render.Renderer,m:render.Mesh_Record,vertex_words:u32) -> bool {
-    s:=&r.scene
-    if !rhi.device_wait_idle(device) {return false}
-    vertices:=make([]u8,int(vertex_words)*4,context.temp_allocator)
-    indices:=make([]u8,int(m.index_span)*4,context.temp_allocator)
-    if !rhi.buffer_read(device,s.vertex_buffer,u64(m.vertex_word)*4,vertices) || !rhi.buffer_read(device,s.index_buffer,u64(m.index_word)*4,indices) {return false}
-    return mem.compare(vertices,mem.slice_to_bytes(s.vertices[m.vertex_word:][:vertex_words]))==0 && mem.compare(indices,mem.slice_to_bytes(s.indices[m.index_word:][:m.index_span]))==0
-}
-
-// A load that takes a mesh larger than the bytes of a frame over frames gives
-// the pools its geometry with the frames that follow: its instance is not
-// drawn until all of it went, and then it is, with the pools of the GPU
-// holding what those of the CPU hold. A skinned copy of it with a morph
-// target, larger than what a frame uploads, goes the same way with its
-// influences and targets: while it goes, the entity it replaces the mesh of
-// is not drawn at all, outlined or met by rays, and then it shows posed.
-@(test)
-a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_went :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
-    if device==nil {return}
-    r:=new(render.Renderer)
-    defer free(r)
-    if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}
-    defer render.renderer_destroy(r)
-
-    root:=base.test_folder(t,"host-mesh-over-frames")
-    if root=="" {return}
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    COUNT :: LOAD_FRAME_BYTES/size_of(asset.Cluster_Vertex)+1024
-    vertices:=make([]asset.Vertex,COUNT)
-    defer delete(vertices)
-    indices:=make([]u32,COUNT-COUNT%3)
-    defer delete(indices)
-    // Small triangles in rows, three vertices each.
-    for &v,i in vertices {
-        corner:=i%3
-        x:=f32(i/3%1000)*0.01+(0.008 if corner==1 else 0)
-        y:=f32(i/3/1000)*0.01+(0.008 if corner==2 else 0)
-        v={position={x,y,0},normal=mm.normal_pack({0,0,1})}
-    }
-    for &index,i in indices {index=u32(i)}
-    id:=base.Asset_Id{12,12}
-    testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/sheet.mesh",root),&types,id,vertices,indices),asset.Error.None)
-    a:Assets
-    if !testing.expect(t,assets_init(&a,{root=root,capacity=8,renderer=r})) {return}
-    defer assets_destroy(&a)
-    prepared:Assets_Prepared
-    found:bool
-    prepared.source,found=assets_source(&a,id,context.allocator)
-    if !testing.expect(t,found) {return}
-    assets_prepare(&prepared,assets_limits(&a),&types)
-    defer assets_prepared_free(&prepared)
-    if !testing.expect(t,assets_prepared_split(&prepared)) {return}
-    if !testing.expect_value(t,assets_take(&a,&prepared,over_frames=true),Assets_Take.Uploading) {return}
-    mesh:=assets_mesh(&a,id)
-    if !testing.expect(t,mesh!=nil && !mesh.failed) {return}
-    handle:=mesh.handle
-    testing.expect(t,render.mesh_uploading(r,handle) && render.mesh_upload_pending(r,prepared.mesh_upload))
-
-    camera:=render.Camera{position={5,5,8},forward={0,0,-1},up={0,1,0},fov_y=60,near=0.05,exposure=render.UNIT_EXPOSURE}
-    // The statistics of a frame come back MAX_FRAMES_IN_FLIGHT frames after it.
-    settle :: proc(t:^testing.T,r:^render.Renderer,camera:render.Camera) {
-        for _ in 0..=rhi.MAX_FRAMES_IN_FLIGHT {testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)}
-    }
-    instances:=[1]render.Instance_Desc{{object_id=1,mesh=handle,transform=1}}
-    render.scene_set_environment(r,{},{})
-    render.scene_update(r,0,instances[:],true)
-    drawn :: proc(r:^render.Renderer) -> bool {return r.scene.instances[0].meta.w&render.INSTANCE_FLAG_HIDDEN==0}
-    frames:=0
-    for ;frames<64 && render.mesh_upload_pending(r,prepared.mesh_upload);frames+=1 {
-        testing.expect(t,!drawn(r),"not drawn before all of it went")
-        testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
-    }
-    testing.expectf(t,frames>1 && !render.mesh_upload_pending(r,prepared.mesh_upload),"over frames, and it went (%d frames)",frames)
-    testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
-    testing.expect(t,drawn(r),"drawn at once once it went")
-    settle(t,r,camera)
-    testing.expect(t,r.stats.visible_instances>0,"the sheet is in view")
-    record:=r.scene.meshes[handle]
-    testing.expect(t,pools_hold(device,r,record,record.vertex_span),"the GPU holds its geometry")
-
-    influences:=make([]render.Skin_Influence,record.vertex_count)
-    defer delete(influences)
-    ranges:=make([]render.Morph_Range,record.vertex_count)
-    defer delete(ranges)
-    deltas:=make([dynamic]render.Morph_Delta)
-    defer delete(deltas)
-    for &influence,i in influences {
-        influence.joints[1]=1
-        influence.weights[0]=255 if i%2==0 else 128
-        influence.weights[1]=255-influence.weights[0]
-        ranges[i].first=u32(len(deltas))
-        if i%7==0 {
-            append(&deltas,render.Morph_Delta{position={0,0,100},target=0})
-            ranges[i].count=1
-        }
-    }
-    pose,made:=render.skin_create(r,handle,influences,2,{ranges=ranges,deltas=deltas[:],count=1,step=0.001})
-    if !testing.expect(t,made,r.error) {return}
-    testing.expect(t,render.mesh_uploading(r,pose),"more than a frame uploads goes over frames")
-    // As engine/render shows a copy that replaces the mesh of an entity: that mesh hidden, the copy outlined.
-    entity:=[2]render.Instance_Desc{{object_id=1,mesh=handle,transform=1,hidden=true},{object_id=1,copy_owner=1,mesh=pose,transform=1,highlight=1}}
-    render.scene_set_environment(r,{},{})
-    render.scene_update(r,0,entity[:],true)
-    copied :: proc(r:^render.Renderer) -> bool {return r.scene.instances[1].meta.w&render.INSTANCE_FLAG_HIDDEN==0}
-    lifted:=mm.Mat4(1)
-    lifted[1,3]=0.5
-    testing.expect(t,render.skin_update(r,pose,{1,lifted},false,{0.5}))
-    for frames=0;frames<128 && render.mesh_uploading(r,pose);frames+=1 {
-        testing.expect(t,!copied(r) && !render.highlight_drawn(r.scene.instances[1].meta.w) && r.scene.hw_instances[1].mask_flags==0,"its copy is not drawn, outlined or met by rays before all of it went")
-        testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
-        if frames>=rhi.MAX_FRAMES_IN_FLIGHT {testing.expect_value(t,r.stats.visible_instances,u32(0))}
-    }
-    testing.expectf(t,frames>rhi.MAX_FRAMES_IN_FLIGHT && !render.mesh_uploading(r,pose),"over frames, and it went (%d frames)",frames)
-    testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
-    testing.expect(t,copied(r) && render.highlight_drawn(r.scene.instances[1].meta.w),"its copy is drawn once it went, outlined")
-    settle(t,r,camera)
-    testing.expect(t,r.stats.visible_instances>0,"and the frame shows it")
-    posed:=r.scene.meshes[pose]
-    testing.expect(t,pools_hold(device,r,posed,posed.posed_word-posed.vertex_word),"the GPU holds the blocks of the copy, before what skinning writes")
-    testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
-}
-
 // A cube in BC6H loads whole with its six faces, out of the table of 2D
 // textures; a material that names it gets nothing, and an Unsupported error.
 @(test)
 a_cube_loads_whole_and_a_material_does_not_sample_it :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     r:=new(render.Renderer);defer free(r)
     if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}
@@ -436,7 +310,7 @@ a_cube_loads_whole_and_a_material_does_not_sample_it :: proc(t:^testing.T) {
 // directly while it arrives, an asset loads whole in the call.
 @(test)
 textures_materials_name_and_meshes_drawn_arrive_from_jobs :: proc(t:^testing.T) {
-    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    device:=shared_device.take_or_skip(t)
     if device==nil {return}
     r:=new(render.Renderer);defer free(r)
     if !render.renderer_init(r,{device=device,width=64,height=64}) {testing.expect(t,false,r.error);return}

@@ -18,10 +18,11 @@
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> decal_filter : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 
 // smooth: the normal of the surface without its normal map, facing the viewer.
-void decal_apply(inout Fragment f, int2 pixel, float3 smooth) {
+// filtered: the view has the filter target.
+void decal_apply(inout Fragment f, int2 pixel, float3 smooth, bool filtered) {
     int3 p = int3(pixel, 0);
     float4 color = decal_color.Load(p), normal = decal_normal.Load(p), surface = decal_surface.Load(p), emission = decal_emission.Load(p);
-    float3 kept = decal_filter.Load(p).rgb;
+    float3 kept = filtered ? decal_filter.Load(p).rgb : float3(1.0);
     f.values.base_color = f.values.base_color * (1.0 - color.a) * kept + color.rgb;
     if (surface.a > 0.0) {
         f.material_roughness = clamp(f.material_roughness * (1.0 - surface.a) + surface.r, MIN_ROUGHNESS, 1.0);

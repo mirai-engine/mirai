@@ -46,7 +46,7 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
     }
     renderer:gpu.Renderer
     settings:=gpu.DEFAULT_SETTINGS
-    settings.taa,settings.gi_enabled=false,false
+    settings.taa=false
     if !testing.expect(t,gpu.renderer_init(&renderer,{device=device,width=64,height=48,settings=settings,shaders=&loaded}),renderer.error) {return}
     defer gpu.renderer_destroy(&renderer)
     assets:host.Assets

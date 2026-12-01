@@ -37,7 +37,7 @@ capture_paths_take_git_bash_drives_and_are_relative_to_the_project :: proc(t:^te
 @(test)
 a_capture_given_a_path_answers_where_it_is_and_no_image :: proc(t:^testing.T) {
     file:="C:/shots/a.png"
-    seen:=Api_Capture_Seen{textures_pending=2,instances_culled=5}
+    seen:=Api_Capture_Seen{textures_pending=2,copies_seen=5}
     for shown in ([2]bool{false,true}) {
         method:=api.Method{result_id=Api_Capture_Result}
         result:Api_Capture_Result

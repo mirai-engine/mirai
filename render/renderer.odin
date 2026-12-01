@@ -463,7 +463,6 @@ Renderer :: struct {
 	material_sampler: rhi.Sampler,
 	dummy_buffer:    rhi.Buffer,
 	dummy_texture:   rhi.Texture,
-	white_texture:   rhi.Texture,
 	dummy_uint:      rhi.Texture, // in place of the extra target (RGBA32 uint) while there is none
 	dummy_visibility: rhi.Texture, // in place of the visibility target (RG32 uint) while there is none
 	dummy_views:     rhi.Texture, // R8 uint, in place of the views target of a view that has none
@@ -596,7 +595,6 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.dummy_buffer = rhi.buffer_create(device, {size = 256, usage = {.Storage}, name = "dummy"})
 	r.frame_layout = frame_layout_of(&r.shader_assets)
 	r.dummy_texture = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA16_Float, usage = {.Sampled, .Storage, .Color_Target}, name = "dummy"})
-	r.white_texture = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA8_Unorm, usage = {.Sampled}, name = "white"})
 	r.dummy_uint = rhi.texture_create(device, {width = 1, height = 1, format = .RGBA32_Uint, usage = {.Sampled, .Color_Target}, name = "dummy uint"})
 	r.dummy_visibility = rhi.texture_create(device, {width = 1, height = 1, format = VISIBILITY_FORMAT, usage = {.Sampled, .Color_Target}, name = "dummy visibility"})
 	r.dummy_views = rhi.texture_create(device, {width = 1, height = 1, format = .R8_Uint, usage = {.Sampled, .Color_Target}, name = "dummy views"})
@@ -611,10 +609,10 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	for &b in r.debug_buffers {b = rhi.buffer_create(device, {size = u64(r.debug_capacity * size_of(Debug_Vertex)), usage = {.Storage}, memory = .Upload, name = "debug lines"})}
 	made := feedback
 	for b in ([]rhi.Buffer{r.ui_shape_buffers[0], r.ui_shape_buffers[1], r.ui_buffers[0], r.ui_buffers[1], r.debug_buffers[0], r.debug_buffers[1], r.dummy_buffer}) {made &&= b != 0}
-	for t in ([]rhi.Texture{r.dummy_texture, r.white_texture, r.dummy_uint, r.dummy_visibility, r.dummy_views, r.dummy_volume}) {made &&= t != 0}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_uint, r.dummy_visibility, r.dummy_views, r.dummy_volume}) {made &&= t != 0}
 	made &&= r.linear_sampler != 0 && r.point_sampler != 0 && r.material_sampler != 0
 	white := [4]u8{255, 255, 255, 255}
-	if !made || !rhi.texture_upload(device, r.white_texture, white[:], 4) {
+	if !made {
 		set_error(r, "renderer resources: %s", rhi.device_error(device))
 		return false
 	}
@@ -663,7 +661,7 @@ renderer_destroy :: proc(r: ^Renderer) {
 	for b in r.debug_buffers {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for b in r.font_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	if r.dummy_buffer != 0 {rhi.buffer_destroy(d, r.dummy_buffer)}
-	for t in ([]rhi.Texture{r.dummy_texture, r.white_texture, r.dummy_uint, r.dummy_visibility, r.dummy_views, r.dummy_volume, r.dfg, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
+	for t in ([]rhi.Texture{r.dummy_texture, r.dummy_uint, r.dummy_visibility, r.dummy_views, r.dummy_volume, r.dfg, r.font, r.thumbnails}) {if t != 0 {rhi.texture_destroy(d, t)}}
 	air_destroy(r)
 	if r.linear_sampler != 0 {rhi.sampler_destroy(d, r.linear_sampler)}
 	if r.point_sampler != 0 {rhi.sampler_destroy(d, r.point_sampler)}

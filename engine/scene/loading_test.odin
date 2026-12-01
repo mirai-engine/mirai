@@ -69,10 +69,10 @@ loading_close :: proc(p:^Loading_Project) {
     test_info_destroy(&p.info)
 }
 
-// A mesh of about bytes of clusters, with the material of its slot.
+// A mesh whose blocks hold about bytes, with the material of its slot.
 @(private)
 loading_mesh :: proc(t:^testing.T,p:^Loading_Project,id:base.Asset_Id,bytes:int,material:=base.Asset_Id{}) {
-    count:=max(bytes/(size_of(asset.Cluster_Vertex)+1),3)
+    count:=max(bytes/(size_of(asset.Vertex_Place)+size_of(asset.Vertex_Attributes)+2),3)
     count-=count%3
     vertices:=make([]asset.Vertex,count)
     defer delete(vertices)

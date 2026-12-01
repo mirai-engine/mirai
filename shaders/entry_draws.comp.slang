@@ -48,7 +48,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     if (shown) {
         float3 low, high;
         box_transformed(inst.world, c.bounds_min, c.bounds_max, low, high);
-        level = detail_level(c, view_detail(), (low + high) * 0.5, length(high - low) * 0.5, transform_scale(inst.world));
+        level = detail_level(c, view_detail(), (low + high) * 0.5, length(high - low) * 0.5, transform_scale(inst.world), false);
         if (instance_batched(e.instance)) {
             Instance row = batch_row(batch_of(e.instance));
             float cull = batch_cull(row);

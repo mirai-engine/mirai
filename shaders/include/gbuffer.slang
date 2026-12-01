@@ -52,8 +52,8 @@ uint gbuffer_unorm(float value, uint bits) { return uint(round(saturate(value) *
 // `bits` of `value` at bit `at` of the 128, which may cross from one word into the next.
 void gbuffer_put(inout uint4 v, inout uint at, uint value, uint bits) {
     uint word = at >> 5u, shift = at & 31u;
-    v[word] |= value << shift;
-    if (shift + bits > 32u) v[word + 1u] |= value >> (32u - shift);
+    uint low = value << shift, high = shift + bits > 32u ? value >> (32u - shift) : 0u;
+    v |= uint4(word == 0u ? low : 0u, word == 1u ? low : word == 0u ? high : 0u, word == 2u ? low : word == 1u ? high : 0u, word == 3u ? low : word == 2u ? high : 0u);
     at += bits;
 }
 uint gbuffer_take(uint4 v, inout uint at, uint bits) {

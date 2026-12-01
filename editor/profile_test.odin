@@ -149,16 +149,14 @@ the_passes_of_a_capture_keep_the_commands_they_recorded :: proc(t:^testing.T) {
     }
     // A frame lists every pass as it ran, and what the GPU counted of it.
     c.frames[0].counted=true
-    c.frames[0].counts.small_triangles[.Grass]=7
-    c.frames[0].counts.shadow.small[.Terrain]=3
+    c.frames[0].counts={7,5,3,120}
     frame:=profile_frame_out(&c,0,2,0)
     testing.expect_value(t,frame.commands,rhi.Pass_Commands{indirect_draws=4,indirect_records=12,dispatches=3,pipeline_binds=3})
     if testing.expect_value(t,len(frame.gpu),2) {
         testing.expect_value(t,frame.gpu[0].name,"cull")
         testing.expect_value(t,frame.gpu[1].name,"shadows")
     }
-    testing.expect_value(t,frame.drawn.small_triangles.grass,7)
-    testing.expect_value(t,frame.drawn.shadow.small_triangles.terrain,3)
+    testing.expect_value(t,frame.drawn,Api_Profile_Drawn{copies=7,copies_drawn=5,draws=3,triangles=120})
     // A frame that allocated says so, and the summary counts it.
     c.frames[1].allocations,c.frames[1].allocated_bytes=2,96
     testing.expect_value(t,profile_frame_out(&c,1,2,0).allocations,Api_Allocations{2,96})
@@ -442,22 +440,17 @@ the_answers_of_the_profile_methods_have_the_shape_they_declare :: proc(t:^testin
 @(test)
 profile_cost_answers_the_costliest_first :: proc(t:^testing.T) {
     meshes:=[]gpu.Cost_Row{
-        {},{instances=1,triangles=10,pixels=5},{instances=2,triangles=4,shadow_triangles=30},
-        {instances=1,triangles=2,translucent_fragments=8},
+        {},{copies=1,triangles=10,pixels=5},{copies=2,triangles=34},{copies=1,triangles=2},
     }
-    materials:=[]gpu.Cost_Row{{triangles=10,pixels=5},{},
-        {triangles=1,pixels=9},{triangles=30,pixels=5,translucent_fragments=8}}
-    out:=profile_cost_answer(nil,{},{frame=7,meshes=meshes,materials=materials},2,context.temp_allocator)
-    testing.expect_value(t,out.frame,7)
-    testing.expect(t,out.total.instances==4 && out.total.triangles==16 && out.total.shadow_triangles==30 && out.total.pixels==5)
-    testing.expect_value(t,out.total.translucent_fragments,8)
+    materials:=[]gpu.Cost_Row{{triangles=10,pixels=5},{},{triangles=1,pixels=9},{triangles=30,pixels=5}}
+    out:=profile_cost_answer(nil,{},{meshes=meshes,materials=materials},2,context.temp_allocator)
+    testing.expect(t,out.total.copies==4 && out.total.triangles==46 && out.total.pixels==5)
     if testing.expect_value(t,len(out.meshes),2) {
         testing.expect(t,out.meshes[0].asset=="mesh 2" && out.meshes[1].asset=="mesh 1")
     }
     if testing.expect_value(t,len(out.materials),2) {
-        testing.expect_value(t,out.materials[0].asset,"material row 3")
-        testing.expect_value(t,out.materials[1].asset,"material row 2")
-        testing.expect_value(t,out.materials[0].translucent_fragments,8)
+        testing.expect_value(t,out.materials[0].asset,"material row 2")
+        testing.expect_value(t,out.materials[1].asset,"material row 3")
     }
     all:=profile_cost_answer(nil,{},{meshes=meshes,materials=materials},64,context.temp_allocator)
     testing.expect(t,len(all.meshes)==3 && len(all.materials)==3 && all.materials[2].asset=="the default material")
@@ -519,7 +512,7 @@ profile_cost_names_a_generated_mesh_by_what_it_is_and_whose :: proc(t:^testing.T
     core.add(&f.w.parents,e,core.Parent{entity=f.lid})
     w:=core.world_ref(&f.w,&f.info)
     core.settle(&f.info,&f.w,nil)
-    rows:=[]gpu.Cost_Row{{},{instances=1,triangles=4},{instances=1,triangles=2}}
+    rows:=[]gpu.Cost_Row{{},{copies=1,triangles=4},{copies=1,triangles=2}}
     out:=profile_cost_answer(&f.assets,w,{meshes=rows},8,context.temp_allocator)
     if !testing.expect_value(t,len(out.meshes),2) {return}
     testing.expect_value(t,out.meshes[0].asset,fmt.tprintf("terrain chunk of Crate/Lid (entity handle 0x%016x)",u64(e)))

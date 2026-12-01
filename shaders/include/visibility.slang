@@ -8,14 +8,15 @@
 
 [[vk::binding(SLOT_VISIBILITY, 0)]] Texture2D<uint2> visibility : register(MIRAI_REGISTER(t, SLOT_VISIBILITY), space0);
 
-// The Surface program a pixel of a copy is resolved by; 0: none. A program
+// The Surface program a pixel of a copy is resolved by, from that of its
+// material; 0: none. A program
 // with a detail (render.Program.detail) gives its pixels to the row where a
 // pixel spans more than twice that detail, and between once and twice it in
 // the pattern of the fade, which the TAA blends: what the program adds there is
 // finer than a pixel. span: of a pixel at the nearest of the copy it shows.
-uint pixel_program(Material m, float detail, uint2 pixel, float span) {
-    if (m.program_id == 0u || detail <= 0.0) return m.program_id;
-    return fade_pixel_left(pixel, saturate(span / detail - 1.0)) ? 0u : m.program_id;
+uint pixel_program(uint program, float detail, uint2 pixel, float span) {
+    if (program == 0u || detail <= 0.0) return program;
+    return fade_pixel_left(pixel, saturate(span / detail - 1.0)) ? 0u : program;
 }
 // How wide a pixel is at a depth the raster left.
 float pixel_span(float2 pixel, float depth) {

@@ -97,7 +97,6 @@ scene_values_refused :: proc(r: ^Renderer) -> int {return r.scene.refused.values
 
 // The tables of the scene grow in the allocator of the renderer. False
 // without memory for the lists of a fixed size.
-@(private)
 scene_init :: proc(r: ^Renderer) -> bool {
 	s := &r.scene
 	a := r.allocator
@@ -231,7 +230,6 @@ scene_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	return ""
 }
 
-@(private)
 scene_destroy :: proc(r: ^Renderer) {
 	s := &r.scene
 	d := r.device

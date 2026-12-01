@@ -9,13 +9,17 @@ import "mirai:rhi"
 import "mirai:std/base"
 
 @(test)
-graphics_default_is_medium_on_a_gpu_without_hardware_ray_tracing_or_integrated :: proc(t:^testing.T) {
-    medium:=GRAPHICS_SETTINGS_DEFAULT
+graphics_default_follows_the_kind_and_the_memory_of_the_device :: proc(t:^testing.T) {
+    low,medium:=GRAPHICS_SETTINGS_DEFAULT,GRAPHICS_SETTINGS_DEFAULT
+    graphics_preset_apply(&low,.Low)
     graphics_preset_apply(&medium,.Medium)
-    testing.expect_value(t,graphics_settings_for_device({type=.Discrete,features={ray_query=true}}),GRAPHICS_SETTINGS_DEFAULT)
-    for device in ([]rhi.Device_Info{{type=.Discrete},{type=.Integrated,features={ray_query=true}},{type=.Integrated}}) {
-        testing.expect_value(t,graphics_settings_for_device(device),medium)
+    cases:=[]struct{device:rhi.Device_Info,settings:Graphics_Settings}{
+        {{type=.Discrete,memory=GRAPHICS_HIGH_MEMORY},GRAPHICS_SETTINGS_DEFAULT},
+        {{type=.Discrete,memory=GRAPHICS_HIGH_MEMORY-1},medium},
+        {{type=.Discrete},medium},
+        {{type=.Integrated,memory=2*GRAPHICS_HIGH_MEMORY},low},
     }
+    for c in cases {testing.expect_value(t,graphics_settings_for_device(c.device),c.settings)}
     testing.expect_value(t,medium.frame_limit,GRAPHICS_SETTINGS_DEFAULT.frame_limit)
     // Frame generation takes memory the low presets do not give it.
     presets:=GRAPHICS_PRESETS
@@ -67,9 +71,6 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     g.resolution=720
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.resolution,u32(720))
-    testing.expect(t,s.sun_shadows)
-    g.sun_shadows=false
-    testing.expect(t,!graphics_render_settings(settings,g,{type=.Discrete}).sun_shadows)
 }
 
 // What the surface reports of the views of the window: the size the scene is
@@ -137,39 +138,6 @@ graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testin
     testing.expect_value(t,graphics_views(GRAPHICS_SETTINGS_DEFAULT,nil),Graphics_Views{})
 }
 
-// The wind moves foliage as far from the eye as the detail reaches, and
-// nowhere with it off, whatever the detail; no preset turns it.
-@(test)
-the_wind_reaches_as_far_as_the_detail_and_nowhere_off :: proc(t:^testing.T) {
-    cases:=[]struct{detail:Detail,wind:bool,distance:f32}{
-        {.Low,true,30},{.Medium,true,60},{.High,true,120},{.Ultra,true,250},
-        {.Low,false,0},{.Ultra,false,0},
-    }
-    for c in cases {
-        g:=GRAPHICS_SETTINGS_DEFAULT
-        g.detail,g.wind=c.detail,c.wind
-        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-        testing.expectf(t,s.wind_distance==c.distance,"%v with the wind %v: %v m, not %v",c.detail,c.wind,s.wind_distance,c.distance)
-    }
-    // The shadows of the sun reach as far as the detail, each step twice the one before or more.
-    reach:=f32(0)
-    for detail in Detail {
-        g:=GRAPHICS_SETTINGS_DEFAULT
-        g.detail=detail
-        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-        testing.expectf(t,s.sun_distance>=2*reach && s.sun_distance>0,"%v: the sun casts %v m, the step below %v m",detail,s.sun_distance,reach)
-        reach=s.sun_distance
-    }
-    testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.wind)
-    calm:=GRAPHICS_SETTINGS_DEFAULT
-    calm.wind=false
-    for preset in Graphics_Quality {
-        g:=calm
-        graphics_preset_apply(&g,preset)
-        testing.expectf(t,!g.wind,"the preset %v turns the wind on",preset)
-    }
-}
-
 @(test)
 a_preset_named_moves_the_fields_and_what_they_are_at_is_computed :: proc(t:^testing.T) {
     presets:=GRAPHICS_PRESETS
@@ -179,15 +147,15 @@ a_preset_named_moves_the_fields_and_what_they_are_at_is_computed :: proc(t:^test
     g.resolution=600
     testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.High)
     graphics_preset_apply(&g,.Low)
-    testing.expect(t,g.resolution==600 && g.light_samples==presets[.Low].light_samples)
+    testing.expect(t,g.resolution==600 && g.geometry_detail==presets[.Low].geometry_detail)
     testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.Low)
     // A field changed by hand leaves the others where the preset put them.
-    g.light_samples=31
+    g.geometry_detail=8
     testing.expect(t,g.textures==presets[.Low].textures)
     testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.Custom)
     // Naming the preset again reaches it.
     graphics_preset_apply(&g,.Low)
-    testing.expect(t,g.light_samples==presets[.Low].light_samples)
+    testing.expect(t,g.geometry_detail==presets[.Low].geometry_detail)
     // What is not of the quality counts for none.
     g.frame_limit,g.vsync,g.show_fps,g.antialiasing=0,false,false,{}
     testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.Low)
@@ -206,7 +174,7 @@ applying_the_graphics_settings_writes_none_of_them :: proc(t:^testing.T) {
     sync:=new(Render_Sync)
     defer free(sync)
     own:=GRAPHICS_SETTINGS_DEFAULT
-    own.light_samples,own.glass_layers=31,2
+    own.geometry_detail,own.wind_distance=8,0
     low:=GRAPHICS_SETTINGS_DEFAULT
     graphics_preset_apply(&low,.Low)
     scaled:=low
@@ -220,12 +188,12 @@ applying_the_graphics_settings_writes_none_of_them :: proc(t:^testing.T) {
 }
 
 @(test)
-textures_and_detail_set_the_limits_of_the_renderer_and_the_pool_follows_the_memory :: proc(t:^testing.T) {
+textures_and_geometry_set_the_limits_of_the_renderer_and_the_pool_follows_the_memory :: proc(t:^testing.T) {
     g:=GRAPHICS_SETTINGS_DEFAULT
-    g.textures,g.detail=.Low,.Ultra
+    g.textures,g.geometry_detail,g.object_size,g.wind_distance=.Low,0.5,4,0
     s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_max_size,u32(1024))
-    testing.expect_value(t,s.lod_error_pixels,GRAPHICS_DETAIL_PIXELS[.Ultra])
+    testing.expect(t,s.geometry_detail==0.5 && s.object_size==4 && s.wind_distance==0)
     testing.expect_value(t,s.texture_pool_megabytes,u32(3276))
     small:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Integrated,memory=256<<20})
     testing.expect_value(t,small.texture_pool_megabytes,GRAPHICS_TEXTURE_POOL_MIN)
@@ -234,32 +202,19 @@ textures_and_detail_set_the_limits_of_the_renderer_and_the_pool_follows_the_memo
 }
 
 @(test)
-the_probe_grid_of_high_probes_goes_back_when_the_probes_are_lowered :: proc(t:^testing.T) {
-    g:=GRAPHICS_SETTINGS_DEFAULT
-    g.light_probes=.High
-    s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-    testing.expect_value(t,s.probe_grid,u32(32))
-    // The renderer hands back its own settings: lowered, the grid is not left at the high one.
-    for probes in ([]Light_Probes{.Medium,.Low}) {
-        g.light_probes=probes
-        testing.expect_value(t,graphics_render_settings(s,g,{type=.Discrete}).probe_grid,gpu.DEFAULT_SETTINGS.probe_grid)
-    }
-}
-
-@(test)
 memory_chosen_in_megabytes_replaces_the_automatic_pools_and_no_preset_touches_it :: proc(t:^testing.T) {
     g:=GRAPHICS_SETTINGS_DEFAULT
     g.texture_memory,g.geometry_memory=1500,512
     settings:=gpu.DEFAULT_SETTINGS
-    settings.page_pool_bytes=64<<20
+    settings.geometry_memory=64<<20
     s:=graphics_render_settings(settings,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_pool_megabytes,u32(1500))
-    testing.expect_value(t,s.page_pool_bytes,u64(512)<<20)
+    testing.expect_value(t,s.geometry_memory,u64(512)<<20)
     // Back to 0, the pools are automatic again, whatever the renderer had.
     g.texture_memory,g.geometry_memory=0,0
     s=graphics_render_settings(s,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_pool_megabytes,u32(3276))
-    testing.expect_value(t,s.page_pool_bytes,gpu.DEFAULT_SETTINGS.page_pool_bytes)
+    testing.expect_value(t,s.geometry_memory,u64(0))
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.texture_pool_megabytes,gpu.DEFAULT_SETTINGS.texture_pool_megabytes)
     g.texture_memory,g.geometry_memory=1500,512

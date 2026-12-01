@@ -32,10 +32,10 @@ Avatar_Shared :: struct {skeletons:eanim.Skeleton_Assets}
 @(test)
 preview_loads_and_samples_the_imported_mirai_avatar_assets :: proc(t:^testing.T) {
     when !PREVIEW_MIRAI_AVATAR {return} else {
-        device:=shared_device.take_or_skip(t,hardware_rt=false)
+        device:=shared_device.take_or_skip(t)
         if device==nil {return}
         renderer:gpu.Renderer
-        settings:=gpu.DEFAULT_SETTINGS;settings.gi_enabled=false
+        settings:=gpu.DEFAULT_SETTINGS
         if !testing.expect(t,gpu.renderer_init(&renderer,{device=device,width=64,height=64,settings=settings}),renderer.error) {return}
         defer gpu.renderer_destroy(&renderer)
         assets:host.Assets

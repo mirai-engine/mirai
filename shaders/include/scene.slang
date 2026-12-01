@@ -520,7 +520,8 @@ void material_parameters(uint row, uint block, out float4 parameters[16]) {
 #endif
 
 // While true, samples record nothing: a pixel of a quad that evaluates its
-// material for the derivatives of another (vis_resolve.frag).
+// material for the derivatives of another, or one that is not of the pattern
+// of its frame (resolve.frag).
 static bool texture_feedback_quiet = false;
 // Whether this is a helper of a quad of a fragment stage, which runs only for
 // the derivatives of the others: what it does to memory is dropped.
@@ -1085,7 +1086,9 @@ void material_program_apply(Material m, Mirai_Surface result, float3 tint, float
 // runs none (it includes the empty surface_programs.slang).
 bool material_program(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, out Material_Sample values, inout float3 normal) {
     values = (Material_Sample)0;
+#ifndef MIRAI_ONE_PROGRAM
     if (m.program_id == 0u) return false;
+#endif
     ctx.material = m.row;
     Mirai_Surface result = mirai_surface_default(ctx);
     float4 parameters[16];
@@ -1132,7 +1135,13 @@ Material_Sample material_sample_finish(Material_Sample values, Material m, Mirai
 }
 Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal) {
     Material_Sample values;
+#ifdef MIRAI_ONE_PROGRAM
+    // Its pixels are all of the program the stage is compiled with, or of none.
+    if (mirai_surface_program) material_program(m, ctx, tint, added_emission, values, normal);
+    else values = material_evaluate(m, ctx, tint, added_emission);
+#else
     if (!material_program(m, ctx, tint, added_emission, values, normal)) values = material_evaluate(m, ctx, tint, added_emission);
+#endif
     return material_sample_finish(values, m, ctx);
 }
 // The same where the program's stage gave what the program gives (given).

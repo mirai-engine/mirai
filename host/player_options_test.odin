@@ -46,9 +46,9 @@ automation_options_imply_no_window_and_what_cannot_combine_says_so :: proc(t:^te
     testing.expect(t,!ok,"a number of frames below 1 is not understood")
 }
 
-// A game leaves the tools of the editor, glass and decals for later; a
-// shipped one starts with the glass and decals its assets draw, by the file
-// its build wrote, and never with the tools.
+// A game leaves the tools of the editor and decals for later; a shipped one
+// starts with the decals its assets draw, by the file its build wrote, and
+// never with the tools.
 @(test)
 a_game_leaves_for_later_the_tools_and_what_its_shipped_assets_never_draw :: proc(t:^testing.T) {
     root:=base.test_folder(t,"player-later")
@@ -57,7 +57,6 @@ a_game_leaves_for_later_the_tools_and_what_its_shipped_assets_never_draw :: proc
     file:=project.path(root,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator)
     for c in ([]struct{text:string,later:render.Render_Features}{
         {"",{.Previews,.Decals}},
-        {"glass\n",{.Previews,.Debug,.Decals}},
         {"decals\nunknown\n",{.Previews}},
         {"previews\n",{.Previews,.Decals}},
     }) {

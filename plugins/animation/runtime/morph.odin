@@ -161,7 +161,7 @@ morph_weights_check :: proc(weights:Morph_Weights,targets:[]asset.Morph_Target) 
 @(private)
 morph_rig_read :: proc(rig:^Skin_Rig,view:asset.Mesh_View,allocator:mem.Allocator) -> bool {
     if len(view.morphs)==0 {return true}
-    vertices:=len(view.vertices)
+    vertices:=int(view.info.vertex_count)
     error:mem.Allocator_Error
     rig.morphs,error=make([]asset.Morph_Target,len(view.morphs),allocator);if error!=nil {return false}
     copy(rig.morphs,view.morphs)

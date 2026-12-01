@@ -40,7 +40,7 @@ each_writer_of_material_values_changes_only_the_names_it_gives :: proc(t:^testin
 }
 
 // What an entity gives its materials by name, and its fade, are held by its
-// instance, which is traced and drawn by them; only a texture makes it show
+// instance, which is drawn by them; only a texture makes it show
 // a row of its own.
 @(test)
 only_a_texture_makes_an_entity_show_a_row_of_its_own :: proc(t:^testing.T) {
@@ -53,16 +53,16 @@ only_a_texture_makes_an_entity_show_a_row_of_its_own :: proc(t:^testing.T) {
     core.add(&f.world.values,e,values)
     sync_frame(f)
     s:=&f.renderer.scene
-    testing.expect(t,f.assets.stats.derived==0 && s.instances[0].material_values!=0 && len(s.translucent)==1,"its transmission makes the instance glass")
+    testing.expect(t,f.assets.stats.derived==0 && s.instances[0].material_values!=0)
     testing.expect(t,material_value(core.edit(&f.world.values,e),"transmission",0))
     sync_frame(f)
-    testing.expect(t,f.assets.stats.derived==0 && len(s.translucent)==0)
+    testing.expect(t,f.assets.stats.derived==0)
     core.edit(&f.world.values,e).color.a=0.5
     sync_frame(f)
-    testing.expect(t,f.assets.stats.derived==0 && len(s.translucent)==0 && s.instances[0].meta.w&gpu.INSTANCE_FLAG_BLENDED==0,"a fade leaves the instance opaque, and derives no row")
+    testing.expect(t,f.assets.stats.derived==0 && s.instances[0].meta.w&gpu.INSTANCE_FLAG_BLENDED==0,"a fade leaves the instance opaque, and derives no row")
     testing.expect(t,material_value(core.edit(&f.world.values,e),"alpha_mode",f32(asset.Alpha_Mode.Mask)))
     sync_frame(f)
-    testing.expect(t,f.assets.stats.derived==0 && len(s.translucent)==0,"a masked one stays masked as it fades")
+    testing.expect(t,f.assets.stats.derived==0,"a masked one stays masked as it fades")
     material_screen(&f.world.lives,e,{texture=7})
     sync_frame(f)
     testing.expect_value(t,f.assets.stats.derived,1)
