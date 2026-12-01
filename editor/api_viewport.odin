@@ -141,6 +141,9 @@ api_capture :: proc(s:^Session,call:^api.Call) {
         region={int(q.x),int(q.y),int(q.z),int(q.w)}
     }
     if s.app==nil || s.app.renderer==nil {api.call_fail(call,api.SERVER_ERROR,"capture requires a GPU; start without --no-gpu");return}
+    previous_scene_only:=s.scene_only_capture
+    s.scene_only_capture=!p.ui && !game && strip==nil
+    defer s.scene_only_capture=previous_scene_only
     started:=time.tick_now()
     given:=base.text_get(p.path[:])
     // Relative to the project, its folder made. The frames drawn below free the temporary memory.

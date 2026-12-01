@@ -172,6 +172,7 @@ Session :: struct {
     events_turns:u64,             // the turns of the history whose steps were noted
     editor_world:rawptr,
     mode:Mode,
+    scene_only_capture:bool,
     edit_relative_mouse:bool,
     play_input_released,play_capture_click:bool,
     play_stepped:bool, // paused by play.step or play.record: the viewport keeps the view of the game

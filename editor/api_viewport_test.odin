@@ -19,6 +19,14 @@ import mm "mirai:std/math"
 import "mirai:std/serial"
 
 @(test)
+scene_only_capture_omits_editor_ghosts :: proc(t:^testing.T) {
+    session:=Session{mode=.Edit}
+    testing.expect(t,ghosts_shown(&session))
+    session.scene_only_capture=true
+    testing.expect(t,!ghosts_shown(&session))
+}
+
+@(test)
 view_viewport_returns_the_requested_message_snapshot_without_recapturing :: proc(t:^testing.T) {
     root:=base.test_folder(t,"view-viewport")
     if root=="" {return}
