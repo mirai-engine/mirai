@@ -20,15 +20,27 @@ float4 batch_rotation(uint packed) {
 }
 
 // The transform of an instance as a Batch_Instance holds it: its place, its
-// packed rotation and its packed scales (x | y << 16, then z); and its inverse.
-void batch_instance_placement(float3 p, uint rotation, uint2 packed, out float4 world[3], out float4 inverse[3]) {
+// packed rotation and its packed scales (x | y << 16, then z); its axes and its scales.
+void batch_instance_axes(uint rotation, uint2 packed, out float3 x, out float3 y, out float3 z, out float3 scale) {
     float4 q = batch_rotation(rotation);
     // Positive half floats, without the 16-bit types a device may lack: the
     // bits of the half moved into those of a float, times 2^112.
-    float3 scale = float3(asfloat((packed.x & 0x7fffu) << 13u), asfloat(((packed.x >> 16u) & 0x7fffu) << 13u), asfloat((packed.y & 0x7fffu) << 13u)) * asfloat(0x77800000u);
-    float3 x = float3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.w * q.z), 2.0 * (q.x * q.z - q.w * q.y));
-    float3 y = float3(2.0 * (q.x * q.y - q.w * q.z), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.w * q.x));
-    float3 z = float3(2.0 * (q.x * q.z + q.w * q.y), 2.0 * (q.y * q.z - q.w * q.x), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+    scale = float3(asfloat((packed.x & 0x7fffu) << 13u), asfloat(((packed.x >> 16u) & 0x7fffu) << 13u), asfloat((packed.y & 0x7fffu) << 13u)) * asfloat(0x77800000u);
+    x = float3(1.0 - 2.0 * (q.y * q.y + q.z * q.z), 2.0 * (q.x * q.y + q.w * q.z), 2.0 * (q.x * q.z - q.w * q.y));
+    y = float3(2.0 * (q.x * q.y - q.w * q.z), 1.0 - 2.0 * (q.x * q.x + q.z * q.z), 2.0 * (q.y * q.z + q.w * q.x));
+    z = float3(2.0 * (q.x * q.z + q.w * q.y), 2.0 * (q.y * q.z - q.w * q.x), 1.0 - 2.0 * (q.x * q.x + q.y * q.y));
+}
+void batch_instance_world(float3 p, uint rotation, uint2 packed, out float4 world[3]) {
+    float3 x, y, z, scale;
+    batch_instance_axes(rotation, packed, x, y, z, scale);
+    world[0] = float4(x.x * scale.x, y.x * scale.y, z.x * scale.z, p.x);
+    world[1] = float4(x.y * scale.x, y.y * scale.y, z.y * scale.z, p.y);
+    world[2] = float4(x.z * scale.x, y.z * scale.y, z.z * scale.z, p.z);
+}
+// The same and its inverse.
+void batch_instance_placement(float3 p, uint rotation, uint2 packed, out float4 world[3], out float4 inverse[3]) {
+    float3 x, y, z, scale;
+    batch_instance_axes(rotation, packed, x, y, z, scale);
     world[0] = float4(x.x * scale.x, y.x * scale.y, z.x * scale.z, p.x);
     world[1] = float4(x.y * scale.x, y.y * scale.y, z.y * scale.z, p.y);
     world[2] = float4(x.z * scale.x, y.z * scale.y, z.z * scale.z, p.z);

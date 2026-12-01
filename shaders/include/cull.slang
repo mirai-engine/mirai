@@ -47,13 +47,21 @@ void probe_drawn(uint instance, uint level) {
     InterlockedMax(cull_state[CULL_PROBE_LEVEL], LEVELS_MAX - level);
 }
 
+// A place of its own for each lane that asks for one, of those the word
+// `count` counts: the lanes of a wave add to it once.
+uint count_place(uint count) {
+    uint asked = WaveActiveCountBits(true), before = WavePrefixCountBits(true), first = 0u;
+    if (WaveIsFirstLane()) InterlockedAdd(cull_state[count], asked, first);
+    return WaveReadLaneFirst(first) + before;
+}
 // A place in a list that grows a dispatch of group_size threads: of the list whose count is the word `count`.
 uint list_place(uint count, uint dispatch, uint group_size) {
-    uint place;
-    InterlockedAdd(cull_state[count], 1u, place);
-    uint group = place / group_size;
-    InterlockedMax(cull_state[dispatch], min(group + 1u, CULL_DISPATCH_X));
-    InterlockedMax(cull_state[dispatch + 1u], group / CULL_DISPATCH_X + 1u);
+    uint place = count_place(count);
+    uint group = WaveActiveMax(place) / group_size;
+    if (WaveIsFirstLane()) {
+        InterlockedMax(cull_state[dispatch], min(group + 1u, CULL_DISPATCH_X));
+        InterlockedMax(cull_state[dispatch + 1u], group / CULL_DISPATCH_X + 1u);
+    }
     return place;
 }
 // The thread of a dispatch whose groups fill rows of CULL_DISPATCH_X.
@@ -71,37 +79,53 @@ bool box_in_view(float3 low, float3 high) {
 // A copy of an item: where it is and the box of its chain there, as wide as
 // what the vertex hook moves it.
 struct Copy_Place {
-    uint index;
-    Instance inst;
+    uint index;       // an instance index (scene_instance)
+    uint row;         // of instances: its own, or that of its batch
+    float4 world[3];
     float3 low;
     float3 high;
 };
 Copy_Place copy_place(Cull_Item item, Chain c, uint k) {
     Copy_Place p;
-    p.index = item.base + k + ((item.flags & ITEM_BATCH) != 0u ? frame.instance_count : 0u);
-    p.inst = scene_instance(p.index);
+    bool batched = (item.flags & ITEM_BATCH) != 0u;
+    p.index = item.base + k + (batched ? frame.instance_count : 0u);
+    p.row = batched ? frame.instance_count + batch_of(p.index) : p.index;
+    if (batched) {
+        uint words = asuint(instances[p.row].world[0].x) + k * BATCH_WORDS;
+        float3 at = asfloat(uint3(value_word(words), value_word(words + 1u), value_word(words + 2u))) + instances[p.row].world_inv[1].xyz;
+        float4 basis[3] = instances[p.row].prev_world;
+        if (basis[0].w != 0.0) {
+            for (uint row = 0u; row < 3u; row++) p.world[row] = float4(basis[row].xyz, at[row]);
+        } else {
+            batch_instance_world(at, value_word(words + 3u), uint2(value_word(words + 4u), value_word(words + 5u)), p.world);
+        }
+    } else {
+        p.world = instances[p.row].world;
+    }
     if ((item.flags & ITEM_POSED) != 0u) {
-        p.low = p.inst.bounds_min;
-        p.high = p.inst.bounds_max.xyz;
+        p.low = instances[p.row].bounds_min;
+        p.high = instances[p.row].bounds_max.xyz;
         return p;
     }
-    box_transformed(p.inst.world, c.bounds_min, c.bounds_max, p.low, p.high);
-    if ((item.flags & ITEM_BATCH) != 0u) {
-        float reach = batch_reach(batch_row(batch_of(p.index)));
+    box_transformed(p.world, c.bounds_min, c.bounds_max, p.low, p.high);
+    if (batched) {
+        float reach = instances[p.row].world_inv[1].w;
         p.low -= reach;
         p.high += reach;
     }
     return p;
 }
 
-// What an instance that moved covers in the frame before: what moves is not
-// hidden by where it was.
-void box_before(Instance inst, inout float3 low, inout float3 high) {
-    if (all(inst.prev_world[0] == inst.world[0]) && all(inst.prev_world[1] == inst.world[1]) && all(inst.prev_world[2] == inst.world[2])) return;
+// What an instance of the scene that moved covers in the frame before: what
+// moves is not hidden by where it was.
+void box_before(uint index, inout float3 low, inout float3 high) {
+    float4 from[3] = instances[index].prev_world, world[3] = instances[index].world;
+    if (all(from[0] == world[0]) && all(from[1] == world[1]) && all(from[2] == world[2])) return;
+    float4 inverse[3] = instances[index].world_inv;
     float4 back[3];
     [ForceUnroll] for (int row = 0; row < 3; row++) {
-        float4 p = inst.prev_world[row];
-        back[row] = p.x * inst.world_inv[0] + p.y * inst.world_inv[1] + p.z * inst.world_inv[2] + float4(0.0, 0.0, 0.0, p.w);
+        float4 p = from[row];
+        back[row] = p.x * inverse[0] + p.y * inverse[1] + p.z * inverse[2] + float4(0.0, 0.0, 0.0, p.w);
     }
     float3 before_low, before_high;
     box_transformed(back, low, high, before_low, before_high);
