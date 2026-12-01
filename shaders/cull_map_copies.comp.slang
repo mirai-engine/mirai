@@ -128,11 +128,11 @@ void take_copy(Cull_Item item, uint which, uint held) {
         for (uint k = 0u; k < params.sun; k++) {
             if ((held >> k & 1u) == 0u) continue;
             float texel = params.sun_right.w * float(1u << k);
-            float keep = k < SUN_WHOLE ? SUN_KEEP.x : SUN_KEEP.y;
+            float keep = k < SUN_AROUND ? SUN_KEEP.x : SUN_KEEP.y;
             // The error of nothing: as large as that a level may have where the copy is as small as the least.
             float level = walk_to(w, c, error * texel / scale, error * 2.0 * radius / (keep * scale));
-            // No finer than the view draws it; from SUN_WHOLE on, the same wherever the eye is.
-            if (k < SUN_WHOLE) level = max(level, seen);
+            // No finer than the view draws it; from SUN_AROUND on, the same wherever the eye is.
+            if (k < SUN_AROUND) level = max(level, seen);
             level = lerp(level, float(last), faded);
             if (posed) level = posed_level;
             level = max(level, posed ? 0.0 : c.detail);

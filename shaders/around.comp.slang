@@ -108,7 +108,6 @@ void main(uint local : SV_GroupIndex) {
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> normals : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> emissions : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float> nearness : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
-static const uint AROUND_SUN = 4u;   // the finest level of the sun it reads: those hold its casters whichever way the view looks (SUN_WHOLE of cull.slang)
 static const uint AROUND_ROWS = 64u;     // of the local lights a texel takes
 
 // What the local lights give a surface of that normal, as the white Lambert surface they light.
@@ -162,7 +161,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         if (frame.sun_direction.w > 0.5) {
             float facing = dot(n, light.sun.xyz);
             float3 side = facing < 0.0 ? -n : n;
-            lit += sun_at_eye() * ((saturate(facing) * color.a + saturate(-facing) * (1.0 - color.a)) * sun_reaches(world, side, 0.0, false, AROUND_SUN) * frame.sun_shares.x);
+            lit += sun_at_eye() * ((saturate(facing) * color.a + saturate(-facing) * (1.0 - color.a)) * sun_reaches(world, side, sun_texel(SUN_AROUND) * max(2.0 * away / SUN_AROUND_REACH, 1.0), false) * frame.sun_shares.x);
         }
         float open = sky_open(world, n, away);
         lit += lerp(sky_gives(-n), sky_gives(n), color.a) * open;

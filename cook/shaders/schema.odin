@@ -277,6 +277,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"LIGHT_WORDS_GROUPS",abi.LIGHT_WORDS_GROUPS)
     u(&b,"LIGHT_ONE_FACE",abi.LIGHT_ONE_FACE)
     u(&b,"LIGHT_DYNAMIC",abi.LIGHT_DYNAMIC)
+    u(&b,"SUN_SHOWN",abi.SUN_SHOWN)
     u(&b,"RESOLVE_PLAIN",abi.RESOLVE_PLAIN)
     u(&b,"RESOLVE_SWAYED",abi.RESOLVE_SWAYED)
     u(&b,"RESOLVE_RICH",abi.RESOLVE_RICH)

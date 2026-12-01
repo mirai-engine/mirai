@@ -133,10 +133,10 @@ float sun_in(uint k, float3 world, float3 face, bool soft, float share, out floa
 // all of it where no level holds it: from the level whose texel is that wide
 // (the finest, where the pixel is narrower), less of it the nearer its width is
 // to the next, each level as much as it holds the place and the next ones the
-// rest. first: the finest level taken.
-float sun_reaches(float3 world, float3 face, float width, bool soft, uint first = 0u) {
+// rest.
+float sun_reaches(float3 world, float3 face, float width, bool soft) {
     if (light.sun_right.w <= 0.0) return 1.0;
-    float level = max(log2(max(width, 1e-6) / light.sun_right.w), float(first));
+    float level = max(log2(max(width, 1e-6) / light.sun_right.w), 0.0);
     if (level >= float(SUN_LEVELS)) return 1.0;
     uint k = uint(level);
     float share = 1.0 - (level - float(k));

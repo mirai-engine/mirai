@@ -11,25 +11,28 @@
 #define MAP_HELD_SKY (1u << SUN_LEVELS)
 #define MAP_HELD_LIGHTS (2u << SUN_LEVELS)
 #define MAP_HELD_AROUND (4u << SUN_LEVELS)
-static const float2 SUN_KEEP = float2(1.0, 4.0); // texels across the smallest caster of a level, and of one from SUN_WHOLE on
+float sun_texel_of(uint k) { return params.sun_right.w * float(1u << k); }
+// Whether a level of the sun holds what is that far along its axes and spreads
+// that much, and something reads what it casts.
+bool sun_held(uint k, float2 at, float2 spread) {
+    float scale = 1.0 / (sun_texel_of(k) * params.sun_above.w);
+    float2 plane = (at - params.sun_levels[k].xy) * scale + 0.5;
+    if (any(abs(plane - 0.5) > 0.5 + spread * scale)) return false;
+    float2 eye = float2(dot(params.around_eye.xyz, params.sun_right.xyz), dot(params.around_eye.xyz, params.sun_above.xyz));
+    return (k >= SUN_AROUND && all(abs(at - eye) <= spread + min(params.around_eye.w, SUN_AROUND_REACH * float(1u << (k - SUN_AROUND))))) || sun_shown(k, plane - spread * scale, plane + spread * scale);
+}
+static const float2 SUN_KEEP = float2(1.0, 4.0); // texels across the smallest caster of a level, and of one from SUN_AROUND on
 
-// The levels of the sun that hold a box whose shadow reaches what the view shows.
+// The levels of the sun that hold a box whose shadow reaches what the view
+// shows, or what is as far as what surrounds the eye holds.
 uint sun_holds(float3 low, float3 high, float across) {
     float3 center = (low + high) * 0.5, half_size = (high - low) * 0.5;
-    bool seen = true;
-    for (uint i = 0u; i < 6u && seen; i++) {
-        float4 plane = params.swept[i];
-        seen = dot(plane.xyz, center) + plane.w + dot(abs(plane.xyz), half_size) >= 0.0;
-    }
     float2 at = float2(dot(center, params.sun_right.xyz), dot(center, params.sun_above.xyz));
     float2 spread = float2(dot(half_size, abs(params.sun_right.xyz)), dot(half_size, abs(params.sun_above.xyz)));
     uint held = 0u;
-    float2 eye = float2(dot(params.around_eye.xyz, params.sun_right.xyz), dot(params.around_eye.xyz, params.sun_above.xyz));
-    if (!seen && any(abs(at - eye) > spread + params.around_eye.w)) return 0u;
-    for (uint k = seen ? 0u : SUN_WHOLE; k < params.sun; k++) {
-        float texel = params.sun_right.w * float(1u << k);
-        if (across < texel * (k < SUN_WHOLE ? SUN_KEEP.x : SUN_KEEP.y)) break;
-        if (all(abs(at - params.sun_levels[k].xy) <= spread + 0.5 * texel * params.sun_above.w)) held |= MAP_HELD_SUN << k;
+    for (uint k = 0u; k < params.sun; k++) {
+        if (across < sun_texel_of(k) * (k < SUN_AROUND ? SUN_KEEP.x : SUN_KEEP.y)) break;
+        if (sun_held(k, at, spread)) held |= MAP_HELD_SUN << k;
     }
     return held;
 }

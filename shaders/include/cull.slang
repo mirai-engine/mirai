@@ -44,7 +44,6 @@ struct Params_Block {
     float4 sun_above;      // w the texels a side of a level
     float4 sun_toward;     // w the metres of depth either side of the middle of a level
     float4 sun_levels[8];  // of each, its middle along those axes
-    float4 swept[6];       // the planes the shadow of what casts has to reach: those of the view it moves into
     float4 sky;            // the eye, and the metres about it what hides the sky is taken from
     float4 sky_detail;     // x the metres of a texel, y the texels an error may span, z the metres across below which nothing is
     float4 around_eye;     // and the metres about it
@@ -52,9 +51,6 @@ struct Params_Block {
     uint copies; uint pad0; uint pad1; uint pad2; // the room of the copies; capacity: of the picks, the large ones and the lists
 #endif
 };
-#ifdef MIRAI_CULL_MAPS
-static const uint SUN_WHOLE = 4u; // the first level of the sun what surrounds the eye reads (around.comp): what casts on what is as far as it holds is nothing to the planes of the view
-#endif
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 #ifdef MIRAI_CULL_MAPS
 // A pick of a copy of many triangles: its draw of those of the targets, its

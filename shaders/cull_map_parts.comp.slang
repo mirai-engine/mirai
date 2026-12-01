@@ -3,7 +3,7 @@
 // their face, a thread PARTS_LARGE parts of a pick at most: those one after the
 // other are a draw, of a list of one.
 #define MIRAI_CULL_MAPS
-#include "cull.slang"
+#include "map_holds.slang"
 
 [[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Cull_Draw> draws : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<Large_Pick> larges : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
@@ -17,15 +17,13 @@
 
 static const uint PART_INDICES = 3u * PART_TRIANGLES;
 static const uint PART_HOLE = 1u; // parts a draw takes that meet nothing, rather than two draws
-static float4 planes[12];         // in the unit space of the copy: what is behind one is out
+static float4 planes[6];          // in the unit space of the copy: what is behind one is out
 static uint plane_count;
 static float moves; // metres the vertex hook moves what the copy draws at most
 
 void plane_add(Copy c, float3 n, float d) {
     planes[plane_count++] = float4(c.world[0].xyz * n.x + c.world[1].xyz * n.y + c.world[2].xyz * n.z, d + moves * length(n) + n.x * c.world[0].w + n.y * c.world[1].w + n.z * c.world[2].w);
 }
-
-bool part_meets(float4 plane, float3 center, float3 half_size) { return dot(plane.xyz, center) + plane.w + dot(abs(plane.xyz), half_size) >= 0.0; }
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -57,10 +55,6 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     }
     plane_add(c, f.w.xyz, f.w.w - dot(f.w.xyz, f.eye.xyz));
     if (large.range.y < 1e29) plane_add(c, -f.w.xyz, large.range.y + dot(f.w.xyz, f.eye.xyz));
-    uint own = plane_count;
-    if (face < params.sun) {
-        for (uint i = 0u; i < 6u; i++) plane_add(c, params.swept[i].xyz, params.swept[i].w);
-    }
     float scale = transform_scale(c.world);
     uint first = d.first / PART_INDICES + (large.face >> PART_FACE_BITS) * PARTS_LARGE;
     uint last = min(first + PARTS_LARGE, (d.first + d.index_count - 1u) / PART_INDICES + 1u);
@@ -71,15 +65,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         float3 low = float3(float(a & 0xffffu), float(a >> 16u), float(b & 0xffffu)) / 65535.0;
         float3 high = float3(float(b >> 16u), float(e & 0xffffu), float(e >> 16u)) / 65535.0;
         float3 center = (low + high) * 0.5, half_size = (high - low) * 0.5;
-        float3 at = transform_point(c.world, center);
+        float3 middle = transform_point(c.world, center);
         float reach = scale * length(half_size) + moves;
-        bool meets = length(at - f.eye.xyz) - reach < large.range.x;
-        for (uint i = 0u; i < own && meets; i++) meets = part_meets(planes[i], center, half_size);
-        bool seen = meets;
-        for (uint i = own; i < plane_count && seen; i++) seen = part_meets(planes[i], center, half_size);
-        // As sun_holds of map_holds.slang.
-        float3 to = at - params.around_eye.xyz;
-        meets = seen || (meets && face >= SUN_WHOLE && face < params.sun && abs(dot(to, params.sun_right.xyz)) <= params.around_eye.w + reach && abs(dot(to, params.sun_above.xyz)) <= params.around_eye.w + reach);
+        bool meets = length(middle - f.eye.xyz) - reach < large.range.x;
+        for (uint i = 0u; i < plane_count && meets; i++) meets = dot(planes[i].xyz, center) + planes[i].w + dot(abs(planes[i].xyz), half_size) >= 0.0;
+        if (meets && face < params.sun) meets = sun_held(face, float2(dot(middle, params.sun_right.xyz), dot(middle, params.sun_above.xyz)), float2(reach));
         if (meets) {
             if (begin == INVALID) begin = k;
             end = k + 1u;

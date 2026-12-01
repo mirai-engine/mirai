@@ -1,6 +1,6 @@
 // The local lights of a view (render/local_lights.odin), words of one buffer:
 // a header, the groups (a sphere around LIGHT_GROUP rows each, near one
-// another), the rows, how far their faces shade, the tiles of the view and the threshold of each tile.
+// another), the rows, how far their faces shade, what the view may read of each level of the sun, the tiles of the view and the threshold of each tile.
 //
 // A row is a light, or a cluster of lights near one another that a place far
 // from them takes as one as wide as they spread (render.Light_Cluster). Every
@@ -14,7 +14,8 @@
 #define LIGHT_ROWS (LIGHT_GROUP * LIGHT_GROUPS)
 #define LIGHT_WORDS_ROWS (LIGHT_WORDS_GROUPS + LIGHT_GROUPS * 4u)
 #define LIGHT_WORDS_FAR (LIGHT_WORDS_ROWS + LIGHT_ROWS * LIGHT_ROW_WORDS)
-#define LIGHT_WORDS_TILES (LIGHT_WORDS_FAR + LIGHT_ROWS * 6u)
+#define LIGHT_WORDS_SHOWN (LIGHT_WORDS_FAR + LIGHT_ROWS * 6u)
+#define LIGHT_WORDS_TILES (LIGHT_WORDS_SHOWN + SUN_LEVELS * SUN_SHOWN)
 
 // A row: the light; the place and the reach of the cluster it is in (w: 0, in
 // none), and its own (0, a light); the faces of its maps, the first and the
@@ -95,6 +96,16 @@ float light_face_reach(uint face, float3 low, float3 high) {
     uint axis = face >> 1u;
     float along = (face & 1u) != 0u ? -low[axis] : high[axis];
     return least[(axis + 1u) % 3u] <= along && least[(axis + 2u) % 3u] <= along ? along : 0.0;
+}
+// Whether the view may read of a level of the sun what casts where a box of it is (0 to 1 over the level).
+bool sun_shown(uint k, float2 low, float2 high) {
+    if (any(high < 0.0) || any(low > 1.0)) return false;
+    uint2 from = uint2(clamp(low * float(SUN_SHOWN), 0.0, float(SUN_SHOWN) - 1.0)), to = uint2(clamp(high * float(SUN_SHOWN), 0.0, float(SUN_SHOWN) - 1.0));
+    uint bits = ((2u << (to.x - from.x)) - 1u) << from.x;
+    for (uint y = from.y; y <= to.y; y++) {
+        if ((light_words[LIGHT_WORDS_SHOWN + k * SUN_SHOWN + y] & bits) != 0u) return true;
+    }
+    return false;
 }
 // The place of the threshold of a tile, past the lists of them all.
 uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light_tiles_across() + tile.x) * (LIGHT_TILE_LIGHTS / 2u + 1u); }

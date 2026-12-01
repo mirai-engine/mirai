@@ -406,7 +406,8 @@ local_lights_record :: proc(p: ^Pass) -> bool {
 	across, down := groups(t.width, abi.LIGHT_TILE), groups(t.height, abi.LIGHT_TILE)
 	rows_at := u64(abi.LIGHT_WORDS_GROUPS + abi.LIGHT_GROUPS * 4)
 	far_at := rows_at + u64(LIGHT_ROWS * abi.LIGHT_ROW_WORDS)
-	words := far_at + u64(LIGHT_ROWS * 6) + u64(across * down) * (abi.LIGHT_TILE_LIGHTS / 2 + 1)
+	shown_at := far_at + u64(LIGHT_ROWS * 6)
+	words := shown_at + SUN_LEVELS * abi.SUN_SHOWN + u64(across * down) * (abi.LIGHT_TILE_LIGHTS / 2 + 1)
 	ok, _ := ensure_buffer(r, &l.lists, words * size_of(u32), {.Storage, .Transfer_Dst}, "local lights")
 	if !ok {set_error(r, "local lights: %s", rhi.device_error(r.device)); return false}
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
@@ -422,13 +423,14 @@ local_lights_record :: proc(p: ^Pass) -> bool {
 	for a in 0 ..< 3 {header[8 + a], header[12 + a] = transmute(u32)low[a], transmute(u32)high[a]}
 	if !upload_transient(r, cmd, header[:], l.lists) {return false}
 	s.maps.params.rows, s.maps.params.groups = u32(len(l.rows)), u32(len(l.groups))
-	if len(l.rows) == 0 && p.frame.dynamic_lights.x == 0 {return true}
 	if !upload_transient(r, cmd, l.groups[:], l.lists, abi.LIGHT_WORDS_GROUPS * size_of(u32)) || !upload_transient(r, cmd, l.rows[:], l.lists, rows_at * size_of(u32)) {return false}
 	ok, _ = ensure_buffer(r, &s.maps.faces, u64(MAP_FACES_LIGHTS + LIGHT_FACES) * size_of(Gpu_Map_Face), {.Storage, .Transfer_Dst}, "map faces")
 	if !ok || !upload_transient(r, cmd, l.faces[:], s.maps.faces, MAP_FACES_LIGHTS * size_of(Gpu_Map_Face)) {return false}
 	rhi.cmd_timestamp(cmd, "light tiles")
+	rhi.cmd_fill_buffer(cmd, l.lists, shown_at * size_of(u32), SUN_LEVELS * abi.SUN_SHOWN * size_of(u32), 0)
 	if len(l.rows) > 0 {rhi.cmd_fill_buffer(cmd, l.lists, far_at * size_of(u32), u64(len(l.rows) * 6) * size_of(u32), 0)}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Light_Tiles])
+	rhi.cmd_bind_transient(cmd, SLOT_LIGHT, s.lighting.constants)
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_LISTS, l.lists)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)

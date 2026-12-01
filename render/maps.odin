@@ -37,7 +37,6 @@ Map_Params :: struct {
 	sun, around, rows, groups: u32,
 	sun_right, sun_above, sun_toward: Vec4,
 	sun_levels:     [SUN_LEVELS]Vec4,
-	swept:          [6]Vec4,
 	sky, sky_detail, around_eye, around_detail: Vec4,
 	copies, pad0, pad1, pad2: u32,
 }
@@ -156,11 +155,6 @@ maps_place :: proc(p: ^Pass, light: ^Gpu_Light_Frame, sun: bool) -> (faces: [MAP
 	}
 	params.sun = SUN_LEVELS if sun else 0
 	params.sun_right, params.sun_above, params.sun_toward, params.sun_levels = light.sun_right, light.sun_above, light.sun_toward, light.sun_levels
-	// The shadow of what casts moves away from the sun: the planes it can come in through are none to it.
-	// What a nested view shows is out of the planes of the view.
-	for plane, i in p.frame.frustum {
-		params.swept[i] = plane if p.nested_count == 0 && linalg.dot(plane.xyz, toward) >= 0 else {0, 0, 0, 1}
-	}
 	sky_texel := 2 * SKY_REACH / SKY_SIDE
 	for k in 0 ..< SKY_TURNS {
 		turn := (f32(k) + 0.5) * math.PI * 0.5

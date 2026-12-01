@@ -246,6 +246,7 @@ LIGHT_GROUPS            :: 256
 LIGHT_ROW_WORDS         :: 28
 LIGHT_WORDS_GROUPS      :: 16
 LIGHT_ONE_FACE          :: u32(256)    // of the mask of a row: its one face stands for every direction
+SUN_SHOWN               :: 32          // cells a side of a level of the sun the view may read, a bit each
 LIGHT_DYNAMIC           :: u32(0x8000) // of an entry of a tile: a light an extension wrote (Gpu_Frame.dynamic_lights)
 
 // The levels of the depth pyramid a dispatch of hiz.comp makes.

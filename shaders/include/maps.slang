@@ -5,6 +5,13 @@
 #define MIRAI_MAPS_SLANG
 #include <shared_constants.slang>
 
+// What surrounds the eye reads the levels of the sun from SUN_AROUND on
+// (around.comp), that one as far from it as SUN_AROUND_REACH metres at most and
+// each of the others twice as far as the one before: there their casters are
+// drawn whatever the view shows.
+static const uint SUN_AROUND = 4u;
+static const float SUN_AROUND_REACH = 64.0;
+
 // A face: the rows that take a place from its eye to the clip space of the
 // face, and how its square is of that of the atlas (scale xy, offset zw).
 struct Map_Face {
