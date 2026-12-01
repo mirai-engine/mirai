@@ -26,6 +26,7 @@ Ground_Query :: struct {
     // The highest ground along the line through origin along down.
     probe:proc(user:rawptr,origin,down:[3]f32) -> (Ground_Hit,Ground_Found),
     spacing:f32,        // m between the finest samples of the ground: what samples it without missing any
+    work:f32,           // what a probe takes, in probes of a height; 0: one
     unloaded:[]mm.Aabb, // where ground is but its collision is not loaded
 }
 

@@ -15,19 +15,40 @@ import phys "plugins:physics/runtime"
 // viewer, where the pages of a source are not in memory, a Heightfield
 // answers from its coarse grid and a Volume answers Unloaded until the page
 // that comes announces its columns.
-// Another epoch of Terrain_Data (a copy of the world, a swap, a scene loaded)
-// starts its views anew, and with them every terrain is announced: they point
-// into the sources of the Terrain_Data they were made from, so a copy or a
-// swap of the world does not move them.
-@(storage,copy=false)
+// Another epoch of Terrain_Data (a swap, a scene loaded) starts its views
+// anew, and with them every terrain is announced: they point into the sources
+// of the Terrain_Data they were made from, so a swap of the world does not
+// move them. A copy of the world has the ground of the one it copies, and what
+// read it there: its views wait without a source for the first update, which
+// announces only what differs.
+@(storage,copy="ground_copy",free="ground_free")
 Terrain_Ground :: struct {
     views:[dynamic]Ground_View,
-    spacing:f32,
+    spacing,work:f32, // of Ground_Query
     seen:[3]core.Seen,    // of Terrain, World_Transform and Collider
     data:u64,             // terrain_data_change when it last looked
     marks:u64,            // Terrain_Resident.marks when the unloaded boxes were last made
     stroke:Terrain_Focus, // the stroke held, its center and radius left out; zero: none
     unloaded:[dynamic]mm.Aabb,
+    copied:bool,          // its views are those of the world it was copied from
+}
+
+ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
+    if dst==src {return true}
+    if reserve(&dst.views,len(src.views))!=nil {return false}
+    clear(&dst.views)
+    append(&dst.views,..src.views[:])
+    for &view in dst.views {view.source=nil}
+    clear(&dst.unloaded)
+    dst.spacing,dst.work,dst.seen,dst.data,dst.marks=src.spacing,src.work,{},0,0
+    dst.stroke,dst.copied=src.stroke,true
+    return true
+}
+
+ground_free :: proc(g:^Terrain_Ground) {
+    delete(g.views)
+    delete(g.unloaded)
+    g^={}
 }
 
 // Where the ground of a source changed: regions of its samples, each with the
@@ -63,6 +84,8 @@ data_ground_mark :: proc "contextless" (entry:^Data_Source,low,high:[3]int) {
     r.change,r.low,r.high=entry.change,linalg.min(r.low,low),linalg.max(r.high,high)
 }
 
+VOLUME_PROBE_CELLS :: f32(8) // cells of a Volume a line crosses in the time of a probe of a height
+
 // A terrain as the probe reads it.
 Ground_View :: struct {
     entity:core.Entity,
@@ -78,7 +101,7 @@ Ground_View :: struct {
 ground_open :: proc(w:core.World_Read) -> (core.Ground_Query,bool) {
     g:=core.world_storage_read_of(w,Terrain_Ground).ptr
     if g==nil {return {},false}
-    return {user=g,probe=ground_probe,spacing=g.spacing,unloaded=g.unloaded[:]},true
+    return {user=g,probe=ground_probe,spacing=g.spacing,work=g.work,unloaded=g.unloaded[:]},true
 }
 
 // What the ground of the world is now, at the end of terrain_update, and
@@ -96,11 +119,14 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
     change:=terrain_data_change({data})
     edited:=change!=g.data
     // Another epoch: the sources the views point at went, and every terrain is announced.
-    if change>>32!=g.data>>32 {clear(&g.views);clear(&g.unloaded)}
-    g.data=change
+    if change>>32!=g.data>>32 {
+        if !g.copied {clear(&g.views)}
+        clear(&g.unloaded)
+    }
+    g.data,g.copied=change,false
     if placed || edited {
         views:=make([dynamic]Ground_View,0,len(g.views),context.temp_allocator)
-        g.spacing=0
+        g.spacing,g.work=0,0
         for row in 0..<core.count(terrains) {
             e:=core.entity_at(terrains,row)
             id:=core.at(terrains,row).source
@@ -114,6 +140,8 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
             append(&views,Ground_View{e,id,s,world.transform,to_local,mm.transform_matrix(world.transform),low,high,entry.change})
             spacing:=s.cell*max(abs(world.transform.scale.x),abs(world.transform.scale.z))
             if g.spacing==0 || spacing<g.spacing {g.spacing=spacing}
+            // A line down a Volume crosses its cells.
+            g.work=max(g.work,s.kind==.Heightfield?1:1+f32(s.samples.y)/VOLUME_PROBE_CELLS)
         }
         // A terrain that comes, goes, moves or shows another source: all it covered and covers.
         same :: proc(a,b:Ground_View) -> bool {return a.entity==b.entity && a.id==b.id && a.transform==b.transform}
@@ -173,6 +201,7 @@ ground_probe :: proc(user:rawptr,origin,down:[3]f32) -> (best:core.Ground_Hit,fo
     if up=={} || linalg.is_nan(up.x) || !(abs(origin.x)<max(f32) && abs(origin.y)<max(f32) && abs(origin.z)<max(f32)) {return}
     top:f32
     for &view in g.views {
+        if view.source==nil {continue}
         hit,state:=view_probe(g,&view,origin,-up)
         if state==.Ground {
             height:=linalg.dot(hit.point,up)
