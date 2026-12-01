@@ -167,6 +167,7 @@ blend_bind :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth_behind)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.scene_before)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.scene_before_depth)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.blend_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_MEDIUM, p.medium if p.medium != 0 else p.r.dummy_volume)
 	textures_feedback_bind(p.r, cmd)
 }
@@ -177,32 +178,24 @@ pass_lit :: proc(p: ^Pass) {
 	if p.r.pass_count > 0 && !view_inspected(p.inspection) {stage_run(p, .Lit)}
 }
 
-// The cells of the levels of the sun what blends in the view may read, whose
-// places are not those of its depth (sun_shown of light_lists.slang).
+// How far along the view the nearest of what blends over it is. False where nothing does.
 @(private)
-blend_shown :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> (shown: [SUN_LEVELS * abi.SUN_SHOWN]u32) {
-	s := &p.r.scene
-	if light.sun_right.w <= 0 {return}
-	for &e in s.blend.entries {
-		low, high := blend_bounds(s, &e)
-		center, half := (low + high) * 0.5, (high - low) * 0.5
-		outside := false
-		for plane in p.frame.frustum {outside ||= linalg.dot(plane.xyz, center) + linalg.dot(linalg.abs(plane.xyz), half) + plane.w < 0}
-		if outside {continue}
-		at := [2]f32{linalg.dot(center, light.sun_right.xyz), linalg.dot(center, light.sun_above.xyz)}
-		spread := [2]f32{linalg.dot(half, linalg.abs(light.sun_right.xyz)), linalg.dot(half, linalg.abs(light.sun_above.xyz))}
-		for k in u32(0) ..< SUN_LEVELS {
-			texel := light.sun_right.w * f32(u32(1) << k)
-			scale := f32(abi.SUN_SHOWN) / (texel * light.sun_above.w)
-			from := (at - light.sun_levels[k].xy - spread - BLEND_SUN_REACH * texel) * scale + 0.5 * abi.SUN_SHOWN
-			to := (at - light.sun_levels[k].xy + spread + BLEND_SUN_REACH * texel) * scale + 0.5 * abi.SUN_SHOWN
-			if to.x < 0 || to.y < 0 || from.x >= abi.SUN_SHOWN || from.y >= abi.SUN_SHOWN {continue}
-			a, b := linalg.max(from, [2]f32{}), linalg.min(to, [2]f32{abi.SUN_SHOWN - 1, abi.SUN_SHOWN - 1})
-			bits := u32((u64(2) << u32(u32(b.x) - u32(a.x))) - 1) << u32(a.x)
-			for y in u32(a.y) ..= u32(b.y) {shown[k * abi.SUN_SHOWN + y] |= bits}
-		}
-	}
-	return
+blend_depth_record :: proc(p: ^Pass) -> bool {
+	r, cmd, t := p.r, p.cmd, p.t
+	drawn := .Transparency in p.plan.stages && r.pipelines[.Blend_Surfaces] != 0 && blend_view(p)
+	drawn &&= target(r, nil, &t.blend_depth, t.width, t.height, .R32_Float, {.Color_Target, .Sampled}, "blend depth", shared = true) &&
+		target(r, nil, &t.blend_test, t.width, t.height, .D32_Float, {.Depth_Target}, "blend depth test", shared = true) &&
+		blend_record(p, t.hiz[p.current] if p.pyramid else 0)
+	if !drawn {return false}
+	rhi.cmd_timestamp(cmd, "blend depth")
+	pass := rhi.Render_Pass_Desc{color_count = 1, name = "blend depth"}
+	pass.colors[0] = {texture = t.blend_depth, load = .Clear, store = .Store}
+	pass.depth = {texture = t.blend_test, load = .Clear, store = .Dont_Care}
+	rhi.cmd_begin_render_pass(cmd, &pass)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	blend_draw(p, .Blend_Depth, false)
+	rhi.cmd_end_render_pass(cmd)
+	return true
 }
 
 // The Transparency stage of a view.
@@ -210,22 +203,10 @@ blend_shown :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> (shown: [SUN_LEVELS * 
 pass_transparent :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	distortion_targets_settle(r, t)
-	drawn := r.pipelines[.Blend_Surfaces] != 0 && blend_view(p)
-	drawn &&= target(r, nil, &t.blend_depth, t.width, t.height, .R32_Float, {.Color_Target, .Sampled}, "blend depth", shared = true) &&
-		target(r, nil, &t.blend_test, t.width, t.height, .D32_Float, {.Depth_Target}, "blend depth test", shared = true) &&
-		target(r, nil, &t.linear_depth_behind, t.width, t.height, .R32_Float, {.Sampled, .Transfer_Dst}, "opaque linear depth", shared = true) &&
-		blend_record(p, t.hiz[p.current] if p.pyramid else 0)
+	drawn := p.blends && target(r, nil, &t.linear_depth_behind, t.width, t.height, .R32_Float, {.Sampled, .Transfer_Dst}, "opaque linear depth", shared = true)
 	if drawn {
 		// What the surfaces take the place of.
 		rhi.cmd_copy_texture(cmd, t.linear_depth, t.linear_depth_behind)
-		rhi.cmd_timestamp(cmd, "blend depth")
-		pass := rhi.Render_Pass_Desc{color_count = 1, name = "blend depth"}
-		pass.colors[0] = {texture = t.blend_depth, load = .Clear, store = .Store}
-		pass.depth = {texture = t.blend_test, load = .Clear, store = .Dont_Care}
-		rhi.cmd_begin_render_pass(cmd, &pass)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth_behind)
-		blend_draw(p, .Blend_Depth, false)
-		rhi.cmd_end_render_pass(cmd)
 		p.glass = .Behind
 		pass_lit(p)
 		if p.blend {

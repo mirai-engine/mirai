@@ -43,7 +43,8 @@ float4 light_words4(uint at) { return asfloat(uint4(light_words[at], light_words
 uint light_row_faces(uint r) { return light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 25u]; }
 float light_row_extent(uint r) { return asfloat(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 26u]); }
 uint light_groups() { return light_words[1]; }
-bool light_medium() { return light_words[7] != 0u; } // something between the eye and what it sees is lit
+bool light_medium() { return (light_words[7] & 1u) != 0u; } // something between the eye and what it sees is lit
+bool light_blends() { return (light_words[7] & 2u) != 0u; } // how far the nearest of what blends is is drawn
 // The box of all of them.
 bool lights_meet(float3 low, float3 high) { return all(high >= light_words4(8u).xyz) && all(low <= light_words4(12u).xyz); }
 float4 light_group_sphere(uint group) { return light_words4(LIGHT_WORDS_GROUPS + group * 4u); }

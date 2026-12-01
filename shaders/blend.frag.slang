@@ -26,6 +26,7 @@
 #include "medium.slang"
 
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> g_first : register(MIRAI_REGISTER(t, SLOT_PASS9), space0); // how far the nearest of what blends is
 
 struct Params_Block { float4 medium; }; // medium_before
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -83,7 +84,9 @@ Stage_Output main(Raster_Input input, float4 pixel : SV_Position, bool front_fac
         float facing = 0.0;
         if (frame.sun_direction.w > 0.5) {
             facing = saturate(dot(f.normal, light.sun.xyz));
-            float reaches = sun_reaches(world, dot(flat, light.sun.xyz) < 0.0 ? -flat : flat, width, !sheet);
+            // The maps hold the finest levels where the nearest of what blends is (light_tiles.comp).
+            bool nearest = !sheet && own <= g_first.Load(int3(here, 0)).r * 1.0005;
+            float reaches = sun_reaches(world, dot(flat, light.sun.xyz) < 0.0 ? -flat : flat, nearest ? width : max(width, sun_texel(SUN_MEDIUM)), !sheet);
             sun = sun_light(world) * reaches;
             if (reaches > 0.0) sun *= sun_tinted(world + light.sun.xyz * 0.1);
         }

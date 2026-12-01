@@ -120,6 +120,7 @@ light_record :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.sky_light)
 		rhi.cmd_dispatch(cmd, 1)
 	}
+	p.blends = blend_depth_record(p)
 	if !local_lights_record(p, &light) {return false}
 	if p.draw {
 		rhi.cmd_timestamp(cmd, "map cull")

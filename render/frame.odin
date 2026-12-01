@@ -83,6 +83,7 @@ Pass :: struct {
 	decal_emission: bool, // and one of them emits: the view has the emission target
 	decal_filter:   bool, // and one of them multiplies: the view has the filter target
 	blend:   bool,       // the view runs the Blend stage of extensions
+	blends:  bool,       // blend_depth holds the nearest of what blends over the view
 	blended: bool,       // a pass of it drew in reactive: TAA reads the coverage drawn
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
 	medium:  rhi.Texture, // what an extension keeps of the medium of the view (pass_medium); 0: none

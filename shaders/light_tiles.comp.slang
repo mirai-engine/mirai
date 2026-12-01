@@ -19,14 +19,15 @@
 
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> g_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
+[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_blend : register(MIRAI_REGISTER(t, SLOT_PASS2), space0); // how far the nearest of what blends is (blend_depth.frag)
 
 #define HELD 256u
 #define STEPS 64u // of the gives of the rows held, a quarter of an octave each
 groupshared uint near_bits;          // of what the tile shows, the nearest and the farthest
 groupshared uint far_bits;
-groupshared uint low_bits[6];        // the boxes of what is nearer than between them and of the rest
-groupshared uint high_bits[6];
-groupshared uint shown[2];
+groupshared uint low_bits[9];        // the boxes of what is nearer than between them, of the rest and of the nearest of what blends
+groupshared uint high_bits[9];
+groupshared uint shown[3];
 groupshared float3 facing[256 / 4]; // of the waves of the group, the sum of the normals
 groupshared uint waves;
 groupshared uint apart_bits;         // the least cosine of a normal to their middle
@@ -99,11 +100,11 @@ void far_keep(uint r, float3 low, float3 high) {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : SV_GroupIndex) {
-    if (lane < 6u) {
+    if (lane < 9u) {
         low_bits[lane] = 0xffffffffu;
         high_bits[lane] = 0u;
     }
-    if (lane < 2u) shown[lane] = 0u;
+    if (lane < 3u) shown[lane] = 0u;
     if (lane < STEPS) steps[lane] = 0u;
     if (lane < LIGHT_TILE_LIGHTS / 2u) words[lane] = 0u;
     if (lane == 0u) {
@@ -115,11 +116,13 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         listed = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
-    bool here = false;
-    float3 normal = float3(0.0), at = float3(0.0);
+    bool here = false, over = false;
+    float3 normal = float3(0.0), at = float3(0.0), before = float3(0.0);
     float away = 0.0;
     if (all(id.xy < uint2(frame.resolution))) {
-        float depth = g_depth.Load(int3(int2(id.xy), 0)).r;
+        float depth = g_depth.Load(int3(int2(id.xy), 0)).r, blend = light_blends() ? g_blend.Load(int3(int2(id.xy), 0)).r : 0.0;
+        over = blend > 0.0;
+        if (over) before = pixel_at(int2(id.xy), (float2(id.xy) + 0.5) * frame.inv_resolution, blend).position;
         if (!depth_empty(depth)) {
             here = true;
             at = pixel_at(int2(id.xy), (float2(id.xy) + 0.5) * frame.inv_resolution, depth).position;
@@ -140,17 +143,17 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
     // Between the nearest and the farthest, where they are apart.
     float nearest = asfloat(near_bits), farthest = asfloat(far_bits);
     uint own = here && farthest > 1.25 * nearest && away > sqrt(nearest * farthest) ? 1u : 0u;
-    if (here) {
-        for (uint h = 0u; h < 2u; h++) {
-            if (!WaveActiveAnyTrue(own == h)) continue;
-            float3 low = WaveActiveMin(own == h ? at : float3(FLT_MAX)), high = WaveActiveMax(own == h ? at : float3(-FLT_MAX));
-            if (WaveIsFirstLane()) {
-                for (uint axis = 0u; axis < 3u; axis++) {
-                    InterlockedMin(low_bits[3u * h + axis], ordered(low[axis]));
-                    InterlockedMax(high_bits[3u * h + axis], ordered(high[axis]));
-                }
-                InterlockedOr(shown[h], 1u);
+    for (uint h = 0u; h < 3u; h++) {
+        bool mine = h < 2u ? here && own == h : over;
+        if (!WaveActiveAnyTrue(mine)) continue;
+        float3 place = h < 2u ? at : before;
+        float3 low = WaveActiveMin(mine ? place : float3(FLT_MAX)), high = WaveActiveMax(mine ? place : float3(-FLT_MAX));
+        if (WaveIsFirstLane()) {
+            for (uint axis = 0u; axis < 3u; axis++) {
+                InterlockedMin(low_bits[3u * h + axis], ordered(low[axis]));
+                InterlockedMax(high_bits[3u * h + axis], ordered(high[axis]));
             }
+            InterlockedOr(shown[h], 1u);
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -160,17 +163,18 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
     if (here) InterlockedMin(apart_bits, ordered(dot(normal, middle)));
     GroupMemoryBarrierWithGroupSync();
     uint tile = light_tile_at(group.xy);
-    float3 lows[2], highs[2];
+    float3 lows[3], highs[3];
     float3 low = float3(FLT_MAX), high = float3(-FLT_MAX);
-    [unroll] for (uint h = 0u; h < 2u; h++) {
+    [unroll] for (uint h = 0u; h < 3u; h++) {
         bool any_of = shown[h] != 0u;
         lows[h] = any_of ? float3(unordered(low_bits[3u * h]), unordered(low_bits[3u * h + 1u]), unordered(low_bits[3u * h + 2u])) : float3(FLT_MAX);
         highs[h] = any_of ? float3(unordered(high_bits[3u * h]), unordered(high_bits[3u * h + 1u]), unordered(high_bits[3u * h + 2u])) : float3(-FLT_MAX);
         if (lane == h && any_of && light.sun_right.w > 0.0) {
             sun_mark(lows[h], highs[h], 0u);
             // What lies between the eye and it, where a medium or a particle may.
-            if (light_medium()) sun_mark(min(lows[h], frame.camera_position.xyz), max(highs[h], frame.camera_position.xyz), SUN_MEDIUM);
+            if (light_medium() && (h < 2u || (shown[0] | shown[1]) == 0u)) sun_mark(min(lows[h], frame.camera_position.xyz), max(highs[h], frame.camera_position.xyz), SUN_MEDIUM);
         }
+        if (h == 2u) continue;
         low = min(low, lows[h]);
         high = max(high, highs[h]);
     }

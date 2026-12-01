@@ -428,7 +428,7 @@ local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 	medium := len(s.blend.entries) > 0 || p.blend || stage_asked(r, .Lit)
 	light.local, light.local_off = {u32(len(l.rows)), across, down, side}, {LIGHT_OFF * r.settings.geometry_detail, 0, 0, 0}
 	(cast(^Gpu_Light_Frame)s.lighting.constants.ptr)^ = light^
-	header := [16]u32{1 = u32(len(l.groups)), 7 = 1 if medium else 0}
+	header := [16]u32{1 = u32(len(l.groups)), 7 = u32(medium) | u32(p.blends) << 1}
 	for a in 0 ..< 3 {header[8 + a], header[12 + a] = transmute(u32)low[a], transmute(u32)high[a]}
 	if !upload_transient(r, cmd, header[:], l.lists) {return false}
 	s.maps.params.rows, s.maps.params.groups = u32(len(l.rows)), u32(len(l.groups))
@@ -436,14 +436,14 @@ local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 	ok, _ = ensure_buffer(r, &s.maps.faces, u64(MAP_FACES_LIGHTS + LIGHT_FACES) * size_of(Gpu_Map_Face), {.Storage, .Transfer_Dst}, "map faces")
 	if !ok || !upload_transient(r, cmd, l.faces[:], s.maps.faces, MAP_FACES_LIGHTS * size_of(Gpu_Map_Face)) {return false}
 	rhi.cmd_timestamp(cmd, "light tiles")
-	shown := blend_shown(p, light)
-	if !upload_transient(r, cmd, shown[:], l.lists, shown_at * size_of(u32)) {return false}
+	rhi.cmd_fill_buffer(cmd, l.lists, shown_at * size_of(u32), SUN_LEVELS * abi.SUN_SHOWN * size_of(u32), 0)
 	if len(l.rows) > 0 {rhi.cmd_fill_buffer(cmd, l.lists, far_at * size_of(u32), u64(len(l.rows) * 6) * size_of(u32), 0)}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Light_Tiles])
 	rhi.cmd_bind_transient(cmd, SLOT_LIGHT, s.lighting.constants)
 	rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_LISTS, l.lists)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.blend_depth if p.blends else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, across, down)
 	if medium && len(l.rows) > 0 {
 		rhi.cmd_timestamp(cmd, "light clusters")
