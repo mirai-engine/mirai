@@ -13,7 +13,7 @@ gizmos, and `portals` adds the `nested` inspection mode.
 | `deform` | `Deform` | Deformable meshes + `Geometry` stage |
 | `monitors` | `Screen` | [Texture views][vtex] |
 | `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage |
-| `fog` | `Fog_Volume` | absent until its phase of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md) |
+| `fog` | `Fog_Volume` | `Lit` stage, the medium of the view (`pass_medium`) |
 | `fsr` | `Fsr_Settings` | Custom [pipeline][pipelines] replacing `Resolve` |
 | `lens` | `Lens`, `Lens_Volume` | `Post` stage, mipped view textures |
 
@@ -82,8 +82,8 @@ without scale (`through_of`). `mirror = true` reflects its own plane (`reflectio
 
 - **Render (`gpu.odin`, up to `PORTAL_CAPACITY`):** `Mask` stage assigns a [nested view][nested]
   per facing portal (fullscreen scissored ray-plane mask via `nested_face.slang` avoids near-plane
-  clipping). The lights of the exit room come with the phase of local
-  lights of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md).
+  clipping). The lights of the exit room reach what is in front of the
+  opening by the hook `lights` (`portals_hooks.slang`), without shadow.
 - **Travel (`portals.odin`):** `portals_travel` (`fixed`, before `camera_drive`) moves `Traveler`
   physics bodies/characters whose `point` crossed from front via `core.place` ([jump][jump]) +
   `phys.set_velocity`, emitting `Portal_Crossings` (characters right via `character_through`;
@@ -113,8 +113,10 @@ for c in crossings.queue.items {
 `anisotropy` (Henyey-Greenstein ±0.95), height `falloff` above `base`, and `variable` wisps
 (`WISP_OCTAVES`, `WISP_DRIFT`, `WISP_CHANGE`, mean = `density`, f64 `wisp_lattice` on CPU). Cap:
 `CAPACITY` (16) visible volumes including plugin media (lowest world priorities drop first).
-Its volumes and the media of other plugins are kept; nothing of fog is drawn until its phase of the
-[plan](../../../../docs/PLAN_RENDER_REWRITE.md).
+Cells over the view (`CELLS`, by `Graphics_Settings.fog`; Off draws none) and slices along it to
+`REACH`: `fog_light.comp` lights each by `media.slang` at two depths, `fog_sum.comp` adds each
+column, which is the medium of the view, and `fog_apply.comp` lays it over the image on each side of
+what blends. Nothing of the frames before.
 
 ### Media from other plugins
 

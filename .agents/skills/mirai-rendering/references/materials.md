@@ -194,8 +194,9 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   (`engine.diagnostics`). Instances override masks via `maps.mask` in `Material_Values`. Only
   tested slots and fading instances pay for mask reads (their class of pipeline). Masked mips
   preserve alpha-test coverage ratio.
-- **Blend (`blend`):** Not drawn in the world until the phase of blends of the
-  [plan](../../../../docs/PLAN_RENDER_REWRITE.md); skips the G-buffer.
+- **Blend (`blend`):** skips the G-buffer; drawn over the lit image, the farthest first
+  ([frame graph](frame-graph.md#passes)), not in nested views. A sheet (unlit, or rough without
+  transmission) writes no depth.
 - **Additive (`additive`):** Routed as a blend everywhere (`asset.alpha_blended`,
   `material_blended`). Never glass: its row keeps
   no `transmission`. Previews and thumbnails show it as a blend.
@@ -360,9 +361,12 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 
 ## Glass
 
-`transmission`, `ior`, `thickness`, `attenuation_*` and `scatter_color` are kept in materials
-(`KHR_materials_transmission`/`ior`/`volume`); nothing of glass is drawn until its phase of the
-[plan](../../../../docs/PLAN_RENDER_REWRITE.md). Previews and thumbnails show it.
+`transmission`, `ior`, `thickness`, `attenuation_*` and `scatter_color`
+(`KHR_materials_transmission`/`ior`/`volume`), in `blend.frag`: it filters the copy of the image
+where its refraction (a solid, `thickness` deep) or its normal (a sheet) bends it, spread by its
+roughness, reflects the image where the ray meets it, and a solid absorbs and scatters as far as
+what is behind it, `thickness` at most. Sun through it: `tint.frag` (`sun_tinted`), but of a
+`shadowless` instance. `Graphics_Settings.refraction` off leaves what shows through straight.
 
 ## Limits
 

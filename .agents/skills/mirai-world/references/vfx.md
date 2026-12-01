@@ -240,8 +240,11 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 
 ## Volumes
 
-`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`): kept in scenes, not
-drawn until the phase of media of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md).
+`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`): `volumes.odin` lights
+its cells in `Lit` (`particle_volume_light.comp`, `media.slang`, the sun through the medium cell by
+cell) and marches them in `Blend` before the sprites. Lit particles take their light at each vertex
+(`particle_light.slang`); one with a normal map, a program, diffuse transmission or a mesh takes the
+sun at its fragment (`particle_shaded`). Effect views have no light.
 
 ## Channels
 

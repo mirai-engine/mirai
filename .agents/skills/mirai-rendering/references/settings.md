@@ -14,6 +14,11 @@
   (several window views remake theirs in their next frame; texture views draw at the size of their
   texture); the texture levels with `texture_max_size` and `texture_pool_megabytes`. The detail of
   the geometry is read each frame and recreates nothing.
+- **Of the light** (`render.Settings` from `sun_side` on): the atlases and the distance of the sun,
+  its penumbra, contact and colored shadows, the atlas and the least radius of the local lights that
+  cast, the slices and the size of the ambient occlusion, the maps of the sky, the bounce, the
+  reflections (0 the Sky, 1 what surrounds the eye, more: steps over the image), refraction and
+  subsurface. What is off is not drawn; `ambient_full` and `resolution` remake targets.
 - `Graphics_Settings` (`engine/render/graphics.odin`) is flat; `graphics_render_settings` gives each
   field to one of `render.Settings`. `texture_memory` and `geometry_memory` at 0 are a part of the
   device memory, and no preset touches them.
@@ -48,7 +53,8 @@ Each view chooses what it shows instead of its lit image with `Frame_View.inspec
 (`render/inspection.odin`).
 
 - `mode` is a `Debug_View` (`render/inspection.odin`), which `shade.comp` shows: the targets of the
-  G-buffer, the emission, the surfaces unlit and the levels drawn. Every mode is always available.
+  G-buffer, the emission, the surfaces unlit, the levels drawn, or the sun, the local lights, the
+  ambient or what surrounds the eye on a white surface. Every mode is always available.
 - An inspected view is shown without display transform nor what blends; the modes of light take the
   exposure of the view. Changing mode does not recreate targets or cut histories.
 - `record` and `user`: an extension's mode, which the renderer records only in that view in the

@@ -4,10 +4,6 @@ Passes run on the GPU; the CPU uploads what changed through the frame ring. Text
 before window views. Passes 2 to 10 form the standard pipelines; custom
 [pipelines](views.md#render-pipelines) may interleave stages.
 
-The surfaces are drawn unlit (their color under the light of the sky from everywhere) until the
-phases of light of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md); what blends, glass and
-fog are not drawn until theirs.
-
 ## Passes
 
 1. **upload & air.** Levels of meshes that arrived ([residency](scene.md#geometry)); dirty poses,
@@ -34,9 +30,16 @@ fog are not drawn until theirs.
    and linear depth; one pixel in sixteen reports the texture levels it samples.
 6. **simulate, gbuffer, mask, nested.** `Simulate` (first window view), `Gbuffer`, `Mask` and the
    G-buffers of [nested views](views.md#nested-views).
-7. **shade** (`shade.comp`). The unlit light of each pixel over its emission, the sky, the air
-   between, or an [inspection mode](settings.md#inspection-modes). Then `Lit`.
-8. **blend.** `Blend` stage of extensions and `distortion`.
+7. **[light](light.md) & shade** (`light.odin`). Sky light at the eye, `light_tiles`, the cull and
+   the maps of the sun, the sky, the local lights and what surrounds the eye, `ambient`, then
+   `shade.comp` in the lists of tiles of `shade_tiles.comp` (plain, layered, sky): the light of each
+   pixel over its emission and the air between, or an
+   [inspection mode](settings.md#inspection-modes); `subsurface`.
+8. **blend** (`blend.odin`, `blend.vert/frag`). The nearest depth of what blends, then `Lit` and
+   `Blend` of extensions behind it, the copy of the image (`scene_before`: what shows through, and
+   the reflections of the next frame), the surfaces the farthest first (lit by clusters, reflecting
+   the image, refracting, absorbing; they write depth, motion and linear depth), `Lit` in front,
+   the sheets (unlit or rough without transmission), `Blend` in front and `distortion`.
 9. **taa** (`taa.comp`). Upscales to the window: 10% moving, <= 64-frame still average (4x16
    jitter), 3x3 YCoCg variance clamp, exposed weights, `Targets.reactive`, disocclusion reset.
 10. **exposure, post, tonemap, UI, present.** Pre-TAA [exposure](display.md#exposure) meter, `Post`

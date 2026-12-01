@@ -1,9 +1,35 @@
 # Light
 
-The lights, the sun and the sky reach the renderer as always and the surfaces are drawn unlit until
-the phases of light of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md): `light_around`
-(`scene.slang`) is the one light of `shade.comp` and of lit particles, what the sky gives from
-everywhere.
+Drawn every frame from maps, with nothing of the frames before but the image a reflection sees and
+the faces of what surrounds the eye that a frame does not draw (`render/light.odin`,
+`shaders/include/light.slang`). `Light_Frame.quality` says what the
+[settings](settings.md#settings) draw.
+
+- **Sun** (`maps.odin`, `sun_reaches`). `SUN_LEVELS` squares of one atlas about the eye, each twice
+  as wide; a place reads the level its pixel is as wide as. `light_tiles.comp` marks the cells of
+  each level the view reads (`sun_shown`) and the cull draws what casts on them, or on what
+  surrounds the eye: copies, and parts of large levels (`cull_map_parts.comp`). `sun_soft` looks for
+  what blocks and filters as wide as its penumbra; `contact_reaches` marches the depth of the view
+  for what the maps leave out; `sun_tinted` is what glass within `TINT_REACH` lets through.
+- **Sky** (`sky_open`, `ambient.comp`). Harmonics of the Sky at the eye (`sky_light.comp`), as much
+  as the maps of `SKY_TURNS` directions and the depth about the pixel (GTAO) leave open; the ground
+  and what surrounds the eye give back the rest (`ground_gives`, `around_gives`).
+- **Around** (`around.odin`). The scene from the eye into the six faces of a cube, two opposite a
+  frame, drawn and resolved as a view, then lit (`around.comp`): what a ray that leaves the image
+  meets, read from level 2 on, and the light that comes back. Its targets are its own.
+- **Local lights** (`local_lights.odin`). Rows of lights and of clusters of them far away
+  (`LIGHT_REACH`); those that span `light_pixels` cast, each face of their cube as many texels as
+  the pixels it lights, in one atlas. `light_tiles.comp` lists the rows of each tile of 16 px and
+  `light_clusters.comp` those of each cell of the view, for what blends, media and particles
+  (`local_lights_cluster`).
+- **Reflections** (`reflect.slang`): the image before where the ray meets it (a surface rougher than
+  0.2 never), else what surrounds the eye, else the Sky.
+- **Subsurface** (`subsurface.comp`): the tiles that show one spread the light a white reflector
+  takes, separable, before the base color.
+- **Media** (`media.slang`): `media_sun`, `media_ambient` and `media_local` are the light of a point
+  of a medium, for the passes of plugins (`pass_light_bind`, stages Lit and Blend). The medium of a
+  view is a volume its plugin leaves (`pass_medium`), which what blends and particles lay over
+  themselves (`medium_before`, `medium.slang`).
 
 ## What the scene holds
 

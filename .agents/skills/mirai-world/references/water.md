@@ -48,8 +48,10 @@ names the Surface program of a water without its own material (empty or unknown:
   that only gives the sun shafts (`shafts`), that is cut by the dry boxes of higher priority and
   that turns off the sunlight on the way down according to the water's absorption ([media from other
   plugins](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)).
-- **Light under the water and caustics** (`Water_Surface.caustics`): absent until the phase of
-  blends of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md), as the glass surface itself.
+- **Light under the water and caustics** (`Water_Surface.caustics`, `under_record`, `Lit`):
+  `water_light.comp` takes of the sun of each pixel under a surface (its maps, again) what the water
+  takes on its way down, by the pattern of `water_caustics.comp`, and of the rest what it takes of
+  diffuse light, plus the sun it scattered ahead. The sheets are `shadowless`: they tint no sun.
 - **Exposure under the water.** With the eye in a fluid, `water_render` gives the renderer
   (`frame_eye_medium`) what diffuse light loses from the surface down to the eye: the meter takes
   the sky as that light, so a submerged view exposes for the light down there.
