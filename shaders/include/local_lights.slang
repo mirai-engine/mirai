@@ -167,6 +167,7 @@ float3 local_lights_cluster(Shading s, float3 face, uint cluster, uint most) {
         float3 direction;
         float distance;
         float3 sent = light_contribution(row.light, s.position, s.normal, direction, distance, shading_footprint(s)) * share;
+        if (all(face == 0.0)) sent *= light_shares(row.light).y;
         if (!(luminance(sent) > 0.0)) continue;
         float shaded = f16tof32(row.fades >> 16u);
         if (shaded > 0.0 && most > 0u) {

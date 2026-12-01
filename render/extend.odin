@@ -694,6 +694,36 @@ pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
 
 pass_end :: proc(s: ^Stage_Pass) {rhi.cmd_end_render_pass(s.pass.cmd)}
 
+// Binds the light of the view (media.slang) for the pipeline bound, after it:
+// what of the sun reaches it, the local lights of its clusters, the sky and what
+// surrounds the eye. SLOT_PASS9 and the slots of the light are its. False in a
+// stage that comes before it.
+pass_light_bind :: proc(s: ^Stage_Pass) -> bool {
+	if s.stage != .Lit && s.stage != .Blend || s.pass.view == nil || s.pass.r.scene.lighting.constants.ptr == nil {return false}
+	light_bind(s.pass)
+	return true
+}
+
+// The medium of the view, for what draws over the lit image after it
+// (medium.slang): the volume desc names, which holds up to the far end of each
+// of its slices, from near to far metres along the view, what it turns toward
+// the eye and lets through. Binds it for the pipeline bound.
+pass_medium :: proc(s: ^Stage_Pass, desc: Pass_Texture_Desc, near, far: f32) -> bool {
+	p := s.pass
+	texture := extension_texture_held(p, desc.name)
+	if s.stage != .Lit || texture == 0 || !(far > near) || !(near > 0) {return false}
+	p.medium, p.medium_reach = texture, {near, far, f32(desc.depth), 0}
+	rhi.cmd_bind_texture(p.cmd, SLOT_MEDIUM, texture)
+	return true
+}
+
+// Binds the medium of the view the Lit stage left, and how it is read (medium_before); z 0 without one.
+pass_medium_bind :: proc(s: ^Stage_Pass) -> (reach: Vec4) {
+	p := s.pass
+	rhi.cmd_bind_texture(p.cmd, SLOT_MEDIUM, p.medium if p.medium != 0 else p.r.dummy_volume)
+	return p.medium_reach if p.medium != 0 else {}
+}
+
 // Begins the dispatches with which an extension writes the vertices of its
 // deformables, in the Geometry stage: every pipeline bound after it has the
 // words of the geometry (gpu_types.odin) at SLOT_VERTICES, and the rows of the

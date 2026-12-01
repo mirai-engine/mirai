@@ -121,9 +121,28 @@ Medium :: struct {
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
 }
 
+// fog.slang Fog_Params.
+@(private)
+Gpu_Params :: struct {
+    cells:[4]u32, // columns, rows, slices, volumes
+    reach:[4]f32, // x how far along the view the slices begin, y where they end
+    dry:u32,      // some volume is a dry box
+    shade:u32,    // some volume takes the light of the sun
+    side:u32,     // render.Glass_Side of the nearest surface that blends, where fog_apply lays the fog
+    pad:u32,
+    outlines:volume.Gpu_Outlines, // of the volumes
+}
+#assert(size_of(Gpu_Params)==48+size_of(volume.Gpu_Outlines))
+
+// The cells of a view: columns and rows over it and slices along it, and metres
+// along it where they begin and end; past it what is seen takes all the fog to there.
+CELLS :: [3]u32{128,72,48}
+REACH :: [2]f32{0.5,1200}
+
 // The fog of the frame, for what draws it.
 @(storage,host)
 Fog_Gpu :: struct {
+    pipelines:[3]render.Pipeline, // the light of the cells, its sum along each column, laying it over the image
     volumes:[CAPACITY]Gpu_Volume,
     drift:[CAPACITY][3]f32, // of the wisps of each variable volume, m/s
     count:int,
@@ -165,7 +184,26 @@ fog_render :: proc(
         volume_gpu(state,fog,place,at,outline)
     }
     for medium in added {medium_gpu(state,medium)}
+    fog_submit(state,app)
+}
+
+// The volumes of the state into the frame, at the time of the world it shows;
+// none when no volume stops light: dry boxes and empty media leave the image
+// as it is, and a glow is given for what a medium stops.
+@(private)
+fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
+    stops:=false
+    for v in state.volumes[:state.count] {stops||=v.medium.a>0}
+    if !stops {return}
     state.time=f64(app.time)
+    // 0 while the shaders in use have no fog: a generation made without the plugin.
+    state.pipelines={
+        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_light",name="fog light"}),
+        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_sum",name="fog sum"}),
+        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_apply",name="fog apply"}),
+    }
+    for pipeline in state.pipelines {if pipeline==0 {return}}
+    render.frame_pass(app.renderer,.Lit,fog_record,state)
 }
 
 // A volume of the world placed at a pose into the frame.
@@ -212,4 +250,36 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
     state.dry||=medium.dry
     state.shade||=medium.shade>0 && !medium.dry
     return true
+}
+
+@(private)
+fog_record :: proc(pass:^render.Pass,user:rawptr) {
+    state:=cast(^Fog_Gpu)user
+    cells:=CELLS
+    params:=Gpu_Params{cells={cells.x,cells.y,cells.z,u32(state.count)},reach={REACH.x,REACH.y,0,0},dry=state.dry?1:0,shade=state.shade?1:0,side=u32(pass.glass),outlines=state.outlines}
+    light:=render.Pass_Texture_Desc{name="fog light",format=.RGBA16_Float,width=cells.x,height=cells.y,depth=cells.z}
+    sum:=render.Pass_Texture_Desc{name="fog sum",format=.RGBA16_Float,width=cells.x,height=cells.y,depth=cells.z}
+    // In front of what blends the cells of the view are lit already.
+    if pass.glass!=.Front {
+        volumes:=volumes_relative(state,pass.origin)
+        render.pass_timestamp(pass,"fog light")
+        render.pass_pipeline(pass,state.pipelines[0])
+        if ok,_:=render.pass_texture(pass,0,light);!ok {return}
+        if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,1,&volumes,state.count*size_of(Gpu_Volume)) || !render.pass_light_bind(pass) {return}
+        render.pass_dispatch(pass,(cells.x+7)/8,(cells.y+7)/8,cells.z)
+        render.pass_timestamp(pass,"fog sum")
+        render.pass_pipeline(pass,state.pipelines[1])
+        if ok,_:=render.pass_texture(pass,0,sum);!ok {return}
+        render.pass_texture(pass,1,light)
+        if !render.pass_params(pass,&params,size_of(params)) {return}
+        render.pass_dispatch(pass,(cells.x+7)/8,(cells.y+7)/8)
+    }
+    if !render.pass_medium(pass,sum,REACH.x,REACH.y) {return}
+    render.pass_timestamp(pass,"fog")
+    render.pass_pipeline(pass,state.pipelines[2])
+    render.pass_image_bind(pass,0)
+    render.pass_surface_read(pass,1,.Linear_Depth)
+    render.pass_surface_read(pass,2,.Glass_Depth)
+    if !render.pass_params(pass,&params,size_of(params)) {return}
+    render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
 }

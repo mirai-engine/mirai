@@ -84,7 +84,8 @@ Stage_Output main(Raster_Input input, float4 pixel : SV_Position, bool front_fac
             sun = sun_light(world) * reaches;
             if (reaches > 0.0) sun *= sun_tinted(world + light.sun.xyz * 0.1);
         }
-        comes = sun * max(light.sun.y, 0.0) + sky_gives(float3(0.0, 1.0, 0.0));
+        // The media of the view scatter the sun in it.
+        comes = sky_gives(float3(0.0, 1.0, 0.0)) + (params.medium.z > 0.0 ? float3(0.0) : sun * max(light.sun.y, 0.0));
         surface = shading_response(s, light.sun.xyz) * sun * facing + sky_gives(f.normal) * s.diffuse;
         surface += local_lights_cluster(s, flat, light_cluster_of(uv, own), BLEND_SHADOWS);
 #ifdef MIRAI_HOOK_LIGHTS

@@ -193,6 +193,9 @@ pass_mask_begin :: gpu.pass_mask_begin
 pass_decal_begin :: gpu.pass_decal_begin
 pass_decal_targets :: gpu.pass_decal_targets
 pass_surface_read :: gpu.pass_surface_read
+pass_light_bind :: gpu.pass_light_bind     // the light of the view (media.slang), in Lit and Blend
+pass_medium :: gpu.pass_medium             // the medium of the view, for what draws over the lit image after it (medium.slang)
+pass_medium_bind :: gpu.pass_medium_bind
 
 pass_image_bind :: gpu.pass_image_bind
 pass_image_write :: gpu.pass_image_write
