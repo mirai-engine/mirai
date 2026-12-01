@@ -201,7 +201,7 @@ struct Level {
     float error;        // metres
     float spread;
     uint first_number;  // the number of its first vertex
-    uint pad0;
+    uint parts;         // in vertex_words, the boxes of its parts (cull_map_parts.comp); 0: it has none
 };
 // The copies of an instance (one) or of a batch, of one slot of one chain (render.Gpu_Cull_Item).
 struct Cull_Item {

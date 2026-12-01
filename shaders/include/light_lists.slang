@@ -1,6 +1,6 @@
 // The local lights of a view (render/local_lights.odin), words of one buffer:
 // a header, the groups (a sphere around LIGHT_GROUP rows each, near one
-// another), the rows, the tiles of the view and the threshold of each tile.
+// another), the rows, how far their faces shade, the tiles of the view and the threshold of each tile.
 //
 // A row is a light, or a cluster of lights near one another that a place far
 // from them takes as one as wide as they spread (render.Light_Cluster). Every
@@ -13,7 +13,8 @@
 #include <shared_constants.slang>
 #define LIGHT_ROWS (LIGHT_GROUP * LIGHT_GROUPS)
 #define LIGHT_WORDS_ROWS (LIGHT_WORDS_GROUPS + LIGHT_GROUPS * 4u)
-#define LIGHT_WORDS_TILES (LIGHT_WORDS_ROWS + LIGHT_ROWS * LIGHT_ROW_WORDS)
+#define LIGHT_WORDS_FAR (LIGHT_WORDS_ROWS + LIGHT_ROWS * LIGHT_ROW_WORDS)
+#define LIGHT_WORDS_TILES (LIGHT_WORDS_FAR + LIGHT_ROWS * 6u)
 
 // A row: the light; the place and the reach of the cluster it is in (w: 0, in
 // none), and its own (0, a light); the faces of its maps, the first and the
@@ -83,6 +84,17 @@ uint light_face_of(float3 d) {
     if (a.x >= a.y && a.x >= a.z) return d.x >= 0.0 ? 0u : 1u;
     if (a.y >= a.z) return d.y >= 0.0 ? 2u : 3u;
     return d.z >= 0.0 ? 4u : 5u;
+}
+// Of a face of a row (the first one of a row of one), how far along it what it
+// shades of the view is, metres, as the bits of a float; 0: nothing, and its map
+// holds nothing.
+uint light_far_at(uint r, uint face) { return LIGHT_WORDS_FAR + r * 6u + face; }
+// How far along a face of the cube about a light a box reaches into its pyramid; 0 or less: it does not. low, high: from the light.
+float light_face_reach(uint face, float3 low, float3 high) {
+    float3 least = max(max(low, -high), float3(0.0));
+    uint axis = face >> 1u;
+    float along = (face & 1u) != 0u ? -low[axis] : high[axis];
+    return least[(axis + 1u) % 3u] <= along && least[(axis + 2u) % 3u] <= along ? along : 0.0;
 }
 // The place of the threshold of a tile, past the lists of them all.
 uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light_tiles_across() + tile.x) * (LIGHT_TILE_LIGHTS / 2u + 1u); }

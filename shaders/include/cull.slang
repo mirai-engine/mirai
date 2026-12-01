@@ -1,7 +1,7 @@
 // The cull of a view (render/cull.odin): its items, the copies they hold, the
 // draws of their levels and what the passes hand one another.
-//   cull_items    an item a thread: those the view may show, as a single copy
-//                 or as chunks of CULL_GROUP copies of a batch.
+//   cull_items    an item a thread: those the view may show, as single copies
+//                 or, of a batch of more than CULL_FEW, as chunks of CULL_GROUP.
 //   cull_copies   a copy a thread: the copies shown, the level of each, and a
 //                 pick of its draw; those the pyramid of the frame before
 //                 hides go to the candidates.
@@ -12,7 +12,8 @@
 //                 not hide, whose picks take the same last two passes again.
 // The maps of the lights (maps.slang) take one cull more, after the view:
 // cull_map_items and cull_map_copies, whose picks say the target and the face
-// each is drawn in, and the last two passes (MIRAI_CULL_MAPS).
+// each is drawn in, and the last two passes (MIRAI_CULL_MAPS). Of a copy of many
+// triangles they draw the parts that meet the face (cull_map_parts).
 #ifndef MIRAI_CULL_SLANG
 #define MIRAI_CULL_SLANG
 #include "pyramid.slang"
@@ -48,10 +49,19 @@ struct Params_Block {
     float4 sky_detail;     // x the metres of a texel, y the texels an error may span, z the metres across below which nothing is
     float4 around_eye;     // and the metres about it
     float4 around_detail;  // x the metres of a texel a metre away, y the texels an error may span, z those below which nothing is, w the nearest
-    uint copies; uint pad0; uint pad1; uint pad2; // the room of the copies; capacity: of the picks and the lists
+    uint copies; uint pad0; uint pad1; uint pad2; // the room of the copies; capacity: of the picks, the large ones and the lists
 #endif
 };
+#ifdef MIRAI_CULL_MAPS
+static const uint SUN_WHOLE = 4u; // the first level of the sun what surrounds the eye reads (around.comp): what casts on what is as far as it holds is nothing to the planes of the view
+#endif
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
+#ifdef MIRAI_CULL_MAPS
+// A pick of a copy of many triangles: its draw of those of the targets, its
+// face and, from PART_FACE_BITS on, which PARTS_LARGE of its parts, and how far
+// from the eye of the face and along it what it draws tells, metres.
+struct Large_Pick { uint copy; uint draw; uint shape; uint face; float2 range; };
+#endif
 uint class_first_draw(uint draw_class) { return params.first_draw[draw_class >> 2u][draw_class & 3u]; }
 
 // The counts of the cull: CULL_* (render.Gpu_Cull_State).

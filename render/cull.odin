@@ -27,12 +27,13 @@ CULL_VIEWS :: 32
 @(private)
 Cull_Buffers :: struct {
 	state:       rhi.Buffer, // Gpu_Cull_State
-	singles:     rhi.Buffer, // an item each; of the maps, with what may hold it
+	singles:     rhi.Buffer, // an item and its copy (CULL_SINGLE_COPY) each; of the maps, with what may hold it
 	chunks:      rhi.Buffer, // an item and its first copy; the same
 	copies:      rhi.Buffer, // Gpu_Copy
 	moved:       rhi.Buffer, // of each copy, what the vertex hook makes of its batch
 	picks:       rhi.Buffer, // a copy and its draw; of the maps, of those of their targets, with its shape and its face
 	candidates:  rhi.Buffer, // of a view
+	larges:      rhi.Buffer, // of the maps, the picks of copies of many triangles
 	lists:       rhi.Buffer, // Gpu_Listed
 	draw_counts: rhi.Buffer,
 	draw_starts: rhi.Buffer,
@@ -46,7 +47,7 @@ Cull_Buffers :: struct {
 @(private)
 Cull_State :: struct {
 	using buffers: Cull_Buffers,
-	batch_chunks: u32, // the chunks of the batches of the scene, all in sight
+	singles_most, chunks_most: u32, // of the items of the scene, all in sight
 	first_draw:  [CLASSES]u32, // of each class, where its arguments start
 	counted:     [rhi.MAX_FRAMES_IN_FLIGHT]int, // the views there
 	shown:       [rhi.MAX_FRAMES_IN_FLIGHT]int, // of them, the first view of the window; -1: none
@@ -122,15 +123,17 @@ items_make :: proc(r: ^Renderer, source: Item_Source) -> (made: Pool_Range) {
 		}
 	}
 	table_touch(&s.items, first, count)
-	s.cull.batch_chunks += items_chunks(s, made)
+	singles, chunks := items_rooms(s, made)
+	s.cull.singles_most += singles
+	s.cull.chunks_most += chunks
 	return
 }
 
-// The chunks of the batches of a range of items, all of them in sight.
+// What a range of items asks of the lists of a cull, all of them in sight.
 @(private = "file")
-items_chunks :: proc(s: ^Scene_State, range: Pool_Range) -> (chunks: u32) {
+items_rooms :: proc(s: ^Scene_State, range: Pool_Range) -> (singles, chunks: u32) {
 	for item in s.items.rows[range.first:][:range.count] {
-		if item.flags & abi.ITEM_BATCH != 0 {chunks += groups(item.count, abi.CULL_GROUP)}
+		if item.count > abi.CULL_FEW {chunks += groups(item.count, abi.CULL_GROUP)} else {singles += item.count}
 	}
 	return
 }
@@ -138,7 +141,9 @@ items_chunks :: proc(s: ^Scene_State, range: Pool_Range) -> (chunks: u32) {
 @(private)
 items_release :: proc(s: ^Scene_State, range: ^Pool_Range) {
 	if range.count == 0 {return}
-	s.cull.batch_chunks -= items_chunks(s, range^)
+	singles, chunks := items_rooms(s, range^)
+	s.cull.singles_most -= singles
+	s.cull.chunks_most -= chunks
 	first, count := range.first, range.count
 	range^ = {}
 	table_release(&s.items, first, count)
@@ -177,7 +182,7 @@ items_settle :: proc(r: ^Renderer) {
 
 @(private)
 cull_buffers_destroy :: proc(r: ^Renderer, c: ^Cull_Buffers) {
-	for b in ([]rhi.Buffer{c.state, c.singles, c.chunks, c.copies, c.moved, c.picks, c.candidates, c.lists, c.draw_counts, c.draw_starts, c.arguments}) {
+	for b in ([]rhi.Buffer{c.state, c.singles, c.chunks, c.copies, c.moved, c.picks, c.candidates, c.larges, c.lists, c.draw_counts, c.draw_starts, c.arguments}) {
 		if b != 0 {rhi.buffer_destroy(r.device, b)}
 	}
 	for b in c.readback {if b != 0 {rhi.buffer_destroy(r.device, b)}}
@@ -213,7 +218,7 @@ cull_buffers_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List, c: ^Cull_Buff
 		}
 		capacity^ = room
 	}
-	remake(r, &c.capacity, c.wanted, &c.picks, &c.candidates, &c.lists)
+	remake(r, &c.capacity, c.wanted, &c.picks, &c.candidates, &c.larges, &c.lists)
 	remake(r, &c.copies_capacity, c.copies_wanted, &c.copies, &c.moved)
 	buffer :: proc(r: ^Renderer, b: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string) -> bool {
 		if b^ == 0 {b^ = rhi.buffer_create(r.device, {size = size, usage = usage, name = name})}
@@ -224,7 +229,11 @@ cull_buffers_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List, c: ^Cull_Buff
 	ok &&= buffer(r, &c.copies, copies * size_of(Gpu_Copy), {.Storage, .Transfer_Src}, "copies")
 	ok &&= buffer(r, &c.moved, copies * size_of([3]Vec4) if vertex_hooked(r) else 256, {.Storage}, "moved copies")
 	ok &&= buffer(r, &c.picks, n * (size_of([4]u32) if maps else size_of([2]u32)), {.Storage}, "picks")
-	if !maps {ok &&= buffer(r, &c.candidates, n * size_of([2]u32), {.Storage}, "cull candidates")}
+	if maps {
+		ok &&= buffer(r, &c.larges, n * size_of([6]u32), {.Storage}, "large picks")
+	} else {
+		ok &&= buffer(r, &c.candidates, n * size_of([2]u32), {.Storage}, "cull candidates")
+	}
 	ok &&= buffer(r, &c.lists, n * size_of(Gpu_Listed), {.Storage, .Transfer_Src}, "draw lists")
 	grown :: proc(r: ^Renderer, b: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string) -> bool {
 		made, _ := ensure_buffer(r, b, size, usage, name)
@@ -232,10 +241,11 @@ cull_buffers_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List, c: ^Cull_Buff
 	}
 	draws := u64(len(s.draws.rows))
 	phases, counts := u64(max(targets, 2)), u64(max(targets, 1))
-	ok &&= grown(r, &c.singles, u64(len(s.items.rows)) * (size_of([2]u32) if maps else size_of(u32)), {.Storage}, "cull singles")
-	ok &&= grown(r, &c.chunks, u64(s.cull.batch_chunks) * (size_of([3]u32) if maps else size_of([2]u32)), {.Storage}, "cull chunks")
+	parts := u64(abi.MAP_TARGET_AROUND * (CLASSES + abi.CLASS_POSED * abi.PART_DRAWS * abi.DRAW_WORDS)) if maps else 0
+	ok &&= grown(r, &c.singles, u64(s.cull.singles_most) * (size_of([2]u32) if maps else size_of(u32)), {.Storage}, "cull singles")
+	ok &&= grown(r, &c.chunks, u64(s.cull.chunks_most) * (size_of([3]u32) if maps else size_of([2]u32)), {.Storage}, "cull chunks")
 	ok &&= grown(r, &c.draw_starts, counts * draws * size_of(u32), {.Storage}, "draw starts")
-	ok &&= grown(r, &c.arguments, (phases * CLASSES + phases * draws * abi.DRAW_WORDS) * size_of(u32), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "draw arguments")
+	ok &&= grown(r, &c.arguments, (phases * CLASSES + phases * draws * abi.DRAW_WORDS + parts) * size_of(u32), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "draw arguments")
 	if ok {
 		made: bool
 		ok, made = ensure_buffer(r, &c.draw_counts, counts * draws * size_of(u32), {.Storage, .Transfer_Dst}, "draw counts")
@@ -268,7 +278,7 @@ cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 @(private)
 cull_wanted :: proc "contextless" (c: ^Cull_Buffers, state: Gpu_Cull_State) {
 	if state.copies > c.copies_capacity {c.copies_wanted = max(c.copies_wanted, min(state.copies + state.copies / 4, CULL_COPIES_MOST))}
-	listed := max(state.picks + state.late_picks, state.copies, state.listed)
+	listed := max(state.picks + state.late_picks, state.copies, state.listed, state.larges)
 	if listed > c.capacity {c.wanted = max(c.wanted, min(listed + listed / 4, CULL_COPIES_MOST))}
 }
 
@@ -322,7 +332,7 @@ Cull_Params :: struct {
 @(private)
 cull_params_of :: proc(p: ^Pass, c: ^Cull_Buffers) -> Cull_Params {
 	s := &p.r.scene
-	return {items = u32(len(s.items.rows)), draws = u32(len(s.draws.rows)), capacity = c.capacity, chunks = s.cull.batch_chunks, first_draw = s.cull.first_draw}
+	return {items = u32(len(s.items.rows)), draws = u32(len(s.draws.rows)), capacity = c.capacity, chunks = s.cull.chunks_most, first_draw = s.cull.first_draw}
 }
 
 @(private = "file")

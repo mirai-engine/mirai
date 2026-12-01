@@ -172,6 +172,8 @@ COPY_WIDE         :: u32(1) << 23 // its uvs are of 32 bits
 COPY_SWAYED       :: u32(1) << 24 // the vertex hook moves it
 COPY_WET_SHIFT    :: 25 // unorm7
 CULL_GROUP        :: 64 // copies or items a group of the cull takes
+CULL_FEW          :: 16 // the copies of a batch of no more are taken alone, each a single
+CULL_SINGLE_COPY  :: 27 // of a single, the bit its copy starts at; below, its item
 CULL_DISPATCH_X   :: u32(32768) // the groups in a row of a dispatch of the cull that takes more of them than a dispatch has across
 // The words of the state of a cull (render.Gpu_Cull_State).
 CULL_SINGLE_DISPATCH    :: 0
@@ -193,7 +195,9 @@ CULL_PROBE_SHOWN        :: 2 // not hidden, and in the layers of the view
 CULL_PROBE_INSIDE       :: 4 // in its planes
 CULL_PROBE_DRAWN        :: 8
 CULL_STATS              :: 24 // of both phases: draws, copies and triangles drawn
-CULL_STATE_WORDS        :: CULL_STATS + 4
+CULL_LARGE_DISPATCH     :: 28
+CULL_LARGES             :: 31
+CULL_STATE_WORDS        :: 32
 // The words of the arguments of a view: the draws of each class, of the early
 // phase and of the late one, then the draws, DRAW_WORDS each: indices,
 // instances, first index, first vertex, first instance.
@@ -219,6 +223,15 @@ SUN_LEVELS              :: 8
 SKY_TURNS               :: 4
 MAP_TARGETS             :: 4
 MAP_TARGET_AROUND       :: 2
+// What a map draws of a copy of many triangles: the parts of its level that
+// meet its face, each PART_TRIANGLES of its triangles one after the other.
+PART_TRIANGLES          :: 128
+PARTS_LEAST             :: 1024    // triangles of the levels that have parts
+PART_WORDS              :: 3       // the box of a part in the grid of its chain, the corners of 16 bits
+PARTS_LARGE             :: 64      // parts a thread tests
+PART_DRAWS              :: 16384   // of each class that is not posed, of a target
+MAP_ARGUMENTS           :: (MAP_TARGETS + MAP_TARGET_AROUND) * CLASSES // words before the draws of the maps: how many of each class of each target, then of their parts
+PART_FACE_BITS          :: 12      // of the last word of a large pick: its face; above, its parts by PARTS_LARGE
 // What surrounds the eye (render/around.odin): texels a side of a face of its
 // cube, and the levels of each, each half the one before.
 AROUND_SIDE             :: 128

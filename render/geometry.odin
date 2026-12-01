@@ -1,5 +1,6 @@
 package mirai_render
 
+import "base:runtime"
 import "core:fmt"
 import "core:mem"
 import "core:slice"
@@ -168,10 +169,17 @@ chain_flags :: proc "contextless" (flags: asset.Mesh_Flags) -> (bits: u32) {
 	return
 }
 
-// The words of the streams of a level.
+// The parts of a level, boxes of the cull of the maps (cull_map_parts.comp).
+@(private)
+level_parts :: proc "contextless" (l: asset.Mesh_Level) -> u32 {
+	triangles := l.index_count / 3
+	return groups(triangles, abi.PART_TRIANGLES) if triangles >= abi.PARTS_LEAST else 0
+}
+
+// The words of a level: its streams, then its parts.
 @(private)
 level_words :: proc "contextless" (g: asset.Mesh_Geometry, l: asset.Mesh_Level) -> u32 {
-	return u32(asset.mesh_level_layout(g.flags, l.vertex_count, l.index_count).indices) / 4
+	return u32(asset.mesh_level_layout(g.flags, l.vertex_count, l.index_count).indices) / 4 + level_parts(l) * abi.PART_WORDS
 }
 
 @(private)
@@ -180,6 +188,71 @@ level_units :: proc "contextless" (l: asset.Mesh_Level) -> u32 {return (l.index_
 @(private)
 level_bytes :: proc "contextless" (g: asset.Mesh_Geometry, l: asset.Mesh_Level) -> u32 {
 	return level_words(g, l) * 4 + level_units(l) * INDEX_UNIT * 2
+}
+
+// The bits an axis of the cells the triangles of a level with parts are
+// sorted by, PART_RUN of them one after the other at once, which keeps what
+// they share with those beside them.
+PART_CELL_BITS :: 5
+PART_RUN :: 32
+@(private = "file")
+Part_Sort :: struct {
+	starts: [1 << (3 * PART_CELL_BITS) + 1]u32,
+}
+
+// The parts of a level from its block, whose triangles are put one after
+// another by where they are: each part is the box of where its vertices are and
+// where they go in the next level. False without memory.
+@(private = "file")
+parts_make :: proc(g: asset.Mesh_Geometry, l: asset.Mesh_Level, block: []u8, parts: [][2][3]u16) -> bool {
+	if len(parts) == 0 {return true}
+	layout := asset.mesh_level_layout(g.flags, l.vertex_count, l.index_count)
+	places := ([^]asset.Vertex_Place)(raw_data(block))[:l.vertex_count]
+	indices := ([^]u16)(raw_data(block[layout.indices:]))[:l.index_count]
+	for index in indices {if int(index) >= len(places) {return false}}
+	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+	sort, e1 := new(Part_Sort, context.temp_allocator)
+	codes, e2 := make([]u16, len(indices) / (3 * PART_RUN) + 1, context.temp_allocator)
+	sorted, e3 := make([]u16, len(indices), context.temp_allocator)
+	if e1 != nil || e2 != nil || e3 != nil {return false}
+	bits: u32 = 1
+	for bits < PART_CELL_BITS && u32(len(indices) / 3) > 2 * PART_RUN << (2 * bits) {bits += 1}
+	for run in g.runs[l.first_run:][:l.run_count] {
+		of := indices[run.first_index:][:run.index_count]
+		// What is past the last whole PART_RUN of them stays at the end.
+		units := len(of) / (3 * PART_RUN)
+		cells := sort.starts[:1 << (3 * bits) + 1]
+		for &c in cells {c = 0}
+		for t in 0 ..< units {
+			sum: [3]u32
+			for index in of[t * 3 * PART_RUN:][:3 * PART_RUN] {
+				for axis in 0 ..< 3 {sum[axis] += u32(places[index].place[axis])}
+			}
+			code: u32
+			for axis in u32(0) ..< 3 {
+				at := sum[axis] / (3 * PART_RUN) >> (16 - bits)
+				for bit in 0 ..< bits {code |= (at >> bit & 1) << (3 * bit + axis)}
+			}
+			codes[t] = u16(code)
+			cells[code + 1] += 1
+		}
+		for k in 1 ..< len(cells) {cells[k] += cells[k - 1]}
+		for code, t in codes[:units] {
+			to := cells[code] * 3 * PART_RUN
+			cells[code] += 1
+			copy(sorted[to:][:3 * PART_RUN], of[t * 3 * PART_RUN:][:3 * PART_RUN])
+		}
+		copy(of, sorted[:units * 3 * PART_RUN])
+	}
+	for &part, k in parts {
+		low, high: [3]u16 = max(u16), 0
+		for index in indices[k * 3 * abi.PART_TRIANGLES:min((k + 1) * 3 * abi.PART_TRIANGLES, len(indices))] {
+			v := places[index]
+			for a in 0 ..< 3 {low[a], high[a] = min(low[a], v.place[a], v.next[a]), max(high[a], v.place[a], v.next[a])}
+		}
+		part = {low, high}
+	}
+	return true
 }
 
 // The rows of the chains and the levels of a mesh, none of its levels there
@@ -390,7 +463,7 @@ level_load :: proc(r: ^Renderer, chain_row, level: u32, budget: u64, needed: boo
 		words = {words, level_words(g, l)}, units = {units, level_units(l)},
 	}
 	s.load_count += 1
-	s.load_bytes += (l.block_bytes + 15) &~ 15
+	s.load_bytes += (l.block_bytes + 15) &~ 15 + level_parts(l) * abi.PART_WORDS * 4
 	return true, false
 }
 
@@ -434,6 +507,12 @@ geometry_decoders_destroy :: proc(r: ^Renderer) {
 	s.decoders = nil
 }
 
+// The parts of a load, past its block in the scratch.
+@(private = "file")
+level_parts_of :: proc(s: ^Geometry_State, load: Level_Load, l: asset.Mesh_Level) -> [][2][3]u16 {
+	return slice.reinterpret([][2][3]u16, s.scratch[load.at + (load.bytes + 15) &~ 15:][:level_parts(l) * abi.PART_WORDS * 4])
+}
+
 // Decodes the blocks of the loads into the scratch.
 @(private = "file")
 geometry_decode :: proc(r: ^Renderer) {
@@ -470,6 +549,8 @@ geometry_decode :: proc(r: ^Renderer) {
 			m := &r.scene.meshes[load.mesh]
 			out := s.scratch[load.at:][:load.bytes]
 			load.ok = worker < len(s.decoders) && asset.mesh_level_block(m.geometry, int(load.level - m.level_first), out, &s.decoders[worker])
+			l := m.geometry.levels[load.level - m.level_first]
+			load.ok &&= parts_make(m.geometry, l, out, level_parts_of(s, load, l))
 		}
 	}
 	if s.jobs != nil && jobs.worker_count(s.jobs) > 1 && s.load_count > 1 {
@@ -511,6 +592,7 @@ geometry_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		block := s.scratch[load.at:][:load.bytes]
 		out := ([^]u8)(t.ptr)[:bytes]
 		copy(out, block[:layout.indices])
+		copy(out[layout.indices:], slice.to_bytes(level_parts_of(s, load, l)))
 		indices := u64(load.words.count) * 4
 		copy(out[indices:], block[layout.indices:layout.size])
 		rhi.cmd_copy_buffer(cmd, t.buffer, t.offset, s.words.buffer, u64(load.words.first) * 4, indices)
@@ -518,6 +600,7 @@ geometry_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		s.level_states[load.level] = {load.words, load.units}
 		row := &s.levels.rows[load.level]
 		row.word, row.first_index = load.words.first, load.units.first * INDEX_UNIT
+		row.parts = load.words.first + u32(layout.indices) / 4 if level_parts(l) > 0 else 0
 		table_touch(&s.levels, load.level, 1)
 		appears := chain.detail >= f32(chain.level_count - 1)
 		state.finest -= 1

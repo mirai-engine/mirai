@@ -133,7 +133,7 @@ Gpu_Level :: struct {
 	error:        f32,
 	spread:       f32,
 	first_number: u32, // the number of its first vertex
-	pad0:         u32,
+	parts:        u32, // of its words, the boxes of its parts; 0: it has none
 }
 #assert(size_of(Gpu_Level) == 32)
 
@@ -419,6 +419,8 @@ Gpu_Cull_State :: struct {
 	probe, probe_level: u32, // of the instance probed (CULL_PROBE)
 	draws, drawn, triangles: u32, // of both phases: draws, copies and triangles drawn
 	pad2:               u32,
+	large_dispatch:     [3]u32,
+	larges:             u32,
 }
 #assert(size_of(Gpu_Cull_State) == abi.CULL_STATE_WORDS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, chunk_dispatch) == abi.CULL_CHUNK_DISPATCH * size_of(u32))
@@ -428,6 +430,7 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, copies) == abi.CULL_COPIES * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, probe) == abi.CULL_PROBE * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, listed) == abi.CULL_LISTED * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, large_dispatch) == abi.CULL_LARGE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_STATS * size_of(u32))
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
 

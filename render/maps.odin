@@ -188,7 +188,7 @@ maps_cull :: proc(p: ^Pass) {
 	params := &m.params
 	params.copies = c.copies_capacity
 	rhi.cmd_fill_buffer(cmd, c.state, 0, size_of(Gpu_Cull_State), 0)
-	head := u64(abi.MAP_TARGETS * CLASSES) * size_of(u32)
+	head := u64(abi.MAP_ARGUMENTS) * size_of(u32)
 	rhi.cmd_fill_buffer(cmd, c.arguments, 0, head if rhi.DRAWS_COUNTED else rhi.buffer_size(r.device, c.arguments), 0)
 	lists := or_dummy(r, s.local.lists)
 	set_params(cmd, params)
@@ -208,6 +208,8 @@ maps_cull :: proc(p: ^Pass) {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, c.picks)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, c.draw_counts)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS5, m.faces)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.draws.buffer)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS7, c.larges)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS8, c.moved)
 		rhi.cmd_bind_buffer(cmd, SLOT_COPIES, c.copies)
 		rhi.cmd_dispatch_indirect(cmd, c.state, (abi.CULL_CHUNK_DISPATCH if chunks else abi.CULL_SINGLE_DISPATCH) * size_of(u32))
@@ -229,6 +231,17 @@ maps_cull :: proc(p: ^Pass) {
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, c.lists)
 	rhi.cmd_bind_buffer(cmd, SLOT_COPIES, c.copies)
 	rhi.cmd_dispatch_indirect(cmd, c.state, u64(abi.CULL_PICK_DISPATCH) * size_of(u32))
+	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Map_Parts])
+	set_params(cmd, params)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, c.state)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, s.draws.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, c.larges)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, c.lists)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, c.arguments)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, m.faces)
+	rhi.cmd_bind_buffer(cmd, SLOT_PASS8, c.moved)
+	rhi.cmd_bind_buffer(cmd, SLOT_COPIES, c.copies)
+	rhi.cmd_dispatch_indirect(cmd, c.state, u64(abi.CULL_LARGE_DISPATCH) * size_of(u32))
 	rhi.cmd_copy_buffer(cmd, c.state, 0, c.readback[p.slot], 0, size_of(Gpu_Cull_State))
 	m.counted[p.slot] = true
 }
@@ -248,8 +261,11 @@ map_draws :: proc(p: ^Pass, target: u32, pipeline_first: Pipeline_Id) {
 	for count, class in s.class_draws {
 		if count == 0 {continue}
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[Pipeline_Id(int(pipeline_first) + class_pipeline(u32(class)))])
-		first := abi.MAP_TARGETS * CLASSES + (s.cull.first_draw[class] + target * draws) * abi.DRAW_WORDS
+		first := abi.MAP_ARGUMENTS + (s.cull.first_draw[class] + target * draws) * abi.DRAW_WORDS
 		rhi.cmd_draw_indexed_indirect_count(cmd, c.arguments, u64(first) * size_of(u32), u64(target * CLASSES + u32(class)) * size_of(u32), count, abi.DRAW_WORDS * size_of(u32))
+		if target >= abi.MAP_TARGET_AROUND || class >= abi.CLASS_POSED {continue}
+		first = abi.MAP_ARGUMENTS + (abi.MAP_TARGETS * draws + (target * abi.CLASS_POSED + u32(class)) * abi.PART_DRAWS) * abi.DRAW_WORDS
+		rhi.cmd_draw_indexed_indirect_count(cmd, c.arguments, u64(first) * size_of(u32), u64((abi.MAP_TARGETS + target) * CLASSES + u32(class)) * size_of(u32), abi.PART_DRAWS, abi.DRAW_WORDS * size_of(u32))
 	}
 }
 

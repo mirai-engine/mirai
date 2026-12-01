@@ -4,8 +4,8 @@
 // face that holds it, as coarse as the texels of the face let. A copy what
 // surrounds the eye shows is resolved as the view resolves its own, so it goes
 // to the copies again at its level there.
-// chunks: a group takes CULL_GROUP copies of a batch; without it, a copy of an
-// item a thread.
+// chunks: a group takes CULL_GROUP copies of a batch; without it, a thread a
+// copy of an item, or of a batch of few.
 //! variant chunks MIRAI_CULL_CHUNKS=1
 #define MIRAI_CULL_MAPS
 #define COPIES_WRITABLE
@@ -20,6 +20,8 @@
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint4> picks : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);      // a copy, its draw of those of the targets, its shape and its face
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> draw_counts : register(MIRAI_REGISTER(u, SLOT_PASS4), space0); // of each draw of each target, its picks
 [[vk::binding(SLOT_PASS5, 0)]] StructuredBuffer<Map_Face> faces : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
+[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<Cull_Draw> draws : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+[[vk::binding(SLOT_PASS7, 0)]] RWStructuredBuffer<Large_Pick> larges : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
 #ifdef MIRAI_HOOK_VERTEX
 [[vk::binding(SLOT_PASS8, 0)]] RWStructuredBuffer<Copy_Moved> moved : register(MIRAI_REGISTER(u, SLOT_PASS8), space0);
 #endif
@@ -30,6 +32,7 @@
 // far each is from the one that stands for it.
 static const float MAP_ERROR = 2.0;
 static const float MAP_ERROR_CARDS = 4.0;
+static const float EYE_ABOUT = 8.0; // metres about the eye what surrounds it is taken to be
 static const float LIGHT_KEEP = 1.0; // texels across the smallest caster of a face of a local light
 
 // The way through the levels of a chain as the error let grows: of one level, its error, and that of the next.
@@ -55,12 +58,29 @@ Level_Walk walk_begin(Chain c) {
     return w;
 }
 
-void pick(uint copy, uint target, uint draw, float level, bool posed, uint face) {
-    uint shape = shape_pack(level, posed);
-    uint id = target * params.draws + draw + shape_level(shape);
-    uint at = list_place(CULL_PICKS, CULL_PICK_DISPATCH, CULL_GROUP);
-    if (at >= params.capacity) return;
-    picks[at] = uint4(copy, id, shape, face);
+void pick(uint copy, uint target, Cull_Item item, Chain c, float level, bool posed, uint face, float2 range) {
+    uint shape = shape_pack(level, posed), at = shape_level(shape);
+    uint id = target * params.draws + item.draw + at;
+    if (!posed && target < MAP_TARGET_AROUND && levels[c.first_level + at].parts != 0u) {
+        Cull_Draw d = draws[item.draw + at];
+        if (d.index_count == 0u) return;
+        uint parts = (d.first + d.index_count - 1u) / (3u * PART_TRIANGLES) + 1u - d.first / (3u * PART_TRIANGLES);
+        for (uint first = 0u; first < parts; first += PARTS_LARGE) {
+            uint large = list_place(CULL_LARGES, CULL_LARGE_DISPATCH, CULL_GROUP);
+            if (large >= params.capacity) return;
+            Large_Pick p;
+            p.copy = copy;
+            p.draw = id;
+            p.shape = shape;
+            p.face = face | (first / PARTS_LARGE) << PART_FACE_BITS;
+            p.range = range;
+            larges[large] = p;
+        }
+        return;
+    }
+    uint place = list_place(CULL_PICKS, CULL_PICK_DISPATCH, CULL_GROUP);
+    if (place >= params.capacity) return;
+    picks[place] = uint4(copy, id, shape, face);
     InterlockedAdd(draw_counts[id], 1u);
 }
 
@@ -119,7 +139,7 @@ void take_copy(Cull_Item item, uint which, uint held) {
             if (level >= float(last)) continue;
             if (copy == INVALID) copy = copy_put(item, c, p, which, level);
             if (copy == INVALID) return;
-            pick(copy, 0u, item.draw, level, posed, k);
+            pick(copy, 0u, item, c, level, posed, k, float2(1e30));
         }
         if ((held & MAP_HELD_SKY) != 0u) {
             Level_Walk s = walk_begin(c);
@@ -130,7 +150,7 @@ void take_copy(Cull_Item item, uint which, uint held) {
             if (level < float(last)) {
                 if (copy == INVALID) copy = copy_put(item, c, p, which, level);
                 if (copy == INVALID) return;
-                for (uint turn = 0u; turn < SKY_TURNS; turn++) pick(copy, 0u, item.draw, level, posed, SUN_LEVELS + turn);
+                for (uint turn = 0u; turn < SKY_TURNS; turn++) pick(copy, 0u, item, c, level, posed, SUN_LEVELS + turn, float2(1e30));
             }
         }
         if ((held & MAP_HELD_LIGHTS) != 0u) {
@@ -143,13 +163,21 @@ void take_copy(Cull_Item item, uint which, uint held) {
                     uint mask = light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 26u];
                     if (mask == 0u) continue;
                     float4 reach = light_row_sphere(r), cluster = light_row_cluster(r);
+                    // What is past where every place takes its cluster shades nothing of it.
+                    if (cluster.w > 0.0) reach.w = min(reach.w, cluster.w + length(cluster.xyz - reach.xyz));
                     float3 to = clamp(reach.xyz, p.low, p.high) - reach.xyz;
                     float near = length(to);
                     if (near >= reach.w) continue;
-                    // What is past where every place takes its cluster shades nothing of it.
-                    if (cluster.w > 0.0 && near > cluster.w + length(cluster.xyz - reach.xyz)) continue;
                     uint face = light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 25u];
-                    for (uint bits = (mask & LIGHT_ONE_FACE) != 0u ? 1u : mask; bits != 0u; bits &= bits - 1u, face++) {
+                    bool one = (mask & LIGHT_ONE_FACE) != 0u;
+                    float3 eye = params.sky.xyz - reach.xyz;
+                    for (uint bits = one ? 1u : mask; bits != 0u; bits &= bits - 1u, face++) {
+                        // How far along the face what it shades is: what the view shows of it, and what is about the eye, which shows in what surrounds it.
+                        uint id = one ? 0u : firstbitlow(bits);
+                        float far = asfloat(light_words[light_far_at(r, id)]);
+                        if (length(eye) < reach.w) far = max(far, one ? length(eye) + EYE_ABOUT : light_face_reach(id, eye - EYE_ABOUT, eye + EYE_ABOUT));
+                        far = min(far, reach.w);
+                        if (far <= near) continue;
                         Map_Face f = faces[face];
                         // The box against the pyramid of the face.
                         float3 half_size = (p.high - p.low) * 0.5, from = center - f.eye.xyz;
@@ -159,8 +187,10 @@ void take_copy(Cull_Item item, uint which, uint held) {
                             out_of = out_of || dot(plane, from) + dot(abs(plane), half_size) < 0.0;
                         }
                         if (out_of) continue;
+                        float along = dot(f.w.xyz, from) - dot(abs(f.w.xyz), half_size);
+                        if (along >= far) continue;
                         // The metres of a texel where the box is nearest along the face: f.eye.w of one a metre away.
-                        float texel = f.eye.w * max(dot(f.w.xyz, from) - dot(abs(f.w.xyz), half_size), f.z.w);
+                        float texel = f.eye.w * max(along, f.z.w);
                         Level_Walk l = walk_begin(c);
                         float level = walk_to(l, c, error * texel / scale, error * 2.0 * radius / (LIGHT_KEEP * scale));
                         level = lerp(max(level, seen), float(last), faded);
@@ -169,7 +199,7 @@ void take_copy(Cull_Item item, uint which, uint held) {
                         if (level >= float(last)) continue;
                         if (copy == INVALID) copy = copy_put(item, c, p, which, level);
                         if (copy == INVALID) return;
-                        pick(copy, 1u, item.draw, level, posed, face);
+                        pick(copy, 1u, item, c, level, posed, face, float2(reach.w, far));
                     }
                 }
             }
@@ -187,7 +217,7 @@ void take_copy(Cull_Item item, uint which, uint held) {
             uint copy = copy_put(item, c, p, which, level);
             if (copy == INVALID) return;
             for (uint face = 0u; face < 2u; face++) {
-                if ((held & (MAP_HELD_AROUND << face)) != 0u) pick(copy, MAP_TARGET_AROUND + face, item.draw, level, posed, 0u);
+                if ((held & (MAP_HELD_AROUND << face)) != 0u) pick(copy, MAP_TARGET_AROUND + face, item, c, level, posed, 0u, float2(1e30));
             }
         }
     }
@@ -208,6 +238,6 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint at = dispatch_thread(group, local, CULL_GROUP);
     if (at >= cull_state[CULL_SINGLES]) return;
     uint2 single = singles[at];
-    take_copy(items[single.x], 0u, single.y);
+    take_copy(items[single.x & ((1u << CULL_SINGLE_COPY) - 1u)], single.x >> CULL_SINGLE_COPY, single.y);
 #endif
 }

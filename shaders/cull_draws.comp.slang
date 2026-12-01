@@ -34,7 +34,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint slot;
     InterlockedAdd(arguments[target * CLASSES + d.draw_class], 1u, slot);
 #ifdef MIRAI_CULL_MAPS
-    uint head = MAP_TARGETS * CLASSES;
+    uint head = MAP_ARGUMENTS;
 #else
     uint head = DRAWS_FIRST;
 #endif

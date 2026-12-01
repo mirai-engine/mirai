@@ -11,7 +11,6 @@
 #define MAP_HELD_SKY (1u << SUN_LEVELS)
 #define MAP_HELD_LIGHTS (2u << SUN_LEVELS)
 #define MAP_HELD_AROUND (4u << SUN_LEVELS)
-static const uint SUN_WHOLE = 4u;        // the first level whose casters nothing but its texels chooses: what surrounds the eye reads it whichever way the view looks
 static const float2 SUN_KEEP = float2(1.0, 4.0); // texels across the smallest caster of a level, and of one from SUN_WHOLE on
 
 // The levels of the sun that hold a box whose shadow reaches what the view shows.
@@ -25,6 +24,8 @@ uint sun_holds(float3 low, float3 high, float across) {
     float2 at = float2(dot(center, params.sun_right.xyz), dot(center, params.sun_above.xyz));
     float2 spread = float2(dot(half_size, abs(params.sun_right.xyz)), dot(half_size, abs(params.sun_above.xyz)));
     uint held = 0u;
+    float2 eye = float2(dot(params.around_eye.xyz, params.sun_right.xyz), dot(params.around_eye.xyz, params.sun_above.xyz));
+    if (!seen && any(abs(at - eye) > spread + params.around_eye.w)) return 0u;
     for (uint k = seen ? 0u : SUN_WHOLE; k < params.sun; k++) {
         float texel = params.sun_right.w * float(1u << k);
         if (across < texel * (k < SUN_WHOLE ? SUN_KEEP.x : SUN_KEEP.y)) break;

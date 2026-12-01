@@ -5,7 +5,8 @@
 // from, clusters every place of it is too near to take, and what they hold where
 // every place takes them whole. Of a tile
 // with more than it takes, those that may give the most, and the least of what
-// the others may (local_lights.slang).
+// the others may (local_lights.slang). The faces of each
+// keep how far they shade (light_far_at).
 #include "pixel.slang"
 #define LIGHT_LISTS_SLOT SLOT_LIGHT_LISTS
 #define LIGHT_LISTS_WRITES
@@ -48,6 +49,18 @@ void hold(uint entry, float gives) {
     if (at >= HELD) return;
     held_rows[at] = entry;
     held_gives[at] = gives;
+}
+
+// How far along each of its faces a row shades, with what a box of the world shows.
+void far_keep(uint r, float3 low, float3 high) {
+    float4 sphere = light_row_sphere(r);
+    uint mask = light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 26u];
+    bool one = (mask & LIGHT_ONE_FACE) != 0u;
+    for (uint bits = one ? 1u : mask & 63u; bits != 0u; bits &= bits - 1u) {
+        uint face = firstbitlow(bits);
+        float far = min(one ? length(max(abs(low - sphere.xyz), abs(high - sphere.xyz))) : light_face_reach(face, low - sphere.xyz, high - sphere.xyz), sphere.w);
+        if (far > asfloat(light_words[light_far_at(r, face)])) InterlockedMax(light_words[light_far_at(r, face)], asuint(far));
+    }
 }
 
 [shader("compute")]
@@ -151,6 +164,7 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         uint at;
         InterlockedAdd(listed, 1u, at);
         if (at < LIGHT_TILE_LIGHTS) InterlockedOr(words[at >> 1u], held_rows[lane] << ((at & 1u) * 16u));
+        if ((held_rows[lane] & LIGHT_DYNAMIC) == 0u) far_keep(held_rows[lane], low, high);
     }
     GroupMemoryBarrierWithGroupSync();
     if (lane < LIGHT_TILE_LIGHTS / 2u) light_words[tile + 1u + lane] = words[lane];

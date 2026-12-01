@@ -27,7 +27,7 @@ Pipeline_Id :: enum {
 	Nested_Visibility_Posed_Tested, Nested_Visibility_Posed_Tested_Front, Nested_Visibility_Posed_Tested_Both,
 	Program_Depth, Resolve, Resolve_Nested, Nested_Prime,
 	// The maps of the lights (maps.odin): their cull, and their raster as that of the visibility target.
-	Map_Items, Map_Copies, Map_Chunks, Map_Draws, Map_Lists,
+	Map_Items, Map_Copies, Map_Chunks, Map_Draws, Map_Lists, Map_Parts,
 	Map, Map_Front, Map_Both, Map_Tested, Map_Tested_Front, Map_Tested_Both, Map_Posed, Map_Posed_Front, Map_Posed_Both, Map_Posed_Tested, Map_Posed_Tested_Front, Map_Posed_Tested_Both,
 	Entry_Draws, // the draws of decals, layers and outlines (entries.odin)
 	Decal, Decal_Emissive, Decal_Filtered, Decal_Multiply, Decal_Multiply_Emissive, Decal_Multiply_Filtered, // without the emission target, with it, and with the filter target too
@@ -132,6 +132,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Map_Chunks, .Cull_Map_Copies_Chunks_Comp)
 	compute(list, r, .Map_Draws, .Cull_Draws_Maps_Comp)
 	compute(list, r, .Map_Lists, .Cull_Lists_Maps_Comp)
+	compute(list, r, .Map_Parts, .Cull_Map_Parts_Comp)
 	map_pipelines_list(r, list)
 	graphics(list, r, .Nested_Prime, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],

@@ -3,7 +3,7 @@
 #include "cull.slang"
 
 [[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Cull_Item> items : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
-[[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> singles : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);  // an item each
+[[vk::binding(SLOT_PASS2, 0)]] RWStructuredBuffer<uint> singles : register(MIRAI_REGISTER(u, SLOT_PASS2), space0);  // an item each, its copy from CULL_SINGLE_COPY on
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint2> chunks : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);  // an item, and its first copy
 
 [shader("compute")]
@@ -28,12 +28,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     bool inside = box_in_view(inst.bounds_min, inst.bounds_max.xyz);
     if (!batched) probe_note(item.base, CULL_PROBE_TESTED | (shown ? CULL_PROBE_SHOWN : 0u) | (inside ? CULL_PROBE_INSIDE : 0u));
     if (!shown || !inside) return;
-    if (!batched) {
-        uint place = list_place(CULL_SINGLES, CULL_SINGLE_DISPATCH, CULL_GROUP);
-        singles[place] = at;
+    uint count = batched ? min(batch_count(inst), item.count) : 1u;
+    if (item.count <= CULL_FEW) {
+        for (uint k = 0u; k < count; k++) singles[list_place(CULL_SINGLES, CULL_SINGLE_DISPATCH, CULL_GROUP)] = at | k << CULL_SINGLE_COPY;
         return;
     }
-    uint count = min(batch_count(inst), item.count);
     for (uint first = 0u; first < count; first += CULL_GROUP) {
         uint place = list_place(CULL_CHUNKS, CULL_CHUNK_DISPATCH, 1u);
         if (place < params.chunks) chunks[place] = uint2(at, first);

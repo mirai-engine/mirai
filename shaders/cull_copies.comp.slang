@@ -4,8 +4,8 @@
 // to the picks of the draw of that level; with a pyramid of the frame before,
 // one it hides goes to the candidates instead. Of each chain, the finest level
 // a copy asks for, whether it is there or not, is kept in `wanted`.
-// chunks: a group takes CULL_GROUP copies of a batch; without it, a copy of an
-// item a thread.
+// chunks: a group takes CULL_GROUP copies of a batch; without it, a thread a
+// copy of an item, or of a batch of few.
 //! variant chunks MIRAI_CULL_CHUNKS=1
 #define COPIES_WRITABLE
 #include "cull.slang"
@@ -88,6 +88,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 #else
     uint at = dispatch_thread(group, local, CULL_GROUP);
     if (at >= cull_state[CULL_SINGLES]) return;
-    take_copy(items[singles[at]], 0u);
+    uint single = singles[at];
+    take_copy(items[single & ((1u << CULL_SINGLE_COPY) - 1u)], single >> CULL_SINGLE_COPY);
 #endif
 }

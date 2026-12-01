@@ -26,15 +26,16 @@ static const uint LIGHT_SOFT_TAPS = 12u;
 // What of a light its map lets reach a place of a face, on the side of it the
 // light is on: as soft as the light is large and what blocks it far from the
 // place. off: how far the surface may be off those of the maps, metres.
-float light_shadow(Light_Row row, float3 world, float3 face, float extent, float off) {
+float light_shadow(uint r, Light_Row row, float3 world, float3 face, float extent, float off) {
     if (!(light_atlas() > 0.0) || (row.mask & 511u) == 0u) return 1.0;
     float3 away = world - row.light.position_range.xyz;
-    uint k = 0u;
+    uint id = 0u, k = 0u;
     if ((row.mask & LIGHT_ONE_FACE) == 0u) {
-        uint id = light_face_of(away);
+        id = light_face_of(away);
         if ((row.mask >> id & 1u) == 0u) return 1.0;
         k = countbits(row.mask & ((1u << id) - 1u));
     }
+    if (light_words[light_far_at(r, id)] == 0u) return 1.0;
     Map_Face f = map_faces[row.first + k];
     float near = f.z.w, distance = length(away);
     float texel = f.eye.w * max(dot(away, f.w.xyz), near);
@@ -111,7 +112,7 @@ float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
     float3 diffuse, specular;
     light_lobes_of(row.light, s, irradiance, direction, distance, diffuse, specular);
     float shaded = f16tof32(fades >> 16u);
-    float lit = shaded > 0.0 ? lerp(1.0, light_shadow(row, s.position, dot(face, direction) < 0.0 ? -face : face, light_extent(row.light), off), shaded) : 1.0;
+    float lit = shaded > 0.0 ? lerp(1.0, light_shadow(r, row, s.position, dot(face, direction) < 0.0 ? -face : face, light_extent(row.light), off), shaded) : 1.0;
     return (diffuse + specular) * lit;
 }
 
