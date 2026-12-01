@@ -20,6 +20,9 @@
 
 float2 gbuffer_normal_pack(float3 normal) { return oct_encode(normal) * 0.5 + 0.5; }
 float3 gbuffer_normal_unpack(float2 texel) { return oct_decode(texel * 2.0 - 1.0); }
+// Of the triangle, in 8 bits an axis: what faces along an axis of the world is exact.
+float2 gbuffer_face_pack(float3 face) { return (oct_encode(face) * 127.0 + 127.0) / 255.0; }
+float3 gbuffer_face_unpack(float2 texel) { return oct_decode((texel * 255.0 - 127.0) / 127.0); }
 
 // The bits of the first word of the extra target besides the layers of the material (MATERIAL_LAYER_*).
 // Its emission is relative to the exposure (EMISSION_RELATIVE): it shows in
@@ -230,7 +233,7 @@ float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_targ
 [[vk::binding(GBUFFER_SURFACE, 0)]] Texture2D<float4> gbuffer_surface_target : register(MIRAI_REGISTER(t, GBUFFER_SURFACE), space0);
 float gbuffer_roughness(int2 p) { return gbuffer_surface_target.Load(int3(p, 0)).x; }
 // The normal of the triangle of a pixel.
-float3 gbuffer_face(int2 p) { return oct_decode(gbuffer_surface_target.Load(int3(p, 0)).zw * 2.0 - 1.0); }
+float3 gbuffer_face(int2 p) { return gbuffer_face_unpack(gbuffer_surface_target.Load(int3(p, 0)).zw); }
 #endif
 #if defined(GBUFFER_NORMAL) && defined(GBUFFER_SURFACE)
 // The shading normal in xyz and its roughness in w.
@@ -264,7 +267,7 @@ Gbuffer_Pixel gbuffer_read(int2 p) {
     g.normal = gbuffer_normal(p);
     g.roughness = surface.x;
     g.occlusion = surface.y;
-    g.face = oct_decode(surface.zw * 2.0 - 1.0);
+    g.face = gbuffer_face_unpack(surface.zw);
     Gbuffer_Extra e = gbuffer_extra_unpack(gbuffer_extra_target.Load(int3(p, 0)), g.base_color, g.metallic);
     g.bits = e.bits;
     g.f0 = e.f0;

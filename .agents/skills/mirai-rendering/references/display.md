@@ -27,16 +27,12 @@ Render units:
 - The scale is a power of two that brings the strongest light close to one (`light_scale_of`),
   with hysteresis; without lights it is one. This way the half floats of the targets store a noon
   and a night equally well.
-- A new scale is a change of units: the next frame carries the histories and the probe volume to
-  it, without starting over ([light of each world](gi.md#light-of-each-world)). A world shown
+- A new scale is a change of units: the next frame carries the histories to
+  it, without starting over ([worlds](light.md#what-the-scene-holds)). A world shown
   anew takes a scale of its own in its first frame from the lights, sun and sky the scene has
   then, whether or not they are given again (Play copies a world with the same sun).
 - The absolute thresholds of the shaders are in render units: they hold the
-  same by day and by night. The light that is not worth its shadow ray (`light_cutoff`) is
-  measured exposed like the view: in render units, a distant light thousands of times stronger
-  lowered the scale and cut the lamp of the room.
-- Without GI, the light that arrives around is that of the sky (`indirect_irradiance`,
-  `indirect_radiance`) with the occlusion of the material: there is no constant ambient floor.
+  same by day and by night. There is no constant ambient floor.
 - The previews and thumbnails studio has its own scale (`STUDIO_UNITS_PER_NIT` of
   `studio.slang`).
 
@@ -86,7 +82,7 @@ exposure bias (`exposure_of_ev100`).
     counts them (`exposure_generation`). Adaptation is left for light changes within a shot.
   - **Captures.** An automatic capture draws on while the main view's exposure is more than
     `EXPOSURE_SETTLED` from what it meters (`renderer_exposure_settling`), within
-    `host.CAPTURE_LIGHT_MAX` frames, as it does for the probes.
+    `host.CAPTURE_LIGHT_MAX` frames.
 - `compensation` adds EV in both modes: +1 doubles the light of the image.
 - **Who decides.** A single rule, from highest to lowest:
   1. The camera with its own exposure (the `Exposure` component; `Exposure.own` in `render`): it
@@ -142,8 +138,6 @@ glTF.
 - In render units it is worth `emission / frame.exposure` (`emission_render_units`); that of
   an entity's `Material_Values` takes the mode of its material. The G-buffer marks the pixel
   (`GBUFFER_EMISSION_RELATIVE`).
-- **It does not illuminate:** the rays that gather light see it as zero (`hit_emission`);
-  reflections and what the glass shows behind do (`MIRAI_HITS_SHOW_RELATIVE_EMISSION`).
 - **It is not measured:** `exposure_histogram.comp` subtracts it, so that it does not feed back
   with the exposure.
 

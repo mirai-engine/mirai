@@ -1,88 +1,69 @@
 # Frame graph
 
-Passes run on GPU; CPU uploads dirty data through the frame ring. Texture views record before
-window views. Passes 2–15 form standard `Full`; custom [pipelines](views.md#render-pipelines) may
-omit or interleave stages.
+Passes run on the GPU; the CPU uploads what changed through the frame ring. Texture views record
+before window views. Passes 2 to 10 form the standard pipelines; custom
+[pipelines](views.md#render-pipelines) may interleave stages.
+
+The surfaces are drawn unlit (their color under the light of the sky from everywhere) until the
+phases of light of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md); what blends, glass and
+fog are not drawn until theirs.
 
 ## Passes
 
-1. **upload & air.** Dirty pose skinning; dirty instances/materials/lights +
-   [tree](lights.md#local-lights); `Geometry` extensions; ray refit + hw TLAS; new
-   [whole-mesh](scene.md#scene-and-instances) indices (overflows defer a frame). Then
-   [atmosphere](gi.md#atmosphere) tables (`air`) and per-view sky row / aerial on eye/sun move.
-2. **cull (phase 0)** (`cull.comp`, `cull_clusters.comp`, `cull_bins.comp`). Batch boxes ->
-   instances + batch slots (prev transform vs prev pyramid) -> <= 64 cluster chunks -> cluster LOD
-   (`cut.slang`, `lod_error_pixels`), frustum, normal cone, pyramid. Bins clusters (two-sided /
-   tested depth-bucketed nearest-first), enables Surface program resolves and glass dispatches;
-   all-blend skips opaque cull.
-3. **visibility & resolve.** Per-round compute (`raster_lists.slang`, `Cull_List.Raster_*`, up to
-   `RASTER_ROUNDS`, `Device_Info.subpixel_bits` margin) emits vertices/triangles. `visibility.slang`
-   rasters 1 indexed indirect draw/bin (untested: no discard; tested: nearest-first via fade +
-   [mask map](materials.md#alpha), no feedback; no blends). `vis_classify.frag` writes 16-bit
-   program depth; early-Z equal resolve runs material once/pixel (`gbuffer_build.slang`,
-   `gbuffer_output.slang`; read only via `include/gbuffer.slang`). Optional reflectance/layers
-   targets exist only when visible (`frame_gbuffer_mesh`, `frame_mesh_whole` pins level-0 pages;
-   nested views after `Mask` backfill reflectance + `FRAME_FLAG_REFLECTANCE`).
-4. **occlusion & extension geometry.** Depth pyramid of the farthest reverse Z (gathers, 4x4
-   footprint, +1 step; `pyramid_hides` compares projected depth with a slack) -> phase 1
-   retest/raster -> rebuild pyramid (`pass_depth_pyramid_build` for `Gbuffer` extensions).
-   `Stats.resolved_pixels`, `resolve_helpers`, `resolve_quads_again` (counted only while
-   `Renderer.resolve_counted`: atomics per wave); `Stats.cull_dropped` grows
-   lists and caches peaks in `Capacity_Marks` (`host/capacities.odin`). Runs `Simulate` (first
-   window view, or texture view if textures-only; [particles](../../mirai-world/references/vfx.md)),
-   `Gbuffer`, `Mask` and [nested](views.md#nested-views) G-buffers. Before the resolve, while the
-   scene has a [decal](materials.md#decals) or an extension asks for `Decal`: `decal_draws.comp`
-   culls the decal list, `decal.vert`/`decal.frag` draw it into the decal targets against the
-   final depth, then the `Decal` stage; the resolve applies them (constant `decals`).
-5. **direct.** Sun, local and [extension](views.md#extension-hooks-and-constants) lights (diffuse +
-   GGX): light grid, shadow maps (`shadow cull`, `shadow lists`, `shadow raster`), `direct_rays`
-   (1/2x2), `direct_samples`, `direct_points`, `direct_spread`, `direct_filter`, shadowless
-   `light_lists` ([direct light](lights.md#direct-light-of-a-view)). Glass/overlays/back-side use
-   `direct_lighting`.
-6. **ddgi.** First window view updates [probe volume](gi.md#probe-volume) by priority; still scenes
-   update only time-reading Surface programs in turns.
-7. **contact.** [Contact occlusion](gi.md#contact-occlusion) short rays + probe light to pixels.
-8. **composite.** `direct + indirect_compose + emission`
-   ([composition](materials.md#indirect-composition)) or [inspection](settings.md#inspection-modes)
-   + aerial + background [grid](#reference-grid). Specular reads probe volume and sky. Runs
-   [`Lit`](views.md#extension-stages) (with glass visible, step 10 layer raster runs earlier so
-   `Lit` runs behind and in front of nearest layer).
-9. **overlay.** <= 4 Surface materials/instance over opaque/masked (depth-equal, no write,
-   excluded from BVH/TLAS, [overlays](../../mirai-core/references/host.md#loaded-assets)).
-10. **translucent.** Peels nearest glass layers; draws forward blends + overflow glass
-    back-to-front against opaque depth (pyramid-culled; nearer-than-glass draws only in front).
-    Additive materials add their coverage to `Targets.reactive` in the same pass.
-11. **glass.** Shades layers back-to-front ([glass](materials.md#glass); culled when absent). Runs
-    `Blend` (behind after peels, front after glass; once after composite without glass), front
-    `Lit` and `glass_inside`. After each `Blend` side that drew into the distortion target
-    (`pass_distortion_begin`), `distortion apply` copies `display` into `scene_copy` and displaces
-    it once per pixel (`distortion.frag`), adding to `Targets.reactive`. `scene_copy` is the one
-    copy glass and distortion share: behind applies before the glass snapshot, front after
-    `glass_inside`.
-12. **taa.** Upscales to window: 10% moving, <= 64-frame still average (4x16 jitter,
-    `Targets.taa_frames`), 3x3 YCoCg variance clamp (`TAA_STILL_GAMMA` widens when still),
-    exposed-compressed weights (render-unit history), `Targets.reactive` (`Blend` and additive
-    coverage) and shadow-change marks (not passed to upscalers), depth in alpha, disocclusion reset
-    (preserves still edges/thin wires).
-13. **exposure & HDR post.** Pre-TAA [exposure](display.md#exposure) meter, `Post` stage, ordered
-    HDR PostProcess stack per `Camera.slot` (`renderer_set_view_postprocesses`) or frame
-    (`renderer_set_postprocesses`): mid-gray 0.18, lazy targets, `fade` 0 skips, reads only
-    `Output` `stage_contract` (linear depth, normal, outline mask), timed `postprocess hdr 1`,
-    capped by `View_Inspection.postprocess`.
-14. **tonemap, LDR post & UI.** Exposure + [PBR Neutral](display.md#display-transform) + fixed
-    1-LSB triangular dither (null at 0/1) -> [outlines](#outlines) -> LDR PostProcess -> world
-    panels -> debug lines -> [UI layers](ui.md#ui-world-panels-and-debug-lines).
-15. **present.** Copy to swapchain; retains LDR for `renderer_capture`.
+1. **upload & air.** Levels of meshes that arrived ([residency](scene.md#geometry)); dirty poses,
+   instances, batch rows, values, materials, lights, items and draws of the cull;
+   [atmosphere](light.md#atmosphere) tables and per-view sky row / aerial on eye or sun move;
+   `Geometry` extensions; one [ground color](materials.md#ground-color) bake.
+2. **cull** (`cull_items`, `cull_copies`, `cull_draws`, `cull_lists`; `render/cull.odin`). An *item*
+   is the copies of one slot of one chain of an instance or a batch. Items, then the copies of
+   batches in chunks of 64, are tested against the planes, the size on screen, layers and the
+   pyramid of the frame before; a copy seen takes its level and morph
+   ([detail](scene.md#geometry)), a *pick* of its draw. Counts become starts by prefix sum, and
+   only draws with copies go to the arguments of their class of pipeline
+   (`draw_indexed_indirect_count`). Copies the old pyramid hides go to `cull_late` with the new one.
+   Buffers grow by readback to what the views see.
+3. **visibility & pyramid** (`visibility.vert/frag`). `copy + 1` and triangle in RG32, reverse Z,
+   early then late; masked and faded pixels alone are tested. `hiz.comp` builds the pyramid of the
+   farthest depth.
+4. **decals.** While the scene has a [decal](materials.md#decals) or layers, or an extension asks
+   for `Decal`: `entry_draws.comp` gives each entry its level and its draw, `decal.vert/frag` draw
+   them into the decal targets, then the `Decal` stage.
+5. **resolve** (`program_tiles.comp`, `resolve.vert/frag`). A tile of 8 px lists its programs; a
+   program draws its tiles with one indirect draw, each pixel builds its triangle once with analytic
+   derivatives (`Mirai_Dual`) and evaluates its material once. Writes the G-buffer (below), motion
+   and linear depth; one pixel in sixteen reports the texture levels it samples.
+6. **simulate, gbuffer, mask, nested.** `Simulate` (first window view), `Gbuffer`, `Mask` and the
+   G-buffers of [nested views](views.md#nested-views).
+7. **shade** (`shade.comp`). The unlit light of each pixel over its emission, the sky, the air
+   between, or an [inspection mode](settings.md#inspection-modes). Then `Lit`.
+8. **blend.** `Blend` stage of extensions and `distortion`.
+9. **taa** (`taa.comp`). Upscales to the window: 10% moving, <= 64-frame still average (4x16
+   jitter), 3x3 YCoCg variance clamp, exposed weights, `Targets.reactive`, disocclusion reset.
+10. **exposure, post, tonemap, UI, present.** Pre-TAA [exposure](display.md#exposure) meter, `Post`
+    stage, HDR PostProcess stack, [PBR Neutral](display.md#display-transform) with 1-LSB dither,
+    [outlines](#outlines), LDR stack, panels, lines, [UI](ui.md#ui-world-panels-and-debug-lines).
+
+### G-buffer
+
+| Target | Format | Holds |
+| --- | --- | --- |
+| `image` | RGBA16F | emission; `shade` adds the light |
+| `albedo` | RGBA8 sRGB | base color, metallic |
+| `normal` | RG16 | shading normal, octahedral |
+| `surface` | RGBA8 | roughness, occlusion, normal of the triangle (octahedral) |
+| `extra` | RGBA32 uint | 0 for most pixels; else f0, f90, the layer bits and their values |
+| `motion`, `linear_depth` | RG16F, R32F | where the pixel was; distance along the view |
+| `depth`, `visibility` | D32F, RG32 uint | reverse Z; copy + 1, triangle |
+
+`gbuffer_output.slang` packs; only `gbuffer.slang` reads:
 
 ```slang
 #define GBUFFER_ALBEDO SLOT_PASS0
 #define GBUFFER_NORMAL SLOT_PASS1
-#define GBUFFER_EMISSION SLOT_PASS2
+#define GBUFFER_SURFACE SLOT_PASS2
 #include "gbuffer.slang"
 
 Gbuffer_Pixel g = gbuffer_read(p);
-Shading s = gbuffer_shading(g, pixel);
-float3 rest_pos = pixel.position - pixel_rest(p, linear_depth);
 ```
 
 ## Outlines
@@ -96,7 +77,7 @@ float3 rest_pos = pixel.position - pixel_rest(p, linear_depth);
   (ignores `Settings.resolution`), honoring alpha cutoff; PostProcess (`mirai_outline`) sees game
   styles only. Occlusion tests 2x2 scene depth (`include/highlight.slang`), scaling by
   `Highlight_Style.behind`. Premultiplied compute filters conservative screen bound (+ radius; full
-  screen if crossing camera plane) for tonemap; camera move updates bound without scene/TLAS
+  screen if crossing camera plane) for tonemap; camera move updates bound without scene
   rebuilds. `outline_only` draws only in mask (`highlight_drawn`).
 
 ```odin
@@ -110,13 +91,12 @@ inst.highlight = render.outline_level(1)
 
 - `Environment.ground_grid` draws a procedural Y=0 plane in composite background (antialiased
   lines, X/Z axes, quadrants, distance fade), depth-limited, blend-attenuated, TAA-reprojected,
-  with no meshes/picking/shadows/bounds. `scene_set_environment` updates without TLAS rebuild;
-  preview lighting resets histories and clears probes in place.
+  with no meshes/picking/bounds. `scene_set_environment` updates it.
 
 ## Statistics
 
 - `renderer_stats` reports GPU intervals (`cmd_timestamp` under `host.profile_request` /
-  `rhi.timestamps_want`, else `frame`), cull/probe/ray counts, capacity drops
+  `rhi.timestamps_want`, else `frame`), cull counts, capacity drops
   ([UI](ui.md#capacities)), textures/memory/compression ([materials](materials.md#textures)) and
   `Stats.counters`.
 - Intervals align to `time.tick_now` (Metal encoder boundaries + CPU/GPU pair; Vulkan
@@ -131,31 +111,15 @@ inst.highlight = render.outline_level(1)
   `Stats.pipelines_compiled` counts the pipelines compiled since the frame before that the store
   did not hold; `Stats.transient_bytes` what the last frame took of its upload ring
   (`rhi.frame_transient_bytes`).
-- **Kinds.** Each count splits by `Draw_Kind` (Static, Skinned, Terrain, Foliage, Impostor,
-  Grass), which whoever draws names: `Instance_Desc.kind`, `Batch_Desc.kind`, or for a mesh made
-  at run time `host.Mesh_Generate_Options.kind`, which `engine/render` gives its instances. A Static
-  instance of a skinned mesh counts as Skinned. `Gpu_Instance.bounds_max.w` holds it; an instance
-  of a batch takes that of its row.
-- **Tested and visible.** `Stats.tested_kinds` (per `Draw_Kind`, the last view culled):
-  instances `cull.comp` tested in phase 0 (a batch culled whole counts its instances), and the
-  clusters and triangles `cull_clusters.comp` received from the levels of visible instances (phase
-  1 candidates are not counted again). Tested minus `visible_kinds` is what culling removed.
-- **Small triangles.** `raster_vertices.comp` tests every triangle of a drawn cluster
-  (`raster_triangle_shows`) and counts, by kind, those whose box spans less than a pixel each way
-  (`Stats.small_triangles`; texels of the maps in `Shadow_Stats.small`, and by level of the sun
-  and light in `Stats.shadow_rows`) and those it drew (`rastered_triangles`,
-  `Shadow_Stats.rastered`), once per cluster: a wave
-  count and one atomic per group, no pass of its own. They measure detail past what the view
-  shows. Each kept submission (`renderer_gpu_submissions`) carries the `Frame_Counts` of its own
-  frame, which a profile capture keeps with its passes.
-- **Per-mesh/material cost (`profile.cost`).** `renderer_cost_ask` / `renderer_cost` bind `cost`
-  variants on the first non-cut frame of the first window view (visibility pixels + forward
-  fragments per filter/light pair). GPU timings name peels `glass layers` and forward `translucent`.
+- **Counts** (of the first window view, two frames late): `copies` in sight, `copies_drawn`,
+  `draws`, `triangles_drawn`; `geometry_held`, `geometry_loading`; `Frame_Counts` of the frame in
+  each kept submission.
+- **Cost by mesh and material (`profile.cost`).** `renderer_cost` reads back, when asked, what the
+  cull and the raster of the last view left: copies and triangles of its draws and the pixels each
+  owns. No frame counts anything for it.
 
 ```odin
 for sub in render.renderer_gpu_submissions(r) { _ = sub.timings }
 render.renderer_gpu_clear(r)
-if problem := render.renderer_cost_ask(r); problem == "" {
-    if cost, ready := render.renderer_cost(r); ready { _ = cost.meshes }
-}
+if cost, problem := render.renderer_cost(r, context.temp_allocator); problem == "" { _ = cost.meshes }
 ```

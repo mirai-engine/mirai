@@ -195,19 +195,19 @@ allocate.
 - **Runtime textures & geometry:** `assets_texture_generate`/`release` (not unloaded/reloaded;
   release bumps `revision`; `writable` makes a
   [dynamic texture](../../mirai-rendering/references/scene.md#dynamic-textures) whose rows
-  `extras_texture_write` writes in a frame), `assets_geometry` (level 0 cluster-decoded, no UV1),
+  `extras_texture_write` writes in a frame), `assets_geometry` (the finest levels decoded, no UV1),
   `assets_collision`, `assets_mesh_collides`, `App.collision_cache`
   ([pieces](../../mirai-assets/references/kinds.md#mesh)).
 - **Job prep & budget (`assets_loading.odin`):** `assets_source`/`assets_source_open` +
-  `assets_prepare` (incl. `render.mesh_ahead_make`, `assets_mesh_rigged`,
+  `assets_prepare` (incl. `assets_mesh_rigged`,
   `assets_limits(tail=true)`) + `assets_take` (no-op if loaded/changed). Active loads share
   `LOAD_FRAME_SECONDS` and `LOAD_FRAME_BYTES` (`assets_load_share`/`alone`/`whole` with
   `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). Oversized textures (`over_frames=true`,
-  `TEXTURE_TAIL`) and meshes upload over frames
+  `TEXTURE_TAIL`) upload over frames
   ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling),
-  [several frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
-  `app_assets_uploading`); far meshes publish whole via `assets_mesh_publish` +
-  `assets_render_geometry_rays`.
+  `app_assets_uploading`); the levels of a mesh load by what the views ask
+  ([geometry](../../mirai-rendering/references/scene.md#geometry)); far meshes publish via
+  `assets_mesh_publish`.
 - **Arrival streaming (`assets_streaming.odin`):** with jobs + renderer (`Assets.arrive`),
   materials/meshes stream in background (`ASSET_ARRIVALS`, `assets_arrivals_settle`,
   `assets_mesh_shown`, `app_assets_arriving`) without blocking a frame; direct `assets_texture`/
@@ -228,8 +228,8 @@ allocate.
 `assets_mesh_generate(a, geom.Mesh, slots, uv1s, options)` registers an immutable runtime mesh
 id (never reused; input buffers freeable on return):
 
-- Builds single-level clusters + ray cuts via `asset.mesh_build`; jobs can prebuild
-  `Mesh_Render_Geometry` via `assets_render_geometry_make`.
+- Makes its chains via `asset.mesh_chains_make` (`options.no_lods`: the finest level alone); jobs can
+  prebuild `Mesh_Render_Geometry` via `assets_render_geometry_make`.
 - CPU copies are opt-in (`collision`, `collision_mesh`, `disabled_edges`, `heightfield` matching
   [physics heightfield](../../mirai-physics/references/physics.md#geometry), `hull_points`/
   `hull_sizes` via `assets_collision_hulls`

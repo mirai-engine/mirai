@@ -4,21 +4,20 @@
 
 - **`Frame_Desc.views`:** Up to `VIEW_CAPACITY` `Frame_View` entries (camera, cut, pixel rect).
   Each slot owns its `Targets`, previous matrices, and histories; scene, geometry, materials,
-  pipelines, and probes are shared (uploaded/updated once per frame). Window views share the
+  and pipelines are shared (uploaded once per frame). Window views share the
   [resolution budget](settings.md#scene-resolution).
 - One command buffer renders all views and composes the LDR image (`renderer_capture` reads it;
   unused/disabled rects stay black). Panels and debug lines draw per view; screen UI once at
   end.
 - **Cuts:** `Frame_Desc.camera_cut` / `renderer_camera_cut` reset histories and previous
-  matrices for all views (never pipelines or probes); `Frame_View.camera_cut` resets only that
+  matrices for all views (never pipelines); `Frame_View.camera_cut` resets only that
   view. `render.camera_view` sets `core.View.cut` on camera-entity switch.
 - **Outputs & modes:**
   - `Frame_Desc.output`: copies final LDR to a shared texture
     ([player](../../mirai-core/references/host.md#the-player)); `texture_add_shared` /
     `texture_remove` expose [shared textures](rhi.md#textures-shared-between-processes) to UI.
   - `Frame_Desc.ui_only` / `App.ui_only`: draws screen UI over black without touching GPU scene.
-  - `Frame_Desc.offscreen`: skips swapchain acquire/present (`present=false`) and never moves or
-    updates probes. `host.app_capture_world` captures off-window worlds and leaves a camera cut.
+  - `Frame_Desc.offscreen`: skips swapchain acquire/present (`present=false`). `host.app_capture_world` captures off-window worlds and leaves a camera cut.
     All-texture-view offscreen frames skip window targets (`host.app_world_draw` for previews).
   - `Frame_View.inspection` / `Frame_Desc.inspection`:
     [inspection modes](settings.md#inspection-modes) preserve targets and histories.
@@ -28,13 +27,13 @@
 
 - Each view records via an explicit `Pass` (`render/frame.odin`); no pass pulls targets or
   camera from `Renderer`. Technique targets allocate lazily (`ensure_*_targets`).
-- Transient within-frame targets (`targets_frame`: G-buffer, direct, display, frame rays,
-  contact, post stack) are shared across same-size views; persistent targets (histories, LDR,
-  coverage, highlight) are per view. Main view drops scene targets/shadow atlas once window views
+- Transient within-frame targets (`targets_frame`: G-buffer, image, visibility,
+  post stack) are shared across same-size views; persistent targets (histories, LDR,
+  coverage, highlight) are per view. Main view drops scene targets once window views
   take over (`main_scene_release`).
-- Targets that live within one stage (`render/targets.odin`, `Transient_Stage`: decals, direct
-  but its points, contact rays/light, post stack) take ranges of one `rhi.Heap` per size and
-  scale (`Transient_Key`), sized for the stage that needs most (39 MiB for 124 MiB at 1440x900):
+- Targets that live within one stage (`render/targets.odin`, `Transient_Stage`: decals,
+  post stack) take ranges of one `rhi.Heap` per size and
+  scale (`Transient_Key`), sized for the stage that needs most:
   each stage writes before it reads and nothing reads them after it. Focal test:
   `gpu_transient_targets_share_one_heap_of_the_stage_that_needs_most`.
 
@@ -49,14 +48,12 @@
   from origin. Off-window worlds call `renderer_origin_follow` before scene sync.
 - **Projection-agnostic shaders:** Shaders reconstruct `view_origin(uv) + d * view_ray(uv)`;
   `frame.eye` has `w=1` (point) or `w=0` (ortho dir); `view_depth` / `previous_depth` read depth
-  planes; `frame.footprint` drives LOD, ray cones, and bias.
+  planes; `frame.footprint` drives LOD and bias.
 - **Clip plane & layers:** `clip_plane` uses `clip` vertex variants (`Features.clip_distance`)
-  and culls as the 6th frustum plane. `Instance_Desc.layers` filters raster culling only; rays
-  still see hidden layers.
+  and culls as the 6th frustum plane. `Instance_Desc.layers` filters the cull.
 - **Own body & parts:** `Instance_Desc.owner` (`1 + slot`, sets `INSTANCE_FLAG_OWNED`) lets
   `core.View.own` cull `own_hidden` layers (`Gpu_Frame.layers` bits 16..31) and dither `fade`
-  (`Gpu_Frame.own`, 4x4 Bayer -> TAA, fade 1 culled). Still casts shadows/reflections and
-  renders whole in nested views (`own=0`). Skinned meshes with a part keep a collapsed-part
+  (`Gpu_Frame.own`, 4x4 Bayer -> TAA, fade 1 culled). Renders whole in nested views (`own=0`). Skinned meshes with a part keep a collapsed-part
   vertex copy for views hiding those layers ([skinning](scene.md#gpu-skinning)).
 
 ## Carried camera
@@ -72,21 +69,18 @@ camera and visible scene since last frame, reprojecting histories instead of cut
   (`scene_set_viewmodels`). `instance_write` writes such an instance in no layer and with
   `INSTANCE_UNSHADOWED` and `INSTANCE_VIEWMODEL` (`meta.x`), keeping the owner bits without
   `INSTANCE_FLAG_OWNED`, and lists it in `Scene_State.viewmodel_instances`: every view (mirrors,
-  other players, texture views), map and ray skips it by the tests each instance already takes;
-  `ray_class` gives it no class and `tlas_build` leaves it out of the software tree. **No shader
+  other players, texture views) skips it by the tests each instance already takes. **No shader
   of an ordinary instance tests anything of it.**
 - **Place:** `viewmodels_place`, after `upload_scene`, writes into the GPU table, over what the
   scene keeps, each listed instance where the window view of its body draws it:
   `viewmodel_matrix · world` (about the eye `VIEWMODEL_SCALE`, across its forward
   tan(camera fov/2) / tan(viewmodel fov/2); fov 0 is the identity), its inverse, its box, and as
   `prev_world` where it drew it the frame before (`Viewmodel_Instance.drawn`, moved with the
-  origin, carried with the camera, cleared by a cut or while hidden). Cluster cull, raster,
+  origin, carried with the camera, cleared by a cut or while hidden). Cull, raster,
   resolve, normals and motion then need nothing of their own.
-- **Cull:** only that view's own cull (`cull_record` with `viewmodel`, phase 0, not its nested
-  views) dispatches `cull.comp` with the constant `viewmodel` over `viewmodel_list` (count, then
-  indices, bound in place of the candidates): no layer test, no instance occlusion. The pipeline of
-  every other cull compiles the constant away. Glass order, overlays and the outline region take
-  `viewmodel_drawn` / `viewmodel_elsewhere` on the CPU.
+- **Cull:** only that view's own cull (not its nested views) takes the listed instances in
+  (`Gpu_Frame` names its slot). The outline region takes `viewmodel_drawn` / `viewmodel_elsewhere`
+  on the CPU.
 - **Near plane:** a view that draws a viewmodel sees from `VIEWMODEL_NEAR` (what of the weapon is
   10 cm or more from the eye) if its camera's is farther; other views keep theirs.
   `VIEWMODEL_SCALE` keeps what is within 1 m ahead of the eye within the 0.3 m of a character's
@@ -101,8 +95,7 @@ camera and visible scene since last frame, reprojecting histories instead of cut
   `TEXTURE_VIEW_CAPACITY`, and deduct `Stats.view_target_bytes` from the
   [texture pool](materials.md#textures). Up to 8 views/frame (`host.extras_texture_view_add`).
 - `readback=true` returns pixels asynchronously via `view_texture_pixels`;
-  `view_texture_capture` blocks between frames. Texture views read previous-frame probes (except
-  `Simulate` in textures-only frames) and omit outlines, grid, UI, and backdrop.
+  `view_texture_capture` blocks between frames. Texture views omit outlines, grid, UI, and backdrop.
 
 ```odin
 // Create, render with Light pipeline, poll async readback, and free (engine/render).
@@ -132,8 +125,8 @@ erender.view_texture_remove(renderer, tex)
   (`depth_same_side`); temporal filters compare magnitudes.
 - **Order:** (1) Main G-buffer + HiZ; (2) `Mask` stage writes mask and seals hardware depth at
   opening; (3) per nested view: cull, masked second depth (`Nested_View.rect` scissor),
-  visibility + `nested` resolve. `Nested_View.opening` clips un-historied overlays.
-- **Limits:** Glass, `Blend`, overlays, grid, and outlines do not draw inside nested pixels;
+  visibility + `nested` resolve.
+- **Limits:** `Blend`, decals, grid, and outlines do not draw inside nested pixels;
   main-view translucents/`Blend` clip against sealed depth.
 
 ## Render pipelines
@@ -142,7 +135,7 @@ A view executes a compiled `Render_Pipeline_Desc` (`render/pipeline.odin`, `eren
 
 - **Compile rules (returns handle or actionable error):**
   - Every non-optional read needs a prior writer; stages appear at most once; `Geometry`,
-    `Composite`, and `Output` are required.
+    `Shade`, and `Output` are required.
   - `Custom` passes write only compute-writable resources; previous-frame reads require
     `history` (builtin: `Taa`, `Hiz`); `Depth` (reversed) and `Exposure` are read-only.
   - Unread passes prune unless writing `history`/`kept` read later.
@@ -150,11 +143,9 @@ A view executes a compiled `Render_Pipeline_Desc` (`render/pipeline.odin`, `eren
   - Passes after `Output` write only `Generated` and custom resources; `Generated` is
     post-`Output` only.
 - **Overrides & cache:** `Output` reads last written image (`Taa` replaces `Resolve`; `Display`
-  reverts to unresolved). Custom `Direct` replaces `Direct`; custom `Gi` replaces `Indirect`
-  (`FRAME_FLAG_GI_GIVEN`, carries previous frame, used by
-  [indirect reference](gi.md#indirect-reference)). Cached by hash (`RENDER_PIPELINE_CAPACITY` =
-  16; request each frame); `Standard_Pipeline` gives `Full` and `Light` (no
-  `Reflections`/`Indirect`). Switching pipeline cuts histories.
+  reverts to unresolved). Cached by hash (`RENDER_PIPELINE_CAPACITY` =
+  16; request each frame); `Standard_Pipeline` gives `Full` and `Light` (the same until the light
+  has parts to leave out). Switching pipeline cuts histories.
 - **Custom resources (`Custom0`..`Custom47`, `Render_Resource_Desc`):** Compute-writable
   textures or buffers (`bytes` or `pixel_bytes`), sized `Full`, `Output` (`shift`, `align`), or
   `Fixed`; `RENDER_MIPS_ALL` allocates full mip chains. Non-`history`/`kept` resources with
@@ -164,7 +155,7 @@ A view executes a compiled `Render_Pipeline_Desc` (`render/pipeline.odin`, `eren
   reset `View_State.turn`. `Custom` passes bind via `pass_resource`, `pass_constants`,
   `pass_clear`, `pass_resource_write`, and `stage_pipeline({stage = .Custom, shader})` across
   `CUSTOM_PASS_SLOTS` (24: `SLOT_PASS0..9` + 14 scene-table slots via `CUSTOM_SLOT_n` in
-  `custom_slots.slang`). `Reactive` is zero without `Blend` passes or additive materials.
+  `custom_slots.slang`). `Reactive` is zero without `Blend` passes.
 
 ```odin
 // Build a custom pipeline replacing Resolve (e.g., upscaler plugin).
@@ -219,8 +210,8 @@ choices ([`fsr`](../../mirai-plugins/references/render-plugins.md#fsr)).
 | `Geometry` | 1x/frame (no view) / `Geometry` | Deformable vertices: `pass_vertices_begin`, `pass_deformable`, `pass_dispatch`. |
 | `Instances` | Per view, before its cull (only with a [filled batch](#batches) drawn) / `Geometry` | Instances of batches the GPU fills: `pass_batch_target` (pool bound to write, `Batch_Target`), `batch_instance_write` of `batch_instance.slang`; the view zeroed their counts. |
 | `Decal` | Per view / `Geometry` | Before the resolve, after the decals of the scene: `pass_decal_targets`, `pass_decal_begin` (decal targets, no depth attached), `pass_surface_read .Depth`; `frame_decal_emission` asks for the emission target ([decals](materials.md#decals)). |
-| `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, HW rays, probes, `pass_surface_read` depth/normal; `pass_dynamic_lights_copy` hands the frame the lights it wrote (`frame_dynamic_lights`, [dynamic lights](lights.md#local-lights)). |
-| `Gbuffer` | Per view / `Geometry` | Lit custom geometry: `pass_gbuffer_begin`, `pass_gbuffer_pipeline`, `pass_depth_pyramid`, `pass_rest_write`. |
+| `Simulate` | 1st view (not `ui_only`) / `Geometry` | GPU sim with scene tables, `pass_surface_read` depth/normal; `pass_dynamic_lights_copy` hands the frame the lights it wrote (`frame_dynamic_lights`, [dynamic lights](light.md#what-the-scene-holds)). |
+| `Gbuffer` | Per view / `Geometry` | Lit custom geometry: `pass_gbuffer_begin`, `pass_gbuffer_pipeline`, `pass_depth_pyramid`. |
 | `Mask` | Per view / `Nested` | Nested views: `pass_nested_add`/`pass_nested_faces`, `pass_mask_begin`..`pass_end`. |
 | `Lit` | Per view (no inspect) / `Lit` | Read-write `rgba16f` opaque image (`pass_image_bind`), runs `Behind`/`Front` if glass (`Glass_Depth`). |
 | `Blend` | Per view (no inspect) / `Transparency` | Forward blend (`pass_blend_begin`, TAA coverage), runs `Behind`/`Front` if glass (`Glass_Depth`); screen offsets, depth and coverage added into the `rgba16f` distortion target (`pass_distortion_begin`, `Stage_Pipeline_Desc.distortion`), applied once after the side. |
@@ -229,10 +220,9 @@ choices ([`fsr`](../../mirai-plugins/references/render-plugins.md#fsr)).
 | `Custom` | Pipeline-placed | Compute over declared `pass_resource` slots; rejected by `frame_pass`. |
 | `Inspect` | View `View_Inspection` | Debug `rgba16f` [0,1] output via `pass_image_bind`; rejected by `frame_pass`. |
 
-- **`Gbuffer` details:** Declare meshes/materials each frame with `frame_gbuffer_mesh` so views
-  allocate reflectance/layers targets. Vertex shaders fill `Gbuffer_Vertex`
+- **`Gbuffer` details:** Vertex shaders fill `Gbuffer_Vertex`
   (`include/gbuffer_vertex.slang`, `gbuffer_vertex_place`, `material_vertex_tint`, instance 0).
-  Custom fragments provide `plain`/`layers` variants (`gbuffer.slang`). Use `pass_depth_pyramid`
+  Use `pass_depth_pyramid`
   (`pyramid_hides`), `pass_depth_pyramid_build`, and `pass_mesh_programs`/`pass_material_program`
   for Surface program draws.
 
@@ -262,9 +252,6 @@ my_lit_record :: proc(pass: ^erender.Pass, user: rawptr) {
 ## Restrictions of the `pass_*`
 
 - `pass_params` and `pass_upload` return `false` when frame memory is exhausted (skip the draw).
-- `pass_surface_read(..., .Instance)` returns `instance + 1` (batch instances from
-  `frame.instance_count`, read via `scene_instance`) only when shaders declare
-  `//! mirai needs instance_ids`; otherwise reads 0.
 - **Single writers:** `instance_wet_set` ->
   [`water`](../../mirai-world/references/water.md#what-physics-shows); `colors_load` /
   `instance_colors_set` -> [`paint`](../../mirai-plugins/references/plugins.md#paint).
@@ -274,13 +261,12 @@ my_lit_record :: proc(pass: ^erender.Pass, user: rawptr) {
 | Resource | API & capacity | Lifecycle & rules |
 | --- | --- | --- |
 | View texture | `pass_texture` / `_sample` (`EXTENSION_TEXTURE_CAPACITY` = 8/view) | 2D, 2D array (`layers`), 3D (`depth`), `mips` (`mip=-1` read all), `history` (`kept` false on cut/first/skip); freed after 1 unrequested frame. |
-| View media | `MEDIA_TEXTURE`, `pass_media`, `view_media`, `media_over` (`media_grid.slang`) | Written in `Lit` by [`fog`](../../mirai-plugins/references/render-plugins.md#fog); sampled by later blend passes and forward blends (`SLOT_MEDIA`). |
 | World buffer | `pass_buffer` / `_write` / `_fill` / `_held` (`EXTENSION_BUFFER_CAPACITY` = 64) | Persists per `world` until `buffer_release` in `release`; indirect args (`pass_dispatch_indirect`, `pass_draw_indexed_indirect`, `pass_indices`). |
 | Dynamic texture | `texture_add_dynamic` / `pass_texture_copy` ([dynamic](scene.md#dynamic-textures)) | Owned by the plugin; materials read `texture_index`; transaction to create/resize; free with `texture_remove` in `release`. |
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |
 | Counters | `pass_counters` / `erender.counters` (`EXTENSION_COUNTER_CAPACITY` = 16) | 4x `u32` zeroed per frame; read 2 frames later (`Stats.counters`). |
 | Readbacks | `pass_readback` / `erender.readback` (`EXTENSION_READBACK_CAPACITY`) | Async end-of-frame copy; presentation-only (never `fixed`); `readback_release`. |
-| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (`STAGE_PIPELINE_CAPACITY` = 64) | Request each frame (0 if missing); tracing compute needs `//! variant hw`; graphics program variant needs `//! per surface program`. |
+| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (`STAGE_PIPELINE_CAPACITY` = 64) | Request each frame (0 if missing); graphics program variant needs `//! per surface program`. |
 
 ## Extension hooks and constants
 
@@ -289,24 +275,16 @@ Declared via directives in plugin/project `shaders/` (`cook/shaders/extensions.o
 - `//! mirai frame <Struct> <name>`: included before `Frame_Data` (no engine types; separate
   file from hooks); CPU writes via `pass_extension_data(pass, "<name>")`; layout published in
   `catalog.json` (`Renderer.frame_layout`).
-- `//! mirai needs nested_views` / `needs instance_ids` (appends R32 uint G-buffer target).
-- `//! mirai hook ray|lights|probes|vertex ...`: `ray`, `probes`, and `vertex` allow 1 source
-  per generation (`probes`/`vertex` in own files); `lights` aggregate across all sources.
+- `//! mirai needs nested_views`.
+- `//! mirai hook lights|vertex ...`: `vertex` allows 1 source per generation, in a file of its
+  own; `lights` aggregate across all sources (read by the light, from its phase).
 - `//! mirai constant <NAME> <int|uint|float> <file.odin>`: shares Odin constants
   ([compilation](shaders.md#compilation)).
-- Generation emits `include/extensions.slang`, `extension_hooks.slang`, and
-  `extension_probes.slang` (empty without extensions -> byte-identical engine stages).
-- **Common error:** Every stage including `trace.slang` or `lighting.slang` must include
-  `<extension_hooks.slang>` afterwards or linking fails when hooks are active.
-- **Hook contracts:**
-  - `mirai_ray_gate` (`trace.slang`): redirects rays without tracing (max 2 segments; shadow
-    rays crossing a gate are blocked).
-  - `mirai_probe_gate`: blends `sample_probes_around` across openings.
-  - Vertex hook: two-part batch displacement (per-cluster at current/previous time, then
-    per-vertex if nonzero); raster and [swaying maps](lights.md#what-sways-in-the-maps) only
-    (rays see rest).
-  - `mirai_extension_light_count` + `Extension_Light` (`lighting.slang`): hard-ray lights added
-    in [direct filter](lights.md#direct-light-of-a-view) and `direct_lighting`.
+- Generation emits `include/extensions.slang` and `extension_hooks.slang` (empty without
+  extensions -> byte-identical engine stages).
+- **Vertex hook:** two-part displacement of the copies of a batch: four numbers of each copy, now
+  and the frame before, made once in the cull (`cull_copies.comp`), and the move of a vertex by
+  them in the raster and the resolve, if nonzero.
 
 ```slang
 // Extension frame block + constant + light hook headers (separate frame and hook files):
@@ -314,7 +292,6 @@ Declared via directives in plugin/project `shaders/` (`cook/shaders/extensions.o
 struct My_Frame { float4 params; };
 
 //! mirai constant MY_CAP int ../runtime/my_ext.odin
-//! mirai needs instance_ids
 //! mirai hook lights my_light_count my_light_at
 ```
 
@@ -329,25 +306,22 @@ no flags) draws what an `Instances` pass of each view writes into it, nothing wi
 
 ## Deformable meshes
 
-- `deformable_create(renderer, source)` clones level 0 for GPU deformation (`mesh_remove`
-  frees).
+- `deformable_create(renderer, source)` makes a pose of the finest level for GPU deformation
+  (`mesh_remove` frees).
 - Call `deformable_update` with mesh-space bounds on changing frames and write vertices in
   `Geometry` (`pass_deformable` -> `Posed_Vertex` via `posed_load`/`posed_store` in
   `posed.slang`; vertex colors via `mesh_vertex_color` in `geometry.slang`). Renderer copies
-  current -> previous before `Geometry` and refits BLAS afterwards; stopping triggers one
-  equalizing pass.
-- Set `Batch_Desc.sway` for [swaying shadows](lights.md#what-sways-in-the-maps); monitor
-  `vertices_made` to rewrite if the vertex pool reallocates.
+  current -> previous before `Geometry`; stopping triggers one equalizing pass.
 
 ## Geometry for extensions
 
-Load transactions: `mesh_triangles` (level-0 CPU copy), `texture_add` / `texture_remove`
-(`texture_index`), and `impostor_capture`
+Load transactions: `mesh_triangles` (CPU copy of the finest levels), `texture_add` /
+`texture_remove` (`texture_index`), and `impostor_capture`
 ([materials](materials.md#material-previews-and-thumbnails)).
 
 ## Skinned meshes
 
 - `skin_create(renderer, source, influences, joint_count, morph={}, part=false)` registers a
-  GPU-skinned copy (load transaction; large meshes stream over frames while `mesh_uploading`).
+  GPU-skinned copy (load transaction).
 - `skin_update(renderer, handle, palette, reset_motion=false, morph_weights=nil, part={})`
   uploads bind-to-mesh matrices and morph weights; `mesh_remove` frees.

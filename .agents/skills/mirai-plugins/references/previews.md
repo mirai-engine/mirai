@@ -57,11 +57,11 @@ what the clip is on the right.
 
 - It deforms with `render.Skin_Preview_GPU`: the game's skinning compute with its own buffers,
   which last as long as the subject, and a palette in the subject's space; the vertices are not
-  transformed again on the CPU. It takes a copy of level 0 of the mesh's clusters; posed position,
+  transformed again on the CPU. It takes a copy of the finest levels of the mesh; posed position,
   normal and tangent go to the triangles that the thumbnail decoded, which keep uv and color.
   `skin_pose` and `skin_place` serve the document, the capture and the thumbnails (with a
   synchronous readback between frames).
-- It modifies no vertices, BLAS, previous pose, camera or history of the main render. An image
+- It modifies no vertices, previous pose, camera or history of the main render. An image
   without changes is not sampled again; playing or seeking costs one GPU transaction per skeletal
   mesh.
 - The framing covers the whole clip with the same deformation and is kept while the subject or

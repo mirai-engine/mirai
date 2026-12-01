@@ -19,39 +19,36 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 
 ## Mesh
 
-- **Clusters**: `Cluster` holds <= `CLUSTER_TRIANGLES` triangles of 1 slot (`u8` indices).
-  `Cluster_Vertex` (16 B) quantizes pos/uv on whole-mesh power-of-two grids (`position_step`,
-  `uv_step`, `uv1_step`) from cluster min corner (crack-free across seams), oct normal,
-  `math.tangent_angle_pack`; `uv1`/`color` streams gated by `Has_Uv1`/`Has_Colors`. Finite check
-  (`vertices_finite`) rejects NaN/Inf.
-- **Pages**: `Mesh_Page` packs whole DAG groups of 1 level (<= `MESH_PAGE_WORDS`, contiguous
-  finest->coarsest). `mesh_page_layout` matches GPU words; `mesh_page_decode` decodes bit-exact
-  with zero allocs (`MESH_PAGE_SCRATCH_BYTES`). `page_data` codes each page
-  (`asset/mesh_page_code.odin`, `coded_bytes` 0 = raw; `Codecs.None` still codes if valid). Pages
-  from `root_page` stay resident (`MESH_ROOT_WORDS`; skin/morphs/islands/`Levels` are all root).
-  `mesh_pages_pack` writes `page_data`.
-- **Builders & LOD**: `mesh_build` takes `Mesh_Source` (`Vertex` with MikkTSpace tangent + slot
-  index) and indices; `mesh_level_decode` unpacks a level; `mesh_tangents` runs
-  `geom.corner_tangents`. `Mesh_Level` DAG replaces by `error`/`parent_error` spheres (`Levels` =
-  whole-mesh levels; [LOD](../../mirai-imports/references/imports.md#levels-of-detail));
-  `ray_errors` cuts DAG for tracing.
+- **Chains** (`asset/mesh_chain.odin`): a mesh is chains (the body, the cards of small islands,
+  pieces of `65 535` vertices), each with one box and levels, each level the one before with
+  vertices contracted onto others. `Mesh_Level` has its `error` (bound against the finest level,
+  m), the `spread` of cards (the mean, what is seen where a mask cuts them), its runs of triangles
+  by slot and its block. The last level of a chain has no triangles.
+- **Blocks**: streams of places (its own and that in the next level, 16 bits an axis in the box of
+  the chain), attributes (oct normal, tangent, uv), `uv1`, `color`, `surface` and 16-bit indices
+  (`mesh_level_layout`), compressed apart (`compress.odin`); `mesh_level_decode` decodes one.
+  `vertices_finite` rejects NaN/Inf.
+- **Builders**: `mesh_chains_make` takes `Mesh_Source` (`Vertex` with MikkTSpace tangent + slot
+  index) and indices; `levels` false makes the finest alone (meshes of run time);
+  `mesh_tangents` runs `geom.corner_tangents`
+  ([levels](../../mirai-imports/references/imports.md#levels-of-detail)).
 - **Collision**: `colliders` hold authored shapes
   ([collision](../../mirai-imports/references/imports.md#collision)). Cooked `piece_points` /
   `piece_sizes` come from [cooking](../../mirai-projects/references/build.md#asset-cooking);
   `mesh_collision_pieces` uses them or caches `geom.mesh_decompose` in `project.COLLISION_CACHE`
   (shipped builds never decompose).
-- **Morphs & skin**: `asset/morph.odin` stores quantized `Morph_Cluster_Delta` (`morph_step`,
+- **Morphs & skin**: `asset/morph.odin` stores quantized deltas (`morph_step`,
   `MORPH_NORMAL_STEP`, `MORPH_TANGENT_STEP`), applied pre-skin via `Morph_Weights`. Skinned meshes
   link `Mesh_Info.skeleton`, `joints` inverse-binds, 8 weights summing to 255
   (`skin_weights_quantize`); palette:
   `inverse(mesh_world)*rig_world*bone_model_pose*inverse_bind`. `MESH_VERSION` mismatch requires
   reimport ([versions](formats.md#versions)).
-- `mesh_view` unpacks all pages into `Mesh_Geometry`; `mesh_check_indices` validates all indices,
-  weights, deltas, and colliders.
+- `mesh_view` gives the tables of a file as `Mesh_Geometry`; `mesh_check` validates levels, runs,
+  blocks, weights, deltas, and colliders.
 
 ```odin
 desc := asset.Mesh_Desc{id = id}
-if asset.mesh_build(source, indices, nil, &desc.geometry, context.temp_allocator) {
+if asset.mesh_chains_make(source, indices, true, &desc.geometry, context.temp_allocator) {
     err := asset.mesh_save(out_path, &types, desc)
     _ = err
 }

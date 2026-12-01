@@ -92,7 +92,7 @@ navmesh and foliage collision.
   section (10k sections, dev: ~0 us at 16, under 50 us at 100, ~0.8 ms at 1000 loaded and staying).
   Shipped games read cooked `asset.far_mesh_id`; dev
   projects build on demand into `project.FAR_CACHE` keyed by `asset.far_key`
-  (`streaming_far_build`). Includes static opaque/cutout meshes (`far.FAR_ERROR` DAG cut, paged like
+  (`streaming_far_build`). Includes static opaque/cutout meshes (`far.FAR_ERROR`, made and streamed like
   archive meshes); skips hidden/dynamic/skinned meshes, terrain and foliage.
 
 ## `render`
@@ -110,7 +110,7 @@ navmesh and foliage collision.
 - **Camera & exposure:** `Camera` (`View_Camera` overrides `active`, handles blends/fade/
   `own_hidden`); `Exposure` (`Auto`/`Manual` + EV `compensation`, overrides `View_Volume`).
 - **Sky (`@(component,single)`, `sky.odin`):** `luminance` + `image`, a Sky-program `material`
-  ([sky programs](../../mirai-rendering/references/gi.md#sky-and-sun)) or `atmosphere` (tracks
+  ([sky programs](../../mirai-rendering/references/light.md#sky-and-sun)) or `atmosphere` (tracks
   active `Sun`), optional `use_background`, replicable `from`/`fade` transition, or local
   transition via `render.activate` (`Environment_Requests`; invalid -> `render.activate` problem).
 - **`View_Volume` (`view_volume.odin`):** per-zone `exposure`, `tint` and up to 8 post-process

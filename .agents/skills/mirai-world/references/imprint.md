@@ -52,7 +52,7 @@ not stamp. Without `stride` it stamps a furrow from where it was on the previous
   with the shape of its fan that jumps from vertex to vertex) and the wall of a furrow would make a
   sawtooth. The normal is drawn linear between vertices: one that turns within few triangles
   across the wall stops facing the sun following their diagonals, in a sawtooth. The renderer
-  refits its BLAS and keeps the previous position: shadows, reflections, GI and motion vectors
+  keeps the previous position: motion vectors
   follow the footprints.
 - The stage reads the world texture that the steps of the previous frame left, in its place in the
   table (`vfx.world_texture_place`).

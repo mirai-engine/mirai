@@ -63,8 +63,8 @@ $P foliage.query '{"entity":"Woods"}'
   [content tool](../assets/content-tool.md) writes, as a generated mesh is; the demo's
   `forest/Woods.pcg` is one.
 - The `Pcg_Graph` places its layers around the players in cells, again from its seed; a `Volume`
-  on its entity bounds where. `Foliage` draws and collides them: `wind`, `flutter`, `shadows` and
-  `rays` for the layers that place a mesh; a prefab draws, sways (`Foliage_Sway` on its root) and
+  on its entity bounds where. `Foliage` draws and collides them: `wind`, `flutter` and
+  `shadows` for the layers that place a mesh; a prefab draws, sways (`Foliage_Sway` on its root) and
   collides as it is.
 - Foliage stands on the terrain by itself and follows it when it is sculpted.
 - A `Pcg_Zone` (`pcg "plugins:pcg/runtime"`) with `exclude` on a house with a `Volume`, or on a

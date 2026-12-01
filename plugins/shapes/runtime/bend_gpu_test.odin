@@ -115,7 +115,8 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
             }
         }
     }
-    frame(t,&w,&state,&app,&poses,id)
+    // The levels of its source arrive first.
+    for _ in 0..<3 {frame(t,&w,&state,&app,&poses,id)}
     if !testing.expect(t,state.bent[0].valid && state.bent[0].entity==e,"the entity has a copy") {return}
     pose:=core.entity_map_get(&poses.poses,e)
     testing.expect(t,pose!=nil && pose.mesh==state.bent[0].mesh,"and draws it")

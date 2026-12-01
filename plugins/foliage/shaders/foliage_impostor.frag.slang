@@ -94,7 +94,7 @@ Impostor_Output main(Impostor_Varyings input, float4 pixel_position : SV_Positio
     output.g_image = float4(0.0, 0.0, 0.0, 1.0);
     output.g_albedo = float4(color, metallic);
     output.g_normal = gbuffer_normal_pack(turned);
-    output.g_surface = float4(roughness, terms.z, oct_encode(turned) * 0.5 + 0.5);
+    output.g_surface = float4(roughness, terms.z, gbuffer_face_pack(turned));
     output.g_extra = gbuffer_extra_pack(color, metallic, lerp(float3(0.04), color, metallic), 1.0, false, layers);
     float4 current = view_clip_unjittered(place);
     float4 previous = view_clip_previous(place);

@@ -73,8 +73,8 @@ a `Begin_Layer`/`End_Layer` that delimits an isolated group.
   `depth_probe_hides` takes a point to that camera and says whether the cell where it falls covers
   it, or that it does not know outside the patch.
 - `mesh_ray(r, mesh, transform, origin, direction)` gives where a ray touches a mesh, its first
-  texture coordinate and the normal there, from what the renderer keeps on the CPU: its software
-  BVH, or the one that `mesh_ray_prepare` builds when it does not keep it (hardware tracing), which
+  texture coordinate and the normal there, from its triangles, or the
+  tree `mesh_ray_prepare` builds, which
   lives until `mesh_ray_release` or the mesh goes. World panels on meshes and editor picking use
   it. A pose of `skin_create` is touched as its palette and its morph weights of the next frame
   pose it; one that an extension deforms, at rest.

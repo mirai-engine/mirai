@@ -69,17 +69,14 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
     them (`pipeline_of`) on `pipeline_thread` (frame falls back or skips with `Stats.problem` if
     unready); none is asked ahead of time.
   - `//! variant <name> <DEFINE>...`: separate compilation (`<stage>_<name>`) only when device
-    interface changes (`hw` ray queries, `clip` distance, fragment outputs `plain`/`layers`/
+    interface changes (`clip` distance, fragment outputs
     `values`/`impostor`, `batches`, `sharpen`).
-  - Non-`hw` bases of `hw` stages and `//! software rays` skip Metal codegen (Metal traces HW
-    only; [RHI](rhi.md#hardware-ray-tracing)) and run reflection-only (`reflected_only` cache).
     SPIR-V validation does not certify GPU execution.
 
 ```slang
 // Stage directives for specialization constants, variants, per-program stages, shared consts:
 #include "native.slang"
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
-//! variant hw MIRAI_HW_RT=1
 //! per surface program opaque blend
 //! mirai constant MY_LIMIT uint ../runtime/my_plugin.odin
 ```
@@ -100,10 +97,10 @@ block.
 | Domain | Contract & key helpers |
 | --- | --- |
 | Surface | `mirai_material.slang`: `evaluate(Mirai_Surface_Context, Parameters)`, optional `//! vertex [reach <m>\|<param>]` + `vertex(...)` ([vertex functions](materials.md#vertex-functions)). `mirai_surface_standard`, `mirai_surface_mix`, `mirai_noise`, `mirai_sample_triplanar`, `mirai_height_blend`, `origin.slang` (`origin_phase`/`wrap`/`lattice` with `ORIGIN_STEP`). Duals (`mirai_dual.slang`, `mirai_uv0`/`uv1`/`world_position`/`vertex_normal`) avoid quad re-eval (`mirai_program_derivatives`). `mirai_sample_texture_projected` works in branches and rays; `mirai_sample_texture_level`/`mirai_texture_size` pin all mips; `mirai_load_texture` skips residency. `surface_probe` computes `abi.Program_Reads` (time, view, place, particle). `ctx.view_direction` points at the eye of the view (also for a ray hit), `ctx.eye_distance` away (the eye is `world_position + view_direction * eye_distance`; `ctx.depth` is along the view); `ctx.scene_depth` set on blended passes; `ctx.particle_*` (`data`, `given`, `random`, `radius`, `color`, `life`) set on sprites and blended mesh particles, where `ctx.vertex_color` stays the mesh's (white on quads). |
-| Vfx | `mirai_vfx.slang`: `Attributes` (`<= ATTRIBUTE_BYTES`), `initialize`, `update`, `render`, optional `//! moves`, `//! births` (`births`), up to `PROGRAM_RESOURCES` `//! resource <name> surface\|channel\|grid\|bones\|transform` (`mirai_vfx_surface_*`, `_channel_*`, `_grid_*`, `_bone*`, `_transform*`), up to `MAX_STAGES` `//! stage <name> over particles\|<res> [iterations N]` (`mirai_vfx_particle_stage`/`_cell_stage`). `mirai_vfx_texture`, `mirai_vfx_random`, `mirai_vfx_trace` (opaque hits outside `render`). Example: `Orbit` (`plugins/vfx/shaders/orbit.slang`). |
+| Vfx | `mirai_vfx.slang`: `Attributes` (`<= ATTRIBUTE_BYTES`), `initialize`, `update`, `render`, optional `//! moves`, `//! births` (`births`), up to `PROGRAM_RESOURCES` `//! resource <name> surface\|channel\|grid\|bones\|transform` (`mirai_vfx_surface_*`, `_channel_*`, `_grid_*`, `_bone*`, `_transform*`), up to `MAX_STAGES` `//! stage <name> over particles\|<res> [iterations N]` (`mirai_vfx_particle_stage`/`_cell_stage`). `mirai_vfx_texture`, `mirai_vfx_random`. Example: `Orbit` (`plugins/vfx/shaders/orbit.slang`). |
 | PostProcess | `Mirai_PostProcess_Context`, `mirai_scene_color`/`depth`/`normal`, `mirai_outline` (`Mirai_Outline`). Builtins: `Blur` (`shaders/materials/screen_blur.slang`), `ColorGrade` (`shaders/materials/color_grade.slang`). |
 | UI | `evaluate(Mirai_Ui_Context, Parameters)` -> straight-alpha display color; receives 4 node floats (16 bytes, no catalog defaults). Builtins (`shaders/materials/ui_*.slang`): `Ui_Radial_Wipe`, `Ui_Dissolve`, `Ui_Shine`, `Ui_Gradient_Sweep`, `Ui_Slant`, `Ui_Polygon`, `Ui_Radial_Gradient`, `Ui_Rays` ([UI](ui.md#ui-world-panels-and-debug-lines)). |
-| Sky | `evaluate(Mirai_Sky_Context, Parameters)` -> color of a direction of the sky (`direction`, `sun_direction`, `sun`, `texel`), baked into an image ([sky programs](gi.md)). `sky_probe` sets `abi.Program.sun` when it reads the sun: only then does a moving sun draw it again. |
+| Sky | `evaluate(Mirai_Sky_Context, Parameters)` -> color of a direction of the sky (`direction`, `sun_direction`, `sun`, `texel`), baked into an image ([sky programs](light.md#sky-and-sun)). `sky_probe` sets `abi.Program.sun` when it reads the sun: only then does a moving sun draw it again. |
 
 ```slang
 //! mirai vfx Spark_Drift
@@ -143,7 +140,7 @@ void render(
   `only`) emits `<root>__<Program>[_<variant>]<suffix>` for matching programs;
   `//! per vertex program` emits `surface_vertices.comp` for vertex-moving programs only;
   `//! per sky program` emits `sky_bake__<Sky>.comp` per Sky program and nothing without one.
-  Editing a program recompiles only its domain stages (never tracing, visibility, or shadows).
+  Editing a program recompiles only its domain stages (never visibility).
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses` (`.particle`, `.pcg`), `//! use <uses>`, and editor on-demand `preview`
   (tests build all uses). Missing runtime use falls back to plain stage and reports
@@ -187,9 +184,9 @@ void render(
   includes (`__LINE__`/`__COUNTER__`/raw strings/binary modules take full file; `##` not
   followed). Backend- and checkout-independent.
 - **Per-stage `extensions.slang`:** Defines only macros the stage's dependencies name
-  (`MIRAI_NESTED_VIEWS`, `MIRAI_INSTANCE_IDS`, `MIRAI_HOOK_RAY|LIGHTS|PROBES|VERTEX`,
+  (`MIRAI_NESTED_VIEWS`, `MIRAI_HOOK_LIGHTS|VERTEX`,
   `MIRAI_FRAME_EXTENSIONS`, `MIRAI_FRAME_NESTED`). Unused includes waste recompiles
-  (`common.slang` names none; `depth.slang`/`pixel.slang`/`probe_light.slang` are opt-in).
+  (`common.slang` names none; `depth.slang`/`pixel.slang` are opt-in).
 - **Refused programs & metadata edits:** Failing programs cache `<fp>.refused.txt` (cancelled
   runs do not). Project/plugin failures go into `Result.refused` without blocking others; engine
   failures fail generation. Compilation hash strips `//! parameter` comment lines (preserving
@@ -237,7 +234,7 @@ publishing (`material.program.check`/`create`/`edit`,
 `mirai shaders check <program.slang> [--project <path>]`, exit 1 on errors):
 
 - **Compile:** `-O0` in temp dir after reflecting `Parameters` (`Attributes` + resources in
-  Vfx). Surface checks fragment + compute (`ctx.ray`); PostProcess/UI check `CHECK_STAGES`; Vfx
+  Vfx). Surface checks its fragment; PostProcess/UI check `CHECK_STAGES`; Vfx
   checks `//! per vfx program` plugin stages (warns `mirai.stages` if none).
   `undefined identifier` receives Slang/API `fix` suggestions.
 - **Rules (`mirai.<rule>` on [derived graph](materials.md#derived-graph)):** Errors on bad
@@ -245,7 +242,7 @@ publishing (`material.program.check`/`create`/`edit`,
   mismatched/unpacked parameters (proposes `fix` order), UI > 4 floats, Vfx `Attributes`
   overflow, and derivatives/`.Sample` in Surface/Vfx. Warns on manual sRGB (except UI) and
   Surface issues (unnormalized/non-tangent normals, emission <= 1 nit, base color > 1, roughness
-  < min, loops ignoring `ctx.ray`). Diagnostics include graph `node` ID. `program_template`
+  < min). Diagnostics include graph `node` ID. `program_template`
   returns minimal warning-free stubs.
 
 ```json
@@ -293,8 +290,7 @@ write to disk immediately and trigger a background generation:
   catalog/ownership without rebuilding pipelines; differing loads compile pipelines off-thread
   ([rhi](rhi.md#pipelines-from-other-threads), `create_pipelines`, largest code first).
 - **Publish & states:** `app_shaders_poll` swaps pipelines in ticket order (`app_shaders_drop`
-  cancels superseded loads), keeps temporal history/probes on preview/idle-only updates, keeps
-  the probes unless a `gi_shader` stage (`Ddgi_*`) changed, and runs `assets_programs_refresh`;
+  cancels superseded loads), keeps temporal history on preview/idle-only updates, and runs `assets_programs_refresh`;
   `app.shaders.folder` is the generation in use. `app.shaders.state`: `Stale` (interface
   mismatch, ignored with warning), `Failed` (keeps resident pipelines). Missing program on a
   material sets `Unsupported` and draws PBR.

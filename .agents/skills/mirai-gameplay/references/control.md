@@ -197,7 +197,7 @@ inp.hold(hold_req, seat, inp.action_of(actions, .Use), {1, 0}, ticks=2)
   `render.View_Camera` (`posed` preserves temporal history; no blend marks `cut`). Transitions
   track moving bodies, orbit around pivots, dolly-zoom between perspective and ortho, and set
   `core.View.focus` at orbit pivot for
-  [GI](../../mirai-rendering/references/gi.md#probe-volume). Split-screen uses `camera_local_views`
+  the [plan](../../../../docs/PLAN_RENDER_REWRITE.md). Split-screen uses `camera_local_views`
   (`host.app_player_rect`, `host.app_views_set`,
   [Play](../../mirai-editor/references/editor.md#play)).
 

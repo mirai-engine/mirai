@@ -155,7 +155,7 @@ the assets.
   texture that a build of the package has, recording what it would be built from now, is taken;
   the rest is rebuilt, and a texture of the same image and settings or a mesh of the same
   geometry and settings comes from the content cache.
-- **In parallel, the same bytes.** What is expensive (levels, clusters and colliders of a mesh,
+- **In parallel, the same bytes.** What is expensive (levels and colliders of a mesh,
   levels of a texture) is built in jobs; what decides ids and files is written in a single thread,
   in the usual order. Importing with or without the job system gives the same files.
 - **Without an optimizer, close and with the same bytes.** The hot loops (BLAKE3 of the payloads,

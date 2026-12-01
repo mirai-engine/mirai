@@ -63,7 +63,7 @@ void release(uint index, uint slot, uint2 range) {
     if (at < range.y) particle_lists[range.x + at] = index - range.x;
 }
 
-// How thick what the view shows is taken to be (m): a particle farther behind it went past it.
+// How far along the view from what it shows a particle may touch it (m): farther behind, it went past it.
 #define PARTICLE_COLLISION_DEPTH 0.25
 
 // Speed into a surface (m/s) below which a particle stays on it instead of bouncing.
@@ -191,16 +191,18 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         float3 normal = float3(0.0, 1.0, 0.0);
         uint collision = particle_emitters[slot].kinds.z;
         if (collision == PARTICLE_COLLISION_WORLD) {
-            // Against what the view shows: the surface of the pixel where it goes, as far behind it
-            // as it travels in the step and its size.
+            // Against what the view shows: the plane of the surface of the pixel where it goes, while
+            // that surface is about as near it as it travels in the step and its size.
             float4 clip = view_clip(next);
             float2 uv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
             float scene = clip.w > 0.0 ? mirai_vfx_scene_depth(uv) : 0.0;
-            float behind = view_depth(next) + radius - depth_distance(scene);
-            if (!depth_empty(scene) && behind > 0.0 && behind < 2.0 * radius + length(next - v.position) + PARTICLE_COLLISION_DEPTH) {
-                normal = gbuffer_face(int2(uv * frame.resolution));
+            float behind = view_depth(next) - depth_distance(scene);
+            if (!depth_empty(scene) && abs(behind) < 2.0 * radius + length(next - v.position) + PARTICLE_COLLISION_DEPTH) {
+                int2 pixel = int2(uv * frame.resolution);
+                normal = gbuffer_face(pixel);
                 // Out of the plane of the surface along its normal: what it travels along it stays.
-                float in_surface = radius + 1e-3 - dot(next - position_from_depth(uv, depth_distance(scene)), normal);
+                float3 on_surface = position_from_depth((float2(pixel) + 0.5) * frame.inv_resolution, depth_distance(scene));
+                float in_surface = radius + 1e-3 - dot(next - on_surface, normal);
                 hit = in_surface > 0.0;
                 next += normal * max(in_surface, 0.0);
             }

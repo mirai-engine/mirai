@@ -96,7 +96,7 @@ core.birth(births, core.Birth{
 `Particle_Info.light` (`effect.Particle_Light`: `color`, `intensity`, `range`, `radius`,
 `fraction`, `max_lights`, `indirect`, `scattering`) gives each particle of a layer a shadowless
 point light where it is, written by the GPU in the frame it draws
-([dynamic lights](../../mirai-rendering/references/lights.md#local-lights)); a
+([dynamic lights](../../mirai-rendering/references/light.md#what-the-scene-holds)); a
 `Particle_Render.Light` layer draws nothing and gives only its lights:
 
 - **Who gives them**: `emitter_lights` (a Light layer, or a light with intensity and range; never
@@ -154,7 +154,7 @@ Resource rows per emitter list the shape surface first, then `//! resource name
 surface|channel|grid|bones|transform` in declaration order.
 
 - **Surface**: rendered mesh (`Render_Sync`; skinned meshes move triangles with barycentrics).
-  Triangle area CDF is built on GPU (`particle_surface.comp`, level-0 clusters via `geometry.slang`)
+  Triangle area CDF is built on GPU (`particle_surface.comp`, the finest levels via `geometry.slang`)
   once and rebuilt on `erender.vertices_made`.
 - **Bones**: the world pose of the skeleton the bound entity shows (`mirai_vfx_bone`, `_count`,
   `_sample`: position, turn, signed scale, velocity, angular velocity, parent; `valid` false past
@@ -184,8 +184,8 @@ surface|channel|grid|bones|transform` in declaration order.
   prior frame's owner), invalid values, or two emitters walking one grid report `vfx.grid`.
 - `//! stage name over particles|grid [iterations N]` runs every step after emit and before `update`
   in declaration order, with a dispatch per iteration (sub effect stages do not run). Particle
-  stages bin neighbors via `mirai_vfx_grid_word_add`. `initialize`, `update`, and stages support
-  `mirai_vfx_trace` (`_hw` variant; declare `//! use trace` when helpers trace).
+  stages bin neighbors via `mirai_vfx_grid_word_add`. Nothing traces the scene: World collision and
+  programs read the depth of what the view shows (`mirai_vfx_scene_depth`).
 
 ```slang
 //! mirai vfx Spread
@@ -240,10 +240,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 
 ## Volumes
 
-`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`) renders layer 0 as
-density (`x`) and glow (`y`). Lit once/frame after steps via `shaders/include/media.slang` (no
-temporal history) and raymarched in `Blend` before sprites in half-cell steps cut at scene/glass
-depth.
+`Particle_Volume` on a 3D `Particle_Grid` (flat grid reports `vfx.volume`): kept in scenes, not drawn
+until the phase of media of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md).
 
 ## Channels
 
@@ -281,7 +279,7 @@ fade), and drops unrequested effects.
   `drag` × the strongest wind of the world (`fields_reach`, `pool.gravity_reach`/`wind_reach`;
   boxes are found again when they change). Drag and collisions only slow particles. Unbounded:
   Vfx programs, `Surface`, channel births and event targets.
-- Particles never enter BVH/TLAS (no shadows/reflections/GI). Positions are renderer-origin
+- Positions are renderer-origin
   relative (`render/origin.odin`): `shift` pass (`Geometry`) rebases surviving particles on origin
   moves (programs storing world points declare `//! rebase` with `void rebase(float3 origin_shift,
   inout Attributes a)`); `FLAG_VIEW` effect views are unshifted. `finish` updates `particles`

@@ -51,10 +51,10 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
 - **Heightfield:** one vertex per sample, two triangles matching collider diagonal, full-source
   normals; holed cells omit triangles/picking/collision (nodes use masked `LAYERS_HOLED_MATERIAL`).
 - **Volume:** marching tetrahedra with exact vertex welding and `Mesh` collider.
-- **LODs & stitching:** every piece publishes renderer cluster levels (chunk borders locked via
+- **LODs & stitching:** every piece publishes renderer levels (chunk borders locked via
   `Chunk_Mesh.locked`). Heightfield nodes read `coarse` at `>= node_lod_min`; `Border_Levels`
   stitches crack-free using shared boundary normals. Urgent/runtime collider rebuilds publish
-  `bare` first and add cluster levels in background.
+  `bare` first and add their levels in background.
 - **Collision & picking:** every solid piece collides (chunks prioritized over nodes within
   `Physics_Settings` slots and `Terrain_Settings.collision_distance`; overflow reports
   `terrain.collider_budget` while rendering continues). Heightfield collider cells pick dominant

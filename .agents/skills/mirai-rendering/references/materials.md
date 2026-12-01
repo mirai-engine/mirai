@@ -13,9 +13,8 @@ unlit mode.
   The shader writes `row` with the index used to read it; CPU leaves `row` at 0.
 - Textures follow glTF channels (+Y tangent-space normals) and multiply their paired scalars.
   Row 0 is the default material; the Plane shape uses a `two_sided` default row.
-- **Overlays (`overlay.frag.slang`):** Drawn over an instance's opaque base with the same mesh.
-  `Alpha` covers lit; `Additive` adds light; `Multiply` filters base color unlit (independent of
-  lighting and exposure).
+- **Overlays:** up to four layers of an instance, drawn as [decals](#decals) of its own triangles.
+  `Alpha` covers; `Additive` adds emission; `Multiply` filters the base color.
 - Instances may override all mesh materials with one row (`meta.y`), any slot of their mesh
   with a row of its own, tint base color, and add emission; material-less objects use row 0
   tinted.
@@ -25,7 +24,7 @@ unlit mode.
   slot (slot's, renderer's, mesh's) and `mesh_instance` turns them into `Instance_Desc.material`
   and `slot_materials`; the cook reads both by name (`cook/far`, `cook/build/program_uses`).
 - **What an instance alone shows (`Gpu_Instance.material_values`).** One optional block of the
-  index pool per instance, written by `instance_own_give`: header (`INSTANCE_VALUES_HEADER`
+  pool of words per instance, written by `instance_own_give`: header (`INSTANCE_VALUES_HEADER`
   words: row and slot counts, fade, tint, emission), a word per slot up to the last one it
   overrides (row + 1, 0 inherits; any of the `asset.MESH_MAX_SLOTS`), then the rows it shows
   otherwise. An untinted instance with the materials of its mesh has no block (0) and costs no
@@ -39,12 +38,11 @@ unlit mode.
 - **Per-instance values (`Instance_Material_Values`, `Material_Values`, `Material_Live`):**
   `instance_material_values_hold` diffs `gpu_material` once on CPU and the block stores the
   changed row/layer/parameter words. Shaders read via `material_row`, `material_layers`,
-  `material_parameters` (previews set `MIRAI_NO_INSTANCES` and skip the pool). Layer blocks stay
+  `material_parameters` (previews have no instance). Layer blocks stay
   populated even at weight 0 so instance overrides work.
 - **Fade (`Instance_Material_Values.fade`):** Scales opacity on blended rows. Opaque/masked rows
   stay out of blend passes: raster dithers pixels via `fade_pixel_left` (bit-reversed temporal
-  phase, TAA resolves smoothly), shadows use fixed thresholds, rays use direction-hashed
-  `ray_fade_left`. Fade 1 is culled; fading slots are tested like masked; alpha-changing
+  phase, TAA resolves smoothly). Fade 1 is culled; fading slots are tested like masked; alpha-changing
   overrides reclassify instances (`instance_alpha`, `instance_material`).
 
 ```odin
@@ -70,15 +68,14 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
   `vertex_color`.
 - **Object space:** `material_context_instance` supplies pivot, orthogonal scaled axes, and
   bounds (`mirai_object_point` divides by squared axis lengths); previews/extensions use world
-  space. Vertex color and object match across G-buffer, translucents, overlays, coverage, and
-  ray hits; each batch instance is its own object.
+  space. Each batch instance is its own object.
 - **Wet (`ctx.wet`, 0..1):** Set per instance via [`instance_wet_set`](views.md#extension-stages)
   (0 without instance or in batches). `material_wet_apply` (Lagarde "Water drop 3b") runs after
   evaluation on all non-transmissive, lit materials: darkens rough dielectrics and lowers
   roughness while keeping F0. Programs read `ctx.wet` only to add effects.
 - Masked coverage reads only opacity and mask map, program or not ([alpha](#alpha)).
-- Non-default F0/F90 instances are cached; the reflectance target allocates lazily and is used
-  only while such a box lies in the view or a nested frustum ([G-buffer](frame-graph.md#passes)).
+- Non-default F0/F90 and layers go to the `extra` target of the pixel
+  ([G-buffer](frame-graph.md#g-buffer)), 0 for most of them.
 
 ## BRDF
 
@@ -88,7 +85,7 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
 - Dielectric `F0` derives from `IOR >= 1` (`specular_ior`) with specular color/factor; metals use
   base color. `F90` preserves specular factor (including 0).
 - OpenPBR albedo scaling (`base_diffuse_share`): diffuse and diffuse transmission receive
-  `1 − max(directional_albedo)` of the base specular lobe for both direct and indirect light.
+  `1 − max(directional_albedo)` of the base specular lobe.
 - **DFG table:** Integrated at startup by `dfg.comp` into `DFG_TEXTURE` (entry 0); restores
   Kulla-Conty multiple scattering on rough metals.
 - **Units:** Light irradiance is stored divided by π (specular lobe multiplies by π;
@@ -97,51 +94,19 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
 ## Layers (OpenPBR)
 
 - `asset.material_layers` sets row `layers` bits; Surface programs add bits for fields written
-  on `Mirai_Surface`. `unlit` and `stylized` exclude all other layers. Layers only enable the
-  [layers target](frame-graph.md) while visible; they never change scene lighting mode.
-- **Stack order:** Fuzz over coat over base via albedo scaling (`shading_layers` prepares once
-  for raster, `glass_shading`, `surface_shading`, GI, and studio; `shading_lobes` and
-  `indirect_compose` match).
+  on `Mirai_Surface`. `unlit` and `stylized` exclude all other layers. A pixel keeps in its 128
+  bits of `extra` those that fit, in the order of `gbuffer_extra_pack`.
+- **Stack order:** Fuzz over coat over base via albedo scaling (`shading_layers`).
 
 | Layer | Behavior and shader contract |
 | --- | --- |
 | Coat | GGX lobe with own normal, roughness, IOR; darkens base, relative IOR below (`material_specular`). |
 | Fuzz | Zeltner-Burley-Chiang (2022) LTC + MaterialX adjustments; counted in diffuse filter lobe. |
-| Diffuse transmission | Thin-sheet OpenPBR / `KHR_materials_diffuse_transmission`: back lit via inverted Lambert (`shading_back`, `back_irradiance`, `direct_lighting` rays). `LIGHTS_THROUGH` / `trace_through` crosses masked transmitting sheets only; GI reflects diffuse part only. |
-| Anisotropy | Anisotropic GGX on MikkTSpace tangent rotated by `rotation`/map; bent normal for environment (Revie 2011), also in the probe light `contact_light.comp` gathers. |
-| Subsurface | `weight`, `color` (share of `radius` per channel), `radius` (m, up to `MATERIAL_SUBSURFACE_RADIUS_MAX`); maps `subsurface` (a), `subsurface_radius` (r). Opaque G-buffer only; excludes diffuse transmission (same layer bits). See [subsurface](#subsurface). |
-| Stylized | `Material_Stylized` (`enabled`, `softness`, `shade`); programs `s.stylized`, `stylized_softness`, `stylized_shade`. No specular lobe (`shading_layers`); each light by `stylized_terminator`: `saturate(cos / softness) / cos` over Lambert (1 is Lambert, toward 0 a hard edge, the lit side flat); shadows of maps and rays as they fall; `indirect_compose` and `sample_albedo` take the light around by `shade`. Layers target: softness and shade alone (8 bits each); material points keep them in the coat words. |
+| Diffuse transmission | Thin-sheet OpenPBR / `KHR_materials_diffuse_transmission`: back lit via inverted Lambert (`shading_back`). |
+| Anisotropy | Anisotropic GGX on MikkTSpace tangent rotated by `rotation`/map; bent normal for environment (Revie 2011). |
+| Subsurface | `weight`, `color` (share of `radius` per channel), `radius` (m, up to `MATERIAL_SUBSURFACE_RADIUS_MAX`); maps `subsurface` (a), `subsurface_radius` (r). Opaque G-buffer only; excludes diffuse transmission (same bits). Not spread until the light. |
+| Stylized | `Material_Stylized` (`enabled`, `softness`, `shade`); programs `s.stylized`, `stylized_softness`, `stylized_shade`. No specular lobe (`shading_layers`); each light by `stylized_terminator`: `saturate(cos / softness) / cos` over Lambert (1 is Lambert, toward 0 a hard edge, the lit side flat); the light around by `shade`. `extra` keeps softness and shade alone (8 bits each). |
 | Unlit | BSDF = 0 everywhere; outputs emission (nits or [relative](display.md#exposure-relative-emission)). Base color/opacity still govern coverage. |
-
-- **Stylized focal test:** `material_stylized_takes_the_sun_whole_and_the_sky_by_its_shade`
-  (row and program `Painted` of `render/testdata`, unlit alongside).
-- **Zero-cost when unused:** `direct`, `contact_light` and `composite` run `unlayered`
-  (`MIRAI_GBUFFER_NO_LAYERS`) when no layered instance is visible. Glass uses its `layers` variant
-  of `glass_layer` only when layered glass is in view.
-
-### Subsurface
-
-Separable screen-space diffusion (Jimenez et al. 2015) of the opaque scene (`subsurface.comp`,
-`render/subsurface.odin`):
-
-- `direct_filter` and `composite` light a pixel with the subsurface layer by `diffuse * (1 -
-  weight)` and leave in `t.subsurface[0]` the light a white Lambert reflector takes there
-  (`shading_lambert`), times what the air keeps; `subsurface.comp` spreads it across then down by a
-  Gaussian per channel (sigma = radius / 2, in pixels by `frame.footprint`) and adds
-  `weight * diffuse * subsurface_kept * spread`: base color after the spread, texture detail sharp.
-- Taps off the subsurface or across a step of distance wider than the radius stand for the center
-  (edge mask; weights stay normalized, so a white furnace stays white). Rays, probes and GI read
-  the unspread light of each point.
-- **Zero-cost:** `Reflective_Instance.subsurface` -> `Pass.subsurface`; without it in the frustum
-  (or under an inspection mode) the passes run `unscattered` (`MIRAI_NO_SUBSURFACE`), no subsurface
-  pass is recorded and its targets are not made. Nested views do not turn it on.
-- G-buffer: the layers target keeps the weight in the diffuse transmission slot and a 5-bit log
-  radius per channel in its color slot (`subsurface_radius_code`).
-- **Focal tests:** `material_subsurface_keeps_a_white_furnace`,
-  `material_subsurface_spreads_light_over_the_terminator`,
-  `material_subsurface_costs_nothing_while_none_is_in_sight`,
-  `material_anisotropy_keeps_its_bent_reflection_with_the_probe_volume`; CPU:
-  `material_problem_names_the_value_out_of_its_range` (`asset`).
 
 ## Derived graph
 
@@ -155,18 +120,6 @@ graph is never stored or edited.
   (`Ocean/evaluate/out.base_color#2`), re-resolved to lines per revision.
 - Tracks value bounds/constness/normalization/tangent provenance and `Graph_Node.type` against
   `mirai_material.slang`.
-
-## Indirect composition
-
-`indirect_compose(Shading, Indirect)` (`brdf.slang`) is the single indirect-light formula across
-composite, overlays, glass, and studio previews.
-
-- `indirect_lobes` (`scene.slang`) reads the probe volume once per requested lobe; specular uses
-  the DFG table with multiple scattering and Lagarde-de Rousiers specular occlusion.
-- Reflections are never sharp images: the probes' gloss (or the gathered sky without GI), so a
-  mirror shows soft light and color, not clouds or props ([GI](gi.md#probe-volume)); sharp
-  ones are portals/mirrors and a `use_background` background.
-- Material ambient occlusion applies `occlusion_bounced` (Jimenez et al. 2016) to diffuse.
 
 ## Textures
 
@@ -200,9 +153,8 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
 
 - **Source:** `Texture_Data.source` and `level` link streamed mips back to `.tex`.
 - **Feedback (`MIRAI_TEXTURE_FEEDBACK`):** G-buffer resolve (including nested views/programs),
-  extension `Gbuffer`, glass layers, probes, and material points record per-texture
-  atomic-min finest mip (one atomic per wave, helper lanes ignored; raster uses anisotropic
-  derivatives + bias, rays use ray cones). `mirai_sample_texture_level` and `mirai_texture_size`
+  extension `Gbuffer` and mesh decals record per-texture
+  atomic-min finest mip (one pixel of each 4x4, anisotropic derivatives + bias). `mirai_sample_texture_level` and `mirai_texture_size`
   pin all mips; `mirai_load_texture` skips feedback.
 - **Cadence:** Runs on window frames and `Frame_Desc.streamed` offscreen frames. Programs and
   standard resolve rotate feedback every `TEXTURE_FEEDBACK_TURNS` frames (other turns run the
@@ -217,8 +169,7 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   jobs ([texture ranges](../../mirai-assets/references/kinds.md#texture),
   [load budget](../../mirai-core/references/host.md#loaded-assets)) and submits via
   `texture_levels_queue` (stale `stamp` dropped; `texture_stream_stop` halts missing files).
-  Up to `TEXTURE_UPLOADS` textures stage rows within `UPLOAD_FRAME_BYTES` (shared with
-  [geometry streaming](scene.md#geometry-over-several-frames)), copy resident mips on GPU, and
+  Up to `TEXTURE_UPLOADS` textures stage rows within `UPLOAD_FRAME_BYTES`, copy resident mips on GPU, and
   swap atomically via `texture_uploads_install` (same handle/rows). `textures_shrink` copies on
   GPU without disk reads. Section loads and `texture_add_over_frames` enter at `TEXTURE_TAIL`
   first, never showing half mips.
@@ -232,52 +183,50 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   frame; facing uses interpolated normal, not winding, via `fragment_turned`). Runtime meshes
   can supply `Mesh_Generate_Options.tangents`. Normal map UV transform rotates/mirrors RG
   without scale (`material_map_normal`); away-facing normals clamp to the silhouette.
-- **Specular AA:** Widens roughness by normal variance (Tokuyoshi-Kaplanyan). 2x2 direct-light
-  points widen by block spread to prevent jitter flicker.
+- **Specular AA:** Widens roughness by normal variance (Tokuyoshi-Kaplanyan).
 
 ## Alpha
 
 - **Mask (`mask`):** Coverage is `opacity * mask_map.a` (or `base_color` alpha if `maps.mask` is
-  unset) vs `alpha_cutoff`; discarded everywhere (visibility, shadows, outlines, rays). Programs
+  unset) vs `alpha_cutoff`; discarded everywhere (visibility, outlines). Programs
   cannot control mask coverage: writing alpha on a masked material raises asset error `Coverage`
   (`engine.diagnostics`). Instances override masks via `maps.mask` in `Material_Values`. Only
-  tested slots and fading instances pay for mask reads (`Gpu_Instance.tested`); native BLAS
-  keeps tested mesh slots in separate geometry. Masked mips preserve alpha-test coverage ratio.
-- **Blend (`blend`):** Drawn forward premultiplied over the lit scene; all contributions weight
-  by `alpha`, with `1 - alpha` background passing through. Casts no shadows and skips G-buffer and
-  bounces.
+  tested slots and fading instances pay for mask reads (their class of pipeline). Masked mips preserve alpha-test coverage ratio.
+- **Blend (`blend`):** Not drawn in the world until the phase of blends of the
+  [plan](../../../../docs/PLAN_RENDER_REWRITE.md); skips the G-buffer.
 - **Additive (`additive`):** Routed as a blend everywhere (`asset.alpha_blended`,
-  `material_blended`): the same forward draw, its light weighted by `alpha`, written with an
-  alpha of 0 so the premultiplied target keeps the whole background (no sort dependency, one
-  pipeline for both). Its coverage goes to `Targets.reactive` for TAA. Never glass: its row keeps
+  `material_blended`). Never glass: its row keeps
   no `transmission`. Previews and thumbnails show it as a blend.
 - **Decal (`decal`):** Changes the surface under it before it is lit ([decals](#decals)); out of
-  the visibility raster, shadow maps and rays like a blend (`material_apart`, `alpha_apart`), but
+  the visibility raster like a blend (`material_apart`, `alpha_apart`), but
   never lit itself. Never glass. Previews and thumbnails show it as a blend.
 
 ## Decals
 
-`render/decals.odin`, `decal_draws.comp`, `decal.vert`, `decal.frag`, `include/decal_buffer.slang`.
+`render/decals.odin`, `entries.odin`, `entry_draws.comp`, `decal.vert`, `decal.frag`,
+`include/decal_buffer.slang`.
 
 - **Material:** `Material_Info.decal`: `writes` (`asset.Decal_Writes`: `Color`, `Normal`,
   `Surface` = roughness + metallic + occlusion, `Emission`) and `order` (16 bits). Coverage is
   `opacity * alpha`, which a program may write as for a blend. The row keeps writes and order in
   `Gpu_Material_Volume.flags` (`MATERIAL_DECAL_SHIFT`, `MATERIAL_DECAL_ORDER_SHIFT`); an instance
   that shows another row as a decal writes `DECAL_WRITES_DEFAULT`.
-- **Order:** `Scene_State.decals` is (instance, slot) of every decal slot, of the scene and of
-  each instance of the batches drawn, sorted only when it changes (`decals_stale`:
+- **Order:** `Entries.decals` is an entry for each decal slot of each chain, of the scene and of
+  each instance of the batches drawn, then the layers of the instances over every decal, sorted
+  only when it changes (`entries_stale`:
   classification, instances with `INSTANCE_FLAG_DECAL` that come, go or change mesh or materials;
   the tables of the batches built again) by order, program, instance, slot: the same in every
-  view, no per-instance order. A frame looks at no entry: `decal_draws.comp` culls (hidden,
-  layers, fade, frustum, this frame's pyramid) and writes one indirect draw each; a run of one
-  program is one multi-draw (`Scene_State.decal_runs`).
+  view, no per-instance order. A frame looks at no entry: `entry_draws.comp` culls (hidden,
+  layers, fade, frustum, this frame's pyramid), chooses the level its instance draws and writes one
+  indirect draw each; a run of one program is one multi-draw (`Entry_List.runs`).
 - **Draw:** after the depth pyramid, before the resolve, against `t.depth` (no write,
   `Greater_Equal`); `decal.vert` pulls clip depth toward the eye by `DECAL_SLACK` pixels of
-  footprint over the facing (receivers drawn at another detail); the fragment evaluates the
+  footprint over the facing (receivers drawn at another detail), a layer by `LAYER_SLACK`; the fragment evaluates the
   material only (`emissive` variant while the emission target exists, `quiet` constant).
 - **Targets (`Targets.decal_targets`, shared by size):** `decal_color` RGBA8 sRGB, `decal_normal`
   RGBA16F (shading normal minus smooth normal), `decal_surface` RGBA8, `decal_emission` RGBA16F
-  only while a decal writes emission or `frame_decal_emission` asks; all premultiplied with
+  only while a decal writes emission or `frame_decal_emission` asks, `decal_filter` while a layer
+  multiplies; all premultiplied with
   coverage in alpha, made only while the scene has a decal or the `Decal` stage is asked.
 - **Apply (`decal_apply`, resolve constant `decals`):** color, surface values and emission by
   interpolation; normal = receiver shading normal flattened toward its smooth normal by coverage
@@ -285,39 +234,24 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   not apply them. Mesh decals record texture feedback; the projected ones of the plugin do not.
 - **Zero cost:** no decal and no `Decal` stage: no target, no pass, the resolve without the
   constant (`a_scene_without_decals_draws_no_decal_pass_and_the_same_image`).
-- **Limits:** rays, probes and glass do not see decals; surfaces of the `Gbuffer` stage (grass,
+- **Limits:** surfaces of the `Gbuffer` stage (grass,
   mesh particles) take none and cover them. Far meshes leave decal slots out: past the distance
   a section shows its far mesh the surface shows without them (it pops there), and `mirai scene
   check` names each such entity.
 - **Focal tests (`render`, GPU):** `a_decal_changes_only_what_it_writes_of_the_surface_under_it`,
-  `a_decal_in_the_shadow_of_a_wall_takes_the_light_of_the_floor`,
-  `decal_layers_compose_in_their_order_from_every_side`; CPU:
+  `decal_layers_compose_in_their_order_from_every_side`, `overlays_gpu_order_depth_and_coverage`;
+  CPU:
   `material_keeps_its_additive_and_decal_modes` (`asset`).
 
-## Ray hits
-
-- Probes and glass read base color, metallic-roughness, and emission at ray-cone LOD;
-  light-gathering rays skip lamp emission ([local lights](lights.md#local-lights)).
-- Hits interpolate normals/tangents for normal maps and evaluate Surface programs with explicit
-  LOD. Past the first bounce surfaces are diffuse (specular added to albedo).
-
-## Surface programs in rays and raster
+## Surface programs
 
 Each Surface program compiles its own stages once ([programs](shaders.md#programs-and-stages)):
 
-- **Raster (`program_graphics`, `program_stages.odin`):** `vis_resolve.frag` resolves once per
-  visible program at program depth. Programs using dual UVs (`mirai_uv0`, `mirai_dual.slang`,
-  `mirai_sample_texture(ctx, index, dual_uv)`) evaluate once per pixel; plain-UV/`ddx` programs
-  re-evaluate discontinuous quads (`mirai_program_derivatives`). Cluster draws (glass,
-  translucents, overlays, highlight) bind `SLOT_DRAW` per program; highlight runs program stages
-  only for blended materials.
-- **Rays (`points.odin`, `include/points.slang`):** Hits enqueue material points via wave atomic
-  `points_take` and exit; `points_resolve` (`points.comp`) buckets points per program (skipped
-  for 1 program), `surface_points__<Program>.comp` writes packed results, and `points_resume`
-  continues (`points_rounds`). Buffer caps at `POINTS_MAX` (overflow falls back to material
-  row). Used by probes, indirect reference, and glass.
-- **Traversal coverage:** Masked rays test `hit_covers` / `material_mask` inline; no program
-  runs in ray traversal.
+- **Raster (`program_graphics`, `program_stages.odin`):** `resolve.frag` draws the tiles that list
+  the program, evaluated once a pixel with the analytic derivatives of its triangle
+  (`mirai_uv0`, `mirai_dual.slang`, `mirai_sample_texture(ctx, index, dual_uv)`); a program of plain
+  uvs takes theirs. Highlight runs program stages only for blended materials.
+- **Coverage:** a mask is of its map alone; no program runs to cover.
 
 ```slang
 //! mirai surface Rust_Reveal
@@ -353,11 +287,10 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   chunk), `GROUND_TEXELS` samples a side whose texel centers are the samples, so neighbors hold the
   same along a shared edge and a read never leaves its chunk. A table texture of `GROUND_TABLE`
   chunks a side names the texture of each baked chunk (`Gpu_Frame.ground`, `ground_table`).
-- **Bake (`ground_bake`, `ground_bake.comp`):** one stale chunk a frame, with the first view: a
-  ray per sample straight up from under the instance, its point evaluated by the points stage at
-  the footprint of a sample, base color kept premultiplied by coverage in sRGB with
-  `GROUND_MIPS` levels. A chunk waits while a points pipeline is made
-  (`ground_programs_ready`): points read as material rows then, which a bake would keep. Every
+- **Bake (`ground_bake`, `ground_bake.comp`):** one stale chunk a frame, before the views: its
+  instance alone drawn from above through the cull, visibility and resolve of any view, a pixel a
+  sample, base color kept premultiplied by coverage in sRGB with `GROUND_MIPS` levels. A chunk waits
+  while a pipeline of its programs is made (`ground_programs_ready`). Every
   chunk is baked again when the stages of programs change (`program_stages_publish`).
 - **Focal tests:** `ground_chunks_take_a_slot_by_their_cell_of_one_grid`,
   `the_table_of_the_ground_names_the_baked_chunks_from_the_lowest_cell` (`--no-gpu`);
@@ -367,7 +300,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 ### Detail
 
 - `//! detail <metres>` (`abi.Program.detail`): past a pixel footprint of twice that, the
-  classify (`vis_classify.frag`) gives the pixel to the base resolve of its row; between once and
+  resolve gives the pixel to its row; between once and
   twice, in the `fade_pixel_left` pattern the TAA blends. Generation refuses it unless the
   program builds on `mirai_surface_standard`, reads no time, view or particle, gives no layers
   and no reflectance. Nested views run the program everywhere.
@@ -379,9 +312,9 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 - Declared via `//! vertex [reach <metres>|reach <parameter>]` and
   `Mirai_Vertex vertex(Mirai_Vertex_Context ctx, Parameters p)` (`mirai_material.slang`; test
   fixture `Pieces` in `render/testdata/pieces.slang`).
-- **Single posed mesh (`displace.odin`):** `surface_vertices__<Program>.comp` writes level-0
-  current/previous vertices (`Skin_State.displaced`) before `Geometry`, feeding raster, shadows,
-  rays (refit BLAS/tree like [skinning](scene.md#gpu-skinning)), outlines, and motion vectors.
+- **Single posed mesh (`displace.odin`):** `surface_vertices__<Program>.comp` writes the current and
+  previous vertices of its level (`Skin_State.displaced`) before `Geometry`, feeding raster,
+  outlines, and motion vectors.
 - **Dirty-only execution:** Runs only when transform, material parameters, instance values, or
   time (if `vertex.reads` reads time) change. Bounds grow by `reach` per axis in mesh space.
 - **Skins:** Displaced in-place after skinning (current and previous frames); deformables and
@@ -389,37 +322,23 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 
 ### Program pipelines
 
-- Startup builds all engine stages, points, and vertex pipelines for listed programs
+- Startup builds all engine stages and vertex pipelines for listed programs
   (`programs_listed`, `create_pipelines`) so frame 1 and runtime spawns never fall back; those of
   features left for later (`Renderer_Desc.later`) come with the feature (`renderer_feature`).
 - With a window or `--surface` (`App_Desc.shown`), `pipeline_thread` (`pipeline_thread.odin`,
   cores - 1) builds edited program pipelines (`program_stages_publish`, `programs_ask`,
-  `pipelines_install`) asynchronously; until ready, stages draw material rows
-  (`point_record_given`). Headless sessions/tests build synchronously.
+  `pipelines_install`) asynchronously; until ready, stages draw material rows.
+  Headless sessions/tests build synchronously.
 - Thumbnails, captures, and impostors wait for pipelines (`renderer_pipelines_pending`,
   `renderer_pipelines_wait`, `host.app_pending`, `renderer_pipelines_made`). Extensions request
   program pipelines via `Stage_Pipeline_Desc.program` or `pass_gbuffer_pipeline(..., program)`.
 
 ### Program limits
 
-- Particle collisions (`mirai_vfx_trace`) read vertex normal + row normal map, not program ones.
-- **Focal tests (`mirai test render ...`):**
-  - GPU: `material_program_shows_in_what_the_probes_find`,
-    `material_program_shows_on_what_the_camera_sees`,
-    `material_program_draws_as_its_rows_until_its_pipelines_are_made`,
-    `material_program_pipelines_are_made_before_a_frame_draws_with_them`,
-    `material_textures_color_the_bounced_light`,
-    `material_program_moves_the_vertices_the_camera_the_rays_and_the_motion_see`,
-    `gpu_a_program_moves_a_skin_after_its_skin_now_and_before`,
-    `gi_reference_gives_the_light_of_a_white_furnace`
-  - CPU (`--no-gpu`): `an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own`
-
-## LOD
-
-- LODs arrive prebuilt from import
-  ([levels](../../mirai-imports/references/imports.md#levels-of-detail)) or
-  `host.assets_render_geometry_make`. `mesh_add` registers 1 level; each cluster owns 1 slot.
-  Culling selection: [techniques](gi.md#lighting-techniques-and-optimization).
+- **Focal tests (`mirai test render ...`, GPU):** `material_program_shows_on_what_the_camera_sees`,
+  `material_program_draws_as_its_rows_until_its_pipelines_are_made`,
+  `material_program_pipelines_are_made_with_the_renderer`,
+  `material_program_moves_the_vertices_the_camera_and_the_motion_see`.
 
 ## Material previews and thumbnails
 
@@ -431,74 +350,20 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 - `renderer_thumbnail_values` reads unclamped channels (`Thumbnail_Target`) for
   `material.preview.capture`; editor caches results via `renderer_set_thumbnails`.
 - **Impostors (`render/impostor.odin`):** `impostor_capture` renders hemi-octahedral frames
-  (`impostor` variant of `thumbnail.frag`) from CPU mesh copies + scene materials, returns mean
+  (`thumbnail_values` of `thumbnail.frag`) from CPU mesh copies + scene materials, returns mean
   transmission (`impostor_transmission`), dilates off-thread (`impostor_dilate`), and builds
   mips (`texture_build`, `texture_add_built`). Shaders mirror `impostor_direction` /
-  `impostor_axes` ([foliage](../../mirai-world/references/foliage.md#far-impostor-and-crown)).
+  `impostor_axes` ([foliage](../../mirai-world/references/foliage.md#far-impostor)).
 
 ## Glass
 
-`transmission` enables glass (`KHR_materials_transmission`/`ior`/`volume`, `render/glass.odin`):
-
-- **Shading & layers:** Transmissive materials draw as blend even when `opaque`; `mask` and
-  `additive` ignore transmission. Uses `shading_layers` (`glass_shading`, `glass_light`) and
-  `shading_through` (coat tints transmitted light without double darkening). Specular reflections
-  read the probes' gloss (the gathered sky without GI).
-- **Sheet vs solid:** `thickness == 0` is a two-sided non-refracting sheet. `thickness > 0`
-  refracts at entry/exit. Glass traces no rays: a closed mesh is crossed as a slab (its own
-  thickness when it is a 20% pane, else `thickness`, clamped by the instance box) and leaves
-  parallel to the view; an open mesh uses `sheet_through` relief refraction. Both apply
-  Beer-Lambert `attenuation_color`/`attenuation_distance` and `scatter_color`.
-- **Refraction on screen:** the exit point is projected once, as far beyond it as the pixel
-  holds the opaque scene; where that point holds something in front of the layer, the pixel
-  shows its own. A sheet takes the way through its medium (absorption, scatter, blur) from the
-  pixel it lands on, never from the unbent one; where that pixel lies nearer it lands again by
-  that way, so a drop-off's edge moves alike on both sides, by its own depth.
-- **From inside (`glass_inside.comp`):** Selects smallest `material_solid` box containing or
-  within `GLASS_MEDIUM_NEAR` of the camera; back faces mark `GBUFFER_GLASS_EXIT` (Snell window +
-  internal reflection). A pixel is immersed while the camera is under the top of the box and
-  its nearest layer is not a front face of the solid; the medium absorbs/scatters from eye to
-  first layer or opaque depth.
-- **Layers & culling:** Closest layers read a scene copy (rough glass blurs over a disc); deeper
-  surfaces filter forward. Blend-only instances sit in `RAY_GLASS`. All glass passes skip when
-  no transmissive instance is in frustum, and their full-screen dispatches when none passes the
-  depth pyramid (`INSTANCE_FLAG_GLASS`): a blend without transmission never arms them.
-- **Aerial perspective:** `glass.comp` and forward blends (`translucent.frag`) take the air between
-  the eye and the layer (`aerial.slang`, `SLOT_AERIAL`) as `composite` does the opaque scene: its
-  light times what the air keeps, plus what the air sends where the layer hides what is behind
-  (additive blends hide nothing).
-  Test: `the_air_hazes_far_glass_and_blends_as_it_hazes_what_is_opaque`.
-- **Media (fog):** forward blends take the media of the view before the air (`media_over`,
-  `SLOT_MEDIA`, `render.view_media`). Behind the nearest glass layer only those from it on
-  (`SLOT_GLASS_DEPTH`): `fog_apply` lays those in front over it all. Test (`fog` plugin):
-  `forward_blends_go_behind_the_fog`.
-- **Limits:** No refraction behind layers, no caustics/dispersion, TAA uses background motion, 1
-  immersed solid per view (no absorption between interior layers or on shadows/GI/particles).
-
-```json
-// Author a tinted solid glass material via `mirai rpc material.set`:
-{
-  "path": "materials/tinted_glass.mat",
-  "values": {
-    "base_color": [0.85, 0.96, 0.92], "roughness": 0.05,
-    "transmission": 1.0, "ior": 1.5, "thickness": 0.2,
-    "attenuation_color": [0.7, 0.95, 0.85], "attenuation_distance": 1.5
-  }
-}
-```
-
-### Glass in rays
-
-- Every ray (`trace_visible` skips `RAY_GLASS`, probes, glass-behind rays, fog) ignores glass
-  completely: glass never casts shadows or tints light. Use a textured light for colored
-  projection.
-- **Focal tests:** `material_glass_casts_no_shadow_in_rays`,
-  `glass_lets_the_indirect_light_through_uncolored`.
+`transmission`, `ior`, `thickness`, `attenuation_*` and `scatter_color` are kept in materials
+(`KHR_materials_transmission`/`ior`/`volume`); nothing of glass is drawn until its phase of the
+[plan](../../../../docs/PLAN_RENDER_REWRITE.md). Previews and thumbnails show it.
 
 ## Limits
 
 - No node-based material editor, virtual textures, iridescence, dispersion, or OpenPBR
   transmission outside glass. The subsurface is screen space: nothing spreads through thin parts
   lit from behind (use diffuse transmission) or past the edge of the view.
-- [Residency by sampling](#residency-by-sampling) does not track `glass_inside.comp` or
-  extension stages.
+- [Residency by sampling](#residency-by-sampling) does not track extension stages.

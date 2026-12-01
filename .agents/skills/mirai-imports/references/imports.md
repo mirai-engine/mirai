@@ -170,9 +170,9 @@ caches lossless texels under the Final key for later finalization. `--rebuild` b
 
 ### Mesh cache
 
-`mesh_cook` caches simplified levels/clusters/colliders in store `cache-meshes` keyed by
+`mesh_cook` caches the chains and colliders in store `cache-meshes` keyed by
 `mesh_content_hash` + `mesh_build_hash` + `MESH_CACHE_VERSION` (without materials/id). Skips
-simplification and DAG construction on cache hit; `--rebuild` bypasses reads.
+their construction on cache hit; `--rebuild` bypasses reads.
 
 ## Settings of a source
 
@@ -225,16 +225,16 @@ surface to mesh (`register.odin`). Rejects nodes with mesh + children or shared 
 
 ## Levels of detail
 
-`lods=Auto` builds a cluster DAG (`asset.mesh_build_dag`, `geom.cluster_dag_build`) for static
-meshes and discrete `Levels` (up to `LOD_MAX`, `geom.cluster_levels_build`) for skinned meshes
-(`lods=None` keeps level 0 only):
-- Each level targets `LOD_SHARE` triangles via `geom.simplify` (`LOD_WEIGHTS`, locked borders),
-  relaxing normal seams (`Permissive`), then non-material seams (`Error_Clamped`) if reduction
-  stalls past `LOD_KEEP`; stops past mesh radius error or below `LOD_MIN_TRIANGLES`.
-- **Foliage pruning:** submeshes with >= `ISLANDS_MIN` small islands (<= `ISLAND_MAX_TRIANGLES`)
-  bucket by radius octave and prune via `geom.islands_reduce` instead of quadric collapse.
-- `Mesh_Lod.error` stores max geometric/attribute/island error in object units for renderer
-  `lod_error_pixels` selection.
+`lods=Auto` makes the chains of a mesh (`asset.mesh_chains_make`,
+[kinds](../../mirai-assets/references/kinds.md#mesh)), once, at the best quality; `lods=None` keeps
+the finest level only:
+- **Body**: each level has `CHAIN_SHARE` of the triangles of the one before by `geom.simplify`
+  (`MESH_SIMPLIFY_WEIGHTS`: position, normal, uv), until it cannot go on; then it contracts to its
+  middle and is gone.
+- **Cards**: small islands (leaves, blades) are a chain of their own, which prunes them and grows
+  those that stay (`asset/mesh_islands.odin`), judged by the farthest (`error`) or the mean
+  (`spread`) of how far each is from the one that stands for it.
+- Skinned and morphed meshes follow with their weights and deltas (`Mesh_Geometry.next`).
 
 ### Masked cards
 

@@ -83,7 +83,7 @@ description: Mirai standard library for games, with the packages `std/base`, `st
   [devices](references/input.md#devices-devicesodin). The rules of a game
   (inventories, dialogues, timers, statistics) are not in `std`.
 - Meshes, MikkTSpace tangents, convex hull, slicing, fracture, triangulation and convex partition
-  of polygons, simplification (meshoptimizer port), clusters and their level DAG, and convex
+  of polygons, simplification (meshoptimizer port), and convex
   decomposition: [data and memory](references/geom.md#data-and-memory),
   [determinism](references/geom.md#determinism-precision-and-tolerance),
   [surface editing](references/geom.md#surface-editing-surface_editodin),
@@ -94,7 +94,6 @@ description: Mirai standard library for games, with the packages `std/base`, `st
   [fracture](references/geom.md#voronoi-fracture-fractureodin),
   [triangulation](references/geom.md#primitives-and-triangulation),
   [simplification](references/geom.md#simplification-simplifyodin),
-  [clusters](references/geom.md#clusters-and-dag-clusterodin-partitionodin-cluster_dagodin),
   [decomposition](references/geom.md#approximate-convex-decomposition-decomposeodin) and
   [tangents](references/geom.md#tangents-tangentsodin).
 - Uniform grid, spatial hash and octree: [contract](references/spatial.md#common-contract),

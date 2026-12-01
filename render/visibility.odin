@@ -243,6 +243,7 @@ pass_geometry :: proc(p: ^Pass) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	pyramid := t.hiz[p.previous] if t.hiz_valid else 0
+	p.pyramid_previous = pyramid != 0
 	if r.probe.instance > 0 {r.probe.eye = p.camera.position}
 	// The batches the GPU fills draw what the Instances stage of this view writes alone.
 	if len(s.batch.counts) > 0 && s.values.buffer != 0 {

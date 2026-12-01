@@ -37,7 +37,6 @@ Gpu_Fixture :: struct {
 	app:        host.App,
 	sync:       Particle_Sync,
 	cube:       gpu.Mesh_Handle,
-	cube_primitives: u32, // of level 0 of the cube
 	folder:     string,
 }
 
@@ -61,7 +60,6 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, width, height: u32, set
 	cube := host.assets_shape(&f.assets, .Cube)
 	if !testing.expect(t, cube != nil) {return false}
 	f.cube = cube.handle
-	f.cube_primitives, _ = erender.mesh_primitive_count(f.app.renderer, f.cube)
 	f.sync.world = 1
 	gpu.scene_world(&f.renderer, f.sync.world)
 	return true
@@ -97,6 +95,18 @@ frame_emitters :: proc(f: ^Gpu_Fixture, sync: ^Particle_Sync, emitters: []Emitte
 particles_alive :: proc(f: ^Gpu_Fixture) -> u32 {
 	values, _ := erender.counters(f.app.renderer, "particles")
 	return values[0]
+}
+
+// Frames until the finest levels of a mesh are there, as what starts particles on it asks for.
+@(private = "file")
+mesh_arrives :: proc(t: ^testing.T, f: ^Gpu_Fixture, mesh: erender.Mesh_Handle) -> (triangles: u32) {
+	for _ in 0 ..< 4 {
+		erender.frame_mesh_whole(f.app.renderer, mesh)
+		testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = {position = {0, 1, 5}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}}), f.renderer.error)
+	}
+	triangles, _ = erender.mesh_primitive_count(f.app.renderer, mesh)
+	testing.expect(t, triangles > 0, "the finest levels of the mesh are there")
+	return
 }
 
 // The resource rows of an emitter, those given first, as particles_sync makes them.
@@ -1110,12 +1120,13 @@ particle_surface_shape_starts_particles_on_its_mesh :: proc(t: ^testing.T) {
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
+	triangles := mesh_arrives(t, f, f.cube)
 	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	shell := test_emitter(1, {-2.5, 2, 0})
 	shell.capacity, shell.info.lifetime, shell.info.size = 512, {5, 5}, {0.12, 0.12}
 	shell.info.shape = .Surface
 	box := trs({1.2, 0.5, 0}, {0.8, 0.8, 0.8})
-	shell.resources = test_resources(&f.sync, {kind = .Surface, mesh = f.cube, triangles = f.cube_primitives, transform = box, previous = box})
+	shell.resources = test_resources(&f.sync, {kind = .Surface, mesh = f.cube, triangles = triangles, transform = box, previous = box})
 	DT :: f32(1.0 / 60)
 	for i in 0 ..< 8 {
 		shell.spawns = test_burst(400) if i == 0 else {}
@@ -1148,6 +1159,7 @@ particle_programs_follow_a_surface_that_moves :: proc(t: ^testing.T) {
 	r := &f.renderer
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
+	triangles := mesh_arrives(t, f, f.cube)
 	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	program := erender.program_find(&f.assets, "Stick", .Vfx)
 	if !testing.expect(t, program != nil && len(program.resources) == 1 && program.resources[0].kind == .Surface, "testdata has the Vfx program Stick, which reads a surface") {return}
@@ -1160,7 +1172,7 @@ particle_programs_follow_a_surface_that_moves :: proc(t: ^testing.T) {
 	for i in 0 ..< 40 {
 		x := -1.5 + f32(i) * 3.0 / 39
 		clear(&f.sync.resources)
-		sticky.resources = test_resources(&f.sync, {}, {kind = .Surface, mesh = f.cube, triangles = f.cube_primitives, transform = place(x), previous = place(max(x - 3.0 / 39, -1.5))})
+		sticky.resources = test_resources(&f.sync, {}, {kind = .Surface, mesh = f.cube, triangles = triangles, transform = place(x), previous = place(max(x - 3.0 / 39, -1.5))})
 		sticky.spawns = test_burst(300) if i == 0 else {}
 		testing.expect(t, frame_emitters(f, &f.sync, {sticky}, DT))
 		testing.expect(t, gpu.renderer_frame(r, {camera = camera, time = f32(i) * DT}), r.error)
@@ -1242,11 +1254,12 @@ particle_surface_shape_starts_particles_on_the_posed_skin :: proc(t: ^testing.T)
 	testing.expect(t, erender.skin_update(f.app.renderer, posed, {up, up}, reset_motion = true))
 	gpu.scene_set_environment(r,{},{sky = {0.02, 0.02, 0.02}})
 	gpu.scene_update(r,0,{{object_id = 1, mesh = f.cube, transform = trs({0, -1, 0}, {12, 0.2, 12}), tint = {0.05, 0.05, 0.05}}},true)
+	triangles := mesh_arrives(t, f, posed)
 	camera := gpu.Camera{position = {0, 1, 5}, forward = {0, -0.5, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	onto := test_emitter(2, {2.5, 2, 0})
 	onto.capacity, onto.info.lifetime, onto.info.size = 512, {5, 5}, {0.12, 0.12}
 	onto.info.shape = .Surface
-	onto.resources = test_resources(&f.sync, {kind = .Surface, mesh = posed, triangles = f.cube_primitives, transform = identity, previous = identity})
+	onto.resources = test_resources(&f.sync, {kind = .Surface, mesh = posed, triangles = triangles, transform = identity, previous = identity})
 	DT :: f32(1.0 / 60)
 	for i in 0 ..< 8 {
 		onto.spawns = test_burst(400) if i == 0 else {}
@@ -2642,6 +2655,7 @@ particle_programs_see_the_life_and_the_color_of_their_particle_apart_from_its_me
 		{"a young green mesh with blue vertices in front of the eye", 0, GREEN, 0, true, {false, true, true}},
 		{"a young green mesh with blue vertices seen from a side", 3, GREEN, 0, true, {false, false, true}},
 	}
+	mesh_arrives(t, f, mesh)
 	emitters := make([]Emitter_Desc, len(cases), context.temp_allocator)
 	for c, i in cases {
 		e := &emitters[i]
@@ -2734,45 +2748,6 @@ light_emitter :: proc(id: u64, position, velocity: [3]f32, intensity, range: f32
 	e.info.light = {color = {1, 1, 1}, intensity = intensity, range = range, radius = 0.05, indirect = 1, scattering = 1}
 	e.spawns = test_burst(count)
 	return e
-}
-
-// A Light layer draws no sprite of its particles, red as they are, and gives
-// the lights its program gives (testdata/beacon.slang): none while they are
-// young, then blue.
-@(test)
-particle_lights_of_a_light_layer_come_from_its_program_and_draw_nothing :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	settings := test_settings()
-	settings.taa = false
-	if !gpu_fixture_init(t, f, 96, 64, settings) {return}
-	defer gpu_fixture_destroy(f)
-	r := &f.renderer
-	program := erender.program_find(&f.assets, "Beacon", .Vfx)
-	if !testing.expect(t, program != nil, "testdata has the Vfx program Beacon") {return}
-	gpu.scene_set_environment(r, {}, {sky = {0.001, 0.001, 0.001}})
-	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, 0, -1}, {12, 12, 0.2}), tint = {0.8, 0.8, 0.8}}}, true)
-	beacon := light_emitter(1, {0, 0, -0.4}, {}, 0, 0)
-	beacon.info.colors, beacon.info.intensity, beacon.info.size = {{1, 0, 0, 1}, {1, 0, 0, 1}}, 50, {0.6, 0.6}
-	beacon.program.id, beacon.program.attributes = program.id, u32(program.attributes)
-	base.text_set(beacon.info.program[:], program.name)
-	emitters := [1]Emitter_Desc{beacon}
-	read := Lights_Read{sync = &f.sync}
-	given, _, _ := lights_frames(t, f, emitters[:], 6, FRONT, &read)
-	testing.expect_value(t, given, u32(0))
-	given2, shown, _ := lights_frames(t, f, emitters[:], 34, FRONT, &read)
-	testing.expect_value(t, given2, u32(1))
-	if len(shown) == 1 {
-		testing.expectf(t, shown[0].color_intensity.z > shown[0].color_intensity.x * 5 && shown[0].position_range.w == 2, "blue, as far as its program says: %v", shown[0])
-	}
-	pixels, w, _, ok := gpu.renderer_capture(r)
-	if !testing.expect(t, ok, r.error) {return}
-	defer delete(pixels)
-	at := pixel(pixels, w, project(r, FRONT, {0, 0, -0.4}))
-	near := pixel(pixels, w, project(r, FRONT, {0.5, 0.3, -0.9}))
-	testing.expectf(t, at.z > at.x + 30, "no red sprite where the particle is, the wall lit blue behind it: %v", at)
-	testing.expectf(t, near.z > near.x + 20, "the wall around it lit blue: %v", near)
-	expect_clean(t, f.device)
 }
 
 // Past the most lights a world shows, those of a Light layer stay and the

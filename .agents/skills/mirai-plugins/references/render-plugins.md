@@ -12,8 +12,8 @@ gizmos, and `portals` adds the `nested` inspection mode.
 | `decals` | `Decal` | `Surface` stage |
 | `deform` | `Deform` | Deformable meshes + `Geometry` stage |
 | `monitors` | `Screen` | [Texture views][vtex] |
-| `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage, ray/light/probe hooks |
-| `fog` | `Fog_Volume`, `Fog_Settings` | `Lit` stage, 3D view history textures, traced shadows |
+| `portals` | `Portal`, `Traveler` | [Nested views][nested], `Mask` stage |
+| `fog` | `Fog_Volume` | absent until its phase of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md) |
 | `fsr` | `Fsr_Settings` | Custom [pipeline][pipelines] replacing `Resolve` |
 | `lens` | `Lens`, `Lens_Volume` | `Post` stage, mipped view textures |
 
@@ -31,7 +31,7 @@ surface is lit (`order` low-to-high, after the mesh decals of the scene; no cap)
   facing of the surface.
 - `decal_box.frag` finds the surface from the depth buffer (`pass_surface_read .Depth`) and its
   normal from the depths around it; mip level from `frame.footprint` + box texels/m.
-- Not drawn on nested-view pixels or glass; lit, shadowed and seen by GI as the surface under it.
+- Not drawn on nested-view pixels; lit as the surface under it.
 
 ## Deform
 
@@ -71,7 +71,7 @@ material `slot` as emitted light (`brightness` nits).
   off-screen feeds drop to smallest level and slower cadence (kept alive for reflections/portals);
   unreferenced cameras do not render.
 - To emit real scene light, pair with `Rect_Light` + `Light_Emission` on the same `slot` ([local
-  lights][lights]; keep cover glass thin so shadow rays clear the rect plane).
+  lights](../../mirai-rendering/references/light.md#what-the-scene-holds)).
 
 ## Portals
 
@@ -82,11 +82,8 @@ without scale (`through_of`). `mirror = true` reflects its own plane (`reflectio
 
 - **Render (`gpu.odin`, up to `PORTAL_CAPACITY`):** `Mask` stage assigns a [nested view][nested]
   per facing portal (fullscreen scissored ray-plane mask via `nested_face.slang` avoids near-plane
-  clipping). Ray hook forwards reflections/GI/probes/shadows across one gate (`frame.portals`).
-  Mirrors place a 0-roughness metal backing behind the mask for secondary reflections. Probe hook
-  (`portals_probes.slang`) weights exit irradiance by opening form factor (continuous across
-  plane). Light hook brings up to `PORTAL_LIGHT_CAPACITY` exit-room lights
-  (`sphere_desc`/`rect_desc`) with two-segment shadows.
+  clipping). The lights of the exit room come with the phase of local
+  lights of the [plan](../../../../docs/PLAN_RENDER_REWRITE.md).
 - **Travel (`portals.odin`):** `portals_travel` (`fixed`, before `camera_drive`) moves `Traveler`
   physics bodies/characters whose `point` crossed from front via `core.place` ([jump][jump]) +
   `phys.set_velocity`, emitting `Portal_Crossings` (characters right via `character_through`;
@@ -116,8 +113,8 @@ for c in crossings.queue.items {
 `anisotropy` (Henyey-Greenstein ±0.95), height `falloff` above `base`, and `variable` wisps
 (`WISP_OCTAVES`, `WISP_DRIFT`, `WISP_CHANGE`, mean = `density`, f64 `wisp_lattice` on CPU). Cap:
 `CAPACITY` (16) visible volumes including plugin media (lowest world priorities drop first).
-`Fog_Settings.turns`: `Every_Fourth` (default; cells with moved lights/casters/sun relight
-immediately) or `Every_Frame`.
+Its volumes and the media of other plugins are kept; nothing of fog is drawn until its phase of the
+[plan](../../../../docs/PLAN_RENDER_REWRITE.md).
 
 ### Media from other plugins
 
@@ -132,20 +129,6 @@ fog.medium_add(media, {
     anisotropy = 0.6, priority = 10, carved = true, sun_only = true, shade = 0.15,
 })
 ```
-
-- **Render (`fog_render`, `Lit` stage):** Frustum froxel grid (`GRID_PIXELS` 8 px up to
-  `GRID_COLUMNS` 160 × `GRID_SLICES` 64 to `DISTANCE` 128 m, exponential `SLICE_SCALE`) +
-  `FAR_SLICES` closed-form slices to `FAR_REACH` and sky. `fog_far.comp` / `fog_reach.comp` cull
-  occluded cells (skipped on `Every_Frame`). `fog_light.comp` evaluates sun (maps + rays via
-  `shaders/include/media.slang`), local lights (`MEDIA_LIGHT_BUDGET`), and probe ambient, blending
-  temporal light history (`HISTORY`, reset on camera cut or moving shadow/light; wisps stay
-  crisp). `fog_integrate.comp` writes `render.MEDIA_TEXTURE` (`render.media_grid`, shared with
-  [`vfx`](../../mirai-world/references/vfx.md#volumes)). `fog_apply.comp` composites around the
-  nearest glass layer (`media_seen_from`, `MEDIA_FROM_LEAST` floor); forward blends and particles
-  take the same media from that layer on (`media_over`).
-- **Limits:** World panels draw after without fog; only nearest glass splits fog; past
-  `DISTANCE` no local lights/wisps and hard volume edges; point sun (no penumbra); portal lights
-  excluded.
 
 ## FSR
 
@@ -180,7 +163,7 @@ and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jit
   --api-port` (zero validation errors): `decals/decals.scene`, `deform/deform.scene`,
   `monitors/monitors.scene`, `portals/portals.scene`, `portals/portal_chamber.scene` ([portal
   game][game]), `portals/portal_lab.scene`, `gallery/main.scene` (mirror), `church/church.scene`
-  (hide `Haze` to isolate fog cost).
+  .
 - Lens: `mirai test plugins/lens/runtime`, plus `--reference` and `--repeat` captures on
   `lights/night.scene` with `Lens_Volume`.
 
@@ -194,7 +177,6 @@ mirai capture --project demo --scene lights/night.scene --reference ref.png --re
 [stages]: ../../mirai-rendering/references/views.md#extension-stages
 [cards]: ../../mirai-editor/references/extensions.md#create-cards
 [vtex]: ../../mirai-rendering/references/views.md#texture-views
-[lights]: ../../mirai-rendering/references/lights.md#local-lights
 [jump]: ../../mirai-physics/references/engine.md
 [cuts]: ../../mirai-physics/references/physics.md#twins-and-cuts
 [nested]: ../../mirai-rendering/references/views.md#nested-views

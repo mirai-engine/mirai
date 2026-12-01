@@ -9,30 +9,14 @@
 - `DEFAULT_SETTINGS` is the high quality; a CPU device starts with `CPU_DEVICE_SETTINGS`.
   Quality presets, frame limit and vsync belong to whoever presents (`rhi.swapchain_set_vsync`).
 - Exposure belongs to each camera ([exposure](display.md#exposure)), not to the settings.
-- `trace_mode` selects the tracer; `hardware_ray_tracing_active` says whether the hardware one is
-  used and `Renderer.hardware_rt_note` why not. Changing it makes the pipelines and builds the
-  structures of the other ([tracer in use](gi.md#bvh-and-acceleration-structures)); if the
-  software pipelines are not made, `renderer_apply_settings` returns `false` and changes nothing.
 - A change starts again only what was made with the fields that changed, in every view; the rest,
-  histories, exposure and probes, stays, so a slider drag keeps them:
-  - the main targets with `resolution` (several window views remake theirs in their next frame;
-    texture views draw at the size of their texture); the glass targets with `glass_layers`. Only
-    these wait for the device;
-  - the probe volume with its shape or `sun_shadows`; its probes gather again
-    everywhere, keeping the volume, with `light_budget` or `sun_radius`. With
-    either, the worlds not shown lose the light they kept;
-  - the histories that hold what the change alters: TAA with `sun_shadows`. The direct light keeps
-    none;
-  - the texture levels with `texture_max_size` and `texture_pool_megabytes`.
-- `sun_distance` (metres; `Graphics_Settings.detail` sets it, `GRAPHICS_SUN_DISTANCE`) is how far
-  from the eye the [levels of the sun](lights.md#the-shadow-atlas) reach: they are drawn again
-  every frame, so it is read each frame and recreates nothing. Past it the sun casts no shadow.
-- `page_pool_bytes` recreates nothing: it is the most the
-  [pages](scene.md#scene-and-instances) region grows to, read when it grows; a region already
-  past a lower value keeps its slots.
-- `Graphics_Settings.texture_memory` and `geometry_memory` set `texture_pool_megabytes` and
-  `page_pool_bytes`; at 0 they are automatic (a part of the device memory and the renderer
-  default), and no preset touches them.
+  histories and exposure, stays, so a slider drag keeps them: the main targets with `resolution`
+  (several window views remake theirs in their next frame; texture views draw at the size of their
+  texture); the texture levels with `texture_max_size` and `texture_pool_megabytes`. The detail of
+  the geometry is read each frame and recreates nothing.
+- `Graphics_Settings` (`engine/render/graphics.odin`) is flat; `graphics_render_settings` gives each
+  field to one of `render.Settings`. `texture_memory` and `geometry_memory` at 0 are a part of the
+  device memory, and no preset touches them.
 
 ## Scene resolution
 
@@ -61,17 +45,13 @@
 
 Each view chooses what it shows instead of its lit image with `Frame_View.inspection` (or
 `Frame_Desc.inspection` in a frame without views), a `View_Inspection`
-(`render/debug_views.odin`).
+(`render/inspection.odin`).
 
-- `mode` is a `Debug_View`: the G-buffer and light channel ones are resolved in composite; the
-  shadow and local light ones, in the `debug view` pass after composite.
-- An inspected view is shown without display transform, glass, overlays or sprites. The modes of
-  light take the exposure of the view, so they show under any light scale; a buffer is shown as it
-  is. Changing mode does not recreate targets or cut histories.
+- `mode` is a `Debug_View` (`render/inspection.odin`), which `shade.comp` shows: the targets of the
+  G-buffer, the emission, the surfaces unlit and the levels drawn. Every mode is always available.
+- An inspected view is shown without display transform nor what blends; the modes of light take the
+  exposure of the view. Changing mode does not recreate targets or cut histories.
 - `record` and `user`: an extension's mode, which the renderer records only in that view in the
   [`Inspect`](views.md#extension-stages) stage, over the `mode` image.
-- `renderer_debug_view_status` says whether the window views can show a mode with their last
-  pipeline, settings and scene, and if not, why; a mode they cannot show stays black. Its
-  pipelines are created the first time a frame uses them (`LAZY_PIPELINES`).
 - Which modes the editor offers:
   [inspection mode](../../mirai-editor/references/panels.md#inspection-mode).

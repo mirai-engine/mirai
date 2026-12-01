@@ -719,12 +719,13 @@ pass_deformable :: proc(s: ^Stage_Pass, handle: Mesh_Handle) -> (written, rest, 
 pass_pipeline :: proc(s: ^Stage_Pass, pipeline: rhi.Pipeline) {
 	rhi.cmd_bind_pipeline(s.pass.cmd, pipeline)
 	if s.stage == .Geometry {
-		scene := &s.pass.r.scene
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_VERTICES, scene.geometry.words.buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_INDICES, scene.geometry.indices.buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_MESHES, scene.mesh_rows.buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_CHAINS, scene.geometry.chains.buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_LEVELS, scene.geometry.levels.buffer)
+		r := s.pass.r
+		scene := &r.scene
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_VERTICES, or_dummy(r, scene.geometry.words.buffer))
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_INDICES, or_dummy(r, scene.geometry.indices.buffer))
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_MESHES, or_dummy(r, scene.mesh_rows.buffer))
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_CHAINS, or_dummy(r, scene.geometry.chains.buffer))
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_LEVELS, or_dummy(r, scene.geometry.levels.buffer))
 	}
 }
 

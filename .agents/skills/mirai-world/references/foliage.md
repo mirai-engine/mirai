@@ -2,7 +2,7 @@
 
 Plugin `foliage` (`Runtime`, `Editor`, `Shaders`; depends on `pcg` and `physics`). The rendering
 and physics sink of what a `Pcg_Graph` places on the CPU (Tier 1: Macro and Meso layers): draws the
-cells the graph generated via [instance batches][batches] and [impostors](#far-impostor-and-crown),
+cells the graph generated via [instance batches][batches] and [impostors](#far-impostor),
 and collides with one static body per cell, without one entity per instance. Where and what is
 placed (layers, paint, rules, zones, ground) is the `.pcg` source of the graph (`plugins/pcg`);
 the foliage keeps no source, ground cache, scatterer or per-instance overrides.
@@ -46,7 +46,7 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 - **Prefab parts**: shear/mirror error > `PREFAB_ERROR` reports `foliage.prefab_transform`;
   unreadable or meshless prefabs report `foliage.prefab`.
 
-## Far: impostor and crown
+## Far: impostor
 
 Layers with `impostor_distance > 0` and `< cull_distance` (or cull 0) build a far shape (`far.odin`)
 per `(asset, frame_size, world)` (`Kind_Key`) once `render.mesh_renderer_settled` is true:
@@ -58,8 +58,6 @@ per `(asset, frame_size, world)` (`Kind_Key`) once `render.mesh_renderer_settled
   with the complementary mask, then out by `fade_distance`/`cull_distance`. One per-world block
   buffer (`Impostor_Draw`) updates only dirty cells; two-phase Hi-Z `Gbuffer` cull
   (`foliage_impostor_cull.comp`). Row of an instance: `slot<<16 | look*DENSITY_BANDS+band`.
-- **Crowns & rays**: far cells replace mesh batches with `crown_build` (`Rays_Only`); past
-  `CELL_CROWN_REACH` × mesh reach, `cell_crown_build` merges a cell into one `Shared_Crown`.
 - Unloaded sections (`scene.Far_Kept`) draw only far shapes with no physics.
 
 ## Micro scatter on the GPU
@@ -90,9 +88,9 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
   `foliage_micro_fill.comp` (a group row per tile) drops what is past the cull distance, outside
   the frustum or thinned before placing the rest whole, shrinks it between fade and cull and
   writes it into the batch a wave at a time. The scene's cull, two-phase occlusion, depth buckets,
-  visibility raster (masked cards tested, sub-pixel clusters by software) and resolve draw it;
-  wind and trampling are the vertex hook of the batches (`hook_vertex`). Micro meshes are not in
-  the ray structure, cast no shadow maps and are not picked. `MICRO_COUNTERS` (`render.counters`)
+  visibility raster (masked cards tested) and resolve draw it;
+  wind and trampling are the vertex hook of the batches (`hook_vertex`). Micro meshes
+  cast no shadow and are not picked. `MICRO_COUNTERS` (`render.counters`)
   says what a frame wrote, left out for room, thinned and grew.
 - **Thinning by distance** (nothing to set): past `micro_thin_onset`, where the look's mesh at its
   mean size spans `MICRO_THIN_PIXELS` pixels of the view's height, an instance is kept with the
@@ -100,10 +98,8 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
   (the same ones however the view turns); those within `MICRO_THIN_BAND` of the edge grow from
   the ground (no pop) and the kept ones widen along the ground by `rsqrt(chance)` up to
   `MICRO_THIN_WIDEN`, so distant meadows keep their cover.
-- **Far geometry**: a mesh of one cluster gets coarser levels in its DAG on import
-  (`geom.CLUSTER_ROOT_TRIANGLES`), so the cut sheds sub-pixel triangles of far clumps.
-- **Detail**: filler layers keep `FOLIAGE_DETAIL[0]` of their candidates by hash; distances scale
-  by `FOLIAGE_DETAIL[1]`.
+- **Detail**: filler layers keep `Graphics_Settings.scatter_density` of their candidates by hash;
+  distances scale by `scatter_distance`.
 
 ## Wind
 
@@ -111,13 +107,8 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
   (`foliage_vertex.slang`, `foliage_sway.slang`): vertex color R weights bend (`sway_amount`), R×G
   weights leaf flutter (`flutter_amount`).
 - **Distance**: `foliage_wind_fade` fades lean, flutter and impostor lean to none over the last
-  quarter of `Settings.wind_distance` (frame `cut.z`), set by `Graphics_Settings.wind` and `detail`
-  (`GRAPHICS_WIND_DISTANCE`: 30/60/120/250 m). Wind off: 0, and `foliage_wind` gives every zone a
-  share of 0, so every shadow is drawn at rest.
-- **Shadows**: looks that cast shadows and stand >= `SHADOW_SWAY_HEIGHT` sway their shadows in the
-  levels of the sun where they sway more than their texels show (`shadow_sway`, per-cell
-  `wind_zone_at`). Rays always meet foliage at rest
-  ([what sways][sway]).
+  quarter of `Settings.wind_distance` (frame `cut.z`), set by `Graphics_Settings.wind_distance`
+  (30/60/120/250 m by preset). Off: 0, and `foliage_wind` gives every zone a share of 0.
 - **Swaying mesh entities**: `Foliage_Sway` on a `Mesh_Renderer` draws a 1-instance batch via the
   same hook (`foliage_sway_render`, `Drawn_Elsewhere`); on a prefab root it is also how a layer that
   places the prefab sways.
@@ -125,7 +116,6 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
 
 [hook]: ../../mirai-rendering/references/views.md#extension-hooks-and-constants
 [filled]: ../../mirai-rendering/references/scene.md#instance-batches
-[sway]: ../../mirai-rendering/references/lights.md#what-sways-in-the-maps
 
 ## Collision
 
@@ -175,7 +165,7 @@ mirai rpc foliage.query '{"entity":"Woods","min":[-10,-5,-10],"max":[30,20,10]}'
 ## Verification
 
 - `mirai test plugins/foliage/runtime --no-gpu`: looks, filler and bands, grouping, physics diffing
-  and budget, hull rocks, prefab parts and sway, picks, queries, marks, impostor rows and crowns,
+  and budget, hull rocks, prefab parts and sway, picks, queries, marks, impostor rows,
   the thinning onset and the tiles a view sees.
 - `mirai test plugins/foliage/runtime` (GPU with validation): the wind, sway and bender tests of
   `gpu_test.odin` and `bend_test.odin`; micro generation once, drawing through the batch and

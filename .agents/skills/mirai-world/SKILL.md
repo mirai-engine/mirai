@@ -84,7 +84,7 @@ rules of [the plugin system](../mirai-plugins/SKILL.md). Layout, manifests and b
   generated cell, picks and queries of instances, marks, promotion, GPU micro-scatter of
   `Micro` layers): [entity and looks](references/foliage.md#entity-and-looks),
   [drawing](references/foliage.md#drawing),
-  [impostor and crown](references/foliage.md#far-impostor-and-crown),
+  [impostor](references/foliage.md#far-impostor),
   [micro scatter](references/foliage.md#micro-scatter-on-the-gpu),
   [wind](references/foliage.md#wind), [collision](references/foliage.md#collision),
   [take out, promote, mark](references/foliage.md#play-take-out-promote-mark) and
@@ -153,7 +153,7 @@ rules of [the plugin system](../mirai-plugins/SKILL.md). Layout, manifests and b
   do not add a separate `Nav_Walker`.
 - Far-away simulation: automatic coarse simulation through the portal graph.
 - Water: Gerstner waves.
-- Particles: GPU particles remain un-indexed in the BVH and the light tree; their lights
+- Particles: GPU particles have no row of the scene; their lights
   (`Particle_Light`, `Particle_Render.Light`) are written by the GPU into the renderer's dynamic
   lights ([particle lights](references/vfx.md#particle-lights)), never read back to the CPU,
   with zero cost when no effect gives them.

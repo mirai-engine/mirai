@@ -40,7 +40,7 @@ including `spawn`, `cinematics`, `physics`, `destruct`, `multiplayer`, `paint`, 
 | `raft` / `ocean` | Buoyant raft/boxes, `Swimmer` (`Walk`/`Swim`/`Diver`), [`water`](../../mirai-world/references/water.md); water shader |
 | `animation` | Mirai [animation gallery](animation-gallery.md) (clips, motion matching, IK, [rigs](../../mirai-animation/references/animation-rigs.md), [morphs](../../mirai-animation/references/animation-morphs.md), budget) |
 | `lights`, `night` | Many point lights without sun; no spawn points (viewed from scene camera) |
-| `church`, `church_fog` | Volumetric `fog` + stained [glass in rays](../../mirai-rendering/references/materials.md#glass-in-rays) (static vs moving wisps) |
+| `church`, `church_fog` | Volumetric `fog` + stained glass (static vs moving wisps) |
 | `portal_chamber` | [Portal game](#portal-game) |
 | `horror` | Fixed-exposure dark room with `use` switches and `flashlight` |
 | `decals`, `deform`, `monitors`, `portals`, `portal_lab` | [Render plugin scenes](../../mirai-plugins/references/render-plugins.md#verification) |

@@ -132,40 +132,12 @@ temp memory freed on return; invalid input returns `Invalid_Mesh` / `Invalid_Att
   `Protect` in `vertex_lock`; `Lock` freezes place; `Priority` penalizes collapse).
 - `Simplify_Options`: `Lock_Border`, `Sparse`, `Error_Absolute`, `Prune`, `Regularize`,
   `Regularize_Light`, `Permissive`, `Error_Clamped`. `position_error` excludes attribute error
-  (used by LODs/DAG); relative to `simplify_scale` unless `Error_Absolute`.
+  (used by the levels of meshes); relative to `simplify_scale` unless `Error_Absolute`.
 
 ```odin
 dst := make([]u32, len(indices)); defer delete(dst)
 res, err := geom.simplify(dst, indices, positions, len(indices)/2, 0.01, {.Lock_Border})
 _ = res; _ = err
-```
-
-## Clusters and DAG (`cluster.odin`, `partition.odin`, `cluster_dag.odin`)
-
-- Ports of `meshopt_buildMeshletsFlex` (`meshlets_build`), `meshopt_computeClusterBounds`
-  (`cluster_bounds`), `meshopt_partitionClusters` (`clusters_partition`, down-weighting sibling
-  clusters and Morton-linking small loose pieces), and `meshopt_optimizeMeshletLevel`
-  (`meshlet_optimize`).
-- `cluster_dag_build`: up to `CLUSTER_MAX_TRIANGLES` (128) / `CLUSTER_MAX_VERTICES` (256), groups
-  of `CLUSTER_GROUP_SIZE` simplified to half with locked group borders -> `Permissive` -> relaxed
-  `Protect` if still above `CLUSTER_SIMPLIFY_STUCK` (attribute error capped by
-  `CLUSTER_ERROR_EDGE_LIMIT` × longest edge, position error uncapped); still stuck becomes a root
-  whose places stay locked above. No sloppy fallback. A level of one cluster of more than
-  `CLUSTER_ROOT_TRIANGLES` (32) is simplified too, so a mesh of one cluster (grass clump, small
-  prop) gets coarser levels and every root is that small.
-- **Cut contract:** draw cluster where `own` projects within threshold and `parent` does not (`own`
-  error 0 at level 0, `parent` error `max(f32)` at root; monotonic errors and nested spheres give
-  crack-free cuts). Clusters never span submeshes (`Cluster_Source.ranges`; shared submesh vertex
-  is `Invalid_Mesh`). `cluster_levels_build` encodes discrete LODs in the same format.
-- **Islands (`cluster_islands.odin`):** Aggregate foliage/cards (`Cluster_Source.islands`,
-  `island_indices`) prune instead of simplifying (`islands_reduce`: coarsen rungs, halve survivors,
-  grow area up to `islands_clouds` bound, error over `ISLAND_PIXELS`, keep last island per class;
-  emits transition scale/drop rank in `Cluster_Dag.made`).
-
-```odin
-dag: geom.Cluster_Dag; defer geom.cluster_dag_destroy(&dag)
-err := geom.cluster_dag_build(&dag, {positions = positions, indices = indices})
-_ = err
 ```
 
 ## Approximate convex decomposition (`decompose.odin`)
@@ -194,12 +166,7 @@ planes.
   - `simplify_with_a_locked_border_keeps_the_edges_parts_share_at_any_level`
   - `simplify_keeps_the_outline_of_a_seam_of_uvs`
   - `simplify_of_a_sparse_part_is_that_of_the_part_alone`
-  - `cluster_dag_of_a_closed_mesh_cuts_without_cracks_and_is_deterministic`
-  - `meshlet_optimize_keeps_each_triangle_and_reuses_vertices_sooner`
-  - `cluster_levels_cut_one_whole_level`
-  - `a_lone_cluster_is_simplified_into_coarser_levels`
   - `tangents_of_a_curved_grid_match_the_reference`
-  - `cook/import`: `the_cluster_dag_of_demo_meshes_cuts_without_cracks_with_errors_that_grow`
 - Benchmarks (`-define:GEOM_BENCH=true -define:ODIN_TEST_THREADS=1`): `bench_hull`,
   `bench_fracture`, `bench_simplify`, `bench_decompose`, `bench_surface_edit`, `bench_boolean`,
   `bench_isosurface`, `bench_tangents`, `bench_polygon_convex_partition`.

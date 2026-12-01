@@ -206,8 +206,8 @@ grounding, IK/Look, rigs, limits, final poses, attachments).
   markers by `Dominant`, `Weighted` (`event_threshold`), or `Always`.
 - **Editor & GPU skinning:** `animation_evaluate` runs `anim`+`core` fixed steps (see
   `pose_bake_test.odin`). `animation_skin` interpolates last two poses (no interpolation when newly
-  shown after `Hidden`), shares base mesh while `palette_at_bind` (allocates deformed copy + BLAS
-  only once posed or morphed; large uploads stream [over several frames][geom-frames]), applies
+  shown after `Hidden`), shares base mesh while `palette_at_bind` (allocates a posed copy
+  only once posed or morphed), applies
   `Skin_Part` collapse and the `@field/Material_Live` values of the clips. GPU contract:
   [GPU skinning](../../mirai-rendering/references/scene.md#gpu-skinning).
 
@@ -320,5 +320,4 @@ Run `mirai test plugins/animation/runtime` (CPU; GPU skinning needs validation +
 [actions-life]: animation-actions.md#requests-and-lifecycle
 [rmt]: ../../mirai-std/references/anim-motion.md#root-motion-directed-at-a-target
 [ragdoll]: ../../mirai-plugins/references/ragdoll.md
-[geom-frames]: ../../mirai-rendering/references/scene.md#geometry-over-several-frames
 [mirror-fn]: ../../mirai-std/references/anim.md#mirroring-mirrorodin

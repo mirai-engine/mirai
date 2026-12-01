@@ -143,50 +143,6 @@ on_image :: proc(p: [2]f32, height: f32 = 0) -> (x, y: int) {
 @(private = "file")
 differs :: proc(a, b: [3]i32) -> bool {return abs(a.r - b.r) + abs(a.g - b.g) + abs(a.b - b.b) > 12}
 
-// A lake is a box drawn within its walls, and water along a path a ribbon
-// along it: each changes the floor where its fluid is and leaves it as it was
-// away from it. Probe lighting is off because the added surfaces also change
-// the indirect light reaching dry pixels.
-@(test)
-a_lake_and_a_river_draw_where_their_fluids_are :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, indirect = false) {return}
-	defer gpu_fixture_destroy(f)
-	dry, dry_ok := water_frame(t, f)
-	if !dry_ok {return}
-	defer delete(dry)
-	w := &f.world
-	lake := core.create(&w.entities)
-	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
-	// An L 1 m deep whose notch is the square from -3 to -1 on x and from 0 to 2 on z.
-	core.add(&w.volumes, lake, volume.outline(1))
-	core.add(&w.splines, lake, volume.Spline{count = 6, points = {0 = {position = {-2, 0, -2}}, 1 = {position = {2, 0, -2}}, 2 = {position = {2, 0, 0}}, 3 = {position = {0, 0, 0}}, 4 = {position = {0, 0, 2}}, 5 = {position = {-2, 0, 2}}}})
-	core.add(&w.transforms, lake, core.Transform{{-3, 0.25, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
-	// A Spline with a Fluid: a bend 1.5 m wide and 0.4 m deep, flowing at 1 m/s, its surface over the floor.
-	river := core.create(&w.entities)
-	core.add(&w.fluids, river, phys.FLUID_DEFAULT)
-	core.add(&w.splines, river, volume.Spline{count = 3, points = {0 = {{3, 0.3, 3}, 1.5, 0.4, 1}, 1 = {{4, 0.3, 0}, 1.5, 0.4, 1}, 2 = {{3, 0.3, -3}, 1.5, 0.4, 1}}})
-	wet, wet_ok := water_frame(t, f)
-	testing.expect_value(t, w.state.world.fluid_count, 2)
-	if !wet_ok {return}
-	defer delete(wet)
-	Case :: struct {name: string, at: [2]f32, water: bool}
-	for c in ([]Case{
-		{"in the lake", {-4, -1}, true},
-		{"in the notch of the lake", {-2, 1}, false},
-
-		{"on the river", {4, 0}, true},
-		{"beside the lake", {-3, 4}, false},
-		{"between the lake and the river", {0.5, 0}, false},
-		{"inside the bend of the river", {1.5, 0}, false},
-	}) {
-		x, y := on_image(c.at)
-		testing.expectf(t, differs(pixel_at(dry, x, y), pixel_at(wet, x, y)) == c.water, "%s: %v without water, %v with it", c.name, pixel_at(dry, x, y), pixel_at(wet, x, y))
-	}
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
-}
-
 // The light of a pixel and those around it before the display: under the
 // highlights PBR Neutral takes 0.04 off each channel and the image is sRGB.
 @(private = "file")

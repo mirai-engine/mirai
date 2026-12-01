@@ -26,7 +26,7 @@ Stage_Output gbuffer_output(Raster_Input input, Fragment f, float3 face) {
     output.g_image = float4(v.emission, 1.0);
     output.g_albedo = float4(base_color, v.metallic);
     output.g_normal = gbuffer_normal_pack(f.normal);
-    output.g_surface = float4(v.roughness, v.occlusion, oct_encode(face) * 0.5 + 0.5);
+    output.g_surface = float4(v.roughness, v.occlusion, gbuffer_face_pack(face));
     output.g_extra = gbuffer_extra_pack(base_color, v.metallic, v.f0, v.f90, v.emission_relative, v.layers);
     // Screen-space offset to the previous frame in UV units (y down).
     output.g_motion = (previous - current) * float2(0.5, -0.5);

@@ -6,7 +6,7 @@ without virtual dispatch. `render` never sees native handles.
 ## RHI contract
 
 - **Handles & capacities.** Generational handles (`Buffer`, `Texture`, `Sampler`, `Pipeline`,
-  `Accel`; 0 = invalid); destruction defers until in-flight GPU frames finish. Fixed pools
+  0 = invalid); destruction defers until in-flight GPU frames finish. Fixed pools
   (`Device_Desc.capacities`, `DEFAULT_DEVICE_CAPACITIES`, `Device_Desc.allocator`) return 0 on
   full, set `device_error` and increment `device_stats().exhausted` (counts exclude internal
   objects). Per-slot `deletions` waits between frames and grows in-frame (`deletion_overflows`).
@@ -57,7 +57,7 @@ without virtual dispatch. `render` never sees native handles.
 
 ```odin
 dev, err := rhi.device_create({
-    app_name = "app", validation = true, allow_hardware_ray_tracing = true,
+    app_name = "app", validation = true, 
     upload_bytes_per_frame = 8 << 20, pipeline_cache_path = "pipelines.bin",
     on_message = rhi.message_print,
 })
@@ -70,7 +70,7 @@ if kind, text := rhi.device_failure(dev); kind != .None { return text }
 - `MAX_FRAMES_IN_FLIGHT` (2) with per-frame upload ring; oversized `frame_alloc` allocates a
   per-frame buffer (capped at `max_storage_range`, `MAX_FRAME_OVERSIZED`).
 - Between frames: `buffer_upload`, `texture_upload`, `texture_upload_levels` and
-  `immediate_end(wait = false)` are non-blocking; other immediates, BLAS builds and readbacks block.
+  `immediate_end(wait = false)` are non-blocking; other immediates and readbacks block.
 - Metal acquires <= 1 drawable ahead (no-VSync renders offscreen if busy, `swapchain_texture == 0`).
   Vulkan without `VK_EXT_swapchain_maintenance1` recycles present semaphores via `vkDeviceWaitIdle`
   and recreates lost surfaces via `Surface_Desc.vulkan_create` up to `VK_SURFACE_TRIES`.
@@ -143,26 +143,6 @@ if rhi.device_shares_textures(dev) {
     // Peer process opens with rhi.texture_open_shared(peer_dev, desc, shared).
     _ = tex; _ = shared
 }
-```
-
-## Hardware ray tracing
-
-- Vulkan (`VK_KHR_acceleration_structure` + `VK_KHR_ray_query`): active after `render/selftest.odin`
-  passes, else software BVH (`MIRAI_RT=software`). Metal (`MTLAccelerationStructure` user IDs):
-  hardware-only (`MIRAI_RT` ignored; missing RT/failed self-test/missing `_hw` pipeline errors in
-  `renderer_create`).
-- `cmd_build_tlas` translates neutral `Tlas_Instance` buffers via `tlas_instances.comp.slang`
-  (`tlas_translator_set` before self-test). BLAS/TLAS suballocate from `ACCEL_BLOCK_BYTES` blocks
-  (`rhi/arena.odin`, `accel_memory`). Build failure sets `device_error`; renderer retries and sets
-  `Stats.problem` (`engine.status` `renderer_problem`, `engine.diagnostics` `renderer`).
-
-```odin
-inst := rhi.Tlas_Instance{
-    transform = {{1, 0, 0, 0}, {0, 1, 0, 0}, {0, 0, 1, 0}},
-    custom_index = 0, blas = rhi.accel_id(dev, blas),
-    mask_flags = 0xff | rhi.TLAS_ALPHA_GEOMETRY,
-}
-ok := rhi.cmd_build_tlas(cmd, tlas, instance_buf, 0, 1)
 ```
 
 ## Shader constants

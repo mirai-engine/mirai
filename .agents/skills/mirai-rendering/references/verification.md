@@ -8,12 +8,9 @@
   synchronization validation; a GPU test fails on a single layer error. If the layer is not
   installed, `VK_LAYER_PATH` points to it (on Windows, the SDK `Bin` or
   `.deps/vulkan-sdk-windows`). Metal: `MTL_DEBUG_LAYER=1`.
-- The `_hw` variants need a GPU with ray queries or Mesa lavapipe (`VK_DRIVER_FILES` pointing to
-  its ICD). On Vulkan, `MIRAI_RT=software` forces the software BVH; Metal has only the hardware
-  tracer.
 - A GPU test takes its device with `shared_device.take_or_skip` (`rhi/shared_device`), and one of
   `render` its renderer with `fixture_init` (`render/fixture_test.odin`): the tests of a
-  process share one per variant (with and without hardware ray tracing) and run one at a time
+  process share one and run one at a time
   even if there are several threads. It fails if it leaves alive anything it made or if the
   device or the validation report errors. Only a test that exercises a device (capacities, ring,
   messages, loss) or measures without validation makes its own device, with
@@ -29,7 +26,7 @@
   also compiles the `*_test.odin` of its packages, and `cook` is not shipped.
 - A package of the engine with programs in its `testdata/` gets them the same way, in
   `.mirai/test-shaders/<package>`. The Surface programs the tests of `render` draw (`Grid`,
-  `Ocean`, `Pieces`) are in `render/testdata/`: a test that draws one starts its renderer with that
+  `Pieces`...) are in `render/testdata/`: a test that draws one starts its renderer with that
   generation (`fixture_init(programs = true)`, `fixture_catalog` without a device), the others with
   the embedded one.
 - The math or synchronization tests check the result read back from the GPU.
@@ -54,10 +51,6 @@
   it checks `VK_KHR_external_memory_fd` and `pidfd_getfd`, on Windows the named handle.
 - `metal_unpaced_frames_keep_rendering_until_a_drawable_is_ready` (`rhi`): only on a Mac, plus an
   editor with a window and Metal validation alternating VSync and frame limit.
-- `area_lights_give_what_their_points_give` (`render`): with `MIRAI_AREA_DUMP=<folder>` it saves
-  its images.
-- The probe volume follows the camera: capture before and right after moving it more than one
-  cell, without intermediate warm-up.
 
 ## Image comparison
 
@@ -102,41 +95,10 @@ measured again when changing GPU or driver. A threshold stays below what the vie
   without a frame limit (an idle GPU lowers its frequency). The per-pass times of Vulkan and the
   total of the Metal command buffer are different intervals.
 - Benchmarks, without `MIRAI_VALIDATION`:
-  - `mirai test render render_benchmark_reports_gpu_time_by_pass --release
-    -define:RENDER_BENCHMARK=true`: GPU time of each pass of a fixed scene.
-  - `gpu_skin_benchmark_reports_skinning_and_refit_time` and
-    `gpu_skin_benchmark_reports_the_cost_of_posing_every_level_and_morph_targets` with `--release
-    -define:SKIN_BENCHMARK=true`.
+  - `mirai bench` and `profile.capture` of a session: least of three captures of 16 frames.
 - Open editor: `uv run scripts/bench_compare.py presentation` measures presentation with VSync and
   limit disabled (fix view and size, warm up and alternate the builds); `... fade`, the extraction
   when changing the opacity of an entity among thousands of cubes.
-
-## Measuring GI
-
-It measures GI on synthetic fixtures: it does not replace the [render check](#render-check).
-
-`gi_benchmark_reports_noise_error_settling_and_cost` (`render/gi_test.odin`) with `--release`,
-`-define:GI_BENCHMARK=true` and `-define:ODIN_TEST_THREADS=1`, without validation:
-
-- Synthetic scenes, each a sequence with its changes, and pans through the entrance room of
-  `gallery/main.scene` at `MIRAI_GI_HZ`; each starts as a freshly loaded world. The cases are in
-  the test.
-- The indirect (`Debug_View.Indirect`, without TAA) is compared in nits with the
-  [reference](gi.md#indirect-reference) at its key moments (error, SSIM, bias and leak); the
-  shadow cases (`Gi_Case.direct`: a pushed body and a falling one, with the view still) compare
-  the direct light (`Debug_View.Direct`) with the [reference of the lights](lights.md#shadows)
-  in the same pose, while moving
-  and after stopping;
-  in a still window noise, boiling, flicker, fireflies and blotches are measured, whose floor is
-  the noise of the reference (`MIRAI_GI_REFERENCE_FRAMES` lowers it); in the pans, the
-  reprojected flicker and the settling on stopping; after each change, the time to 90 % and 99 %
-  of the settled value; and the GPU and CPU cost.
-- Controls: `MIRAI_RT=software` (Vulkan), `MIRAI_GI_REFERENCE=<folder>` (stores and reuses the
-  references), `MIRAI_GI_DUMP=<folder>`, `MIRAI_GI_CASES`, `MIRAI_GI_SETTINGS=name=value,...` and
-  `MIRAI_GI_WINDOW=from,to` for ablations.
-- Blotches in an editor scene: the deviation of the luminance against its blur on a smooth wall,
-  in `mirai capture` or in `capture` with `ui` after hundreds of frames: they measure the
-  same.
 
 ## Render check
 
@@ -144,7 +106,7 @@ It measures GI on synthetic fixtures: it does not replace the [render check](#re
 in a windowless editor compiled in dev, measured only between checkouts (it takes the `mirai
 measure` turn), against the `main` build measured the same way. A global change of the image or its
 cost (GI, light, shadows, TAA, exposure, tonemap, demo materials, a pass that runs in every scene)
-is accepted only with this check, without regressions, besides the reference metrics of `gi_test`:
+is accepted only with this check, without regressions:
 synthetic fixtures are not enough to assert quality or cost. It runs once, at the end; which variant
 depends on what the GPU receives and does:
 
@@ -189,8 +151,7 @@ While working, `--views` and `--quality`.
     samples (`main_wall` flies sideways).
   - In a pushing view (`church_push`): the luma MAE at mid push against the same settled pose,
     judged like the stability, and the frames after stopping until the image is within 10 % and
-    1 % of what it deviated by on stopping (`RENDER_PUSH_AFTER`). The references are not in the
-    editor: against them `gi_benchmark` measures.
+    1 % of what it deviated by on stopping (`RENDER_PUSH_AFTER`).
   - Captures, the difference map and, with a base, the two builds side by side.
 - **Regressions**, with the limits of `tools/mirai/render.odin` (`RENDER_COST_LIMIT`,
   `RENDER_STABILITY_*`, `RENDER_MOTTLE_FLOOR`, `RENDER_LUMA_LIMIT`): the longest frame; the

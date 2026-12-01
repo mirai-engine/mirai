@@ -98,7 +98,7 @@ live in their plugins.
 
 | Kind | Fourcc | Tables |
 | --- | --- | --- |
-| `.mesh` | `MESH` | `mesh`, bulk `clusters`/`vertices`(`vertex`,`uv1`,`color`,`skin`,`surface`)/`triangles`, `levels`, `slots`, `joints`, `morphs`/`morph_deltas`, `colliders`/`collision_*` |
+| `.mesh` | `MESH` | `mesh`, `chains`, `levels`, `runs`, bulk `level_data`, `skin`, `next`, `slots`, `joints`, `morphs`/`morph_deltas`, `colliders`/`collision_*` |
 | `.skeleton` | `SKEL` | `skeleton`, `bones`, `sockets` |
 | `.tex` | `TEX ` | `texture` (`layers` default 1), `mips`, bulk `texels` |
 | `.mat` | `MAT ` | `material`, `imported`, `parameters`, `overlays`, `hidden` |

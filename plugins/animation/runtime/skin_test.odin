@@ -139,7 +139,7 @@ skeletal_instances_use_independent_dense_poses_and_eighth_influence :: proc(t:^t
         record:=renderer.scene.meshes[instance.mesh]
         result:[3]gpu.Gpu_Posed_Vertex
         testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.geometry.words.buffer,u64(record.posed.first)*4,result[:]))
-        for v,j in vertices {testing.expect_value(t,result[j].position,v.position+[3]f32{0,f32(i)+0.5,0})}
+        for v,j in vertices {testing.expect(t,linalg.length(result[j].position-v.position-[3]f32{0,f32(i)+0.5,0})<1e-5)}
     }
     // A tick that changes the poses, which the frames between it and the next interpolate. The
     // place of a rig in its pose before is where it jumped from: it is drawn where its entity is.

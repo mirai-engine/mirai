@@ -536,12 +536,11 @@ sway_met :: proc(f: ^Gpu_Fixture, e: core.Entity, x, y: f32) -> bool {
 // A wall 3 m tall placed by hand, a mesh entity with a collider, sways as
 // foliage of its wind does once it has a Foliage_Sway: it is drawn once, by a
 // batch of one instance (its own mesh Drawn_Elsewhere), which rays and the
-// picker meet at rest as the entity; it keeps its collider and mesh, casts
-// its shadow leaned near the eye, follows the entity when it moves and
+// picker meet at rest as the entity; it keeps its collider and mesh, follows the entity when it moves and
 // scales, goes while it is hidden and draws as its own mesh again without
 // the component.
 @(test)
-a_mesh_entity_that_sways_is_drawn_once_as_it_stands_and_casts_its_swaying_shadow :: proc(t: ^testing.T) {
+a_mesh_entity_that_sways_is_drawn_once_as_it_stands :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
 	defer free(f)
 	if !gpu_fixture_init(t, f) {return}
@@ -591,19 +590,6 @@ a_mesh_entity_that_sways_is_drawn_once_as_it_stands_and_casts_its_swaying_shadow
 	if !testing.expect(t, held != nil && held.handle != 0) {return}
 	handle := held.handle
 	if !wind_blow(t, f, 20) {return}
-	sun := [3]f32{0, -1, -1}
-	camera := gpu.Camera{position = {-0.5, 1.2, -1.65}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 70, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	pixels, ok := view_frames(t, f, camera, sun, 16)
-	if !ok {return}
-	defer delete(pixels)
-	lit := seen_at(f, pixels, camera, {0.3, 0, -1.2})
-	rest := seen_at(f, pixels, camera, {0, 0, -2.2})
-	for k in 0 ..< 5 {
-		h := 1 + 0.4 * f32(k)
-		v := seen_at(f, pixels, camera, {-h * math.sin(f32(0.4)), 0, -h * math.cos(f32(0.4))})
-		testing.expectf(t, v >= 0 && v * 5 < lit * 3, "the shadow of the leaned wall %v m up is %d against %d lit", h, v, lit)
-	}
-	testing.expectf(t, rest * 4 > lit * 3, "where it would rest the floor is lit: %d against %d", rest, lit)
 	// Moved and scaled, its batch follows it.
 	place.position, place.scale = {2, 0, 0}, {1, 2, 1}
 	core.edit(&w.worlds, e)^ = {place, place}

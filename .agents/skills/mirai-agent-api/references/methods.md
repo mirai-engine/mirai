@@ -21,19 +21,12 @@ Protocol and errors: [api.md](api.md).
     [rhi](../../mirai-rendering/references/rhi.md#device).
 - `engine.status`: frame CPU breakdown (`cpu`), per-pass `gpu_timings` with the `commands` each
   pass recorded, GPU plugin `counters` (2 frames behind, e.g. `vfx.particles`), viewport `ev100`,
-  top-16 loop `functions`, `geometry` pool and page stats, `assets` counts, and `pending`
+  top-16 loop `functions`, `geometry` memory of the levels, `assets` counts, and `pending`
   (`programs`, `pipelines`, `assets` currently drawing stand-ins; wait with
   `--wait-until 'pending={"programs":0,"pipelines":0,"assets":0}'`).
   - What is drawn, 2 frames behind: `commands` of the frame (`draws`, `indirect_draws` and their
-    `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); by kind (`static`,
-    `skinned`, `terrain`, `foliage`, `impostors` (crowns; impostor cards draw in foliage's own
-    passes), `grass`) `tested_kinds` (instances tested, clusters and triangles the levels of those
-    visible gave) against `visible_kinds`: the difference was culled; `culled_instances` and
-    `occluded_instances` say why. `rastered_triangles` and `small_triangles` (and the same in
-    `shadow_maps`, in texels, for the frame and in `levels` and `lights` for each level of the
-    sun and each light with tiles, with their `instances` and `clusters`) count, by kind, the
-    triangles the raster drew and those whose box spans under a pixel each way: detail past what the
-    view shows, exact, from the raster's own test. `pipelines_compiled` since the frame before is 0
+    `indirect_records`, `dispatches`, `indirect_dispatches`, `pipeline_binds`); of the first window view, `copies` its cull found in sight, `copies_drawn`,
+    `draws` and `triangles`. `pipelines_compiled` since the frame before is 0
     when stable; `transient` is what the last frame took of its upload ring. Particles do not pass
     through the cull: the `particles` counter and the commands of their passes give them.
     `allocations` is what the allocator of the application gave in the last frame (count and bytes,
@@ -64,9 +57,9 @@ Protocol and errors: [api.md](api.md).
   `editor.inspect`. Held keys/buttons replace previous event; `mouse_position` and `mouse_delta`
   are mutually exclusive; Mac Cmd is `Left_Super`.
 - `capture` (GPU required; no document/history change): waits until `pending` clears and textures
-  stream in (fails past timeout listing pending items). Adds `textures_pending`, `instances_drawn`,
-  `instances_culled`, `instances_occluded` when nothing drew or textures remain, and `settling`
-  when GI probes or exposure still gathered (given `frames` stopped early; `mirai capture` warns).
+  stream in (fails past timeout listing pending items). Adds `textures_pending`, `instances`,
+  `copies_seen`, `copies_drawn` when nothing drew or textures remain, and `settling`
+  when exposure still gathered (given `frames` stopped early; `mirai capture` warns).
   - `ui:true`: full window with editor chrome (forbids `width`, `height`, `of`).
   - Without `ui`: `of` is `Auto` (`Game` if caller has Play, else `Scene`), `Game` (offscreen game
     camera + game UI), or `Scene` (viewport camera + inspection mode, no chrome/gizmos/game UI).
@@ -181,9 +174,9 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
-- `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
-  opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
-- `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
+- `profile.cost`: what one viewport frame cost by mesh and material (copies, triangles, pixels);
+  fails if the viewport is occluded.
+- `profile.gpu_memory`: groups all device buffers and textures by name (`held_bytes`,
   `driver_bytes`, `outside_bytes`) without advancing a frame.
 - Reading captures: limiter is `paced`, `gpu`, or `cpu`; `self_ms` excludes child zones; Metal
   reports whole-frame GPU only (`gpu_measured:false` frames are excluded from summaries). Each GPU
@@ -191,9 +184,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   recorded in that pass.
 - Breakdown of one frame (a still camera): `profile.capture` with `advance`, then
   `profile.frames`: each frame lists every GPU pass as it ran (their `ms` sum to `gpu_ms`) with its
-  `commands`, their sum, and `drawn`, what the GPU counted of that same frame (`tested` and
-  `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
-  the `shadow` maps, instances, clusters, triangles and small ones) and its `allocations`;
+  `commands`, their sum, and `drawn`, what the GPU counted of that same frame (copies in
+  sight and drawn, draws, triangles) and its `allocations`;
   `profile.summary` `allocating_frames` counts the frames that allocated.
 - CLI benchmarks:
   - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera
