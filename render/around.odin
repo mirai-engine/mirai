@@ -170,6 +170,8 @@ around_light :: proc(p: ^Pass) {
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, a.atlas)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, r.scene.lighting.sky_light)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, a.colors)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS3, a.nearness)
 	rhi.cmd_bind_buffer(cmd, SLOT_SKY_LIGHT, r.scene.lighting.sky_light)
 	rhi.cmd_dispatch(cmd, 1)
 }

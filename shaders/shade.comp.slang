@@ -106,6 +106,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 #else
 #include "light.slang"
 #include "local_lights.slang"
+#include "extension_lights.slang"
 #include "around.slang"
 #include "reflect.slang"
 #include "contact.slang"
@@ -180,6 +181,9 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     env = lerp(env, hit.rgb, hit.a);
     float3 sky = (sky_gives(g.normal) * bounced + around.rgb * g.occlusion) * s.diffuse + env * specular_albedo(s);
     direct += local_lights_send(s, g.face, id, width);
+#ifdef MIRAI_HOOK_LIGHTS
+    direct += extension_lights_send(s);
+#endif
     return direct + through + sky;
 }
 

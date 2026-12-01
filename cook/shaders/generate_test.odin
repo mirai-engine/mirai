@@ -788,7 +788,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 @(private="file")
 VERTEX_HOOK :: "//! mirai hook vertex gate_lean gate_bend\nfloat4 gate_lean(float3 p,float4 q,float t) {return q;}\nfloat3 gate_bend(float3 w,float3 p,float4 c,float4 m) {return w;}\n"
 @(private="file")
-LIGHT_HOOK :: "//! mirai hook lights gate_count gate_light\nuint gate_count() {return 0;}\nbool gate_light(uint index,float3 position,float3 normal,float2 point,out Extension_Light light) {light=(Extension_Light)0;return false;}\n"
+LIGHT_HOOK :: "//! mirai hook lights gate_count gate_light\nuint gate_count() {return 0;}\nbool gate_light(uint index,float3 position,float3 normal,out Extension_Light light) {light=(Extension_Light)0;return false;}\n"
 
 @(test)
 stage_is_compiled_against_the_extensions_its_sources_name :: proc(t:^testing.T) {

@@ -239,8 +239,8 @@ extensions_generate :: proc(runner:^Runner,root,project,output,slangc:string,sou
     if len(lights)>0 {
         strings.write_string(&text,"uint mirai_extension_light_count() {return ")
         for hook,i in lights {fmt.sbprintf(&text,"%s%s()","+" if i>0 else "",hook.count)}
-        strings.write_string(&text,";}\nbool mirai_extension_light(uint index,float3 position,float3 normal,float2 point,out Extension_Light light) {\n    uint count;\n")
-        for hook in lights {fmt.sbprintf(&text,"    count=%s();if (index<count) return %s(index,position,normal,point,light);index-=count;\n",hook.count,hook.light)}
+        strings.write_string(&text,";}\nbool mirai_extension_light(uint index,float3 position,float3 normal,out Extension_Light light) {\n    uint count;\n")
+        for hook in lights {fmt.sbprintf(&text,"    count=%s();if (index<count) return %s(index,position,normal,light);index-=count;\n",hook.count,hook.light)}
         strings.write_string(&text,"    light=(Extension_Light)0;\n    return false;\n}\n")
     }
     strings.write_string(&text,"#endif\n")

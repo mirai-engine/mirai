@@ -279,7 +279,9 @@ Declared via directives in plugin/project `shaders/` (`cook/shaders/extensions.o
   `catalog.json` (`Renderer.frame_layout`).
 - `//! mirai needs nested_views`.
 - `//! mirai hook lights|vertex ...`: `vertex` allows 1 source per generation, in a file of its
-  own; `lights` aggregate across all sources (read by the light, from its phase).
+  own; `lights <count> <light>` aggregate across all sources: `shade.comp` adds, without shadow,
+  each light `bool <light>(uint index, float3 position, float3 normal, out Extension_Light light)`
+  says reaches a place (`extension_lights.slang`).
 - `//! mirai constant <NAME> <int|uint|float> <file.odin>`: shares Odin constants
   ([compilation](shaders.md#compilation)).
 - Generation emits `include/extensions.slang` and `extension_hooks.slang` (empty without

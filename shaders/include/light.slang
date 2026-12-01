@@ -31,9 +31,11 @@ struct Light_Frame {
 // The rows of sky_light_rows (sky_light.comp): the sun at the eye; the mean of
 // the sky above and below a place in open air; the harmonics of what it gives
 // a surface by its normal; then of what surrounds the eye, its light and how
-// much of the directions it covers, their mean and how they lean (around.comp).
+// much of the directions it covers, their mean and how they lean, and the mean
+// color of what is below it (around.comp).
 static const uint SKY_LIGHT_HARMONICS = 2u;
 static const uint SKY_LIGHT_AROUND = 11u;
+static const uint SKY_LIGHT_GROUND = 15u;
 float3 sun_at_eye() { return sky_light_rows[0].rgb; }
 float3 sky_open_air() { return sky_light_rows[1].rgb; }
 // What the Sky gives a surface with that normal, as the white Lambert surface it lights.
@@ -48,6 +50,15 @@ float3 around_gives(float3 n) {
     float4 lean = float4(1.0, n);
     uint r = SKY_LIGHT_AROUND;
     return max(float3(dot(sky_light_rows[r], lean), dot(sky_light_rows[r + 1u], lean), dot(sky_light_rows[r + 2u], lean)), float3(0.0)) / max(dot(sky_light_rows[r + 3u], lean), 0.05);
+}
+
+// The light of the ground about a place of that normal, as much of it as is
+// below: its color, under the sun and the sky that reach it. The share of the
+// sky that reaches the place (open) stands for how open the ground about it is,
+// and what of the sun does (reaches) for half of that of the ground.
+float3 ground_gives(float3 n, float open, float reaches) {
+    float3 sun = frame.sun_direction.w > 0.5 ? sun_at_eye() * (saturate(light.sun.y) * (0.5 + 0.5 * reaches) * frame.sun_shares.x) : float3(0.0);
+    return sky_light_rows[SKY_LIGHT_GROUND].rgb * (sun + sky_gives(float3(0.0, 1.0, 0.0))) * (open * (0.5 - 0.5 * n.y));
 }
 
 // The metres across a pixel of the view at that depth along it.

@@ -66,7 +66,7 @@ Light_Row light_row(uint r) {
 }
 
 // How much a place takes a cluster whole, from none at LIGHT_WHOLE of its reach to all of it at it.
-static const float LIGHT_WHOLE = 0.75; // render.LIGHT_WHOLE
+static const float LIGHT_WHOLE = 0.8; // render.LIGHT_WHOLE
 float light_whole(float distance, float reach) { return reach > 0.0 ? smoothstep(LIGHT_WHOLE * reach, reach, distance) : 1.0; }
 // The share a place takes of a row: as much as it takes its cluster whole,
 // less what it takes the cluster that one is in (which is never more).

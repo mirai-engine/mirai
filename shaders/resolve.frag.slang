@@ -162,9 +162,9 @@ Resolve_Point resolve_point(Copy copy, uint2 id, float2 pixel) {
     // To the world once: the lengths the interpolation left stay, which the frame of the normal maps is built with.
     float3 cofactors[3] = {cross(copy.world[1].xyz, copy.world[2].xyz), cross(copy.world[2].xyz, copy.world[0].xyz), cross(copy.world[0].xyz, copy.world[1].xyz)};
     float side = mirrored ? -1.0 : 1.0;
-    normal_x = (cofactors[0] * normal_x.x + cofactors[1] * normal_x.y + cofactors[2] * normal_x.z) * side;
-    normal_y = (cofactors[0] * normal_y.x + cofactors[1] * normal_y.y + cofactors[2] * normal_y.z) * side;
-    float3 turned = (cofactors[0] * normal.x + cofactors[1] * normal.y + cofactors[2] * normal.z) * side;
+    normal_x = float3(dot(cofactors[0], normal_x), dot(cofactors[1], normal_x), dot(cofactors[2], normal_x)) * side;
+    normal_y = float3(dot(cofactors[0], normal_y), dot(cofactors[1], normal_y), dot(cofactors[2], normal_y)) * side;
+    float3 turned = float3(dot(cofactors[0], normal), dot(cofactors[1], normal), dot(cofactors[2], normal)) * side;
     float shrink = length(normal) / max(length(turned), 1e-20);
     s.input.in_normal = turned * shrink;
     float3 along = transform_vector(copy.world, tangent.xyz);

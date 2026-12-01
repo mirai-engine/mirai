@@ -41,6 +41,7 @@ void main(uint3 id : SV_DispatchThreadID) {
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("r32f")]] RWTexture2D<float> target_depth : register(MIRAI_REGISTER(u, SLOT_PASS1), space0); // linear, as its target has it; AMBIENT_EMPTY where nothing is
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> g_normal : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+static const float GROUND_LEAST = 0.95;  // of the normal up, what takes nearly nothing of the ground
 static const float AMBIENT_EMPTY = 1e6;
 static const float AO_RADIUS = 4.0;                 // metres about a place what hides the sky from it is looked for
 static const float2 AO_PIXELS = float2(4.0, 110.0); // and the least and the most pixels
@@ -111,10 +112,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     float open = sky_open(px.position, n, away);
     // The depths about a pixel of a nested view are of another eye.
     float near = 1.0 - lerp(AO_SHARE.y, AO_SHARE.x, sky_near(away)) * (1.0 - open_of(id.xy, p, seen_at(p, depth_distance(depth)), depth_nested(depth) ? -normalize(view_ray((float2(p) + 0.5) * frame.inv_resolution)) : n, width));
-    // What of the sun reaches the place stands for half of what reaches the ground about it.
-    float lit = 0.5 + 0.5 * sun_reaches(px.position, dot(n, light.sun.xyz) < 0.0 ? -n : n, width, false);
-    float3 back = around_gives(n) * ((1.0 - open) * near) + around_gives(normalize(n + float3(0.0, -1.1, 0.0))) * (open * (0.5 - 0.5 * n.y) * lit);
-    target[id.xy] = float4(finite_or_zero(back) * frame.indirect, open * near);
+    float reaches = n.y < GROUND_LEAST ? sun_reaches(px.position, dot(n, light.sun.xyz) < 0.0 ? -n : n, width, false) : 1.0;
+    float3 back = around_gives(n) * ((1.0 - open) * near * frame.indirect) + ground_gives(n, open, reaches);
+    target[id.xy] = float4(finite_or_zero(back), open * near);
     target_depth[id.xy] = depth;
 }
 #endif

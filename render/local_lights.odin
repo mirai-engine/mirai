@@ -25,8 +25,8 @@ LIGHT_GUARD :: f32(6)        // texels a face of a cube draws past its neighbors
 LIGHT_CLEARANCE :: f32(1.75) // radii of a light within which nothing casts its shadow: the lamp that holds it
 LIGHT_SHADOW_PIXELS :: f32(24) // radius in pixels from which a light casts shadows, all of them at twice it
 LIGHT_LEAST_PIXELS :: f32(0.5) // and from which it lights, all of it a pixel past
-LIGHT_WHOLE :: f32(0.75)     // of the reach of a cluster, where a place starts to take it whole (light_whole of light_lists.slang)
-LIGHT_REACH :: f32(1.5)      // of how far a cluster spreads, its reach
+LIGHT_WHOLE :: f32(0.8)      // of the reach of a cluster, where a place starts to take it whole (light_whole of light_lists.slang)
+LIGHT_REACH :: [2]f32{1.5, 8} // of how far a cluster spreads, the least of its reach, and what of it over the square root of how many lights it holds: those of a few are apart
 LIGHT_CLUSTER_LEVELS :: 8    // cells of the grid of the world whose lights form clusters, each level twice as wide as the one before
 LIGHT_CELL :: f32(0.25)      // metres of a cell of the first
 LIGHT_SPREAD :: f32(0.4)     // of the least range of the lights of a cluster, the most they spread about it: past it a place reached by some would not be by the cluster
@@ -39,6 +39,7 @@ Light_Cluster :: struct {
 	source: u32, // the light of the scene; max(u32): a cluster
 	reach:  f32, // 0: of a light
 	spread: f32, // of its lights about it, metres
+	count:  f32, // of its lights
 	over:   i32, // the cluster that holds it; -1: none
 	shadowless: bool,
 }
@@ -129,7 +130,7 @@ light_clusters_build :: proc(r: ^Renderer) -> bool {
 	clear(&l.order)
 	if reserve(&l.clusters, 2 * len(s.lights)) != nil || reserve(&l.order, len(s.lights)) != nil {return false}
 	for light, i in s.lights {
-		append(&l.clusters, Light_Cluster{light = light, source = u32(i), over = -1, shadowless = s.light_shadowless[i]})
+		append(&l.clusters, Light_Cluster{light = light, source = u32(i), over = -1, count = 1, shadowless = s.light_shadowless[i]})
 		if light_placed(light) && light.direction_cone.w == GPU_LIGHT_POINT && light.size.y == 0 && !s.light_shadowless[i] {append(&l.order, u32(i))}
 	}
 	l.built = true
@@ -189,11 +190,12 @@ cluster_make :: proc(l: ^Local_Lights, items: []Light_Keyed, index: u32) -> bool
 		w := c.light.color_intensity.w * luminance_of(c.light.color_intensity.xyz)
 		apart := linalg.length(c.light.position_range.xyz - place)
 		cluster.spread = max(cluster.spread, apart + c.spread)
+		cluster.count += c.count
 		spread2 += (apart * apart + c.light.size.x * c.light.size.x) * w
 		cluster.reach = max(cluster.reach, (c.reach + apart) / LIGHT_WHOLE)
 	}
 	if cluster.spread > LIGHT_SPREAD * least {return false}
-	cluster.reach = max(cluster.reach, LIGHT_REACH * cluster.spread)
+	cluster.reach = max(cluster.reach, max(LIGHT_REACH.x, LIGHT_REACH.y / math.sqrt(cluster.count)) * cluster.spread)
 	color /= power
 	wide := math.sqrt(spread2 / weight)
 	cluster.light = Gpu_Light{

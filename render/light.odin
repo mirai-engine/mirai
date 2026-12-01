@@ -25,7 +25,7 @@ Gpu_Light_Frame :: struct {
 
 // The rows of the light of the sun and the Sky at the eye, and of what surrounds it (sky_light_rows of light.slang).
 @(private)
-SKY_LIGHT_ROWS :: 15
+SKY_LIGHT_ROWS :: 16
 
 // What the light of a frame is drawn with, shared by its views.
 @(private)

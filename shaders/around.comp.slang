@@ -66,13 +66,18 @@ void main(uint3 id : SV_DispatchThreadID) {
 #elif defined(MIRAI_AROUND_MEAN)
 static const uint MEAN_LEVEL = 3u;
 [[vk::binding(SLOT_PASS1, 0)]] RWStructuredBuffer<float4> rows : register(MIRAI_REGISTER(u, SLOT_PASS1), space0); // light.slang, sky_light_rows
+[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> colors : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+[[vk::binding(SLOT_PASS3, 0)]] Texture2D<float> nearness : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
+static const float4 GROUND_NONE = float4(0.18, 0.18, 0.18, 1.0) * 0.02; // the color of what is below where nothing is, and how much it counts
 groupshared float4x4 parts[64];
+groupshared float4 grounds[64];
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint local : SV_GroupIndex) {
     uint2 size = AROUND_FACES * (AROUND_SIDE >> MEAN_LEVEL);
     float4x4 part = (float4x4)0;
+    float4 ground = float4(0.0);
     for (uint i = local; i < size.x * size.y; i += 64u) {
         uint2 texel = uint2(i % size.x, i / size.x);
         float3 d = around_direction(texel, MEAN_LEVEL);
@@ -82,11 +87,20 @@ void main(uint local : SV_GroupIndex) {
         float4 c = atlas[around_corner(MEAN_LEVEL) + texel] * angle;
         float4 lean = float4(0.25, 0.5 * d / long);
         part += float4x4(c.r * lean, c.g * lean, c.b * lean, c.a * lean);
+        int3 middle = int3(int2(texel << MEAN_LEVEL) + int(1u << (MEAN_LEVEL - 1u)), 0);
+        float4 below = colors.Load(middle);
+        if (nearness.Load(middle) > 0.0) ground += float4(below.rgb * below.rgb, 1.0) * (angle * saturate(-d.y / long));
     }
     parts[local] = part;
+    grounds[local] = ground;
     GroupMemoryBarrierWithGroupSync();
     if (local != 0u) return;
-    for (uint j = 1u; j < 64u; j++) part += parts[j];
+    for (uint j = 1u; j < 64u; j++) {
+        part += parts[j];
+        ground += grounds[j];
+    }
+    ground += GROUND_NONE;
+    rows[SKY_LIGHT_GROUND] = float4(ground.rgb / ground.a, 0.0);
     for (uint k = 0u; k < 4u; k++) rows[SKY_LIGHT_AROUND + k] = part[k];
 }
 #else
@@ -152,7 +166,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         }
         float open = sky_open(world, n, away);
         lit += lerp(sky_gives(-n), sky_gives(n), color.a) * open;
-        lit += (around_gives(n) * (1.0 - open) + around_gives(normalize(n + float3(0.0, -1.1, 0.0))) * (open * (0.5 - 0.5 * n.y))) * frame.indirect;
+        lit += around_gives(n) * ((1.0 - open) * frame.indirect) + ground_gives(n, open, 1.0);
         sent += color.rgb * color.rgb * lit;
     }
     atlas[texel] = float4(finite_or_zero(sent), 1.0);
