@@ -33,6 +33,7 @@ Settings :: struct {
 	texture_pool_megabytes: u32,  // GPU memory for textures; past it they load without their largest levels (0: no limit)
 	ground_chunks:          u32,  // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
 	sun_radius:             f32,  // angular radius of the sun, radians
+	sun_side:               u32,  // texels a side of a level of the maps of the sun
 }
 
 // Outlines drawn after tonemapping around instances with an outline level:
@@ -59,7 +60,7 @@ DEFAULT_HIGHLIGHT_STYLE :: Highlight_Style{
 DEFAULT_SETTINGS :: Settings{
 	taa = true, geometry_detail = 3, object_size = 2, wind_distance = 60,
 	texture_max_size = 2048, texture_pool_megabytes = 1024,
-	ground_chunks = 16, sun_radius = SUN_RADIUS,
+	ground_chunks = 16, sun_radius = SUN_RADIUS, sun_side = 1024,
 }
 
 // The sun as seen from the Earth: 0.27 degrees.
@@ -69,7 +70,7 @@ SUN_RADIUS :: f32(0.0047)
 CPU_DEVICE_SETTINGS :: Settings{
 	resolution = 360, taa = true, geometry_detail = 4, object_size = 3, wind_distance = 30,
 	texture_max_size = 1024, texture_pool_megabytes = 256,
-	ground_chunks = 4, sun_radius = SUN_RADIUS,
+	ground_chunks = 4, sun_radius = SUN_RADIUS, sun_side = 512,
 }
 
 // How a camera turns what is in front of it into an image.
@@ -232,6 +233,8 @@ Frame_Targets :: struct {
 	post_hdr, post_ldr:      [2]rhi.Texture, // transient targets of the PostProcess stack (targets.odin)
 	scene_copy:              rhi.Texture, // a copy of image that distortion displaces (distortion.odin); made while the view distorts
 	distortion:              rhi.Texture, // RGBA16 float: how far the Blend stage displaces each pixel of image, in uv, and the depth of what displaces it by weight (pass_distortion_begin); made while the view distorts
+	ambient:                 [2]rhi.Texture, // at half the size, what of the light around it reaches each pixel (ambient.comp), and before its blur
+	ambient_depth:           rhi.Texture,
 	nested_depth:            rhi.Texture, // the depth buffer of the nested views, which draw only the pixels their mask gave them
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
@@ -266,6 +269,9 @@ Targets :: struct {
 	highlight_width, highlight_height: u32,
 	needs_clear:             bool,
 	distorted:               bool, // the frame before of the view drew distortion: it keeps its targets
+	scene_before:            rhi.Texture, // the lit opaque image of the frame before, with its depths, which a reflection sees (scene_before.comp); made by the first frame that is lit
+	scene_before_depth:      rhi.Texture,
+	scene_before_valid:      bool,
 	reactive:                rhi.Texture, // the share of each pixel the Blend stage drew over: TAA keeps less of its history there
 	reactive_drawn:          bool,        // reactive was drawn in since it was last cleared
 	aerial:                  rhi.Texture, // the aerial perspective of an atmosphere (air.odin), made when the sky first is one
@@ -842,7 +848,7 @@ TARGET_TEXTURES :: 32
 targets_textures :: proc(t: ^Targets) -> (all: [TARGET_TEXTURES]rhi.Texture) {
 	fixed := [?]rhi.Texture{
 		t.taa[0], t.taa[1], t.taa_frames[0], t.taa_frames[1], t.hiz[0], t.hiz[1], t.ldr, t.generated,
-		t.highlight, t.highlight_depth, t.highlight_filtered, t.reactive, t.aerial, t.ui_blur[0], t.ui_blur[1],
+		t.highlight, t.highlight_depth, t.highlight_filtered, t.reactive, t.scene_before, t.scene_before_depth, t.aerial, t.ui_blur[0], t.ui_blur[1],
 	}
 	#assert(len(fixed) + UI_LAYER_DEPTH_CAPACITY <= TARGET_TEXTURES)
 	copy(all[:], fixed[:])

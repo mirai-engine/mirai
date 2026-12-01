@@ -1,0 +1,150 @@
+// The light of the local lights of a view on a place (render/local_lights.odin):
+// the rows its tile holds, each with the shadow of its map.
+#ifndef MIRAI_LOCAL_LIGHTS_SLANG
+#define MIRAI_LOCAL_LIGHTS_SLANG
+#include "local_light.slang"
+#include "maps.slang"
+#define LIGHT_LISTS_SLOT SLOT_LIGHT_LISTS
+#include "light_lists.slang"
+
+// The maps of the local lights: the depth from each light of what its faces hold, 1 nearest it.
+[[vk::binding(SLOT_LIGHT_ATLAS, 0)]] Texture2D<float> light_maps : register(MIRAI_REGISTER(t, SLOT_LIGHT_ATLAS), space0);
+[[vk::binding(SLOT_PASS9, 0)]] StructuredBuffer<Map_Face> map_faces : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+
+// The share of the four texels about a point of the atlas, in texels, that a depth there is not behind.
+float light_map_lit(float2 at, float z) {
+    float2 corner = at - 0.5;
+    float2 f = frac(corner);
+    float4 d = light_maps.Gather(linear_sampler, (floor(corner) + 1.0) / light_atlas());
+    float4 lit = float4(d <= z);
+    return lerp(lerp(lit.w, lit.z, f.x), lerp(lit.x, lit.y, f.x), f.y);
+}
+
+static const float LIGHT_SOFT_MOST = 8.0; // texels, the widest penumbra to each side
+static const uint LIGHT_SOFT_TAPS = 12u;
+
+// What of a light its map lets reach a place of a face, on the side of it the
+// light is on: as soft as the light is large and what blocks it far from the
+// place. off: how far the surface may be off those of the maps, metres.
+float light_shadow(Light_Row row, float3 world, float3 face, float extent, float off) {
+    if (!(light_atlas() > 0.0) || (row.mask & 511u) == 0u) return 1.0;
+    float3 away = world - row.light.position_range.xyz;
+    uint k = 0u;
+    if ((row.mask & LIGHT_ONE_FACE) == 0u) {
+        uint id = light_face_of(away);
+        if ((row.mask >> id & 1u) == 0u) return 1.0;
+        k = countbits(row.mask & ((1u << id) - 1u));
+    }
+    Map_Face f = map_faces[row.first + k];
+    float near = f.z.w, distance = length(away);
+    float texel = f.eye.w * max(dot(away, f.w.xyz), near);
+    float3 direction = away / max(distance, 1e-6);
+    float cosine = dot(direction, face);
+    float3 p = world + face * ((1.0 + 1.5 * sqrt(saturate(1.0 - cosine * cosine))) * texel + off) - direction * texel - f.eye.xyz;
+    float z = dot(p, f.w.xyz);
+    if (z <= near) return 1.0;
+    float2 at = float2(dot(p, f.x.xyz), dot(p, f.y.xyz)) / z; // of its square, -1 to 1
+    float side = f.square.x * light_atlas();
+    float2 corner = (float2(f.square.z, -f.square.w) * 0.5 + 0.5) * light_atlas() - 0.5 * side;
+    float2 texels = clamp(float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * side, 2.0, side - 2.0) + corner;
+    float depth = near / z;
+    float large = extent / (f.eye.w * z); // of the light, in texels where the place is
+    float lit = 0.0;
+    if (large > 0.75) {
+        // What blocks it: the mean of what is nearer the light, as wide about as what is half way to it and hides some of the light.
+        float search = min(large, LIGHT_SOFT_MOST);
+        float blocks = 0.0, sum = 0.0;
+        for (uint j = 0u; j < 7u; j++) {
+            float turn = float(j) * 1.04719755;
+            float4 d = light_maps.Gather(linear_sampler, (floor(texels + (j < 6u ? float2(cos(turn), sin(turn)) * search : float2(0.0)) - 0.5) + 1.0) / light_atlas());
+            float4 nearer = float4(d > depth);
+            blocks += dot(nearer, float4(1.0));
+            sum += dot(nearer, near / max(d, 1e-6));
+        }
+        if (blocks <= 0.0) return 1.0;
+        float before = sum / blocks;
+        float soft = min(large * (z - before) / max(before, 1e-4), LIGHT_SOFT_MOST);
+        if (soft > 1.0) {
+            float back = near / max(z + dot(face, f.w.xyz) * soft * texel, near);
+            for (uint i = 0u; i < LIGHT_SOFT_TAPS; i++) {
+                float turn = float(i) * 2.39996323, out_to = sqrt((float(i) + 0.5) / float(LIGHT_SOFT_TAPS)) * soft;
+                lit += light_map_lit(texels + float2(cos(turn), sin(turn)) * out_to, max(back, depth));
+            }
+            return lit / float(LIGHT_SOFT_TAPS);
+        }
+    }
+    for (uint i = 0u; i < 4u; i++) lit += light_map_lit(texels + float2((i & 1u) != 0u ? 0.75 : -0.75, i > 1u ? 0.75 : -0.75), depth);
+    return lit * 0.25;
+}
+
+// The lights an extension writes on the GPU each frame
+// (render.frame_dynamic_lights), in the tail of lights, after a header whose
+// first word says how many there are.
+uint dynamic_light_count() { return frame.dynamic_lights.x == 0u ? 0u : min(asuint(lights[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y); }
+Light dynamic_light(uint k) { return lights[frame.dynamic_lights.z + k]; }
+
+// What row r sends from a place to its viewer, in render units: the share the
+// place takes of it, and its shadow. What tells that it sends nothing is read
+// first: a tile holds rows that reach some of its places alone.
+float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
+    float4 sphere = light_row_sphere(r);
+    float3 to = sphere.xyz - s.position;
+    float distance2 = dot(to, to);
+    if (distance2 >= sphere.w * sphere.w) return float3(0.0);
+    uint at = LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS;
+    float4 size = light_words4(at + 12u);
+    float extent = asfloat(light_words[at + 11u]) < 0.5 * (LIGHT_POINT + LIGHT_RECT) ? length(size.yz) : size.x + size.y;
+    if (dot(s.normal, to) < -extent) return float3(0.0);
+    float4 cluster = light_row_cluster(r);
+    float reach = light_row_reach(r);
+    uint fades = light_words[at + 27u];
+    float share = light_share_at(sphere.xyz, reach, cluster, s.position) * f16tof32(fades & 0xffffu);
+    if (!(share > 0.0)) return float3(0.0);
+    Light_Row row = light_row(r);
+    float3 direction;
+    float distance;
+    float3 irradiance = light_contribution(row.light, s.position, s.normal, direction, distance, shading_footprint(s)) * share;
+    float gives = luminance(irradiance);
+    if (!(gives > least)) return float3(0.0);
+    // Of a tile with more lights than it takes, those that give the least go to nothing.
+    if (least > 0.0) irradiance *= saturate(gives / least - 1.0);
+    float3 diffuse, specular;
+    light_lobes_of(row.light, s, irradiance, direction, distance, diffuse, specular);
+    float shaded = f16tof32(fades >> 16u);
+    float lit = shaded > 0.0 ? lerp(1.0, light_shadow(row, s.position, dot(face, direction) < 0.0 ? -face : face, light_extent(row.light), off), shaded) : 1.0;
+    return (diffuse + specular) * lit;
+}
+
+// What gives at least where a tile leaves lights out (light_tiles.comp), between those of the tiles about a pixel.
+float light_tile_least(uint2 tile) { return f16tof32(light_words[light_tile_at(min(tile, uint2(light_tiles_across(), light_words[6]) - 1u))] >> 16u); }
+float light_least(uint2 pixel) {
+    float2 at = max((float2(pixel) + 0.5) / float(LIGHT_TILE) - 0.5, float2(0.0));
+    uint2 corner = uint2(at);
+    float2 f = at - float2(corner);
+    float2 top = float2(light_tile_least(corner), light_tile_least(corner + uint2(1u, 0u)));
+    float2 bottom = float2(light_tile_least(corner + uint2(0u, 1u)), light_tile_least(corner + uint2(1u, 1u)));
+    float2 side = lerp(top, bottom, f.y);
+    return lerp(side.x, side.y, f.x);
+}
+
+// What the local lights a tile holds send from a place to its viewer, in render units. width: of a pixel there, metres.
+float3 local_lights_send(Shading s, float3 face, uint2 pixel, float width) {
+    float3 sum = float3(0.0);
+    if (light_rows() == 0u && frame.dynamic_lights.x == 0u) return sum;
+    uint tile = light_tile_at(pixel / LIGHT_TILE);
+    uint count = light_words[tile] & 0xffffu;
+    if (count == 0u) return sum;
+    float least = light_least(pixel), off = light_view_error() * width;
+    for (uint i = 0u; i < count; i++) {
+        uint entry = (light_words[tile + 1u + (i >> 1u)] >> ((i & 1u) * 16u)) & 0xffffu;
+        if ((entry & LIGHT_DYNAMIC) != 0u) {
+            float3 diffuse, specular;
+            light_lobes(dynamic_light(entry & ~LIGHT_DYNAMIC), s, diffuse, specular);
+            sum += diffuse + specular;
+        } else {
+            sum += light_row_sends(entry, s, face, off, least);
+        }
+    }
+    return sum;
+}
+#endif

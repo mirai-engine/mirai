@@ -301,7 +301,7 @@ ground_bake :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot_of_frame: int) ->
 	cull_record(&p, 0)
 	cull_count(&p)
 	visibility_pass(&p, false, t.depth)
-	if !resolve_pass(&p, false) {return false}
+	if !resolve_pass(&p, &r.scene.cull, false) {return false}
 	Params :: struct {level, pad0, pad1, pad2: u32}
 	rhi.cmd_bind_pipeline(cmd, pipeline^)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, g.staging)

@@ -182,7 +182,7 @@ Gbuffer_Extra gbuffer_extra_unpack(uint4 v, float3 base_color, float metallic) {
             e.f0 = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));
             e.f90 = gbuffer_take_unorm(v, at, 8u);
         }
-        l.bits = e.bits & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT);
+        l.bits = material_layers_allowed(e.bits & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT));
         if ((l.bits & MATERIAL_LAYER_STYLIZED) != 0u) {
             l.stylized_softness = gbuffer_take_unorm(v, at, 8u);
             l.stylized_shade = gbuffer_take_color(v, at, uint3(8u, 8u, 8u));

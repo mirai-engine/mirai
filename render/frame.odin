@@ -39,7 +39,15 @@ SLOT_EXTRA            :: abi.SLOT_EXTRA
 SLOT_VIEWS            :: abi.SLOT_VIEWS
 SLOT_VISIBILITY       :: abi.SLOT_VISIBILITY
 SLOT_AERIAL           :: abi.SLOT_AERIAL
-// Of the draw of a Surface program by the resolve: the program, and whether it takes its detail.
+SLOT_LIGHT            :: abi.SLOT_LIGHT
+SLOT_LIGHT_LISTS      :: abi.SLOT_LIGHT_LISTS
+SLOT_SKY_LIGHT        :: abi.SLOT_SKY_LIGHT
+SLOT_SUN_MAPS         :: abi.SLOT_SUN_MAPS
+SLOT_LIGHT_ATLAS      :: abi.SLOT_LIGHT_ATLAS
+SLOT_AROUND           :: abi.SLOT_AROUND
+SLOT_AROUND_NEAR      :: abi.SLOT_AROUND_NEAR
+SLOT_AMBIENT          :: abi.SLOT_AMBIENT
+// Of the draw of a Surface program by the resolve.
 SLOT_DRAW             :: abi.SLOT_DRAW
 
 // What the passes of a view record with: the frame, the view with its
@@ -415,7 +423,7 @@ histories_rescale :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.History_Scale])
 	set_params(cmd, &params)
 	for view in views_all(r) {
-		for texture in view.targets.taa {
+		for texture in ([3]rhi.Texture{view.targets.taa[0], view.targets.taa[1], view.targets.scene_before}) {
 			if texture == 0 {continue}
 			desc := rhi.texture_desc(r.device, texture)
 			rhi.cmd_bind_texture(cmd, SLOT_PASS0, texture)
@@ -467,7 +475,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         case .Custom:      if !output || generate {custom_pass_record(&p,pass)}
         case .Geometry:    ok=pass_geometry(&p)
         case .Nested:      ok=pass_nested(&p)
-        case .Shade:       pass_shade(&p)
+        case .Shade:       ok=pass_shade(&p)
         case .Lit:         if r.pass_count>0 && !view_inspected(p.inspection) {stage_run(&p,.Lit)}
         case .Transparency: pass_transparent(&p)
         case .Resolve:     pass_taa(&p)
@@ -672,25 +680,6 @@ frame_constants :: proc(r: ^Renderer, frame: Gpu_Frame) -> rhi.Transient {
 	constants := rhi.frame_alloc(r.device, u64(r.frame_layout.size), 256)
 	if constants.ptr != nil {frame_constants_fill(r, constants.ptr, &frame)}
 	return constants
-}
-
-// The image of the view, in t.image: its light over the emission the resolve
-// left there, the sky where nothing is, or what the mode of inspection of the
-// view shows in their place.
-@(private)
-pass_shade :: proc(p: ^Pass) {
-	r, cmd, t := p.r, p.cmd, p.t
-	rhi.cmd_timestamp(cmd, "shade")
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shade])
-	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.albedo)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.surface)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.linear_depth)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.motion)
-	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.image)
-	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
-	p.shown = t.image
-	if p.inspection.record != nil {stage_inspect(p)}
 }
 
 // What is drawn over the lit opaque scene: the Blend stage of extensions.

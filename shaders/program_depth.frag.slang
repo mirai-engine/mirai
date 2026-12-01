@@ -4,8 +4,8 @@
 // resolves does (RESOLVE_*), by what its copy has. A class with a pixel leaves the draw of its resolve, over the view (resolve.vert).
 #include "visibility.slang"
 
-// classes: how many. detailed: the depth is that of the raster of the view, and programs take their detail.
-struct Params_Block { uint classes; uint detailed; uint pad0; uint pad1; };
+// classes: how many. detailed: the depth is that of the raster of the view, and programs take their detail. rich: of every pixel, RESOLVE_RICH.
+struct Params_Block { uint classes; uint detailed; uint rich; uint pad0; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 // Of each class, four words: vertices, instances, first vertex, first instance.
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint> class_draws : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
@@ -22,7 +22,7 @@ float main(float4 pixel : SV_Position) : SV_Depth {
     uint program = materials[c.material].shared.program_id;
     float detail = params.detailed != 0u && program != 0u ? program_details[program] : 0.0;
     if (detail > 0.0) program = pixel_program(program, detail, uint2(at), pixel_span(pixel.xy, depth.Load(int3(at, 0))));
-    uint shown = program * RESOLVE_CLASSES + (copy_rich(c) ? RESOLVE_RICH : copy_swayed(c) ? RESOLVE_SWAYED : RESOLVE_PLAIN);
+    uint shown = program * RESOLVE_CLASSES + (params.rich != 0u || copy_rich(c) ? RESOLVE_RICH : copy_swayed(c) ? RESOLVE_SWAYED : RESOLVE_PLAIN);
     if (shown < params.classes && class_draws[shown * 4u] == 0u) {
         class_draws[shown * 4u + 1u] = 1u;
         class_draws[shown * 4u + 3u] = shown;

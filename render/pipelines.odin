@@ -26,9 +26,14 @@ Pipeline_Id :: enum {
 	Nested_Visibility_Posed, Nested_Visibility_Posed_Front, Nested_Visibility_Posed_Both,
 	Nested_Visibility_Posed_Tested, Nested_Visibility_Posed_Tested_Front, Nested_Visibility_Posed_Tested_Both,
 	Program_Depth, Resolve, Resolve_Nested, Nested_Prime,
+	// The maps of the lights (maps.odin): their cull, and their raster as that of the visibility target.
+	Map_Items, Map_Copies, Map_Chunks, Map_Draws, Map_Lists,
+	Map, Map_Front, Map_Both, Map_Tested, Map_Tested_Front, Map_Tested_Both, Map_Posed, Map_Posed_Front, Map_Posed_Both, Map_Posed_Tested, Map_Posed_Tested_Front, Map_Posed_Tested_Both,
 	Entry_Draws, // the draws of decals, layers and outlines (entries.odin)
 	Decal, Decal_Emissive, Decal_Filtered, Decal_Multiply, Decal_Multiply_Emissive, Decal_Multiply_Filtered, // without the emission target, with it, and with the filter target too
-	Shade,
+	Light_Tiles, // the local lights of each tile of a view (local_lights.odin)
+	Sky_Light, Ambient, Ambient_Blur, Shade_Tiles, Shade, Shade_Plain, Shade_Sky, Shade_Inspect, Scene_Before, // the light of a view (light.odin)
+	Around, Around_Take, Around_Half, Around_Mean, // what surrounds the eye (around.odin)
 	Skin,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
@@ -122,13 +127,32 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Hiz, .Hiz_Comp)
 	visibility_pipelines_list(r, list)
 	resolve_pipelines_list(r, list)
+	compute(list, r, .Map_Items, .Cull_Map_Items_Comp)
+	compute(list, r, .Map_Copies, .Cull_Map_Copies_Comp)
+	compute(list, r, .Map_Chunks, .Cull_Map_Copies_Chunks_Comp)
+	compute(list, r, .Map_Draws, .Cull_Draws_Maps_Comp)
+	compute(list, r, .Map_Lists, .Cull_Lists_Maps_Comp)
+	map_pipelines_list(r, list)
 	graphics(list, r, .Nested_Prime, {
 		vertex = &r.shader_codes[.Fullscreen_Vert], fragment = &r.shader_codes[.Nested_Prime_Frag],
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Always, name = "nested view pixels",
 	})
 	compute(list, r, .Entry_Draws, .Entry_Draws_Comp)
 	decal_pipelines_list(r, list)
+	compute(list, r, .Light_Tiles, .Light_Tiles_Comp)
+	compute(list, r, .Sky_Light, .Sky_Light_Comp)
+	compute(list, r, .Ambient, .Ambient_Comp)
+	compute(list, r, .Ambient_Blur, .Ambient_Blur_Comp)
+	compute(list, r, .Shade_Tiles, .Shade_Tiles_Comp)
 	compute(list, r, .Shade, .Shade_Comp)
+	compute(list, r, .Shade_Plain, .Shade_Plain_Comp)
+	compute(list, r, .Shade_Sky, .Shade_Sky_Comp)
+	compute(list, r, .Shade_Inspect, .Shade_Inspect_Comp)
+	compute(list, r, .Scene_Before, .Scene_Before_Comp)
+	compute(list, r, .Around, .Around_Comp)
+	compute(list, r, .Around_Take, .Around_Take_Comp)
+	compute(list, r, .Around_Half, .Around_Half_Comp)
+	compute(list, r, .Around_Mean, .Around_Mean_Comp)
 	compute(list, r, .Skin, .Skin_Comp)
 	compute(list, r, .Ground_Bake, .Ground_Bake_Comp)
 	compute(list, r, .Taa, .Taa_Comp)

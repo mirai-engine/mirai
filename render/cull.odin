@@ -23,24 +23,31 @@ CULL_COPIES_MOST :: u32(1) << 22
 @(private)
 CULL_VIEWS :: 32
 
+// What a cull makes: of a view, or of the maps of one (maps.odin).
 @(private)
-Cull_State :: struct {
+Cull_Buffers :: struct {
 	state:       rhi.Buffer, // Gpu_Cull_State
-	singles:     rhi.Buffer, // an item each
-	chunks:      rhi.Buffer, // an item and its first copy
+	singles:     rhi.Buffer, // an item each; of the maps, with what may hold it
+	chunks:      rhi.Buffer, // an item and its first copy; the same
 	copies:      rhi.Buffer, // Gpu_Copy
 	moved:       rhi.Buffer, // of each copy, what the vertex hook makes of its batch
-	picks:       rhi.Buffer, // a copy and its draw, of a phase
-	candidates:  rhi.Buffer,
+	picks:       rhi.Buffer, // a copy and its draw; of the maps, of those of their targets, with its shape and its face
+	candidates:  rhi.Buffer, // of a view
 	lists:       rhi.Buffer, // Gpu_Listed
 	draw_counts: rhi.Buffer,
 	draw_starts: rhi.Buffer,
 	arguments:   rhi.Buffer,
-	capacity:    u32, // copies, picks, candidates and entries of the lists
+	capacity:    u32, // picks, candidates and entries of the lists
 	wanted:      u32, // the capacity the views before asked for
+	copies_capacity, copies_wanted: u32,
+	readback:    [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer, // Gpu_Cull_State of each view of its frame
+}
+
+@(private)
+Cull_State :: struct {
+	using buffers: Cull_Buffers,
 	batch_chunks: u32, // the chunks of the batches of the scene, all in sight
 	first_draw:  [CLASSES]u32, // of each class, where its arguments start
-	readback:    [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer, // Gpu_Cull_State of each view of its frame
 	counted:     [rhi.MAX_FRAMES_IN_FLIGHT]int, // the views there
 	shown:       [rhi.MAX_FRAMES_IN_FLIGHT]int, // of them, the first view of the window; -1: none
 	views:       int, // culled so far by the frame
@@ -169,13 +176,18 @@ items_settle :: proc(r: ^Renderer) {
 }
 
 @(private)
-cull_destroy :: proc(r: ^Renderer) {
-	c := &r.scene.cull
+cull_buffers_destroy :: proc(r: ^Renderer, c: ^Cull_Buffers) {
 	for b in ([]rhi.Buffer{c.state, c.singles, c.chunks, c.copies, c.moved, c.picks, c.candidates, c.lists, c.draw_counts, c.draw_starts, c.arguments}) {
 		if b != 0 {rhi.buffer_destroy(r.device, b)}
 	}
 	for b in c.readback {if b != 0 {rhi.buffer_destroy(r.device, b)}}
 	c^ = {}
+}
+
+@(private)
+cull_destroy :: proc(r: ^Renderer) {
+	cull_buffers_destroy(r, &r.scene.cull)
+	r.scene.cull = {}
 }
 
 // Whether the shaders in use move the vertices of batches (the vertex hook).
@@ -185,51 +197,65 @@ vertex_hooked :: proc(r: ^Renderer) -> bool {
 	return false
 }
 
-// The buffers of the cull, large enough for the scene and for what the views
-// before showed, once a frame.
+// The buffers of a cull, large enough for the scene and for what the views
+// before showed, once a frame. targets: of the maps, what they draw into; 0: a
+// view, whose draws have two phases.
 @(private)
-cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+cull_buffers_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List, c: ^Cull_Buffers, targets: int, name: string) -> bool {
 	s := &r.scene
-	c := &s.cull
-	c.views = 0
-	capacity := clamp(c.wanted, CULL_COPIES_LEAST, CULL_COPIES_MOST)
-	if capacity > c.capacity {
-		for b in ([]^rhi.Buffer{&c.copies, &c.moved, &c.picks, &c.candidates, &c.lists}) {
+	maps := targets > 0
+	remake :: proc(r: ^Renderer, capacity: ^u32, wanted: u32, buffers: ..^rhi.Buffer) {
+		room := clamp(wanted, CULL_COPIES_LEAST, CULL_COPIES_MOST)
+		if room <= capacity^ {return}
+		for b in buffers {
 			if b^ != 0 {rhi.buffer_destroy(r.device, b^)}
 			b^ = 0
 		}
-		c.capacity = capacity
+		capacity^ = room
 	}
+	remake(r, &c.capacity, c.wanted, &c.picks, &c.candidates, &c.lists)
+	remake(r, &c.copies_capacity, c.copies_wanted, &c.copies, &c.moved)
 	buffer :: proc(r: ^Renderer, b: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string) -> bool {
 		if b^ == 0 {b^ = rhi.buffer_create(r.device, {size = size, usage = usage, name = name})}
 		return b^ != 0
 	}
-	n := u64(c.capacity)
+	n, copies := u64(c.capacity), u64(c.copies_capacity)
 	ok := buffer(r, &c.state, size_of(Gpu_Cull_State), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "cull state")
-	ok &&= buffer(r, &c.copies, n * size_of(Gpu_Copy), {.Storage, .Transfer_Src}, "copies")
-	ok &&= buffer(r, &c.picks, n * size_of([2]u32), {.Storage}, "picks")
-	ok &&= buffer(r, &c.candidates, n * size_of([2]u32), {.Storage}, "cull candidates")
+	ok &&= buffer(r, &c.copies, copies * size_of(Gpu_Copy), {.Storage, .Transfer_Src}, "copies")
+	ok &&= buffer(r, &c.moved, copies * size_of([3]Vec4) if vertex_hooked(r) else 256, {.Storage}, "moved copies")
+	ok &&= buffer(r, &c.picks, n * (size_of([4]u32) if maps else size_of([2]u32)), {.Storage}, "picks")
+	if !maps {ok &&= buffer(r, &c.candidates, n * size_of([2]u32), {.Storage}, "cull candidates")}
 	ok &&= buffer(r, &c.lists, n * size_of(Gpu_Listed), {.Storage, .Transfer_Src}, "draw lists")
-	ok &&= buffer(r, &c.moved, n * size_of([3]Vec4) if vertex_hooked(r) else 256, {.Storage}, "moved copies")
 	grown :: proc(r: ^Renderer, b: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string) -> bool {
 		made, _ := ensure_buffer(r, b, size, usage, name)
 		return made
 	}
 	draws := u64(len(s.draws.rows))
-	ok &&= grown(r, &c.singles, u64(len(s.items.rows)) * size_of(u32), {.Storage}, "cull singles")
-	ok &&= grown(r, &c.chunks, u64(c.batch_chunks) * size_of([2]u32), {.Storage}, "cull chunks")
-	ok &&= grown(r, &c.draw_starts, draws * size_of(u32), {.Storage}, "draw starts")
-	ok &&= grown(r, &c.arguments, (abi.DRAWS_FIRST + 2 * draws * abi.DRAW_WORDS) * size_of(u32), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "draw arguments")
+	phases, counts := u64(max(targets, 2)), u64(max(targets, 1))
+	ok &&= grown(r, &c.singles, u64(len(s.items.rows)) * (size_of([2]u32) if maps else size_of(u32)), {.Storage}, "cull singles")
+	ok &&= grown(r, &c.chunks, u64(s.cull.batch_chunks) * (size_of([3]u32) if maps else size_of([2]u32)), {.Storage}, "cull chunks")
+	ok &&= grown(r, &c.draw_starts, counts * draws * size_of(u32), {.Storage}, "draw starts")
+	ok &&= grown(r, &c.arguments, (phases * CLASSES + phases * draws * abi.DRAW_WORDS) * size_of(u32), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "draw arguments")
 	if ok {
 		made: bool
-		ok, made = ensure_buffer(r, &c.draw_counts, draws * size_of(u32), {.Storage, .Transfer_Dst}, "draw counts")
+		ok, made = ensure_buffer(r, &c.draw_counts, counts * draws * size_of(u32), {.Storage, .Transfer_Dst}, "draw counts")
 		if made && ok {rhi.cmd_fill_buffer(cmd, c.draw_counts, 0, rhi.buffer_size(r.device, c.draw_counts), 0)}
 	}
 	for &b in c.readback {
-		if b == 0 {b = rhi.buffer_create(r.device, {size = CULL_VIEWS * size_of(Gpu_Cull_State), memory = .Readback, name = "cull readback"})}
+		if b == 0 {b = rhi.buffer_create(r.device, {size = (1 if maps else CULL_VIEWS) * size_of(Gpu_Cull_State), memory = .Readback, name = "cull readback"})}
 		ok &&= b != 0
 	}
-	if !ok {set_error(r, "cull buffers: %s", rhi.device_error(r.device)); return false}
+	if !ok {set_error(r, "%s cull buffers: %s", name, rhi.device_error(r.device))}
+	return ok
+}
+
+// The buffers of the cull of the views of a frame.
+@(private)
+cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+	s := &r.scene
+	c := &s.cull
+	c.views = 0
+	if !cull_buffers_prepare(r, cmd, c, 0, "view") {return false}
 	next: u32
 	for &first, class in c.first_draw {
 		first = next
@@ -238,19 +264,30 @@ cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
+// What a view or the maps of one asked of the room of their cull.
+@(private)
+cull_wanted :: proc "contextless" (c: ^Cull_Buffers, state: Gpu_Cull_State) {
+	if state.copies > c.copies_capacity {c.copies_wanted = max(c.copies_wanted, min(state.copies + state.copies / 4, CULL_COPIES_MOST))}
+	listed := max(state.picks + state.late_picks, state.copies, state.listed)
+	if listed > c.capacity {c.wanted = max(c.wanted, min(listed + listed / 4, CULL_COPIES_MOST))}
+}
 
 // What the views of the frame of a slot counted, once the GPU is done with it.
 @(private)
 cull_read :: proc(r: ^Renderer, slot: int) {
 	c := &r.scene.cull
+	if m := &r.scene.maps; m.counted[slot] {
+		if state := cast(^Gpu_Cull_State)rhi.buffer_mapped(r.device, m.cull.readback[slot]); state != nil {cull_wanted(&m.cull, state^)}
+		m.counted[slot] = false
+	}
 	states := cast([^]Gpu_Cull_State)rhi.buffer_mapped(r.device, c.readback[slot])
 	if states == nil || c.counted[slot] == 0 {return}
 	for state in states[:c.counted[slot]] {
-		if state.copies > c.capacity {c.wanted = max(c.wanted, min(state.copies + state.copies / 4, CULL_COPIES_MOST))}
+		cull_wanted(c, state)
 	}
 	if shown := c.shown[slot]; shown >= 0 {
 		state := states[shown]
-		r.stats.copies, r.stats.draws, r.stats.copies_drawn, r.stats.triangles_drawn = min(state.copies, c.capacity), state.draws, state.drawn, state.triangles
+		r.stats.copies, r.stats.draws, r.stats.copies_drawn, r.stats.triangles_drawn = min(state.copies, c.copies_capacity), state.draws, state.drawn, state.triangles
 		r.probe.found = {state.probe, state.probe_level}
 	}
 }
@@ -260,6 +297,7 @@ cull_read :: proc(r: ^Renderer, slot: int) {
 cull_end :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot: int) {
 	c := &r.scene.cull
 	c.counted[slot] = min(c.views, CULL_VIEWS)
+	if r.scene.maps.counted[slot] {rhi.cmd_barrier_buffer(cmd, r.scene.maps.cull.readback[slot], .Host_Read)}
 	if c.views > 0 {rhi.cmd_barrier_buffer(cmd, c.readback[slot], .Host_Read)}
 }
 
@@ -281,17 +319,21 @@ Cull_Params :: struct {
 	first_draw: [CLASSES]u32,
 }
 
-@(private = "file")
-cull_params :: proc(p: ^Pass, late: bool, pyramid: rhi.Texture) -> Cull_Params {
+@(private)
+cull_params_of :: proc(p: ^Pass, c: ^Cull_Buffers) -> Cull_Params {
 	s := &p.r.scene
-	return {
-		items = u32(len(s.items.rows)), draws = u32(len(s.draws.rows)), capacity = s.cull.capacity, chunks = s.cull.batch_chunks,
-		late = 1 if late else 0, pyramid_levels = p.t.hiz_levels if pyramid != 0 else 0, probe = p.r.probe.instance, only = p.only, first_draw = s.cull.first_draw,
-	}
+	return {items = u32(len(s.items.rows)), draws = u32(len(s.draws.rows)), capacity = c.capacity, chunks = s.cull.batch_chunks, first_draw = s.cull.first_draw}
+}
+
+@(private = "file")
+cull_params :: proc(p: ^Pass, late: bool, pyramid: rhi.Texture) -> (params: Cull_Params) {
+	params = cull_params_of(p, &p.r.scene.cull)
+	params.late, params.pyramid_levels, params.probe, params.only = 1 if late else 0, p.t.hiz_levels if pyramid != 0 else 0, p.r.probe.instance, p.only
+	return
 }
 
 // The groups of a dispatch of count threads, 64 a group, in the rows of cull.slang.
-@(private = "file")
+@(private)
 cull_dispatch :: proc(cmd: ^rhi.Command_List, count: u32) {
 	total := groups(count, abi.CULL_GROUP)
 	rhi.cmd_dispatch(cmd, min(total, abi.CULL_DISPATCH_X), groups(total, abi.CULL_DISPATCH_X))

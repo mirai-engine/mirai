@@ -10,11 +10,15 @@
 //   cull_lists    a pick a thread: its copy into the list of its draw.
 //   cull_late     a candidate a thread: those the pyramid of this frame does
 //                 not hide, whose picks take the same last two passes again.
+// The maps of the lights (maps.slang) take one cull more, after the view:
+// cull_map_items and cull_map_copies, whose picks say the target and the face
+// each is drawn in, and the last two passes (MIRAI_CULL_MAPS).
 #ifndef MIRAI_CULL_SLANG
 #define MIRAI_CULL_SLANG
 #include "pyramid.slang"
 #include "detail.slang"
 #include "copy.slang"
+#include "maps.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -30,6 +34,22 @@ struct Params_Block {
     uint items; uint draws; uint capacity; uint chunks;
     uint late; uint pyramid_levels; uint probe; uint only;
     uint4 first_draw[CLASSES / 4];
+#ifdef MIRAI_CULL_MAPS
+    // Of the maps (cull_map_copies.comp). sun: how many levels it has; around:
+    // a bit for each face of what surrounds the eye that is drawn; rows and
+    // groups: of the local lights (light_lists.slang).
+    uint sun; uint around; uint rows; uint groups;
+    float4 sun_right;      // the axes of the maps of the sun; w the metres of a texel of the finest level
+    float4 sun_above;      // w the texels a side of a level
+    float4 sun_toward;     // w the metres of depth either side of the middle of a level
+    float4 sun_levels[8];  // of each, its middle along those axes
+    float4 swept[6];       // the planes the shadow of what casts has to reach: those of the view it moves into
+    float4 sky;            // the eye, and the metres about it what hides the sky is taken from
+    float4 sky_detail;     // x the metres of a texel, y the texels an error may span, z the metres across below which nothing is
+    float4 around_eye;     // and the metres about it
+    float4 around_detail;  // x the metres of a texel a metre away, y the texels an error may span, z those below which nothing is, w the nearest
+    uint copies; uint pad0; uint pad1; uint pad2; // the room of the copies; capacity: of the picks and the lists
+#endif
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 uint class_first_draw(uint draw_class) { return params.first_draw[draw_class >> 2u][draw_class & 3u]; }
@@ -114,6 +134,62 @@ Copy_Place copy_place(Cull_Item item, Chain c, uint k) {
         p.high += reach;
     }
     return p;
+}
+
+// A copy at a level, and how the vertex hook moves it.
+Copy copy_make(Cull_Item item, Chain c, Copy_Place p, uint k, float level, out Copy_Moved hook) {
+    bool batched = (item.flags & ITEM_BATCH) != 0u, posed = (item.flags & ITEM_POSED) != 0u;
+    Level l = levels[c.first_level + uint(level)];
+    uint block = instances[p.row].material_values, flags = instances[p.row].meta.w;
+    float3 tint = block != 0u ? material_values_color(block, INSTANCE_TINT_WORD) : float3(1.0);
+    float wet = instances[p.row].wet;
+    if (batched) {
+        uint colors = asuint(instances[p.row].world_inv[2].x);
+        if (colors != 0u) {
+            uint color = value_word(colors - 1u + k);
+            tint *= float3(float(color & 255u), float((color >> 8u) & 255u), float((color >> 16u) & 255u)) / 255.0;
+            wet = float(color >> 24u) / 255.0;
+        }
+    }
+    uint program = materials[item.material].shared.program_id, layers = materials[item.material].shared.layers;
+    Copy copy;
+    if (posed) copy.world = p.world;
+    else chain_world(c, p.world, copy.world);
+    copy.instance = p.index | (transform_mirrored(p.world) ? COPY_MIRRORED : 0u);
+    copy.material = item.material;
+    copy.chain = item.chain;
+    copy.shape = shape_pack(level, posed) | uint(saturate(wet) * 127.0 + 0.5) << COPY_WET_SHIFT;
+    copy.uv = c.uv;
+    copy.places = posed ? chain_posed_words(meshes[instance_mesh(instances[p.row])], c, flags).x : l.word;
+    copy.attributes = level_attributes(l);
+    copy.colors = (c.flags & CHAIN_FLAG_COLORS) != 0u ? level_colors(c, l) : INVALID;
+    copy.tint = pack_rgb9e5(tint);
+    copy.emission = block != 0u ? pack_rgb9e5(material_values_color(block, INSTANCE_EMISSION_WORD)) : 0u;
+    copy.given = material_given(block, item.material);
+    copy.uv1 = (c.flags & CHAIN_FLAG_UV1) != 0u && (program != 0u || (materials[item.material].shared.two_sided & MATERIAL_UV1) != 0u) ? level_uv1s(c, l) : INVALID;
+    copy.pad0 = 0u;
+    uint own_colors = instances[p.row].color_count;
+    // Its colors are data of a program, or multiply what its row shows.
+    if (((c.flags & CHAIN_FLAG_COLORS) != 0u || own_colors != 0u) && (program != 0u || (flags & INSTANCE_FLAG_UNIFORM_COLOR) == 0u)) copy.shape |= COPY_COLORED;
+    if ((c.flags & CHAIN_FLAG_WIDE) != 0u) copy.shape |= COPY_WIDE;
+    bool rich = posed || (c.flags & CHAIN_FLAG_SURFACE) != 0u || (layers & ~MATERIAL_LAYERS_PLAIN) != 0u || own_colors != 0u || material_given_shared(copy.given);
+    if (!batched) {
+        float4 from[3] = instances[p.row].prev_world;
+        rich = rich || any(from[0] != p.world[0]) || any(from[1] != p.world[1]) || any(from[2] != p.world[2]);
+    }
+    if (rich) copy.shape |= COPY_RICH;
+    hook = (Copy_Moved)0;
+#ifdef MIRAI_HOOK_VERTEX
+    if (batched) {
+        float3 pivot = float3(p.world[0].w, p.world[1].w, p.world[2].w);
+        float4 given = instances[p.row].world_inv[0];
+        hook.now = mirai_batch_instance(pivot, given, frame.time.x);
+        hook.before = mirai_batch_instance(pivot, given, frame.time.y);
+        hook.pivot = float4(pivot, 0.0);
+        if (any(hook.now != 0.0) || any(hook.before != 0.0)) copy.shape |= COPY_SWAYED;
+    }
+#endif
+    return copy;
 }
 
 // What an instance of the scene that moved covers in the frame before: what

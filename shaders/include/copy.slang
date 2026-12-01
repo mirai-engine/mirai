@@ -49,9 +49,9 @@ float3 cofactor_normal(float4 m[3], float3 n, bool mirrored) {
 }
 
 // What the vertex hook moves a copy by, now and in the frame before (cull_copies.comp).
-#ifdef MIRAI_HOOK_VERTEX
 // pivot: the place of its instance.
 struct Copy_Moved { float4 now; float4 before; float4 pivot; };
+#ifdef MIRAI_HOOK_VERTEX
 float3 copy_hooked(Copy_Moved hook, float3 world, float4 color) { return all(hook.now == 0.0) ? world : mirai_batch_vertex(world, hook.pivot.xyz, color, hook.now); }
 float3 copy_hooked_before(Copy_Moved hook, float3 world, float4 color) { return all(hook.before == 0.0) ? world : mirai_batch_vertex(world, hook.pivot.xyz, color, hook.before); }
 #endif

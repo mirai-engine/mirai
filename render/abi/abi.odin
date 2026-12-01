@@ -212,6 +212,29 @@ RESOLVE_PLAIN           :: 0
 RESOLVE_SWAYED          :: 1 // plain but for the vertex hook
 RESOLVE_RICH            :: 2
 
+// The maps of the lights (render/maps.odin): the levels of the sun, the
+// directions of the sky, and what their cull draws into: the atlas of both, that
+// of the local lights, and two faces of what surrounds the eye.
+SUN_LEVELS              :: 8
+SKY_TURNS               :: 4
+MAP_TARGETS             :: 4
+MAP_TARGET_AROUND       :: 2
+// What surrounds the eye (render/around.odin): texels a side of a face of its
+// cube, and the levels of each, each half the one before.
+AROUND_SIDE             :: 128
+AROUND_LEVELS           :: 5
+
+// The local lights of a view (light_lists.slang, render/local_lights.odin), in
+// words of their buffer.
+LIGHT_TILE              :: 16 // pixels a side of a tile of the view
+LIGHT_TILE_LIGHTS       :: 64 // rows a tile takes
+LIGHT_GROUP             :: 16 // rows of a group
+LIGHT_GROUPS            :: 256
+LIGHT_ROW_WORDS         :: 28
+LIGHT_WORDS_GROUPS      :: 16
+LIGHT_ONE_FACE          :: u32(256)    // of the mask of a row: its one face stands for every direction
+LIGHT_DYNAMIC           :: u32(0x8000) // of an entry of a tile: a light an extension wrote (Gpu_Frame.dynamic_lights)
+
 // The levels of the depth pyramid a dispatch of hiz.comp makes.
 DEPTH_PYRAMID_BATCH :: 4
 
@@ -521,6 +544,3 @@ Program_Vertex :: struct {
     reach:f32,
     reach_offset:i32, // -1: reach
 }
-
-PROGRAM_TILE            :: 8
-PROGRAM_TILE_PROGRAMS   :: 16 // programs a tile lists at most

@@ -78,6 +78,9 @@ Scene_State :: struct {
 	environment:          Environment,
 
 	cull:                 Cull_State,
+	maps:                 Map_State,
+	local:                Local_Lights,
+	lighting:             Light_State,
 	refused:              Scene_Refused,
 	bounds_min:           Vec3,
 	bounds_max:           Vec3,
@@ -125,6 +128,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.displaced = make(map[Instance_Key]Mesh_Handle, a)
 	s.material_versions = make([dynamic]u32, a)
 	batches_init(r)
+	local_lights_init(r)
 	s.touched = make([dynamic]u64, a)
 	s.lights = make([dynamic]Gpu_Light, a)
 	s.light_shadowless = make([dynamic]bool, a)
@@ -237,6 +241,9 @@ scene_destroy :: proc(r: ^Renderer) {
 	batches_destroy(r)
 	entries_destroy(r)
 	cull_destroy(r)
+	maps_destroy(r)
+	local_lights_destroy(r)
+	light_destroy(r)
 	geometry_destroy(r)
 	table_destroy(r, &s.mesh_rows)
 	table_destroy(r, &s.values)

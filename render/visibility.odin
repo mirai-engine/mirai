@@ -20,13 +20,13 @@ VISIBILITY_FACES :: 3 // of one side, of its back faces (mirrored), of both side
 @(private)
 VISIBILITY_PIPELINES :: VISIBILITY_FACES * 4
 
+// The place of the pipeline of a class among them.
 @(private)
-visibility_pipeline :: proc "contextless" (class: u32, nested: bool) -> Pipeline_Id {
-	face := 2 if class & abi.CLASS_BOTH != 0 else 1 if class & abi.CLASS_FRONT != 0 else 0
-	at := face
+class_pipeline :: proc "contextless" (class: u32) -> int {
+	at := 2 if class & abi.CLASS_BOTH != 0 else 1 if class & abi.CLASS_FRONT != 0 else 0
 	if class & abi.CLASS_TESTED != 0 {at += VISIBILITY_FACES}
 	if class & abi.CLASS_POSED != 0 {at += 2 * VISIBILITY_FACES}
-	return Pipeline_Id(int(Pipeline_Id.Nested_Visibility if nested else Pipeline_Id.Visibility) + at)
+	return at
 }
 
 @(private)
@@ -68,7 +68,7 @@ visibility_pass :: proc(p: ^Pass, late: bool, depth: rhi.Texture, nested := fals
 		phase := u32(1) if late else 0
 		for count, class in s.class_draws {
 			if count == 0 {continue}
-			rhi.cmd_bind_pipeline(cmd, r.pipelines[visibility_pipeline(u32(class), nested)])
+			rhi.cmd_bind_pipeline(cmd, r.pipelines[Pipeline_Id(int(Pipeline_Id.Nested_Visibility if nested else Pipeline_Id.Visibility) + class_pipeline(u32(class)))])
 			first := abi.DRAWS_FIRST + (c.first_draw[class] + phase * draws) * abi.DRAW_WORDS
 			rhi.cmd_draw_indexed_indirect_count(cmd, c.arguments, u64(first) * size_of(u32), u64(phase * CLASSES + u32(class)) * size_of(u32), count, abi.DRAW_WORDS * size_of(u32))
 		}
@@ -136,9 +136,10 @@ resolve_classes :: proc(r: ^Renderer) -> u32 {
 
 // The depth of the class of each pixel of the visibility target, and the draw
 // of each class with a pixel. detailed: the programs take their detail
-// (program_details).
+// (program_details). rich: every pixel takes the resolve that takes all a copy
+// may have.
 @(private = "file")
-program_depth_record :: proc(p: ^Pass, classes: u32, details: rhi.Buffer, detailed: bool) -> bool {
+program_depth_record :: proc(p: ^Pass, classes: u32, details: rhi.Buffer, detailed, rich: bool) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	ok, _ := ensure_buffer(r, &r.class_draws, u64(classes) * size_of(Gpu_Draw), {.Storage, .Indirect, .Transfer_Dst}, "draws of the classes")
 	if !ok {set_error(r, "draws of the classes: %s", rhi.device_error(r.device)); return false}
@@ -147,8 +148,8 @@ program_depth_record :: proc(p: ^Pass, classes: u32, details: rhi.Buffer, detail
 	pass.depth = {texture = t.program_depth, load = .Clear, store = .Store, clear = 0}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		Params :: struct {classes, detailed, pad0, pad1: u32}
-		params := Params{classes = classes, detailed = 1 if detailed else 0}
+		Params :: struct {classes, detailed, rich, pad0: u32}
+		params := Params{classes = classes, detailed = 1 if detailed else 0, rich = 1 if rich else 0}
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Program_Depth])
 		set_params(cmd, &params)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, r.class_draws)
@@ -160,24 +161,27 @@ program_depth_record :: proc(p: ^Pass, classes: u32, details: rhi.Buffer, detail
 	return true
 }
 
-// The G-buffer from the visibility target. A nested view resolves its own
-// pixels over those of its view, with no depth to take the detail of its
-// programs by.
+// The G-buffer from the visibility target, of the copies of the cull that drew
+// it. A nested view resolves its own pixels over those of its view, with no
+// depth to take the detail of its programs by. around: of a face of what
+// surrounds the eye, whose pixels are few: every one takes the rich resolve and
+// none records what it samples.
 @(private)
-resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
+resolve_pass :: proc(p: ^Pass, cull: ^Cull_Buffers, nested: bool, around := false) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	render_zone(r, "material resolve")
 	details, detailed := program_details(r, cmd)
 	detailed &&= !nested && r.scene.programmed_rows > 0
 	classes := resolve_classes(r)
-	rhi.cmd_timestamp(cmd, "program depth")
-	if !program_depth_record(p, classes, details, detailed) {return false}
-	rhi.cmd_timestamp(cmd, "resolve")
+	if !around {rhi.cmd_timestamp(cmd, "program depth")}
+	rhi.cmd_bind_buffer(cmd, SLOT_COPIES, cull.copies)
+	if !program_depth_record(p, classes, details, detailed, around) {return false}
+	if !around {rhi.cmd_timestamp(cmd, "resolve")}
 	pass := gbuffer_pass(p, "nested view resolve" if nested else "resolve", .Load if nested else .Clear)
 	pass.depth = {texture = t.program_depth, load = .Load, store = .Dont_Care}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, r.scene.cull.moved)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, cull.moved)
 		// The decals of the view, which a nested view does not show.
 		decals := p.decals && !nested
 		textures, drawn := decal_textures(p)
@@ -187,7 +191,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
 			rhi.cmd_bind_texture(cmd, slots[target], texture if held else r.dummy_texture)
 		}
 		textures_feedback_bind(r, cmd)
-		resolve_programs_draw(r, cmd, .Resolve_Nested if nested else .Resolve, classes, decals, decals && .Filter in drawn)
+		resolve_programs_draw(r, cmd, .Resolve_Nested if nested else .Resolve, classes, decals, decals && .Filter in drawn, around)
 	}
 	rhi.cmd_end_render_pass(cmd)
 	return true
@@ -201,7 +205,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) -> bool {
 // (textures_feedback_turn). decals: it applies what the decals of the view
 // left (decal_buffer.slang), once its pipelines are made.
 @(private = "file")
-resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, classes: u32, decals, filtered: bool) {
+resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, classes: u32, decals, filtered, around: bool) {
 	s := &r.scene
 	applied := rhi.Shader_Constants{RESOLVE_FRAG_DECALS} if decals else {}
 	Pipelines :: struct {base: ^rhi.Pipeline, spared: [abi.RESOLVE_CLASSES][2]^rhi.Pipeline}
@@ -215,20 +219,21 @@ resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline
 			pipeline = pipeline_of(r, id, applied + spared, optional = applied + spared)
 		}
 	}
-	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, pipelines: ^Pipelines, program: u32, filtered: bool) {
+	draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, pipelines: ^Pipelines, program: u32, filtered, around: bool) {
 		for class, k in pipelines.spared {
-			rhi.cmd_bind_pipeline(cmd, program_spared(r, pipelines.base, class[1 if textures_feedback_turn(r, program) else 0], program))
+			if around && k != abi.RESOLVE_RICH {continue}
+			rhi.cmd_bind_pipeline(cmd, program_spared(r, pipelines.base, class[1 if !around && textures_feedback_turn(r, program) else 0], program))
 			drawn := [4]u32{1 if filtered else 0, 0, 0, 0}
 			rhi.cmd_set_constants(cmd, SLOT_DRAW, &drawn, size_of(drawn))
 			rhi.cmd_draw_indirect(cmd, r.class_draws, u64(program * abi.RESOLVE_CLASSES + u32(k)) * size_of(Gpu_Draw), 1, size_of(Gpu_Draw))
 		}
 	}
-	draw(r, cmd, &pipelines, 0, filtered)
+	draw(r, cmd, &pipelines, 0, filtered, around)
 	if s.programmed_rows == 0 {return}
 	for program in renderer_programs(r) {
 		// A program only blended rows show has no pixel there.
 		if program.domain != .Surface || program.id == 0 || program.id * abi.RESOLVE_CLASSES >= classes || s.program_opaque_rows[program.id] == 0 && !s.program_shown_opaque[program.id] {continue}
-		draw(r, cmd, &pipelines, program.id, filtered)
+		draw(r, cmd, &pipelines, program.id, filtered, around)
 	}
 }
 
@@ -270,7 +275,7 @@ pass_geometry :: proc(p: ^Pass) -> bool {
 	if p.first && !p.texture || s.cull.shown[p.slot] < 0 {s.cull.shown[p.slot] = s.cull.views if s.cull.views < CULL_VIEWS else -1}
 	cull_count(p)
 	if p.decals {pass_decals(p)}
-	if !resolve_pass(p, false) {return false}
+	if !resolve_pass(p, &s.cull, false) {return false}
 	if p.first && stage_asked(r, .Simulate) {stage_run(p, .Simulate)}
 	if stage_asked(r, .Gbuffer) {stage_run(p, .Gbuffer)}
 	if !p.texture && s.highlighted > 0 && ensure_highlight_targets(r, t) {
@@ -374,7 +379,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		rhi.cmd_draw(cmd, 3)
 		rhi.cmd_end_render_pass(cmd)
 		visibility_pass(p, false, t.nested_depth, nested = true)
-		if !resolve_pass(p, true) {return false}
+		if !resolve_pass(p, &r.scene.cull, true) {return false}
 	}
 	bind_scene_table(p)
 	return true

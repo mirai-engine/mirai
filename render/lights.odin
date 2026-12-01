@@ -279,6 +279,7 @@ renderer_reset_history :: proc(r: ^Renderer, reset_camera: bool = false) {
 @(private)
 lights_upload :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	s := &r.scene
+	if s.lights_dirty || len(s.light_ranges) > 0 {s.local.built = false}
 	if s.lights_dirty {
 		if !upload_transient(r, cmd, s.lights[:], s.light_buffer) {return false}
 		s.lights_dirty = false

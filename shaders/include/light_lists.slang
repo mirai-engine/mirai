@@ -1,0 +1,89 @@
+// The local lights of a view (render/local_lights.odin), words of one buffer:
+// a header, the groups (a sphere around LIGHT_GROUP rows each, near one
+// another), the rows, the tiles of the view and the threshold of each tile.
+//
+// A row is a light, or a cluster of lights near one another that a place far
+// from them takes as one as wide as they spread (render.Light_Cluster). Every
+// place takes each light once: from its row, or from that of one of the
+// clusters that hold it, or of two of them in shares, by how far it is from
+// them in the world (light_row_share), so nothing of it changes with the view.
+#ifndef MIRAI_LIGHT_LISTS_SLANG
+#define MIRAI_LIGHT_LISTS_SLANG
+
+#include <shared_constants.slang>
+#define LIGHT_ROWS (LIGHT_GROUP * LIGHT_GROUPS)
+#define LIGHT_WORDS_ROWS (LIGHT_WORDS_GROUPS + LIGHT_GROUPS * 4u)
+#define LIGHT_WORDS_TILES (LIGHT_WORDS_ROWS + LIGHT_ROWS * LIGHT_ROW_WORDS)
+
+// A row: the light; the place and the reach of the cluster it is in (w: 0, in
+// none), and its own (0, a light); the faces of its maps, the first and the
+// mask of those of the cube; two halves, how much of its light and of its
+// shadow shows.
+struct Light_Row {
+    Light light;
+    float4 cluster;
+    float reach;
+    uint first;
+    uint mask;
+    uint fades;
+};
+
+#ifdef LIGHT_LISTS_WRITES
+[[vk::binding(LIGHT_LISTS_SLOT, 0)]] RWStructuredBuffer<uint> light_words : register(MIRAI_REGISTER(u, LIGHT_LISTS_SLOT), space0);
+#else
+[[vk::binding(LIGHT_LISTS_SLOT, 0)]] StructuredBuffer<uint> light_words : register(MIRAI_REGISTER(t, LIGHT_LISTS_SLOT), space0);
+#endif
+
+float4 light_words4(uint at) { return asfloat(uint4(light_words[at], light_words[at + 1u], light_words[at + 2u], light_words[at + 3u])); }
+uint light_rows() { return light_words[0]; }
+uint light_groups() { return light_words[1]; }
+uint light_tiles_across() { return light_words[2]; }
+float light_atlas() { return float(light_words[3]); } // texels a side of the atlas of their maps, 0 without one
+float light_view_error() { return asfloat(light_words[4]); } // pixels the surfaces of the view may be off those of the maps
+uint light_dynamic() { return light_words[5]; }
+// The box of all of them.
+bool lights_meet(float3 low, float3 high) { return all(high >= light_words4(8u).xyz) && all(low <= light_words4(12u).xyz); }
+float4 light_group_sphere(uint group) { return light_words4(LIGHT_WORDS_GROUPS + group * 4u); }
+// Of a row, its sphere alone.
+float4 light_row_sphere(uint r) { return light_words4(LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS); }
+float4 light_row_cluster(uint r) { return light_words4(LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 20u); }
+float light_row_reach(uint r) { return asfloat(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 24u]); }
+
+Light_Row light_row(uint r) {
+    uint at = LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS;
+    Light_Row row;
+    row.light.position_range = light_words4(at);
+    row.light.color_intensity = light_words4(at + 4u);
+    row.light.direction_cone = light_words4(at + 8u);
+    row.light.size = light_words4(at + 12u);
+    row.light.axis = light_words4(at + 16u);
+    row.cluster = light_words4(at + 20u);
+    row.reach = asfloat(light_words[at + 24u]);
+    row.first = light_words[at + 25u];
+    row.mask = light_words[at + 26u];
+    row.fades = light_words[at + 27u];
+    return row;
+}
+
+// How much a place takes a cluster whole, from none at LIGHT_WHOLE of its reach to all of it at it.
+static const float LIGHT_WHOLE = 0.75; // render.LIGHT_WHOLE
+float light_whole(float distance, float reach) { return reach > 0.0 ? smoothstep(LIGHT_WHOLE * reach, reach, distance) : 1.0; }
+// The share a place takes of a row: as much as it takes its cluster whole,
+// less what it takes the cluster that one is in (which is never more).
+float light_share_at(float3 middle, float reach, float4 cluster, float3 world) {
+    float own = light_whole(length(world - middle), reach);
+    float over = cluster.w > 0.0 ? light_whole(length(world - cluster.xyz), cluster.w) : 0.0;
+    return max(own - over, 0.0);
+}
+float light_row_share(Light_Row row, float3 world) { return light_share_at(row.light.position_range.xyz, row.reach, row.cluster, world); }
+
+// The face of a cube through which a direction goes: x, -x, y, -y, z, -z.
+uint light_face_of(float3 d) {
+    float3 a = abs(d);
+    if (a.x >= a.y && a.x >= a.z) return d.x >= 0.0 ? 0u : 1u;
+    if (a.y >= a.z) return d.y >= 0.0 ? 2u : 3u;
+    return d.z >= 0.0 ? 4u : 5u;
+}
+// The place of the threshold of a tile, past the lists of them all.
+uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light_tiles_across() + tile.x) * (LIGHT_TILE_LIGHTS / 2u + 1u); }
+#endif

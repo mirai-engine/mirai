@@ -54,58 +54,10 @@ void take_copy(Cull_Item item, uint k) {
     }
     uint at = count_place(CULL_COPIES);
     if (at >= params.capacity) return;
-    Level l = levels[c.first_level + uint(level)];
-    uint block = instances[p.row].material_values, flags = instances[p.row].meta.w;
-    float3 tint = block != 0u ? material_values_color(block, INSTANCE_TINT_WORD) : float3(1.0);
-    float wet = instances[p.row].wet;
-    if (batched) {
-        uint colors = asuint(instances[p.row].world_inv[2].x);
-        if (colors != 0u) {
-            uint color = value_word(colors - 1u + k);
-            tint *= float3(float(color & 255u), float((color >> 8u) & 255u), float((color >> 16u) & 255u)) / 255.0;
-            wet = float(color >> 24u) / 255.0;
-        }
-    }
-    uint program = materials[item.material].shared.program_id, layers = materials[item.material].shared.layers;
-    Copy copy;
-    if (posed) copy.world = p.world;
-    else chain_world(c, p.world, copy.world);
-    copy.instance = p.index | (transform_mirrored(p.world) ? COPY_MIRRORED : 0u);
-    copy.material = item.material;
-    copy.chain = item.chain;
-    copy.shape = shape_pack(level, posed) | uint(saturate(wet) * 127.0 + 0.5) << COPY_WET_SHIFT;
-    copy.uv = c.uv;
-    copy.places = posed ? chain_posed_words(meshes[instance_mesh(instances[p.row])], c, flags).x : l.word;
-    copy.attributes = level_attributes(l);
-    copy.colors = (c.flags & CHAIN_FLAG_COLORS) != 0u ? level_colors(c, l) : INVALID;
-    copy.tint = pack_rgb9e5(tint);
-    copy.emission = block != 0u ? pack_rgb9e5(material_values_color(block, INSTANCE_EMISSION_WORD)) : 0u;
-    copy.given = material_given(block, item.material);
-    copy.uv1 = (c.flags & CHAIN_FLAG_UV1) != 0u && (program != 0u || (materials[item.material].shared.two_sided & MATERIAL_UV1) != 0u) ? level_uv1s(c, l) : INVALID;
-    copy.pad0 = 0u;
-    uint own_colors = instances[p.row].color_count;
-    // Its colors are data of a program, or multiply what its row shows.
-    if (((c.flags & CHAIN_FLAG_COLORS) != 0u || own_colors != 0u) && (program != 0u || (flags & INSTANCE_FLAG_UNIFORM_COLOR) == 0u)) copy.shape |= COPY_COLORED;
-    if ((c.flags & CHAIN_FLAG_WIDE) != 0u) copy.shape |= COPY_WIDE;
-    bool rich = posed || (c.flags & CHAIN_FLAG_SURFACE) != 0u || (layers & ~MATERIAL_LAYERS_PLAIN) != 0u || own_colors != 0u || material_given_shared(copy.given);
-    if (!batched) {
-        float4 from[3] = instances[p.row].prev_world;
-        rich = rich || any(from[0] != p.world[0]) || any(from[1] != p.world[1]) || any(from[2] != p.world[2]);
-    }
-    if (rich) copy.shape |= COPY_RICH;
+    Copy_Moved hook;
+    Copy copy = copy_make(item, c, p, k, level, hook);
 #ifdef MIRAI_HOOK_VERTEX
-    Copy_Moved hook = (Copy_Moved)0;
-    if (batched) {
-        float3 pivot = float3(p.world[0].w, p.world[1].w, p.world[2].w);
-        float4 given = instances[p.row].world_inv[0];
-        hook.now = mirai_batch_instance(pivot, given, frame.time.x);
-        hook.before = mirai_batch_instance(pivot, given, frame.time.y);
-        hook.pivot = float4(pivot, 0.0);
-        if (any(hook.now != 0.0) || any(hook.before != 0.0)) {
-            moved[at] = hook;
-            copy.shape |= COPY_SWAYED;
-        }
-    }
+    if (copy_swayed(copy)) moved[at] = hook;
 #endif
     copies[at] = copy;
     uint2 pick = uint2(at, item.draw + shape_level(copy.shape));
