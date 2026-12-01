@@ -110,11 +110,6 @@ float eye_distance(float3 world) { return frame.eye.w > 0.5 ? length(frame.eye.x
 float4 view_clip(float3 world) { return mul(frame.view_proj, float4(world - frame.camera_position.xyz, 1.0)); }
 float4 view_clip_unjittered(float3 world) { return mul(frame.view_proj_unjittered, float4(world - frame.camera_position.xyz, 1.0)); }
 float4 view_clip_previous(float3 world) { return mul(frame.prev_view_proj, float4(world - frame.prev_eye.xyz, 1.0)); }
-float2 project_uv(float3 world) {
-    float4 clip = view_clip(world);
-    float2 ndc = clip.xy / clip.w;
-    return float2(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
-}
 
 // A pixel of the G-buffer in the world: where it is, the direction the eye
 // that drew it sees it in and how far from that eye. pixel_at
@@ -312,13 +307,10 @@ uint batch_count(Instance row) {
 uint batch_first(Instance row) { return asuint(row.world[0].z); }    // the slot of its first instance
 float batch_fade(Instance row) { return row.world[1].y; }            // metres from the eye where it starts to fade out
 float batch_cull(Instance row) { return row.world[1].z; }            // metres from the eye where it is gone; 0: never
-float batch_sway(Instance row) { return row.world[1].w; }            // metres of the space of its mesh the hook sways a point in its wind at most
 float4 batch_vertex(Instance row) { return row.world_inv[0]; }       // what the vertex hook of the generation reads of it
 float3 batch_anchor(Instance row) { return row.world_inv[1].xyz; }   // what its instances in the pool and its box are relative to, relative to the origin
 float batch_reach(Instance row) { return row.world_inv[1].w; }       // metres the vertex hook moves a point of its instances at most
 uint batch_colors(Instance row) { return asuint(row.world_inv[2].x); } // 1 + the word of the color of its first instance in the pool; 0: none
-float batch_widest(Instance row) { return row.world_inv[2].w; }      // metres of the world the box of its largest instance spans from corner to corner
-float batch_swayed(Instance row) { return row.world_inv[2].y; }      // metres of the world its largest instance sways as its wind blows now (render.batch_swayed)
 // Its world_inv[2].z: of one the GPU fills, the first word of its instances, past its count; 0 otherwise.
 // Its prev_world: the basis its instances take (batch_basis_placement), zero without one.
 
@@ -387,22 +379,6 @@ struct Material_Sample {
     float f90;
     Material_Layers layers;
 };
-
-// The row of the table a material word of a mesh names in an instance: the
-// one the instance gives the slot of the word, else the material it shows in
-// place of those of its mesh, else the row of the word. An instance of a
-// batch gives what the row of its batch does.
-uint material_of(Instance inst, uint vertex_material) {
-    uint slot = vertex_material >> 24;
-#ifndef MIRAI_NO_INSTANCES
-    uint block = inst.material_values;
-    if (slot > 0u && block != 0u && slot <= value_word(block - 1u) >> INSTANCE_SLOTS_SHIFT) {
-        uint given = value_word(block - 1u + INSTANCE_VALUES_HEADER + slot - 1u);
-        if (given != 0u) return given - 1u;
-    }
-#endif
-    return inst.meta.y != INVALID ? inst.meta.y : (vertex_material & 0xffffffu);
-}
 
 Material material_row(uint row) {
     Material m = materials[row].shared;
@@ -658,8 +634,6 @@ float3 tangent_frame_normal(float3 normal, float4 tangent, float3 tangent_normal
 // Whether the transform of an instance turns the winding of its triangles around.
 bool transform_mirrored(float4 m[3]) { return dot(m[0].xyz, cross(m[1].xyz, m[2].xyz)) < 0.0; }
 bool instance_mirrored(Instance inst) { return transform_mirrored(inst.world); }
-// Whether the view turns the winding of what it draws around: the nested view of a mirror.
-bool view_mirrored() { return dot(frame.view[0].xyz, cross(frame.view[1].xyz, frame.view[2].xyz)) < 0.0; }
 // A tangent of an instance in the world: a unit direction along its surface,
 // as long as the normal it is interpolated with (MikkTSpace), and the side
 // its bitangent is on, which a reflection turns around.
@@ -819,13 +793,6 @@ void material_layers_settle(inout Material_Layers l) {
     if ((l.bits & MATERIAL_LAYER_SUBSURFACE) == 0u) return;
     l.bits &= ~MATERIAL_LAYER_DIFFUSE_TRANSMISSION;
     l.diffuse_transmission = 0.0;
-}
-// Whether a material reads the tangent of its surface: by its normal map, the
-// normal map of its coat, an anisotropic lobe or a program.
-bool material_tangents(Material m) {
-    uint layers = material_layers_allowed(m.layers);
-    return m.program_id != 0u || material_has(m.textures[MATERIAL_MAP_NORMAL]) || (layers & MATERIAL_LAYER_ANISOTROPY) != 0u
-        || ((layers & MATERIAL_LAYER_COAT) != 0u && material_has(m.textures[MATERIAL_MAP_COAT_NORMAL]));
 }
 // The layers a material holds at a point (MATERIAL_LAYER_* of its row): the
 // blocks of the row, under the values of the instance, by their maps. The coat follows the surface under the
@@ -1145,13 +1112,6 @@ Material_Sample material_sample(Material m, Mirai_Surface_Context ctx, float3 ti
 #endif
     return material_sample_finish(values, m, ctx);
 }
-// The same where the program's stage gave what the program gives (given).
-Material_Sample material_sample_given(Material m, Mirai_Surface_Context ctx, float3 tint, float3 added_emission, inout float3 normal, bool given, Mirai_Surface program) {
-    if (!given) return material_sample(m, ctx, tint, added_emission, normal);
-    Material_Sample values;
-    material_program_apply(m, program, tint, added_emission, values, normal);
-    return material_sample_finish(values, m, ctx);
-}
 
 // The roughness and metallic a far mesh gives a point (Mesh_Point.surface.x)
 // in place of those of its material, and the specular that follows them.
@@ -1207,38 +1167,6 @@ float3 material_absorption(Material m, float path) {
 
 // How far into a solid of the material its clearest color still lets
 // SOLID_CLEAR of the light through: what lies farther in does not show.
-#define SOLID_CLEAR 0.002
-// How far into a solid of the material its clearest color lets `share` of the light through.
-float material_reach(Material m, float share) {
-    float clearest = max(m.attenuation_color.r, max(m.attenuation_color.g, m.attenuation_color.b));
-    if (!(m.attenuation_distance > 0.0) || clearest >= 0.999) return FLT_MAX;
-    return m.attenuation_distance * log(share) / log(max(clearest, 1e-4));
-}
-
-float material_clear_reach(Material m) {
-    float clearest = max(m.attenuation_color.r, max(m.attenuation_color.g, m.attenuation_color.b));
-    if (!(m.attenuation_distance > 0.0) || clearest >= 0.999) return FLT_MAX;
-    return m.attenuation_distance * log(SOLID_CLEAR) / log(max(clearest, 1e-4));
-}
-
-// What a point reflects as a diffuse reflector, for the bounces behind the
-// first hit: its base with its specular lobe folded into its albedo (seen
-// face on, bounce_albedo) under its layers, as the layers take their share
-// of light from everywhere.
-float3 sample_albedo(Material_Sample m, float3 normal) {
-    float3 base = min(diffuse_reflectance(m.base_color, m.metallic) * diffuse_remaining(m.f0) + m.f0, float3(1.0));
-    if (m.layers.bits == 0u) return base;
-    Shading s = shading_surface(float3(0.0), normal, normal, m.base_color, m.metallic, m.roughness, m.f0, m.f90);
-    shading_layers(s, m.layers, m.metallic);
-    if ((s.layers & MATERIAL_LAYER_UNLIT) != 0u) return float3(0.0);
-    // A stylized point reflects its diffuse light alone, by its shade.
-    if ((s.layers & MATERIAL_LAYER_STYLIZED) != 0u) return s.diffuse * s.shade;
-    // What a thin base lets through leaves on the other side: it reflects the rest.
-    if ((s.layers & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u) base = min(s.diffuse * diffuse_remaining(m.f0) + m.f0, float3(1.0));
-    if (s.coat > 0.0) base = base * ((1.0 - s.coat) + s.below_coat * s.coat_through) + coat_reflectance(s);
-    if (s.fuzz > 0.0) base = base * (1.0 - s.fuzz) + s.fuzz_color;
-    return min(base, float3(1.0));
-}
 
 // The emission of a sample seen at cosine `mu` of its coat (OpenPBR): the
 // coat filters what the base emits where it covers it.
@@ -1251,10 +1179,6 @@ float3 sample_emission(Material_Sample m, float mu) {
 // color, but for a program, which reads it in its context.
 float3 material_vertex_tint(Material m, float3 vertex_color) {
     return m.program_id != 0u ? float3(1.0) : vertex_color;
-}
-// The same color override applies to every surface.
-float3 instance_color(Instance inst, float3 tint, Material m, float3 vertex_color) {
-    return ((inst.meta.w & INSTANCE_FLAG_UNIFORM_COLOR) != 0u ? float3(1.0) : material_vertex_tint(m, vertex_color)) * tint;
 }
 
 // What a decal writes (DECAL_WRITE_*): those of its row, or those a decal

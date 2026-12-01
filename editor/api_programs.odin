@@ -28,7 +28,7 @@ Api_Program_Result :: struct {
     program:string,
     kind:string `mirai:"label=surface; postprocess; vfx; ui or sky"`,
     file:string `mirai:"label=The program as its diagnostics name it"`,
-    compiled:bool `mirai:"label=Every stage of the check compiled: raster and rays for a Surface program (it also runs on ray hits); the stages of the engine that run the others (sky_bake for a Sky program)"`,
+    compiled:bool `mirai:"label=Every stage of the check compiled: the raster of a Surface program; the stages of the engine that run the others (sky_bake for a Sky program)"`,
     errors:int,
     warnings:int,
     parameters_size:int `mirai:"label=Bytes of its struct Parameters"`,

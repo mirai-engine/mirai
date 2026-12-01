@@ -15,7 +15,6 @@
 #define MIN_ROUGHNESS 0.045
 #define MIN_DIRECT_ROUGHNESS 0.08
 // Below this glass shows the scene behind it sharp without blurring.
-#define MIRROR_ROUGHNESS 0.06
 
 // A lobe narrower than the spread of the normal over what one value of the
 // light stands for (a pixel, or a point of the direct light) flickers as the
@@ -177,7 +176,6 @@ float3 fresnel_schlick(float3 f0, float f90, float voh) { return fresnel_schlick
 
 // F0 and the grazing reflectance of a surface in a target of 8 bits per
 // channel: the color is stored as sRGB by the target, and alpha keeps f90.
-float4 specular_pack(float3 f0, float f90) { return float4(saturate(f0), saturate(f90)); }
 float diffuse_remaining(float3 reflectance) { return 1.0 - saturate(max(reflectance.r, max(reflectance.g, reflectance.b))); }
 
 // Smith's masking of the GGX lobe: the share of its microfacets a direction
@@ -238,13 +236,6 @@ float3 default_dielectric_f0() {
     return MATERIAL_DEFAULT_SPECULAR_COLOR * (MATERIAL_DEFAULT_SPECULAR_FACTOR * ratio * ratio);
 }
 float3 specular_f0(float3 base_color, float metallic) { return lerp(default_dielectric_f0(), base_color, metallic); }
-
-// Reflectance of a surface seen as a diffuse reflector, for the bounces
-// behind the first hit: its specular lobe is folded into its albedo so the
-// energy it reflects is not lost.
-float3 bounce_albedo(float3 base_color, float metallic) {
-    return min(diffuse_reflectance(base_color, metallic) + specular_f0(base_color, metallic), float3(1.0));
-}
 
 Shading shading_make(float3 position, float3 normal, float3 view, float3 diffuse, float3 f0, float3 f90, float roughness) {
     Shading s = (Shading)0;
@@ -501,12 +492,6 @@ float transmission_scatter(float3 view, float3 light) {
     return TRANSMISSION_SCATTER_A2 / (d * d);
 }
 
-// Radiance transmitted towards s.view per unit of Lambert-normalized light
-// irradiance (without the surface cosine) from unit direction `light`.
-float3 shading_transmission(Shading s, float3 light) {
-    return s.transmit * (transmission_wrap(s.normal, light) * transmission_scatter(s.view, light));
-}
-
 // The other side of a thin surface as the lights there see it: keeps s.view
 // and marks transmission so shading_response applies wrapped diffuse and
 // forward scattering.
@@ -664,11 +649,6 @@ float3 shading_response(Shading s, float3 light, float distance = 0.0, float rad
     shading_lobes(s, light, base, coat, diffuse, specular);
     return diffuse + specular;
 }
-
-// Where the light a lobe reflects mostly comes from: the mirror direction,
-// leaning towards the normal as the lobe widens.
-float3 dominant_direction(Shading s) { return normalize(lerp(s.mirror, s.normal, s.roughness * s.roughness)); }
-float3 coat_dominant_direction(Shading s) { return normalize(lerp(s.coat_mirror, s.coat_normal, s.coat_roughness * s.coat_roughness)); }
 
 // What the ambient occlusion of a material leaves of the light around a
 // specular lobe (Lagarde and de Rousiers 2014): a smooth lobe seen face on

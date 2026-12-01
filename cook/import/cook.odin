@@ -9,7 +9,7 @@ import "mirai:std/base"
 import "mirai:std/jobs"
 
 // What writing a model costs most is built apart from writing it: the
-// levels and clusters of each mesh and the levels of each
+// levels of each mesh and the levels of each
 // texture. model_cook builds them ahead, in parallel on the job system of the
 // import, and the writer takes them; what was not built ahead, the writer
 // builds when it gets to it. Either way they are the same bytes. An import

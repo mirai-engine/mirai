@@ -38,13 +38,6 @@ Pixel pixel_at(int2 p, float2 uv, float depth) {
     px.distance = depth_distance(depth) * reach;
     return px;
 }
-// The direction the view of pixel p looks in: what a unit along it adds to the linear depth.
-float3 pixel_forward(int2 p, float depth) {
-#ifdef MIRAI_NESTED_VIEWS
-    if (depth_nested(depth)) return transform_vector(frame.nested[max(pixel_view(p), 1u) - 1u].to_world, frame.camera_forward.xyz);
-#endif
-    return frame.camera_forward.xyz;
-}
 // Where a point of the view of pixel p was for the previous camera: its clip
 // position, and its linear depth.
 float3 previous_view_point(int2 p, float depth, float3 world) {

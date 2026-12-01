@@ -36,7 +36,7 @@ Mesh_Renderer :: struct {
     mesh:base.Asset_Id,
     material:base.Asset_Id,
     shape:Shape,
-    shadows:bool, // it casts shadows; off, light goes through it and it is still seen, by the eye and by rays
+    shadows:bool, // it casts shadows; off, light goes through it and it is still seen
 }
 
 MESH_RENDERER_DEFAULT :: Mesh_Renderer{shape=.Cube,shadows=true}
@@ -91,7 +91,7 @@ Sun :: struct {
     illuminance:f32 `mirai:"min=0,unit=lx"`,
     disc:bool, // the sun is seen in the sky
     shadows:bool, // it casts shadows; off, its light goes through everything and costs no shadow work
-    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces (the GI): 1 as it gives it
+    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces: 1 as it gives it
     scattering:f32 `mirai:"min=0"`, // multiplies the part of its light a fog scatters
     height_fade:Sun_Height_Fade `mirai:"section=Height"`,
 }
@@ -128,7 +128,7 @@ Point_Light :: struct {
     radius:f32 `mirai:"min=0,unit=m"`, // of the sphere, or of the tube, that glows; it softens shadows and widens highlights
     length:f32 `mirai:"min=0,unit=m"`, // of the tube along +X, between the centers of its ends; 0: a sphere
     shadows:bool, // it casts shadows; off, its light goes through everything and costs no shadow work
-    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces (the GI): 1 as it gives it
+    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces: 1 as it gives it
     scattering:f32 `mirai:"min=0"`, // multiplies the part of its light a fog scatters
 }
 
@@ -146,7 +146,7 @@ Spot_Light :: struct {
     inner:f32 `mirai:"min=0,max=1"`, // the share of angle it shines whole within, fading out from there to the edge: 1 a hard edge, 0 a fade from its axis
     texture:base.Asset_Id `mirai:"kind=.tex"`, // an image across its cone, as a slide in a projector seen from behind it: it multiplies its color where it falls; none: its color alone
     shadows:bool, // it casts shadows; off, its light goes through everything and costs no shadow work
-    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces (the GI): 1 as it gives it
+    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces: 1 as it gives it
     scattering:f32 `mirai:"min=0"`, // multiplies the part of its light a fog scatters
 }
 
@@ -161,7 +161,7 @@ Rect_Light :: struct {
     range:f32 `mirai:"min=0,unit=m"`,
     texture:base.Asset_Id `mirai:"kind=.tex"`, // an image across its face, seen from the side it lights: it multiplies its color where each part of it shines, in place of a Light_Emission; none: its color alone
     shadows:bool, // it casts shadows; off, its light goes through everything and costs no shadow work
-    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces (the GI): 1 as it gives it
+    indirect:f32 `mirai:"min=0"`,   // multiplies the part of its light that bounces: 1 as it gives it
     scattering:f32 `mirai:"min=0"`, // multiplies the part of its light a fog scatters
 }
 
@@ -178,7 +178,7 @@ Light_Emission :: struct {
 
 // The same for every place and camera: the light of a world does not change
 // as the camera moves.
-@(component,single,replicated,description="Multiplies all the indirect light (GI) of the world, the light that bounces from every light, the sky and what glows: 1 leaves it as the lights give it. Without one, 1. The world uses one at a time: turning one on turns off the one that was on.")
+@(component,single,replicated,description="Multiplies all the indirect light of the world, the light that bounces from every light, the sky and what glows: 1 leaves it as the lights give it. Without one, 1. The world uses one at a time: turning one on turns off the one that was on.")
 Bounce_Light :: struct {
     scale:f32 `mirai:"min=0"`,
 }
@@ -215,7 +215,7 @@ Camera :: struct {
 // under the camera of the body of a player of this machine. The view of that
 // player draws them nearer its eye, as wide as this field of view shows them,
 // so walls in front of the eye do not reach them; they cast no shadow and
-// rays, mirrors and the views of other players do not see them, while the
+// mirrors and the views of other players do not see them, while the
 // body keeps its own shadow. Without such a body (in the editor, of the
 // players of other machines) they are drawn as other meshes.
 @(component,description="Draws the weapon and arms under the camera of a local player near the eye, with their own field of view, so they never go into walls.")

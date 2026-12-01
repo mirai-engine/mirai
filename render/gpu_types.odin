@@ -205,7 +205,7 @@ INSTANCE_FLAG_DECAL :: abi.INSTANCE_FLAG_DECAL
 INSTANCE_FLAG_HIDDEN :: abi.INSTANCE_FLAG_HIDDEN
 // Hidden only because it cannot be drawn yet: its transform has no inverse
 // (a zero scale, or not finite) or the geometry of its mesh still goes to the
-// GPU (geometry_uploads.odin). Nothing of it is drawn, outlined or traced
+// GPU (geometry_uploads.odin). Nothing of it is drawn or outlined
 // until a move gives it one and its mesh is there (the CPU reads it).
 INSTANCE_FLAG_COLLAPSED :: abi.INSTANCE_FLAG_COLLAPSED
 // Bits 8-12: outline level (0 none; see HIGHLIGHT_LEVELS), drawn in the

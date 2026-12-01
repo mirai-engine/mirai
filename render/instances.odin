@@ -170,7 +170,7 @@ bounds_settle :: proc(s: ^Scene_State) {
 // their indices. It touches each instance alone: no row of the material
 // table, no texture, no other instance. False, with nothing changed, when the
 // lists differ in length or name an instance that the set did not have.
-// Values that change how it is traced and drawn class every instance again.
+// Values that change how it is drawn class every instance again.
 scene_tint :: proc(r: ^Renderer, descs: []u32, tints, emissions: []Vec3, values: []Instance_Material_Values = nil) -> bool {
 	s := &r.scene
 	if len(descs) != len(tints) || len(descs) != len(emissions) || values != nil && len(descs) != len(values) {return false}
@@ -246,13 +246,6 @@ instance_own :: proc "contextless" (s: ^Scene_State, values: u32) -> (own: Insta
 	own.emission = (cast(^Vec3)&block[abi.INSTANCE_EMISSION_WORD])^
 	copy(own.slots[:], instance_slots(s, values))
 	return
-}
-
-// The light an instance adds to that of its materials.
-@(private)
-instance_emission :: proc "contextless" (s: ^Scene_State, values: u32) -> Vec3 {
-	block := instance_material_values_block(s, values)
-	return (cast(^Vec3)&block[abi.INSTANCE_EMISSION_WORD])^ if len(block) > 0 else {}
 }
 
 // The words of a row as an instance shows it, in its block: the values

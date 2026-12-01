@@ -880,8 +880,8 @@ app_pending :: proc(app:^App) -> (pending:App_Pending) {
 // game gives it, into the image of the renderer without presenting it, and
 // reads that image back (RGBA8; the caller frees it). frames are drawn so that what builds up over
 // time settles; the edges of its input are cleared first so that its UI does
-// not act twice on a press its game already took. The light probes keep the
-// world that is shown, and the next frame shown starts a new history.
+// not act twice on a press its game already took. The next frame shown starts a
+// new history.
 // The world and its UI take the whole image, not the part of the window that
 // app.scene gives the view of the editor.
 // A size, in pixels, draws the world alone through the camera of its view

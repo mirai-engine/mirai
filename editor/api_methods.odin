@@ -264,7 +264,7 @@ Api_Build_Result :: struct {
     publishing:bool `mirai:"label=Target shaders: the stages the frames do not run are still being compiled"`,
     generation:[512]u8 `mirai:"text,label=Target shaders: the folder of the generation the renderer draws with; empty: the shaders of the executable"`,
     engine:[512]u8 `mirai:"text,label=Target shaders: the engine checkout whose shaders the editor compiles"`,
-    settling:bool `mirai:"label=Target shaders: the GI probes or the exposure still gather after them, as after new shaders that changed a stage of the probes: capture with frames left automatic waits for them"`,
+    settling:bool `mirai:"label=Target shaders: the exposure still adapts after them: capture with frames left automatic waits for it"`,
     target:[8]u8 `mirai:"text,label=editor or game: of the build that runs or ran last"`,
     game:[512]u8 `mirai:"text,label=The executable of the game the last build of the game left; player.start with shipped runs it"`,
     phase:Build_Phase,

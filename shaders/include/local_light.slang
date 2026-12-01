@@ -201,18 +201,6 @@ float3 light_contribution(Light light, float3 position, float3 normal, out float
     return color * (light.color_intensity.w * cone * sphere_irradiance(cosine, distance, light.size.x) * light_window(distance, light.position_range.w));
 }
 
-// The unshadowed radiance a light sends from the point towards its viewer:
-// its irradiance by the response of the surface, whose highlights come from
-// the point of the light nearest the mirror direction of each lobe (Karis
-// 2013): of the disc of a sphere, the segment of a capsule widened by its
-// radius, or the rectangle, whose texture colors a highlight where it comes
-// from.
-float3 light_radiance(Light light, Shading s, out float3 direction, out float distance) {
-    float3 diffuse, specular;
-    light_lobes(light, s, diffuse, specular, direction, distance);
-    return diffuse + specular;
-}
-
 // light_radiance in the share of each lobe: what the diffuse responses send
 // and what the specular ones do.
 void light_lobes(Light light, Shading s, out float3 diffuse, out float3 specular, out float3 direction, out float distance) {

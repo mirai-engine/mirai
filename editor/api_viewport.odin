@@ -312,7 +312,7 @@ api_capture_debug_draw :: proc(s:^Session,w:core.World_Ref,overlays:^Api_Capture
 }
 
 // Window frames when capture leaves frames automatic (0): at least
-// API_CAPTURE_SETTLE for TAA, exposure and probe stats, then while textures
+// API_CAPTURE_SETTLE for TAA and exposure, then while textures
 // stream (up to wait) or the exposure still adapts
 // (up to host.CAPTURE_LIGHT_MAX).
 @(private)

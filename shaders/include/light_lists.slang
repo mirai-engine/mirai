@@ -45,7 +45,6 @@ uint light_groups() { return light_words[1]; }
 uint light_tiles_across() { return light_words[2]; }
 float light_atlas() { return float(light_words[3]); } // texels a side of the atlas of their maps, 0 without one
 float light_view_error() { return asfloat(light_words[4]); } // pixels the surfaces of the view may be off those of the maps
-uint light_dynamic() { return light_words[5]; }
 bool light_medium() { return light_words[7] != 0u; } // something between the eye and what it sees is lit
 // The box of all of them.
 bool lights_meet(float3 low, float3 high) { return all(high >= light_words4(8u).xyz) && all(low <= light_words4(12u).xyz); }

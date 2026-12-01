@@ -274,7 +274,7 @@ batch_desc_problem :: proc(s: ^Scene_State, desc: Batch_Desc, by: string) -> str
 	return ""
 }
 
-// Gives a batch its mesh, its materials, how it is drawn and traced, and its
+// Gives a batch its mesh, its materials, how it is drawn and its
 // instances: a new batch for handle 0, or the batch handle names, which
 // keeps it. world: the key of the world it belongs to, as scene_world names
 // it; a frame draws the batches of the world shown. colors: none, or what

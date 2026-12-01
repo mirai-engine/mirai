@@ -61,7 +61,7 @@ Gpu_Backend :: rhi.Backend
 Light_Desc :: gpu.Light_Desc
 LIGHT_POINT :: gpu.GPU_LIGHT_POINT
 LIGHT_RECT :: gpu.GPU_LIGHT_RECT
-light_shares :: gpu.light_shares // the w of the axis of a light: what of its light the probes gather and media scatter
+light_shares :: gpu.light_shares // the w of the axis of a light: what of its light comes back from what it lights and media scatter
 light_image :: gpu.light_image   // the w of the size of a light: the texture it projects, or the material whose emission a rectangle shows
 light_spot_bits :: gpu.light_spot_bits // the z of the size of a spot: the right of the texture it projects and the share of its angle it shines whole within
 
@@ -77,7 +77,6 @@ Render_Size :: gpu.Render_Size
 Render_Jitter :: gpu.Render_Jitter
 RENDER_MIPS_ALL :: gpu.RENDER_MIPS_ALL
 CUSTOM_PASS_SLOTS :: gpu.CUSTOM_PASS_SLOTS
-Pass_Camera :: gpu.Camera // what Pass.camera holds: the camera of the view a pass is for
 Standard_Pipeline :: gpu.Standard_Pipeline
 Format :: rhi.Format
 
@@ -387,8 +386,8 @@ instance_placed :: proc(renderer:^Renderer,index:int) -> (mesh:Mesh_Handle,trans
 // How wet an instance of the renderer is, by its index (instance_object): 0 dry to 1
 // soaked. Every material darkens and smooths by it what is not metal, glass
 // or unlit, and a program reads it in Mirai_Surface_Context.wet. It stays
-// while the instance keeps its identity and changes neither its light nor
-// its rays; one plugin gives it (water). False for an index the renderer does
+// while the instance keeps its identity and keeps the light of
+// the instance; one plugin gives it (water). False for an index the renderer does
 // not have or a value that is not finite.
 instance_wet_set :: proc(renderer:^Renderer,index:int,wet:f32) -> bool {
     return renderer!=nil && index>=0 && gpu.scene_set_instance_wet(renderer,u32(index),wet)
@@ -495,8 +494,8 @@ BATCH_COLOR_PLAIN :: gpu.BATCH_COLOR_PLAIN
 // the batches of the world shown.
 world_key :: proc "contextless" (id:core.World_Id) -> u64 {return u64(id.generation)<<32|u64(id.index)}
 
-// Gives a batch of the world `world` its mesh, materials, how it is drawn and
-// traced, its instances (Batch_Instance, 24 bytes each) and, or none, what
+// Gives a batch of the world `world` its mesh, materials, how it is drawn,
+// its instances (Batch_Instance, 24 bytes each) and, or none, what
 // each of them shows of its own (batch_color, a word each): a new one for
 // handle 0, or the one handle names, which keeps it. A load transaction; the
 // error says what is wrong and how to fix it, and changes nothing. A batch

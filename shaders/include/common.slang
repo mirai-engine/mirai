@@ -497,9 +497,6 @@ float2 light_shares(Light light) {
     uint bits = asuint(light.axis.w);
     return float2(half_value(bits & 0xffffu), half_value(bits >> 16u));
 }
-float light_shares_bits(float indirect, float scattering) {
-    return asfloat(half_bits(max(indirect, 0.0)) | (half_bits(max(scattering, 0.0)) << 16u));
-}
 // Luma and two chroma axes, where a box around colors keeps their hue.
 float3 to_ycocg(float3 c) { return float3(dot(c, float3(0.25, 0.5, 0.25)), dot(c, float3(0.5, 0.0, -0.5)), dot(c, float3(-0.25, 0.5, -0.25))); }
 float3 from_ycocg(float3 c) { return float3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
@@ -517,20 +514,6 @@ float random01(inout uint seed) {
     seed = hash_u32(seed);
     return float(seed >> 8) * (1.0 / 16777216.0);
 }
-uint seed_for(uint2 pixel, uint frame, uint salt) {
-    return hash_u32(pixel.x * 1973u + pixel.y * 9277u + frame * 26699u + salt * 104729u);
-}
-
-// A point of the unit square for each frame that, over the frames, fills the
-// square evenly: what a filter accumulates over time comes out far steadier
-// than with independent random numbers. Every place starts the sequence at a
-// point of its own. Neither step is close to a multiple of 1/4, so a pixel
-// that takes its turn one frame in four still gets an even share.
-float2 sequence_point(uint2 place, uint salt, uint frame) {
-    uint start = hash_u32(place.x * 1973u + place.y * 9277u + salt * 104729u);
-    float2 offset = float2(float(start >> 8), float(hash_u32(start) >> 8)) * (1.0 / 16777216.0);
-    return frac(offset + float(frame & 4095u) * float2(0.6180339887, 0.4142135624));
-}
 
 void make_basis(float3 n, out float3 t, out float3 b) {
     // Duff et al. branchless orthonormal basis.
@@ -539,24 +522,6 @@ void make_basis(float3 n, out float3 t, out float3 b) {
     float c = n.x * n.y * a;
     t = float3(1.0 + s * n.x * n.x * a, s * c, -s * n.x);
     b = float3(c, s + n.y * n.y * a, -n.y);
-}
-
-// Cosine-weighted hemisphere sample; the pdf cos/pi cancels a Lambert BRDF.
-float3 sample_cosine(float3 n, float2 u) {
-    float r = sqrt(u.x);
-    float phi = 2.0 * PI * u.y;
-    float3 t, b;
-    make_basis(n, t, b);
-    return normalize(t * (r * cos(phi)) + b * (r * sin(phi)) + n * sqrt(max(1.0 - u.x, 0.0)));
-}
-
-// Uniformly distributed directions on the sphere (spherical Fibonacci).
-float3 spherical_fibonacci(float index, float count) {
-    const float golden = 1.6180339887;
-    float phi = 2.0 * PI * frac(index * (golden - 1.0));
-    float cos_theta = 1.0 - (2.0 * index + 1.0) / count;
-    float sin_theta = sqrt(clamp(1.0 - cos_theta * cos_theta, 0.0, 1.0));
-    return float3(cos(phi) * sin_theta, sin(phi) * sin_theta, cos_theta);
 }
 
 #endif

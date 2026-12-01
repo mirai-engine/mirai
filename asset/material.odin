@@ -178,7 +178,7 @@ Material_Subsurface :: struct {
 // A painted look in place of the lobes of OpenPBR: the base reflects diffuse
 // light alone, each light reaches it across a terminator softness wide in the
 // cosine (1: Lambert's; toward 0 a hard edge, the side that faces the light
-// lit whole), and it takes the light around it (the probes, the sky) by
+// lit whole), and it takes the light around it by
 // shade: the color and depth of its shadows. The shadows of the lights stay
 // as they fall. No other layer goes with it.
 Material_Stylized :: struct {

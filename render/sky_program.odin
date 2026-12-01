@@ -9,7 +9,7 @@ import "mirai:rhi"
 // renderer draws the image it gives, laid out as an image of the sky is
 // (sky_image of scene.slang) with its whole mip chain, by the stage of the
 // program (sky_bake.comp), and the frame reads it where it reads
-// Environment.sky_texture: the camera, what reflects the sky, the probes,
+// Environment.sky_texture: the camera, what reflects the sky, the light of it,
 // exposure, media and glass take it as they take an image, times the
 // luminance of the sky. The program colors directions of the sky, which turns
 // with its entity, so turning it draws nothing again; another program, other

@@ -41,13 +41,6 @@ void chain_world(Chain c, float4 world[3], out float4 unit[3]) {
     for (uint row = 0u; row < 3u; row++) unit[row] = float4(world[row].xyz * c.span, dot(world[row].xyz, c.corner) + world[row].w);
 }
 
-// A normal through a transform: by its cofactors, which are the inverse
-// transpose times its determinant.
-float3 cofactor_normal(float4 m[3], float3 n, bool mirrored) {
-    float3 r = cross(m[1].xyz, m[2].xyz) * n.x + cross(m[2].xyz, m[0].xyz) * n.y + cross(m[0].xyz, m[1].xyz) * n.z;
-    return normalize(mirrored ? -r : r);
-}
-
 // What the vertex hook moves a copy by, now and in the frame before (cull_copies.comp).
 // pivot: the place of its instance.
 struct Copy_Moved { float4 now; float4 before; float4 pivot; };

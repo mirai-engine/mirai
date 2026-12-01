@@ -221,9 +221,6 @@ Gbuffer_Extra gbuffer_extra_unpack(uint4 v, float3 base_color, float metallic) {
     return e;
 }
 [[vk::binding(SLOT_EXTRA, 0)]] Texture2D<uint4> gbuffer_extra_target : register(MIRAI_REGISTER(t, SLOT_EXTRA), space0);
-// Whether the emission of a pixel is relative to the exposure: it lights
-// nothing and is not metered.
-bool gbuffer_relative(int2 p) { return (gbuffer_extra_target.Load(int3(p, 0)).x & GBUFFER_EMISSION_RELATIVE) != 0u; }
 
 #ifdef GBUFFER_NORMAL
 [[vk::binding(GBUFFER_NORMAL, 0)]] Texture2D<float4> gbuffer_normal_target : register(MIRAI_REGISTER(t, GBUFFER_NORMAL), space0);
@@ -234,10 +231,6 @@ float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_targ
 float gbuffer_roughness(int2 p) { return gbuffer_surface_target.Load(int3(p, 0)).x; }
 // The normal of the triangle of a pixel.
 float3 gbuffer_face(int2 p) { return gbuffer_face_unpack(gbuffer_surface_target.Load(int3(p, 0)).zw); }
-#endif
-#if defined(GBUFFER_NORMAL) && defined(GBUFFER_SURFACE)
-// The shading normal in xyz and its roughness in w.
-float4 gbuffer_normal_roughness(int2 p) { return float4(gbuffer_normal(p), gbuffer_roughness(p)); }
 #endif
 #ifdef GBUFFER_ALBEDO
 [[vk::binding(GBUFFER_ALBEDO, 0)]] Texture2D<float4> gbuffer_albedo_target : register(MIRAI_REGISTER(t, GBUFFER_ALBEDO), space0);

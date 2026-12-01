@@ -89,7 +89,7 @@ light_gives :: proc "contextless" (l: Light_Desc) -> bool {
 	return l.intensity > 0 && luminance_of(l.color) > 0 && l.range > 0
 }
 
-// The shares of the light of a light the probes gather and media scatter, as
+// The shares of the light of a light that comes back from what it lights and that media scatter, as
 // the GPU keeps them in the w of the axis of its Gpu_Light: two halves, the
 // first in the low bits (light_shares of common.slang).
 light_shares :: proc "contextless" (indirect, scattering: f32) -> f32 {
@@ -101,7 +101,7 @@ light_shares :: proc "contextless" (indirect, scattering: f32) -> f32 {
 @(private)
 light_share :: proc "contextless" (share: f32) -> f32 {return clamp(share, 0, 65504) if share == share else 0}
 
-// The shares a light keeps: what the probes gather (x) and media scatter (y).
+// The shares a light keeps: what comes back (x) and media scatter (y).
 light_shares_of :: proc "contextless" (l: Gpu_Light) -> Vec2 {
 	bits := transmute(u32)l.axis.w
 	return {f32(transmute(f16)u16(bits & 0xffff)), f32(transmute(f16)u16(bits >> 16))}

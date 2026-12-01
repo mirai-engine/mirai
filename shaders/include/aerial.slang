@@ -34,11 +34,4 @@ Air_Between air_between(float2 uv, float distance) {
     return a;
 }
 
-// What lies `distance` metres along the ray of uv seen through the air: its
-// light times what crosses, plus what the air sends.
-float3 aerial_perspective(float3 color, float2 uv, float distance) {
-    Air_Between a = air_between(uv, distance);
-    return color * a.kept + a.sent;
-}
-
 #endif
