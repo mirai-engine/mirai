@@ -49,7 +49,7 @@ preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_pose
     joints:=[1]asset.Rig_Joint{{node=1,inverse_bind=inverse}}
     info:=asset.Mesh_Info{skeleton={1,1}}
     view:=asset.Mesh_View{info=&info,joints=joints[:]}
-    if !testing.expect(t,asset.mesh_build({vertices=points[:],skin=influences[:]},indices[:],nil,&view.geometry,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=points[:],skin=influences[:]},indices[:],false,&view.geometry,context.temp_allocator)) {return}
     skin:=Subject_Skin{rig=root,part=1,rig_part=0}
     if !testing.expect(t,skin_geometry_load(&skin.geometry,view)) {return}
     skin.parents=make([]i32,2);skin.names=make([]u64,2);skin.rest=make([]mm.Transform,2)

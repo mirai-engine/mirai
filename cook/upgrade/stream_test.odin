@@ -10,19 +10,6 @@ import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/compressor/data"
 
-// A page of a mesh of version 14, as mesh_14_blocks reads it.
-@(private="file")
-Page_14 :: struct {
-    first_cluster,cluster_count:u32,
-    first_vertex,vertex_count:u32,
-    first_triangle,triangle_words:u32,
-    level:u32,
-    words:u32,
-    data_offset:u32,
-    data_bytes:u32,
-    coded_bytes:u32,
-}
-
 // src as the engine before STREAM_VERSION 1 wrote a stream: pieces of 4 MiB
 // and the stored size of each.
 @(private="file")
@@ -102,29 +89,10 @@ Fixture :: struct {
 @(private="file")
 fixtures :: proc() -> []Fixture {
     @(static,rodata) table:=[?]Fixture{
-        {"mesh",#load("streams_0/mesh.bin"),asset.KIND_MESH,0x599949b52ef6a10f},
         {"fracture",#load("streams_0/fracture.bin"),KIND_FRACTURE,0x967ae262c5f5ec1c},
         {"scene",#load("streams_0/scene.bin"),asset.KIND_SCENE,0xcb58979dc6d698d9},
     }
     return table[:]
-}
-
-// The columns of the pages of a mesh held in file and of their blocks, which the file stores as they are.
-@(private="file")
-mesh_pages :: proc(t:^testing.T,file:[]u8) -> (pages:[]Page_14,blocks:[]u8,ok:bool) {
-    a:asset.Asset
-    if !testing.expect_value(t,asset.asset_open(&a,file,context.temp_allocator),asset.Error.None) {return}
-    defer asset.asset_close(&a)
-    stored :: proc(a:^asset.Asset,file:[]u8,name:string) -> []u8 {
-        table,found:=asset.asset_table(a,name)
-        if !found || len(table.columns)!=1 {return nil}
-        entry:=asset.blob_chunk(&a.blob,table.columns[0].chunk)
-        return file[entry.offset:][:entry.size] if entry.compression==.None else nil
-    }
-    rows:=stored(&a,file,"pages")
-    blocks=stored(&a,file,"page_data")
-    if !testing.expect(t,len(rows)>0 && len(rows)%size_of(Page_14)==0 && blocks!=nil,"the pages of the mesh are not stored as they are") {return}
-    return mem.slice_data_cast([]Page_14,rows),blocks,true
 }
 
 // The step of the streams leaves the version the build reads: raising
@@ -136,8 +104,7 @@ the_step_of_the_streams_leaves_the_version_the_build_reads :: proc(t:^testing.T)
 
 // A file an engine wrote with streams of version 0 is, with only its streams
 // upgraded, the file that engine read: written again without compression it
-// hashes as that engine wrote it so. The pages of a mesh are streams the
-// build reads, of the same bytes.
+// hashes as that engine wrote it so.
 @(test)
 a_file_of_streams_of_version_0_holds_what_the_engine_that_wrote_it_read :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
@@ -162,17 +129,6 @@ a_file_of_streams_of_version_0_holds_what_the_engine_that_wrote_it_read :: proc(
 
         canonical,canonical_error:=asset.document_written_as(out,.None);defer delete(canonical)
         if !testing.expectf(t,canonical_error==.None,"%s: %v",fixture.name,canonical_error) {continue}
-        if fixture.kind==asset.KIND_MESH {
-            // That engine stored the block of a page as a stream of version 0 of the same bytes.
-            pages,blocks,read:=mesh_pages(t,canonical)
-            if !read {continue}
-            for page in pages {
-                if page.data_bytes>0 {
-                    testing.expect_value(t,blocks[page.data_offset],u8(asset.STREAM_VERSION))
-                    blocks[page.data_offset]=0
-                }
-            }
-        }
         testing.expectf(t,asset.blob_hash(canonical)==fixture.canonical,"%s: it holds something else than the engine that wrote it read",fixture.name)
 
         // Through the steps of its kind it is a file of the version the build reads.
@@ -242,7 +198,7 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
     }
     // An import wrote the first and the scene, and nobody changed them since: what it recorded
     // of each is what the engine that wrote it hashed.
-    scene:=fixtures()[2]
+    scene:=fixtures()[1]
     scene_header,_:=asset.header_read(scene.file)
     list:asset.Packages
     list.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
@@ -260,7 +216,7 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
     for line in ([?]string{
         "records: 1 written again with streams of version 1","texture: 1 written again with streams of version 1",
         "ui: 1 written again with streams of version 1","THNG: 1 written again with streams of version 1",
-        "mesh: 1 written again with streams of version 1","FRAC: 1 written again with streams of version 1",
+        "FRAC: 1 written again with streams of version 1",
         fmt.tprintf("scene: 1 upgraded to version %d",asset.SCENE_VERSION),
     }) {
         found:=false
@@ -273,7 +229,7 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
         }
         testing.expectf(t,found,"%q is not said in:\n%s",line,text)
     }
-    testing.expect_value(t,len(report.upgraded),7)
+    testing.expect_value(t,len(report.upgraded),6)
     for k,i in cases {
         path:=fmt.tprintf("%s/%s",folder,k.name)
         doc:asset.Document
@@ -300,68 +256,6 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
 
     again:=registry(&r,steps());defer report_destroy(&again)
     testing.expect(t,len(again.upgraded)==0 && len(again.failures)==0,"a second pass wrote a file")
-}
-
-// The blocks of the pages of a mesh, whose streams of version 0 held up to
-// four pieces of the build in one: each decodes to the bytes it held, its
-// words or their coding, compressed or stored.
-@(test)
-the_pages_of_a_mesh_of_streams_of_version_0_decode_to_the_same_bytes :: proc(t:^testing.T) {
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    Block :: struct {raw:[]u8,coded,stored:bool}
-    blocks:=[?]Block{
-        {compressible(200<<10,3,context.temp_allocator),false,false},
-        {compressible(1000,5,context.temp_allocator),true,false},
-        {nil,false,false},
-        {compressible(70<<10,7,context.temp_allocator),true,true},
-        {compressible(64<<10,9,context.temp_allocator),false,false},
-    }
-    pages:[len(blocks)]Page_14
-    page_data:=make([dynamic]u8,context.temp_allocator)
-    for block,i in blocks {
-        pages[i].level=u32(i)
-        if block.raw==nil {continue}
-        packed:=stream_0_pack(block.raw,block.stored,context.temp_allocator)
-        pages[i]={level=u32(i),words=u32(len(block.raw)/4),data_offset=u32(len(page_data)),data_bytes=u32(len(packed)),coded_bytes=block.coded?u32(len(block.raw)):0}
-        if block.coded {pages[i].words=7}
-        append(&page_data,..packed)
-    }
-    doc:asset.Document;asset.document_init(&doc,asset.KIND_MESH,{0x3e5,1});defer asset.document_destroy(&doc)
-    doc.kind_version=14
-    asset.document_put(&doc,&types,"pages",pages[:])
-    asset.document_put(&doc,&types,"page_data",page_data[:])
-    slots:[4096]u8
-    asset.document_put(&doc,&types,"slots",slots[:])
-    current,_:=asset.document_bytes(&doc);defer delete(current)
-    old:=file_0(t,current);defer delete(old)
-
-    c:=Context{types=&types}
-    out,changed,error:=bytes(old,&c,nil);defer delete(out)
-    if !testing.expect(t,changed && error==.None,fmt.tprintf("%v",error)) {return}
-    read:asset.Document
-    if !testing.expect_value(t,asset.document_read(&read,out),asset.Error.None) {return}
-    defer asset.document_destroy(&read)
-    pages_table,_:=asset.document_table(&read,"pages")
-    data_table,_:=asset.document_table(&read,"page_data")
-    after:=mem.slice_data_cast([]Page_14,read.tables[pages_table].columns[0].data)
-    data_after:=read.tables[data_table].columns[0].data
-    if !testing.expect_value(t,len(after),len(blocks)) {return}
-    decoder:asset.Stream_Decoder
-    asset.stream_decoder_init(&decoder,context.temp_allocator)
-    defer asset.stream_decoder_destroy(&decoder)
-    for block,i in blocks {
-        page:=after[i]
-        testing.expect(t,page.level==u32(i) && page.words==pages[i].words && page.coded_bytes==pages[i].coded_bytes)
-        if block.raw==nil {
-            testing.expect_value(t,page.data_bytes,u32(0))
-            continue
-        }
-        if !testing.expect(t,u64(page.data_offset)+u64(page.data_bytes)<=u64(len(data_after)),"a page points outside its blocks") {continue}
-        stream:=data_after[page.data_offset:][:page.data_bytes]
-        raw:=make([]u8,len(block.raw),context.temp_allocator)
-        testing.expectf(t,asset.unpack(&decoder,stream,raw)==.None && string(raw)==string(block.raw),"block %d decodes to something else",i)
-        testing.expectf(t,(u32(intrinsics.unaligned_load((^u32le)(raw_data(stream[1:]))))==u32(asset.STORED))==block.stored,"block %d is compressed otherwise",i)
-    }
 }
 
 // Whatever a file of streams of version 0 holds, the step gives an error or

@@ -27,7 +27,7 @@ streamed_sheet :: proc(side: int) -> (g: asset.Mesh_Geometry, ok: bool) {
 			append(&indices, a, a + row, a + 1, a + 1, a + row, a + row + 1)
 		}
 	}
-	if !asset.mesh_build_dag({vertices = vertices[:], flags = {.Has_Colors, .Has_Uv1}}, indices[:], &g, context.temp_allocator) {return}
+	if !asset.mesh_chains_make({vertices = vertices[:], flags = {.Has_Colors, .Has_Uv1}}, indices[:],true, &g, context.temp_allocator) {return}
 	if !asset.mesh_pages_pack(&g, context.temp_allocator) {return}
 	return g, g.root_page > 0
 }

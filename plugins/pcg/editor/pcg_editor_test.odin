@@ -183,7 +183,7 @@ mesh_write :: proc(t:^testing.T,f:^Fixture,id:base.Asset_Id) {
     for z in 0..=1 {for x in 0..=1 {append(&vertices,asset.Vertex{position={f32(x)*4,0,f32(z)*4},normal=mm.normal_pack({0,1,0}),color=0xffffffff,tangent=mm.tangent_pack({1,0,0},1)})}}
     append(&indices,0,2,1,1,2,3)
     g:asset.Mesh_Geometry
-    testing.expect(t,asset.mesh_build_dag({vertices=vertices[:]},indices[:],&g,context.temp_allocator))
+    testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator))
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rock.mesh",f.root),&f.assets.types,{id=id,geometry=g}),asset.Error.None)
     testing.expect(t,host.assets_scan(&f.assets))
 }

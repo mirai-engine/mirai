@@ -584,7 +584,7 @@ strip_save :: proc(path:string,types:^asset.Types,id:base.Asset_Id,width:f32) ->
     vertices:=[4]asset.Vertex{{position={-width,0,0},normal=n},{position={width,0,0},normal=n},{position={width,0,-1},normal=n},{position={-width,0,-1},normal=n}}
     indices:=[6]u32{0,2,1,0,3,2}
     g:asset.Mesh_Geometry
-    if !asset.mesh_build({vertices=vertices[:]},indices[:],nil,&g,context.temp_allocator) {return false}
+    if !asset.mesh_chains_make({vertices=vertices[:]},indices[:],false,&g,context.temp_allocator) {return false}
     return asset.mesh_save(path,types,{id=id,geometry=g})==.None
 }
 

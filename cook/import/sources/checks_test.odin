@@ -19,7 +19,7 @@ every_imported_mesh_passes_the_checks_of_the_asset :: proc(t:^testing.T) {
         for &mesh in model.meshes {
             source:=asset.Mesh_Source{vertices=mesh.vertices,skin=mesh.skin,morphs=mesh.morphs,morph_deltas=mesh.morph_deltas,flags=mesh.flags}
             geometry:asset.Mesh_Geometry
-            if !testing.expectf(t,asset.mesh_build(source,mesh.indices,nil,&geometry,context.temp_allocator),"%s: mesh %s makes clusters",path,mesh.name) {continue}
+            if !testing.expectf(t,asset.mesh_chains_make(source,mesh.indices,false,&geometry,context.temp_allocator),"%s: mesh %s makes clusters",path,mesh.name) {continue}
             slots:=make([]asset.Material_Slot,len(mesh.slots),context.temp_allocator)
             for slot,i in mesh.slots {slots[i].id=slot.id;asset.text_set(slots[i].label[:],slot.label)}
             desc:=asset.Mesh_Desc{id={1,1},geometry=geometry,slots=slots,joints=mesh.joints}

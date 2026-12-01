@@ -125,6 +125,6 @@ morph_api_test_count :: proc(weights:anim.Morph_Weights) -> (count:int) {for nam
 @(private)
 source_mesh_save :: proc(path:string,types:^asset.Types,desc:asset.Mesh_Desc,source:asset.Mesh_Source,indices:[]u32) -> asset.Error {
     desc:=desc
-    if !asset.mesh_build(source,indices,nil,&desc.geometry,context.temp_allocator) {return .Invalid}
+    if !asset.mesh_chains_make(source,indices,false,&desc.geometry,context.temp_allocator) {return .Invalid}
     return asset.mesh_save(path,types,desc)
 }

@@ -5,7 +5,7 @@ import "core:mem"
 import "core:testing"
 
 @(private="file")
-Memory_Call :: enum {Slice,Slice_Whole,Fracture,Hull,Hull_Flat,Decompose,Tangents,Triangulate,Delaunay,Convex_Partition,Cluster_Dag,Cluster_Levels,Surface_Edit,Surface_Refine,Primitives,Shapes,Paint_Flatten,Weld,Hull_Mesh}
+Memory_Call :: enum {Slice,Slice_Whole,Fracture,Hull,Hull_Flat,Decompose,Tangents,Triangulate,Delaunay,Convex_Partition,Surface_Edit,Surface_Refine,Primitives,Shapes,Paint_Flatten,Weld,Hull_Mesh}
 
 // The most requests a call of the test makes of its allocator.
 @(private="file")
@@ -53,7 +53,6 @@ Memory_Rig :: struct {
     tangents:[dynamic]Vec4,
     triangles:[dynamic]u32,
     second:[dynamic]u32, // the half-edges of the Delaunay triangles, the sizes of the convex pieces
-    dag:Cluster_Dag,
     work:Mesh_Surface_Workspace,
 }
 
@@ -77,7 +76,6 @@ memory_rig_destroy :: proc(r:^Memory_Rig) {
     hull_destroy(&r.hull)
     decomposition_destroy(&r.parts)
     delete(r.tangents);delete(r.triangles);delete(r.second)
-    cluster_dag_destroy(&r.dag)
     mesh_surface_workspace_destroy(&r.work)
 }
 
@@ -115,12 +113,6 @@ memory_call :: proc(t:^testing.T,r:^Memory_Rig,s:^Memory_Source,call:Memory_Call
     case .Convex_Partition:
         clear(&r.triangles);clear(&r.second)
         refused=polygon_convex_partition(s.outline[:],{4,4},&r.triangles,&r.second)==0
-    case .Cluster_Dag:
-        error:=cluster_dag_build(&r.dag,{positions=ball.positions,indices=ball.indices},r.allocator)
-        refused,other=error==.Out_Of_Memory,error==.Invalid_Mesh || error==.Invalid_Attributes
-    case .Cluster_Levels:
-        error:=cluster_levels_build(&r.dag,ball.positions,ball.indices,{{0,u32(len(ball.indices)),0}},{{0,1,0}},r.allocator)
-        refused,other=error==.Out_Of_Memory,error==.Invalid_Mesh || error==.Invalid_Attributes
     case .Surface_Edit:
         _,error:=mesh_surface_edit(&r.work,cube,{kind=.Smooth,radius=2,amount=0.5},&r.buffers[0])
         refused,other=error==.Out_Of_Memory,error!=.None && error!=.Out_Of_Memory
@@ -205,7 +197,6 @@ memory_rig_empty :: proc(r:^Memory_Rig,call:Memory_Call) -> bool {
     case .Tangents:                     return buffer_empty(&r.buffers[0]) && len(r.tangents)==0
     case .Triangulate:                  return len(r.triangles)==0
     case .Delaunay,.Convex_Partition:   return len(r.triangles)+len(r.second)==0
-    case .Cluster_Dag,.Cluster_Levels:  return len(r.dag.clusters)+len(r.dag.vertices)+len(r.dag.triangles)+r.dag.groups+r.dag.levels==0
     case .Surface_Edit,.Surface_Refine: return buffer_empty(&r.buffers[0])
     case .Primitives,.Shapes,.Paint_Flatten,.Weld,.Hull_Mesh: return buffer_empty(&r.buffers[0])
     }
@@ -234,9 +225,6 @@ memory_rig_equal :: proc(a,b:^Memory_Rig,call:Memory_Call) -> bool {
         return bytes_equal(a.triangles[:],b.triangles[:])
     case .Delaunay,.Convex_Partition:
         return bytes_equal(a.triangles[:],b.triangles[:]) && bytes_equal(a.second[:],b.second[:])
-    case .Cluster_Dag,.Cluster_Levels:
-        return bytes_equal(a.dag.clusters[:],b.dag.clusters[:]) && bytes_equal(a.dag.vertices[:],b.dag.vertices[:]) && bytes_equal(a.dag.triangles[:],b.dag.triangles[:]) &&
-            a.dag.groups==b.dag.groups && a.dag.levels==b.dag.levels
     case .Surface_Edit,.Surface_Refine,.Primitives,.Shapes,.Paint_Flatten,.Weld,.Hull_Mesh:
         return buffers_equal(&a.buffers[0],&b.buffers[0])
     }

@@ -76,13 +76,7 @@ are kept here and, where the license asks for it, in the header of the file.
   `std/geom/delaunay.odin`. Game.
 - **meshoptimizer 1.3** (MIT; © 2016-2026 Arseny Kapoulkine),
   <https://github.com/zeux/meshoptimizer>.
-  `std/geom/simplify.odin`, `cluster.odin` (with the triangle order of
-  `meshopt_optimizeMeshletLevel`), `partition.odin` and `cluster_dag.odin` (the builder of
-  `demo/clusterlod.h` with the retry of its stuck groups and its limit of the error by edge
-  length), and its rules for groups (error the
-  largest of the children's and its own, sphere around theirs, a stuck group a root) in the groups
-  of islands of `cluster_islands.odin`. Game. That retry where whole levels
-  stop in `cook/import/levels.odin`, the vertex codec and the quaternion and exponential filters of
+  `std/geom/simplify.odin`. Game. The vertex codec and the quaternion and exponential filters of
   `cook/import/gltf/meshopt.odin`. Editor.
 - **Lore** (MIT; © 2026 Epic Games, Inc.), <https://github.com/EpicGames/lore>.
   The streaming windows of the chunker of `store/chunk.odin`, and the reservation of a range of a

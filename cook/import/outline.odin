@@ -22,11 +22,10 @@ import mm "mirai:std/math"
 // outlines of eight corners down to four (the convex hull, then the edge
 // whose neighbours meet adding the least area removed down to
 // OUTLINE_HULL_EDGES, then the k of those edges whose lines close the least
-// area, tried all). The ladder keeps
-// those of at most OUTLINE_TRIANGLES that draw fewer triangles, or as many
-// and less area, than every one of less error: what a level whose error
-// allows it takes. A finer outline would draw more triangles than its leaf
-// shows wherever it is near: level 0 takes the first, with its error.
+// area, tried all). A leaf is drawn as the one of at most OUTLINE_TRIANGLES
+// of the least error (then the fewest triangles, then the least area): a
+// finer outline would draw more triangles than its leaf shows wherever it is
+// near, and the levels of its mesh make the coarser ones.
 //
 // A mask wider than OUTLINE_MASK_SIDE is cut on cells of several texels: a
 // cell is kept where any of its texels is, so nothing kept is lost, and the
@@ -46,12 +45,12 @@ import mm "mirai:std/math"
 OUTLINE_FINEST :: f32(1)         // texels: the finest tolerance; finer, an outline follows steps of the texels that filtering does not show
 OUTLINE_COARSEST :: f32(0.25)    // of the side of a card: the coarsest tolerance
 OUTLINE_STEPS :: 22              // tolerances at most, each √2 coarser than the one before
-OUTLINE_RUNGS :: OUTLINE_STEPS+5 // with the convex outlines of eight corners down to four
+OUTLINE_CANDIDATES :: OUTLINE_STEPS+5 // with the convex outlines of eight corners down to four
 OUTLINE_COVERAGE :: f64(0.75)    // of what an outline draws, the share the mask keeps that the rule of a leaf asks for
-OUTLINE_TRIANGLES :: 16          // the most triangles a leaf needs to reach OUTLINE_COVERAGE, and an outline of the ladder draws
+OUTLINE_TRIANGLES :: 16          // the most triangles a leaf needs to reach OUTLINE_COVERAGE, and an outline of a leaf draws
 OUTLINE_HULL_SLACK :: f64(0.05)
 OUTLINE_HULL_EDGES :: 24         // of the convex hull, kept to choose the convex outlines from
-// Cells a side of the mask an outline is cut on: one of the ladder has at most
+// Cells a side of the mask an outline is cut on: one of a leaf has at most
 // OUTLINE_TRIANGLES+2 corners, and a cell under a fourteenth of their spacing
 // along a side is finer than its edges follow.
 OUTLINE_MASK_SIDE :: 256
@@ -81,14 +80,12 @@ Outline :: struct {
     area:f64,      // texels²
 }
 
-// The outlines of a mask, finest first: each with more error and fewer
-// triangles (or as many and less area) than the one before, the last
-// repeated to fill them.
-Outline_Ladder :: struct {
-    rungs:[OUTLINE_RUNGS]Outline,
-    hull:Outline, // the convex outline a mask that keeps a cluster is drawn on
-    opaque:int,   // texels the mask keeps; of cells, those of the cells it keeps
-    leaf:bool,    // drawn as its outlines; else masked on hull
+// The outlines a mask is drawn on.
+Mask_Outlines :: struct {
+    finest:Outline, // the outline of a leaf
+    hull:Outline,   // the convex outline a mask that keeps a cluster is drawn on
+    opaque:int,     // texels the mask keeps; of cells, those of the cells it keeps
+    leaf:bool,      // drawn as its outline; else masked on hull
 }
 
 // The mask of a rectangle of width by height texels, those `kept` keeps, on
@@ -110,10 +107,10 @@ outline_mask_reduce :: proc(width,height:int,data:$T,kept:proc(data:T,x,y:int) -
     return mask,true
 }
 
-// The ladder of a mask that keeps some texel, in allocator. False without
+// The outlines of a mask that keeps some texel, in allocator. False without
 // one, or without the memory its cut takes. A mask wider than
 // OUTLINE_MASK_SIDE is reduced first.
-outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladder:Outline_Ladder,ok:bool) {
+mask_outlines :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (outlines:Mask_Outlines,ok:bool) {
     cells:=mask.width*mask.height
     if mask.width<=0 || mask.height<=0 || len(mask.covered)!=cells || mask.scale>1 && (mask.width>OUTLINE_MASK_SIDE || mask.height>OUTLINE_MASK_SIDE) {return}
     mask:=mask
@@ -122,7 +119,7 @@ outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladde
         reduced,reduced_ok:=outline_mask_reduce(mask.width,mask.height,mask,kept,context.allocator)
         if !reduced_ok {return}
         defer delete(reduced.covered,context.allocator)
-        return outline_ladder(reduced,allocator)
+        return mask_outlines(reduced,allocator)
     }
     scale:=max(mask.scale,1)
     // Its work, taken once from the allocator of the context and given back as it ends.
@@ -133,19 +130,19 @@ outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladde
     arena:mem.Arena
     mem.arena_init(&arena,buffer)
     context.temp_allocator=mem.arena_allocator(&arena)
-    for cover in mask.covered {if cover {ladder.opaque+=scale*scale}}
-    if ladder.opaque==0 {return}
+    for cover in mask.covered {if cover {outlines.opaque+=scale*scale}}
+    if outlines.opaque==0 {return}
     distance2,no_distance:=make([]u32,cells,context.temp_allocator)
     nearest,no_nearest:=make([]u32,cells,context.temp_allocator)
     if no_distance!=nil || no_nearest!=nil || !geom.grid_nearest(mask.covered,mask.width,mask.height,0,nearest,distance2) {return}
-    // The candidates with their metrics, and the outlines of those the ladder may keep, in allocator.
-    candidates:[OUTLINE_RUNGS]Outline
+    // The candidates with their metrics, and the outlines of those a leaf may be drawn as, in allocator.
+    candidates:[OUTLINE_CANDIDATES]Outline
     count:=0
     defer if !ok {
         for &c in candidates[:count] {geom.polygon_set_destroy(&c.set)}
-        outline_ladder_destroy(&ladder)
+        mask_outlines_destroy(&outlines)
     }
-    keep :: proc(candidates:^[OUTLINE_RUNGS]Outline,count:^int,c:Outline,scale:int,allocator:runtime.Allocator) -> bool {
+    keep :: proc(candidates:^[OUTLINE_CANDIDATES]Outline,count:^int,c:Outline,scale:int,allocator:runtime.Allocator) -> bool {
         candidates[count^]=outline_scaled(c,scale)
         if c.triangles<=OUTLINE_TRIANGLES {
             copied,copied_ok:=outline_copy(c,scale,allocator)
@@ -203,49 +200,34 @@ outline_ladder :: proc(mask:Outline_Mask,allocator:=context.allocator) -> (ladde
     }
     hull_copy,hull_copied:=outline_copy(candidates[hull],1,allocator)
     if !hull_copied {return}
-    ladder.hull=hull_copy
-    // By error, then triangles, then area; ties by the order they were made in.
-    order:[OUTLINE_RUNGS]int
-    for &o,i in order[:count] {o=i}
-    for i in 1..<count {
-        for j:=i;j>0;j-=1 {
-            a,b:=candidates[order[j]],candidates[order[j-1]]
-            if !(a.error<b.error || a.error==b.error && (a.triangles<b.triangles || a.triangles==b.triangles && a.area<b.area)) {break}
-            order[j],order[j-1]=order[j-1],order[j]
-        }
-    }
-    rungs:=0
-    for o in order[:count] {
-        c:=candidates[o]
+    outlines.hull=hull_copy
+    best:=-1
+    for c,k in candidates[:count] {
         if c.triangles>OUTLINE_TRIANGLES {continue}
-        if rungs>0 {
-            last:=ladder.rungs[rungs-1]
-            if !(c.triangles<last.triangles || c.triangles==last.triangles && c.area<last.area) {continue}
+        if best>=0 {
+            b:=candidates[best]
+            if !(c.error<b.error || c.error==b.error && (c.triangles<b.triangles || c.triangles==b.triangles && c.area<b.area)) {continue}
         }
-        copied,copied_ok:=outline_copy(c,1,allocator)
-        if !copied_ok {return}
-        ladder.rungs[rungs]=copied
-        rungs+=1
+        best=k
     }
-    for k in rungs..<OUTLINE_RUNGS {
-        copied,copied_ok:=outline_copy(ladder.rungs[rungs-1],1,allocator)
-        if !copied_ok {return}
-        ladder.rungs[k]=copied
-    }
+    if best<0 {return}
+    finest,finest_ok:=outline_copy(candidates[best],1,allocator)
+    if !finest_ok {return}
+    outlines.finest=finest
     needed:=max(int)
     for c in candidates[:count] {
-        if f64(ladder.opaque)>=OUTLINE_COVERAGE*c.area {needed=min(needed,c.triangles)}
+        if f64(outlines.opaque)>=OUTLINE_COVERAGE*c.area {needed=min(needed,c.triangles)}
     }
-    ladder.leaf=needed<=OUTLINE_TRIANGLES
+    outlines.leaf=needed<=OUTLINE_TRIANGLES
     for &c in candidates[:count] {geom.polygon_set_destroy(&c.set)}
     count=0
-    return ladder,true
+    return outlines,true
 }
 
-outline_ladder_destroy :: proc(ladder:^Outline_Ladder) {
-    for &rung in ladder.rungs {geom.polygon_set_destroy(&rung.set)}
-    geom.polygon_set_destroy(&ladder.hull.set)
-    ladder^={}
+mask_outlines_destroy :: proc(outlines:^Mask_Outlines) {
+    geom.polygon_set_destroy(&outlines.finest.set)
+    geom.polygon_set_destroy(&outlines.hull.set)
+    outlines^={}
 }
 
 // The metrics of an outline cut on cells of `scale` texels, in texels,

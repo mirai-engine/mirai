@@ -31,7 +31,7 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 		append(&indices, a, a + CELLS + 1, a + 1, a + 1, a + CELLS + 1, a + CELLS + 2)
 	}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, indices[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, indices[:],true, &g, context.temp_allocator)) {return}
 	if !testing.expect(t, g.ray_errors[0] > 0, "the grid has a coarser cut") {return}
 	mesh, added := mesh_add_geometry(r, g, nil)
 	if !testing.expect(t, added) {return}
@@ -470,7 +470,7 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 		append(&indices, a, a + CELLS + 1, a + 1, a + 1, a + CELLS + 1, a + CELLS + 2)
 	}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, indices[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, indices[:],true, &g, context.temp_allocator)) {return}
 	mesh, added := mesh_add_geometry(r, g, nil)
 	if !testing.expect(t, added) {return}
 	scene_given(r, {{object_id = 1, mesh = mesh, transform = Mat4(1), tint = 1}}, nil, {}, {})

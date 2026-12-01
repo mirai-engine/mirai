@@ -95,7 +95,7 @@ setup_test_rig :: proc(f:^Setup_Test,t:^testing.T,name:string,id:base.Entity_Id,
     skin:[3]aa.Skin_Vertex;for &vertex in skin {vertex.weights[0]=255}
     indices:=[3]u32{0,1,2}
     mesh:=aa.Mesh_Desc{id=mesh_id,skeleton=skeleton_id,joints={{node=0,inverse_bind=1}}}
-    testing.expect(t,aa.mesh_build({vertices=vertices[:],skin=skin[:]},indices[:],nil,&mesh.geometry,context.temp_allocator))
+    testing.expect(t,aa.mesh_chains_make({vertices=vertices[:],skin=skin[:]},indices[:],false,&mesh.geometry,context.temp_allocator))
     testing.expect_value(t,aa.mesh_save(fmt.tprintf("%s/%s.mesh",f.root,name),&f.assets.types,mesh),aa.Error.None)
     testing.expect(t,host.assets_scan(&f.assets))
     w:=&f.world

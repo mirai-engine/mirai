@@ -89,7 +89,7 @@ mesh_chains_make :: proc(source:Mesh_Source,indices:[]u32,levels:bool,out:^Mesh_
     middle,radius:=chain_sphere(positions,indices)
     parts:=make([dynamic]Part,scratch)
     if levels && len(source.locked)==0 && len(indices)/3<=CHAIN_CLUMP_TRIANGLES {
-        chain:=Chain{kind=.Cards}
+        chain:=Chain{kind=.Cards,levels=make([dynamic]Chain_Level,scratch)}
         first:=chain_level_first(source,indices) or_return
         if made,whole:=clump_levels(&chain,first,middle,radius);!whole {return false} else if made {
             chains:=[1]Chain{chain}
@@ -105,7 +105,7 @@ mesh_chains_make :: proc(source:Mesh_Source,indices:[]u32,levels:bool,out:^Mesh_
     for part in parts {
         pieces:=part_split(positions,part.indices) or_return
         for piece in pieces {
-            chain:=Chain{kind=part.kind}
+            chain:=Chain{kind=part.kind,levels=make([dynamic]Chain_Level,scratch)}
             first:=chain_level_first(source,piece.indices) or_return
             if part.kind==.Cards {
                 made:=card_levels(&chain,first,middle,radius) or_return
@@ -134,7 +134,6 @@ Piece :: struct {
 }
 
 // Whether the places and uvs of the vertices are numbers.
-@(private="file")
 vertices_finite :: proc(source:Mesh_Source) -> bool {
     uv1:=.Has_Uv1 in source.flags
     for v in source.vertices {

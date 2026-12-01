@@ -197,7 +197,7 @@ the_marks_leave_out_a_world_a_job_builds :: proc(t:^testing.T) {
 @(private)
 mesh_save_test :: proc(path:string,types:^asset.Types,id:base.Asset_Id,vertices:[]asset.Vertex,indices:[]u32,slots:[]asset.Material_Slot=nil,flags:asset.Mesh_Flags={}) -> asset.Error {
     g:asset.Mesh_Geometry
-    if !asset.mesh_build({vertices=vertices,flags=flags},indices,nil,&g,context.temp_allocator) {return .Invalid}
+    if !asset.mesh_chains_make({vertices=vertices,flags=flags},indices,false,&g,context.temp_allocator) {return .Invalid}
     return asset.mesh_save(path,types,{id=id,geometry=g,slots=slots})
 }
 

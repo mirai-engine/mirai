@@ -92,7 +92,6 @@ bytes :: proc(data:[]u8,c:^Context,table:[]Step,allocator:=context.allocator) ->
     doc:asset.Document
     asset.document_from_asset(&doc,&a,allocator) or_return
     defer asset.document_destroy(&doc)
-    if old_streams {mesh_14_blocks(&doc) or_return}
     for known && doc.kind_version<last {
         error=.Version
         for step in table {

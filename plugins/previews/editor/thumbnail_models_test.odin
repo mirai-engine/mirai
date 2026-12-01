@@ -40,7 +40,7 @@ test_mesh :: proc(t:^testing.T,types:^asset.Types,path:string,id,skeleton:base.A
         for &influence in skin {influence.weights[0]=255}
         source.skin,desc.joints,desc.skeleton=skin[:],joints[:],skeleton
     }
-    testing.expect(t,asset.mesh_build(source,indices[:],nil,&desc.geometry,context.temp_allocator))
+    testing.expect(t,asset.mesh_chains_make(source,indices[:],false,&desc.geometry,context.temp_allocator))
     testing.expect_value(t,asset.mesh_save(path,types,desc),asset.Error.None)
 }
 

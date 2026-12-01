@@ -326,7 +326,7 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
     vertices:=[3]asset.Vertex{{position={0,0,0},normal=mm.normal_pack({0,1,0})},{position={1,0,0},normal=mm.normal_pack({0,1,0})},{position={0,0,1},normal=mm.normal_pack({0,1,0})}}
     rock:=base.Asset_Id{0x726f636b,1}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},{0,2,1},nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},{0,2,1},false,&g,context.temp_allocator)) {return}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rock.mesh",root),&types,{id=rock,geometry=g}),asset.Error.None)
     f:=new(Sync_Fixture);defer free(f)
     if !testing.expect(t,gpu.renderer_init(&f.renderer,{device=device,width=64,height=64}),f.renderer.error) {return}

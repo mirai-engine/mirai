@@ -377,7 +377,7 @@ far_meshes_write :: proc(t:^testing.T,folder:string) -> bool {
         for &v in vertices {v.normal=mm.normal_pack({0,0,1})}
         indices:=[3]u32{0,1,2}
         desc:=asset.Mesh_Desc{id=mesh}
-        if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},indices[:],nil,&desc.geometry,context.temp_allocator)) {return false}
+        if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],false,&desc.geometry,context.temp_allocator)) {return false}
         if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%x-%x.mesh",folder,mesh[0],mesh[1]),&types,desc),asset.Error.None) {return false}
     }
     return true

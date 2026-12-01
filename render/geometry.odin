@@ -980,6 +980,6 @@ mesh_add :: proc(r: ^Renderer, vertices: []Mesh_Vertex, indices: []u32) -> (Mesh
 		if v.uv1 != v.uv {flags += {.Has_Uv1}}
 	}
 	g: asset.Mesh_Geometry
-	if !asset.mesh_build({vertices = source, flags = flags}, indices, nil, &g, context.temp_allocator) {return 0, false}
+	if !asset.mesh_chains_make({vertices = source, flags = flags}, indices,false, &g, context.temp_allocator) {return 0, false}
 	return mesh_add_geometry(r, g, slot_words[:])
 }

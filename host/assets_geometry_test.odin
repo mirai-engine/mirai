@@ -126,7 +126,7 @@ stored_boxes_spheres_and_capsules_are_the_convex_pieces_of_a_collider_of_their_m
     vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
     order:=[3]u32{0,2,1}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},order[:],nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},order[:],false,&g,context.temp_allocator)) {return}
     colliders:=[3]asset.Collider{
         {kind=.Box,center={10,0,0},rotation=1,size={1,2,3}},
         {kind=.Sphere,center={0,10,0},rotation=1,size={0.5,0,0}},
@@ -172,7 +172,7 @@ only_a_mesh_that_stores_colliders_collides_as_placed :: proc(t:^testing.T) {
     vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
     for position in box.positions {append(&vertices,asset.Vertex{position=position})}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build({vertices=vertices[:]},box.indices[:],nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},box.indices[:],false,&g,context.temp_allocator)) {return}
     bare,boxed:=base.Asset_Id{0x62617265,1},base.Asset_Id{0x626f786564,1}
     shape:=[1]asset.Collider{{kind=.Box,rotation=1,size={1,1,1}}}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/bare.mesh",root),&types,{id=bare,geometry=g}),asset.Error.None)

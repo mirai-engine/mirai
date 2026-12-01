@@ -117,10 +117,9 @@ gallery_retarget :: proc(o:^Out,model:^importer.Imported_Model,source:string) {
         slots[i].id=slot.id;base.text_set(slots[i].label[:],slot.label)
         if slot.material>=0 {slots[i].material=imported_id(o,source,asset.KIND_MATERIAL,model.materials[slot.material].name)}
     }
-    // Its levels as the importer makes those of the Mirai it stretches.
-    levels:=importer.mesh_levels(vertices,mesh.indices,mesh.skin,mesh.submeshes,true,context.temp_allocator,mesh.morphs,mesh.morph_deltas)
     desc:=asset.Mesh_Desc{id=mesh_id,joints=joints,skeleton=skeleton_id,slots=slots}
-    if importer.levels_geometry(levels,mesh.flags,&desc.geometry,context.temp_allocator) {
+    source_mesh:=asset.Mesh_Source{vertices=vertices,skin=mesh.skin,morphs=mesh.morphs,morph_deltas=mesh.morph_deltas,flags=mesh.flags}
+    if asset.mesh_chains_make(source_mesh,mesh.indices,true,&desc.geometry,context.temp_allocator) {
         content.check(&o.w,path(o,fmt.tprintf("%s/tall_mirai.mesh",folder)),asset.mesh_save(path(o,fmt.tprintf("%s/tall_mirai.mesh",folder)),&o.w.types,desc))
     } else {content.check(&o.w,"tall_mirai.mesh",.Invalid)}
     input:asset.Asset

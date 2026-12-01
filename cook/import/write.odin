@@ -979,7 +979,7 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
             file:asset.Asset
             if asset.asset_open_object(&file,w.options.store,kept,context.temp_allocator)==.None {
                 view,view_error:=asset.mesh_view(&file,&w.types)
-                detail:=mesh_detail(view.levels,view.colliders,len(view.collision_points),len(view.collision_indices)) if view_error==.None else ""
+                detail:=mesh_detail(view.geometry,view.colliders,len(view.collision_points),len(view.collision_indices)) if view_error==.None else ""
                 asset.asset_close(&file)
                 if view_error==.None {
                     writer_take(w,part.output,kept) or_return
@@ -997,12 +997,12 @@ model_take :: proc(w:^Writer,plan:^Model_Write) -> bool {
         switch cooked.failure {
         case .None:
         case .Not_Finite:return writer_fail(w,.Malformed,"mesh %s has a vertex whose position or texture coordinate is not a number (NaN or infinite); fix it in the source",mesh.name)
-        case .Clusters:return writer_fail(w,.Limit,"mesh %s could not be encoded in clusters: there was no memory left for it, or it is larger than a .mesh holds",mesh.name)
+        case .Levels:return writer_fail(w,.Limit,"mesh %s could not be encoded in levels: there was no memory left for it, or it is larger than a .mesh holds",mesh.name)
         }
         if out.saved!=.None {return writer_fail(w,.Write,"mesh %s could not be put in the store at %s: %v",mesh.name,w.options.store.root,out.saved)}
         writer_take(w,part.output,out.object) or_return
         collision:=cooked.collision
-        record(w,part.output,mesh.name,mesh_detail(cooked.geometry.levels,collision.colliders,len(collision.points),len(collision.indices)))
+        record(w,part.output,mesh.name,mesh_detail(cooked.geometry,collision.colliders,len(collision.points),len(collision.indices)))
     }
     if len(model.animations)>0 && parts[plan.animation].given {w.report.animation_id=parts[plan.animation].id}
     if len(model.animations)>0 && !parts[plan.animation].given {
@@ -1149,9 +1149,14 @@ ROOT_STILL :: 1e-4
 
 // "12034/3008/752 triangles, 3 hulls of 87 points, 1 box": the levels and the colliders of a mesh.
 @(private="file")
-mesh_detail :: proc(levels:[]asset.Mesh_Level,colliders:[]asset.Collider,points,indices:int) -> string {
+mesh_detail :: proc(g:asset.Mesh_Geometry,colliders:[]asset.Collider,points,indices:int) -> string {
     b:=strings.builder_make(context.temp_allocator)
-    for level,at in levels {fmt.sbprintf(&b,"%s%d",at>0?"/":"",level.triangle_count)}
+    for at in 0..<asset.MESH_MAX_LEVELS {
+        triangles:u32
+        for chain in g.chains {if at<int(chain.level_count) {triangles+=g.levels[int(chain.first_level)+at].index_count/3}}
+        if triangles==0 {break}
+        fmt.sbprintf(&b,"%s%d",at>0?"/":"",triangles)
+    }
     strings.write_string(&b," triangles")
     counts:[asset.Collider_Kind]int
     for collider in colliders {counts[collider.kind]+=1}

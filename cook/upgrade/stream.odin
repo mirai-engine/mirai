@@ -19,8 +19,7 @@ import "mirai:std/serial"
 // Whatever its kind, a file whose chunks are such streams is read here, with
 // the decoder of that version, before any step of its kind: its chunks
 // decoded, as a file that stores them as they are, which the build reads
-// and writes again with the streams it writes. A mesh of version 14 holds a
-// stream for the block of each of its pages too, inside its page_data.
+// and writes again with the streams it writes.
 
 // The STREAM_VERSION this step leaves: the one the build reads.
 STREAMS_LAST :: 1
@@ -28,8 +27,6 @@ STREAMS_LAST :: 1
 @(private="file") STREAM_0_HEAD :: 9
 @(private="file") STREAM_0_PIECE :: 4<<20
 @(private="file") STREAM_0_MAX :: 1<<30
-// More than the block of a page of a mesh of version 14 decodes to.
-@(private="file") PAGE_14_BYTES :: 1<<20
 
 @(private="file")
 u32_at :: #force_inline proc "contextless" (bytes:[]u8,at:int) -> u32 {
@@ -172,67 +169,4 @@ streams_0 :: proc(file:[]u8,allocator:=context.allocator) -> (out:[]u8,error:ass
         return nil,error
     }
     return serial.writer_take(&w),.None
-}
-
-// The blocks of the pages of a mesh of version 14, each a stream of version
-// 0 in its page_data, as streams the build reads: of the same bytes, whether
-// its words or their coding, and its pages pointing at them.
-@(private)
-mesh_14_blocks :: proc(doc:^asset.Document) -> asset.Error {
-    Page_14 :: struct {
-        first_cluster,cluster_count:u32,
-        first_vertex,vertex_count:u32,
-        first_triangle,triangle_words:u32,
-        level:u32,
-        words:u32,
-        data_offset:u32,
-        data_bytes:u32,
-        coded_bytes:u32,
-    }
-    if doc.kind!=asset.KIND_MESH || doc.kind_version!=14 {return .None}
-    pages_table,has_pages:=asset.document_table(doc,"pages")
-    data_table,has_data:=asset.document_table(doc,"page_data")
-    if !has_pages || !has_data {return .None}
-    if len(doc.tables[pages_table].columns)!=1 || len(doc.tables[data_table].columns)!=1 {return .Corrupt}
-    pages_column,data_column:=&doc.tables[pages_table].columns[0],&doc.tables[data_table].columns[0]
-    if pages_column.size!=size_of(Page_14) || data_column.size!=1 {return .Corrupt}
-    pages:=mem.slice_data_cast([]Page_14,pages_column.data)
-    old:=data_column.data
-
-    arena:vmem.Arena
-    defer vmem.arena_destroy(&arena)
-    scratch:=vmem.arena_allocator(&arena)
-    decoder:asset.Stream_Decoder
-    asset.stream_decoder_init(&decoder,scratch) or_return
-    defer asset.stream_decoder_destroy(&decoder)
-    encoder:asset.Stream_Encoder
-    asset.stream_encoder_init(&encoder,scratch) or_return
-    defer asset.stream_encoder_destroy(&encoder)
-    raw,no_raw:=make([]u8,PAGE_14_BYTES,scratch)
-    packed,no_packed:=make([]u8,asset.pack_bound(PAGE_14_BYTES),scratch)
-    blocks,no_blocks:=make([dynamic]u8,0,len(old),scratch)
-    if no_raw!=nil || no_packed!=nil || no_blocks!=nil {return .Out_Of_Memory}
-    for &page in pages {
-        if page.data_bytes==0 {continue}
-        if u64(page.data_offset)+u64(page.data_bytes)>u64(len(old)) {return .Corrupt}
-        block:=old[page.data_offset:][:page.data_bytes]
-        switch block[0] {
-        case 0:
-            size:=u64(page.coded_bytes) if page.coded_bytes>0 else u64(page.words)*4
-            if size>PAGE_14_BYTES || len(block)<STREAM_0_HEAD {return .Corrupt}
-            stream_0_unpack(&decoder,block,raw[:size]) or_return
-            codecs:=asset.Codecs.None if data.Format(u32_at(block,1))==asset.STORED else asset.Codecs.Compressed
-            written:=asset.pack(&encoder,.Fast,codecs,raw[:size],packed) or_return
-            block=packed[:written]
-        case STREAMS_LAST:
-        case:
-            return .Corrupt
-        }
-        if len(blocks)+len(block)>int(max(u32)) {return .Too_Large}
-        page.data_offset,page.data_bytes=u32(len(blocks)),u32(len(block))
-        if _,no_room:=append(&blocks,..block);no_room!=nil {return .Out_Of_Memory}
-    }
-    asset.document_resize(doc,data_table,len(blocks)) or_return
-    copy(doc.tables[data_table].columns[0].data,blocks[:])
-    return .None
 }

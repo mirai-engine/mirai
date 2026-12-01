@@ -30,7 +30,7 @@ a_deformable_poses_level_0_of_its_source_in_its_own_vertices :: proc(t: ^testing
 	for q := 0; q < whole / 6; q += 2 {append(&indices, ..indices[q * 6:][:6])}
 	levels := [2]asset.Level_Source{{0, u32(whole), 0}, {u32(whole), u32(len(indices) - whole), 0.1}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices[:], levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices}, indices[:],true, &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	original := r.scene.meshes[source]
@@ -69,7 +69,7 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
 	g: asset.Mesh_Geometry
 	levels := [1]asset.Level_Source{{0, u32(len(indices)), 0}}
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices}, indices,true, &g, context.temp_allocator)) {return}
 	source, added := mesh_add_geometry(r, g, {0})
 	if !testing.expect(t, added) {return}
 	if !fixture_catalog(t, r) {return}

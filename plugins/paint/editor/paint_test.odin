@@ -208,7 +208,7 @@ a_stroke_paints_every_level_of_a_mesh_two_entities_share :: proc(t:^testing.T) {
         append(&indices,a,a+CELLS+1,a+1,a+1,a+CELLS+1,a+CELLS+2)
     }}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_build_dag({vertices=vertices[:]},indices[:],&g,context.temp_allocator) && len(g.levels)>1) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator) && len(g.levels)>1) {return}
     mesh:=base.Asset_Id{0x6c657665,0x6c73}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/levels.mesh",f.root),&f.assets.types,{id=mesh,geometry=g}),asset.Error.None)
     testing.expect(t,host.assets_scan(&f.assets))
@@ -264,7 +264,7 @@ paint_grid_save :: proc(path:string,types:^asset.Types,id:base.Asset_Id,backward
         for v in corners {append(&indices,slot(v,backwards))}
     }
     g:asset.Mesh_Geometry
-    return asset.mesh_build_dag({vertices=vertices},indices[:],&g,context.temp_allocator) && asset.mesh_save(path,types,{id=id,geometry=g})==.None
+    return asset.mesh_chains_make({vertices=vertices},indices[:],true,&g,context.temp_allocator) && asset.mesh_save(path,types,{id=id,geometry=g})==.None
 }
 
 // A painted mesh imported again with its vertices in another order keeps its

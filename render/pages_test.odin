@@ -29,9 +29,9 @@ pages_grid :: proc(side: int, surfaces: bool, height: f32 = 0) -> (g: asset.Mesh
 	source := asset.Mesh_Source{vertices = vertices, surfaces = values, flags = {.Has_Colors, .Has_Uv1}}
 	if surfaces {
 		source.flags += {.Has_Surface}
-		ok = asset.mesh_build(source, indices[:], nil, &g, context.temp_allocator)
+		ok = asset.mesh_chains_make(source, indices[:],false, &g, context.temp_allocator)
 	} else {
-		ok = asset.mesh_build_dag(source, indices[:], &g, context.temp_allocator)
+		ok = asset.mesh_chains_make(source, indices[:],true, &g, context.temp_allocator)
 	}
 	return
 }

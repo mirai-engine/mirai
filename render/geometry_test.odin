@@ -24,7 +24,7 @@ test_geometry :: proc(vertices: []Mesh_Vertex, indices: []u32, levels: []asset.L
 		if v.color != {1, 1, 1} {flags += {.Has_Colors}}
 		if v.uv1 != v.uv {flags += {.Has_Uv1}}
 	}
-	if !asset.mesh_build({vertices = source, skin = marks, flags = flags}, indices, levels, &g, context.temp_allocator) {return}
+	if !asset.mesh_chains_make({vertices = source, skin = marks, flags = flags}, indices,true, &g, context.temp_allocator) {return}
 	origins = make([]u32, len(g.skin), context.temp_allocator)
 	for mark, v in g.skin {origins[v] = u32(mark.joints[0]) | u32(mark.joints[1]) << 16}
 	g.skin = nil
@@ -140,7 +140,7 @@ whole_levels_take_one_level_of_the_cut_at_any_distance :: proc(t: ^testing.T) {
 	append(&all, ..coarse[:])
 	levels := [2]asset.Level_Source{{0, u32(len(indices)), 0}, {u32(len(indices)), u32(len(coarse)), 0.2}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices[:]}, all[:], levels[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, all[:],true, &g, context.temp_allocator)) {return}
 	for step in 0 ..< 200 {
 		eye := Vec3{15, 1, 10 + f32(step) * f32(step) * 0.1}
 		taken: [2]int

@@ -82,7 +82,7 @@ loading_mesh :: proc(t:^testing.T,p:^Loading_Project,id:base.Asset_Id,bytes:int,
     for &index,i in indices {index=u32(i)}
     slots:=[1]asset.Material_Slot{{material=material}}
     desc:=asset.Mesh_Desc{id=id}
-    testing.expect(t,asset.mesh_build({vertices=vertices},indices,nil,&desc.geometry,context.temp_allocator))
+    testing.expect(t,asset.mesh_chains_make({vertices=vertices},indices,false,&desc.geometry,context.temp_allocator))
     if material!={} {desc.slots=slots[:]}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%x-%x.mesh",p.folder,id[0],id[1]),&p.types,desc),asset.Error.None)
 }

@@ -31,7 +31,7 @@ MESH_SETTINGS_KEY :: 3 // raise it when mesh_settings_hash hashes otherwise
 Cook_Failure :: enum u8 {
     None,
     Not_Finite, // a position or texture coordinate is NaN or infinite
-    Clusters,   // no memory for its clusters, or more than a .mesh holds
+    Levels,     // no memory for its levels, or more than a .mesh holds
 }
 
 // A mesh built for the settings whose mesh_settings_hash is settings. Its
@@ -75,7 +75,7 @@ mesh_build_hash :: proc(settings:Import_Settings) -> u64 {
 }
 
 // The mesh as the reader gives it: vertices, indices, skin, submeshes, morph
-// targets, colliders, outlines and flags.
+// targets, colliders and flags.
 mesh_content_hash :: proc(mesh:^Imported_Mesh) -> u64 {
     key:=base.hash64(mem.slice_to_bytes(mesh.vertices))
     key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.indices)))
@@ -86,10 +86,6 @@ mesh_content_hash :: proc(mesh:^Imported_Mesh) -> u64 {
     key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.collision.colliders)))
     key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.collision.points)))
     key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.collision.indices)))
-    key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.outlines.cards)))
-    key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.outlines.rungs)))
-    key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.outlines.vertices)))
-    key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(mesh.outlines.indices)))
     flags:=mesh.flags
     return base.hash_combine(key,base.hash64(mem.ptr_to_bytes(&flags)))
 }
@@ -100,7 +96,7 @@ mesh_cache_key :: proc(content:u64,settings:Import_Settings) -> u64 {
     return base.hash_combine(mesh_build_hash(settings),content)|1
 }
 
-// Builds the levels and clusters of a mesh, or reads them from the mesh
+// Builds the chains of a mesh, or reads them from the mesh
 // cache, into the arena of cooked. options gives the cache, rebuild
 // and the worker it runs on.
 mesh_cook :: proc(mesh:^Imported_Mesh,settings:Import_Settings,options:Import_Options,cooked:^Cooked_Mesh,parent:mem.Allocator) {
@@ -125,15 +121,11 @@ mesh_cook :: proc(mesh:^Imported_Mesh,settings:Import_Settings,options:Import_Op
             }
         }
     }
-    levels_zone:=jobs.worker_zone_begin(options.worker,"mesh.levels")
-    levels:=mesh_levels(mesh.vertices,mesh.indices,mesh.skin,mesh.submeshes,settings.lods==.Auto,context.temp_allocator,mesh.morphs,mesh.morph_deltas,mesh.outlines)
-    base.profile_end(levels_zone)
-    if levels.failed {cooked.failure=.Clusters;return}
     cooked.collision={slice.clone(mesh.collision.colliders,allocator),slice.clone(mesh.collision.points,allocator),slice.clone(mesh.collision.indices,allocator)}
-    clusters_zone:=jobs.worker_zone_begin(options.worker,"mesh.clusters")
-    clustered:=levels_geometry(levels,mesh.flags,&cooked.geometry,allocator)
-    base.profile_end(clusters_zone)
-    if !clustered {cooked.failure=.Clusters;return}
+    zone:=jobs.worker_zone_begin(options.worker,"mesh.levels")
+    made:=asset.mesh_chains_make({vertices=mesh.vertices,skin=mesh.skin,flags=mesh.flags,morphs=mesh.morphs,morph_deltas=mesh.morph_deltas},mesh.indices,settings.lods==.Auto,&cooked.geometry,allocator)
+    base.profile_end(zone)
+    if !made {cooked.failure=.Levels;return}
     if c.store!=nil {
         // The slots of the file of the cache name no material: an import names its own.
         slots:=make([]asset.Material_Slot,len(mesh.slots),context.temp_allocator)

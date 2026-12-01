@@ -21,7 +21,7 @@ uploads_grid :: proc(cells: int) -> (g: asset.Mesh_Geometry, ok: bool) {
 			append(&indices, a, c, b, b, c, d)
 		}
 	}
-	ok = asset.mesh_build({vertices = vertices}, indices[:], nil, &g, context.temp_allocator)
+	ok = asset.mesh_chains_make({vertices = vertices}, indices[:],false, &g, context.temp_allocator)
 	return
 }
 

@@ -31,12 +31,11 @@ Out :: struct {
 @(private)
 path :: proc(o:^Out,relative:string) -> string {return relative if o.root=="" else fmt.tprintf("%s/%s",o.root,relative)}
 
-// Writes a mesh of one level of a source and its indices (asset.mesh_build)
-// to file, a path relative to the demo.
+// Writes a mesh of one level of a source and its indices to file, a path relative to the demo.
 @(private)
 mesh_write_built :: proc(o:^Out,what,file:string,desc:asset.Mesh_Desc,source:asset.Mesh_Source,indices:[]u32) {
     desc:=desc
-    if !asset.mesh_build(source,indices,nil,&desc.geometry,context.temp_allocator) {content.check(&o.w,what,.Invalid);return}
+    if !asset.mesh_chains_make(source,indices,false,&desc.geometry,context.temp_allocator) {content.check(&o.w,what,.Invalid);return}
     content.check(&o.w,path(o,file),asset.mesh_save(path(o,file),&o.w.types,desc))
 }
 

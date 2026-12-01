@@ -2645,7 +2645,7 @@ gpu_instances_of_one_mesh_draw_their_own_colors_at_every_level :: proc(t: ^testi
 		append(&indices, a, a + CELLS + 1, a + 1, a + 1, a + CELLS + 1, a + CELLS + 2)
 	}}
 	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, indices[:], &g, context.temp_allocator)) {return}
+	if !testing.expect(t, asset.mesh_chains_make({vertices = vertices[:]}, indices[:],true, &g, context.temp_allocator)) {return}
 	materials_set(r, {DEFAULT_MATERIAL})
 	mesh, added := mesh_add_geometry(r, g, {1})
 	if !testing.expect(t, added && r.scene.meshes[mesh].level_count > 1, "a mesh of levels") {return}

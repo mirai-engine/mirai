@@ -13,8 +13,8 @@ import mm "mirai:std/math"
 // The masked cards of a model cut to the outlines of their masks once it is
 // read (outline.odin): leaves drawn opaque instead of alpha tested.
 //
-// A card is an island (levels.odin) of at most ISLAND_MAX_TRIANGLES of a
-// submesh whose material is masked, its mask an image that the map lays the
+// A card is an island, a piece that shares no place with the rest, of at
+// most CUTOUT_MAX_TRIANGLES of a submesh whose material is masked, its mask an image that the map lays the
 // card on over at most two periods (the image repeats, as it is sampled),
 // every corner of the card opaque in its color, and its triangles laid on
 // that image without folding over each other. The mask of a material is the
@@ -26,9 +26,8 @@ import mm "mirai:std/math"
 // and the deltas of the corners of the triangle it lies on, weighed as its
 // place there.
 //
-// A card of a leaf (Outline_Ladder.leaf) is drawn as the finest outline of
-// its ladder in level 0, and its coarser outlines go to Mesh_Outlines, which the levels
-// take as their error allows, if that outline draws no farther past its mask
+// A card of a leaf (Mask_Outlines.leaf) is drawn as its outline, if that
+// outline draws no farther past its mask
 // than CUTOUT_LEAF_ERROR of the radius of its mesh: level 0 is drawn however
 // near, and a large card of a few, the leaves of a houseplant, would show its
 // outline where the mask shows the gaps between its leaves. A card of a
@@ -46,28 +45,6 @@ import mm "mirai:std/math"
 // opaque one fills what the mask left empty (Build_Options.alpha_fill), so the
 // edge of an outline shows the color of the leaf.
 
-// The triangles of level 0 of a mesh that are cards drawn as outlines, and
-// the coarser outlines of each that its levels take in their place.
-Mesh_Outlines :: struct {
-    cards:[]Outline_Card,
-    rungs:[]Outline_Rung,     // OUTLINE_RUNGS-1 of each card, after the outline level 0 draws, the finest first
-    vertices:[]asset.Vertex,  // of the rungs
-    indices:[]u32,            // of the rungs, into vertices
-    skin:[]asset.Skin_Vertex, // of vertices, of a skinned mesh
-    morphs:[]asset.Morph_Target,      // of a mesh with targets, each of its own: the deltas of vertices
-    morph_deltas:[]asset.Morph_Delta, // naming vertices
-}
-
-Outline_Card :: struct {
-    first_triangle,triangle_count:u32, // of level 0: the outline it draws, one island
-    error:f32, // of that outline, in the units of the mesh
-}
-
-Outline_Rung :: struct {
-    first_index,index_count:u32,
-    error:f32, // in the units of the mesh: how far it draws past what the mask keeps
-}
-
 // The slot of the outlines of a slot whose material also keeps masked triangles.
 CUTOUT_SLOT :: u32(1)<<31
 
@@ -75,6 +52,7 @@ CUTOUT_SLOT :: u32(1)<<31
 // may draw past its mask: about eight pixels where the mesh fills the height
 // of a view of 1080 lines.
 CUTOUT_LEAF_ERROR :: f32(1.0/64)
+CUTOUT_MAX_TRIANGLES :: 64 // of a card
 
 @(private="file")
 Cutout_Material :: struct {
@@ -117,17 +95,16 @@ Cutout_Placed :: struct {
     indices:[]u32,
 }
 
-// The triangles of a card on the rectangle of its shape, its facets and its outlines laid on them.
+// The triangles of a card on the rectangle of its shape, its facets and its outline laid on them.
 @(private="file")
 Cutout_Layout :: struct {
     shape:int,
     corners:[][3]geom.Vec2, // of each triangle, in texels of the rectangle
     facets:[]u32,           // of each triangle
+    leaf:bool,
     flip:bool,              // its triangles turn the other way on the image than in the mesh
-    leaf:bool,              // placed as its rungs; else as its hull
     valid:bool,
-    rungs:[OUTLINE_RUNGS]Cutout_Placed, // of a leaf
-    hull:Cutout_Placed,
+    outline:Cutout_Placed,  // that of a leaf, or the hull of a cluster
 }
 
 @(private="file")
@@ -145,7 +122,7 @@ Cutout :: struct {
     materials:[]Cutout_Material,
     alphas:[]Cutout_Alpha,
     shapes:map[Cutout_Shape]int,
-    ladders:[dynamic]Outline_Ladder,
+    masks:[dynamic]Mask_Outlines,
     layout_keys:map[u64]int,
     layouts:[dynamic]Cutout_Layout,
     cards:[dynamic]Cutout_Card,
@@ -161,7 +138,6 @@ Cutout_Mesh :: struct {
     skin:[]asset.Skin_Vertex,
     morphs:[]asset.Morph_Target,
     morph_deltas:[]asset.Morph_Delta,
-    outlines:Mesh_Outlines,
     cut:bool,
 }
 
@@ -191,7 +167,7 @@ model_cutouts :: proc(r:^Reader) {
     if !any {return}
     if c.alphas,error=make([]Cutout_Alpha,len(r.images),context.temp_allocator);error!=nil {cutout_warn(r);return}
     c.shapes.allocator=context.temp_allocator
-    c.ladders.allocator=context.temp_allocator
+    c.masks.allocator=context.temp_allocator
     c.layout_keys.allocator=context.temp_allocator
     c.layouts.allocator=context.temp_allocator
     c.cards.allocator=context.temp_allocator
@@ -238,7 +214,6 @@ model_cutouts :: proc(r:^Reader) {
         mesh.indices=made.indices
         mesh.submeshes=made.submeshes
         mesh.slots=made.slots
-        mesh.outlines=made.outlines
         if len(mesh.skin)>0 {mesh.skin=made.skin}
         if len(mesh.morphs)>0 {mesh.morphs,mesh.morph_deltas=made.morphs,made.morph_deltas}
         if len(mesh.vertices)>0 {
@@ -281,9 +256,9 @@ cutout_mesh :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int) -> bool {
         sizes,no_sizes:=make([]u32,count,context.temp_allocator)
         if no_sizes!=nil {return false}
         for l in labels {if int(l)<count {sizes[l]+=1}}
-        // Every island of at most ISLAND_MAX_TRIANGLES may be a card, however few the submesh has.
+        // Every island of at most CUTOUT_MAX_TRIANGLES may be a card, however few the submesh has.
         small:=0
-        for size in sizes {if size<=ISLAND_MAX_TRIANGLES {small+=1}}
+        for size in sizes {if size<=CUTOUT_MAX_TRIANGLES {small+=1}}
         // The triangles of each island, in the order of their first.
         first,no_first:=make([]u32,count+1,context.temp_allocator)
         fill,no_fill:=make([]u32,count,context.temp_allocator)
@@ -302,7 +277,7 @@ cutout_mesh :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int) -> bool {
         if reserve(&c.shapes,len(c.shapes)+small)!=nil || reserve(&c.layout_keys,len(c.layout_keys)+small)!=nil || reserve(&c.cards,len(c.cards)+small)!=nil {return false}
         kept:=triangles
         for l in labels {
-            if int(l)>=count || seen[l] || sizes[l]>ISLAND_MAX_TRIANGLES {continue}
+            if int(l)>=count || seen[l] || sizes[l]>CUTOUT_MAX_TRIANGLES {continue}
             seen[l]=true
             card,ok:=cutout_card(c,mesh,m,order[first[l]:first[l+1]],leaf_error)
             if !ok {continue}
@@ -382,7 +357,7 @@ cutout_card :: proc(c:^Cutout,mesh:^Imported_Mesh,m:^Cutout_Material,triangles:[
     }
     facets:=cutout_facets(mesh,triangles,corners) or_return
     shape:=Cutout_Shape{m.image,m.threshold,rect}
-    ladder,found:=c.shapes[shape]
+    mask_row,found:=c.shapes[shape]
     if !found {
         // Its mask on cells no wider than the outlines can tell apart, read from the texels, in memory given back as it ends.
         kept :: proc(t:Cutout_Texels,x,y:int) -> bool {
@@ -392,20 +367,20 @@ cutout_card :: proc(c:^Cutout,mesh:^Imported_Mesh,m:^Cutout_Material,triangles:[
         }
         mask,reduced:=outline_mask_reduce(rect[2]-rect[0],rect[3]-rect[1],Cutout_Texels{alpha,rect,m.threshold},kept,context.allocator)
         if !reduced {return}
-        made,made_ok:=outline_ladder(mask,context.temp_allocator)
+        made,made_ok:=mask_outlines(mask,context.temp_allocator)
         delete(mask.covered,context.allocator)
-        ladder=-1
+        mask_row=-1
         if made_ok {
-            if _,error:=append(&c.ladders,made);error!=nil {return}
-            ladder=len(c.ladders)-1
+            if _,error:=append(&c.masks,made);error!=nil {return}
+            mask_row=len(c.masks)-1
         }
-        c.shapes[shape]=ladder
+        c.shapes[shape]=mask_row
     }
     card.triangles=triangles
     card.layout=-1
-    if ladder<0 {return card,true}
-    card.leaf=c.ladders[ladder].leaf && c.ladders[ladder].rungs[0].error*card.scale<=leaf_error
-    layout,laid:=cutout_layout(c,ladder,card.leaf,corners,facets,sign<0)
+    if mask_row<0 {return card,true}
+    card.leaf=c.masks[mask_row].leaf && c.masks[mask_row].finest.error*card.scale<=leaf_error
+    layout,laid:=cutout_layout(c,mask_row,card.leaf,corners,facets,sign<0)
     if !laid {return}
     card.layout=layout
     return card,c.layouts[card.layout].valid
@@ -502,14 +477,14 @@ barycentric :: proc "contextless" (t:[3]geom.Vec2,p:geom.Vec2) -> (w:[3]f32) {
 // The layout of a card on a shape, as a leaf or as a cluster, made once for
 // cards that lie alike. False without memory.
 @(private="file")
-cutout_layout :: proc(c:^Cutout,ladder:int,leaf:bool,corners:[][3]geom.Vec2,facets:[]u32,flip:bool) -> (at:int,ok:bool) {
-    key:=base.hash_combine(u64(ladder)<<1|u64(leaf),base.hash64(mem.slice_to_bytes(corners)))
+cutout_layout :: proc(c:^Cutout,shape:int,leaf:bool,corners:[][3]geom.Vec2,facets:[]u32,flip:bool) -> (at:int,ok:bool) {
+    key:=base.hash_combine(u64(shape)<<1|u64(leaf),base.hash64(mem.slice_to_bytes(corners)))
     key=base.hash_combine(key,base.hash64(mem.slice_to_bytes(facets)))
     if known,found:=c.layout_keys[key];found {
         l:=c.layouts[known]
         if l.leaf==leaf && slice.equal(l.corners,corners) && slice.equal(l.facets,facets) {return known,true}
     }
-    layout:=Cutout_Layout{shape=ladder,leaf=leaf,corners=corners,facets=facets,flip=flip}
+    layout:=Cutout_Layout{shape=shape,leaf=leaf,corners=corners,facets=facets,flip=flip}
     // The polygon of each facet: the union of its triangles, each added beside those before.
     facet_sets:=make([dynamic]geom.Polygon_Set,context.temp_allocator)
     facet_of:=make([dynamic]u32,context.temp_allocator)
@@ -581,18 +556,9 @@ cutout_layout :: proc(c:^Cutout,ladder:int,leaf:bool,corners:[][3]geom.Vec2,face
         }
     }
     if layout.valid {
-        outlines:=&c.ladders[ladder]
-        if leaf {
-            for &rung,k in outlines.rungs {
-                if k>0 && rung.triangles==outlines.rungs[k-1].triangles && rung.area==outlines.rungs[k-1].area && rung.error==outlines.rungs[k-1].error {
-                    layout.rungs[k]=layout.rungs[k-1]
-                    continue
-                }
-                layout.rungs[k]=cutout_place(rung.set,corners,facets,facet_sets[:],facet_of[:]) or_return
-            }
-        } else {
-            layout.hull=cutout_place(outlines.hull.set,corners,facets,facet_sets[:],facet_of[:]) or_return
-        }
+        outlines:=&c.masks[shape]
+        outline:=outlines.finest if leaf else outlines.hull
+        layout.outline=cutout_place(outline.set,corners,facets,facet_sets[:],facet_of[:]) or_return
     }
     if _,error:=append(&c.layouts,layout);error!=nil {return}
     c.layout_keys[key]=len(c.layouts)-1
@@ -788,7 +754,7 @@ cutout_vertex :: proc(mesh:^Imported_Mesh,triangle:u32,w:[3]f32,slot:u32) -> (v:
 }
 
 // A mesh with its cards cut, into made: level 0 with the outline or the
-// convex outline of each, and the coarser outlines of those of leaves.
+// convex outline of each.
 // False without memory; made.cut false for a mesh without cards.
 @(private="file")
 cutout_rebuild :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int,made:^Cutout_Mesh) -> bool {
@@ -813,10 +779,6 @@ cutout_rebuild :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int,made:^Cutout
     if no_slots!=nil || no_indices!=nil || no_submeshes!=nil {return false}
     append(&slots,..mesh.slots)
     out:=cutout_out(r.out)
-    outline_cards:=make([dynamic]Outline_Card,r.out)
-    rungs:=make([dynamic]Outline_Rung,r.out)
-    rung_out:=cutout_out(r.out)
-    rung_indices:=make([dynamic]u32,r.out)
     for sub in mesh.submeshes {
         material:=mesh.slots[sub.slot].material
         m:=c.materials[material] if material>=0 && material<len(c.materials) else Cutout_Material{}
@@ -847,7 +809,7 @@ cutout_rebuild :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int,made:^Cutout
             card:=c.cards[k]
             if card.leaf || card.layout<0 || done[k] {continue}
             done[k]=true
-            cutout_emit(mesh,card,c.layouts[card.layout].hull,c.layouts[card.layout].flip,sub.slot,&out,&indices) or_return
+            cutout_emit(mesh,card,c.layouts[card.layout].outline,c.layouts[card.layout].flip,sub.slot,&out,&indices) or_return
         }
         masked.index_count=u32(len(indices))-masked.first_index
         // The outlines of leaves, each one island.
@@ -859,21 +821,7 @@ cutout_rebuild :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int,made:^Cutout
             card:=c.cards[k]
             if !card.leaf || card.layout<0 {continue}
             layout:=&c.layouts[card.layout]
-            ladder:=&c.ladders[layout.shape]
-            first:=u32(len(indices))
-            cutout_emit(mesh,card,layout.rungs[0],layout.flip,outline_slot,&out,&indices) or_return
-            if _,error:=append(&outline_cards,Outline_Card{first/3,(u32(len(indices))-first)/3,ladder.rungs[0].error*card.scale});error!=nil {return false}
-            for k in 1..<OUTLINE_RUNGS {
-                rung:=Outline_Rung{first_index=u32(len(rung_indices)),error=ladder.rungs[k].error*card.scale}
-                if k>1 && raw_data(layout.rungs[k].indices)==raw_data(layout.rungs[k-1].indices) && raw_data(layout.rungs[k].indices)!=nil {
-                    previous:=rungs[len(rungs)-1]
-                    rung.first_index,rung.index_count=previous.first_index,previous.index_count
-                } else {
-                    cutout_emit(mesh,card,layout.rungs[k],layout.flip,outline_slot,&rung_out,&rung_indices) or_return
-                    rung.index_count=u32(len(rung_indices))-rung.first_index
-                }
-                if _,error:=append(&rungs,rung);error!=nil {return false}
-            }
+            cutout_emit(mesh,card,layout.outline,layout.flip,outline_slot,&out,&indices) or_return
         }
         opaque.index_count=u32(len(indices))-opaque.first_index
         if opaque.slot==masked.slot {
@@ -892,9 +840,6 @@ cutout_rebuild :: proc(c:^Cutout,mesh:^Imported_Mesh,mesh_index:int,made:^Cutout
         }
     }
     // The skin and the targets follow what each vertex is made from.
-    rung_skin:=cutout_skin(mesh,rung_out,r.out) or_return
-    rung_morphs,rung_deltas:=cutout_morphs(mesh,rung_out,r.out) or_return
-    made.outlines={outline_cards[:],rungs[:],rung_out.vertices[:],rung_indices[:],rung_skin,rung_morphs,rung_deltas}
     made.skin=cutout_skin(mesh,out,r.out) or_return
     made.morphs,made.morph_deltas=cutout_morphs(mesh,out,r.out) or_return
     made.vertices,made.indices,made.submeshes,made.slots=out.vertices[:],indices[:],submeshes[:],slots[:]

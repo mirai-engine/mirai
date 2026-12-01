@@ -1145,7 +1145,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     out.ahead={}
     out.slots=slots
     source:=asset.Mesh_Source{vertices=vertices[:],flags=flags,locked=locks[:]}
-    built:=asset.mesh_build_dag(source,indices,&out.geometry,allocator) if levels else asset.mesh_build(source,indices,nil,&out.geometry,allocator)
+    built:=asset.mesh_chains_make(source,indices,true,&out.geometry,allocator) if levels else asset.mesh_chains_make(source,indices,false,&out.geometry,allocator)
     if !built {return false}
     if !limits.renderer {return true}
     ahead,made:=render.mesh_ahead_make(out.geometry,max(slots,1),limits.software_rays,runtime.heap_allocator(),allocator)

@@ -292,7 +292,7 @@ a_skin_part_collapses_the_vertices_of_its_bone_into_it :: proc(t:^testing.T) {
 @(private)
 rig_mesh_save :: proc(path:string,types:^asset.Types,desc:asset.Mesh_Desc,vertices:[]asset.Vertex,indices:[]u32,skin:[]asset.Skin_Vertex) -> asset.Error {
     desc:=desc
-    if !asset.mesh_build({vertices=vertices,skin=skin},indices,nil,&desc.geometry,context.temp_allocator) {return .Invalid}
+    if !asset.mesh_chains_make({vertices=vertices,skin=skin},indices,false,&desc.geometry,context.temp_allocator) {return .Invalid}
     return asset.mesh_save(path,types,desc)
 }
 

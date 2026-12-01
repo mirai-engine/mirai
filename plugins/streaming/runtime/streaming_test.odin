@@ -129,7 +129,7 @@ a_section_goes_once_its_far_mesh_is_read_to_take_its_place :: proc(t:^testing.T)
         for &v,i in vertices {v={position={f32(i%97),f32(i/97),0},normal=mm.normal_pack({0,0,1})}}
         for &index,i in indices {index=u32(i)}
         desc:=asset.Mesh_Desc{id=mesh}
-        testing.expect(t,asset.mesh_build({vertices=vertices},indices,nil,&desc.geometry,context.temp_allocator))
+        testing.expect(t,asset.mesh_chains_make({vertices=vertices},indices,false,&desc.geometry,context.temp_allocator))
         testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%x-%x.mesh",folder,mesh[0],mesh[1]),&types,desc),asset.Error.None)
     }
     host.assets_scan(&assets)

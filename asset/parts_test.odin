@@ -130,8 +130,11 @@ every_kind_loads_equal_from_a_file_and_from_the_store :: proc(t:^testing.T) {
         case KIND_MESH:
             a,a_error:=mesh_view(&file,&types)
             b,b_error:=mesh_view(&stored,&types)
-            testing.expectf(t,a_error==.None && b_error==.None && a.info^==b.info^ && slice.equal(a.levels,b.levels) && slice.equal(a.chains,b.chains) && slice.equal(a.runs,b.runs),"%s: the same mesh",name)
-            if a_error==.None && b_error==.None {testing.expectf(t,slice.equal(a.level_data,b.level_data),"%s: the same levels",name)}
+            testing.expectf(t,a_error==.None && b_error==.None && a.info^==b.info^ && slice.equal(a.chains,b.chains) && slice.equal(a.runs,b.runs),"%s: the same mesh",name)
+            a_vertices,b_vertices:=make([dynamic]Vertex,context.temp_allocator),make([dynamic]Vertex,context.temp_allocator)
+            a_indices,b_indices:=make([dynamic]u32,context.temp_allocator),make([dynamic]u32,context.temp_allocator)
+            decoded:=mesh_decode(a.geometry,&a_vertices,&a_indices) && mesh_decode(b.geometry,&b_vertices,&b_indices)
+            testing.expectf(t,decoded && slice.equal(a_vertices[:],b_vertices[:]) && slice.equal(a_indices[:],b_indices[:]),"%s: the same vertices and triangles",name)
         case KIND_TEXTURE:
             a,a_error:=texture_view(&file,&types)
             b,b_error:=texture_view(&stored,&types)

@@ -328,7 +328,7 @@ mesh :: proc(w:^Writer,path:string,buffer:^geom.Mesh_Buffer,materials:..base.Ass
         for material,i in materials {slots[i]={id=u32(i),material=material}}
         desc.slots=slots
     }
-    if !asset.mesh_build_dag({vertices=vertices[:],flags=flags},indices,&desc.geometry,scratch) {check(w,path,.Invalid,loc);return made}
+    if !asset.mesh_chains_make({vertices=vertices[:],flags=flags},indices,true,&desc.geometry,scratch) {check(w,path,.Invalid,loc);return made}
     folder(path)
     check(w,path,asset.mesh_save(path,&w.types,desc),loc)
     return made
