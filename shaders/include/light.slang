@@ -111,13 +111,14 @@ float sun_soft(uint k, float2 texel, float z) {
 }
 
 // What of the sun level k lets reach a place, moved off its face (on the side
-// of the sun) by a texel and a half and toward the sun by one: with its
-// penumbra (soft), or of the four texels about it. held: how much the level
+// of the sun) by a texel and a half, by one more the more it leans from it, and
+// toward the sun by one: with its penumbra (soft), or of the four texels about it. held: how much the level
 // holds the place, of the share of it it is asked for: all of it inside, going
 // to 0 over SUN_BAND before its margin.
 float sun_in(uint k, float3 world, float3 face, bool soft, float share, out float held) {
     float metres = sun_texel(k);
-    float3 p = world + face * (1.5 * metres) + light.sun.xyz * metres;
+    float cosine = dot(face, light.sun.xyz);
+    float3 p = world + face * ((1.5 + sqrt(saturate(1.0 - cosine * cosine))) * metres) + light.sun.xyz * metres;
     float side = light.sun_above.w;
     float2 plane = (float2(dot(p, light.sun_right.xyz), dot(p, light.sun_above.xyz)) - light.sun_levels[k].xy) / (metres * side);
     float2 uv = float2(0.5 + plane.x, 0.5 - plane.y);
