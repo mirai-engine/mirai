@@ -488,6 +488,7 @@ Renderer :: struct {
 	linear_sampler:  rhi.Sampler,
 	point_sampler:   rhi.Sampler,
 	material_sampler: rhi.Sampler,
+	exposure_bias:   f32, // renderer_set_exposure_bias
 	dummy_buffer:    rhi.Buffer,
 	dummy_texture:   rhi.Texture,
 	dummy_uint:      rhi.Texture, // in place of the extra target (RGBA32 uint) while there is none

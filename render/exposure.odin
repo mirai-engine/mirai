@@ -103,7 +103,11 @@ renderer_exposure_settling :: proc "contextless" (r: ^Renderer) -> bool {return 
 // How a view exposes: as its camera, when the camera has an exposure of its
 // own, or else as the scene.
 @(private)
-exposure_of_camera :: proc(r: ^Renderer, camera: Camera) -> Exposure {return camera.exposure if camera.exposure.own else r.scene.exposure}
+exposure_of_camera :: proc(r: ^Renderer, camera: Camera) -> Exposure {
+	e := camera.exposure if camera.exposure.own else r.scene.exposure
+	e.compensation += r.exposure_bias
+	return e
+}
 
 // Over the exposure the CPU wrote in the constants of a view, the one the GPU
 // left for it in its last frame, when that frame adapted it with the
@@ -122,6 +126,9 @@ frame_exposure_copy :: proc(p: ^Pass, constants: rhi.Transient) {
 
 // The exposure of the views whose camera has none of its own; zero: Auto at once.
 scene_set_exposure :: proc(r: ^Renderer, e: Exposure) {r.scene.exposure = e}
+
+// EV every view is exposed above what its meter or its camera gives. Ignores what is not finite.
+renderer_set_exposure_bias :: proc(r: ^Renderer, bias: f32) {if abs(bias) < 100 {r.exposure_bias = bias}}
 
 // Meters the light of the image before its temporal resolve (auto) and leaves the exposure
 // of this frame in view.exposure, with a copy for the CPU.
