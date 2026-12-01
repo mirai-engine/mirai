@@ -213,5 +213,5 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 - Editor CPU: `mirai test plugins/terrain/editor`.
 - Shaders & GPU: `mirai shaders check plugins/terrain/shaders/terrain_layers.slang`,
   `shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement`
-  (`-define:TERRAIN_GPU=true`), and live session captures (`--copy`) verifying strokes, undo and
-  shared sources.
+  (`-define:TERRAIN_GPU=true`), and live session captures (`--sandbox`) verifying strokes, undo
+  and shared sources.

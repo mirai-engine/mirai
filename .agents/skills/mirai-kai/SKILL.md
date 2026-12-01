@@ -83,9 +83,9 @@ read a server's repositories, from a browser.
    a project with `.mirai/kai` as its workspace and never makes one by itself.
 2. Work in the files. `mirai kai status` snapshots and lists what changed; `commit`, `describe`,
    `split`, `undo` and `conflicts` act on the working change `@`, and `new <change>` starts a
-   working copy on another change. An agent experiments in `mirai kai sandbox start`, which
-   `reset` or `stop` takes back in place, or in a sibling folder of its own (`mirai kai workspace
-   add <folder>`).
+   working copy on another change. Agents use Kai by default (`mirai session start --sandbox` or
+   `mirai kai sandbox start`, which `reset` or `stop` takes back in place; `mirai kai workspace
+   add <folder>` for a sibling folder) and never run `publish` unless the owner asks.
 3. To share it: `mirai kai profile <name> <device>` names the person and the machine, `mirai kai
    org new <name>` makes an org with this machine its admin, and `mirai kai org add public|org
    --project P` puts the project in it. Then a commit (`mirai kai commit`, `kai.commit`, the tab's

@@ -65,9 +65,9 @@ parts, and `tools/mirai/rpc.odin`, `mcp.odin`, `session.odin`, `capture.odin`.
 - **Sandboxes**: `start --sandbox` opens a Kai-tracked project in place inside a Kai sandbox
   (`cook/kai.sandbox_enter`, zero bytes copied, no `.mirai/tmp` copy) and `stop` restores every
   file to its pre-session state (`sandbox_leave`). Mutually exclusive with `--copy`.
-- `stop` quits cleanly, deletes `--copy` copies and restores `--sandbox` projects (use `start
-  --sandbox` on Kai projects or `start --copy` for throwaway edits;
-  [AGENTS.md](../../../../AGENTS.md#verification)). Sessions hold GPU turns
+- `stop` quits cleanly, restores `--sandbox` projects (the default for agent experiments; never
+  publish unless asked; [AGENTS.md](../../../../AGENTS.md#verification)) and deletes `--copy`
+  copies. Sessions hold GPU turns
   ([turns](../../mirai-projects/references/build.md#turns-between-processes)) and self-exit after
   `api.SESSION_IDLE`.
 - **Orphans**: `status` lists unowned `.mirai/engine/` editors; `stop --orphans [project]` kills

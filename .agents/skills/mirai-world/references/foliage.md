@@ -172,6 +172,6 @@ mirai rpc foliage.query '{"entity":"Woods","min":[-10,-5,-10],"max":[30,20,10]}'
   occlusion, and the thinning (kept share, widening, growing, room) read back in
   `micro_gpu_test.odin` (`micro_test.odin`: occupancy, tile gating, headless no-op, no GPU).
 - `mirai test plugins/foliage/editor -collection:plugins=<root>/plugins`.
-- Live: `mirai session start demo --copy`, `scene.open forest/forest.scene`, `foliage.query
+- Live: `mirai session start demo --sandbox`, `scene.open forest/forest.scene`, `foliage.query
   entity=Woods`, and `mirai capture` of `forest` and `foliage_extreme` (its grass is a Micro
   layer) at 200+ frames; `profile.capture` shows the fill as `foliage micro`.

@@ -81,8 +81,8 @@ rules.
 ### 1. Preflight and live audit (1 call)
 
 ```bash
-# CLI gate: headless Play + play.audit (+ optional --ticks, --explore, --copy)
-mirai play audit . --ticks 60 --copy
+# CLI gate: headless Play + play.audit (+ optional --ticks, --explore)
+mirai play audit . --ticks 60
 
 # In an open session: static scene audit or live Play audit
 mirai rpc --project . scene.audit '{"world":"Auto","blend_ratio_warn":0.35}'
@@ -213,8 +213,10 @@ mirai rpc --port 17940 engine.diagnostics '{}' --select problems
 
 1. Open with `mirai edit` (window/manual) or headless with `mirai session start [project]` (free
    port, never 7940 unless `--api-port`). `mirai rpc --project <p>` and `mirai mcp` auto-start one.
-   Use `--copy` when the user's editor holds the project (runs in `.mirai/tmp/`; `mirai session
-   stop <copy>` deletes it; `stop --orphans` cleans killed runs and sessions whose agent ended).
+   Use Kai by default for experiments (`mirai session start --sandbox [project]` isolates edits in
+   place and `mirai session stop` restores every file without publishing; `mirai kai workspace add`
+   opens a sibling workspace when another editor holds the project; `stop --orphans` cleans killed
+   runs and sessions whose agent ended). Never publish to main unless the owner asks.
 2. Discover schemas with `mirai rpc describe [plugin|method...]` before calling a method for the
    first time. Read state with `scene.inspect`, `component.list`, `asset.list`; filter with
    `--select` (`_select` in MCP) and wait with `--wait-until` (`_wait_until`).
@@ -301,11 +303,12 @@ mirai rpc --port 17940 engine.diagnostics '{}' --select problems
   `mirai test plugins/playtest/editor`, live `mirai play test demo` and `mirai play audit demo`.
 - Captures, image CLI, sessions & rpc: `mirai test cook/image`, `mirai test tools/mirai`,
   `tools/mirai/session_test.odin`, `editor/api/cli_test.odin`, `editor/api_capture_test.odin`,
-  `host/capture_test.odin`, `editor/api_viewport_test.odin` (GPU), `editor/api/mcp_test.odin`.
+  `host/capture_test.odin`, `editor/api_viewport_gpu_test.odin` (GPU), `editor/api/mcp_test.odin`.
 - Profiling & editor methods: `editor/api_<topic>_test.odin`, `editor/profile_test.odin`,
   `std/base`, `std/jobs`, `engine/scene/loading_test.odin`.
-- Live check: `mirai session start --copy demo`, verify touched methods with `mirai rpc`,
-  `scene.inspect`, `history.undo`, `capture` / `play.audit`, and `mirai session stop`.
+- Live check: `mirai session start --sandbox <project>` (Kai sandbox by default, never publishing),
+  verify touched methods with `mirai rpc`, `scene.inspect`, `history.undo`, `capture` /
+  `play.audit`, and `mirai session stop`.
 - Live AI attribution: two MCP turns with distinct headers; `ai.status.running` is an array;
   reverting one keeps the other; finished turn stays readable and rejects writes
   ([editor tests](../mirai-editor/SKILL.md#verification)).

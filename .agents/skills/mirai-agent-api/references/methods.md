@@ -456,8 +456,9 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
   `id`), `records.set`/`add`/`remove`/`move` (dotted paths patch leaf fields; `core.Record` accepts
   `{table,row}`, `row`, or `table/row`; `core.Text` takes `{key}` with `texts.set`/`texts.missing`),
   and RFC 4180 CSV `records.import`/`export`.
-- Every asset edit flushes to disk at step end: experiment on `mirai session start --copy` or
-  `asset.move {copy:true}` ([AGENTS.md](../../../../AGENTS.md#verification)).
+- Every asset edit flushes to disk at step end: use Kai by default (`mirai session start --sandbox`
+  or `mirai kai sandbox`, never publishing unless asked;
+  [AGENTS.md](../../../../AGENTS.md#verification)).
 
 ## Graphics and settings
 
