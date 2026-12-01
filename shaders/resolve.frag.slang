@@ -79,8 +79,9 @@ Resolve_Point resolve_point(Copy copy, uint2 id, float2 pixel) {
     }
     uint at = id.y * 3u;
     uint3 corner = uint3(level_index(at), level_index(at + 1u), level_index(at + 2u));
-    // What mirrors its mesh turns its triangles around: they go the other way round, and their front faces stay front.
-    if (mirrored) corner = corner.xzy;
+    // What mirrors its mesh, or a nested view that mirrors the world, turns its triangles around: they go the other way
+    // round, and their front faces stay front.
+    if (mirrored != (MIRAI_NESTED_PIXELS && view_mirrored())) corner = corner.xzy;
 
     float3 rest[3], placed[3];
     [unroll] for (uint k = 0u; k < 3u; k++) {

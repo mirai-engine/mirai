@@ -52,7 +52,7 @@ visibility_pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 // The raster of a phase of the cull into the visibility target, a draw of many
 // of each class.
 @(private)
-visibility_pass :: proc(p: ^Pass, late: bool, depth: rhi.Texture, nested := false) {
+visibility_pass :: proc(p: ^Pass, late: bool, depth: rhi.Texture, nested := false, mirrors := false) {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	c := &s.cull
@@ -68,7 +68,10 @@ visibility_pass :: proc(p: ^Pass, late: bool, depth: rhi.Texture, nested := fals
 		phase := u32(1) if late else 0
 		for count, class in s.class_draws {
 			if count == 0 {continue}
-			rhi.cmd_bind_pipeline(cmd, r.pipelines[Pipeline_Id(int(Pipeline_Id.Nested_Visibility if nested else Pipeline_Id.Visibility) + class_pipeline(u32(class)))])
+			at := class_pipeline(u32(class))
+			// A view that mirrors the world turns the front and the back of what it draws around.
+			if mirrors && at % VISIBILITY_FACES < 2 {at += 1 - 2 * (at % VISIBILITY_FACES)}
+			rhi.cmd_bind_pipeline(cmd, r.pipelines[Pipeline_Id(int(Pipeline_Id.Nested_Visibility if nested else Pipeline_Id.Visibility) + at)])
 			first := abi.DRAWS_FIRST + (c.first_draw[class] + phase * draws) * abi.DRAW_WORDS
 			rhi.cmd_draw_indexed_indirect_count(cmd, c.arguments, u64(first) * size_of(u32), u64(phase * CLASSES + u32(class)) * size_of(u32), count, abi.DRAW_WORDS * size_of(u32))
 		}
@@ -378,7 +381,7 @@ nested_views_record :: proc(p: ^Pass) -> bool {
 		}
 		rhi.cmd_draw(cmd, 3)
 		rhi.cmd_end_render_pass(cmd)
-		visibility_pass(p, false, t.nested_depth, nested = true)
+		visibility_pass(p, false, t.nested_depth, nested = true, mirrors = linalg.determinant(linalg.matrix3_from_matrix4(nested.to_world)) < 0)
 		if !resolve_pass(p, &r.scene.cull, true) {return false}
 	}
 	bind_scene_table(p)
