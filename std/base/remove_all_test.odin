@@ -18,8 +18,11 @@ remove_all_takes_a_path_with_everything_under_it_and_nothing_a_link_points_to ::
         testing.expect(t,os.write_entire_file(at(tree,name),transmute([]u8)string(name))==nil)
     }
     testing.expect(t,os.change_mode(at(tree,"a/b/two.txt"),{.Read_User})==nil,"a read-only file goes too")
-    // A link may need a privilege the system does not give; without one the case is left out.
-    linked:=os.symlink(outside,at(tree,"a/link"))==nil
+    testing.expect(t,folder_link(outside,at(tree,"a/link"))==nil)
+    top:=at(root,"top-link")
+    testing.expect(t,folder_link(outside,top)==nil)
+    linked,_:=os.lstat(top,context.temp_allocator)
+    testing.expect_value(t,linked.type,os.File_Type.Symlink)
     file:=at(root,"file.txt")
     testing.expect(t,os.write_entire_file(file,transmute([]u8)string("file"))==nil)
     cases:=[]struct {path:string,gone:bool} {
@@ -27,12 +30,13 @@ remove_all_takes_a_path_with_everything_under_it_and_nothing_a_link_points_to ::
         {at(root,"never-made"),true},
         {at(root,"never-made/below"),true},
         {file,true},
+        {top,true},
         {tree,true},
     }
     for c in cases {
-        testing.expectf(t,remove_all(c.path)==nil,"%q",c.path)
+        testing.expectf(t,os.remove_all(c.path)==nil,"%q",c.path)
         if c.gone {testing.expectf(t,!os.exists(c.path),"%q is gone",c.path)}
     }
     testing.expect(t,os.is_dir(root),"what is beside it stays")
-    if linked {testing.expect(t,os.is_file(at(outside,"inner/kept.txt")),"what a link points to stays")}
+    testing.expect(t,os.is_file(at(outside,"inner/kept.txt")),"what a link points to stays")
 }

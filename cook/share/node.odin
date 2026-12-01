@@ -389,7 +389,6 @@ node_lease :: proc(n:^Node,now:f64) {
         store.lease_update(&n.lease,live)
         return
     }
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     if lease,error:=store.lease_open(n.s,live);error==.None {
         n.lease=lease
         n.leased=true

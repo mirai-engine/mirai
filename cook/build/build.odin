@@ -10,6 +10,7 @@ import "core:strings"
 import "core:time"
 import "mirai:asset"
 import "mirai:cook/cache"
+import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
@@ -83,6 +84,7 @@ Desc :: struct {
     test:Test_Options,           // Test: how its executable runs
     store_root:string,           // the store the packages of the project and its plugins are refreshed in and listed from; "": the machine's (store.default_root)
     refresh_skip:bool,           // Build: the packages are left as they are, for a caller that refreshes them with the library built (a join, with its peers, an import), and the paths of assets the code names are not checked
+    compile_turn:^workspace.Lock, // Editor build: the CLI yields its machine turn before importing
     peers:cache.Peers_Open,      // Game: what gives its cook what the peers of the project's org built and takes what it builds (cook/kai.peers_open); nil: none
     allocator:runtime.Allocator, // of the job. Unset: context.allocator
 }
@@ -121,6 +123,7 @@ Job :: struct {
     imports:[]string,           // Build: the roots whose sources it imports once the target stands (imports_roots)
     import_program:string,      // Build: that of the engine of the project's defines, which imports them
     refresh:Import_Refresh,
+    compile_turn:^workspace.Lock,
     compiled_status:Status,
     store_root:string,          // Desc.store_root, or the machine's
     peers:cache.Peers_Open,     // Desc.peers
@@ -150,7 +153,7 @@ Job :: struct {
     plugin_limit:int,            // how many of them compile at once
     link_limit:int,              // how many of them link again at once: a linker takes little memory
     plugin_flags:[]string,
-    plugin_cache:bool,           // the libraries go to and come from the shared cache: without debug information, which names the build that made it
+    plugin_cache:bool,           // the libraries go to and come from the shared cache
     plugin_stored:bool,          // it stored libraries in the shared cache, which it trims once it ends
     project_started:bool,        // the target was looked at (job_project_start)
     project_stands:bool,         // the target stands as it is: the job ends once no plugin library is compiling
@@ -236,6 +239,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.engine=desc.engine
     job.store_root=strings.clone(desc.store_root!=""?desc.store_root:store.default_root(context.temp_allocator),a)
     job.peers=desc.peers
+    job.compile_turn=desc.compile_turn
     if desc.action==.Build && !desc.refresh_skip {
         roots:=imports_roots(p)
         job.imports=make([]string,len(roots),a)
@@ -261,6 +265,9 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.published=target_output(p,desc.target,desc.output,a,desc.server)
     if desc.target==.Game && project.path_same(job.published[:strings.last_index_byte(job.published,'/')],p.root) {return job_fail(job,.Output_Invalid)}
     job.staged=project.path(job.work,strings.concatenate({job.prefix,desc.target==.Game?project.EXECUTABLE_SUFFIX:project.LIBRARY_SUFFIX},context.temp_allocator),allocator=a)
+    when ODIN_OS==.Windows {
+        if desc.target==.Game {job.staged=project.path(job.work,job.prefix,os.base(job.published),allocator=a)}
+    }
     job.result.output=job.published
 
     if desc.compiler!="" {job.compiler=slashes(desc.compiler,a)}
@@ -387,7 +394,7 @@ job_plugins_plan :: proc(job:^Job,p:^project.Project,desc:Desc,parsed:^Parsed=ni
     }
     if len(job.plugins)==0 {return .None}
     job.plugin_flags=plugin_flags(p,desc.dev,a)
-    job.plugin_cache=!p.manifest.build.debug
+    job.plugin_cache=ODIN_OS==.Windows || !p.manifest.build.debug
     engine:=project_engine(p,desc.engine,context.temp_allocator)
     job.engine_decl=strings.clone(engine.decl,a)
     declared:=declared_read(engine.declared,context.temp_allocator)
@@ -446,9 +453,9 @@ job_plugin_restore :: proc(job:^Job,index:int) -> bool {
 }
 
 // What the job compiles of a library of a plugin is named after the job and
-// the index of the library, not its file: the compiler names the object of
-// each module after it, and its link does not find an object whose path
-// reaches MAX_PATH on Windows (see ODIN_WORKAROUNDS).
+// the index of the library, not its file: a relink rewrites every
+// "<family>-<hash>" of the command it runs again (link_command_rename), and
+// the folder of the objects is in it.
 @(private)
 job_plugin_name :: proc(job:^Job,index:int) -> string {
     return fmt.tprintf("%s-p%d",job.prefix,index)
@@ -540,6 +547,7 @@ job_plugin_spawn :: proc(job:^Job,index:int) -> bool {
         if record,ok:=link_record_read(plugin_link_file(lib),a);ok && link_record_stands(record,job.plugin_compile_hashes[index]) {
             compile:=Compile{library=index,staged=link_staged(record.folder,a),folder=record.folder,relink=true,streams=streams}
             _=os.remove(compile.staged)
+            when ODIN_OS==.Windows {_=os.remove(plugin_staged_pdb(compile.staged,lib.library))}
             command:=link_command_args(link_command_rename(record.command,job_link_names(job),context.temp_allocator),context.temp_allocator)
             return job_spawn(job,compile,command)
         }
@@ -595,7 +603,7 @@ job_project_start :: proc(job:^Job) -> ^Job {
                 if current==saved && !present && job.target==.Game && built!="" && !project.path_same(built,job.published) && os.is_file(built) {
                     folder:=job.published[:strings.last_index_byte(job.published,'/')]
                     present=(os.make_directory_all(folder)==nil || os.is_dir(folder)) &&
-                        copy_binary(job.published,built)
+                        cached_binary_publish(job.published,built)
                 }
                 if present && len(job.compiles)>0 {
                     job.project_stands=true
@@ -622,7 +630,8 @@ job_project_start :: proc(job:^Job) -> ^Job {
             }
         }
     }
-    if os.make_directory_all(job.work)!=nil && !os.is_dir(job.work) {return job_fail(job,.Write_Failed)}
+    folder:=os.dir(job.staged)
+    if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return job_fail(job,.Write_Failed)}
     compile:=Compile{library=-1,staged=job.staged,streams=job.stream_files}
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,job.compiler)
@@ -783,7 +792,15 @@ job_plugin_finish :: proc(job:^Job,compile:Compile,exit_code:int) {
         return
     }
     job.result.diagnostics=nil
-    if !publish(compile.staged,lib.library,job_plugin_retired(job,lib)) {
+    retired:=job_plugin_retired(job,lib)
+    published:bool
+    when ODIN_OS==.Windows {
+        published=publish_with_pdb(compile.staged,lib.library,plugin_staged_pdb(compile.staged,lib.library),
+            binary_pdb(lib.library),retired)
+    } else {
+        published=publish(compile.staged,lib.library,retired)
+    }
+    if !published {
         job_fail(job,.Output_Locked)
         return
     }
@@ -979,13 +996,16 @@ job_importing :: proc(job:^Job) -> bool {
 // The import program reads the formats of the project's published editor library.
 @(private)
 job_imports_command :: proc(job:^Job) -> []string {
-    return imports_command(job.import_program,job.imports,job.cook.assets!="" && !job.cook.quick,job.store_root)
+    root:=job.root if job.target==.Editor else ""
+    return imports_command(job.import_program,job.imports,
+        job.cook.assets!="" && !job.cook.quick,job.store_root,project_root=root)
 }
 
 @(private)
 job_imports :: proc(job:^Job,compiled:Status) -> ^Job {
     job.compiled_status=compiled
     if len(job.imports)==0 {return job_target_done(job,compiled)}
+    if job.compile_turn!=nil {workspace.build_release_turn(job.compile_turn)}
     allocator:=virtual.arena_allocator(&job.arena)
     if error:=imports_start(&job.refresh,job_imports_command(job),allocator);error!=nil {
         job.result.text=fmt.aprintf("the import program could not run: %v",error,allocator=allocator)
@@ -1053,7 +1073,7 @@ job_files_remove :: proc(job:^Job) {
             remove=strings.has_suffix(entry.name,".old") || stale && (debug || !subprocess.process_alive(job_file_pid(entry.name[len(target):])))
         }
         if !remove {continue}
-        if entry.type==.Directory {_=base.remove_all(entry.fullpath)}
+        if entry.type==.Directory {_=os.remove_all(entry.fullpath)}
         else {_=os.remove(entry.fullpath)}
     }
 }

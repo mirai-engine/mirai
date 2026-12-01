@@ -177,14 +177,29 @@ stdin_close :: proc(process:^Process) {
 process_alive :: proc(pid:int) -> bool {
     if pid<=0 {return false}
     process,error:=os.process_open(pid)
-    // Odin workaround (docs/ODIN_WORKAROUNDS.md): on Windows a process that is gone opens without an error and with no handle.
-    if error!=nil || process.handle==0 {return false}
+    if error!=nil {return false}
     // Opened, it exists; the wait tells an ended one that something still holds
     // apart, and fails with ECHILD for one this process did not start.
     state,wait_error:=os.process_wait(process,0)
     // process_wait leaves the process open only when it is still running.
     if wait_error==os.General_Error.Timeout {process_close(process)}
     return !state.exited
+}
+
+// Ends the process with that pid, whoever started it, and waits for it to be
+// gone; false when it cannot be ended or still runs after 5 s.
+process_kill :: proc(pid:int) -> bool {
+    if pid<=0 {return false}
+    process,error:=os.process_open(pid)
+    if error!=nil {return false}
+    killed:=os.process_kill(process)
+    process_close(process)
+    if killed!=nil {return false}
+    for _ in 0..<500 {
+        if !process_alive(pid) {return true}
+        time.sleep(10*time.Millisecond)
+    }
+    return false
 }
 
 // The memory the process with that pid holds now and the most it has held at

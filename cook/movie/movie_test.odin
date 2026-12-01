@@ -50,7 +50,7 @@ an_exr_keeps_each_channel_as_a_half_beyond_one :: proc(t:^testing.T) {
         if size<n {
             unpacked:[dynamic]u8
             defer delete(unpacked)
-            testing.expect(t,deflate.inflate_zlib(&unpacked,out[offset+8:][:size])==nil)
+            testing.expect(t,deflate.decompress_zlib(&unpacked,out[offset+8:][:size])==nil)
             packed:=unpacked[:]
             testing.expect_value(t,len(packed),n)
             for i in 1..<n {packed[i]=u8(int(packed[i-1])+int(packed[i])-128)}

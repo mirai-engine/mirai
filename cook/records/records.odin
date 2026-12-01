@@ -424,7 +424,6 @@ columns_set :: proc(e:^Edit,info:^core.World_Info,columns:[]asset.Records_Column
     mem.free_bytes(e.defaults,e.allocator);mem.free_bytes(e.values,e.allocator)
     delete(e.columns)
     schema_free(e)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     e.columns=next.columns
     e.schema=next.schema
     e.named=next.named

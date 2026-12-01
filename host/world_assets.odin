@@ -138,17 +138,17 @@ ids_plan_add :: proc(plan:^Ids_Plan,info:^runtime.Type_Info,at:uintptr,depth:int
         return error==nil
     }
     #partial switch v in runtime.type_info_base(info).variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {ids_plan_add(plan,v.types[i],at+v.offsets[i],depth+1,allocator) or_return}
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         if !ids_hold(v.elem,depth+1) {return true}
         for i in 0..<v.count {ids_plan_add(plan,v.elem,at+uintptr(i*v.elem_size),depth+1,allocator) or_return}
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         if !ids_hold(v.elem,depth+1) {return true}
         for i in 0..<v.count {ids_plan_add(plan,v.elem,at+uintptr(i*v.elem_size),depth+1,allocator) or_return}
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         return ids_plan_list(plan,v.elem,at,depth+1,allocator)
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         return ids_plan_list(plan,v.elem,at,depth+1,allocator)
     }
     return true
@@ -181,12 +181,12 @@ ids_hold :: proc(info:^runtime.Type_Info,depth:int) -> bool {
     if depth>16 {return false}
     if info.id==base.Asset_Id {return true}
     #partial switch v in runtime.type_info_base(info).variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {if ids_hold(v.types[i],depth+1) {return true}}
-    case runtime.Type_Info_Array:            return ids_hold(v.elem,depth+1)
-    case runtime.Type_Info_Enumerated_Array: return ids_hold(v.elem,depth+1)
-    case runtime.Type_Info_Slice:            return ids_hold(v.elem,depth+1)
-    case runtime.Type_Info_Dynamic_Array:    return ids_hold(v.elem,depth+1)
+    case ^runtime.Type_Info_Array:            return ids_hold(v.elem,depth+1)
+    case ^runtime.Type_Info_Enumerated_Array: return ids_hold(v.elem,depth+1)
+    case ^runtime.Type_Info_Slice:            return ids_hold(v.elem,depth+1)
+    case ^runtime.Type_Info_Dynamic_Array:    return ids_hold(v.elem,depth+1)
     }
     return false
 }

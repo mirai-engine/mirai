@@ -23,7 +23,7 @@ png_sink :: proc "c" (user:rawptr,data:rawptr,size:c.int) {
 @(private="file")
 png_of :: proc(pixels:[]u8,width,height:int) -> []u8 {
     sink:=Png_Sink{allocator=context.allocator}
-    stbi.write_png_to_func(png_sink,&sink,c.int(width),c.int(height),4,raw_data(pixels),c.int(width*4))
+    stbi.write_png_to_func(png_sink,&sink,c.int(width),c.int(height),4,raw_data(pixels),c.ptrdiff_t(width*4))
     return sink.bytes[:]
 }
 
@@ -122,6 +122,20 @@ channels_make_a_roughness_texture_of_a_gloss_map :: proc(t:^testing.T) {
     kept,_:=build(rgba8(pixels[:],2,2),{encoding=.Uncompressed})
     defer built_destroy(&kept)
     testing.expect(t,kept.mips[0][0]==200 && kept.mips[0][1]==10)
+}
+
+@(test)
+channels_can_remap_srgb_input_as_linear_data :: proc(t:^testing.T) {
+    pixels:=[4]u8{128,128,128,128}
+    options:=Build_Options{encoding=.Uncompressed,channels={from={.A,.R,.B,.A},invert={1}}}
+    raw_key:=settings_hash(options)
+    options.channels.decode_srgb=true
+    built,error:=build(rgba8(pixels[:],1,1),options)
+    defer built_destroy(&built)
+    if !testing.expect_value(t,error,Error.None) {return}
+    testing.expectf(t,built.mips[0][0]==128 && built.mips[0][1]==200 &&
+        built.mips[0][2]==55 && built.mips[0][3]==128,"texel %v",built.mips[0][:4])
+    testing.expect(t,raw_key!=settings_hash(options) && .Srgb not_in built.flags)
 }
 
 @(test)

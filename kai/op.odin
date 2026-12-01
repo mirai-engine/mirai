@@ -790,13 +790,26 @@ repo_prune :: proc(r:^Repo,now:i64) -> Error {
     if e!=.None {return store_error(e)}
     parents:=make([dynamic]store.Hash,context.temp_allocator)
     append(&parents,r.op)
+    // The ref of a workspace the view no longer lists (workspace_forget) goes:
+    // the prune descends from its operation.
+    forgotten:=make([dynamic]string,context.temp_allocator)
     for ref in refs {
-        if len(ref.name)<3 || ref.name[:3]!="ws-" || slice.contains(parents[:],ref.hash) {continue}
+        if len(ref.name)<3 || ref.name[:3]!="ws-" {continue}
+        id:Workspace_Id
+        if ref.name!=r.ref && hex_parse(ref.name[3:],id[:]) && view_workspace(&r.view,id)=={} {
+            append(&forgotten,ref.name)
+            continue
+        }
+        if slice.contains(parents[:],ref.hash) {continue}
         if len(parents)>=OP_PARENTS_MAX {return .Too_Large}
         append(&parents,ref.hash)
     }
     tx:=tx_begin(r) or_return
-    return tx_commit(&tx,.Prune,"prune operations older than 30 days",parents=parents[:],at=now)
+    tx_commit(&tx,.Prune,"prune operations older than 30 days",parents=parents[:],at=now) or_return
+    for name in forgotten {
+        if e:=store.ref_remove(r.s,r.namespace,name);e!=.None && e!=.Missing {return store_error(e)}
+    }
+    return .None
 }
 
 // The operations the log keeps from heads, the operations of the refs of its

@@ -128,7 +128,7 @@ a_pack_cut_anywhere_in_its_tail_opens_to_its_last_commit :: proc(t:^testing.T) {
     name:[PACK_NAME]u8
     target:=strings.concatenate({root,"/packs/",pack_name(source_id(bytes),&name)},context.temp_allocator)
     for cut:=committed;cut<=end;cut+=1 {
-        base.remove_all(root)
+        os.remove_all(root)
         s,open_ok:=test_store(t,root);if !open_ok {return}
         testing.expect(t,os.write_entire_file(target,bytes[:cut])==nil)
         got,first_error:=ref_get(&s,"torn","first")
@@ -142,7 +142,7 @@ a_pack_cut_anywhere_in_its_tail_opens_to_its_last_commit :: proc(t:^testing.T) {
         if t.error_count>0 {return}
     }
     // Garbage after the last commit is never read either.
-    base.remove_all(root)
+    os.remove_all(root)
     s,_:=test_store(t,root)
     defer close(&s)
     torn:=make([]u8,end+4096,context.temp_allocator)

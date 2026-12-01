@@ -171,7 +171,7 @@ collab_offer_run :: proc(o:^Collab_Offer) {
     defer sync.atomic_store(&o.done,true)
     defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
     if sync.atomic_load(&o.cancel) {return}
-    allocator:=base.dynamic_arena_allocator(&o.arena)
+    allocator:=mem.dynamic_arena_allocator(&o.arena)
     if o.store.root=="" {
         opened,error:=store.open(o.store_root,runtime.heap_allocator())
         if error!=.None {
@@ -210,7 +210,7 @@ collab_offer_free :: proc(o:^Collab_Offer) {
 collab_offer_start :: proc(s:^Session,st:^Collab_State,now:f64) -> bool {
     o:=new(Collab_Offer)
     mem.dynamic_arena_init(&o.arena,runtime.heap_allocator(),runtime.heap_allocator())
-    o.root=strings.clone(s.project_root,base.dynamic_arena_allocator(&o.arena))
+    o.root=strings.clone(s.project_root,mem.dynamic_arena_allocator(&o.arena))
     o.node,o.secret,o.store,o.store_root=st.node,st.invite.secret,&st.offer_store,s.store.root
     o.thread=thread.create_and_start_with_poly_data(o,collab_offer_run)
     if o.thread==nil {
@@ -310,7 +310,7 @@ collab_join_start :: proc(s:^Session,st:^Collab_State,folder:string,reopen:bool,
     j:=new(Collab_Join)
     j.update=update
     mem.dynamic_arena_init(&j.arena,runtime.heap_allocator(),runtime.heap_allocator())
-    j.allocator=base.dynamic_arena_allocator(&j.arena)
+    j.allocator=mem.dynamic_arena_allocator(&j.arena)
     j.folder=fmt.aprint(folder,allocator=j.allocator)
     j.reopen=reopen
     j.desc={

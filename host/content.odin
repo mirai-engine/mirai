@@ -352,7 +352,6 @@ content_ui_load :: proc(app:^App,id:base.Asset_Id,entry:^Content_Ui) -> bool {
         return false
     }
     content_ui_free(c,entry)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     entry.tree=tree
     entry.textures,entry.revision=textures,a.revision
     entry.widgets=widgets

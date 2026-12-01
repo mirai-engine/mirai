@@ -52,7 +52,7 @@ cmd_doctor :: proc(root:string,args:[]string) -> int {
     case memory>0:
         fmt.printfln("  info   each compiler process may use %.1f GiB of memory (%s, in GiB)",f64(memory)/(1<<30),build.COMPILER_MEMORY_ENV)
     case ODIN_OS==.Darwin:
-        fmt.println("  warn   no memory limit per build: macOS does not limit the memory of another process, and a multiple assignment of large values (odin-lang/Odin#7937) can take all the memory of the machine")
+        fmt.println("  warn   no memory limit per build: macOS does not limit the memory of another process")
     case:
         fmt.printfln("  info   no memory limit per build (%s=0)",build.COMPILER_MEMORY_ENV)
     }

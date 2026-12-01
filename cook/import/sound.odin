@@ -67,7 +67,7 @@ import_sound :: proc(path:string,options:Import_Options={},allocator:=context.al
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
 
     if unsafe_path(path) {return {},error_make(.Not_Found,"%s does not exist",path,allocator=caller)}
     bytes,read_error:=serial.file_read(path,context.temp_allocator,limit=MAX_SOURCE_BYTES)

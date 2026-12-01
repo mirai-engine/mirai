@@ -692,7 +692,6 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	items_release(s, &record.items)
 	instance_material_values_release(s, &b.rows[k])
 	if k != last {
-		// One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
 		b.drawn[k] = b.drawn[last]
 		b.rows[k] = b.rows[last]
 		b.boxes[k] = b.boxes[last]

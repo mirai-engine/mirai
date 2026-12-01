@@ -221,7 +221,6 @@ terrain_displace :: proc(
         if builds>=DISPLACED_BUILDS {continue}
         builds+=1
         displaced_unbuild(assets,renderer,&item)
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         item.params={}
         item.rest,item.made,item.settle=0,0,false
         if !chunk_detail_build(&entry.source,item.coord,{},item.detail,item.want,&d.building) || !chunk_render_prepare(&d.building) {continue}
@@ -267,7 +266,6 @@ terrain_displace :: proc(
             if !known {continue}
             copy,created:=render.deformable_create(renderer,rest.handle)
             if !created {continue}
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             item.params={}
             item.rest,item.copy,item.rest_min,item.rest_max,item.made=rest.handle,copy,low,high,0
         }
@@ -276,7 +274,6 @@ terrain_displace :: proc(
             lift:=source_displacement(&entry.source)/max(abs(world.scale.y),1e-6)
             if render.deformable_update(renderer,item.copy,item.rest_min-lift,item.rest_max+lift) {
                 item.settle=params!=item.params || made!=item.made
-                // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
                 item.params=params
                 item.made=made
                 params.rest=u32(at)

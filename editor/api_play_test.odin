@@ -3,6 +3,7 @@ package editor
 import "core:encoding/json"
 import "core:fmt"
 import "core:math"
+import "core:math/linalg"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -16,6 +17,7 @@ import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:ui"
 
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
@@ -60,7 +62,7 @@ Probe_World :: struct {
     id:core.World_Id,
 }
 @(private) Probe_Shared :: struct {problems:core.By_World(core.Problems)}
-@(private) Probe_Editor :: struct {api:Api}
+@(private) Probe_Editor :: struct {api:Api,session:^Session}
 
 // The ground of a body that climbs over x, the only axis it uses: a floor that
 // ends at x 2 and starts again at x 7 with a gap between, and past it a
@@ -1437,6 +1439,136 @@ editor_input_refuses_what_no_frame_takes :: proc(t:^testing.T) {
         error,_:=probe_call(f,"editor.input",c.params)
         testing.expectf(t,error.code==api.INVALID_PARAMS && strings.contains(error.message,c.says),"%s: %v",c.params,error)
     }
+}
+
+@(private="file")
+probe_editor_input :: proc(data,shared,editor,app:rawptr) {
+    s:=(cast(^Probe_Editor)editor).session
+    editor_begin(s,s.gui,s.viewport,s.selection,core.world_ref(data,(cast(^host.App)app).info),cast(^host.App)app)
+}
+
+@(private="file")
+probe_editor_frame :: proc(data,shared,editor,app:rawptr) {
+    s:=(cast(^Probe_Editor)editor).session
+    editor_tools(s,s.gui,s.viewport,core.world_ref(data,(cast(^host.App)app).info))
+}
+
+@(private="file")
+probe_editor_ui :: proc(data,shared,editor,app:rawptr) {
+    s:=(cast(^Probe_Editor)editor).session
+    g:=s.gui
+    ctx:=g.ctx
+    if !g.begun || ctx==nil {return}
+    bar_h:=ui.metric(ctx,"bar_height")+toolbar_height(g)
+    g.rects.bar={0,0,ctx.size.x,bar_h}
+    g.rects.left={0,bar_h,320,max(ctx.size.y-bar_h,0)}
+    if ui.box(ctx,{id=shell_id(g,"bar"),width=ui.fixed(g.rects.bar.w),height=ui.fixed(g.rects.bar.h),float={to=.Surface,offset={0,0},layer=ui.LAYER_BAR},block=true}) {}
+    if ui.box(ctx,{id=shell_id(g,"left"),width=ui.fixed(g.rects.left.w),height=ui.fixed(g.rects.left.h),float={to=.Surface,offset={0,bar_h},layer=ui.LAYER_PANEL},block=true}) {}
+    _=ui.frame_end(ctx)
+    g.begun=false
+}
+
+// One batched editor.input call moves the viewport fly camera smoothly and
+// deterministically: without a prior mouse_position it targets the viewport
+// rather than the top bar, RMB+W flies from the first frame without firing
+// editor shortcuts or opening a context menu, and flight-style delta turns work.
+@(test)
+editor_input_batch_flies_camera_smoothly_and_deterministically :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    play_stop(&f.s,force=true)
+    viewport_init(&f.viewport);defer viewport_free(&f.viewport)
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    f.gui.ctx=&ctx
+    projects:Projects
+    processes:Player_Processes
+    thumbnails:Thumbnails
+    importer_state:Importer
+    kai_state:Kai
+    play_history:Play_History
+    panels:Project_Panels
+    f.s.projects=&projects
+    f.s.processes=&processes
+    f.s.thumbnails=&thumbnails
+    f.s.importer=&importer_state
+    f.s.kai=&kai_state
+    f.s.play_history=&play_history
+    f.s.panels=&panels
+    f.editor.session=&f.s
+    f.s.headless=true
+    f.app.density=1
+    f.app.drawable={1440,900}
+    f.p.input.frame.window.size={1440,900}
+    f.p.input.frame.window.pixel_size={1440,900}
+    f.p.input.frame.window.density=1
+    f.info.loops[.Editor][.Input]=probe_editor_input
+    f.info.loops[.Editor][.Frame]=probe_editor_frame
+    f.info.loops[.Editor][.Ui]=probe_editor_ui
+    // One warm-up frame lays out the top bar and left panel in ctx.previous.
+    if !testing.expect_value(t,api_frames(&f.s,1,HEADLESS_DT),1) {return}
+    testing.expect(t,f.gui.rects.bar.h>0 && !platform.input_frame(f.p).mouse_inside)
+
+    // 1) Batched RMB + W without mouse_position on a fresh session flies all 10 frames.
+    f.viewport.orbit={target={0,2,0},yaw=0,pitch=0,distance=5,fov=VIEW_FOV}
+    start_pos:=orbit_position(f.viewport.orbit)
+    forward,_,_:=orbit_basis(f.viewport.orbit)
+    dt:=f32(0.05)
+    b:=strings.builder_make(context.temp_allocator)
+    fmt.sbprintf(&b,`{{"dt":%g,"events":[`,dt)
+    for i in 0..<10 {
+        if i>0 {strings.write_byte(&b,',')}
+        strings.write_string(&b,`{"mouse_buttons":["right"],"keys":["W"]}`)
+    }
+    strings.write_string(&b,`,{}]}`)
+    err,_:=probe_call(f,"editor.input",strings.to_string(b))
+    testing.expect_value(t,err.code,0)
+    expected_pos:=start_pos+forward*(VIEW_FLY_SPEED*dt*10)
+    testing.expectf(t,linalg.length(orbit_position(f.viewport.orbit)-expected_pos)<1e-3,
+        "expected %v, got %v",expected_pos,orbit_position(f.viewport.orbit))
+    testing.expect_value(t,f.viewport.capture,Capture.None)
+    testing.expect_value(t,ctx.popup.count,0)
+
+    // 2) RMB + W on frame 0 does not trigger W's Move shortcut or drop fly under a lending plugin tool.
+    f.viewport.tool=.Scale
+    tool_set(&f.s,"paint",true)
+    tool_lend(&f.s,"paint")
+    start_pos=orbit_position(f.viewport.orbit)
+    strings.builder_reset(&b)
+    fmt.sbprintf(&b,`{{"dt":%g,"events":[`,dt)
+    for i in 0..<6 {
+        if i>0 {strings.write_byte(&b,',')}
+        if i==0 {
+            strings.write_string(&b,`{"mouse_position":[900,450],"mouse_buttons":["right"],"keys":["W"]}`)
+        } else {
+            strings.write_string(&b,`{"mouse_buttons":["right"],"keys":["W"]}`)
+        }
+    }
+    strings.write_string(&b,`,{}]}`)
+    err,_=probe_call(f,"editor.input",strings.to_string(b))
+    testing.expect_value(t,err.code,0)
+    expected_pos=start_pos+forward*(VIEW_FLY_SPEED*dt*6)
+    testing.expectf(t,linalg.length(orbit_position(f.viewport.orbit)-expected_pos)<1e-3,
+        "lending tool fly expected %v, got %v",expected_pos,orbit_position(f.viewport.orbit))
+    testing.expect_value(t,f.viewport.tool,Tool.Scale)
+    testing.expect(t,!tool_aside(&f.s,"paint"))
+    tool_leave(&f.s)
+
+    // 3) Plain RMB click without movement still opens the viewport context menu;
+    //    flight-style press + delta turn + W moves and turns deterministically.
+    err,_=probe_call(f,"editor.input",`{"events":[{"mouse_position":[900,450],"mouse_buttons":["right"]},{}]}`)
+    testing.expect_value(t,err.code,0)
+    testing.expect(t,ctx.popup.count>0,"plain right-click still opens the viewport menu")
+    ui.popup_close(&ctx)
+    yaw_before:=f.viewport.orbit.yaw
+    pos_before:=orbit_position(f.viewport.orbit)
+    err,_=probe_call(f,"editor.input",`{"dt":0.05,"events":[{"mouse_position":[900,450],"mouse_buttons":["right"]},{"mouse_buttons":["right"],"keys":["W"],"mouse_delta":[10,0]},{"mouse_buttons":["right"],"keys":["W"],"mouse_delta":[10,0]},{}]}`)
+    testing.expect_value(t,err.code,0)
+    testing.expect(t,abs(f.viewport.orbit.yaw-(yaw_before-20*VIEW_LOOK_SPEED))<1e-4,"mouse_delta turns yaw")
+    testing.expect(t,linalg.length(orbit_position(f.viewport.orbit)-pos_before)>1.0,"camera flew forward while turning")
+    testing.expect_value(t,ctx.popup.count,0)
 }
 
 // The rows of a trace as JSON without spaces, separated by commas.

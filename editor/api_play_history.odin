@@ -402,9 +402,9 @@ api_history_cursors_clear :: proc(info:^runtime.Type_Info,data:rawptr) {
     if info==nil {return}
     if info.id==core.Seen {mem.zero(data,size_of(core.Seen));return}
     #partial switch v in runtime.type_info_base(info).variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for k in 0..<int(v.field_count) {api_history_cursors_clear(v.types[k],rawptr(uintptr(data)+v.offsets[k]))}
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for k in 0..<v.count {api_history_cursors_clear(v.elem,rawptr(uintptr(data)+uintptr(k*v.elem_size)))}
     }
 }

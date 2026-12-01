@@ -289,7 +289,6 @@ material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,mater
     switch text:=api.json_member(call.raw,"overlays");text {
     case "":
     case "null":
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         next.own_overlays=false
         next.overlay_count=0
         next.overlays={}
@@ -312,7 +311,6 @@ material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,mater
             }
             list[i]=layer
         }
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         next.own_overlays=true
         next.overlay_count=u32(len(overlays))
         next.overlays=list

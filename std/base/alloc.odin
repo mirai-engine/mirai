@@ -545,21 +545,6 @@ block_pool_allocator_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,a
 
 // ---------------------------------------------------------------- dynamic arena
 
-// mem.dynamic_arena_allocator, without the defect of Odin that
-// after a block it could not get hands out address 0 as memory: the arena
-// keeps the room of the block it has not (odin-lang/Odin#8103; docs/ODIN_WORKAROUNDS.md).
-dynamic_arena_allocator :: proc(a:^mem.Dynamic_Arena) -> mem.Allocator {
-    return {dynamic_arena_allocator_proc,a}
-}
-
-@(private="file")
-dynamic_arena_allocator_proc :: proc(data:rawptr,mode:mem.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,mem.Allocator_Error) {
-    memory,error:=mem.dynamic_arena_allocator_proc(data,mode,size,alignment,old_memory,old_size,loc)
-    a:=(^mem.Dynamic_Arena)(data)
-    if a.current_block==nil {a.bytes_left=0}
-    return memory,error
-}
-
 // mem.dynamic_arena_destroy, without the defect of Odin that loses a block
 // when the memory ran out: it first lists the blocks it holds among the
 // unused ones, which takes memory, and drops a block it could not list. This

@@ -174,12 +174,12 @@ entry_set :: proc "contextless" (entry:^Mind_Entry,name:Mind_Name,actions:typeid
     entry^={name=name,actions=actions}
     t:=info
     for t!=nil {
-        named,ok:=t.variant.(runtime.Type_Info_Named)
+        named,ok:=t.variant.(^runtime.Type_Info_Named)
         if !ok {break}
         t=named.base
     }
     if t==nil {return}
-    e,ok:=t.variant.(runtime.Type_Info_Enum)
+    e,ok:=t.variant.(^runtime.Type_Info_Enum)
     if !ok {return}
     for value,i in e.values {
         if value>=0 && int(value)<ai.MIND_ACTIONS && i<len(e.names) {base.text_set(entry.names[value][:],e.names[i])}

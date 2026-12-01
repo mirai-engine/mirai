@@ -25,8 +25,7 @@ Diagnostic :: struct {
 }
 
 // What each process of the compiler may commit. Past it LLVM stops saying it
-// ran out of memory, instead of taking the memory of the machine as a
-// multiple assignment of a large value makes it do (odin-lang/Odin#7937).
+// ran out of memory, instead of taking the memory of the machine.
 // COMPILER_MEMORY_ENV sets it in GiB, 0 for none; by default it is half the
 // memory of the machine within COMPILER_MEMORY_LEAST and COMPILER_MEMORY_MOST,
 // above the 3.2 GB of the largest build (a library of the engine at -o:speed).
@@ -121,7 +120,7 @@ compiler_silent_failure :: proc(exit_code:int,allocator:=context.allocator) -> s
 }
 
 // The release of the Odin compiler the engine is developed with.
-ODIN_RELEASE :: "dev-2026-11"
+ODIN_RELEASE :: "dev-2026-12"
 
 // The Odin compiler as the mirai tool finds it: MIRAI_ODIN, which is a file
 // or a name to look for in PATH; the one pinned under the deps of root
@@ -478,7 +477,11 @@ Stamp_Desc :: struct {
 // ran is not what was built: without the stamp the next build compiles again.
 @(private)
 publish_and_stamp :: proc(staged,published,retired:string,sources:[]string,stamp:Stamp_Desc) -> (published_ok,stamped:bool) {
-    if !publish(staged,published,retired) {return false,false}
+    if ODIN_OS==.Windows && strings.has_suffix(staged,".exe") {
+        if !publish_with_pdb(staged,published,binary_pdb(staged),binary_pdb(published),retired) {
+            return false,false
+        }
+    } else if !publish(staged,published,retired) {return false,false}
     hash,latest:=fingerprint(stamp.root,stamp.compiler,stamp.flags,sources,tests=stamp.tests,project_folder=stamp.project)
     if stamp.sources_staged!="" {_=os.remove(stamp.sources_file)}
     stamped=len(sources)>0 && time.diff(latest,stamp.started)>=0 && (stamp.sources_staged=="" || os.rename(stamp.sources_staged,stamp.sources_file)==nil)

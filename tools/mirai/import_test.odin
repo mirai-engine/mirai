@@ -61,6 +61,14 @@ an_import_builds_the_editor_library_of_its_project_first_unless_it_is_current ::
         stale:=import_libraries_stale(root,c.args,.Dev)
         testing.expectf(t,(len(stale)==1 && stale[0]==project.path_absolute(folder,context.temp_allocator))==c.stale && (c.stale || len(stale)==0),"%s: %v",c.name,stale)
     }
+    target:=base.test_folder(t,"import-library-target")
+    if target=="" {return}
+    manifest:=project.path(target,project.PROJECT_FILE,allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(manifest,`{"name":"Target","plugins":[]}`)==nil) {return}
+    stale:=import_libraries_stale(root,{model,"--project",target},.Dev)
+    if testing.expect_value(t,len(stale),1) {
+        testing.expect_value(t,stale[0],project.path_absolute(target,context.temp_allocator))
+    }
 }
 
 @(private="file")

@@ -1363,7 +1363,6 @@ obstacles_update :: proc(n:^Navigation,b:^Navigation_Builds,obstacles:^core.Tabl
             o:=&b.obstacles.values[at]
             if o.box!=box {
                 if o.blocks {mark_box(n,o.box,limits,volumes=true,instant=o.instant || obstacle.settle<=0)}
-                // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
                 o.box=box
                 o.volume=volume
                 o.still=0

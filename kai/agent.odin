@@ -57,6 +57,7 @@ Agent_Options :: struct {
     gateway:string, // host:port of the router portmap asks: "" for the default route's
     web_login:proc(data:rawptr,org_member:Key,name,password:string) -> bool, // a server's web view: a member names its sign-in
     web_data:rawptr,
+    control:bool,   // the machine's agent: it writes AGENT_FILE in its store and answers its control port (control.odin)
 }
 
 // How far a repository's pull is, from every peer it comes from.
@@ -110,6 +111,10 @@ Agent :: struct {
     shares:[SHARE_NOTES_MAX]Share_Note, // under lock: session invitations that arrived, oldest first (share.odin)
     share_count:int, // atomic, written under lock: of shares
     dialed:bool,    // under lock: the look thread began its first dial of the members (agent_org_wait)
+    control:net.TCP_Socket, // on loopback, while controlling (control.odin)
+    control_port:int,
+    control_token:[16]u8,
+    controlling:bool,
     allocator:runtime.Allocator,
 }
 
@@ -291,6 +296,8 @@ agent_start :: proc(a:^Agent,team:^Team,options:Agent_Options,allocator:=context
         }
         agent_thread(a,agent_accept_run)
     }
+    // Without it the agent works the same; only the machine's other processes do not find it.
+    if options.control && control_start(a)!=.None {agent_event(a,"The agent's file %s could not be written in the store: other processes of this machine do not find this agent.",AGENT_FILE)}
     agent_thread(a,agent_look_run)
     if options.beacon && a.listening {agent_thread(a,agent_beacon_run)}
     return .None
@@ -330,6 +337,7 @@ agent_stop :: proc(a:^Agent) {
         host:=a.listen_host==net.IP4_Any?net.IP4_Loopback:a.listen_host
         if s,e:=net.dial_tcp_from_address_and_port(host,a.port);e==nil {net.close(s)}
     }
+    control_stop_wake(a)
     for t in a.threads {
         thread.join(t)
         thread.destroy(t)
@@ -351,6 +359,7 @@ agent_stop :: proc(a:^Agent) {
     }
     sync.mutex_unlock(&a.lock)
     for p in peers {peer_free(p)}
+    control_stop_close(a)
     if a.listening {net.close(a.listener)}
     if a.mapping_on {
         wire.mapping_stop(&a.mapping)

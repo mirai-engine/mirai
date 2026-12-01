@@ -111,6 +111,16 @@ a sync; `mirai:net` gives only the
   after membership holds so peers reconnect across restarts without beacons. When an org's
   record or admissions move, each peer is told every head it reads (a peer a record lists only
   now was told nothing of that org at its `Hello`). Nothing else polls.
+- The machine's agent (the editor's, `mirai kai agent`: `Agent_Options.control`) writes
+  `<store>/agent.json` (process, TCP port, a port on loopback and a random token) and removes it
+  as it stops (`kai/control.odin`). The machine's other processes send it one line on that port,
+  the token first: `ping`, `peers` (`agent_local_peers`: each live or dialed member with its
+  name, address, who dialed and its orgs), `org <org hex>` and `changed <org hex>` (how many
+  machines of the org it reaches, `agent_changed` first). Nothing of the wire changes (`kai/5`); a
+  file whose agent ended (a crash) answers nothing, so it is stale and ignored. `mirai kai peers`
+  shows the running agent's peers, else what an agent of its own reaches within `PEERS_WAIT`;
+  `peers_open` does not wait when the running agent reaches none of the org.
+  `the_machines_agent_answers_its_other_processes`.
 
 ## Who reads what
 
@@ -177,7 +187,10 @@ a sync; `mirai:net` gives only the
   arrived from every peer, those left in every fetch of it and whether it is whole: true only when
   a pass finds every chunk of every object here, false from a pass only when no chunk arrived
   from another peer meanwhile (`agent_pull_end`). What `mirai kai pull`, the launcher and
-  `kai.peers` show.
+  `kai.peers` show; `mirai kai pull` prints it to stderr every 2 s (MB, objects, left, MB/s).
+- Once the files are written, `mirai kai pull` takes the builds the project pins from the org's
+  derived data (`cook/kai` `pull_ddc`, by manifest and by import key, as a publish shared them), so
+  a machine without the importer's tools opens it, and says how many were here, taken and missing.
 
 ## Derived data
 

@@ -757,15 +757,15 @@ a_library_of_the_engine_is_shared_by_what_it_is_built_from :: proc(t:^testing.T)
     built:=Library_Stamp{sources=1,tools=2}
     paths:=engine_paths(first,.Dev)
     testing.expect(t,base.make_directory_all(paths.folder)==nil)
-    for name in engine_cache_files(library) {
-        if name!="" {testing.expect(t,os.write_entire_file(project.path(paths.folder,name),name)==nil)}
-    }
+    binary,_:=engine_library_files(paths,library)
+    testing.expect(t,os.write_entire_file(binary,"library")==nil)
+    when ODIN_OS==.Windows {testing.expect(t,os.write_entire_file(binary_pdb(binary),"symbols")==nil)}
     testing.expect(t,os.write_entire_file(project.path(paths.folder,"mirai-other.txt"),"other")==nil)
     entry:=project.path(folder,"cache","entry")
     engine_cache_store(entry,paths,library)
     testing.expect(t,os.is_file(project.path(entry,CACHE_COMPLETE)),"the library is kept")
     testing.expect(t,!os.exists(project.path(entry,"mirai-other.txt")),"with nothing of another")
-    testing.expect(t,base.remove_all(first)==nil)
+    testing.expect(t,os.remove_all(first)==nil)
 
     restored:=engine_paths(second,.Dev)
     testing.expect(t,base.make_directory_all(restored.folder)==nil)
@@ -774,6 +774,10 @@ a_library_of_the_engine_is_shared_by_what_it_is_built_from :: proc(t:^testing.T)
     // What links against it is made from its declarations, not kept.
     file,_:=engine_library_files(restored,library)
     testing.expect(t,os.is_file(file),"the library")
+    when ODIN_OS==.Windows {
+        data,read_error:=os.read_entire_file(binary_pdb(file),context.temp_allocator)
+        testing.expect(t,read_error==nil && string(data)=="symbols","matching debug information")
+    }
 
     keys:=make(map[string]bool)
     keys[engine_cache_entry(first,library,.Dev,built,3)]=true

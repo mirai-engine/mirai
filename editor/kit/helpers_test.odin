@@ -375,7 +375,7 @@ test_raster :: proc(ctx:^ui.Context,frame:ui.Frame,width,height:int,density:f32,
 test_image_dump :: proc(image:^Test_Image,name:string) {
     if UI_DUMP_DIR=="" {return}
     path:=strings.clone_to_cstring(fmt.tprintf("%s/%s.png",UI_DUMP_DIR,name),context.temp_allocator)
-    stbi.write_png(path,c.int(image.width),c.int(image.height),4,raw_data(image.pixels),c.int(image.width*4))
+    stbi.write_png(path,c.int(image.width),c.int(image.height),4,raw_data(image.pixels),c.ptrdiff_t(image.width*4))
 }
 
 // How many pixels of a rectangle (in pixels) are closer to color than tolerance.

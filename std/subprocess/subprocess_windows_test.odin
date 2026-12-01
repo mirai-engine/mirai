@@ -110,3 +110,18 @@ the_command_line_quotes_only_what_needs_it :: proc(t:^testing.T) {
     line:=command_line({`C:\Program Files\x.exe`,"plain","",`a"b`,`end\`,`c:\dir\`},context.temp_allocator)
     testing.expect_value(t,line,`"C:\Program Files\x.exe" plain "" "a\"b" end\ c:\dir\`)
 }
+
+// A process is ended by its pid alone, and once nothing holds it its pid
+// names no process.
+@(test)
+a_process_ends_by_its_pid :: proc(t:^testing.T) {
+    child,error:=start({command=probe_command("sleep")})
+    testing.expectf(t,error==nil,"start: %v",error)
+    if error!=nil {return}
+    pid:=child.pid
+    testing.expect(t,process_alive(pid))
+    testing.expect(t,process_kill(pid))
+    release(&child)
+    testing.expect(t,!process_alive(pid))
+    testing.expect(t,!process_kill(pid))
+}

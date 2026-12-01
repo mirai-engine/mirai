@@ -21,7 +21,10 @@ GHOST_OPACITY :: f32(0.6)
 GHOST_OWNER :: u64(0x67686f7374)
 
 // Hidden and turned off entities show and are picked as ghosts while the scene is edited.
-ghosts_shown :: proc "contextless" (s:^Session) -> bool {return s.mode==.Edit || s.mode==.Simulate || s.mode==.Simulation_Paused}
+ghosts_shown :: proc "contextless" (s:^Session) -> bool {
+    return !s.scene_only_capture && (s.mode==.Edit || s.mode==.Simulate ||
+        s.mode==.Simulation_Paused)
+}
 
 Placement_Part :: struct {
     mesh:erender.Mesh_Renderer,

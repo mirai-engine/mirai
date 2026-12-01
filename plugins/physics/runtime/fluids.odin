@@ -310,7 +310,6 @@ fluids_sync :: proc(
         if sim.fluid_valid(w,l.fluid) {
             if l.desc==desc && l.path_key==path_key {continue}
             if sim.fluid_set(w,l.fluid,desc,points) {
-                // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
                 l.desc=desc
                 l.path_key,l.refused,changed=path_key,false,true
                 continue
@@ -319,7 +318,6 @@ fluids_sync :: proc(
             l.fluid={}
         } else if l.refused && l.desc==desc && l.path_key==path_key {continue}
         l.fluid=sim.fluid_create(w,desc,points)
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         l.desc=desc
         l.path_key=path_key
         l.refused=l.fluid=={}

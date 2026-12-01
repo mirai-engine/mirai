@@ -278,34 +278,34 @@ sample_fill :: proc(s:^Preview_Samples,p:rawptr,t:^runtime.Type_Info,name:string
     case base.Entity:   (cast(^base.Entity)p)^=SAMPLE_ENTITY;return
     }
     #partial switch v in runtime.type_info_base(t).variant {
-    case runtime.Type_Info_Boolean: mem.set(p,1,1)
-    case runtime.Type_Info_Integer:
+    case ^runtime.Type_Info_Boolean: mem.set(p,1,1)
+    case ^runtime.Type_Info_Integer:
         switch t.size {
         case 1: (cast(^u8)p)^=3
         case 2: (cast(^u16)p)^=3
         case 4: (cast(^u32)p)^=3
         case 8: (cast(^u64)p)^=3
         }
-    case runtime.Type_Info_Float:
+    case ^runtime.Type_Info_Float:
         switch t.size {
         case 4: (cast(^f32)p)^=0.5
         case 8: (cast(^f64)p)^=0.5
         }
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {sample_fill(s,rawptr(uintptr(p)+v.offsets[i]),v.types[i],v.names[i],depth+1)}
-    case runtime.Type_Info_Array:
-        if _,byte:=runtime.type_info_base(v.elem).variant.(runtime.Type_Info_Integer);byte && v.elem.size==1 {
+    case ^runtime.Type_Info_Array:
+        if _,byte:=runtime.type_info_base(v.elem).variant.(^runtime.Type_Info_Integer);byte && v.elem.size==1 {
             ui.tree_text_set((cast([^]u8)p)[:v.count],name if name!="" else "Text")
             return
         }
         for i in 0..<v.count {sample_fill(s,rawptr(uintptr(p)+uintptr(i*v.elem_size)),v.elem,name,depth+1)}
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         elements:=sample_elements(s,v.elem,v.elem_size,name,depth)
         (cast(^runtime.Raw_Dynamic_Array)p)^={data=raw_data(elements),len=SAMPLE_ELEMENTS if elements!=nil else 0,cap=SAMPLE_ELEMENTS if elements!=nil else 0}
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         elements:=sample_elements(s,v.elem,v.elem_size,name,depth)
         (cast(^runtime.Raw_Slice)p)^={data=raw_data(elements),len=SAMPLE_ELEMENTS if elements!=nil else 0}
-    case runtime.Type_Info_String:
+    case ^runtime.Type_Info_String:
         text:=sample_block(s,max(len(name),1))
         if text!=nil {
             copy(text,name)

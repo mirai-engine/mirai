@@ -184,21 +184,24 @@ pipeline_store_is_written_while_threads_put :: proc(t: ^testing.T) {
 	s: Pipeline_Store
 	pipeline_store_init(&s, TEST_DEVICE, 4 << 20)
 	defer pipeline_store_destroy(&s)
-	Worker :: struct {s: ^Pipeline_Store, first: u64, stop: bool}
+	Worker :: struct {s: ^Pipeline_Store, first: u64, stop: bool, started: ^int}
+	started := 0
 	workers: [3]Worker
 	threads: [3]^thread.Thread
 	for &w, i in workers {
-		w = {s = &s, first = u64(i) * 100}
+		w = {s = &s, first = u64(i) * 100, started = &started}
 		threads[i] = thread.create_and_start_with_data(&w, proc(data: rawptr) {
 			w := (^Worker)(data)
 			for round := u64(0); !sync.atomic_load(&w.stop); round += 1 {
 				key := w.first + round % 40
 				pipeline_store_put(w.s, key, test_blob(key, 9000, nil, context.temp_allocator))
+				if round == 0 {sync.atomic_add(w.started, 1)}
 				delete(pipeline_store_find(w.s, w.first + (round * 7) % 40))
 				free_all(context.temp_allocator)
 			}
 		})
 	}
+	for sync.atomic_load(&started) < len(workers) {time.sleep(time.Millisecond)}
 	for _ in 0 ..< 6 {pipeline_store_save(&s, path)}
 	for &w, i in workers {
 		sync.atomic_store(&w.stop, true)

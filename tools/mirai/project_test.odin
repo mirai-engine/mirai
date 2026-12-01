@@ -2,10 +2,27 @@ package main
 
 import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:testing"
+import "mirai:cook/build"
 import kai_assets "mirai:cook/kai"
 import "mirai:project"
 import "mirai:std/base"
+
+@(test)
+only_an_editor_build_accepts_no_import :: proc(t:^testing.T) {
+    cases:=[]struct{target:build.Target,args:[]string,skip:bool,rest:[]string}{
+        {.Editor,{"project"},false,{"project"}},
+        {.Editor,{"--no-import","project"},true,{"project"}},
+        {.Editor,{"project","--no-import"},true,{"project"}},
+        {.Game,{"project","--no-import"},false,{"project","--no-import"}},
+    }
+    for c in cases {
+        skip,rest:=build_no_import_take(c.target,c.args)
+        testing.expect_value(t,skip,c.skip)
+        testing.expect(t,slice.equal(rest,c.rest))
+    }
+}
 
 // mirai new makes the project a Kai workspace of its own in the store it is
 // given; with --no-kai the project has no version control and the store is

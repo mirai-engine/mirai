@@ -2,9 +2,9 @@ package importer
 
 import "core:fmt"
 import "core:math/linalg"
+import "core:mem"
 import "mirai:asset"
 import "mirai:cook/rig"
-import "mirai:std/base"
 import mm "mirai:std/math"
 
 // Gives a model the rig its settings ask for (Import_Settings.rig) in place
@@ -16,7 +16,7 @@ import mm "mirai:std/math"
 @(private)
 model_rig :: proc(model:^Imported_Model,settings:Import_Settings,caller:=context.temp_allocator) -> Error {
     if settings.rig==.Source {return {}}
-    out:=base.dynamic_arena_allocator(model.arena)
+    out:=mem.dynamic_arena_allocator(model.arena)
     users:=make([]int,len(model.meshes),context.temp_allocator)
     for &user in users {user=-1}
     for node,i in model.nodes {

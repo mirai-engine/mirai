@@ -111,7 +111,7 @@ cmd_locks :: proc(root:string,args:[]string) -> int {
     if len(args)>0 {return argument_unknown("locks",args[0])}
     folder:=workspace.cache_folder(root,"locks",context.temp_allocator)
     names:=make([dynamic]string,context.temp_allocator)
-    append(&names,workspace.BUILD_LOCK,workspace.MEASURE_LOCK)
+    append(&names,workspace.BUILD_LOCK,workspace.MEASURE_LOCK,workspace.IMPORT_LOCK)
     if entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator);error==nil {
         for entry in entries {
             if !strings.has_suffix(entry.name,".lock") || slice.contains(names[:],entry.name) {continue}
@@ -119,7 +119,7 @@ cmd_locks :: proc(root:string,args:[]string) -> int {
             append(&names,entry.name)
         }
     }
-    slice.sort(names[2:])
+    slice.sort(names[3:])
     fmt.printfln("Turns of the checkouts of %s (%s):",project.shared_root(root,context.temp_allocator),folder)
     now:=time.now()
     for name in names {

@@ -8,7 +8,6 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "mirai:render/abi"
-import "mirai:std/base"
 import "mirai:std/jobs"
 
 // Checks one program without publishing it: the rules below read its source
@@ -560,7 +559,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
     temporary,temporary_error:=os.make_directory_temp("","mirai-program-check-*",context.temp_allocator)
     if temporary_error!=nil {result.error=strings.clone("the folder of the check could not be created",allocator);return}
     temporary=path_clean(temporary,context.temp_allocator)
-    defer base.remove_all(temporary)
+    defer os.remove_all(temporary)
     include:=path_join(temporary,"include",allocator=context.temp_allocator)
     copied:=path_join(include,"programs",allocator=context.temp_allocator)
     label,folder:=program_label(options,path)
@@ -748,7 +747,7 @@ program_check :: proc(options:Check_Options,allocator:=context.allocator) -> (re
             if node:=surface_node_at(&graph,i32(d.line));node>=0 {d.node=graph.nodes[node].id}
         }
     }
-    base.stable_sort_by(diagnostics[:],proc(a,b:Diagnostic) -> bool {
+    slice.stable_sort_by(diagnostics[:],proc(a,b:Diagnostic) -> bool {
         if a.severity!=b.severity {return a.severity<b.severity}
         if a.file!=b.file {return a.file<b.file}
         return a.line<b.line

@@ -852,7 +852,7 @@ app_capture :: proc(app:^App,path:string) -> bool {
     if !ok {return false}
     defer delete(pixels,app.allocator)
     file:=strings.clone_to_cstring(path,context.temp_allocator)
-    return stbi.write_png(file,c.int(width),c.int(height),4,raw_data(pixels),c.int(width*4))!=0
+    return stbi.write_png(file,c.int(width),c.int(height),4,raw_data(pixels),c.ptrdiff_t(width*4))!=0
 }
 
 // What the frames draw a stand-in for because it is still being made or
@@ -1081,7 +1081,7 @@ png_write :: proc(w:^Png_Write,worker:int) {
     if w.quality>0 {
         encoded=stbi.write_jpg_to_func(png_file_write,&out,c.int(w.width),c.int(w.height),4,raw_data(w.pixels),c.int(clamp(w.quality,1,100)))
     } else {
-        encoded=stbi.write_png_to_func(png_file_write,&out,c.int(w.width),c.int(w.height),4,raw_data(w.pixels),c.int(w.width*4))
+        encoded=stbi.write_png_to_func(png_file_write,&out,c.int(w.width),c.int(w.height),4,raw_data(w.pixels),c.ptrdiff_t(w.width*4))
     }
     if closed:=os.close(file);out.error==nil {out.error=closed}
     // stb fails only without memory for the image it compresses.

@@ -135,7 +135,7 @@ That builds and opens the editor with the included [demo](demo). To play it inst
 `./mirai play demo`. To make games without building the engine, grab the package for your
 platform from the [releases](https://github.com/mirai-engine/mirai/releases).
 
-Building needs Odin `dev-2026-11` and the platform's graphics driver; `./mirai doctor` says what is
+Building needs Odin `dev-2026-12` and the platform's graphics driver; `./mirai doctor` says what is
 missing. A project's version control is Kai, in the editor and in `./mirai kai`. Platform setup,
 templates and commands are in
 [projects](.agents/skills/mirai-projects/references/projects.md#common-commands).

@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:hash"
 import "core:math"
 import "core:mem"
+import "core:slice"
 import "core:strings"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -201,7 +202,7 @@ tree_rule_add :: proc(tree:^Widget_Tree,variant:Style_Variant) -> bool {
 @(private)
 tree_rules_order :: proc(tree:^Widget_Tree) {
     rules:=tree.variants[:tree.variant_count]
-    base.stable_sort_by(rules,proc(a,b:Style_Variant) -> bool {
+    slice.stable_sort_by(rules,proc(a,b:Style_Variant) -> bool {
         return a.style<b.style || a.style==b.style && style_rule_order(a.states,a.variant)<style_rule_order(b.states,b.variant)
     })
     for &r in tree.style_rules {r={}}
@@ -454,7 +455,6 @@ tree_instance_init :: proc(instance:^Tree_Instance,tree:^Widget_Tree,host:^Bind_
         name :: proc(tree:^Widget_Tree,node:^Node,binding:Binding) -> string {return tree_binding(tree,node,binding)}
         if node.kind==.List {
             if path:=name(tree,&node,.Items);path!="" {
-                // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
                 items,element,bound:=tree_bind_items(instance,scope,path,u32(node.count) if node.count>0 else TREE_TABLE_ROWS)
                 instance.items[i]=items
                 instance.scopes[i]=element

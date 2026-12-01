@@ -103,7 +103,7 @@ emitter_section :: proc(c:editor.Inspector_Context) -> bool {
     if reference.t!=nil {inherited=(cast(^vfx.Particle_Override)raw_data(editor.inspect_default(s,c.world,reference.t,active)))^}
     defaults:=vfx.particle_resolve(s.app.assets,f.particle,&inherited,f.preset)
     held:=editor.Held_Values{key=KEY_INSTANCE,info=type_info_of(effect.Particle_Info),value=&f.shown,defaults=&defaults,write=instance_write,user=&f,name="Particle"}
-    v:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(runtime.Type_Info_Struct)
+    v:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(^runtime.Type_Info_Struct)
     for i in 0..<int(v.field_count) {
         if effect.particle_hidden(f.hidden,v.names[i]) {continue}
         editor.held_field_row(s,held,v.names[i])

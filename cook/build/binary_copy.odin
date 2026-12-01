@@ -4,10 +4,56 @@ import "core:fmt"
 import "core:io"
 import "core:math/rand"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
 @(private)
 BINARY_TEMP_PREFIX :: ".mirai-copy-"
+
+@(private)
+CACHE_PDB_VERSION :: 1
+
+@(private)
+binary_pdb :: proc(binary:string,program:=false) -> string {
+    stem:=strings.trim_suffix(binary,filepath.ext(binary))
+    return fmt.tprintf("%s%s",stem,"-program.pdb" if program else ".pdb")
+}
+
+// A cache entry already stages all its files in a directory published together.
+@(private)
+cache_binary_copy :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
+    if os.copy_file(to,from)!=nil {return false}
+    if !symbols {return true}
+    pdb:=binary_pdb(from)
+    return !os.is_file(pdb) || os.copy_file(binary_pdb(to),pdb)==nil
+}
+
+@(private)
+cached_binary_publish :: proc(to,from:string,symbols:=ODIN_OS==.Windows) -> bool {
+    if !os.is_file(from) {return false}
+    if !symbols {return copy_binary(to,from)}
+    pdb:=binary_pdb(to)
+    if source:=binary_pdb(from);os.is_file(source) {
+        if !copy_binary(pdb,source) {return false}
+    } else if os.is_file(pdb) && os.remove(pdb)!=nil {
+        return false
+    }
+    if copy_binary(to,from) {return true}
+    _=os.remove(pdb)
+    return false
+}
+
+@(private)
+publish_with_pdb :: proc(staged,published,from,to:string,retired:="") -> bool {
+    if os.is_file(from) {
+        if !publish(from,to) {return false}
+    } else if os.is_file(to) && os.remove(to)!=nil {
+        return false
+    }
+    if publish(staged,published,retired) {return true}
+    _=os.remove(to)
+    return false
+}
 
 @(private)
 copy_binary :: proc(to,from:string) -> (ok:bool) {

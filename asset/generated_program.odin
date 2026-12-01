@@ -21,7 +21,7 @@ generated_program_address :: proc(id:string) -> (address:store.Hash,ok:bool) {
     copy(padded[:52],id[len(GENERATED_PROGRAM_PREFIX):])
     copy(padded[52:],"====")
     bytes,error:=base32.decode(string(padded[:]),allocator=context.temp_allocator)
-    if error!=.None || len(bytes)!=len(address) {return}
+    if error!=nil || len(bytes)!=len(address) {return}
     copy(address[:],bytes)
     if address=={} || generated_program_id(address,context.temp_allocator)!=id {return {},false}
     return address,true

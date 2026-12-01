@@ -86,6 +86,7 @@ Library_Options :: struct {
     // The project or plugin the library works for: its plugins read sources
     // (plugins) and its game's types hold prefabs. "": the formats of the engine alone.
     root:string,
+    plugins_root:string, // the project whose library a refresh of a plugin's pins uses
     plugins:Library, // nil: no formats of plugins, and no prefabs of models
     // What the plugins give, already prepared by the caller, which releases
     // it (the editor, from its session): taken in place of plugins.
@@ -375,7 +376,7 @@ project_refresh :: proc(root:string,options:Library_Options,allocator:=context.a
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         if options.progress.procedure!=nil {fmt.wprintfln(options.progress,"package %d of %d",at+1,len(list.packages))}
         package_refresh(&l,top,entry,&report,false)
     }
@@ -396,7 +397,7 @@ pins_collapse :: proc(l:^Library_State,top:string,list:^asset.Packages,report:^L
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         p,error:=asset.package_load(s,top,&entry,context.temp_allocator)
         if error!=.None || p.origin.path=="" {continue}
         origins[at]=fmt.aprintf("%s\x00%s",p.origin.importer,p.origin.path,allocator=l.temp)
@@ -571,7 +572,7 @@ library_begin :: proc(l:^Library_State,options:Library_Options,allocator:mem.All
     l.options=options
     if l.options.gpu==nil {l.options.gpu=&l.gpu}
     mem.dynamic_arena_init(&l.scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    l.temp=base.dynamic_arena_allocator(&l.scratch)
+    l.temp=mem.dynamic_arena_allocator(&l.scratch)
     l.formats=FORMATS[:]
     l.asked=make(map[string]cache.Fetch_Status,l.temp)
 }
@@ -594,19 +595,25 @@ library_index :: proc(l:^Library_State) -> ^store.Store {
 plugins_read :: proc(l:^Library_State) {
     if l.plugins_read {return}
     l.plugins_read=true
+    root:=library_plugins_root(l)
     switch {
     case l.options.imports!=nil:
         l.plugins=l.options.imports^
         l.plugins.release=nil
-    case l.options.plugins==nil || l.options.root=="": return
+    case l.options.plugins==nil || root=="": return
     case:
-        l.plugins=l.options.plugins(l.options.root,l.options.store,l.temp)
+        l.plugins=l.options.plugins(root,l.options.store,l.temp)
         l.plugins.problem=strings.clone(l.plugins.problem,l.temp)
     }
     all:=make([dynamic]importer.Format,0,len(FORMATS)+len(l.plugins.formats),l.temp)
     append(&all,..FORMATS[:])
     append(&all,..l.plugins.formats)
     l.formats=all[:]
+}
+
+@(private="file")
+library_plugins_root :: proc(l:^Library_State) -> string {
+    return l.options.plugins_root if l.options.plugins_root!="" else l.options.root
 }
 
 @(private="file")
@@ -661,7 +668,10 @@ package_key :: proc(l:^Library_State,p:^asset.Package) -> (key:store.Hash,ok:boo
                 if format.name==p.origin.importer {version,found=importer.import_version(format.version),true}
             }
             for whole in l.plugins.wholes {
-                if !found && whole.name!="" && whole.name==p.origin.importer {version,code,found=importer.import_version(whole.version),whole.code,true}
+                if !found && whole.name!="" && whole.name==p.origin.importer {
+                    version,code,found=importer.import_version(whole.version),
+                        whole_code(whole,l.plugins.world!=nil),true
+                }
             }
         }
         if !found {return}
@@ -813,7 +823,7 @@ refresh_prefetch :: proc(l:^Library_State,top:string,entries:[]asset.Project_Pac
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         entry:=entry
         if _,error:=asset.package_load(s,top,&entry,context.temp_allocator);error==.Not_Found {
             digits:[64]u8
@@ -829,7 +839,7 @@ refresh_prefetch :: proc(l:^Library_State,top:string,entries:[]asset.Project_Pac
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         entry:=entry
         p,error:=asset.package_load(s,top,&entry,context.temp_allocator)
         if error!=.None {continue}
@@ -852,7 +862,7 @@ refresh_prefetch :: proc(l:^Library_State,top:string,entries:[]asset.Project_Pac
         scratch:mem.Dynamic_Arena
         mem.dynamic_arena_init(&scratch,block_size=1<<20,out_band_size=1<<20)
         defer mem.dynamic_arena_destroy(&scratch)
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         entry:=entries[at]
         p,error:=asset.package_load(s,top,&entry,context.temp_allocator)
         if error!=.None {continue}
@@ -894,7 +904,7 @@ library_ingest :: proc(l:^Library_State,path:string,manifest:store.Hash,settings
     defer if locked {workspace.lock_release(&lock)}
     hashes:=importer.source_hashes_load(s,origin,context.temp_allocator)
     defer importer.source_hashes_save(s,origin,&hashes)
-    code:=r.whole.code if r.claimed else 0
+    code:=whole_code(r.whole,l.plugins.world!=nil) if r.claimed else 0
     // Current: the work is done, here or by another process that held the lock.
     if !l.options.rebuild && settings==nil && documents=="" {
         p,hash,found,_:=importer.package_previous(s,manifest,origin,context.temp_allocator)
@@ -920,7 +930,8 @@ library_ingest :: proc(l:^Library_State,path:string,manifest:store.Hash,settings
         store=&index,cache_source=l.options.source,manifest=manifest,exact=exact,documents=documents,root=l.options.root,
         rebuild=l.options.rebuild,fast_textures=l.options.fast_textures,worker=l.options.worker,gpu=l.options.gpu,hashes=&hashes,
     }
-    if documents!="" {options.registry,options.world,options.written,options.changed=l.registry,l.plugins.world,written,changed}
+    options.world=l.plugins.world
+    if documents!="" {options.registry,options.written,options.changed=l.registry,written,changed}
     if options.root=="" {options.root,_=importer.source_root(origin,context.temp_allocator)}
     if settings!=nil {options.settings,options.ignore_stored=settings^,true}
     progress:importer.Progress
@@ -1146,8 +1157,9 @@ documents_write :: proc(l:^Library_State,top:string,entry:^asset.Project_Package
 // library, which a new file of a document of theirs takes.
 @(private="file")
 plugin_kinds :: proc(l:^Library_State) -> []importer.Kind_Extension {
-    if l.options.root=="" {return nil}
-    p,error:=project.open(l.options.root,project.engine_root_find("",context.temp_allocator),context.temp_allocator)
+    root:=library_plugins_root(l)
+    if root=="" {return nil}
+    p,error:=project.open(root,project.engine_root_find("",context.temp_allocator),context.temp_allocator)
     if error.code!=.None {return nil}
     out:=make([dynamic]importer.Kind_Extension,context.temp_allocator)
     for index in p.active {
@@ -1210,7 +1222,7 @@ source_changed :: proc(l:^Library_State,p:^asset.Package,source:string) -> bool 
     settings,valid:=importer.settings_parse(p.settings)
     if !valid {return false}
     code:u64
-    if r,known:=reader_of(l,source);known && r.claimed {code=r.whole.code}
+    if r,known:=reader_of(l,source);known && r.claimed {code=whole_code(r.whole,l.plugins.world!=nil)}
     hashes:=importer.source_hashes_load(library_index(l),source,context.temp_allocator)
     defer importer.source_hashes_save(l.options.store,source,&hashes)
     return importer.identity_of(p.id,source,p.inputs[:],settings,code,&hashes)!=p.identity

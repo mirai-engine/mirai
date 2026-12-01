@@ -1126,7 +1126,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
     out.geometry={}
     out.slots=slots
     source:=asset.Mesh_Source{vertices=vertices[:],flags=flags,locked=locks[:]}
-    return asset.mesh_chains_make(source,indices,levels,&out.geometry,base.dynamic_arena_allocator(&out.arena))
+    return asset.mesh_chains_make(source,indices,levels,&out.geometry,mem.dynamic_arena_allocator(&out.arena))
 }
 
 @(private="file")
@@ -1731,7 +1731,6 @@ assets_material_entry :: proc(a:^Assets,id:base.Asset_Id) -> ^Assets_Material {
 assets_material_loaded :: proc(a:^Assets,entry:^Assets_Material,problem:Assets_Problem,detail:asset.Error,ok:bool) {
     if !ok {
         assets_fail(a,entry.id,.Material,problem,detail)
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         entry.info=assets_missing_material()
         entry.parameter_count,entry.overlay_count,entry.failed=0,0,true
     }
@@ -1807,7 +1806,6 @@ assets_prepare :: proc(prepared:^Assets_Prepared,limits:Assets_Limits,types:^ass
     case .Scene:
         prepared.ok=true
     case .Mesh:
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         mesh,problem,detail,ok:=assets_mesh_view(&prepared.file,types)
         prepared.mesh=mesh
         prepared.problem,prepared.detail,prepared.ok=problem,detail,ok
@@ -2064,7 +2062,6 @@ assets_material_derive :: proc(a:^Assets,desc:render.Material_Desc) -> (row:u32,
         assets_fail(a,{},.Material,.Capacity)
         return 0,false
     }
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     a.material_descs[row-1]=values
     a.row_marks[row-1]=a.appearance
     a.row_hashes[row-1]=key
@@ -2137,7 +2134,6 @@ assets_postprocess :: proc(a:^Assets,id:base.Asset_Id) -> (effect:render.Postpro
 assets_sky :: proc(a:^Assets,id:base.Asset_Id,sky:^render.Sky_Program) -> Material_Program_Problem {
     program,params,why:=assets_material_program_values(a,id,.Sky)
     if program==nil {return why}
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     sky.program=program.id
     sky.params=params
     return .None

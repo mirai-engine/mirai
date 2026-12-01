@@ -264,6 +264,7 @@ plugin_library_hashes :: proc(p:^project.Project,libraries:[]Plugin_Library,inde
 	append(&hashed,..flags)
 	append(&hashed,fmt.tprintf("<declare %d>",DECLARE_VERSION),fmt.tprintf("<declarations %v %x>",engine.mode,declared_key(declared,names)))
 	compile,_=fingerprint(p.engine_root,compiler,hashed[:],sources[:],project_folder=p.root,texts=texts)
+	when ODIN_OS==.Windows {compile=base.hash_combine(compile,CACHE_PDB_VERSION)}
 	hash=compile
 	// In the order of their names: a project lists its plugins in its own.
 	linked:=make([dynamic]string,context.temp_allocator)
@@ -330,8 +331,16 @@ plugin_command :: proc(lib:^Plugin_Library,compiler,engine_root,engine_decl,stag
 	// The library of the project finds them in their folder, and they find each other there.
 	when ODIN_OS==.Linux {linker_flags_append(&command,fmt.tprintf("-Wl,-soname,%s -Wl,-rpath,$ORIGIN %s",file,LIBRARY_OWN_RUNTIME),allocator)}
 	else when ODIN_OS==.Darwin {linker_flags_append(&command,fmt.tprintf("-Wl,-install_name,@rpath/%s -Wl,-rpath,@loader_path %s",file,LIBRARY_OWN_RUNTIME),allocator)}
-	else when ODIN_OS==.Windows {linker_flags_append(&command,"/NOIMPLIB",allocator)}
+	else when ODIN_OS==.Windows {
+		linker_flags_append(&command,"/NOIMPLIB",allocator)
+		append(&command,fmt.aprintf("-pdb-name:%s",plugin_staged_pdb(staged,lib.library),allocator=allocator))
+	}
 	return command[:]
+}
+
+@(private)
+plugin_staged_pdb :: proc(staged,published:string) -> string {
+	return project.path(os.dir(staged),os.base(binary_pdb(published)),allocator=context.temp_allocator)
 }
 
 // Whether every plugin library of the project stands as its stamp says,
@@ -375,8 +384,8 @@ plugin_cache_store :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) {
 	entry:=plugin_cache_entry(engine_root,lib,hash)
 	staging,fresh:=cache_entry_begin(entry)
 	if !fresh {return}
-	if os.copy_file(project.path(staging,project.library_file(lib.file,context.temp_allocator),allocator=context.temp_allocator),lib.library)!=nil {
-		_=base.remove_all(staging)
+	if !cache_binary_copy(project.path(staging,os.base(lib.library),allocator=context.temp_allocator),lib.library) {
+		_=os.remove_all(staging)
 		return
 	}
 	// The job trims the cache once it ends (plugin_cache_trim).
@@ -397,7 +406,7 @@ plugin_cache_take :: proc(engine_root:string,lib:^Plugin_Library,hash:u64) -> bo
 	if !cache_entry_complete(entry) {return false}
 	name:=project.library_file(lib.file,context.temp_allocator)
 	from:=project.path(entry,name,allocator=context.temp_allocator)
-	if !copy_binary(lib.library,from) {return false}
+	if !cached_binary_publish(lib.library,from) {return false}
 	cache_entry_used(entry)
 	return true
 }

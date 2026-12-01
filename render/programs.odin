@@ -3,7 +3,6 @@ package mirai_render
 import "core:mem"
 import "mirai:render/abi"
 import "mirai:rhi"
-import "mirai:std/base"
 import "mirai:std/serial"
 
 // The programs of the shaders in use: what the catalog of their generation
@@ -53,7 +52,7 @@ program_catalog_parse :: proc(bytes:[]u8,allocator:=context.allocator) -> (catal
     mem.dynamic_arena_init(a,allocator,allocator,block_size=size,out_band_size=size)
     room:=reserve(&a.used_blocks,16)==nil && reserve(&a.unused_blocks,16)==nil && reserve(&a.out_band_allocations,16)==nil
     read:abi.Shader_Catalog
-    if !room || serial.text_decode(string(bytes),&read,base.dynamic_arena_allocator(a))!="" || !catalog_valid(read) {
+    if !room || serial.text_decode(string(bytes),&read,mem.dynamic_arena_allocator(a))!="" || !catalog_valid(read) {
         mem.dynamic_arena_destroy(a)
         return {},false
     }

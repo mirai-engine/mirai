@@ -113,7 +113,6 @@ heightmap_import :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_R
         next.revision=stroke.source.revision
     }
     if !heights_take(s,&next,&heightmap,tool.height_scale,tool.height_offset) {return false}
-    // A swap by single stores until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     previous:=stroke.source
     stroke.source=next
     next=previous

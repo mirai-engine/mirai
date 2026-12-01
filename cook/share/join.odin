@@ -743,7 +743,6 @@ join_scene :: proc(d:^Join_Desc,snap:^Snapshot,index:^Index,folder:string) -> st
     e,found:=snapshot_find(snap,project.PROJECT_FILE)
     if !found || e.size>1<<20 {return ""}
     path:=project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS): each manifest is read where it is declared.
     if here,_,present:=index_address(index,project.PROJECT_FILE,path);present && here==e.address {
         m,read_error:=project.manifest_read(path)
         if read_error.code!=.None {return ""}

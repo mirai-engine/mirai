@@ -2,17 +2,88 @@ package sources
 
 import "core:fmt"
 import "core:log"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
+import "mirai:core"
 import "mirai:cook/prefab"
 import importer "mirai:cook/import"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
 import "mirai:store"
+
+@(test)
+cli_whole_source_providers_receive_the_project_schema :: proc(t:^testing.T) {
+    root,assets:=test_project(t,"cli-source-schema")
+    if assets=="" {return}
+    plugin,plugin_assets:=test_project(t,"cli-pin-root")
+    if plugin_assets=="" {return}
+    world:=prefab.import_world(t)
+    if world==nil {return}
+    Fixture :: struct {root:string,world:^core.World_Info,reader:Level_Importer,use_world:bool}
+    fixture:=Fixture{root=project.path_absolute(root,context.temp_allocator),world=world,
+        reader={code=1,version=1}}
+    context.user_ptr=&fixture
+    library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> Library_Imports {
+        fixture:=(^Fixture)(context.user_ptr)
+        if !project.path_same(root,fixture.root) {return {problem="wrong project library"}}
+        wholes:=make([]Whole_Source,1,allocator)
+        wholes[0]={name=LEVEL_IMPORTER,version=fixture.reader.version,claims=level_claims,
+            code=fixture.reader.code,state=fixture,run=proc(state:rawptr,source:string,
+                options:importer.Import_Options,allocator:mem.Allocator) ->
+                (importer.Import_Report,string,importer.Error) {
+            fixture:=(^Fixture)(state)
+            if !fixture.use_world {return level_run(&fixture.reader,source,options,allocator)}
+            if options.world!=fixture.world || options.world.schema==nil {
+                return {},"",importer.error_make(.Write,"project schema missing")
+            }
+            types:asset.Types
+            asset.types_init(&types,context.temp_allocator)
+            defer asset.types_destroy(&types)
+            types.defaults=&options.world.schema.schema
+            for &table in options.world.tables {
+                if table.name!="Collider" {continue}
+                if _,ok:=asset.types_index_info(&types,table.info);ok {
+                    return level_run(&fixture.reader,source,options,allocator)
+                }
+            }
+            return {},"",importer.error_make(.Write,"plugin component missing from schema")
+        }}
+        return {wholes=wholes,world=fixture.world if fixture.use_world else nil}
+    }
+    triangle:="v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n"
+    _=write_text(assets,"triangle.obj",triangle)
+    source:=write_text(assets,"level.txt","LEVEL triangle.obj")
+    kept:=project.path(root,"store",allocator=context.temp_allocator)
+    cases:=[][]string{
+        {source}, // seed a build whose importer received no project schema
+        {source},
+        {source,"--project",root,"--rebuild"},
+        {"--refresh",plugin,"--project",root},
+    }
+    for args,i in cases {
+        fixture.use_world=i>0
+        if i==3 {
+            fixture.reader.code+=1
+            list,_,error:=asset.packages_load(root,context.temp_allocator)
+            if !testing.expect(t,error==.None && asset.packages_save(plugin,&list)==.None) {return}
+            // The pin's origin is relative to the root that holds it.
+            _=write_text(plugin_assets,"triangle.obj",triangle)
+            _=write_text(plugin_assets,"level.txt","LEVEL triangle.obj")
+        }
+        all:=make([dynamic]string,context.temp_allocator)
+        append(&all,..args)
+        append(&all,"--store",kept)
+        output,errors:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+        code:=command(all[:],strings.to_writer(&output),strings.to_writer(&errors),library)
+        if !testing.expectf(t,code==0,"%v: %s%s",args,strings.to_string(output),strings.to_string(errors)) {return}
+        testing.expect_value(t,fixture.reader.runs,i+1)
+    }
+}
 
 // End to end: imports the fixtures with the command of `mirai import`, as the
 // import program of the engine runs it, and checks what it writes with
@@ -204,6 +275,7 @@ mirai_import_writes_assets_that_mirai_asset_verifies :: proc(t:^testing.T) {
     testing.expect_value(t,import_run(kept,copy,"--out",folder).code,2)
     testing.expect_value(t,import_run(kept,loose,"--folder","loose").code,2)
     testing.expect_value(t,import_run(kept,"--refresh",root_folder,copy).code,2)
+    testing.expect_value(t,import_run(kept,"--refresh","").code,2)
     missing:=import_run(kept,fmt.tprintf("%s/missing.obj",folder))
     testing.expect(t,missing.code==1 && strings.contains(missing.err,"mirai import:") && strings.contains(missing.err,"missing.obj"),missing.err)
     write_text(folder,"broken.obj","v 0 0 0\nf 1 2 3\n")

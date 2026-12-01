@@ -27,13 +27,13 @@ error_message :: proc(error:Error) -> string {
 // A zlib stream of data appended to out; false without memory.
 @(private)
 deflate_append :: proc(out:^[dynamic]u8,data:[]u8) -> bool {
-    bound:=deflate.deflate_bound(len(data))
+    bound:=deflate.compress_zlib_bound(len(data))
     start:=len(out)
     if bound<0 || non_zero_resize(out,start+bound)!=nil {return false}
     s:=new(deflate.Deflate)
     if s==nil {return false}
     defer free(s)
-    written,error:=deflate.deflate_zlib_to_slice(s,out[start:],data)
+    written,error:=deflate.compress_zlib_to_slice(s,out[start:],data)
     resize(out,start+written)
     return error==nil
 }

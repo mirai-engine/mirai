@@ -259,9 +259,9 @@ package_take :: proc(
     // package and refreshes it from the peers, then goes: what it fetched stays in the store.
     digits:[64]u8
     scratch:=project.path(project.folder_path(root,.Generated,context.temp_allocator),"tmp",fmt.tprintf("share-take-%s",store.hex(manifest,&digits)[:16]),allocator=context.temp_allocator)
-    base.remove_all(scratch)
+    os.remove_all(scratch)
     if os.make_directory_all(scratch)!=nil {return fmt.tprintf("%s could not be made: give this user access to %s",scratch,root)}
-    defer base.remove_all(scratch)
+    defer os.remove_all(scratch)
     fetching:=Node_Fetching{node=n,cancel=cancel}
     // The session's peers first: they hold what this session offers and answer at once, while the
     // mesh of the project's org waits for its peers on a miss.

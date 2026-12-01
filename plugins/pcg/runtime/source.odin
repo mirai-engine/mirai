@@ -472,7 +472,7 @@ Pcg_Issue :: struct {
 }
 
 // An issue of kind, of the layer of that id; built field by field, as a
-// constant of more than 64 bytes returned whole is stored at once (odin-lang/Odin#7937).
+// constant of more than 64 bytes returned whole is stored at once (ODIN_WORKAROUNDS).
 @(private)
 issue_of :: proc "contextless" (kind:Pcg_Issue_Kind,layer:=u32(0)) -> (issue:Pcg_Issue) {
     issue.kind=kind

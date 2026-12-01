@@ -493,7 +493,7 @@ the_peak_of_a_compilation_is_recorded_and_read_back :: proc(t:^testing.T) {
     if !found {log.warn("slangc is not installed: run `mirai setup slang`");return}
     shared,made:=os.make_directory_temp("","mirai-peaks-*",context.temp_allocator)
     if !testing.expect(t,made==nil) {return}
-    defer base.remove_all(shared)
+    defer os.remove_all(shared)
     runner:Runner
     ledger:=path_join(shared,CACHE_LEDGER,allocator=context.temp_allocator)
     peaks:=peaks_read(shared,context.temp_allocator)
@@ -517,7 +517,7 @@ the_peak_of_a_compilation_is_recorded_and_read_back :: proc(t:^testing.T) {
 the_index_of_the_peaks_merges_what_other_generations_wrote :: proc(t:^testing.T) {
     shared,made:=os.make_directory_temp("","mirai-peaks-*",context.temp_allocator)
     if !testing.expect(t,made==nil) {return}
-    defer base.remove_all(shared)
+    defer os.remove_all(shared)
     now:=time.now()
     today:=time.time_to_unix(now)/(24*60*60)
     path:=path_join(shared,CACHE_PEAKS,allocator=context.temp_allocator)

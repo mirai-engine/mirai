@@ -1003,3 +1003,91 @@ workspace_status :: proc(w:^Workspace,allocator:=context.allocator) -> (status:S
     tree_diff(w.repo.s,base,c.tree,&status.changes,allocator) or_return
     return
 }
+
+// Another workspace of the repository of the workspace at from, made at root,
+// a folder that is not there or is empty: a new change on the parent of from's
+// working copy, its files written (cloned from options.sibling's where the
+// file system clones). from's lock is not taken, so an editor may hold it.
+// Missing when from is no workspace, Other_Store when its repository is not in
+// s, Invalid_Argument when root holds files.
+workspace_add :: proc(w:^Workspace,root:string,s:^store.Store,from:string,identity:Identity,options:=Workspace_Options{},allocator:=context.allocator) -> (error:Error) {
+    head,found:=state_head_of(strings.trim_right(from,"/\\"))
+    if !found {return .Missing}
+    if os.exists(root) {
+        entries,e:=os.read_all_directory_by_path(root,context.temp_allocator)
+        if !os.is_dir(root) || e!=nil || len(entries)>0 {return .Invalid_Argument}
+    }
+    workspace_init(w,root,options,allocator) or_return
+    defer if error!=.None {workspace_close(w)}
+    if e:=repo_open(&w.repo,s,head.repo,random_id(Workspace_Id),identity,options.drivers,allocator);e!=.None {return e==.Missing?.Other_Store:e}
+    working:=view_workspace(&w.repo.view,head.id)
+    if working=={} {return .Missing}
+    c:=change_get(s,working,context.temp_allocator) or_return
+    parent:=len(c.parents)>0 ? c.parents[0] : working
+    revision:=workspace_add_to_view(&w.repo,w.repo.workspace,parent) or_return
+    empty:=tree_empty(s) or_return
+    w.state.repo,w.state.id,w.state.op,w.state.tree=w.repo.id,w.repo.workspace,w.repo.op,empty
+    state_save(w,&w.state) or_return
+    made:=change_get(s,revision,context.temp_allocator) or_return
+    return checkout(w,made.tree)
+}
+
+// Takes the workspace out of its repository after a snapshot, in one
+// operation: its working change stays a visible change when it holds an edit
+// or a description, its entry leaves the view and its state leaves its
+// folder, whose files stay. The next prune drops its ref (repo_prune). It
+// closes w. kept: the working change it left, zero when it was empty.
+workspace_forget :: proc(w:^Workspace) -> (kept:Revision,error:Error) {
+    defer workspace_close(w)
+    workspace_snapshot(w) or_return
+    r:=&w.repo
+    working:=repo_working(r)
+    c:=change_get(r.s,working,context.temp_allocator) or_return
+    base:=parents_tree(r,c.parents) or_return
+    kept=working
+    tx:=tx_begin(r) or_return
+    for x,i in tx.view.workspaces {
+        if x.id==r.workspace {
+            ordered_remove(&tx.view.workspaces,i)
+            break
+        }
+    }
+    if c.tree==base && c.description=="" && len(c.parents)<=1 {
+        kept={}
+        for &h in tx.view.heads {
+            if h==working {h=len(c.parents)>0?c.parents[0]:{}}
+        }
+    }
+    tx_commit(&tx,.Workspace,"forget workspace") or_return
+    if os.remove(path_join(w.root,STATE_FOLDER+"/workspace"))!=nil {return kept,.Io}
+    index:[64]u8
+    store.ref_remove(r.s,r.namespace,index_ref(r.workspace,&index))
+    return kept,.None
+}
+
+// Gives this workspace the view that op wrote and writes its files, after a
+// snapshot keeps what is on disk: what the repository did since op is taken
+// back in one operation, which an undo takes back in turn. The other
+// workspaces keep their working copies as they are now. Invalid_Argument when
+// op's view has no working copy of this workspace.
+workspace_reset :: proc(w:^Workspace,op:store.Hash) -> Error {
+    workspace_snapshot(w) or_return
+    r:=&w.repo
+    if op==r.op {return workspace_update(w)}
+    o:=op_get(r.s,op,context.temp_allocator) or_return
+    past:View
+    view_init(&past,context.temp_allocator)
+    view_get(r.s,o.view,&past) or_return
+    revision:=view_workspace(&past,r.workspace)
+    if revision=={} {return .Invalid_Argument}
+    tx:=tx_begin(r) or_return
+    tx.view=view_clone(&past,context.temp_allocator) or_return
+    clear(&tx.view.workspaces)
+    for x in r.view.workspaces {
+        if x.id!=r.workspace {workspace_point(&tx,x.id,x.revision) or_return}
+    }
+    workspace_point(&tx,r.workspace,revision) or_return
+    tx_commit(&tx,.Restore,"reset to an earlier operation") or_return
+    c:=change_get(r.s,revision,context.temp_allocator) or_return
+    return checkout(w,c.tree)
+}

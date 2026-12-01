@@ -243,7 +243,7 @@ thumbnail_png :: proc(pixels:[]u8,allocator:runtime.Allocator) -> (png:[]u8,made
         context=runtime.default_context()
         if _,error:=append(&sink.bytes,..([^]u8)(data)[:size]);error!=nil {sink.cut=true}
     }
-    if stbi.write_png_to_func(sink_write,&sink,c.int(width),c.int(height),3,raw_data(image),c.int(width*3))==0 {return nil,true}
+    if stbi.write_png_to_func(sink_write,&sink,c.int(width),c.int(height),3,raw_data(image),c.ptrdiff_t(width*3))==0 {return nil,true}
     if sink.cut {return nil,false}
     return sink.bytes[:],true
 }

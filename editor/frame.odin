@@ -59,7 +59,7 @@ editor_begin :: proc(s:^Session,g:^Editor_Ui,v:^Viewport,selection:^history.Sele
     v.hovered=frame.mouse_inside && !ctx.over && ctx.active==0 && ctx.popup.count==0 && !modal && s.mode!=.Play && !camera_previewing(s) && !player_processes_view(s) && g.drag.kind==.None && !scene_covered(s)
     drag_update(g,frame)
     events_input(s,frame)
-    editor_shortcuts(s,g,v,frame.keys_pressed,input.modifiers,popups,modal)
+    if !(v.hovered && .Right in frame.mouse_pressed) {editor_shortcuts(s,g,v,frame.keys_pressed,input.modifiers,popups,modal)}
 }
 
 // The keys of the frame are shortcuts unless a text field, a menu, a dialog

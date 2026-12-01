@@ -80,9 +80,9 @@ entity_offsets :: proc(type:^runtime.Type_Info,allocator:=context.temp_allocator
     walk :: proc(info:^runtime.Type_Info,at:uintptr,out:^[dynamic]uintptr) {
         if info.id==core.Entity {append(out,at);return}
         #partial switch v in runtime.type_info_base(info).variant {
-        case runtime.Type_Info_Struct:
+        case ^runtime.Type_Info_Struct:
             for i in 0..<int(v.field_count) {walk(v.types[i],at+v.offsets[i],out)}
-        case runtime.Type_Info_Array:
+        case ^runtime.Type_Info_Array:
             for i in 0..<v.count {walk(v.elem,at+uintptr(i*v.elem_size),out)}
         }
     }

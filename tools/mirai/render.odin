@@ -800,7 +800,7 @@ render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Re
     measure:workspace.Lock
     defer workspace.lock_release(&measure)
     // Once its editor closed, the scenes it edited go with it.
-    defer base.remove_all(render_copies(e.run.project))
+    defer os.remove_all(render_copies(e.run.project))
     defer headless_close(&e)
     if !headless_open(&e,"render",label,target.editor,target.project,target.checkout,render_log(out,label,size),size,&port) {return false}
     // The load matters only to the cost.

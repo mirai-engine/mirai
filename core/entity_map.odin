@@ -146,7 +146,6 @@ entity_map_remove_at :: proc(m:^Entity_Map($T),at:int) {
     m.rows[entity_rows_slot(m.rows[:],entity_index(m.entities[at]))]=0
     last:=len(m.values)-1
     if at!=last {
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         m.values[at]=m.values[last]
         m.entities[at]=m.entities[last]
         m.rows[entity_rows_slot(m.rows[:],entity_index(m.entities[at]))]=i32(at+1)

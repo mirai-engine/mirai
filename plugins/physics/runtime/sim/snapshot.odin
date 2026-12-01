@@ -259,7 +259,7 @@ value_diff :: proc(a,b:rawptr,info:^runtime.Type_Info,offset:int,slot:i32,path:^
     at:=0
     walk: for {
         #partial switch v in runtime.type_info_base(info).variant {
-        case runtime.Type_Info_Struct:
+        case ^runtime.Type_Info_Struct:
             for i in 0..<int(v.field_count) {
                 start:=int(v.offsets[i])
                 if offset<start || offset>=start+v.types[i].size {continue}
@@ -272,11 +272,11 @@ value_diff :: proc(a,b:rawptr,info:^runtime.Type_Info,offset:int,slot:i32,path:^
             strings.write_string(path," padding")
             info,at=type_info_of(u8),at+offset
             break walk
-        case runtime.Type_Info_Array:
+        case ^runtime.Type_Info_Array:
             i:=offset/v.elem_size
             strings.write_byte(path,'[');strings.write_int(path,i);strings.write_byte(path,']')
             info,offset,at=v.elem,offset-i*v.elem_size,at+i*v.elem_size
-        case runtime.Type_Info_Enumerated_Array:
+        case ^runtime.Type_Info_Enumerated_Array:
             i:=offset/v.elem_size
             strings.write_byte(path,'[');strings.write_int(path,i);strings.write_byte(path,']')
             info,offset,at=v.elem,offset-i*v.elem_size,at+i*v.elem_size

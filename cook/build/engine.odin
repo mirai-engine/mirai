@@ -86,11 +86,11 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Engine,"ui","ui"},{.Engine,"host",""},{.Engine,"engine/input","engine"},{.Engine,"engine/scene","engine"},{.Engine,"engine/volume","engine"},
     {.Engine,"engine/render","engine"},{.Engine,"engine/audio","engine"},{.Engine,"engine/gui","engine"},{.Engine,"engine/camera","engine"},{.Engine,"engine/save","engine"},
 
-    {.Cook,"third_party/ufbx","ufbx"},{.Cook,"cook/workspace","cook"},{.Cook,"cook/cache","cook"},{.Cook,"cook/kai","cook"},{.Cook,"cook/far","cook"},{.Cook,"cook/upgrade","cook"},
+    {.Cook,"third_party/ufbx","ufbx"},{.Cook,"cook/workspace","cook"},{.Cook,"cook/cache","cook"},{.Cook,"cook/install","cook"},{.Cook,"cook/kai","cook"},{.Cook,"cook/far","cook"},{.Cook,"cook/upgrade","cook"},
     {.Cook,"cook/textures","cook"},{.Cook,"cook/image","cook"},{.Cook,"cook/movie","cook"},{.Cook,"cook/rig","cook"},
     {.Cook,"cook/import","cook"},{.Cook,"cook/import/obj","cook"},{.Cook,"cook/import/gltf","cook"},{.Cook,"cook/import/usd","cook"},
     {.Cook,"cook/import/fbx","cook"},{.Cook,"cook/shaders","cook"},{.Cook,"cook/records","cook"},{.Cook,"cook/author","cook"},{.Cook,"cook/prefab","cook"},{.Cook,"cook/import/sources","cook"},{.Cook,"cook/content","cook"},
-    {.Cook,"cook/share","cook"},{.Cook,"cook/install","cook"},{.Cook,"cook/build",""},
+    {.Cook,"cook/share","cook"},{.Cook,"cook/build",""},
 
     {.Editor,"third_party/sqlite","sqlite"},{.Editor,"editor/api","editor-parts"},{.Editor,"editor/acp","editor-parts"},{.Editor,"editor/ai_store","editor-parts"},
     {.Editor,"editor/history","editor-parts"},{.Editor,"editor/kit","editor-parts"},{.Editor,"editor",""},
@@ -601,7 +601,6 @@ engine_build :: proc(desc:Engine_Desc,allocator:=context.allocator) -> (result:E
     done.mode=desc.mode
     compiled:=make([dynamic]string,allocator)
     result=engine_build_parts(desc,&done,&compiled)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     result.shaders=done.shaders
     result.mode,result.restored,result.programs=done.mode,done.restored,done.programs
     result.folder=engine_paths(desc.engine_root,desc.mode,allocator,desc.defines).folder
@@ -659,7 +658,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
     }
     // No stamp says what the stage, the declarations and the programs there were written from.
     if desc.force || !plan.stamped {
-        for folder in ([3]string{paths.stage,paths.decl,project.path(paths.folder,"programs",allocator=context.temp_allocator)}) {_=base.remove_all(folder)}
+        for folder in ([3]string{paths.stage,paths.decl,project.path(paths.folder,"programs",allocator=context.temp_allocator)}) {_=os.remove_all(folder)}
         _=os.remove(paths.declared)
     }
     if os.make_directory_all(paths.folder)!=nil && !os.is_dir(paths.folder) {
@@ -766,7 +765,7 @@ engine_build_parts :: proc(desc:Engine_Desc,done:^Engine_Result,compiled:^[dynam
 
     linking,link_error:=os.make_directory_temp(paths.folder,".link-*",context.temp_allocator)
     if link_error!=nil {return engine_fail(.Write_Failed,paths.folder,"")}
-    defer base.remove_all(linking)
+    defer os.remove_all(linking)
     tasks:=make([dynamic]Engine_Task,context.temp_allocator)
     for library,which in libraries {
         output,_:=engine_library_files(paths,library,context.temp_allocator)
@@ -943,7 +942,7 @@ engine_program_command :: proc(compiler:string,paths:Engine_Paths,program:Engine
     append(&command,..flags)
     append(&command,"-json-errors")
     // The program of the editor has the name of its library, and so would their PDBs.
-    when ODIN_OS==.Windows {append(&command,fmt.tprintf("-pdb-name:%s",engine_pdb(output,true)))}
+    when ODIN_OS==.Windows {append(&command,fmt.tprintf("-pdb-name:%s",binary_pdb(output,true)))}
     when ODIN_OS==.Linux {linker_flags_append(&command,"-Wl,-rpath,$ORIGIN",context.temp_allocator)}
     else when ODIN_OS==.Darwin {linker_flags_append(&command,"-Wl,-rpath,@executable_path",context.temp_allocator)}
     return command[:]
@@ -954,21 +953,12 @@ engine_publish :: proc(task:^Engine_Task) -> bool {
     staged:=task.compile.staged
     when ODIN_OS==.Windows {
         program:=task.compile.library<0
-        pdb:=engine_pdb(staged,program)
-        if os.is_file(pdb) && !publish(pdb,engine_pdb(task.output,program)) {return false}
+        return publish_with_pdb(staged,task.output,binary_pdb(staged,program),binary_pdb(task.output,program))
     } else when ODIN_OS==.Darwin {
         from,to:=fmt.tprintf("%s.dSYM",staged),fmt.tprintf("%s.dSYM",task.output)
-        if os.is_dir(from) && (base.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
+        if os.is_dir(from) && (os.remove_all(to)!=nil || os.rename(from,to)!=nil) {return false}
     }
     return publish(staged,task.output)
-}
-
-when ODIN_OS==.Windows {
-    @(private="file")
-    engine_pdb :: proc(output:string,program:bool) -> string {
-        stem:=strings.trim_suffix(output,program?project.EXECUTABLE_SUFFIX:project.LIBRARY_SUFFIX)
-        return fmt.tprintf("%s%s",stem,program?"-program.pdb":".pdb")
-    }
 }
 
 // Whether an installed engine has every binary its package carries.
@@ -999,18 +989,8 @@ ENGINE_CACHE_ENTRIES :: 1024
 @(private)
 engine_cache_entry :: proc(root:string,library:Engine_Library,mode:Engine_Mode,built_from:Library_Stamp,against:u64) -> string {
     key:=base.hash_combine(base.hash_combine(base.hash_combine(DECLARE_VERSION,built_from.sources),built_from.tools),against)
+    when ODIN_OS==.Windows {key=base.hash_combine(key,CACHE_PDB_VERSION)}
     return project.path(workspace.cache_folder(root,ENGINE_CACHE,context.temp_allocator),fmt.tprintf("%s-%v-%x",library.file,mode,key),allocator=context.temp_allocator)
-}
-
-// The files a library leaves in the folder of the engine: itself and its
-// debug information on Windows. What links against it there is made from its
-// declarations (import_libraries_make).
-@(private)
-engine_cache_files :: proc(library:Engine_Library) -> [2]string {
-    files:[2]string
-    files[0]=project.library_file(library.file,context.temp_allocator)
-    when ODIN_OS==.Windows {files[1]=strings.concatenate({library.file,".pdb"},context.temp_allocator)}
-    return files
 }
 
 // Copies the library of an entry into the folder of the engine; false when
@@ -1018,14 +998,8 @@ engine_cache_files :: proc(library:Engine_Library) -> [2]string {
 @(private)
 engine_cache_take :: proc(entry:string,paths:Engine_Paths,library:Engine_Library) -> bool {
     if !cache_entry_complete(entry) {return false}
-    for name,at in engine_cache_files(library) {
-        if name=="" {continue}
-        from:=project.path(entry,name,allocator=context.temp_allocator)
-        // The debug information is there only when the library was built with it.
-        if at==1 && !os.is_file(from) {continue}
-        to:=project.path(paths.folder,name,allocator=context.temp_allocator)
-        if !copy_binary(to,from) {return false}
-    }
+    binary,_:=engine_library_files(paths,library,context.temp_allocator)
+    if !cached_binary_publish(binary,project.path(entry,os.base(binary),allocator=context.temp_allocator)) {return false}
     cache_entry_used(entry)
     return true
 }
@@ -1036,11 +1010,10 @@ engine_cache_take :: proc(entry:string,paths:Engine_Paths,library:Engine_Library
 engine_cache_store :: proc(entry:string,paths:Engine_Paths,library:Engine_Library) {
     staging,fresh:=cache_entry_begin(entry)
     if !fresh {return}
-    for name,at in engine_cache_files(library) {
-        if name=="" {continue}
-        from:=project.path(paths.folder,name,allocator=context.temp_allocator)
-        if at==1 && !os.is_file(from) {continue}
-        if os.copy_file(project.path(staging,name,allocator=context.temp_allocator),from)!=nil {_=base.remove_all(staging);return}
+    binary,_:=engine_library_files(paths,library,context.temp_allocator)
+    if !cache_binary_copy(project.path(staging,os.base(binary),allocator=context.temp_allocator),binary) {
+        _=os.remove_all(staging)
+        return
     }
     cache_entry_commit(entry,staging)
 }
@@ -1068,7 +1041,7 @@ cache_entry_used :: proc(entry:string) {
 cache_entry_begin :: proc(entry:string) -> (staging:string,fresh:bool) {
     if cache_entry_complete(entry) {return "",false}
     staging=fmt.tprintf("%s.part-%d",entry,os.get_pid())
-    _=base.remove_all(staging)
+    _=os.remove_all(staging)
     if base.make_directory_all(staging)!=nil {return "",false}
     return staging,true
 }
@@ -1080,7 +1053,7 @@ cache_entry_begin :: proc(entry:string) -> (staging:string,fresh:bool) {
 @(private)
 cache_entry_commit :: proc(entry,staging:string,keep:=0) {
     if os.write_entire_file(project.path(staging,CACHE_COMPLETE,allocator=context.temp_allocator),"")!=nil || os.rename(staging,entry)!=nil {
-        _=base.remove_all(staging)
+        _=os.remove_all(staging)
         return
     }
     if keep>0 {cache_trim(entry[:strings.last_index_byte(entry,'/')],keep)}

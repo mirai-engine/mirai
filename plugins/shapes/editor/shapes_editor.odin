@@ -451,7 +451,6 @@ shapes_panel :: proc(s:^editor.Session,tool:^Shapes_Tool,world:core.World_Ref,in
         defer ui.id_pop(ctx)
         e,shape,found:=selected_shape(s,world)
         if tool.mode==.Brush {
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             if solid:=selected_solid(s,world);solid!=core.NONE {
                 value,has:=editor.entity_get(world,solid,shapes.Shape)
                 e,found=solid,has

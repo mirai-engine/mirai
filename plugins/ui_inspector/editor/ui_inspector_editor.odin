@@ -486,7 +486,6 @@ override_field_set :: proc(u:^Ui_Inspector,a:^host.Assets,override:int,field:ui.
     node:ui.Tree_Node
     found:=false
     if ok {
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         named,named_found:=data_node(data,nodes,serial.text_field(o.node[:]))
         node=named;found=named_found
     }

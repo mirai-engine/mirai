@@ -130,7 +130,7 @@ panel_scale_frame :: proc(t:^testing.T,s:^Session,scratch_limit:i64) {
     ui.frame_begin(ctx,{size={1440,900},pointer_absent=true})
     started:=time.tick_now()
     {
-        context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+        context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
         editor_panels(s,s.gui,shown_world(s),s.app)
     }
     elapsed:=time.duration_milliseconds(time.tick_since(started))

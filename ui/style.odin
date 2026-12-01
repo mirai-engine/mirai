@@ -202,7 +202,6 @@ context_sheet_set :: proc(ctx:^Context,data:Tree_Data) -> bool {
     names=names[:count]
     slice.sort_by(names,proc(a,b:Sheet_Name) -> bool {return a.hash<b.hash})
     sheet_destroy(ctx)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     ctx.sheet=tree
     ctx.sheet_names=names
     ctx.sheet_tokens=tokens

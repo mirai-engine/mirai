@@ -484,16 +484,16 @@ value_entities_clear :: proc(data:rawptr,info:^runtime.Type_Info) {
     if !type_has_entity(info) {return}
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {value_entities_clear(rawptr(uintptr(data)+v.offsets[i]),v.types[i])}
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for i in 0..<v.count {value_entities_clear(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem)}
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         for i in 0..<v.count {value_entities_clear(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem)}
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         a:=cast(^runtime.Raw_Dynamic_Array)data
         for i in 0..<a.len {value_entities_clear(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem)}
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         a:=cast(^runtime.Raw_Slice)data
         for i in 0..<a.len {value_entities_clear(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem)}
     }
@@ -506,12 +506,12 @@ type_has_entity :: proc(info:^runtime.Type_Info) -> bool {
     if info.id==Entity {return true}
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {if type_has_entity(v.types[i]) {return true}}
-    case runtime.Type_Info_Array:            return type_has_entity(v.elem)
-    case runtime.Type_Info_Enumerated_Array: return type_has_entity(v.elem)
-    case runtime.Type_Info_Dynamic_Array:    return type_has_entity(v.elem)
-    case runtime.Type_Info_Slice:            return type_has_entity(v.elem)
+    case ^runtime.Type_Info_Array:            return type_has_entity(v.elem)
+    case ^runtime.Type_Info_Enumerated_Array: return type_has_entity(v.elem)
+    case ^runtime.Type_Info_Dynamic_Array:    return type_has_entity(v.elem)
+    case ^runtime.Type_Info_Slice:            return type_has_entity(v.elem)
     }
     return false
 }
@@ -526,24 +526,24 @@ value_copy :: proc(dst,src:rawptr,info:^runtime.Type_Info) -> bool {
     }
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {
             offset:=v.offsets[i]
             if !value_copy(rawptr(uintptr(dst)+offset),rawptr(uintptr(src)+offset),v.types[i]) {return false}
         }
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for i in 0..<v.count {
             offset:=uintptr(i*v.elem_size)
             if !value_copy(rawptr(uintptr(dst)+offset),rawptr(uintptr(src)+offset),v.elem) {return false}
         }
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         for i in 0..<v.count {
             offset:=uintptr(i*v.elem_size)
             if !value_copy(rawptr(uintptr(dst)+offset),rawptr(uintptr(src)+offset),v.elem) {return false}
         }
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         return array_copy(cast(^runtime.Raw_Dynamic_Array)dst,cast(^runtime.Raw_Dynamic_Array)src,v.elem)
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         d:=cast(^runtime.Raw_Slice)dst
         s:=cast(^runtime.Raw_Slice)src
         if s.len>0 && v.elem_size>0 && s.len>max(int)/v.elem_size {return false}
@@ -612,25 +612,25 @@ value_equal :: proc(a,b:rawptr,info:^runtime.Type_Info) -> bool {
     if value_flat(info) {return mem.compare_ptrs(a,b,info.size)==0}
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {
             if !value_equal(rawptr(uintptr(a)+v.offsets[i]),rawptr(uintptr(b)+v.offsets[i]),v.types[i]) {return false}
         }
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for i in 0..<v.count {
             if !value_equal(rawptr(uintptr(a)+uintptr(i*v.elem_size)),rawptr(uintptr(b)+uintptr(i*v.elem_size)),v.elem) {return false}
         }
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         for i in 0..<v.count {
             if !value_equal(rawptr(uintptr(a)+uintptr(i*v.elem_size)),rawptr(uintptr(b)+uintptr(i*v.elem_size)),v.elem) {return false}
         }
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         x,y:=cast(^runtime.Raw_Dynamic_Array)a,cast(^runtime.Raw_Dynamic_Array)b
         if x.len!=y.len {return false}
         for i in 0..<x.len {
             if !value_equal(rawptr(uintptr(x.data)+uintptr(i*v.elem_size)),rawptr(uintptr(y.data)+uintptr(i*v.elem_size)),v.elem) {return false}
         }
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         x,y:=cast(^runtime.Raw_Slice)a,cast(^runtime.Raw_Slice)b
         if x.len!=y.len {return false}
         for i in 0..<x.len {
@@ -649,17 +649,17 @@ value_hash :: proc(data:rawptr,info:^runtime.Type_Info,seed:u64) -> u64 {
     hash:=seed
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {hash=value_hash(rawptr(uintptr(data)+v.offsets[i]),v.types[i],hash)}
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for i in 0..<v.count {hash=value_hash(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem,hash)}
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         for i in 0..<v.count {hash=value_hash(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem,hash)}
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         a:=cast(^runtime.Raw_Dynamic_Array)data
         for i in 0..<a.len {hash=value_hash(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem,hash)}
         hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         a:=cast(^runtime.Raw_Slice)data
         for i in 0..<a.len {hash=value_hash(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem,hash)}
         hash=bytes_hash(mem.ptr_to_bytes(&a.len),hash)
@@ -677,20 +677,20 @@ value_free :: proc(data:rawptr,info:^runtime.Type_Info) {
     if value_flat(info) {return}
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {value_free(rawptr(uintptr(data)+v.offsets[i]),v.types[i])}
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for i in 0..<v.count {value_free(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem)}
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         for i in 0..<v.count {value_free(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem)}
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         a:=cast(^runtime.Raw_Dynamic_Array)data
         // What the elements hold was made with the array's allocator (array_copy).
         context.allocator=a.allocator if a.allocator.procedure!=nil else context.allocator
         for i in 0..<a.len {value_free(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem)}
         if a.data!=nil && a.allocator.procedure!=nil {_=mem.free_with_size(a.data,a.cap*v.elem_size,a.allocator)}
         a^={}
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         a:=cast(^runtime.Raw_Slice)data
         for i in 0..<a.len {value_free(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem)}
         if a.data!=nil {_=mem.free_with_size(a.data,a.len*v.elem_size)}
@@ -702,16 +702,16 @@ value_free :: proc(data:rawptr,info:^runtime.Type_Info) {
 value_flat :: proc(info:^runtime.Type_Info) -> bool {
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {
             if !value_flat(v.types[i]) {return false}
         }
         return true
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         return value_flat(v.elem)
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         return value_flat(v.elem)
-    case runtime.Type_Info_Dynamic_Array,runtime.Type_Info_Slice,runtime.Type_Info_Map,runtime.Type_Info_Pointer,runtime.Type_Info_Multi_Pointer,runtime.Type_Info_String,runtime.Type_Info_Procedure,runtime.Type_Info_Any:
+    case ^runtime.Type_Info_Dynamic_Array,^runtime.Type_Info_Slice,^runtime.Type_Info_Map,^runtime.Type_Info_Pointer,^runtime.Type_Info_Multi_Pointer,^runtime.Type_Info_String,^runtime.Type_Info_Procedure,^runtime.Type_Info_Any:
         return false
     }
     return true

@@ -586,7 +586,7 @@ import_write :: proc(model:^Imported_Model,options:Import_Options={},allocator:=
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     report_init(&report,allocator)
 
     w:Writer
@@ -629,7 +629,7 @@ output_model :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.allocat
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,w.allocator,w.allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     defer model_cooked_destroy(model)
     if inputs_error:=model_inputs(o,model,caller);inputs_error.code!=.None {return {},inputs_error}
     for warning in model.warnings {writer_warn(w,"%s",warning)}
@@ -1184,7 +1184,7 @@ import_texture :: proc(path:string,options:Import_Options={},allocator:=context.
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     report_init(&report,allocator)
     report.settings=options.settings
 

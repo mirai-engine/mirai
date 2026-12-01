@@ -550,6 +550,23 @@ tool_preview_cancel :: proc(s:^Session) {
     history.selection_restore(s.selection,w,s.edits.selection[:])
 }
 
+@(private)
+viewport_fly :: proc(v:^Viewport,modifiers:ui.Modifiers) -> bool {
+    if .Primary in modifiers {return false}
+    direction:[3]f32
+    if .W in v.keys {direction.z+=1}
+    if .S in v.keys {direction.z-=1}
+    if .D in v.keys {direction.x+=1}
+    if .A in v.keys {direction.x-=1}
+    if .E in v.keys {direction.y+=1}
+    if .Q in v.keys {direction.y-=1}
+    if direction=={} {return false}
+    v.moved=true
+    speed:=v.fly_speed if v.fly_speed>0 else VIEW_FLY_SPEED
+    orbit_fly(&v.orbit,direction,v.dt,speed,.Shift in modifiers)
+    return true
+}
+
 // The tool that holds the pointer goes on or lets go; with none, a press on
 // the scene goes to the camera (right and middle buttons), the gizmo and
 // then the selection.
@@ -562,10 +579,11 @@ tools_update :: proc(s:^Session,w:core.World_Ref) {
     frame:=platform.input_frame(s.app.platform)
     if g.placement.active && .Right in frame.mouse_pressed {g.placement={};return}
     escape:=v.capture!=.None && ui.escape(ctx)
+    wheel_flew:=false
     if frame.wheel.y!=0 && !escape {
         flying:=v.capture==.Look && .Right in frame.mouse_down || v.capture==.None && v.hovered && .Right in frame.mouse_pressed
         if flying {
-            v.moved=true
+            v.moved,wheel_flew=true,true
             v.fly_speed=clamp(v.fly_speed*math.pow(VIEW_FLY_STEP,frame.wheel.y),VIEW_FLY_SPEED*0.2,VIEW_FLY_SPEED*2.5)
         } else if v.capture==.None && v.hovered {
             orbit_zoom(&v.orbit,frame.wheel.y)
@@ -581,7 +599,8 @@ tools_update :: proc(s:^Session,w:core.World_Ref) {
         if frame.mouse_pressed!={} && s.gui.ctx!=nil {s.gui.ctx.edit={}}
         switch {
         case .Right in frame.mouse_pressed:
-            v.capture,v.press,v.moved=.Look,v.pointer,false
+            v.capture,v.press,v.moved=.Look,v.pointer,wheel_flew
+            viewport_fly(v,input.modifiers)
         case .Middle in frame.mouse_pressed:
             v.capture,v.press,v.moved=.Pan,v.pointer,false
         case g.placement.active && !v.pick.active:
@@ -608,19 +627,7 @@ tools_update :: proc(s:^Session,w:core.World_Ref) {
         }
         if !v.moved && linalg.distance(v.pointer,v.press)>DRAG_THRESHOLD {v.moved=true}
         if v.moved {orbit_look(&v.orbit,v.pointer_delta)}
-        if .Primary not_in input.modifiers {
-            direction:[3]f32
-            if .W in v.keys {direction.z+=1}
-            if .S in v.keys {direction.z-=1}
-            if .D in v.keys {direction.x+=1}
-            if .A in v.keys {direction.x-=1}
-            if .E in v.keys {direction.y+=1}
-            if .Q in v.keys {direction.y-=1}
-            if direction!={} {
-                v.moved=true
-                orbit_fly(&v.orbit,direction,v.dt,v.fly_speed,.Shift in input.modifiers)
-            }
-        }
+        viewport_fly(v,input.modifiers)
     case .Pan:
         if !v.moved && linalg.distance(v.pointer,v.press)>DRAG_THRESHOLD {v.moved=true}
         if escape || .Middle not_in frame.mouse_down {

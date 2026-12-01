@@ -46,13 +46,13 @@ api_play_own_run :: proc(s:^Session,call:^api.Call,player:int) -> (r:^Run,ok:boo
 // The queue of a storage: its field that is a core.Queue, and the type of its items.
 @(private)
 api_queue_of :: proc(info:^runtime.Type_Info) -> (offset:uintptr,item:^runtime.Type_Info,ok:bool) {
-    s:=runtime.type_info_base(info).variant.(runtime.Type_Info_Struct) or_return
+    s:=runtime.type_info_base(info).variant.(^runtime.Type_Info_Struct) or_return
     for i in 0..<int(s.field_count) {
-        named,is_named:=s.types[i].variant.(runtime.Type_Info_Named)
+        named,is_named:=s.types[i].variant.(^runtime.Type_Info_Named)
         if !is_named || !strings.has_prefix(named.name,"Queue") {continue}
-        q,is_struct:=runtime.type_info_base(s.types[i]).variant.(runtime.Type_Info_Struct)
+        q,is_struct:=runtime.type_info_base(s.types[i]).variant.(^runtime.Type_Info_Struct)
         if !is_struct || q.field_count==0 || q.names[0]!="items" {continue}
-        items,dynamic_array:=runtime.type_info_base(q.types[0]).variant.(runtime.Type_Info_Dynamic_Array)
+        items,dynamic_array:=runtime.type_info_base(q.types[0]).variant.(^runtime.Type_Info_Dynamic_Array)
         if !dynamic_array {continue}
         return s.offsets[i],items.elem,true
     }

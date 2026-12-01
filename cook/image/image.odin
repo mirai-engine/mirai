@@ -71,7 +71,7 @@ image_write :: proc(path:string,image:Image) -> Error {
     if image.width<=0 || image.height<=0 || len(image.pixels)!=image.width*image.height*4 {return .Empty}
     file:=strings.clone_to_cstring(path,context.temp_allocator)
     defer delete(file,context.temp_allocator)
-    if stbi.write_png(file,c.int(image.width),c.int(image.height),4,raw_data(image.pixels),c.int(image.width*4))==0 {return .Write_Failed}
+    if stbi.write_png(file,c.int(image.width),c.int(image.height),4,raw_data(image.pixels),c.ptrdiff_t(image.width*4))==0 {return .Write_Failed}
     return .None
 }
 

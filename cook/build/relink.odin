@@ -8,7 +8,6 @@ import si "core:sys/info"
 import "core:time"
 import "mirai:project"
 import "mirai:std/subprocess"
-import "mirai:std/base"
 
 // Linking again instead of compiling. A library of a plugin is named after
 // what it is built from (plugin_library_name), so that a program that loaded
@@ -33,8 +32,8 @@ Link_Record :: struct {
 }
 
 // The folder of the objects of every compile a project keeps:
-// <project>/.mirai/build/o/<compile>, short so that the objects stay within
-// MAX_PATH on Windows (see ODIN_WORKAROUNDS).
+// <project>/.mirai/build/o/<compile>, short so that what a compile writes
+// there stays within MAX_PATH on Windows.
 @(private)
 objects_root :: proc(root:string,allocator:=context.allocator) -> string {
     return project.path(project.folder_path(root,.Generated,context.temp_allocator),"build","o",allocator=allocator)
@@ -323,7 +322,7 @@ remove_later :: proc(paths:[]string) {
             continue
         }
         to:=fmt.tprintf("%s%s%d-%x",path,TRASH,os.get_pid(),u64(time.to_unix_nanoseconds(time.now())))
-        if os.rename(path,to)==nil {append(&moved,to)} else {_=base.remove_all(path)}
+        if os.rename(path,to)==nil {append(&moved,to)} else {_=os.remove_all(path)}
     }
     when ODIN_OS==.Windows {
         // A line of cmd holds at most 8191 characters.
@@ -343,7 +342,7 @@ remove_later :: proc(paths:[]string) {
             end+=1
         }
         if _,error:=subprocess.detached({command=command[:]});error!=nil {
-            for path in moved[start:end] {_=base.remove_all(path)}
+            for path in moved[start:end] {_=os.remove_all(path)}
         }
         start=end
     }

@@ -348,7 +348,6 @@ import_run :: proc(job:^Import_Job) {
         added=sources.project_add(job.root,entry.manifest,entry.folder,job.assets,job.options,job.allocator)
     case:
         settings:=&job.settings if job.settled else nil
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         report,ingested,ingest_error:=sources.project_ingest(job.root,job.source,job.folder,job.options,settings,job.allocator)
         job.report=report
         added=ingested
@@ -682,7 +681,6 @@ import_library :: proc(root:string,s:^store.Store,allocator:mem.Allocator) -> (i
     }
     held:=new(Import_Library_Held,allocator)
     held.allocator=allocator
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     library,error:=host.project_library_load(path)
     if error!=.None {
         imports.problem=host.library_error_text(error,path)

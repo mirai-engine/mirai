@@ -266,7 +266,6 @@ steps_rebase :: proc(steps:^[dynamic]Step,id:base.Asset_Id,revision:u32,head,fre
             step_apply(step,&before)
             from:=step.from
             step_destroy(step)
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             step.other=before
             step.allocator,step.source,step.from,step.to,step.whole=allocator,id,from,revision,true
             continue

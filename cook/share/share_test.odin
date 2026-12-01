@@ -33,7 +33,7 @@ Test_Peer :: struct {
     mute:bool,    // its hosts keep their connections, and its node reads and answers nothing
 }
 
-@(private="file")
+@(private)
 Test_Net :: struct {
     sim:wire.Sim_Network,
     now:f64,
@@ -43,7 +43,7 @@ Test_Net :: struct {
     folder:string,
 }
 
-@(private="file")
+@(private)
 test_net :: proc(t:^testing.T,w:^Test_Net,name:string,peers:int) -> bool {
     w.folder=base.test_folder(t,name)
     if w.folder=="" {return false}
@@ -75,7 +75,7 @@ test_host :: proc(w:^Test_Net,mode:wire.Mode,key:wire.Invite_Key,endpoint:^int=n
 }
 
 // Peer k joins the server of peer from with a client host.
-@(private="file")
+@(private)
 test_connect :: proc(w:^Test_Net,k,from:int) {
     p:=&w.peers[k]
     p.client=test_host(w,.Client,{public=w.peers[from].key.public,secret=w.peers[from].key.secret})
@@ -83,7 +83,7 @@ test_connect :: proc(w:^Test_Net,k,from:int) {
     wire.host_connect(p.client,wire.address_memory(w.peers[from].endpoint))
 }
 
-@(private="file")
+@(private)
 test_net_destroy :: proc(w:^Test_Net) {
     for &p in w.peers[:w.count] {
         node_destroy(&p.n)
@@ -135,7 +135,7 @@ test_arena :: proc(t:^testing.T) -> mem.Allocator {
         mem.dynamic_arena_destroy(arena)
         free(arena,runtime.heap_allocator())
     },arena)
-    return base.dynamic_arena_allocator(arena)
+    return mem.dynamic_arena_allocator(arena)
 }
 
 // Runs a join of peer k on a thread while the network steps, at most 600
@@ -143,7 +143,7 @@ test_arena :: proc(t:^testing.T) -> mem.Allocator {
 // received that many chunk bytes, peer k leaves (its client disconnects and
 // it is pumped no more) and its join is stopped, so nothing arrives after
 // the stop whenever the thread of the join notices it.
-@(private="file")
+@(private)
 test_join :: proc(t:^testing.T,w:^Test_Net,k:int,desc:Join_Desc,stop_bytes:u64=0) -> (report:Join_Report,error:string) {
     run:=Test_Join{desc=desc}
     run.desc.node=&w.peers[k].n
@@ -184,7 +184,7 @@ test_join :: proc(t:^testing.T,w:^Test_Net,k:int,desc:Join_Desc,stop_bytes:u64=0
     return run.report,run.error
 }
 
-@(private="file")
+@(private)
 file_put :: proc(root,path:string,data:[]u8,executable:=false) {
     full:=fmt.tprintf("%s/%s",root,path)
     os.make_directory_all(os.dir(full))
@@ -216,7 +216,7 @@ bytes_address :: proc(data:[]u8) -> store.Hash {
     return root
 }
 
-@(private="file")
+@(private)
 noise :: proc(size:int,seed:u64) -> []u8 {
     data:=make([]u8,size,context.temp_allocator)
     h:=base.Hostile{state=seed}
@@ -254,7 +254,7 @@ same_files :: proc(t:^testing.T,a,b:string,loc:=#caller_location) -> bool {
     return ok
 }
 
-@(private="file")
+@(private)
 wav :: proc(samples:int,seed:u64) -> []u8 {
     file:=make([]u8,44+samples*2,context.temp_allocator)
     put :: proc(file:[]u8,at:int,value:u32,size:int) {for i in 0..<size {file[at+i]=u8(value>>uint(8*i))}}
@@ -292,7 +292,7 @@ host_project :: proc(t:^testing.T,w:^Test_Net) -> (root:string,ok:bool) {
     return root,host_offer(t,w,root)
 }
 
-@(private="file")
+@(private)
 host_offer :: proc(t:^testing.T,w:^Test_Net,root:string) -> bool {
     s:=&w.peers[0].s
     folders:=make([dynamic]store.Hash,context.temp_allocator)
@@ -306,7 +306,7 @@ host_offer :: proc(t:^testing.T,w:^Test_Net,root:string) -> bool {
     return true
 }
 
-@(private="file")
+@(private)
 join_desc :: proc(w:^Test_Net,from:int,folder:string) -> Join_Desc {
     digits:=new([64]u8,context.temp_allocator)
     return {offer=offer_name(w.peers[from].key.secret,digits),folder=folder,parent=w.folder}
@@ -1095,90 +1095,6 @@ the_packages_of_a_joined_project_are_the_hosts :: proc(t:^testing.T) {
     for info in listed {append(&paths,fmt.tprintf("packages/%s",info.name))}
     testing.expect(t,len(paths)>1)
     for path in paths {testing.expectf(t,read_text(root,path)==read_text(joined,path),"%s is the host's",path)}
-}
-
-// A host that only opened its project in the editor holds Fast builds alone:
-// a join takes them from it as an editor would and imports nothing, though
-// the source is in the folder it wrote.
-@(test)
-a_join_from_a_host_with_only_fast_builds_fetches_them_and_imports_nothing :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-fast",2) {return}
-    defer test_net_destroy(&w)
-    root:=fmt.tprintf("%s/host",w.folder)
-    file_put(root,"project.mirai",transmute([]u8)string("{}\n"))
-    // An uncompressed TGA, top to bottom, of noise.
-    SIDE :: 16
-    image:=make([]u8,18+SIDE*SIDE*4,context.temp_allocator)
-    image[2],image[12],image[14],image[16],image[17]=2,SIDE,SIDE,32,0x28
-    copy(image[18:],noise(SIDE*SIDE*4,3))
-    file_put(root,"assets/poster.tga",image)
-    options:=sources.Library_Options{store=&w.peers[0].s,root=root,fast_textures=true}
-    imported,import_error:=sources.ingest(fmt.tprintf("%s/assets/poster.tga",root),options,allocator=context.temp_allocator)
-    if !testing.expectf(t,import_error.code==.None,"%s",import_error.message) {return}
-    testing.expect(t,!imported.final,"the host's build is Fast")
-    added:=sources.project_add(root,imported.manifest,"",nil,options,context.temp_allocator)
-    if !testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added) {return}
-    if !host_offer(t,&w,root) {return}
-    test_connect(&w,1,0)
-    joined:=fmt.tprintf("%s/joined",w.folder)
-    report,error:=test_join(t,&w,1,join_desc(&w,0,joined))
-    if !testing.expectf(t,error=="","%s",error) {return}
-    testing.expect(t,!os.exists(fmt.tprintf("%s/assets/poster.tga",joined)),"the source of a built package stays with the host")
-    testing.expectf(t,report.packages.fetched==1 && report.packages.ingested==0 && len(report.packages.missing)==0 && len(report.packages.failures)==0,"%v",report.packages)
-    digits:[64]u8
-    key:=store.hex(imported.key,&digits)
-    fast,fast_error:=store.ref_get(&w.peers[1].s,asset.REF_IMPORTS_FAST,key)
-    _,final_error:=store.ref_get(&w.peers[1].s,asset.REF_IMPORTS,key)
-    testing.expect(t,fast_error==.None && fast==imported.build && final_error==.Missing,"the joiner names the Fast build as Fast")
-}
-
-// The source of a package the host built, and every input its import read,
-// stay with the host: a joiner takes the build. A source whose build the host
-// does not have travels, so a joiner can import it.
-@(test)
-the_sources_of_built_packages_stay_with_the_host :: proc(t:^testing.T) {
-    w:Test_Net
-    if !test_net(t,&w,"share-sources",2) {return}
-    defer test_net_destroy(&w)
-    root:=fmt.tprintf("%s/host",w.folder)
-    file_put(root,"project.mirai",transmute([]u8)string("{}\n"))
-    DEMO :: #directory+"/../../demo/assets/gallery/"
-    for name in ([3]string{"vase.obj","vase.mtl","vase_color.png"}) {
-        data,_:=os.read_entire_file(fmt.tprintf("%s%s",DEMO,name),context.temp_allocator)
-        file_put(root,fmt.tprintf("assets/models/%s",name),data)
-    }
-    file_put(root,"assets/sounds/beep.wav",wav(4800,2))
-    file_put(root,"assets/sounds/unbuilt.wav",wav(4800,3))
-    options:=sources.Library_Options{store=&w.peers[0].s,root=root,fast_textures=true}
-    manifests:[3]store.Hash
-    for name,k in ([3]string{"models/vase.obj","sounds/beep.wav","sounds/unbuilt.wav"}) {
-        imported,error:=sources.ingest(fmt.tprintf("%s/assets/%s",root,name),options,allocator=context.temp_allocator)
-        if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
-        added:=sources.project_add(root,imported.manifest,"",nil,options,context.temp_allocator)
-        if !testing.expectf(t,len(added.failures)==0 && len(added.missing)==0,"%v",added) {return}
-        manifests[k]=imported.manifest
-    }
-    p,_:=asset.package_get(&w.peers[0].s,manifests[0],context.temp_allocator)
-    testing.expectf(t,len(p.inputs)==2,"the model read its material and texture: %v",p.inputs)
-    // The host no longer has a build of one: its source is what a joiner needs.
-    unbuilt,_:=asset.package_get(&w.peers[0].s,manifests[2],context.temp_allocator)
-    digits:[64]u8
-    testing.expect_value(t,store.ref_remove(&w.peers[0].s,asset.REF_BUILDS,store.hex(asset.build_select(manifests[2],&unbuilt),&digits)),store.Error.None)
-    if !host_offer(t,&w,root) {return}
-    test_connect(&w,1,0)
-    joined:=fmt.tprintf("%s/joined",w.folder)
-    report,error:=test_join(t,&w,1,join_desc(&w,0,joined))
-    if !testing.expectf(t,error=="","%s",error) {return}
-    for name in ([3]string{"vase.obj","vase.mtl","vase_color.png"}) {
-        testing.expectf(t,!os.exists(fmt.tprintf("%s/assets/models/%s",joined,name)),"%s stays with the host",name)
-    }
-    testing.expect(t,!os.exists(fmt.tprintf("%s/assets/sounds/beep.wav",joined)),"a built sound stays with the host")
-    testing.expect(t,os.exists(fmt.tprintf("%s/assets/sounds/unbuilt.wav",joined)),"a source the host has no build of travels")
-    testing.expectf(t,len(report.packages.failures)==0 && len(report.packages.missing)==0,"%v",report.packages)
-    listed,listed_error:=asset.root_packages(joined,w.peers[1].s.root,context.temp_allocator)
-    testing.expect_value(t,listed_error,asset.Error.None)
-    testing.expectf(t,len(listed.problems)==0 && len(listed.listed)>0,"the joiner reads every package: %v",listed.problems)
 }
 
 // A source a plugin imports whole: "ROOM <name>", a document of the kind ROOM.

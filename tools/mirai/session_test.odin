@@ -6,10 +6,12 @@ import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import ka "mirai:cook/kai"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:store"
 
 // A headless session, of a copy or not, opens its API on a free port, never the default one of
 // the user's editor, unless the arguments name a port or no API.
@@ -173,8 +175,8 @@ a_path_is_inside_a_folder_only_past_a_separator :: proc(t:^testing.T) {
     }
 }
 
-// A copy for a session takes the sources, the assets, the list of its packages, the caches and what
-// the builds of the project left, naming the copy where they name the project, so its build keeps
+// A copy for a session takes the sources, the assets, the list of its packages, the caches, the
+// shader generation (which it opens with --no-build) and what the builds of the project left, naming the copy where they name the project, so its build keeps
 // the libraries its sources still give; never the files of the editor that holds the project, nor
 // its locks. Stop knows it by its place.
 @(test)
@@ -185,7 +187,8 @@ a_session_copy_takes_the_project_its_caches_and_its_builds_without_the_files_of_
     library:=fmt.tprintf(".mirai/%s",project.library_file("editor"))
     kept:=[]string{project.PROJECT_FILE,"packages.mirai","assets/scenes/main.scene","game/game.odin","assets/props/art.fbx",
         ".mirai/cache/registry/index",".mirai/thumbs/main.png",".mirai/gen/editor/world.odin",library,
-        ".mirai/plugins/lib/libgame-minimal-1.dylib",".mirai/build/o/editor-1/editor.o"}
+        ".mirai/plugins/lib/libgame-minimal-1.dylib",".mirai/build/o/editor-1/editor.o",
+        ".mirai/shaders/manifest.json",".mirai/shaders/mirai_ddc_0123.frag.metal"}
     left:=[]string{".git/HEAD",".mirai/api.json",".mirai/session.json",".mirai/session.lock",
         ".mirai/session.log",".mirai/editor-live-12-0.dll",".mirai/tmp/probe.scene",".mirai/cache/textures.lock",
         ".mirai/build-turn.lock",".mirai/build-turn.lock.owner",".mirai/plugins/minimal/build.lock"}
@@ -218,6 +221,74 @@ a_session_copy_takes_the_project_its_caches_and_its_builds_without_the_files_of_
     testing.expect(t,!session_copied(project.path(folder,".mirai","tmp","other")),"only what session_copy names")
     testing.expect(t,session_copy_remove(copy,"test") && !os.exists(copy))
     testing.expect(t,os.is_file(project.path(folder,".mirai","api.json")),"the project keeps its own files")
+}
+
+// A copy for a command that never writes its assets (bench, play audit) shares the assets folder
+// of the project through a link, and deleting the copy, or sweeping it, deletes the link alone:
+// every file of the project's assets stays as it was, in content, size and time. The rest of the
+// project is still its own copy, whether its volume clones files or not.
+@(test)
+a_copy_with_shared_assets_deletes_its_link_and_never_the_projects_assets :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"shared-assets")
+    if folder=="" {return}
+    listing :: proc(folder:string) -> string {
+        b:=strings.builder_make(context.temp_allocator)
+        walker:=os.walker_create(folder)
+        defer os.walker_destroy(&walker)
+        for info in os.walker_walk(&walker) {
+            data,_:=os.read_entire_file(info.fullpath,context.temp_allocator)
+            // The time of a folder as its parent lists it lags behind its own on NTFS.
+            changed:=info.modification_time if info.type!=.Directory else {}
+            fmt.sbprintfln(&b,"%s %v %d %v %s",info.fullpath,info.type,info.size,changed,string(data))
+        }
+        return strings.to_string(b)
+    }
+    files:=[]string{project.PROJECT_FILE,"game/game.odin","assets/scenes/main.scene","assets/props/deep/art.fbx","assets/top.tex"}
+    for file in files {
+        path:=project.path(folder,file)
+        testing.expect(t,base.make_directory_all(os.dir(path))==nil)
+        testing.expect(t,os.write_entire_file(path,file)==nil)
+    }
+    assets:=project.path(folder,"assets")
+    before:=listing(assets)
+    for remove in ([]proc(copy:string) -> bool{
+        proc(copy:string) -> bool {return session_copy_remove(copy,"test")},
+        proc(copy:string) -> bool {swept,_:=scratch_sweep(os.dir(os.dir(os.dir(copy))));return swept==1},
+    }) {
+        copy,lock,problem:=session_copy(folder,read_only_assets=true)
+        if !testing.expect_value(t,problem,"") {return}
+        workspace.lock_release(&lock)
+        shared,_:=os.lstat(project.path(copy,"assets"),context.temp_allocator)
+        testing.expect_value(t,shared.type,os.File_Type.Symlink)
+        for file in files {
+            data,_:=os.read_entire_file(project.path(copy,file),context.temp_allocator)
+            testing.expectf(t,string(data)==file,"%s reads through the copy",file)
+        }
+        own,_:=os.lstat(project.path(copy,"game/game.odin"),context.temp_allocator)
+        testing.expect_value(t,own.type,os.File_Type.Regular)
+        testing.expect(t,remove(copy) && !os.exists(copy),"the copy goes")
+        testing.expect(t,listing(assets)==before,"the assets of the project stay untouched")
+    }
+}
+
+// A file clone is a copy of its contents where the volume shares blocks, and nothing at all where
+// it cannot or where a file is already: the caller then copies it.
+@(test)
+a_file_clone_makes_a_copy_or_nothing :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    folder:=base.test_folder(t,"clone")
+    if folder=="" {return}
+    from,to:=project.path(folder,"from.bin"),project.path(folder,"to.bin")
+    testing.expect(t,os.write_entire_file(from,"contents")==nil)
+    if session_file_clone(from,to) {
+        data,_:=os.read_entire_file(to,context.temp_allocator)
+        testing.expect_value(t,string(data),"contents")
+        testing.expect(t,!session_file_clone(from,to),"never over a file")
+    } else {
+        testing.expect(t,!os.exists(to),"nothing where it cannot")
+    }
+    testing.expect(t,!session_file_clone(project.path(folder,"missing.bin"),project.path(folder,"other.bin")))
 }
 
 // A sweep deletes the copies a killed run left behind: those whose editor ended. A copy that a
@@ -321,4 +392,42 @@ session_reads_the_last_count_of_shaders_compiled :: proc(t:^testing.T) {
         made,total,found:=session_compiling(c.text)
         testing.expectf(t,made==c.made && total==c.total && found==c.found,"%q: %d/%d %v",c.text,made,total,found)
     }
+}
+
+// --sandbox enters a Kai sandbox on the project in place, refuses --copy beside
+// it, and restores every edited file on leave without creating any copy folder.
+@(test)
+a_session_sandbox_restores_edits_in_place_without_copying :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    _,conflict:=session_options({"--copy","--sandbox"})
+    testing.expect(t,conflict!="","--copy and --sandbox are mutually exclusive")
+    opts,ok_problem:=session_options({"--sandbox"})
+    testing.expect(t,ok_problem=="" && opts.sandbox,"--sandbox parses")
+
+    root:=base.test_folder(t,"session-sandbox")
+    if root=="" {return}
+    proj:=project.path(root,"proj")
+    sr:=project.path(root,"store")
+    if !testing.expect(t,os.make_directory_all(project.path(proj,"assets"))==nil) {return}
+    if !testing.expect(t,os.write_entire_file(project.path(proj,project.PROJECT_FILE),`{"name":"Demo","plugins":[]}`)==nil) {return}
+    asset_file:=project.path(proj,"assets","note.txt")
+    if !testing.expect(t,os.write_entire_file(asset_file,"original")==nil) {return}
+    s,se:=store.open(sr)
+    if !testing.expect_value(t,se,store.Error.None) {return}
+    kp:ka.Project
+    if !testing.expect(t,ka.project_create(&kp,proj,&s)==.None) {
+        store.close(&s)
+        return
+    }
+    ka.project_close(&kp)
+    store.close(&s)
+
+    if !testing.expect_value(t,session_sandbox_enter(proj,sr),"") {return}
+    testing.expect(t,session_sandboxed(proj))
+    testing.expect(t,os.write_entire_file(asset_file,"mutated")==nil)
+    testing.expect(t,!os.exists(project.path(proj,".mirai","tmp")))
+    testing.expect(t,session_sandbox_leave(proj,"session stop"))
+    testing.expect(t,!session_sandboxed(proj))
+    got,_:=os.read_entire_file(asset_file,context.temp_allocator)
+    testing.expect_value(t,string(got),"original")
 }

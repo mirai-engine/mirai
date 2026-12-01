@@ -241,7 +241,6 @@ shapes_update :: proc(
             collides=own<0 || colliders.values[own].kind==.External
             // What collides is part of the mesh.
             key,material=base.hash_mix(shape_key(shape,cache.gathered[:],body),u64(collides)),shape.material
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             collider=collider_of(&u,e,body)
         } else if entry.bend {
             if has_spline && spline.material!={} {
@@ -276,7 +275,6 @@ shapes_update :: proc(
             stamp=mesh_stamp(assets,shown.mesh)
             what:=struct {bend:Bend,mesh:base.Asset_Id,shape:render.Shape,body,collides:bool,stamp:u64} {bend,shown.mesh,shown.shape,body,collides,stamp}
             key=base.hash64(mem.ptr_to_bytes(&what),0x62656e64)
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             collider=collider_of(&u,e,body)
         } else {
             entry.place,_=core.world_of(transforms,parents,e)
@@ -312,7 +310,6 @@ shapes_update :: proc(
         b:=&cache.builds[used]
         clear(&b.brushes)
         b.entity,b.body,b.spline,b.bent,b.material,b.cut_first,b.key,b.drawn=e,body,entry.spline,entry.bend,material,cut_first,key,assets.renderer!=nil
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         b.collider=collider
         b.collides=collides
         b.stamp=stamp

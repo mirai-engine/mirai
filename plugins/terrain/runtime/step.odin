@@ -696,7 +696,6 @@ owner_publish :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident
     solid:=marker.solid && !owner.far
     appearance:=material!=owner.material || tint!=owner.tint || override!=owner.override || solid!=owner.solid
     full:=owner.full || appearance
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     owner.material=material
     owner.tint=tint
     owner.override=override

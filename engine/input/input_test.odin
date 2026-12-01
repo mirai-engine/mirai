@@ -286,7 +286,7 @@ what_the_code_does_not_take_is_a_problem :: proc(t:^testing.T) {
 the_bindings_the_player_changed_come_back_over_those_of_the_project :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"input-player")
     if folder=="" {return}
-    defer base.remove_all(folder)
+    defer os.remove_all(folder)
     root,player:=project.path(folder,"game",allocator=context.temp_allocator),project.path(folder,"player",allocator=context.temp_allocator)
     testing.expect(t,os.make_directory_all(root)==nil && os.make_directory_all(player)==nil)
     names:=TEST_NAMES

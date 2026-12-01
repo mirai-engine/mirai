@@ -96,7 +96,7 @@ record_get :: proc "contextless" (r:Records($T),ref:Record(T)) -> (value:T,found
 record :: proc(r:Records($T),ref:Record(T),problems:^Problems,entity:Entity) -> (value:T,found:bool) {
     if value,found=record_get(r,ref);found || ref=={} {return}
     type:="a record"
-    if named,is_named:=type_info_of(T).variant.(runtime.Type_Info_Named);is_named {type=named.name}
+    if named,is_named:=type_info_of(T).variant.(^runtime.Type_Info_Named);is_named {type=named.name}
     record_missing(r.set,ref.table,ref.row,type,problems,entity)
     return
 }

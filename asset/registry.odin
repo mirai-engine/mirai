@@ -591,45 +591,35 @@ registry_walk :: proc(r:^Registry,folder:Registry_Mount,known:map[string]u32,pre
     root,root_error:=os.get_absolute_path(folder.folder,context.temp_allocator)
     if root_error!=nil {return .IO}
     relative:=make([dynamic]u8,context.temp_allocator)
-    // Breadth first, each folder read and closed before the next: os.walker leaves the search
-    // of the last folder it read open on Windows, which keeps that folder from being renamed
-    // (odin-lang/Odin#8112).
-    todo:=make([dynamic]string,context.temp_allocator)
-    append(&todo,root)
-    for next:=0;next<len(todo);next+=1 {
-        handle,open_error:=os.open(todo[next])
-        if open_error!=nil {continue}
-        it:=os.read_directory_iterator_create(handle)
-        defer {
-            os.read_directory_iterator_destroy(&it)
-            os.close(handle)
+    walker:=os.walker_create(root)
+    defer os.walker_destroy(&walker)
+    for info in os.walker_walk(&walker) {
+        directory:=info.type==.Directory
+        if strings.has_prefix(info.name,".") {
+            if directory {os.walker_skip_dir(&walker)}
+            continue
         }
-        for info in os.read_directory_iterator(&it) {
-            if strings.has_prefix(info.name,".") {continue}
-            directory:=info.type==.Directory
-            if directory {append(&todo,strings.clone(info.fullpath,context.temp_allocator))}
-            if !directory && (info.type!=.Regular || strings.has_suffix(info.name,".tmp")) || len(info.fullpath)<=len(root) {continue}
-            clear(&relative)
-            if folder.prefix!="" {append(&relative,folder.prefix)}
-            append(&relative,info.fullpath[len(root):])
-            for &c in relative {
-                if c=='\\' {c='/'}
-            }
-            path:=strings.trim_left(string(relative[:]),"/")
-            if directory {
-                listed,no_folder:=strings.concatenate({path,"/"},r.allocator)
-                if no_folder!=nil {return .Out_Of_Memory}
-                if _,no_room:=append(&r.folders,listed);no_room!=nil {
-                    delete(listed,r.allocator)
-                    return .Out_Of_Memory
-                }
-                continue
-            }
-            file:=Registry_File{size=info.size,time=time.time_to_unix_nano(info.modification_time)}
-            r.stats.files+=1
-            registry_walk_reuse(r,&file,info.fullpath,path,known,previous,previous_dependencies) or_return
-            registry_file_add(r,file,path) or_return
+        if !directory && (info.type!=.Regular || strings.has_suffix(info.name,".tmp")) || len(info.fullpath)<=len(root) {continue}
+        clear(&relative)
+        if folder.prefix!="" {append(&relative,folder.prefix)}
+        append(&relative,info.fullpath[len(root):])
+        for &c in relative {
+            if c=='\\' {c='/'}
         }
+        path:=strings.trim_left(string(relative[:]),"/")
+        if directory {
+            listed,no_folder:=strings.concatenate({path,"/"},r.allocator)
+            if no_folder!=nil {return .Out_Of_Memory}
+            if _,no_room:=append(&r.folders,listed);no_room!=nil {
+                delete(listed,r.allocator)
+                return .Out_Of_Memory
+            }
+            continue
+        }
+        file:=Registry_File{size=info.size,time=time.time_to_unix_nano(info.modification_time)}
+        r.stats.files+=1
+        registry_walk_reuse(r,&file,info.fullpath,path,known,previous,previous_dependencies) or_return
+        registry_file_add(r,file,path) or_return
     }
     return .None
 }

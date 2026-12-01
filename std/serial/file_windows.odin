@@ -2,11 +2,10 @@
 package serial
 
 import "core:mem"
-import "core:os"
 import "core:slice"
-import "core:strings"
 import win32 "core:sys/windows"
 import "core:time"
+import "mirai:std/base"
 
 @(private)
 Read_File :: win32.HANDLE
@@ -59,10 +58,10 @@ file_replace :: proc(from,to:string) -> bool {
     FILE_RENAME_INFO_EX :: win32.FILE_INFO_BY_HANDLE_CLASS(22)
     FILE_RENAME_FLAG_REPLACE_IF_EXISTS :: 0x1
     FILE_RENAME_FLAG_POSIX_SEMANTICS :: 0x2
-    absolute,absolute_error:=os.get_absolute_path(to,context.temp_allocator)
     wide_from:=file_wide(from)
-    if absolute_error!=nil || wide_from==nil {return false}
-    target:=win32.utf8_to_utf16(file_verbatim(absolute),context.temp_allocator)
+    native,native_error:=base.file_path(to)
+    if native_error!=nil || wide_from==nil {return false}
+    target:=win32.utf8_to_utf16(native,context.temp_allocator)
     info_bytes,alloc_error:=mem.alloc_bytes(int(offset_of(Rename_Info,name))+size_of(u16)*(len(target)+1),align_of(Rename_Info),context.temp_allocator)
     if target==nil || alloc_error!=nil {return false}
     info:=(^Rename_Info)(raw_data(info_bytes))
@@ -88,16 +87,8 @@ file_replace :: proc(from,to:string) -> bool {
     return true
 }
 
-// Past MAX_PATH Windows takes only an absolute path with the \\?\ prefix and backslashes.
 @(private="file")
 file_wide :: proc(path:string) -> win32.wstring {
-    if len(path)<248 {return win32.utf8_to_wstring(path,context.temp_allocator)}
-    absolute,error:=os.get_absolute_path(path,context.temp_allocator)
-    return error==nil?win32.utf8_to_wstring(file_verbatim(absolute),context.temp_allocator):nil
-}
-
-@(private="file")
-file_verbatim :: proc(absolute:string) -> string {
-    long,_:=strings.replace_all(strings.concatenate({`\\?\`,absolute},context.temp_allocator),"/",`\`,context.temp_allocator)
-    return long
+    native,error:=base.file_path(path)
+    return error==nil?win32.utf8_to_wstring(native,context.temp_allocator):nil
 }

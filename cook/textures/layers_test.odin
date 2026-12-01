@@ -46,7 +46,7 @@ images_of_16_bits_and_radiance_keep_what_they_hold :: proc(t:^testing.T) {
     testing.expect(t,built.format==.RGBA16 && built.mips[0][8]==u8(1000&0xff) && built.mips[0][9]==u8(1000>>8))
     testing.expect_value(t,stored_format(source,{}),asset.Texture_Format.BC1)
 
-    // Radiance, flat: 100 and 0.25 as a mantissa and an exponent.
+    // Radiance, flat: a mantissa and an exponent stand for the middle of their step, (200+0.5)/2 and (128+0.5)/512.
     hdr:=make([dynamic]u8,context.temp_allocator)
     append(&hdr,"#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 2\n")
     append(&hdr,200,200,200,135,128,128,128,127)
@@ -54,8 +54,8 @@ images_of_16_bits_and_radiance_keep_what_they_hold :: proc(t:^testing.T) {
     light,light_error:=source_decode(hdr[:],context.temp_allocator)
     testing.expect(t,light_error==.None && light.format==.RGBA32F)
     linear:=transfer_make(false)
-    testing.expect_value(t,texel_read(light.texels,light.format,0,&linear),[4]f32{100,100,100,1})
-    testing.expect_value(t,texel_read(light.texels,light.format,1,&linear),[4]f32{0.25,0.25,0.25,1})
+    testing.expect_value(t,texel_read(light.texels,light.format,0,&linear),[4]f32{100.25,100.25,100.25,1})
+    testing.expect_value(t,texel_read(light.texels,light.format,1,&linear),[4]f32{128.5/512.0,128.5/512.0,128.5/512.0,1})
     testing.expect_value(t,stored_format(light,{}),asset.Texture_Format.BC6H)
     free_all(context.temp_allocator)
 }

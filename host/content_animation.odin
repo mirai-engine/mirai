@@ -233,7 +233,6 @@ content_animation_read :: proc(
         if record,cooked:=asset.registry_find(&a.registry,load.id);cooked && record.kind==asset.KIND_ANIMATION {load.target={}}
     }
     content_open(a,entry.id if load.target!={} else load.id,asset.KIND_ANIMATION,&load.file,entry) or_return
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     opened,error:=asset.animation_view(&load.file,&a.types)
     load.view=opened
     if error!=.None {return false}
@@ -282,7 +281,6 @@ content_animation_read :: proc(
         return true
     }
     asset.asset_close(&load.file)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     load.file=cached
     load.view=view
     load.compress,load.target=false,{}

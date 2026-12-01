@@ -1,6 +1,7 @@
 package workspace
 
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:strings"
 import si "core:sys/info"
@@ -49,7 +50,7 @@ Lock :: struct {
 
 // Blocks until the lock of path is free and takes it. notice runs once, with
 // what the holder wrote, when the lock is busy. what names this holder.
-lock_acquire :: proc(path,what:string,notice:proc(holder:string)=nil) -> (lock:Lock,ok:bool) {
+lock_acquire :: proc(path,what:string,notice:proc(holder:string)=nil,wait_output:io.Writer={}) -> (lock:Lock,ok:bool) {
     folder:=os.dir(path)
     if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return}
     owner:=strings.concatenate({path,".owner"},context.allocator)
@@ -62,9 +63,19 @@ lock_acquire :: proc(path,what:string,notice:proc(holder:string)=nil) -> (lock:L
             _=os.write_entire_file(owner,transmute([]u8)what)
             return lock,true
         }
-        if !noticed && notice!=nil {
-            holder,_:=os.read_entire_file(owner,context.temp_allocator)
-            notice(strings.trim_space(string(holder)))
+        if !noticed && (notice!=nil || wait_output.procedure!=nil) {
+            written,_:=os.read_entire_file(owner,context.temp_allocator)
+            holder:=strings.trim_space(string(written))
+            if notice!=nil {notice(holder)}
+            if wait_output.procedure!=nil {
+                age:time.Duration
+                if info,error:=os.stat(owner,context.temp_allocator);error==nil {
+                    age=max(time.diff(info.modification_time,time.now()),0)
+                }
+                fmt.wprintfln(wait_output,"mirai: waiting for %s held by %s for %v",
+                    os.base(path),holder if holder!="" else "another process",
+                    age-age%time.Second)
+            }
             noticed=true
         }
         time.sleep(250*time.Millisecond)
@@ -159,8 +170,25 @@ lock_path :: proc(root,name:string,allocator:=context.allocator) -> string {
 BUILD_LOCK :: "build.lock"
 SHADERS_LOCK :: "shaders.lock"
 BUILD_NOTE :: "build.last"
+IMPORT_LOCK :: "import.lock"
 MEASURE_LOCK :: "measure.lock"
 MEASURE_ENV :: "MIRAI_MEASURE"
+
+// Only the process doing the import takes the turn. Its launcher can wait
+// for it without holding the lock, and the OS releases it if the importer dies.
+import_lock :: proc(root,scope:string,output:io.Writer) -> (Lock,bool) {
+    path:=lock_path(root,IMPORT_LOCK,context.temp_allocator)
+    return lock_acquire(path,fmt.tprintf("pid %d, mirai import in %s",os.get_pid(),scope),
+        wait_output=output)
+}
+
+// The project still owns the files its build published while it refreshes its packages.
+build_release_turn :: proc(lock:^Lock) {
+    folders:=lock.next
+    lock.next=nil
+    lock_release(lock)
+    lock.next=folders
+}
 
 // Whether this process is part of a measurement: its MEASURE_ENV is set.
 measuring :: proc() -> bool {

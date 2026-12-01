@@ -6,6 +6,7 @@ import erender "mirai:engine/render"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
+import "mirai:rhi/shared_device"
 import mm "mirai:std/math"
 
 @(private) @(test_world) Recorded_World :: struct {using world:Test_World}
@@ -15,14 +16,19 @@ import mm "mirai:std/math"
 // beyond 1. GPU and validation.
 @(test)
 a_recording_reads_its_frames_wide_before_and_after_the_tonemap :: proc(t:^testing.T) {
+    shared_device.hold(t)
     world:Recorded_World
     if !test_world_init(t,&world) {return}
     defer test_world_destroy(&world)
     settings:=gpu.DEFAULT_SETTINGS
     settings.taa=false
     app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={96,64}},threads=1,render_settings=settings})
-    if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
+    if app==nil {
+        testing.expectf(t,rhi.gpu_skip_allowed(),"no application with a GPU: %v (set MIRAI_ALLOW_GPU_SKIP=1 to skip)",error)
+        return
+    }
     defer host.app_destroy(app)
+    if !testing.expect_value(t,error,host.App_Error.None) {return}
     app.info=test_world_info(&world)
     cube,made:=erender.mesh_instance(app.assets,{shape=.Cube},mm.transform_matrix({position={0,0.5,0},rotation=1,scale={1,1,1}}),{color={0.2,0.9,0.5,1},emission={2,6,3}})
     if !testing.expect(t,made) {return}

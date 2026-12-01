@@ -13,7 +13,6 @@ import "core:strings"
 import "core:sync"
 import "mirai:asset"
 import "mirai:render/abi"
-import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:std/serial"
 
@@ -1283,7 +1282,7 @@ programs_generate :: proc(
     if !schema_write(include) {return {},fmt.aprintf("could not write %s and %s",SCHEMA_INCLUDE,CONSTANTS_INCLUDE,allocator=allocator)}
     owned,owned_problem:=owned_constants_write(files,include,project,sources,allocator)
     if owned_problem!="" {return {},owned_problem}
-    if os.exists(copied) {base.remove_all(copied)}
+    if os.exists(copied) {os.remove_all(copied)}
     if failed:=copy_sources(files,materials,path_join(copied,"builtin",allocator=context.temp_allocator));failed!="" {return {},fmt.aprintf("could not copy the programs of the engine: %s",failed,allocator=allocator)}
     Input :: struct {path:string,generated:Generated_Program}
     inputs:=make([dynamic]Input,context.temp_allocator)
@@ -1323,7 +1322,7 @@ programs_generate :: proc(
     temporary,temporary_error:=os.make_directory_temp("","mirai-material-reflection-*",context.temp_allocator)
     if temporary_error!=nil {return {},strings.clone("could not create the temporary reflection folder",allocator)}
     temporary=path_clean(temporary,context.temp_allocator)
-    defer base.remove_all(temporary)
+    defer os.remove_all(temporary)
 
     configuration:=transmute([]u8)strings.concatenate({GENERATOR_CONTRACT,version,strings.join(PROBE_OPTIMIZATION," ",context.temp_allocator),shared_constants(),owned},context.temp_allocator)
     bases:=make([dynamic]Base,context.temp_allocator)
@@ -1499,7 +1498,6 @@ programs_generate :: proc(
         for field,index in layout.fields {
             parameter,problem:=program_parameter(field,metadata[field.name],allocator)
             if problem!="" {append(&refused,fmt.aprintf("%s.%s: %s",name,field.name,problem,allocator=allocator));continue programs_loop}
-            // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
             parameters[index]=parameter
         }
         id:=len(programs)+1

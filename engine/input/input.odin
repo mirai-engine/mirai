@@ -461,7 +461,7 @@ input_map_make :: proc(m:^Input_Map,info:^core.World_Info,settings:^Input_Settin
     if info!=nil {
         for &enum_actions in info.actions {
             if enum_actions.defaults==nil || enum_actions.info==nil {continue}
-            members:=runtime.type_info_base(enum_actions.info).variant.(runtime.Type_Info_Enum) or_continue
+            members:=runtime.type_info_base(enum_actions.info).variant.(^runtime.Type_Info_Enum) or_continue
             defaults:=make([]Action_Bindings,len(members.values),context.temp_allocator)
             enum_actions.defaults(raw_data(defaults))
             for &d,member in defaults {

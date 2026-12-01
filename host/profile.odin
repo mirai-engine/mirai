@@ -330,7 +330,7 @@ profile_gpu_add :: proc(p:^Profiler,submission:render.Gpu_Submission,epoch_ns:i6
             f.gpu_ms+=timing.ms
         }
         f.pass_count=p.pass_count-f.pass_first
-        if submission.counted {f.counted=true;f.counts=submission.counts} // One store per value until odin-lang/Odin#7937
+        if submission.counted {f.counted=true;f.counts=submission.counts}
         f.gpu_submissions+=1
         return
     }

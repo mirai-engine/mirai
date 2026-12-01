@@ -9,7 +9,6 @@ import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
-import "mirai:std/base"
 
 // A sweep holds the root's lock exclusive, so no batch is open anywhere while
 // it runs: every lookup a writer made is committed, and what it found is named
@@ -735,7 +734,7 @@ tmp_prune :: proc(w:^Sweep,now:time.Time) -> Error {
             if io_remove(s,entry.fullpath)==.None {w.result.bytes+=entry.size} else {w.result.skipped+=1}
             continue
         }
-        if older_than(entry.modification_time,now,TMP_STALE) {base.remove_all(entry.fullpath)}
+        if older_than(entry.modification_time,now,TMP_STALE) {os.remove_all(entry.fullpath)}
     }
     return .None
 }

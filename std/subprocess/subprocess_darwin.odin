@@ -57,11 +57,31 @@ pipe_unread :: proc(file:^os.File) -> int {
     return int(count)
 }
 
-descriptors_close :: proc() {
+// sys/proc_info.h: the entry returned by PROC_PIDLISTFDS.
+Descriptor_Info :: struct {fd:posix.FD,kind:u32}
+#assert(size_of(Descriptor_Info)==8)
+
+descriptors_close :: proc(ready:posix.FD) {
+    // The forked watcher has one thread and opens no descriptors here. Keeping its ready
+    // pipe open distinguishes an empty batch from a failed query and lets it signal last.
+    entries:[64]Descriptor_Info
+    pid:=posix.getpid()
+    for {
+        bytes:=darwin.proc_pidinfo(pid,.LISTFDS,0,&entries,size_of(entries))
+        if bytes<=0 {break}
+        for entry in entries[:int(bytes)/size_of(Descriptor_Info)] {
+            if entry.fd!=ready {_=posix.close(entry.fd)}
+        }
+        if bytes<size_of(entries) {return}
+    }
+
+    // If the kernel could not list our descriptors, close them by number instead.
     limit:posix.rlimit
     count:=1024
     if posix.getrlimit(.NOFILE,&limit)==.OK {count=int(min(limit.rlim_cur,1<<20))}
-    for fd in 0..<count {_=posix.close(posix.FD(fd))}
+    for fd in 0..<count {
+        if posix.FD(fd)!=ready {_=posix.close(posix.FD(fd))}
+    }
 }
 
 // The process of core:os holds no handle on macOS.

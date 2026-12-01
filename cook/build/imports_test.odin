@@ -7,18 +7,114 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "mirai:asset"
+import "mirai:cook/workspace"
+import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/subprocess"
+import "mirai:store"
 
 @(test)
 only_a_release_game_refresh_requires_final_textures :: proc(t:^testing.T) {
     Case :: struct {target:Target,quick,final:bool}
     for c in ([]Case{{.Game,true,false},{.Game,false,true},{.Editor,false,false}}) {
-        job:=Job{target=c.target,imports={"project"},import_program="mirai-import"}
+        job:=Job{target=c.target,imports={"project"},import_program="mirai-import",root="project"}
         if c.target==.Game {job.cook={assets="project/assets",quick=c.quick}}
         args:=job_imports_command(&job)
         testing.expect_value(t,slice.contains(args,"--final"),c.final)
+        testing.expect_value(t,slice.contains(args,"--project"),c.target==.Editor)
         testing.expect(t,slice.equal(args[len(args)-2:],[]string{"--refresh","project"}))
+    }
+}
+
+@(test)
+only_pinned_or_unreadable_manifests_start_a_refresh :: proc(t:^testing.T) {
+    for state in ([]string{"absent","empty","pinned","unreadable"}) {
+        folder:=base.test_folder(t,"import-pins")
+        if folder=="" {return}
+        switch state {
+        case "empty","pinned":
+            pins:asset.Packages
+            pins.packages=make([dynamic]asset.Project_Package,context.temp_allocator)
+            if state=="pinned" {
+                manifest:=store.Hash{0=1}
+                append(&pins.packages,asset.Project_Package{id={1,1},manifest=manifest})
+            }
+            if !testing.expect(t,asset.packages_save(folder,&pins)==.None) {return}
+        case "unreadable":
+            if !testing.expect(t,os.write_entire_file(project.path(folder,asset.PACKAGES_FILE,
+                allocator=context.temp_allocator),"invalid")==nil) {return}
+        }
+        pending:=state=="pinned" || state=="unreadable"
+        testing.expect_value(t,imports_pending(folder),pending)
+        // An absent program tells whether an actual refresh was attempted.
+        ok,_:=imports_refresh(project.path(folder,"missing",allocator=context.temp_allocator),
+            {folder},false,"")
+        testing.expect_value(t,ok,!pending)
+    }
+}
+
+@(test)
+an_editor_build_publishes_before_starting_its_refresh :: proc(t:^testing.T) {
+    when ODIN_OS!=.Windows {
+        folder:=base.test_folder(t,"ordered-import")
+        if folder=="" {return}
+        path :: proc(folder,name:string) -> string {
+            return project.path(folder,name,allocator=context.temp_allocator)
+        }
+        program:=path(folder,"import")
+        script:=`#!/bin/sh
+[ "$1" = --project ] && [ "$(cat "$2/editor")" = new ] && [ "$(cat "$2/plugin")" = new ]
+`
+        if !testing.expect(t,os.write_entire_file(program,script,
+            os.Permissions_Read_All+{.Write_User,.Execute_User})==nil) {return}
+        cases:=[]struct{editor_exit,plugin_exit:int,result:Status}{
+            {0,0,.Built},{1,0,.Failed},{0,1,.Failed},
+        }
+        for c in cases {
+            turn,ok:=workspace.build_acquire(folder,"compiler",{folder})
+            if !testing.expect(t,ok) {return}
+            defer workspace.lock_release(&turn)
+            job:=Job{root=folder,work=folder,engine_root=folder,imports={folder},import_program=program,
+                published=path(folder,"editor"),prefix="editor-1",compile_turn=&turn,
+                project_started=true,
+                plugins={{library=path(folder,"plugin"),stamp=path(folder,"plugin.stamp")}},
+                plugin_hashes={1},plugin_published={false}}
+            if !testing.expect(t,virtual.arena_init_growing(&job.arena)==nil) {return}
+            defer virtual.arena_destroy(&job.arena)
+            defer job_cancel(&job)
+            reader,signal,pipe_error:=os.pipe()
+            if !testing.expect(t,pipe_error==nil) {return}
+            defer os.close(reader)
+            defer if signal!=nil {os.close(signal)}
+            job.compiles.allocator=context.temp_allocator
+            for compile in ([]struct{file:string,library,code:int}{
+                {job.published,-1,c.editor_exit},{job.plugins[0].library,0,c.plugin_exit},
+            }) {
+                staged:=fmt.tprintf("%s.new",compile.file)
+                if !testing.expect(t,os.write_entire_file(compile.file,"old")==nil &&
+                    os.write_entire_file(staged,"new")==nil) {return}
+                script:=fmt.tprintf("exit %d",compile.code)
+                if compile.library==0 {script=fmt.tprintf("read -r hold; %s",script)}
+                process,error:=subprocess.start({
+                    command={"sh","-c",script},stdin=reader if compile.library==0 else nil,
+                })
+                if !testing.expect(t,error==nil) {return}
+                append(&job.compiles,Compile{process=process,staged=staged,library=compile.library})
+            }
+            testing.expect(t,!job_poll(&job) && !job_importing(&job) && turn.held)
+            data,read_error:=os.read_entire_file(job.published,context.temp_allocator)
+            testing.expect(t,read_error==nil && string(data)=="old")
+            os.close(signal)
+            signal=nil
+            job_wait(&job)
+            testing.expect_value(t,turn.held,c.result==.Failed)
+            project_held,_,_:=workspace.lock_holder(path(folder,".mirai/build-turn.lock"),
+                context.temp_allocator)
+            testing.expect(t,project_held)
+            testing.expect_value(t,job.result.status,c.result)
+            if c.result==.Failed {testing.expect_value(t,job.result.failure,Failure.Compile)}
+        }
     }
 }
 

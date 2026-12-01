@@ -214,7 +214,6 @@ Raw_By_World_Entry :: struct {
 table_take :: proc(dst,src:^Raw_Table) {
     name,locks,waits:=dst.name,dst.lock_plan,dst.waits
     old_name,old_locks,old_waits:=src.name,src.lock_plan,src.waits
-    // Through memory: a multiple assignment of values over 64 bytes (odin-lang/Odin#7937, ODIN_WORKAROUNDS).
     slice.ptr_swap_non_overlapping(dst,src,size_of(Raw_Table))
     dst.name,dst.lock_plan,dst.waits=name,locks,waits
     src.name,src.lock_plan,src.waits=old_name,old_locks,old_waits

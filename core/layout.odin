@@ -53,11 +53,11 @@ layout_mix :: proc(h:u64,info:^runtime.Type_Info,seen:^map[^runtime.Type_Info]bo
     seen[info]=true
     defer delete_key(seen,info)
     switch v in info.variant {
-    case runtime.Type_Info_Named:
+    case ^runtime.Type_Info_Named:
         h=mix_string(h,v.pkg)
         h=mix_string(h,v.name)
         h=layout_mix(h,v.base,seen)
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         h=base.hash_mix(h,2)
         h=base.hash_mix(h,u64(v.field_count))
         for i in 0..<int(v.field_count) {
@@ -65,49 +65,49 @@ layout_mix :: proc(h:u64,info:^runtime.Type_Info,seen:^map[^runtime.Type_Info]bo
             h=base.hash_mix(h,u64(v.offsets[i]))
             h=layout_mix(h,v.types[i],seen)
         }
-    case runtime.Type_Info_Union:
+    case ^runtime.Type_Info_Union:
         h=base.hash_mix(h,3)
         h=base.hash_mix(h,u64(v.tag_offset))
         for variant in v.variants {h=layout_mix(h,variant,seen)}
-    case runtime.Type_Info_Enum:
+    case ^runtime.Type_Info_Enum:
         h=base.hash_mix(h,4)
         h=layout_mix(h,v.base,seen)
         for name,i in v.names {
             h=mix_string(h,name)
             h=base.hash_mix(h,u64(v.values[i]))
         }
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         h=base.hash_mix(h,5)
         h=base.hash_mix(h,u64(v.count))
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         h=base.hash_mix(h,6)
         h=base.hash_mix(h,u64(v.count))
         h=layout_mix(h,v.elem,seen)
         h=layout_mix(h,v.index,seen)
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         h=base.hash_mix(h,7)
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         h=base.hash_mix(h,8)
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Pointer:
+    case ^runtime.Type_Info_Pointer:
         h=base.hash_mix(h,9)
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Multi_Pointer:
+    case ^runtime.Type_Info_Multi_Pointer:
         h=base.hash_mix(h,10)
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Map:
+    case ^runtime.Type_Info_Map:
         h=base.hash_mix(h,11)
         h=layout_mix(h,v.key,seen)
         h=layout_mix(h,v.value,seen)
-    case runtime.Type_Info_Bit_Set:
+    case ^runtime.Type_Info_Bit_Set:
         h=base.hash_mix(h,12)
         h=layout_mix(h,v.elem,seen)
         h=layout_mix(h,v.underlying,seen)
         h=base.hash_mix(h,u64(v.lower))
         h=base.hash_mix(h,u64(v.upper))
-    case runtime.Type_Info_Bit_Field:
+    case ^runtime.Type_Info_Bit_Field:
         h=base.hash_mix(h,13)
         h=layout_mix(h,v.backing_type,seen)
         for i in 0..<int(v.field_count) {
@@ -116,30 +116,30 @@ layout_mix :: proc(h:u64,info:^runtime.Type_Info,seen:^map[^runtime.Type_Info]bo
             h=base.hash_mix(h,u64(v.bit_sizes[i]))
             h=layout_mix(h,v.types[i],seen)
         }
-    case runtime.Type_Info_Integer:
+    case ^runtime.Type_Info_Integer:
         h=base.hash_mix(h,14)
         h=base.hash_mix(h,u64(v.signed))
         h=base.hash_mix(h,u64(v.endianness))
-    case runtime.Type_Info_Float:
+    case ^runtime.Type_Info_Float:
         h=base.hash_mix(h,15)
         h=base.hash_mix(h,u64(v.endianness))
-    case runtime.Type_Info_Matrix:
+    case ^runtime.Type_Info_Matrix:
         h=base.hash_mix(h,16)
         h=base.hash_mix(h,u64(v.row_count))
         h=base.hash_mix(h,u64(v.column_count))
         h=base.hash_mix(h,u64(v.layout))
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Simd_Vector:
+    case ^runtime.Type_Info_Simd_Vector:
         h=base.hash_mix(h,17)
         h=base.hash_mix(h,u64(v.count))
         h=layout_mix(h,v.elem,seen)
-    case runtime.Type_Info_Quaternion:
+    case ^runtime.Type_Info_Quaternion:
         h=base.hash_mix(h,18)
-    case runtime.Type_Info_Complex:
+    case ^runtime.Type_Info_Complex:
         h=base.hash_mix(h,19)
-    case runtime.Type_Info_Rune,runtime.Type_Info_String,runtime.Type_Info_Boolean,runtime.Type_Info_Any,
-         runtime.Type_Info_Type_Id,runtime.Type_Info_Procedure,runtime.Type_Info_Parameters,runtime.Type_Info_Soa_Pointer,
-         runtime.Type_Info_Fixed_Capacity_Dynamic_Array:
+    case ^runtime.Type_Info_Rune,^runtime.Type_Info_String,^runtime.Type_Info_Boolean,^runtime.Type_Info_Any,
+         ^runtime.Type_Info_Type_Id,^runtime.Type_Info_Procedure,^runtime.Type_Info_Parameters,^runtime.Type_Info_Soa_Pointer,
+         ^runtime.Type_Info_Fixed_Capacity_Dynamic_Array:
         h=base.hash_mix(h,20)
     }
     return h

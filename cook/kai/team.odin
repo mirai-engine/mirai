@@ -7,6 +7,8 @@ import "core:path/filepath"
 import "core:strings"
 import "core:time"
 import "mirai:asset"
+import "mirai:cook/cache"
+import "mirai:cook/install"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
@@ -25,10 +27,42 @@ BOOKMARK_DEFAULT :: "main"
 project_of :: proc(p:^Project,t:^vcs.Team) -> (l:vcs.Link,error:vcs.Error) {
     ok:bool
     if l,ok=vcs.team_link_of(t,p.workspace.repo.id);!ok {
-        t.why="this project is in no org yet: Publish to main shares it with one of your orgs"
+        t.why=link_missing_why(t,p.workspace.repo.id,p.workspace.root)
         return {},.Missing
     }
     return l,.None
+}
+
+// Why a workspace of the repository id at root is in no org, and the command
+// that links it: an org of this machine that lists the repository already, one
+// that lists another repository of the project's name (another machine's), or
+// one of the machine's orgs. In the temp allocator.
+link_missing_why :: proc(t:^vcs.Team,id:vcs.Repo_Id,root:string) -> string {
+    id:=id
+    repo:=hex(id[:])
+    title:=project_title(root)
+    names:=make([dynamic]string,context.temp_allocator)
+    named:=""
+    for org in vcs.team_org_ids(t) {
+        o,_,e:=vcs.team_org(t,org)
+        if e!=.None {continue}
+        append(&names,o.name)
+        for r in o.repos {
+            if r.id==id {
+                return fmt.tprintf("this project (repository %s) is in no org of this machine yet, though org %s lists it: mirai kai org add %s --org %s --project %s links it",repo,o.name,r.public?"public":"org",o.name,root)
+            }
+            if r.name==title && named=="" {
+                other:=r.id
+                named=fmt.tprintf("org %s has a repository %s (%s) that is another one than this project's: mirai kai pull %s %s <empty folder> takes it, or mirai kai org add org --org %s --project %s adds this one beside it",o.name,r.name,hex(other[:]),o.name,hex(other[:4]),o.name,root)
+            }
+        }
+    }
+    switch {
+    case named!="": return fmt.tprintf("this project (repository %s) is in no org yet; %s",repo,named)
+    case len(names)==0: return fmt.tprintf("this project (repository %s) is in no org yet and this machine is in none: mirai kai org new <name>, then mirai kai org add org --project %s (or Publish to main in the editor)",repo,root)
+    }
+    org:=len(names)==1?names[0]:fmt.tprintf("<%s>",strings.join(names[:],"|",context.temp_allocator))
+    return fmt.tprintf("this project (repository %s) is in no org yet: mirai kai org add org --org %s --project %s shares it (or Publish to main in the editor)",repo,org,root)
 }
 
 // The title a project's repository takes: its manifest's name, else its folder's.
@@ -202,7 +236,7 @@ publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dyna
 // of the builds the project pins it shared in the org's derived data
 // (project_ddc_publish).
 publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,ddc:Ddc_Published,error:vcs.Error) {
-    project_of(p,t) or_return
+    l:=project_of(p,t) or_return
     if !vcs.bookmark_name_valid(name) {
         t.why=fmt.tprintf("%q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX)
         return {},{},.Invalid_Argument
@@ -210,6 +244,13 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
     w:=&p.workspace
     snapshot(w) or_return
     working:=vcs.repo_working(&w.repo)
+    // What the org's connected machines hold of the bookmarks is here first.
+    if agent!=nil {vcs.agent_refs_settle(agent,l.org,l.repo,PEERS_WAIT)}
+    publish_descends(p,t,l,name,working) or_return
+    if why:=install.pin_unpushed(w.root);why!="" {
+        t.why=why
+        return {},{},.Invalid_Argument
+    }
     c:=vcs.change_get(w.repo.s,working,context.temp_allocator) or_return
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
     diff(w,working,&diffs) or_return
@@ -237,11 +278,35 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
     return revision,ddc,.None
 }
 
+// Whether working holds where the shared bookmark name of l is now, so a
+// publish from it moves the bookmark forward: a publish that would drop what
+// another machine published is refused until an update takes it.
+@(private)
+publish_descends :: proc(p:^Project,t:^vcs.Team,l:vcs.Link,name:string,working:vcs.Revision) -> vcs.Error {
+    s:=vcs.team_store(t,l.org) or_return
+    refs,_,re:=vcs.repo_refs_head(s,l.org,l.repo,context.temp_allocator)
+    if re==.Missing {return .None}
+    if re!=.None {return re}
+    for b in refs.bookmarks {
+        if b.name!=name {continue}
+        g:=&p.workspace.repo.graph
+        if vcs.graph_extend(g,p.workspace.repo.s,{working,b.target})!=.None {
+            t.why=fmt.tprintf("%s moved to a change that is not all here yet: wait for the agent to pull it, then mirai kai update (Update in the Kai tab) and publish",name)
+            return .Missing
+        }
+        if !vcs.graph_is_ancestor(g,b.target,working) {
+            c,_:=vcs.change_get(s,b.target,context.temp_allocator)
+            t.why=fmt.tprintf("%s is at %s, which this working copy does not hold, so a publish would drop it: mirai kai update (Update in the Kai tab) takes it, then publish",name,change_text(c.id))
+            return .Invalid_Argument
+        }
+    }
+    return .None
+}
+
 // Moves the repository's shared bookmark name to revision for the whole org
 // through agent (vcs.agent_publish): with nodes in the org, once each holds it
 // whole, and never when one fails. With agent nil, an agent of this call
-// does it and, in an org with no node, gives the members it reaches within
-// PEERS_WAIT what they ask before it stops: no command needs one running.
+// does it, then publish_settle: no command needs one running.
 publish_move :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,name:string,revision:vcs.Revision) -> (published:vcs.Published,error:vcs.Error) {
     l:=project_of(p,t) or_return
     if s:=vcs.team_store(t,l.org) or_return;s!=p.workspace.repo.s {
@@ -260,8 +325,18 @@ publish_move :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,name:string,revisio
         t.why=why
         return
     }
-    if a==&own && published.nodes==0 && vcs.agent_org_wait(&own,l.org,PEERS_WAIT) {vcs.agent_drain(&own,DRAIN_IDLE,DRAIN_MAX)}
+    if a==&own {publish_settle(t,&own,l.org,published)}
     return
+}
+
+// What an agent a publish started for itself does once the bookmark moved in
+// an org with no node: the machine's running agent, when one runs, serves the
+// members, told at once; else this one gives the members it reaches within
+// PEERS_WAIT what they ask before it stops.
+publish_settle :: proc(t:^vcs.Team,a:^vcs.Agent,org:vcs.Org_Id,published:vcs.Published) {
+    if published.nodes>0 {return}
+    if _,running:=vcs.agent_local_changed(t.store.root,org);running {return}
+    if vcs.agent_org_wait(a,org,PEERS_WAIT) {vcs.agent_drain(a,DRAIN_IDLE,DRAIN_MAX)}
 }
 
 // What a publish says it did, in the temp allocator.
@@ -327,6 +402,9 @@ commit_share :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,revision:vcs.Revisi
     if agent!=nil {
         vcs.agent_changed(agent)
         shared.machines=vcs.agent_org_peers(agent,l.org)
+    } else if machines,running:=vcs.agent_local_changed(t.store.root,l.org);running {
+        // The machine's running agent (the editor's, mirai kai agent) tells its peers now.
+        shared.machines=machines
     }
     return
 }
@@ -398,6 +476,69 @@ project_ddc_publish :: proc(p:^Project,t:^vcs.Team) -> (ddc:Ddc_Published) {
         if _,_,ok:=ddc_share(t,l.org,s,namespace,key,address,true);ok {ddc.published+=1}
     }
     return
+}
+
+// What a pull took of the builds of the packages the project pins.
+Ddc_Pulled :: struct {
+    pinned:int,  // packages the project pins
+    here:int,    // whose build by manifest was here whole already
+    taken:int,   // whose build came from the org's derived data
+    missing:int, // with no build any connected machine has: they build on this machine
+}
+
+// Takes from the org's derived data, through agent, the builds of the
+// packages a pulled project pins that this store lacks, by manifest
+// (asset.REF_BUILDS) and by import key, as project_ddc_publish shared them:
+// the project then opens with no import, on a machine without the tools that
+// made them. Best effort: what no machine has is missing.
+pull_ddc :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent) -> (pulled:Ddc_Pulled) {
+    l,e:=project_of(p,t)
+    if e!=.None {return}
+    s,se:=vcs.team_store(t,l.org)
+    if se!=.None {return}
+    root:=p.workspace.root
+    list,_,le:=asset.packages_load(root,context.temp_allocator)
+    if le!=.None {return}
+    c:=Mesh_Cache{team=t,agent=agent,org=l.org}
+    for &entry in list.packages {
+        pulled.pinned+=1
+        x,pe:=asset.package_load(s,root,&entry,context.temp_allocator)
+        if pe!=.None {
+            pulled.missing+=1
+            continue
+        }
+        select_digits,key_digits:[64]u8
+        select:=store.hex(asset.build_select(entry.manifest,&x),&select_digits)
+        if address,re:=store.ref_get(s,asset.REF_BUILDS,select);re==.None {
+            if b,be:=asset.build_get(s,address,context.temp_allocator);be==.None && asset.build_whole(s,&b) {
+                pulled.here+=1
+                continue
+            }
+        }
+        status:=[1]cache.Fetch_Status{}
+        mesh_fetch(&c,s,asset.REF_BUILDS,{select},status[:])
+        address,re:=store.ref_get(s,asset.REF_BUILDS,select)
+        b,be:=asset.build_get(s,address,context.temp_allocator)
+        if status[0]!=.Taken || re!=.None || be!=.None || !asset.build_whole(s,&b) {
+            pulled.missing+=1
+            continue
+        }
+        pulled.taken+=1
+        if b.key=={} {continue}
+        namespace:=b.final?asset.REF_IMPORTS:asset.REF_IMPORTS_FAST
+        key:=store.hex(b.key,&key_digits)
+        if _,he:=store.ref_get(s,namespace,key);he!=.None {store.ref_set(s,namespace,key,address)}
+    }
+    return
+}
+
+// What a pull says of the builds it took, in the temp allocator: "" when the
+// project pins none.
+pull_ddc_text :: proc(pulled:Ddc_Pulled) -> string {
+    if pulled.pinned==0 {return ""}
+    text:=fmt.tprintf("Pinned builds: %d of %d here, %d taken from the org's machines",pulled.here+pulled.taken,pulled.pinned,pulled.taken)
+    if pulled.missing==0 {return fmt.tprintf("%s.",text)}
+    return fmt.tprintf("%s; %d with none on any connected machine build here as the project opens, with the tools their importers need.",text,pulled.missing)
 }
 
 // The change text names: a shared bookmark of the workspace's repository,

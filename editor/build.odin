@@ -424,17 +424,13 @@ shaders_fingerprint :: proc(root:string) -> u64 {
 @(private="file")
 files_fingerprint :: proc(path,extension:string,hash:^u64,depth:int) {
     if depth>12 {return}
-    if depth==0 {
-        // Odin's Windows iterator closes a null handle on regular files (odin-lang/Odin#8112).
-        info,error:=os.stat(path,context.temp_allocator)
-        if error!=nil {return}
-        if info.type!=.Directory {
-            hash^+=file_fingerprint(path,info.size,info.modification_time)
-            return
-        }
-    }
     entries,error:=os.read_all_directory_by_path(path,context.temp_allocator)
-    if error!=nil {return}
+    if error!=nil {
+        if depth>0 {return}
+        info,stat_error:=os.stat(path,context.temp_allocator)
+        if stat_error==nil && info.type!=.Directory {hash^+=file_fingerprint(path,info.size,info.modification_time)}
+        return
+    }
     for entry in entries {
         if entry.name=="" || entry.name[0]=='.' {continue}
         if entry.type==.Directory {
@@ -564,7 +560,7 @@ FAILURE_TEXTS :: [build.Failure]string{
     .Compiler_Missing="No Odin compiler in MIRAI_ODIN or PATH",.Shaders="The shaders of the engine could not be generated",
     .Compiler_Failed="The compiler could not run",
     .Write_Failed="A generated file could not be written",.Compile="The code does not compile",
-    .Out_Of_Memory="The compiler passed its memory cap: likely a multiple assignment of values over 64 bytes (odin-lang/Odin#7937); assign one value at a time. mirai test cook/build no_store_of_an_aggregate_of_more_than_64_bytes finds it; MIRAI_COMPILER_MEMORY raises the cap",
+    .Out_Of_Memory="The compiler passed its memory cap; MIRAI_COMPILER_MEMORY raises it",
     .Output_Locked="The editor could not be replaced",.Output_Invalid="The output folder is the project",
     .Engine_Time_Code="Engine-time code reached the game",.Copy_Failed="The files of the game could not be copied",
     .Settings_Invalid="A settings file of the engine or of the project is not valid",

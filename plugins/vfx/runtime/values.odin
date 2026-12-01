@@ -121,11 +121,11 @@ types_match :: proc(a,b:^runtime.Type_Info) -> bool {
     // An enum of the asset (effect.Particle_Render) and its twin of another package hold the same values.
     x,y:=runtime.type_info_base(a),runtime.type_info_base(b)
     #partial switch v in x.variant {
-    case runtime.Type_Info_Enum:
-        _,enum_too:=y.variant.(runtime.Type_Info_Enum)
+    case ^runtime.Type_Info_Enum:
+        _,enum_too:=y.variant.(^runtime.Type_Info_Enum)
         return enum_too && x.size==y.size
-    case runtime.Type_Info_Array:
-        w,array:=y.variant.(runtime.Type_Info_Array)
+    case ^runtime.Type_Info_Array:
+        w,array:=y.variant.(^runtime.Type_Info_Array)
         return array && v.count==w.count && types_match(v.elem,w.elem)
     }
     return x.id==y.id

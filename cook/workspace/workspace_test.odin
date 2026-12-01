@@ -1,6 +1,7 @@
 package workspace
 
 import "core:fmt"
+import "core:io"
 import "core:os"
 import "core:strconv"
 import "core:strings"
@@ -134,6 +135,43 @@ a_held_lock_says_who_holds_it_and_since_when :: proc(t:^testing.T) {
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s.owner",path),transmute([]u8)what)==nil)
     held,_,_=lock_holder(path,context.temp_allocator)
     testing.expect(t,!held)
+}
+
+@(test)
+imports_share_their_turn_across_worktrees_and_report_the_owner :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"import-turn")
+    if root=="" {return}
+    main,side:=join(root,"main"),join(root,"side")
+    gitdir:=join(main,".git","worktrees","side")
+    if !testing.expect(t,os.make_directory_all(gitdir)==nil &&
+        os.make_directory_all(side)==nil && os.write_entire_file(join(gitdir,"commondir"),"../..")==nil &&
+        os.write_entire_file(join(side,".git"),fmt.tprintf("gitdir: %s",gitdir))==nil) {return}
+    path:=lock_path(main,IMPORT_LOCK,context.temp_allocator)
+    testing.expect_value(t,lock_path(side,IMPORT_LOCK,context.temp_allocator),path)
+    for project in ([]string{"first project","second project"}) {
+        first,ok:=import_lock(main,project,{})
+        if !testing.expect(t,ok) {return}
+        defer lock_release(&first)
+        started:=time.time_add(time.now(),-4*time.Second)
+        testing.expect(t,os.change_times(first.owner,started,started)==nil)
+        Waiting :: struct {held:^Lock,text:strings.Builder}
+        waiting:=Waiting{&first,strings.builder_make(context.temp_allocator)}
+        output:=io.Writer{data=&waiting,procedure=proc(data:rawptr,mode:io.Stream_Mode,p:[]byte,offset:i64,whence:io.Seek_From) -> (i64,io.Error) {
+            if mode!=.Write {return 0,.Unsupported}
+            state:=(^Waiting)(data)
+            lock_release(state.held)
+            strings.write_string(&state.text,string(p))
+            return i64(len(p)),nil
+        }}
+        next,taken:=import_lock(side,"waiter",output)
+        defer lock_release(&next)
+        notice:=strings.to_string(waiting.text)
+        testing.expect(t,taken && !first.held)
+        testing.expectf(t,strings.contains(notice,fmt.tprintf("pid %d, mirai import in %s",os.get_pid(),project)) &&
+            strings.contains(notice," for ") && !strings.contains(notice," for 0s"),"%q",notice)
+        held,owner,_:=lock_holder(path,context.temp_allocator)
+        testing.expect(t,held && strings.has_suffix(owner,"in waiter"))
+    }
 }
 
 // A GPU turn is given while the charges fit the card with its reserve; the

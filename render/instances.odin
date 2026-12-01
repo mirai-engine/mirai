@@ -78,7 +78,7 @@ instance_placement :: proc "contextless" (m: Mat4, low, high: Vec3) -> (inverse:
 	finite :: proc "contextless" (v: f32) -> bool {return abs(v) <= max(f32)}
 	inverse = linalg.inverse(m)
 	bmin, bmax = transform_bounds(m, low, high)
-	invertible = true
+	invertible = inverse != {}
 	for row in 0 ..< 3 {for col in 0 ..< 4 {invertible &&= finite(m[row, col]) && finite(inverse[row, col])}}
 	if invertible {return}
 	inverse = {}

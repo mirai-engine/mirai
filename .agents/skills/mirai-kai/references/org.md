@@ -111,11 +111,27 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   that takes nothing for `PUBLISH_QUIET` and another machine's publish meanwhile fail it with what
   to do, and main stays where it was, as after a push that fails. In an org with no node it moves
   main, and the org's machines take it from this one. `publish_text` says what went up and where.
-- `mirai kai publish` and `mirai kai bookmarks move` start an agent for their run when none is
-  given (`publish_move` with a nil agent); in an org with no node it waits up to `PEERS_WAIT` for a
-  member and gives it what it asks before it stops. The editor uses its own agent and uploads on a
-  thread of it (`Kai_Task_Kind.Publish`), so frames go on; `kai.publish` then says `waiting` and
-  `kai.peers` gives how the last publish went.
+- `publish_prepare` refuses before it closes anything: a working copy that does not hold where the
+  bookmark is now (`publish_descends`: another machine published since, so the publish would drop
+  it; `mirai kai update` or the tab's Update takes it, then a publish goes) or one whose bookmark is
+  not all here yet; with an agent it first lets the connected members' records of the bookmarks
+  arrive (`vcs.agent_refs_settle`), so it checks against what the org holds, not what this store
+  last heard. A plugin from git pinned at a commit no remote-tracking branch of its checkout holds
+  is refused too, with the `git push` that fixes it (`cook/install` `pin_unpushed`): the machines
+  that pull the project could not fetch it. There is no `--force`; `mirai kai bookmarks move` moves
+  a shared bookmark anywhere. `a_publish_that_would_drop_main_is_refused`.
+- A project in no org says its repository id and the command that links it (`link_missing_why`):
+  an org of this machine that lists the repository, one with another repository of the project's
+  name (pull that one, or add this one beside it), or the orgs to add it to.
+  `a_project_in_no_org_says_how_to_link_it`.
+- `mirai kai publish` and `mirai kai bookmarks move` start an agent for their run (`publish_move`
+  with a nil agent starts one); in an org with no node `publish_settle` tells the machine's running
+  agent ([its file](sync.md#the-agent)), which serves the members, or else waits up to
+  `PEERS_WAIT` for a member and gives it what it asks before it stops. `mirai kai publish` prints
+  what it uploads to stderr every 2 s (MB, objects, MB/s). A commit of a process with no agent
+  tells the running one (`agent_local_changed`), which says how many machines it reached. The editor
+  uses its own agent and uploads on a thread of it (`Kai_Task_Kind.Publish`), so frames go on;
+  `kai.publish` then says `waiting` and `kai.peers` gives how the last publish went.
 
 ## Invites
 

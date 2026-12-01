@@ -153,6 +153,23 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   tracking stays in the snapshot as it was (`untracked_keep`), as a later ignore leaves a file
   git tracks; it leaves the changes only with a checked-out tree without it, and a checkout never
   writes or removes such a path.
+- A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai
+  workspace add <folder> [--project P]`) is another folder of the repository of a project, which an
+  editor may hold: it reads that workspace's state without its lock, starts a new change on the
+  parent of its working copy and clones its files (`Workspace_Options.sibling`). The checkouts of
+  the plugins from git are not made there. `workspace_forget` (`project_workspace_remove`, `mirai
+  kai workspace remove <folder>`) takes one out after a snapshot: its working change stays a
+  visible change when it holds an edit or a description, its state leaves the folder and its files
+  stay; the last workspace of a repository is refused, and the next prune drops the forgotten
+  workspace's ref (`repo_prune`). `a_workspace_added_beside_another_is_forgotten_and_pruned`.
+- A sandbox (`cook/kai` `sandbox_enter`/`sandbox_leave`, `mirai kai sandbox start|reset|stop
+  [--project P]`) is a working copy an agent changes at will that goes back in place: start
+  snapshots and records the operation it stands on in `.mirai/kai/sandbox`; reset and stop give
+  the workspace that operation's view (`vcs.workspace_reset`, one `Restore` operation an undo takes
+  back) and write the files that differ, nothing copied; stop also removes the file. The other
+  workspaces keep their working copies, and a commit the sandbox shared stays this machine's
+  record. Refused in a sandbox already, outside one and while another process holds the
+  workspace. `a_sandbox_takes_the_project_back_where_it_began`.
 
 ## Surfaces
 

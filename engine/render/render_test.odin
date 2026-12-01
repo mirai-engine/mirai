@@ -566,3 +566,11 @@ the_ev100_that_shows_a_luminance_white_exposes_it_to_one :: proc(t:^testing.T) {
         testing.expectf(t,abs(unit-1)<1e-4,"%v nits at their ev100_white are %v, not 1",luminance,unit)
     }
 }
+
+@(test)
+manual_ev100_matches_the_requested_gain :: proc(t:^testing.T) {
+    for gain in ([]f32{0.05,1,16}) {
+        actual:=gpu.exposure_of_ev100(ev100_for_gain(gain))
+        testing.expectf(t,abs(actual/gain-1)<1e-5,"gain %v gives %v",gain,actual)
+    }
+}

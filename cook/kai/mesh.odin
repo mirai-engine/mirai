@@ -58,7 +58,8 @@ mesh_source :: proc(c:^Mesh_Cache) -> cache.Source {
 // dials the org's members, keeping what it takes in s, which it borrows
 // until close: the caller's reads see it at once. It waits for the org's
 // nodes (vcs.agent_org_wait) at most PEERS_WAIT. Otherwise no source, and
-// close is nil: the imports and cooks work alone, as without Kai.
+// close is nil: the imports and cooks work alone, as without Kai. With the
+// machine's agent running and connected to none of the org, it does not wait.
 peers_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cache.Peers_Close) {
     allocator:=context.allocator
     if s==nil || root=="" {return}
@@ -78,7 +79,8 @@ peers_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cac
         return
     }
     p.cache={team=&p.team,agent=&p.agent,org=l.org}
-    vcs.agent_org_wait(&p.agent,l.org,PEERS_WAIT)
+    // A machine whose running agent reaches none of the org has nothing to wait for.
+    if machines,running:=vcs.agent_local_org_peers(s.root,l.org);!running || machines>0 {vcs.agent_org_wait(&p.agent,l.org,PEERS_WAIT)}
     return mesh_source(&p.cache),peers_close
 }
 

@@ -3,7 +3,6 @@ package build
 import "core:os"
 import "core:strings"
 import "mirai:project"
-import "mirai:std/base"
 
 // Whether a copy of a project takes a path of its generated folder (relative
 // to it, with forward slashes) as what a build of the project left: the
@@ -81,7 +80,7 @@ cache_clean :: proc(root:string) -> (removed:int,error:os.Error) {
     for entry in entries {
         path:=project.path(generated,entry,allocator=context.temp_allocator)
         if !os.exists(path) {continue}
-        base.remove_all(path) or_return
+        os.remove_all(path) or_return
         removed+=1
     }
     return

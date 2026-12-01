@@ -114,18 +114,18 @@ layer_change_of_bytes :: proc(bytes:[]u8) -> (change:Layer_Change,ok:bool) {
 plain_valid :: proc(data:rawptr,info:^runtime.Type_Info) -> bool {
     core_info:=runtime.type_info_base(info)
     #partial switch variant in core_info.variant {
-    case runtime.Type_Info_Boolean:
+    case ^runtime.Type_Info_Boolean:
         return (^u8)(data)^<=1
-    case runtime.Type_Info_Float:
+    case ^runtime.Type_Info_Float:
         switch core_info.size {
         case 4: value:=(^f32)(data)^;return value-value==0
         case 8: value:=(^f64)(data)^;return value-value==0
         }
         return false
-    case runtime.Type_Info_Quaternion:
+    case ^runtime.Type_Info_Quaternion:
         for i in 0..<4 {if value:=([^]f32)(data)[i];value-value!=0 {return false}}
         return core_info.size==16
-    case runtime.Type_Info_Enum:
+    case ^runtime.Type_Info_Enum:
         value:i64
         switch core_info.size {
         case 1: value=i64((^u8)(data)^)
@@ -135,13 +135,13 @@ plain_valid :: proc(data:rawptr,info:^runtime.Type_Info) -> bool {
         }
         for v in variant.values {if i64(v)==value {return true}}
         return false
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         for i in 0..<variant.count {if !plain_valid(rawptr(uintptr(data)+uintptr(i*variant.elem_size)),variant.elem) {return false}}
         return true
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(variant.field_count) {if !plain_valid(rawptr(uintptr(data)+variant.offsets[i]),variant.types[i]) {return false}}
         return true
-    case runtime.Type_Info_Pointer,runtime.Type_Info_Integer,runtime.Type_Info_Bit_Set:
+    case ^runtime.Type_Info_Pointer,^runtime.Type_Info_Integer,^runtime.Type_Info_Bit_Set:
         return true
     }
     return false
@@ -429,7 +429,6 @@ replay_head :: proc(data:^Terrain_Data,entry:^Data_Source,replay:Replay,allocato
         if s.layer_count==head.info.layer_count && s.layers==head.info.layers && s.layers_material==head.info.layers_material && s.interior==head.info.interior {return}
         work_wait(data,s)
         before:=source_cost(s)
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         s.layer_count=head.info.layer_count
         s.layers=head.info.layers
         s.layers_material=head.info.layers_material

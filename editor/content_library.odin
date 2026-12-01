@@ -193,7 +193,7 @@ content_libraries_update :: proc(s:^Session,c:^Content) {
     }
     l.roots,l.packages=nil,nil
     mem.dynamic_arena_free_all(l.arena)
-    allocator:=base.dynamic_arena_allocator(l.arena)
+    allocator:=mem.dynamic_arena_allocator(l.arena)
     local:[]Library_Package
     if s.store.root!="" {local,_=library_list(s,s.project_root,context.temp_allocator)}
     listings:=make([dynamic]Content_Peer_Listing,context.temp_allocator)

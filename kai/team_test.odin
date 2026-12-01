@@ -1650,3 +1650,74 @@ members_offer_and_decline_live_sessions_of_a_repository :: proc(t:^testing.T) {
     until(10,&back,taking)
     testing.expect(t,back.count==1 && back.notes[0].kind==.Decline && back.notes[0].id==7 && back.notes[0].from==pc.team.identity.key,"the decline names the offer")
 }
+
+// The machine's agent, started with control, writes its file in the store and
+// answers the other processes of the machine on loopback: its peers with
+// their orgs, and a commit another process wrote, which it tells at once with
+// how many machines of the org it reaches. A line without the file's token is
+// answered with nothing, a file whose agent ended is stale, and the agent
+// removes its file as it stops.
+@(test)
+the_machines_agent_answers_its_other_processes :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-control")
+    if folder=="" {return}
+    mac,pc:Machine
+    if !machine_open(t,&mac,folder,"Ana") || !machine_open(t,&pc,folder,"Ben") {return}
+    defer machine_close(&mac)
+    defer machine_close(&pc)
+    org,oe:=team_org_create(&mac.team,"studio")
+    testing.expect_value(t,oe,Error.None)
+    _,running:=agent_local(mac.s.root)
+    testing.expect(t,!running,"no agent runs before one starts")
+    mac.running=testing.expect_value(t,agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1",control=true}),Error.None)
+    if !mac.running || !machine_start(t,&pc,-1) {return}
+    local,found:=agent_local(mac.s.root)
+    if !testing.expect(t,found && local.port==agent_port(&mac.agent) && local.pid==os.get_pid(),"the agent's file names it and it answers") {return}
+    text,ie:=team_invite(&mac.team,org,.Writer,"",{fmt.tprintf("127.0.0.1:%d",agent_port(&mac.agent))},context.temp_allocator)
+    testing.expect_value(t,ie,Error.None)
+    why:string
+    if _,e:=agent_join(&pc.agent,text,&why);!testing.expectf(t,e==.None,"join: %v %s",e,why) {return}
+    Live :: struct {root:string,key:Key}
+    live:=Live{mac.s.root,pc.team.identity.key}
+    listed:=until(10,&live,proc(data:rawptr) -> bool {
+        x:=(^Live)(data)
+        list:=make([dynamic]Peer_Status,context.temp_allocator)
+        if !agent_local_peers(x.root,&list,context.temp_allocator) {return false}
+        for p in list {
+            if p.key==x.key && p.state==.Live && p.name=="Ben" && p.device=="Ben-laptop" && p.orgs=="studio" && !p.dialed {return true}
+        }
+        return false
+    })
+    testing.expect(t,listed,"the peers are listed with their names and orgs, as the agent holds them")
+    machines,told:=agent_local_changed(mac.s.root,org)
+    testing.expect(t,told && machines==1,"a commit of another process is told: one machine of the org is connected")
+    machines,told=agent_local_org_peers(mac.s.root,org)
+    testing.expect(t,told && machines==1,"and counted without telling")
+
+    // Hostile or stale: no token, another token, a dead port.
+    Case :: struct {line:string,local:Agent_Local}
+    wrong:=local
+    wrong.token[0]~=1
+    dead:=local
+    if l,e:=net.listen_tcp({net.IP4_Loopback,0});e==nil {
+        if bound,be:=net.bound_endpoint(l);be==nil {dead.control=bound.port}
+        net.close(l)
+    }
+    for c in ([]Case{{"peers",wrong},{"ping",dead},{"changed 00",wrong}}) {
+        reply,ok:=control_ask(c.local,c.line,context.temp_allocator)
+        testing.expectf(t,!ok || reply=="","%q with another token or port is not answered: %q",c.line,reply)
+    }
+    bad:=strings.repeat("x",2*CONTROL_LINE_MAX,context.temp_allocator)
+    reply,_:=control_ask(local,bad,context.temp_allocator)
+    testing.expect_value(t,reply,"")
+
+    agent_stop(&mac.agent)
+    mac.running=false
+    testing.expect(t,!os.exists(agent_file_path(mac.s.root)),"the agent removes its file as it stops")
+    stale:=fmt.tprintf("{{\"pid\": 1, \"port\": 1, \"control\": %d, \"token\": \"%s\"}}\n",dead.control,strings.repeat("ab",16,context.temp_allocator))
+    testing.expect(t,os.write_entire_file(agent_file_path(mac.s.root),transmute([]u8)stale)==nil)
+    _,parsed:=agent_file_read(mac.s.root)
+    testing.expect(t,parsed,"the stale file reads")
+    _,running=agent_local(mac.s.root)
+    testing.expect(t,!running,"a stale file names no running agent")
+}

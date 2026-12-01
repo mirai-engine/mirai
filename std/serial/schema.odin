@@ -462,7 +462,7 @@ schema_add_info :: proc(s:^Schema,info:^runtime.Type_Info,path:string) -> (Type_
         return schema_push(s,info.id,{kind=.Json,size=size,align=align,elem=TYPE_NONE})
     }
     type:=Type{size=size,align=align,elem=TYPE_NONE}
-    if named,is_named:=info.variant.(runtime.Type_Info_Named);is_named {
+    if named,is_named:=info.variant.(^runtime.Type_Info_Named);is_named {
         no_name:runtime.Allocator_Error
         if type.name,no_name=strings.clone(named.name,s.allocator);no_name!=nil {return TYPE_NONE,false}
         type.name_hash=base.name_hash(named.name)
@@ -470,9 +470,9 @@ schema_add_info :: proc(s:^Schema,info:^runtime.Type_Info,path:string) -> (Type_
     listed:=true
     core:=runtime.type_info_base(info)
     #partial switch variant in core.variant {
-    case runtime.Type_Info_Boolean:
+    case ^runtime.Type_Info_Boolean:
         type.kind=.Bool
-    case runtime.Type_Info_Integer:
+    case ^runtime.Type_Info_Integer:
         type.kind=variant.signed?.Int:.Uint
         if names,is_named:=s.named[info.id];is_named {
             type.named=names.bits?.Bits:.Values
@@ -480,44 +480,44 @@ schema_add_info :: proc(s:^Schema,info:^runtime.Type_Info,path:string) -> (Type_
             type.first,type.count=u32(len(s.choices)),u32(len(names.choices))
             for choice in names.choices {listed&&=schema_choice_add(s,choice.name,choice.value)}
         }
-    case runtime.Type_Info_Float:
+    case ^runtime.Type_Info_Float:
         type.kind=.Float
-    case runtime.Type_Info_Enum:
+    case ^runtime.Type_Info_Enum:
         type.kind=.Enum
         type.first,type.count=u32(len(s.choices)),u32(len(variant.names))
         for name,i in variant.names {listed&&=schema_choice_add(s,name,i64(variant.values[i]))}
-    case runtime.Type_Info_Bit_Set:
+    case ^runtime.Type_Info_Bit_Set:
         type.kind=.Bit_Set
         type.first=u32(len(s.choices))
         if elem:=runtime.type_info_base(variant.elem);elem!=nil {
-            if enumeration,is_enum:=elem.variant.(runtime.Type_Info_Enum);is_enum {
+            if enumeration,is_enum:=elem.variant.(^runtime.Type_Info_Enum);is_enum {
                 for name,i in enumeration.names {listed&&=schema_choice_add(s,name,i64(enumeration.values[i])-variant.lower)}
             }
         }
         type.count=u32(len(s.choices))-type.first
-    case runtime.Type_Info_Quaternion:
+    case ^runtime.Type_Info_Quaternion:
         return schema_add_floats(s,info,type,4,path)
-    case runtime.Type_Info_Matrix:
+    case ^runtime.Type_Info_Matrix:
         if variant.elem_stride!=variant.row_count {
             delete(type.name,s.allocator)
             return schema_fail(s,path,info)
         }
         return schema_add_elements(s,info,type,variant.elem,variant.row_count*variant.column_count,path)
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         return schema_add_elements(s,info,type,variant.elem,variant.count,path)
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         if variant.is_sparse {
             delete(type.name,s.allocator)
             return schema_fail(s,path,info)
         }
         return schema_add_elements(s,info,type,variant.elem,variant.count,path)
-    case runtime.Type_Info_String:
+    case ^runtime.Type_Info_String:
         if !s.unsized || variant.is_cstring || variant.encoding!=.UTF_8 {
             delete(type.name,s.allocator)
             return schema_fail(s,path,info)
         }
         type.kind=.String
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         if !s.unsized {
             delete(type.name,s.allocator)
             return schema_fail(s,path,info)
@@ -525,7 +525,7 @@ schema_add_info :: proc(s:^Schema,info:^runtime.Type_Info,path:string) -> (Type_
         elem_type,ok:=schema_add_info(s,variant.elem,path)
         if !ok {delete(type.name,s.allocator);return TYPE_NONE,false}
         type.kind,type.elem=.Slice,elem_type
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         if !s.unsized {
             delete(type.name,s.allocator)
             return schema_fail(s,path,info)
@@ -533,7 +533,7 @@ schema_add_info :: proc(s:^Schema,info:^runtime.Type_Info,path:string) -> (Type_
         elem_type,ok:=schema_add_info(s,variant.elem,path)
         if !ok {delete(type.name,s.allocator);return TYPE_NONE,false}
         type.kind,type.elem=.Slice,elem_type
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         if .raw_union in variant.flags || variant.soa_kind!=.None || slice.contains(s.adding[:],info.id) {
             delete(type.name,s.allocator)
             return schema_fail(s,path,info)
@@ -575,9 +575,9 @@ schema_add_info :: proc(s:^Schema,info:^runtime.Type_Info,path:string) -> (Type_
 // A field tagged inline holds a struct whose fields stand in place of it, as
 // if they were declared there: what an API answers flat and shares with other
 // answers. No struct with saved data is tagged: its fields would move.
-field_inlined :: proc(variant:runtime.Type_Info_Struct,i:int) -> (nested:runtime.Type_Info_Struct,inlined:bool) {
+field_inlined :: proc(variant:^runtime.Type_Info_Struct,i:int) -> (nested:^runtime.Type_Info_Struct,inlined:bool) {
     if tagged,_:=field_tag(variant.tags[i]);.Inline not_in tagged.hints {return}
-    return runtime.type_info_base(variant.types[i]).variant.(runtime.Type_Info_Struct)
+    return runtime.type_info_base(variant.types[i]).variant.(^runtime.Type_Info_Struct)
 }
 
 // A field whose earlier name (was=) is the name of a field of the struct: a
@@ -597,7 +597,7 @@ was_clash :: proc(fields:[]Field) -> string {
 
 // The fields of a struct at offset of the one that holds them, in order.
 @(private)
-schema_fields_add :: proc(s:^Schema,variant:runtime.Type_Info_Struct,offset:uintptr,path:string,fields:^[dynamic]Field) -> bool {
+schema_fields_add :: proc(s:^Schema,variant:^runtime.Type_Info_Struct,offset:uintptr,path:string,fields:^[dynamic]Field) -> bool {
     for i in 0..<int(variant.field_count) {
         at:=offset+variant.offsets[i]
         field_path:=path==""?variant.names[i]:fmt.tprintf("%s.%s",path,variant.names[i])
@@ -609,7 +609,7 @@ schema_fields_add :: proc(s:^Schema,variant:runtime.Type_Info_Struct,offset:uint
             return false
         }
         if .Inline in field.hints {
-            nested,is_struct:=runtime.type_info_base(variant.types[i]).variant.(runtime.Type_Info_Struct)
+            nested,is_struct:=runtime.type_info_base(variant.types[i]).variant.(^runtime.Type_Info_Struct)
             if !is_struct {
                 schema_fail(s,field_path,variant.types[i])
                 return false
@@ -621,7 +621,7 @@ schema_fields_add :: proc(s:^Schema,variant:runtime.Type_Info_Struct,offset:uint
         field.offset=u32(at)
         if field.name=="" {field.name=variant.names[i]}
         field.name_hash=base.name_hash(field.name)
-        if _,is_quaternion:=runtime.type_info_base(variant.types[i]).variant.(runtime.Type_Info_Quaternion);is_quaternion {field.flags+={.Rotation}}
+        if _,is_quaternion:=runtime.type_info_base(variant.types[i]).variant.(^runtime.Type_Info_Quaternion);is_quaternion {field.flags+={.Rotation}}
         if schema_field_keep(s,&field) {
             if _,no_room:=append(fields,field);no_room==nil {continue}
         }

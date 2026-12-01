@@ -475,7 +475,6 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
 terrain_data_swap :: proc(a,b:^Terrain_Data) {
     if a==b {return}
     epoch:=max(a.epoch,b.epoch)+1;if epoch==0 {epoch=1}
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     slice.ptr_swap_non_overlapping(a,b,size_of(Terrain_Data))
     a.epoch,b.epoch=epoch,epoch
 }

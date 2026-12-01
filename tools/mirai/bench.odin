@@ -213,7 +213,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     mode:=Build_Mode.Release if o.release else Build_Mode.Dev
     report:=Bench_Report{release=o.release,project=inside?relative:folder,date=render_stamp(false),scene=o.scene,camera=o.camera,size=o.size,pairs=o.pairs,frames=o.frames,warmup=o.warmup}
     head:=Bench_Build{name="head",checkout=root,project=bench_copy(root,folder)}
-    if problem:=session_mirror(folder,head.project);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+    if problem:=session_mirror(folder,head.project,read_only_assets=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     if code,_,_:=build_project(root,.Editor,{head.project},mode);code!=0 {return code}
     head.editor=project_engine_paths(root,head.project,mode).editor_program
     base:=Bench_Build{name="base",checkout=project.path_absolute(o.base)}
@@ -227,7 +227,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     }
     base.project=join(base.checkout,relative) if inside else bench_copy(base.checkout,folder)
     if !inside {
-        if problem:=session_mirror(folder,base.project);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
+        if problem:=session_mirror(folder,base.project,read_only_assets=true);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     }
     built:bool
     if base.editor,built=render_base_build(base.checkout,what,base.project,o.release);!built {return 1}
@@ -241,6 +241,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     // frame they draw to their end. The card is given to both at once: one
     // that held its room while it waited for the other's would starve.
     measure_env_set()
+    bench_settings_isolate()
     layers_isolate(root)
     editors:[2]Headless_Editor
     defer {for &e in editors {headless_close(&e)}}
@@ -297,6 +298,13 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     fmt.printfln("Table: %s",markdown_path)
     fmt.printfln("Captures: %s",json_path)
     return 0
+}
+
+// Keeps the settings file of this machine out of the editors this process
+// opens from now on, as mirai render check does, so that what it measures is
+// what the project asks for; one who sets SETTINGS_NO_MACHINE_ENV to 0 keeps it.
+bench_settings_isolate :: proc() {
+    if _,found:=os.lookup_env(project.SETTINGS_NO_MACHINE_ENV,context.temp_allocator);!found {_=os.set_env(project.SETTINGS_NO_MACHINE_ENV,"1")}
 }
 
 // <checkout>/.mirai/bench/<name>-<hash of its path>: the copy of the project

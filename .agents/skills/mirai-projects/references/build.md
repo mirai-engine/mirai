@@ -33,10 +33,11 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
   `vendor/sdl3` (Windows).
 - **Compiler memory cap (`compiler_memory`):** Half of RAM by default; `MIRAI_COMPILER_MEMORY`
   sets GiB (`0` = uncapped; unsupported on macOS, reported by `mirai doctor`). LLVM OOM fails with
-  `Out_Of_Memory` (hints odin-lang/Odin#7937 and `no_store_of_an_aggregate_of_more_than_64_bytes`);
-  hard OOM (`0xC0000005` on Windows) reports exit code and cap hint.
+  `Out_Of_Memory`; hard OOM (`0xC0000005` on Windows) reports exit code and cap hint.
 - **Tools:** Compiler from `Desc.compiler`, `MIRAI_ODIN`, `deps_folder(root)`, or `PATH`. Slang and
   SPIR-V tools come from `deps_folder(root)` (`mirai setup slang`).
+- **`mirai build editor --no-import`:** Compiles the engine and project libraries as needed.
+  Skips package refresh, asset checks, project shaders and the editor API check.
 
 ## Dependencies and worktrees
 
@@ -59,6 +60,9 @@ OS-released locks live in `<main>/.mirai/cache/locks/` (`<lock>.owner` shown by 
   check currency unlocked (`engine_current`, `shaders_current`, `target_state`) and print
   "unchanged" without waiting (`build game` always locks). `workspace.builds_since` detects builds
   during measurements; editor builds neither lock nor annotate.
+- **Import turn (`import.lock`):** The import program takes it across checkouts and prints the
+  holder's PID, project and elapsed time when it waits. The CLI editor build yields its machine
+  compilation turn before refresh and keeps its project lock until it finishes.
 - **Measurement turn (`measure.lock`):** Exclusive across checkouts (`mirai measure`, benchmark
   `mirai test` with `BENCH` define, `bench compare`/`flight`, `render check` without `--quality`,
   `profile.capture` with `advance`). Non-GPU builds/tests run at `subprocess.Priority.Low` without
@@ -180,14 +184,16 @@ and SDL3.
 Imported assets live in a content-addressed store (`store.default_root` or `--store <dir>`, passed
 to `Desc.store_root`, `mirai-import`, cook, editor, and player).
 
-- Every project build refreshes `packages.mirai` (`job_imports`/`build.imports_refresh`) using
+- Project builds with pins refresh `packages.mirai` (`job_imports`/`build.imports_refresh`) using
   `mirai-import`: checks local store -> `--from` / installed engine `builds/` -> local source
   ingest (`Import_Failed` if unavailable). Dev accepts Fast imports; `mirai build game --release`
-  requires Final.
+  requires Final. The editor build publishes its editor and plugin libraries first, and uses that
+  project's library even when refreshing packages pinned by its plugins.
 - Asset path literals of `project:` code (`Generated.asset_refs`, extensions of `asset.KINDS` and
   the active plugins' `asset_kinds`) are checked only after that refresh (`job_target_done`), and
   by a check of the project after `odin check`: `Asset_Paths` with `file(line:col)`. Generation,
-  `refresh_skip` builds (`mirai import`, `join`), tests and `mirai content` never read assets, so
+  `refresh_skip` builds (`--no-import`, `mirai import`, `join`), tests and `mirai content`
+  skip the asset path check, so
   what makes an asset the code names builds first. `library_current` re-checks
   (`build.asset_paths_check`) so a current library does not hide a missing asset.
 - Store-only machines build and ship without raw sources. Cooking writes resolved assets + `.index`

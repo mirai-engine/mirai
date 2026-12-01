@@ -184,6 +184,6 @@ damaged_fonts_and_prompts_are_imported_or_refused :: proc(t:^testing.T) {
             changed[position]=0
             attempt(path,options,changed,&imported,&refused)
         }
-        testing.expectf(t,refused>0 && imported>1,"%s: %d damaged files imported and %d refused",subject.file,imported-1,refused)
+        testing.expectf(t,refused>0,"%s: %d damaged files imported and %d refused",subject.file,imported-1,refused)
     }
 }

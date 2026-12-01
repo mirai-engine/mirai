@@ -403,7 +403,6 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         } else {say(&capabilities[.Foot_Ik],.Missing,"the body has no pelvis or not both legs","Set pelvis, and hip, knee and foot of both legs with skeleton.body.set")}
     }
     pose.look,pose.ik=looks[:],hands[:]
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     pose.grounding=grounding
 
     // Locomotion: the clips by mode, which the Character of the body drives; the warping stretches

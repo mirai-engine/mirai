@@ -5,14 +5,16 @@ import "core:fmt"
 import "core:os"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
+import "core:thread"
 import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:store"
 
-KAI_USAGE :: "kai init|status|snapshot|log [-n N]|diff [change]|undo|conflicts | kai prune | kai commit [-m text] [path...] | kai new <change...> [-m text] | kai describe [change] -m text | kai split [-r change] [-m text] <path...> | kai restore <change> | kai bookmarks [move <name> <change>] | kai publish [bookmark] [-m text] [--project P] [--store S]"
-KAI_TEAM_USAGE :: "kai profile <name> <device> | kai org list | kai org new <name> | kai org show <org> | kai org add public|org [--org O] | kai org role <org> <member> reader|writer|admin|node | kai org remove <org> <member> | kai invite <org> [--role R] [--mine] [--at host:port] | kai join <invite> | kai pull <org> <repository> <folder> | kai agent [--port N] [--public host:port] | kai web-login <server host:port> <name> | kai serve [options] [--store S]"
+KAI_USAGE :: "kai init|status|snapshot|log [-n N]|diff [change]|undo|conflicts | kai prune | kai commit [-m text] [path...] | kai new <change...> [-m text] | kai describe [change] -m text | kai split [-r change] [-m text] <path...> | kai restore <change> | kai bookmarks [move <name> <change>] | kai publish [bookmark] [-m text] | kai update | kai sandbox start|reset|stop | kai workspace add|remove <folder> [--project P] [--store S]"
+KAI_TEAM_USAGE :: "kai profile <name> <device> | kai org list | kai org new <name> | kai org show <org> | kai org add public|org [--org O] | kai org role <org> <member> reader|writer|admin|node | kai org remove <org> <member> | kai invite <org> [--role R] [--mine] [--at host:port] | kai join <invite> | kai pull <org> <repository> <folder> | kai agent [--port N] [--public host:port] | kai peers | kai web-login <server host:port> <name> | kai serve [options] [--store S]"
 
 // What the verbs of mirai kai take, besides --store and their positionals.
 @(private="file")
@@ -30,7 +32,8 @@ KAI_OPTIONS :: [?][2]string{
     {"undo","--project"},{"conflicts","--project"},{"commit","--project -m"},{"new","--project -m"},{"describe","--project -m"},
     {"split","--project -r -m"},{"restore","--project"},{"bookmarks","--project"},{"publish","--project -m"},
     {"prune",""},{"profile",""},{"org","--project --org"},{"invite","--role --mine --at"},{"join",""},
-    {"pull",""},{"agent","--port --public"},{"web-login",""},
+    {"pull",""},{"agent","--port --public"},{"web-login",""},{"peers",""},
+    {"update","--project"},{"sandbox","--project"},{"workspace","--project"},
 }
 
 @(private="file")
@@ -95,7 +98,9 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
     sub:=n>0?a.positionals[0]:""
     fits:bool
     switch verb {
-    case "status","snapshot","log","undo","conflicts","prune","agent": fits=n==0
+    case "status","snapshot","log","undo","conflicts","prune","agent","peers","update": fits=n==0
+    case "sandbox": fits=n==1 && (sub=="start" || sub=="reset" || sub=="stop")
+    case "workspace": fits=n==2 && (sub=="add" || sub=="remove")
     case "init","diff","describe","publish": fits=n<=1
     case "restore","join","invite": fits=n==1
     case "new": fits=n>=1
@@ -153,7 +158,8 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
     defer vcs.team_close(&t)
     switch verb {
     case "prune": return kai_prune(&s)
-    case "profile","org","invite","join","pull","agent","web-login": return kai_team(verb,&t,&a)
+    case "profile","org","invite","join","pull","agent","web-login","peers": return kai_team(verb,&t,&a)
+    case "sandbox","workspace": return kai_sandbox(verb,&s,&a)
     }
     root:=project.path_absolute(a.folder,context.temp_allocator)
     if !project_folder(root) && !ka.project_exists(root) {
@@ -286,13 +292,143 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         }
     case "publish":
         name:=len(positionals)==1?positionals[0]:ka.BOOKMARK_DEFAULT
-        revision,ddc,published,e:=ka.publish(p,&t,name,a.message,nil)
+        l,le:=ka.project_of(p,&t)
+        if le!=.None {return kai_why(verb,&t)}
+        agent:vcs.Agent
+        if vcs.agent_start(&agent,&t,{port=-1})!=.None {return kai_why(verb,&t)}
+        defer vcs.agent_stop(&agent)
+        progress:=progress_start(&agent,.Upload)
+        revision,ddc,published,e:=ka.publish(p,&t,name,a.message,nil,&agent)
+        progress_stop(progress)
         if e!=.None {return kai_why(verb,&t)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         fmt.println(ka.publish_text(ka.change_text(c.id),name,published))
         if missing:=ka.ddc_missing_text(ddc);missing!="" {fmt.eprintfln("mirai kai publish: warning: %s",missing)}
+        ka.publish_settle(&t,&agent,l.org,published)
+    case "update":
+        // An agent of this call pulls main while it is not all here.
+        agent:vcs.Agent
+        if vcs.agent_start(&agent,&t,{port=-1})!=.None {return kai_why(verb,&t)}
+        defer vcs.agent_stop(&agent)
+        if l,le:=ka.project_of(p,&t);le==.None {vcs.agent_refs_settle(&agent,l.org,l.repo,ka.PEERS_WAIT)}
+        started:=time.tick_now()
+        result:ka.Update_Result
+        for {
+            e:vcs.Error
+            if result,e=ka.update_from_main(p,&t,nil);e==.None {break}
+            list:=make([dynamic]ka.Shared_Bookmark,context.temp_allocator)
+            ka.bookmarks_shared(p,&t,&list)
+            coming:=false
+            for b in list {coming||=b.name==ka.BOOKMARK_DEFAULT && b.by=={} && !b.here}
+            if !coming || time.tick_since(started)>10*time.Minute {return kai_why(verb,&t)}
+            time.sleep(200*time.Millisecond)
+        }
+        c,_:=vcs.change_get(w.repo.s,result.revision,context.temp_allocator)
+        switch {
+        case result.up_to_date: fmt.printfln("The working copy holds %s already.",ka.BOOKMARK_DEFAULT)
+        case result.conflicts>0: fmt.printfln("Working copy %s takes %s; %d files are in conflict: mirai kai conflicts lists them, and the next edit of each resolves it.",ka.change_text(c.id),ka.BOOKMARK_DEFAULT,result.conflicts)
+        case: fmt.printfln("Working copy %s takes %s.",ka.change_text(c.id),ka.BOOKMARK_DEFAULT)
+        }
     }
     return 0
+}
+
+// mirai kai sandbox start|reset|stop and workspace add|remove: a project's
+// working copy taken back in place, and sibling workspaces of its repository.
+@(private="file")
+kai_sandbox :: proc(verb:string,s:^store.Store,a:^Kai_Args) -> int {
+    root:=project.path_absolute(a.folder,context.temp_allocator)
+    sub:=a.positionals[0]
+    command:=fmt.tprintf("kai %s %s",verb,sub)
+    why:string
+    if verb=="workspace" {
+        folder:=project.path_absolute(a.positionals[1],context.temp_allocator)
+        if sub=="remove" {
+            kept,e:=ka.project_workspace_remove(folder,s,&why)
+            if e!=.None {return kai_said(command,e,why)}
+            if kept=={} {
+                fmt.printfln("%s is no workspace any more; it had no edit. Its files stay: delete the folder when done.",folder)
+            } else {
+                c,_:=vcs.change_get(s,kept,context.temp_allocator)
+                fmt.printfln("%s is no workspace any more; its edits stay in change %s. Its files stay: delete the folder when done.",folder,ka.change_text(c.id))
+            }
+            return 0
+        }
+        p:=new(ka.Project,context.temp_allocator)
+        if e:=ka.project_workspace_add(p,folder,s,root,&why);e!=.None {return kai_said(command,e,why)}
+        defer ka.project_close(p)
+        c,_:=vcs.change_get(s,vcs.repo_working(&p.workspace.repo),context.temp_allocator)
+        fmt.printfln("%s is another workspace of %s's repository, on change %s: its files were cloned where the file system clones. mirai kai workspace remove %s takes it out.",folder,root,ka.change_text(c.id),folder)
+        return 0
+    }
+    switch sub {
+    case "start":
+        if e:=ka.sandbox_enter(root,s,&why);e!=.None {return kai_said(command,e,why)}
+        fmt.printfln("%s is in a sandbox: mirai kai sandbox reset takes it back to now, stop does and ends it.",root)
+    case "reset","stop":
+        changed,e:=ka.sandbox_leave(root,s,sub=="reset",&why)
+        if e!=.None {return kai_said(command,e,why)}
+        fmt.printfln("%s is back where its sandbox began: %d files written again%s.",root,len(changed),sub=="reset"?"; the sandbox goes on":"")
+    }
+    return 0
+}
+
+@(private="file")
+kai_said :: proc(command:string,e:vcs.Error,why:string) -> int {
+    fmt.eprintfln("mirai %s: %s",command,why!=""?why:vcs.error_text(e))
+    return 1
+}
+
+// Prints what an agent moves in direction to stderr every PROGRESS_EVERY,
+// while a call it does not see into runs.
+PROGRESS_EVERY :: 2*time.Second
+
+@(private="file")
+Progress :: struct {
+    agent:^vcs.Agent,
+    direction:vcs.Transfer_Direction,
+    done:bool, // atomic
+    thread:^thread.Thread,
+}
+
+@(private="file")
+progress_start :: proc(agent:^vcs.Agent,direction:vcs.Transfer_Direction) -> ^Progress {
+    x,e:=new(Progress)
+    if e!=nil {return nil}
+    x.agent,x.direction=agent,direction
+    x.thread=thread.create_and_start_with_poly_data(x,proc(x:^Progress) {
+        defer vcs.thread_end()
+        printed:i64
+        for waited:=time.Duration(0);!sync.atomic_load(&x.done);waited+=50*time.Millisecond {
+            time.sleep(50*time.Millisecond)
+            if waited<PROGRESS_EVERY {continue}
+            waited=0
+            list:=make([dynamic]vcs.Transfer,context.temp_allocator)
+            vcs.agent_transfers(x.agent,&list,context.temp_allocator)
+            bytes,chunks,rate:=i64(0),0,0.0
+            for t in list {
+                if t.direction!=x.direction || t.kind==.Sync {continue}
+                bytes,chunks,rate=bytes+t.bytes,chunks+t.chunks,rate+t.bytes_per_second
+            }
+            if bytes!=printed {
+                printed=bytes
+                fmt.eprintfln("%s %.1f MB, %d objects, %.1f MB/s",x.direction==.Upload?"uploaded":"pulled",f64(bytes)/f64(1<<20),chunks,rate/f64(1<<20))
+            }
+            free_all(context.temp_allocator)
+        }
+    })
+    return x
+}
+
+@(private="file")
+progress_stop :: proc(x:^Progress) {
+    if x==nil {return}
+    sync.atomic_store(&x.done,true)
+    if x.thread!=nil {
+        thread.join(x.thread)
+        thread.destroy(x.thread)
+    }
+    free(x)
 }
 
 // mirai kai profile, org, invite, join, pull, agent and web-login: the orgs
@@ -362,7 +498,7 @@ kai_team :: proc(verb:string,t:^vcs.Team,a:^Kai_Args) -> int {
         port:=0
         if a.port!="" {port,_=strconv.parse_int(a.port)}
         agent:vcs.Agent
-        if vcs.agent_start(&agent,t,{port=port,beacon=true,public=a.public,portmap=a.public==""})!=.None {return kai_why(verb,t)}
+        if vcs.agent_start(&agent,t,{port=port,beacon=true,public=a.public,portmap=a.public=="",control=true})!=.None {return kai_why(verb,t)}
         defer vcs.agent_stop(&agent)
         fmt.printfln("Kai agent on TCP %d (%s); it runs until this process ends.",vcs.agent_port(&agent),strings.join(vcs.agent_addresses(&agent,context.temp_allocator),", ",context.temp_allocator))
         for {
@@ -372,6 +508,8 @@ kai_team :: proc(verb:string,t:^vcs.Team,a:^Kai_Args) -> int {
             vcs.agent_events(&agent,&events,context.temp_allocator)
             for e in events {fmt.println(e)}
         }
+    case "peers":
+        return kai_peers(t)
     case "web-login":
         password,found:=os.lookup_env("KAI_PASSWORD",context.temp_allocator)
         if !found {
@@ -509,21 +647,57 @@ kai_pull :: proc(t:^vcs.Team,org_text,repo_text,folder:string) -> int {
     if vcs.agent_start(&agent,t,{port=-1})!=.None {return kai_why("pull",t)}
     defer vcs.agent_stop(&agent)
     started:=time.tick_now()
+    // A line to stderr every PROGRESS_EVERY: what came, how many objects and how fast.
+    shown:=time.tick_now()
+    shown_bytes:i64
     for {
         bookmark,e:=ka.clone_checkout(p,t)
         if e==.None {
-            fmt.printfln("\n%s holds %s of %s.",root,bookmark!=""?bookmark:"its files",org_name)
+            fmt.printfln("%s holds %s of %s.",root,bookmark!=""?bookmark:"its files",org_name)
+            if text:=ka.pull_ddc_text(ka.pull_ddc(p,t,&agent));text!="" {fmt.println(text)}
             return 0
         }
         if e!=.Missing || time.tick_since(started)>10*time.Minute {return kai_why("pull",t)}
-        pulls:=make([dynamic]vcs.Pull,context.temp_allocator)
-        vcs.agent_pulls(&agent,&pulls)
-        for x in pulls {
-            if x.repo==repo {fmt.printf("\r%d chunks, %.1f MB%s",x.chunks,f64(x.bytes)/f64(1<<20),x.whole?", writing the files...":"...")}
+        if time.tick_since(shown)>=PROGRESS_EVERY {
+            if x,found:=vcs.agent_pull_of(&agent,org,repo);found {
+                seconds:=time.duration_seconds(time.tick_since(shown))
+                fmt.eprintfln("pulled %.1f MB, %d objects, %d left, %.1f MB/s%s",f64(x.bytes)/f64(1<<20),x.chunks,x.left,f64(x.bytes-shown_bytes)/f64(1<<20)/seconds,x.whole?", writing the files":"")
+                shown_bytes=x.bytes
+            } else {
+                fmt.eprintln("waiting for a machine of the org that holds it...")
+            }
+            shown=time.tick_now()
         }
         time.sleep(200*time.Millisecond)
         free_all(context.temp_allocator)
     }
+}
+
+// What the machine's running agent says of its peers, else what an agent of
+// this call reaches within ka.PEERS_WAIT of each org.
+@(private="file")
+kai_peers :: proc(t:^vcs.Team) -> int {
+    list:=make([dynamic]vcs.Peer_Status,context.temp_allocator)
+    if local,running:=vcs.agent_local(t.store.root);running && vcs.agent_local_peers(t.store.root,&list,context.temp_allocator) {
+        fmt.printfln("The machine's agent (process %d, TCP %d) speaks %s:",local.pid,local.port,vcs.NOISE_PROLOGUE)
+    } else {
+        agent:vcs.Agent
+        if vcs.agent_start(&agent,t,{port=-1})!=.None {return kai_why("peers",t)}
+        defer vcs.agent_stop(&agent)
+        for org in vcs.team_org_ids(t) {vcs.agent_org_wait(&agent,org,ka.PEERS_WAIT)}
+        vcs.agent_peer_status(&agent,&list,context.temp_allocator)
+        fmt.printfln("No agent runs on this machine (the editor, mirai kai agent); one of this call reached, over %s:",vcs.NOISE_PROLOGUE)
+    }
+    for x in list {
+        key:=x.key
+        if x.state==.Dialing {
+            fmt.printfln("  %s dialing, orgs %s",ka.hex(key[:4]),x.orgs!=""?x.orgs:"(none)")
+            continue
+        }
+        fmt.printfln("  %s %s (%s) at %s, connected (%s), orgs %s",ka.hex(key[:4]),x.name,x.device,x.address,x.dialed?"dialed":"accepted",x.orgs!=""?x.orgs:"(none)")
+    }
+    if len(list)==0 {fmt.println("  no peer: mirai kai org show lists the members, and an invite brings in a machine")}
+    return 0
 }
 
 // The org text names: a prefix of its id or its name.

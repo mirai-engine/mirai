@@ -353,7 +353,6 @@ conn_answer :: proc(s:^Server,conn:^Conn,index:int) {
     } else {
         body:=string(conn.buffer[conn.head:][:conn.length])
         retry:=conn.state==.Waiting
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         if retry {s.running=conn.running} else {s.running=Running{conn=index}}
         s.wait={retry=retry,started=retry?conn.waited:time.tick_now()}
         has_body=process(s,body,conn.route,base.text_get(conn.client_tag[:]),base.text_get(conn.plugins[:]),base.text_get(conn.client_name[:]),base.text_get(conn.measure[:]))

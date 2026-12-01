@@ -223,16 +223,16 @@ tree_layout_finite :: proc "contextless" (l:Layout,f:Float) -> bool {
 @(private)
 tree_enums_named :: proc(value:rawptr,type:^runtime.Type_Info) -> bool {
     #partial switch variant in runtime.type_info_base(type).variant {
-    case runtime.Type_Info_Enum:
+    case ^runtime.Type_Info_Enum:
         _,named:=reflect.enum_name_from_value_any(any{value,type.id})
         return named
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<variant.field_count {
             if !tree_enums_named(rawptr(uintptr(value)+variant.offsets[i]),variant.types[i]) {return false}
         }
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         #partial switch _ in runtime.type_info_base(variant.elem).variant {
-        case runtime.Type_Info_Enum,runtime.Type_Info_Struct,runtime.Type_Info_Array:
+        case ^runtime.Type_Info_Enum,^runtime.Type_Info_Struct,^runtime.Type_Info_Array:
             for i in 0..<variant.count {
                 if !tree_enums_named(rawptr(uintptr(value)+uintptr(i*variant.elem_size)),variant.elem) {return false}
             }

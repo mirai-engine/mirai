@@ -64,12 +64,14 @@ Source_Collider :: struct {
 // the space of the mesh it collides for, and the nodes that are collision only
 // and the meshes only they show leave the model.
 colliders_resolve :: proc(r:^Reader) -> bool {
+    if r.options.keep_named_collision_meshes && len(r.colliders)==0 {return true}
     drawn:=make([]bool,len(r.nodes),context.temp_allocator)
     for node,i in r.nodes {drawn[i]=node.mesh>=0 && len(r.meshes[node.mesh].skin)==0}
     for &collider in r.colliders {
         if collider.only && collider.placed>=0 && collider.placed<len(drawn) {drawn[collider.placed]=false}
     }
-    for &node,i in r.nodes {
+    named_count:=0 if r.options.keep_named_collision_meshes else len(r.nodes)
+    for &node,i in r.nodes[:named_count] {
         if node.mesh<0 || len(r.meshes[node.mesh].skin)>0 {continue}
         name:=node.name
         upper:=strings.to_upper(name,context.temp_allocator)

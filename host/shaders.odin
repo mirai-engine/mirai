@@ -96,7 +96,6 @@ app_shaders_read :: proc(app:^App,folder:string,assets:^render.Shader_Assets) ->
         log.warnf("shaders: the engine stages of %s bind or lay out otherwise than this executable does; build the engine again",folder)
         return false
     }
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     loaded,error:=render.shader_assets_load(folder,app.allocator)
     assets^=loaded
     if error!="" {
@@ -196,7 +195,6 @@ app_shaders_load :: proc(app:^App,folder:string) -> u64 {
     sh.requested+=1
     load.ticket,load.folder,load.stamp,load.identity=sh.requested,kept,stamp,shaders_identity(folder)
     load.asked=time.tick_now()
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     load.assets=assets
     load.catalog=catalog
     shaders_load_build(app,load)

@@ -5,6 +5,7 @@ import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:time"
+import "mirai:std/base"
 import "mirai:std/subprocess"
 
 File_Error :: enum u8 {
@@ -62,25 +63,27 @@ file_read_range :: proc(path:string,offset:i64,out:[]u8) -> File_Error {
 file_write_atomic :: proc(path:string,data:[]u8,sync:=false) -> File_Error {
     buffer:[1024]u8
     staging:=len(path)+32<=len(buffer)?fmt.bprintf(buffer[:],"%s.%d.tmp",path,os.get_pid()):fmt.tprintf("%s.%d.tmp",path,os.get_pid())
-    file,open_error:=os.open(staging,{.Write,.Create,.Trunc},os.Permissions_Read_All+{.Write_User})
+    native,native_error:=base.file_path(staging)
+    if native_error!=nil {return .Open}
+    file,open_error:=os.open(native,{.Write,.Create,.Trunc},os.Permissions_Read_All+{.Write_User})
     if open_error!=nil {return .Open}
     written:=0
     for written<len(data) {
         count,write_error:=os.write(file,data[written:])
         if write_error!=nil || count<=0 {
             os.close(file)
-            os.remove(staging)
+            os.remove(native)
             return .Write
         }
         written+=count
     }
     synced:=!sync || os.sync(file)==nil
     if os.close(file)!=nil || !synced {
-        os.remove(staging)
+        os.remove(native)
         return .Write
     }
     if !file_replace(staging,path) {
-        os.remove(staging)
+        os.remove(native)
         return .Rename
     }
     return .None

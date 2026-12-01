@@ -5,7 +5,6 @@ import "core:os"
 import "core:strings"
 import "mirai:cook/shaders"
 import "mirai:kai/hub"
-import "mirai:std/base"
 
 // mirai kai serve: the server KaiHub runs, as the headless mirai-kai does.
 kai_node :: proc(store_root:string,args:[]string) -> int {
@@ -67,7 +66,7 @@ build_static_linux_arm64 :: proc(root,package_path,output:string,debug:bool) -> 
     if os.make_directory_all(bin)!=nil && !os.is_dir(bin) {return 1}
     objects:=join(bin,fmt.aprintf(".%s-linux-arm64-%d",output,os.get_pid()))
     os.make_directory_all(objects)
-    defer base.remove_all(objects)
+    defer os.remove_all(objects)
     command:=make([dynamic]string)
     append(&command,odin_executable(root),"build",join(root,package_path),fmt.aprintf("-collection:mirai=%s",root),"-ignore-unknown-attributes",
         "-target:linux_arm64","-build-mode:obj",debug?"-debug":"-o:speed",fmt.aprintf("-out:%s",join(objects,fmt.tprintf("%s.o",output))))

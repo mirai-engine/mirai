@@ -133,3 +133,35 @@ agent_org_peers :: proc(a:^Agent,org:Org_Id) -> (n:int) {
     }
     return
 }
+
+// Waits, at most timeout, for the members a process that just started asks
+// first (agent_org_wait), then until each connected member of org told of the
+// shared bookmarks of repo it holds and they are here, taken when newer: a
+// publish then checks where they are against what the org holds, not against
+// what this store last heard. Whether they settled.
+agent_refs_settle :: proc(a:^Agent,org:Org_Id,repo:Repo_Id,timeout:time.Duration) -> bool {
+    started:=time.tick_now()
+    agent_org_wait(a,org,timeout)
+    s,se:=team_store(&a.team,org)
+    if se!=.None {return false}
+    k:=Tell_Key{kind=.Repo,org=org}
+    id:=repo
+    copy(k.id[:16],id[:])
+    for {
+        settled:=true
+        peers:=peers_live(a)
+        for p in peers {
+            if _,member:=agent_role(a,org,p.conn.peer);!member {continue}
+            sync.mutex_lock(&p.lock)
+            told,ok:=p.told[k]
+            // A member tells its org first: one that told nothing yet may still tell of the repository.
+            heard:=len(p.told)>0
+            sync.mutex_unlock(&p.lock)
+            if !heard || (ok && !object_present(s,told)) {settled=false}
+        }
+        peers_unpin(a,peers)
+        if settled {return true}
+        if sync.atomic_load(&a.stopping) || time.tick_since(started)>=timeout {return false}
+        time.sleep(20*time.Millisecond)
+    }
+}

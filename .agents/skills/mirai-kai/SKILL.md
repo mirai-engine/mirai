@@ -45,7 +45,7 @@ read a server's repositories, from a browser.
   [drivers](references/model.md#drivers-and-diff).
 - Operations, undo, split, bookmarks, the graph, retention and `mirai kai prune`:
   [operations](references/model.md#operations-and-undo).
-- Working copy, snapshots, checkout and what the editor pushes:
+- Working copy, snapshots, checkout, what the editor pushes, sibling workspaces and sandboxes:
   [workspaces](references/model.md#workspaces); who calls what:
   [surfaces](references/model.md#surfaces).
 - The device key, the profile, the org record, its versions, roles and who may sign:
@@ -55,7 +55,8 @@ read a server's repositories, from a browser.
   [shared bookmarks](references/org.md#shared-bookmarks) and
   [commit and publish](references/org.md#commit-and-publish).
 - Inviting and joining a machine: [invites](references/org.md#invites).
-- The handshake, the frames, the agent, who reads what, the beacon and the router:
+- The handshake, the frames, the agent (and how the machine's other processes find it,
+  `mirai kai peers`), who reads what, the beacon and the router:
   [handshake](references/sync.md#the-handshake), [wire](references/sync.md#the-wire),
   [agent](references/sync.md#the-agent), [access](references/sync.md#who-reads-what) and
   [reach](references/sync.md#how-machines-reach-each-other); how fast a pull goes:
@@ -82,12 +83,15 @@ read a server's repositories, from a browser.
    a project with `.mirai/kai` as its workspace and never makes one by itself.
 2. Work in the files. `mirai kai status` snapshots and lists what changed; `commit`, `describe`,
    `split`, `undo` and `conflicts` act on the working change `@`, and `new <change>` starts a
-   working copy on another change.
+   working copy on another change. An agent experiments in `mirai kai sandbox start`, which
+   `reset` or `stop` takes back in place, or in a sibling folder of its own (`mirai kai workspace
+   add <folder>`).
 3. To share it: `mirai kai profile <name> <device>` names the person and the machine, `mirai kai
    org new <name>` makes an org with this machine its admin, and `mirai kai org add public|org
    --project P` puts the project in it. Then a commit (`mirai kai commit`, `kai.commit`, the tab's
    Commit) reaches the org's machines without moving main, and `mirai kai publish` uploads to the
-   org's server and moves main for the whole org. The editor's Publish to main (`kai.publish`
+   org's server and moves main for the whole org; a publish behind main is refused until `mirai
+   kai update` takes it. The editor's Publish to main (`kai.publish`
    with `org` and `visibility`) puts the project in an org and publishes in one call.
 
 ### Bring in another machine
@@ -173,9 +177,11 @@ read a server's repositories, from a browser.
   `a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached`,
   `op_heads_of_two_workspaces_merge`, `a_switch_cut_midway_recovers_on_status`,
   `a_change_splits_by_paths_and_undoes_in_one_operation`, `kai_imports_stay_engine_agnostic`,
-  `a_checkout_writes_nothing_outside_its_root_or_into_kai` and
-  `an_unreadable_device_secret_is_kept` in `kai`; `histogram_diff_and_merge3_cases` and
-  `diff_and_merge3_survive_hostile_inputs` in `std/diff`;
+  `a_checkout_writes_nothing_outside_its_root_or_into_kai`,
+  `a_workspace_added_beside_another_is_forgotten_and_pruned` and
+  `an_unreadable_device_secret_is_kept` in `kai`; `a_sandbox_takes_the_project_back_where_it_began`
+  and `a_sibling_workspace_is_added_and_removed` in `cook/kai`; `histogram_diff_and_merge3_cases`
+  and `diff_and_merge3_survive_hostile_inputs` in `std/diff`;
   `a_scene_merges_by_field_through_the_driver` and `a_merge_that_breaks_its_kind_conflicts_as_ours`
   in `cook/kai`.
 - Org and sync: `noise_pq_handshake_proves_both_keys_and_refuses_tampering`,
@@ -184,12 +190,15 @@ read a server's repositories, from a browser.
   `offline_invite_records_enforce_signatures`,
   `a_closure_is_whole_only_when_every_chunk_is_here`,
   `two_machines_pair_by_invite_and_sync_over_tcp`,
-  `a_joined_peer_reconnects_after_the_inviter_restarts` and
+  `a_joined_peer_reconnects_after_the_inviter_restarts`,
+  `the_machines_agent_answers_its_other_processes` and
   `a_pull_over_loopback_runs_at_tcp_speed`
   (prints seconds and MB/s; `KAI_BENCH_MB` sets the megabytes, 16 by default) in `kai`;
   `a_project_publishes_to_main_and_a_paired_machine_pulls_it` (a commit seen and taken with main
   unmoved) and `a_publish_shares_the_builds_of_the_pinned_packages` (a publish returns once the
-  node holds main whole, and with the node stopped fails and leaves main) in `cook/kai`;
+  node holds main whole, and with the node stopped fails and leaves main),
+  `a_publish_that_would_drop_main_is_refused` and `a_project_in_no_org_says_how_to_link_it` in
+  `cook/kai`;
   `a_cook_takes_derived_data_a_peer_built` in `cook/import/sources`;
   `port_mapping_pcp_and_natpmp_codecs_reject_mismatched_or_truncated_replies` in `net` for TCP
   mappings.

@@ -7,7 +7,6 @@ import "core:strconv"
 import "core:strings"
 import "mirai:cook/workspace"
 import "mirai:project"
-import "mirai:std/base"
 import "mirai:std/subprocess"
 
 BENCH_PIPELINES_USAGE :: "bench pipelines [project] [--scene S] [--frames N] [--release] [--out file]"
@@ -136,7 +135,7 @@ bench_pipelines :: proc(root:string,args:[]string) -> int {
     if code,_,_:=build_project(root,.Editor,{o.folder},o.mode);code!=0 {return code}
     temporary,temp_error:=os.make_directory_temp("","mirai-bench-pipelines-*",context.temp_allocator)
     if temp_error!=nil {fmt.eprintfln("mirai bench: could not create a cache directory: %v",temp_error);return 1}
-    defer base.remove_all(temporary)
+    defer os.remove_all(temporary)
     cache,cache_error:=filepath.join({temporary,project.PIPELINES_FILE},context.temp_allocator)
     driver,driver_error:=filepath.join({temporary,"driver"},context.temp_allocator)
     if cache_error!=nil || driver_error!=nil || os.make_directory(driver)!=nil {

@@ -129,7 +129,7 @@ an_installed_engine_is_told_by_its_manifest :: proc(t:^testing.T) {
     base.text_set(m.version[:],ENGINE_VERSION)
     base.text_set(m.commit[:],"8ddf7a96ab537fe5d94c9f83c9b5760747080b0c")
     base.text_set(m.platform[:],ENGINE_PLATFORM)
-    base.text_set(m.odin[:],"dev-2026-11")
+    base.text_set(m.odin[:],"dev-2026-12")
     base.text_set(m.slang[:],"2026.20")
     testing.expect_value(t,engine_manifest_write(installed,&m).code,Error_Code.None)
     testing.expect(t,engine_installed(installed) && engine_root_is(installed))
@@ -619,10 +619,10 @@ a_plugin_folder_has_to_match_its_manifest :: proc(t:^testing.T) {
     testing.expect_value(t,error.code,Error_Code.Folder_Mismatch)
     testing.expect_value(t,base.text_get(error.plugin[:]),"moved")
     testing.expect_value(t,base.text_get(error.subject[:]),"renamed")
-    testing.expect(t,base.remove_all(path(plugins,"moved",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.remove_all(path(plugins,"moved",allocator=context.temp_allocator))==nil)
 
     test_plugin(t,plugins,"partial",{},{.Runtime,.Editor})
-    testing.expect(t,base.remove_all(path(plugins,"partial","editor",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.remove_all(path(plugins,"partial","editor",allocator=context.temp_allocator))==nil)
     _,error=open(root)
     testing.expect_value(t,error.code,Error_Code.Part_Missing)
     testing.expect_value(t,base.text_get(error.plugin[:]),"partial")
@@ -633,7 +633,7 @@ a_plugin_folder_has_to_match_its_manifest :: proc(t:^testing.T) {
     _,error=open(root)
     testing.expect_value(t,error.code,Error_Code.Part_Undeclared)
     testing.expect_value(t,base.text_get(error.subject[:]),"shaders")
-    testing.expect(t,base.remove_all(path(plugins,"partial",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.remove_all(path(plugins,"partial",allocator=context.temp_allocator))==nil)
 
     test_write(t,plugins,"broken",PLUGIN_FILE,text="{\n  \"name\": \"broken\",\n  \"version\": 1\n}")
     _,error=open(root)
@@ -732,7 +732,7 @@ plugins_order_without_memory_fails_whole :: proc(t:^testing.T) {
     }
 
     folder,_:=os.make_directory_temp("","mirai-settings",context.temp_allocator)
-    defer base.remove_all(folder)
+    defer os.remove_all(folder)
     root,engine:=path(folder,"project",allocator=context.temp_allocator),path(folder,"engine",allocator=context.temp_allocator)
     testing.expect(t,os.make_directory_all(root)==nil && os.make_directory_all(path(engine,".mirai",allocator=context.temp_allocator))==nil)
     testing.expect(t,os.write_entire_file(settings_file(.Engine,root,engine,context.temp_allocator),`{"version": 3, "Sample": {"count": 2, "inner": {"level": 3}}}`)==nil)

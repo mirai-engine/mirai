@@ -362,7 +362,7 @@ the_command_joins_an_editors_project_without_entering_its_scene :: proc(t:^testi
         arena:mem.Dynamic_Arena
         mem.dynamic_arena_init(&arena,context.allocator,context.allocator)
         defer mem.dynamic_arena_destroy(&arena)
-        report,problem:=share.join(r.desc,base.dynamic_arena_allocator(&arena))
+        report,problem:=share.join(r.desc,mem.dynamic_arena_allocator(&arena))
         r.fetched=report.packages.fetched
         base.text_set(r.error[:],problem)
         sync.atomic_store(&r.done,true)

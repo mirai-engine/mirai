@@ -2,7 +2,6 @@ package main
 
 import "core:os"
 import "core:testing"
-import "mirai:std/base"
 
 // --help prints the usage and does nothing else; an argument that starts with
 // '-' and is no option of the command is misuse, never a name or a path.
@@ -61,6 +60,12 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
         {{"kai","join"},2},
         {{"kai","pull","studio","game"},2},
         {{"kai","bookmarks","move","main"},2},
+        {{"kai","sandbox"},2},
+        {{"kai","sandbox","begin"},2},
+        {{"kai","workspace","add"},2},
+        {{"kai","workspace","drop","x"},2},
+        {{"kai","peers","x"},2},
+        {{"kai","update","x"},2},
     }
     // The tool lets a command's allocations go with its process.
     context.allocator=context.temp_allocator
@@ -70,6 +75,6 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
     }
     for name in ([]string{"--help","-h","--nope","-x","x","y"}) {
         testing.expectf(t,!os.exists(name),"a refused or help command left %s behind",name)
-        base.remove_all(name)
+        os.remove_all(name)
     }
 }

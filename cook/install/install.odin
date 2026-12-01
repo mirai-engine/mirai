@@ -42,7 +42,7 @@ add :: proc(root,engine_root,url,ref:string,allocator:=context.allocator) -> (re
     if read_error.code!=.None {return fail(allocator,"%s",project.error_text(root,read_error,context.temp_allocator))}
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fail(allocator,"%s could not be made",staging)}
-    defer base.remove_all(staging)
+    defer os.remove_all(staging)
     if _,failure:=git("","clone","--quiet",url,staging);failure!="" {return fail(allocator,"%s could not be cloned: %s",url,failure)}
     if ref:=strings.trim_space(ref);ref!="" {
         if _,failure:=git(staging,"checkout","--quiet","--detach",ref);failure!="" {return fail(allocator,"%s has no %s: %s",url,ref,failure)}
@@ -74,7 +74,7 @@ add :: proc(root,engine_root,url,ref:string,allocator:=context.allocator) -> (re
     if error:=os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator));error!=nil && error!=.Exist {return fail(allocator,"The plugins folder of the project could not be made")}
     if error:=os.rename(staging,folder);error!=nil {return fail(allocator,"%s could not be moved to %s: %v",staging,folder,error)}
     if message:=manifest_commit(root,engine_root,&manifest,&before);message!="" {
-        base.remove_all(folder)
+        os.remove_all(folder)
         return fail(allocator,"%s",message)
     }
     ignore_set(root,name,true)
@@ -167,7 +167,7 @@ remove :: proc(root,engine_root,name:string,allocator:=context.allocator) -> (re
     compact(&manifest)
     if error:=project.manifest_write(manifest_path,&manifest);error.code!=.None {return fail(allocator,"%s",project.error_text(root,error,context.temp_allocator))}
     if os.exists(folder) {
-        if error:=base.remove_all(folder);error!=nil {
+        if error:=os.remove_all(folder);error!=nil {
             result.ok=true
             result.message=fmt.aprintf("%s was taken out of the project, but %s could not be deleted: %v",name,folder,error,allocator=allocator)
             return
@@ -249,7 +249,6 @@ sync_needed :: proc(root:string) -> bool {
 // links, a range of the engine that takes this one, and the same of each of
 // its companions. name: the one it must have; empty: any.
 plugin_check :: proc(folder,name:string) -> (plugin:project.Plugin_Manifest,problem:string) {
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     checked,failure:=plugin_check_one(folder,name)
     plugin=checked;problem=failure
     if problem!="" {return}
@@ -267,7 +266,6 @@ plugin_check :: proc(folder,name:string) -> (plugin:project.Plugin_Manifest,prob
 
 @(private)
 plugin_check_one :: proc(folder,name:string) -> (plugin:project.Plugin_Manifest,problem:string) {
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     read,error:=project.plugin_read(project.path(folder,project.PLUGIN_FILE,allocator=context.temp_allocator))
     plugin=read
     if error.code!=.None {
@@ -309,7 +307,7 @@ catalog_refresh :: proc(engine_root:string,allocator:=context.allocator) -> (mes
         if _,failure:=git(folder,"reset","--quiet","--hard","FETCH_HEAD");failure!="" {return fmt.aprintf("%s",failure,allocator=allocator)}
         return
     }
-    base.remove_all(folder)
+    os.remove_all(folder)
     if error:=os.make_directory_all(project.machine_folder(engine_root,context.temp_allocator));error!=nil && error!=.Exist {return fmt.aprintf("%s could not be made",folder,allocator=allocator)}
     if _,failure:=git("","clone","--quiet","--depth","1",project.CATALOG_URL,folder);failure!="" {return fmt.aprintf("The catalog could not be cloned: %s",failure,allocator=allocator)}
     return
@@ -337,11 +335,33 @@ checkout_ensure :: proc(root:string,source:^project.Source) -> string {
     url,commit:=base.text_get(source.url[:]),base.text_get(source.commit[:])
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fmt.tprintf("%s could not be made",staging)}
-    defer base.remove_all(staging)
+    defer os.remove_all(staging)
     if _,failure:=git("","clone","--quiet","--no-checkout",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
     if _,failure:=git(staging,"checkout","--quiet","--detach",commit);failure!="" {return fmt.tprintf("%s has no commit %s: %s",url,commit,failure)}
     if error:=os.make_directory_all(project.path(root,"plugins",allocator=context.temp_allocator));error!=nil && error!=.Exist {return "The plugins folder of the project could not be made"}
     if error:=os.rename(staging,folder);error!=nil {return fmt.tprintf("%s could not be moved to %s: %v",staging,folder,error)}
+    return ""
+}
+
+// The first plugin from git the manifest at root pins whose checkout here
+// holds its pinned commit while no remote-tracking branch of it does: a pin
+// that a machine pulling the project cannot fetch. why says how to push it;
+// "" when every pin is pushed or cannot be told (no checkout, no git).
+pin_unpushed :: proc(root:string) -> (why:string) {
+    m,e:=project.manifest_read(project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator))
+    if e.code!=.None {return ""}
+    for &source in m.sources {
+        name,commit:=base.text_get(source.name[:]),base.text_get(source.commit[:])
+        if name=="" || commit=="" {continue}
+        folder:=project.path(root,"plugins",name,allocator=context.temp_allocator)
+        if !os.exists(project.path(folder,".git",allocator=context.temp_allocator)) {continue}
+        if _,failure:=git(folder,"cat-file","-e",strings.concatenate({commit,"^{commit}"},context.temp_allocator));failure!="" {continue}
+        held,failure:=git(folder,"for-each-ref","--format=%(refname)","--contains",commit,"refs/remotes")
+        if failure!="" || held!="" {continue}
+        branch,_:=git(folder,"rev-parse","--abbrev-ref","HEAD")
+        if branch=="" || branch=="HEAD" {branch="<branch>"}
+        return fmt.tprintf("plugin %s is pinned at commit %s, which no remote branch of plugins/%s holds, so the machines that pull the project cannot fetch it: push it (git -C %s push origin %s:refs/heads/%s), then publish",name,commit[:min(12,len(commit))],name,folder,commit,branch)
+    }
     return ""
 }
 
@@ -357,7 +377,7 @@ checkout_adopt :: proc(root:string,source:^project.Source) -> string {
     url,commit:=base.text_get(source.url[:]),base.text_get(source.commit[:])
     staging,staging_ok:=staging_folder(root)
     if !staging_ok {return fmt.tprintf("%s could not be made",staging)}
-    defer base.remove_all(staging)
+    defer os.remove_all(staging)
     if _,failure:=git("","clone","--quiet","--no-checkout",url,staging);failure!="" {return fmt.tprintf("%s could not be cloned: %s",url,failure)}
     if _,failure:=git(staging,"update-ref","--no-deref","HEAD",strings.concatenate({commit,"^{commit}"},context.temp_allocator));failure!="" {return fmt.tprintf("%s has no commit %s: %s",url,commit,failure)}
     if _,failure:=git(staging,"read-tree","HEAD");failure!="" {return fmt.tprintf("%s could not be read at %s: %s",url,commit[:12],failure)}

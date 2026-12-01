@@ -97,24 +97,24 @@ reflected :: proc(data:rawptr,info:^runtime.Type_Info) -> int {bytes,_:=reflecte
 reflected_bytes :: proc(data:rawptr,info:^runtime.Type_Info) -> (bytes,elements:int) {
     base:=runtime.type_info_base(info)
     #partial switch v in base.variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {
             b,e:=reflected_bytes(rawptr(uintptr(data)+v.offsets[i]),v.types[i])
             bytes+=b;elements+=e
         }
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         if value_flat(v.elem) {return}
         for i in 0..<v.count {
             b,e:=reflected_bytes(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem)
             bytes+=b;elements+=e
         }
-    case runtime.Type_Info_Enumerated_Array:
+    case ^runtime.Type_Info_Enumerated_Array:
         if value_flat(v.elem) {return}
         for i in 0..<v.count {
             b,e:=reflected_bytes(rawptr(uintptr(data)+uintptr(i*v.elem_size)),v.elem)
             bytes+=b;elements+=e
         }
-    case runtime.Type_Info_Dynamic_Array:
+    case ^runtime.Type_Info_Dynamic_Array:
         a:=cast(^runtime.Raw_Dynamic_Array)data
         bytes=a.cap*v.elem_size
         if a.len==0 || value_flat(v.elem) {return}
@@ -122,7 +122,7 @@ reflected_bytes :: proc(data:rawptr,info:^runtime.Type_Info) -> (bytes,elements:
             b,e:=reflected_bytes(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem)
             bytes+=b;elements+=e+1
         }
-    case runtime.Type_Info_Slice:
+    case ^runtime.Type_Info_Slice:
         a:=cast(^runtime.Raw_Slice)data
         bytes=a.len*v.elem_size
         if a.len==0 || value_flat(v.elem) {return}
@@ -130,7 +130,7 @@ reflected_bytes :: proc(data:rawptr,info:^runtime.Type_Info) -> (bytes,elements:
             b,e:=reflected_bytes(rawptr(uintptr(a.data)+uintptr(i*v.elem_size)),v.elem)
             bytes+=b;elements+=e+1
         }
-    case runtime.Type_Info_Map:
+    case ^runtime.Type_Info_Map:
         m:=(cast(^runtime.Raw_Map)data)^
         if m.data==0 {return}
         capacity:=uintptr(runtime.map_cap(m))

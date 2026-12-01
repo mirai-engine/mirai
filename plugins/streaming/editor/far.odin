@@ -61,8 +61,8 @@ far_job_new :: proc(scene:base.Asset_Id,key:u64,path:string) -> ^Far_Job {
     j.sources=make([dynamic]host.Assets_Source,heap)
     j.wanted=make([dynamic]base.Asset_Id,heap)
     mem.dynamic_arena_init(&j.arena,heap,heap)
-    far.far_init(&j.build,scene,base.dynamic_arena_allocator(&j.arena))
-    j.path=fmt.aprint(path,allocator=base.dynamic_arena_allocator(&j.arena))
+    far.far_init(&j.build,scene,mem.dynamic_arena_allocator(&j.arena))
+    j.path=fmt.aprint(path,allocator=mem.dynamic_arena_allocator(&j.arena))
     append(&j.wanted,scene)
     j.build.asked[scene]=true
     return j

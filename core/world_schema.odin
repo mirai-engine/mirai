@@ -183,13 +183,13 @@ memory_collect :: proc(own:^[dynamic]Memory_Op,elems:^[dynamic]^runtime.Type_Inf
         append(elems,elem if elem!=nil && !value_flat(elem) else nil)
     }
     #partial switch v in runtime.type_info_base(info).variant {
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         for i in 0..<int(v.field_count) {memory_collect(own,elems,v.types[i],offset+v.offsets[i])}
-    case runtime.Type_Info_Array:            add(own,elems,{offset=offset,kind=.Array,count=v.count,elem_size=v.elem_size},v.elem)
-    case runtime.Type_Info_Enumerated_Array: add(own,elems,{offset=offset,kind=.Array,count=v.count,elem_size=v.elem_size},v.elem)
-    case runtime.Type_Info_Dynamic_Array:    add(own,elems,{offset=offset,kind=.Dynamic,elem_size=v.elem_size},v.elem)
-    case runtime.Type_Info_Slice:            add(own,elems,{offset=offset,kind=.Slice,elem_size=v.elem_size},v.elem)
-    case runtime.Type_Info_Map:              add(own,elems,{offset=offset,kind=.Map,map_info=v.map_info},v.value)
+    case ^runtime.Type_Info_Array:            add(own,elems,{offset=offset,kind=.Array,count=v.count,elem_size=v.elem_size},v.elem)
+    case ^runtime.Type_Info_Enumerated_Array: add(own,elems,{offset=offset,kind=.Array,count=v.count,elem_size=v.elem_size},v.elem)
+    case ^runtime.Type_Info_Dynamic_Array:    add(own,elems,{offset=offset,kind=.Dynamic,elem_size=v.elem_size},v.elem)
+    case ^runtime.Type_Info_Slice:            add(own,elems,{offset=offset,kind=.Slice,elem_size=v.elem_size},v.elem)
+    case ^runtime.Type_Info_Map:              add(own,elems,{offset=offset,kind=.Map,map_info=v.map_info},v.value)
     }
 }
 

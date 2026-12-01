@@ -72,17 +72,17 @@ play_events_api_register :: proc(s:^Session,st:^Api_State) {
 @(private)
 play_events_logs :: proc(info:^runtime.Type_Info,allocator:=context.temp_allocator) -> []Play_Events_Log {
     logs:=make([dynamic]Play_Events_Log,allocator)
-    s,is_struct:=runtime.type_info_base(info).variant.(runtime.Type_Info_Struct)
+    s,is_struct:=runtime.type_info_base(info).variant.(^runtime.Type_Info_Struct)
     if !is_struct {return nil}
     for i in 0..<int(s.field_count) {
-        named,is_named:=s.types[i].variant.(runtime.Type_Info_Named)
+        named,is_named:=s.types[i].variant.(^runtime.Type_Info_Named)
         if !is_named || !strings.has_prefix(named.name,"Events(") {continue}
         // Events(T) holds a Log(T) of items and first.
-        events,_:=runtime.type_info_base(s.types[i]).variant.(runtime.Type_Info_Struct)
-        if events.field_count==0 || events.names[0]!="log" {continue}
-        log,_:=runtime.type_info_base(events.types[0]).variant.(runtime.Type_Info_Struct)
-        if log.field_count<2 || log.names[0]!="items" || log.names[1]!="first" || log.types[1].id!=u64 {continue}
-        items,dynamic_array:=runtime.type_info_base(log.types[0]).variant.(runtime.Type_Info_Dynamic_Array)
+        events,is_events:=runtime.type_info_base(s.types[i]).variant.(^runtime.Type_Info_Struct)
+        if !is_events || events.field_count==0 || events.names[0]!="log" {continue}
+        log,is_log:=runtime.type_info_base(events.types[0]).variant.(^runtime.Type_Info_Struct)
+        if !is_log || log.field_count<2 || log.names[0]!="items" || log.names[1]!="first" || log.types[1].id!=u64 {continue}
+        items,dynamic_array:=runtime.type_info_base(log.types[0]).variant.(^runtime.Type_Info_Dynamic_Array)
         if !dynamic_array {continue}
         at:=s.offsets[i]+events.offsets[0]
         append(&logs,Play_Events_Log{name=s.names[i],items=at+log.offsets[0],first=at+log.offsets[1],item=items.elem})

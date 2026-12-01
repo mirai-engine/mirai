@@ -794,7 +794,6 @@ audio_output :: proc(output:Audio_Output,applied:^Mixer_Output,app:^host.App,pro
         if !lost && !back {return}
     }
     first:=!applied.set
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     applied.device=device
     applied.set=true
     // The application opened the default.

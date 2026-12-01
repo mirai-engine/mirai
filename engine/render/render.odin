@@ -293,6 +293,11 @@ ev100_white :: proc "contextless" (luminance:f32) -> f32 {
     return math.log2(max(luminance,1e-6)*gpu.MIDDLE_GRAY*100/gpu.LIGHT_METER_K)
 }
 
+// The manual EV100 that gives this scene-linear value to one nit.
+ev100_for_gain :: proc "contextless" (gain:f32) -> f32 {
+    return math.log2(gpu.exposure_of_ev100(0)/max(gain,1e-6))
+}
+
 // The linear light an SDR display shows for the card a meter takes as average.
 DISPLAY_GRAY :: gpu.DISPLAY_GRAY
 

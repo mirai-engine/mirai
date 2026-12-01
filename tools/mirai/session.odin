@@ -8,14 +8,17 @@ import "core:strconv"
 import "core:strings"
 import "core:time"
 import "mirai:cook/build"
+import ka "mirai:cook/kai"
 import "mirai:editor/api"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
 import "mirai:std/base"
+import "mirai:store"
 
-SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy] [--size WxH] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
+SESSION_USAGE :: "session start|restart|stop|status|sync [project] [paths of sync] [--release] [--no-build] [--copy|--sandbox] [--size WxH] [--force] [--orphans] [--timeout S] [--store folder] [editor arguments]"
+SESSION_SANDBOX_FILE :: "session.sandbox"
 
 SESSION_FILE :: api.SESSION_FILE
 Session_Record :: api.Session_Record
@@ -74,9 +77,10 @@ cmd_session :: proc(root:string,args:[]string) -> int {
 // What start and restart take; what is not theirs goes to the editor.
 Session_Options :: struct {
     mode:Build_Mode,
-    no_build,force,orphans,copy:bool,
+    no_build,force,orphans,copy,sandbox:bool,
     timeout:int, // seconds for the API to answer
     size:[2]int, // pixels its view renders; 0: the window the editor opens with
+    store_root:string,
     editor_args:[]string,
 }
 
@@ -92,6 +96,7 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
         case "--force":    options.force=true
         case "--orphans":  options.orphans=true
         case "--copy":     options.copy=true
+        case "--sandbox":  options.sandbox=true
         case "--size":
             valid:bool
             if i+1<len(args) {options.size,valid=render_size_parse(args[i+1])}
@@ -106,10 +111,15 @@ session_options :: proc(arguments:[]string) -> (options:Session_Options,problem:
         // The build and the editor take it, absolute: the editor runs in the engine.
         case "--store":
             if i+1>=len(args) || args[i+1]=="" || !positional(args[i+1]) {return {},"--store needs the folder of a store"}
-            append(&editor_args,"--store",project.path_absolute(args[i+1],context.temp_allocator))
+            abs:=project.path_absolute(args[i+1],context.temp_allocator)
+            options.store_root=abs
+            append(&editor_args,"--store",abs)
             i+=1
         case: append(&editor_args,args[i])
         }
+    }
+    if options.copy && options.sandbox {
+        return {},"--copy and --sandbox are alternatives: give one or the other"
     }
     if options.size!={} && (slice.contains(editor_args[:],"--width") || slice.contains(editor_args[:],"--height")) {
         return {},"--size is what the view renders, and --width and --height the window it is in: give one or the other"
@@ -145,7 +155,7 @@ process_end :: proc(pid:int,wait:time.Duration) {
     start:=time.tick_now()
     for subprocess.process_alive(pid) {
         if time.tick_since(start)>=wait {
-            process_kill_pid(pid)
+            subprocess.process_kill(pid)
             return
         }
         time.sleep(250*time.Millisecond)
@@ -251,12 +261,23 @@ session_start :: proc(root,folder:string,args:[]string) -> int {
         if copy_problem!="" {fmt.eprintfln("mirai session: %s",copy_problem);return 1}
         opened,copy_lock=copy,lock
     }
+    if options.sandbox {
+        if problem:=session_sandbox_enter(folder,options.store_root);problem!="" {
+            fmt.eprintfln("mirai session: %s",problem)
+            return 1
+        }
+    }
     file,code:=session_open(root,opened,options.mode,options.no_build,options.timeout,options.editor_args,options.size)
     if code!=0 {
-        if options.copy {session_copy_remove(opened,"session start")}
+        if options.copy {
+            workspace.lock_release(&copy_lock)
+            session_copy_remove(opened,"session start")
+        }
+        if options.sandbox {_=session_sandbox_leave(folder,"session start")}
         return code
     }
     if options.copy {fmt.eprintfln("mirai session: opened a copy of %s; mirai rpc --project %s drives it and mirai session stop %s closes and deletes it",folder,opened,opened)}
+    if options.sandbox {fmt.eprintfln("mirai session: opened %s in a Kai sandbox; mirai session stop %s closes it and restores every file",folder,folder)}
     session_print(opened,file)
     return 0
 }
@@ -264,7 +285,7 @@ session_start :: proc(root,folder:string,args:[]string) -> int {
 @(private="file")
 session_restart :: proc(root,folder:string,args:[]string) -> int {
     options,problem:=session_options(args)
-    if problem=="" && (options.orphans || options.copy) {problem="--orphans belongs to stop, and --copy to start"}
+    if problem=="" && (options.orphans || options.copy || options.sandbox) {problem="--orphans belongs to stop, and --copy and --sandbox to start"}
     if problem!="" {fmt.eprintfln("mirai session restart: %s. Usage: mirai %s",problem,SESSION_USAGE);return 2}
     mode,editor_args:=options.mode,options.editor_args
     // The session opens again with the arguments it was opened with, unless others are given.
@@ -405,7 +426,7 @@ session_launch :: proc(root,folder:string,mode:Build_Mode,timeout:int,editor_arg
         time.sleep(250*time.Millisecond)
     }
     // Left open, it would run out of reach, holding the binaries of the engine.
-    process_kill_pid(process.pid)
+    subprocess.process_kill(process.pid)
     if compiled>=0 {
         fmt.eprintfln("mirai session: the editor compiled no shader for %d s at %d/%d and was closed (pid %d); one alone takes minutes on some drivers: pass --timeout S with more seconds. Most of what it compiled is kept for the next start; its log:",timeout,compiled,compiling,process.pid)
     } else {
@@ -502,7 +523,8 @@ SESSION_COPY_PREFIX :: "session-copy-"
 
 // Whether a path relative to the project, with forward slashes, stays out of
 // a copy: what is not the project's (project.own_path) and the generated folder
-// except its caches, its thumbnails and what the builds of the project left
+// except its caches, its thumbnails, its shader generation (which a copy opened
+// without a build loads) and what the builds of the project left
 // (build.build_state_kept), so that neither the port file, the record,
 // the locks nor the libraries of the editor that holds the project go with it.
 session_copy_skips :: proc(relative:string) -> bool {
@@ -511,7 +533,7 @@ session_copy_skips :: proc(relative:string) -> bool {
     if rest=="" {return false}
     if build.build_state_kept(rest) {return false}
     kept,_,_:=strings.partition(rest,"/")
-    if kept!=project.CACHE_FOLDER && kept!=project.THUMBNAIL_FOLDER {return true}
+    if kept!=project.CACHE_FOLDER && kept!=project.THUMBNAIL_FOLDER && kept!=project.SHADERS_BUILT {return true}
     return strings.has_suffix(relative,".lock")
 }
 
@@ -524,8 +546,9 @@ SESSION_COPY_LOCK :: "copy.lock"
 // session_copy_skips leaves out, with what the builds of the project left
 // naming the copy, and its SESSION_COPY_LOCK, which the caller
 // releases once the editor of the copy answers; problem says why it could not
-// and what to do.
-session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:string) {
+// and what to do. read_only_assets shares the assets folder (session_mirror)
+// for a command that never writes in it.
+session_copy :: proc(folder:string,read_only_assets:=false) -> (copy:string,lock:workspace.Lock,problem:string) {
     temporary:=project.path(folder,".mirai","tmp",allocator=context.temp_allocator)
     if error:=os.make_directory_all(temporary);error!=nil && error!=.Exist {
         return "",{},fmt.tprintf("could not create %s (%v); check that the project folder is writable",temporary,error)
@@ -542,12 +565,12 @@ session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:
     if copies_locked {workspace.lock_release(&copies)}
     if error!=nil {return "",{},fmt.tprintf("could not create a copy in %s (%v); check that it is writable",temporary,error)}
     if problem!="" {
-        _=base.remove_all(copy)
+        _=os.remove_all(copy)
         return "",{},problem
     }
-    if problem=session_mirror(folder,copy);problem!="" {
+    if problem=session_mirror(folder,copy,read_only_assets);problem!="" {
         workspace.lock_release(&lock)
-        _=base.remove_all(copy)
+        _=os.remove_all(copy)
         return "",{},fmt.tprintf("%s; free the disk or close what holds the file, and start again",problem)
     }
     return copy,lock,""
@@ -558,12 +581,26 @@ session_copy :: proc(folder:string) -> (copy:string,lock:workspace.Lock,problem:
 // builds of the project left naming the copy. Into one that has it, only the
 // files of the project outside its generated folder that differ in size or
 // time, and it deletes those the project no longer has, so what the copy built
-// against its own engine stays. folder is only read; problem says what failed.
-session_mirror :: proc(folder,copy:string) -> (problem:string) {
+// against its own engine stays. A file is a clone of the project's where the
+// volume shares blocks (session_file_clone), else a copy. With
+// read_only_assets the assets folder of the copy is a link to the project's
+// (base.folder_link), which session_copy_remove deletes alone, and
+// otherwise a folder of its own, whichever of both it was before. folder is
+// only read; problem says what failed.
+session_mirror :: proc(folder,copy:string,read_only_assets:=false) -> (problem:string) {
     fresh:=!os.is_file(project.path(copy,project.PROJECT_FILE,allocator=context.temp_allocator))
     if error:=os.make_directory_all(copy);error!=nil && error!=.Exist {return fmt.tprintf("could not create %s (%v)",copy,error)}
+    assets:=project.FOLDER_NAMES[.Assets]
+    shared:=project.path(copy,assets,allocator=context.temp_allocator)
+    if there,error:=os.lstat(shared,context.temp_allocator);error==nil && (read_only_assets || there.type==.Symlink) {
+        // os.remove_all deletes a link without what it points to.
+        if error=os.remove_all(shared);error!=nil {return fmt.tprintf("could not delete %s (%v)",shared,error)}
+    }
+    if source:=project.path_absolute(project.path(folder,assets,allocator=context.temp_allocator));read_only_assets && os.is_dir(source) {
+        if error:=base.folder_link(source,shared);error!=nil {return fmt.tprintf("could not link %s to %s (%v)",shared,source,error)}
+    }
     // Each relative path of from it takes, with its info; problem says what failed.
-    walk :: proc(from:string,fresh:bool,each:proc(relative:string,info:os.File_Info,data:rawptr) -> string,data:rawptr) -> (problem:string) {
+    walk :: proc(from:string,fresh,read_only_assets:bool,each:proc(relative:string,info:os.File_Info,data:rawptr) -> string,data:rawptr) -> (problem:string) {
         walker:=os.walker_create(from)
         defer os.walker_destroy(&walker)
         for info in os.walker_walk(&walker) {
@@ -572,7 +609,7 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
             if relative_error!=nil {return fmt.tprintf("%s is not inside %s (%v)",info.fullpath,from,relative_error)}
             relative,_=strings.replace_all(relative,"\\","/",context.temp_allocator)
             first,_,_:=strings.partition(relative,"/")
-            if session_copy_skips(relative) || !fresh && first==project.FOLDER_NAMES[.Generated] {
+            if session_copy_skips(relative) || !fresh && first==project.FOLDER_NAMES[.Generated] || read_only_assets && first==project.FOLDER_NAMES[.Assets] {
                 if info.type==.Directory {os.walker_skip_dir(&walker)}
                 continue
             }
@@ -583,7 +620,7 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
     }
     Mirror :: struct {folder,copy:string,fresh:bool}
     m:=Mirror{folder,copy,fresh}
-    problem=walk(folder,fresh,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
+    problem=walk(folder,fresh,read_only_assets,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
         m:=(^Mirror)(data)
         to:=project.path(m.copy,relative,allocator=context.temp_allocator)
         failed:os.Error
@@ -591,7 +628,10 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
         case .Directory: failed=os.make_directory_all(to)
         case .Regular:
             if there,error:=os.stat(to,context.temp_allocator);!m.fresh && error==nil && there.size==info.size && there.modification_time==info.modification_time {return ""}
-            if failed=os.copy_file(to,info.fullpath);failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
+            // A clone is made only where no file is.
+            if !m.fresh {_=os.remove(to)}
+            if !session_file_clone(info.fullpath,to) {failed=os.copy_file(to,info.fullpath)}
+            if failed==nil {failed=os.change_times(to,info.access_time,info.modification_time)}
         }
         if failed!=nil && failed!=.Exist {return fmt.tprintf("could not copy %s to %s (%v)",info.fullpath,to,failed)}
         return ""
@@ -601,7 +641,7 @@ session_mirror :: proc(folder,copy:string) -> (problem:string) {
         if !build.build_state_rebase(folder,copy) {return fmt.tprintf("could not write the paths of %s as those of the copy in %s",folder,copy)}
         return ""
     }
-    return walk(copy,false,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
+    return walk(copy,false,read_only_assets,proc(relative:string,info:os.File_Info,data:rawptr) -> string {
         m:=(^Mirror)(data)
         if info.type!=.Regular || os.exists(project.path(m.folder,relative,allocator=context.temp_allocator)) {return ""}
         if error:=os.remove(info.fullpath);error!=nil {return fmt.tprintf("could not delete %s, which the project no longer has (%v)",info.fullpath,error)}
@@ -651,9 +691,10 @@ session_copied :: proc(folder:string) -> bool {
     return os.is_file(project.path(os.dir(generated),project.PROJECT_FILE,allocator=context.temp_allocator))
 }
 
-// Deletes a copy whose editor ended; false after saying why it could not.
+// Deletes a copy whose editor ended, and of a shared assets folder only its
+// link (os.remove_all); false after saying why it could not.
 session_copy_remove :: proc(copy,command:string) -> bool {
-    if error:=base.remove_all(copy);error!=nil {
+    if error:=os.remove_all(copy);error!=nil {
         fmt.eprintfln("mirai %s: could not delete the copy %s (%v); delete the folder once no process holds its files",command,copy,error)
         return false
     }
@@ -687,12 +728,18 @@ session_stop :: proc(root,folder:string,args:[]string) -> int {
     }
     if orphans {return session_stop_orphans(root,folder)}
     copied:=session_copied(folder)
+    sandboxed:=session_sandboxed(folder)
     file,alive:=session_find(folder)
     if !alive {
         _=os.remove(project.path(folder,".mirai",api.PORT_FILE,allocator=context.temp_allocator))
         if copied {
             if !session_copy_remove(folder,"session stop") {return 1}
             fmt.println("There was no open session; its copy was deleted.")
+            return 0
+        }
+        if sandboxed {
+            if !session_sandbox_leave(folder,"session stop") {return 1}
+            fmt.println("There was no open session; its Kai sandbox was restored.")
             return 0
         }
         fmt.println("There is no open session.")
@@ -708,8 +755,65 @@ session_stop :: proc(root,folder:string,args:[]string) -> int {
         fmt.println("Session closed and its copy deleted.")
         return 0
     }
+    if sandboxed {
+        if !session_sandbox_leave(folder,"session stop") {return 1}
+        fmt.println("Session closed and Kai sandbox restored.")
+        return 0
+    }
     fmt.println("Session closed.")
     return 0
+}
+
+// Enters a Kai sandbox owned by a session on folder, recording the store root
+// in <folder>/.mirai/session.sandbox so session stop restores it.
+session_sandbox_enter :: proc(folder,store_root:string) -> string {
+    sr:=store_root
+    if sr=="" {sr=store.default_root(context.temp_allocator)}
+    s,se:=store.open(sr)
+    if se!=.None {return fmt.tprintf("the store at %s does not open (%v): pass another with --store",sr,se)}
+    defer store.close(&s)
+    why:string
+    if e:=ka.sandbox_enter(folder,&s,&why);e!=.None {
+        if why!="" {return why}
+        return fmt.tprintf("could not start a Kai sandbox on %s (%v); use --copy for a non-Kai project or when an editor holds it",folder,e)
+    }
+    marker:=project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator)
+    if os.make_directory_all(os.dir(marker))!=nil && !os.is_dir(os.dir(marker)) {
+        _,_=ka.sandbox_leave(folder,&s,false)
+        return fmt.tprintf("could not create %s",os.dir(marker))
+    }
+    if os.write_entire_file(marker,transmute([]u8)strings.concatenate({sr,"\n"},context.temp_allocator))!=nil {
+        _,_=ka.sandbox_leave(folder,&s,false)
+        return fmt.tprintf("could not write %s",marker)
+    }
+    return ""
+}
+
+// Whether folder has a Kai sandbox started by mirai session start --sandbox.
+session_sandboxed :: proc(folder:string) -> bool {
+    return os.is_file(project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator))
+}
+
+// Restores the Kai sandbox recorded by session_sandbox_enter and removes its marker.
+session_sandbox_leave :: proc(folder,command:string) -> bool {
+    marker:=project.path(folder,".mirai",SESSION_SANDBOX_FILE,allocator=context.temp_allocator)
+    bytes,read_err:=os.read_entire_file(marker,context.temp_allocator)
+    if read_err!=nil {return true}
+    sr:=strings.trim_space(string(bytes))
+    if sr=="" {sr=store.default_root(context.temp_allocator)}
+    s,se:=store.open(sr)
+    if se!=.None {
+        fmt.eprintfln("mirai %s: the store at %s does not open (%v); run `mirai kai sandbox stop --project %s`",command,sr,se,folder)
+        return false
+    }
+    defer store.close(&s)
+    why:string
+    if _,e:=ka.sandbox_leave(folder,&s,false,&why);e!=.None {
+        fmt.eprintfln("mirai %s: %s",command,why!=""?why:fmt.tprintf("could not restore the Kai sandbox (%v)",e))
+        return false
+    }
+    _=os.remove(marker)
+    return true
 }
 
 @(private="file")
@@ -790,7 +894,7 @@ session_stop_orphans :: proc(root,folder:string) -> int {
             fmt.eprintfln("mirai session: not closing %s",engine_process_text(p,.Orphan))
             continue
         }
-        if !process_kill_pid(p.pid) {
+        if !subprocess.process_kill(p.pid) {
             failed+=1
             fmt.eprintfln("mirai session: could not close the orphan editor pid %d",p.pid)
             continue

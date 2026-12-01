@@ -581,7 +581,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
 
     load:Render_Report
     scratch_sweep_say(folder,"bench")
-    copy,copy_lock,copy_problem:=session_copy(folder)
+    copy,copy_lock,copy_problem:=session_copy(folder,read_only_assets=true)
     if copy_problem!="" {fmt.eprintfln("mirai bench: %s",copy_problem);return 1}
     if code,_,_:=build_project(root,.Editor,{copy},mode);code!=0 {
         workspace.lock_release(&copy_lock)
@@ -593,6 +593,7 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     // compilations and the GPU work of others wait for, and which it holds
     // from the scene the flight opens to the end of the flight.
     measure_env_set()
+    bench_settings_isolate()
     file,code:=session_open(root,copy,mode,true,180,nil,size)
     workspace.lock_release(&copy_lock)
     if code!=0 {

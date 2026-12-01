@@ -270,7 +270,7 @@ kai_agent_start :: proc(s:^Session) -> string {
     t:=s.kai.team
     if t==nil || t.status==.Closed {return "The Kai state of the store is not open"}
     if t.status==.Running {return ""}
-    options:=vcs.Agent_Options{port=0,beacon=true,portmap=true}
+    options:=vcs.Agent_Options{port=0,beacon=true,portmap=true,control=true}
     if s.kai.mesh_loopback {options={port=0,host="127.0.0.1"}}
     t.team.why=""
     if e:=vcs.agent_start(&t.agent,&t.team,options,runtime.heap_allocator());e!=.None {

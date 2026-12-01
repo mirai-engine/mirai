@@ -6,15 +6,16 @@ import "core:slice"
 import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
+import "mirai:std/base"
 
 // mirai import: the import runs in the import program of the engine
 // (cook/import/sources.command), which the build of the engine makes next to
 // the editor and the player: the importers and the prefab they write are
 // engine code, and the tool builds without it. The engine is built first
 // unless it is current, in the mode of build_mode_take,
-// taking its turn only then; what that build says goes to stderr, so stdout holds the report
-// of the import alone. The program loads the editor library of the project
-// of what it imports (its importers and the types of its game): one built
+// taking its turn only then; what that build says goes to stderr. The import
+// program owns the machine's import turn once these builds finish. It loads
+// the project's editor library for its importers and game types: one built
 // from other sources, of the engine or of the project, is built again first,
 // without refreshing packages, checking the assets its code names (which the
 // import may be making) or opening the editor.
@@ -42,16 +43,32 @@ cmd_import :: proc(root:string,args:[]string) -> int {
     return run(here,command[:])
 }
 
-// The projects of what the arguments of an import name (the file and the
-// roots of --refresh and --project, the paths that are there) whose editor
-// library a build in mode would compile: missing, or built from other
-// sources. The stores and the folder under the assets are not imported.
+// The projects the import loads editor libraries from, whose libraries a build
+// in mode would compile.
 import_libraries_stale :: proc(root:string,args:[]string,mode:Build_Mode) -> []string {
-    stale:=make([dynamic]string,context.temp_allocator)
+    explicit:string
+    refresh,files:=make([dynamic]string,context.temp_allocator),make([dynamic]string,context.temp_allocator)
     for i:=0;i<len(args);i+=1 {
-        if args[i]=="--store" || args[i]=="--from" || args[i]=="--folder" {i+=1;continue}
-        if !os.exists(args[i]) {continue}
-        folder:=project_of(os.is_dir(args[i])?args[i]:os.dir(args[i]),context.temp_allocator)
+        switch args[i] {
+        case "--project","--refresh":
+            if i+1>=len(args) {return nil}
+            if args[i]=="--project" {explicit=args[i+1]} else {append(&refresh,args[i+1])}
+            i+=1
+        case "--store","--from","--folder","--skeleton","--rdo-lambda","--alpha-coverage",
+             "--lods","--parts","--front","--rig","--rig-crotch","--rig-neck","--sound":
+            i+=1
+        case:
+            if positional(args[i]) {append(&files,args[i])}
+        }
+    }
+    candidates:=refresh[:]
+    if len(refresh)==0 {candidates=files[:]}
+    if explicit!="" {candidates=[]string{explicit}}
+    stale:=make([dynamic]string,context.temp_allocator)
+    for path in candidates {
+        native,path_error:=base.file_path(path)
+        if path_error!=nil || !os.exists(native) {continue}
+        folder:=project_of(path if os.is_dir(native) else os.dir(path),context.temp_allocator)
         if folder=="" || slice.contains(stale[:],folder) {continue}
         p,error:=project.open(folder,root,context.temp_allocator)
         if error.code!=.None {continue}

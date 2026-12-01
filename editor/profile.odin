@@ -333,7 +333,6 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.interval_total_ms,record.interval_square,record.latency_ms=frame.interval_total_ms,frame.interval_square,frame.latency_ms
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
-        // One store per value until odin-lang/Odin#7937
         record.counted=frame.counted
         record.counts=frame.counts
         record.allocations,record.allocated_bytes=frame.allocations,frame.allocated_bytes

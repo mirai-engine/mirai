@@ -165,7 +165,7 @@ import_prompts :: proc(path:string,options:Import_Options={},allocator:=context.
     scratch:mem.Dynamic_Arena
     mem.dynamic_arena_init(&scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
 
     if unsafe_path(path) {return {},error_make(.Not_Found,"%s does not exist",path,allocator=caller)}
     entries:[]Prompts_Entry

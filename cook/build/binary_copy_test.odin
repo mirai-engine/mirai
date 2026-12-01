@@ -2,6 +2,7 @@ package build
 
 import "core:mem/virtual"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:project"
 import "mirai:std/base"
@@ -39,6 +40,34 @@ binary_copy_replaces_the_file_and_keeps_the_old_mapping :: proc(t:^testing.T) {
     testing.expect_value(t,string(contents),"new binary")
     remaining,remaining_error:=binary_copy_info(published)
     testing.expect(t,remaining_error==nil && remaining.inode==current.inode)
+}
+
+@(test)
+cached_binaries_restore_their_own_symbols_or_clear_stale_symbols :: proc(t:^testing.T) {
+    for extension in ([]string{".dll",".exe"}) {
+        for symbols in ([]bool{false,true}) {
+            folder:=base.test_folder(t,"binary-symbols")
+            if folder=="" {return}
+            a:=context.temp_allocator
+            source:=project.path(folder,strings.concatenate({"source",extension},a),allocator=a)
+            cached:=project.path(folder,strings.concatenate({"cached",extension},a),allocator=a)
+            output:=project.path(folder,strings.concatenate({"output",extension},a),allocator=a)
+            if !testing.expect(t,os.write_entire_file(source,"binary")==nil) {return}
+            if symbols && !testing.expect(t,os.write_entire_file(binary_pdb(source),"symbols")==nil) {return}
+            if !testing.expect(t,os.write_entire_file(binary_pdb(output),"stale")==nil) {return}
+            if !testing.expect(t,cache_binary_copy(cached,source,symbols=true)) {return}
+            testing.expect_value(t,os.is_file(binary_pdb(cached)),symbols)
+            if !testing.expect(t,cached_binary_publish(output,cached,symbols=true)) {return}
+            contents,error:=os.read_entire_file(output,a)
+            testing.expect(t,error==nil && string(contents)=="binary")
+            if symbols {
+                contents,error=os.read_entire_file(binary_pdb(output),a)
+                testing.expect(t,error==nil && string(contents)=="symbols")
+            } else {
+                testing.expect(t,!os.exists(binary_pdb(output)))
+            }
+        }
+    }
 }
 
 binary_copy_info :: proc(path:string) -> (os.File_Info,os.Error) {

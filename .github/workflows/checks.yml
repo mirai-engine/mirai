@@ -14,9 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  ODIN_RELEASE: dev-2026-11
-  ODIN_ARCHIVE: odin-windows-amd64-dev-2026-11.zip
-  ODIN_SHA256: 259effedf2997293c8fa4a5e497496f8ebce9f826652d9dd353a9dd2113c31fd
+  ODIN_RELEASE: dev-2026-12
+  ODIN_ARCHIVE: odin-windows-amd64-dev-2026-12.zip
+  ODIN_SHA256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
   VULKAN_SDK_VERSION: 1.4.363.0
   MIRAI_ALLOW_GPU_SKIP: "1"
 
@@ -54,18 +54,18 @@ jobs:
       - name: Check every package
         run: |
           failed=0
-          for package in $(git ls-files '*.odin' | grep -v -e '^third_party/' -e '^templates/' | xargs -n1 dirname | sort -u); do
+          for package in $(git ls-files '*.odin' | grep -v -e '^third_party/' -e '^templates/' -e '^demo/tools/' | xargs -n1 dirname | sort -u); do
             echo "::group::mirai check $package"
             if ! ./mirai check "$package"; then failed=1; echo "::error::mirai check $package failed"; fi
             echo "::endgroup::"
           done
           exit $failed
 
-      # GPU cases skip on runners without a device.
+      # CPU suites on the GPU-less runner.
       - name: Tests on the headless runner
         run: |
-          ./mirai test \
+          ./mirai test --no-gpu \
             std/base std/jobs std/math std/anim std/ai std/input std/geom std/spatial std/serial std/subprocess \
-            std/diff core net net/tls store exchange kai kai/hub project rhi \
+            std/diff core net store exchange kai kai/hub project rhi \
             cook/image cook/textures cook/import cook/shaders cook/kai cook/share editor tools/mirai \
             plugins/physics/runtime/sim

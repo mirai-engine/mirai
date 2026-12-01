@@ -119,7 +119,8 @@ float fog_volume_share(Fog_Volume v, float3 position) {
 }
 
 // Metres from a point inside a volume to where a ray along a direction of
-// length 1 leaves it; 0 for one without a border.
+// length 1 leaves it, FOG_ENDLESS where it does not; 0 for one without a border.
+static const float FOG_ENDLESS = 1e7;
 float fog_volume_exit(Fog_Volume v, float3 position, float3 direction) {
     Gpu_Volume g = v.volume;
     if (g.kind.x == 0u) return 0.0;
@@ -129,6 +130,7 @@ float fog_volume_exit(Fog_Volume v, float3 position, float3 direction) {
         float b = dot(o, d);
         return max(-b + sqrt(max(b * b - dot(o, o) + g.shape.x * g.shape.x, 0.0)), 0.0);
     }
+    if (g.kind.x == 3u) return d.y > 1e-12 ? max(-o.y / d.y, 0.0) : FOG_ENDLESS;
     float3 t = (sign(d) * g.shape.xyz - o) / max(abs(d), 1e-12) * sign(d);
     float3 far = select(abs(d) > 1e-12, t, float3(1e30));
     return max(min(far.x, min(far.y, far.z)), 0.0);

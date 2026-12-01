@@ -12,6 +12,7 @@ import "mirai:asset"
 import "mirai:cook/cache"
 import importer "mirai:cook/import"
 import "mirai:cook/textures"
+import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/jobs"
@@ -65,7 +66,7 @@ import "mirai:store"
 // Exit codes: 0 done, 1 failed, 2 misuse.
 
 @(private="file")
-IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--discard-changes] [--final] [--store <folder>] [--profile] [--release] | mirai import --refresh <root> [--refresh <root>...] [--final] [--store <folder>] [--from <folder>] [--release]"
+IMPORT_USAGE :: "Usage: mirai import <file> [<file>...] [--uncompressed|--blocks] [--rdo-lambda L] [--srgb|--normal|--normal-green-down|--data] [--alpha-coverage C] [--lods auto|none] [--parts auto|all|none] [--front auto|negative_z|z|x|negative_x] [--rig source|humanoid|fox|horse|bird|dragon|kaiju|shark|snake|spider] [--rig-crotch M] [--rig-neck M] [--skeleton <id>] [--sound smallest|lossless|file] [--project <root>] [--folder <folder>] [--rebuild] [--discard-changes] [--final] [--store <folder>] [--profile] [--release] | mirai import --refresh <root> [--refresh <root>...] [--project <root>] [--final] [--store <folder>] [--from <folder>] [--release]"
 
 // library reads the formats and the importers of whole sources the plugins of
 // a project add and the types of its game (in the import program of the
@@ -92,7 +93,9 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
         switch args[at] {
         case "--refresh":
             refreshed:string
-            if refreshed,ok=value(args,&at);ok {append(&roots,refreshed)}
+            refreshed,ok=value(args,&at)
+            ok=ok && refreshed!=""
+            if ok {append(&roots,refreshed)}
         case "--project": root,ok=value(args,&at)
         case "--folder":
             path:string
@@ -195,8 +198,32 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
         }
         if !ok {fmt.wprintln(errors,IMPORT_USAGE);return 2}
     }
-    // Nothing to import is a misuse, whatever the store says.
-    if len(roots)==0 && len(files)==0 {fmt.wprintln(errors,IMPORT_USAGE);return 2}
+    if len(roots)>0 {
+        if len(files)>0 || folder!=nil || changed!={} || options.changed!=.Refuse {
+            fmt.wprintln(errors,IMPORT_USAGE)
+            return 2
+        }
+    } else if len(files)==0 || from_root!="" {
+        fmt.wprintln(errors,IMPORT_USAGE)
+        return 2
+    }
+    engine:=project.engine_root_find("",context.temp_allocator)
+    turn:workspace.Lock
+    defer workspace.lock_release(&turn)
+    if engine!="" {
+        scope:=root
+        if scope=="" {
+            if len(roots)>0 {
+                scope=strings.join(roots[:],", ",context.temp_allocator)
+            } else {
+                scope,_=importer.source_root(files[0],context.temp_allocator)
+                if scope=="" {scope=project.path_absolute(files[0],context.temp_allocator)}
+            }
+        }
+        ok:bool
+        turn,ok=workspace.import_lock(engine,scope,output)
+        if !ok {fmt.wprintln(errors,"mirai import: could not take the import lock");return 1}
+    }
     js:jobs.Job_System
     if !jobs.system_init(&js,{threads=jobs.THREADS_AUTO,allocator=runtime.heap_allocator()}) {
         fmt.wprintln(errors,"mirai import: the threads to cook on could not be started")
@@ -219,9 +246,9 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
     library_options:=Library_Options{gpu=&gpu,store=options.store,fast_textures=options.fast_textures,rebuild=options.rebuild,changed=options.changed,plugins=library,worker=options.worker}
     if options.store==nil {fmt.wprintln(errors,"mirai import: this machine has no folder of user data for its store: pass one with --store");return 1}
     if len(roots)>0 {
-        if len(files)>0 || root!="" || folder!=nil || changed!={} || options.changed!=.Refuse {fmt.wprintln(errors,IMPORT_USAGE);return 2}
+        if root!="" {library_options.plugins_root=project.path_absolute(root,context.temp_allocator)}
         if from_root=="" {
-            if engine:=project.engine_root_find("",context.temp_allocator);project.engine_installed(engine) {
+            if project.engine_installed(engine) {
                 if bundled:=project.path(engine,project.ENGINE_STORE,allocator=context.temp_allocator);os.is_dir(bundled) {from_root=bundled}
             }
         }
@@ -236,7 +263,6 @@ command :: proc(args:[]string,output,errors:io.Writer,library:Library=nil,peers:
         }
         return refresh_command(roots[:],library_options,peers,output,errors)
     }
-    if from_root!="" {fmt.wprintln(errors,IMPORT_USAGE);return 2}
     // Every file in turn in this one process, which made ready once what each
     // needs: the threads, the store, the textures of the GPU and, of a
     // project, its plugins and its peers. One that fails is said and the

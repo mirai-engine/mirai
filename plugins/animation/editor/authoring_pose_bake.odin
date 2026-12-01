@@ -67,7 +67,6 @@ authoring_pose_bake :: proc(s:^editor.Session,call:^api.Call) {
     if preview==nil {authoring_failure(call,"bake","Out_Of_Memory","memory for bake requests","allocation failed","The bake requests could not be prepared",api.SERVER_ERROR);return}
     copy(preview.entity[:],p.entity[:]);preview.time,preview.ticks,preview.dt=p.start,u32(steps64),1/p.rate
     copy(preview.parameters[:],p.parameters[:]);copy(preview.controls[:],p.controls[:]);copy(preview.goals[:],p.goals[:]);copy(preview.actions[:],p.actions[:])
-    // One store per value until odin-lang/Odin#7937.
     preview.locomotion=p.locomotion;preview.locomote=p.locomote
     preview.look=p.look;preview.gesture=p.gesture;preview.reach=p.reach;preview.motion=p.motion
     clone:=preview_world_clone(s,call,source);if clone==nil {return};defer host.app_world_free(s.app,clone)

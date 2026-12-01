@@ -321,7 +321,7 @@ far_cook :: proc(registry:^asset.Registry,scene:base.Asset_Id,out:^asset.Mesh_Ge
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator)
     defer mem.dynamic_arena_destroy(&arena)
     b:Far_Build
-    far_init(&b,scene,base.dynamic_arena_allocator(&arena))
+    far_init(&b,scene,mem.dynamic_arena_allocator(&arena))
     defer far_destroy(&b)
     far_registry_read(registry,&b)
     return far_make(&b,out,allocator)
@@ -341,7 +341,7 @@ far_flat_blends :: proc(registry:^asset.Registry,scene:base.Asset_Id) -> (count:
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator)
     defer mem.dynamic_arena_destroy(&arena)
     b:Far_Build
-    far_init(&b,scene,base.dynamic_arena_allocator(&arena))
+    far_init(&b,scene,mem.dynamic_arena_allocator(&arena))
     defer far_destroy(&b)
     b.untextured=true
     far_registry_read(registry,&b)
@@ -389,7 +389,7 @@ far_decals_left_out :: proc(registry:^asset.Registry,scene:base.Asset_Id,out:^[d
     mem.dynamic_arena_init(&arena,context.allocator,context.allocator)
     defer mem.dynamic_arena_destroy(&arena)
     b:Far_Build
-    far_init(&b,scene,base.dynamic_arena_allocator(&arena))
+    far_init(&b,scene,mem.dynamic_arena_allocator(&arena))
     defer far_destroy(&b)
     b.untextured=true
     far_registry_read(registry,&b)

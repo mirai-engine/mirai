@@ -4,7 +4,6 @@ import "core:mem"
 import "mirai:asset"
 import "mirai:cook/cache"
 import "mirai:cook/textures"
-import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:store"
 
@@ -114,7 +113,7 @@ finalize_build :: proc(
     mem.dynamic_arena_init(&scratch,context.allocator,context.allocator,
         block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     width:=1 if worker.system==nil else jobs.worker_count(worker.system)
     items,items_error:=make([]Finalize_Item,min(width,len(final.outputs)),context.temp_allocator)
     if items_error!=nil {return {},.Out_Of_Memory}
@@ -169,7 +168,7 @@ texture_finalize :: proc(
     mem.dynamic_arena_init(&scratch,context.allocator,context.allocator,
         block_size=1<<20,out_band_size=1<<20)
     defer mem.dynamic_arena_destroy(&scratch)
-    context.temp_allocator=base.dynamic_arena_allocator(&scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     types:asset.Types
     asset.types_init(&types,context.temp_allocator)
     defer asset.types_destroy(&types)

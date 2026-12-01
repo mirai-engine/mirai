@@ -78,32 +78,32 @@ type_fits :: proc(t:^runtime.Type_Info,kind:Bind_Kind) -> bool {
     if t.id==base.Asset_Id {return kind==.Asset}
     if t.id==base.Entity {return kind==.Entity || kind==.Data || kind==.Key}
     #partial switch v in runtime.type_info_base(t).variant {
-    case runtime.Type_Info_Boolean:
+    case ^runtime.Type_Info_Boolean:
         return kind==.Shown || kind==.Number
-    case runtime.Type_Info_Integer:
+    case ^runtime.Type_Info_Integer:
         return kind==.Shown || kind==.Number || kind==.Key
-    case runtime.Type_Info_Float:
+    case ^runtime.Type_Info_Float:
         return (t.size==4 || t.size==8) && (kind==.Shown || kind==.Number)
-    case runtime.Type_Info_Enum:
+    case ^runtime.Type_Info_Enum:
         return kind==.Shown || kind==.Number || kind==.Name || kind==.Key
-    case runtime.Type_Info_Array:
+    case ^runtime.Type_Info_Array:
         elem:=runtime.type_info_base(v.elem)
-        _,is_uint:=elem.variant.(runtime.Type_Info_Integer)
-        _,is_float:=elem.variant.(runtime.Type_Info_Float)
+        _,is_uint:=elem.variant.(^runtime.Type_Info_Integer)
+        _,is_float:=elem.variant.(^runtime.Type_Info_Float)
         if kind==.Items {
-            _,is_struct:=elem.variant.(runtime.Type_Info_Struct)
+            _,is_struct:=elem.variant.(^runtime.Type_Info_Struct)
             return v.elem.id==base.Entity || is_struct && v.elem.id!=base.Asset_Id
         }
         if kind==.Options {
-            if _,is_enum:=elem.variant.(runtime.Type_Info_Enum);is_enum {return true}
-            text,is_array:=elem.variant.(runtime.Type_Info_Array)
+            if _,is_enum:=elem.variant.(^runtime.Type_Info_Enum);is_enum {return true}
+            text,is_array:=elem.variant.(^runtime.Type_Info_Array)
             if !is_array {return false}
-            letter,is_integer:=runtime.type_info_base(text.elem).variant.(runtime.Type_Info_Integer)
+            letter,is_integer:=runtime.type_info_base(text.elem).variant.(^runtime.Type_Info_Integer)
             return is_integer && !letter.signed && text.elem.size==1
         }
         if (v.count==3 || v.count==4) && kind==.Color {return is_float && v.elem.size==4 || is_uint && v.elem.size==1}
         return is_uint && v.elem.size==1 && (kind==.Shown || kind==.Name || kind==.Key)
-    case runtime.Type_Info_Struct:
+    case ^runtime.Type_Info_Struct:
         return kind==.Data
     }
     return false
@@ -113,17 +113,17 @@ type_fits :: proc(t:^runtime.Type_Info,kind:Bind_Kind) -> bool {
 type_next :: proc(t:^runtime.Type_Info) -> (next:Path_Scope,navigable:bool) {
     if t==nil || t.id==base.Asset_Id {return}
     if t.id==base.Entity {return {kind=.Entity},true}
-    if _,is_struct:=runtime.type_info_base(t).variant.(runtime.Type_Info_Struct);is_struct {return {kind=.Struct,info=t},true}
+    if _,is_struct:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct);is_struct {return {kind=.Struct,info=t},true}
     return
 }
 
 // The fields of a struct, those of its using fields among them.
 struct_fields :: proc(t:^runtime.Type_Info,list:^[dynamic]Path_Entry,kind:Bind_Kind) {
-    v,ok:=runtime.type_info_base(t).variant.(runtime.Type_Info_Struct)
+    v,ok:=runtime.type_info_base(t).variant.(^runtime.Type_Info_Struct)
     if !ok {return}
     for i in 0..<int(v.field_count) {
         if tagged,_:=serial.field_tag(v.tags[i]);tagged.flags&{.Transient,.Hidden}!={} {continue}
-        if v.usings[i] {struct_fields(v.types[i],list,kind);continue}
+        if .Using in v.field_flags[i] {struct_fields(v.types[i],list,kind);continue}
         next,navigable:=type_next(v.types[i])
         append(list,Path_Entry{name=v.names[i],info=v.types[i],next=next,navigable=navigable,fits=type_fits(v.types[i],kind)})
     }
@@ -187,7 +187,7 @@ path_walk :: proc(info:^core.World_Info,scope:Path_Scope,path:string,data:Path_S
             leaf,found=e.info,true
             // A number after an array names its element.
             for rest!="" && leaf.id!=base.Asset_Id {
-                array,is_array:=runtime.type_info_base(leaf).variant.(runtime.Type_Info_Array)
+                array,is_array:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Array)
                 if !is_array {break}
                 segment,after:=rest,""
                 if dot:=strings.index_byte(rest,'.');dot>=0 {segment,after=rest[:dot],rest[dot+1:]}
@@ -233,7 +233,7 @@ node_scope :: proc(info:^core.World_Info,nodes:[]ui.Tree_Node,row:int,data:Path_
             for &t in info.tables {table||=t.place==.World && t.name==items}
             if table {scope={kind=.Struct,info=leaf};continue}
         }
-        array,is_array:=runtime.type_info_base(leaf).variant.(runtime.Type_Info_Array)
+        array,is_array:=runtime.type_info_base(leaf).variant.(^runtime.Type_Info_Array)
         if !is_array {return {},false}
         scope,ok=type_next(array.elem)
         if !ok {return}
@@ -256,7 +256,7 @@ path_why :: proc(info:^core.World_Info,scope:Path_Scope,path:string,kind:Bind_Ki
     }
     if stop.name=="" {return "the game does not have it"}
     if stop.leaf!=nil {
-        if array,is_array:=runtime.type_info_base(stop.leaf).variant.(runtime.Type_Info_Array);is_array {
+        if array,is_array:=runtime.type_info_base(stop.leaf).variant.(^runtime.Type_Info_Array);is_array {
             if _,number:=strconv.parse_uint(stop.name,10);number {return fmt.tprintf("the array has %d elements: %s is past the last, %d",array.count,stop.name,array.count-1)}
         }
         return fmt.tprintf("'%s' is a %v, which has no fields for the path to go on to",stop.name,stop.leaf)

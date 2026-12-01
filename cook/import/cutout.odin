@@ -209,7 +209,6 @@ model_cutouts :: proc(r:^Reader) {
     for made,at in meshes {
         if !made.cut {continue}
         mesh:=&r.meshes[at]
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         mesh.vertices=made.vertices
         mesh.indices=made.indices
         mesh.submeshes=made.submeshes
@@ -411,7 +410,6 @@ cutout_alpha :: proc(c:^Cutout,image:int) -> (alpha:^Cutout_Alpha,ok:bool) {
         if error!=.None {return alpha,false}
     }
     if source.width<=0 || source.height<=0 || len(source.texels)<textures.source_bytes(source) {return alpha,false}
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     alpha.source=source
     alpha.transfer=textures.transfer_make(false)
     alpha.state=.Read

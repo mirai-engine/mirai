@@ -54,15 +54,15 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
         model_destroy(&owned)
         return {},error_make(.Write,"%s: no memory for a model of the import",o.source,allocator=caller)
     }
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
+    a.o=o
     a.model=owned
-    a.o,a.worker=o,w.options.worker
+    a.worker=w.options.worker
     a.after.allocator=w.allocator
     // The source its assets name is that of o.
     a.model.source_size,a.model.source_hash,a.model.version,a.model.stored=o.size,o.hash,o.version,false
     mem.dynamic_arena_init(&a.arena,w.allocator,w.allocator,block_size=1<<20,out_band_size=1<<20)
     mem.dynamic_arena_init(&a.held,js.allocator,js.allocator,block_size=1<<12,out_band_size=1<<12)
-    context.temp_allocator=base.dynamic_arena_allocator(&a.arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&a.arena)
     report_init(&a.written,w.allocator)
     a.written.settings=o.report.settings
     w.report,w.whole,w.given=&a.written,true,len(w.outputs)
@@ -96,7 +96,7 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
         context.allocator=ref.system.allocator
         zone:=jobs.worker_zone_begin(ref,"import.ahead")
         defer base.profile_end(zone)
-        model_build(&a.o.w,&a.plan,ref,base.dynamic_arena_allocator(&a.held))
+        model_build(&a.o.w,&a.plan,ref,mem.dynamic_arena_allocator(&a.held))
     }
     jobs.run(js,a.worker.worker,.Background,run,a,&a.done)
     append(&o.ahead,a)
@@ -127,7 +127,7 @@ ahead_settle :: proc(o:^Outputs,a:^Model_Ahead) {
 ahead_take :: proc(o:^Outputs,a:^Model_Ahead) -> (failed:Error) {
     w:=&o.w
     jobs.wait(a.worker.system,a.worker.worker,&a.done)
-    context.temp_allocator=base.dynamic_arena_allocator(&a.arena)
+    context.temp_allocator=mem.dynamic_arena_allocator(&a.arena)
     if o.failure.code==.None {
         for warning in a.model.warnings {writer_warn(w,"%s",warning)}
         w.report=&a.written

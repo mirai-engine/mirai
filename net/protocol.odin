@@ -285,7 +285,6 @@ input_register :: proc(p:^Protocol,schema:^serial.Schema,type:serial.Type_Index)
     if p.sealed || p.has_input {return false}
     desc,ok:=descriptor_build(p,"input",{{schema=schema,type=type}},INPUT_MAX_BYTES)
     if !ok {return false}
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     p.input=desc
     p.has_input=true
     return true

@@ -137,9 +137,9 @@ cmd_package :: proc(root:string,args:[]string) -> int {
         fmt.eprintfln("mirai package: the builds of the plugins could not be copied into %s: %s",join(out,project.ENGINE_STORE),message)
         return 1
     }
-    _=base.remove_all(join(out,project.ENGINE_STORE,"locks"))
-    _=base.remove_all(join(out,".mirai","tmp"))
-    _=base.remove_all(workspace.cache_folder(out,"locks",context.temp_allocator))
+    _=os.remove_all(join(out,project.ENGINE_STORE,"locks"))
+    _=os.remove_all(join(out,".mirai","tmp"))
+    _=os.remove_all(workspace.cache_folder(out,"locks",context.temp_allocator))
 
     total:i64
     files:=0
@@ -325,7 +325,7 @@ package_plugins :: proc(out,store_root:string) -> bool {
     m:=project.manifest_default("plugins")
     for optimization in ([2]project.Optimization{.Minimal,.Speed}) {
         scratch:=join(out,".mirai","tmp",fmt.tprintf("plugins-%v",optimization))
-        _=base.remove_all(scratch)
+        _=os.remove_all(scratch)
         if base.make_directory_all(scratch)!=nil {fmt.eprintfln("mirai package: could not write to %s",scratch);return false}
         m.build.optimization=optimization
         if error:=project.manifest_write(join(scratch,project.PROJECT_FILE),&m);error.code!=.None {fmt.eprintfln("mirai package: %s",project_error_text(scratch,error));return false}

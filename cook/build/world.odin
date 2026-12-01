@@ -1020,7 +1020,7 @@ names_settle :: proc(g:^Generator) {
         append(&kept,value)
     }
     // Together by type, in the order they are declared.
-    base.stable_sort_by(kept[:],proc(a,b:Named_Value) -> bool {return a.type.key<b.type.key})
+    slice.stable_sort_by(kept[:],proc(a,b:Named_Value) -> bool {return a.type.key<b.type.key})
     g.named_values=kept
 }
 
@@ -3618,7 +3618,7 @@ field_tags_check :: proc(g:^Generator,file:^ast.File,name:string,value:^ast.Expr
         if len(text)<2 {continue}
         if text[0]=='`' {
             text=text[1:len(text)-1]
-        } else if unquoted,_,unquoted_ok:=strconv.unquote_string(text,context.temp_allocator);unquoted_ok {
+        } else if unquoted,_,unquoted_error:=strconv.unquote_string(text,context.temp_allocator);unquoted_error==nil {
             text=unquoted
         }
         _,problem:=serial.field_tag(text)

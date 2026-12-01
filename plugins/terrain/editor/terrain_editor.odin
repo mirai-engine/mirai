@@ -151,7 +151,6 @@ stroke_baseline :: proc(t:^Terrain_Tool) -> bool {
     head:terrain.Source
     if !terrain.source_clone(&head,&stroke.source) {return false}
     terrain.source_destroy(&entry.head)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     entry.head=head
     entry.held,entry.revision,entry.stamp=true,stroke.revision,stroke.stamp
     return true

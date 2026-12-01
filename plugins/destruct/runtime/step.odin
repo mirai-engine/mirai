@@ -216,7 +216,6 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
         core.report(c.problems,e,"destruct.pieces","its Destructible asks for %d pieces, and the simulation holds %d (Physics_Settings.pieces); ask for 1 to %d, or raise pieces",d.pieces,len(cache.infos),len(cache.infos))
         return
     }
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     entry.slots=interior+1
     entry.generated=generated
     entry.shadows=static.shadows
@@ -322,7 +321,6 @@ cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,static:render.Mesh_Ren
     if entry.prepared==nil {
         given,_:=core.get(c.slots,e)
         _,interior,generated:=slots_of(c.assets,d,static,given)
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         entry.slots=interior+1
         entry.generated=generated
         entry.shadows=static.shadows

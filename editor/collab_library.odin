@@ -94,7 +94,7 @@ collab_libraries_read :: proc(st:^Collab_State,force:=false) {
     if l:=st.libraries;l!=nil && !force && now-l.at<COLLAB_LIBRARY_SECONDS {return}
     l:=new(Collab_Libraries)
     mem.dynamic_arena_init(&l.arena,runtime.heap_allocator(),runtime.heap_allocator())
-    l.allocator=base.dynamic_arena_allocator(&l.arena)
+    l.allocator=mem.dynamic_arena_allocator(&l.arena)
     l.node,l.at=st.node,now
     l.count=collab_library_peers(st,l.libraries[:])
     st.reading=l
@@ -202,7 +202,7 @@ collab_take_start :: proc(s:^Session,name,folder:string,requests:[]sources.Packa
     if st.take!=nil {collab_take_free(st.take)}
     t:=new(Collab_Take)
     mem.dynamic_arena_init(&t.arena,runtime.heap_allocator(),runtime.heap_allocator())
-    t.allocator=base.dynamic_arena_allocator(&t.arena)
+    t.allocator=mem.dynamic_arena_allocator(&t.arena)
     t.node,t.id,t.folder_key,t.total_bytes,t.gpu=st.node,id,folder_key,total_bytes,&s.import_gpu
     t.additions=library_add_clone(requests,t.allocator)
     base.text_set(t.name[:],name)

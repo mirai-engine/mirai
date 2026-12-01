@@ -297,7 +297,6 @@ load_read :: proc(job:^Load_Job,worker:int) {
         return
     }
     making:=host.load_phase_begin(job.app,.Instantiate,worker)
-    // One store per value until odin-lang/Odin#7937
     report,instantiated:=instantiate(w,root,&job.types,{documents=documents,salt=job.salt})
     host.load_phase_end(job.app,making,core.world_entities(w).alive,&job.tally)
     job.report=report

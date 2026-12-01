@@ -28,7 +28,7 @@ Profile_Grounding_Params :: struct {
 
 @(private)
 authoring_struct_fields :: proc(out:^$T,source:$S) {
-    destination:=runtime.type_info_base(type_info_of(T)).variant.(runtime.Type_Info_Struct);input:=runtime.type_info_base(type_info_of(S)).variant.(runtime.Type_Info_Struct)
+    destination:=runtime.type_info_base(type_info_of(T)).variant.(^runtime.Type_Info_Struct);input:=runtime.type_info_base(type_info_of(S)).variant.(^runtime.Type_Info_Struct)
     source:=source
     dst,src:=mem.ptr_to_bytes(out),mem.ptr_to_bytes(&source)
     for name,i in destination.names[:destination.field_count] {for candidate,j in input.names[:input.field_count] {if candidate==name && destination.types[i]==input.types[j] {size:=destination.types[i].size;copy(dst[destination.offsets[i]:][:size],src[input.offsets[j]:][:size]);break}}}

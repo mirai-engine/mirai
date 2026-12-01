@@ -20,7 +20,7 @@ bone_inspector_rig :: proc(c:editor.Inspector_Context) -> core.Entity {
     value:=core.raw_find(core.world_table_at(c.world,c.table),c.table.info,owner)
     if value==nil {return core.NONE}
     field:="rig"
-    fields,ok:=runtime.type_info_base(c.table.info).variant.(runtime.Type_Info_Struct)
+    fields,ok:=runtime.type_info_base(c.table.info).variant.(^runtime.Type_Info_Struct)
     if ok {for i in 0..<int(fields.field_count) {
         if fields.names[i]==field && fields.types[i].id==core.Entity {
             rig:=(^core.Entity)(rawptr(uintptr(value)+fields.offsets[i]))^

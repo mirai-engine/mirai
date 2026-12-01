@@ -664,7 +664,7 @@ op_heads_of_two_workspaces_merge :: proc(t:^testing.T) {
     a,b:Workspace
     testing.expect_value(t,workspace_create(&a,root_a,&f.s,identity_make()),Error.None)
     defer workspace_close(&a)
-    testing.expect_value(t,workspace_add(&b,root_b,&a,identity_make()),Error.None)
+    testing.expect_value(t,workspace_add(&b,root_b,&f.s,root_a,identity_make()),Error.None)
     defer workspace_close(&b)
     testing.expect_value(t,read(root_b,"readme.txt"),"shared\n")
     testing.expect_value(t,repo_refresh(&a.repo),Error.None)
@@ -781,7 +781,7 @@ a_switch_cut_midway_recovers_on_status :: proc(t:^testing.T) {
     write(t,root,"b.txt","bX",20*time.Minute)
     sibling_root:=folder_of(&f,"sibling")
     v:Workspace
-    testing.expect_value(t,workspace_add(&v,sibling_root,&w,identity,{sibling=root}),Error.None)
+    testing.expect_value(t,workspace_add(&v,sibling_root,w.repo.s,root,identity,{sibling=root}),Error.None)
     testing.expect_value(t,workspace_switch(&v,one),Error.None)
     // Where the file system clones, the sibling's file is taken by its row with no read of its
     // bytes; where it does not, the store writes it.
@@ -886,7 +886,7 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
     testing.expect_value(t,bookmark_set(&w.repo,"wip",split),Error.None)
     child,_:=change_new(&w.repo,{split},"child")
     testing.expect_value(t,workspace_switch(&w,split),Error.None)
-    testing.expect_value(t,workspace_add(&b,other,&w,bob),Error.None)
+    testing.expect_value(t,workspace_add(&b,other,w.repo.s,w.root,bob),Error.None)
     defer workspace_close(&b)
     testing.expect_value(t,workspace_switch(&b,split),Error.None)
 
@@ -1039,23 +1039,6 @@ change_abandon :: proc(r:^Repo,revision:Revision) -> Error {
     return tx_commit(&tx,.Rewrite,"abandon change")
 }
 
-// Another workspace of the repository of from at root, an empty folder: a new
-// change on the parent of from's working copy, written there.
-workspace_add :: proc(w:^Workspace,root:string,from:^Workspace,identity:Identity,options:=Workspace_Options{},allocator:=context.allocator) -> (error:Error) {
-    workspace_init(w,root,options,allocator) or_return
-    defer if error!=.None {workspace_close(w)}
-    s:=from.repo.s
-    repo_open(&w.repo,s,from.repo.id,random_id(Workspace_Id),identity,options.drivers,allocator) or_return
-    working:=change_get(s,view_workspace(&w.repo.view,from.repo.workspace),context.temp_allocator) or_return
-    parent:=len(working.parents)>0 ? working.parents[0] : view_workspace(&w.repo.view,from.repo.workspace)
-    revision:=workspace_add_to_view(&w.repo,w.repo.workspace,parent) or_return
-    empty:=tree_empty(s) or_return
-    w.state.repo,w.state.id,w.state.op,w.state.tree=w.repo.id,w.repo.workspace,w.repo.op,empty
-    state_save(w,&w.state) or_return
-    c:=change_get(s,revision,context.temp_allocator) or_return
-    return checkout(w,c.tree)
-}
-
 // Makes revision this workspace's working copy and writes its files, after a
 // snapshot keeps what was on disk.
 workspace_switch :: proc(w:^Workspace,revision:Revision) -> Error {
@@ -1065,4 +1048,52 @@ workspace_switch :: proc(w:^Workspace,revision:Revision) -> Error {
     workspace_point(&tx,w.repo.workspace,revision) or_return
     tx_commit(&tx,.Workspace,"switch workspace") or_return
     return checkout(w,c.tree)
+}
+
+// A workspace added beside another, which an editor may hold, clones its
+// files and starts on the parent of its working copy; once forgotten its
+// edits stay a visible change (none when it had none), the view no longer
+// lists it, its state leaves the folder while its files stay, and the next
+// prune drops its ref.
+@(test)
+a_workspace_added_beside_another_is_forgotten_and_pruned :: proc(t:^testing.T) {
+    Case :: struct {name:string,edit:bool}
+    for c in ([]Case{{"edited",true},{"untouched",false}}) {
+        f,ok:=fixture(t,strings.concatenate({"kai-workspace-",c.name},context.temp_allocator));if !ok {return}
+        defer store.close(&f.s)
+        root_a,root_b:=folder_of(&f,"a"),strings.concatenate({f.folder,"/b"},context.temp_allocator)
+        write(t,root_a,"readme.txt","shared\n")
+        a,b:Workspace
+        testing.expect_value(t,workspace_create(&a,root_a,&f.s,identity_make()),Error.None)
+        defer workspace_close(&a)
+        _,ne:=workspace_new(&a,{repo_working(&a.repo)},"")
+        testing.expect_value(t,ne,Error.None)
+        write(t,root_a,"draft.txt","not committed\n")
+        testing.expect_value(t,workspace_add(&b,root_a,&f.s,root_a,identity_make()),Error.Invalid_Argument)
+        testing.expect_value(t,workspace_add(&b,root_b,&f.s,f.folder,identity_make()),Error.Missing)
+        // a holds its lock all along, as an editor would.
+        if !testing.expect_value(t,workspace_add(&b,root_b,&f.s,root_a,identity_make(),{sibling=root_a}),Error.None) {return}
+        testing.expect_value(t,read(root_b,"readme.txt"),"shared\n")
+        testing.expect_value(t,read(root_b,"draft.txt"),"<missing>")
+        id:=b.repo.workspace
+        if c.edit {write(t,root_b,"b.txt","from b\n")}
+        kept,fe:=workspace_forget(&b)
+        testing.expect_value(t,fe,Error.None)
+        testing.expect(t,(kept!={})==c.edit,"an edited workspace leaves its change, an untouched one none")
+        testing.expect_value(t,read(root_b,"readme.txt"),"shared\n")
+        _,still:=workspace_repo_of(root_b)
+        testing.expect(t,!still,"the folder is no workspace any more")
+        testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+        testing.expect(t,view_workspace(&a.repo.view,id)=={},"the view no longer lists it")
+        if c.edit {testing.expect(t,slice.contains(a.repo.view.heads[:],kept),"its edits stay a visible change")}
+        hex:[32]u8
+        ref:=strings.concatenate({"ws-",hex_text(id[:],hex[:])},context.temp_allocator)
+        _,re:=store.ref_get(&f.s,a.repo.namespace,ref)
+        testing.expect_value(t,re,store.Error.None)
+        testing.expect_value(t,store_prune(&f.s,time.now()._nsec),Error.None)
+        _,re=store.ref_get(&f.s,a.repo.namespace,ref)
+        testing.expect_value(t,re,store.Error.Missing)
+        testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+        testing.expect(t,view_workspace(&a.repo.view,a.repo.workspace)!={},"the workspace that stays is whole after the prune")
+    }
 }

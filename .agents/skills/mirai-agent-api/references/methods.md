@@ -187,7 +187,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   `commands`, their sum, and `drawn`, what the GPU counted of that same frame (copies in
   sight and drawn, draws, triangles) and its `allocations`;
   `profile.summary` `allocating_frames` counts the frames that allocated.
-- CLI benchmarks:
+- CLI benchmarks (`bench compare` and `bench flight` set `MIRAI_NO_MACHINE_SETTINGS=1` for the
+  editors they open unless it is set already, `0` to read the machine's file):
   - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera
     x,y,z,tx,ty,tz]`: any project folder, inside the engine or not. Each engine measures its own
     copy, `<checkout>/.mirai/bench/<name>-<hash>`, kept between runs and brought up to date with

@@ -323,7 +323,7 @@ dynamic_arena_without_memory_for_its_lists_gives_its_blocks_back :: proc(t:^test
     for blocks in 1..=3 {
         a:mem.Dynamic_Arena
         mem.dynamic_arena_init(&a,mem.tracking_allocator(&track),mem.tracking_allocator(&track),block_size=64,out_band_size=64)
-        allocator:=dynamic_arena_allocator(&a)
+        allocator:=mem.dynamic_arena_allocator(&a)
         for _ in 0..<blocks {_,_=mem.alloc_bytes(48,allocator=allocator)}
         _,_=mem.alloc_bytes(256,allocator=allocator)
         a.unused_blocks.allocator={exhausted,nil}
@@ -337,7 +337,7 @@ dynamic_arena_without_memory_keeps_refusing :: proc(t:^testing.T) {
     a:mem.Dynamic_Arena
     mem.dynamic_arena_init(&a,{exhausted,nil},context.allocator)
     defer mem.dynamic_arena_destroy(&a)
-    allocator:=dynamic_arena_allocator(&a)
+    allocator:=mem.dynamic_arena_allocator(&a)
     for _ in 0..<2 {
         memory,error:=mem.alloc_bytes(16,allocator=allocator)
         testing.expect(t,memory==nil)

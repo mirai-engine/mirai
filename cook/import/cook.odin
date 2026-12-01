@@ -101,7 +101,7 @@ mesh_cache_key :: proc(content:u64,settings:Import_Settings) -> u64 {
 // and the worker it runs on.
 mesh_cook :: proc(mesh:^Imported_Mesh,settings:Import_Settings,options:Import_Options,cooked:^Cooked_Mesh,parent:mem.Allocator) {
     mem.dynamic_arena_init(&cooked.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
-    allocator:=base.dynamic_arena_allocator(&cooked.arena)
+    allocator:=mem.dynamic_arena_allocator(&cooked.arena)
     cooked.settings=mesh_settings_hash(settings)
     cooked.content=mesh_content_hash(mesh)
     if !asset.vertices_finite({vertices=mesh.vertices,flags=mesh.flags}) {cooked.failure=.Not_Finite;return}
@@ -156,7 +156,7 @@ import_cache :: proc(options:Import_Options) -> cache.Cache {
 // of more than 8 bits does not build from.
 texture_cook :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,build:textures.Build_Options,options:Import_Options,cooked:^Cooked_Texture,parent:mem.Allocator,make:Image_Make=nil) {
     mem.dynamic_arena_init(&cooked.arena,parent,parent,block_size=1<<20,out_band_size=1<<20)
-    allocator:=base.dynamic_arena_allocator(&cooked.arena)
+    allocator:=mem.dynamic_arena_allocator(&cooked.arena)
     cooked.settings=textures.settings_hash(build)
     cooked.size,cooked.hash=u64(len(bytes)),base.hash64(bytes)
     types:asset.Types
@@ -230,7 +230,6 @@ texture_source :: proc(bytes:[]u8,made:textures.Source,decoded:textures.Image,ma
     return textures.source_decode(bytes,context.temp_allocator)
 }
 
-// One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
 @(private="file")
 cooked_set :: proc(cooked:^Cooked_Texture,built:textures.Built,error:textures.Error) {
     cooked.built=built
@@ -286,7 +285,7 @@ model_cook :: proc(model:^Imported_Model,options:Import_Options,kept_meshes:[]bo
     if len(items)==0 {return}
     // The results live in the model, in memory of the caller's thread; each item writes only its own.
     holder:=holder
-    if holder.procedure==nil {holder=base.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator}
+    if holder.procedure==nil {holder=mem.dynamic_arena_allocator(model.arena) if model.arena!=nil else context.temp_allocator}
     for item in items {
         if item.mesh>=0 {
             mesh:=&model.meshes[item.mesh]

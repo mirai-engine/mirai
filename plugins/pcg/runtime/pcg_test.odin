@@ -184,9 +184,10 @@ a_pcg_asset_comes_back_as_it_was_written_and_damage_is_refused :: proc(t:^testin
     fence.channel=1
     symbols:=[?]Grammar_Symbol_Def{grammar_symbol("Post",0.2,false,{9,1}),grammar_symbol("Rail",2,true,{9,2})}
     testing.expect(t,source_layer_texts(&s,fence.id,"","[Post, [Rail, Post]*]",symbols[:]))
+    // The empty cell first: it goes before the painted one, which a later cell would move.
+    source_cell(&s,{4,-1},true)
     painted:=source_cell(&s,{-2,3},true)
     for k in 0..<PAINT_SAMPLES*PAINT_SAMPLES {append(&painted.density,u8(k*7));append(&painted.ecotopes,u8(k),u8(255-k%256))}
-    source_cell(&s,{4,-1},true)
     data,error:=source_bytes(&s,{5,6},&types)
     defer delete(data)
     if !testing.expect_value(t,error,asset.Error.None) {return}

@@ -49,7 +49,8 @@ exposure bias (`exposure_of_ev100`).
   `compensation` do not include it; shaders read it as the generated `EXPOSURE_BIAS`.
 
 - **Manual.** `ev100` of the camera; the component computes it from `aperture`, `shutter` and
-  `iso` (`ev100_of`).
+  `iso` (`ev100_of`). Importers can recover that value from a known scene-linear gain with
+  `engine/render.ev100_for_gain`, including the display bias.
 - **Auto.** It measures the light, not what the surfaces reflect, like an incident-light meter: a
   white room does not drop to mid gray nor does a dark one rise to it.
   - `exposure_histogram.comp` counts, before TAA, the luminance that a mid-gray card would show

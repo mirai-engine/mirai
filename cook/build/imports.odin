@@ -28,9 +28,11 @@ import "mirai:store"
 // reason the program gave, or, when it ended without saying (a crash, a
 // signal), how it ended and the source it was importing.
 imports_refresh :: proc(program:string,roots:[]string,final:bool,store_root:string,from:="") -> (ok:bool,message:string) {
-    if len(roots)==0 {return true,""}
     refresh:Import_Refresh
-    command:=imports_command(program,roots,final,store_root,from)
+    pinned:=make([dynamic]string,context.temp_allocator)
+    for root in roots {if imports_pending(root) {append(&pinned,root)}}
+    if len(pinned)==0 {return true,""}
+    command:=imports_command(program,pinned[:],final,store_root,from)
     if error:=imports_start(&refresh,command,context.temp_allocator);error!=nil {
         return false,fmt.tprintf("the import program could not run: %v",error)
     }
@@ -47,12 +49,13 @@ Import_Refresh :: struct {
 }
 
 @(private)
-imports_command :: proc(program:string,roots:[]string,final:bool,store_root:string,from:="") -> []string {
+imports_command :: proc(program:string,roots:[]string,final:bool,store_root:string,from:="",project_root:="") -> []string {
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,program)
     if final {append(&command,"--final")}
     if store_root!="" {append(&command,"--store",store_root)}
     if from!="" {append(&command,"--from",from)}
+    if project_root!="" {append(&command,"--project",project_root)}
     for root in roots {append(&command,"--refresh",root)}
     return command[:]
 }
@@ -108,13 +111,21 @@ imports_failure :: proc(state:os.Process_State,said,errors:string) -> string {
 }
 
 // The roots of a project whose packages its builds refresh: the project and
-// its active plugins, those with a packages.mirai. In the temp allocator.
+// its active plugins, those with pins or an unreadable manifest. In the temp allocator.
 imports_roots :: proc(p:^project.Project) -> []string {
     roots:=make([dynamic]string,context.temp_allocator)
     for folder in project.asset_folders(p,context.temp_allocator) {
-        if os.is_file(project.path(folder.root,asset.PACKAGES_FILE,allocator=context.temp_allocator)) {append(&roots,folder.root)}
+        if imports_pending(folder.root) {append(&roots,folder.root)}
     }
     return roots[:]
+}
+
+// A malformed manifest still goes to the importer for its diagnostic.
+@(private)
+imports_pending :: proc(root:string) -> bool {
+    if !os.is_file(project.path(root,asset.PACKAGES_FILE,allocator=context.temp_allocator)) {return false}
+    pins,_,error:=asset.packages_load(root,context.temp_allocator)
+    return error!=.None || len(pins.packages)>0
 }
 
 // What the refresh of the packages of some roots (imports_roots) changes of

@@ -245,6 +245,16 @@ an_outside_project_is_measured_in_a_copy_per_engine_and_stays_untouched :: proc(
     again,_:=os.stat(project.path(copies[0],"game/game.odin"),context.temp_allocator)
     testing.expect(t,again.modification_time==kept.modification_time,"what did not change is not copied again")
     testing.expect(t,listing(folder)==changed,"the project is only read")
+
+    // A copy made before with its own assets comes to share those of the project, and back.
+    for read_only in ([]bool{true,true,false}) {
+        if !testing.expect_value(t,session_mirror(folder,copies[0],read_only),"") {return}
+        shared,_:=os.lstat(project.path(copies[0],"assets"),context.temp_allocator)
+        testing.expect_value(t,shared.type,os.File_Type.Symlink if read_only else .Directory)
+        testing.expect_value(t,read(copies[0],"assets/a.scene"),"edited")
+        testing.expect_value(t,read(copies[0],".mirai/build/editor.stamp"),"built against its engine")
+        testing.expect(t,listing(folder)==changed,"the project is only read")
+    }
 }
 
 // A comparison measures the size asked in both editors, or fails saying how they differ.

@@ -186,7 +186,6 @@ grounding_bind :: proc(binding:^Grounding_Binding,state:^Playing,config:Foot_Gro
     if replace_links {delete(binding.links)}
     binding.links=links
     record^={}
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     record.bones=bones
     record.count,record.body=i32(len(config.legs)),i32(body)
     record.contact_bones=contacts

@@ -139,11 +139,11 @@ heightmap_encode :: proc(values:[]f32,width,height:int,allocator:=context.alloca
             line[i]=u8(int(line[i])-predicted)
         }
     }
-    zipped,zip_error:=make([]u8,deflate.deflate_bound(len(raw)),context.temp_allocator)
+    zipped,zip_error:=make([]u8,deflate.compress_zlib_bound(len(raw)),context.temp_allocator)
     if zip_error!=nil {return nil,.Out_Of_Memory}
     state:=new(deflate.Deflate,context.temp_allocator)
     if state==nil {return nil,.Out_Of_Memory}
-    written,deflate_error:=deflate.deflate_zlib_to_slice(state,zipped,raw)
+    written,deflate_error:=deflate.compress_zlib_to_slice(state,zipped,raw)
     if deflate_error!=nil {return nil,.Out_Of_Memory}
     out,out_error:=make([dynamic]u8,0,8+25+12+written+12,allocator)
     if out_error!=nil {return nil,.Out_Of_Memory}

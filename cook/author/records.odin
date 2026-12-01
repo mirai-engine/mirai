@@ -113,7 +113,7 @@ records_text_compact :: proc(r:^Records) {
 records_tidy :: proc(r:^Records) {
     records_keys_sort(r)
     records_collect(r)
-    base.stable_sort_by(r.token_uses[:],proc(a,b:ui.Tree_Token_Use) -> bool {
+    slice.stable_sort_by(r.token_uses[:],proc(a,b:ui.Tree_Token_Use) -> bool {
         if a.style!=b.style {return a.style<b.style}
         if a.states!=b.states {return transmute(u8)a.states<transmute(u8)b.states}
         if a.variant!=b.variant {

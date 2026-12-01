@@ -131,7 +131,6 @@ camera_preview_end :: proc(s:^Session,keep:bool) {
     kept:=make([dynamic]Kept,context.temp_allocator)
     cameras,count:=camera_preview_cameras(s,w)
     for e in cameras[:count] {
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         lens,_:=entity_get(w,e,erender.Camera)
         follow,follows:=entity_get(w,e,ecamera.Camera_Follow)
         activation,activated:=entity_get(w,e,ecamera.Camera_Activation)

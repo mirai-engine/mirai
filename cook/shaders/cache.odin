@@ -648,7 +648,6 @@ cache_stage_read :: proc(shared,digest:string,backends:Backends,allocator:=conte
     code,found:=artifacts_read(stored,digest,folder,backends)
     if !found {return}
     cache_touch(path)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     entry=stored
     return entry,code,true
 }

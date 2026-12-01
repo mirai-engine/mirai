@@ -119,6 +119,12 @@ Whole_Source :: struct {
     code:u64, // code_identity of the folder of its plugin: a change of it imports its sources again
 }
 
+// Project-schema outputs have an identity separate from schema-free outputs.
+@(private)
+whole_code :: proc(whole:Whole_Source,with_world:bool) -> u64 {
+    return base.hash_combine(whole.code,1) if with_world else whole.code
+}
+
 // The identity of the code of a plugin: the Odin sources but tests in folder
 // and under it, those of the plugins it holds too, by path and bytes. 0 for
 // none.
@@ -170,7 +176,7 @@ import_source :: proc(path:string,options:importer.Import_Options={},formats:[]i
     options:=options
     if options.root=="" {options.root,_=importer.source_root(path,context.temp_allocator)}
     if whole,claimed:=whole_find(wholes,path);claimed {
-        options.importer_code=whole.code
+        options.importer_code=whole_code(whole,options.world!=nil)
         scene:string
         report,scene,error=whole.run(whole.state,path,options,allocator)
         delete(scene,allocator)

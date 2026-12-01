@@ -18,7 +18,7 @@ import "plugins:vfx/runtime/effect"
 
 @(test)
 particle_document_shows_every_field_of_the_effect_once_in_its_group :: proc(t:^testing.T) {
-    fields:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(runtime.Type_Info_Struct)
+    fields:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(^runtime.Type_Info_Struct)
     testing.expect(t,int(fields.field_count)<=PARTICLE_FIELDS)
     // The first field names its group, and every group tag names one.
     testing.expect_value(t,particle_group(fields.tags[0],.Program),Particle_Group.Spawn)
@@ -150,7 +150,7 @@ particle_document_builds_the_rows_of_every_field_and_its_eyes_hide_them :: proc(
     testing.expect_value(t,track.total_allocation_count,i64(0))
     // A click on the eye of lifetime hides it from the instances.
     index:=-1
-    fields:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(runtime.Type_Info_Struct)
+    fields:=runtime.type_info_base(type_info_of(effect.Particle_Info)).variant.(^runtime.Type_Info_Struct)
     for name,at in fields.names[:fields.field_count] {if name=="lifetime" {index=at}}
     eye,found:=ui.widget_rect(&ctx,ui.id(&ctx,"hidden",index+1))
     if !testing.expect(t,found) {return}

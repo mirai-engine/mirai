@@ -50,7 +50,7 @@ the_key_of_an_invitation_skips_the_world_and_ends_with_its_session :: proc(t:^te
     holds_key :: proc(info:^runtime.Type_Info) -> bool {
         named:=reflect.type_info_base(info)
         if named.id==typeid_of(wire.Invite_Key) || named.id==typeid_of(wire.Key) {return true}
-        if s,is_struct:=named.variant.(runtime.Type_Info_Struct);is_struct {
+        if s,is_struct:=named.variant.(^runtime.Type_Info_Struct);is_struct {
             for i in 0..<s.field_count {
                 if holds_key(s.types[i]) {return true}
             }

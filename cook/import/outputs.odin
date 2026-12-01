@@ -40,7 +40,7 @@ outputs_begin :: proc(o:^Outputs,source,folder:string,size,hash:u64,version:u32,
     o^={size=size,hash=hash,version=version}
     caller:=context.temp_allocator
     mem.dynamic_arena_init(&o.scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     report_init(&o.report,allocator)
     o.ahead.allocator=allocator
     o.source=source_path(source)
@@ -71,7 +71,7 @@ outputs_begin :: proc(o:^Outputs,source,folder:string,size,hash:u64,version:u32,
 // several of the kind, else a new one.
 output_root :: proc(o:^Outputs,kind:asset.Fourcc,name,extension:string) -> (id:base.Asset_Id,path:string,error:Error) {
     caller:=context.temp_allocator
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     listed:=0
     for a in o.w.previous.assets {listed+=int(a.kind==kind)}
     parts:=[1]Part{{kind=kind,name=name,extension=extension,only=listed<=1}}
@@ -85,7 +85,7 @@ output_root :: proc(o:^Outputs,kind:asset.Fourcc,name,extension:string) -> (id:b
 // fixed: a new one after it is an error.
 output_input :: proc(o:^Outputs,file:string) -> Error {
     caller:=context.temp_allocator
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     if writer_input(&o.w,file) {return {}}
     return input_late(file,caller)
 }
@@ -103,7 +103,7 @@ output_part :: proc(o:^Outputs,kind:asset.Fourcc,name:string,index:int,extension
 // each. In the temp allocator.
 output_parts :: proc(o:^Outputs,kind:asset.Fourcc,names:[]string,index:int,extension:string,folder:="") -> (ids:[]base.Asset_Id,paths:[]string) {
     caller:=context.temp_allocator
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     parts:=make([]Part,len(names),context.temp_allocator)
     for name,i in names {parts[i]={kind=kind,name=name,index=index,extension=extension}}
     kept:=o.w.folder
@@ -128,7 +128,7 @@ output_info :: proc(o:^Outputs,name:string,index:int,settings:u64=0) -> asset.Im
 output_written :: proc(o:^Outputs,id:base.Asset_Id,name:string,detail:="") -> Error {
     caller:=context.temp_allocator
     outputs_settle(o,true)
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     for output,at in o.w.outputs {
         if output.id!=id {continue}
         if !writer_put(&o.w,at,o.w.paths[at]) {
@@ -158,7 +158,7 @@ output_catalog_path :: proc(o:^Outputs,path:string) -> Error {
 
 output_program :: proc(o:^Outputs,source:string) -> (address:store.Hash,error:Error) {
     caller:=context.temp_allocator
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     if len(source)==0 || o.w.options.store==nil {
         return {},error_make(.Malformed,"a generated program needs source and a store",
             allocator=caller)
@@ -184,7 +184,7 @@ output_program :: proc(o:^Outputs,source:string) -> (address:store.Hash,error:Er
 // import is made from: every input is given (output_input) before.
 outputs_current :: proc(o:^Outputs) -> bool {
     if current,known:=o.current.?;known {return current}
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     o.current=writer_current(&o.w)
     return o.current.?
 }
@@ -196,7 +196,7 @@ outputs_current :: proc(o:^Outputs) -> bool {
 outputs_end :: proc(o:^Outputs,failed:bool,allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=allocator
     if failed {ahead_drop(o)} else {outputs_settle(o,true)}
-    context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
+    context.temp_allocator=mem.dynamic_arena_allocator(&o.scratch)
     if !failed && o.failure.code!=.None {
         error={o.failure.code,strings.clone(o.failure.message,caller)}
         writer_rollback(&o.w)

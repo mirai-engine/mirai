@@ -150,7 +150,6 @@ ai_connection_remove :: proc(s:^Session,provider:Ai_Provider) -> string {
     m.connection_count-=1
     m.connections[m.connection_count]={};m.model_counts[m.connection_count]=0
     if !ai_settings_save(s) {
-        // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         m.connections=previous_connections
         m.model_counts=previous_counts
         m.models=previous_models

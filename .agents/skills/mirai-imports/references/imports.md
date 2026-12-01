@@ -71,6 +71,8 @@ Plugin editor packages provide
 - `Import_Source_Provider{source}`: claims files via `claims(path, head)` before formats and emits
   whole scenes/assets via `Outputs`. `importer.build_key` hashes `name`, `version` and plugin code.
   Example: external `unreal` catalog plugin.
+  Providers can read meshes with `keep_oversized_material_meshes` and partition their slots with
+  `mesh_material_part` before writing. Each cooked mesh holds up to 32 slots.
 
 ## Import cache
 
@@ -132,8 +134,10 @@ across reimports (`asset.detach` clears it) unless overridden by `--parts auto|a
   (`asset.build_complete`: an output for every cached asset of the pinned manifest); one under the
   key that lacks some (another ingest, e.g. without `/Engine`) makes the refresh take the peer's
   `builds/<build_select>` instead.
-- CLI: `mirai import <file>... [--project P] [--folder F] [--final] [--release] [--from S]` and
-  `mirai import --refresh <root>`. Project builds auto-refresh packages (`build.job_imports`).
+- CLI: `mirai import <file>... [--project P] [--folder F] [--final] [--release]` and
+  `mirai import --refresh <root> [--project P] [--from S]`. For refresh, `--project` selects the
+  compiled library and its schema when the pins belong to a plugin. Project builds auto-refresh
+  packages (`build.job_imports`).
   Several files of one command share its options and its process (`import_file` per file:
   the import program, the editor library and the peers of the project start once), each with its
   report; one that fails is said, the others go on, and the exit code is the worst. Group a bulk
@@ -254,6 +258,8 @@ Import stores only source-authored `asset.Collider` rows (never auto-generates; 
 - glTF: `KHR_physics_rigid_bodies` / `KHR_implicit_shapes` and `OMI_physics_body`/`shape`.
 - USD: `PhysicsCollisionAPI` (`Mesh` approximation, `Cube`/`Sphere`/`Capsule`/`Cylinder`/`Cone`).
 - Plugins: fill `Imported_Mesh.collision` directly (e.g. Unreal `BodySetup`).
+  A whole-source provider whose components refer to named collision meshes reads the model
+  with `keep_named_collision_meshes` so their names and geometry remain available.
 
 ## Textures (`cook/textures`)
 
@@ -261,6 +267,7 @@ Import stores only source-authored `asset.Collider` rows (never auto-generates; 
 formats (`RGBA8`; no EXR). `build` generates full per-layer mip chains (linear-light color,
 renormalized normals with optional `green_down` flip, direct HDR average, optional `channels`
 swizzle/invert, bisected `alpha_coverage` preservation; rejects sides > `asset.TEXTURE_MAX_SIZE`).
+`channels.decode_srgb` linearizes source RGB before remapping, leaving source alpha linear.
 - Formats (`stored_format`): `BC5` normals and `vectors` (two linear channels averaged as they
   are, `Image_Use.Vectors`, `Texture_Flag.Vectors`), `BC6H` opaque non-negative HDR (else
   `RGBA16F`), `BC7` color/alpha-data, `BC1` opaque data (or uncompressed `RGBA8`/`RGBA16`/`RGBA16F`

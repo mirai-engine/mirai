@@ -84,7 +84,7 @@ a_plugin_from_git_is_added_updated_synced_and_removed :: proc(t:^testing.T) {
     testing.expect(t,!os.exists(project.path(root,"plugins/hello/runtime/more.odin",allocator=context.temp_allocator)))
 
     // A clone of the project has the manifest and not the checkout.
-    testing.expect(t,base.remove_all(project.path(root,"plugins/hello",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.remove_all(project.path(root,"plugins/hello",allocator=context.temp_allocator))==nil)
     testing.expect(t,sync_needed(root))
     changed,message:=sync(root,context.temp_allocator)
     testing.expect_value(t,changed,1)
@@ -96,7 +96,7 @@ a_plugin_from_git_is_added_updated_synced_and_removed :: proc(t:^testing.T) {
     // A copy of the checkout without .git, as a pull of a project published with its files
     // brings, becomes the checkout; what it changed stays as a change of its own.
     checkout:=project.path(root,"plugins/hello",allocator=context.temp_allocator)
-    testing.expect(t,base.remove_all(project.path(checkout,".git",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.remove_all(project.path(checkout,".git",allocator=context.temp_allocator))==nil)
     write(t,root,"plugins/hello/runtime/plugin.odin","package hello\n// copied\n")
     testing.expect(t,sync_needed(root))
     changed,message=sync(root,context.temp_allocator)
@@ -182,7 +182,7 @@ a_plugin_of_the_catalog_updates_from_its_repository :: proc(t:^testing.T) {
 
     // Updating needs no catalog checkout once the source is in project.mirai.
     third:=test_commit(t,repository,"runtime/three.odin","package hello\n")
-    testing.expect(t,base.remove_all(catalog_folder(engine,context.temp_allocator))==nil)
+    testing.expect(t,os.remove_all(catalog_folder(engine,context.temp_allocator))==nil)
     direct:=update(root,engine,"hello","",context.temp_allocator)
     testing.expect(t,direct.ok,direct.message)
     testing.expect_value(t,commit_of(t,root),third)

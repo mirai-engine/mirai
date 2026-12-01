@@ -172,6 +172,7 @@ Session :: struct {
     events_turns:u64,             // the turns of the history whose steps were noted
     editor_world:rawptr,
     mode:Mode,
+    scene_only_capture:bool,
     edit_relative_mouse:bool,
     play_input_released,play_capture_click:bool,
     play_stepped:bool, // paused by play.step or play.record: the viewport keeps the view of the game
@@ -788,7 +789,6 @@ game_ui_frame :: proc(s:^Session,r:^Run) {
     app.ui_input=run_ui_input(r,window)
     app.game_input_blocked=true
     host.app_game_frame(app,r.world,{.Ui},dt=0)
-    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
     app.ui_input=window
     app.game_input_blocked=blocked
 }
