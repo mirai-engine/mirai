@@ -32,6 +32,9 @@ import phys "plugins:physics/runtime"
 // its collision: carving costs no gathering and no voxels.
 
 NAV_CHECKS_PER_TICK :: 64      // tiles gathered and hashed in a tick, built or not
+NAV_TICK_TRIANGLES :: 1<<14    // of the input of those tiles; past them the rest wait for the next tick
+NAV_THROWN_MAX :: 6            // doublings of the rest of a tile whose collision changes while it builds
+NAV_BOUNDS_HOLD :: f32(2)      // m the box of the collision may be inside the bounds made from it
 NAV_CHANGES_PER_READ :: 256
 NAV_TRIANGLES_MAX :: 1<<20     // of the input of one tile
 NAV_COARSE_EXPANDED :: 256     // nodes the searches of the ways of a region of the coarse graph expand in a tick
@@ -53,6 +56,7 @@ Navigation_Builds :: struct {
     links:core.Entity_Map(Link_Seen), // each Nav_Link as it was put in the meshes
     obstacles:core.Entity_Map(Area_Seen), // each Nav_Obstacle as it was at the last look
     bounds:[dynamic]mm.Aabb,         // of the Nav_Bounds at the last look; empty: the static collision
+    bounds_held:bool,                // they are of the static collision
     air:[dynamic]mm.Aabb,            // of the Nav_Bounds of the air at the last look
     water:[dynamic]mm.Aabb,          // of the water of the Fluid rows at the last look, a plane within the bounds
     dry:[dynamic]mm.Aabb,            // of their dry boxes
@@ -634,8 +638,20 @@ bounds_update :: proc(n:^Navigation,b:^Navigation_Builds,bounds:^core.Table(Nav_
         if !ok {box=mm.AABB_EMPTY}
         for gone in unloaded.ground {box=mm.aabb_merge(box,gone)}
         if unloaded.sections!=nil {for gone in unloaded.sections.away {box=mm.aabb_merge(box,gone)}}
-        if !mm.aabb_is_empty(box) {surface[0]=box;count=1}
-    }
+        if !mm.aabb_is_empty(box) {
+            // What moves at its border, as something that floats, does not move the bounds with it.
+            if b.bounds_held && len(b.bounds)==1 {
+                held:=b.bounds[0]
+                for axis in 0..<3 {
+                    if box.min[axis]>=held.min[axis] && box.min[axis]<=held.min[axis]+NAV_BOUNDS_HOLD {box.min[axis]=held.min[axis]}
+                    if box.max[axis]<=held.max[axis] && box.max[axis]>=held.max[axis]-NAV_BOUNDS_HOLD {box.max[axis]=held.max[axis]}
+                }
+            }
+            surface[0]=box
+            count=1
+        }
+        b.bounds_held=true
+    } else {b.bounds_held=false}
     water,dry:[64]mm.Aabb
     count_water,count_dry:=0,0
     fluids:[64]phys.Fluid_Info
@@ -825,6 +841,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
     loaded:=revision!=b.unloaded_seen
     marked:u64
     for &c in n.classes[:n.count] {marked+=u64(c.marked)}
+    resting:=false
     r:=&b.resident
     if b.idle.looked && !loaded && marked==b.idle.marked && r.count>0 && !scene.sources_moved(b.idle.reach.items[:b.idle.reach.count],r.items[:r.count]) {return}
     paging:=unloaded.ground if playing else nil
@@ -842,6 +859,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
             if !build_mark_load(n,b,i,key,volume,unloaded,paging) {continue}
             mark:=base.hash_map_ptr(&c.marks,key)
             if !mark.wanted && !mark.instant && b.resident.count>0 && mark_distance(c,key,volume,&b.resident)>0 {continue}
+            if mark.rests>b.ticks && !mark.wanted && !mark.instant {resting=true;continue}
             // Kept in order, the last of a full list giving its place.
             at:=Build_Near{mark_distance(c,key,volume,sources),mark.instant,mark.wanted,i,key}
             slot:=count
@@ -854,7 +872,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
         }
     }
     b.unloaded_seen=revision
-    b.idle.looked=r.count>0 && count==0
+    b.idle.looked=r.count>0 && count==0 && !resting
     if b.idle.looked {
         b.idle.marked=marked
         b.idle.reach=r^
@@ -972,7 +990,7 @@ Build_Start :: struct {
     problems:^core.Problems,
     per_tick:int,
     due:u64,
-    checks,carved:int,
+    checks,triangles,carved:int,
     carve_ns:i64,
 }
 
@@ -983,7 +1001,7 @@ Build_Start :: struct {
 build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
     n,b,limits,problems:=s.n,s.b,s.limits,s.problems
     c:=&n.classes[i]
-    if s.checks>=NAV_CHECKS_PER_TICK {return false}
+    if s.checks>=NAV_CHECKS_PER_TICK || s.triangles>=NAV_TICK_TRIANGLES {return false}
     free:=build_free(s)
     collision:=mark.collision
     instant:=mark.instant && !collision && !class_in_volume(n,i)
@@ -1000,6 +1018,7 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
             return true
         }
         complete,enough:=gather_zone(free,c,b,s.physics,zone)
+        s.triangles+=len(free.indices)/3
         if !enough {
             next.dirty=true
             mark_set(c,key,mark,next)
@@ -1034,7 +1053,10 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
         mark_set(c,key,mark,next)
         return true
     }
-    if free!=&b.carve {complete,enough=gather(free,i,c,b,s.physics,coord,collision)}
+    if free!=&b.carve {
+        complete,enough=gather(free,i,c,b,s.physics,coord,collision)
+        s.triangles+=len(free.indices)/3
+    }
     if !enough {
         next.dirty,next.collision,next.instant=true,collision,instant
         mark_set(c,key,mark,next)
@@ -1250,6 +1272,15 @@ builds_publish :: proc(n:^Navigation,b:^Navigation_Builds,problems:^core.Problem
     return
 }
 
+// A build was thrown away as its tile was marked again meanwhile: the next one
+// waits twice as long each time, so what moves every tick does not take the
+// builds of the rest.
+@(private)
+mark_thrown :: proc "contextless" (mark:^Tile_Mark,tick:u64) {
+    mark.thrown=min(mark.thrown+1,NAV_THROWN_MAX)
+    mark.rests=tick+NAV_BUILD_TICKS<<mark.thrown
+}
+
 @(private)
 publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^core.Problems) {
     build.busy=false
@@ -1260,7 +1291,7 @@ publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^
     if build.uid!=n.uid || build.class>=n.count {n.stats.discarded+=1;return}
     c:=&n.classes[build.class]
     if build.air {
-        zone_publish(n,c,build,problems)
+        zone_publish(n,b,c,build,problems)
         return
     }
     // The heightfield of a build from the collision is that of what it read, whoever marked the
@@ -1274,7 +1305,8 @@ publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^
     built:=mark^
     built.building=false
     mark_set(c,key,mark,built)
-    if mark.stamp!=build.stamp {n.stats.discarded+=1;return}
+    if mark.stamp!=build.stamp {n.stats.discarded+=1;mark_thrown(mark,b.ticks);return}
+    mark.thrown=0
     switch build.status {
     case .Built:
         build.result.hash=build.hash
@@ -1300,14 +1332,15 @@ publish_build :: proc(n:^Navigation,b:^Navigation_Builds,build:^Build,problems:^
 }
 
 @(private)
-zone_publish :: proc(n:^Navigation,c:^Class_Mesh,build:^Build,problems:^core.Problems) {
+zone_publish :: proc(n:^Navigation,b:^Navigation_Builds,c:^Class_Mesh,build:^Build,problems:^core.Problems) {
     key:=zone_key(build.zone)
     mark:=base.hash_map_ptr(&c.marks,key)
     if mark==nil {n.stats.discarded+=1;return}
     built:=mark^
     built.building=false
     mark_set(c,key,mark,built)
-    if mark.stamp!=build.stamp {n.stats.discarded+=1;return}
+    if mark.stamp!=build.stamp {n.stats.discarded+=1;mark_thrown(mark,b.ticks);return}
+    mark.thrown=0
     switch build.status {
     case .Built:
         build.zone_result.hash=build.hash

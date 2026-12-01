@@ -174,6 +174,30 @@ corners_length :: proc(corners:[]ai.Nav_Corner) -> (length:f32) {
     return
 }
 
+// What floats at the border of the collision, as a buoy, does not move the
+// bounds made from it: the tiles away from it stay built.
+@(test)
+what_floats_at_the_border_marks_the_tiles_around_it_alone :: proc(t:^testing.T) {
+    f:Nav_Test
+    if !nav_test_init(t,&f) {return}
+    defer nav_test_destroy(&f)
+    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    buoy:=nav_test_box(&f,{8,6,8},{0.5,0.5,0.5})
+    nav_test_settled(t,&f)
+    if !testing.expect_value(t,len(f.builds.bounds),1) {return}
+    bounds:=f.builds.bounds[0]
+    mesh,marks:=&f.nav.classes[0].mesh,&f.nav.classes[0].marks
+    far:=base.hash_map_ptr(marks,coord_key(ai.nav_mesh_coord(mesh,{-9,0,-9})))
+    if !testing.expect(t,far!=nil && !far.dirty) {return}
+    for k in 1..<6 {
+        core.edit(&f.transforms,buoy).position.y=6-0.1*f32(k%3+1)
+        nav_test_step(&f)
+        testing.expect_value(t,f.builds.bounds[0],bounds)
+        testing.expect(t,!far.dirty && !far.building)
+    }
+    nav_test_settled(t,&f)
+}
+
 @(test)
 a_class_is_made_of_the_collision_that_blocks_its_agents :: proc(t:^testing.T) {
     PLAYER,ZOMBIE,CLIP :: phys.Collision_Category(1),phys.Collision_Category(2),phys.Collision_Category(3)
