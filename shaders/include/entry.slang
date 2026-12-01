@@ -6,17 +6,6 @@
 #define MIRAI_ENTRY_SLANG
 #include "copy.slang"
 
-// render.Gpu_Entry.
-struct Entry {
-    uint instance;  // an instance index (scene_instance)
-    uint chain;
-    uint draw;      // of its finest level
-    uint material;  // the row it is drawn with
-    uint base;      // the row its instance shows there
-    uint flags;     // ENTRY_*
-    uint pad0;
-    uint pad1;
-};
 [[vk::binding(SLOT_PASS0, 0)]] StructuredBuffer<Entry> entries : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 
 #ifdef MIRAI_ENTRY_VERTEX

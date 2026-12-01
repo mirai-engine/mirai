@@ -20,7 +20,7 @@ float4 mirai_scene_color(Mirai_PostProcess_Context ctx, float2 uv) {
     return color;
 }
 float mirai_scene_depth(Mirai_PostProcess_Context ctx, float2 uv) {return depth_distance(post_depth.SampleLevel(point_sampler,uv,0).x);}
-float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv) {return gbuffer_normal_unpack(post_normal.SampleLevel(point_sampler,uv,0));}
+float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv) {return gbuffer_normal_unpack(post_normal.SampleLevel(point_sampler,uv,0).xy);}
 Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx, float2 uv) {
     Mirai_Outline outline=(Mirai_Outline)0;
     if (post_params.outlined==0u) return outline;
@@ -41,7 +41,7 @@ float4 main(Post_Input input):SV_Target0 {
     ctx.uv=input.uv;ctx.resolution=float2(width,height);
     ctx.color=post_color.SampleLevel(linear_sampler,input.uv,0);
     ctx.depth=depth_distance(post_depth.SampleLevel(point_sampler,input.uv,0).x);
-    ctx.normal=gbuffer_normal_unpack(post_normal.SampleLevel(point_sampler,input.uv,0));
+    ctx.normal=gbuffer_normal_unpack(post_normal.SampleLevel(point_sampler,input.uv,0).xy);
     ctx.time=frame.time.x;
     float scale=post_scale();
     ctx.color.rgb*=scale;

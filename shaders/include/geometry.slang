@@ -11,34 +11,6 @@
 #define MIRAI_GEOMETRY_SLANG
 #include "posed.slang"
 
-// A chain of levels of a mesh (asset.Mesh_Chain, render.Gpu_Chain). Its
-// vertices are in the unit cube of its grid: a place of the mesh is
-// corner + unit * span.
-struct Chain {
-    float3 corner;
-    float span;         // metres of the side of its grid
-    float3 bounds_min;  // of every level, in the space of the mesh
-    uint first_level;
-    float3 bounds_max;
-    uint level_count;
-    float4 uv;          // the lowest corner and the size of the box of its uvs
-    float4 uv1;
-    uint flags;         // CHAIN_FLAG_*
-    uint first_number;  // the number of its first vertex, of its finest level
-    float detail;       // the finest level it draws, between two while one that loaded arrives
-    uint pad0;
-};
-// A level of a chain (render.Gpu_Level): where its vertices and its indices are, while they are there.
-struct Level {
-    uint word;          // of its streams in vertex_words
-    uint vertex_count;
-    uint first_index;
-    uint index_count;
-    float error;        // metres
-    float spread;
-    uint first_number;  // the number of its first vertex
-    uint pad0;
-};
 [[vk::binding(SLOT_CHAINS, 0)]] StructuredBuffer<Chain> chains : register(MIRAI_REGISTER(t, SLOT_CHAINS), space0);
 [[vk::binding(SLOT_LEVELS, 0)]] StructuredBuffer<Level> levels : register(MIRAI_REGISTER(t, SLOT_LEVELS), space0);
 [[vk::binding(SLOT_INDICES, 0)]] StructuredBuffer<uint> index_words : register(MIRAI_REGISTER(t, SLOT_INDICES), space0);

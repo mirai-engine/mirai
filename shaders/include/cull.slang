@@ -19,25 +19,6 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 
-// The copies of an instance (one) or of a batch, of one slot of one chain (render.Gpu_Cull_Item).
-struct Cull_Item {
-    uint base;      // the instance, or the slot of the first instance of the batch
-    uint count;     // of copies; 0: no item
-    uint chain;
-    uint draw;      // of its finest level; those of the others follow
-    uint material;  // the row of its slot
-    uint flags;     // ITEM_*
-    uint pad0;
-    uint pad1;
-};
-// A run of triangles of a level drawn by one class of pipeline (render.Gpu_Cull_Draw).
-struct Cull_Draw {
-    uint level;       // row of levels
-    uint first;       // of the indices of the level
-    uint index_count;
-    uint draw_class;  // CLASS_*
-};
-
 // items, draws: how many; capacity: of the copies, the picks and the
 // candidates; chunks: of the list of chunks. late: the phase of the draws and
 // of the lists. pyramid_levels: 0 while there is none to test against.

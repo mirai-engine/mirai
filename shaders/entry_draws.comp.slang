@@ -13,7 +13,6 @@
 // outlined: the entries of the highlight, which draws what is outlined though it is hidden.
 struct Params_Block { uint count; uint pyramid_levels; uint outlined; uint pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-struct Cull_Draw { uint level; uint first; uint index_count; uint draw_class; };
 [[vk::binding(SLOT_PASS1, 0)]] StructuredBuffer<Cull_Draw> draws : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> pyramid : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS3, 0)]] RWStructuredBuffer<uint> arguments : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);

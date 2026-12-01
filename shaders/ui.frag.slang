@@ -41,10 +41,10 @@ float4 material_preview(uint index, float2 coord) {
     float3 sphere = n;
     float4 tangent = float4(normalize(float3(n.z, 0.0, -n.x) + float3(1e-6, 0.0, 0.0)), 1.0);
     if (material_has(m.textures[MATERIAL_MAP_NORMAL])) {
-        n = tangent_frame_normal(n, tangent, material_map_normal(m, uv, uv, float2(0.0), false));
+        n = tangent_frame_normal(n, tangent, material_map_normal(m, uv, uv, float2(0.0)));
         if (n.z < 0.0) n = normalize(float3(n.xy, 1e-3));
     }
-    Mirai_Surface_Context ctx = material_context(position, n, sphere, tangent, uv, uv, float2(0), false);
+    Mirai_Surface_Context ctx = material_context(position, n, sphere, tangent, uv, uv, float2(0));
     ctx.position_dx = ddx(position); ctx.position_dy = ddy(position);
     Material_Sample values = material_sample(m, ctx, float3(1), float3(0), n);
     values.roughness = specular_antialiasing(n, values.roughness);

@@ -16,18 +16,23 @@ Shared_Struct :: struct {
     guard:string, // a define the struct exists under; "": always
 }
 // The last field of Frame_Data that render.Gpu_Frame mirrors: what a generation adds goes after it.
-FRAME_MIRROR_LAST :: "sun_map_rows"
+FRAME_MIRROR_LAST :: "dynamic_lights"
 @(private)
 SHARED_STRUCTS :: []Shared_Struct{
     {slang="Frame_Data",odin="Gpu_Frame",last=FRAME_MIRROR_LAST},
     {slang="Nested_View",odin="Gpu_Nested",guard="MIRAI_FRAME_NESTED"},
     {slang="Vertex",odin="Gpu_Vertex"},
     {slang="Thumbnail_Vertex",odin="Gpu_Thumbnail_Vertex"},
-    {slang="Cluster",odin="Gpu_Cluster"},
     {slang="Posed_Vertex",odin="Gpu_Posed_Vertex"},
     {slang="Instance",odin="Gpu_Instance"},
-    {slang="Mesh_Ray",odin="Gpu_Mesh_Ray"},
     {slang="Mesh",odin="Gpu_Mesh"},
+    {slang="Chain",odin="Gpu_Chain"},
+    {slang="Level",odin="Gpu_Level"},
+    {slang="Cull_Item",odin="Gpu_Cull_Item"},
+    {slang="Cull_Draw",odin="Gpu_Cull_Draw"},
+    {slang="Copy",odin="Gpu_Copy"},
+    {slang="Listed",odin="Gpu_Listed"},
+    {slang="Entry",odin="Gpu_Entry"},
     {slang="Material",odin="Gpu_Material"},
     {slang="Material_Map_Transform",odin="Gpu_Material_Map_Transform"},
     {slang="Material_Coat",odin="Gpu_Material_Coat"},
@@ -39,10 +44,6 @@ SHARED_STRUCTS :: []Shared_Struct{
     {slang="Material_Blocks",odin="Gpu_Material_Blocks"},
     {slang="Material_Row",odin="Gpu_Material_Row"},
     {slang="Light",odin="Gpu_Light"},
-    {slang="Light_Node",odin="Gpu_Light_Node"},
-    {slang="Bvh_Node",odin="Gpu_Bvh_Node"},
-    {slang="Bvh_Triangle",odin="Gpu_Bvh_Triangle"},
-    {slang="Probe",odin="Gpu_Probe"},
     {slang="Ui_Vertex",odin="Ui_Vertex"},
     {slang="Ui_Shape",odin="Ui_Shape"},
     {slang="Post_Parameters",odin="Gpu_Post_Parameters"},

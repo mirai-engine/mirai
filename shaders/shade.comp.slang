@@ -76,5 +76,5 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     default: break;
     }
     // Its alpha: what of the image is emission, as a meter counts it (exposure_histogram.comp).
-    image[p] = float4(color, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u ? -1.0 : luminance(emitted.rgb) * air.kept.g);
+    image[p] = float4(color, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u ? -1.0 : luminance(emitted.rgb) * air.kept);
 }

@@ -23,6 +23,7 @@
 //! constant multiplies MIRAI_DECAL_MULTIPLIES
 #define MIRAI_MATERIAL_NO_LAYERS true
 #define MIRAI_TEXTURE_FEEDBACK
+#define MIRAI_DECAL_STAGE
 #include "raster.slang"
 
 struct Stage_Output {
@@ -36,10 +37,6 @@ struct Stage_Output {
     [[vk::location(4)]] float4 filter : SV_Target4;
 #endif
 };
-struct Stage_Input {
-    Raster_Input raster;
-    [[vk::location(15)]] nointerpolation uint2 in_base : TEXCOORD15;
-};
 
 // What a decal writes, on a grid of 2^-16. Its values carry the last bits of
 // the interpolation of its vertices, which differ from pixel to pixel and from
@@ -49,14 +46,14 @@ float4 decal_snapped(float4 value) { return round(value * 65536.0) / 65536.0; }
 
 [shader("fragment")]
 [earlydepthstencil]
-Stage_Output main(Stage_Input stage, float4 pixel_position : SV_Position, bool front_facing : SV_IsFrontFace) {
-    Raster_Input input = raster_facing(stage.raster, front_facing);
+Stage_Output main(Raster_Input input, float4 pixel_position : SV_Position, bool front_facing : SV_IsFrontFace) {
+    input = raster_facing(input, front_facing);
     Instance inst = scene_instance(input.in_instance);
-    bool layer = (stage.in_base.y & ENTRY_LAYER) != 0u;
+    bool layer = (input.in_base.y & ENTRY_LAYER) != 0u;
     Material material;
     if (layer) {
         // A layer is the row as it is, over what its instance shows there.
-        Material base = material_row(stage.in_base.x, inst.material_values);
+        Material base = material_row(input.in_base.x, inst.material_values);
         if (base.two_sided == 0u && raster_back(input)) discard;
         if (base.alpha_mode == ALPHA_MASK && !material_covers(base, material_mask(base, input.in_uv, input.in_uv1, float2(frame.texturing.x)))) discard;
         material = material_row(input.in_material);
@@ -90,7 +87,7 @@ Stage_Output main(Stage_Input stage, float4 pixel_position : SV_Position, bool f
 #endif
         return output;
     }
-    if ((stage.in_base.y & ENTRY_ADDS) != 0u) {
+    if ((input.in_base.y & ENTRY_ADDS) != 0u) {
         output.color = float4(decal_snapped(float4(saturate(f.values.base_color), 0.0)).rgb * covered, 0.0);
 #ifdef MIRAI_DECAL_EMISSIVE
         output.emission = float4(finite_or_zero(f.values.emission) * covered, 0.0);

@@ -6,20 +6,6 @@
 #include "scene.slang"
 #include <extension_vertex.slang>
 
-struct Copy {
-    float4 world[3];  // rows: from the unit cube of its chain to the world; of a posed one, from the space of its mesh
-    uint instance;    // an instance index (scene_instance), | COPY_MIRRORED
-    uint material;    // the row it shows
-    uint chain;
-    uint shape;       // its way to the next level, unorm16 | its level << COPY_LEVEL_SHIFT | COPY_POSED
-};
-// Of a draw: the copy of each of its instances.
-struct Listed {
-    uint copy;
-    uint word;        // of the places of its level, or of its posed vertices
-    uint shape;
-    uint triangle;    // its first one, of those of index_words
-};
 #ifdef COPIES_WRITABLE
 [[vk::binding(SLOT_COPIES, 0)]] RWStructuredBuffer<Copy> copies : register(MIRAI_REGISTER(u, SLOT_COPIES), space0);
 #else

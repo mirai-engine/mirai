@@ -174,6 +174,78 @@ struct Mesh {
     uint number_count;   // the vertices of its finest levels, which the first numbers name
 };
 
+// A chain of levels of a mesh (asset.Mesh_Chain, render.Gpu_Chain). Its
+// vertices are in the unit cube of its grid: a place of the mesh is
+// corner + unit * span.
+struct Chain {
+    float3 corner;
+    float span;         // metres of the side of its grid
+    float3 bounds_min;  // of every level, in the space of the mesh
+    uint first_level;
+    float3 bounds_max;
+    uint level_count;
+    float4 uv;          // the lowest corner and the size of the box of its uvs
+    float4 uv1;
+    uint flags;         // CHAIN_FLAG_*
+    uint first_number;  // the number of its first vertex, of its finest level
+    float detail;       // the finest level it draws, between two while one that loaded arrives
+    uint pad0;
+};
+// A level of a chain (render.Gpu_Level): where its vertices and its indices are, while they are there.
+struct Level {
+    uint word;          // of its streams in vertex_words
+    uint vertex_count;
+    uint first_index;
+    uint index_count;
+    float error;        // metres
+    float spread;
+    uint first_number;  // the number of its first vertex
+    uint pad0;
+};
+// The copies of an instance (one) or of a batch, of one slot of one chain (render.Gpu_Cull_Item).
+struct Cull_Item {
+    uint base;      // the instance, or the slot of the first instance of the batch
+    uint count;     // of copies; 0: no item
+    uint chain;
+    uint draw;      // of its finest level; those of the others follow
+    uint material;  // the row of its slot
+    uint flags;     // ITEM_*
+    uint pad0;
+    uint pad1;
+};
+// A run of triangles of a level drawn by one class of pipeline (render.Gpu_Cull_Draw).
+struct Cull_Draw {
+    uint level;       // row of levels
+    uint first;       // of the indices of the level
+    uint index_count;
+    uint draw_class;  // CLASS_*
+};
+struct Copy {
+    float4 world[3];  // rows: from the unit cube of its chain to the world; of a posed one, from the space of its mesh
+    uint instance;    // an instance index (scene_instance), | COPY_MIRRORED
+    uint material;    // the row it shows
+    uint chain;
+    uint shape;       // its way to the next level, unorm16 | its level << COPY_LEVEL_SHIFT | COPY_POSED
+};
+// Of a draw: the copy of each of its instances.
+struct Listed {
+    uint copy;
+    uint word;        // of the places of its level, or of its posed vertices
+    uint shape;
+    uint triangle;    // its first one, of those of index_words
+};
+// render.Gpu_Entry.
+struct Entry {
+    uint instance;  // an instance index (scene_instance)
+    uint chain;
+    uint draw;      // of its finest level
+    uint material;  // the row it is drawn with
+    uint base;      // the row its instance shows there
+    uint flags;     // ENTRY_*
+    uint pad0;
+    uint pad1;
+};
+
 // The maps of a material (MATERIAL_MAP_* of the schema, asset.Material_Maps
 // says what each one holds) are the index of its texture and of its
 // transform. A texture is an index into the texture table, INVALID for none;
