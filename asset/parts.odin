@@ -96,11 +96,11 @@ object_raw :: proc(data:[]u8) -> (raw:bool,error:Error) {
         planes:=texture_fields_format(info.format) && .Fast not_in info.flags
         return planes==(.Fields in info.flags),.None
     case KIND_MESH:
-        pages:=table_rows(&a,&types,"pages",Mesh_Page) or_return
-        page_data:=table_rows(&a,&types,"page_data",u8) or_return
-        for page in pages {
-            if u64(page.data_offset)+u64(page.data_bytes)>u64(len(page_data)) {return false,.Corrupt}
-            if page.data_bytes>0 && !pack_matches(page_data[page.data_offset:][:page.data_bytes],.Fast,.None) {return false,.None}
+        levels:=table_rows(&a,&types,"levels",Mesh_Level) or_return
+        level_data:=table_rows(&a,&types,"level_data",u8) or_return
+        for l in levels {
+            if u64(l.data_offset)+u64(l.data_bytes)>u64(len(level_data)) {return false,.Corrupt}
+            if l.data_bytes>0 && !pack_matches(level_data[l.data_offset:][:l.data_bytes],.Fast,.None) {return false,.None}
         }
     }
     return true,.None
@@ -157,9 +157,9 @@ object_cuts :: proc(a:^Asset,types:^Types,index:int,entry:Chunk_Entry,stored:[]u
         case a.blob.header.kind==KIND_TEXTURE && table.name=="texels":
             mips:=asset_rows(a,types,"mips","",Texture_Mip) or_return
             for mip in mips {add(cuts,u64(mip.offset)) or_return}
-        case a.blob.header.kind==KIND_MESH && table.name=="page_data":
-            pages:=asset_rows(a,types,"pages","",Mesh_Page) or_return
-            for page in pages {add(cuts,u64(page.data_offset)) or_return}
+        case a.blob.header.kind==KIND_MESH && table.name=="level_data":
+            levels:=asset_rows(a,types,"levels","",Mesh_Level) or_return
+            for l in levels {add(cuts,u64(l.data_offset)) or_return}
         case len(table.name)>len("_blocks") && table.name[len(table.name)-len("_blocks"):]=="_blocks":
             name:=table.name[:len(table.name)-len("_blocks")]
             records,found:=asset_table(a,strings.concatenate({name,"_pages"},context.temp_allocator))

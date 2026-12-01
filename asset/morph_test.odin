@@ -97,11 +97,11 @@ morph_deltas_quantize_within_half_a_step_and_the_builder_refuses_what_it_cannot_
     for c in cases {
         built:Mesh_Geometry
         targets,deltas:=[1]Morph_Target{c.target},[1]Morph_Delta{c.delta}
-        testing.expectf(t,!mesh_build({vertices=vertices[:],morphs=targets[:],morph_deltas=deltas[:]},indices[:],nil,&built,context.temp_allocator),"the builder refuses %s",c.what)
+        testing.expectf(t,!mesh_chains_make({vertices=vertices[:],morphs=targets[:],morph_deltas=deltas[:]},indices[:],false,&built,context.temp_allocator),"the builder refuses %s",c.what)
     }
     built:Mesh_Geometry
     targets,deltas:=[1]Morph_Target{target},[1]Morph_Delta{good}
-    if testing.expect(t,mesh_build({vertices=vertices[:],morphs=targets[:],morph_deltas=deltas[:]},indices[:],nil,&built,context.temp_allocator)) {
+    if testing.expect(t,mesh_chains_make({vertices=vertices[:],morphs=targets[:],morph_deltas=deltas[:]},indices[:],false,&built,context.temp_allocator)) {
         testing.expect(t,len(built.morph_deltas)==1 && morph_decode(built.morph_deltas[0],built.morph_step).position==good.position,"a delta on the grid comes back as it was")
     }
     free_all(context.temp_allocator)

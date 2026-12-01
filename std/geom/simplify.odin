@@ -1473,14 +1473,17 @@ simplify_scale :: proc "contextless" (positions:[]Vec3) -> f32 {
 // Error_Absolute, and the errors of the result are in the same units.
 // attributes holds len(attribute_weights) values per vertex, which weigh
 // against the positions as their weight says; vertex_lock is empty or one per
-// vertex. Scratch memory comes from context.temp_allocator and is freed before
+// vertex. collapsed, empty or one per vertex, gets for each vertex the vertex
+// its collapses moved it onto: itself if it stays or no index names it.
+// Scratch memory comes from context.temp_allocator and is freed before
 // returning. Invalid input returns Invalid_Mesh or Invalid_Attributes and
 // writes nothing.
-simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:int,target_error:f32,options:Simplify_Options={},attributes:[]f32=nil,attribute_weights:[]f32=nil,vertex_lock:[]Simplify_Vertex=nil,out_positions:[]Vec3=nil,out_attributes:[]f32=nil) -> (result:Simplify_Result,error:Simplify_Error) #no_bounds_check {
+simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:int,target_error:f32,options:Simplify_Options={},attributes:[]f32=nil,attribute_weights:[]f32=nil,vertex_lock:[]Simplify_Vertex=nil,out_positions:[]Vec3=nil,out_attributes:[]f32=nil,collapsed:[]u32=nil) -> (result:Simplify_Result,error:Simplify_Error) #no_bounds_check {
     orig_vertex_count:=len(positions)
     vertex_count:=orig_vertex_count
     if len(indices)%3!=0 || len(destination)<len(indices) || vertex_count>=int(NONE) || target_index_count<0 || !(target_error>=0) {return {},.Invalid_Mesh}
     if len(vertex_lock)!=0 && len(vertex_lock)!=vertex_count {return {},.Invalid_Mesh}
+    if len(collapsed)!=0 && len(collapsed)!=vertex_count {return {},.Invalid_Mesh}
     if raw_data(out_positions)!=nil && len(out_positions)<vertex_count {return {},.Invalid_Mesh}
     for index in indices {
         if int(index)>=vertex_count || !finite3(positions[index]) {return {},.Invalid_Mesh}
@@ -1507,6 +1510,7 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
     scratch:=context.temp_allocator
     out:=destination[:len(indices)]
     copy(out,indices)
+    for &c,i in collapsed {c=u32(i)}
     index_count:=len(indices)
 
     sparse:[]u32
@@ -1602,6 +1606,14 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
     collapse_remap,failed_remap:=make([]u32,vertex_count,scratch)
     collapse_locked,failed_locked:=make([]u8,vertex_count,scratch)
     if failed_collapses!=nil || failed_order!=nil || failed_remap!=nil || failed_locked!=nil {return {},.Out_Of_Memory}
+    // Where each vertex is after the passes so far, for collapsed.
+    merged:[]u32
+    if len(collapsed)>0 {
+        failed_merged:runtime.Allocator_Error
+        merged,failed_merged=make([]u32,vertex_count,scratch)
+        if failed_merged!=nil {return {},.Out_Of_Memory}
+        for &m,i in merged {m=u32(i)}
+    }
 
     collapse_positions:[]Vec3d
     collapse_placed:[]u8
@@ -1652,6 +1664,7 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
         collapses:=perform_edge_collapses(collapse_remap,collapse_locked,picked,collapse_order,remap,wedge,vertex_kind,loop,loopback,vertex_positions,collapse_positions,collapse_placed,vertex_moved,moved_pass,&adjacency,triangle_collapse_goal,error_limit,&result_error_sq)
         // The error limit or the goal stop every collapse.
         if collapses==0 {break}
+        for &m in merged {m=collapse_remap[m]}
         update_quadrics(collapse_remap,vertex_quadrics,attribute_quadrics,attribute_gradients,vertex_attributes,attribute_count,vertex_positions,remap,moved_pass,update_attributes,&vertex_error)
         // Without attributes the error of the collapses is that of the positions.
         vertex_error=attribute_count==0?result_error_sq:vertex_error
@@ -1704,6 +1717,9 @@ simplify :: proc(destination,indices:[]u32,positions:[]Vec3,target_index_count:i
         }
     }
 
+    for m,i in merged {
+        if len(sparse)>0 {collapsed[sparse[i]]=sparse[m]} else {collapsed[i]=m}
+    }
     if len(sparse)>0 {
         for &index in out[:result_count] {index=sparse[index]}
     }

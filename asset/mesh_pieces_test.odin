@@ -25,7 +25,7 @@ a_mesh_without_colliders_is_decomposed_once_into_pieces_the_cache_keeps :: proc(
         for index in box.indices {append(&order,first+index)}
     }
     g:Mesh_Geometry
-    if !testing.expect(t,mesh_build({vertices=vertices[:]},order[:],nil,&g,context.temp_allocator)) {return}
+    if !testing.expect(t,mesh_chains_make({vertices=vertices[:]},order[:],false,&g,context.temp_allocator)) {return}
     tetra:=[4][3]f32{{0,0,0},{1,0,0},{0,1,0},{0,0,1}}
     one:=[1]u32{4}
     box:=[1]Collider{{kind=.Box,rotation=1,size={1,1,1}}}

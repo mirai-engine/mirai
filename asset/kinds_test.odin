@@ -31,7 +31,7 @@ test_grid :: proc(cells:int,allocator:=context.allocator) -> (vertices:[]Vertex,
 // The geometry of vertices and indices in one level, in the temporary allocator.
 @(private)
 test_geometry :: proc(vertices:[]Vertex,indices:[]u32,skin:[]Skin_Vertex=nil,flags:=Mesh_Flags{},morphs:[]Morph_Target=nil,deltas:[]Morph_Delta=nil,loc:=#caller_location) -> (g:Mesh_Geometry) {
-    built:=mesh_build({vertices=vertices,skin=skin,flags=flags,morphs=morphs,morph_deltas=deltas},indices,nil,&g,context.temp_allocator)
+    built:=mesh_chains_make({vertices=vertices,skin=skin,flags=flags,morphs=morphs,morph_deltas=deltas},indices,false,&g,context.temp_allocator)
     assert(built,"the test geometry builds",loc)
     return
 }
@@ -42,7 +42,7 @@ inside :: proc(a:^Asset,p:rawptr) -> bool {
 }
 
 @(test)
-mesh_round_trips_its_clusters_compressed :: proc(t:^testing.T) {
+mesh_round_trips_its_levels_compressed :: proc(t:^testing.T) {
     types:Types;types_init(&types);defer types_destroy(&types)
     types.codecs=.Compressed // what a cook ships: the streams under test
     vertices,indices:=test_grid(8);defer delete(vertices);defer delete(indices)
@@ -74,27 +74,26 @@ mesh_round_trips_its_clusters_compressed :: proc(t:^testing.T) {
     view,error:=mesh_view(&a,&types)
     testing.expect_value(t,error,Error.None)
     testing.expect(t,mesh_check_indices(view))
-    // A slot a cluster: the two slots share no vertex.
-    testing.expect(t,view.info.cluster_count==2 && view.info.triangle_count==16 && view.info.vertex_count==32 && view.info.flags==Mesh_Flags{.Has_Uv1,.Skinned,.Levels}-{.Levels})
-    testing.expect(t,len(view.levels)==1 && view.levels[0]==Mesh_Level{0,2,16,0,CLUSTER_ROOT})
-    testing.expect(t,cluster_slot(view.clusters[0])==0 && cluster_slot(view.clusters[1])==1)
+    testing.expect(t,view.info.triangle_count==16 && view.info.vertex_count==32 && view.info.flags==Mesh_Flags{.Has_Uv1,.Skinned})
+    testing.expect(t,len(view.chains)==1 && len(view.levels)==2 && view.levels[0].index_count==48 && view.levels[1].index_count==0)
+    testing.expect(t,len(view.runs)==2 && view.runs[0]==Mesh_Run{0,0,24} && view.runs[1]==Mesh_Run{1,24,24})
     testing.expect(t,view.info.bounds_min==[3]f32{0,0,0} && view.info.bounds_max==[3]f32{8,0,1})
     testing.expect(t,len(view.skin)==32 && view.skin[5].weights==[8]u8{191,64,0,0,0,0,0,0})
-    // The places and uvs of the grid are steps of the grids: they come back exact.
+    // The places and uvs of the grid are steps of the grids: they come back exact, in any order of the triangles.
     decoded:=make([dynamic]Vertex,context.temp_allocator)
     decoded_indices:=make([dynamic]u32,context.temp_allocator)
-    testing.expect(t,mesh_level_decode(view.geometry,0,&decoded,&decoded_indices) && len(decoded_indices)==len(indices))
-    for index,at in decoded_indices {
-        want,got:=vertices[indices[at]],decoded[index]
-        testing.expect(t,got.position==want.position && got.uv==want.uv && got.uv1==want.uv1 && got.normal==want.normal && got.material==want.material)
+    testing.expect(t,mesh_decode(view.geometry,&decoded,&decoded_indices) && len(decoded_indices)==len(indices))
+    for v in decoded {
+        found:=false
+        for want in vertices {found|=v.position==want.position && v.uv==want.uv && v.uv1==want.uv1 && v.normal==want.normal && v.material==want.material}
+        testing.expectf(t,found,"%v",v)
     }
     testing.expect(t,len(view.slots)==2 && view.slots[1].id==7 && serial.text_field(view.slots[0].label[:])=="model.gltf:Soil")
     testing.expect(t,view.info.skeleton==base.Asset_Id{7,7} && view.joints[1].node==1)
     testing.expect(t,len(view.colliders)==2 && view.colliders[0].size==[3]f32{1,2,3} && view.collision_points[3]==[3]f32{0,0,1} && view.collision_indices[5]==3)
     testing.expect(t,view.source!=nil && serial.text_field(view.source.source[:])=="models/model.gltf" && view.source.index==2 && view.source.importer_version==3)
-    // The bulk columns are LZ: they are memory of the asset, not the file. The tables of
-    // records are streams too where that shrinks them, as the cook's repack writes them.
-    testing.expect(t,!inside(&a,raw_data(view.vertices)) && !inside(&a,raw_data(view.triangles)) && !inside(&a,raw_data(view.skin)))
+    // The skin is LZ: memory of the asset, not the file. The blocks of the levels stay as the file holds them.
+    testing.expect(t,!inside(&a,raw_data(view.skin)) && bool(view.levels[0].stream))
     table,_:=asset_table(&a,"vertices")
     testing.expect(t,.Bulk in table.flags && blob_chunk(&a.blob,table.columns[0].chunk).tag==TAG_BULK)
 }
@@ -112,85 +111,92 @@ mesh_grids_keep_places_uvs_and_tangents_within_half_a_step :: proc(t:^testing.T)
         along:=linalg.normalize(linalg.cross(n,[3]f32{math.cos(f*0.2),0.1,math.sin(f*0.2)}))
         v.tangent=mm.tangent_pack(along,-1 if i%3==0 else 1)
     }
-    // The index of each vertex rides in its joints: the constructor orders the triangles by place.
+    // The index of each vertex rides in its joints: the levels order the triangles by place.
     marks:=make([]Skin_Vertex,len(vertices),context.temp_allocator)
     for &mark,i in marks {mark={joints={u16(i),u16(i>>16),0,0,0,0,0,0},weights={255,0,0,0,0,0,0,0}}}
     g:=test_geometry(vertices,indices,marks,flags={.Has_Uv1})
-    testing.expect(t,len(g.clusters)>8,"the triangles make several clusters")
     decoded:=make([dynamic]Vertex,context.temp_allocator)
     decoded_indices:=make([dynamic]u32,context.temp_allocator)
-    testing.expect(t,mesh_level_decode(g,0,&decoded,&decoded_indices) && len(decoded_indices)==len(indices))
-    seen:=make(map[u32][3]f32,context.temp_allocator)
+    testing.expect(t,mesh_decode(g,&decoded,&decoded_indices) && len(decoded_indices)==len(indices))
+    uv_step:=max(g.chains[0].uv_size.x,g.chains[0].uv_size.y)/65535
     worst_angle:f32
     for index in decoded_indices {
         origin:=u32(g.skin[index].joints[0])|u32(g.skin[index].joints[1])<<16
         want,got:=vertices[origin],decoded[index]
         for axis in 0..<3 {testing.expect(t,abs(got.position[axis]-want.position[axis])<=g.position_step*0.5001)}
-        for axis in 0..<2 {
-            testing.expect(t,abs(got.uv[axis]-want.uv[axis])<=g.uv_step*0.5001)
-            testing.expect(t,abs(got.uv1[axis]-want.uv1[axis])<=g.uv1_step*0.5001)
-        }
+        for axis in 0..<2 {testing.expect(t,abs(got.uv[axis]-want.uv[axis])<=uv_step && abs(got.uv1[axis]-want.uv1[axis])<=uv_step)}
         a,sa:=mm.tangent_unpack(want.tangent)
         b,sb:=mm.tangent_unpack(got.tangent)
         worst_angle=max(worst_angle,math.acos(clamp(linalg.dot(linalg.normalize(a),linalg.normalize(b)),-1,1)))
         testing.expect(t,sa==sb)
-        // A vertex two clusters share is the same place in both: no cracks.
-        if place,known:=seen[origin];known {testing.expect(t,place==got.position)} else {seen[origin]=got.position}
     }
-    // tangent_pack itself rounds to 15 bits of an octahedron; the angle adds at most 0.006 degrees.
     testing.expect(t,worst_angle<math.to_radians(f32(0.05)),"tangents keep their direction")
-    testing.expect(t,g.position_step<=0.001 && g.uv_step<=0.004,"the grids of strips of 24 m stay under a millimetre")
+    testing.expect(t,g.position_step<=0.005,"the grid of 24 m is of millimetres")
 }
 
-@(test)
-mesh_build_makes_clusters_of_one_slot_and_levels_of_one_sphere :: proc(t:^testing.T) {
-    vertices,indices:=test_grid(1500,context.temp_allocator)
-    for &v,i in vertices {v.material=u32(i/4%3)}
-    // Level 1 keeps every other quad.
-    coarse:=make([dynamic]u32,context.temp_allocator)
-    for q:=0;q<len(indices)/6;q+=2 {append(&coarse,..indices[q*6:][:6])}
-    all:=make([dynamic]u32,context.temp_allocator)
-    append(&all,..indices)
-    append(&all,..coarse[:])
-    levels:=[2]Level_Source{{0,u32(len(indices)),0},{u32(len(indices)),u32(len(coarse)),0.1}}
-    g:Mesh_Geometry
-    testing.expect(t,mesh_build({vertices=vertices},all[:],levels[:],&g,context.temp_allocator))
-    testing.expect(t,.Levels in g.flags && len(g.levels)==2)
-    testing.expect(t,g.levels[0].triangle_count==u32(len(indices)/3) && g.levels[1].triangle_count==u32(len(coarse)/3))
-    testing.expect(t,g.levels[0].error==0 && g.levels[0].parent_error==0.1 && g.levels[1].error==0.1 && g.levels[1].parent_error==CLUSTER_ROOT)
-    low,high:=mesh_bounds(vertices)
-    sphere:=[4]f32{(low.x+high.x)*0.5,(low.y+high.y)*0.5,(low.z+high.z)*0.5,linalg.length(high-low)*0.5}
-    for c,at in g.clusters {
-        testing.expect(t,cluster_triangle_count(c)<=CLUSTER_TRIANGLES && cluster_vertex_count(c)<=CLUSTER_VERTICES)
-        testing.expect(t,c.lod==sphere && c.parent==sphere)
-        level:=0 if u32(at)<g.levels[1].first_cluster else 1
-        testing.expect(t,c.error==levels[level].error)
-        for local in 0..<cluster_vertex_count(c) {testing.expect(t,cluster_vertex(g,c,local).material==cluster_slot(c))}
-    }
-    // A grid lies flat: its clusters are seen from both sides, and it is not closed.
-    testing.expect(t,.Closed not_in g.flags)
-    testing.expect(t,g.clusters[0].counts&CLUSTER_CONE!=0,"a flat cluster has the narrowest cone")
-    // Ten triangles facing up and one tilted 80 degrees from them: the cone
-    // is centered between the farthest normals, 40 degrees from each, not
-    // pulled toward the many.
-    lopsided:=make([dynamic]Vertex,context.temp_allocator)
-    for k in 0..<11 {
-        angle:=f32(80) if k==10 else 0
-        s,c:=math.sin(angle*math.RAD_PER_DEG),math.cos(angle*math.RAD_PER_DEG)
-        origin:=[3]f32{f32(k%4)*1.5,0,f32(k/4)*1.5}
-        for corner in ([3][3]f32{{0,0,0},{0,-s,c},{1,0,0}}) {
-            append(&lopsided,Vertex{position=origin+corner,normal=mm.normal_pack({0,c,s}),color=0xffffffff,tangent=mm.tangent_pack({1,0,0},1)})
+// A closed sphere of rings, welded.
+@(private="file")
+test_sphere :: proc(rings,sides:int) -> (vertices:[]Vertex,indices:[]u32) {
+    v:=make([dynamic]Vertex,context.temp_allocator)
+    out:=make([dynamic]u32,context.temp_allocator)
+    add :: proc(v:^[dynamic]Vertex,p:[3]f32) {append(v,Vertex{position=p,normal=mm.normal_pack(p),color=0xffffffff,tangent=mm.tangent_pack(linalg.normalize(linalg.cross(p,[3]f32{0.3,0.2,0.9})),1)})}
+    add(&v,{0,1,0})
+    for r in 1..<rings {
+        theta:=math.PI*f32(r)/f32(rings)
+        for s in 0..<sides {
+            phi:=math.TAU*f32(s)/f32(sides)
+            add(&v,{math.sin(theta)*math.cos(phi),math.cos(theta),math.sin(theta)*math.sin(phi)})
         }
     }
-    corners:=make([]u32,len(lopsided),context.temp_allocator)
-    for &corner,i in corners {corner=u32(i)}
-    one:=[1]Level_Source{{0,u32(len(corners)),0}}
-    cone:Mesh_Geometry
-    testing.expect(t,mesh_build({vertices=lopsided[:]},corners,one[:],&cone,context.temp_allocator))
-    testing.expect_value(t,len(cone.clusters),1)
-    c:=cone.clusters[0]
-    cutoff:=f32(i32(c.counts)>>24)/127
-    testing.expectf(t,c.counts&CLUSTER_CONE!=0 && cutoff<=math.sin(f32(43)*math.RAD_PER_DEG),"the cone of a lopsided cluster spreads half the widest angle: cutoff %v",cutoff)
+    add(&v,{0,-1,0})
+    ring :: proc(r,s,sides:int) -> u32 {return u32(1+(r-1)*sides+s%sides)}
+    for s in 0..<sides {
+        append(&out,0,ring(1,s+1,sides),ring(1,s,sides))
+        for r in 1..<rings-1 {
+            append(&out,ring(r,s,sides),ring(r,s+1,sides),ring(r+1,s,sides))
+            append(&out,ring(r,s+1,sides),ring(r+1,s+1,sides),ring(r+1,s,sides))
+        }
+        append(&out,ring(rings-1,s,sides),ring(rings-1,s+1,sides),u32(len(v)-1))
+    }
+    return v[:],out[:]
+}
+
+// The levels of a chain halve, stay within the error they say, and each vertex
+// moves to a place of the next level: at its end a level has the shape of the
+// one after it, to the last, a point.
+@(test)
+mesh_levels_follow_one_another_without_a_step :: proc(t:^testing.T) {
+    vertices,indices:=test_sphere(40,64)
+    g:Mesh_Geometry
+    if !testing.expect(t,mesh_chains_make({vertices=vertices},indices,true,&g,context.temp_allocator)) {return}
+    testing.expect(t,len(g.chains)==1 && .Closed in g.flags,"a welded sphere bounds a solid")
+    chain:=g.chains[0]
+    levels:=g.levels[chain.first_level:][:chain.level_count]
+    testing.expect(t,len(levels)>=6 && levels[len(levels)-1].index_count==0)
+    decoder:Stream_Decoder
+    if stream_decoder_init(&decoder,context.temp_allocator)!=.None {return}
+    defer stream_decoder_destroy(&decoder)
+    places :: proc(g:Mesh_Geometry,level:int,decoder:^Stream_Decoder) -> []Vertex_Place {
+        block:=make([]u8,g.levels[level].block_bytes,context.temp_allocator)
+        if !mesh_level_block(g,level,block,decoder) {return nil}
+        return mem.slice_data_cast([]Vertex_Place,block)[:g.levels[level].vertex_count]
+    }
+    for l,k in levels[:len(levels)-1] {
+        if k>0 {testing.expectf(t,l.index_count<=levels[k-1].index_count*9/10,"level %d has %d indices",k,l.index_count)}
+        of:=places(g,k,&decoder)
+        if !testing.expect(t,of!=nil) {return}
+        for p in of {
+            at:=([3]f32{f32(p.place.x),f32(p.place.y),f32(p.place.z)}+{f32(chain.corner.x),f32(chain.corner.y),f32(chain.corner.z)})*g.position_step
+            if l.error<0.5 {testing.expectf(t,abs(linalg.length(at)-1)<=l.error+0.01,"level %d: a vertex %v away, error %v",k,linalg.length(at)-1,l.error)}
+        }
+        if k+2<len(levels) {
+            next:=make(map[[3]u16]bool,context.temp_allocator)
+            for p in places(g,k+1,&decoder) {next[p.place]=true}
+            for p in of {testing.expectf(t,p.next in next,"level %d: a vertex goes to no vertex of the next",k)}
+        } else {
+            for p in of {testing.expect(t,p.next==of[0].next,"what is gone shrinks to a point")}
+        }
+    }
 }
 
 @(test)
@@ -205,37 +211,48 @@ mesh_refuses_descriptions_and_files_with_ranges_outside_their_tables :: proc(t:^
         doc:Document
         testing.expect_value(t,mesh_document(&doc,types,desc),Error.Invalid,loc)
     }
-    clusters :: proc(desc:^Mesh_Desc) -> ^Cluster {
-        copied:=make([]Cluster,len(desc.geometry.clusters),context.temp_allocator)
-        copy(copied,desc.geometry.clusters)
-        desc.geometry.clusters=copied
+    level :: proc(desc:^Mesh_Desc,at:=0) -> ^Mesh_Level {
+        copied:=make([]Mesh_Level,len(desc.geometry.levels),context.temp_allocator)
+        copy(copied,desc.geometry.levels)
+        desc.geometry.levels=copied
+        return &copied[at]
+    }
+    run :: proc(desc:^Mesh_Desc) -> ^Mesh_Run {
+        copied:=make([]Mesh_Run,len(desc.geometry.runs),context.temp_allocator)
+        copy(copied,desc.geometry.runs)
+        desc.geometry.runs=copied
         return &copied[0]
     }
     bad:=good
-    clusters(&bad).vertex_first=7
+    level(&bad).first_vertex=7
     refuse(t,&types,bad)
-    bad=good;clusters(&bad).triangle_first=1
+    bad=good;level(&bad).index_count=9
     refuse(t,&types,bad)
-    bad=good;clusters(&bad).counts|=1<<16
+    bad=good;level(&bad).data_bytes=max(u32)
     refuse(t,&types,bad)
-    bad=good;clusters(&bad).parent_error=-1
+    bad=good;level(&bad).block_bytes=16
+    refuse(t,&types,bad)
+    bad=good;level(&bad,1).error=-1
+    refuse(t,&types,bad)
+    bad=good;run(&bad).index_count=max(u32)-2
+    refuse(t,&types,bad)
+    bad=good;run(&bad).slot=1
     refuse(t,&types,bad)
     bad=good;bad.geometry.position_step=0.3
     refuse(t,&types,bad)
-    bad=good;bad.geometry.uv1s=make([]u32,len(good.geometry.vertices),context.temp_allocator)
+    bad=good;bad.geometry.level_data=good.geometry.level_data[:len(good.geometry.level_data)-1]
     refuse(t,&types,bad)
-    bad=good;bad.geometry.levels={{0,1,5,0,CLUSTER_ROOT}}
+    bad=good;bad.geometry.chains=nil
     refuse(t,&types,bad)
-    bad=good;bad.geometry.levels={{0,2,4,0,CLUSTER_ROOT}}
-    refuse(t,&types,bad)
-    bad=good;bad.geometry.ray_errors={0.2,0.1,0}
-    refuse(t,&types,bad)
-    bad=good;bad.geometry.ray_errors={0,0.1,0}
+    // An index past the vertices of its level.
+    bad=good
+    data:=make([]u8,len(good.geometry.level_data),context.temp_allocator)
+    copy(data,good.geometry.level_data)
+    layout:=mesh_level_layout(good.geometry.flags,good.geometry.levels[0].vertex_count,good.geometry.levels[0].index_count)
+    mem.slice_data_cast([]u16,data[layout.indices:layout.size])[0]=200
+    bad.geometry.level_data=data
     refuse(t,&types,bad)
     bad=good;bad.geometry.skin=make([]Skin_Vertex,3,context.temp_allocator)
-    refuse(t,&types,bad)
-    bad=good;bad.geometry.triangles=make([]u32,len(good.geometry.triangles),context.temp_allocator)
-    bad.geometry.triangles[0]=200
     refuse(t,&types,bad)
     bad=good;bad.slots={{id=1},{id=1}}
     refuse(t,&types,bad)
@@ -250,16 +267,16 @@ mesh_refuses_descriptions_and_files_with_ranges_outside_their_tables :: proc(t:^
     nan:=transmute(f32)u32(0x7fc00000)
     bad=good;bad.colliders={{kind=.Sphere,size={nan,0,0}}}
     refuse(t,&types,bad)
-    skinned:=make([]Skin_Vertex,len(good.geometry.vertices),context.temp_allocator)
+    skinned:=make([]Skin_Vertex,good.geometry.vertex_count,context.temp_allocator)
     for &influence in skinned {influence.weights[0]=200}
-    bad=good;bad.geometry.skin=skinned;bad.skeleton={1,1};bad.joints={{0,1}}
+    bad=good;bad.geometry.skin=skinned;bad.geometry.next=make([]u16,len(skinned),context.temp_allocator);bad.skeleton={1,1};bad.joints={{0,1}}
     refuse(t,&types,bad)
 
     // The same rules hold for a file, whoever wrote it.
     testing.expect_value(t,mesh_document(&doc,&types,good),Error.None)
     defer document_destroy(&doc)
     levels,_:=document_table(&doc,"levels")
-    testing.expect_value(t,serial.value_set(&doc.schema,doc.tables[levels].columns[0].type,document_cell(&doc,levels,0,0),"cluster_count",u64(3)),serial.Path_Error.None)
+    testing.expect_value(t,serial.value_set(&doc.schema,doc.tables[levels].columns[0].type,document_cell(&doc,levels,0,0),"vertex_count",u64(3)),serial.Path_Error.None)
     w:serial.Writer;serial.writer_init(&w);defer serial.writer_destroy(&w)
     testing.expect_value(t,document_write(&doc,&w),Error.None)
     a:Asset

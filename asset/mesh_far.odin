@@ -5,23 +5,16 @@ import "core:math/linalg"
 import "core:slice"
 import "core:strings"
 import "mirai:std/base"
-import "mirai:std/geom"
 import mm "mirai:std/math"
 
-// The far mesh of a section (its HLOD): the static meshes of a scene, each
-// cut from its own DAG at an error and placed in the space of the scene,
-// joined in one mesh of one slot that goes through the same constructor of
-// the DAG (geom.cluster_dag_build). Its cut draws the section from afar and
-// its coarse cuts are the BLAS rays trace there. It has no textures: each
-// cluster keeps the mean color, roughness, metallic and emission of what it
-// covers in its vertices (Surface_Vertex), as one slot lets the simplifier
-// join what different materials covered.
+// The far mesh of a section (its HLOD): the static meshes of a scene, each at
+// the levels an error allows and placed in the space of the scene, joined in
+// one mesh of one slot with a chain of its own. It has no textures: its
+// vertices keep the color, roughness, metallic and emission of what they
+// cover (Surface_Vertex), as one slot lets the simplifier join what different
+// materials covered.
 
 FAR_TEXTURE_SIZE :: 64 // texels a side of the level of a texture a far mesh reads its material from, at most
-// What the simplifier weighs of a vertex of a far mesh against its place: the
-// normal (x, y, z), then the base color (r, g, b).
-FAR_SIMPLIFY_WEIGHTS :: [6]f32{0.5,0.5,0.5,0.5,0.5,0.5}
-
 // The id of the far mesh of a scene, which the cook writes beside it (cook/far).
 far_mesh_id :: proc "contextless" (scene:base.Asset_Id) -> base.Asset_Id {
     SALT :: 0x6661725f6d657368 // "far_mesh"
@@ -206,49 +199,37 @@ placement_scale :: proc "contextless" (m:matrix[4,4]f32) -> f32 {
 }
 
 // Builds the far mesh of parts into out (in allocator): of each part, the
-// cut of its levels at error (in the space of the section: a part scaled up
-// takes a finer cut), placed in the section, all of slot 0. Its errors are
-// those of its DAG plus error, so a view asks for its first level no closer
-// than the parts allow. The vertices of each cluster carry the mean, by
-// area and coverage, of the color, roughness, metallic and emission of the
-// points of its triangles; a triangle of a masked material whose points
-// cover less than its cutoff on average is left out. When its root is not
-// every page it carries the blocks of its pages (mesh_pages_pack), and the
-// renderer streams it as a mesh of a file. False without parts, for a part
-// that is not a mesh or without memory.
+// coarsest levels within error (in the space of the section: a part scaled up
+// takes finer ones), placed in the section, all of slot 0. Its vertices carry
+// the color, roughness, metallic and emission of the material at them; a
+// triangle of a masked material whose corners cover less than its cutoff on
+// average is left out. False without parts, for a part that is not a mesh or
+// without memory.
 mesh_build_far :: proc(parts:[]Far_Part,error:f32,out:^Mesh_Geometry,allocator:=context.allocator) -> bool {
     if len(parts)==0 || !(error>=0) || !finite(error) {return false}
     scratch:=context.temp_allocator
     vertices:=make([dynamic]Vertex,scratch)
-    values:=make([dynamic]Far_Value,scratch)
+    surfaces:=make([dynamic]Surface_Vertex,scratch)
+    coverage:=make([dynamic]f32,scratch)
     indices:=make([dynamic]u32,scratch)
-    // A vertex shared by clusters of a part decodes alike in each: it is one again.
-    Weld :: struct {place:[3]i32,normal:u32,slot:u32}
-    welded:=make(map[Weld]u32,scratch)
+    level_vertices:=make([dynamic]Vertex,scratch)
+    level_indices:=make([dynamic]u32,scratch)
     for part in parts {
         g:=part.geometry
-        if len(g.clusters)==0 || len(g.levels)==0 {return false}
+        if len(g.chains)==0 {return false}
         scale:=placement_scale(part.placement)
         if !(scale>0) || !finite(scale) {return false}
         local:=error/scale
         normal_matrix:=linalg.transpose(linalg.inverse(linalg.matrix3_from_matrix4(part.placement)))
         mirrored:=linalg.determinant(linalg.matrix3_from_matrix4(part.placement))<0
-        clear(&welded)
-        for c in g.clusters {
-            if !(c.error<=local && c.parent_error>local) {continue}
-            slot:=cluster_slot(c)
-            material:=part.materials[slot] if slot<MESH_MAX_SLOTS else Far_Material{}
-            if material.decal {continue}
-            corners:[CLUSTER_VERTICES]u32
-            for k in 0..<cluster_vertex_count(c) {
-                at:=c.vertex_first+k
-                packed:=g.vertices[at]
-                key:=Weld{c.position+{i32(packed.xy&0xffff),i32(packed.xy>>16),i32(packed.z_u&0xffff)},packed.normal,slot}
-                if found,seen:=welded[key];seen {
-                    corners[k]=found
-                    continue
-                }
-                v:=cluster_vertex(g,c,k)
+        for chain,c in g.chains {
+            coarsest:=0
+            for l,k in g.levels[chain.first_level:][:chain.level_count] {if l.error<=local {coarsest=k}}
+            clear(&level_vertices);clear(&level_indices)
+            if !mesh_level_decode(g,c,coarsest,&level_vertices,&level_indices) {return false}
+            first:=u32(len(vertices))
+            for v in level_vertices {
+                material:=part.materials[v.material] if v.material<MESH_MAX_SLOTS else Far_Material{}
                 value:=far_value(material,v)
                 p:=part.placement*[4]f32{v.position.x,v.position.y,v.position.z,1}
                 n:=normal_matrix*mm.normal_unpack(v.normal)
@@ -256,107 +237,24 @@ mesh_build_far :: proc(parts:[]Far_Part,error:f32,out:^Mesh_Geometry,allocator:=
                 n=n/length if length>1e-20 else {0,1,0}
                 packed_normal:=mm.normal_pack(n)
                 _,along,_:=mm.tangent_axes(packed_normal)
-                placed:=Vertex{position=p.xyz,normal=packed_normal,tangent=mm.tangent_pack(along,1),color=0xffffffff}
-                corners[k]=u32(len(vertices))
-                welded[key]=corners[k]
-                append(&vertices,placed)
-                append(&values,value)
+                _,e1:=append(&vertices,Vertex{position=p.xyz,normal=packed_normal,tangent=mm.tangent_pack(along,1),color=mm.rgba8_pack({value.color.r,value.color.g,value.color.b,1})})
+                _,e2:=append(&surfaces,Surface_Vertex{
+                    material=u32(mm.unorm8_pack(value.roughness))|u32(mm.unorm8_pack(value.metallic))<<8,
+                    emission=mm.rgb9e5_pack(value.emission),
+                })
+                _,e3:=append(&coverage,value.color.a)
+                if e1!=nil || e2!=nil || e3!=nil {return false}
             }
-            for t in 0..<cluster_triangle_count(c) {
-                tri:=cluster_triangle(g.triangles,c,t)
-                a,b,d:=corners[tri[0]],corners[tri[1]],corners[tri[2]]
-                if material.masked && (values[a].color.a+values[b].color.a+values[d].color.a)/3<material.cutoff {continue}
+            for t:=0;t+2<len(level_indices);t+=3 {
+                a,b,d:=level_indices[t],level_indices[t+1],level_indices[t+2]
+                slot:=level_vertices[a].material
+                material:=part.materials[slot] if slot<MESH_MAX_SLOTS else Far_Material{}
+                if material.decal || material.masked && (coverage[first+a]+coverage[first+b]+coverage[first+d])/3<material.cutoff {continue}
                 if mirrored {b,d=d,b}
-                append(&indices,a,b,d)
+                if _,e:=append(&indices,first+a,first+b,first+d);e!=nil {return false}
             }
         }
     }
     if len(indices)==0 {return false}
-
-    // The DAG of all of them, the simplifier weighing their normals and colors.
-    WEIGHTS :: len(FAR_SIMPLIFY_WEIGHTS)
-    positions:=make([]geom.Vec3,len(vertices),scratch)
-    attributes:=make([]f32,len(vertices)*WEIGHTS,scratch)
-    for v,at in vertices {
-        positions[at]=v.position
-        n:=mm.normal_unpack(v.normal)
-        c:=values[at].color
-        copy(attributes[at*WEIGHTS:],[]f32{n.x,n.y,n.z,c.r,c.g,c.b})
-    }
-    weights:=FAR_SIMPLIFY_WEIGHTS
-    dag:geom.Cluster_Dag
-    defer geom.cluster_dag_destroy(&dag)
-    ranges:=[1]geom.Cluster_Range{{0,u32(len(indices)),0}}
-    built:=geom.cluster_dag_build(&dag,{positions=positions,indices=indices[:],ranges=ranges[:],attributes=attributes,attribute_weights=weights[:]},scratch)
-    if built!=.None || dag.levels>MESH_MAX_LEVELS {return false}
-
-    // Each cluster of its own vertices, which take the mean of what it covers.
-    clusters:=make([dynamic]Cluster_Source,0,len(dag.clusters),scratch)
-    cluster_indices:=make([dynamic]u32,0,len(indices),scratch)
-    copies:=make([dynamic]Vertex,0,len(vertices),scratch)
-    surfaces:=make([dynamic]Surface_Vertex,0,len(vertices),scratch)
-    for level in 0..<u32(max(dag.levels,1)) {
-        for c in dag.clusters {
-            if c.level!=level {continue}
-            corners:=dag.triangles[c.first_triangle*3:][:c.triangle_count*3]
-            mean:Far_Value
-            weight,area_total:f32
-            area_mean:Far_Value
-            for t in 0..<int(c.triangle_count) {
-                k:=[3]u32{dag.vertices[c.first_vertex+u32(corners[t*3])],dag.vertices[c.first_vertex+u32(corners[t*3+1])],dag.vertices[c.first_vertex+u32(corners[t*3+2])]}
-                area:=0.5*linalg.length(linalg.cross(positions[k[1]]-positions[k[0]],positions[k[2]]-positions[k[0]]))
-                for corner in k {
-                    value:=values[corner]
-                    covered:=area*value.color.a/3
-                    mean_add(&mean,value,covered)
-                    mean_add(&area_mean,value,area/3)
-                    weight+=covered
-                    area_total+=area/3
-                }
-            }
-            // Where nothing covers, what is there counts by its area alone.
-            if !(weight>0) {mean,weight=area_mean,area_total}
-            if !(weight>0) {
-                mean,weight={},1
-                for i in 0..<int(c.vertex_count) {mean_add(&mean,values[dag.vertices[c.first_vertex+u32(i)]],1)}
-                weight=f32(c.vertex_count)
-            }
-            mean.color/=weight;mean.roughness/=weight;mean.metallic/=weight;mean.emission/=weight
-            color:=mm.rgba8_pack({mean.color.r,mean.color.g,mean.color.b,1})
-            surface:=Surface_Vertex{
-                material=u32(mm.unorm8_pack(mean.roughness))|u32(mm.unorm8_pack(mean.metallic))<<8,
-                emission=mm.rgb9e5_pack(mean.emission),
-            }
-            source:=Cluster_Source{first_index=u32(len(cluster_indices)),index_count=c.triangle_count*3,level=level,group=c.group,generator=c.generator}
-            source.lod={c.own.center.x,c.own.center.y,c.own.center.z,c.own.radius}
-            source.parent={c.parent.center.x,c.parent.center.y,c.parent.center.z,c.parent.radius}
-            source.error=c.own.error+error
-            source.parent_error=c.parent.error if c.parent.error==CLUSTER_ROOT else c.parent.error+error
-            first:=u32(len(copies))
-            for i in 0..<c.vertex_count {
-                v:=vertices[dag.vertices[c.first_vertex+i]]
-                v.color=color
-                append(&copies,v)
-                append(&surfaces,surface)
-            }
-            for corner in corners {append(&cluster_indices,first+u32(corner))}
-            append(&clusters,source)
-        }
-    }
-    source:=Mesh_Source{vertices=copies[:],surfaces=surfaces[:],flags={.Has_Colors}}
-    if !mesh_encode(source,clusters[:],cluster_indices[:],out,allocator) {return false}
-    mesh_ray_errors(out)
-    if out.root_page>0 && !mesh_pages_pack(out,allocator) {
-        mesh_geometry_delete(out,allocator)
-        return false
-    }
-    return true
-}
-
-@(private="file")
-mean_add :: proc "contextless" (mean:^Far_Value,value:Far_Value,weight:f32) {
-    mean.color+=value.color*weight
-    mean.roughness+=value.roughness*weight
-    mean.metallic+=value.metallic*weight
-    mean.emission+=value.emission*weight
+    return mesh_chains_make({vertices=vertices[:],surfaces=surfaces[:],flags={.Has_Colors}},indices[:],true,out,allocator)
 }

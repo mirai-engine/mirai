@@ -135,7 +135,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
 
     // info
     info:=expect_run(&cli,0,ANY,"info",file(&cli,"plant.mesh"))
-    for expected in ([]string{"kind: MESH (mesh)\n",fmt.tprintf("kind_version: %d\n",MESH_VERSION),"id: 00000000000003e50000000000000001\n","flags: Cooked\n"," ok\n","dependencies: 1\n  00000000000003a70000000000000001\n",fmt.tprintf("  pages rows 1 Bulk\n    (row): Mesh_Page Struct, %d bytes\n",size_of(Mesh_Page)),fmt.tprintf("  mesh rows 1 Single\n    (row): Mesh_Info Struct, %d bytes\n",size_of(Mesh_Info)),"  BULK "}) {
+    for expected in ([]string{"kind: MESH (mesh)\n",fmt.tprintf("kind_version: %d\n",MESH_VERSION),"id: 00000000000003e50000000000000001\n","flags: Cooked\n"," ok\n","dependencies: 1\n  00000000000003a70000000000000001\n",fmt.tprintf("  levels rows 2\n    (row): Mesh_Level Struct, %d bytes\n",size_of(Mesh_Level)),fmt.tprintf("  mesh rows 1 Single\n    (row): Mesh_Info Struct, %d bytes\n",size_of(Mesh_Info)),"  BULK "}) {
         testing.expectf(t,strings.contains(info.out,expected),"info prints %q in\n%s",expected,info.out)
     }
     quest_info:=expect_run(&cli,0,ANY,"info",file(&cli,"water.quest"))
@@ -159,7 +159,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     // get
     expect_run(&cli,0,"16\n","get",file(&cli,"plant.mesh"),"mesh.vertex_count")
     expect_run(&cli,0,"\"plant.gltf:Leaf\"\n","get",file(&cli,"plant.mesh"),"slots[0].label")
-    expect_run(&cli,0,"8\n","get",file(&cli,"plant.mesh"),"levels[0].triangle_count")
+    expect_run(&cli,0,"24\n","get",file(&cli,"plant.mesh"),"levels[0].index_count")
     expect_run(&cli,0,"false\n","get",file(&cli,"plant.mesh"),"mesh.flags.Has_Colors")
     expect_run(&cli,0,"\"Lamp\"\n","get",file(&cli,"level.scene"),"entities[@0x20].name")
     expect_run(&cli,0,"3\n","get",file(&cli,"level.scene"),"Light[@0x20].value.intensity")
@@ -236,7 +236,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
         testing.expect(t,os.exists(fmt.tprintf("%s/asset.json",folder)))
         os.remove(packed)
     }
-    testing.expect(t,os.exists(file(&cli,"plant.mesh.unpacked/pages.bin")) && os.exists(file(&cli,"plant.mesh.unpacked/page_data.bin")) && os.exists(file(&cli,"leaf.tex.unpacked/texels.bin")))
+    testing.expect(t,os.exists(file(&cli,"plant.mesh.unpacked/level_data.bin")) && os.exists(file(&cli,"leaf.tex.unpacked/texels.bin")))
     // The text of an unpacked asset is the asset: edit it, pack it, read it.
     manifest:=file(&cli,"water.quest.unpacked/asset.json")
     text,_:=serial.file_read(manifest,context.temp_allocator)
@@ -252,7 +252,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     testing.expect(t,strings.has_prefix(wrong.err,"mirai asset pack: ") && strings.has_suffix(wrong.err,fmt.tprintf("asset.json:%d:%d: unknown field\n",line,column)),wrong.err)
     expect_run(&cli,0,"250\n","get",file(&cli,"water.quest"),"steps[1].reward")
     // A bulk file of another size is refused.
-    serial.file_write_atomic(file(&cli,"plant.mesh.unpacked/page_data.bin"),original[:8])
+    serial.file_write_atomic(file(&cli,"plant.mesh.unpacked/level_data.bin"),original[:8])
     wrong=expect_run(&cli,1,"","pack",file(&cli,"plant.mesh.unpacked"),file(&cli,"plant-bad.mesh"))
     testing.expect(t,strings.contains(wrong.err,"a bulk column needs its file") && !os.exists(file(&cli,"plant-bad.mesh")),wrong.err)
 
@@ -263,7 +263,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     serial.text_reader_init(&reader,dump.out,context.temp_allocator)
     testing.expect(t,serial.text_skip(&reader) && serial.text_end(&reader),"dump prints one JSON value")
     with_schema:=expect_run(&cli,0,ANY,"dump",file(&cli,"plant.mesh"),"--schema")
-    testing.expect(t,strings.contains(with_schema.out,`{"kind": "Struct", "name": "Mesh_Page", "size": 44, "align": 4, "fields": [`) && !strings.contains(with_schema.out,`"data": [0,`),"the schema is printed and bulk rows are not")
+    testing.expect(t,strings.contains(with_schema.out,`{"kind": "Struct", "name": "Mesh_Level", "size": 44, "align": 4, "fields": [`) && !strings.contains(with_schema.out,`"data": [0,`),"the schema is printed and bulk rows are not")
     // A scene is its document, which the game of its project reads: of no project, there is none.
     lone:=expect_run(&cli,1,"","dump",file(&cli,"level.scene"))
     testing.expect(t,strings.contains(lone.err,"is in no project"),lone.err)
@@ -277,7 +277,7 @@ cli_reads_and_edits_assets_of_every_kind :: proc(t:^testing.T) {
     expect_run(&cli,1,fmt.tprintf("FAIL %s: the content does not match its hash\nok %s\nFAIL %s: the file is truncated\nFAIL %s: not a Mirai asset\n",file(&cli,"flipped.mesh"),file(&cli,"leaf.tex"),file(&cli,"cut.mesh"),file(&cli,"text.mesh")),
         "verify",file(&cli,"flipped.mesh"),file(&cli,"leaf.tex"),file(&cli,"cut.mesh"),file(&cli,"text.mesh"))
     // A mesh whose tables are valid one by one and wrong together.
-    expect_run(&cli,0,"","set",file(&cli,"plant.mesh"),"levels[0].triangle_count=99")
+    expect_run(&cli,0,"","set",file(&cli,"plant.mesh"),"levels[0].index_count=99")
     expect_run(&cli,1,fmt.tprintf("FAIL %s: mesh: counts or ranges outside their tables\n",file(&cli,"plant.mesh")),"verify",file(&cli,"plant.mesh"))
     // A number that names no member of its enum, in any kind.
     expect_run(&cli,0,"","set",file(&cli,"water.quest"),"quest.state=7")

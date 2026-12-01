@@ -130,8 +130,8 @@ every_kind_loads_equal_from_a_file_and_from_the_store :: proc(t:^testing.T) {
         case KIND_MESH:
             a,a_error:=mesh_view(&file,&types)
             b,b_error:=mesh_view(&stored,&types)
-            testing.expectf(t,a_error==.None && b_error==.None && a.info^==b.info^ && slice.equal(a.levels,b.levels) && slice.equal(a.clusters,b.clusters) && len(a.pages)==len(b.pages),"%s: the same mesh",name)
-            if a_error==.None && b_error==.None {testing.expectf(t,slice.equal(a.vertices,b.vertices) && slice.equal(a.triangles,b.triangles),"%s: the same vertices and triangles",name)}
+            testing.expectf(t,a_error==.None && b_error==.None && a.info^==b.info^ && slice.equal(a.levels,b.levels) && slice.equal(a.chains,b.chains) && slice.equal(a.runs,b.runs),"%s: the same mesh",name)
+            if a_error==.None && b_error==.None {testing.expectf(t,slice.equal(a.level_data,b.level_data),"%s: the same levels",name)}
         case KIND_TEXTURE:
             a,a_error:=texture_view(&file,&types)
             b,b_error:=texture_view(&stored,&types)

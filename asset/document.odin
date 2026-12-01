@@ -312,11 +312,11 @@ document_choice_rename :: proc(doc:^Document,old,name:string) -> int {
 
 // What a column of a table is stored as when the codecs of its document compress, the one rule
 // of a save and of a repack: a stream where that shrinks it, but what is read by offset: the
-// page_data of a mesh, which holds streams of its own, and the blocks of a table of blocks, which
+// level_data of a mesh, which holds streams of its own, and the blocks of a table of blocks, which
 // their kind codes.
 @(private)
 column_compression :: proc(doc:^Document,table:string) -> Compression {
-    if doc.kind==KIND_MESH && table=="page_data" || strings.has_suffix(table,"_blocks") {return .None}
+    if doc.kind==KIND_MESH && table=="level_data" || strings.has_suffix(table,"_blocks") {return .None}
     return .Stream
 }
 
@@ -524,7 +524,7 @@ document_tables_carry :: proc(doc:^Document,a:^Asset) -> Error {
 }
 
 // The file bytes are, written again with profile as codecs allow (column_compression): the same
-// content with its chunks and the pages of a mesh compressed again, the bytes a save of the same
+// content with its chunks and the levels of a mesh compressed again, the bytes a save of the same
 // document with those codecs writes. With a worker, the pieces of a large chunk are compressed on
 // the workers of its job system.
 document_repack :: proc(bytes:[]u8,profile:data.Profile,codecs:Codecs,allocator:=context.allocator,worker:=jobs.Worker_Ref{}) -> (repacked:[]u8,error:Error) {
@@ -532,7 +532,7 @@ document_repack :: proc(bytes:[]u8,profile:data.Profile,codecs:Codecs,allocator:
     document_read(&doc,bytes,allocator) or_return
     defer document_destroy(&doc)
     doc.codecs=codecs
-    if doc.kind==KIND_MESH {mesh_pages_repack(&doc,profile) or_return}
+    if doc.kind==KIND_MESH {mesh_levels_repack(&doc,profile) or_return}
     return document_bytes(&doc,allocator,profile,worker)
 }
 
