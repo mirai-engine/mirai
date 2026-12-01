@@ -203,6 +203,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     batches_build(r)
     base.profile_end(zone)
     zone=render_zone_begin(r,"scene capacity")
+    scene_lights_settle(r)
     settled:=ensure_scene_capacity(r)
     base.profile_end(zone)
     if !settled {return false}
@@ -250,7 +251,6 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     r.ui_shape_written,r.ui_shape_cache_count,r.ui_vertex_cache_count=0,0,0
     ui_written:=0
     s:=&r.scene
-    s.lights_changed=false
     base.profile_end(zone)
     zone=render_zone_begin(r,"uploads")
     texture_uploads_record(r,cmd)

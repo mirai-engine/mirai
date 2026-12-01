@@ -353,7 +353,7 @@ struct Stage_Input { [[vk::location(0)]] float2 uv : TEXCOORD0; };
 [shader("fragment")]
 float4 main(Stage_Input input) : SV_Target0 {
     float3 n = float3(0, 1, 0);
-    Material_Sample values = material_sample(material_row(1), material_context(float3(0), n, input.uv, input.uv, float2(0), false), float3(1), float3(0), n);
+    Material_Sample values = material_sample(material_row(1), material_context(float3(0), n, input.uv, input.uv, float2(0)), float3(1), float3(0), n);
     return float4(values.base_color, values.alpha);
 }
 `
@@ -458,18 +458,13 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     testing.expect(t,mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/post.frag",host},context.temp_allocator))!=mini_read(&mini,strings.concatenate({"shaders/build/post.frag",host},context.temp_allocator)))
 
     // Both backends, asked for: every stage is compiled again with the other,
-    // and the code of this system is the same bytes. A stage of the rays traced
-    // by software joins them, for Vulkan alone: the generation of the engine
-    // before that of the project already gave its code on a Vulkan system,
-    // and on a Metal one only its reflection.
+    // and the code of this system is the same bytes.
     shade=mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag",host},context.temp_allocator))
-    fixture_write(t,mini.root,"shaders/trace.comp.slang",TRACE)
     options.backends={.Vulkan,.Metal}
     both:=mini_generate(t,&mini,options)
-    traced_by_engine:=1 if HOST_BACKEND==.Vulkan else 0
     testing.expect_value(t,both.error,"")
-    testing.expect_value(t,both.compiled,8+surfaces-traced_by_engine)
-    testing.expect_value(t,both.reused,traced_by_engine)
+    testing.expect_value(t,both.compiled,7+surfaces)
+    testing.expect_value(t,both.reused,0)
     testing.expect(t,os.is_file(path_join(output,"shade.frag.metal",allocator=context.temp_allocator)) && os.is_file(path_join(output,"fill.comp.metal",allocator=context.temp_allocator)))
     testing.expect(t,mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag",host},context.temp_allocator))==shade,"a backend compiles the same with or without the other")
     metal:=mini_read(&mini,strings.concatenate({"game/",PROJECT_OUTPUT,"/shade.frag.metal"},context.temp_allocator))
@@ -482,44 +477,13 @@ program_reaches_only_the_stages_of_its_domain_and_a_project_gets_the_code_of_its
     base.remove_all(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator))
     alone:=mini_generate(t,&mini,options)
     testing.expect_value(t,alone.error,"")
-    testing.expect_value(t,alone.compiled,8+surfaces)
+    testing.expect_value(t,alone.compiled,7+surfaces)
     testing.expect(t,mini_read(&mini,"metal-only/shade.frag.metal")==metal && len(metal)>0,"Metal compiles the same without Vulkan")
     testing.expect(t,!os.exists(path_join(options.output,"shade.frag.spv",allocator=context.temp_allocator)))
     manifest:=mini_read(&mini,"metal-only/manifest.json")
     testing.expect(t,strings.contains(manifest,"\"spv\": \"\"") && strings.contains(manifest,"\"msl\": \"shade.frag.metal\"") && !strings.contains(manifest,".spv\""),"a manifest names the code it has")
     testing.expect(t,strings.contains(manifest,"\"kind\": \"Uniform_Buffer\""),"the bindings are reflected from the backend that was compiled")
-    // Metal takes no code of the stage of the rays traced by software: it is
-    // compiled only to be reflected, without the optimizer, and its entry is the
-    // one the generation that took its code wrote.
-    traced:=[2]Shader{}
-    for folder,i in ([]string{output,options.output}) {
-        for entry in manifest_read(folder,context.temp_allocator).shaders {
-            if entry.name=="trace.comp" {traced[i]=shader_trim(entry,{})}
-        }
-    }
-    taken,_:=serial.text_encode(traced[0],.Pretty,context.temp_allocator)
-    reflected,_:=serial.text_encode(traced[1],.Pretty,context.temp_allocator)
-    testing.expect(t,traced[0].name=="trace.comp" && len(traced[1].bindings)==2,"both generations have the stage")
-    testing.expect_value(t,string(reflected),string(taken))
-    testing.expect(t,!strings.contains(manifest,"trace.comp.metal"))
-    apart:=false
-    for file in files_in(path_join(mini.root,".mirai/cache",CACHE_NAME,CACHE_STAGES,allocator=context.temp_allocator)) {apart||=strings.has_suffix(file.name,REFLECTED+".json")}
-    testing.expect(t,apart,"what was compiled only to be reflected is kept apart in the shared cache")
 }
-
-@(private="file")
-TRACE :: `#include "native.slang"
-//! software rays
-[[vk::binding(0, 0)]] StructuredBuffer<float> rays : register(t0, space0);
-[[vk::binding(1, 0)]] RWStructuredBuffer<float> hits : register(u1, space0);
-[shader("compute")]
-[numthreads(32, 1, 1)]
-void main(uint3 id : SV_DispatchThreadID) {
-    float distance = rays[id.x];
-    for (uint i = 0; i < 4; i++) distance *= 0.5;
-    hits[id.x] = distance;
-}
-`
 
 @(private="file")
 SHADE_EACH :: "//! per surface program opaque\n" + SHADE
@@ -792,7 +756,7 @@ a_worktree_reuses_what_another_checkout_compiled :: proc(t:^testing.T) {
     testing.expect_value(t,third.reused,4)
 }
 
-// Stages that read the frame constants, and one that reads the ray hook too.
+// Stages that read the frame constants, and one that reads the vertex hook too.
 @(private="file")
 FRAME :: `#include "native.slang"
 #include "common.slang"
@@ -813,7 +777,7 @@ GATED :: `#include "native.slang"
 [shader("compute")]
 [numthreads(1, 1, 1)]
 void main(uint3 id : SV_DispatchThreadID) {
-#ifdef MIRAI_HOOK_RAY
+#ifdef MIRAI_HOOK_VERTEX
     out_data[id.x] = frame_data.frame_index + 1;
 #else
     out_data[id.x] = frame_data.frame_index;
@@ -822,9 +786,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 `
 
 @(private="file")
-RAY_HOOK :: "//! mirai hook ray gate_ray\nbool gate_ray(float3 origin,float3 direction,float t_max,out float t,out float3 next_origin,out float3 next_direction) {t=t_max;next_origin=origin;next_direction=direction;return false;}\n"
+VERTEX_HOOK :: "//! mirai hook vertex gate_lean gate_bend\nfloat4 gate_lean(float3 p,float4 q,float t) {return q;}\nfloat3 gate_bend(float3 w,float3 p,float4 c,float4 m) {return w;}\n"
 @(private="file")
-PROBE_HOOK :: "//! mirai hook probes gate_probes\nfloat gate_probes(float3 position,float3 direction,out float3 beyond,out float3 front,out float4 through[3]) {beyond=position;front=position;through[0]=0;through[1]=0;through[2]=0;return 0;}\n"
+LIGHT_HOOK :: "//! mirai hook lights gate_count gate_light\nuint gate_count() {return 0;}\nbool gate_light(uint index,float3 position,float3 normal,float2 point,out Extension_Light light) {light=(Extension_Light)0;return false;}\n"
 
 @(test)
 stage_is_compiled_against_the_extensions_its_sources_name :: proc(t:^testing.T) {
@@ -839,11 +803,11 @@ stage_is_compiled_against_the_extensions_its_sources_name :: proc(t:^testing.T) 
     if engine.error!="" {return}
     testing.expect_value(t,engine.compiled,6)
 
-    // Ray and probe hooks: the stage that names MIRAI_HOOK_RAY is compiled
+    // Vertex and light hooks: the stage that names MIRAI_HOOK_VERTEX is compiled
     // with it alone, and the one that names neither is the engine's.
     game:=path_join(mini.root,"game",allocator=context.temp_allocator)
-    fixture_write(t,game,"shaders/gate_ray.slang",RAY_HOOK)
-    fixture_write(t,game,"shaders/gate_probes.slang",PROBE_HOOK)
+    fixture_write(t,game,"shaders/gate_vertex.slang",VERTEX_HOOK)
+    fixture_write(t,game,"shaders/gate_lights.slang",LIGHT_HOOK)
     options:=engine_options
     options.project=game
     hooked:=mini_generate(t,&mini,options)
@@ -856,19 +820,19 @@ stage_is_compiled_against_the_extensions_its_sources_name :: proc(t:^testing.T) 
     }
     output:=path_join(game,PROJECT_OUTPUT,allocator=context.temp_allocator)
     testing.expect(t,code(output,"frame.comp")==code(mini.output,"frame.comp"))
-    testing.expect(t,code(output,"gated.comp")!=code(mini.output,"gated.comp"),"the stage reads the ray hook")
+    testing.expect(t,code(output,"gated.comp")!=code(mini.output,"gated.comp"),"the stage reads the vertex hook")
     published,_:=os.read_entire_file(path_join(output,"include",EXTENSIONS_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
-    testing.expect(t,strings.contains(string(published),"#define MIRAI_HOOK_RAY 1\n#define MIRAI_HOOK_PROBES 1\n"),"the generation publishes every feature")
+    testing.expect(t,strings.contains(string(published),"#define MIRAI_HOOK_LIGHTS 1\n#define MIRAI_HOOK_VERTEX 1\n"),"the generation publishes every feature")
 
-    // Another project with the ray hook alone: its stages are those the first compiled.
-    ray:=path_join(mini.root,"ray",allocator=context.temp_allocator)
-    fixture_write(t,ray,"shaders/gate_ray.slang",RAY_HOOK)
-    options.project=ray
+    // Another project with the vertex hook alone: its stages are those the first compiled.
+    vertex:=path_join(mini.root,"vertex",allocator=context.temp_allocator)
+    fixture_write(t,vertex,"shaders/gate_vertex.slang",VERTEX_HOOK)
+    options.project=vertex
     alone:=mini_generate(t,&mini,options)
     testing.expect_value(t,alone.error,"")
     testing.expect_value(t,alone.compiled,0)
     testing.expect_value(t,alone.reused,6)
-    testing.expect(t,code(path_join(ray,PROJECT_OUTPUT,allocator=context.temp_allocator),"gated.comp")==code(output,"gated.comp"))
+    testing.expect(t,code(path_join(vertex,PROJECT_OUTPUT,allocator=context.temp_allocator),"gated.comp")==code(output,"gated.comp"))
 }
 
 @(private="file")

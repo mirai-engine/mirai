@@ -475,7 +475,7 @@ CHECK_RASTER :: `#include "native.slang"
 };
 [shader("fragment")]
 float4 main(Check_Input input) : SV_Target0 {
-    Mirai_Surface_Context ctx = material_context_instance(material_context(input.world, input.normal, input.normal, input.tangent, input.uv0, input.uv1, float2(frame.texturing.x), false), input.instance, input.color);
+    Mirai_Surface_Context ctx = material_context_instance(material_context(input.world, input.normal, input.normal, input.tangent, input.uv0, input.uv1, float2(frame.texturing.x)), input.instance, input.color);
     Mirai_Surface s = mirai_surface_default(ctx);
     mirai_evaluate_program(1u, materials[0].custom_params, ctx, s);
     return mirai_check_use(s);

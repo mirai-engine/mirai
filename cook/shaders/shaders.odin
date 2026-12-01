@@ -97,10 +97,6 @@ PROBE_OPTIMIZATION :: []string{
     "--eliminate-dead-inserts","--eliminate-dead-branches","--eliminate-dead-code-aggressive",
     "-X.",
 }
-// A stage no backend takes the code of is compiled only to be reflected
-// (reflected_only): Slang reflects the source, which no pass of spirv-opt changes.
-@(private)
-SLANG_REFLECTION :: []string{"-O0"}
 @(private)
 // Demote to helper: a fragment stage asks whether it is a helper of its quad (IsHelperLane).
 SPIRV_FLAGS :: []string{"-target","spirv","-profile","sm_6_5","-fvk-use-scalar-layout","-capability","spirv_1_5+spvDemoteToHelperInvocationEXT"}
@@ -263,7 +259,6 @@ Job :: struct {
     includes: []string, // those of the generation, or before them a folder with the extensions.slang of the stage
     bases:    []Base,
     out,staging:string,
-    backends: Backends, // of the generation
     prior:    Shader, // the stage as the previous output has it
     has_prior:bool,
     engine:   Shader, // the stage as the build of the engine has it: what first_write shows of a stage the output lacks
@@ -515,26 +510,6 @@ compilation_memory :: proc(g:^Generation,key:string,stage:="",job:^Job=nil) -> M
     return memory
 }
 
-// Whether the generation takes no code of a stage of these backends: its
-// SPIR-V serves only to reflect it (Metal). It is compiled without the optimizer (SLANG_REFLECTION), so what
-// it leaves in the shared cache, its entry and its peak, is kept apart
-// (REFLECTED) from what a compilation that gives code leaves.
-@(private)
-reflected_only :: proc(backends:Backends) -> bool {return backends=={}}
-
-// What the shared cache adds to the name of what a stage compiled only to be
-// reflected leaves in it.
-@(private)
-REFLECTED :: ".reflected"
-
-// The key of the peak of the compilation of a job, or with stage of the stage
-// it is a program of.
-@(private)
-job_key :: proc(job:^Job,stage:=false) -> string {
-    name:=job.stage if stage else job.name
-    return strings.concatenate({name,REFLECTED},context.temp_allocator) if reflected_only(job.backends) else name
-}
-
 @(private)
 job_fail :: proc(job:^Job,allocator:runtime.Allocator,format:string,args:..any) {
     job.error=fmt.aprintf(format,..args,allocator=allocator)
@@ -554,7 +529,7 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
     append(&configuration,..transmute([]u8)strings.join(job.defines,"\n",context.temp_allocator))
     digest:=fingerprint(job.source,job.includes,job.bases,configuration[:],allocator,&g.sources,
         whole=job.generated)
-    backends:=job.backends
+    backends:=g.backends
     vulkan,metal:=.Vulkan in backends,.Metal in backends
     spv_name:=strings.concatenate({name,".spv"},allocator) if vulkan else ""
     msl_name:=strings.concatenate({name,".metal"},allocator) if metal else ""
@@ -599,17 +574,14 @@ job_run :: proc(g:^Generation,job:^Job,allocator:runtime.Allocator) {
         command:=make([dynamic]string,context.temp_allocator)
         append(&command,g.tools[.Slangc],job.source)
         append(&command,..SLANG_FLAGS)
-        switch {
-        case reflected_only(job.backends): append(&command,..SLANG_REFLECTION)
-        case: append(&command,..SLANG_OPTIMIZATION)
-        }
+        append(&command,..SLANG_OPTIMIZATION)
         append(&command,SLANG_DIAGNOSTICS_FLAG)
         append(&command,"-stage",stage)
         for directory in job.includes {append(&command,"-I",directory)}
         for define in job.defines {append(&command,strings.concatenate({"-D",define},context.temp_allocator))}
         append(&command,..SPIRV_FLAGS)
         append(&command,"-o",output,"-reflection-json",reflection)
-        said,compiled:=slang_run(g.runner,command[:],context.temp_allocator,compilation_memory(g,job_key(job),job_key(job,stage=true),job))
+        said,compiled:=slang_run(g.runner,command[:],context.temp_allocator,compilation_memory(g,job.name,job.stage,job))
         diagnostics:=slang_diagnostics(said,context.temp_allocator)
         diagnostics_place(diagnostics,g.copies,{g.project,g.root},context.temp_allocator)
         if !compiled {
@@ -803,7 +775,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
             defines:=make([dynamic]string,allocator)
             append(&defines,..variant.defines)
             append(&defines,..constant_defines)
-            job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging,backends=g.backends}
+            job:=Job{source=source,name=name,stage=itself,defines=defines[:],constants=constant_names,includes=includes,bases=g.bases,out=out,staging=staging}
             job.generated=g.generated[program.name]
             if problem!="" {job.error=fmt.aprintf("%s: %s",name,problem,allocator=allocator)}
             if surface_problem!="" {job.error=fmt.aprintf("%s: %s",name,surface_problem,allocator=allocator)}
@@ -981,7 +953,7 @@ jobs_order :: proc(g:^Generation,allocator:runtime.Allocator) -> []int {
         return 3
     }
     ranked:=make([]Ranked,len(g.jobs),context.temp_allocator)
-    for &job,i in g.jobs {ranked[i]={i,g.peaks.known[job_key(&job)] or_else max(i64)}}
+    for &job,i in g.jobs {ranked[i]={i,g.peaks.known[job.name] or_else max(i64)}}
     slice.stable_sort_by(ranked,proc(a,b:Ranked) -> bool {return a.cost>b.cost})
     order:=make([]int,len(g.jobs),allocator)
     at:=0
@@ -1039,13 +1011,13 @@ early_write :: proc(g:^Generation,folder:string,written:^bool,active:bool) {
             source:string
             switch {
             case job.first || active && !job.idle: entry,source=job.result,job.staging
-            case job.has_prior:  entry,source=shader_trim(job.prior,job.backends),job.out
-            case job.has_engine: entry,source=shader_trim(job.engine,job.backends),g.engine_build
+            case job.has_prior:  entry,source=shader_trim(job.prior,g.backends),job.out
+            case job.has_engine: entry,source=shader_trim(job.engine,g.backends),g.engine_build
             case i==1: continue
             case: return
             }
-            files,found:=artifacts_read(entry,entry.fingerprint,source,job.backends)
-            if !found || !artifacts_stage(files,{.Vulkan=entry.spv,.Metal=entry.msl},folder,job.backends) {return}
+            files,found:=artifacts_read(entry,entry.fingerprint,source,g.backends)
+            if !found || !artifacts_stage(files,{.Vulkan=entry.spv,.Metal=entry.msl},folder,g.backends) {return}
             entry.staged=false
             append(&entries[i],entry)
         }

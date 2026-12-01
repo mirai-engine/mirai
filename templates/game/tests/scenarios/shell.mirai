@@ -32,7 +32,7 @@
      "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Enter"]}, {"for": 10}]}},
     {"name": "on the settings", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "page", "compare": "Equal", "text": "Settings"}]}},
-    {"name": "light samples changed by hand", "method": "play.step",
+    {"name": "detail changed by hand", "method": "play.step",
      "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Left"]}, {"for": 6}]}},
     {"name": "the preset says Custom", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "quality", "compare": "Equal", "text": "Custom"}]}},
@@ -40,8 +40,7 @@
      "params": {"segments": [{"for": 2, "keys": ["Up"]}, {"for": 4}, {"for": 2, "keys": ["Up"]}, {"for": 4}, {"for": 2, "keys": ["Left"]}, {"for": 6}]}},
     {"name": "Ultra reached the engine", "method": "play.check", "params": {"conditions": [
       {"storage": "Shell", "field": "quality", "compare": "Equal", "text": "Ultra"},
-      {"storage": "Graphics_Settings", "field": "light_samples", "compare": "Equal", "number": 31},
-      {"storage": "Graphics_Settings", "field": "sun_shadows", "compare": "Equal", "number": 1}]}},
+      {"storage": "Graphics_Settings", "field": "geometry_detail", "compare": "Equal", "number": 1}]}},
     {"name": "resolution changed by hand", "method": "play.step",
      "params": {"segments": [{"for": 2, "keys": ["Down"]}, {"for": 4}, {"for": 2, "keys": ["Right"]}, {"for": 6}]}},
     {"name": "a resolution is of no preset", "method": "play.check", "params": {"conditions": [

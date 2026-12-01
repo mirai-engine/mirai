@@ -266,7 +266,7 @@ shared_layouts_must_match_the_probe_and_assert_the_odin_mirrors :: proc(t:^testi
         return layouts_reflected(reflection(t,fmt.tprintf(`{{"parameters":[{{"name":"frame","type":{{"kind":"struct","name":"Frame_Data","fields":[%s],"sizes":[{{"kind":"uniform","value":%d}}]}}}}]}}`,fields,size)),context.temp_allocator)
     }
     INDEX :: `{"name":"frame_index","binding":{"kind":"uniform","offset":0,"size":4}}`
-    MOVED :: `,{"name":"sun_map_rows","binding":{"kind":"uniform","offset":4,"size":4}}`
+    MOVED :: `,{"name":"dynamic_lights","binding":{"kind":"uniform","offset":4,"size":4}}`
     NESTED :: `,{"name":"nested","binding":{"kind":"uniform","offset":8,"size":8}}`
     whole:=frame(t,INDEX+MOVED+NESTED,16)
     testing.expect_value(t,layouts_compare(frame(t,INDEX+MOVED,8),whole,context.temp_allocator),"")
@@ -366,7 +366,7 @@ no_shader_source_defines_a_constant_the_generation_writes :: proc(t:^testing.T) 
         }
         append(&plugins,plugin)
     }
-    testing.expect(t,generated["SLOT_FRAME"]==CONSTANTS_INCLUDE && generated["CLUSTER_WORDS"]==CONSTANTS_INCLUDE && generated["MATERIAL_MAPS"]==SCHEMA_INCLUDE && generated["PORTAL_CAPACITY"]=="constants/plugins/portals.slang","the includes define the constants")
+    testing.expect(t,generated["SLOT_FRAME"]==CONSTANTS_INCLUDE && generated["PROGRAM_CAPACITY"]==CONSTANTS_INCLUDE && generated["MATERIAL_MAPS"]==SCHEMA_INCLUDE && generated["PORTAL_CAPACITY"]=="constants/plugins/portals.slang","the includes define the constants")
     build:=path_join(ENGINE_ROOT,"shaders/build",allocator=context.temp_allocator)
     for folder in ([]string{"shaders","plugins"}) {
         for path in sources_below(&files,path_join(ENGINE_ROOT,folder,allocator=context.temp_allocator)) {

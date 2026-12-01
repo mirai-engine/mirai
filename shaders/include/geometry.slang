@@ -141,4 +141,9 @@ uint3 level_triangle(Level l, uint triangle) {
     uint at = l.first_index + triangle * 3u;
     return uint3(level_index(at), level_index(at + 1u), level_index(at + 2u));
 }
+
+// Its own color of a vertex of an instance, in place of that of the mesh.
+float4 instance_vertex_color(Instance inst, uint number, float4 color) {
+    return number < inst.color_count ? unpack_rgba8(vertex_words[inst.colors + number]) : color;
+}
 #endif

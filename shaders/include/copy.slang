@@ -34,11 +34,6 @@ float3 cofactor_normal(float4 m[3], float3 n, bool mirrored) {
     return normalize(mirrored ? -r : r);
 }
 
-// Its own color of a vertex of an instance, in place of that of the mesh.
-float4 instance_vertex_color(Instance inst, uint number, float4 color) {
-    return number < inst.color_count ? unpack_rgba8(vertex_words[inst.colors + number]) : color;
-}
-
 // What the vertex hook moves a copy by, now and in the frame before (cull_copies.comp).
 #ifdef MIRAI_HOOK_VERTEX
 struct Copy_Moved { float4 now; float4 before; };

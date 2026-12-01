@@ -309,11 +309,14 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	}
 	// One that holds them already changes nothing.
 	if index >= 0 && batch_holds(s, &b.records[index], world, desc, instances, colors) {return handle, ""}
-	// A batch it replaces gives its words back only after.
-	words, words_ok := table_take(&s.values, u32(len(instances) * BATCH_WORDS))
+	// A batch it replaces keeps its words while they hold the new ones; else it gives them back only after.
+	needed := u32(len(instances) * BATCH_WORDS)
+	kept := index >= 0 && !b.records[index].filled && needed > 0 && needed <= b.records[index].count * BATCH_WORDS
+	words, words_ok := u32(0), true
+	if kept {words = b.records[index].words} else {words, words_ok = table_take(&s.values, needed)}
 	tints, tints_ok := table_take(&s.values, u32(len(colors)))
 	if !words_ok || !tints_ok {
-		if words_ok {table_release(&s.values, words, u32(len(instances) * BATCH_WORDS))}
+		if words_ok && !kept {table_release(&s.values, words, needed)}
 		return handle, fmt.tprintf("batch_set: out of memory for %d instances", len(instances))
 	}
 	mesh := s.meshes[desc.mesh]
@@ -323,7 +326,13 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 			index = len(b.records) - 1
 		}
 	} else {
-		batch_release(s, &b.records[index])
+		old := &b.records[index]
+		if kept {
+			if old.colored {table_release(&s.values, old.colors, old.count)}
+			table_release(&s.values, words + needed, old.count * BATCH_WORDS - needed)
+			old.count, old.colored = 0, false
+		}
+		batch_release(s, old)
 	}
 	record := &b.records[index]
 	record.desc = desc
@@ -348,7 +357,7 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	record.words, record.colors = words, tints
 	if len(instances) > 0 {
 		record.bounds_min, record.bounds_max = low, high
-		table_touch(&s.values, words, u32(len(instances) * BATCH_WORDS))
+		table_touch(&s.values, words, needed)
 	}
 	if record.colored {
 		copy(s.values.rows[tints:], colors)

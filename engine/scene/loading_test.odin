@@ -1,6 +1,7 @@
 package scene
 
 import "core:fmt"
+import "core:os"
 import "core:testing"
 import "core:thread"
 import "core:time"
@@ -72,19 +73,28 @@ loading_close :: proc(p:^Loading_Project) {
 // A mesh whose blocks hold about bytes, with the material of its slot.
 @(private)
 loading_mesh :: proc(t:^testing.T,p:^Loading_Project,id:base.Asset_Id,bytes:int,material:=base.Asset_Id{}) {
-    count:=max(bytes/(size_of(asset.Vertex_Place)+size_of(asset.Vertex_Attributes)+2),3)
-    count-=count%3
-    vertices:=make([]asset.Vertex,count)
-    defer delete(vertices)
-    indices:=make([]u32,count)
-    defer delete(indices)
-    for &v,i in vertices {v={position={f32(i%977),f32(i/977),f32(i%13)},normal=mm.normal_pack({0,0,1})}}
-    for &index,i in indices {index=u32(i)}
     slots:=[1]asset.Material_Slot{{material=material}}
     desc:=asset.Mesh_Desc{id=id}
-    testing.expect(t,asset.mesh_chains_make({vertices=vertices},indices,false,&desc.geometry,context.temp_allocator))
     if material!={} {desc.slots=slots[:]}
-    testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/%x-%x.mesh",p.folder,id[0],id[1]),&p.types,desc),asset.Error.None)
+    path:=fmt.tprintf("%s/%x-%x.mesh",p.folder,id[0],id[1])
+    // As many vertices as its blocks take those bytes compressed: what those of a first mesh take says it.
+    count:=3000
+    for pass in 0..<2 {
+        vertices:=make([]asset.Vertex,count)
+        defer delete(vertices)
+        indices:=make([]u32,count)
+        defer delete(indices)
+        for &v,i in vertices {
+            at:=u32(i)*2654435761
+            v={position={f32(at>>22),f32(at>>12&0x3ff),f32(at>>2&0x3ff)},normal=mm.normal_pack({0,0,1}),uv={f32(at>>16)/65536,f32(at&0xffff)/65536}}
+        }
+        for &index,i in indices {index=u32(i)}
+        testing.expect(t,asset.mesh_chains_make({vertices=vertices},indices,false,&desc.geometry,context.temp_allocator))
+        testing.expect_value(t,asset.mesh_save(path,&p.types,desc),asset.Error.None)
+        file,error:=os.stat(path,context.temp_allocator)
+        if !testing.expect(t,error==nil) {return}
+        if pass==0 {count=max(count*bytes/int(max(file.size,1)),3);count-=count%3}
+    }
 }
 
 // A scene with an entity for each mesh, and the references given.

@@ -87,7 +87,8 @@ table_take :: proc(t: ^Table($T), count: u32) -> (first: u32, ok: bool) {
 table_release :: proc(t: ^Table($T), first, count: u32) {
 	if count == 0 {return}
 	for &row in t.rows[first:][:count] {row = {}}
-	range_add(&t.free, {first, count})
+	// What is past the last row held needs no room to be remembered.
+	if first + count == u32(len(t.rows)) {base.truncate(&t.rows, first)} else {range_add(&t.free, {first, count})}
 	for i := 0; i < len(t.free); {
 		range := t.free[i]
 		if range.first + range.count != u32(len(t.rows)) {i += 1; continue}

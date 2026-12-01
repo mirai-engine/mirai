@@ -200,7 +200,7 @@ meshes_created_before_their_world_transform_become_visible_and_visual_instances_
             testing.expect(t,host.assets_mesh_release(app.assets,previous))
         }
         if pass<4 {
-            if pass>0 {material.opacity,material.alpha_mode=0.8,.Blend}
+            if pass>0 {material.roughness=0.8}
             row,derived:=host.assets_material_derive(app.assets,material)
             testing.expect(t,derived)
             transform:=mm.TRANSFORM_IDENTITY

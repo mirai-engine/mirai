@@ -238,7 +238,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {Mirai_Surface s
 }
 
 @(test)
-the_check_compiles_a_program_in_raster_and_ray_stages_without_publishing :: proc(t:^testing.T) {
+the_check_compiles_a_program_without_publishing :: proc(t:^testing.T) {
     f:Check_Fixture
     if !check_fixture(t,&f) {return}
     clean:=check_text(t,&f,"pulse",`//! mirai surface Pulse

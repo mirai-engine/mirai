@@ -46,8 +46,8 @@ One row of the document, no game code: a selector bound to a field of a setting
 `@(storage,setting)`) writes it, and the engine keeps it for the next run.
 
 ```json
-{"name": "settings_light", "kind": "select_row", "label": "Light", "options": "Low=7|High=15",
- "bind": "Graphics_Settings.light_samples"}
+{"name": "settings_detail", "kind": "select_row", "label": "Detail",
+ "options": "Low=4|Medium=3|High=2", "bind": "Graphics_Settings.geometry_detail"}
 {"name": "settings_aa", "kind": "select_row", "label": "Anti-aliasing",
  "options": "Off=off|TAA=taa", "bind": "Graphics_Settings.antialiasing"}
 {"name": "settings_vsync", "kind": "check_row", "label": "VSync",
@@ -67,7 +67,7 @@ fields; the engine brings the window and the renderer to them at once:
 ```odin
 render.graphics_preset_apply(graphics,.Medium) // ^render.Graphics_Settings: the fields of a preset
 graphics.resolution=720         // the lines drawn; antialiasing scales them to the window
-graphics.sun_shadows=false      // no ray goes to the sun
+graphics.wind_distance=0        // the foliage stands still
 graphics.frame_limit,graphics.vsync=60,true // 0: no limit
 display.mode=.Fullscreen        // ^render.Display_Settings; .Project as authored
 ```

@@ -53,7 +53,7 @@ the_vertex_hook_has_a_source_and_an_include_of_its_own :: proc(t:^testing.T) {
     testing.expect(t,strings.contains(vertex,`#include "programs/plugins/wind/wind_vertex.slang"`),vertex)
     testing.expect(t,strings.contains(vertex,"return wind_lean(pivot,params,time);") && strings.contains(vertex,"return wind_bend(world,pivot,color,moved);"),vertex)
 
-    fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\n//! mirai hook ray gate_ray\n")
+    fixture_write(t,folder,"wind_vertex.slang","//! mirai hook vertex wind_lean wind_bend\n//! mirai hook lights gate_count gate_light\n")
     again:Sources
     sources_init(&again,context.temp_allocator)
     _,error=extensions_generate(nil,ENGINE_ROOT,"",output,"",sources,&again,context.temp_allocator)
@@ -73,7 +73,7 @@ the_frame_reflection_places_the_nested_views_after_what_the_renderer_mirrors :: 
     reflection :: proc(t:^testing.T,nested:int) -> json.Object {
         text:=fmt.tprintf(`{{"parameters":[{{"name":"mirai_frame","type":{{"kind":"constantBuffer","elementType":{{"kind":"struct","name":"Frame_Data","fields":[`+
             `{{"name":"frame_index","binding":{{"kind":"uniform","offset":0,"size":4}}}},`+
-            `{{"name":"sun_map_rows","binding":{{"kind":"uniform","offset":16,"size":64}}}},`+
+            `{{"name":"dynamic_lights","binding":{{"kind":"uniform","offset":16,"size":64}}}},`+
             `{{"name":"nested","binding":{{"kind":"uniform","offset":%d,"size":32}}}},`+
             `{{"name":"portals","binding":{{"kind":"uniform","offset":%d,"size":16}}}}],"sizes":[{{"kind":"uniform","value":%d}}]}}}}}}]}}`,nested,nested+32,nested+48)
         value,error:=json.parse_string(text,parse_integers=true,allocator=context.temp_allocator)

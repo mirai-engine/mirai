@@ -140,11 +140,11 @@ mesh_add_geometry :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u
 	return handle, true
 }
 
-// A row for a mesh. False without memory.
+// A row for a mesh, with room for it among the free ones once it goes. False without memory.
 @(private)
 mesh_place :: proc(s: ^Scene_State) -> (Mesh_Handle, bool) {
 	if len(s.free_meshes) > 0 {return Mesh_Handle(pop(&s.free_meshes)), true}
-	if len(s.meshes) > int(INSTANCE_MESH_MASK) || resize(&s.meshes, len(s.meshes) + 1) != nil {return 0, false}
+	if len(s.meshes) > int(INSTANCE_MESH_MASK) || reserve(&s.free_meshes, len(s.meshes) + 1) != nil || resize(&s.meshes, len(s.meshes) + 1) != nil {return 0, false}
 	if _, ok := table_take(&s.mesh_rows, 1); !ok {
 		pop(&s.meshes)
 		return 0, false
