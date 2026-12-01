@@ -224,7 +224,7 @@ terrain_displace :: proc(
         // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
         item.params={}
         item.rest,item.made,item.settle=0,0,false
-        if !chunk_detail_build(&entry.source,item.coord,{},item.detail,item.want,&d.building) || !chunk_render_prepare(&d.building,host.assets_limits(assets)) {continue}
+        if !chunk_detail_build(&entry.source,item.coord,{},item.detail,item.want,&d.building) || !chunk_render_prepare(&d.building) {continue}
         mesh,ok:=chunk_publish(assets,&d.building,false)
         if !ok {continue}
         m:=&d.building.maps

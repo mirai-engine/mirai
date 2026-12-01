@@ -50,7 +50,7 @@ canvas_load :: proc(c:^Canvas,a:^host.Assets,shown:erender.Mesh_Renderer,painted
         defer host.assets_render_geometry_destroy(&made)
         mesh:=geom.mesh_buffer_view(&buffer)
         mesh.colors,mesh.materials=nil,nil
-        if !host.assets_render_geometry_make(mesh,nil,0,&made,host.assets_limits(a)) || !canvas_take(c,made.geometry) {return false}
+        if !host.assets_render_geometry_make(mesh,nil,0,&made) || !canvas_take(c,made.geometry) {return false}
     }
     if painted=={} {return true}
     file:asset.Asset

@@ -1,11 +1,9 @@
 #include "native.slang"
 // Stage invocations over active particles (0) or grid cells (1), grid-copy swaps
 // (2 and 5), newly exposed cells (3), and grid copies or clears before a stage (4).
-//! variant hw MIRAI_HW_RT=1
 //! per vfx program
 #define PARTICLES_WRITABLE
 #define PARTICLE_STAGE_PASS
-#include "trace.slang"
 #include "particle_programs.slang"
 #include "particle_work.slang"
 #define MIRAI_GROUP_X 64

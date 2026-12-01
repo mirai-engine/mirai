@@ -100,7 +100,6 @@ Preview_Build :: struct {
     source:^terrain.Source,
     coord:[3]i32,
     lod:terrain.Chunk_Lod,
-    limits:host.Assets_Limits,
     mesh:terrain.Chunk_Mesh,
     preview:int,
     ok:bool,
@@ -363,7 +362,6 @@ stroke_preview :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref
             build:=&stroke.builds[count]
             build.source,build.coord,build.preview,build.ok=&stroke.source,preview.coord,next,false
             build.lod=preview.lod
-            build.limits=host.assets_limits(a)
             if parallel {jobs.run(job_system,jobs.OWNER,.Frame,preview_build,build,&build.counter)} else {preview_build(build,jobs.OWNER)}
             count+=1
         }
@@ -422,7 +420,7 @@ stroke_preview :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref
 @(private)
 preview_build :: proc(build:^Preview_Build,worker:int) {
     build.ok=terrain.chunk_build(build.source,build.coord,&build.mesh,false,build.lod)
-    if build.ok {terrain.chunk_render_prepare(&build.mesh,build.limits)}
+    if build.ok {terrain.chunk_render_prepare(&build.mesh)}
 }
 @(private)
 // layered: what it changed of the heights of a Heightfield goes into the

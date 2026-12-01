@@ -10,11 +10,11 @@
 #else
 [[vk::binding(SLOT_PASS9, 0)]] ByteAddressBuffer particle_data : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
 #endif
-// The passes that start and move particles read the depth and the normal of
-// the first view of the window.
+// The passes that start and move particles read the depth, the normal and the roughness
+// of the first view of the window.
 #ifdef PARTICLE_SCENE_READ
 [[vk::binding(SLOT_PASS7, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
-#define GBUFFER_NORMAL SLOT_PASS8
+#define GBUFFER_SURFACE SLOT_PASS8
 #include "gbuffer.slang"
 #include "depth.slang"
 #endif
@@ -30,14 +30,18 @@ Mirai_Vfx_Surface particle_surface_at(Particle_Resource r, uint triangle, float2
     Mirai_Vfx_Surface s = (Mirai_Vfx_Surface)0;
     if (r.kind != PARTICLE_RESOURCE_SURFACE || triangle >= r.count) return s;
     Mesh m = meshes[r.mesh];
-    Cluster cluster = mesh_cluster(m, primitive_cluster(triangle));
-    if (primitive_triangle(triangle) >= cluster_triangle_count(cluster) || !cluster_resident(m, cluster)) return s;
-    uint3 corner = cluster_triangle(m, cluster, primitive_triangle(triangle));
-    Mesh_Point a = cluster_point(m, cluster, corner.x), b = cluster_point(m, cluster, corner.y), c = cluster_point(m, cluster, corner.z);
+    uint own = triangle;
+    uint row = mesh_triangle_chain(m, own);
+    if (row == INVALID) return s;
+    Chain chain = chains[row];
+    Level l = levels[chain.first_level];
+    uint3 corner = level_triangle(l, own);
+    uint posed = chain_posed(m, chain), posed_before = chain_posed_before(m, chain);
+    Mesh_Point a = level_point(chain, l, corner.x, 0.0, posed), b = level_point(chain, l, corner.y, 0.0, posed), c = level_point(chain, l, corner.z, 0.0, posed);
     float w = 1.0 - barycentric.x - barycentric.y;
     float3 local = a.position * w + b.position * barycentric.x + c.position * barycentric.y;
-    float3 before = cluster_position_previous(m, cluster, corner.x, m.previous_word) * w + cluster_position_previous(m, cluster, corner.y, m.previous_word) * barycentric.x
-        + cluster_position_previous(m, cluster, corner.z, m.previous_word) * barycentric.y;
+    float3 before = posed_before == INVALID ? local
+        : posed_position(posed_before, corner.x) * w + posed_position(posed_before, corner.y) * barycentric.x + posed_position(posed_before, corner.z) * barycentric.y;
     float3 normal = a.normal * w + b.normal * barycentric.x + c.normal * barycentric.y;
     s.position = transform_point(r.world, local);
     s.velocity = dt > 0.0 ? (s.position - transform_point(r.previous, before)) / dt : float3(0.0);
@@ -165,16 +169,6 @@ float4 mirai_vfx_grid_sample(Mirai_Vfx_Context ctx, uint resource, float3 positi
     Particle_Grid_Row g;
     if (!particle_grid_of(ctx.emitter, resource, g)) return float4(0.0);
     return particle_grid_sample_row(g, particle_grid_copy(g), position, layer);
-}
-
-// What the cells of a volume around a point receive, between them: rgb from around and
-// the local lights, a from the sun.
-float4 particle_volume_light(Particle_Volume_Row v, Particle_Grid_Corners c) {
-    float4 sum = float4(0.0);
-    for (uint corner = 0u; corner < 8u; corner++) {
-        if (c.weight[corner] > 0.0) sum += c.weight[corner] * asfloat(particle_world_bytes.Load4(v.light + c.at[corner] * 16u));
-    }
-    return sum;
 }
 
 float4 mirai_vfx_grid_splatted(Mirai_Vfx_Context ctx, uint resource, int3 index, uint layer) {
@@ -329,7 +323,7 @@ float mirai_vfx_scene_depth(float2 uv) {
 float3 mirai_vfx_scene_normal(float2 uv) {
 #ifdef PARTICLE_SCENE_READ
     if (depth_empty(mirai_vfx_scene_depth(uv))) return float3(0.0);
-    return normalize(gbuffer_normal(int2(uv * frame.resolution)));
+    return gbuffer_face(int2(uv * frame.resolution));
 #else
     return float3(0.0);
 #endif
@@ -338,37 +332,11 @@ float3 mirai_vfx_scene_normal(float2 uv) {
 float mirai_vfx_scene_roughness(float2 uv) {
 #ifdef PARTICLE_SCENE_READ
     if (depth_empty(mirai_vfx_scene_depth(uv))) return 1.0;
-    return gbuffer_normal_roughness(int2(uv * frame.resolution)).w;
+    return gbuffer_roughness(int2(uv * frame.resolution));
 #else
     return 1.0;
 #endif
 }
-
-// The scene, for the shaders that trace it (trace.slang before this file): the
-// sprite and mesh vertices do not, and their render meets nothing.
-#ifdef MIRAI_TRACE_SLANG
-Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direction, float distance) {
-    Mirai_Vfx_Hit h = (Mirai_Vfx_Hit)0;
-    float length_of = length(direction);
-    if (!(length_of > 1e-8) || !(distance > 0.0)) return h;
-    float3 d = direction / length_of;
-    Hit found = trace_ray_impl(origin, d, 0.0, distance, false, BLEND_PASSES, RAY_OPAQUE);
-    if (found.instance == INVALID) return h;
-    bool blended;
-    h.hit = true;
-    h.distance = found.t;
-    h.normal = hit_normal(found.instance, found.primitive, found.bary, d, blended);
-    // The face as its corners wind: facing along the ray, the ray is inside.
-    Instance inst = scene_instance(found.instance);
-    float3 a, b, c;
-    uint material;
-    mesh_triangle_positions(meshes[instance_mesh(inst)], found.primitive, a, b, c, material);
-    h.inside = dot(transform_normal(inst.world_inv, cross(b - a, c - a)), d) > 0.0;
-    return h;
-}
-#else
-Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direction, float distance) { return (Mirai_Vfx_Hit)0; }
-#endif
 
 uint mirai_vfx_bones_count(Mirai_Vfx_Context ctx, uint resource) {
     Particle_Resource r = particle_resource(ctx.emitter, 1u + resource);

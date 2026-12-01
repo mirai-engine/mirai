@@ -125,15 +125,14 @@ Gpu_Particle :: struct {
     velocity:[3]f32, lifetime:f32,
     size,rotation,spin:f32, seed:u32,
     color:u32,          // rgba8 of the mix it started with
-    light:u32,          // rgb with a shared exponent: the light it receives
+    pad:u32,
     emitter:u32,        // slot
-    flags:u32,          // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment of a ribbon it starts; at SUN_SHIFT, whether the sun reaches a lit Mesh particle; above RIBBON_SHIFT, the ribbon it joins (0: that of its emitter)
+    flags:u32,          // from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment of a ribbon it starts; above RIBBON_SHIFT, the ribbon it joins (0: that of its emitter)
 }
 #assert(size_of(Gpu_Particle)==64)
 RIBBON_SHIFT :: 11
 RIBBON_PIECES_SHIFT :: 3 // 4 bits
 MESH_CHOICE_SHIFT :: 1 // 2 bits: which of the meshes of its emitter a Mesh particle shows (PARTICLE_MESHES of them)
-SUN_SHIFT :: 7 // 1 bit: the sun reaches a lit Mesh particle, which shades it by its normal; its light is the rest
 
 Gpu_Emitter :: struct {
     world,previous:[3][4]f32,
@@ -167,7 +166,7 @@ Gpu_Emitter :: struct {
     birth_limit:f32,
     ribbon_axis:u32,    // effect.Particle_Ribbon_Axis
     beam:[4]f32,
-    mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes, whose indices the frame lists (erender.frame_mesh_whole)
+    mesh_handles:[effect.PARTICLE_MESHES]u32, // and the meshes
     scale:[4]f32,       // of every particle (effect.particle_scale); w: metres a ribbon repeats its texture over, 0 once over its length
     ribbons:[2][4]u32,  // the ribbon each group of births joins
     light:[4]f32,       // of effect.Particle_Light: its color (0: that of each particle), intensity (cd)
@@ -375,9 +374,6 @@ Pool :: struct {
     needs_reset,needs_clock:bool,
     grids_at:u32,            // bytes of the rows of the frame to those of the grids
     bones_at:u32,            // and to the bones of the frame
-    volumes_at:u32,          // and to those of the volumes
-    volume_count:u32,
-    volume_cells:u32,        // the most cells of a volume
     stage_count:u32,         // stages of the emitter that has the most
     plan:[erender.PROGRAM_STAGES]Stage_Plan,
 }
@@ -692,7 +688,7 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
     pool.rows_origin=pass.origin
     header:Gpu_Frame
     bytes:=size_of(Gpu_Frame)
-    bytes+=len(sync.grids.entries)*(size_of(Gpu_Grid)+size_of(Gpu_Volume))
+    bytes+=len(sync.grids.entries)*size_of(Gpu_Grid)
     if len(sync.resources)>=RESOURCE_ROWS {bytes+=pool.order_count*RESOURCE_ROWS*size_of(Gpu_Resource)}
     bytes+=len(sync.bones)*size_of(Gpu_Bone)
     if len(sync.stage_rows)>=erender.PROGRAM_STAGES {
@@ -713,18 +709,6 @@ pool_prepare :: proc(sync:^Particle_Sync,pass:^erender.Pass,reset:bool) -> bool 
             corner=erender.origin_cell(entry.first,f64(entry.cell_size),pass.origin),
         }
         append(&pool.frame_bytes,..([^]u8)(&row)[:size_of(row)])
-    }
-    pool.volumes_at,pool.volume_count,pool.volume_cells=u32(len(pool.frame_bytes)),0,0
-    for &entry,at in sync.grids.entries {
-        if !entry.has_volume {continue}
-        v:=entry.volume
-        row:=Gpu_Volume{
-            grid=pool.grids_at+u32(at)*size_of(Gpu_Grid),light=base+entry.light,
-            density=max(v.density,0),anisotropy=clamp(v.anisotropy,-0.95,0.95),albedo=v.albedo,emission=v.emission,
-        }
-        append(&pool.frame_bytes,..([^]u8)(&row)[:size_of(row)])
-        pool.volume_count+=1
-        pool.volume_cells=max(pool.volume_cells,grid_cells(entry.cells))
     }
     // The skeletons the resources read, once each.
     pool.bones_at=u32(len(pool.frame_bytes))
@@ -975,7 +959,7 @@ emitter_lights :: proc "contextless" (d:^Emitter_Desc) -> bool {
 // asked again when the shaders are, or when the renderer takes another
 // variant of a stage (the one particle_simulate gives changes).
 Particle_Pipelines :: struct {
-    shift,data_copy,begin,emit,simulate,finish,sort,mesh_draws,surface,stage,volume_light,world_texture,additive,alpha,multiply,volume:erender.Pipeline,
+    shift,data_copy,begin,emit,simulate,finish,sort,mesh_draws,surface,stage,world_texture,additive,alpha,multiply:erender.Pipeline,
     groups:[dynamic]Program_Group, // first: emitters without a program
     by_program:map[u32]int,
     reloads:u64,
@@ -1108,13 +1092,11 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         p.sort=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_sort",name="particle sort"})
         p.surface=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_surface",name="particle surface"})
         p.stage=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_stage",name="particle stage"})
-        p.volume_light=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_volume_light",name="particle volume light"})
         p.world_texture=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_world_texture",name="particle world texture"})
-        p.volume=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_volume",blend=.Premultiplied,name="particle volumes"})
         p.additive=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Additive,name="particles additive"})
         p.alpha=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Premultiplied,name="particles blended"})
         p.multiply=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Multiply,name="particles multiplied"})
-        if p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 || p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.stage==0 || p.volume_light==0 || p.world_texture==0 || p.additive==0 || p.alpha==0 || p.multiply==0 || p.volume==0 {return false}
+        if p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 || p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.stage==0 || p.world_texture==0 || p.additive==0 || p.alpha==0 || p.multiply==0 {return false}
         p.simulate=simulate
         pool.regroup=true
     }
@@ -1132,15 +1114,12 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
     erender.frame_pass(app.renderer,.Simulate,particles_simulate,sync)
     if sync.world_texture_count>0 || sync.world_shown.names!={} {erender.frame_pass(app.renderer,.Mask,world_textures_frame,sync)}
     erender.frame_pass(app.renderer,.Gbuffer,particles_meshes,sync)
-    // The G-buffer of each view needs the targets those meshes write.
     for at in pool.meshed[:pool.mesh_count] {
         s:=&pool.slots[at]
-        if s.desc.blended {continue}
         for choice in s.desc.meshes[:min(s.desc.mesh_count,effect.PARTICLE_MESHES)] {
-            erender.frame_gbuffer_mesh(app.renderer,choice.handle,s.desc.material)
+            erender.frame_mesh_whole(app.renderer,choice.handle)
         }
     }
-    erender.frame_pass(app.renderer,.Blend,particles_volumes,sync)
     erender.frame_pass(app.renderer,.Blend,particles_sprites,sync)
     if pool.views {erender.frame_pass(app.renderer,.Effect,particles_sprites,sync)}
     return true
@@ -1187,7 +1166,7 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
         return
     }
     erender.pass_surface_read(pass,7,.Linear_Depth)
-    erender.pass_surface_read(pass,8,.Normal)
+    erender.pass_surface_read(pass,8,.Surface)
     // An interval of the profiler per kind of pass, each to the next mark: those of the first
     // step, then the steps after it together.
     erender.pass_timestamp(pass,"particle begin")
@@ -1283,7 +1262,6 @@ particles_simulate :: proc(pass:^erender.Pass,user:rawptr) {
     if pool.drains>0 {
         erender.pass_readback(pass,pool_buffer(pool,.State),0,{DRAIN_READBACK,u64(EMITTER_CAPACITY)*size_of(Gpu_State)})
     }
-    volumes_light(sync,pass,&params)
     world_textures_write(sync,pass)
     // Started: a frame simulated without them moves what there is and starts
     // nothing, and the rows that told more say so again.
@@ -1514,12 +1492,8 @@ pool_bind_frame :: proc(pass:^erender.Pass,sync:^Particle_Sync) {
 // first and emitter_first are the start and length of a range of frame slots.
 Simulate_Params :: struct {mode,emitters,count,parity,step,last,stage,iteration,program,first,emitter_first,fields:u32}
 
-// The slot of the media of the view (render.pass_media) in the blended passes.
-@(private) MEDIA_SLOT :: 5
-
 // Sprites, ribbons and the mesh particles whose material blends over the lit
-// scene, on the side of glass of the pass, behind the media of the view; at
-// the Effect stage, those of the effect view of the pass over nothing.
+// scene, on the side of glass of the pass; at the Effect stage, those of the effect view of the pass over nothing.
 @(private)
 particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
     sync:=cast(^Particle_Sync)user
@@ -1528,10 +1502,9 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
     view:=pass.texture if pass.stage==.Effect else 0
     draws:=draw_list(pool,pass,false,view)
     if len(draws)==0 || !mesh_draws_prepare(sync,pass,draws) || !view_sort(sync,pass,draws) {return}
-    media:=erender.pass_media(pass,MEDIA_SLOT)
     erender.pass_blend_begin(pass,"particle sprites")
     state:=sprites_bind(pass,sync)
-    Params :: struct {emitter,pass,mesh,pad1:u32,media:erender.Media_Grid}
+    Params :: struct {emitter,pass,mesh,pad1:u32}
     distorting:=0
     for draw in draws {
         // The stage of its program, with the fragment of the Surface program of its material.
@@ -1544,7 +1517,7 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
         if !mesh && desc.info.blend==.Additive {stage.blend,stage.name=.Additive,"particles additive"}
         if !mesh && desc.info.blend==.Multiply {stage.blend,stage.name=.Multiply,"particles multiplied"}
         if mesh {stage.shader,stage.fragment="particle_mesh_blend","particle_sprite"}
-        params:=Params{emitter=draw.slot,pass=u32(pass.glass),media=media}
+        params:=Params{emitter=draw.slot,pass=u32(pass.glass)}
         if !mesh {
             stage.program=erender.pass_material_program(pass,desc.material)
             pipeline:=erender.pass_stage_pipeline(pass,stage)

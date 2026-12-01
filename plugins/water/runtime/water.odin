@@ -26,7 +26,6 @@ import phys "plugins:physics/runtime"
 CAPACITY :: 8 // fluids and dry boxes a frame draws: those nearest the view (water_nearest)
 SURFACE_PROGRAM :: "Water_Surface"
 WATER_IOR :: f32(1.333)
-CAUSTIC_TEXELS :: 256 // across the caustic pattern
 LENS_WIDTH :: f32(0.01) // m of the surface over and under the near plane where its line shows on the lens
 
 @(component,description="How the water of the Fluid of this entity looks: the material of its surface, and of its solid what it absorbs and scatters. A Fluid without it looks as the default.")
@@ -62,27 +61,23 @@ Gpu_Body :: struct {
 }
 #assert(size_of(Gpu_Body)==256)
 
-// water_light.comp.slang Water_Params.
+// water.slang Water_Params.
 @(private)
 Gpu_Params :: struct {
     count:u32,
-    texels:u32,
     lens:f32,
-    ior:f32, // of the surface the caustic pattern is made for
+    pad:[2]u32,
 }
 
 @(storage,host,free="water_gpu_free")
 Water_Gpu :: struct {
     surface:base.Asset_Id, // the generated grid of the planes
     made:bool,             // surface was asked for
-    pipelines:[3]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens
+    pipeline:render.Pipeline, // the line on the lens
     bodies:[CAPACITY]Gpu_Body,
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
     count:int,
     time:f64,     // s of the simulation the waves of the frame are at
-    wet:bool,     // some fluid of the frame is water, not a dry box
-    caustic:bool, // some fluid of the frame has caustics
-    ior:f32,      // of the first fluid of the frame with caustics
     looks:[CAPACITY]Water_Look,
     look_count:int,
     air:u32,       // the row of the air of a dry box the camera is in; 0 until one is
@@ -254,14 +249,14 @@ waves_time :: proc(physics:core.Ref(phys.Physics_State),time:core.Time,frame:cor
     return phys.fluid_time(physics)-f64((1-frame.alpha)*time.dt)
 }
 
-// The water of the frame: its surfaces as instances, its media into the fog,
-// the passes of the light under it and what goes over its glass.
+// The water of the frame: its surfaces as instances, its media into the fog
+// and what goes over its glass.
 @(step="render",loops="game editor",before="render_sync")
 water_render :: proc(
     state:^Water_Gpu,media:^fog.Fog_Media,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),
     settings:Water_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,
 ) {
-    state.count,state.wet,state.caustic,state.ior=0,false,false,WATER_IOR
+    state.count=0
     state.frame+=1
     defer sheets_release(state,app.renderer)
     defer ribbons_release(state,app.assets)
@@ -348,7 +343,7 @@ water_render :: proc(
         body.look={max(look.caustics,0),diffuse_share(look),made.ior,f32(desc.waves.count)}
         taken:=absorption(look)
         body.absorption={taken.r,taken.g,taken.b,0}
-        pending[pending_count-1].body,pending[pending_count-1].opaque,pending[pending_count-1].caustics=state.count,made.opaque,!dry && look.caustics>0
+        pending[pending_count-1].body,pending[pending_count-1].opaque=state.count,made.opaque
         lens||=!dry && abs(view.position.y-top)<=LENS_WIDTH+reach+lens_reach(view)
         materials[state.count]=made.row
         kept[state.count]=info
@@ -382,14 +377,9 @@ water_render :: proc(
         render.frame_eye_medium(app.renderer,absorption(look)*diffuse_share(look)*max(sample.height-view.position.y,0))
     }
     if state.count==0 {return}
-    state.pipelines={
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_caustics",name="water caustics"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_light",name="water light"}),
-        render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha}),
-    }
-    if state.wet && state.pipelines[0]!=0 && state.pipelines[1]!=0 {render.frame_pass(app.renderer,.Lit,under_record,state)}
+    state.pipeline=render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha})
     // Over the glass: the line of a surface the near plane may cross.
-    if state.pipelines[2]!=0 && lens {render.frame_pass(app.renderer,.Blend,over_record,state)}
+    if state.pipeline!=0 && lens {render.frame_pass(app.renderer,.Blend,over_record,state)}
 }
 
 // The medium a fluid or a dry box of the frame gives the fog, in the order of the fluids, and what
@@ -397,21 +387,17 @@ water_render :: proc(
 @(private)
 Body_Medium :: struct {
     medium:fog.Medium,
-    body:int,      // the body it is drawn as among those of the frame; -1: none
-    opaque:bool,   // its surface hides what is under it
-    caustics:bool, // its water has caustics
+    body:int,    // the body it is drawn as among those of the frame; -1: none
+    opaque:bool, // its surface hides what is under it
 }
 
-// The media of the bodies of the frame into the fog, and the water under_record lights: neither of a water
-// nothing under whose surface shows (water_hidden), and no medium of one that stops no light.
+// The media of the bodies of the frame into the fog, but that of a water nothing under whose surface shows
+// (water_hidden) and of one that stops no light.
 @(private)
 water_media :: proc(state:^Water_Gpu,media:^fog.Fog_Media,bodies:[]Body_Medium,view:core.View) {
     for b in bodies {
         if !b.medium.dry && b.body>=0 && b.opaque && water_hidden(state,b.body,view) {continue}
         if b.medium.dry || b.medium.density>0 {fog.medium_add(media,b.medium)}
-        if b.medium.dry || b.body<0 {continue}
-        state.wet=true
-        if !state.caustic && b.caustics {state.caustic,state.ior=true,state.bodies[b.body].look.z}
     }
 }
 
@@ -454,41 +440,12 @@ floor_in_fluid :: proc(physics:core.Ref(phys.Physics_State),dry:phys.Fluid_Desc)
     return wet && under.density>0 && found && over.fluid==under.fluid && over.density==0
 }
 
-// The light of what is under the water: what the water takes of it on its way
-// down, and the caustics of the sun.
-@(private)
-under_record :: proc(pass:^render.Pass,user:rawptr) {
-    state:=cast(^Water_Gpu)user
-    // On the opaque scene: nothing of it is in front of glass.
-    if pass.glass==.Front {return}
-    params:=Gpu_Params{count=u32(state.count),texels=CAUSTIC_TEXELS,lens=LENS_WIDTH,ior=state.ior}
-    pattern:=render.Pass_Texture_Desc{name="water caustics",format=.R16_Float,width=CAUSTIC_TEXELS,height=CAUSTIC_TEXELS}
-    // The pattern the surface gives the light of the sun at a depth, which repeats across it; without caustics
-    // the light under the water binds it and reads nothing of it.
-    if ok,_:=render.pass_texture(pass,0,pattern);!ok {return}
-    if state.caustic {
-        render.pass_timestamp(pass,"water caustics")
-        render.pass_pipeline(pass,state.pipelines[0])
-        if !render.pass_params(pass,&params,size_of(params)) {return}
-        render.pass_dispatch(pass,(CAUSTIC_TEXELS+7)/8,(CAUSTIC_TEXELS+7)/8)
-    }
-    render.pass_image_bind(pass,0)
-    render.pass_texture_sample(pass,1,pattern)
-    render.pass_surface_read(pass,2,.Linear_Depth)
-    render.pass_surface_read(pass,3,.Direct)
-    render.pass_surface_read(pass,5,.Albedo)
-    render.pass_timestamp(pass,"water light")
-    render.pass_pipeline(pass,state.pipelines[1])
-    if !bodies_bind(pass,state) {return}
-    render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
-}
-
 @(private)
 over_record :: proc(pass:^render.Pass,user:rawptr) {
     state:=cast(^Water_Gpu)user
     if pass.glass==.Behind {return}
     render.pass_blend_begin(pass,"water over")
-    render.pass_pipeline(pass,state.pipelines[2])
+    render.pass_pipeline(pass,state.pipeline)
     if bodies_bind(pass,state) {render.pass_draw(pass,3)}
     render.pass_end(pass)
 }
@@ -498,7 +455,7 @@ over_record :: proc(pass:^render.Pass,user:rawptr) {
 // origin. A pass of another plugin over the water binds them with this after
 // its pipeline.
 bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
-    params:=Gpu_Params{count=u32(state.count),texels=CAUSTIC_TEXELS,lens=LENS_WIDTH,ior=state.ior}
+    params:=Gpu_Params{count=u32(state.count),lens=LENS_WIDTH}
     bodies:=bodies_relative(state,pass.origin)
     return render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,state.count*size_of(Gpu_Body))
 }

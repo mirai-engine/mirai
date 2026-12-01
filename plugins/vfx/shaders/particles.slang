@@ -15,7 +15,6 @@
 //! mirai constant RIBBON_PIECES uint ../runtime/gpu.odin
 //! mirai constant TRAILS_PER_SECOND uint ../runtime/gpu.odin
 //! mirai constant MESH_CHOICE_SHIFT uint ../runtime/gpu.odin
-//! mirai constant SUN_SHIFT uint ../runtime/gpu.odin
 //! mirai constant PARTICLE_MESHES uint ../runtime/effect/effect.odin
 // Particles: the pool, the emitters and what the passes share. Layouts are
 // those of gpu.odin of the vfx plugin (sizes asserted there).
@@ -30,9 +29,9 @@ struct Particle {
     float3 velocity; float lifetime; // lifetime 0: the slot is free
     float size; float rotation; float spin; uint seed;
     uint color;                     // rgba8 of the square root of the linear color
-    uint light;                     // rgb with a shared exponent: the light it receives
+    uint pad;
     uint emitter;                   // slot
-    uint flags;                     // 1: light holds a value; from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment it starts; at SUN_SHIFT, the sun reaches a lit Mesh particle; above RIBBON_SHIFT, the ribbon it joins
+    uint flags;                     // from MESH_CHOICE_SHIFT, the mesh of a Mesh particle; from RIBBON_PIECES_SHIFT, the pieces of the segment it starts; above RIBBON_SHIFT, the ribbon it joins
 };
 
 #define PARTICLE_SPAWNS 8u
@@ -354,24 +353,6 @@ float3 particle_grid_middle(Particle_Grid_Row g, int3 index) {
     return g.corner + (float3(index - g.first) + 0.5) * g.cell_size;
 }
 
-// A volume (vfx.Gpu_Volume): the bytes of its grid in particle_frame and of the light of
-// its cells in particle_world_bytes, and its medium.
-struct Particle_Volume_Row {
-    uint grid; uint light; float density; float anisotropy;
-    float3 albedo;
-    float3 emission;
-};
-#define PARTICLE_VOLUME_ROW_BYTES 48u
-
-Particle_Volume_Row particle_volume_at(uint at) {
-    Particle_Volume_Row v;
-    uint4 a = particle_frame.Load4(at);
-    v.grid = a.x; v.light = a.y; v.density = asfloat(a.z); v.anisotropy = asfloat(a.w);
-    v.albedo = asfloat(particle_frame.Load3(at + 16u));
-    v.emission = asfloat(particle_frame.Load3(at + 32u));
-    return v;
-}
-
 // A stage of an emitter (vfx.Gpu_Stage): its kind, the resource row of its grid, its
 // iterations, the grid resources it writes besides its own and those of them that
 // start the stage at zero, a bit each.
@@ -594,29 +575,34 @@ float4 particle_color(Particle p) {
     return float4(c.rgb * c.rgb, c.a);
 }
 
-// The point of the world of an affine transform given by its rows, back in its space.
-bool particle_mesh_point(Mesh mesh, uint vertex_id, out Cluster cluster, out Mesh_Point point) {
-    cluster = mesh_cluster(mesh, vertex_id / CLUSTER_DRAW_VERTICES);
+// A corner of a draw of a mesh: the level of its chains it draws from bit
+// PARTICLE_LEVEL_SHIFT (particle_mesh_draws.comp), and the corner counted over
+// the triangles of that level of each chain, one after another. material: the
+// word of the slot of its triangle.
+#define PARTICLE_LEVEL_SHIFT 27u
+bool particle_mesh_point(Mesh mesh, uint vertex_id, out uint material, out Mesh_Point point) {
     point = (Mesh_Point)0;
-    uint corner = vertex_id % CLUSTER_DRAW_VERTICES;
-    uint triangle = corner / 3u;
-    if (triangle >= cluster_triangle_count(cluster) || !cluster_resident(mesh, cluster)) return false;
-    point = cluster_point(mesh, cluster, cluster_triangle(mesh, cluster, triangle)[corner % 3u]);
-    return true;
-}
-
-// Light as three bytes over a shared power of two.
-uint pack_rgbe(float3 c) {
-    float peak = max(c.r, max(c.g, c.b));
-    if (!(peak > 1e-6)) return 0u;
-    float e = clamp(ceil(log2(peak)), -126.0, 127.0);
-    uint3 m = uint3(saturate(c * exp2(-e)) * 255.0 + 0.5);
-    return m.r | (m.g << 8u) | (m.b << 16u) | (uint(e + 128.0) << 24u);
-}
-float3 particle_light(Particle p) {
-    if (p.light == 0u) return float3(0.0);
-    uint e = p.light >> 24u;
-    return float3(p.light & 255u, (p.light >> 8u) & 255u, (p.light >> 16u) & 255u) * (exp2(float(e) - 128.0) / 255.0);
+    material = 0u;
+    uint level = vertex_id >> PARTICLE_LEVEL_SHIFT;
+    uint corner = vertex_id & ((1u << PARTICLE_LEVEL_SHIFT) - 1u);
+    for (uint row = mesh.chain_first; row < mesh.chain_first + mesh.chain_count; row++) {
+        Chain c = chains[row];
+        uint at = c.first_level + min(level, c.level_count - 2u);
+        Level l = levels[at];
+        if (corner >= l.index_count) {
+            corner -= l.index_count;
+            continue;
+        }
+        for (uint slot = 0u; slot < mesh.slot_count; slot++) {
+            uint2 run = mesh_run(mesh, at, slot);
+            if (corner < run.x || corner >= run.x + run.y) continue;
+            material = mesh_material(mesh, slot);
+            break;
+        }
+        point = level_point(c, l, level_index(l.first_index + corner), 0.0, INVALID);
+        return true;
+    }
+    return false;
 }
 
 // Piecewise linear between keys at ascending times; past the ends, the end keys.
@@ -723,15 +709,11 @@ float particle_puff(float2 tile, float seed) {
     return disc * disc * saturate(0.35 + n * 1.1);
 }
 
-// Whether the sun of a lit particle is shaded where it is drawn, by the normal
-// of each fragment (SUN_SHIFT), instead of at its centre as a puff with no
-// surface: a mesh, and a sprite whose material has a normal map, a Surface
-// program or diffuse transmission, which takes the sun from behind.
-bool particle_shaded(uint slot) {
-    if (particle_emitters[slot].kinds.y == PARTICLE_RENDER_MESH) return true;
-    Material m = material_row(particle_emitters[slot].mesh.w);
-    return material_has(m.textures[MATERIAL_MAP_NORMAL]) || m.program_id != 0u
-        || (material_layers_allowed(m.layers) & MATERIAL_LAYER_DIFFUSE_TRANSMISSION) != 0u;
+// What the color of a particle of an emitter is multiplied by: the light around
+// a lit one; of an unlit one, a luminance in nits, or what the exposed image shows.
+float3 particle_light(uint slot) {
+    uint flags = particle_emitters[slot].range.w;
+    return (flags & PARTICLE_FLAG_LIT) != 0u ? light_around() : emission_render_units(float3(1.0), (flags & PARTICLE_FLAG_RELATIVE) != 0u);
 }
 
 // The tangent of what a particle draws along u of its texture, with in w the
@@ -746,7 +728,7 @@ float4 particle_tangent(float3 normal, float3 along_u, float3 up_v) {
 struct Particle_Varyings {
     float4 position : SV_Position;
     [[vk::location(0)]] float4 color : TEXCOORD0;
-    [[vk::location(1)]] float4 light : TEXCOORD1;   // w: the share of the sun the fragment shades by its normal (particle_shaded)
+    [[vk::location(1)]] float3 light : TEXCOORD1;   // what its color is multiplied by
     [[vk::location(2)]] float4 uv : TEXCOORD2;      // two frames of the flipbook, or the uv sets of a mesh
     [[vk::location(3)]] float3 blend_depth_life : TEXCOORD3; // between the frames, the view depth, and the share of its life the particle lived
     [[vk::location(4)]] nointerpolation float4 particle : TEXCOORD4; // its seed, random value, radius, and of what it draws the share it covers

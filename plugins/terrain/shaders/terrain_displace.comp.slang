@@ -47,7 +47,6 @@ struct Params_Block {
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_MESHES, 0)]] StructuredBuffer<Mesh> meshes : register(MIRAI_REGISTER(t, SLOT_MESHES), space0);
 [[vk::binding(SLOT_VERTICES, 0)]] RWStructuredBuffer<uint> vertex_words : register(MIRAI_REGISTER(u, SLOT_VERTICES), space0);
-[[vk::binding(SLOT_INDICES, 0)]] StructuredBuffer<uint> indices : register(MIRAI_REGISTER(t, SLOT_INDICES), space0);
 [[vk::binding(MATERIAL_TEXTURE_SLOT, 1)]] Texture2D<float4> material_textures[] : register(MIRAI_REGISTER(t, MATERIAL_TEXTURE_SLOT), space1);
 #define MIRAI_POSED_STORE
 #include "geometry.slang"
@@ -55,18 +54,6 @@ struct Params_Block {
 #define TERRAIN_TEXEL(texture, texel) material_textures[mirai_nonuniform(texture)].Load(int3(texel, 0))
 #include "terrain_surface.slang"
 
-// The cluster of the first level that holds vertex: the last whose first
-// vertex is not past it.
-Cluster vertex_cluster(Mesh mesh, uint vertex) {
-    uint2 level = mesh_level_clusters(mesh, 0u);
-    uint low = level.x, high = level.x + level.y;
-    while (high - low > 1u) {
-        uint middle = (low + high) / 2u;
-        if (mesh_cluster(mesh, middle).vertex_first <= vertex) low = middle;
-        else high = middle;
-    }
-    return mesh_cluster(mesh, low);
-}
 
 // The alpha of an image at uv, repeating, between the texels of a level.
 float texel_alpha(Texture2D<float4> image, float2 uv, uint level, uint2 size) {
@@ -92,7 +79,7 @@ float layer_height(Layer layer, float3 world, float3 normal) {
     float scale = layer.scale;
     uint level = min(uint(max(log2(params.spacing * scale * float(max(width, height))), 0.0)), levels - 1u);
     uint2 size = max(uint2(width, height) >> level, uint2(1u));
-    float3 weights = projection_weights(normal, false);
+    float3 weights = projection_weights(normal);
     float h = 0.0;
     for (int which = 0; which < 3; which++) {
         if (weights[which] <= 0.0) continue;
@@ -109,9 +96,7 @@ float layer_height(Layer layer, float3 world, float3 normal) {
 void main(uint3 id : SV_DispatchThreadID) {
     if (id.x >= params.count) return;
     Posed_Vertex v = posed_load(params.rest, id.x);
-    Mesh mesh = meshes[params.mesh];
-    Cluster c = vertex_cluster(mesh, id.x);
-    Mesh_Point point = cluster_point_at(mesh, c, id.x - c.vertex_first, INVALID);
+    Mesh_Point point = mesh_point(meshes[params.mesh], id.x);
     Terrain_Mix mix;
     if (params.control != INVALID) {
         float2 size = float2(float(params.map_size & 0xffffu), float(params.map_size >> 16u));

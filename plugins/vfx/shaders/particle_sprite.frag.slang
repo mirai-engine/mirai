@@ -19,22 +19,13 @@
 // An additive emitter adds the light of its material whatever its opacity (an
 // additive material, by its opacity). An unlit one shows the emission of its
 // material, or of its Surface program, in its own units
-// (Particle_Info.emission_mode), as it shows its color. The media of the view
-// between it and the eye take what it sends and add what they scatter over
-// what it covers, as over the opaque scene behind.
-// A lit one shaded where it is drawn (particle_shaded) takes the sun by the
-// normal of its fragment, mapped by its material or given by its program,
-// and by the layers of its material: through one with diffuse transmission
-// the sun behind it shines (backlit smoke); a stylized one takes the light
-// around it by its shade.
+// (Particle_Info.emission_mode), as it shows its color.
 #define MATERIAL_RASTER
 #define MIRAI_NO_INSTANCES
 #include "particle_fragment.slang"
-#include "media_grid.slang"
 
-struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; Media_Grid media; };
+struct Params_Block { uint emitter; uint pass; uint pad0; uint pad1; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
-[[vk::binding(SLOT_PASS5, 0)]] Texture3D<float4> media : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 
 struct Stage_Output {
     [[vk::location(0)]] float4 out_color : SV_Target0;
@@ -42,7 +33,7 @@ struct Stage_Output {
 };
 
 Mirai_Surface_Context sprite_context(Particle_Varyings input, float4 uv, float3 normal, float scene) {
-    Mirai_Surface_Context ctx = material_context(input.world, normal, normal, input.tangent, uv.xy, uv.zw, float2(frame.texturing.x), false);
+    Mirai_Surface_Context ctx = material_context(input.world, normal, normal, input.tangent, uv.xy, uv.zw, float2(frame.texturing.x));
     ctx.position_dx = ddx(input.world); ctx.position_dy = ddy(input.world);
     ctx.vertex_color = input.vertex_color;
     ctx.particle_color = input.color;
@@ -61,8 +52,7 @@ Stage_Output main(Particle_Varyings input) {
 
     int2 pixel = int2(input.position.xy);
     float depth = input.blend_depth_life.y;
-    float media_from;
-    if (!particle_glass_side(params.pass, pixel, depth, media_from)) discard;
+    if (!particle_glass_side(params.pass, pixel, depth)) discard;
     Material m = material_row(input.given_material.y);
     uint kind = particle_emitters[params.emitter].kinds.y;
     bool mesh = kind == PARTICLE_RENDER_MESH;
@@ -105,10 +95,6 @@ Stage_Output main(Particle_Varyings input) {
         } else if (material_has(m.textures[MATERIAL_MAP_BASE_COLOR])) {
             texel = lerp(particle_flipbook_texel(m.textures[MATERIAL_MAP_BASE_COLOR], uv.xy, dx, dy), particle_flipbook_texel(m.textures[MATERIAL_MAP_BASE_COLOR], uv.zw, dx, dy), t);
         }
-        if (material_has(m.textures[MATERIAL_MAP_NORMAL])) {
-            float3 bent = mesh ? material_map_normal(m, uv.xy, uv.zw, float2(frame.texturing.x), false) : particle_flipbook_normal(m, uv, t, dx, dy);
-            normal = tangent_frame_normal(facing, input.tangent, bent);
-        }
         base_color = m.base_color * texel.rgb;
         emission = m.emission * texel.rgb;
         alpha = (additive && !mesh ? 1.0 : m.opacity) * texel.a;
@@ -126,25 +112,7 @@ Stage_Output main(Particle_Varyings input) {
     // shows its color (particle_sprite.vert); a lit one, in those of its material.
     bool relative = (flags & PARTICLE_FLAG_LIT) != 0u ? m.emission_mode == EMISSION_RELATIVE : (flags & PARTICLE_FLAG_RELATIVE) != 0u;
     float3 radiance = emission_render_units(emission * tint.rgb, relative);
-    float3 around = input.light.rgb;
-    // Shaded where it is drawn: the sun by its normal and the layers of its
-    // material, as the scene shades it, and through it from behind. A
-    // stylized one takes the light around it by its shade, as a stylized
-    // surface does, whether the sun reaches it or not.
-    if ((flags & PARTICLE_FLAG_LIT) != 0u && particle_shaded(params.emitter)) {
-        if (!program) layers = material_layers(m, sprite_context(input, uv, normal, scene));
-        Shading s = shading_surface(input.world, normal, eye, surface, metallic, roughness);
-        shading_layers(s, layers, metallic);
-        if ((layers.bits & MATERIAL_LAYER_STYLIZED) != 0u) around *= s.shade;
-        if (input.light.w > 0.0) {
-            radiance += sun_radiance(s, input.light.w);
-            if (shading_transmits(s)) radiance += sun_radiance(shading_back(s), input.light.w);
-        }
-    }
-    radiance += surface * around;
-    radiance = finite_or_zero(radiance);
-    float4 medium = media_over(media, params.media, input.world, media_from);
-    radiance = radiance * medium.a + (additive ? float3(0.0) : medium.rgb);
+    radiance = finite_or_zero(radiance + surface * input.light);
     output.out_color = float4(radiance * alpha, additive ? 0.0 : alpha);
     output.out_coverage = float4(additive ? saturate(alpha * luminance(radiance)) : alpha, 0.0, 0.0, 0.0);
     return output;

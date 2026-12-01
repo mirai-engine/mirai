@@ -267,7 +267,7 @@ micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a
     // with distance and the thinning are its own (foliage_micro_fill.comp).
     sway:=Look{wind=f.wind,flutter=f.flutter}
     look.desc=desc
-    look.desc.vertex,look.desc.kind=hook_vertex(sway),.Grass
+    look.desc.vertex=hook_vertex(sway)
     look.desc.reach=hook_reach(sway,max(high.y,0)*l.scale[1]*max(l.height[1],1))
     look.reach=cull>0?min(cull,MICRO_REACH_MAX):MICRO_REACH_MAX
     count:=f64(l.density)*f64(cell_size)*f64(cell_size)
@@ -302,8 +302,7 @@ foliage_micro :: proc(
     if m==nil || app.renderer==nil || app.assets==nil || data.ptr==nil || grounds.ptr==nil || generated.ptr==nil {return}
     context.allocator=app.allocator
     m.app,m.world=app,id
-    details:=FOLIAGE_DETAIL
-    detail:=details[clamp(graphics.detail,.Low,.Ultra)]
+    detail:=foliage_detail(graphics)
     inputs:=micro_inputs(data.ptr,grounds.ptr,generated.ptr,foliages,graphs,at.worlds,sources.ptr,detail,app)
     if inputs!=m.inputs || len(m.looks)==0 && inputs!=0 {
         m.inputs,m.detail=inputs,detail

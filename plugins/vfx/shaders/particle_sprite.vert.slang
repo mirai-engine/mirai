@@ -38,7 +38,6 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     Particle_Look look;
     uint index;
     float half_size;
-    float3 light;
     float life;
     float share = 1.0;
     float3 normal;
@@ -120,8 +119,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float3 path = particle_unit(along, side);
         normal = particle_unit(cross(side, path), to_eye(center));
         tangent = particle_tangent(normal, side, trail_b.x >= trail_a.x ? -path : path);
-        light = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u ? lerp(particle_light(p), particle_light(q), along_t) : emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
-    } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
+            } else if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BEAM) {
         uint slot = params.emitter;
         index = particle_drawn(slot, instance_id / BEAM_PIECES);
         p = particles[index];
@@ -140,8 +138,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         float3 path = particle_unit(end + 4.0 * (1.0 - 2.0 * t) * arc, side);
         normal = particle_unit(cross(side, path), to_eye(center));
         tangent = particle_tangent(normal, side, -path);
-        light = (particle_emitters[slot].range.w & PARTICLE_FLAG_LIT) != 0u ? particle_light(p) : emission_render_units(float3(1.0), (particle_emitters[slot].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
-    } else {
+            } else {
         uint cutout_n = particle_emitters[params.emitter].light_limit.y;
         if (cutout_n >= 3u) {
             uint tri = vertex_id / 3u;
@@ -195,15 +192,11 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
         normal = particle_unit(cross(r, u), to_camera);
         if (particle_emitters[params.emitter].kinds.y == PARTICLE_RENDER_BILLBOARD) normal = particle_unit(to_camera, normal);
         tangent = particle_tangent(normal, particle_unit(r - normal * dot(r, normal), r) * sign(extent.x), u * sign(extent.y));
-        // Unlit, its color is a luminance in nits, or what the exposed image shows.
-        light = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u ? particle_light(p) : emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u);
-    }
+}
     output.position = view_clip(world);
     output.given_material = uint2(look.given, particle_emitters[params.emitter].mesh.w);
     output.color = look.color;
-    // Lit and shaded where it is drawn, the sun where it reaches its centre: the fragment shades it.
-    bool lit = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u;
-    output.light = float4(light, lit && particle_shaded(params.emitter) ? float((p.flags >> SUN_SHIFT) & 1u) : 0.0);
+    output.light = particle_light(params.emitter);
     float frame_index = floor(look.frame);
     output.uv = float4(flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index), flipbook_uv(particle_emitters[params.emitter].flipbook.xy, uv, frame_index + 1.0));
     output.blend_depth_life = float3(look.frame - frame_index, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), life);

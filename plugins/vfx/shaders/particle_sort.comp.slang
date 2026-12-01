@@ -21,7 +21,7 @@ struct Params_Block { uint mode; uint emitters; uint count; uint parity; uint st
 #define SORT_TILE 1024u
 groupshared float keys[SORT_TILE];
 groupshared uint ribbons[SORT_TILE];
-groupshared uint values[SORT_TILE];
+groupshared uint sort_values[SORT_TILE];
 groupshared uint partial[MIRAI_GROUP_X];
 groupshared float along_partial[MIRAI_GROUP_X];
 groupshared uint along_heads[MIRAI_GROUP_X];
@@ -52,14 +52,14 @@ bool sorted_before(Sort_Key a, Sort_Key b) {
 }
 
 Sort_Key shared_key(uint i) {
-    Sort_Key key = {ribbons[i], keys[i], values[i]};
+    Sort_Key key = {ribbons[i], keys[i], sort_values[i]};
     return key;
 }
 
 void shared_key_store(uint i, Sort_Key key) {
     ribbons[i] = key.ribbon;
     keys[i] = key.depth;
-    values[i] = key.index;
+    sort_values[i] = key.index;
 }
 
 void sort_particles(uint slot, uint t, uint alive, uint drawn, uint scratch, bool ribbon) {
@@ -85,7 +85,7 @@ void sort_particles(uint slot, uint t, uint alive, uint drawn, uint scratch, boo
                 GroupMemoryBarrierWithGroupSync();
             }
         }
-        for (uint i = t; i < count; i += MIRAI_GROUP_X) particle_lists[drawn + start + i] = values[i];
+        for (uint i = t; i < count; i += MIRAI_GROUP_X) particle_lists[drawn + start + i] = sort_values[i];
         GroupMemoryBarrierWithGroupSync();
     }
     DeviceMemoryBarrierWithGroupSync();

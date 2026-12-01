@@ -309,7 +309,7 @@ part_mesh_add :: proc(a:^host.Assets,sub:^Subject,part:^Part,mesh:erender.Mesh_R
         // Only a mesh on a skeleton is read again for its skin.
         if file,found:=asset.registry_find(&a.registry,mesh.mesh);found && asset.registry_skeleton(&a.registry,file)!={} {skin_geometry_read(&skinned.geometry,a,mesh.mesh)}
     }
-    if len(skinned.geometry.posed)>0 {
+    if len(skinned.geometry.vertices)>0 {
         if _,error:=append(&sub.skins,skinned);error!=nil {skin_geometry_free(&skinned.geometry);sub.short=true} else {part.skinned=true}
     }
     part.count=u32(len(sub.locals))-part.first

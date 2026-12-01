@@ -30,7 +30,7 @@ struct Parameters {
 float4 projected(Mirai_Surface_Context ctx, uint index, Projection p, float scale, float2 offset) {
     float2 shift = float2(origin_phase(ctx.origin, p.u * scale), origin_phase(ctx.origin, p.v * scale));
     float2 uv = shift + float2(dot(ctx.world_position, p.u), dot(ctx.world_position, p.v)) * scale + offset;
-    float widen = ctx.ray ? scale : scale * exp2(ctx.lod);
+    float widen = scale * exp2(ctx.lod);
     float2 dx = float2(dot(ctx.position_dx, p.u), dot(ctx.position_dx, p.v)) * widen;
     float2 dy = float2(dot(ctx.position_dy, p.u), dot(ctx.position_dy, p.v)) * widen;
     return TERRAIN_SAMPLE(index, uv, dx, dy);
@@ -121,7 +121,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
         n = object_normal(ctx, terrain_map_at(p.normal, size, at).rgb * 2.0 - 1.0);
         if (p.paint != 0xffffffffu) paint = terrain_map_at(p.paint, size, at);
     }
-    float3 weights = projection_weights(p.piece.z > 0.5 ? ctx.vertex_normal : n, ctx.ray);
+    float3 weights = projection_weights(p.piece.z > 0.5 ? ctx.vertex_normal : n);
     float4 shown = terrain_heaviest(float4(mix.weights[0], mix.weights[1], mix.weights[2], mix.weights[3]));
     float3 albedo[4];
     float3 bent[4];

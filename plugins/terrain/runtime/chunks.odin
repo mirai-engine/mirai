@@ -353,16 +353,16 @@ detail_vertex :: proc "contextless" (s:^Source,at,step:[2]int,detail:u8,edges:^[
 
 // Makes the geometry the renderer takes of a piece built, where it was
 // built: chunk_publish then only gives it the rows of its materials. levels:
-// in the clusters the renderer draws at the detail each view and map of the
-// shadows asks for, its locked vertices kept where they are. Any thread.
-chunk_render_prepare :: proc(mesh:^Chunk_Mesh,limits:host.Assets_Limits,levels:=false) -> bool {
+// in the levels each view draws at its detail, its locked vertices kept where
+// they are. Any thread.
+chunk_render_prepare :: proc(mesh:^Chunk_Mesh,levels:=false) -> bool {
     if len(mesh.geometry.indices)==0 {return false}
     tangents:[][4]f32
     if mesh.grid {
         tangents=make([][4]f32,len(mesh.geometry.normals),context.temp_allocator)
         heightfield_tangents(mesh.geometry.normals[:],tangents)
     }
-    mesh.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&mesh.geometry),mesh.uv1s[:],1,&mesh.render,limits,tangents,levels,levels?mesh.locked[:]:nil)
+    mesh.render_ready=host.assets_render_geometry_make(geom.mesh_buffer_view(&mesh.geometry),mesh.uv1s[:],1,&mesh.render,tangents,levels,levels?mesh.locked[:]:nil)
     return mesh.render_ready
 }
 
@@ -523,7 +523,7 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
 // a chunk far from the view by them. levels: as chunk_render_prepare made it.
 chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,collision:=true,picking:=false,levels:=false) -> (id:base.Asset_Id,ok:bool) {
     if len(mesh.geometry.indices)==0 {return {},true}
-    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=collision || picking,disabled_edges=mesh.disabled_edges[:],label="terrain chunk",kind=.Terrain}
+    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=collision || picking,disabled_edges=mesh.disabled_edges[:],label="terrain chunk"}
     if mesh.render_ready {
         options.render_geometry=&mesh.render
     } else if mesh.grid {

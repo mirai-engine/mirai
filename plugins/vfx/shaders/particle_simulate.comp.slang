@@ -1,14 +1,11 @@
 #include "native.slang"
 // Advances the step's living particles and keeps survivors for the next step.
 // After late births, mode 1 writes the frame’s draw records.
-//! variant hw MIRAI_HW_RT=1
 //! per vfx program
 #define PARTICLES_WRITABLE
 #define PARTICLE_SCENE_READ
-#include "lighting.slang"
 #include "particle_programs.slang"
 #include "particle_work.slang"
-#include <extension_hooks.slang>
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -66,6 +63,9 @@ void release(uint index, uint slot, uint2 range) {
     if (at < range.y) particle_lists[range.x + at] = index - range.x;
 }
 
+// How thick what the view shows is taken to be (m): a particle farther behind it went past it.
+#define PARTICLE_COLLISION_DEPTH 0.25
+
 // Speed into a surface (m/s) below which a particle stays on it instead of bouncing.
 #define PARTICLE_REST_SPEED 0.5
 
@@ -83,6 +83,13 @@ bool respond(inout float3 velocity, float3 n, float3 a, float h, float2 collide)
     float3 tangent = velocity + n * into;
     velocity = tangent * max(1.0 - collide.y * (into + kept) / max(length(tangent), 1e-6), 0.0) + n * kept;
     return hit;
+}
+
+// A word that orders as the float does: the box of the lights of the frame
+// grows by atomic minima and maxima (render.frame_dynamic_lights).
+uint dynamic_light_order(float value) {
+    uint bits = asuint(value);
+    return (bits & 0x80000000u) != 0u ? ~bits : bits | 0x80000000u;
 }
 
 // The point light a particle gives, after the look of its program: one of
@@ -184,19 +191,18 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         float3 normal = float3(0.0, 1.0, 0.0);
         uint collision = particle_emitters[slot].kinds.z;
         if (collision == PARTICLE_COLLISION_WORLD) {
-            float3 travel = next - v.position;
-            float distance = length(travel);
-            if (distance > 1e-5) {
-                float3 direction = travel / distance;
-                Hit found = trace_ray_impl(v.position, direction, 0.0, distance + radius, false, BLEND_PASSES, RAY_OPAQUE);
-                if (found.instance != INVALID) {
-                    bool blended;
-                    normal = hit_normal(found.instance, found.primitive, found.bary, direction, blended);
-                    hit = true;
-                    // Out of the plane of the triangle along its normal: what it travels along the surface stays.
-                    float3 at = v.position + direction * found.t;
-                    next += normal * max(radius + 1e-3 - dot(next - at, normal), 0.0);
-                }
+            // Against what the view shows: the surface of the pixel where it goes, as far behind it
+            // as it travels in the step and its size.
+            float4 clip = view_clip(next);
+            float2 uv = clip.xy / max(clip.w, 1e-6) * float2(0.5, -0.5) + 0.5;
+            float scene = clip.w > 0.0 ? mirai_vfx_scene_depth(uv) : 0.0;
+            float behind = view_depth(next) + radius - depth_distance(scene);
+            if (!depth_empty(scene) && behind > 0.0 && behind < 2.0 * radius + length(next - v.position) + PARTICLE_COLLISION_DEPTH) {
+                normal = gbuffer_face(int2(uv * frame.resolution));
+                // Out of the plane of the surface along its normal: what it travels along it stays.
+                float in_surface = radius + 1e-3 - dot(next - position_from_depth(uv, depth_distance(scene)), normal);
+                hit = in_surface > 0.0;
+                next += normal * max(in_surface, 0.0);
             }
         }
         float4 collide = particle_emitters[slot].collide;
@@ -216,29 +222,6 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     // at the end of the frame one whose point leads it to where its head is.
     if (h > 0.0 && floor(lived * float(TRAILS_PER_SECOND)) != floor((lived - h) * float(TRAILS_PER_SECOND))) event_push(slot, PARTICLE_EVENT_TRAIL, v.position, v.velocity, p.color, v.seed);
     else if (params.last != 0u) event_push(slot, PARTICLE_EVENT_TRAIL, v.position, v.velocity, p.color, v.seed, PARTICLE_EVENT_LEADER);
-    if (params.last != 0u && (range.w & PARTICLE_FLAG_LIT) != 0u && ((p.flags & 1u) == 0u || ((index + frame.frame_index) & 1u) == 0u)) {
-        float3 ambient_axis = float3(0.0, 1.0, 0.0);
-        float4 clip = view_clip(v.position);
-        bool near_view = clip.w > 0.0 && all(abs(clip.xy) <= 1.2 * clip.w)
-            && view_depth(v.position) < min(frame.camera_forward.w, 100.0);
-        float radius = v.size * 0.5;
-        float3 light = float3(0.0);
-        // One shaded where it is drawn takes the sun by its normal there: its light is the rest.
-        bool shaded = particle_shaded(slot);
-        p.flags &= ~(1u << SUN_SHIFT);
-        if (frame.sun_direction.w > 0.5) {
-            float3 from = v.position + frame.sun_direction.xyz * (radius + 0.02);
-            bool reached = !near_view || trace_visible(from, frame.sun_direction.xyz, sun_reach(from, frame.sun_direction.xyz), false);
-            if (shaded) p.flags |= reached ? 1u << SUN_SHIFT : 0u;
-            else light += sun_light(v.position) * 0.8 * float(reached);
-        }
-        Shading around = shading_diffuse(v.position, float3(0.0), float3(1.0));
-        light += local_lighting(around, 0.0) + shadowless_lighting(around, 0.0);
-        light += indirect_irradiance(v.position, ambient_axis, ambient_axis, false);
-        light = finite_or_zero(light);
-        p.light = pack_rgbe(light);
-        p.flags |= 1u;
-    }
     particles[index] = p;
     particle_alive_append(slot, params.parity ^ 1u, index);
 }

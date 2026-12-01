@@ -1,39 +1,23 @@
 // The surface of a far instance of foliage, from the frames of its type, into
 // the G-buffer as gbuffer.frag writes the scene: base color, normal and
 // depth where its leaves are, so that it is lit and shadowed as its mesh is.
-//! variant plain MIRAI_GBUFFER_PLAIN=1
-//! variant layers MIRAI_GBUFFER_LAYERS=1
 #include "foliage_impostor.slang"
-#define GBUFFER_REST_OUT SLOT_PASS5
 #include "gbuffer.slang"
 
-struct Stage_Output {
-    [[vk::location(0)]] float4 g_albedo : SV_Target0;
-    [[vk::location(1)]] float4 g_normal : SV_Target1;
-    [[vk::location(2)]] float4 g_emission : SV_Target2;
-    [[vk::location(3)]] float2 g_motion : SV_Target3;
-    [[vk::location(4)]] float g_depth : SV_Target4;
-#ifndef MIRAI_GBUFFER_PLAIN
-    [[vk::location(5)]] float4 g_specular : SV_Target5;
-#endif
-#ifdef MIRAI_GBUFFER_LAYERS
-    [[vk::location(6)]] uint4 g_layers : SV_Target6;
-#endif
-#ifdef MIRAI_INSTANCE_IDS
-    // No instance of the scene drew it: 0, as a surface of the Gbuffer stage.
-#if defined(MIRAI_GBUFFER_LAYERS)
-    [[vk::location(7)]] uint g_instance : SV_Target7;
-#elif defined(MIRAI_GBUFFER_PLAIN)
-    [[vk::location(5)]] uint g_instance : SV_Target5;
-#else
-    [[vk::location(6)]] uint g_instance : SV_Target6;
-#endif
-#endif
+// As Stage_Output of gbuffer_output.slang, with the depth of the leaves.
+struct Impostor_Output {
+    [[vk::location(0)]] float4 g_image : SV_Target0;
+    [[vk::location(1)]] float4 g_albedo : SV_Target1;
+    [[vk::location(2)]] float2 g_normal : SV_Target2;
+    [[vk::location(3)]] float4 g_surface : SV_Target3;
+    [[vk::location(4)]] uint4 g_extra : SV_Target4;
+    [[vk::location(5)]] float2 g_motion : SV_Target5;
+    [[vk::location(6)]] float g_depth : SV_Target6;
     float depth : SV_Depth;
 };
 
 [shader("fragment")]
-Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) {
+Impostor_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) {
     // A pixel the fading mesh still covers is not drawn, and the reverse: the
     // two make the instance whole. Far away it fades out as the batches do.
     uint2 pixel = uint2(pixel_position.xy);
@@ -98,9 +82,7 @@ Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) 
     float3 axis_z = float3(world[0].z, world[1].z, world[2].z);
     float3 turned = axis_x * (normal.x / max(dot(axis_x, axis_x), 1e-12)) + axis_y * (normal.y / max(dot(axis_y, axis_y), 1e-12)) + axis_z * (normal.z / max(dot(axis_z, axis_z), 1e-12));
     turned = dot(turned, turned) > 1e-12 ? normalize(turned) : to_eye(place);
-    Stage_Output output;
-    uint bits = 0u;
-#ifdef MIRAI_GBUFFER_LAYERS
+    Impostor_Output output;
     // The light its leaves let through, in the color its materials give it.
     Material_Layers layers = material_layers_none();
     if (terms.w > 0.0) {
@@ -108,23 +90,16 @@ Stage_Output main(Impostor_Varyings input, float4 pixel_position : SV_Position) 
         layers.diffuse_transmission = terms.w;
         layers.diffuse_transmission_color = row.transmission.rgb;
     }
-    bits = layers.bits;
-    output.g_layers = gbuffer_layers_pack(layers);
-#endif
-    output.g_albedo = float4(saturate(color), metallic);
-    output.g_normal = gbuffer_normal_pack(turned, roughness, bits);
-    output.g_emission = float4(0.0, 0.0, 0.0, terms.z);
+    color = saturate(color);
+    output.g_image = float4(0.0, 0.0, 0.0, 1.0);
+    output.g_albedo = float4(color, metallic);
+    output.g_normal = gbuffer_normal_pack(turned);
+    output.g_surface = float4(roughness, terms.z, oct_encode(turned) * 0.5 + 0.5);
+    output.g_extra = gbuffer_extra_pack(color, metallic, lerp(float3(0.04), color, metallic), 1.0, false, layers);
     float4 current = view_clip_unjittered(place);
     float4 previous = view_clip_previous(place);
     output.g_motion = (previous.xy / previous.w - current.xy / current.w) * float2(0.5, -0.5);
     output.g_depth = dot(place - frame.camera_position.xyz, frame.camera_forward.xyz);
-#ifndef MIRAI_GBUFFER_PLAIN
-    output.g_specular = specular_pack(lerp(float3(0.04, 0.04, 0.04), saturate(color), metallic), 1.0);
-#endif
-#ifdef MIRAI_INSTANCE_IDS
-    output.g_instance = 0u;
-#endif
-    gbuffer_rest_write(int2(pixel), place - impostor_rest(place, float3(world[0].w, world[1].w, world[2].w), input.lean), output.g_depth);
     float4 clip = view_clip(place);
     output.depth = clip.z / clip.w;
     return output;

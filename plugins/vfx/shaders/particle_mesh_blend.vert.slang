@@ -1,5 +1,5 @@
 #include "native.slang"
-// Blended meshes share the sprite fragment shader and carry their cluster’s material.
+// Blended meshes share the sprite fragment shader and carry the material of their slot.
 #include "gbuffer_vertex.slang"
 #include "particle_programs.slang"
 
@@ -12,14 +12,14 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
 
     Mesh mesh = meshes[params.mesh];
     // Indexed as particle_mesh.vert.
-    Cluster c;
+    uint shown;
     Mesh_Point v;
-    if (!particle_mesh_point(mesh, vertex_id, c, v)) {
+    if (!particle_mesh_point(mesh, vertex_id, shown, v)) {
         output.position = float4(2.0, 2.0, 2.0, 1.0);
         return output;
     }
     uint override_material = particle_emitters[params.emitter].mesh.w;
-    uint material = override_material != 0u ? override_material : (cluster_material(mesh, c) & 0xffffffu);
+    uint material = override_material != 0u ? override_material : (shown & 0xffffffu);
     Material row = material_row(material);
     if (!material_blended(row) || (params.pad1 != INVALID && row.program_id != params.pad1)) {
         output.position = float4(2.0, 2.0, 2.0, 1.0);
@@ -42,9 +42,7 @@ Particle_Varyings main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV
     // program tints by both, as the G-buffer does; a program reads each.
     output.color = look.color;
     output.vertex_color = v.color;
-    // Lit, the light around it, and the sun the fragment shades by its normal where it reaches it.
-    bool lit = (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_LIT) != 0u;
-    output.light = lit ? float4(particle_light(p), float((p.flags >> SUN_SHIFT) & 1u)) : float4(emission_render_units(float3(1.0), (particle_emitters[params.emitter].range.w & PARTICLE_FLAG_RELATIVE) != 0u), 0.0);
+    output.light = particle_light(params.emitter);
     output.uv = float4(v.uv, v.uv1);
     output.blend_depth_life = float3(0.0, dot(world - frame.camera_position.xyz, frame.camera_forward.xyz), particle_life(p));
     output.particle = float4(float(p.seed & 1023u) * 0.37, look.random, look.size * 0.5, 1.0);

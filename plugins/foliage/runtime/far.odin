@@ -15,14 +15,10 @@ import pcg "plugins:pcg/runtime"
 // The far form of a layer with an impostor distance: past it its mesh gives
 // way to an octahedral impostor, which the Gbuffer stage draws (the fade of
 // the mesh and the appearance of the impostor share the pattern of the
-// batches, so the instance stays whole), and the rays meet its crown instead
-// of its leaves. Both are made once per asset a layer shows (its mesh or its
+// batches, so the instance stays whole). It is made once per asset a layer shows (its mesh or its
 // prefab) and frame size in each world, when a layer first shows it, and made
 // again when it changes, as any cooking: the frames by the render of the
-// thumbnails (render.impostor_capture), the crown from the triangles of the
-// mesh (crown_build). A cell decides by its distance to the streaming sources
-// which of the two the rays meet: its mesh within the distance where the
-// mesh is gone, its crown past it.
+// thumbnails (render.impostor_capture).
 
 IMPOSTOR_GRID :: 8         // frames a side of the atlas of an impostor
 IMPOSTOR_FRAME_MIN :: 32   // pixels a side of a frame, at least
@@ -48,15 +44,11 @@ Kind_Key :: struct {
 // What a layer shows far away, kept by the asset it shows.
 Resident_Kind :: struct {
     key:Kind_Key,
-    made:bool,                                  // its impostor and its crown were asked for
+    made:bool,                                  // its impostor was asked for
     color,normal,surface:render.Texture_Handle, // its frames; none when they could not be made
     sphere:[4]f32,                              // centre and radius of its frames, in the space of the layer
     low,high:[3]f32,                            // the box of its mesh, which the batches of its mesh fade by
-    albedo:[3]f32,                              // the mean base color of its frames, linear: what rays see of its crown
     transmission:[3]f32,                        // the color of the light its leaves let through
-    crown:base.Asset_Id,                        // the mesh rays meet far away; none without dense voxels
-    crown_positions:[][3]f32,                   // its triangles, which the crown of a cell is made of
-    crown_indices:[]u32,
     bake:^Kind_Bake,                            // what a job makes of it; nil once the renderer has it
 }
 
@@ -103,9 +95,8 @@ kind_find :: proc(resident:^Foliage_Resident,key:Kind_Key) -> ^Resident_Kind {
 }
 
 // The kind of an asset, made the first time a layer shows it: a load
-// transaction that draws its frames and takes its triangles in a frame, and
-// fills out the frames, builds their levels and the crown in a job, given to
-// the renderer in a later frame. KINDS_A_FRAME of those steps a frame; -1
+// transaction that draws its frames in a frame, and fills them out and builds
+// their levels in a job, given to the renderer in a later frame. KINDS_A_FRAME of those steps a frame; -1
 // while it waits for one, for its job, or, not made yet, until what its
 // parts show is settled (render.mesh_renderer_settled): its frames are
 // drawn once, as it will stay.
@@ -115,7 +106,7 @@ kind_ensure :: proc(resident:^Foliage_Resident,assets:^host.Assets,renderer:^ren
         if kind.bake==nil {return i}
         if jobs.pending(&kind.bake.counter) || resident.kinds_left<=0 {return -1}
         resident.kinds_left-=1
-        if !kind_finish(assets,renderer,allocator,&kind) {memory_problem(problems,e,"the crown of the far form of a type: its cells cast no shadow from afar")}
+        kind_finish(renderer,&kind)
         return i
     }
     if resident.kinds_left<=0 || !settled {return -1}
@@ -147,22 +138,13 @@ box_placed :: proc "contextless" (placement:mm.Mat4,low,high:[3]f32) -> (a,b:[3]
 }
 
 // What a job makes of a kind, apart from the main thread: its frames filled
-// out and their levels, and its crown from the triangles of its meshes, with
-// the geometry the renderer takes of it.
+// out and their levels.
 Kind_Bake :: struct {
     images:render.Impostor_Images,
     captured:bool,
     max_size:int, // render.texture_max_size when its frames were drawn
     color,normal,surface:render.Texture_Data,
-    albedo:[3]f32,
     built:bool,
-    positions:[dynamic][3]f32, // the triangles of its meshes, in the space of the layer
-    indices:[dynamic]u32,
-    crown:geom.Mesh_Buffer,
-    crowned:bool,
-    limits:host.Assets_Limits, // of the assets when its frames were drawn
-    made:host.Mesh_Render_Geometry,
-    meshed:bool,
     counter:jobs.Counter,
 }
 
@@ -183,11 +165,6 @@ kind_make :: proc(kind:^Resident_Kind,assets:^host.Assets,renderer:^render.Rende
     heap:=runtime.heap_allocator()
     bake,error:=new(Kind_Bake,heap)
     if error!=nil {return false}
-    bake.positions=make([dynamic][3]f32,heap)
-    bake.indices=make([dynamic]u32,heap)
-    geom.mesh_buffer_init(&bake.crown,heap)
-    host.assets_render_geometry_init(&bake.made,heap)
-    if assets!=nil {bake.limits=host.assets_limits(assets)}
     images,captured:=render.impostor_capture(renderer,pieces[:],IMPOSTOR_GRID,kind.key.frame,heap)
     bake.images=images
     bake.captured=captured
@@ -196,27 +173,16 @@ kind_make :: proc(kind:^Resident_Kind,assets:^host.Assets,renderer:^render.Rende
         kind.transmission=bake.images.transmission
     }
     bake.max_size=render.texture_max_size(renderer)
-    for part in parts {
-        first:=len(bake.positions)
-        if !render.mesh_triangles(renderer,part.desc.mesh,&bake.positions,&bake.indices) {
-            clear(&bake.positions);clear(&bake.indices)
-            break
-        }
-        if part.identity {continue}
-        for &p in bake.positions[first:] {p=(part.placement*[4]f32{p.x,p.y,p.z,1}).xyz}
-    }
     kind.bake=bake
     if jobs.worker_count(job_system)>1 {jobs.run(job_system,jobs.OWNER,.Background,kind_bake,bake,&bake.counter)} else {kind_bake(bake,jobs.OWNER)}
     return true
 }
 
-// A job: the frames of a kind filled out and built into levels, their mean
-// color, and its crown.
+// A job: the frames of a kind filled out and built into levels.
 @(private)
 kind_bake :: proc(bake:^Kind_Bake,worker:int) {
     context.allocator=runtime.heap_allocator()
     if bake.captured {
-        bake.albedo=frames_albedo(bake.images.color)
         render.impostor_dilate(&bake.images)
         side:=int(bake.images.grid*bake.images.frame)
         color,color_built:=render.texture_build({pixels=bake.images.color,width=side,height=side,srgb=true,alpha_coverage=0.5},bake.max_size)
@@ -227,58 +193,22 @@ kind_bake :: proc(bake:^Kind_Bake,worker:int) {
         bake.surface=surface
         bake.built=color_built && normal_built && surface_built
     }
-    bake.crowned=len(bake.indices)>0 && crown_build(bake.positions[:],bake.indices[:],&bake.crown)
-    bake.meshed=bake.crowned && host.assets_render_geometry_make(geom.mesh_buffer_view(&bake.crown),nil,0,&bake.made,bake.limits)
-}
-
-// The mean base color of the covered texels of frames (sRGB, RGBA8), linear;
-// mid grey where none is covered.
-frames_albedo :: proc "contextless" (color:[]u8) -> [3]f32 {
-    sum:[3]f64
-    count:f64
-    for i:=0;i+3<len(color);i+=4 {
-        if color[i+3]==0 {continue}
-        for c in 0..<3 {
-            s:=f64(color[i+c])/255
-            sum[c]+=s<=0.04045?s/12.92:math.pow((s+0.055)/1.055,2.4)
-        }
-        count+=1
-    }
-    if count==0 {return {0.5,0.5,0.5}}
-    return {f32(sum[0]/count),f32(sum[1]/count),f32(sum[2]/count)}
 }
 
 // Gives the renderer what the job of a kind made.
 @(private)
-kind_finish :: proc(assets:^host.Assets,renderer:^render.Renderer,allocator:runtime.Allocator,kind:^Resident_Kind) -> (enough:bool) {
-    enough=true
+kind_finish :: proc(renderer:^render.Renderer,kind:^Resident_Kind) {
     bake:=kind.bake
     if bake.built {
         kind.color,_=render.texture_add_built(renderer,bake.color,"foliage impostor color")
         kind.normal,_=render.texture_add_built(renderer,bake.normal,"foliage impostor normal")
         kind.surface,_=render.texture_add_built(renderer,bake.surface,"foliage impostor surface")
-        kind.albedo=bake.albedo
         if kind.color==0 || kind.normal==0 || kind.surface==0 {
             for texture in ([]render.Texture_Handle{kind.color,kind.normal,kind.surface}) {if texture!=0 {render.texture_remove(renderer,texture)}}
             kind.color,kind.normal,kind.surface=0,0,0
         }
     }
-    if bake.meshed && assets!=nil {
-        shape:=&bake.crown
-        kind.crown,_=host.assets_mesh_publish(assets,&bake.made,"far foliage crown")
-        positions,positions_error:=make([][3]f32,len(shape.positions),allocator)
-        indices,indices_error:=make([]u32,len(shape.indices),allocator)
-        if positions_error!=nil || indices_error!=nil {
-            delete(positions,allocator);delete(indices,allocator)
-            enough=false
-        } else {
-            for p,i in shape.positions {positions[i]=p}
-            copy(indices,shape.indices[:])
-            kind.crown_positions,kind.crown_indices=positions,indices
-        }
-    }
     kind_bake_free(kind)
-    return
 }
 
 @(private)
@@ -290,9 +220,6 @@ kind_bake_free :: proc(kind:^Resident_Kind) {
     render.texture_data_destroy(&bake.color,heap)
     render.texture_data_destroy(&bake.normal,heap)
     render.texture_data_destroy(&bake.surface,heap)
-    delete(bake.positions);delete(bake.indices)
-    geom.mesh_buffer_destroy(&bake.crown)
-    host.assets_render_geometry_destroy(&bake.made)
     free(bake,heap)
     kind.bake=nil
 }
@@ -304,9 +231,7 @@ kind_free :: proc(app:^host.App,kind:^Resident_Kind) {
     }
     if app!=nil {
         for texture in ([]render.Texture_Handle{kind.color,kind.normal,kind.surface}) {if texture!=0 {render.texture_remove(app.renderer,texture)}}
-        if kind.crown!={} && app.assets!=nil {host.assets_mesh_release(app.assets,kind.crown)}
     }
-    if app!=nil {delete(kind.crown_positions,app.allocator);delete(kind.crown_indices,app.allocator)}
     kind^={key=kind.key}
 }
 
@@ -560,53 +485,7 @@ impostors_phase :: proc(pass:^render.Pass,v:^Impostor_View,late:bool) -> (waited
     render.pass_buffer(pass,1,v.visible)
     render.pass_rows(pass,3,v.rows)
     render.pass_rows(pass,4,v.bases)
-    render.pass_rest_write(pass,5)
     if render.pass_params(pass,&v.params,size_of(v.params)) {render.pass_draw_indirect(pass,v.args,late?16:0)}
     render.pass_end(pass)
     return before && !late
-}
-
-// Past CELL_CROWN_REACH times the reach of the meshes of its layers, a cell
-// gives rays one crown for all the instances of its layers that rays meet far
-// in place of a crown each: one entry of the structure of rays a cell, and
-// a BLAS of the cell, coarse and opaque, made as the crown of a layer is
-// (crown_build) of the crowns of its instances, in the space of its
-// Foliage. Impostors still draw each instance.
-CELL_CROWN_REACH :: f32(4)
-
-// The crown of a cell, into out: of the crowns of the instances placed (in
-// the space of their Foliage), each from the triangles of the crown of its
-// layer, crowns[p.layer] (there: the index of its look); a layer without them
-// gives none. False when there is nothing to cover.
-cell_crown_build :: proc(placed:[]pcg.Placed,crowns:[]Crown_Triangles,out:^geom.Mesh_Buffer) -> bool {
-    positions:=make([dynamic][3]f32,context.temp_allocator)
-    indices:=make([dynamic]u32,context.temp_allocator)
-    for p in placed {
-        if int(p.layer)>=len(crowns) {continue}
-        c:=crowns[p.layer]
-        if len(c.indices)==0 {continue}
-        first:=u32(len(positions))
-        for v in c.positions {
-            scaled:=v*p.scale
-            append(&positions,p.position+mm.quat_rotate(p.rotation,scaled))
-        }
-        for index in c.indices {append(&indices,first+index)}
-    }
-    return crown_build(positions[:],indices[:],out)
-}
-
-// The triangles of the crown of a layer, as its far form keeps them.
-Crown_Triangles :: struct {
-    positions:[][3]f32,
-    indices:[]u32,
-}
-
-// What rays meet of the crown of a layer: it casts shadows if the layer does,
-// and reflections and indirect light see it, in the mean color of its
-// frames, if they see the layer.
-crown_flags :: proc "contextless" (t:^Look) -> (flags:render.Batch_Flags) {
-    flags={.Rays_Only}
-    if t.casts_shadow {flags+={.Casts_Shadow}}
-    if t.ray_visible {flags+={.Ray_Visible}}
-    return
 }

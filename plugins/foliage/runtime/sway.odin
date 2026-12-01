@@ -10,8 +10,7 @@ import mm "mirai:std/math"
 
 // A mesh entity placed by hand that sways in the wind as foliage does: its
 // Mesh_Renderer is drawn as a batch of one instance at its place, with the
-// hook, the wind, the swaying shadow and the rays at rest of a foliage type of
-// the same wind, while the entity is Drawn_Elsewhere. The entity stays what
+// hook, the wind and the swaying shadow of a foliage type of the same wind, while the entity is Drawn_Elsewhere. The entity stays what
 // it was: its transform, collider and picking are its own, and an outline it
 // is given is drawn around its mesh at rest.
 @(component,description="Sways the mesh of this entity in the wind as foliage sways: what stands over its origin bends toward the wind by the red of its vertex colors, and its leaves flutter on top by the red and the green. The entity keeps its transform, collider and selection.")
@@ -159,10 +158,9 @@ sway_update :: proc(resident:^Foliage_Resident,t:Sway_Tables,commands:core.Comma
         return
     }
     kind:=Look{wind=sway.wind,flutter=sway.flutter,casts_shadow=static.shadows}
-    desc.flags={.Ray_Visible}
-    if static.shadows {desc.flags+={.Casts_Shadow}}
+    if static.shadows {desc.flags={.Casts_Shadow}}
     desc.layers=key.layers
-    desc.object_id,desc.kind=u64(e),.Foliage
+    desc.object_id=u64(e)
     desc.vertex=hook_vertex(kind)
     if low,high,bounded:=render.mesh_bounds(app.renderer,desc.mesh);bounded {
         // How high its farthest point stands over its origin in the world,

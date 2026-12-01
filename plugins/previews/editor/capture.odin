@@ -108,7 +108,7 @@ capture_pose :: proc(st:^Capture_State,frame:int) -> bool {
     subject_place(sub)
     bones:=st.bones[frame]
     for &skin in sub.skins {
-        if skin.buffers.vertex_count==0 {return false}
+        if len(skin.palette)==0 {return false}
         if len(bones)==0 {
             // A rig that did not evaluate stands at rest.
             for rest,i in skin.rest {skin.local[i]=rest}
@@ -118,12 +118,11 @@ capture_pose :: proc(st:^Capture_State,frame:int) -> bool {
             for i in 0..<len(skin.world) {skin.world[i]=bones[i] if i<len(bones) else skin.world[i]}
         }
         for joint,i in skin.geometry.joints {skin.palette[i]=mm.transform_matrix(skin.world[joint.node])*joint.inverse_bind}
-        if !editor.skin_preview_sample(sub.renderer,&skin.buffers,skin.palette,skin.geometry.posed) {return false}
         part:=sub.parts[skin.part]
         for index,i in skin.geometry.indices {
             placed:=&sub.posed[int(part.first)+i]
             placed^=sub.locals[int(part.first)+i]
-            skin_vertex_place(placed,skin.geometry.posed[index])
+            skin_vertex_place(placed,&skin,index)
         }
     }
     return true

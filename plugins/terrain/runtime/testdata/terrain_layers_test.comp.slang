@@ -83,8 +83,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (params.kind == 1u) {
         // The weights of the projections of its normal, and of the normal a
         // twentieth of a degree along each.
-        results[2u * id.x] = float4(projection_weights(ctx.normal, false), float(test_samples));
+        results[2u * id.x] = float4(projection_weights(ctx.normal), float(test_samples));
         float3 next = sweep_normal(float2(float(id.x / params.side), float(id.x % params.side)) + 0.05);
-        results[2u * id.x + 1u] = float4(projection_weights(next, false), 0.0);
+        results[2u * id.x + 1u] = float4(projection_weights(next), 0.0);
     }
 }

@@ -193,6 +193,7 @@ entity_surface :: proc(sync:^Particle_Sync,extras:[]erender.Instance_Desc,drawn:
 
 @(private)
 surface_of :: proc(renderer:^erender.Renderer,mesh:erender.Mesh_Handle,transform:mm.Mat4) -> (result:Resource_Desc) {
+    erender.frame_mesh_whole(renderer,mesh)
     count,ok:=erender.mesh_primitive_count(renderer,mesh)
     if !ok || count==0 {return}
     return {kind=.Surface,mesh=mesh,triangles=count,transform=transform}

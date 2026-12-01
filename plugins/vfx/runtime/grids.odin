@@ -119,23 +119,21 @@ Grid_Entry :: struct {
     offset,splat:u32,        // bytes of its copies and of its splats among the grids
     writer:u64,              // the emitter whose stages over it run this frame; 0: none
     held:u64,                // the last writer since its cells were cleared; 0: none
-    volume:Particle_Volume,  // with has_volume: it is drawn as one
-    has_volume:bool,
     texture:Particle_World_Texture, // with has_texture: materials read a layer of it
     has_texture:bool,
     texture_name:u32,        // world_texture_name of its name
     texture_dirty:bool,
     texture_index:u32,       // the place of its texture in the table, from particles_frame
     packed:u32,              // with has_texture: bytes of its layer as halves among the grids, which its texture copies
-    light:u32,               // of a volume: bytes of the light of its cells among the grids
+
 }
 
 Grids :: struct {
-    seen:[4]core.Seen,
+    seen:[3]core.Seen,
     view:core.View,
     follows_view:bool,
     entries:[dynamic]Grid_Entry,
-    bytes:u32,   // of all of them: their parities, their copies, their splats, the light of the cells of the volumes, then the layers of the textures
+    bytes:u32,   // of all of them: their parities, their copies, their splats, then the layers of the textures
     splats:u32,  // bytes to the splats of all of them
     layout:u64,  // of the cells and layers of each: when it changes they are made again
     made:bool,   // the world buffer holds them, zeroed, as layout says
@@ -175,10 +173,9 @@ grid_cells :: proc "contextless" (cells:[3]u32) -> u32 {return cells.x*cells.y*c
 // place in the world buffer, which moves only when a grid comes, goes or
 // changes its cells or layers. A grid it does not take is a problem.
 @(private)
-grids_sync :: proc(g:^Grids,grids:^core.Table(Particle_Grid,$A),volumes:^core.Table(Particle_Volume,$B),textures:^core.Table(Particle_World_Texture,$C),worlds:^core.Table(core.World_Transform,$D),view:core.View,problems:^core.Problems) {
-    changed:=core.touched(grids,&g.seen[0]) | core.touched(volumes,&g.seen[1]) |
-        core.touched(textures,&g.seen[2])
-    places:=core.changes(worlds,&g.seen[3])
+grids_sync :: proc(g:^Grids,grids:^core.Table(Particle_Grid,$A),textures:^core.Table(Particle_World_Texture,$B),worlds:^core.Table(core.World_Transform,$C),view:core.View,problems:^core.Problems) {
+    changed:=core.touched(grids,&g.seen[0]) | core.touched(textures,&g.seen[1])
+    places:=core.changes(worlds,&g.seen[2])
     for &entry in g.entries {entry.writer=0}
     if !changed && !(g.follows_view && g.view!=view) {
         for row in core.each_changed(worlds,&places) {
@@ -249,11 +246,7 @@ grids_sync :: proc(g:^Grids,grids:^core.Table(Particle_Grid,$A),volumes:^core.Ta
         entry:=&g.entries[kept]
         kept+=1
         entry.name,entry.cells,entry.layers,entry.cell_size,entry.writer=name,cells,grid.layers,grid.cell_size,0
-        entry.volume,entry.has_volume=core.get(volumes,e)
-        if entry.has_volume && (cells.x<2 || cells.y<2 || cells.z<2) {
-            core.report(problems,e,"vfx.volume","a volume draws a grid with more than one cell along each axis: give its grid cells along x, y and z")
-            entry.has_volume=false
-        }
+
         before_texture,had_texture:=entry.texture,entry.has_texture
         entry.texture,entry.has_texture=core.get(textures,e)
         entry.texture_dirty||=entry.has_texture && (!had_texture || before_texture!=entry.texture)
@@ -283,7 +276,7 @@ grids_sync :: proc(g:^Grids,grids:^core.Table(Particle_Grid,$A),volumes:^core.Ta
         }
         entry.first=first
         layout=base.hash_combine(layout,base.hash_combine(u64(e),u64(cells.x)|u64(cells.y)<<21|u64(cells.z)<<42))
-        layout=base.hash_combine(layout,u64(grid.layers)|u64(entry.has_volume)<<8|u64(entry.has_texture)<<9)
+        layout=base.hash_combine(layout,u64(grid.layers)|u64(entry.has_texture)<<9)
     }
     base.truncate(&g.entries,kept)
     grids_place(g,layout)
@@ -345,24 +338,11 @@ grids_place :: proc(g:^Grids,layout:u64) {
         bytes+=grid_cells(entry.cells)*entry.layers*16
     }
     for &entry in g.entries {
-        entry.light=bytes
-        if entry.has_volume {bytes+=grid_cells(entry.cells)*16}
-    }
-    for &entry in g.entries {
         entry.packed=bytes
         if entry.has_texture {bytes+=grid_cells(entry.cells)*8+16} // its texels from the first multiple of 16
     }
     g.bytes=bytes
 }
-
-// shaders/particles.slang: Particle_Volume_Row.
-Gpu_Volume :: struct {
-    grid,light:u32,              // bytes of its grid in the rows of the frame, of the light of its cells in the world buffer
-    density,anisotropy:f32,
-    albedo:[3]f32, pad0:u32,
-    emission:[3]f32, pad1:u32,
-}
-#assert(size_of(Gpu_Volume)==48)
 
 @(private)
 grid_of_entity :: proc(g:^Grids,e:core.Entity) -> int {

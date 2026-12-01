@@ -48,12 +48,12 @@ thumbnail_triangles :: proc(s:^editor.Session,subject:^editor.Thumbnail_Subject,
     first:=len(vertices)
     if editor.triangles_append(a,subject.mesh,subject.tint,mm.TRANSFORM_IDENTITY,editor.THUMBNAIL_TRIANGLES*3-first,vertices,materials)!=.Added {return false}
     skin:Subject_Skin
-    defer subject_skin_free(app.renderer,&skin)
+    defer subject_skin_free(&skin)
     if !skin_geometry_read(&skin.geometry,a,subject.mesh.mesh) || !subject_skin_ready(app,core.world_ref(s.editor_world,s.info,.Editor),&skin) {return false}
     lib:anim.Library
     at:Clip_Time
     if subject.pose!={} {at,_=animation_halfway(a,subject.pose,subject.clip,&lib)}
-    return skin_pose(app.renderer,&skin,at,mm.TRANSFORM_IDENTITY) && skin_place(&skin,vertices[first:])
+    return skin_pose(&skin,at,mm.TRANSFORM_IDENTITY) && skin_place(&skin,vertices[first:])
 }
 
 // The clip-th clip of an animation, from 1, halfway through it, read into lib;

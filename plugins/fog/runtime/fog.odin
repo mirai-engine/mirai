@@ -14,23 +14,12 @@ import mm "mirai:std/math"
 // the light that crosses it, with the shafts that what stands in the way of
 // the sun and the lights cuts in it. The haze over the whole world is the air
 // of the sky (render.Air, its Mie), not a fog: a Fog_Volume without a bounded
-// Volume is a problem and fills nothing. Each view lights a
-// grid of cells along its frustum (froxels, render.media_grid), keeps their
-// light over frames and lays it over the lit opaque scene; with glass in
-// view, what lies behind its nearest layer before the glass and what lies in
-// front over it. Past the grid the same media go on to the depth of each
-// pixel and to the sky, in closed form, lit by the light around and by the
-// sun that reaches them through the scene, which cells past the grid keep as
-// the grid keeps its light. What it integrates is the media of the view
-// (render.MEDIA_TEXTURE): what is blended later, forward blends and particles, goes behind
-// the same fog. Its cost depends neither on the resolution of the view nor on
-// how many lights there are.
+// Volume is a problem and fills nothing.
 // Other plugins add media of their own to a frame (Fog_Media): the water
 // under a surface, which takes the light of the sun that crosses it, and the
 // dry boxes that take it out.
 
 CAPACITY :: 16      // volumes a frame takes
-HISTORY :: f32(0.9)   // the weight of what the frames before found, in each frame
 
 @(component,description="A medium that dims what is behind it and shows the light that crosses it, with the shafts of the sun and the lights. Fills the Volume of its entity, a box, a sphere or everything under a plane, over what is below it or added to it. The haze of the whole world is the Mie of the air of the Sky.")
 Fog_Volume :: struct {
@@ -50,7 +39,7 @@ Fog_Volume :: struct {
 FOG_VOLUME_DEFAULT :: Fog_Volume{density=0.05,color={1,1,1},anisotropy=0.5,wisp_size=1.5,drift={0.5,0.05,0.2},zone=volume.ZONE_DEFAULT}
 
 // The wisps of a variable volume are WISP_OCTAVES layers of noise, each
-// smaller than the one before (fog.slang FOG_WISP_SIZES). Each moves with
+// smaller than the one before. Each moves with
 // the drift times its share in WISP_DRIFT and on its own by WISP_CHANGE wisp
 // sizes a second: the layers slide over each other and the wisps change
 // shape as they go, with no wind.
@@ -59,21 +48,7 @@ WISP_OCTAVES :: 3
 @(private) WISP_DRIFT :: [WISP_OCTAVES]f32{1,1.2,1.45}
 @(private) WISP_CHANGE :: [WISP_OCTAVES][3]f32{{0,0.015,0.01},{0.04,-0.02,-0.03},{-0.05,0.03,0.06}}
 
-// How often a cell whose light nothing changed is lit: one whose lights,
-// what casts their shadows or the sun moved is lit in that frame.
-Fog_Turns :: enum u8 {
-    Every_Frame,
-    Every_Fourth, // one frame in four, by turns, keeping what it had in the others
-}
-
-@(storage,setting="machine")
-Fog_Settings :: struct {
-    turns:Fog_Turns,
-}
-
-FOG_SETTINGS_DEFAULT :: Fog_Settings{turns=.Every_Fourth}
-
-// fog.slang Fog_Volume.
+// A volume as the shaders of the fog read it.
 @(private)
 Gpu_Volume :: struct {
     volume:volume.Gpu_Volume,
@@ -85,7 +60,7 @@ Gpu_Volume :: struct {
     within:[WISP_OCTAVES][4]f32, // xyz where in that cell, 0 to 1
 }
 
-// fog.slang FOG_CARVE_*.
+// Gpu_Volume.carve.y.
 @(private) CARVE_DRY :: 1
 @(private) CARVE_CARVED :: 2
 @(private) CARVE_SUN_ONLY :: 4
@@ -146,33 +121,12 @@ Medium :: struct {
     glass:bool,        // the glass of its surface takes what it stops of the view: it adds its light, dimmed on its way to the eye in it, and dims nothing behind it
 }
 
-// fog.slang Fog_Params.
-@(private)
-Gpu_Params :: struct {
-    grid:[4]u32, // columns, rows, slices, volumes
-    kept:u32,    // the light of the frame before is there
-    distance:f32,
-    scale:f32,
-    history:f32, // of a cell lit by its turn
-    turns:u32,   // a cell whose light nothing changed is lit one frame in this many
-    dry:u32,     // some volume is a dry box
-    shade:u32,   // some volume takes the light of the sun
-    far:u32,     // slices past the grid
-    reach:f32,   // metres along the view where the last of them begins
-    side:u32,    // render.Glass_Side of the nearest layer of glass, where fog_apply lays the fog
-    pad:[2]u32,
-    outlines:volume.Gpu_Outlines, // of the volumes
-}
-#assert(size_of(Gpu_Params)==64+size_of(volume.Gpu_Outlines))
-
-// What the passes of each view draw the fog of the frame with.
+// The fog of the frame, for what draws it.
 @(storage,host)
 Fog_Gpu :: struct {
-    pipelines:[5]render.Pipeline, // the farthest depth of each column and of those around it, the light of the grid, integrating it, laying it over the image
     volumes:[CAPACITY]Gpu_Volume,
     drift:[CAPACITY][3]f32, // of the wisps of each variable volume, m/s
     count:int,
-    turns:u32,
     time:f64,   // seconds of the world the frame shows
     dry:bool,   // some volume of the frame is a dry box
     shade:bool, // some volume of the frame takes the light of the sun
@@ -191,11 +145,10 @@ medium_add :: proc(media:^Fog_Media,medium:Medium) {core.push(&media.queue,mediu
 @(step="render",loops="game editor",after="render_sync")
 fog_render :: proc(
     state:^Fog_Gpu,volumes:^core.Table(Fog_Volume,.Read),places:^core.Table(volume.Volume,.Read),media:^Fog_Media,worlds:^core.Table(core.World_Transform,.Read),
-    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),settings:core.Ref(Fog_Settings),app:^host.App,problems:^core.Problems,
+    hidden:^core.Table(render.Hidden,.Read),parents:^core.Table(core.Parent,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),app:^host.App,problems:^core.Problems,
 ) {
     zones:=volume.Where{places,worlds,parents,sections,splines}
     state.count,state.dry,state.shade,state.outlines.count=0,false,false,{}
-    state.turns=settings.turns==.Every_Fourth?4:1
     added:=core.take(&media.queue)
     if app.renderer==nil || core.count(volumes)==0 && len(added)==0 {return}
     // The media keep their room: the lowest priorities of the world are left out first.
@@ -212,7 +165,7 @@ fog_render :: proc(
         volume_gpu(state,fog,place,at,outline)
     }
     for medium in added {medium_gpu(state,medium)}
-    fog_submit(state,app)
+    state.time=f64(app.time)
 }
 
 // A volume of the world placed at a pose into the frame.
@@ -233,27 +186,6 @@ volume_gpu :: proc(state:^Fog_Gpu,fog:Fog_Volume,place:volume.Volume,at:mm.Trans
     state.volumes[state.count]=entry
     state.drift[state.count]=fog.drift
     state.count+=1
-}
-
-// The volumes of the state into the frame, at the time of the world it shows;
-// none when no volume stops light: dry boxes and empty media leave the image
-// as it is, and a glow is given for what a medium stops.
-@(private)
-fog_submit :: proc(state:^Fog_Gpu,app:^host.App) {
-    stops:=false
-    for v in state.volumes[:state.count] {stops||=v.medium.a>0}
-    if !stops {return}
-    state.time=f64(app.time)
-    // 0 while the shaders in use have no fog: a generation made without the plugin.
-    state.pipelines={
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_far",name="fog far"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_reach",name="fog reach"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_light",name="fog light"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_integrate",name="fog integrate"}),
-        render.stage_pipeline(app.renderer,{stage=.Lit,shader="fog_apply",name="fog apply"}),
-    }
-    for pipeline in state.pipelines {if pipeline==0 {return}}
-    render.frame_pass(app.renderer,.Lit,fog_record,state)
 }
 
 // A medium into the frame, a box that adds to what is there; false when the
@@ -280,78 +212,4 @@ medium_gpu :: proc(state:^Fog_Gpu,medium:Medium) -> bool {
     state.dry||=medium.dry
     state.shade||=medium.shade>0 && !medium.dry
     return true
-}
-
-@(private)
-fog_record :: proc(pass:^render.Pass,user:rawptr) {
-    state:=cast(^Fog_Gpu)user
-    media:=render.media_grid(pass.width,pass.height)
-    grid:=media.cells.xyz
-    if grid.x==0 {return}
-    // Past the grid, its cells keep what of the sun reaches each slice beyond it.
-    light:=render.Pass_Texture_Desc{name="fog light",format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w,history=true}
-    medium:=render.Pass_Texture_Desc{name="fog medium",format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z}
-    seen:=render.Pass_Texture_Desc{name=render.MEDIA_TEXTURE,format=.RGBA16_Float,width=grid.x,height=grid.y,depth=grid.z+media.cells.w}
-    far:=render.Pass_Texture_Desc{name="fog far",format=.R32_Float,width=grid.x,height=grid.y}
-    reach:=render.Pass_Texture_Desc{name="fog reach",format=.R32_Float,width=grid.x,height=grid.y}
-    params:=Gpu_Params{grid={grid.x,grid.y,grid.z,u32(state.count)},distance=media.distance,scale=media.scale,history=math.pow(HISTORY,f32(state.turns)),turns=state.turns,dry=state.dry?1:0,shade=state.shade?1:0,far=media.cells.w,reach=media.reach,side=u32(pass.glass),outlines=state.outlines}
-    // In front of glass the grid of the view is lit already: the fog from the eye to the glass goes over it.
-    if pass.glass==.Front {
-        fog_apply(pass,state,&params,seen)
-        return
-    }
-    // How far each column sees, and the columns around it: what lies behind is not seen.
-    if state.turns!=1 {
-        render.pass_timestamp(pass,"fog far")
-        render.pass_surface_read(pass,0,.Linear_Depth)
-        if ok,_:=render.pass_texture(pass,1,far);!ok {return}
-        render.pass_pipeline(pass,state.pipelines[0])
-        if !render.pass_params(pass,&params,size_of(params)) {return}
-        render.pass_dispatch(pass,grid.x,grid.y)
-        render.pass_texture(pass,0,far)
-        if ok,_:=render.pass_texture(pass,1,reach);!ok {return}
-        render.pass_pipeline(pass,state.pipelines[1])
-        if !render.pass_params(pass,&params,size_of(params)) {return}
-        render.pass_dispatch(pass,(grid.x+7)/8,(grid.y+7)/8)
-        render.pass_texture(pass,3,reach)
-    } else {
-        // Not read: every cell is lit.
-        render.pass_surface_read(pass,3,.Linear_Depth)
-    }
-    // The medium of each cell, and its light with what the frame before found where it was then.
-    now,kept:=render.pass_texture(pass,0,light)
-    before,_:=render.pass_texture(pass,1,light,previous=true)
-    held,_:=render.pass_texture(pass,4,medium)
-    if !now || !before || !held {return}
-    params.kept=kept?1:0
-    render.pass_timestamp(pass,"fog light")
-    render.pass_surface_read(pass,5,.Shadow_Atlas)
-    render.pass_shadow_data(pass,6)
-    render.pass_pipeline(pass,state.pipelines[2])
-    volumes:=volumes_relative(state,pass.origin)
-    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,2,&volumes,state.count*size_of(Gpu_Volume)) {return}
-    render.pass_dispatch(pass,(grid.x+3)/4,(grid.y+3)/4,(grid.z+media.cells.w+3)/4)
-    // From the eye along each column, through the grid and past it: the light that reaches it and what is let through.
-    render.pass_texture(pass,0,light)
-    if ok,_:=render.pass_texture(pass,1,seen);!ok {return}
-    render.pass_texture(pass,2,medium)
-    render.pass_timestamp(pass,"fog integrate")
-    render.pass_pipeline(pass,state.pipelines[3])
-    if !render.pass_params(pass,&params,size_of(params)) || !render.pass_upload(pass,3,&volumes,state.count*size_of(Gpu_Volume)) {return}
-    render.pass_dispatch(pass,(grid.x+7)/8,(grid.y+7)/8)
-    fog_apply(pass,state,&params,seen)
-}
-
-// The fog over the image, to the depth of each pixel: with glass in view, on
-// the side of its nearest layer of the pass.
-@(private)
-fog_apply :: proc(pass:^render.Pass,state:^Fog_Gpu,params:^Gpu_Params,seen:render.Pass_Texture_Desc) {
-    render.pass_image_bind(pass,0)
-    if ok,_:=render.pass_texture(pass,1,seen);!ok {return}
-    render.pass_surface_read(pass,2,.Linear_Depth)
-    render.pass_surface_read(pass,4,.Glass_Depth)
-    render.pass_timestamp(pass,"fog over glass" if pass.glass==.Front else "fog apply")
-    render.pass_pipeline(pass,state.pipelines[4])
-    if !render.pass_params(pass,params,size_of(params^)) {return}
-    render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
 }

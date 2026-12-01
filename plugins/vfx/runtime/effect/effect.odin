@@ -134,7 +134,7 @@ Particle_Info :: struct {
     noise_speed:f32 `mirai:"unit=1/s"`,
     attractor:[3]f32 `mirai:"unit=m"`,        // a point of the entity that pulls the particles
     attractor_strength:f32 `mirai:"unit=m/s²"`,
-    collision:Particle_Collision `mirai:"section=Collision"`, // World: against the traced scene
+    collision:Particle_Collision `mirai:"section=Collision"`, // World: against what the first view of the window shows
     bounce:f32 `mirai:"min=0,max=1"`,
     friction:f32 `mirai:"min=0,max=1"`,       // tangent speed lost per normal speed a surface stops
     collision_life:f32 `mirai:"min=0,max=1"`, // share of its life a particle loses per hit

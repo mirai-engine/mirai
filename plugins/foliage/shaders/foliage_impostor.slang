@@ -95,13 +95,6 @@ void impostor_lean(float2 lean, inout float4 world[3], inout float4 inverse[3]) 
     }
 }
 
-// Where a point of an instance standing at pivot and leaned by `lean` rests.
-float3 impostor_rest(float3 place, float3 pivot, float2 lean) {
-    float4 world[3] = {float4(1.0, 0.0, 0.0, pivot.x), float4(0.0, 1.0, 0.0, pivot.y), float4(0.0, 0.0, 1.0, pivot.z)};
-    float4 inverse[3] = world;
-    impostor_lean(-lean, world, inverse);
-    return transform_point(world, place - pivot);
-}
 
 // The shape of an instance; false where nothing of it is drawn: its mesh is
 // whole there, or it is gone, or its type has no frames. It leans whole about
@@ -112,7 +105,7 @@ bool impostor_shape(Impostor_Instance inst, Impostor_Row row, out Impostor_Shape
     batch_instance_placement(inst.position + impostor_params.anchor.xyz, inst.rotation, inst.scale, s.world, s.inverse);
     float3 low, high;
     box_transformed(s.world, row.low.xyz, row.high.xyz, low, high);
-    s.appear = max(box_faded(low, high, row.low.w, row.high.w), box_small_faded(low, high));
+    s.appear = box_faded(low, high, row.low.w, row.high.w);
     s.gone = box_faded(low, high, row.far.x, row.far.y);
     float3 pivot = float3(s.world[0].w, s.world[1].w, s.world[2].w);
     float fade = row.far.z > 0.0 ? foliage_wind_fade(pivot) : 0.0;

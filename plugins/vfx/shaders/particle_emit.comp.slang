@@ -1,11 +1,9 @@
 #include "native.slang"
 // Starts clock births (0), queued events (1), channel births (2) and late events (4).
 // Mode 3 prepares an emitter’s program and asks it for its births.
-//! variant hw MIRAI_HW_RT=1
 //! per vfx program
 #define PARTICLES_WRITABLE
 #define PARTICLE_SCENE_READ
-#include "trace.slang"
 #include "particle_programs.slang"
 #include "particle_work.slang"
 #define MIRAI_GROUP_X 64
@@ -135,7 +133,7 @@ bool particle_start(uint slot, uint seed, uint birth, float3 world_position, flo
     }
     particle_program_initialize(slot, index, birth, time, values, v);
     Particle p;
-    p.light = 0u;
+    p.pad = 0u;
     p.emitter = slot;
     p.flags = 0u;
     particle_program_store(slot, v, true, p);

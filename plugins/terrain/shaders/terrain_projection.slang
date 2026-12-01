@@ -29,12 +29,10 @@ Projection projection(int which, float3 n) {
 // Each projection weighs by how far past PROJECTION_DIAGONAL the surface
 // faces its axis, so two show at most, and the second comes in at nothing
 // where it swaps with the third, which is never past it. Only a normal that
-// faces the three alike passes none, and reads the one it faces most, as a
-// ray does everywhere.
-float3 projection_weights(float3 n, bool ray) {
+// faces the three alike passes none, and reads the one it faces most.
+float3 projection_weights(float3 n) {
     float3 a = abs(n) * rsqrt(max(dot(n, n), 1e-30));
     float3 most = a.x >= a.y && a.x >= a.z ? float3(1.0, 0.0, 0.0) : a.y >= a.z ? float3(0.0, 1.0, 0.0) : float3(0.0, 0.0, 1.0);
-    if (ray) return most;
     float3 w = pow(saturate((a - PROJECTION_DIAGONAL) / (1.0 - PROJECTION_DIAGONAL)), float3(PROJECTION_SHARPNESS / 8.0));
     // The rounding of a normal near the diagonal may lift the least past it.
     w = select(a <= min(a.x, min(a.y, a.z)), float3(0.0), w);

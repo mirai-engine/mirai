@@ -10,14 +10,14 @@ Gbuffer_Vertex main(uint vertex_id : SV_VulkanVertexID, uint instance_id : SV_Vu
     Gbuffer_Vertex output = (Gbuffer_Vertex)0;
 
     Mesh mesh = meshes[params.mesh];
-    Cluster c;
+    uint shown;
     Mesh_Point v;
-    if (!particle_mesh_point(mesh, vertex_id, c, v)) {
+    if (!particle_mesh_point(mesh, vertex_id, shown, v)) {
         output.position = float4(2.0, 2.0, 2.0, 1.0);
         return output;
     }
     uint material = particle_emitters[params.emitter].mesh.w;
-    if (material == 0u) material = cluster_material(mesh, c) & 0xffffffu;
+    if (material == 0u) material = shown & 0xffffffu;
     Material row = material_row(material);
     if (material_apart(row) || (params.program != INVALID && row.program_id != params.program)) {
         output.position = float4(2.0, 2.0, 2.0, 1.0);

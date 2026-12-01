@@ -344,7 +344,7 @@ emitter_tick :: proc(clock:^Emitter_Clock,emitter:Particle_Emitter,listener:Part
 particles_sync :: proc(
     emitters:^core.Table(Particle_Emitter,.Read),overrides:^core.Table(Particle_Override,.Read),
     worlds:^core.Table(core.World_Transform,.Read),hidden:^core.Table(erender.Hidden,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
-    bindings:^core.Table(Particle_Bindings,.Read),sources:^core.Table(Particle_Binding,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),drawn:core.Ref(erender.Render_Sync),listeners:^core.Table(Particle_Channel,.Read),grids:^core.Table(Particle_Grid,.Read),volumes:^core.Table(Particle_Volume,.Read),textures:^core.Table(Particle_World_Texture,.Read),
+    bindings:^core.Table(Particle_Bindings,.Read),sources:^core.Table(Particle_Binding,.Read),meshes:^core.Table(erender.Mesh_Renderer,.Read),drawn:core.Ref(erender.Render_Sync),listeners:^core.Table(Particle_Channel,.Read),grids:^core.Table(Particle_Grid,.Read),textures:^core.Table(Particle_World_Texture,.Read),
     clocks:core.Ref(Particle_Clocks),settings:core.Ref(Particle_Settings),sync:^Particle_Sync,ui_effects:^UI_Particles,ui_requests:core.Ref(gui.UI_Effects),id:core.World_Id,time:core.Time,frame:core.Frame_Time,
     view:core.View,problems:^core.Problems,app:^host.App,
     winds:^core.Table(volume.Wind,.Read),places:^core.Table(volume.Volume,.Read),gravities:^core.Table(volume.Gravity,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
@@ -358,7 +358,7 @@ particles_sync :: proc(
     clear(&sync.stage_rows)
     clear(&sync.bones);clear(&sync.bone_sources)
     bindings_sync(sync,sources,problems)
-    grids_sync(&sync.grids,grids,volumes,textures,worlds,view,problems)
+    grids_sync(&sync.grids,grids,textures,worlds,view,problems)
     fields_sync(sync,gravities,winds,{places,worlds,parents,sections,splines})
     // Stronger fields take particles farther: the boxes of the emitters grow.
     if gravity,wind:=fields_reach(&sync.fields);gravity!=sync.pool.gravity_reach || wind!=sync.pool.wind_reach {
@@ -873,8 +873,7 @@ mesh_choices :: proc(d:^Emitter_Desc,renderer:^erender.Renderer,handles:[]erende
     ready:=true
     for handle,c in handles[:min(len(handles),effect.PARTICLE_MESHES)] {
         choice:=&d.meshes[c]
-        _,drawable:=erender.mesh_primitive_count(renderer,handle)
-        ready&&=drawable
+        ready&&=!erender.mesh_uploading(renderer,handle)
         share:=max(weights[c],0)/total if total>0 else 1/f32(len(handles))
         choice^={handle=handle,weight=share+(d.meshes[c-1].weight if c>0 else 0)}
         d.mesh_count+=1

@@ -43,9 +43,8 @@ float2 water_detail_place(float2 xz, int3 origin) {
 // water.Gpu_Params.
 struct Water_Params {
     uint count;  // bodies
-    uint texels; // across the caustic pattern
     float lens;  // m over and under the near plane where the line of the surface shows on the lens
-    float ior;   // of the surface the caustic pattern is made for
+    uint2 pad;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Water_Params> water : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 

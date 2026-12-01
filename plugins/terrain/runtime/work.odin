@@ -38,7 +38,6 @@ Work_Slot :: struct {
     index:int,        // of the chunk or node, or the id of the page in its grid
     version:u32,      // Build: the change of the chunk or node it read
     key:Chunk_Key,
-    limits:host.Assets_Limits, // Build: of the assets its mesh goes to
     ok:bool,
     mesh:Chunk_Mesh,  // Build
     border:Piece_Border, // Build of a node: its border as it was asked for
@@ -151,7 +150,7 @@ work_start :: proc(data:^Terrain_Data,slot:^Work_Slot) {
 // The build of a chunk or a node, from its source as it is now; a node of a
 // Heightfield takes a copy of its border.
 @(private)
-work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,urgent:bool,phase:core.Phase,limits:host.Assets_Limits,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[4]Edge_Read={},waits:=true) -> bool {
+work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:core.Entity,index:int,key:Chunk_Key,urgent:bool,phase:core.Phase,border:^Piece_Border=nil,join:^Terrain_Join=nil,edges:[4]Edge_Read={},waits:=true) -> bool {
     // Before the slot is taken: without room for the border it stays free.
     if border!=nil {for i in 0..<4 {
         if resize(&slot.border.sides[i],len(border.sides[i]))!=nil || resize(&slot.border.corners[i],len(border.corners[i]))!=nil {return false}
@@ -159,7 +158,7 @@ work_build :: proc(data:^Terrain_Data,slot:^Work_Slot,entry:^Data_Source,owner:c
         copy(slot.border.corners[i][:],border.corners[i][:])
     }}
     slot.owner=owner
-    slot.kind,slot.urgent,slot.phase,slot.epoch,slot.limits=.Build,urgent,phase,data.epoch,limits
+    slot.kind,slot.urgent,slot.phase,slot.epoch=.Build,urgent,phase,data.epoch
     slot.source,slot.id,slot.index,slot.version,slot.key,slot.ok=&entry.source,entry.id,index,data_version(entry,index),key,false
     slot.reads=true
     slot.waits=waits && key.collision
@@ -213,7 +212,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
     switch slot.kind {
     case .None:
     case .Build:
-        if !slot.reads {chunk_render_prepare(&slot.mesh,slot.limits,true);return}
+        if !slot.reads {chunk_render_prepare(&slot.mesh,true);return}
         s:=slot.source
         q:=quad_of(s)
         if slot.index<q.first[1] {
@@ -221,7 +220,7 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
         } else {
             slot.ok=node_build(s,&q,slot.index,slot.key.lod,&slot.border,&slot.mesh,slot.join)
         }
-        if slot.ok && !slot.patient {chunk_render_prepare(&slot.mesh,slot.limits)}
+        if slot.ok && !slot.patient {chunk_render_prepare(&slot.mesh)}
     case .Page:
         slot.ok=page_load(slot.block,slot.file,&slot.read,slot.page)
         if !slot.ok {break}
