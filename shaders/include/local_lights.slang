@@ -148,4 +148,39 @@ float3 local_lights_send(Shading s, float3 face, uint2 pixel, float width) {
     }
     return sum;
 }
+
+// What the local lights of a cluster of the view (light_cluster_of) send from a
+// place at any depth to its viewer: of the first `most` that reach it, their
+// shadow; all as of lights without size. face: zero for a place of a medium.
+float3 local_lights_cluster(Shading s, float3 face, uint cluster, uint most) {
+    float3 sum = float3(0.0);
+    uint at = light_cluster_at(cluster);
+    uint count = light_rows() == 0u ? 0u : light_words[at];
+    for (uint i = 0u; i < count; i++) {
+        uint r = (light_words[at + 1u + (i >> 1u)] >> ((i & 1u) * 16u)) & 0xffffu;
+        Light_Row row = light_row(r);
+        float4 sphere = row.light.position_range;
+        float3 to = sphere.xyz - s.position;
+        if (dot(to, to) >= sphere.w * sphere.w) continue;
+        float share = light_row_share(row, s.position) * f16tof32(row.fades & 0xffffu);
+        if (!(share > 0.0)) continue;
+        float3 direction;
+        float distance;
+        float3 sent = light_contribution(row.light, s.position, s.normal, direction, distance, shading_footprint(s)) * share;
+        if (!(luminance(sent) > 0.0)) continue;
+        float shaded = f16tof32(row.fades >> 16u);
+        if (shaded > 0.0 && most > 0u) {
+            sent *= lerp(1.0, light_shadow(r, row, s.position, dot(face, direction) < 0.0 ? -face : face, 0.0, 0.0), shaded);
+            most--;
+        }
+        sum += shading_response(s, direction) * sent;
+    }
+    for (uint k = 0u; k < dynamic_light_count(); k++) {
+        float3 direction;
+        float distance;
+        float3 sent = light_contribution(dynamic_light(k), s.position, s.normal, direction, distance, shading_footprint(s));
+        if (luminance(sent) > 0.0) sum += shading_response(s, direction) * sent;
+    }
+    return sum;
+}
 #endif

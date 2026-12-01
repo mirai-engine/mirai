@@ -1,6 +1,6 @@
 // The local lights of a view (render/local_lights.odin), words of one buffer:
 // a header, the groups (a sphere around LIGHT_GROUP rows each, near one
-// another), the rows, how far their faces shade, what the view may read of each level of the sun, the tiles of the view and the threshold of each tile.
+// another), the rows, how far their faces shade, what the view may read of each level of the sun, the clusters of the view, the tiles of the view and the threshold of each tile.
 //
 // A row is a light, or a cluster of lights near one another that a place far
 // from them takes as one as wide as they spread (render.Light_Cluster). Every
@@ -15,7 +15,10 @@
 #define LIGHT_WORDS_ROWS (LIGHT_WORDS_GROUPS + LIGHT_GROUPS * 4u)
 #define LIGHT_WORDS_FAR (LIGHT_WORDS_ROWS + LIGHT_ROWS * LIGHT_ROW_WORDS)
 #define LIGHT_WORDS_SHOWN (LIGHT_WORDS_FAR + LIGHT_ROWS * 6u)
-#define LIGHT_WORDS_TILES (LIGHT_WORDS_SHOWN + SUN_LEVELS * SUN_SHOWN)
+#define LIGHT_WORDS_CLUSTERS (LIGHT_WORDS_SHOWN + SUN_LEVELS * SUN_SHOWN)
+#define LIGHT_WORDS_TILES (LIGHT_WORDS_CLUSTERS + LIGHT_CLUSTERS.x * LIGHT_CLUSTERS.y * LIGHT_CLUSTERS.z * (LIGHT_CLUSTER_LIGHTS / 2u + 1u))
+static const uint3 LIGHT_CLUSTERS = uint3(LIGHT_CLUSTERS_X, LIGHT_CLUSTERS_Y, LIGHT_CLUSTERS_Z);
+static const float2 LIGHT_CLUSTERS_REACH = float2(0.5, 1200.0); // how far along the view the second slice begins and the last one ends
 
 // A row: the light; the place and the reach of the cluster it is in (w: 0, in
 // none), and its own (0, a light); the faces of its maps, the first and the
@@ -43,6 +46,7 @@ uint light_tiles_across() { return light_words[2]; }
 float light_atlas() { return float(light_words[3]); } // texels a side of the atlas of their maps, 0 without one
 float light_view_error() { return asfloat(light_words[4]); } // pixels the surfaces of the view may be off those of the maps
 uint light_dynamic() { return light_words[5]; }
+bool light_medium() { return light_words[7] != 0u; } // something between the eye and what it sees is lit
 // The box of all of them.
 bool lights_meet(float3 low, float3 high) { return all(high >= light_words4(8u).xyz) && all(low <= light_words4(12u).xyz); }
 float4 light_group_sphere(uint group) { return light_words4(LIGHT_WORDS_GROUPS + group * 4u); }
@@ -97,6 +101,27 @@ float light_face_reach(uint face, float3 low, float3 high) {
     float along = (face & 1u) != 0u ? -low[axis] : high[axis];
     return least[(axis + 1u) % 3u] <= along && least[(axis + 2u) % 3u] <= along ? along : 0.0;
 }
+// Whether a row lights something in a box of the world: its sphere reaches it,
+// and what of it takes the row for its cluster, or for what it holds.
+bool light_row_meets(uint r, float3 low, float3 high) {
+    float4 sphere = light_row_sphere(r);
+    float3 to = max(max(low - sphere.xyz, sphere.xyz - high), float3(0.0));
+    if (dot(to, to) > sphere.w * sphere.w) return false;
+    float reach = light_row_reach(r);
+    float3 past = max(abs(low - sphere.xyz), abs(high - sphere.xyz));
+    if (dot(past, past) < LIGHT_WHOLE * LIGHT_WHOLE * reach * reach) return false;
+    float4 cluster = light_row_cluster(r);
+    float3 off = max(max(low - cluster.xyz, cluster.xyz - high), float3(0.0));
+    return cluster.w <= 0.0 || dot(off, off) <= cluster.w * cluster.w;
+}
+// The clusters of the view: the first depth of a slice, the cluster of a place by where it is in the view and its depth, and its words.
+float light_cluster_depth(float slice) { return LIGHT_CLUSTERS_REACH.x * pow(LIGHT_CLUSTERS_REACH.y / LIGHT_CLUSTERS_REACH.x, slice / float(LIGHT_CLUSTERS.z)); }
+uint light_cluster_of(float2 uv, float depth) {
+    uint2 at = min(uint2(saturate(uv) * float2(LIGHT_CLUSTERS.xy)), LIGHT_CLUSTERS.xy - 1u);
+    float slice = log(max(depth, LIGHT_CLUSTERS_REACH.x) / LIGHT_CLUSTERS_REACH.x) / log(LIGHT_CLUSTERS_REACH.y / LIGHT_CLUSTERS_REACH.x) * float(LIGHT_CLUSTERS.z);
+    return (min(uint(slice), LIGHT_CLUSTERS.z - 1u) * LIGHT_CLUSTERS.y + at.y) * LIGHT_CLUSTERS.x + at.x;
+}
+uint light_cluster_at(uint cluster) { return LIGHT_WORDS_CLUSTERS + cluster * (LIGHT_CLUSTER_LIGHTS / 2u + 1u); }
 // Whether the view may read of a level of the sun what casts where a box of it is (0 to 1 over the level).
 bool sun_shown(uint k, float2 low, float2 high) {
     if (any(high < 0.0) || any(low > 1.0)) return false;

@@ -45,6 +45,8 @@ SLOT_SKY_LIGHT        :: abi.SLOT_SKY_LIGHT
 SLOT_SUN_MAPS         :: abi.SLOT_SUN_MAPS
 SLOT_LIGHT_ATLAS      :: abi.SLOT_LIGHT_ATLAS
 SLOT_AROUND           :: abi.SLOT_AROUND
+SLOT_SUN_TINT         :: abi.SLOT_SUN_TINT
+SLOT_MEDIUM           :: abi.SLOT_MEDIUM
 SLOT_AROUND_NEAR      :: abi.SLOT_AROUND_NEAR
 SLOT_AMBIENT          :: abi.SLOT_AMBIENT
 // Of the draw of a Surface program by the resolve.
@@ -82,6 +84,8 @@ Pass :: struct {
 	blend:   bool,       // the view runs the Blend stage of extensions
 	blended: bool,       // a pass of it drew in reactive: TAA reads the coverage drawn
 	glass:   Glass_Side, // of the Lit or Blend stage being recorded
+	medium:  rhi.Texture, // what an extension keeps of the medium of the view (pass_medium); 0: none
+	medium_reach: Vec4,   // medium_before of medium.slang
 	distorted: bool,        // the Blend stage of this side drew into the distortion target (pass_distortion_begin)
 	distortion_drawn: bool, // and that of some side of this frame
 	shown: rhi.Texture, // the image so far: the Display or the Taa a pass last wrote, which the Output stage finishes
@@ -476,7 +480,7 @@ record_view :: proc(r:^Renderer,cmd:^rhi.Command_List,state:^View_State,view:Fra
         case .Geometry:    ok=pass_geometry(&p)
         case .Nested:      ok=pass_nested(&p)
         case .Shade:       ok=pass_shade(&p)
-        case .Lit:         if r.pass_count>0 && !view_inspected(p.inspection) {stage_run(&p,.Lit)}
+        case .Lit:         if .Transparency not_in plan.stages {pass_lit(&p)}
         case .Transparency: pass_transparent(&p)
         case .Resolve:     pass_taa(&p)
         case .Output:      ok=pass_output(&p,frame,ui_written,!generate);output=true
@@ -680,22 +684,6 @@ frame_constants :: proc(r: ^Renderer, frame: Gpu_Frame) -> rhi.Transient {
 	constants := rhi.frame_alloc(r.device, u64(r.frame_layout.size), 256)
 	if constants.ptr != nil {frame_constants_fill(r, constants.ptr, &frame)}
 	return constants
-}
-
-// What is drawn over the lit opaque scene: the Blend stage of extensions.
-@(private)
-pass_transparent :: proc(p: ^Pass) {
-	distortion_targets_settle(p.r, p.t)
-	if p.blend {
-		stage_run(p, .Blend)
-		distortion_apply(p)
-	}
-	p.t.distorted = p.distortion_drawn
-	// Without a Blend pass the mask of the frame is zero, as a pass that replaces the Resolve stage reads it.
-	if p.blended {p.t.reactive_drawn = true} else if p.t.reactive_drawn {
-		clear_textures(p.cmd, p.t.reactive)
-		p.t.reactive_drawn = false
-	}
 }
 
 // Temporal anti-aliasing and upscaling to the size the view is shown at.

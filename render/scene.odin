@@ -24,6 +24,7 @@ Scene_State :: struct {
 	items_stale:          bool, // the items of every instance are made again
 	instance_items:       [dynamic]Pool_Range, // of items, by instance
 	entries:              Entries, // the decals, the layers and the outlines
+	blend:                Blend_State,
 	entries_stale:        bool,
 
 	instances:            [dynamic]Gpu_Instance,
@@ -114,6 +115,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	s.colors = make([dynamic]Colors_Range, a)
 	s.instance_items = make([dynamic]Pool_Range, a)
 	entries_init(r)
+	blend_init(r)
 	s.light_scale, s.lights_scale = 1, 1
 	s.indirect = 1
 	s.instances = make([dynamic]Gpu_Instance, a)
@@ -240,6 +242,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	meshes_clear(r)
 	batches_destroy(r)
 	entries_destroy(r)
+	blend_destroy(r)
 	cull_destroy(r)
 	maps_destroy(r)
 	local_lights_destroy(r)

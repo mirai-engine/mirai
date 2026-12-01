@@ -47,7 +47,7 @@ SLOT_EXTRA            :: 30 // what a pixel of the G-buffer has past its color, 
 SLOT_VIEWS            :: 31
 SLOT_VISIBILITY       :: 32
 SLOT_SUN_MAPS         :: 33
-SLOT_SKY_MAPS         :: 34
+SLOT_MEDIUM           :: 34 // what lies of the medium of the view before each depth (medium.slang)
 SLOT_LIGHT_ATLAS      :: 35 // the maps of the local lights
 SLOT_AROUND           :: 36 // what surrounds the eye, lit
 SLOT_AROUND_NEAR      :: 37 // and how near each of its texels is
@@ -246,6 +246,10 @@ LIGHT_GROUPS            :: 256
 LIGHT_ROW_WORDS         :: 28
 LIGHT_WORDS_GROUPS      :: 16
 LIGHT_ONE_FACE          :: u32(256)    // of the mask of a row: its one face stands for every direction
+LIGHT_CLUSTERS_X        :: 16          // columns, rows and slices of the clusters of a view
+LIGHT_CLUSTERS_Y        :: 9
+LIGHT_CLUSTERS_Z        :: 24
+LIGHT_CLUSTER_LIGHTS    :: 64          // rows a cluster takes
 SUN_SHOWN               :: 32          // cells a side of a level of the sun the view may read, a bit each
 LIGHT_DYNAMIC           :: u32(0x8000) // of an entry of a tile: a light an extension wrote (Gpu_Frame.dynamic_lights)
 

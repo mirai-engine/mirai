@@ -21,6 +21,7 @@ Gpu_Light_Frame :: struct {
 	sky_reach:   Vec4,
 	around_eyes: [3]Vec4,
 	around:      [4]u32,
+	tint_right, tint_above, tint_reach: Vec4,
 }
 
 // The rows of the light of the sun and the Sky at the eye, and of what surrounds it (sky_light_rows of light.slang).
@@ -88,6 +89,7 @@ light_record :: proc(p: ^Pass) -> bool {
 	around_place(p, &light)
 	if !upload_transient(r, cmd, faces[:], s.maps.faces) {return false}
 	if !p.draw {light.sky_reach.w = 0}
+	if casts {pass_tint(p, &light, toward)}
 	l.constants = rhi.frame_alloc(r.device, size_of(Gpu_Light_Frame), 256)
 	if l.constants.ptr == nil {set_error(r, "light constants: %s", rhi.device_error(r.device)); return false}
 	(cast(^Gpu_Light_Frame)l.constants.ptr)^ = light
@@ -97,7 +99,7 @@ light_record :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.sky_light)
 		rhi.cmd_dispatch(cmd, 1)
 	}
-	if !local_lights_record(p) {return false}
+	if !local_lights_record(p, &light) {return false}
 	if p.draw {
 		rhi.cmd_timestamp(cmd, "map cull")
 		maps_cull(p)
@@ -137,6 +139,7 @@ light_bind :: proc(p: ^Pass) {
 	rhi.cmd_bind_transient(cmd, SLOT_LIGHT, l.constants)
 	rhi.cmd_bind_buffer(cmd, SLOT_SKY_LIGHT, l.sky_light)
 	rhi.cmd_bind_texture(cmd, SLOT_SUN_MAPS, r.scene.maps.atlas)
+	rhi.cmd_bind_texture(cmd, SLOT_SUN_TINT, texture_or_dummy(r, r.scene.blend.tint))
 	rhi.cmd_bind_texture(cmd, SLOT_AROUND, texture_or_dummy(r, l.around.atlas))
 	rhi.cmd_bind_texture(cmd, SLOT_AROUND_NEAR, texture_or_dummy(r, l.around.nearness))
 	rhi.cmd_bind_texture(cmd, SLOT_AMBIENT, texture_or_dummy(r, p.t.ambient[0]))
@@ -195,6 +198,18 @@ pass_shade :: proc(p: ^Pass) -> bool {
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.scene_before_depth if t.scene_before_valid else r.dummy_texture)
 		rhi.cmd_dispatch_indirect(cmd, l.tiles, u64(list * 4 * size_of(u32)))
 	}
+	if p.inspection.record != nil {stage_inspect(p)}
+	return true
+}
+
+@(private = "file")
+SHADE_COLUMNS :: u32(256) // groups across the dispatches of the lists of the shade
+
+// The copy of the lit image of a view before what blends over it, which what
+// blends shows through and reflects, and the reflections of the next frame.
+@(private)
+scene_before_record :: proc(p: ^Pass) {
+	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "scene copy")
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Scene_Before])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.image)
@@ -203,9 +218,4 @@ pass_shade :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.scene_before_depth)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	t.scene_before_valid = true
-	if p.inspection.record != nil {stage_inspect(p)}
-	return true
 }
-
-@(private = "file")
-SHADE_COLUMNS :: u32(256) // groups across the dispatches of the lists of the shade

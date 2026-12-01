@@ -158,6 +158,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         float3 sent = float3(reaches);
         if (reaches > 0.0 && !depth_nested(depth)) sent *= contact_reaches(g_depth, world, sunward, width);
         sent *= sun_light(world);
+        if (reaches > 0.0) sent *= sun_tinted(world);
         direct = shading_response(s, light.sun.xyz) * sent * facing;
         // Of a thin surface, how much the side the view sees is the one the sun is on: what reaches the other comes through
         // it, whatever way its shading normal points.

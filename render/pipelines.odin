@@ -37,6 +37,7 @@ Pipeline_Id :: enum {
 	Skin,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
+	Light_Clusters, Blend_Surfaces, Blend_Sheets, Blend_Depth, Tint,
 	Taa, History_Scale,
 	Exposure_Histogram, Exposure_Adapt,
 	Air_Transmittance, Air_Scattering, Air_Sky, Air_Aerial,
@@ -141,6 +142,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Entry_Draws, .Entry_Draws_Comp)
 	decal_pipelines_list(r, list)
 	compute(list, r, .Light_Tiles, .Light_Tiles_Comp)
+	compute(list, r, .Light_Clusters, .Light_Clusters_Comp)
+	blend_pipelines_list(r, list)
 	compute(list, r, .Sky_Light, .Sky_Light_Comp)
 	compute(list, r, .Ambient, .Ambient_Comp)
 	compute(list, r, .Ambient_Blur, .Ambient_Blur_Comp)

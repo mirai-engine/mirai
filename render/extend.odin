@@ -688,7 +688,7 @@ pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 // view at SLOT_PASS0 + slot.
 pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
 	t := s.pass.t
-	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Surface = t.surface, .Glass_Depth = s.pass.r.dummy_texture, .Depth = t.depth}
+	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Surface = t.surface, .Glass_Depth = t.blend_depth if s.glass != .All else s.pass.r.dummy_texture, .Depth = t.depth}
 	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, textures[source])}
 }
 

@@ -58,15 +58,16 @@ void hold(uint entry, float gives) {
 static const float SUN_REACH = 26.0; // texels about a place its penumbra reads
 
 // The cells of the levels of the sun what is in a box of the world may read: the
-// levels the places of it take, by the width of a pixel there (sun_reaches).
-void sun_mark(float3 low, float3 high) {
+// levels the places of it take, by the width of a pixel there (sun_reaches),
+// from `least` on.
+void sun_mark(float3 low, float3 high, uint least) {
     float3 center = (low + high) * 0.5, half_size = (high - low) * 0.5;
     float2 at = float2(dot(center, light.sun_right.xyz), dot(center, light.sun_above.xyz));
     float2 spread = float2(dot(half_size, abs(light.sun_right.xyz)), dot(half_size, abs(light.sun_above.xyz)));
     float3 eye = frame.camera_position.xyz;
     float nearest = length(max(max(low - eye, eye - high), float3(0.0))), farthest = length(max(abs(low - eye), abs(high - eye)));
     float first = max(log2(max(view_width(nearest), 1e-6) / light.sun_right.w), 0.0), last = max(log2(max(view_width(farthest), 1e-6) / light.sun_right.w), 0.0);
-    for (uint k = uint(first); k < SUN_LEVELS; k++) {
+    for (uint k = max(uint(first), least); k < SUN_LEVELS; k++) {
         float texel = light.sun_right.w * float(1u << k), scale = 1.0 / (texel * light.sun_above.w);
         float2 plane = (at - light.sun_levels[k].xy) * scale + 0.5, wide = (spread + SUN_REACH * texel) * scale;
         float2 from = (plane - wide) * float(SUN_SHOWN), to = (plane + wide) * float(SUN_SHOWN);
@@ -165,7 +166,11 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         bool any_of = shown[h] != 0u;
         lows[h] = any_of ? float3(unordered(low_bits[3u * h]), unordered(low_bits[3u * h + 1u]), unordered(low_bits[3u * h + 2u])) : float3(FLT_MAX);
         highs[h] = any_of ? float3(unordered(high_bits[3u * h]), unordered(high_bits[3u * h + 1u]), unordered(high_bits[3u * h + 2u])) : float3(-FLT_MAX);
-        if (lane == h && any_of && light.sun_right.w > 0.0) sun_mark(lows[h], highs[h]);
+        if (lane == h && any_of && light.sun_right.w > 0.0) {
+            sun_mark(lows[h], highs[h], 0u);
+            // What lies between the eye and it, where a medium or a particle may.
+            if (light_medium()) sun_mark(min(lows[h], frame.camera_position.xyz), max(highs[h], frame.camera_position.xyz), SUN_MEDIUM);
+        }
         low = min(low, lows[h]);
         high = max(high, highs[h]);
     }
@@ -178,19 +183,11 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         if (rows > 0u && lights_meet(low, high)) {
             for (uint r = lane; r < rows; r += 256u) {
                 float4 sphere = light_row_sphere(r);
-                float reach = light_row_reach(r);
-                float4 cluster = light_row_cluster(r);
                 float near2 = FLT_MAX;
                 [unroll] for (uint h = 0u; h < 2u; h++) {
-                    if (shown[h] == 0u) continue;
+                    if (shown[h] == 0u || !light_row_meets(r, lows[h], highs[h])) continue;
                     float3 to = max(max(lows[h] - sphere.xyz, sphere.xyz - highs[h]), float3(0.0));
-                    float to2 = dot(to, to);
-                    if (to2 > sphere.w * sphere.w) continue;
-                    float3 past = max(abs(lows[h] - sphere.xyz), abs(highs[h] - sphere.xyz));
-                    if (dot(past, past) < LIGHT_WHOLE * LIGHT_WHOLE * reach * reach) continue;
-                    float3 off = max(max(lows[h] - cluster.xyz, cluster.xyz - highs[h]), float3(0.0));
-                    if (cluster.w > 0.0 && dot(off, off) > cluster.w * cluster.w) continue;
-                    near2 = min(near2, to2);
+                    near2 = min(near2, dot(to, to));
                 }
                 if (near2 == FLT_MAX) continue;
                 // How far in front of the plane of any of its places, past its middle, its light can be.

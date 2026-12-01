@@ -134,13 +134,13 @@ Water_Look :: struct {
 
 // The row of the material of a volume and the index of refraction of its surface.
 @(private)
-look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,program:string) -> Water_Look {
+look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,depth:f32,program:string) -> Water_Look {
     for known in state.looks[:state.look_count] {if known.entity==e {return known}}
     made:=Water_Look{entity=e,ior=WATER_IOR}
     if look.material!={} {
         made.row=host.assets_material_row(assets,look.material)
         made.ior=max(host.assets_material_values(assets,made.row).ior,1)
-    } else {made.row,_=default_material(assets,look,program)}
+    } else {made.row,_=default_material(assets,look,depth,program)}
     made.opaque=made.row!=0 && surface_opaque(host.assets_material_values(assets,made.row))
     // A material not loaded yet is asked for again.
     if made.row!=0 && state.look_count<CAPACITY {
@@ -158,12 +158,12 @@ surface_opaque :: proc "contextless" (m:render.Material_Desc) -> bool {
 }
 
 // The row of the material of a surface without one of its own: a solid of
-// glass that absorbs and scatters as its Water says, with the Surface program
+// glass as thick as the water is deep that absorbs and scatters as its Water says, with the Surface program
 // named (Water_Settings).
 @(private)
-default_material :: proc(assets:^host.Assets,look:Water,name:string) -> (row:u32,ok:bool) {
+default_material :: proc(assets:^host.Assets,look:Water,depth:f32,name:string) -> (row:u32,ok:bool) {
     desc:=host.assets_material_values(assets,0)
-    desc.roughness,desc.transmission,desc.ior,desc.thickness=0.02,1,WATER_IOR,1
+    desc.roughness,desc.transmission,desc.ior,desc.thickness=0.02,1,WATER_IOR,max(depth,0.01)
     desc.attenuation_color,desc.attenuation_distance,desc.scatter_color=look.attenuation_color,look.attenuation_distance,look.scatter_color
     name:=name
     program:=render.program_find(assets,name,.Surface) if name!="" else nil
@@ -300,7 +300,7 @@ water_render :: proc(
         look,custom:=core.get(waters,info.entity)
         if !custom {look=WATER_DEFAULT}
         dry:=desc.density<=0
-        made:=look_of(state,app.assets,info.entity,look,program)
+        made:=look_of(state,app.assets,info.entity,look,desc.shape==.Plane?PLANE_DEPTH:desc.depth,program)
         if desc.shape==.Path {
             ribbon_place(state,app,physics,found[:count],i,made.row)
             continue

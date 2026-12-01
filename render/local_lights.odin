@@ -25,6 +25,8 @@ LIGHT_GUARD :: f32(6)        // texels a face of a cube draws past its neighbors
 LIGHT_CLEARANCE :: f32(1.75) // radii of a light within which nothing casts its shadow: the lamp that holds it
 LIGHT_SHADOW_PIXELS :: f32(24) // radius in pixels from which a light casts shadows, all of them at twice it
 LIGHT_LEAST_PIXELS :: f32(0.5) // and from which it lights, all of it a pixel past
+@(private)
+LIGHT_CLUSTERS :: abi.LIGHT_CLUSTERS_X * abi.LIGHT_CLUSTERS_Y * abi.LIGHT_CLUSTERS_Z
 LIGHT_WHOLE :: f32(0.8)      // of the reach of a cluster, where a place starts to take it whole (light_whole of light_lists.slang)
 LIGHT_REACH :: [2]f32{1.5, 8} // of how far a cluster spreads, the least of its reach, and what of it over the square root of how many lights it holds: those of a few are apart
 LIGHT_CLUSTER_LEVELS :: 8    // cells of the grid of the world whose lights form clusters, each level twice as wide as the one before
@@ -398,7 +400,7 @@ local_lights_pick :: proc(p: ^Pass) -> bool {
 // The rows of the local lights of the view, to their buffer, and the faces of
 // their maps, past those of the sun and the sky; and the rows each tile takes.
 @(private)
-local_lights_record :: proc(p: ^Pass) -> bool {
+local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 	r, cmd, t := p.r, p.cmd, p.t
 	s := &r.scene
 	l := &s.local
@@ -407,7 +409,7 @@ local_lights_record :: proc(p: ^Pass) -> bool {
 	rows_at := u64(abi.LIGHT_WORDS_GROUPS + abi.LIGHT_GROUPS * 4)
 	far_at := rows_at + u64(LIGHT_ROWS * abi.LIGHT_ROW_WORDS)
 	shown_at := far_at + u64(LIGHT_ROWS * 6)
-	words := shown_at + SUN_LEVELS * abi.SUN_SHOWN + u64(across * down) * (abi.LIGHT_TILE_LIGHTS / 2 + 1)
+	words := shown_at + SUN_LEVELS * abi.SUN_SHOWN + LIGHT_CLUSTERS * (abi.LIGHT_CLUSTER_LIGHTS / 2 + 1) + u64(across * down) * (abi.LIGHT_TILE_LIGHTS / 2 + 1)
 	ok, _ := ensure_buffer(r, &l.lists, words * size_of(u32), {.Storage, .Transfer_Dst}, "local lights")
 	if !ok {set_error(r, "local lights: %s", rhi.device_error(r.device)); return false}
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
@@ -419,7 +421,9 @@ local_lights_record :: proc(p: ^Pass) -> bool {
 		if l.atlases[l.which] == 0 {l.atlases[l.which] = rhi.texture_create(r.device, {width = side, height = side, format = .D32_Float, usage = {.Sampled, .Depth_Target}, name = "light maps"})}
 		if l.atlases[l.which] == 0 {set_error(r, "local lights: the GPU has no memory for their maps"); return false}
 	}
-	header := [16]u32{0 = u32(len(l.rows)), 1 = u32(len(l.groups)), 2 = across, 3 = side, 4 = transmute(u32)(LIGHT_OFF * r.settings.geometry_detail), 5 = p.frame.dynamic_lights.y}
+	// Something between the eye and what it sees takes light: what blends, and what extensions draw over the image.
+	medium := len(s.blend.entries) > 0 || p.blend || stage_asked(r, .Lit)
+	header := [16]u32{0 = u32(len(l.rows)), 1 = u32(len(l.groups)), 2 = across, 3 = side, 4 = transmute(u32)(LIGHT_OFF * r.settings.geometry_detail), 5 = p.frame.dynamic_lights.y, 7 = 1 if medium else 0}
 	for a in 0 ..< 3 {header[8 + a], header[12 + a] = transmute(u32)low[a], transmute(u32)high[a]}
 	if !upload_transient(r, cmd, header[:], l.lists) {return false}
 	s.maps.params.rows, s.maps.params.groups = u32(len(l.rows)), u32(len(l.groups))
@@ -427,7 +431,8 @@ local_lights_record :: proc(p: ^Pass) -> bool {
 	ok, _ = ensure_buffer(r, &s.maps.faces, u64(MAP_FACES_LIGHTS + LIGHT_FACES) * size_of(Gpu_Map_Face), {.Storage, .Transfer_Dst}, "map faces")
 	if !ok || !upload_transient(r, cmd, l.faces[:], s.maps.faces, MAP_FACES_LIGHTS * size_of(Gpu_Map_Face)) {return false}
 	rhi.cmd_timestamp(cmd, "light tiles")
-	rhi.cmd_fill_buffer(cmd, l.lists, shown_at * size_of(u32), SUN_LEVELS * abi.SUN_SHOWN * size_of(u32), 0)
+	shown := blend_shown(p, light)
+	if !upload_transient(r, cmd, shown[:], l.lists, shown_at * size_of(u32)) {return false}
 	if len(l.rows) > 0 {rhi.cmd_fill_buffer(cmd, l.lists, far_at * size_of(u32), u64(len(l.rows) * 6) * size_of(u32), 0)}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Light_Tiles])
 	rhi.cmd_bind_transient(cmd, SLOT_LIGHT, s.lighting.constants)
@@ -435,6 +440,12 @@ local_lights_record :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.normal)
 	rhi.cmd_dispatch(cmd, across, down)
+	if medium && len(l.rows) > 0 {
+		rhi.cmd_timestamp(cmd, "light clusters")
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Light_Clusters])
+		rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_LISTS, l.lists)
+		rhi.cmd_dispatch(cmd, abi.LIGHT_CLUSTERS_X * abi.LIGHT_CLUSTERS_Y, abi.LIGHT_CLUSTERS_Z)
+	}
 	return true
 }
 

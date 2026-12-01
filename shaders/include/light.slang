@@ -23,6 +23,9 @@ struct Light_Frame {
     float4 sky_reach;              // x the metres from the middle of a map to its sides, y its texels a side, z as w of sun_toward, w 1 where they are drawn
     float4 around_eyes[3];         // of each two opposite faces of what surrounds the eye, where they were drawn from; w 1 where they were
     uint4 around;                  // x a bit for each face drawn this frame
+    float4 tint_right;             // the axes of the map of what glass lets through of the sun, w where its middle is along each
+    float4 tint_above;
+    float4 tint_reach;             // x the metres from its middle to its sides, 0 where none is drawn
 };
 [[vk::binding(SLOT_LIGHT, 0)]] ConstantBuffer<Light_Frame> light : register(MIRAI_REGISTER(b, SLOT_LIGHT), space0);
 [[vk::binding(SLOT_SKY_LIGHT, 0)]] StructuredBuffer<float4> sky_light_rows : register(MIRAI_REGISTER(t, SLOT_SKY_LIGHT), space0);
@@ -66,6 +69,7 @@ float view_width(float depth) { return frame.footprint.x + frame.footprint.y * m
 
 // ---------------------------------------------------------------- the sun
 
+static const uint SUN_MEDIUM = 3u;                         // the finest level a medium reads
 static const float SUN_MARGIN = 0.03;                      // of the side of a level, the room its filter needs inside it
 static const float SUN_BAND = 0.5 * (0.5 - SUN_MARGIN);    // of that side, how far in from the margin a place goes over to the next level: from where the level before has gone over to it, so it never rests in one
 static const float SUN_HEIGHT = 30.0;                      // metres above a place the search for what blocks the sun reaches
@@ -149,6 +153,28 @@ float sun_reaches(float3 world, float3 face, float width, bool soft) {
         share = 1.0;
     }
     return result + rest;
+}
+
+// What of the sun reaches a place of a medium, metres wide there.
+float sun_reaches_medium(float3 world, float width) { return sun_reaches(world, float3(0.0), max(width, sun_texel(SUN_MEDIUM)), false); }
+
+[[vk::binding(SLOT_SUN_TINT, 0)]] Texture2D<float4> sun_tint : register(MIRAI_REGISTER(t, SLOT_SUN_TINT), space0); // what the glass nearest the sun lets through of it, and how far along the sun that is
+// What the glass between the sun and a place lets through of it.
+float3 sun_tinted(float3 world) {
+    if (!(light.tint_reach.x > 0.0)) return float3(1.0);
+    float2 at = float2(dot(world, light.tint_right.xyz) - light.tint_right.w, dot(world, light.tint_above.xyz) - light.tint_above.w) / light.tint_reach.x;
+    if (any(abs(at) >= 0.98)) return float3(1.0);
+    float along = dot(world, light.sun.xyz);
+    float2 corner = float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5) * light.tint_reach.y - 0.5;
+    float2 f = frac(corner);
+    float3 sum = float3(0.0);
+    for (uint i = 0u; i < 4u; i++) {
+        float2 off = float2(float(i & 1u), float(i >> 1u));
+        float4 t = sun_tint.Load(int3(int2(floor(corner) + off), 0));
+        float weight = (off.x > 0.5 ? f.x : 1.0 - f.x) * (off.y > 0.5 ? f.y : 1.0 - f.y);
+        sum += weight * (t.a > along + 0.02 ? t.rgb : float3(1.0));
+    }
+    return sum;
 }
 
 // The metres across a texel of the maps at a place: as much as they go over from each level to the next (sun_reaches).

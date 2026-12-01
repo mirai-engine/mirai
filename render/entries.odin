@@ -100,22 +100,28 @@ entries_make :: proc(r: ^Renderer) -> bool {
 		list.stale = true
 	}
 	e.emission, e.filter = false, false
+	clear(&s.blend.entries)
 	slots: [dynamic]Entry_Slot
 	slots.allocator = context.temp_allocator
 	for &inst, index in s.instances {
+		blends := int(inst.meta.x & INSTANCE_MESH_MASK) < len(s.meshes) && instance_alpha(s, s.meshes[inst.meta.x & INSTANCE_MESH_MASK], inst.meta.y, inst.material_values).blended
 		decals, layers, outlined := inst.meta.x & INSTANCE_FLAG_DECAL != 0, s.overlays[index].count > 0, inst.meta.w & INSTANCE_HIGHLIGHT_MASK != 0
-		if !decals && !layers && !outlined {continue}
+		if !decals && !layers && !outlined && !blends {continue}
 		entry_slots(s, &inst, &slots) or_return
 		if decals {decal_entries(r, &inst, u32(index), 1, slots[:]) or_return}
 		if layers {layer_entries(r, &inst, u32(index), &s.overlays[index], slots[:]) or_return}
 		if outlined {outline_entries(r, &inst, u32(index), slots[:]) or_return}
+		if blends {blend_entries(r, &inst, u32(index), 1, -1, slots[:]) or_return}
 	}
 	for &row, drawn in s.batch.rows {
 		mesh := row.meta.x & INSTANCE_MESH_MASK
-		if int(mesh) >= len(s.meshes) || instance_alpha(s, s.meshes[mesh], row.meta.y, row.material_values).decals == 0 {continue}
+		if int(mesh) >= len(s.meshes) {continue}
+		alpha := instance_alpha(s, s.meshes[mesh], row.meta.y, row.material_values)
+		if alpha.decals == 0 && !alpha.blended {continue}
 		record := &s.batch.records[s.batch.drawn[drawn]]
 		entry_slots(s, &row, &slots) or_return
-		decal_entries(r, &row, u32(len(s.instances)) + record.slot, record.count, slots[:]) or_return
+		if alpha.decals != 0 {decal_entries(r, &row, u32(len(s.instances)) + record.slot, record.count, slots[:]) or_return}
+		if alpha.blended {blend_entries(r, &row, u32(len(s.instances)) + record.slot, record.count, i32(drawn), slots[:]) or_return}
 	}
 	return entries_sort(&e.decals) && entries_sort(&e.outlines)
 }
@@ -196,9 +202,16 @@ entries_upload :: proc(r: ^Renderer, cmd: ^rhi.Command_List, list: ^Entry_List, 
 // against. False where there is nothing to draw.
 @(private)
 entries_record :: proc(p: ^Pass, list: ^Entry_List, pyramid: rhi.Texture, outlined := false) -> bool {
-	r, cmd := p.r, p.cmd
 	count := u32(len(list.sorted))
 	if count == 0 || !p.draw || list.stale {return false}
+	entries_dispatch(p, list, count, pyramid, outlined)
+	return true
+}
+
+// The levels and the draws of count entries of a list in the view whose constants are bound.
+@(private)
+entries_dispatch :: proc(p: ^Pass, list: ^Entry_List, count: u32, pyramid: rhi.Texture, outlined: bool) {
+	r, cmd := p.r, p.cmd
 	Params :: struct {count, pyramid_levels, outlined, pad: u32}
 	params := Params{count = count, pyramid_levels = p.t.hiz_levels if pyramid != 0 else 0, outlined = 1 if outlined else 0}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Entry_Draws])
@@ -213,7 +226,6 @@ entries_record :: proc(p: ^Pass, list: ^Entry_List, pyramid: rhi.Texture, outlin
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, list.entries)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, list.shapes)
 	rhi.cmd_bind_index_buffer(cmd, r.scene.geometry.indices.buffer, 0, short = true)
-	return true
 }
 
 @(private)
