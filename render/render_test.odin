@@ -1438,8 +1438,9 @@ render_far_from_the_centre_looks_as_at_it_and_a_jump_keeps_the_history :: proc(t
 	testing.expect_value(t, at_centre, Vec3{})
 	testing.expect_value(t, at_far, Vec3{15360, 0, -12288})
 	// The texels of the maps of the sun lie on the world: a scene elsewhere meets
-	// them at another phase, and a pixel at the border of a shadow differs by a
-	// tap of its filter (BORDER), no more.
+	// them at another phase, up to half a texel, and the border of a shadow goes
+	// over in about two: a pixel of it differs by a quarter of what the sun gives
+	// it here, some 0.55 (BORDER), no more.
 	BORDER :: 0.15
 	mean, most := difference(centre, far)
 	testing.expectf(t, mean < 0.002 && most < BORDER, "15 km away the image is the one at the centre: mean %v, most %v", mean, most)
