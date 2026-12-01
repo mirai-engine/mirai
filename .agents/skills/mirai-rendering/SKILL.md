@@ -27,8 +27,6 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 - Renderer, scene entry and tables (`render/`) →
   [scene](references/scene.md#scene-and-instances); meshes as chains of levels, the level of a copy,
   residency and posed meshes → [geometry](references/scene.md#geometry)
-- The rewrite of the rendering in progress, its phases and what it decided →
-  [plan](../../../docs/PLAN_RENDER_REWRITE.md)
 - `scene_move`, `scene_update`, `materials_set` →
   [partial changes](references/scene.md#partial-scene-changes)
 - Visual copies and replacements → [visual instances](references/scene.md#visual-instances)
