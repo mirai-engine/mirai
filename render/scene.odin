@@ -21,6 +21,7 @@ Scene_State :: struct {
 	colors:               [dynamic]Colors_Range, // by Colors_Handle - 1; a count of 0 is free
 	draws:                Table(Gpu_Cull_Draw),
 	scatters:             bool, // some material has a subsurface
+	scatters_own:         bool, // an instance was given one over a material of its own
 	class_draws:          [CLASSES]u32, // draws of each class of pipeline
 	items:                Table(Gpu_Cull_Item),
 	items_stale:          bool, // the items of every instance are made again

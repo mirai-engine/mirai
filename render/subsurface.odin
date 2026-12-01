@@ -5,14 +5,14 @@ import "mirai:rhi"
 // The subsurface of a view (subsurface.comp): the shade leaves the light a
 // white Lambert reflector takes at each of its pixels in t.subsurface[0], which
 // spreads across the view into t.subsurface[1] and down it into the image, in
-// the tiles that show one. A scene without a material that has one makes none
-// of it.
+// the tiles that show one. A scene without a material or an instance that has one
+// makes none of it.
 
 // The targets of the subsurface of a view, empty; false where none runs.
 @(private)
 subsurface_begin :: proc(p: ^Pass) -> bool {
 	r, t := p.r, p.t
-	if !r.scene.scatters {return false}
+	if !r.scene.scatters && !r.scene.scatters_own {return false}
 	for &texture, i in t.subsurface {
 		if !target(r, nil, &texture, t.width, t.height, .RGBA16_Float, {.Sampled, .Storage, .Color_Target}, "subsurface spread" if i == 1 else "subsurface light", shared = true) {return false}
 	}

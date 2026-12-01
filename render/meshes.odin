@@ -326,6 +326,7 @@ meshes_clear :: proc(r: ^Renderer) {
 	clear(&s.meshes)
 	clear(&s.skinned)
 	clear(&s.displaced)
+	s.scatters_own = false
 	clear(&s.free_meshes)
 	clear(&s.colors)
 	table_clear(&s.mesh_rows)

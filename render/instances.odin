@@ -335,6 +335,7 @@ instance_material_values_rows :: proc "contextless" (s: ^Scene_State, given: ^In
 			if to < len(words) {words[to] = word}
 		}
 	}
+	for at := 0; at < size; at += INSTANCE_ROW_WORDS {s.scatters_own ||= .Subsurface in transmute(asset.Material_Layers)(cast(^Gpu_Material)&rows[at + 1]).layers}
 	return rows[:size]
 }
 
