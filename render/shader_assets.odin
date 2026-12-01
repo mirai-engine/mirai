@@ -327,6 +327,8 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     shader_assets_destroy(&r.shader_assets)
     r.shader_assets=assets^;assets^={}
     r.frame_layout=frame_layout_of(&r.shader_assets)
+    // What extensions already asked of the frame holds those of the generation before.
+    r.pass_count=0
     stage_pipelines_destroy(r)
     program_computes_destroy(r,&r.vertex_stages)
     ground_stale(r)

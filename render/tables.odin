@@ -137,7 +137,7 @@ table_upload :: proc(r: ^Renderer, cmd: ^rhi.Command_List, t: ^Table($T), name: 
 // previous contents are gone and must be uploaded again).
 @(private)
 ensure_buffer :: proc(r: ^Renderer, buffer: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string, memory: rhi.Memory = .GPU) -> (ok, recreated: bool) {
-	needed := max(size, 256)
+	needed := (max(size, 256) + 7) &~ 7 // half as much again is whole words: a fill takes nothing else
 	if buffer^ != 0 && rhi.buffer_size(r.device, buffer^) >= needed {return true, false}
 	if buffer^ != 0 {rhi.buffer_destroy(r.device, buffer^)}
 	buffer^ = rhi.buffer_create(r.device, {size = needed + needed / 2, usage = usage, memory = memory, name = name})
