@@ -2886,8 +2886,8 @@ particle_distortion_shifts_what_is_behind_once_by_what_overlaps :: proc(t: ^test
 	wall := []gpu.Instance_Desc {
 		{object_id = 1, mesh = f.cube, transform = trs({-6, 0, -2}, {12, 12, 0.2}), tint = {0.02, 0.02, 0.02}},
 		{object_id = 2, mesh = f.cube, transform = trs({6, 0, -2}, {12, 12, 0.2}), tint = {0.9, 0.9, 0.9}},
-		{object_id = 3, mesh = f.cube, transform = trs({0.8, 0.8, 1.5}, {0.4, 1, 0.4}), tint = {0.9, 0.02, 0.02}},
-		{object_id = 4, mesh = f.cube, transform = trs({-0.8, -1, -1}, {0.4, 0.8, 0.4}), tint = {0.02, 0.9, 0.02}},
+		{object_id = 3, mesh = f.cube, transform = trs({0.8, 0.8, 1.5}, {0.4, 1, 0.4}), tint = {0.9, 0.02, 0.02}, shadowless = true},
+		{object_id = 4, mesh = f.cube, transform = trs({-0.8, -1, -1}, {0.4, 0.8, 0.4}), tint = {0.02, 0.9, 0.02}, shadowless = true},
 	}
 	gpu.scene_update(r, 0, wall, true)
 	haze :: proc(id: u64, distortion: f32) -> Emitter_Desc {
