@@ -6,6 +6,7 @@ import "core:math/linalg"
 import "mirai:asset"
 import "mirai:cook/textures"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 // Which assets of a model are parts of its prefab (asset.Header.owner): what
@@ -220,13 +221,13 @@ image_tiles :: proc(pixels:[]u8,width,height:int) -> bool {
 // once, and kept in the job for its texture to be built from. None of an
 // image the format made with layers or more than 8 bits.
 @(private)
-job_pixels :: proc(job:^Texture_Job) -> (pixels:[]u8,width,height:int) {
+job_pixels :: proc(job:^Texture_Job,worker:jobs.Worker_Ref) -> (pixels:[]u8,width,height:int) {
     if job.made.width>0 {
         if job.made.format!=.RGBA8 || job.made.layers>1 {return nil,0,0}
         return job.bytes,job.made.width,job.made.height
     }
     if job.decoded.pixels==nil && job.make!=nil {
-        made,ok:=job.make(job.bytes,context.temp_allocator)
+        made,ok:=job.make(job.bytes,context.temp_allocator,worker)
         if !ok || made.format!=.RGBA8 || made.layers>1 {return nil,0,0}
         job.decoded={pixels=made.texels,width=made.width,height=made.height}
     }
@@ -268,7 +269,7 @@ parts_own :: proc(w:^Writer,model:^Imported_Model,jobs:[]Texture_Job,parts:[]Par
             pixels:[]u8
             width,height:int
             if row:=material.images[material_analyzed(&material)];row>=0 && row_part[row]>=0 {
-                pixels,width,height=job_pixels(&jobs[row_part[row]])
+                pixels,width,height=job_pixels(&jobs[row_part[row]],w.options.worker)
             }
             verdict:=material_verdict(model,m,pixels,width,height)
             p.owner,reasons[m]=verdict.part?w.owner:{},verdict.reason

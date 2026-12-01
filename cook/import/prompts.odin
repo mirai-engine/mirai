@@ -271,7 +271,7 @@ prompts_write :: proc(w:^Writer,path:string,bytes:[]u8,entries:[]Prompts_Entry,o
     }
     parts_plan(w,parts)
     for &part,page in parts {
-        if !write_texture(w,jobs[page],part.id,w.owner,part.path,source,part.output) {
+        if !write_texture(w,jobs[page],part.id,w.owner,source,part.output) {
             if w.error.code==.None {writer_fail(w,.Write,"the atlas %s of %s could not be built",part.name,path)}
             return false,name
         }

@@ -153,8 +153,9 @@ Imported_Image :: struct {
 }
 
 // The texels a format makes of the data of one of its images, in allocator;
-// false when it cannot. Called from any thread, and more than once.
-Image_Make :: #type proc(data:[]u8,allocator:mem.Allocator) -> (made:tex.Source,ok:bool)
+// false when it cannot. Called from any thread, and more than once; worker,
+// that of the caller, may run its work on jobs, into the same texels.
+Image_Make :: #type proc(data:[]u8,allocator:mem.Allocator,worker:jobs.Worker_Ref) -> (made:tex.Source,ok:bool)
 
 Imported_Material :: struct {
     name:string,

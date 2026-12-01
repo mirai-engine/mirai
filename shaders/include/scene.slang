@@ -1071,7 +1071,7 @@ Mirai_Surface mirai_surface_standard(Mirai_Surface_Context ctx) {
 // tangent in the world, w the side of its bitangent.
 Mirai_Surface_Context material_context(float3 position, float3 normal, float3 vertex_normal, float4 tangent, float2 uv0, float2 uv1, float2 lod, bool ray) {
     Mirai_Surface_Context ctx;
-    ctx.world_position = position; ctx.view_direction = to_eye(position); ctx.origin = frame.origin.xyz; ctx.normal = normal; ctx.vertex_normal = vertex_normal; ctx.tangent = tangent; ctx.uv0 = uv0; ctx.uv1 = uv1;
+    ctx.world_position = position; ctx.view_direction = to_eye(position); ctx.eye_distance = eye_distance(position); ctx.origin = frame.origin.xyz; ctx.normal = normal; ctx.vertex_normal = vertex_normal; ctx.tangent = tangent; ctx.uv0 = uv0; ctx.uv1 = uv1;
     ctx.time = frame.time.x; ctx.previous_time = frame.time.y; ctx.lod = lod.x; ctx.lod1 = lod.y; ctx.ray = ray;
     ctx.position_dx = float3(0.0); ctx.position_dy = float3(0.0);
     ctx.vertex_color = float4(1.0);

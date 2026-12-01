@@ -51,7 +51,7 @@ object_put :: proc(s:^store.Store,original:[]u8) -> (address:store.Hash,error:Er
     a:Asset
     asset_open(&a,data,context.temp_allocator) or_return
     defer asset_close(&a)
-    if !blob_verify_hash(&a.blob) {return {},.Hash}
+    if raw_data(data)!=raw_data(original) && !blob_verify_hash(&a.blob) {return {},.Hash}
     count:=int(a.blob.header.chunk_count)
     if count>OBJECT_CHUNKS_MAX {return {},.Too_Large}
     types:Types
@@ -119,6 +119,14 @@ document_written_as :: proc(data:[]u8,codecs:Codecs,allocator:=context.allocator
         return texture_repack(data,&types,.Fast,allocator)
     }
     return document_repack(data,.Fast,codecs,allocator)
+}
+
+// object_put of the file doc is, without one written between. Made with Types of
+// Codecs.None, it is the object as it is; else it is written again so.
+object_put_document :: proc(s:^store.Store,doc:^Document) -> (address:store.Hash,error:Error) {
+    bytes:=document_bytes(doc,context.temp_allocator) or_return
+    defer mem.free_bytes(bytes,context.temp_allocator)
+    return object_put(s,bytes)
 }
 
 // object_put of the file at path.

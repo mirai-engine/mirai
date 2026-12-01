@@ -673,7 +673,8 @@ Program :: struct {
 // What a Surface program reads of the context of a point or of a vertex, as
 // the generation finds by compiling it with stand-ins and keeping what the
 // optimizer leaves: a read behind a branch a parameter turns off counts.
-// Time: time, previous_time. View: screen, screen_size, depth, scene_depth.
+// Time: time, previous_time. View: screen, screen_size, depth, scene_depth,
+// eye_distance, view_direction.
 // Place: world_position, origin and the object. Particle: what the particle
 // that draws the point gives.
 Program_Read :: enum u8 {Time,View,Place,Particle}

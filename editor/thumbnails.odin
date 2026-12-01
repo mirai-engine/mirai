@@ -277,8 +277,7 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
         if p.loads>=THUMBNAIL_LOADS {return thumbnail_quad(cell,slot)}
         p.loads+=1
         if thumbnail_store_load(&s.store,side,wanted,&p.file,&p.image) {
-            thumbnail_put(p,slot,p.image[:])
-            cell.signature,cell.stored,cell.ready=signature,wanted,true
+            cell.signature,cell.stored,cell.ready=signature,wanted,thumbnail_put(p,slot,p.image[:])
             return thumbnail_quad(cell,slot)
         }
         cell.absent=wanted
@@ -292,10 +291,9 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
         // Read on the processor from its smallest levels, not drawn.
         p.drawn=frame+1
         cell.signature,cell.stored=signature,0
-        resize(&p.image,side*side*4)
         texture:base.Asset_Id
         mem.copy(&texture,&subject.data[0],size_of(texture))
-        cell.ready=thumbnail_texture_image(s,texture,side,p.image[:])
+        cell.ready=resize(&p.image,side*side*4)==nil && thumbnail_texture_image(s,texture,side,p.image[:])
         thumbnail_drawn(s,slot,side,wanted)
         return thumbnail_quad(cell,slot)
     }
@@ -309,8 +307,7 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     }
     p.drawn=frame+1
     cell.signature,cell.stored=signature,0
-    resize(&p.image,side*side*4)
-    cell.ready=preview_render(s,subject,level,p.image[:])
+    cell.ready=resize(&p.image,side*side*4)==nil && preview_render(s,subject,level,p.image[:])
     thumbnail_drawn(s,slot,side,wanted)
     return thumbnail_quad(cell,slot)
 }
@@ -343,9 +340,8 @@ thumbnail_picture_draw :: proc(s:^Session) {
     level,_,_:=thumbnail_cell(picture.slot)
     sides:=THUMBNAIL_SIDES
     side:=sides[level]
-    resize(&p.image,side*side*4)
     cell.stored=0
-    cell.ready=provider.image(s,&picture.subject,side,p.image[:])
+    cell.ready=resize(&p.image,side*side*4)==nil && provider.image(s,&picture.subject,side,p.image[:])
     thumbnail_drawn(s,picture.slot,side,picture.wanted)
 }
 
@@ -356,7 +352,7 @@ thumbnail_drawn :: proc(s:^Session,slot,side:int,wanted:u64) {
     p:=s.thumbnails
     cell:=&p.cells[slot]
     if !cell.ready {mem.zero_slice(p.image[:])}
-    thumbnail_put(p,slot,p.image[:])
+    if !thumbnail_put(p,slot,p.image[:]) {cell.ready=false}
     if cell.ready && wanted!=0 && s.store.root!="" && thumbnail_store_save(&s.store,side,wanted,p.image[:],&p.file) {cell.stored=wanted}
 }
 
@@ -387,8 +383,8 @@ thumbnail_image_put :: proc(s:^Session,key:u64,level:Thumbnail_Level,image:[]u8)
     }
     if slot<0 {slot=free>=0?free:oldest}
     if slot<0 {return -1}
+    if !thumbnail_put(p,slot,image) {return -1}
     p.cells[slot]={key=key,seen=s.frame,ready=true}
-    thumbnail_put(p,slot,image)
     return slot
 }
 
@@ -494,7 +490,7 @@ thumbnail_decode :: proc(head:[]u8,side:int,key:u64,file:^Thumbnail_File,image:^
     if file.decoder.allocator.procedure==nil {
         if asset.stream_decoder_init(&file.decoder)!=.None {return false}
     }
-    resize(image,pixels)
+    if resize(image,pixels)!=nil {return false}
     return asset.unpack(&file.decoder,head[THUMBNAIL_FILE_HEADER:],image[:])==.None
 }
 
@@ -601,13 +597,16 @@ thumbnail_key_of :: proc(s:^Session,id:base.Asset_Id,subject:Thumbnail_Subject,l
     return thumbnail_store_key(r,id,subject,level,programs)
 }
 
-// The image of a cell in the atlas, which goes to the renderer with the next flush.
+// The image of a cell in the atlas, which goes to the renderer with the next
+// flush. False when the image is not of the side of the cell or the atlas
+// cannot be allocated.
 @(private)
-thumbnail_put :: proc(p:^Thumbnails,slot:int,image:[]u8) {
-    if len(p.pixels)==0 {resize(&p.pixels,THUMBNAIL_ATLAS*THUMBNAIL_HEIGHT*4)}
+thumbnail_put :: proc(p:^Thumbnails,slot:int,image:[]u8) -> bool {
     level,x,y:=thumbnail_cell(slot)
     sides:=THUMBNAIL_SIDES
     side:=sides[level]
+    if len(image)!=side*side*4 {return false}
+    if len(p.pixels)==0 && resize(&p.pixels,THUMBNAIL_ATLAS*THUMBNAIL_HEIGHT*4)!=nil {return false}
     stride:=THUMBNAIL_ATLAS*4
     for row in 0..<side {
         copy(p.pixels[(y+row)*stride+x*4:][:side*4],image[row*side*4:][:side*4])
@@ -615,6 +614,7 @@ thumbnail_put :: proc(p:^Thumbnails,slot:int,image:[]u8) {
     cell:=[4]int{x,y,x+side,y+side}
     p.changed=p.dirty?{min(p.changed[0],cell[0]),min(p.changed[1],cell[1]),max(p.changed[2],cell[2]),max(p.changed[3],cell[3])}:cell
     p.dirty=true
+    return true
 }
 
 // The values a slot shows: its material with those of the entity over them, as the extraction of the scene reads them.
@@ -766,7 +766,7 @@ preview_render :: proc(s:^Session,subject:^Thumbnail_Subject,level:Thumbnail_Lev
     sides,samples:=THUMBNAIL_SIDES,THUMBNAIL_SAMPLES
     size,n:=sides[level],samples[level]
     side:=size*n
-    resize(&p.readback,side*side*4)
+    if resize(&p.readback,side*side*4)!=nil {return false}
     p.renderer=a.renderer
     if !gpu.renderer_thumbnail(a.renderer,&p.targets[level],vertices[:],materials[:],u32(side),u32(side),p.readback[:]) {return false}
     covered:=false

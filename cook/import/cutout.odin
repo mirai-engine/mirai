@@ -427,7 +427,7 @@ cutout_alpha :: proc(c:^Cutout,image:int) -> (alpha:^Cutout_Alpha,ok:bool) {
     source:textures.Source
     switch {
     case from.make!=nil:
-        source=from.make(bytes,context.temp_allocator) or_return
+        source=from.make(bytes,context.temp_allocator,c.r.options.worker) or_return
     case made.width>0:
         source=made
     case:

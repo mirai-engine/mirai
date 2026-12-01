@@ -11,6 +11,7 @@ import cimage "mirai:cook/image"
 import "mirai:cook/textures"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import mm "mirai:std/math"
 import "mirai:store"
 
@@ -325,12 +326,12 @@ an_image_only_its_format_decodes_is_taken_from_the_cache_without_decoding :: pro
     // A store of its own holds no texture of the data.
     empty:=test_store(t,fmt.tprintf("%s/empty",root))
     if empty==nil {return}
-    texels_of :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {
+    texels_of :: proc(data:[]u8,allocator:mem.Allocator,_:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {
         texels:=make([]u8,4*4*4,allocator)
         for &texel,at in texels {texel=u8(at*7)+data[0]}
         return {texels=texels,width=4,height=4,format=.RGBA8},true
     }
-    refused :: proc(data:[]u8,allocator:mem.Allocator) -> (made:textures.Source,ok:bool) {return}
+    refused :: proc(data:[]u8,allocator:mem.Allocator,_:jobs.Worker_Ref) -> (made:textures.Source,ok:bool) {return}
     written :: proc(t:^testing.T,s:^store.Store,root,assets,name:string,make:Image_Make) -> (texels:string,report:Import_Report) {
         source:=fmt.tprintf("%s/%s.map",assets,name)
         testing.expect(t,os.write_entire_file(source,name)==nil)
@@ -518,4 +519,68 @@ a_document_of_a_plugin_kind_takes_its_extension :: proc(t:^testing.T) {
     testing.expect_value(t,asset.registry_scan(&r),asset.Error.None)
     written,error=documents_follow(s,&p,&b,fmt.tprintf("%s/found",folder),&r,nil,.Discard,nil,context.temp_allocator)
     testing.expectf(t,error.code==.None && len(written)==1 && strings.has_suffix(written[0].path,".kit"),"%s %v",error.message,written[:])
+}
+
+// Models given ahead (output_model_ahead) on a job system are written as
+// output_model writes them: an import of the same models again, rebuilt that
+// way, gives the same build, documents and report, its assets and warnings
+// in the same order, the warnings given between the models included.
+@(test)
+models_given_ahead_are_written_as_output_model_writes_them :: proc(t:^testing.T) {
+    root,assets,s:=test_assets(t,"outputs-ahead")
+    if root=="" {return}
+    source:=fmt.tprintf("%s/level.map",assets)
+    bytes:="a level of three props"
+    testing.expect(t,os.write_entire_file(source,bytes)==nil)
+    Pass :: struct {report:Import_Report,ids:[3]Import_Report,documents:[dynamic]string}
+    pass :: proc(t:^testing.T,s:^store.Store,root,source,bytes:string,js:^jobs.Job_System) -> (p:Pass) {
+        o:Outputs
+        options:=Import_Options{store=s,root=root,documents=fmt.tprintf("%s/assets",root),textures=.Uncompressed,rebuild=js!=nil,worker={system=js}}
+        error:=outputs_begin(&o,source,"level",u64(len(bytes)),base.hash64(transmute([]u8)bytes),import_version(0),options,allocator=context.temp_allocator)
+        if !testing.expectf(t,error.code==.None,"%s",error.message) {return}
+        models:=[3]Imported_Model{
+            model_of("Crate","Meshes/SM_Crate","Textures/T_Wood","Materials/M_Wood"),
+            model_of("Barrel","Meshes/SM_Barrel","Textures/T_Wood","Materials/M_Wood","Materials/M_Stone"),
+            model_of("Rock","Meshes/SM_Rock","Textures/T_Rock","Materials/M_Rock"),
+        }
+        models[1].warnings=[]string{"the barrel is warned of"}
+        for &model,at in models {
+            model.nodes=nil
+            report:Import_Report
+            model_error:Error
+            if js!=nil {report,model_error=output_model_ahead(&o,&model,context.temp_allocator)} else {report,model_error=output_model(&o,&model,context.temp_allocator)}
+            testing.expectf(t,model_error.code==.None,"%s",model_error.message)
+            p.ids[at]=report
+            output_warn(&o,"after model %d",at)
+        }
+        report,end_error:=outputs_end(&o,false,context.temp_allocator)
+        testing.expectf(t,end_error.code==.None,"%s",end_error.message)
+        p.report=report
+        p.documents=make([dynamic]string,context.temp_allocator)
+        for written in report.assets {
+            if written.path=="" {continue}
+            data,read_error:=os.read_entire_file(written.path,context.temp_allocator)
+            testing.expect(t,read_error==nil)
+            append(&p.documents,string(data))
+        }
+        return
+    }
+    first:=pass(t,s,root,source,bytes,nil)
+    js:jobs.Job_System
+    if !testing.expect(t,jobs.system_init(&js,{threads=3,allocator=context.allocator})) {return}
+    defer jobs.system_destroy(&js)
+    again:=pass(t,s,root,source,bytes,&js)
+    testing.expect(t,first.report.build!={} && again.report.build==first.report.build && again.report.manifest==first.report.manifest,"the same build and package")
+    if testing.expect_value(t,len(again.report.assets),len(first.report.assets)) {
+        for a,i in first.report.assets {
+            b:=again.report.assets[i]
+            testing.expectf(t,a.id==b.id && a.kind==b.kind && a.name==b.name && a.object==b.object,"asset %d: %v %s, %v %s",i,a.kind,a.name,b.kind,b.name)
+        }
+    }
+    testing.expectf(t,slice.equal(first.report.warnings[:],again.report.warnings[:]),"the same warnings in the same order: %v, %v",first.report.warnings[:],again.report.warnings[:])
+    testing.expect(t,slice.equal(first.documents[:],again.documents[:]),"the same documents")
+    for at in 0..<3 {
+        a,b:=first.ids[at],again.ids[at]
+        testing.expect(t,slice.equal(a.mesh_ids,b.mesh_ids) && slice.equal(a.material_ids,b.material_ids),"the ids of the parts of each model, at once")
+    }
 }

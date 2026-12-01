@@ -6,6 +6,7 @@
 struct Mirai_Surface_Context {
     float3 world_position; // relative to the origin of the render, which follows the eye far from the centre of the world
     float3 view_direction; // unit, from the point toward the eye of the view that draws it, also where a ray finds the point
+    float eye_distance;    // how far that eye is along view_direction (in an orthographic view, the depth): world_position + view_direction * eye_distance is the eye
     int3 origin;           // that origin in steps: what it adds to a wave, a pattern or a lattice of the world is in origin.slang
     float3 normal;        // the input normal: the interpolated one under the normal map of the material
     float3 vertex_normal; // the interpolated normal of the surface, facing as normal does

@@ -337,7 +337,7 @@ thumbnail_scene_store :: proc(p:^Thumbnails,folder:string,id:base.Asset_Id,pixel
     sides:=THUMBNAIL_SIDES
     for side,level in sides {
         n:=THUMBNAIL_CAPTURE_SIDE/side
-        resize(&p.image,side*side*4)
+        if resize(&p.image,side*side*4)!=nil {return}
         for y in 0..<side {
             for x in 0..<side {
                 sum:[3]u32
@@ -360,7 +360,7 @@ thumbnail_scene_store :: proc(p:^Thumbnails,folder:string,id:base.Asset_Id,pixel
         cells:=p.cells[:THUMBNAIL_SMALL_CELLS] if level==.Small else p.cells[THUMBNAIL_SMALL_CELLS:]
         for &cell,at in cells {
             if cell.key!=key {continue}
-            thumbnail_put(p,first+at,p.image[:])
+            if !thumbnail_put(p,first+at,p.image[:]) {continue}
             cell.stored,cell.ready,cell.absent=THUMBNAIL_CAPTURED,true,0
         }
     }

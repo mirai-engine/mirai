@@ -496,8 +496,7 @@ projects_image_read :: proc(folder,rel:string,side:int,image:^[dynamic]u8) -> bo
     if read_error!=nil {return false}
     picture,error:=textures.image_decode(bytes,context.temp_allocator)
     if error!=.None || picture.width<=0 || picture.height<=0 {return false}
-    projects_cover(picture,side,image)
-    return true
+    return projects_cover(picture,side,image)
 }
 
 @(private="file")
@@ -514,14 +513,14 @@ projects_scene_thumbnail_read :: proc(folder,scene:string,side:int,file:^Thumbna
     if !thumbnail_load(thumbs,header.id,other,THUMBNAIL_CAPTURED,file,image) {return false}
     src:=make([]u8,len(image^),context.temp_allocator)
     copy(src,image[:])
-    projects_cover({pixels=src,width=other,height=other},side,image)
-    return true
+    return projects_cover({pixels=src,width=other,height=other},side,image)
 }
 
-// The middle square of a picture, averaged to side pixels with its alpha premultiplied.
+// The middle square of a picture, averaged to side pixels with its alpha
+// premultiplied; false when image cannot hold them.
 @(private)
-projects_cover :: proc(picture:textures.Image,side:int,image:^[dynamic]u8) {
-    resize(image,side*side*4)
+projects_cover :: proc(picture:textures.Image,side:int,image:^[dynamic]u8) -> bool {
+    if resize(image,side*side*4)!=nil {return false}
     square:=min(picture.width,picture.height)
     left,top:=(picture.width-square)/2,(picture.height-square)/2
     span :: proc(at,side,square:int) -> (first,last:int) {return at*square/side,max((at+1)*square/side,at*square/side+1)}
@@ -542,6 +541,7 @@ projects_cover :: proc(picture:textures.Image,side:int,image:^[dynamic]u8) {
             for channel in 0..<4 {image[(y*side+x)*4+channel]=u8(sum[channel]/count)}
         }
     }
+    return true
 }
 
 // The branch checked out in the repository a folder is in, read from its

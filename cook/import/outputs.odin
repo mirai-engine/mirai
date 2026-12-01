@@ -26,6 +26,8 @@ Outputs :: struct {
     version:u32,
     current:Maybe(bool), // the store has every output of the cache of the package, built from what it is made from now: models cook nothing ahead
     scratch:mem.Dynamic_Arena, // the temp memory of the search
+    ahead:[dynamic]^Model_Ahead, // given by output_model_ahead, not taken yet, in their order
+    failure:Error,               // of a take after its output_model_ahead, in the allocator of the writer
 }
 
 // Starts the outputs of an import of the file at source, whose bytes have
@@ -40,6 +42,7 @@ outputs_begin :: proc(o:^Outputs,source,folder:string,size,hash:u64,version:u32,
     mem.dynamic_arena_init(&o.scratch,allocator,allocator,block_size=1<<20,out_band_size=1<<20)
     context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
     report_init(&o.report,allocator)
+    o.ahead.allocator=allocator
     o.source=source_path(source)
     o.importer=strings.clone(importer,context.temp_allocator)
     if !writer_init(&o.w,source,folder,options,&o.report,allocator) {
@@ -124,6 +127,7 @@ output_info :: proc(o:^Outputs,name:string,index:int,settings:u64=0) -> asset.Im
 // and the report lists it as name.
 output_written :: proc(o:^Outputs,id:base.Asset_Id,name:string,detail:="") -> Error {
     caller:=context.temp_allocator
+    outputs_settle(o,true)
     context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
     for output,at in o.w.outputs {
         if output.id!=id {continue}
@@ -139,7 +143,9 @@ output_written :: proc(o:^Outputs,id:base.Asset_Id,name:string,detail:="") -> Er
 }
 
 output_warn :: proc(o:^Outputs,format:string,args:..any) {
-    append(&o.report.warnings,fmt.aprintf(format,..args,allocator=o.report.allocator))
+    warning:=fmt.aprintf(format,..args,allocator=o.report.allocator)
+    // After what the models given before record.
+    if n:=len(o.ahead);n>0 {append(&o.ahead[n-1].after,warning)} else {append(&o.report.warnings,warning)}
 }
 
 output_catalog_path :: proc(o:^Outputs,path:string) -> Error {
@@ -189,8 +195,13 @@ outputs_current :: proc(o:^Outputs) -> bool {
 // created, records nothing and gives no report.
 outputs_end :: proc(o:^Outputs,failed:bool,allocator:=context.allocator) -> (report:Import_Report,error:Error) {
     caller:=allocator
+    if failed {ahead_drop(o)} else {outputs_settle(o,true)}
     context.temp_allocator=base.dynamic_arena_allocator(&o.scratch)
-    if failed || !writer_finish(&o.w,filepath.stem(o.source),o.importer if o.importer!="" else "whole") {
+    if !failed && o.failure.code!=.None {
+        error={o.failure.code,strings.clone(o.failure.message,caller)}
+        writer_rollback(&o.w)
+        report_destroy(&o.report)
+    } else if failed || !writer_finish(&o.w,filepath.stem(o.source),o.importer if o.importer!="" else "whole") {
         if !failed {error=writer_error(&o.w,caller)}
         writer_rollback(&o.w)
         report_destroy(&o.report)
@@ -199,6 +210,8 @@ outputs_end :: proc(o:^Outputs,failed:bool,allocator:=context.allocator) -> (rep
     }
     writer_close(&o.w)
     delete(o.w.error.message,o.w.allocator)
+    delete(o.failure.message,o.w.allocator)
+    delete(o.ahead)
     mem.dynamic_arena_destroy(&o.scratch)
     o^={}
     return

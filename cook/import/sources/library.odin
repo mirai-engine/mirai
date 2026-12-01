@@ -913,8 +913,11 @@ library_ingest :: proc(l:^Library_State,path:string,manifest:store.Hash,settings
             }
         }
     }
+    // An import looks up its caches for every mesh and texture: it reads the
+    // root once, and sees what it writes.
+    index:=store.read_index(s)
     options:=importer.Import_Options{
-        store=s,cache_source=l.options.source,manifest=manifest,exact=exact,documents=documents,root=l.options.root,
+        store=&index,cache_source=l.options.source,manifest=manifest,exact=exact,documents=documents,root=l.options.root,
         rebuild=l.options.rebuild,fast_textures=l.options.fast_textures,worker=l.options.worker,gpu=l.options.gpu,hashes=&hashes,
     }
     if documents!="" {options.registry,options.world,options.written,options.changed=l.registry,l.plugins.world,written,changed}

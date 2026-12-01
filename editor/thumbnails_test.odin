@@ -1,6 +1,7 @@
 package editor
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:slice"
 import "core:testing"
@@ -154,6 +155,44 @@ a_provider_image_is_drawn_between_frames_after_the_frame_that_asked :: proc(t:^t
     p.cells[p.picture.slot].key=9
     thumbnail_picture_draw(s)
     testing.expect(t,p.picture.key==0 && !p.dirty)
+}
+
+// A preview whose atlas cannot be allocated, or an image not of the side of
+// its cell, leaves the cell empty: the editor goes on without it.
+@(test)
+a_preview_the_atlas_cannot_hold_leaves_its_cell_empty :: proc(t:^testing.T) {
+    p:Thumbnails
+    testing.expect(t,!thumbnail_put(&p,0,make([]u8,4,context.temp_allocator)),"an image not of the side of its cell")
+    testing.expect(t,len(p.pixels)==0 && !p.dirty)
+    assets:host.Assets
+    assets.renderer=(^gpu.Renderer)(uintptr(16))
+    app:host.App
+    app.assets=&assets
+    edits:history.Edits
+    s:=new(Session)
+    defer free(s)
+    s.app,s.thumbnails,s.edits,s.frame=&app,&p,&edits,10
+    KIND :: asset.Fourcc(0x74736574)
+    image :: proc(s:^Session,subject:^Thumbnail_Subject,side:int,out:[]u8) -> bool {
+        for &value in out[:side*side*4] {value=200}
+        return true
+    }
+    p.providers[0]={kinds={0=KIND},count=1,image=image}
+    p.provider_count,p.providers_library=1,s.library_generation+1
+    subject:=Thumbnail_Subject{provider=KIND}
+    // Room for the image of a small cell, not for the atlas.
+    buffer:=make([]u8,THUMBNAIL_SIZE*THUMBNAIL_SIZE*4+1024,context.temp_allocator)
+    arena:mem.Arena
+    mem.arena_init(&arena,buffer)
+    {
+        context.allocator=mem.arena_allocator(&arena)
+        testing.expect_value(t,preview_request(s,7,&subject,32),ui.Quad{})
+        thumbnail_picture_draw(s)
+    }
+    testing.expect(t,len(p.pixels)==0 && !p.dirty,"nothing reaches the renderer")
+    s.frame+=1
+    testing.expect_value(t,preview_request(s,7,&subject,32),ui.Quad{})
+    free_all(context.temp_allocator)
 }
 
 // The key of the preview of an asset of a package: its object and those of its
