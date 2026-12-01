@@ -76,10 +76,11 @@ API_VIEW_POLL :: 20*time.Millisecond
 // What the renderer counted of the image it drew last.
 Api_Capture_Seen :: struct {
     textures_pending:int `mirai:"label=Textures still streaming when the image was taken; above 0 with frames left automatic: its wait ran out"`,
-    instances_drawn:int `mirai:"label=Instances drawn in the image; 0 with instances_culled above 0: the camera sees none of what is there; all three 0: nothing is there for it to see"`,
-    instances_culled:int `mirai:"label=Instances outside the view of its camera or hidden from it"`,
-    instances_occluded:int `mirai:"label=Instances in its view behind something drawn"`,
-    settling:bool `mirai:"label=The GI probes or the exposure still gathered when the image was taken: after a shader reload that changed the probes, a scene shown anew or a camera cut; with frames given, capture again with frames left automatic before comparing it"`,
+    geometry_pending:bool `mirai:"label=Levels of meshes still on their way when the image was taken"`,
+    instances:int `mirai:"label=Of the scene; 0: nothing is there for the camera to see"`,
+    copies_seen:int `mirai:"label=Copies of a slot of a mesh in the view of the camera; 0 with instances above 0: it sees none of what is there"`,
+    copies_drawn:int `mirai:"label=Of them, those not behind something drawn"`,
+    settling:bool `mirai:"label=The exposure still adapted when the image was taken: after a scene shown anew or a camera cut; with frames given, capture again with frames left automatic before comparing it"`,
 }
 
 Api_Capture_Result :: struct {
@@ -312,7 +313,7 @@ api_capture_debug_draw :: proc(s:^Session,w:core.World_Ref,overlays:^Api_Capture
 
 // Window frames when capture leaves frames automatic (0): at least
 // API_CAPTURE_SETTLE for TAA, exposure and probe stats, then while textures
-// stream (up to wait) or GI probes still gather and the exposure still adapts
+// stream (up to wait) or the exposure still adapts
 // (up to host.CAPTURE_LIGHT_MAX).
 @(private)
 api_capture_settle :: proc(s:^Session,dt:f32,wait:time.Duration) {
@@ -322,8 +323,8 @@ api_capture_settle :: proc(s:^Session,dt:f32,wait:time.Duration) {
     light_limit:=max(API_CAPTURE_SETTLE,host.CAPTURE_LIGHT_MAX)
     for frame:=0;frame<count && !s.quit;frame+=1 {
         if api_frames(s,1,dt)==0 {return}
-        pending:=gpu.textures_update(r)+host.app_assets_arriving(s.app)
-        count=host.capture_frames_settle(count,frame,API_CAPTURE_SETTLE,pending,gpu.renderer_gi_settling(r) || gpu.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
+        pending:=gpu.textures_update(r)+host.app_assets_arriving(s.app)+int(gpu.geometry_loading(r))
+        count=host.capture_frames_settle(count,frame,API_CAPTURE_SETTLE,pending,gpu.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
     }
 }
 
@@ -376,7 +377,7 @@ api_pending_text :: proc(pending:host.App_Pending) -> string {
 @(private)
 api_capture_seen :: proc(app:^host.App) -> Api_Capture_Seen {
     stats:=gpu.renderer_stats_of_last_frame(app.renderer)
-    return {int(stats.textures_pending),int(stats.visible_instances),int(stats.culled_instances),int(stats.occluded_instances),gpu.renderer_gi_settling(app.renderer) || gpu.renderer_exposure_settling(app.renderer)}
+    return {int(stats.textures_pending),stats.geometry_loading,int(stats.instances),int(stats.copies),int(stats.copies_drawn),gpu.renderer_exposure_settling(app.renderer)}
 }
 
 // What capture answers for one image; shown: MCP also gives the image. path

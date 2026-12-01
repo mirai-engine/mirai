@@ -1505,7 +1505,8 @@ stats_build :: proc(s:^Session,w:core.World_Ref) {
             row(ctx,"Render",fmt.tprintf("%.2f ms",app.stats.render_ms))
             row(ctx,"GPU",fmt.tprintf("%.2f ms",stats.gpu_ms))
             row(ctx,"Render resolution",fmt.tprintf("%d x %d",stats.render_width,stats.render_height))
-            row(ctx,"Instances",fmt.tprintf("%d of %d",stats.visible_instances,stats.instances))
+            row(ctx,"Instances",fmt.tprintf("%d",stats.instances))
+            row(ctx,"Triangles",fmt.tprintf("%d",stats.triangles_drawn))
             row(ctx,"Device",stats.device_name)
         } else {
             row(ctx,"Renderer","None")

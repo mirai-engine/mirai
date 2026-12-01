@@ -40,17 +40,13 @@ Core_View_Mode :: struct {
 VIEW_MODES :: [?]Core_View_Mode{
 	{"lit", "Lit", "Shading", "", .Sun, .Render, .None},
 	{"unlit", "Unlit", "Shading", "", .Sphere, .Render, .Unlit},
-	{"lighting", "Lighting only", "Shading", "", .Light, .Render, .Lighting},
 	{"base_color", "Base color", "Shading", "Material", .Palette, .Render, .Albedo},
 	{"normal", "World normal", "Shading", "Material", .Axis, .Render, .Normal},
 	{"roughness", "Roughness", "Shading", "Material", .Gauge, .Render, .Roughness},
 	{"metallic", "Metallic", "Shading", "Material", .Material, .Render, .Metallic},
 	{"emission", "Emission", "Shading", "Material", .Lightning, .Render, .Emission},
-	{"direct", "Direct light", "Lighting", "Direct", .Spot, .Render, .Direct},
-	{"shadows", "Shadows", "Lighting", "", .Eye_Off, .Render, .Shadows},
-	{"lights", "Lights per pixel", "Lighting", "", .Target, .Render, .Lights},
-	{"indirect", "Indirect light", "Lighting", "Indirect", .Refresh, .Render, .Indirect},
-	{"probes", "Probe volume", "Lighting", "Indirect", .Grid, .Render, .Probes},
+	{"occlusion", "Occlusion", "Shading", "Material", .Eye_Off, .Render, .Occlusion},
+	{"levels", "Levels of detail", "Advanced", "", .Grid, .Render, .Levels},
 	{"depth", "Depth", "Advanced", "", .Focus, .Render, .Depth},
 	{"motion", "Motion", "Advanced", "", .Move, .Render, .Motion},
 }
@@ -178,7 +174,7 @@ view_mode_core_entry :: proc(r: ^gpu.Renderer, mode: Core_View_Mode) -> (entry: 
 	entry = {name = mode.name, label = mode.label, group = mode.group, submenu = mode.submenu, icon = mode.icon, kind = mode.kind, render = mode.render, available = true}
 	switch mode.kind {
 	case .Render:
-		if r == nil {entry.available, entry.reason = false, "The editor has no renderer: it runs without a GPU"} else {entry.available, entry.reason = gpu.renderer_debug_view_status(r, mode.render)}
+		if r == nil {entry.available, entry.reason = false, "The editor has no renderer: it runs without a GPU"}
 	case .Plugin:
 	}
 	return

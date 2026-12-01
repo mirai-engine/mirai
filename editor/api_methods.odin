@@ -74,7 +74,7 @@ Api_Cpu :: struct {
     editor_tools_ms:f32 `mirai:"label=editor_tools: camera; gizmo and selection"`,
     editor_ui_ms:f32 `mirai:"label=editor_panels: bar and panels"`,
     editor_end_ms:f32 `mirai:"label=editor_end: layout and draw lists of the UI"`,
-    render_prepare_ms:f32 `mirai:"label=Geometry commit; capacities and targets"`,
+    render_prepare_ms:f32 `mirai:"label=Poses; batches and targets"`,
     render_begin_ms:f32 `mirai:"label=The wait for a frame slot of the GPU"`,
     render_record_ms:f32 `mirai:"label=Uploads and the commands of every pass"`,
     render_end_ms:f32 `mirai:"label=Submit and present"`,
@@ -94,30 +94,15 @@ Api_Status :: struct {
     ev100:f32 `mirai:"label=The exposure of the viewport before its compensation: what the meter took or the manual value"`,
     cpu:Api_Cpu `mirai:"label=Time of the main thread in the parts of the last frame in ms"`,
     render_width,render_height:int,
-    instances,visible_instances,lights:int,
-    light_sets:int `mirai:"label=Sets of lights the renderer took: lights that came, went or changed kind; each builds the light tree again"`,
-    tlas_instances:int `mirai:"label=Entries of the structure rays walk"`,
-    visible_triangles:int `mirai:"label=Of the instances that passed culling two frames ago"`,
-    raster_vertices:int `mirai:"label=Vertices the raster of the visibility target drew of them, 16 bytes each"`,
-    raster_triangles:int `mirai:"label=Triangles it drew of them, those that may show, 16 bytes each"`,
-    raster_deferred:int `mirai:"label=Clusters a round of it left to the next, their lists full; 0 once the lists hold a frame"`,
-    visible_kinds:Api_Kinds `mirai:"label=What passed culling two frames ago, by kind of instance"`,
-    visible_late:Api_Visible `mirai:"label=Of all of them, what phase 1 of the occlusion drew: the pyramid of the frame showed it after the one of the frame before hid it"`,
-    cull_dropped:[len(gpu.Cull_List)]int `mirai:"label=Chunks, visible clusters, occlusion candidates, chunks and clusters of the shadow maps, and vertices and triangles of the visibility raster past the capacities of the lists of the cull, which grow for the frames after"`,
-    culled_instances:int `mirai:"label=Of those tested, out of the view: frustum, layers, distance or fade"`,
-    occluded_instances:int `mirai:"label=Of those tested, hidden by the depth of the frame"`,
-    tested_kinds:Api_Kinds `mirai:"label=What culling tested two frames ago, by kind: instances, and the clusters the levels of those visible gave with their triangles; the rest of visible_kinds was culled"`,
-    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those the raster drew: they cover a pixel center and face the eye"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn two frames ago, by kind, those whose box spans less than a pixel each way: detail past what the view shows"`,
+    instances,lights:int,
+    copies:int `mirai:"label=Copies of a slot of a mesh the cull of the first view of the window found in sight two frames ago"`,
+    copies_drawn:int `mirai:"label=Of them, those its raster drew; the rest is behind what the depth pyramid holds"`,
+    draws:int `mirai:"label=Draws of its raster: a run of triangles of a level and all of its copies"`,
+    triangles_drawn:int `mirai:"label=Triangles of those draws"`,
     commands:rhi.Pass_Commands `mirai:"label=Of the frame two frames ago: draws whose arguments the CPU gave, indirect draws and the records the GPU wrote for them, dispatches of both kinds and binds that changed the pipeline"`,
     pipelines_compiled:int `mirai:"label=Pipelines compiled since the frame before that the pipeline store did not hold; 0 in a stable frame"`,
     allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in the last frame, on every thread, the temporary one aside; a stable frame gives nothing"`,
     transient:Api_Transient `mirai:"label=The memory of the last frame that lives until the GPU finished it: uploads and the data of its passes"`,
-    probes_traced:int `mirai:"label=Two frames ago"`,
-    probe_rays_traced:int `mirai:"label=Rays those probes traced: of the ones that keep nothing of their rays or that a change crossed"`,
-    probe_hits_lit:int `mirai:"label=Hits they took the direct light of"`,
-    light_lists:Api_Light_Lists `mirai:"label=The lists of the lights without shadows of the tiles of the last view two frames ago"`,
-    shadow_maps:Api_Shadow_Maps `mirai:"label=What the shadow maps of the views of a frame drew, two frames ago"`,
     gpu_timings:[API_TIMINGS]Api_Pass_Timing `mirai:"trim,label=By pass in the order of the frame"`,
     counters:[API_COUNTERS]Api_Counter `mirai:"trim,label=What the passes of extensions counted two frames ago by name"`,
     functions:[API_FUNCTIONS]Api_Timing `mirai:"trim,label=The costliest functions of the loops per frame since the last status; settle included"`,
@@ -153,51 +138,6 @@ Api_Transient :: struct {
 
 Api_Assets :: struct {meshes,textures,materials,scenes,unloads:int}
 
-Api_Visible :: struct {instances,clusters,triangles:int}
-// By render.Draw_Kind: meshes at rest, meshes a pose moves, terrain, foliage
-// meshes, their far crowns (impostor cards draw in the passes of foliage), and grass.
-Api_Kinds :: struct {static,skinned,terrain,foliage,impostors,grass:Api_Visible}
-Api_Kind_Counts :: struct {static,skinned,terrain,foliage,impostors,grass:int}
-#assert(len(gpu.Draw_Kind)==6)
-
-api_kinds :: proc(from:[gpu.Draw_Kind]gpu.Visible_Kind) -> Api_Kinds {
-    of :: proc(v:gpu.Visible_Kind) -> Api_Visible {return {int(v.instances),int(v.clusters),int(v.triangles)}}
-    return {of(from[.Static]),of(from[.Skinned]),of(from[.Terrain]),of(from[.Foliage]),of(from[.Impostor]),of(from[.Grass])}
-}
-
-api_kind_counts :: proc(from:[gpu.Draw_Kind]u32) -> Api_Kind_Counts {
-    return {int(from[.Static]),int(from[.Skinned]),int(from[.Terrain]),int(from[.Foliage]),int(from[.Impostor]),int(from[.Grass])}
-}
-
-Api_Light_Lists :: struct {
-    cells:int `mirai:"label=Tiles with a surface in them"`,
-    entries:int `mirai:"label=Lights and groups in all of them"`,
-    longest:int `mirai:"label=Of the longest list"`,
-    walked:int `mirai:"label=Tiles with more to list than a list holds, whose pixels walk the tree of the lights each by itself"`,
-}
-
-Api_Shadow_Maps :: struct {
-    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
-    instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
-    clusters:int `mirai:"label=The clusters the maps drew, once for each map"`,
-    clusters_masked:int `mirai:"label=Of them, of masked materials"`,
-    triangles:int `mirai:"label=The triangles of those clusters"`,
-    clusters_left:int `mirai:"label=Clusters left out for lack of room in a list, which grows for the frames after"`,
-    raster_vertices:int `mirai:"label=Vertices the raster placed for them"`,
-    raster_triangles:int `mirai:"label=Triangles it kept: those that cover a texel of their map"`,
-    rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, by kind, those whose box spans less than a texel each way"`,
-    levels:[gpu.SHADOW_SUN_LEVELS]Api_Shadow_Map `mirai:"label=Of each level of the sun, the finest first, of the last view that drew maps"`,
-    lights:[gpu.SHADOW_LIGHTS]Api_Shadow_Map `mirai:"label=Of the tiles of each light that holds some, by its block, of the last view that drew maps"`,
-}
-
-Api_Shadow_Map :: struct {
-    instances:Api_Kind_Counts `mirai:"label=Instances that handed clusters over, by kind"`,
-    clusters:int `mirai:"label=Clusters drawn"`,
-    rastered_triangles:Api_Kind_Counts `mirai:"label=The triangles drawn, by kind"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of its clusters, by kind, those narrower than a texel"`,
-}
-
 Api_Textures :: struct {
     bytes:u64 `mirai:"label=GPU memory of the textures of the renderer"`,
     view_bytes:u64 `mirai:"label=GPU memory of the targets of the views drawn into textures, which the pool of the textures gives up"`,
@@ -207,17 +147,10 @@ Api_Textures :: struct {
 }
 
 Api_Geometry :: struct {
-    bytes:u64 `mirai:"label=GPU memory of the pools of the geometry of the renderer"`,
-    free_bytes:u64 `mirai:"label=Of those pools: the free ranges between their meshes, that a mesh of their size or less takes"`,
-    free_largest:u64 `mirai:"label=The bytes of the largest of those ranges"`,
-    ray_bytes:u64 `mirai:"label=GPU memory of the structures rays are traced through"`,
-    page_slots:int `mirai:"label=Slots of the vertex pool for the pages of streamed meshes out of their root; 0: none"`,
-    page_bytes:u64 `mirai:"label=GPU memory of those slots: geometry_memory of Graphics_Settings"`,
-    pages_resident:int `mirai:"label=Slots that hold a page"`,
-    pages_requested:int `mirai:"label=Pages the views and the ray cuts asked for in the last frame, once each"`,
-    pages_loaded:int `mirai:"label=Pages loaded in the last frame"`,
-    pages_evicted:int `mirai:"label=Pages that left their slot to others in the last frame"`,
-    pages_dropped:int `mirai:"label=Requests of the last frame past the capacity of their list, or whose page found no slot"`,
+    bytes:u64 `mirai:"label=GPU memory of the buffers of the geometry"`,
+    held:u64 `mirai:"label=Of it, the levels of the meshes that are there and the vertices of the poses"`,
+    memory:u64 `mirai:"label=What the levels may take: geometry_memory of Graphics_Settings, or a share of the device"`,
+    loading:bool `mirai:"label=Levels the views asked for are still on their way"`,
 }
 
 Api_Step_Params :: struct {
@@ -599,44 +532,15 @@ api_status :: proc(s:^Session,call:^api.Call) {
     if renderer:=app.renderer;renderer!=nil {
         stats:=gpu.renderer_stats(renderer)
         r.render_width,r.render_height=int(stats.render_width),int(stats.render_height)
-        r.instances,r.visible_instances,r.lights=int(stats.instances),int(stats.visible_instances),int(stats.lights)
-        r.light_sets=int(stats.light_sets)
-        r.tlas_instances=int(stats.tlas_instances)
+        r.instances,r.lights=int(stats.instances),int(stats.lights)
+        r.copies,r.copies_drawn,r.draws,r.triangles_drawn=int(stats.copies),int(stats.copies_drawn),int(stats.draws),int(stats.triangles_drawn)
         for counter,i in stats.counters[:min(len(stats.counters),API_COUNTERS)] {r.counters[i]={counter.name,counter.values}}
-        r.visible_triangles=int(stats.visible_triangles)
-        r.raster_vertices,r.raster_triangles,r.raster_deferred=int(stats.raster_vertices),int(stats.raster_triangles),int(stats.raster_deferred)
-        // One store per value until odin-lang/Odin#7937
-        r.visible_kinds=api_kinds(stats.visible_kinds)
-        r.tested_kinds=api_kinds(stats.tested_kinds)
-        r.rastered_triangles=api_kind_counts(stats.rastered_triangles)
         r.commands,r.pipelines_compiled=stats.commands,int(stats.pipelines_compiled)
-        r.culled_instances,r.occluded_instances=int(stats.culled_instances),int(stats.occluded_instances)
         r.transient={stats.transient_bytes,stats.transient_ring_bytes}
-        late:=stats.visible_late
-        r.visible_late={int(late.instances),int(late.clusters),int(late.triangles)}
-        for dropped,k in stats.cull_dropped {r.cull_dropped[k]=int(dropped)}
         r.gpu_ms,r.ev100=stats.gpu_ms,stats.ev100
-        r.probes_traced=int(stats.probes_traced)
-        r.probe_rays_traced,r.probe_hits_lit=int(stats.probe_rays_traced),int(stats.probe_hits_lit)
-        r.light_lists={int(stats.light_lists.cells),int(stats.light_lists.entries),int(stats.light_lists.longest),int(stats.light_lists.walked)}
-        sh:=stats.shadow
-        r.shadow_maps={
-            maps=int(sh.maps),instances=int(sh.instances),clusters=int(sh.clusters),clusters_masked=int(sh.clusters_masked),triangles=int(sh.triangles),
-            clusters_left=int(sh.clusters_left),raster_vertices=int(sh.raster_vertices),raster_triangles=int(sh.raster_triangles),
-            rastered_triangles=api_kind_counts(sh.rastered),small_triangles=api_kind_counts(sh.small),
-        }
-        r.small_triangles=api_kind_counts(stats.small_triangles)
-        for row,k in stats.shadow_rows {
-            of:=Api_Shadow_Map{api_kind_counts(row.instances),int(row.clusters),api_kind_counts(row.rastered),api_kind_counts(row.small)}
-            if k<gpu.SHADOW_SUN_LEVELS {r.shadow_maps.levels[k]=of} else {r.shadow_maps.lights[k-gpu.SHADOW_SUN_LEVELS]=of}
-        }
         r.textures.bytes,r.textures.view_bytes=stats.texture_bytes,stats.view_target_bytes
         r.textures.pending,r.textures.reduced=int(stats.textures_pending),int(stats.textures_reduced)
-        r.geometry={
-            bytes=stats.geometry_bytes,free_bytes=stats.geometry_free,free_largest=stats.geometry_free_largest,ray_bytes=stats.ray_bytes,page_slots=int(stats.page_slots),page_bytes=stats.page_region_bytes,
-            pages_resident=int(stats.pages_resident),pages_requested=int(stats.pages_requested),pages_loaded=int(stats.pages_loaded),
-            pages_evicted=int(stats.pages_evicted),pages_dropped=int(stats.page_requests_dropped),
-        }
+        r.geometry={bytes=stats.geometry_bytes,held=stats.geometry_held,memory=gpu.geometry_memory(renderer),loading=stats.geometry_loading}
         r.cpu.render_prepare_ms,r.cpu.render_begin_ms=stats.cpu_prepare_ms,stats.cpu_begin_ms
         r.cpu.render_record_ms,r.cpu.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
         for timing,i in stats.timings[:min(len(stats.timings),API_TIMINGS)] {
@@ -1629,7 +1533,7 @@ api_build_shaders :: proc(s:^Session,call:^api.Call,seconds:int) {
     base.text_set(result.generation[:],s.app.shaders.folder)
     base.text_set(result.engine[:],s.engine_root)
     r:=s.app.renderer
-    result.settling=gpu.renderer_gi_settling(r) || gpu.renderer_exposure_settling(r)
+    result.settling=gpu.renderer_exposure_settling(r)
 }
 
 Api_Build_Check_Params :: struct {

@@ -169,14 +169,14 @@ gpu_probe :: proc(root:string) -> int {
     turn,_,turned:=gpu_turn(root,"","doctor --probe-gpu")
     if !turned {return 1}
     defer workspace.lock_release(&turn)
-    device,error:=rhi.device_create({app_name="mirai doctor",allow_hardware_ray_tracing=true,upload_bytes_per_frame=1<<20})
+    device,error:=rhi.device_create({app_name="mirai doctor",upload_bytes_per_frame=1<<20})
     if device==nil {
         fmt.printfln("error=%s",error)
         return 1
     }
     info:=rhi.device_info(device)
     if refused:=workspace.gpu_card_write(root,{i64(info.memory),info.type==.Discrete,info.name});refused!="" {fmt.eprintfln("mirai doctor: %s",refused)}
-    fmt.printfln("device=%s (%v, %v, ray queries %v)",info.name,info.backend,info.type,info.features.ray_query)
+    fmt.printfln("device=%s (%v, %v)",info.name,info.backend,info.type)
     rhi.device_destroy(device)
     return 0
 }

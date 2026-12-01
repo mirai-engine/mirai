@@ -418,7 +418,7 @@ view_write :: proc(s:^Session,w:core.World_Ref) {
     view.size=host.app_scene_size(s.app)
     view.camera=core.NONE
     view.projection,view.height,view.shift,view.custom=.Perspective,0,{},{}
-    view.clip_plane,view.layers,view.carried,view.focus={},0,{},0
+    view.clip_plane,view.layers,view.carried={},0,{}
     view.cut=s.view_cut
     view.exposure=viewport_exposure(v)
     s.view_cut=false

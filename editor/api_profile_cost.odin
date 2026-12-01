@@ -14,28 +14,20 @@ import "mirai:std/base"
 // profile.cost: what one frame of the viewport costs by mesh and by material
 // (render.Cost), the costliest first, each named by its asset.
 
-PROFILE_COST_FRAMES :: 16 // a frame counts and the count comes back within them, or the call fails
-
 Api_Profile_Cost_Params :: struct {
     top:int `mirai:"optional,min=1,max=64,clamp,label=Meshes and materials in the answer, of each"`,
     dt:f32 `mirai:"optional,min=0.0001,max=0.25,unit=s,label=Of each frame a manual editor runs"`,
 }
 Api_Profile_Cost_Row :: struct {
     asset:string `mirai:"label=Its path, or its id when no file has it; a shape or the default material by name, else the handle of the mesh or the row of the material"`,
-    instances:int `mirai:"label=That passed the cull of the view; of a mesh alone"`,
-    clusters:int `mirai:"label=The view listed for its raster"`,
-    triangles:int `mirai:"label=Of those clusters"`,
-    raster_triangles:int `mirai:"label=Of them the raster drew: those that may cover a pixel"`,
-    pixels:int `mirai:"label=Opaque pixels its material shades"`,
-    translucent_fragments:int `mirai:"label=Fragments behind the glass layers, once per pair"`,
-    shadow_clusters:int `mirai:"label=The maps of the shadows drew, once for each map"`,
-    shadow_triangles:int `mirai:"label=The raster of the maps drew of them"`,
+    copies:int `mirai:"label=Of a slot of it, drawn"`,
+    triangles:int `mirai:"label=Of those copies"`,
+    pixels:int `mirai:"label=Opaque pixels it ends up owning"`,
 }
 Api_Profile_Cost :: struct {
-    frame:u64 `mirai:"label=Of the renderer, that drew what it counts"`,
     total:Api_Profile_Cost_Row `mirai:"label=Of every mesh"`,
-    meshes:[]Api_Profile_Cost_Row `mirai:"label=The costliest first, by the triangles the view and the maps drew; none that cost nothing"`,
-    materials:[]Api_Profile_Cost_Row `mirai:"label=In order of fragment then triangle cost"`,
+    meshes:[]Api_Profile_Cost_Row `mirai:"label=The costliest first, by the triangles drawn; none that cost nothing"`,
+    materials:[]Api_Profile_Cost_Row `mirai:"label=The costliest first, by their pixels"`,
     notes:[]string `mirai:"label=How to read it"`,
 }
 
@@ -45,15 +37,10 @@ api_profile_cost :: proc(s:^Session,call:^api.Call) {
     r:=s.app.renderer
     if r==nil {api.call_fail(call,api.SERVER_ERROR,"This editor has no renderer: it runs without a GPU");return}
     if ok,_:=api_view_wait(s,call,p.dt,time.tick_now());!ok {return}
-    if problem:=gpu.renderer_cost_ask(r);problem!="" {api.call_fail(call,api.SERVER_ERROR,problem);return}
-    for _ in 0..<PROFILE_COST_FRAMES {
-        if api_frames(s,1,p.dt)==0 {break}
-        if cost,ready:=gpu.renderer_cost(r);ready {
-            api.call_result(call,Api_Profile_Cost)^=profile_cost_answer(s.app.assets,shown_world(s),cost,p.top,call.allocator)
-            return
-        }
-    }
-    api.call_failf(call,api.SERVER_ERROR,"The viewport drew no frame of the scene in %d frames: a panel covers it or Play shows it from its own process; uncover it and call profile.cost again",PROFILE_COST_FRAMES)
+    if api_frames(s,1,p.dt)==0 {api.call_fail(call,api.SERVER_ERROR,"The viewport drew no frame of the scene");return}
+    cost,problem:=gpu.renderer_cost(r,context.temp_allocator)
+    if problem!="" {api.call_failf(call,api.SERVER_ERROR,"%s: a panel covers the viewport or Play shows it from its own process; uncover it and call profile.cost again",problem);return}
+    api.call_result(call,Api_Profile_Cost)^=profile_cost_answer(s.app.assets,shown_world(s),cost,p.top,call.allocator)
 }
 
 // The answer of a count: its rows named by the assets of a (nil: by handle),
@@ -63,12 +50,7 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
     context.allocator=allocator
     Named :: struct {row:gpu.Cost_Row,name:string}
     row_of :: proc(row:gpu.Cost_Row,name:string) -> Api_Profile_Cost_Row {
-        return {
-            asset=strings.clone(name),instances=int(row.instances),clusters=int(row.clusters),
-            triangles=int(row.triangles),raster_triangles=int(row.raster_triangles),
-            pixels=int(row.pixels),translucent_fragments=int(row.translucent_fragments),
-            shadow_clusters=int(row.shadow_clusters),shadow_triangles=int(row.shadow_triangles),
-        }
+        return {asset=strings.clone(name),copies=int(row.copies),triangles=int(row.triangles),pixels=int(row.pixels)}
     }
     mesh_names,material_names:=profile_cost_names(a,w,len(cost.meshes),len(cost.materials))
     meshes:=make([dynamic]Named,context.temp_allocator)
@@ -76,34 +58,24 @@ profile_cost_answer :: proc(a:^host.Assets,w:core.World_Ref,cost:gpu.Cost,top:in
     for row,handle in cost.meshes {
         if row=={} {continue}
         append(&meshes,Named{row,mesh_names[handle] if mesh_names[handle]!="" else fmt.tprintf("mesh %d",handle)})
-        total.instances+=row.instances;total.clusters+=row.clusters;total.triangles+=row.triangles
-        total.raster_triangles+=row.raster_triangles;total.pixels+=row.pixels
-        total.translucent_fragments+=row.translucent_fragments
-        total.shadow_clusters+=row.shadow_clusters;total.shadow_triangles+=row.shadow_triangles
+        total.copies+=row.copies;total.triangles+=row.triangles;total.pixels+=row.pixels
     }
     materials:=make([dynamic]Named,context.temp_allocator)
     for row,index in cost.materials {
         if row=={} {continue}
         append(&materials,Named{row,material_names[index] if material_names[index]!="" else fmt.tprintf("material row %d",index)})
     }
-    slice.sort_by(meshes[:],proc(x,y:Named) -> bool {
-        a:=u64(x.row.triangles)+u64(x.row.shadow_triangles)
-        b:=u64(y.row.triangles)+u64(y.row.shadow_triangles)
-        return a>b || a==b && x.row.translucent_fragments>y.row.translucent_fragments
-    })
+    slice.sort_by(meshes[:],proc(x,y:Named) -> bool {return x.row.triangles>y.row.triangles})
     slice.sort_by(materials[:],proc(x,y:Named) -> bool {
-        a:=u64(x.row.pixels)+u64(x.row.translucent_fragments)
-        b:=u64(y.row.pixels)+u64(y.row.translucent_fragments)
-        if a!=b {return a>b}
-        return u64(x.row.triangles)+u64(x.row.shadow_triangles)>u64(y.row.triangles)+u64(y.row.shadow_triangles)
+        return x.row.pixels>y.row.pixels || x.row.pixels==y.row.pixels && x.row.triangles>y.row.triangles
     })
-    out.frame,out.total=cost.frame,row_of(total,"")
+    out.total=row_of(total,"")
     out.meshes=make([]Api_Profile_Cost_Row,min(top,len(meshes)))
     for &row,i in out.meshes {row=row_of(meshes[i].row,meshes[i].name)}
     out.materials=make([]Api_Profile_Cost_Row,min(top,len(materials)))
     for &row,i in out.materials {row=row_of(materials[i].row,materials[i].name)}
     notes:=make([dynamic]string)
-    append(&notes,"One frame of the viewport, as it was drawn: the levels of the sun are drawn every frame and the tiles of the lights only when their casters change, so shadow_* count the levels and the tiles that frame drew again")
+    append(&notes,"The last frame of the viewport, as it was drawn. A copy is one slot of one chain of an instance: a mesh of several slots counts several")
     out.notes=notes[:]
     return
 }

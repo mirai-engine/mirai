@@ -663,15 +663,20 @@ triangles_append :: proc(a:^host.Assets,mesh:erender.Mesh_Renderer,tint:erender.
         defer asset.asset_close(&file)
         view,error:=asset.mesh_view(&file,&a.types)
         if error!=.None || !asset.mesh_check_indices(view) {return .Nothing}
-        // The finest level that fits.
-        shown:=-1
-        for level,at in view.levels {
-            if int(level.triangle_count)*3<=room {shown=at;break}
+        // The finest level of all its chains that fits.
+        shown,fits:=u32(0),false
+        for ;!fits && shown<asset.MESH_MAX_LEVELS-1;shown+=1 {
+            count:=0
+            for c in view.chains {count+=int(view.levels[c.first_level+min(shown,c.level_count-2)].index_count)}
+            fits=count<=room
+            if fits {break}
         }
-        if shown<0 {return .No_Room}
+        if !fits {return .No_Room}
         points:=make([dynamic]asset.Vertex,context.temp_allocator)
         indices:=make([dynamic]u32,context.temp_allocator)
-        if !asset.mesh_level_decode(view.geometry,shown,&points,&indices) {return .Nothing}
+        for c,chain in view.chains {
+            if !asset.mesh_level_decode(view.geometry,chain,int(min(shown,c.level_count-2)),&points,&indices) {return .Nothing}
+        }
         came.count=u32(min(len(view.slots),asset.MESH_MAX_SLOTS))
         for slot,at in view.slots[:came.count] {came.materials[at]=slot.material}
         first_material,slots:=slot_materials(a,mesh,given,override,came,materials)

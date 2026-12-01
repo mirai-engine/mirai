@@ -154,21 +154,10 @@ Api_Profile_Pass :: struct {
     commands:rhi.Pass_Commands `mirai:"label=Draws, indirect draws and their records, dispatches and pipeline binds it recorded"`,
 }
 Api_Profile_Drawn :: struct {
-    tested:Api_Kinds `mirai:"label=What the cull of its last view tested by kind: instances, and the clusters the levels of those visible gave with their triangles"`,
-    visible:Api_Kinds `mirai:"label=What it drew of them; the rest was culled"`,
-    culled_instances:int `mirai:"label=Out of the view: frustum, layers, distance or fade"`,
-    occluded_instances:int `mirai:"label=Hidden by the depth of the frame"`,
-    rastered_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those its raster drew: they cover a pixel center and face the eye"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of the triangles of the clusters drawn, those whose box spans less than a pixel each way"`,
-    shadow:Api_Profile_Shadow_Drawn `mirai:"label=What the maps of the shadows of its views drew"`,
-}
-Api_Profile_Shadow_Drawn :: struct {
-    maps:int `mirai:"label=Maps drawn: every level of the sun, and the tiles of the lights whose casters changed"`,
-    instances:int `mirai:"label=Instances that handed clusters over, once for each map"`,
-    clusters:int `mirai:"label=The clusters the maps drew, once for each map, those of masked materials too"`,
-    triangles:int `mirai:"label=Their triangles"`,
-    rastered_triangles:Api_Kind_Counts `mirai:"label=Of those triangles, by kind, those that cover a texel center"`,
-    small_triangles:Api_Kind_Counts `mirai:"label=Of them, those whose box spans less than a texel each way, by kind"`,
+    copies:int `mirai:"label=Copies of a slot of a mesh the cull of its first view of the window found in sight"`,
+    copies_drawn:int `mirai:"label=Of them, those its raster drew"`,
+    draws:int `mirai:"label=Draws of its raster"`,
+    triangles:int `mirai:"label=Triangles of those draws"`,
 }
 Api_Profile_Pass_Stat :: struct {
     name:string,
@@ -310,7 +299,7 @@ profile_api_register :: proc(s:^Session,st:^Api_State) {
     load_default:=Api_Profile_Load_Params{top=PROFILE_LOAD_TOP}
     api_register(s,st,{name="profile.load",summary="Where the seconds of the last load of the document, of Play and of a section went: phase by phase, by kind of asset with the slowest, the loop functions meanwhile and what it waited for until a frame drew with all of it resident; Loading until then.",params=type_info_of(Api_Profile_Load_Params),result=type_info_of(Api_Profile_Loads),defaults=&load_default,flags={.Read_Only},run=api_profile_load})
     cost_default:=Api_Profile_Cost_Params{top=10,dt=HEADLESS_DT}
-    api_register(s,st,{name="profile.cost",summary="What one frame of the viewport costs by mesh and by material: the instances, clusters, triangles and pixels the view drew of each and what the maps of the shadows drew, the costliest first.",params=type_info_of(Api_Profile_Cost_Params),result=type_info_of(Api_Profile_Cost),defaults=&cost_default,flags={.Draws,.As_User},run=api_profile_cost})
+    api_register(s,st,{name="profile.cost",summary="What one frame of the viewport costs by mesh and by material: the copies, triangles and pixels the view drew of each, the costliest first.",params=type_info_of(Api_Profile_Cost_Params),result=type_info_of(Api_Profile_Cost),defaults=&cost_default,flags={.Draws,.As_User},run=api_profile_cost})
     gpu_memory_default:=Api_Profile_Gpu_Memory_Params{top=24}
     api_register(s,st,{name="profile.gpu_memory",summary="Where the memory of the GPU goes: every buffer, texture and acceleration structure the device holds, grouped by the name it was made with and the largest first, against what the driver says the editor holds.",params=type_info_of(Api_Profile_Gpu_Memory_Params),result=type_info_of(Api_Profile_Gpu_Memory),defaults=&gpu_memory_default,flags={.Read_Only},run=api_profile_gpu_memory})
     api_register(s,st,{name="profile.export",summary="Writes a capture as a Chrome trace (JSON) for Perfetto, chrome://tracing or Spall.",params=type_info_of(Api_Profile_Export_Params),result=type_info_of(Api_Profile_Export),run=api_profile_export})
@@ -705,9 +694,7 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     }
     out.allocations={f.allocations,f.allocated_bytes}
     if n:=f.counts;f.counted {
-        sh:=n.shadow
-        out.drawn={api_kinds(n.tested),api_kinds(n.visible),int(n.culled_instances),int(n.occluded_instances),api_kind_counts(n.rastered_triangles),api_kind_counts(n.small_triangles),
-            {int(sh.maps),int(sh.instances),int(sh.clusters+sh.clusters_masked),int(sh.triangles),api_kind_counts(sh.rastered),api_kind_counts(sh.small)}}
+        out.drawn={int(n.copies),int(n.copies_drawn),int(n.draws),int(n.triangles)}
     }
     return
 }
