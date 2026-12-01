@@ -268,6 +268,7 @@ shared_constants :: proc(allocator:=context.temp_allocator) -> string {
     u(&b,"MAP_TARGETS",abi.MAP_TARGETS)
     u(&b,"MAP_TARGET_AROUND",abi.MAP_TARGET_AROUND)
     u(&b,"AROUND_SIDE",abi.AROUND_SIDE)
+    u(&b,"SHADE_TILES_HEAD",abi.SHADE_TILES_HEAD)
     u(&b,"QUALITY_SOFT",abi.QUALITY_SOFT)
     u(&b,"QUALITY_CONTACT",abi.QUALITY_CONTACT)
     u(&b,"QUALITY_BOUNCE",abi.QUALITY_BOUNCE)

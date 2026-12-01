@@ -22,6 +22,8 @@ Gpu_Light_Frame :: struct {
 	around_eyes: [3]Vec4,
 	around:      [4]u32,
 	tint_right, tint_above, tint_reach: Vec4,
+	local:       [4]u32, // x rows of the local lights, y and z tiles of the view, w texels a side of their atlas
+	local_off:   Vec4,
 	quality:     [4]u32, // x abi.QUALITY_*, y steps of a reflected ray, z slices of the ambient occlusion, w levels of the sun
 }
 
@@ -206,9 +208,10 @@ pass_shade :: proc(p: ^Pass) -> bool {
 	if !light_record(p) {return false}
 	tiles := [2]u32{groups(t.width, 8), groups(t.height, 8)}
 	room := tiles.x * tiles.y
-	ok, _ := ensure_buffer(r, &l.tiles, (16 + 4 * u64(room)) * size_of(u32), {.Storage, .Indirect, .Transfer_Dst}, "shade tiles")
+	ok, _ := ensure_buffer(r, &l.tiles, (abi.SHADE_TILES_HEAD + 5 * u64(room)) * size_of(u32), {.Storage, .Indirect, .Transfer_Dst}, "shade tiles")
 	if !ok {set_error(r, "shade tiles: %s", rhi.device_error(r.device)); return false}
-	head := [16]u32{2 = 1, 6 = 1, 10 = 1, 14 = 1}
+	head: [abi.SHADE_TILES_HEAD]u32
+	for list in 0 ..< len(head) / 4 {head[4 * list + 2] = 1}
 	if !upload_transient(r, cmd, head[:], l.tiles) {return false}
 	scatters, parts := subsurface_begin(p), view_inspected(p.inspection)
 	rhi.cmd_timestamp(cmd, "shade")
@@ -218,9 +221,10 @@ pass_shade :: proc(p: ^Pass) -> bool {
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, l.tiles)
+	light_bind(p)
 	rhi.cmd_dispatch(cmd, tiles.x, tiles.y)
-	for pipeline, list in ([4]Pipeline_Id{.Shade_Parts if parts else .Shade_Plain, .Shade, .Shade_Sky, .Shade_Scatters if scatters else .Shade}) {
-		if parts && list & 1 != 0 {continue} // of the parts, every tile
+	for pipeline, list in ([5]Pipeline_Id{.Shade_Parts if parts else .Shade_Plain, .Shade, .Shade_Sky, .Shade_Scatters if scatters else .Shade, .Shade_Plain_Lights}) {
+		if parts && list != 0 && list != 2 {continue} // of the parts, every tile
 		params.list = u32(list)
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
 		set_params(cmd, &params)

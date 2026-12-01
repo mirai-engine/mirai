@@ -87,7 +87,7 @@ void sun_mark(float3 low, float3 high, uint least) {
 // How far along each of its faces a row shades, with what a box of the world shows.
 void far_keep(uint r, float3 low, float3 high) {
     float4 sphere = light_row_sphere(r);
-    uint mask = light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 26u];
+    uint mask = light_row_faces(r) & 511u;
     bool one = (mask & LIGHT_ONE_FACE) != 0u;
     for (uint bits = one ? 1u : mask & 63u; bits != 0u; bits &= bits - 1u) {
         uint face = firstbitlow(bits);
@@ -191,14 +191,13 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
                 }
                 if (near2 == FLT_MAX) continue;
                 // How far in front of the plane of any of its places, past its middle, its light can be.
-                float3 size3 = asfloat(uint3(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 12u], light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 13u], light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 14u]));
-                float extent = asfloat(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 11u]) < 0.5 * (LIGHT_POINT + LIGHT_RECT) ? length(size3.yz) : size3.x + size3.y;
+                float radius = asfloat(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 12u]);
                 float3 to = sphere.xyz - center;
                 float along = dot(to, middle), across = sqrt(max(dot(to, to) - along * along, 0.0));
-                if (cosine > 0.0 && along * cosine + across * sine + wide + extent < 0.0) continue;
+                if (cosine > 0.0 && along * cosine + across * sine + wide + light_row_extent(r) < 0.0) continue;
                 float4 color = light_words4(LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 4u);
                 float window = saturate(1.0 - near2 * near2 / pow(sphere.w, 4.0));
-                hold(r, luminance(color.rgb) * color.w * window * window / max(near2, max(size3.x * size3.x, 1e-4)));
+                hold(r, luminance(color.rgb) * color.w * window * window / max(near2, max(radius * radius, 1e-4)));
             }
         }
         uint dynamic = frame.dynamic_lights.x == 0u ? 0u : min(asuint(lights[frame.dynamic_lights.x].position_range.x), frame.dynamic_lights.y);

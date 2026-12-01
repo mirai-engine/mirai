@@ -2,7 +2,7 @@
 // The rows of the local lights (light_lists.slang) that reach each cluster of
 // the view: what lies at any depth, as a medium and what blends, takes its
 // lights from them.
-#include "scene.slang"
+#include "light.slang"
 #define LIGHT_LISTS_SLOT SLOT_LIGHT_LISTS
 #define LIGHT_LISTS_WRITES
 #include "light_lists.slang"

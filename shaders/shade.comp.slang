@@ -7,12 +7,14 @@
 // sky. Under an atmosphere, the image takes the air between the eye and each
 // pixel (aerial.slang). A group a tile of one of the lists of
 // shade_tiles.comp; plain: of the tiles that need no layer but what a thin
-// surface lets through, which keeps this small where most pixels are; scatters:
+// surface lets through, and no local light, which keeps this small where most
+// pixels are; plain_lights: of those with local lights; scatters:
 // of those with a subsurface, whose light spreads (subsurface.comp); sky: of
 // those with a pixel nothing is drawn in, and the others left as they are;
 // inspect: of every tile, what the mode of inspection of the view shows; parts:
 // of every tile, the part of its light a mode shows.
-//! variant plain MIRAI_SHADE_PLAIN=1
+//! variant plain MIRAI_SHADE_PLAIN=1 MIRAI_SHADE_UNLIT=1
+//! variant plain_lights MIRAI_SHADE_PLAIN=1
 //! variant scatters MIRAI_SHADE_SCATTERS=1
 //! variant parts MIRAI_SHADE_PARTS=1
 //! variant sky MIRAI_SHADE_SKY=1
@@ -80,7 +82,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 #else
     uint at = group.y * params.columns + group.x;
     if (at >= tiles[4u * params.list + 3u]) return;
-    uint tile = tiles[16u + params.list * params.room + at];
+    uint tile = tiles[SHADE_TILES_HEAD + params.list * params.room + at];
     uint2 id = uint2(tile & 0xffffu, tile >> 16u) * 8u + local.xy;
 #endif
     if (any(id >= uint2(frame.resolution))) return;
@@ -174,7 +176,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         float reaches = facing > 0.0 || (behind > 0.0 && thin) ? sun_reaches(world, sunward, width, true) : 0.0;
         float3 sent = float3(reaches);
         if (reaches > 0.0 && light_draws(QUALITY_CONTACT) && !depth_nested(depth)) sent *= contact_reaches(g_depth, world, sunward, width);
-        sent *= sun_light(world);
+        sent *= sun_at_eye();
         if (reaches > 0.0) sent *= sun_tinted(world);
         sunlight = sent * facing;
         direct = shading_response(s, light.sun.xyz) * sunlight;
@@ -210,9 +212,11 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     }
     env = lerp(env, hit.rgb, hit.a);
     float3 sky = (sky_gives(g.normal) * bounced + around.rgb * g.occlusion) * s.diffuse + env * specular_albedo(s);
+#ifndef MIRAI_SHADE_UNLIT
     direct += local_lights_send(s, g.face, id, width);
 #ifdef MIRAI_HOOK_LIGHTS
     direct += extension_lights_send(s);
+#endif
 #endif
 #ifdef MIRAI_SHADE_SCATTERS
     if (scatters) {
@@ -235,7 +239,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 #else
     uint at = group.y * params.columns + group.x;
     if (at >= tiles[4u * params.list + 3u]) return;
-    uint tile = tiles[16u + params.list * params.room + at];
+    uint tile = tiles[SHADE_TILES_HEAD + params.list * params.room + at];
     uint2 id = uint2(tile & 0xffffu, tile >> 16u) * 8u + local.xy;
 #endif
     if (any(id >= uint2(frame.resolution))) return;

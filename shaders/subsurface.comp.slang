@@ -39,7 +39,7 @@ struct Params_Block { uint columns; uint room; uint vertical; uint pad; };
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint at = group.y * params.columns + group.x;
     if (at >= tiles[15]) return;
-    uint tile = tiles[16u + 3u * params.room + at];
+    uint tile = tiles[SHADE_TILES_HEAD + 3u * params.room + at];
     int2 p = int2(uint2(tile & 0xffffu, tile >> 16u) * 8u + local.xy);
     int2 size = int2(frame.resolution);
     if (any(p >= size)) return;

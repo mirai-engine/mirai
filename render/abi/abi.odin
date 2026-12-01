@@ -233,6 +233,7 @@ MAP_ARGUMENTS           :: (MAP_TARGETS + MAP_TARGET_AROUND) * CLASSES // words 
 PART_FACE_BITS          :: 12      // of the last word of a large pick: its face; above, its parts by PARTS_LARGE
 // What surrounds the eye (render/around.odin): texels a side of a face of its
 // cube, and the levels of each, each half the one before.
+SHADE_TILES_HEAD        :: 20 // words of the dispatches of the lists of the tiles of the shade (shade_tiles.comp)
 // What a machine draws of the light of a view (Light_Frame.quality.x of light.slang).
 QUALITY_SOFT            :: 1  // shadows of the sun with a penumbra
 QUALITY_CONTACT         :: 2  // and those of the image

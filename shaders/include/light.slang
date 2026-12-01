@@ -26,6 +26,8 @@ struct Light_Frame {
     float4 tint_right;             // the axes of the map of what glass lets through of the sun, w where its middle is along each
     float4 tint_above;
     float4 tint_reach;             // x the metres from its middle to its sides, 0 where none is drawn
+    uint4 local;                   // of the local lights (light_lists.slang): x the rows, y and z the tiles of the view across and down, w the texels a side of the atlas of their maps, 0 without one
+    float4 local_off;              // x pixels the surfaces of the view may be off those of the maps
     uint4 quality;                 // x QUALITY_* bits, y the steps of a reflected ray over the image, 0 none, z the slices of the ambient occlusion, w the levels of the sun
 };
 [[vk::binding(SLOT_LIGHT, 0)]] ConstantBuffer<Light_Frame> light : register(MIRAI_REGISTER(b, SLOT_LIGHT), space0);
@@ -40,6 +42,8 @@ struct Light_Frame {
 static const uint SKY_LIGHT_HARMONICS = 2u;
 static const uint SKY_LIGHT_AROUND = 11u;
 static const uint SKY_LIGHT_GROUND = 15u;
+uint light_rows() { return light.local.x; }
+float light_atlas() { return float(light.local.w); }
 bool light_draws(uint bit) { return (light.quality.x & bit) != 0u; }
 float3 sun_at_eye() { return sky_light_rows[0].rgb; }
 float3 sky_open_air() { return sky_light_rows[1].rgb; }

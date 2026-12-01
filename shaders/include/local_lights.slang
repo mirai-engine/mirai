@@ -2,6 +2,7 @@
 // the rows its tile holds, each with the shadow of its map.
 #ifndef MIRAI_LOCAL_LIGHTS_SLANG
 #define MIRAI_LOCAL_LIGHTS_SLANG
+#include "light.slang"
 #include "local_light.slang"
 #include "maps.slang"
 #define LIGHT_LISTS_SLOT SLOT_LIGHT_LISTS
@@ -27,16 +28,17 @@ static const uint LIGHT_SOFT_TAPS = 12u;
 // light is on: as soft as the light is large and what blocks it far from the
 // place. off: how far the surface may be off those of the maps, metres.
 float light_shadow(uint r, Light_Row row, float3 world, float3 face, float extent, float off) {
-    if (!(light_atlas() > 0.0) || (row.mask & 511u) == 0u) return 1.0;
+    uint mask = row.faces & 511u;
+    if (!(light_atlas() > 0.0) || mask == 0u) return 1.0;
     float3 away = world - row.light.position_range.xyz;
     uint id = 0u, k = 0u;
-    if ((row.mask & LIGHT_ONE_FACE) == 0u) {
+    if ((mask & LIGHT_ONE_FACE) == 0u) {
         id = light_face_of(away);
-        if ((row.mask >> id & 1u) == 0u) return 1.0;
-        k = countbits(row.mask & ((1u << id) - 1u));
+        if ((mask >> id & 1u) == 0u) return 1.0;
+        k = countbits(mask & ((1u << id) - 1u));
     }
     if (light_words[light_far_at(r, id)] == 0u) return 1.0;
-    Map_Face f = map_faces[row.first + k];
+    Map_Face f = map_faces[(row.faces >> 16u) + k];
     float near = f.z.w, distance = length(away);
     float texel = f.eye.w * max(dot(away, f.w.xyz), near);
     float3 direction = away / max(distance, 1e-6);
@@ -93,9 +95,7 @@ float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
     float distance2 = dot(to, to);
     if (distance2 >= sphere.w * sphere.w) return float3(0.0);
     uint at = LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS;
-    float4 size = light_words4(at + 12u);
-    float extent = asfloat(light_words[at + 11u]) < 0.5 * (LIGHT_POINT + LIGHT_RECT) ? length(size.yz) : size.x + size.y;
-    if (dot(s.normal, to) < -extent) return float3(0.0);
+    if (dot(s.normal, to) < -light_row_extent(r)) return float3(0.0);
     float4 cluster = light_row_cluster(r);
     float reach = light_row_reach(r);
     uint fades = light_words[at + 27u];
@@ -112,12 +112,12 @@ float3 light_row_sends(uint r, Shading s, float3 face, float off, float least) {
     float3 diffuse, specular;
     light_lobes_of(row.light, s, irradiance, direction, distance, diffuse, specular);
     float shaded = half_value(fades >> 16u);
-    float lit = shaded > 0.0 ? lerp(1.0, light_shadow(r, row, s.position, dot(face, direction) < 0.0 ? -face : face, light_extent(row.light), off), shaded) : 1.0;
+    float lit = shaded > 0.0 ? lerp(1.0, light_shadow(r, row, s.position, dot(face, direction) < 0.0 ? -face : face, row.extent, off), shaded) : 1.0;
     return (diffuse + specular) * lit;
 }
 
 // What gives at least where a tile leaves lights out (light_tiles.comp), between those of the tiles about a pixel.
-float light_tile_least(uint2 tile) { return half_value(light_words[light_tile_at(min(tile, uint2(light_tiles_across(), light_words[6]) - 1u))] >> 16u); }
+float light_tile_least(uint2 tile) { return half_value(light_words[light_tile_at(min(tile, light.local.yz - 1u))] >> 16u); }
 float light_least(uint2 pixel) {
     float2 at = max((float2(pixel) + 0.5) / float(LIGHT_TILE) - 0.5, float2(0.0));
     uint2 corner = uint2(at);
@@ -131,11 +131,11 @@ float light_least(uint2 pixel) {
 // What the local lights a tile holds send from a place to its viewer, in render units. width: of a pixel there, metres.
 float3 local_lights_send(Shading s, float3 face, uint2 pixel, float width) {
     float3 sum = float3(0.0);
-    if (light_rows() == 0u && frame.dynamic_lights.x == 0u) return sum;
     uint tile = light_tile_at(pixel / LIGHT_TILE);
     uint count = light_words[tile] & 0xffffu;
     if (count == 0u) return sum;
-    float least = light_least(pixel), off = light_view_error() * width;
+    // Tiles leave lights out only where there are more than one takes.
+    float least = light_rows() > LIGHT_TILE_LIGHTS || frame.dynamic_lights.x != 0u ? light_least(pixel) : 0.0, off = light.local_off.x * width;
     for (uint i = 0u; i < count; i++) {
         uint entry = (light_words[tile + 1u + (i >> 1u)] >> ((i & 1u) * 16u)) & 0xffffu;
         if ((entry & LIGHT_DYNAMIC) != 0u) {

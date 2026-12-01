@@ -50,8 +50,8 @@ Gpu_Light_Row :: struct {
 	light:   Gpu_Light,
 	cluster: Vec4, // where the cluster that holds it is, and its reach; 0: none does
 	reach:   f32,
-	first:   u32,  // of its faces
-	mask:    u32,  // those of the cube it has, or LIGHT_ONE_FACE
+	faces:   u32,  // low half: those of the cube it has, or LIGHT_ONE_FACE; the other, the first of them
+	extent:  f32,  // how far past its middle it is
 	fades:   u32,  // two halves: of its light and of its shadow
 }
 #assert(size_of(Gpu_Light_Row) == abi.LIGHT_ROW_WORDS * size_of(u32))
@@ -252,7 +252,7 @@ faces_add :: proc(l: ^Local_Lights, row: ^Gpu_Light_Row, reach, pixels: f32, fru
 	c, range := light.position_range.xyz, min(light.position_range.w, reach)
 	near := min(LIGHT_CLEARANCE * light.size.x + 0.02, 0.5 * range)
 	wanted := clamp(2 * pixels, LIGHT_FACE_STEP, LIGHT_FACE_SIDE)
-	row.first = u32(MAP_FACES_LIGHTS + len(l.faces))
+	row.faces = u32(MAP_FACES_LIGHTS + len(l.faces)) << 16
 	if light.direction_cone.w > -1.5 && light.direction_cone.w > 0.2 {
 		// A spot, but a wide one, a view along it.
 		forward := light.direction_cone.xyz
@@ -261,7 +261,7 @@ faces_add :: proc(l: ^Local_Lights, row: ^Gpu_Light_Row, reach, pixels: f32, fru
 		up := linalg.cross(right, forward)
 		tangent := math.tan(math.acos(light.direction_cone.w)) * 1.02
 		if len(l.faces) >= LIGHT_FACES || !face_seen(c, right, up, forward, tangent, range, frustum) {return}
-		row.mask = abi.LIGHT_ONE_FACE
+		row.faces |= abi.LIGHT_ONE_FACE
 		face_add(l, c, right, up, forward, tangent, near, clamp(wanted * tangent, LIGHT_FACE_STEP, LIGHT_FACE_SIDE))
 		return
 	}
@@ -270,7 +270,7 @@ faces_add :: proc(l: ^Local_Lights, row: ^Gpu_Light_Row, reach, pixels: f32, fru
 		right, up, forward := cube_axes(face)
 		if light.direction_cone.w == GPU_LIGHT_RECT && linalg.dot(forward, light.direction_cone.xyz) < -0.8 {continue}
 		if !face_seen(c, right, up, forward, 1, range, frustum) {continue}
-		row.mask |= 1 << face
+		row.faces |= 1 << face
 		face_add(l, c, right, up, forward, 1, near, wanted)
 	}
 }
@@ -377,7 +377,8 @@ local_lights_pick :: proc(p: ^Pass) -> bool {
 		c := &l.clusters[pick.cluster]
 		shows := clamp(pick.pixels - max(LIGHT_LEAST_PIXELS, least), 0, 1)
 		shades := clamp(pick.pixels / max(r.settings.light_pixels, 1) - 1, 0, 1) if !c.shadowless && r.settings.light_atlas > 0 else 0
-		row := Gpu_Light_Row{light = c.light, reach = c.reach}
+		size := c.light.size
+		row := Gpu_Light_Row{light = c.light, reach = c.reach, extent = linalg.length(size.yz) if c.light.direction_cone.w == GPU_LIGHT_RECT else size.x + size.y}
 		if c.over >= 0 {
 			over := &l.clusters[c.over]
 			at := over.light.position_range
@@ -425,7 +426,9 @@ local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 	}
 	// Something between the eye and what it sees takes light: what blends, and what extensions draw over the image.
 	medium := len(s.blend.entries) > 0 || p.blend || stage_asked(r, .Lit)
-	header := [16]u32{0 = u32(len(l.rows)), 1 = u32(len(l.groups)), 2 = across, 3 = side, 4 = transmute(u32)(LIGHT_OFF * r.settings.geometry_detail), 5 = p.frame.dynamic_lights.y, 7 = 1 if medium else 0}
+	light.local, light.local_off = {u32(len(l.rows)), across, down, side}, {LIGHT_OFF * r.settings.geometry_detail, 0, 0, 0}
+	(cast(^Gpu_Light_Frame)s.lighting.constants.ptr)^ = light^
+	header := [16]u32{1 = u32(len(l.groups)), 7 = 1 if medium else 0}
 	for a in 0 ..< 3 {header[8 + a], header[12 + a] = transmute(u32)low[a], transmute(u32)high[a]}
 	if !upload_transient(r, cmd, header[:], l.lists) {return false}
 	s.maps.params.rows, s.maps.params.groups = u32(len(l.rows)), u32(len(l.groups))
@@ -445,6 +448,7 @@ local_lights_record :: proc(p: ^Pass, light: ^Gpu_Light_Frame) -> bool {
 	if medium && len(l.rows) > 0 {
 		rhi.cmd_timestamp(cmd, "light clusters")
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Light_Clusters])
+		rhi.cmd_bind_transient(cmd, SLOT_LIGHT, s.lighting.constants)
 		rhi.cmd_bind_buffer(cmd, SLOT_LIGHT_LISTS, l.lists)
 		rhi.cmd_dispatch(cmd, abi.LIGHT_CLUSTERS_X * abi.LIGHT_CLUSTERS_Y, abi.LIGHT_CLUSTERS_Z)
 	}

@@ -160,7 +160,7 @@ void take_copy(Cull_Item item, uint which, uint held) {
                 if (dot(to_group, to_group) >= sphere.w * sphere.w) continue;
                 uint end = min((g + 1u) * LIGHT_GROUP, params.rows);
                 for (uint r = g * LIGHT_GROUP; r < end; r++) {
-                    uint mask = light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 26u];
+                    uint mask = light_row_faces(r) & 511u;
                     if (mask == 0u) continue;
                     float4 reach = light_row_sphere(r), cluster = light_row_cluster(r);
                     // What is past where every place takes its cluster shades nothing of it.
@@ -168,7 +168,7 @@ void take_copy(Cull_Item item, uint which, uint held) {
                     float3 to = clamp(reach.xyz, p.low, p.high) - reach.xyz;
                     float near = length(to);
                     if (near >= reach.w) continue;
-                    uint face = light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 25u];
+                    uint face = light_row_faces(r) >> 16u;
                     bool one = (mask & LIGHT_ONE_FACE) != 0u;
                     float3 eye = params.sky.xyz - reach.xyz;
                     for (uint bits = one ? 1u : mask; bits != 0u; bits &= bits - 1u, face++) {

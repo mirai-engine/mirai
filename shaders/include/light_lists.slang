@@ -21,15 +21,15 @@ static const uint3 LIGHT_CLUSTERS = uint3(LIGHT_CLUSTERS_X, LIGHT_CLUSTERS_Y, LI
 static const float2 LIGHT_CLUSTERS_REACH = float2(0.5, 1200.0); // how far along the view the second slice begins and the last one ends
 
 // A row: the light; the place and the reach of the cluster it is in (w: 0, in
-// none), and its own (0, a light); the faces of its maps, the first and the
-// mask of those of the cube; two halves, how much of its light and of its
-// shadow shows.
+// none), and its own (0, a light); the faces of its maps: in the low half the
+// mask of those of the cube, in the other the first; how far past its middle it
+// is (light_extent); two halves, how much of its light and of its shadow shows.
 struct Light_Row {
     Light light;
     float4 cluster;
     float reach;
-    uint first;
-    uint mask;
+    uint faces;
+    float extent;
     uint fades;
 };
 
@@ -40,11 +40,9 @@ struct Light_Row {
 #endif
 
 float4 light_words4(uint at) { return asfloat(uint4(light_words[at], light_words[at + 1u], light_words[at + 2u], light_words[at + 3u])); }
-uint light_rows() { return light_words[0]; }
+uint light_row_faces(uint r) { return light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 25u]; }
+float light_row_extent(uint r) { return asfloat(light_words[LIGHT_WORDS_ROWS + r * LIGHT_ROW_WORDS + 26u]); }
 uint light_groups() { return light_words[1]; }
-uint light_tiles_across() { return light_words[2]; }
-float light_atlas() { return float(light_words[3]); } // texels a side of the atlas of their maps, 0 without one
-float light_view_error() { return asfloat(light_words[4]); } // pixels the surfaces of the view may be off those of the maps
 bool light_medium() { return light_words[7] != 0u; } // something between the eye and what it sees is lit
 // The box of all of them.
 bool lights_meet(float3 low, float3 high) { return all(high >= light_words4(8u).xyz) && all(low <= light_words4(12u).xyz); }
@@ -64,8 +62,8 @@ Light_Row light_row(uint r) {
     row.light.axis = light_words4(at + 16u);
     row.cluster = light_words4(at + 20u);
     row.reach = asfloat(light_words[at + 24u]);
-    row.first = light_words[at + 25u];
-    row.mask = light_words[at + 26u];
+    row.faces = light_words[at + 25u];
+    row.extent = asfloat(light_words[at + 26u]);
     row.fades = light_words[at + 27u];
     return row;
 }
@@ -132,5 +130,7 @@ bool sun_shown(uint k, float2 low, float2 high) {
     return false;
 }
 // The place of the threshold of a tile, past the lists of them all.
-uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light_tiles_across() + tile.x) * (LIGHT_TILE_LIGHTS / 2u + 1u); }
+#ifdef MIRAI_LIGHT_SLANG
+uint light_tile_at(uint2 tile) { return LIGHT_WORDS_TILES + (tile.y * light.local.y + tile.x) * (LIGHT_TILE_LIGHTS / 2u + 1u); }
+#endif
 #endif
