@@ -54,7 +54,9 @@ output_model_ahead :: proc(o:^Outputs,model:^Imported_Model,allocator:=context.a
         model_destroy(&owned)
         return {},error_make(.Write,"%s: no memory for a model of the import",o.source,allocator=caller)
     }
-    a.o,a.model,a.worker=o,owned,w.options.worker
+    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
+    a.model=owned
+    a.o,a.worker=o,w.options.worker
     a.after.allocator=w.allocator
     // The source its assets name is that of o.
     a.model.source_size,a.model.source_hash,a.model.version,a.model.stored=o.size,o.hash,o.version,false

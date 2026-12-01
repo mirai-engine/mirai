@@ -268,7 +268,8 @@ pass_geometry :: proc(p: ^Pass) -> bool {
 		}
 	}
 	t.hiz_valid, p.pyramid = p.draw, p.draw
-	if p.first && !p.texture {s.cull.shown[p.slot] = s.cull.views if s.cull.views < CULL_VIEWS else -1}
+	// What the stats show: the first view of the window, or in a frame without one the first view.
+	if p.first && !p.texture || s.cull.shown[p.slot] < 0 {s.cull.shown[p.slot] = s.cull.views if s.cull.views < CULL_VIEWS else -1}
 	cull_count(p)
 	if p.decals {pass_decals(p)}
 	if !resolve_pass(p, false) {return false}

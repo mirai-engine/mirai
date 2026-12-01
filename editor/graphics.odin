@@ -278,7 +278,12 @@ graphics_row_choice :: proc(row:^Graphics_Row,data:rawptr) -> int {
     }
     value:=f64(0)
     if row.type.kind==.Float {
-        value=row.type.size==8?(^f64)(at)^:f64((^f32)(at)^)
+        // A choice is what its field holds of it.
+        if row.type.size==4 {
+            for each,i in row.values {if f32(each)==(^f32)(at)^ {return i}}
+            return -1
+        }
+        value=(^f64)(at)^
     } else {
         switch row.type.size {
         case 1: value=f64((^u8)(at)^)

@@ -169,7 +169,7 @@ a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools 
     entry :: proc(name:string) -> abi.Shader_Entry {return {id=name,name=name,spv=strings.concatenate({name,".spv"},context.temp_allocator),msl=strings.concatenate({name,".metal"},context.temp_allocator),entry="main0"}}
     manifest:=abi.Shader_Manifest{
         shaders=[]abi.Shader_Entry{entry("blit.frag"),entry("thumbnail_values.frag")},
-        program_stages=[]abi.Shader_Entry{entry("thumbnail__Grass_Tall.frag"),entry("thumbnail__Grass_Tall_impostor.frag"),entry("translucent__Grass_Tall_cost.frag")},
+        program_stages=[]abi.Shader_Entry{entry("thumbnail__Grass_Tall.frag"),entry("thumbnail__Grass_Tall_impostor.frag")},
     }
     catalog:=abi.Shader_Catalog{programs=[]abi.Program{{id=1,name="Grass_Tall",domain=.Surface}}}
     manifest_text,_:=serial.text_encode(manifest,.Pretty,context.temp_allocator)

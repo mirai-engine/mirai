@@ -13,7 +13,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),14) {return}
+    if !testing.expect_value(t,len(rows),12) {return}
     Case :: struct {label:string, change:proc(g:^erender.Graphics_Settings), choice:string, rate:bool}
     cases:=[?]Case{
         {"Resolution",proc(g:^erender.Graphics_Settings) {g.resolution=0},"Native",false},

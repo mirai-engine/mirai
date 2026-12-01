@@ -175,6 +175,8 @@ graphics_apply :: proc(settings:core.Ref(Graphics_Settings),sync:^Render_Sync,ap
         if app.device!=nil && pacing.vsync!=platform.pacing(app.platform).vsync {rhi.swapchain_set_vsync(app.device,pacing.vsync)}
         platform.set_pacing(app.platform,pacing)
     }
-    sync.graphics,sync.paced=graphics,app.paced
+    // One store per value until odin-lang/Odin#7937 (see ODIN_WORKAROUNDS).
+    sync.graphics=graphics
+    sync.paced=app.paced
     sync.graphics_applied=true
 }
