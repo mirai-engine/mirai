@@ -514,3 +514,34 @@ texture_stored :: proc(r: ^Renderer, handle: Texture_Handle) -> (bytes: u64, red
 	return r.textures.stored[index], r.textures.partial[index]
 }
 
+// The entry a new texture takes: the first a removed one left, else the next.
+@(private)
+texture_slot :: proc "contextless" (state: ^Texture_State) -> int {
+	for texture, index in state.textures[:state.count] {
+		if texture == 0 {return index}
+	}
+	return state.count
+}
+
+// Removes one texture, between frames. The handles of the others stay as
+// they are and the next texture added takes the one this leaves. Materials
+// that name it must be replaced with materials_set before the next frame.
+// False for a handle that names no texture.
+texture_remove :: proc(r: ^Renderer, handle: Texture_Handle) -> bool {
+	state := &r.textures
+	index := int(handle) - 1
+	if index < 0 || index >= state.count || state.textures[index] == 0 {return false}
+	rhi.texture_table_set(r.device, texture_entry(index), 0)
+	rhi.texture_destroy(r.device, state.textures[index])
+	state.bytes -= state.stored[index]
+	if state.partial[index] {state.reduced -= 1}
+	state.textures[index] = 0
+	state.keys[index] = 0
+	state.sizes[index] = {}
+	state.stored[index] = 0
+	state.partial[index] = false
+	state.dynamic_format[index] = .Undefined
+	texture_stream_forget(state, index)
+	for state.count > 0 && state.textures[state.count - 1] == 0 {state.count -= 1}
+	return true
+}

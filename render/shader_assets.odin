@@ -118,7 +118,7 @@ frame_layout_of :: proc(assets:^Shader_Assets) -> Frame_Layout {
         }
         layout.extensions[i]={string(assets.catalog[at:][:len(extension.name)]),extension.offset,extension.size}
     }
-    layout.size,layout.nested,layout.instance_ids,layout.extension_count=size,frame.nested,frame.instance_ids,len(frame.extensions)
+    layout.size,layout.nested,layout.extension_count=size,frame.nested,len(frame.extensions)
     return layout
 }
 
@@ -215,8 +215,7 @@ shader_assets_load :: proc(directory:string,allocator:=context.allocator)->(asse
         no_name:runtime.Allocator_Error
         if code.name,no_name=strings.clone(item.name,allocator);no_name!=nil {error="out of memory for the name of a shader";break}
         code.stage=rhi.Shader_Stage(u8(item.stage)) // the same members in the same order
-        // A stage of the rays traced by software has no Metal code, and one only
-        // the tools of an editor run none in a shipped game (abi.TOOL_STAGES).
+        // One only the tools of an editor run has no code in a shipped game (abi.TOOL_STAGES).
         if name:=item.msl if rhi.SHADER_FORMAT==.Msl else item.spv;name!="" {
             file,_:=filepath.join({directory,name},context.temp_allocator)
             data,problem:=os.read_entire_file(file,allocator);if problem!=nil {error=fmt.tprintf("cannot read %s",file);break}
@@ -284,14 +283,12 @@ renderer_shader_reload_begin :: proc(r:^Renderer,assets:^Shader_Assets,stop:^boo
     candidate.frame_layout=frame_layout_of(assets)
     return candidate
 }
-// Makes the pipelines of the tracer the renderer used when the reload began.
-// False when a pipeline is refused: candidate.error says which. And for the
-// candidate renderer_shader_reload_begin had no memory for.
+// Makes the pipelines of the candidate. False when a pipeline is refused:
+// candidate.error says which. And for the candidate
+// renderer_shader_reload_begin had no memory for.
 renderer_shader_reload_build :: proc(candidate:^Renderer)->bool {
-    if candidate==nil {return false}
-    tracer:=Pipeline_Rays.Hardware if candidate.hardware_rt else .Software
-    if !create_pipelines(candidate,{.Any,tracer}) {return false}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
+    if candidate==nil || !create_pipelines(candidate) {return false}
+    if missing:=pipeline_missing(candidate);missing!="" {set_error(candidate,"pipeline %s: %s",missing,rhi.device_error(candidate.device));return false}
     return true
 }
 renderer_abort_shader_reload :: proc(candidate:^Renderer) {
@@ -309,38 +306,22 @@ preview_shader :: proc "contextless" (id:Shader_Id) -> bool {
     return false
 }
 
-// The stages that gather the light of the probe volume: a generation that
-// changes none of them leaves what the probes hold, which they gathered with
-// the same code.
-gi_shader :: proc "contextless" (id:Shader_Id) -> bool {
-    #partial switch id {case .Ddgi_Distance_Comp,.Ddgi_Irradiance_Comp,.Ddgi_Keep_Comp,.Ddgi_Mark_Comp,.Ddgi_Relocate_Comp,.Ddgi_Select_Comp,.Ddgi_Touch_Comp,.Ddgi_Trace_Comp,.Ddgi_Trace_Hw_Comp: return true}
+// Whether a generation changes a stage of the image of the scene.
+@(private)
+shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> bool {
+    idle:=renderer_shaders_idle(r)
+    for code,id in codes^ {
+        if !preview_shader(id) && !idle[id] && !shader_code_matches(code,r.shader_codes[id]) {return true}
+    }
     return false
 }
 
-// What a generation changes of what the renderer draws with: the stages of
-// the image of the scene (scene) and, of those, the ones of the probe volume
-// (gi).
-@(private)
-shader_reload_changes :: proc(r:^Renderer,codes:^[Shader_Id]rhi.Shader_Code) -> (scene,gi:bool) {
-    idle:=renderer_shaders_idle(r)
-    for code,id in codes^ {
-        if preview_shader(id) || idle[id] || shader_code_matches(code,r.shader_codes[id]) {continue}
-        scene=true
-        gi||=gi_shader(id)
-    }
-    return
-}
-
-// False, with r.error, when the pipelines of a tracer the renderer switched
-// to while the candidate was made are not made: the generation is not taken.
 renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candidate:^Renderer)->bool {
-    tracer:=Pipeline_Rays.Hardware if r.hardware_rt else .Software
-    if tracer_missing(candidate,tracer)!="" {create_pipelines(candidate,{tracer})}
-    if missing:=tracer_missing(candidate,tracer);missing!="" {
-        set_error(r,"the new shaders lack the pipeline %s of the tracer in use, which the device did not make (%s); loading them again retries it",missing,rhi.device_error(r.device))
+    if missing:=pipeline_missing(candidate);missing!="" {
+        set_error(r,"the new shaders lack the pipeline %s, which the device did not make (%s); loading them again retries it",missing,rhi.device_error(r.device))
         return false
     }
-    scene,gi:=shader_reload_changes(r,&candidate.shader_codes)
+    scene:=shader_reload_changes(r,&candidate.shader_codes)
     rhi.device_wait_idle(r.device)
     pipelines_drop(r)
     pipelines_destroy(r)
@@ -348,7 +329,8 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     r.shader_assets=assets^;assets^={}
     r.frame_layout=frame_layout_of(&r.shader_assets)
     stage_pipelines_destroy(r)
-    points_pipelines_destroy(r)
+    program_computes_destroy(r,&r.vertex_stages)
+    ground_stale(r)
     sky_bakes_drop(r)
     program_graphics_destroy(r)
     program_catalog_destroy(&r.programs)
@@ -360,7 +342,6 @@ renderer_publish_shader_reload :: proc(r:^Renderer,assets:^Shader_Assets,candida
     if !scene {return true}
     r.targets.taa_valid=false
     renderer_camera_cut(r)
-    if gi {world_light_stale(r)}
     return true
 }
 renderer_reload_shaders :: proc(r:^Renderer,assets:^Shader_Assets)->bool {

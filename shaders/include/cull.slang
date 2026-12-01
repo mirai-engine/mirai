@@ -22,11 +22,13 @@
 // items, draws: how many; capacity: of the copies, the picks and the
 // candidates; chunks: of the list of chunks. late: the phase of the draws and
 // of the lists. pyramid_levels: 0 while there is none to test against.
+// probe: the instance whose cull is written down, plus one; 0: none. only: the
+// instance the view draws alone, plus one; 0: every one.
 // first_draw: of each class, where its arguments start, the draws of the early
 // phase and then those of the late one.
 struct Params_Block {
     uint items; uint draws; uint capacity; uint chunks;
-    uint late; uint pyramid_levels; uint pad0; uint pad1;
+    uint late; uint pyramid_levels; uint probe; uint only;
     uint4 first_draw[CLASSES / 4];
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -34,6 +36,16 @@ uint class_first_draw(uint draw_class) { return params.first_draw[draw_class >> 
 
 // The counts of the cull: CULL_* (render.Gpu_Cull_State).
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<uint> cull_state : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+
+// What the cull does with the instance probed.
+void probe_note(uint instance, uint bits) {
+    if (params.probe == instance + 1u) InterlockedOr(cull_state[CULL_PROBE], bits);
+}
+void probe_drawn(uint instance, uint level) {
+    if (params.probe != instance + 1u) return;
+    InterlockedOr(cull_state[CULL_PROBE], CULL_PROBE_DRAWN);
+    InterlockedMax(cull_state[CULL_PROBE_LEVEL], LEVELS_MAX - level);
+}
 
 // A place in a list that grows a dispatch of group_size threads: of the list whose count is the word `count`.
 uint list_place(uint count, uint dispatch, uint group_size) {

@@ -2,7 +2,9 @@ package mirai_render
 
 import "core:math"
 import "core:math/linalg"
+import "mirai:render/abi"
 import "mirai:rhi"
+import mm "mirai:std/math"
 
 // The lights of the scene: the local ones, the sun and the sky, as a scene
 // gives them, in the render units of its light scale.

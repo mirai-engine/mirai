@@ -170,7 +170,7 @@ Format :: enum u8 {
 	BC5_Unorm,           // 16 bytes: two channels
 	BC7_Unorm, BC7_Srgb, // 16 bytes: rgb or rgba
 	BC6H_Ufloat,         // 16 bytes: rgb half floats without sign
-	RGBA16_Unorm,
+	RG16_Unorm, RGBA16_Unorm,
 	D16_Unorm,
 }
 
@@ -179,7 +179,7 @@ format_size :: proc "contextless" (f: Format) -> int {
 	case .Undefined:                                         return 0
 	case .R8_Unorm, .R8_Uint:                                return 1
 	case .RG8_Unorm, .R16_Float, .D16_Unorm:                 return 2
-	case .RGBA8_Unorm, .RGBA8_Srgb, .BGRA8_Unorm, .BGRA8_Srgb, .RG16_Float, .RG16_Sint, .R32_Float, .R32_Uint, .RG11B10_Float, .D32_Float: return 4
+	case .RGBA8_Unorm, .RGBA8_Srgb, .BGRA8_Unorm, .BGRA8_Srgb, .RG16_Float, .RG16_Sint, .RG16_Unorm, .R32_Float, .R32_Uint, .RG11B10_Float, .D32_Float: return 4
 	case .RGBA16_Float, .RGBA16_Unorm, .RG32_Float, .RG32_Uint: return 8
 	case .RGBA32_Float, .RGBA32_Uint:                        return 16
 	case .BC1_Unorm, .BC1_Srgb, .BC5_Unorm, .BC6H_Ufloat, .BC7_Unorm, .BC7_Srgb: return 0 // not per texel: see format_rows

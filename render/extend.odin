@@ -14,16 +14,16 @@ import "mirai:render/abi"
 Frame_Stage :: enum u8 {
 	Geometry, // once a frame, before its views: the vertices an extension deforms
 	Instances, // each view, before its cull: the instances it draws of the batches the GPU fills (batch_reserve), which an extension writes (pass_batch_target)
-	Simulate, // once a frame, with the first view of the window after its G-buffer: what moves on the GPU against the depth of that view, the traced scene, its lights and probes
+	Simulate, // once a frame, with the first view of the window after its G-buffer: what moves on the GPU against the depth of that view, and its lights
 	Gbuffer,  // each view, after Simulate: surfaces an extension draws into the G-buffer, lit like the scene (pass_gbuffer_begin)
 	Decal,    // each view, after its depth pyramid and the decals of the scene, before its resolve: what an extension changes of its surfaces before they are lit, into its decal targets (pass_decal_begin)
 	Mask,     // each view, after its G-buffer: the pixels of the nested views an extension adds to it
-	Lit,      // each view, after composite and before what is blended: dispatches over the lit image of the opaque scene (pass_image_bind), on each side of glass
+	Lit,      // each view, once lit and before what is blended: dispatches over the lit image of the opaque scene (pass_image_bind), on each side of glass
 	Blend,    // each view, where blended surfaces go: over the lit image before the temporal resolve, on each side of glass (pass_blend_begin)
 	Post,     // each view, as Output begins, after the exposure and before the PostProcess stack: dispatches over the resolved image, each writing the next one (pass_image_write)
 	Effect,   // each effect view of the frame (Effect_View) after Simulate: what goes into a texture an interface shows, over nothing (pass_blend_begin); Stage_Pass.texture names it
 	Custom,   // a pass of a render pipeline, where the pipeline puts it: dispatches over the resources it declares (pass_resource)
-	Inspect,  // the view whose View_Inspection names it, after composite: dispatches over its image (pass_image_bind)
+	Inspect,  // the view whose View_Inspection names it, once lit: dispatches over its image (pass_image_bind)
 }
 
 // Which side of the nearest layer of glass a pass of the Lit or Blend stage
@@ -73,8 +73,8 @@ CUSTOM_PASS_SLOTS :: 24
 @(rodata)
 CUSTOM_PASS_BINDINGS := [CUSTOM_PASS_SLOTS]u32{
 	SLOT_PASS0, SLOT_PASS1, SLOT_PASS2, SLOT_PASS3, SLOT_PASS4, SLOT_PASS5, SLOT_PASS6, SLOT_PASS7, SLOT_PASS8, SLOT_PASS9,
-	SLOT_INSTANCES, SLOT_MESHES, SLOT_VERTICES, SLOT_INDICES, SLOT_MATERIALS, SLOT_LIGHTS, SLOT_LIGHT_TREE,
-	SLOT_BLAS_NODES, SLOT_BLAS_TRIANGLES, SLOT_TLAS_NODES, SLOT_TLAS_REFS, SLOT_PROBES, SLOT_IRRADIANCE, SLOT_POINTS,
+	SLOT_INSTANCES, SLOT_MESHES, SLOT_VERTICES, SLOT_VALUES, SLOT_MATERIALS, SLOT_LIGHTS, SLOT_CHAINS, SLOT_LEVELS,
+	SLOT_INDICES, SLOT_COPIES, SLOT_EXTRA, SLOT_VIEWS, SLOT_VISIBILITY, SLOT_AERIAL,
 }
 
 // The binding of a slot of a pass; false past those of its stage.
@@ -137,35 +137,15 @@ frame_eye_medium :: proc(r: ^Renderer, taken: Vec3) {
 	for c, i in taken {r.eye_taken[i] = c if c > 0 && c < 1e30 else 0}
 }
 
-// The targets of the G-buffer a view has only while a surface needs them:
-// what it reflects other than the default dielectric, and the layers of its
-// material.
-@(private)
-Gbuffer_Target :: enum u8 {Reflectance, Layers}
-
-// Tells the next frame that its Gbuffer stage draws surfaces of a mesh of the
-// scene with a material (0: those of the mesh), wherever they are: every view
-// draws its G-buffer with the targets they need. Ask in each frame that draws
-// them.
-frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_Handle) {
-	s := &r.scene
-	if int(mesh) >= len(s.meshes) || r.gbuffer_asked == {.Reflectance, .Layers} {return}
-	row := u32(material) if material != 0 && int(material) < len(s.materials) else GPU_NONE
-	a := instance_alpha(s, s.meshes[mesh], row)
-	if a.reflectance {r.gbuffer_asked += {.Reflectance}}
-	if a.layered {r.gbuffer_asked += {.Layers}}
-}
-
 // The lights an extension writes on the GPU, at most DYNAMIC_LIGHTS_MAX of a
-// frame: they cast no shadows and light what the lights without shadows light
-// (lists of opaque tiles and of blended cells, glass, media, the probes and
-// lit particles), with no tree and nothing on the CPU. They live in the tail
+// frame: they cast no shadows, with nothing on the CPU. They live in the tail
 // of the buffer of the lights (frame.dynamic_lights): a header, then the
 // lights, which a pass of the Simulate stage copies there from a buffer of its
 // own (pass_dynamic_lights_copy), each a Gpu_Light in render units. The
 // header: its first word how many there are, then the box that holds the
 // sphere each reaches, low corner (words 1 to 3) and high (4 to 6), each word
-// of the box a float as dynamic_light_order of lighting.slang orders it.
+// of the box a float whose order is that of its word (dynamic_light_order of
+// vfx).
 // Passes before the copy of a frame see those of the frame before, while it
 // copied them in the same world and the origin did not move; else none.
 @(private)
@@ -183,6 +163,10 @@ Dynamic_Lights :: struct {
 frame_dynamic_lights :: proc(r: ^Renderer, capacity: u32) {
 	r.dynamic_lights.asked = max(r.dynamic_lights.asked, min(capacity, abi.DYNAMIC_LIGHTS_MAX))
 }
+
+// The lights the tail has to hold.
+@(private)
+dynamic_lights_wanted :: proc "contextless" (r: ^Renderer) -> int {return max(int(r.dynamic_lights.asked), r.scene.dynamic_light_capacity)}
 
 // The frame.dynamic_lights of a view: none while the frame did not ask for them.
 @(private)
@@ -223,13 +207,16 @@ dynamic_lights_settle :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	d.copied = 0
 }
 
-// Tells the frame that an extension draws every cluster of level 0 of a mesh
-// of the scene, where the cull of the scene does not see it (the meshes of
-// particles): a mesh whose pages stream loads them all, and keeps them while
-// it asks, and the frame lists its indices (pass_indices .Meshes). Ask in
-// each frame that draws it.
+// Tells the frame that an extension draws the finest levels of a mesh of the
+// scene, where the cull of the scene does not see it (the meshes of
+// particles): they load, and stay while it asks. Ask in each frame that draws
+// it.
 frame_mesh_whole :: proc(r: ^Renderer, mesh: Mesh_Handle) {
-	if int(mesh) < len(r.scene.meshes) {r.scene.meshes[mesh].whole = r.frame + 1}
+	s := &r.scene
+	if int(mesh) >= len(s.meshes) || !s.meshes[mesh].live {return}
+	m := &s.meshes[mesh]
+	m.whole = r.frame + 1
+	for row in m.chain_first ..< m.chain_first + m.chain_count {chain_ask(&s.geometry, row, 0)}
 }
 
 // A technique of anti-aliasing an extension resolves, by a pipeline whose
@@ -307,16 +294,16 @@ stage_inspect :: proc(p: ^Pass) {
 }
 
 // Binds the image of the view at SLOT_PASS0 + slot for the dispatches of the
-// Lit and Inspect stages, to read and write (rgba16f): what composite left.
-// In Lit, the lit image of the opaque scene in render units, before exposure,
-// which glass, the Blend stage and the temporal resolve take next; in front of
-// glass (Glass_Side), that image with the lit glass over it. In Inspect, that
-// image or the one of View_Inspection.mode, in linear values shown clamped to
-// [0, 1], without exposure or display transform. In Post, to read alone: the
-// image so far (pass_image_write). False in another stage.
+// Lit and Inspect stages, to read and write (rgba16f): what the Shade stage
+// left. In Lit, the lit image of the opaque scene in render units, before
+// exposure, which glass, the Blend stage and the temporal resolve take next; in
+// front of glass (Glass_Side), that image with the lit glass over it. In
+// Inspect, that image or the one of View_Inspection.mode, in linear values
+// shown clamped to [0, 1], without exposure or display transform. In Post, to
+// read alone: the image so far (pass_image_write). False in another stage.
 pass_image_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
 	if s.stage != .Lit && s.stage != .Inspect && s.stage != .Post || slot > SLOT_PASS9 - SLOT_PASS0 {return false}
-	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, s.pass.shown if s.stage == .Post else s.pass.t.display)
+	rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, s.pass.shown if s.stage == .Post else s.pass.t.image)
 	return true
 }
 
@@ -348,9 +335,7 @@ pass_image_write :: proc(s: ^Stage_Pass, read, write: u32) -> bool {
 // pass_decal_begin; one of Blend into the lit image with blend and into the
 // coverage TAA reads, adding, in pass_blend_begin, or with distortion into
 // the distortion target in pass_distortion_begin.
-// Gbuffer takes pass_gbuffer_pipeline instead. A compute stage that traces
-// rays declares the variant hw (//! variant), and its pipeline is that of the
-// rays the renderer traces, as for the stages of the engine.
+// Gbuffer takes pass_gbuffer_pipeline instead.
 // A graphics stage whose source marks it `//! per surface program` draws the
 // materials of a Surface program with the fragment stage of that program:
 // program names it (pass_material_program), 0 for those without one.
@@ -407,9 +392,8 @@ stage_pipeline_entry :: proc(r: ^Renderer, key: u64) -> (entry: ^Stage_Pipeline,
 // the description without it until the one of the program is made
 // (pipeline_thread.odin): the materials of the program are drawn as their rows.
 stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline {
-	if desc.stage == .Gbuffer {set_error(r, "the pipeline of the Gbuffer stage %s depends on the view: ask pass_gbuffer_pipeline in the pass", desc.shader); return 0}
+	if desc.stage == .Gbuffer {set_error(r, "the pipeline of the Gbuffer stage %s draws with the fragment of the engine: ask pass_gbuffer_pipeline in the pass", desc.shader); return 0}
 	compute := desc.stage != .Mask && desc.stage != .Blend && desc.stage != .Effect && desc.stage != .Decal
-	hardware := compute && r.hardware_rt
 	program := desc.program if !compute && desc.program != GPU_NONE else 0
 	plain: rhi.Pipeline
 	if program != 0 {
@@ -417,20 +401,15 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 		without.program = 0
 		if plain = stage_pipeline(r, without); plain == 0 {return 0}
 	}
-	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
+	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
 	free, found := stage_pipeline_entry(r, key)
 	if found {return free.pipeline if free.pipeline != 0 else plain}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", desc.shader); return plain}
 	names: [2][192]u8
 	switch {
 	case compute:
-		variants := [2]string{"_hw", ""}
-		for variant in variants {
-			if variant == "_hw" && !hardware {continue}
-			if code := extension_shader(r, fmt.bprintf(names[0][:], "%s%s.comp", desc.shader, variant)); code != nil {
-				free.pipeline = rhi.pipeline_create_compute(r.device, {shader = code, name = desc.name})
-				break
-			}
+		if code := extension_shader(r, fmt.bprintf(names[0][:], "%s.comp", desc.shader)); code != nil {
+			free.pipeline = rhi.pipeline_create_compute(r.device, {shader = code, name = desc.name})
 		}
 	case:
 		vertex := extension_shader(r, fmt.bprintf(names[0][:], "%s.vert", desc.shader))
@@ -549,8 +528,11 @@ pass_mask_begin :: proc(s: ^Stage_Pass, name := "nested view mask") -> bool {
 // surface of each pixel, premultiplied, their coverage in alpha. Color: the
 // base color; Normal: the difference of the shading normal of a decal from
 // the normal of the surface under it; Surface: roughness, metallic and
-// occlusion; Emission: in render units, while a decal of the frame emits.
-Decal_Target :: enum u8 {Color, Normal, Surface, Emission}
+// occlusion; Emission: in render units, while a decal of the frame emits;
+// Filter: what multiplies the surface under them all, white where nothing
+// does, while a layer multiplies (what covers it writes its coverage here too,
+// in each channel).
+Decal_Target :: enum u8 {Color, Normal, Surface, Emission, Filter}
 Decal_Targets :: bit_set[Decal_Target;u8]
 
 // The decal targets the view has, in the Decal stage: the emission target
@@ -567,21 +549,17 @@ pass_decal_targets :: proc(s: ^Stage_Pass) -> Decal_Targets {
 frame_decal_emission :: proc(r: ^Renderer) {r.decal_emission_asked = true}
 
 // What a pass over the surfaces of a view, or one of its Simulate, Blend,
-// Post or Inspect stages, may read of it: its linear depth, its motion, the surfaces
-// the pass does not draw and, while the shaders in use ask for it (`//! mirai
-// needs instance_ids`), the instance that drew each pixel + 1 (R32 uint; 0:
-// none, or a surface of the Gbuffer stage). Glass_Depth: in Lit and Blend,
-// the linear depth of the nearest layer of glass (0 where there is none),
-// which a pass behind it draws only behind and one in front only in front;
-// nothing without glass. Direct: in
-// Lit, the direct light the surfaces reflect, in the lit image already. Post
-// reads what the Output stage does (stage_contract): Linear_Depth, Motion,
-// Albedo, Normal and Emission, at the size of the targets of the view. Where
-// the linear depth is empty, Albedo, Normal and Emission hold nothing defined.
-// Shadow_Atlas: the depth of the maps of the view. Depth: the depth buffer of
-// the view (reversed: 1 nearest, 0 where nothing is), which the Decal stage
-// reads before the G-buffer is resolved.
-Surface_Source :: enum u8 {Linear_Depth, Motion, Albedo, Normal, Emission, Instance, Glass_Depth, Direct, Shadow_Atlas, Depth}
+// Post or Inspect stages, may read of it: its linear depth, its motion and the
+// surfaces the pass does not draw (the G-buffer, as gbuffer.slang reads it).
+// Glass_Depth: in Lit and Blend, the linear depth of the nearest layer of glass
+// (0 where there is none), which a pass behind it draws only behind and one in
+// front only in front. Post reads what the Output stage does (stage_contract):
+// Linear_Depth, Motion, Albedo, Normal and Surface, at the size of the targets
+// of the view. Where the linear depth is empty, Albedo, Normal and Surface hold
+// nothing defined. Depth: the depth buffer of the view (reversed: 1 nearest, 0
+// where nothing is), which the Decal stage reads before the G-buffer is
+// resolved.
+Surface_Source :: enum u8 {Linear_Depth, Motion, Albedo, Normal, Surface, Glass_Depth, Depth}
 
 // Begins the pass in which an extension draws surfaces into the G-buffer of
 // the view, in the Gbuffer stage, with the depth buffer of the view: the
@@ -590,23 +568,13 @@ Surface_Source :: enum u8 {Linear_Depth, Motion, Albedo, Normal, Emission, Insta
 pass_gbuffer_begin :: proc(s: ^Stage_Pass, name := "extension surfaces") {
 	p := s.pass
 	rhi.cmd_timestamp(p.cmd, name)
-	targets, count := gbuffer_targets(p)
-	pass := rhi.Render_Pass_Desc{color_count = count, name = name}
-	for target, i in targets[:count] {pass.colors[i] = {texture = target, load = .Load, store = .Store}}
+	pass := gbuffer_pass(p, name, .Load)
 	pass.depth = {texture = p.t.depth, load = .Load, store = .Store}
 	rhi.cmd_begin_render_pass(p.cmd, &pass)
 	// The fragment of the engine reports the levels it samples, also with no scene drawn before.
 	textures_feedback_bind(p.r, p.cmd)
 }
 
-// In the Gbuffer stage, binds at SLOT_PASS0 + slot the rest target of the
-// view, for a pass whose surfaces the vertex hook or a wind moves to say
-// where each of their pixels rests (gbuffer_rest_write of gbuffer.slang):
-// what rays and the maps at rest meet is tested from there.
-pass_rest_write :: proc(s: ^Stage_Pass, slot: u32) {
-	p := s.pass
-	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_texture(p.cmd, SLOT_PASS0 + slot, p.t.rest if p.t.rest != 0 else p.r.dummy_rest)}
-}
 
 // In the Gbuffer stage, binds at SLOT_PASS0 + slot, to read with all its
 // levels, a depth pyramid of the view (include/pyramid.slang tests a box
@@ -639,58 +607,44 @@ pass_depth_pyramid_build :: proc(s: ^Stage_Pass) -> bool {
 
 // The pipeline of the Gbuffer stage that draws with <shader>.vert of the
 // shaders in use, which fills a Gbuffer_Vertex (include/gbuffer_vertex.slang),
-// into the targets of the G-buffer this view has, with the fragment of the
-// engine: what the scene is drawn with. With fragment, <fragment>.frag of the
-// shaders in use writes those targets instead, as gbuffer.frag does (the
-// packing of gbuffer.slang), and declares its variants plain
-// (MIRAI_GBUFFER_PLAIN) and layers (MIRAI_GBUFFER_LAYERS): the one of the
-// view is taken. program: the Surface program of the materials its draws
+// into the targets of the G-buffer, with the fragment of the engine: what the
+// scene is drawn with. With fragment, <fragment>.frag of the shaders in use
+// writes those targets instead, as gbuffer.frag does (the packing of
+// gbuffer_output.slang). program: the Surface program of the materials its draws
 // show (pass_mesh_programs), whose fragment stage it takes; 0 for those
 // without one. 0 while the shaders in use do not have it, or without room for
 // another one.
 pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragment := "", program := u32(0)) -> rhi.Pipeline {
 	p := s.pass
 	r := p.r
-	Variant :: enum u8 {Plain, Reflectance, Layers}
-	variant := Variant.Layers if p.layered else .Reflectance if p.reflectance else .Plain
-	ids := r.frame_layout.instance_ids
 	program := program if program != GPU_NONE else 0
 	// Until the pipeline of the program is made, that of the stage without it.
 	plain: rhi.Pipeline
 	if program != 0 {
 		if plain = pass_gbuffer_pipeline(s, shader, name, fragment); plain == 0 {return 0}
 	}
-	key := base.name_hash(shader) ~ base.name_hash(fragment) * 31 ~ (u64(Frame_Stage.Gbuffer) + 1) << 56 ~ u64(variant) << 48 ~ u64(ids) << 47 ~ u64(program) * 0x9E3779B97F4A7C15
+	key := base.name_hash(shader) ~ base.name_hash(fragment) * 31 ~ (u64(Frame_Stage.Gbuffer) + 1) << 56 ~ u64(program) * 0x9E3779B97F4A7C15
 	free, found := stage_pipeline_entry(r, key)
 	if found {return free.pipeline if free.pipeline != 0 else plain}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", shader); return plain}
 	names: [2][192]u8
 	vertex := extension_shader(r, fmt.bprintf(names[0][:], "%s.vert", shader))
 	if vertex == nil {return 0}
-	desc := rhi.Graphics_Pipeline_Desc{
-		vertex = vertex, fragment = &r.shader_codes[.Gbuffer_Frag],
-		color_formats = {0 = .RGBA8_Srgb, 1 = .RGBA16_Float, 2 = .RGBA16_Float, 3 = .RG16_Float, 4 = .R32_Float, 5 = .RGBA8_Srgb}, color_count = 6,
-		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None,
-		name = name if name != "" else shader,
-	}
-	switch variant {
-	case .Reflectance:
-	case .Plain:  desc.fragment, desc.color_count = &r.shader_codes[.Gbuffer_Plain_Frag], 5
-	case .Layers: desc.fragment, desc.color_formats[6], desc.color_count = &r.shader_codes[.Gbuffer_Layers_Frag], .RGBA32_Uint, 7
-	}
+	desc := gbuffer_pipeline()
+	desc.vertex, desc.fragment, desc.name = vertex, &r.shader_codes[.Gbuffer_Frag], name if name != "" else shader
+	desc.depth_format, desc.depth_test, desc.depth_write, desc.depth_compare, desc.cull = .D32_Float, true, true, .Greater, .None
 	if fragment != "" {
-		suffixes := [Variant]string{.Plain = "_plain", .Reflectance = "", .Layers = "_layers"}
-		desc.fragment = extension_shader(r, fmt.bprintf(names[1][:], "%s%s.frag", fragment, suffixes[variant]))
+		desc.fragment = extension_shader(r, fmt.bprintf(names[1][:], "%s.frag", fragment))
 		if desc.fragment == nil {return 0}
 	}
 	if program == 0 {
-		free.pipeline = rhi.pipeline_create_graphics(r.device, gbuffer_ids(desc, ids))
+		free.pipeline = rhi.pipeline_create_graphics(r.device, desc)
 		return free.pipeline
 	}
 	free.program, free.code = program, program_stage(r, desc.fragment, program)
 	if free.code != nil {
 		desc.fragment = free.code
-		if !pipeline_make(r, &free.pipeline, graphics = gbuffer_ids(desc, ids)) {free^ = {}}
+		if !pipeline_make(r, &free.pipeline, graphics = desc) {free^ = {}}
 	}
 	return free.pipeline if free.pipeline != 0 else plain
 }
@@ -705,7 +659,7 @@ pass_blend_begin :: proc(s: ^Stage_Pass, name := "blended") {
 	t := p.t
 	rhi.cmd_timestamp(p.cmd, name)
 	target := rhi.Render_Pass_Desc{color_count = 2, name = name}
-	target.colors[0] = {texture = t.display, load = .Load, store = .Store}
+	target.colors[0] = {texture = t.image, load = .Load, store = .Store}
 	target.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
 	target.depth = {texture = t.depth, load = .Load, store = .Store}
 	rhi.cmd_begin_render_pass(p.cmd, &target)
@@ -732,42 +686,31 @@ pass_decal_begin :: proc(s: ^Stage_Pass, name := "decals") {
 
 // Binds what a pass of a stage or a pass of the Inspect stage reads of its
 // view at SLOT_PASS0 + slot.
-// Without instance ids, Instance reads 0 everywhere.
 pass_surface_read :: proc(s: ^Stage_Pass, slot: u32, source: Surface_Source) {
 	t := s.pass.t
-	instance := t.instance if t.instance != 0 && s.pass.r.frame_layout.instance_ids else s.pass.r.dummy_uint
-	glass := t.glass[0].depth if s.glass != .All && t.glass[0].depth != 0 else s.pass.r.dummy_texture
-	maps, dummy := s.pass.frame.sun_maps, s.pass.r.dummy_texture
-	shadows := t.shadow_atlas.depth if maps.z != 0 else dummy
-	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Emission = t.emission, .Instance = instance, .Glass_Depth = glass, .Direct = t.direct, .Shadow_Atlas = shadows, .Depth = t.depth}
+	textures := [Surface_Source]rhi.Texture{.Linear_Depth = t.linear_depth, .Motion = t.motion, .Albedo = t.albedo, .Normal = t.normal, .Surface = t.surface, .Glass_Depth = s.pass.r.dummy_texture, .Depth = t.depth}
 	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_texture(s.pass.cmd, SLOT_PASS0 + slot, textures[source])}
-}
-
-// Binds the buffer of the maps of the view at SLOT_PASS0 + slot, from which a
-// pass of the Lit stage reads the maps of the local lights (media.slang).
-pass_shadow_data :: proc(s: ^Stage_Pass, slot: u32) {
-	data := s.pass.r.shadow_buffers.table if s.pass.frame.sun_maps.z != 0 else s.pass.r.dummy_buffer
-	if slot <= SLOT_PASS9 - SLOT_PASS0 {rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, data)}
 }
 
 pass_end :: proc(s: ^Stage_Pass) {rhi.cmd_end_render_pass(s.pass.cmd)}
 
 // Begins the dispatches with which an extension writes the vertices of its
 // deformables, in the Geometry stage: every pipeline bound after it has the
-// vertex pool of the scene (words, gpu_types.odin) at SLOT_VERTICES, and the
-// index pool and the mesh table at SLOT_INDICES and SLOT_MESHES, which
-// geometry.slang reads. False while the scene has no vertices.
+// words of the geometry (gpu_types.odin) at SLOT_VERTICES, and the rows of the
+// meshes, of their chains and of their levels at SLOT_MESHES, SLOT_CHAINS and
+// SLOT_LEVELS, which geometry.slang reads. False while the scene has no
+// vertices.
 pass_vertices_begin :: proc(s: ^Stage_Pass, name := "vertices") -> bool {
 	scene := &s.pass.r.scene
-	if s.stage != .Geometry || scene.vertex_buffer == 0 || scene.index_buffer == 0 || scene.mesh_buffer == 0 {return false}
+	if s.stage != .Geometry || scene.geometry.words.buffer == 0 || scene.mesh_rows.buffer == 0 {return false}
 	rhi.cmd_timestamp(s.pass.cmd, name)
 	return true
 }
 
-// Where the vertices of a deformable are in the vertex pool of the scene, in
-// words (deformable_vertices): Gpu_Posed_Vertex each, read and written with
+// Where the vertices of a deformable are in the words of the geometry
+// (deformable_vertices): Gpu_Posed_Vertex each, read and written with
 // posed.slang, and its row of the mesh table, through which geometry.slang
-// reads the rest of each vertex (mesh_vertex_color).
+// reads the rest of each vertex.
 pass_deformable :: proc(s: ^Stage_Pass, handle: Mesh_Handle) -> (written, rest, count, mesh: u32, ok: bool) {
 	return deformable_vertices(s.pass.r, handle)
 }
@@ -777,9 +720,11 @@ pass_pipeline :: proc(s: ^Stage_Pass, pipeline: rhi.Pipeline) {
 	rhi.cmd_bind_pipeline(s.pass.cmd, pipeline)
 	if s.stage == .Geometry {
 		scene := &s.pass.r.scene
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_VERTICES, scene.vertex_buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_INDICES, scene.index_buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_MESHES, scene.mesh_buffer)
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_VERTICES, scene.geometry.words.buffer)
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_INDICES, scene.geometry.indices.buffer)
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_MESHES, scene.mesh_rows.buffer)
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_CHAINS, scene.geometry.chains.buffer)
+		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_LEVELS, scene.geometry.levels.buffer)
 	}
 }
 

@@ -584,6 +584,9 @@ cmd_draw_indexed_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64,
 	}
 }
 
+// Whether the device reads the count of cmd_draw_indexed_indirect_count.
+DRAWS_COUNTED :: false
+
 // Indexed draws whose arguments and count the GPU wrote: at most max_draws.
 // There is no count here: those past it have no instances, as whoever wrote
 // them left them.

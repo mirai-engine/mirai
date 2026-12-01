@@ -6,19 +6,19 @@ import "mirai:std/base"
 
 // Surface programs that move vertices (`//! vertex`, Program_Vertex). An
 // instance whose materials have one shows a pose of its own of its mesh
-// (Skin_State.displaced): a copy of level 0 with current and previous
-// vertices, which the stage of each of those programs writes from the rest of
-// its clusters (surface_vertices__<program>.comp) before the Geometry stage of
-// a frame in which what it reads changed: the transform of the instance, the
+// (Skin_State.displaced), at the level the views ask for, whose current
+// vertices the stage of each of those programs writes from the rest of its
+// slots (surface_vertices__<program>.comp) before the Geometry stage of a
+// frame in which what it reads changed: the transform of the instance, the
 // rows of its materials (their parameters), the values the instance gives
 // over them and, of a program whose function vertex reads it, the time. The
-// previous vertices are those the frame before showed. Raster, shadows, rays (the pose's tree and BLAS, refit
-// like a skin's), culling (its box grows by the reach of the programs) and
-// motion vectors read that geometry; no pass moves vertices of its own. A
-// skinned instance is moved in place after its skin, the current and the
-// previous vertices at their own time and transform. A deformable an extension
-// writes, and the instances of batches, are drawn as they are. Until the
-// pipeline of a program is made, its vertices stay where they were.
+// previous vertices are those the frame before showed. Raster, shadows,
+// culling (its box grows by the reach of the programs) and motion vectors read
+// that geometry; no pass moves vertices of its own. A skinned instance is
+// moved in place after its skin, the current and the previous vertices at
+// their own time and transform. A deformable an extension writes, and the
+// instances of batches, are drawn as they are. Until the pipeline of a program
+// is made, its vertices are at rest.
 
 @(private)
 Instance_Vertex :: struct {
@@ -37,7 +37,7 @@ instance_vertex :: proc(r: ^Renderer, mesh: Mesh_Record, material: u32, palette:
 	v.inputs = base.HASH_SEED
 	given := values
 	for word in instance_block_rows(instance_material_values_block(s, given)) {v.inputs = base.hash_mix(v.inputs, u64(word))}
-	for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+	for packed in s.values.rows[mesh.slot_word:][:mesh.slot_count] {
 		row := instance_row(packed, material, palette)
 		if int(row) >= len(s.materials) || s.materials[row].program_id == 0 {continue}
 		values := &s.materials[row]
@@ -84,24 +84,15 @@ displaced_mesh :: proc(r: ^Renderer, desc: Instance_Desc) -> Mesh_Handle {
 	return desc.mesh
 }
 
-// A pose of source for an instance whose programs move its vertices; false
-// while the geometry of source still goes to the GPU.
-@(private)
+// A pose of source for an instance whose programs move its vertices.
+@(private = "file")
 displaced_create :: proc(r: ^Renderer, source: Mesh_Handle) -> (Mesh_Handle, bool) {
 	s := &r.scene
-	if int(source) >= len(s.meshes) || mesh_pending(s, u32(source)) {return 0, false}
-	mesh_filled(s, u32(source))
-	original := s.meshes[source]
-	if original.skin != nil || original.vertex_count == 0 {return 0, false}
+	if int(source) >= len(s.meshes) || !s.meshes[source].live || s.meshes[source].skin != nil {return 0, false}
 	skin, error := new(Skin_State, r.allocator)
 	if error != nil {return 0, false}
-	skin.allocator, skin.displaced, skin.fresh, skin.source = r.allocator, true, true, source
-	skin.binding, error = new(Skin_Binding, r.allocator)
-	if error != nil {free(skin, r.allocator); return 0, false}
-	skin.binding.allocator, skin.binding.references = r.allocator, 1
-	posed, _ := level0_vertices(s, original)
-	// Current, then previous.
-	handle, ok := pose_store(r, original, posed, 2, skin)
+	skin.allocator, skin.displaced, skin.source = r.allocator, true, source
+	handle, ok := pose_store(r, source, skin, false, false)
 	if !ok {skin_free(r, skin); return 0, false}
 	return handle, true
 }
@@ -120,12 +111,11 @@ displaced_swap :: proc(r: ^Renderer, index: u32, mesh: Mesh_Handle) {
 	s.instance_next[index], s.instance_prev[index] = head, -1
 	if head >= 0 {s.instance_prev[head] = i32(index)}
 	m.first_instance = i32(index)
-	inst.meta.x = u32(mesh) | u32(ray_cut_always(m^)) << INSTANCE_RAY_SHIFT | inst.meta.x & (INSTANCE_UNSHADOWED | INSTANCE_VIEWMODEL | INSTANCE_FLAG_GLASS)
-	s.ray_cuts_stale = true
-	if !pose_instance_box(s, index) {
-		instance_touch(s, index)
-	}
-	s.tlas_moved, s.tlas_dirty, s.bounds_stale = true, true, true
+	inst.meta.x = u32(mesh) | inst.meta.x &~ INSTANCE_MESH_MASK
+	if !pose_instance_box(s, index) {instance_touch(s, index)}
+	instance_items_write(r, index)
+	if inst.meta.x & INSTANCE_FLAG_DECAL != 0 || inst.meta.w & INSTANCE_HIGHLIGHT_MASK != 0 || s.overlays[index].count > 0 {s.entries_stale = true}
+	s.bounds_stale = true
 }
 
 // Gives each instance whose programs move its vertices a pose, takes it from
@@ -134,7 +124,6 @@ displaced_swap :: proc(r: ^Renderer, index: u32, mesh: Mesh_Handle) {
 displaced_reconcile :: proc(r: ^Renderer) {
 	s := &r.scene
 	s.displaced_stale = false
-	swapped := false
 	for i in 0 ..< len(s.instances) {
 		inst := s.instances[i]
 		mesh := inst.meta.x & INSTANCE_MESH_MASK
@@ -146,41 +135,32 @@ displaced_reconcile :: proc(r: ^Renderer) {
 		wants := instance_vertex(r, m, inst.meta.y, instance_slots(s, inst.material_values)).moves
 		if has == wants {continue}
 		if has {
-			if int(source) < len(s.meshes) && s.meshes[source].vertex_count > 0 && s.meshes[source].skin == nil {
-				displaced_swap(r, u32(i), source)
-				swapped = true
-			}
+			if int(source) < len(s.meshes) && s.meshes[source].live && s.meshes[source].skin == nil {displaced_swap(r, u32(i), source)}
 			continue
 		}
 		key := s.instance_keys[i]
 		pose, found := s.displaced[key]
 		if found && !(mesh_displaced(s, u32(pose)) && s.meshes[pose].skin.source == source && s.meshes[pose].first_instance < 0) {
-			if mesh_displaced(s, u32(pose)) && s.meshes[pose].first_instance < 0 {mesh_release(r, pose)}
+			if mesh_displaced(s, u32(pose)) && s.meshes[pose].first_instance < 0 {mesh_remove(r, pose)}
 			delete_key(&s.displaced, key)
 			found = false
 		}
 		if !found {
 			made, ok := displaced_create(r, source)
-			if !ok {
-				// It takes its pose once its mesh is there (mesh_shown).
-				s.displaced_stale ||= mesh_pending(s, u32(source))
-				continue
-			}
+			if !ok {continue}
 			pose = made
 			s.displaced[key] = pose
 		}
 		displaced_swap(r, u32(i), pose)
-		swapped = true
 	}
 	gone := make([dynamic]Instance_Key, context.temp_allocator)
 	for key, pose in s.displaced {
 		if !mesh_displaced(s, u32(pose)) || s.meshes[pose].first_instance < 0 {append(&gone, key)}
 	}
 	for key in gone {
-		if pose := s.displaced[key]; mesh_displaced(s, u32(pose)) {mesh_release(r, pose)}
+		if pose := s.displaced[key]; mesh_displaced(s, u32(pose)) {mesh_remove(r, pose)}
 		delete_key(&s.displaced, key)
 	}
-	if swapped {instances_moved(s)}
 }
 
 // Before the boxes of the poses: the instances that take or leave a pose,
@@ -203,9 +183,8 @@ displaced_prepare :: proc(r: ^Renderer) {
 			if v.timed {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)r.time) << 32 | u64(transmute(u32)r.previous_time))}
 		}
 		// A skin that starts or stops being moved is posed again.
-		if !skin.displaced && v.moves != skin.moves {skin.moves = v.moves; skin.dirty, skin.retrace = true, true}
-		// The skin grows the boxes of its clusters by it.
-		if v.reach != skin.reach {skin.reach = v.reach; skin.bounds_dirty = true; skin.dirty ||= !skin.displaced}
+		if !skin.displaced && v.moves != skin.moves {skin.moves, skin.dirty = v.moves, true}
+		if v.reach != skin.reach {skin.reach, skin.bounds_dirty = v.reach, true}
 		if !v.moves || v.inputs == skin.inputs {continue}
 		skin.inputs = v.inputs
 		skin.dirty = true
@@ -215,12 +194,14 @@ displaced_prepare :: proc(r: ^Renderer) {
 // surface_vertices.comp
 @(private = "file")
 Displace_Params :: struct {
-	mesh, clusters, instance, program: u32,
+	chain, level, instance, program: u32,
+	first, count, row:               u32, // the indices of the slot, and the row it shows
+	morph:                           f32,
 	input, output, input_before, output_before: u32,
-	before:                            u32, // 0 none, 1 the same at output_before, 2 input_before at the frame before
-	time, previous_time:               f32,
-	pad:                               u32,
-	origin:                            [4]i32,
+	before:                          u32, // 0 none, 1 the same at output_before, 2 input_before at the frame before
+	time, previous_time:             f32,
+	pad:                             u32,
+	origin:                          [4]i32,
 }
 
 // After the tables of the frame are uploaded: the programs move the vertices
@@ -232,55 +213,84 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	s := &r.scene
 	begun := false
 	for handle in s.skinned {
-		mesh := s.meshes[handle]
-		skin := mesh.skin
-		if skin == nil || skin.external || mesh.first_instance < 0 || mesh_pending(s, u32(handle)) {continue}
+		m := &s.meshes[handle]
+		skin := m.skin
+		if skin == nil || skin.external || m.first_instance < 0 || m.chain_count == 0 || !mesh_resident(s, m) {continue}
 		if skin.displaced {if !skin.dirty {continue}} else if !skin.moves || !(skin.dirty || skin.settle) {continue}
-		index := u32(mesh.first_instance)
-		palette := instance_slots(s, s.instances[index].material_values)
-		material := s.instances[index].meta.y
+		if !begun {
+			begun = true
+			rhi.cmd_timestamp(cmd, "surface vertices")
+			displaced_bind(r, cmd)
+		}
 		written := true
-		// The programs of its materials that move vertices, in order of id, each once.
-		last := u32(0)
-		for {
-			next := max(u32)
-			for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
-				row := instance_row(packed, material, palette)
-				if int(row) >= len(s.materials) {continue}
-				id := s.materials[row].program_id
-				if id <= last || id >= next {continue}
-				if program := program_of_id(r, id); program != nil && program.domain == .Surface && program.vertex.declared {next = id}
-			}
-			if next == max(u32) {break}
-			last = next
-			program := program_of_id(r, next)
-			pipeline := program_compute(r, &r.vertex_stages, program^, "surface_vertices")
-			if pipeline == 0 {written = false; continue}
-			if !begun {
-				begun = true
-				rhi.cmd_timestamp(cmd, "surface vertices")
-			}
-			params := Displace_Params {
-				mesh = u32(handle), clusters = posed_clusters(s, mesh), instance = index, program = next,
-				input = GPU_NONE, output = mesh.posed_word, input_before = GPU_NONE, output_before = mesh.previous_word,
-				origin = origin_cells(r.origin),
-			}
-			if !skin.displaced {params.input, params.input_before, params.before = mesh.posed_word, mesh.previous_word, 2} else if skin.fresh {params.before = 1}
-			params.time, params.previous_time = r.time, r.previous_time
-			rhi.cmd_bind_pipeline(cmd, pipeline)
-			rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, s.instance_buffer)
-			rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
-			rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)
-			rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.index_buffer)
-			rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, s.material_buffer)
-			rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
-			set_params(cmd, &params)
-			rhi.cmd_dispatch(cmd, params.clusters, 1)
+		for row in m.chain_first ..< m.chain_first + m.chain_count {
+			written &&= displaced_chain(r, cmd, u32(handle), row)
 		}
 		// What was not written is written when its pipeline is there.
 		if written {skin.fresh = false} else {skin.inputs = 0}
 	}
 	return true
+}
+
+@(private = "file")
+displaced_bind :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
+	s := &r.scene
+	rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, s.instance_buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_rows.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.geometry.words.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, s.geometry.indices.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_CHAINS, s.geometry.chains.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_LEVELS, s.geometry.levels.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_VALUES, s.values.buffer)
+	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, s.material_buffer)
+	rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
+}
+
+// The vertices of a chain of a pose: at rest where it is not a skin, then
+// those of each slot whose program moves them. False where a program has no
+// pipeline yet.
+@(private = "file")
+displaced_chain :: proc(r: ^Renderer, cmd: ^rhi.Command_List, handle, row: u32) -> (written: bool) {
+	s := &r.scene
+	m := &s.meshes[handle]
+	skin := m.skin
+	index := u32(m.first_instance)
+	inst := &s.instances[index]
+	chain := s.geometry.chains.rows[row]
+	level := min(m.posed_level, chain.level_count - 2)
+	level_row := chain.first_level + level
+	held := s.geometry.levels.rows[level_row]
+	half := m.posed.count / 2
+	at := chain.first_number * POSED_WORDS
+	params := Displace_Params{
+		chain = row, level = level_row, instance = index, morph = m.posed_morph if m.posed_level <= chain.level_count - 2 else 0,
+		input = GPU_NONE, output = m.posed.first + at, input_before = GPU_NONE, output_before = m.posed.first + half + at,
+		time = r.time, previous_time = r.previous_time, origin = origin_cells(r.origin),
+	}
+	if !skin.displaced {
+		params.input, params.input_before, params.before = params.output, params.output_before, 2
+	} else {
+		if skin.fresh {params.before = 1}
+		pose_rest_dispatch(r, cmd, {chain = row, level = level_row, output = params.output, previous = params.output_before if skin.fresh else GPU_NONE, morph = params.morph}, held.vertex_count)
+	}
+	written = true
+	palette := instance_slots(s, inst.material_values)
+	g := m.geometry
+	l := g.levels[g.chains[row - m.chain_first].first_level + level]
+	for run in g.runs[l.first_run:][:l.run_count] {
+		material := instance_row(s.values.rows[m.slot_word + run.slot], inst.meta.y, palette)
+		if int(material) >= len(s.materials) {continue}
+		program := program_of_id(r, s.materials[material].program_id)
+		if program == nil || program.domain != .Surface || !program.vertex.declared {continue}
+		pipeline := program_compute(r, &r.vertex_stages, program^, "surface_vertices")
+		if pipeline == 0 {written = false; continue}
+		params.program, params.row = program.id, material
+		params.first, params.count = held.first_index + run.first_index, run.index_count
+		rhi.cmd_bind_pipeline(cmd, pipeline)
+		set_params(cmd, &params)
+		rhi.cmd_dispatch(cmd, groups(run.index_count, 64))
+	}
+	return
 }
 
 // The programs of the shaders changed: every instance looks again at whether

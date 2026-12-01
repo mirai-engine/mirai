@@ -546,17 +546,16 @@ texture_upload_drop :: proc(r: ^Renderer, upload: ^Texture_Upload) {
 	upload^ = {}
 }
 
-// Rows of the levels that go, their part of UPLOAD_FRAME_BYTES
-// (textures_upload_budget), through the ring of the frame into the list of
-// the frame; once all of them went, the levels the texture holds past them
+UPLOAD_FRAME_BYTES :: 4 << 20 // of the levels of textures, recorded in a frame
+
+// Rows of the levels that go, UPLOAD_FRAME_BYTES of them, through the ring of
+// the frame into the list of the frame; once all of them went, the levels the texture holds past them
 // are copied from the one it replaces, and it takes its entry of the table
 // before the next frame. One whose request is stale goes.
 @(private)
 texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	state := &r.textures
-	share := textures_upload_budget(&r.scene)
-	budget := share
-	defer r.scene.uploads.textures_spent = share - budget
+	budget := u64(UPLOAD_FRAME_BYTES)
 	for &upload in state.residency.uploads {
 		if !upload.active || upload.done {continue}
 		index := int(upload.request.handle) - 1

@@ -6,15 +6,14 @@ import mm "mirai:std/math"
 import "mirai:rhi"
 
 // The viewmodel of a local body: its instances (Instance_Desc.viewmodel,
-// INSTANCE_VIEWMODEL) are in no layer and cast no shadow, so no view, map or
-// ray of the world meets them, by the tests every instance already takes; the
-// ray structures leave them out (ray_class, tlas_build). The view of that body
-// alone draws them: its cull takes them from a list of their own (cull.comp,
-// MIRAI_CULL_VIEWMODEL), and the GPU holds them where it draws them, nearer
-// its eye by VIEWMODEL_SCALE and as wide as their own field of view shows them
-// in the field of view of its camera (viewmodels_place); the scene keeps
-// their own place. The rest of the frame draws and lights them there as any
-// instance, with the motion of where they were drawn the frame before.
+// INSTANCE_VIEWMODEL) are in no layer and cast no shadow, so no view or map of
+// the world draws them, by the tests every instance already takes. The view of
+// that body alone does (FRAME_OWN_VIEWMODEL), and the GPU holds them where it
+// draws them, nearer its eye by VIEWMODEL_SCALE and as wide as their own field
+// of view shows them in the field of view of its camera (viewmodels_place);
+// the scene keeps their own place. The rest of the frame draws and lights them
+// there as any instance, with the motion of where they were drawn the frame
+// before.
 
 // How much nearer the eye a viewmodel is drawn than it is: its parts within a
 // metre of the eye stay within the 0.3 m a character keeps between its eye
@@ -107,8 +106,8 @@ viewmodel_keep :: proc(s: ^Scene_State, index: u32, kept: bool) -> bool {
 		return true
 	}
 	if !kept {return true}
-	if _, error := append(&s.viewmodel_instances, Viewmodel_Instance{index = index}); error != nil {return false}
-	return reserve(&s.viewmodel_list_words, len(s.viewmodel_instances) + 1) == nil
+	_, error := append(&s.viewmodel_instances, Viewmodel_Instance{index = index})
+	return error == nil
 }
 
 // The camera of the first view of the window of a local body in a frame,
@@ -123,19 +122,13 @@ viewmodel_camera :: proc(frame: Frame_Desc, own: u8) -> (camera: Camera, cut: bo
 }
 
 // Where the views of a frame draw the instances of the viewmodels, into the
-// table of the GPU over what upload_scene gave it, and the room of their
-// lists. False when the frame could not record it.
+// table of the GPU over what upload_scene gave it. False when the frame could
+// not record it.
 @(private)
 viewmodels_place :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) -> bool {
 	s := &r.scene
 	s.viewmodel_cameras = {}
 	if len(s.viewmodel_instances) == 0 {return true}
-	words := u64(len(s.viewmodel_instances) + 1) * size_of(u32)
-	if s.viewmodel_list == 0 || rhi.buffer_size(r.device, s.viewmodel_list) < words {
-		if s.viewmodel_list != 0 {rhi.buffer_destroy(r.device, s.viewmodel_list)}
-		s.viewmodel_list = rhi.buffer_create(r.device, {size = max(words, 256), usage = {.Storage}, name = "viewmodel list"})
-		if s.viewmodel_list == 0 {set_error(r, "viewmodel list: %s", rhi.device_error(r.device)); return false}
-	}
 	for &v in s.viewmodel_instances {
 		v.shown = false
 		inst := s.instances[v.index]
@@ -161,22 +154,12 @@ viewmodels_place :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc
 	return true
 }
 
-// The instances of the viewmodel the view of p draws, into the list its cull
-// takes after their count (cull.comp, MIRAI_CULL_VIEWMODEL): those of its body,
-// placed for its camera. 0 for a view that draws none.
+// Whether the view of p draws the viewmodel of its body, placed for its camera.
 @(private)
-viewmodel_list :: proc(p: ^Pass) -> (count: u32, ok: bool) {
+viewmodel_shown :: proc(p: ^Pass) -> bool {
 	s := &p.r.scene
 	own := p.camera.own
-	if own == 0 || int(own) > OWNER_SLOTS || p.texture || len(s.viewmodel_instances) == 0 {return 0, true}
+	if own == 0 || int(own) > OWNER_SLOTS || p.texture || len(s.viewmodel_instances) == 0 {return false}
 	placed := s.viewmodel_cameras[own - 1]
-	if placed.own != own || placed.position != p.camera.position || placed.forward != p.camera.forward || placed.fov_y != p.camera.fov_y {return 0, true}
-	clear(&s.viewmodel_list_words)
-	append(&s.viewmodel_list_words, 0)
-	for v in s.viewmodel_instances {
-		if v.shown && viewmodel_own(s.instances[v.index]) == own {append(&s.viewmodel_list_words, v.index)}
-	}
-	count = u32(len(s.viewmodel_list_words) - 1)
-	s.viewmodel_list_words[0] = count
-	return count, count == 0 || upload_transient(p.r, p.cmd, s.viewmodel_list_words[:], s.viewmodel_list)
+	return placed.own == own && placed.position == p.camera.position && placed.forward == p.camera.forward && placed.fov_y == p.camera.fov_y
 }

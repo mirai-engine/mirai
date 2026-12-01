@@ -9,11 +9,11 @@ import "mirai:render/abi"
 // its box again on the CPU.
 
 // The instance whose cull each view writes back with its counts
-// (Gpu_Cull_Stats.probe).
+// (Gpu_Cull_State.probe).
 Instance_Probe :: struct {
 	instance: u32,    // + 1; 0: none
 	eye:      Vec3,   // of the last view culled while it was asked, relative to the origin as the instances
-	found:    [2]u32, // Gpu_Cull_Stats.probe of the last frame read back
+	found:    [2]u32, // Gpu_Cull_State.probe and probe_level of the last frame read back
 }
 
 // The instance the cull of the next frames probes; -1: none. What they found
@@ -25,9 +25,9 @@ renderer_probe_set :: proc(r: ^Renderer, instance: int) {
 // What the cull of the last view did with an instance.
 Instance_Cull :: enum u8 {
 	None,     // drawn
-	Hidden,   // hidden, out of the layers of the view, behind its clip plane or faded out
+	Hidden,   // hidden, or out of the layers of the view
 	Frustum,  // its box is out of the frustum
-	Occluded, // its box is behind what the depth pyramid holds
+	Occluded, // its box is behind what the depth pyramid holds, or it is too small to see
 	Untested, // no view culled it while it was probed
 }
 
@@ -38,7 +38,7 @@ Instance_Inspect :: struct {
 	hidden:    bool,
 	blended:   bool, // its own passes draw it, not the G-buffer
 	cull:      Instance_Cull,
-	level:     int,  // the finest level of its mesh the cut takes; -1: not drawn
+	level:     int,  // the finest level of its mesh it is drawn at; -1: not drawn
 	levels:    int,  // of its mesh
 	skinned:   bool, // a pose: its vertices are written on the GPU
 	posed:     bool, // its library gave its skin joints other than the rest it starts at
@@ -61,7 +61,7 @@ renderer_instance_inspect :: proc(r: ^Renderer, instance: int) -> (found: Instan
 	}
 	if int(found.mesh) < len(s.meshes) {
 		m := &s.meshes[found.mesh]
-		found.levels = int(m.level_count)
+		if m.chain_count > 0 {found.levels = int(m.geometry.chains[0].level_count) - 1}
 		if skin := m.skin; skin != nil && !skin.displaced {
 			found.skinned = true
 			rest := rows_3x4(Mat4(1))
@@ -73,12 +73,12 @@ renderer_instance_inspect :: proc(r: ^Renderer, instance: int) -> (found: Instan
 	middle := (inst.bounds_min + inst.bounds_max.xyz) * 0.5 - r.probe.eye
 	found.distance = linalg.length(middle)
 	switch {
-	case found.hidden || bits & (abi.CULL_PROBE_DRAWS | abi.CULL_PROBE_FRUSTUM) == abi.CULL_PROBE_FRUSTUM: found.cull = .Hidden
-	case bits & abi.CULL_PROBE_DRAWS == 0: found.cull = .Frustum
-	case bits & abi.CULL_PROBE_VISIBLE == 0: found.cull = .Occluded
+	case bits & abi.CULL_PROBE_SHOWN == 0: found.cull = .Hidden
+	case bits & abi.CULL_PROBE_INSIDE == 0: found.cull = .Frustum
+	case bits & abi.CULL_PROBE_DRAWN == 0: found.cull = .Occluded
 	case:
 		found.cull = .None
-		found.level = int(r.probe.found[1]) - 1
+		found.level = abi.LEVELS_MAX - int(r.probe.found[1])
 	}
 	return found, true
 }

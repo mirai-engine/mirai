@@ -129,14 +129,14 @@ mesh_ray :: proc(r: ^Renderer, mesh: Mesh_Handle, transform: Mat4, origin, direc
 	weights: Vec2
 	if tree != &scratch {
 		reach := limit if limit < 1e30 else 1e30
-		cast := spatial.bvh_ray(&tree.tree, from, along * reach, 1)
-		for primitives in spatial.bvh_ray_next(&cast) {
+		ray := spatial.bvh_ray(&tree.tree, from, along * reach, 1)
+		for primitives in spatial.bvh_ray_next(&ray) {
 			for t in primitives {
 				a, b, c := tree.positions[tree.indices[t * 3]], tree.positions[tree.indices[t * 3 + 1]], tree.positions[tree.indices[t * 3 + 2]]
 				hit, w, crossed := mm.ray_triangle({from, along}, {a, b, c})
 				if !crossed || hit <= 0 || hit >= distance {continue}
 				distance, nearest, weights = hit, int(t), {w.x, w.y}
-				cast.max_fraction = hit / reach
+				ray.max_fraction = hit / reach
 			}
 		}
 	} else {

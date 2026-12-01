@@ -65,7 +65,7 @@ program_catalog_parse :: proc(bytes:[]u8,allocator:=context.allocator) -> (catal
 catalog_valid :: proc(catalog:abi.Shader_Catalog) -> bool {
     if catalog.version!=abi.SHADER_CATALOG_VERSION {return false}
     for program in catalog.programs {
-        if program.id<1 || (program.domain==.Surface || program.domain==.Sky) && program.id>=POINTS_PROGRAM_CAPACITY || program.size<0 || program.size>PROGRAM_PARAMETER_BYTES || program.attributes<0 || program.attributes>PARTICLE_ATTRIBUTE_BYTES || program.attributes%4!=0 {return false}
+        if program.id<1 || (program.domain==.Surface || program.domain==.Sky) && program.id>=PROGRAM_CAPACITY || program.size<0 || program.size>PROGRAM_PARAMETER_BYTES || program.attributes<0 || program.attributes>PARTICLE_ATTRIBUTE_BYTES || program.attributes%4!=0 {return false}
         if len(program.resources)>PROGRAM_RESOURCES || len(program.stages)>PROGRAM_STAGES {return false}
         for field in program.attribute_fields {
             if field.kind==.Texture || field.components<1 || field.components>4 || field.offset%4!=0 || int(field.offset)+int(field.components)*4>program.attributes {return false}
@@ -100,21 +100,21 @@ renderer_programs :: proc(r:^Renderer) -> []Program {
 }
 
 // The detail of each Surface program by its id (abi.Program.detail), in
-// metres, as vis_classify.frag reads it: copied in the frame cmd records
+// metres, as program_tiles.comp reads it: copied in the frame cmd records
 // when the programs change. detailed: a program has one.
 @(private)
 program_details :: proc(r:^Renderer,cmd:^rhi.Command_List) -> (buffer:rhi.Buffer,detailed:bool) {
     programs:=renderer_programs(r)
     if r.program_details==0 {
-        r.program_details=rhi.buffer_create(r.device,{size=POINTS_PROGRAM_CAPACITY*size_of(f32),usage={.Storage},name="program details"})
+        r.program_details=rhi.buffer_create(r.device,{size=PROGRAM_CAPACITY*size_of(f32),usage={.Storage},name="program details"})
         if r.program_details==0 {set_error(r,"program details: %s",rhi.device_error(r.device));return 0,false}
         r.programs.details_written=false
     }
     if !r.programs.details_written {
-        details:[POINTS_PROGRAM_CAPACITY]f32
+        details:[PROGRAM_CAPACITY]f32
         detailed=false
         for program in programs {
-            if program.domain!=.Surface || program.id>=POINTS_PROGRAM_CAPACITY {continue}
+            if program.domain!=.Surface || program.id>=PROGRAM_CAPACITY {continue}
             details[program.id]=program.detail
             detailed||=program.detail>0
         }

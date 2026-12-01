@@ -1,8 +1,10 @@
 package mirai_render
 
 import "core:math"
-import "mirai:rhi"
+import "core:math/linalg"
 import "mirai:render/abi"
+import "mirai:rhi"
+import mm "mirai:std/math"
 
 // The outline levels of an instance (Instance_Desc.highlight): 1 to
 // HIGHLIGHT_LEVELS are the editor's, styled by Renderer.highlight; the next
@@ -106,4 +108,62 @@ highlight_filter_pass :: proc(p: ^Pass, points: Vec2, bounds: Vec4) {
     rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
     rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.highlight_filtered)
     rhi.cmd_dispatch(cmd, groups(end_x - x, 8), groups(end_y - y, 8))
+}
+
+// Editor selection mask: the highlighted instances alone, without the scene's
+// occlusion, so the outline follows their complete silhouette. Its unjittered
+// window-point mask is independent of TAA.
+@(private)
+highlight_pass :: proc(p: ^Pass) {
+    r, cmd, t := p.r, p.cmd, p.t
+    list := &r.scene.entries.outlines
+    drawn := entries_record(p, list, 0, outlined = true)
+    pass := rhi.Render_Pass_Desc{color_count = 1, name = "highlight mask"}
+    pass.colors[0] = {texture = t.highlight, load = .Clear, store = .Store}
+    pass.depth = {texture = t.highlight_depth, load = .Clear, store = .Dont_Care, clear = 0}
+    rhi.cmd_begin_render_pass(cmd, &pass)
+    if drawn {
+        for run in list.runs {
+            rhi.cmd_bind_pipeline(cmd, program_graphics(r, &r.pipelines[.Highlight], run.program))
+            entry_run_draw(cmd, list, run)
+        }
+    }
+    rhi.cmd_end_render_pass(cmd)
+}
+
+// Outlines only sample within a few pixels of highlighted silhouettes. Use
+// conservative projected world bounds to avoid running the neighborhood
+// filter over the rest of the drawable. The boxes are where the view of f
+// draws them (drawn_box).
+highlight_screen_bounds :: proc(s: ^Scene_State, f: ^Gpu_Frame, points, render_size: Vec2, glow: f32) -> Vec4 {
+	lo, hi := Vec2{1e30, 1e30}, Vec2{-1e30, -1e30}
+	found := false
+	for &inst, index in s.instances {
+		if !highlight_drawn(inst.meta.w) || viewmodel_elsewhere(f, &inst) {continue}
+		rect := projected_box(drawn_box(s, f, u32(index)), f.view_proj_unjittered, f.camera_position.xyz)
+		lo, hi, found = linalg.min(lo, rect.xy), linalg.max(hi, rect.zw), true
+	}
+	if !found {return {1, 1, 0, 0}}
+	// Include contour/glow, mask texel rounding and TAA jitter even when the
+	// scene renders below drawable resolution or at a different UI density.
+	padding := Vec2{max(glow, 1) / max(points.x, 1) + 2 / max(render_size.x, 1), max(glow, 1) / max(points.y, 1) + 2 / max(render_size.y, 1)}
+	lo = linalg.max(lo - padding, Vec2{}); hi = linalg.min(hi + padding, Vec2{1, 1})
+	return {lo.x, lo.y, hi.x, hi.y}
+}
+
+@(private)
+projected_box :: proc(box: mm.Aabb, projection: Mat4, eye: Vec3) -> Vec4 {
+	lo, hi := Vec2{1e30, 1e30}, Vec2{-1e30, -1e30}
+	for corner in 0 ..< 8 {
+		p := Vec3{
+			box.min.x if corner & 1 == 0 else box.max.x,
+			box.min.y if corner & 2 == 0 else box.max.y,
+			box.min.z if corner & 4 == 0 else box.max.z,
+		}
+		clip := projection * Vec4{p.x - eye.x, p.y - eye.y, p.z - eye.z, 1}
+		if !(clip.w > 0.001) {return {0, 0, 1, 1}}
+		uv := Vec2{clip.x / clip.w * 0.5 + 0.5, 0.5 - clip.y / clip.w * 0.5}
+		lo, hi = linalg.min(lo, uv), linalg.max(hi, uv)
+	}
+	return {lo.x, lo.y, hi.x, hi.y}
 }

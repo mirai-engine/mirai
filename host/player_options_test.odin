@@ -53,13 +53,13 @@ automation_options_imply_no_window_and_what_cannot_combine_says_so :: proc(t:^te
 a_game_leaves_for_later_the_tools_and_what_its_shipped_assets_never_draw :: proc(t:^testing.T) {
     root:=base.test_folder(t,"player-later")
     if root=="" {return}
-    testing.expect_value(t,player_render_later(root),render.Render_Features{.Previews,.Debug,.Glass,.Decals})
+    testing.expect_value(t,player_render_later(root),render.Render_Features{.Previews,.Decals})
     file:=project.path(root,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator)
     for c in ([]struct{text:string,later:render.Render_Features}{
-        {"",{.Previews,.Debug,.Glass,.Decals}},
+        {"",{.Previews,.Decals}},
         {"glass\n",{.Previews,.Debug,.Decals}},
-        {"decals\nglass\nunknown\n",{.Previews,.Debug}},
-        {"previews\ndebug\n",{.Previews,.Debug,.Glass,.Decals}},
+        {"decals\nunknown\n",{.Previews}},
+        {"previews\n",{.Previews,.Decals}},
     }) {
         testing.expect(t,os.write_entire_file(file,c.text)==nil)
         testing.expectf(t,player_render_later(root)==c.later,"%q: %v",c.text,player_render_later(root))

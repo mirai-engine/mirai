@@ -29,6 +29,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
         }
     }
     if (pyramid_hides(pyramid, params.pyramid_levels, low, high, frame.view_proj_unjittered, frame.camera_position.xyz)) return;
+    probe_drawn(copy_index(c), shape_level(c.shape));
     picks[list_place(CULL_LATE_PICKS, CULL_LATE_DISPATCH, CULL_GROUP)] = pick;
     InterlockedAdd(draw_counts[pick.y], 1u);
 }

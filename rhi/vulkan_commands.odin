@@ -809,6 +809,9 @@ cmd_draw_indexed_indirect :: proc(c: ^Command_List, buffer: Buffer, offset: u64,
 	vk_pass_record(c, {kind = .Draw_Indexed_Indirect, draw = {buffer = buffer, offset = offset, values = {draw_count, stride, 0, 0}}})
 }
 
+// Whether the device reads the count of cmd_draw_indexed_indirect_count.
+DRAWS_COUNTED :: true
+
 // Indexed draws whose arguments and count, in the same buffer, the GPU wrote: at most max_draws.
 cmd_draw_indexed_indirect_count :: proc(c: ^Command_List, buffer: Buffer, offset, count_offset: u64, max_draws: u32, stride: u32 = size_of(Draw_Indexed_Indirect)) {
 	assert(c.in_render_pass)

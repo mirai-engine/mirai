@@ -158,8 +158,6 @@ COPY_MIRRORED     :: u32(1) << 31 // its transform turns its triangles around
 COPY_INSTANCE     :: u32(0x7fffffff)
 COPY_LEVEL_SHIFT  :: 16 // its level, over its morph (unorm16)
 COPY_POSED        :: u32(1) << 20
-// A pixel of the visibility target: its copy + 1 and, from VISIBILITY_LEVEL_SHIFT, its level; and its triangle of the indices.
-VISIBILITY_LEVEL_SHIFT :: 28
 CULL_GROUP        :: 64 // copies or items a group of the cull takes
 CULL_DISPATCH_X   :: u32(32768) // the groups in a row of a dispatch of the cull that takes more of them than a dispatch has across
 // The words of the state of a cull (render.Gpu_Cull_State).
@@ -175,6 +173,12 @@ CULL_CANDIDATE_DISPATCH :: 16
 CULL_CANDIDATES         :: 19
 CULL_COPIES             :: 20
 CULL_LISTED             :: 21
+CULL_PROBE              :: 22 // of the instance probed: CULL_PROBE_* bits
+CULL_PROBE_LEVEL        :: 23 // and LEVELS_MAX less its finest level drawn
+CULL_PROBE_TESTED       :: 1
+CULL_PROBE_SHOWN        :: 2 // not hidden, and in the layers of the view
+CULL_PROBE_INSIDE       :: 4 // in its planes
+CULL_PROBE_DRAWN        :: 8
 CULL_STATS              :: 24 // of both phases: draws, copies and triangles drawn
 CULL_STATE_WORDS        :: CULL_STATS + 4
 // The words of the arguments of a view: the draws of each class, of the early
@@ -347,16 +351,15 @@ program_use_named :: proc(name:string) -> (use:Program_Use,ok:bool) {
 // their pipelines with those it starts with, unless it is told to leave some
 // for later (render.Renderer_Desc.later): the first frame or call that needs
 // one then makes them and waits for the driver. Previews: the thumbnails,
-// material captures and previews of an editor; Debug: its debug views and the
-// counts of the cost of a frame. A shipped game leaves out the stages of both
-// (TOOL_STAGES). Glass: transmissive materials; Decals: decal materials and
+// material captures and previews of an editor, whose stages a shipped game
+// leaves out (TOOL_STAGES); Decals: decal materials, the layers of instances and
 // the Decal stage of extensions; Nested: the nested views of extensions,
 // which a generation without them (Frame_Catalog.nested) never draws;
 // Distortion: what the Blend stage of extensions displaces, which no asset
 // declares, so every renderer leaves it for the first frame that distorts.
-Render_Feature :: enum u8 {Previews,Debug,Glass,Decals,Nested,Distortion}
+Render_Feature :: enum u8 {Previews,Decals,Nested,Distortion}
 Render_Features :: bit_set[Render_Feature;u8]
-RENDER_FEATURE_NAMES :: [Render_Feature]string{.Previews="previews",.Debug="debug",.Glass="glass",.Decals="decals",.Nested="nested",.Distortion="distortion"}
+RENDER_FEATURE_NAMES :: [Render_Feature]string{.Previews="previews",.Decals="decals",.Nested="nested",.Distortion="distortion"}
 
 render_feature_named :: proc(name:string) -> (feature:Render_Feature,ok:bool) {
     for text,each in RENDER_FEATURE_NAMES {if text==name {return each,true}}
@@ -384,12 +387,9 @@ render_features_parse :: proc(text:string) -> (features:Render_Features) {
 }
 
 // What a material draws of the optional parts of the renderer by its values,
-// as the renderer takes them (gpu_material_values): a decal is a decal, and a
-// transmissive one that is opaque or blended is glass.
+// as the renderer takes them (gpu_material_values).
 material_features :: proc "contextless" (m:asset.Material_Info) -> Render_Features {
-    if m.alpha_mode==.Decal {return {.Decals}}
-    if m.transmission>0 && (m.alpha_mode==.Opaque || m.alpha_mode==.Blend) {return {.Glass}}
-    return {}
+    return {.Decals} if m.alpha_mode==.Decal else {}
 }
 
 // The stages of the engine only the tools of an editor run, by their names in

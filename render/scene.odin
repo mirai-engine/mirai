@@ -166,6 +166,21 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 	return ok
 }
 
+// Names the world the next frames show and whose scene the renderer is given
+// from now on: another one, or fresh, starts with a light scale of its own,
+// that of the lights, the sun and the sky it has in its first frame. Every
+// view starts its histories again.
+scene_world :: proc(r: ^Renderer, world: u64, fresh := false) {
+	if !r.world_known || fresh || world != r.world_key {
+		r.scene.light_scale = 0
+		r.scene.lights_changed = true
+	}
+	r.world_key, r.world_known, r.world_switched = world, true, true
+	r.light_rescale = 0
+	renderer_camera_cut(r)
+	for view in views_all(r) {view.ev100_known = false}
+}
+
 // Records the uploads of what changed of the scene, and the poses it moves.
 @(private)
 upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {

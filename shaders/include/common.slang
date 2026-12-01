@@ -107,10 +107,11 @@ struct Frame_Data {
     int4 origin;             // xyz what every place of the frame is relative to (render/origin.odin), in steps of ORIGIN_STEP: what it adds to a place, origin.slang
     float4 detail_eye;       // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of render.Frame_Detail
     float4 detail_footprint; // xy the footprint of a pixel of that eye, as footprint; zw 0
-    float4 cut;              // x the pixels the error of a level may span (Settings.geometry_detail); y the pixels across below which a copy is gone (Settings.object_size); zw 0
+    float4 cut;              // x the pixels the error of a level may span (Settings.geometry_detail); y the pixels across below which a copy is gone (Settings.object_size); z metres within which the wind moves what sways; w 0
     uint4 batches;           // the batches drawn (scene.slang): x their instance slots, y the first word of their group table in the pool of words, z how many
     float4 sun_shares;       // x what of the light of the sun the surroundings give back, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
-    uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0 (dynamic_light_count of lighting.slang)
+    uint2 pad0;
+    uint4 dynamic_lights;    // the lights an extension writes on the GPU (render.frame_dynamic_lights): x the index of their header in lights, 0: none; y the most of them; z the index of the first; w 0
 #ifdef MIRAI_FRAME_NESTED
     Nested_View nested[NESTED_VIEW_CAPACITY]; // nested[i - 1] for the pixels whose view index is i
 #endif

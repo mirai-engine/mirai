@@ -8,10 +8,18 @@ view_state_destroy :: proc(r:^Renderer,view:^View_State) {
     destroy_targets(r,&view.targets)
     view_resources_free(r,view)
     extension_textures_release(r,view,all=true)
-    if view.glass_dispatch!=0 {rhi.buffer_destroy(r.device,view.glass_dispatch)}
     if view.wide!=0 {rhi.texture_destroy(r.device,view.wide)}
     view_exposure_release(r,view)
     view^={}
+}
+
+// Every view the renderer keeps state for.
+@(private)
+views_all :: proc(r: ^Renderer) -> (all: [1 + VIEW_CAPACITY + TEXTURE_VIEW_CAPACITY]^View_State) {
+	all[0] = &r.main
+	for &view, i in r.views {all[1 + i] = &view}
+	for &view, i in r.texture_views {all[1 + VIEW_CAPACITY + i] = &view}
+	return
 }
 
 @(private)
@@ -136,15 +144,13 @@ texture_views_count :: proc(r:^Renderer) {
             heap_count+=1
             bytes+=rhi.heap_size(r.device,r.transients[at-1].heap)
         }
-        base,glass:=targets_textures(&state.targets),glass_textures(&state.targets)
-        for texture in base {bytes+=rhi.texture_bytes(r.device,texture)}
+        for texture in targets_textures(&state.targets) {bytes+=rhi.texture_bytes(r.device,texture)}
         for texture in targets_frame(&state.targets.frame) {
             if texture==0 || slice.contains(counted[:count],texture) {continue}
             counted[count]=texture
             count+=1
             bytes+=rhi.texture_bytes(r.device,texture)
         }
-        for texture in glass {bytes+=rhi.texture_bytes(r.device,texture)}
         bytes+=rhi.texture_bytes(r.device,state.wide)
         for resource in state.resources {
             if !resource.owned {continue}
@@ -183,14 +189,11 @@ texture_views_prepare :: proc(r:^Renderer,views:[]Frame_View) -> bool {
             view_state_destroy(r,state)
         }
         state.texture,state.last_frame=view.texture,r.frame
-        if !create_targets(r,state,u32(size[0]),u32(size[1]),1) || !view_glass_buffers(r,state) {
+        if !create_targets(r,state,u32(size[0]),u32(size[1]),1) {
             set_error(r,"view texture targets: %s",rhi.device_error(r.device))
             view_state_destroy(r,state)
             return false
         }
-    }
-    for &state in r.texture_views {
-        if state.texture!=0 && !ensure_glass_targets(r,&state.targets) {return false}
     }
     for view in views {
         if view.texture==0 || view.disabled || view.wide==.None {continue}
@@ -227,11 +230,6 @@ destroy_view_targets :: proc(r:^Renderer) {
     for &view in r.views {view_state_destroy(r,&view)}
 }
 
-@(private)
-view_glass_buffers :: proc(r:^Renderer,view:^View_State) -> bool {
-    if view.glass_dispatch==0 {view.glass_dispatch=rhi.buffer_create(r.device,{size=16,usage={.Storage,.Indirect},name="glass dispatch"})}
-    return view.glass_dispatch!=0
-}
 
 // The views of the window are those that name no texture: one is drawn with
 // the targets of the renderer, several each with its own. alone: the frame
@@ -279,11 +277,9 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
         width,height:=u32(view.rect.z),u32(view.rect.w)
         if t.output_width!=width || t.output_height!=height || t.width!=render_extent(width,scale) || t.height!=render_extent(height,scale) {
             rhi.device_wait_idle(r.device)
-            destroy_targets(r,t,shadows=true)
+            destroy_targets(r,t)
         }
         if t.ldr==0 && !create_targets(r,state,width,height,scale) {return false}
-        if !ensure_glass_targets(r,t) {return false}
-        if !view_glass_buffers(r,state) {set_error(r,"view buffers: %s",rhi.device_error(r.device));return false}
     }
     return texture_views_prepare(r,views)
 }

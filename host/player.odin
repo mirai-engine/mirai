@@ -313,9 +313,9 @@ player_icon_set :: proc(app:^App,file:string) -> bool {
 // with. One that draws all the same is made then.
 @(private)
 player_render_later :: proc(root:string) -> render.Render_Features {
-    later:=render.Render_Features{.Previews,.Debug,.Glass,.Decals}
+    later:=render.Render_Features{.Previews,.Decals}
     text,read_error:=os.read_entire_file(project.path(root,project.RENDER_FEATURES_FILE,allocator=context.temp_allocator),context.temp_allocator)
-    if read_error==nil {later-={.Glass,.Decals}&abi.render_features_parse(string(text))}
+    if read_error==nil {later-={.Decals}&abi.render_features_parse(string(text))}
     return later
 }
 

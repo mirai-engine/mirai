@@ -73,6 +73,7 @@ Skin_Part_Pose :: struct {palette:[]Mat4,layers:u32}
     moves:bool,     // a skinned one whose instance has programs that move its vertices after its skin
     fresh:bool,     // not written yet: its previous vertices take the first ones too
     finest:bool,    // it is posed at the finest level alone
+    resident:bool,  // the levels its mesh always has are there
     source:Mesh_Handle, // of a displaced one
     reach:f32,      // how far those programs move a vertex, in its own space: the boxes of its instances grow by it
     inputs:u64,     // what its vertices were last moved from (displaced_prepare)
@@ -527,6 +528,7 @@ poses_levels :: proc(r:^Renderer,views:[]Detail_View) {
         m:=&s.meshes[handle]
         skin:=m.skin
         if skin==nil || m.chain_count==0 {continue}
+        if resident:=mesh_resident(s,m);resident!=skin.resident {skin.resident,skin.dirty,skin.fresh=resident,true,true}
         detail:f32=0
         if !skin.finest && len(views)>0 && r.settings.geometry_detail>0 {
             detail=f32(asset.MESH_MAX_LEVELS)
@@ -557,7 +559,8 @@ poses_levels :: proc(r:^Renderer,views:[]Detail_View) {
         for row in m.chain_first..<m.chain_first+m.chain_count {most=max(most,s.geometry.chains.rows[row].level_count-2)}
         if level>=most {level,morph=most,0}
         if level!=m.posed_level || morph!=m.posed_morph {
-            if level!=m.posed_level {m.posed_level=level;mesh_touch(s,u32(handle))}
+            // What was posed at another level says nothing of where the vertices of this one were.
+            if level!=m.posed_level {m.posed_level,skin.fresh=level,true;mesh_touch(s,u32(handle))}
             m.posed_morph=morph
             skin.dirty=true
         }
@@ -585,6 +588,18 @@ geometry_detail :: proc "contextless" (m:^Mesh_Record,pixels,allowed:f32) -> f32
     }
     return detail
 }
+
+// The vertices of a chain of a pose as its level has them, without a joint.
+@(private)
+pose_rest_dispatch :: proc(r:^Renderer,cmd:^rhi.Command_List,params:Skin_Params,vertices:u32) {
+    params:=params
+    params.next=SKIN_REST
+    rhi.cmd_bind_pipeline(cmd,r.pipelines[.Skin])
+    for slot in SLOT_PASS0..=u32(SLOT_PASS5) {rhi.cmd_bind_buffer(cmd,slot,r.dummy_buffer)}
+    set_params(cmd,&params)
+    rhi.cmd_dispatch(cmd,groups(vertices,64))
+}
+@(private) SKIN_REST :: u32(2) // Skin_Params.next
 
 // The vertices of the poses that changed or settle, before the Geometry stage
 // of the frame: those of the skinned ones from their joints, and for the ones

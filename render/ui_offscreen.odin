@@ -105,7 +105,7 @@ ui_offscreen_destroy :: proc(r:^Renderer) {
     for &target in o.targets {ui_texture_target_destroy(r,&target)}
     if o.probes!=0 {rhi.buffer_destroy(r.device,o.probes)}
     for b in o.probe_readback {if b!=0 {rhi.buffer_destroy(r.device,b)}}
-    for &tree in o.trees {mesh_rays_destroy(&tree.rays)}
+    for &tree in o.trees {mesh_ray_tree_destroy(&tree)}
     delete(o.trees)
     o^={}
 }
@@ -262,7 +262,6 @@ effect_views_record :: proc(p:^Pass,views:[]Effect_View) {
             view=matrix_view,proj=proj,view_proj=view_proj,inv_view_proj=linalg.inverse(view_proj),view_proj_unjittered=view_proj,prev_view_proj=view_proj,
             camera_position={camera.position.x,camera.position.y,camera.position.z,max(camera.near,0.001)},
             camera_forward={forward.x,forward.y,forward.z,camera_reach(camera,1,-1)},
-            scene_box={{1,1,1,0},{-1,-1,-1,0}}, // its own space, without the scene
             prev_eye={camera.position.x,camera.position.y,camera.position.z,0},
             frustum=frustum_from_eye(view_proj,camera.position),resolution=size,inv_resolution=1/size,
             time={r.time,r.previous_time,r.delta_time,0},exposure=1,indirect=1,
@@ -281,7 +280,7 @@ effect_views_record :: proc(p:^Pass,views:[]Effect_View) {
         clear.depth={texture=target.depth,load=.Clear,store=.Store}
         rhi.cmd_begin_render_pass(cmd,&clear)
         rhi.cmd_end_render_pass(cmd)
-        t:=Targets{width=target.size.x,height=target.size.y,display=target.hdr,reactive=target.coverage,depth=target.depth,linear_depth=target.empty}
+        t:=Targets{width=target.size.x,height=target.size.y,image=target.hdr,reactive=target.coverage,depth=target.depth,linear_depth=target.empty}
         p.t,p.glass,p.blended=&t,.All,true
         s:=Stage_Pass{stage=.Effect,width=t.width,height=t.height,eye=f.eye,view_projection=view_proj,camera=camera,world=r.world_key,frame=r.frame,time=r.time,pass=p,texture=view.texture}
         for pass in r.passes[:r.pass_count] {

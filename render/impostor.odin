@@ -108,51 +108,39 @@ impostor_axes :: proc "contextless" (d: Vec3) -> (right, up: Vec3) {
 	return
 }
 
-// The triangles of the first level of a mesh, as the copies of the CPU keep
-// them: the place of each vertex in the space of the mesh, appended to
-// positions, and three indices a triangle into them, appended to indices.
-// False for a mesh the renderer does not have.
+// The triangles of the finest levels of a mesh, decoded: the place of each
+// vertex in the space of the mesh, appended to positions, and three indices a
+// triangle into them, appended to indices. False for a mesh the renderer does
+// not have, or without memory.
 mesh_triangles :: proc(r: ^Renderer, handle: Mesh_Handle, positions: ^[dynamic]Vec3, indices: ^[dynamic]u32) -> bool {
 	s := &r.scene
-	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return false}
-	mesh_filled(s, u32(handle))
-	mesh := s.meshes[handle]
-	p := record_pooled(s, mesh)
-	_, level0 := record_level(s, mesh, 0)
-	for ordinal in 0 ..< level0 {
-		g, c, resident := pooled_cluster(p, ordinal)
-		if !resident {continue}
-		first := u32(len(positions))
-		for local in 0 ..< asset.cluster_vertex_count(c) {append(positions, asset.cluster_position(g, c, local))}
-		for t in 0 ..< asset.cluster_triangle_count(c) {
-			corners := asset.cluster_triangle(g.triangles, c, t)
-			append(indices, first + corners[0], first + corners[1], first + corners[2])
-		}
-	}
+	if int(handle) >= len(s.meshes) || !s.meshes[handle].live {return false}
+	vertices, corners, ok := mesh_decoded(s, &s.meshes[handle], r.allocator)
+	defer {delete(vertices); delete(corners)}
+	if !ok {return false}
+	first := u32(len(positions))
+	for v in vertices {if _, error := append(positions, v.position); error != nil {return false}}
+	for corner in corners {if _, error := append(indices, first + corner); error != nil {return false}}
 	return true
 }
 
-// The whole vertices of the triangles of level 0 of a mesh, three a triangle,
-// each with the material word of its slot.
+// The whole vertices of the triangles of the finest levels of a mesh, three a
+// triangle, each with the material word of its slot, in the temporary
+// allocator.
 @(private)
-mesh_level0_corners :: proc(s: ^Scene_State, mesh: Mesh_Record, out: []Gpu_Vertex) -> int {
-	p := record_pooled(s, mesh)
-	_, level0 := record_level(s, mesh, 0)
-	at := 0
-	for ordinal in 0 ..< level0 {
-		g, c, resident := pooled_cluster(p, ordinal)
-		if !resident {continue}
-		word := s.indices[mesh.slot_word + asset.cluster_slot(c)] if asset.cluster_slot(c) < mesh.slot_count else 0
-		for t in 0 ..< asset.cluster_triangle_count(c) {
-			for corner in asset.cluster_triangle(g.triangles, c, t) {
-				if at == len(out) {return at}
-				v := asset.cluster_vertex(g, c, corner)
-				out[at] = {position = v.position, normal = v.normal, uv = v.uv, color = v.color, material = word, uv1 = v.uv1, tangent = v.tangent}
-				at += 1
-			}
-		}
+mesh_corners :: proc(r: ^Renderer, mesh: ^Mesh_Record) -> []Gpu_Vertex {
+	s := &r.scene
+	vertices, indices, ok := mesh_decoded(s, mesh, r.allocator)
+	defer {delete(vertices); delete(indices)}
+	if !ok {return nil}
+	out, error := make([]Gpu_Vertex, len(indices), context.temp_allocator)
+	if error != nil {return nil}
+	for index, at in indices {
+		v := vertices[index]
+		word := s.values.rows[mesh.slot_word + v.material] if v.material < mesh.slot_count else 0
+		out[at] = {position = v.position, normal = v.normal, uv = v.uv, color = v.color, material = word, uv1 = v.uv1, tangent = v.tangent}
 	}
-	return at
+	return out
 }
 
 // The material row a vertex of a part is drawn with, as material_of does.
@@ -177,8 +165,7 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 	if grid < 2 || grid > IMPOSTOR_GRID_MAX || frame < 4 || side > IMPOSTOR_SIDE_MAX {return}
 	count := 0
 	for part in parts {
-		if int(part.mesh) >= len(s.meshes) || s.meshes[part.mesh].vertex_count == 0 {return}
-		mesh_filled(s, u32(part.mesh))
+		if int(part.mesh) >= len(s.meshes) || !s.meshes[part.mesh].live {return}
 		count += 3 * int(s.meshes[part.mesh].triangle_count)
 	}
 	if count == 0 {return}
@@ -186,12 +173,10 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
 	at := 0
 	for part in parts {
-		mesh := s.meshes[part.mesh]
 		normals := linalg.transpose(linalg.inverse(Mat3(part.placement)))
 		mirrored := linalg.determinant(Mat3(part.placement)) < 0
-		corners := make([]Gpu_Vertex, 3 * int(mesh.triangle_count), context.temp_allocator)
-		corners = corners[:mesh_level0_corners(s, mesh, corners)]
-		for corner in corners {
+		for corner in mesh_corners(r, &s.meshes[part.mesh]) {
+			if at == len(vertices) {break}
 			v := corner
 			v.position = (part.placement * Vec4{v.position.x, v.position.y, v.position.z, 1}).xyz
 			if part.placement != 1 {

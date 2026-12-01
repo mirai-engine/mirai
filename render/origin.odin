@@ -118,8 +118,7 @@ renderer_origin_follow :: proc(r: ^Renderer, eye: Vec3) {
 
 // Moves the origin to the multiple of ORIGIN_STEP nearest `origin`, and what
 // the renderer keeps with it, as a transaction: the instances (and where they
-// were in the frame before), the lights, the boxes and trees of the rays and
-// the histories of the views stay where they are in the world. Nothing moves
+// were in the frame before), the lights and the histories of the views stay where they are in the world. Nothing moves
 // to the eye and the light does not change. What it costs grows with the
 // instances of the scene, not with those of batches: a batch keeps its
 // instances relative to an anchor of its own and moves by its row alone.
@@ -142,41 +141,18 @@ renderer_origin_set :: proc(r: ^Renderer, origin: Vec3) {
 		inst.bounds_min.xyz -= d
 		inst.bounds_max.xyz -= d
 	}
-	for &hw, i in s.hw_instances {
-		if hw.transform == {} {continue}
-		for row in 0 ..< 3 {hw.transform[row].w = s.instances[i].world[row].w}
-	}
 	for &v in s.viewmodel_instances {if v.drawn != {} {for row in 0 ..< 3 {v.drawn[row, 3] -= d[row]}}}
-	for &item in s.tlas_items {item.min -= d; item.max -= d}
-	for &node in s.tlas_nodes {node.bounds_min -= d; node.bounds_max -= d}
 	if s.has_bounds {s.bounds_min -= d; s.bounds_max -= d}
 	for &light in s.lights {light.position_range.xyz -= d}
-	for &node in s.light_tree {node.center_radius.xyz -= d}
-	// A frame no window shows does not place the cascades again (ddgi_place).
-	for &corner in r.ddgi.corners[:r.ddgi.cascades] {corner.xyz -= d}
-	for &w in r.kept[:r.kept_count] {
-		for &corner in w.ddgi.corners[:w.ddgi.cascades] {corner.xyz -= d}
-	}
-	for &sphere in s.changes.spheres[:s.changes.count] {sphere.xyz -= d}
-	for &box in s.changes.boxes[:s.changes.count] {box[0].xyz -= d; box[1].xyz -= d}
-	for &sphere in r.frame_changes.spheres[:r.frame_changes.count] {sphere.xyz -= d}
-	for &box in s.occluders.boxes[:s.occluders.count] {box.low -= d; box.high -= d}
-	for &box in r.frame_occluders.boxes[:r.frame_occluders.count] {box.low -= d; box.high -= d}
-	for &box in s.shadow_stale.boxes[:s.shadow_stale.count] {box.low -= d; box.high -= d}
 	s.batch.built = false
 	// Each view takes its last frame as seen from the new origin: its eye moves by -d.
-	// What the tiles of its lights hold was measured from the old origin: they draw again.
 	for view in views_all(r) {
-		view.targets.shadow_atlas.forget = true
 		if !view.has_previous {continue}
 		view.prev_eye -= d
 		view.prev_depth_plane = origin_plane(view.prev_depth_plane, d)
 	}
 	clear(&s.light_ranges)
-	clear(&s.light_node_ranges)
 	s.instances_dirty = true
-	s.tlas_nodes_dirty = true
-	s.tlas_dirty = true
 	s.lights_dirty = true
 }
 

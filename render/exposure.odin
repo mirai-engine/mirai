@@ -139,10 +139,10 @@ pass_exposure :: proc(p: ^Pass) -> bool {
 		meter := Meter{light_scale = scale, step = step, grid = {u32(math.ceil(f32(t.width) / step)), u32(math.ceil(f32(t.height) / step))}}
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Exposure_Histogram])
 		set_params(cmd, &meter)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.display)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.image)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.albedo)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.emission)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.surface)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.normal)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, view.exposure_histogram)
 		rhi.cmd_dispatch(cmd, groups(meter.grid.x, 16), groups(meter.grid.y, 16))

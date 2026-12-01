@@ -69,7 +69,7 @@ Geometry_State :: struct {
 	chain_states:   [dynamic]Chain_State, // by row of chains
 	level_states:   [dynamic]Level_State, // by row of levels
 	arriving:       [dynamic]u32, // chains whose detail moves
-	jobs:           ^jobs.System,
+	jobs:           ^jobs.Job_System,
 	scratch:        []u8, // the blocks of the loads of a frame
 	decoders:       []asset.Stream_Decoder,
 	loads:          [GEOMETRY_LOADS]Level_Load,
@@ -139,8 +139,7 @@ geometry_destroy :: proc(r: ^Renderer) {
 	table_destroy(r, &g.levels)
 	if g.wanted_buffer != 0 {rhi.buffer_destroy(r.device, g.wanted_buffer)}
 	for b in g.wanted_readback {if b != 0 {rhi.buffer_destroy(r.device, b)}}
-	for &d in g.decoders {asset.stream_decoder_destroy(&d)}
-	delete(g.decoders, r.allocator)
+	geometry_decoders_destroy(r)
 	delete(g.scratch, r.allocator)
 	for write in g.writes {delete(write.bytes, r.allocator)}
 	delete(g.writes); delete(g.chain_states); delete(g.level_states); delete(g.arriving); delete(g.requests); delete(g.cpu_wanted)
@@ -151,7 +150,7 @@ geometry_destroy :: proc(r: ^Renderer) {
 geometry_memory :: proc(r: ^Renderer) -> u64 {
 	if r.settings.geometry_memory > 0 {return r.settings.geometry_memory}
 	info := rhi.device_info(r.device)
-	return max(u64(f64(info.memory_bytes) * GEOMETRY_MEMORY_SHARE), GEOMETRY_MEMORY_LEAST)
+	return max(u64(f64(info.memory) * GEOMETRY_MEMORY_SHARE), GEOMETRY_MEMORY_LEAST)
 }
 
 // The bytes they take now.
@@ -417,6 +416,24 @@ geometry_evict :: proc(r: ^Renderer, bytes: u64) -> bool {
 	return freed >= bytes
 }
 
+// The loads of a frame that has no memory to decode them give back their room.
+@(private = "file")
+loads_drop :: proc(s: ^Geometry_State) {
+	for load in s.loads[:s.load_count] {
+		pool_release(&s.words, load.words)
+		pool_release(&s.indices, load.units)
+	}
+	s.load_count, s.load_bytes = 0, 0
+}
+
+@(private = "file")
+geometry_decoders_destroy :: proc(r: ^Renderer) {
+	s := &r.scene.geometry
+	for &d in s.decoders {asset.stream_decoder_destroy(&d)}
+	delete(s.decoders, r.allocator)
+	s.decoders = nil
+}
+
 // Decodes the blocks of the loads into the scratch.
 @(private = "file")
 geometry_decode :: proc(r: ^Renderer) {
@@ -427,15 +444,25 @@ geometry_decode :: proc(r: ^Renderer) {
 		error: mem.Allocator_Error
 		s.scratch, error = make([]u8, max(int(s.load_bytes), GEOMETRY_FRAME_BYTES), r.allocator)
 		if error != nil {
-			for load in s.loads[:s.load_count] {pool_release(&s.words, load.words); pool_release(&s.indices, load.units)}
-			s.load_count, s.load_bytes = 0, 0
+			loads_drop(s)
 			return
 		}
 	}
 	if len(s.decoders) == 0 {
 		workers := jobs.worker_count(s.jobs) if s.jobs != nil else 1
-		s.decoders = make([]asset.Stream_Decoder, workers, r.allocator)
-		for &d in s.decoders {asset.stream_decoder_init(&d, r.allocator)}
+		error: mem.Allocator_Error
+		s.decoders, error = make([]asset.Stream_Decoder, workers, r.allocator)
+		if error != nil {
+			loads_drop(s)
+			return
+		}
+		for &d in s.decoders {
+			if asset.stream_decoder_init(&d, r.allocator) != .None {
+				geometry_decoders_destroy(r)
+				loads_drop(s)
+				return
+			}
+		}
 	}
 	run :: proc(r: ^Renderer, first, last: int, worker: int) {
 		s := &r.scene.geometry

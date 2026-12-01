@@ -86,7 +86,7 @@ pass_buffer :: proc(s: ^Stage_Pass, slot: u32, desc: Extension_Buffer_Desc) -> (
 }
 
 // Where an Instances pass writes the instances a view draws of a batch the
-// GPU fills (batch_reserve), as words of the u32 pool of the scene:
+// GPU fills (batch_reserve), in the pool of words of the scene:
 // instance k is BATCH_WORDS words from first + k * BATCH_WORDS, a
 // Batch_Instance whose position is relative to anchor; the word count, which
 // the view zeroed, says how many of them there are, and the cull takes at most
@@ -96,18 +96,17 @@ Batch_Target :: struct {
 	anchor:                 Vec3, // relative to the origin of the frame (Stage_Pass.origin)
 }
 
-// In Instances, binds the u32 pool of the scene at SLOT_PASS0 + slot, to
+// In Instances, binds the pool of words of the scene at SLOT_PASS0 + slot, to
 // write, for the instances of a batch the GPU fills: where they go. False in
-// another stage, for a handle that names no such batch of the world shown,
-// and for one the view does not draw (its mesh still goes to the GPU).
+// another stage, and for a handle that names no such batch of the world shown.
 pass_batch_target :: proc(s: ^Stage_Pass, slot: u32, handle: Batch_Handle) -> (target: Batch_Target, ok: bool) {
 	r := s.pass.r
-	if s.stage != .Instances || slot > SLOT_PASS9 - SLOT_PASS0 || r.scene.index_buffer == 0 {return}
+	if s.stage != .Instances || slot > SLOT_PASS9 - SLOT_PASS0 || r.scene.values.buffer == 0 {return}
 	index, found := batch_index(&r.scene, handle)
 	if !found {return}
 	record := &r.scene.batch.records[index]
 	if !record.filled || record.drawn < 0 || record.world != s.world {return}
-	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, r.scene.index_buffer)
+	rhi.cmd_bind_buffer(s.pass.cmd, SLOT_PASS0 + slot, r.scene.values.buffer)
 	return {first = record.words, count = record.words - 1, capacity = record.count, anchor = batch_offset(r, record)}, true
 }
 
@@ -148,13 +147,12 @@ pass_dispatch_indirect :: proc(s: ^Stage_Pass, desc: Extension_Buffer_Desc, offs
 }
 
 // The indices a pass draws with: the six of a quad (0 1 2, 2 1 3), or those
-// of the meshes drawn whole this frame (frame_mesh_whole; Gpu_Mesh.draw_first
-// says where those of a mesh start, CLUSTER_DRAW_VERTICES a cluster).
+// of the levels of the meshes (Gpu_Level says where those of a level are).
 Pass_Indices :: enum u8 {Quad, Meshes}
 
 pass_indices :: proc(s: ^Stage_Pass, indices: Pass_Indices) {
-	buffer := s.pass.r.quad_indices if indices == .Quad else s.pass.r.scene.mesh_draws
-	if buffer != 0 {rhi.cmd_bind_index_buffer(s.pass.cmd, buffer, 0)}
+	buffer := s.pass.r.quad_indices if indices == .Quad else s.pass.r.scene.geometry.indices.buffer
+	if buffer != 0 {rhi.cmd_bind_index_buffer(s.pass.cmd, buffer, 0, short = indices == .Meshes)}
 }
 
 // Draws with the arguments of an indexed draw (index count, instance count,
@@ -213,13 +211,15 @@ pass_rows :: proc(s: ^Stage_Pass, slot: u32, rows: Pass_Rows) -> bool {
 	return true
 }
 
-// The primitives of level 0 of a mesh (geometry.slang): CLUSTER_TRIANGLES a
-// cluster, those past its own of no area. False for a mesh the renderer
-// does not have, or whose geometry still goes to the GPU (mesh_uploading).
+// The triangles of the finest levels of the chains of a mesh, one chain after
+// another (geometry.slang). False for a mesh the renderer does not have, or
+// whose finest levels are not there (frame_mesh_whole asks for them).
 mesh_primitive_count :: proc(r: ^Renderer, mesh: Mesh_Handle) -> (count: u32, ok: bool) {
-	if int(mesh) >= len(r.scene.meshes) || r.scene.meshes[mesh].vertex_count == 0 || mesh_pending(&r.scene, u32(mesh)) {return}
-	_, clusters := record_level(&r.scene, r.scene.meshes[mesh], 0)
-	return clusters * CLUSTER_TRIANGLES, true
+	if int(mesh) >= len(r.scene.meshes) {return}
+	m := &r.scene.meshes[mesh]
+	if !m.live || m.chain_count == 0 || !mesh_whole(&r.scene, m) {return}
+	for c in m.geometry.chains {count += m.geometry.levels[c.first_level].index_count / 3}
+	return count, true
 }
 
 // Counters the passes of an extension add to on the GPU, by name: four u32

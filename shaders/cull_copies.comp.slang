@@ -86,6 +86,7 @@ void take_copy(Cull_Item item, uint k) {
             return;
         }
     }
+    probe_drawn(p.index, shape_level(copy.shape));
     picks[list_place(CULL_PICKS, CULL_PICK_DISPATCH, CULL_GROUP)] = pick;
     InterlockedAdd(draw_counts[pick.y], 1u);
 }

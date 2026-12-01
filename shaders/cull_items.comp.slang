@@ -21,10 +21,13 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     Cull_Item item = items[at];
     if (item.count == 0u) return;
     bool batched = (item.flags & ITEM_BATCH) != 0u;
+    if (params.only != 0u && (batched || item.base + 1u != params.only)) return;
     Instance inst = batched ? batch_row(batch_of(frame.instance_count + item.base)) : instances[item.base];
     uint flags = inst.meta.w;
-    if ((flags & INSTANCE_FLAG_HIDDEN) != 0u || !view_draws(inst.meta.x, flags)) return;
-    if (!box_in_view(inst.bounds_min, inst.bounds_max.xyz)) return;
+    bool shown = (flags & INSTANCE_FLAG_HIDDEN) == 0u && view_draws(inst.meta.x, flags);
+    bool inside = box_in_view(inst.bounds_min, inst.bounds_max.xyz);
+    if (!batched) probe_note(item.base, CULL_PROBE_TESTED | (shown ? CULL_PROBE_SHOWN : 0u) | (inside ? CULL_PROBE_INSIDE : 0u));
+    if (!shown || !inside) return;
     if (!batched) {
         uint place = list_place(CULL_SINGLES, CULL_SINGLE_DISPATCH, CULL_GROUP);
         singles[place] = at;

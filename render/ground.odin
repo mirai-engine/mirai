@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:math"
+import "core:math/linalg"
 import "mirai:render/abi"
 import "mirai:rhi"
 
@@ -9,12 +10,11 @@ import "mirai:rhi"
 // ground under it with one sample, instead of evaluating the material of the
 // terrain again. A chunk of terrain is registered with the instance that draws
 // it and the square of the world it covers (ground_chunk_set); the renderer
-// bakes it once, and again when its revision changes: a point per sample of
-// the chunk, found by a ray straight up from under the instance, evaluated by
-// the stage of its program (points.odin) with the footprint of a sample, its
-// base color kept in the texture of the slot of the chunk, with its levels.
-// Where the ray meets no ground (a hole, past the edge of the mesh) the texel
-// covers nothing and what reads it takes its own fallback.
+// bakes it once, and again when its revision changes: a view from above of the
+// instance alone, a pixel a sample of the chunk, whose base color the texture
+// of the slot of the chunk keeps, with its levels. Where there is no ground (a
+// hole, past the edge of the mesh) the texel covers nothing and what reads it
+// takes its own fallback.
 //
 // The chunks are those of one regular grid, each GROUND_TEXELS samples a side
 // that share the samples of their edges with their neighbors: the texel of a
@@ -33,7 +33,7 @@ GROUND_CHUNKS_MAX :: 64 // the most Settings.ground_chunks asks for
 GROUND_CHUNK_BYTES :: GROUND_LEVEL_TEXELS * 4 // GPU memory of a slot
 
 Ground_Chunk :: struct {
-	instance: u32,    // of the scene, by its descriptor: what draws the chunk, which the rays of its bake meet
+	instance: u32,    // of the scene, by its descriptor: what draws the chunk
 	low:      [2]f32, // x and z of its first sample, in the world
 	size:     f32,    // metres from its first sample to its last, along x and along z
 	revision: u64,    // another when what the chunk shows changed: it is baked again
@@ -61,6 +61,7 @@ Ground :: struct {
 	table_handle: Texture_Handle,
 	table_stale:  bool, // the table does not name the baked chunks
 	staging:      rhi.Buffer, // the texels of the levels of a bake, a word each, level after level
+	view:         View_State, // the view from above a bake is drawn by
 }
 
 // The cell of the grid a chunk that starts at low is in; false off the grid.
@@ -161,6 +162,7 @@ ground_destroy :: proc(r: ^Renderer) {
 	for slot in g.slots[:g.made] {texture_remove(r, slot.handle)}
 	if g.table != 0 {texture_remove(r, g.table_handle)}
 	if g.staging != 0 {rhi.buffer_destroy(r.device, g.staging)}
+	view_state_destroy(r, &g.view)
 	g^ = {}
 }
 
@@ -212,22 +214,25 @@ ground_table_fill :: proc "contextless" (g: ^Ground, entries: [][4]u8) -> (low: 
 	return
 }
 
-// Whether the stage of the points of every Surface program of the scene has
-// its pipeline. While one is made its points read as the rows of their
-// materials (points.odin), which a bake would keep: it waits.
-@(private)
-ground_programs_ready :: proc(r: ^Renderer) -> bool {
-	m := &r.points
-	for program in renderer_programs(r) {
-		if program.domain != .Surface || program.id >= m.programs || r.scene.program_rows[program.id] == 0 {continue}
-		if points_pipeline(r, program) == 0 && m.codes[program.id] != nil {return false}
+// Whether the resolve of every Surface program an instance shows has its
+// pipeline: while one is made it is drawn as the row of its material, which a
+// bake would keep. It waits.
+@(private = "file")
+ground_programs_ready :: proc(r: ^Renderer, inst: ^Gpu_Instance) -> bool {
+	s := &r.scene
+	m := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
+	palette := instance_slots(s, inst.material_values)
+	for packed in s.values.rows[m.slot_word:][:m.slot_count] {
+		row := instance_row(packed, inst.meta.y, palette)
+		program := s.materials[row].program_id if int(row) < len(s.materials) else 0
+		if program != 0 && program_graphics_pending(r, &r.pipelines[.Resolve], program) {return false}
 	}
 	return true
 }
 
 // The slot whose chunk a frame bakes: one at most, the first that is stale and
-// whose instance rays meet now, once the programs are ready.
-@(private)
+// whose instance is there, once its programs are ready.
+@(private = "file")
 ground_bake_next :: proc(r: ^Renderer) -> ^Ground_Slot {
 	g, s := &r.ground, &r.scene
 	if g.world != r.world_key {return nil}
@@ -235,43 +240,76 @@ ground_bake_next :: proc(r: ^Renderer) -> ^Ground_Slot {
 		if !slot.used || !slot.stale || int(slot.chunk.instance) >= len(s.instances) {continue}
 		inst := &s.instances[slot.chunk.instance]
 		mesh := inst.meta.x & INSTANCE_MESH_MASK
-		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 || mesh_pending(s, mesh) || inputs_queued(s, mesh) {continue}
-		return &slot if ground_programs_ready(r) else nil
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 || int(mesh) >= len(s.meshes) || !mesh_resident(s, &s.meshes[mesh]) {continue}
+		return &slot if ground_programs_ready(r, inst) else nil
 	}
 	return nil
 }
 
-// With the first view of a frame, among what lights the world: the bake of
-// one stale chunk (ground_bake.comp), its rays, the programs of what they
-// found, its levels, and their texels into the texture of its slot.
+// The view from above of a chunk: a pixel a sample, along x and then along z.
+@(private = "file")
+ground_view :: proc(p: ^Pass, slot: ^Ground_Slot) -> bool {
+	r := p.r
+	inst := &r.scene.instances[slot.chunk.instance]
+	step := r.ground.size / (GROUND_TEXELS - 1)
+	half := r.ground.size * 0.5
+	middle := [2]f32{f32(f64(slot.chunk.low.x) - f64(r.origin.x)) + half, f32(f64(slot.chunk.low.y) - f64(r.origin.z)) + half}
+	p.camera = {
+		position = {middle.x, inst.bounds_max.y + 1, middle.y}, forward = {0, -1, 0}, up = {0, 0, -1},
+		near = 0.01, far = inst.bounds_max.y - inst.bounds_min.y + 2, projection = .Orthographic, height = step * GROUND_TEXELS,
+	}
+	view, proj, forward := camera_matrices(p.camera, 1)
+	view = matrix_from_eye(view)
+	view_proj := proj * view
+	eye := p.camera.position
+	f := &p.frame
+	f.view, f.proj, f.view_proj, f.inv_view_proj, f.view_proj_unjittered, f.prev_view_proj = view, proj, view_proj, linalg.inverse(view_proj), view_proj, view_proj
+	f.camera_position = {eye.x, eye.y, eye.z, p.camera.near}
+	f.camera_forward = {forward.x, forward.y, forward.z, p.camera.far}
+	f.frustum = frustum_from_eye(view_proj, eye)
+	f.resolution, f.inv_resolution = GROUND_TEXELS, 1.0 / GROUND_TEXELS
+	f.time = {r.time, r.previous_time, r.delta_time, 0}
+	f.instance_count = u32(len(r.scene.instances))
+	f.batches = {r.scene.batch.slots, r.scene.batch.groups.first, u32(len(r.scene.batch.drawn)), 0}
+	f.cut = {1, 0, 0, 0}
+	f.exposure = 1
+	f.origin = origin_cells(r.origin)
+	frame_view_constants(f, p.camera, view, proj, proj, forward, GROUND_TEXELS)
+	f.prev_depth_plane, f.prev_eye = f.depth_plane, {eye.x, eye.y, eye.z, 0}
+	p.constants = frame_constants(r, f^)
+	return p.constants.ptr != nil
+}
+
+// Before the views of a frame: the bake of one stale chunk, its instance drawn
+// alone from above as a view draws it, the levels of its base color
+// (ground_bake.comp), and their texels into the texture of its slot.
 @(private)
-ground_bake :: proc(p: ^Pass) {
-	r, cmd := p.r, p.cmd
+ground_bake :: proc(r: ^Renderer, cmd: ^rhi.Command_List, slot_of_frame: int) -> bool {
 	g := &r.ground
 	slot := ground_bake_next(r)
 	pipeline := pipeline_of(r, .Ground_Bake) if slot != nil else nil
-	if pipeline == nil || pipeline^ == 0 {return}
-	inst := &r.scene.instances[slot.chunk.instance]
-	Params :: struct {resume, level, instance, pad0: u32, low: [2]f32, step, bottom, height: f32, pad1: [3]f32}
-	params := Params {
-		instance = slot.chunk.instance,
-		low = {f32(f64(slot.chunk.low.x) - f64(r.origin.x)), f32(f64(slot.chunk.low.y) - f64(r.origin.z))},
-		step = g.size / (GROUND_TEXELS - 1),
-		bottom = inst.bounds_min.y - 1,
-		height = inst.bounds_max.y - inst.bounds_min.y + 2,
-	}
+	if pipeline == nil || pipeline^ == 0 {return true}
+	t := &g.view.targets
+	t.width, t.height, t.output_width, t.output_height = GROUND_TEXELS, GROUND_TEXELS, GROUND_TEXELS, GROUND_TEXELS
+	if !geometry_targets(r, t) {return false}
+	p := Pass{r = r, cmd = cmd, view = &g.view, t = t, slot = slot_of_frame, draw = true, only = slot.chunk.instance + 1}
+	if !ground_view(&p, slot) {return false}
 	rhi.cmd_timestamp(cmd, "ground color")
-	batch := points_begin(p)
+	bind_scene_table(&p)
+	cull_record(&p, 0)
+	cull_count(&p)
+	visibility_pass(&p, false, t.depth)
+	if !resolve_pass(&p, false) {return false}
+	Params :: struct {level, pad0, pad1, pad2: u32}
 	rhi.cmd_bind_pipeline(cmd, pipeline^)
-	set_params(cmd, &params)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, g.staging)
-	points_bind(p)
-	rhi.cmd_dispatch(cmd, groups(GROUND_TEXELS * GROUND_TEXELS, 32))
-	points_rounds(p, batch, pipeline^, &params, 1)
-	for level in u32(1) ..< GROUND_MIPS {
-		params.level = level
+	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.albedo)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS2, t.linear_depth)
+	for level in u32(0) ..< GROUND_MIPS {
+		params := Params{level = level}
+		side := u32(GROUND_TEXELS) >> level
 		set_params(cmd, &params)
-		rhi.cmd_dispatch(cmd, groups((GROUND_TEXELS >> level) * (GROUND_TEXELS >> level), 32))
+		rhi.cmd_dispatch(cmd, groups(side * side, 32))
 	}
 	offset := u64(0)
 	for level in u32(0) ..< GROUND_MIPS {
@@ -281,4 +319,5 @@ ground_bake :: proc(p: ^Pass) {
 	rhi.cmd_barrier_texture(cmd, slot.texture, .Shader_Read)
 	slot.stale = false
 	if !slot.baked {slot.baked, g.table_stale = true, true}
+	return true
 }

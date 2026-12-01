@@ -161,7 +161,7 @@ sky_bakes_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		bake := &b.bakes[i]
 		if sky.program == 0 || bake.texture == 0 {continue}
 		program := program_of_id(r, sky.program)
-		if program == nil || program.domain != .Sky || program.id >= POINTS_PROGRAM_CAPACITY || !sky_bake_due(bake^, sky, sun, program.sun) {continue}
+		if program == nil || program.domain != .Sky || program.id >= PROGRAM_CAPACITY || !sky_bake_due(bake^, sky, sun, program.sun) {continue}
 		pipeline := program_compute(r, &b.stages, program^, "sky_bake")
 		if pipeline == 0 {continue}
 		if b.staging == 0 {
@@ -194,7 +194,6 @@ sky_bakes_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		bake.key.sky = sky
 		bake.key.sun = sun
 		bake.held, bake.stale = true, false
-		scene_relit(&r.scene)
 	}
 	return true
 }

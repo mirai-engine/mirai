@@ -11,9 +11,10 @@
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
 struct Skin_Joint { float4 current[3]; float4 previous[3]; };
-// level: its row; output, previous: where its vertices go, words of vertex_words;
-// morph_step: of the positions of the morph deltas; morph: its way to the next level;
-// next: `nexts` says which vertex of its level each goes towards.
+// level: its row; output, previous: where its vertices go, words of vertex_words
+// (previous INVALID: nowhere); morph_step: of the positions of the morph deltas;
+// morph: its way to the next level; next: 1, `nexts` says which vertex of its
+// level each goes towards; 2, the vertices stay as the level has them.
 struct Params_Block { uint chain; uint level; uint output; uint previous; uint morph_count; float morph_step; float morph; uint next; };
 struct Morph_Range { uint first; uint count; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -98,6 +99,16 @@ void main(uint3 thread : SV_DispatchThreadID) {
     Level l = levels[params.level];
     uint vertex = thread.x;
     if (vertex >= l.vertex_count) return;
+    if (params.next == 2u) {
+        Mesh_Point rest = level_point(c, l, vertex, params.morph, INVALID);
+        Posed_Vertex at;
+        at.position = rest.position;
+        at.normal = packSnorm2x16(oct_encode(rest.normal));
+        at.tangent = pack_tangent(rest.tangent.xyz, rest.tangent.w);
+        posed_store(params.output, vertex, at);
+        if (params.previous != INVALID) posed_store(params.previous, vertex, at);
+        return;
+    }
     Posed p = pose_of(c, l, vertex);
     if (params.morph > 0.0 && params.next != 0u) {
         uint number = l.first_number + vertex;

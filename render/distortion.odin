@@ -6,22 +6,8 @@ import "mirai:rhi"
 // each pixel of the lit image is displaced, and after its passes the renderer
 // displaces the image once by what they added (distortion.frag), so the cost
 // is that of a pixel whatever overlaps there and nothing is shown twice. The
-// image is read from scene_copy, which the glass of the view also reads at
-// other moments of the frame: the side behind glass displaces before the glass
-// copies the scene, that in front after the glass took it. A view that does
-// not distort has neither target.
-
-// The copy of the image of a view (Frame_Targets.scene_copy), with the levels
-// the glass blurs it with.
-@(private)
-scene_copy_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	if t.scene_copy != 0 {return true}
-	t.scene_copy, _ = shared_target(r, {
-		width = t.width, height = t.height, format = .RGBA16_Float, usage = HISTORY_USAGE + {.Transfer_Dst},
-		mip_levels = glass_scene_levels(t), name = "scene copy",
-	})
-	return t.scene_copy != 0
-}
+// image is read from scene_copy. A view that does not distort has neither
+// target.
 
 // Begins the pass in which an extension adds, in the Blend stage, how far each
 // pixel of the lit image of its side of glass is displaced, with the depth
@@ -41,7 +27,8 @@ pass_distortion_begin :: proc(s: ^Stage_Pass, name := "distortion") -> bool {
 	if s.stage != .Blend || p.view == nil {return false}
 	r, t := p.r, p.t
 	if !renderer_feature(r, .Distortion) {return false}
-	if !scene_copy_target(r, t) || !target(r, nil, &t.distortion, t.width, t.height, .RGBA16_Float, {.Color_Target, .Sampled}, "distortion", shared = true) {return false}
+	if !target(r, nil, &t.scene_copy, t.width, t.height, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Dst}, "scene copy", shared = true) ||
+	   !target(r, nil, &t.distortion, t.width, t.height, .RGBA16_Float, {.Color_Target, .Sampled}, "distortion", shared = true) {return false}
 	rhi.cmd_timestamp(p.cmd, name)
 	pass := rhi.Render_Pass_Desc{color_count = 1, name = name}
 	pass.colors[0] = {texture = t.distortion, load = .Load if p.distorted else .Clear, store = .Store}
@@ -61,9 +48,9 @@ distortion_apply :: proc(p: ^Pass) {
 	pipeline := r.pipelines[.Distortion]
 	if pipeline == 0 {return}
 	rhi.cmd_timestamp(cmd, "distortion apply")
-	rhi.cmd_copy_texture(cmd, t.display, t.scene_copy)
+	rhi.cmd_copy_texture(cmd, t.image, t.scene_copy)
 	target := rhi.Render_Pass_Desc{color_count = 2, name = "distortion apply"}
-	target.colors[0] = {texture = t.display, load = .Load, store = .Store}
+	target.colors[0] = {texture = t.image, load = .Load, store = .Store}
 	target.colors[1] = {texture = t.reactive, load = .Load if p.blended else .Clear, store = .Store}
 	rhi.cmd_begin_render_pass(cmd, &target)
 	rhi.cmd_bind_pipeline(cmd, pipeline)
@@ -80,14 +67,10 @@ distortion_apply :: proc(p: ^Pass) {
 }
 
 // Before the Blend stage of a view: the targets of distortion go back when the
-// frame before did not distort, scene_copy too without glass.
+// frame before did not distort.
 @(private)
 distortion_targets_settle :: proc(r: ^Renderer, t: ^Targets) {
 	if t.distorted || t.distortion == 0 {return}
-	shared_target_release(r, t.distortion)
-	t.distortion = 0
-	if t.glass_zbuffer == 0 && t.scene_copy != 0 {
-		shared_target_release(r, t.scene_copy)
-		t.scene_copy = 0
-	}
+	shared_targets_release(r, {t.distortion, t.scene_copy})
+	t.distortion, t.scene_copy = 0, 0
 }

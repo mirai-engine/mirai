@@ -31,7 +31,7 @@ Gpu_Frame :: struct {
 	debug_view:      u32,
 	indirect:        f32,  // what multiplies the light the surroundings give, where a view or a medium takes it (scene_set_indirect)
 	exposure:        f32,  // the scene-linear value of one render unit, as a frame before exposed the view
-	own:             u32,  // bits 0-7: 1 + the local slot whose body (INSTANCE_FLAG_OWNED) is the view's own, 0: none; bits 16-31: how much of it the view fades out, unorm
+	own:             u32,  // bits 0-7: 1 + the local slot whose body (INSTANCE_FLAG_OWNED) is the view's own, 0: none; FRAME_OWN_VIEWMODEL: it draws its viewmodel; bits 16-31: how much of it the view fades out, unorm
 	flags:           u32,
 	ground:          [3]f32, // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (ground.odin)
 	jitter:          Vec4, // xy current jitter (render pixels), zw previous
@@ -59,9 +59,10 @@ Gpu_Frame :: struct {
 	origin:           [4]i32, // xyz what every place of the frame is relative to (origin.odin), in steps of ORIGIN_STEP
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
 	detail_footprint: Vec4, // xy the footprint of a pixel of that eye, as footprint; zw 0
-	cut:              Vec4, // x the pixels the error of a level may span (Settings.geometry_detail); y the pixels across below which a copy is gone (Settings.object_size); zw 0
+	cut:              Vec4, // x the pixels the error of a level may span (Settings.geometry_detail); y the pixels across below which a copy is gone (Settings.object_size); z metres within which the wind moves what sways (Settings.wind_distance); w 0
 	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the pool of words, z how many
 	sun_shares:       Vec4, // x what of the light of the sun the surroundings give back, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+	pad0:             [2]u32,
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
@@ -407,7 +408,7 @@ Gpu_Cull_State :: struct {
 	candidates:         u32,
 	copies:             u32, // past the capacity too
 	listed:             u32,
-	pad0, pad1:         u32,
+	probe, probe_level: u32, // of the instance probed (CULL_PROBE)
 	draws, drawn, triangles: u32, // of both phases: draws, copies and triangles drawn
 	pad2:               u32,
 }
@@ -417,6 +418,7 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, late_dispatch) == abi.CULL_LATE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, candidate_dispatch) == abi.CULL_CANDIDATE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, copies) == abi.CULL_COPIES * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, probe) == abi.CULL_PROBE * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, listed) == abi.CULL_LISTED * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_STATS * size_of(u32))
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH

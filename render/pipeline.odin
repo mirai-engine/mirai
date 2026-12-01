@@ -18,36 +18,30 @@ Render_Stage :: enum u8 {
 	Custom,       // a pass of the pipeline: record dispatches over the resources it declares
 	Geometry,     // culling, depth pyramid, decals, G-buffer, the Decal, Simulate and Gbuffer stages of extensions and the selection mask
 	Nested,       // the Mask passes of extensions and the G-buffers of the nested views they add
-	Direct,       // the sun and the local lights
-	World,        // the probe volume, with the first view of the window
-	Indirect,     // the light of the probe volume at each pixel, with its contact occlusion
-	Composite,    // direct and indirect light, emission
+	Shade,        // the light of each pixel of the G-buffer over its emission, and the sky
 	Lit,          // the Lit passes of extensions: what lies between the eye and the lit opaque scene
-	Transparency, // overlays, glass and the Blend stage of extensions
+	Transparency, // the Blend stage of extensions
 	Resolve,      // temporal anti-aliasing and upscaling
 	Output,       // PostProcess stack, tonemap, selection outline and what is drawn over the image
 }
 
 // What the passes of a pipeline read and write. Custom0 to Custom47 are made
 // by the pipeline that declares them, for each view drawn with it. Where the
-// linear depth is empty (nothing drawn), Albedo, Normal, Emission and
-// Reflectance hold nothing defined; the motion there is 0.
+// linear depth is empty (nothing drawn), Albedo, Normal, Surface and Extra
+// hold nothing defined; the motion there is 0.
 Render_Resource :: enum u8 {
 	Depth,        // the depth buffer, reversed (1 nearest): stages write it, a custom pass reads it
 	Exposure,     // the buffer of the exposure of the view (Gpu_Exposure), as the Output stage of the frame before left it
-	Albedo,       // base color, metallic in alpha
-	Normal,       // world normal, roughness in alpha
-	Emission,     // emission, occlusion in alpha
+	Albedo,       // the G-buffer (gbuffer.slang reads it): base color, metallic in alpha
+	Normal,       // world normal, octahedral
+	Surface,      // roughness, occlusion and the normal of the triangle
+	Extra,        // what a pixel has past those: its reflectance and the layers of its material
 	Motion,       // motion vectors: the offset of each pixel to the previous frame in UV
 	Linear_Depth, // distance along the view; negative in a nested view
-	Reflectance,  // F0 and F90 of surfaces that reflect unlike the default
 	Hiz,          // the depth pyramid
-	Reactive,     // the share of each pixel the Blend stage and additive materials drew over; zero without them
+	Reactive,     // the share of each pixel the Blend stage drew over; zero without it
 	Highlight,    // the selection mask
-	Direct,       // reflected direct light
-	Gi,           // the light of the probe volume at each pixel: around the normal by its contact occlusion and around the specular lobe, packed (light_pack); written by a custom pass in place of the Indirect stage, the diffuse indirect light itself (rgb, RGBA32_Float), which the composite takes in place of the probe volume's and which keeps what the pass left in the frame before
-	Probes,       // the irradiance of the probe volume, shared by every view
-	Display,      // the image before temporal resolve
+	Display,      // the image before temporal resolve: before the Shade stage, the emission of each pixel
 	Taa,          // the resolved image at output size, kept for the next frame
 	Ldr,          // the final image; for the passes after the Output stage, without what is drawn over it
 	Generated,    // the image shown between the frame before and this one, at output size: the passes after the Output stage write it
@@ -123,7 +117,7 @@ Render_Pipeline_Handle :: distinct u64
 // The pipelines of the renderer, which are always there.
 Standard_Pipeline :: enum u8 {
 	Full,  // everything the settings ask for
-	Light, // without contact occlusion or traced reflections: for views shown small
+	Light, // for views shown small
 }
 
 RENDER_PIPELINE_CAPACITY :: 16
@@ -158,7 +152,6 @@ Render_Plan :: struct {
 	stages:      bit_set[Render_Stage],
 	jitter:      Render_Jitter,
 	generates:   bool, // passes after the Output stage write Generated
-	gi_given:    bool, // a custom pass writes Gi
 	resources:   [CUSTOM_RESOURCE_CAPACITY]Render_Resource_Desc,
 	declared:    bit_set[0 ..< CUSTOM_RESOURCE_CAPACITY],
 	first_use:   [CUSTOM_RESOURCE_CAPACITY]i8, // the place in order of the first and last pass that uses each resource; -1: none
@@ -191,30 +184,18 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 	#partial switch stage {
 	case .Geometry:
 		use(pass, .Hiz, .Read, previous = true)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Reflectance, .Hiz, .Highlight)
+		writes(pass, .Depth, .Display, .Albedo, .Normal, .Surface, .Extra, .Motion, .Linear_Depth, .Hiz, .Highlight)
 	case .Nested:
 		reads(pass, .Depth, .Motion, .Linear_Depth)
-		writes(pass, .Depth, .Albedo, .Normal, .Emission, .Motion, .Linear_Depth, .Reflectance)
-	case .Direct:
-		reads(pass, .Normal, .Linear_Depth, .Albedo, .Motion)
-		use(pass, .Reflectance, .Read, optional = true)
-		writes(pass, .Direct)
-	case .World:
-		writes(pass, .Probes)
-	case .Indirect:
-		reads(pass, .Normal, .Linear_Depth, .Motion)
-		use(pass, .Probes, .Read, optional = true)
-		writes(pass, .Gi)
-	case .Composite:
-		reads(pass, .Albedo, .Normal, .Emission, .Linear_Depth, .Motion, .Direct)
-		for resource in ([]Render_Resource{.Reflectance, .Gi, .Probes}) {use(pass, resource, .Read, optional = true)}
+		writes(pass, .Depth, .Display, .Albedo, .Normal, .Surface, .Extra, .Motion, .Linear_Depth)
+	case .Shade:
+		reads(pass, .Display, .Albedo, .Normal, .Surface, .Extra, .Linear_Depth, .Motion)
 		writes(pass, .Display)
 	case .Lit:
 		reads(pass, .Linear_Depth, .Display)
 		writes(pass, .Display)
 	case .Transparency:
-		reads(pass, .Depth, .Linear_Depth, .Normal, .Direct, .Display)
-		use(pass, .Probes, .Read, optional = true)
+		reads(pass, .Depth, .Linear_Depth, .Normal, .Display)
 		writes(pass, .Depth, .Display, .Reactive)
 	case .Resolve:
 		reads(pass, .Display, .Motion, .Linear_Depth)
@@ -222,7 +203,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 		use(pass, .Taa, .Read, previous = true, optional = true)
 		writes(pass, .Taa)
 	case .Output:
-		reads(pass, .Display, .Linear_Depth, .Motion, .Normal, .Emission, .Albedo)
+		reads(pass, .Display, .Linear_Depth, .Motion, .Normal, .Surface, .Albedo)
 		use(pass, .Taa, .Read, optional = true)
 		use(pass, .Highlight, .Read, optional = true)
 		writes(pass, .Ldr)
@@ -234,7 +215,7 @@ stage_contract :: proc(stage: Render_Stage, pass: ^Plan_Pass) {
 @(private)
 custom_writable :: proc "contextless" (id: Render_Resource) -> bool {
 	#partial switch id {
-	case .Direct, .Gi, .Display, .Taa, .Generated: return true
+	case .Display, .Taa, .Generated: return true
 	}
 	return id >= .Custom0
 }
@@ -321,7 +302,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 			if use.resource == .Depth && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Depth, which only stages write; read it, or write Linear_Depth in a resource of its own", pass.name)}
 			if use.resource == .Exposure && use.access == .Write {return fail(buffer, "render pipeline: custom pass %s writes Exposure, which the Output stage measures; read it", pass.name)}
 			if use.access == .Write && !custom_writable(use.resource) {
-				return fail(buffer, "render pipeline: custom pass %s writes %v, which a custom pass can only read; it may write Direct, Gi, Display, Taa, Generated or a resource of its own", pass.name, use.resource)
+				return fail(buffer, "render pipeline: custom pass %s writes %v, which a custom pass can only read; it may write Display, Taa, Generated or a resource of its own", pass.name, use.resource)
 			}
 			after := output_at >= 0
 			if use.access == .Write && after && use.resource < .Custom0 && use.resource != .Generated {
@@ -341,8 +322,8 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 		target.use_count = copy(target.uses[:], pass.uses)
 		target.name_size = copy(target.name[:], pass.name)
 	}
-	if .Geometry not_in seen || .Composite not_in seen || .Output not_in seen {
-		return fail(buffer, "render pipeline: it has no %v stage; every pipeline draws its view with Geometry, lights it in Composite and finishes it in Output", .Geometry not_in seen ? Render_Stage.Geometry : .Composite not_in seen ? Render_Stage.Composite : Render_Stage.Output)
+	for needed in ([]Render_Stage{.Geometry, .Shade, .Output}) {
+		if needed not_in seen {return fail(buffer, "render pipeline: it has no %v stage; every pipeline draws its view with Geometry, lights it in Shade and finishes it in Output", needed)}
 	}
 	if desc.jitter == .Resolve && .Resolve not_in seen {
 		writes_taa := false
@@ -356,7 +337,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 	// What each pass reads is written before it, or is the previous frame's.
 	for &pass, at in plan.passes[:plan.pass_count] {
 		for use, u in pass.uses[:pass.use_count] {
-			if use.access != .Read || use.previous || use.resource == .Probes || use.resource == .Exposure || pass.optional[u] {continue}
+			if use.access != .Read || use.previous || use.resource == .Exposure || pass.optional[u] {continue}
 			if use.resource >= .Custom0 && plan.resources[custom_index(use.resource)].kept {continue}
 			if plan_writer(plan, use.resource, at) < 0 {
 				return fail(buffer, "render pipeline: pass %d (%s) reads %v, which no pass before it writes; declare a pass that writes it earlier", at, plan_pass_name(&pass), use.resource)
@@ -397,9 +378,7 @@ plan_compile :: proc(plan: ^Render_Plan, desc: Render_Pipeline_Desc, buffer: []u
 		plan.stages += {pass.stage}
 		for use in pass.uses[:pass.use_count] {
 			plan.generates ||= use.resource == .Generated && use.access == .Write
-			plan.gi_given ||= pass.stage == .Custom && use.resource == .Gi && use.access == .Write
 		}
-		if plan.gi_given && .Indirect in seen {return fail(buffer, "render pipeline: custom pass %s writes Gi and the pipeline has the Indirect stage, which writes it too; leave the Indirect stage out to give Gi", plan_pass_name(&pass))}
 		for use in pass.uses[:pass.use_count] {
 			if use.resource < .Custom0 {continue}
 			index := custom_index(use.resource)
@@ -491,19 +470,10 @@ renderer_pipeline :: proc(r: ^Renderer, desc: Render_Pipeline_Desc) -> (Render_P
 
 // The passes of a standard pipeline.
 standard_pipeline_passes :: proc(kind: Standard_Pipeline) -> []Render_Pass_Desc {
-	@(static, rodata) full := [?]Render_Pass_Desc{
-		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .World},
-		{stage = .Indirect}, {stage = .Composite}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
+	@(static, rodata) passes := [?]Render_Pass_Desc{
+		{stage = .Geometry}, {stage = .Nested}, {stage = .Shade}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
 	}
-	@(static, rodata) light := [?]Render_Pass_Desc{
-		{stage = .Geometry}, {stage = .Nested}, {stage = .Direct}, {stage = .World},
-		{stage = .Composite}, {stage = .Lit}, {stage = .Transparency}, {stage = .Resolve}, {stage = .Output},
-	}
-	switch kind {
-	case .Full:       return full[:]
-	case .Light:      return light[:]
-	}
-	return nil
+	return passes[:]
 }
 
 @(private)
@@ -655,17 +625,14 @@ pass_resource_of :: proc(p: ^Pass, resource: Render_Resource, previous: bool) ->
 	case .Exposure:     return 0, p.view.exposure
 	case .Albedo:       return t.albedo, 0
 	case .Normal:       return t.normal, 0
-	case .Emission:     return t.emission, 0
+	case .Surface:      return t.surface, 0
+	case .Extra:        return t.extra, 0
 	case .Motion:       return t.motion, 0
 	case .Linear_Depth: return t.linear_depth, 0
-	case .Reflectance:  return texture_or_dummy(p.r, t.surface), 0
 	case .Hiz:          return t.hiz[at], 0
 	case .Reactive:     return t.reactive, 0
 	case .Highlight:    return texture_or_dummy(p.r, t.highlight), 0
-	case .Direct:       return t.direct, 0
-	case .Gi:           return p.gi, 0
-	case .Probes:       return texture_or_dummy(p.r, p.r.ddgi.irradiance if p.r.ddgi.valid else 0), 0
-	case .Display:      return t.display, 0
+	case .Display:      return t.image, 0
 	case .Taa:          return t.taa[at], 0
 	case .Ldr:          return t.ldr, 0
 	case .Generated:    return t.generated, 0
@@ -706,7 +673,7 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 	// Output stage then finishes its image.
 	writes: bit_set[Render_Resource]
 	for use in pass.uses[:pass.use_count] {if use.access == .Write {writes += {use.resource}}}
-	if .Taa in writes {p.shown = p.t.taa[p.current]} else if .Display in writes {p.shown = p.t.display}
+	if .Taa in writes {p.shown = p.t.taa[p.current]} else if .Display in writes {p.shown = p.t.image}
 }
 
 // Binds a resource a pass of a pipeline declared at a slot of the pass
