@@ -423,12 +423,6 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_STATS * size_of(u32))
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
 
-// What an instance draws, for the counts of the frames: a mesh at rest, one a
-// pose moves (its mesh skinned), the ground, and vegetation: its meshes, their
-// far forms (impostors and crowns) and grass. Whoever draws it names it
-// (Instance_Desc.kind, Batch_Desc.kind); a Static instance of a skinned mesh
-// is Skinned.
-Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Impostor, Grass}
 
 // The parameters of a post-process effect (Post_Parameters of common.slang).
 Gpu_Post_Parameters :: struct {program,exposed,outlined:u32,fade:f32,values:[16]Vec4}

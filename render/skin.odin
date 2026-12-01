@@ -289,20 +289,20 @@ pose_store :: proc(r:^Renderer,source:Mesh_Handle,skin:^Skin_State,part,rest:boo
         record.rest.first,ok=pool_take(r,&s.geometry.words,words);taken&&=ok
         if ok {record.rest.count=words}
     }
-    slots,slots_ok:=table_take(&s.values,record.slot_count)
+    slots,slots_ok:=table_take(&s.values,record.word_count)
     if !taken || !slots_ok {
         pool_release(&s.geometry.words,record.posed);pool_release(&s.geometry.words,record.part);pool_release(&s.geometry.words,record.rest)
-        if slots_ok {table_release(&s.values,slots,record.slot_count)}
+        if slots_ok {table_release(&s.values,slots,record.word_count)}
         mesh_unplace(s,handle)
         set_error(r,"the GPU has no memory for a pose of %d vertices",record.number_count)
         return 0,false
     }
-    copy(s.values.rows[slots:][:record.slot_count],s.values.rows[original.slot_word:][:record.slot_count])
-    table_touch(&s.values,slots,record.slot_count)
+    copy(s.values.rows[slots:][:record.word_count],s.values.rows[original.slot_word:][:record.word_count])
+    table_touch(&s.values,slots,record.word_count)
     record.slot_word=slots
     if _,e:=append(&s.skinned,handle);e!=nil {
         pool_release(&s.geometry.words,record.posed);pool_release(&s.geometry.words,record.part);pool_release(&s.geometry.words,record.rest)
-        table_release(&s.values,slots,record.slot_count)
+        table_release(&s.values,slots,record.word_count)
         mesh_unplace(s,handle)
         return 0,false
     }
@@ -369,12 +369,13 @@ deformable_update :: proc(r:^Renderer,handle:Mesh_Handle,bounds_min,bounds_max:V
 // Where the vertices of a deformable are in the words of the geometry,
 // Gpu_Posed_Vertex each: those the extension writes, and those of its rest
 // shape, which it reads; and its row of the mesh table, through which the rest
-// of each vertex is read (geometry.slang).
+// of each vertex is read (geometry.slang). False until its finest levels are
+// there.
 deformable_vertices :: proc(r:^Renderer,handle:Mesh_Handle)->(written,rest,count,mesh:u32,ok:bool) {
     s:=&r.scene
     if int(handle)>=len(s.meshes) {return}
     m:=s.meshes[handle]
-    if m.skin==nil || !m.skin.external {return}
+    if m.skin==nil || !m.skin.external || !mesh_whole(s,&m) {return}
     return m.posed.first,m.rest.first,m.number_count,u32(handle),true
 }
 
@@ -530,7 +531,7 @@ poses_levels :: proc(r:^Renderer,views:[]Detail_View) {
         if skin==nil || m.chain_count==0 {continue}
         if resident:=mesh_resident(s,m);resident!=skin.resident {skin.resident,skin.dirty,skin.fresh=resident,true,true}
         detail:f32=0
-        if !skin.finest && len(views)>0 && r.settings.geometry_detail>0 {
+        if !skin.finest && m.whole<r.frame && len(views)>0 && r.settings.geometry_detail>0 {
             detail=f32(asset.MESH_MAX_LEVELS)
             for index:=m.first_instance;index>=0;index=s.instance_next[index] {
                 inst:=&s.instances[index]

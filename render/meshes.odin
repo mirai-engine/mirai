@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:mem"
+import "core:slice"
 import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
@@ -42,6 +43,7 @@ Mesh_Record :: struct {
 	chain_first, chain_count: u32, // rows of the chains
 	level_first, level_count: u32, // rows of the levels, of all its chains
 	slot_word, slot_count:    u32,
+	word_count:     u32, // of the pool of words from slot_word: the word of each slot, then the runs of the slots in each level (mesh_run of scene.slang)
 	posed:          Pool_Range, // of the words: where it is posed, then where it was; none: not posed
 	part:           Pool_Range, // posed with its part collapsed, then where that was
 	rest:           Pool_Range, // what an extension deforms from
@@ -112,16 +114,25 @@ mesh_add_geometry :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u
 		asset.mesh_geometry_delete(&kept, r.allocator)
 		return 0, false
 	}
-	words, words_ok := table_take(&s.values, record.slot_count)
+	record.word_count = record.slot_count * (1 + 2 * u32(len(g.levels)))
+	words, words_ok := table_take(&s.values, record.word_count)
 	if !words_ok || !geometry_register(r, u32(handle), &record) {
-		if words_ok {table_release(&s.values, words, record.slot_count)}
+		if words_ok {table_release(&s.values, words, record.word_count)}
 		asset.mesh_geometry_delete(&kept, r.allocator)
 		mesh_unplace(s, handle)
 		return 0, false
 	}
 	record.slot_word = words
 	copy(s.values.rows[words:], slot_words)
-	table_touch(&s.values, words, record.slot_count)
+	runs := s.values.rows[words + record.slot_count:][:record.word_count - record.slot_count]
+	slice.zero(runs)
+	for l, k in g.levels {
+		for run in g.runs[l.first_run:][:l.run_count] {
+			at := (u32(k) * record.slot_count + run.slot) * 2
+			runs[at], runs[at + 1] = run.first_index, run.index_count
+		}
+	}
+	table_touch(&s.values, words, record.word_count)
 	record.draws = make([dynamic]Mesh_Draws, r.allocator)
 	s.meshes[handle] = record
 	s.triangle_total += u64(record.triangle_count)
@@ -277,12 +288,11 @@ mesh_remove :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 	pool_release(&s.geometry.words, removed.posed)
 	pool_release(&s.geometry.words, removed.part)
 	pool_release(&s.geometry.words, removed.rest)
-	table_release(&s.values, removed.slot_word, removed.slot_count)
+	table_release(&s.values, removed.slot_word, removed.word_count)
 	if removed.source == Mesh_Handle(GPU_NONE) {
 		for d in removed.draws {
 			s.class_draws[d.draw_class] -= d.count
 			table_release(&s.draws, d.first, d.count)
-			table_touch(&s.draws, d.first, 0)
 		}
 		// A pose of it draws nothing from here on.
 		for &m in s.meshes {if m.live && m.source == handle {m.chain_count = 0}}

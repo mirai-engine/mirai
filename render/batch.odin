@@ -53,7 +53,7 @@ Batch_Desc :: struct {
 	sway:           f32,
 	wind:           u32,  // of one of the hook that sways, the wind it sways in
 	object_id:      u64,  // what its instances give as object id
-	kind:           Draw_Kind, // what its instances are, for the counts of the frames
+
 	// The rotation and scale every instance takes in place of its own, as
 	// given, not packed: a batch of one drawn exactly where a transform of the
 	// world says. Zero: each instance its own.

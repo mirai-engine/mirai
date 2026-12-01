@@ -42,7 +42,7 @@ Instance_Desc :: struct {
 	owner: u8,                 // 1 + the local slot whose body it is: a view of that slot that hides its body fades it out; 0: none
 	viewmodel: bool,           // with an owner: of its viewmodel, which the view of that slot alone draws (viewmodel.odin)
 	shadowless: bool,          // it casts no shadow
-	kind: Draw_Kind,           // what it is, for the counts of the frames
+
 }
 
 // Rendered copies retain the source object id without sharing its motion history.

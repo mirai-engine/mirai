@@ -160,15 +160,6 @@ struct Mirai_Vfx_Cell {
     int3 index;
     float3 position;
 };
-// What a ray met in the scene: whether it met something, how far along the
-// ray, the normal there towards where the ray came from, and whether it met
-// the back of a face: it started inside a closed mesh.
-struct Mirai_Vfx_Hit {
-    bool hit;
-    float distance;
-    float3 normal;
-    bool inside;
-};
 // The view the particles are simulated in: the first view of the window.
 struct Mirai_Vfx_View {
     float3 position;
@@ -230,18 +221,16 @@ float mirai_vfx_random(inout uint seed) {
 // (zero outside its region; an axis of one cell takes every index), and at a
 // point between its cells; what the particles of the step splatted into a
 // cell; the layer the stage leaves in its cell; and a value spread over the
-// cells around a point by how near they are. The first opaque surface of the
-// scene a ray meets from origin along direction within distance, as the
-// renderer traces it this frame (moving bodies too): in initialize, update
-// and the stages; render meets nothing.
+// cells around a point by how near they are.
 //
 // The id of the particle of ctx: its slot in its range and its seed, which no
 // other particle of the emitter alive with it has. The words of a cell of a
 // grid (4 a layer): loaded from what the stage before left or from what this
 // one leaves, stored, and added to at once with other threads in what this
 // one leaves; a layer of what this one leaves, loaded and written.
-// The view, and its depth (linear, 0 where nothing was drawn) and normal at
-// a point of its image (uv from the top left), in initialize and update.
+// The view, and its depth (linear, 0 where nothing was drawn), the normal of
+// the triangle there and its roughness at a point of its image (uv from the top
+// left), in initialize and update.
 #ifdef MIRAI_VFX_REFLECTION
 float4 mirai_vfx_texture(uint index, float2 uv, float level) { return float4(1.0); }
 Mirai_Vfx_Surface mirai_vfx_surface_sample(Mirai_Vfx_Context ctx, uint resource, inout uint seed) { return (Mirai_Vfx_Surface)0; }
@@ -259,7 +248,6 @@ float4 mirai_vfx_grid_sample(Mirai_Vfx_Context ctx, uint resource, float3 positi
 float4 mirai_vfx_grid_splatted(Mirai_Vfx_Context ctx, uint resource, int3 index, uint layer) { return float4(0.0); }
 void mirai_vfx_grid_store(Mirai_Vfx_Cell cell, uint layer, float4 value) {}
 void mirai_vfx_grid_splat(Mirai_Vfx_Context ctx, uint resource, float3 position, uint layer, float4 value) {}
-Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direction, float distance) { return (Mirai_Vfx_Hit)0; }
 uint2 mirai_vfx_particle_id(Mirai_Vfx_Context ctx) { return uint2(0u); }
 uint mirai_vfx_state_load(Mirai_Vfx_Context ctx, uint word) { return 0u; }
 void mirai_vfx_state_store(Mirai_Vfx_Context ctx, uint word, uint value) {}
@@ -294,7 +282,6 @@ float4 mirai_vfx_grid_sample(Mirai_Vfx_Context ctx, uint resource, float3 positi
 float4 mirai_vfx_grid_splatted(Mirai_Vfx_Context ctx, uint resource, int3 index, uint layer);
 void mirai_vfx_grid_store(Mirai_Vfx_Cell cell, uint layer, float4 value);
 void mirai_vfx_grid_splat(Mirai_Vfx_Context ctx, uint resource, float3 position, uint layer, float4 value);
-Mirai_Vfx_Hit mirai_vfx_trace(Mirai_Vfx_Context ctx, float3 origin, float3 direction, float distance);
 uint2 mirai_vfx_particle_id(Mirai_Vfx_Context ctx);
 uint mirai_vfx_state_load(Mirai_Vfx_Context ctx, uint word);
 void mirai_vfx_state_store(Mirai_Vfx_Context ctx, uint word, uint value);

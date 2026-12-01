@@ -73,6 +73,14 @@ bool fade_pixel_left(uint2 pixel, float fade) {
 // an instance alone shows, the material words of the slots of the meshes.
 [[vk::binding(SLOT_VALUES, 0)]] StructuredBuffer<uint> values : register(MIRAI_REGISTER(t, SLOT_VALUES), space0);
 #include "geometry.slang"
+// Of the words of a mesh in the pool (render.mesh_add_geometry): the material
+// of a slot, the row of the table and its source slot << 24; and the run of a
+// slot in a level, its first index among those of the level and how many.
+uint mesh_material(Mesh mesh, uint slot) { return values[mesh.slot_word + slot]; }
+uint2 mesh_run(Mesh mesh, uint level, uint slot) {
+    uint at = mesh.slot_word + mesh.slot_count + ((level - chains[mesh.chain_first].first_level) * mesh.slot_count + slot) * 2u;
+    return uint2(values[at], values[at + 1u]);
+}
 [[vk::binding(SLOT_MATERIALS, 0)]] StructuredBuffer<Material_Row> materials : register(MIRAI_REGISTER(t, SLOT_MATERIALS), space0);
 [[vk::binding(SLOT_LIGHTS, 0)]] StructuredBuffer<Light> lights : register(MIRAI_REGISTER(t, SLOT_LIGHTS), space0);
 // The views target of the view while it has nested views (FRAME_FLAG_NESTED):
@@ -234,6 +242,9 @@ float3 sky_radiance(float3 dir, float spread = 1.0) {
 float3 sky_irradiance(float3 normal) {
     return sky_mixed(normal, 1.0, 2.0);
 }
+
+// What a white surface shows of the sun and the sky, whichever way it faces.
+float3 light_around() { return frame.sun_color.rgb * (frame.sun_direction.w > 0.5 ? 0.5 : 0.0) + sky_irradiance(float3(0.0, 1.0, 0.0)); }
 
 // No pixel of the sun is brighter than this many times its light: the disc is
 // a few pixels wide, and what filters the image has to hold it.

@@ -229,6 +229,8 @@ float3 gbuffer_normal(int2 p) { return gbuffer_normal_unpack(gbuffer_normal_targ
 #ifdef GBUFFER_SURFACE
 [[vk::binding(GBUFFER_SURFACE, 0)]] Texture2D<float4> gbuffer_surface_target : register(MIRAI_REGISTER(t, GBUFFER_SURFACE), space0);
 float gbuffer_roughness(int2 p) { return gbuffer_surface_target.Load(int3(p, 0)).x; }
+// The normal of the triangle of a pixel.
+float3 gbuffer_face(int2 p) { return oct_decode(gbuffer_surface_target.Load(int3(p, 0)).zw * 2.0 - 1.0); }
 #endif
 #if defined(GBUFFER_NORMAL) && defined(GBUFFER_SURFACE)
 // The shading normal in xyz and its roughness in w.

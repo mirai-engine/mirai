@@ -107,6 +107,34 @@ Mesh_Point level_point(Chain c, Level l, uint vertex, float morph, uint posed) {
 uint chain_posed(Mesh mesh, Chain c) { return mesh.posed_word == INVALID ? INVALID : mesh.posed_word + c.first_number * POSED_WORDS; }
 uint chain_posed_before(Mesh mesh, Chain c) { return mesh.previous_word == INVALID ? INVALID : mesh.previous_word + c.first_number * POSED_WORDS; }
 
-// The material word of a slot of a mesh: the row of the table, and its source slot << 24.
-uint mesh_material(Mesh mesh, uint slot) { return values[mesh.slot_word + slot]; }
+// A vertex of a mesh at rest, by its number among those of its finest levels.
+Mesh_Point mesh_point(Mesh mesh, uint number) {
+    uint last = mesh.chain_first + max(mesh.chain_count, 1u) - 1u;
+    uint row = mesh.chain_first;
+    while (row < last && number >= chains[row].first_number + levels[chains[row].first_level].vertex_count) row++;
+    Chain c = chains[row];
+    return level_point(c, levels[c.first_level], number - c.first_number, 0.0, INVALID);
+}
+
+// The chain of a triangle counted over the finest levels of the chains of a
+// mesh, one after another: `triangle` becomes its own in the chain. INVALID
+// past them all.
+uint mesh_triangle_chain(Mesh mesh, inout uint triangle) {
+    for (uint row = mesh.chain_first; row < mesh.chain_first + mesh.chain_count; row++) {
+        uint count = levels[chains[row].first_level].index_count / 3u;
+        if (triangle < count) return row;
+        triangle -= count;
+    }
+    return INVALID;
+}
+// The triangles of those levels.
+uint mesh_triangle_count(Mesh mesh) {
+    uint count = 0u;
+    for (uint row = mesh.chain_first; row < mesh.chain_first + mesh.chain_count; row++) count += levels[chains[row].first_level].index_count / 3u;
+    return count;
+}
+uint3 level_triangle(Level l, uint triangle) {
+    uint at = l.first_index + triangle * 3u;
+    return uint3(level_index(at), level_index(at + 1u), level_index(at + 2u));
+}
 #endif

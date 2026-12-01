@@ -205,10 +205,10 @@ cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	}
 	n := u64(c.capacity)
 	ok := buffer(r, &c.state, size_of(Gpu_Cull_State), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "cull state")
-	ok &&= buffer(r, &c.copies, n * size_of(Gpu_Copy), {.Storage}, "copies")
+	ok &&= buffer(r, &c.copies, n * size_of(Gpu_Copy), {.Storage, .Transfer_Src}, "copies")
 	ok &&= buffer(r, &c.picks, n * size_of([2]u32), {.Storage}, "picks")
 	ok &&= buffer(r, &c.candidates, n * size_of([2]u32), {.Storage}, "cull candidates")
-	ok &&= buffer(r, &c.lists, n * size_of(Gpu_Listed), {.Storage}, "draw lists")
+	ok &&= buffer(r, &c.lists, n * size_of(Gpu_Listed), {.Storage, .Transfer_Src}, "draw lists")
 	ok &&= buffer(r, &c.moved, n * size_of([2]Vec4) if vertex_hooked(r) else 256, {.Storage}, "moved copies")
 	grown :: proc(r: ^Renderer, b: ^rhi.Buffer, size: u64, usage: rhi.Buffer_Usage, name: string) -> bool {
 		made, _ := ensure_buffer(r, b, size, usage, name)
@@ -218,7 +218,7 @@ cull_prepare :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	ok &&= grown(r, &c.singles, u64(len(s.items.rows)) * size_of(u32), {.Storage}, "cull singles")
 	ok &&= grown(r, &c.chunks, u64(c.batch_chunks) * size_of([2]u32), {.Storage}, "cull chunks")
 	ok &&= grown(r, &c.draw_starts, draws * size_of(u32), {.Storage}, "draw starts")
-	ok &&= grown(r, &c.arguments, (abi.DRAWS_FIRST + 2 * draws * abi.DRAW_WORDS) * size_of(u32), {.Storage, .Indirect, .Transfer_Dst}, "draw arguments")
+	ok &&= grown(r, &c.arguments, (abi.DRAWS_FIRST + 2 * draws * abi.DRAW_WORDS) * size_of(u32), {.Storage, .Indirect, .Transfer_Src, .Transfer_Dst}, "draw arguments")
 	if ok {
 		made: bool
 		ok, made = ensure_buffer(r, &c.draw_counts, draws * size_of(u32), {.Storage, .Transfer_Dst}, "draw counts")

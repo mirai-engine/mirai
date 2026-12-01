@@ -333,10 +333,9 @@ geometry_update :: proc(r: ^Renderer, slot: int, dt: f32) {
 		needed := state.finest > state.root
 		// All the levels of the root of a chain, then one at a time.
 		for {
-			if !level_load(r, request.chain, state.finest - 1 - loads_of(s, request.chain), budget, needed) {
-				s.pending += 1
-				break
-			}
+			loads, waits := level_load(r, request.chain, state.finest - 1 - loads_of(s, request.chain), budget, needed)
+			if waits {s.pending += 1}
+			if !loads {break}
 			if state.finest - loads_of(s, request.chain) <= state.root || !needed {break}
 		}
 	}
@@ -361,29 +360,30 @@ loads_of :: proc "contextless" (s: ^Geometry_State, chain: u32) -> (count: u32) 
 	return
 }
 
-// Takes the room of a level and queues it to load; false where it waits. A
-// level always needed passes the memory the levels may take.
+// Takes the room of a level and queues it to load; waits: another frame
+// does. One the memory of the levels has no room for neither loads nor waits,
+// but one always needed passes it.
 @(private = "file")
-level_load :: proc(r: ^Renderer, chain_row, level: u32, budget: u64, needed: bool) -> bool {
+level_load :: proc(r: ^Renderer, chain_row, level: u32, budget: u64, needed: bool) -> (loads, waits: bool) {
 	s := &r.scene.geometry
-	if s.load_count >= GEOMETRY_LOADS {return false}
+	if s.load_count >= GEOMETRY_LOADS {return false, true}
 	state := s.chain_states[chain_row]
 	m := &r.scene.meshes[state.mesh]
 	g := m.geometry
 	index := g.chains[state.chain].first_level + level
 	l := g.levels[index]
-	if s.load_bytes > 0 && s.load_bytes + l.block_bytes > GEOMETRY_FRAME_BYTES {return false}
+	if s.load_bytes > 0 && s.load_bytes + l.block_bytes > GEOMETRY_FRAME_BYTES {return false, true}
 	bytes := u64(level_bytes(g, l))
 	if !needed && geometry_bytes(r) + bytes > budget && !geometry_evict(r, geometry_bytes(r) + bytes - budget) {
 		s.short = true
-		return false
+		return false, false
 	}
 	words, words_ok := pool_take(r, &s.words, level_words(g, l))
-	if !words_ok {return false}
+	if !words_ok {return false, true}
 	units, units_ok := pool_take(r, &s.indices, level_units(l))
 	if !units_ok {
 		pool_release(&s.words, {words, level_words(g, l)})
-		return false
+		return false, true
 	}
 	s.loads[s.load_count] = {
 		chain = chain_row, level = m.level_first + index, mesh = state.mesh, at = s.load_bytes, bytes = l.block_bytes,
@@ -391,7 +391,7 @@ level_load :: proc(r: ^Renderer, chain_row, level: u32, budget: u64, needed: boo
 	}
 	s.load_count += 1
 	s.load_bytes += (l.block_bytes + 15) &~ 15
-	return true
+	return true, false
 }
 
 // Lets the finest levels nobody asked for go until `bytes` are free. False
@@ -571,7 +571,6 @@ geometry_problem :: proc(r: ^Renderer) -> string {
 }
 
 // Whether levels the views asked for are still on their way.
-@(private)
 geometry_loading :: proc "contextless" (r: ^Renderer) -> bool {
 	s := &r.scene.geometry
 	return s.load_count > 0 || s.pending > 0 || len(s.arriving) > 0

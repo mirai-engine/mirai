@@ -19,9 +19,6 @@
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> g_motion : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> image : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 
-// What a white surface shows of the sun and the sky, whichever way it faces.
-float3 light_around() { return frame.sun_color.rgb * (frame.sun_direction.w > 0.5 ? 0.5 : 0.0) + sky_irradiance(float3(0.0, 1.0, 0.0)); }
-
 // A color of its own for each level.
 float3 level_color(int2 p) {
     uint2 id = visibility.Load(int3(p, 0));

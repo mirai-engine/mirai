@@ -1043,7 +1043,7 @@ geometry_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	}
 	attachment := rhi.Texture_Usage{.Color_Target, .Sampled}
 	ok := full(r, t, &t.depth, .D32_Float, {.Depth_Target, .Sampled}, "depth") // sampled: a custom pass of a pipeline reads it
-	ok &&= full(r, t, &t.visibility, VISIBILITY_FORMAT, attachment, "visibility")
+	ok &&= full(r, t, &t.visibility, VISIBILITY_FORMAT, attachment + {.Transfer_Src}, "visibility") // read back by renderer_cost
 	ok &&= full(r, t, &t.image, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "image") // copied into scene_copy
 	formats, names := GBUFFER_FORMATS, GBUFFER_NAMES
 	for target, kind in ([Gbuffer_Target]^rhi.Texture{.Image = nil, .Albedo = &t.albedo, .Normal = &t.normal, .Surface = &t.surface, .Extra = &t.extra, .Motion = &t.motion, .Linear_Depth = &t.linear_depth}) {
