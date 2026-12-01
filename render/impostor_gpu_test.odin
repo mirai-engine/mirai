@@ -43,6 +43,7 @@ gpu_impostor_frames_keep_the_surface_of_their_material :: proc(t: ^testing.T) {
 	}
 	testing.expect(t, covered > 0, "the leaves cover some of the frames")
 	want := Vec3{0.5, 1, 0.25}
-	testing.expectf(t, abs(images.transmission.x - want.x) < 0.02 && abs(images.transmission.y - want.y) < 0.02 && abs(images.transmission.z - want.z) < 0.02, "the light let through: %v", images.transmission)
+	through := impostor_transmission(images.surface, images.transmitted)
+	testing.expectf(t, abs(through.x - want.x) < 0.02 && abs(through.y - want.y) < 0.02 && abs(through.z - want.z) < 0.02, "the light let through: %v", through)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

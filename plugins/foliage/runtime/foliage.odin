@@ -169,7 +169,8 @@ Foliage_Resident :: struct {
     world:core.World_Id, // the world it publishes in
     owners:[dynamic]Resident_Owner,
     prefabs:[dynamic]Resident_Prefab,
-    kinds:[dynamic]Resident_Kind, // the far forms of the assets layers show
+    store:^Foliage_Kinds,
+    kinds:[dynamic]^Resident_Kind, // the far forms of the assets layers show
     winds:[dynamic]Wind_Zone,     // the zones of wind cells that cast swaying shadows stand in
     zones:volume.Index,           // of the Wind zones, which the cells take their wind by
     zones_hash:u64,               // of where the zones are, not of their values
@@ -180,6 +181,7 @@ Foliage_Resident :: struct {
     trample:Foliage_Trample,
     impostors:Impostor_Draw,
     instances_left,kinds_left:int, // of this frame: the instances it may still build and the far forms it may make
+    coarse:u32,    // impostor_coarse of the far forms
     detail:[2]f32, // what the cells were built with (FOLIAGE_DETAIL): the share of the points of the filler layers, and of the distances
     work:Build_Work,
     stats:Foliage_Resident_Stats,
@@ -305,8 +307,10 @@ resident_forget :: proc(resident:^Foliage_Resident) {
         clear(&owner.kinds)
         owner.built=false
     }
-    for &kind in resident.kinds {kind_free(resident.app,&kind)}
-    clear(&resident.kinds)
+    for len(resident.kinds)>0 {
+        resident.kinds[0].stale=true
+        kind_release(resident,0)
+    }
     clear(&resident.winds)
     impostor_draw_clear(&resident.impostors)
 }
@@ -315,13 +319,11 @@ resident_forget :: proc(resident:^Foliage_Resident) {
 // longer, or of all of them.
 @(private)
 resident_sweep :: proc(resident:^Foliage_Resident,all:=false) {
-    app:=resident.app
     for i:=len(resident.kinds)-1;i>=0;i-=1 {
         used:=false
         if !all {for owner in resident.owners {for key in owner.kinds {used||=key==resident.kinds[i].key}}}
         if used {continue}
-        kind_free(app,&resident.kinds[i])
-        unordered_remove(&resident.kinds,i)
+        kind_release(resident,i)
     }
     for i:=len(resident.winds)-1;i>=0;i-=1 {
         used:=false
@@ -404,15 +406,16 @@ batch_instance_of :: proc "contextless" (p:pcg.Placed,frame:mm.Transform) -> ren
 foliage_render :: proc(
     resident:^Foliage_Resident,data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),marks:core.Ref(Foliage_Marks),
     foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),
-    sources:core.Ref(scene.Streaming_Sources),graphics:render.Graphics_Settings,id:core.World_Id,app:^host.App,problems:^core.Problems,
+    sources:core.Ref(scene.Streaming_Sources),graphics:render.Graphics_Settings,id:core.World_Id,app:^host.App,kinds:^Foliage_Kinds,problems:^core.Problems,
 ) {
     if resident==nil || data.ptr==nil || app.renderer==nil || app.assets==nil {return}
     a:=app.assets
     context.allocator=app.allocator
     resident.app,resident.world=app,id
+    kinds.app,resident.store=app,kinds
     changed:=false
-    if detail:=foliage_detail(graphics);detail!=resident.detail {
-        resident.detail=detail
+    if detail,coarse:=foliage_detail(graphics),impostor_coarse(graphics);detail!=resident.detail || coarse!=resident.coarse {
+        resident.detail,resident.coarse=detail,coarse
         for &owner in resident.owners {owner.built=false}
     }
     if resident.epoch!=render.batches_epoch(app.renderer) {
@@ -441,6 +444,7 @@ foliage_render :: proc(
                 clear(&owner.kinds)
                 owner.built=false
             }
+            for kind in resident.kinds {kind.stale=true}
             resident_sweep(resident)
         }
     }
@@ -582,9 +586,9 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
         key:Kind_Key
         if type_far(look) && draw.count>0 {
             parts:=owner.parts[draw.first:][:draw.count]
-            key={look.asset,kind_frame(renderer,look,parts)}
+            key={look.asset,kind_frame(renderer,look,parts,resident.coarse)}
             draw.kind=kind_ensure(resident,assets,renderer,job_system,allocator,key,parts,settled,problems,owner.entity)
-            if draw.kind>=0 && kind_ready(&resident.kinds[draw.kind]) {
+            if draw.kind>=0 && kind_ready(resident.kinds[draw.kind]) {
                 draw.far=true
                 fade,cull=mesh_distances(look,true)
                 fade,cull=fade*distance,cull*distance

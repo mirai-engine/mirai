@@ -16,7 +16,7 @@ import pcg "plugins:pcg/runtime"
 // way to an octahedral impostor, which the Gbuffer stage draws (the fade of
 // the mesh and the appearance of the impostor share the pattern of the
 // batches, so the instance stays whole). It is made once per asset a layer shows (its mesh or its
-// prefab) and frame size in each world, when a layer first shows it, and made
+// prefab) and frame size, when a layer of any world first shows it, and made
 // again when it changes, as any cooking: the frames by the render of the
 // thumbnails (render.impostor_capture).
 
@@ -41,9 +41,19 @@ Kind_Key :: struct {
     frame:u32,
 }
 
-// What a layer shows far away, kept by the asset it shows.
+// The far forms the worlds of the application show.
+@(storage,host,free="foliage_kinds_free")
+Foliage_Kinds :: struct {
+    app:^host.App,
+    kinds:[dynamic]^Resident_Kind,
+}
+
+// What a layer shows far away, kept by the asset it shows and held by each
+// world that shows it.
 Resident_Kind :: struct {
     key:Kind_Key,
+    holds:int,  // the worlds that show it
+    stale:bool, // of an asset that changed: no other world takes it
     made:bool,                                  // its impostor was asked for
     color,normal,surface:render.Texture_Handle, // its frames; none when they could not be made
     sphere:[4]f32,                              // centre and radius of its frames, in the space of the layer
@@ -66,19 +76,24 @@ mesh_distances :: proc "contextless" (t:Look,far:bool) -> (fade,cull:f32) {
     return
 }
 
+// How many times the frames are halved by the pixels of error the geometry may show.
+impostor_coarse :: proc "contextless" (graphics:render.Graphics_Settings) -> u32 {
+    return 0 if graphics.geometry_detail<=1 else 1 if graphics.geometry_detail<4 else 2
+}
+
 // The pixels a side of the frames of a layer whose parts span a box of that
 // diagonal at scale 1: those its largest instance spans where its mesh gives
-// way to them, in a power of two.
-impostor_frame :: proc "contextless" (t:Look,diagonal:f32) -> u32 {
+// way to them, in a power of two, halved `coarse` times.
+impostor_frame :: proc "contextless" (t:Look,diagonal:f32,coarse:u32=0) -> u32 {
     across:=diagonal*max(t.scale[1],t.scale[1]*t.height[1])
     pixels:=across/max(t.impostor_distance,1e-3)*IMPOSTOR_FOCAL
     frame:=u32(IMPOSTOR_FRAME_MIN)
     for frame<IMPOSTOR_FRAME_MAX && f32(frame)<pixels {frame*=2}
-    return frame
+    return max(frame>>coarse,IMPOSTOR_FRAME_MIN)
 }
 
 // The pixels a side of the frames of a layer of those parts (impostor_frame).
-kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw) -> u32 {
+kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw,coarse:u32) -> u32 {
     low,high:=[3]f32{max(f32),max(f32),max(f32)},[3]f32{min(f32),min(f32),min(f32)}
     for part in parts {
         a,b,known:=render.mesh_bounds(renderer,part.desc.mesh)
@@ -86,37 +101,53 @@ kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw) -> u32 {
         a,b=box_placed(part.placement,a,b)
         low,high=linalg.min(low,a),linalg.max(high,b)
     }
-    return impostor_frame(t,low.x<=high.x?linalg.length(high-low):0)
+    return impostor_frame(t,low.x<=high.x?linalg.length(high-low):0,coarse)
 }
 
 kind_find :: proc(resident:^Foliage_Resident,key:Kind_Key) -> ^Resident_Kind {
-    for &kind in resident.kinds {if kind.key==key {return &kind}}
+    for kind in resident.kinds {if kind.key==key && !kind.stale {return kind}}
     return nil
 }
 
-// The kind of an asset, made the first time a layer shows it: a load
+// The kind of an asset, made the first time a layer of a world shows it: a load
 // transaction that draws its frames in a frame, and fills them out and builds
 // their levels in a job, given to the renderer in a later frame. KINDS_A_FRAME of those steps a frame; -1
 // while it waits for one, for its job, or, not made yet, until what its
 // parts show is settled (render.mesh_renderer_settled): its frames are
 // drawn once, as it will stay.
 kind_ensure :: proc(resident:^Foliage_Resident,assets:^host.Assets,renderer:^render.Renderer,job_system:^jobs.Job_System,allocator:runtime.Allocator,key:Kind_Key,parts:[]Part_Draw,settled:bool,problems:^core.Problems,e:core.Entity) -> int {
-    for &kind,i in resident.kinds {
-        if kind.key!=key {continue}
+    for kind,i in resident.kinds {
+        if kind.key!=key || kind.stale {continue}
         if kind.bake==nil {return i}
         if jobs.pending(&kind.bake.counter) || resident.kinds_left<=0 {return -1}
         resident.kinds_left-=1
-        kind_finish(renderer,&kind)
+        kind_finish(renderer,kind)
         return i
+    }
+    if resident.store!=nil {
+        for kind in resident.store.kinds {
+            if kind.key!=key || kind.stale {continue}
+            if _,error:=append(&resident.kinds,kind);error!=nil {memory_problem(problems,e,"the far form of a type");return -1}
+            kind.holds+=1
+            return kind.bake==nil?len(resident.kinds)-1:-1
+        }
     }
     if resident.kinds_left<=0 || !settled {return -1}
     // Drawing its frames is the work of a frame: no cell is built with it.
     resident.kinds_left-=1
     resident.instances_left=0
-    if _,error:=append(&resident.kinds,Resident_Kind{key=key});error!=nil {memory_problem(problems,e,"the far form of a type");return -1}
-    kind:=&resident.kinds[len(resident.kinds)-1]
-    if !kind_make(kind,assets,renderer,job_system,parts) {
-        pop(&resident.kinds)
+    kind,error:=new(Resident_Kind,runtime.heap_allocator())
+    if error!=nil {memory_problem(problems,e,"the far form of a type");return -1}
+    kind.key,kind.holds=key,1
+    if _,error=append(&resident.kinds,kind);error!=nil {
+        free(kind,runtime.heap_allocator())
+        memory_problem(problems,e,"the far form of a type")
+        return -1
+    }
+    made:=true
+    if resident.store!=nil {_,error=append(&resident.store.kinds,kind);made=error==nil}
+    if !made || !kind_make(kind,assets,renderer,job_system,parts) {
+        kind_release(resident,len(resident.kinds)-1)
         memory_problem(problems,e,"the far form of a type")
         return -1
     }
@@ -143,6 +174,7 @@ Kind_Bake :: struct {
     images:render.Impostor_Images,
     captured:bool,
     max_size:int, // render.texture_max_size when its frames were drawn
+    transmission:[3]f32,
     color,normal,surface:render.Texture_Data,
     built:bool,
     counter:jobs.Counter,
@@ -170,7 +202,6 @@ kind_make :: proc(kind:^Resident_Kind,assets:^host.Assets,renderer:^render.Rende
     bake.captured=captured
     if bake.captured {
         kind.sphere={bake.images.center.x,bake.images.center.y,bake.images.center.z,bake.images.radius}
-        kind.transmission=bake.images.transmission
     }
     bake.max_size=render.texture_max_size(renderer)
     kind.bake=bake
@@ -183,6 +214,7 @@ kind_make :: proc(kind:^Resident_Kind,assets:^host.Assets,renderer:^render.Rende
 kind_bake :: proc(bake:^Kind_Bake,worker:int) {
     context.allocator=runtime.heap_allocator()
     if bake.captured {
+        bake.transmission=render.impostor_transmission(bake.images.surface,bake.images.transmitted)
         render.impostor_dilate(&bake.images)
         side:=int(bake.images.grid*bake.images.frame)
         color,color_built:=render.texture_build({pixels=bake.images.color,width=side,height=side,srgb=true,alpha_coverage=0.5},bake.max_size)
@@ -200,6 +232,7 @@ kind_bake :: proc(bake:^Kind_Bake,worker:int) {
 kind_finish :: proc(renderer:^render.Renderer,kind:^Resident_Kind) {
     bake:=kind.bake
     if bake.built {
+        kind.transmission=bake.transmission
         kind.color,_=render.texture_add_built(renderer,bake.color,"foliage impostor color")
         kind.normal,_=render.texture_add_built(renderer,bake.normal,"foliage impostor normal")
         kind.surface,_=render.texture_add_built(renderer,bake.surface,"foliage impostor surface")
@@ -233,6 +266,28 @@ kind_free :: proc(app:^host.App,kind:^Resident_Kind) {
         for texture in ([]render.Texture_Handle{kind.color,kind.normal,kind.surface}) {if texture!=0 {render.texture_remove(app.renderer,texture)}}
     }
     kind^={key=kind.key}
+}
+
+// A world lets go of one of its kinds: the last one frees it.
+kind_release :: proc(resident:^Foliage_Resident,at:int) {
+    kind:=resident.kinds[at]
+    unordered_remove(&resident.kinds,at)
+    kind.holds-=1
+    if kind.holds>0 {return}
+    if resident.store!=nil {
+        for held,i in resident.store.kinds {if held==kind {unordered_remove(&resident.store.kinds,i);break}}
+    }
+    kind_free(resident.app,kind)
+    free(kind,runtime.heap_allocator())
+}
+
+foliage_kinds_free :: proc(store:^Foliage_Kinds) {
+    for kind in store.kinds {
+        kind_free(store.app,kind)
+        free(kind,runtime.heap_allocator())
+    }
+    delete(store.kinds)
+    store^={}
 }
 
 // What the shaders read (foliage_impostor.slang): an instance relative to

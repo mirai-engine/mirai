@@ -49,11 +49,13 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 ## Far: impostor
 
 Layers with `impostor_distance > 0` and `< cull_distance` (or cull 0) build a far shape (`far.odin`)
-per `(asset, frame_size, world)` (`Kind_Key`) once `render.mesh_renderer_settled` is true:
+per `(asset, frame_size)` (`Kind_Key`) once `render.mesh_renderer_settled` is true. Every world of
+the application that shows it holds it (`Foliage_Kinds`), so Play makes none again:
 
 - **Octahedral impostor**: `render.impostor_capture` renders `IMPOSTOR_GRID`² upper-hemisphere
-  frames sized to match the largest instance at `impostor_distance` (`impostor_frame`). Mesh until
-  built. Materials compile the `impostor` use through the `program_uses` of the `.pcg` kind.
+  frames sized to match the largest instance at `impostor_distance` (`impostor_frame`), halved by
+  the pixels of error of the geometry (`impostor_coarse`). Mesh until built. Materials compile the
+  `impostor` use through the `program_uses` of the `.pcg` kind.
 - **Crossfade & draw**: mesh fades across `impostor_distance`..`+IMPOSTOR_BLEND`; impostor fades in
   with the complementary mask, then out by `fade_distance`/`cull_distance`. One per-world block
   buffer (`Impostor_Draw`) updates only dirty cells; two-phase Hi-Z `Gbuffer` cull
