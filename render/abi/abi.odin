@@ -119,7 +119,6 @@ CHAIN_FLAG_COLORS  :: 1
 CHAIN_FLAG_UV1     :: 2
 CHAIN_FLAG_SURFACE :: 4
 CHAIN_FLAG_WIDE    :: 8  // its uvs are f32
-CHAIN_FLAG_SKINNED :: 16 // a skin and a next vertex follow the block of each level
 
 // The words of the geometry.
 Gpu_Posed_Vertex :: struct {

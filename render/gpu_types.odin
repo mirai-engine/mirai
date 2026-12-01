@@ -19,25 +19,20 @@ Gpu_Frame :: struct {
 	view_proj_unjittered: Mat4,
 	camera_position: Vec4, // w = near
 	camera_forward:  Vec4, // w = far
-	sun_direction:   Vec4, // w = 0: no sun; 1: active; SUN_UNSHADOWED: active, and no ray goes to it
+	sun_direction:   Vec4, // w = 0: no sun; 1: active; SUN_UNSHADOWED: active, and it casts no shadows
 	sun_color:       Vec4, // above the air of an atmosphere; w = the angular radius of its disc in the sky, radians; 0: it is not seen
 	sky_color:       Vec4, // rgb the luminance of the sky, render units; w the light scale, render units per nit
 	background:      Vec4, // rgb shown where no geometry is visible, render units (with an image, what multiplies it); w = 1: instead of the sky
 	frustum:         [6]Vec4,
-	volume_cascades: [VOLUME_CASCADES_MAX]Vec4, // xyz the place of the probe at the lowest corner of each cascade, relative to the origin, w its spacing
-	volume_counts:   [4]u32, // xyz probes of a cascade along each axis, w cascades
-	volume_atlas:    [4]u32, // x probes per atlas row, y irradiance tile, z distance tile, w 1 when the volume holds light
 	resolution:      Vec2,
 	inv_resolution:  Vec2,
 	frame_index:     u32,
-	light_nodes:     u32,
 	instance_count:  u32,
 	debug_view:      u32,
-	indirect:        f32,  // what multiplies the light of the probe volume, or of the sky without GI, where a view or a medium takes it (scene_set_indirect)
+	indirect:        f32,  // what multiplies the light the surroundings give, where a view or a medium takes it (scene_set_indirect)
 	exposure:        f32,  // the scene-linear value of one render unit, as a frame before exposed the view
 	own:             u32,  // bits 0-7: 1 + the local slot whose body (INSTANCE_FLAG_OWNED) is the view's own, 0: none; bits 16-31: how much of it the view fades out, unorm
 	flags:           u32,
-	shadowless_lights: u32, // the root of the tree of the local lights that cast no shadows, which ends at light_nodes; 0: none (light_tree_shadowless)
 	ground:          [3]f32, // xy where the first chunk of the table of the color of the ground starts along x and z, relative to the origin; z chunks a metre (ground.odin)
 	jitter:          Vec4, // xy current jitter (render pixels), zw previous
 	texturing:       Vec4, // x mip bias of rasterized material textures
@@ -62,24 +57,14 @@ Gpu_Frame :: struct {
 	tint:             Vec4, // rgb what the image is multiplied by before the display
 	air:              Gpu_Air, // the air of an atmosphere (sky_map.y), with sun_color the light of the sun above it
 	origin:           [4]i32, // xyz what every place of the frame is relative to (origin.odin), in steps of ORIGIN_STEP
-	scene_box:        [2]Vec4, // xyz the lowest corner of what rays meet, relative to the origin, then the highest; low above high: nothing
-	volume_cells:     [VOLUME_CASCADES_MAX][4]i32, // xyz the cell of the world of the probe at the lowest corner of each cascade
-	volume_center:    Vec4, // xyz where the cascades centre, relative to the origin, which moves on smoothly as they step a cell at a time
 	detail_eye:       Vec4, // where the levels of detail are chosen from (xyz) and its near plane (w): the eye of the view, or that of Frame_Detail
 	detail_footprint: Vec4, // xy the footprint of a pixel of that eye, as footprint; zw 0
-	cut:              Vec4, // x the error in pixels the cut of the levels of the meshes allows (Settings.lod_error_pixels); 0 draws level 0. y the pixels across below which an instance of a batch is not rasterized (Settings.batch_min_pixels); 0 draws every one. z the metres from the eye the wind moves things within (Settings.wind_distance); 0: none
-	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the u32 pool, z how many, w how many rays meet
-	moved:            [4]u32, // what casts shadows and changed since the frame before (Occluder_Changes): x the boxes of moved_boxes, y the lights of moved_lights, z MOVED_* bits
-	moved_boxes:      [OCCLUDER_CHANGES_MAX][2]Vec4, // low (w: the instance, as bits; OCCLUDERS_MANY: several) and high, relative to the origin
-	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
-	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
+	cut:              Vec4, // x the pixels the error of a level may span (Settings.geometry_detail); y the pixels across below which a copy is gone (Settings.object_size); zw 0
+	batches:          [4]u32, // the batches drawn: x their instance slots, y the first word of their group table in the pool of words, z how many
+	sun_shares:       Vec4, // x what of the light of the sun the surroundings give back, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
-	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none; y where the rows of the maps start in their buffer; z 1 while the view drew maps, else 0; w 0
-	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
 }
 SUN_UNSHADOWED   :: abi.SUN_UNSHADOWED
-MOVED_SUN        :: abi.MOVED_SUN // the sun moved further than its radius, or came on
-MOVED_LIGHTS_ALL :: abi.MOVED_LIGHTS_ALL // more lights moved than moved_lights holds: each counts as moved
 
 // A nested view in the constants of its view (Nested_View of common.slang),
 // which follow Gpu_Frame in a generation of shaders that has them.
@@ -90,18 +75,12 @@ Gpu_Nested :: struct {
 	opening:             Vec4, // the plane its pixels are seen through, in the world of the view; zero: none known
 }
 
-FRAME_FLAG_GI           :: abi.FRAME_FLAG_GI
-FRAME_FLAG_GI_GIVEN     :: abi.FRAME_FLAG_GI_GIVEN
-FRAME_FLAG_HW_RT        :: abi.FRAME_FLAG_HW_RT
 FRAME_FLAG_STUDIO       :: abi.FRAME_FLAG_STUDIO
 FRAME_FLAG_GRID         :: abi.FRAME_FLAG_GRID
-FRAME_FLAG_RESOLVE_COUNTED :: abi.FRAME_FLAG_RESOLVE_COUNTED
-FRAME_FLAG_REFLECTANCE  :: abi.FRAME_FLAG_REFLECTANCE
-FRAME_FLAG_SWAY         :: abi.FRAME_FLAG_SWAY
 FRAME_FLAG_NESTED       :: abi.FRAME_FLAG_NESTED
 
 // A whole vertex, which thumbnails and previews upload for themselves; the
-// scene keeps its vertices in clusters (Gpu_Cluster).
+// scene keeps its vertices in levels (Gpu_Level).
 Gpu_Vertex :: struct {
 	position: Vec3,
 	normal:   u32, // octahedral snorm16x2
@@ -112,45 +91,98 @@ Gpu_Vertex :: struct {
 	tangent:  u32, // std/math tangent_pack
 }
 
-// The geometry of the scene is in two pools of u32 words. The vertex pool
-// holds the block of each page of each mesh (asset.mesh_page_layout: the
-// vertices of its clusters, VERTEX_WORDS each, then its uv1, colors and
-// surfaces, then the words of its triangles, three u8 indices a triangle)
-// and the posed vertices of skinned and deformed meshes (POSED_WORDS each,
-// Gpu_Posed_Vertex, by the index of the vertex in its mesh). The index pool
-// holds the clusters (CLUSTER_WORDS each), the page table, the levels and
-// the material of each slot of each mesh, the triangles of each cut that
-// rays trace with hardware, and the instances of the batches. Every vertex
-// and triangle of a cluster is read through the entry of its page.
-Gpu_Cluster :: asset.Cluster
-CLUSTER_WORDS :: abi.CLUSTER_WORDS
-VERTEX_WORDS :: abi.VERTEX_WORDS
-CLUSTER_TRIANGLES :: asset.CLUSTER_TRIANGLES
-// The vertices a draw gives every cluster: the corners of as many triangles as one has.
-CLUSTER_DRAW_VERTICES :: abi.CLUSTER_DRAW_VERTICES
-DRAW_VERTEX_BITS :: abi.DRAW_VERTEX_BITS
-// A level of a mesh in the index pool (asset.Mesh_Level): its first cluster,
-// how many, their triangles, their error and that of what replaces them.
-LEVEL_WORDS :: abi.LEVEL_WORDS
+// The geometry of the scene is in three buffers (geometry.odin). The words of
+// the geometry hold the streams of each level of each mesh that is there
+// (geometry.slang) and the posed vertices of skinned and deformed meshes
+// (Gpu_Posed_Vertex, by the number of the vertex in its mesh). The indices are
+// of 16 bits, each of a vertex of its level. The pool of words holds the
+// material of each slot of each mesh, what instances alone show and the
+// instances of the batches.
+PLACE_WORDS :: abi.PLACE_WORDS
+SKIN_WORDS :: abi.SKIN_WORDS
 
 // A vertex of a skinned or deformed mesh where it is now: in the space of
 // the mesh, unquantized.
 Gpu_Posed_Vertex :: abi.Gpu_Posed_Vertex
 POSED_WORDS :: abi.POSED_WORDS
 
-// A page of a mesh in the page table (Gpu_Mesh.page_word): where its block
-// is in the vertex pool, GPU_NONE while it is not there, and the first vertex,
-// the vertices and the first word of triangles of the mesh it holds.
-Gpu_Mesh_Page :: abi.Gpu_Mesh_Page
-PAGE_ENTRY_WORDS :: abi.PAGE_ENTRY_WORDS
+// A chain of levels of a mesh (asset.Mesh_Chain). A place of the mesh is
+// corner + unit * span, unit what its vertices hold.
+Gpu_Chain :: struct {
+	corner:       Vec3,
+	span:         f32, // metres of the side of its grid
+	bounds_min:   Vec3, // of every level, in the space of the mesh
+	first_level:  u32,
+	bounds_max:   Vec3,
+	level_count:  u32,
+	uv:           Vec4, // the lowest corner and the size of the box of its uvs
+	uv1:          Vec4,
+	flags:        u32, // CHAIN_FLAG_*
+	first_number: u32, // the number of its first vertex, of its finest level
+	detail:       f32, // the finest level it draws, between two while one that loaded arrives
+	pad0:         u32,
+}
+#assert(size_of(Gpu_Chain) == 96)
+// A level of a chain: where its vertices and its indices are, while they are there.
+Gpu_Level :: struct {
+	word:         u32, // of its streams in the words of the geometry
+	vertex_count: u32,
+	first_index:  u32,
+	index_count:  u32,
+	error:        f32,
+	spread:       f32,
+	first_number: u32, // the number of its first vertex
+	pad0:         u32,
+}
+#assert(size_of(Gpu_Level) == 32)
+
+// The copies of an instance (one) or of a batch, of one slot of one chain (cull.odin).
+Gpu_Cull_Item :: struct {
+	base:     u32, // the instance, or the slot of the first instance of the batch
+	count:    u32, // of copies; 0: no item
+	chain:    u32,
+	draw:     u32, // of its finest level; those of the others follow
+	material: u32, // the row of its slot
+	flags:    u32, // ITEM_*
+	pad0, pad1: u32,
+}
+// A run of triangles of a level drawn by one class of pipeline.
+Gpu_Cull_Draw :: struct {
+	level:       u32, // row of the levels
+	first:       u32, // of the indices of the level
+	index_count: u32,
+	draw_class:  u32, // CLASS_*
+}
+// What the cull leaves of a copy it draws (copy.slang).
+Gpu_Copy :: struct {
+	world:    [3]Vec4,
+	instance: u32,
+	material: u32,
+	chain:    u32,
+	shape:    u32,
+}
+#assert(size_of(Gpu_Copy) == 64)
+Gpu_Listed :: struct {
+	copy, word, shape, triangle: u32,
+}
+// What a view draws in an order of its own (entries.odin).
+Gpu_Entry :: struct {
+	instance: u32,
+	chain:    u32,
+	draw:     u32, // of its finest level
+	material: u32, // the row it is drawn with
+	base:     u32, // the row its instance shows there
+	flags:    u32, // ENTRY_*
+	pad0, pad1: u32,
+}
 
 Gpu_Instance :: struct {
 	world:      [3]Vec4,
 	world_inv:  [3]Vec4,
 	prev_world: [3]Vec4,
-	meta:       [4]u32, // mesh (INSTANCE_MESH_MASK) and the cut rays trace it with (INSTANCE_RAY_SHIFT), material in place of the slots' (GPU_NONE: theirs), object id (low bits), flags
+	meta:       [4]u32, // mesh (INSTANCE_MESH_MASK), material in place of the slots' (GPU_NONE: theirs), object id (low bits), flags
 	bounds_min: Vec3,
-	tested:     u32, // the slots of its mesh whose materials rays and the maps of the shadows ask, a bit each (instance_alpha)
+	pad0:       u32,
 	bounds_max: Vec4,
 	wet:        f32,    // 0 dry to 1 soaked, which the materials read (scene_set_instance_wet)
 	material_values: u32, // 1 + the word of the index pool where what it alone shows starts (instance_own_give): its tint, its emission, the rows of its slots and what it gives over the rows of its materials; 0: its mesh as it is, untinted
@@ -159,13 +191,8 @@ Gpu_Instance :: struct {
 }
 #assert(size_of(Gpu_Instance) % 16 == 0)
 GPU_NONE :: max(u32)
-// meta.x: the mesh in bits 0-23 and in bits 24-25 the cut of it rays trace,
-// Gpu_Mesh.rays: 0 is level 0.
 INSTANCE_MESH_MASK :: abi.INSTANCE_MESH_MASK
-INSTANCE_RAY_SHIFT :: abi.INSTANCE_RAY_SHIFT
-// meta.x bit 26: the instance casts no shadow (Instance_Desc.shadowless). It
-// is of the RAY_UNSHADOWED class, or RAY_GLASS if all glass, which no shadow
-// ray meets, and no map of the shadows draws it.
+// meta.x bit 26: the instance casts no shadow (Instance_Desc.shadowless).
 INSTANCE_UNSHADOWED :: abi.INSTANCE_UNSHADOWED
 INSTANCE_FLAG_GLASS :: abi.INSTANCE_FLAG_GLASS
 // meta.x bit 28: a slot of the instance is a decal: it is in the decals of
@@ -177,25 +204,16 @@ INSTANCE_FLAG_HIDDEN :: abi.INSTANCE_FLAG_HIDDEN
 // GPU (geometry_uploads.odin). Nothing of it is drawn, outlined or traced
 // until a move gives it one and its mesh is there (the CPU reads it).
 INSTANCE_FLAG_COLLAPSED :: abi.INSTANCE_FLAG_COLLAPSED
-// Within SMALL_INSTANCE_REACH of its centre: rays of the RAY_SMALL class meet
-// it, and the probe volume, which does not ask for that class, never sees
-// it. What moves of that size changes no light they hold:
-// its shadow near it is the contact occlusion's, and what it gives off, the
-// light inside it (light_stands_for) gives. A few fixed rays of a probe met a
-// small thing that moves in some frames and not in others.
-INSTANCE_FLAG_SMALL :: abi.INSTANCE_FLAG_SMALL
-SMALL_INSTANCE_REACH :: f32(1) // metres
 // Bits 8-12: outline level (0 none; see HIGHLIGHT_LEVELS), drawn in the
 // outline mask and outlined after tonemapping.
 INSTANCE_HIGHLIGHT_SHIFT :: abi.INSTANCE_HIGHLIGHT_SHIFT
 INSTANCE_HIGHLIGHT_MASK :: u32(31) << INSTANCE_HIGHLIGHT_SHIFT
-// Some triangles of the instance have a masked or blended material: rays ask
-// the material whether they stop.
+// Some triangles of the instance have a masked or blended material.
 INSTANCE_FLAG_ALPHA_TESTED :: abi.INSTANCE_FLAG_ALPHA_TESTED
 // The instance tint replaces vertex colors for every material consumer.
 INSTANCE_FLAG_UNIFORM_COLOR :: abi.INSTANCE_FLAG_UNIFORM_COLOR
 // Every material of the instance is blended or a decal: it has nothing for
-// the G-buffer, casts no shadow and belongs to the RAY_GLASS class.
+// the G-buffer and casts no shadow.
 INSTANCE_FLAG_BLENDED :: abi.INSTANCE_FLAG_BLENDED
 
 // Some of the triangles of the instance are blended: seeing it turns on the
@@ -220,68 +238,21 @@ highlight_drawn :: proc "contextless" (flags: u32) -> bool {
 	return flags & INSTANCE_HIGHLIGHT_MASK != 0 && (flags & INSTANCE_FLAG_HIDDEN == 0 || flags & (INSTANCE_FLAG_OUTLINE_ONLY | INSTANCE_FLAG_COLLAPSED) == INSTANCE_FLAG_OUTLINE_ONLY)
 }
 
-// Classes of instances for rays, the mask of the instance in a native TLAS.
-RAY_SOLID :: abi.RAY_SOLID
-RAY_GLASS :: abi.RAY_GLASS
-RAY_SMALL :: abi.RAY_SMALL // the solid instances of INSTANCE_FLAG_SMALL
-RAY_SHADOW_ONLY :: abi.RAY_SHADOW_ONLY // the instances of a batch that casts shadows and that other rays do not see
-RAY_UNSHADOWED :: abi.RAY_UNSHADOWED // what rays see and casts no shadow: the instances of a batch without Casts_Shadow, and those of INSTANCE_UNSHADOWED
-// Set in the reference of a RAY_GLASS instance in the software TLAS.
-TLAS_REF_GLASS :: abi.TLAS_REF_GLASS
-
-// A cut of a mesh rays trace: the root of its tree and its first triangle
-// (Gpu_Bvh_Triangle) by software; with hardware, where the clusters and
-// triangles of the primitives of its BLAS are listed in the index pool, and
-// how many of them lead, the opaque geometry of the BLAS (blas_inputs_add).
-Gpu_Mesh_Ray :: struct {
-	bvh_root, triangle_offset, table_word, table_opaque: u32,
-}
-
 Gpu_Mesh :: struct {
-	cluster_word:    u32, // its first cluster in the index pool
-	cluster_count:   u32,
-	level_word:      u32, // its levels in the index pool, LEVEL_WORDS each
-	level_count:     u32,
-	page_word:       u32, // its first page entry in the index pool, PAGE_ENTRY_WORDS each
-	page_count:      u32,
-	vertex_count:    u32,
-	slot_word:       u32, // the material word of each of its slots in the index pool: row, and source slot << 24
-	posed_word:      u32, // where it is posed, POSED_WORDS a vertex in the vertex pool; GPU_NONE: as its clusters
-	previous_word:   u32, // where it was posed in the frame before
-	part_word:       u32, // posed with its part collapsed, then where that was; GPU_NONE: none
-	part_layers:     u32, // of its part: a view that does not draw them draws those vertices
-	flags:           u32, // MESH_FLAG_*
-	slab_axes:       u32, // see mesh_slab_axes
-	position_step:   f32, // of the grids of its clusters (asset.Mesh_Info)
-	uv_step:         f32,
-	uv1_step:        f32,
-	lod_reach:       f32, // how far a sphere of its levels reaches past its box, in its space
-	bounds_word:     u32, // of a pose: the box and the cone of the normals of each cluster it poses, POSED_BOUNDS_WORDS each in the vertex pool, as the skin writes them; GPU_NONE: none
-	pad0:            u32,
-	bounds_min:      Vec4,
-	bounds_max:      Vec4,
-	rays:            [asset.MESH_RAY_LEVELS]Gpu_Mesh_Ray,
-	draw_first:      u32, // where its clusters start in the indices of the meshes drawn whole this frame (mesh_draws.odin); GPU_NONE: not there
-	pad1, pad2, pad3: u32,
+	chain_first:   u32,
+	chain_count:   u32,
+	slot_word:     u32, // the material word of each of its slots in the pool of words: row, and source slot << 24
+	slot_count:    u32,
+	posed_word:    u32, // where it is posed, POSED_WORDS a vertex, by the numbers of those of its finest levels; GPU_NONE: as its levels
+	previous_word: u32, // where it was posed in the frame before
+	part_word:     u32, // posed with its part collapsed, then where that was; GPU_NONE: none
+	part_layers:   u32, // of its part: a view that does not draw them draws those vertices
+	bounds_min:    Vec3,
+	posed_level:   u32, // the level of its chains that is posed
+	bounds_max:    Vec3,
+	number_count:  u32, // the vertices of its finest levels
 }
-// Level 0 is closed: a cluster of it seen from behind the cone of its normals is hidden.
-MESH_FLAG_CLOSED :: abi.MESH_FLAG_CLOSED
-// Only level 0 is posed: the cut stays there.
-MESH_FLAG_LEVEL0 :: abi.MESH_FLAG_LEVEL0
-// The streams of the blocks of its pages past the vertices: the surface of a
-// far mesh (asset.Surface_Vertex, two words a vertex), uv1 and colors (rgba8),
-// a word a vertex; without uv1 a vertex has its uv, without colors white.
-MESH_FLAG_SURFACE :: abi.MESH_FLAG_SURFACE
-MESH_FLAG_UV1 :: abi.MESH_FLAG_UV1
-MESH_FLAG_COLORS :: abi.MESH_FLAG_COLORS
-// Its pages out of the root come and go in slots (pages.odin): the cull
-// draws what is in the pools and asks for what it lacks.
-MESH_FLAG_STREAMED :: abi.MESH_FLAG_STREAMED
-// Its vertices carry where their islands go as the cut moves between a
-// cluster and its group (asset.Island_Vertex, a stream of two words a vertex
-// after the surfaces): the raster grows and shrinks them so a level of
-// foliage changes without a pop.
-MESH_FLAG_ISLANDS :: abi.MESH_FLAG_ISLANDS
+#assert(size_of(Gpu_Mesh) == 64)
 
 // What an instance alone shows, which the shaders read at a point of it: its
 // tint, its emission, the row of each slot of its mesh it shows another
@@ -315,8 +286,8 @@ Instance_Change :: enum u8 {Tint, Emission, Slots, Values}
 Instance_Changes :: bit_set[Instance_Change;u8]
 
 // uv' = linear * uv + offset: the transform of the material and that of the
-// map, composed. ray_lod: the texture level a ray adds for what they shrink.
-Gpu_Material_Map_Transform :: struct {linear:Vec4,offset:Vec2,uv_set:u32,ray_lod:f32}
+// map, composed.
+Gpu_Material_Map_Transform :: struct {linear:Vec4,offset:Vec2,uv_set:u32,pad0:f32}
 // The occlusion texture of a material whose occlusion is read from its metallic-roughness sample.
 GPU_OCCLUSION_PACKED :: 0xFFFFFFFE
 
@@ -416,215 +387,48 @@ GPU_LIGHT_POINT :: abi.GPU_LIGHT_POINT
 GPU_LIGHT_RECT :: abi.GPU_LIGHT_RECT
 GPU_LIGHT_TEXTURE :: abi.GPU_LIGHT_TEXTURE
 
-Gpu_Bvh_Node :: struct {
-	bounds_min: Vec3,
-	left_first: u32,
-	bounds_max: Vec3,
-	count:      u32,
-}
-
-Gpu_Bvh_Triangle :: struct {
-	v0:        Vec3,
-	primitive: u32, // index within the mesh
-	v1:        Vec3, // corners whole, so that one two triangles share is the same in both
-	slot:      u32,  // of its cluster among those of the mesh
-	v2:        Vec4, // w unused
-}
-
-Gpu_Probe :: struct {
-	offset: Vec4,   // xyz from the center of its cell, metres; w how near it is to the change that keeps it awake, 0 to 1 (ddgi_touch.comp)
-	cell:   [4]i32, // xyz the cell of the world it was last traced for, w PROBE_* flags
-	frames: [4]u32, // x when it was last traced, y last used by a pixel, z last reached by a change
-	hits:   [4]u32, // of what it keeps of its rays (probe_hits.slang), the update, plus one, that last traced them all (x), lit them all (y) and checked them against the changes of the scene (z)
-}
-
 // The arguments of a draw indirect without indices, as Vulkan and Metal read them.
 Gpu_Draw :: struct {
 	vertex_count, instance_count, first_vertex, first_instance: u32,
 }
 #assert(size_of(Gpu_Draw) == 16)
 
-// An entry of the visible list (Visible_Cluster of visibility.slang).
-Gpu_Visible_Cluster :: struct {
-	instance, cluster_word, program, material: u32,
-	vertices, triangles, page_word: u32,
-	along: f32,
-}
-#assert(size_of(Gpu_Visible_Cluster) == 32)
-
-// The resolve draw of a Surface program (vis_resolve.vert): its draw, and the
-// rectangle of the pixels its clusters cover, from the lowest x and y to past
-// the highest (cull_clusters.comp).
-Gpu_Program_Draw :: struct {
-	draw: Gpu_Draw,
-	rect: [4]u32,
-}
-#assert(size_of(Gpu_Program_Draw) == 32)
-
-// What the cull passes of a view count, in words of the buffer of its state
-// (CULL_* of render/abi). The draws of each round and raster bin go first:
-// each draws the triangles the round listed of its clusters
-// (raster_lists.slang). The clusters of phase 1 follow those of phase 0 in
-// the visible list. A cull of the maps of the shadows keeps its own
-// (Shadow_Buffers.state): the groups of the batches it listed, its chunks,
-// the clusters it listed (listed[0]) and the round of the raster that draws
-// them.
+// What the cull of a view counts, in words of the buffer of its state (CULL_* of render/abi).
 Gpu_Cull_State :: struct {
-	draws:              [abi.RASTER_ROUNDS][RASTER_BINS]rhi.Draw_Indexed_Indirect,
-	chunk_dispatch:     [3]u32, // groups of the cluster pass over the chunks: x, y, 1
-	chunk_count:        u32,
-	candidate_dispatch: [3]u32, // groups of the pass of phase 1 over the clusters phase 0 found hidden
-	candidate_count:    u32,
-	listed:             [2]u32, // clusters each phase listed, past the capacity too
-	bins_dispatch:      [2][3]u32, // groups of the pass that places the clusters of each phase in their bins
-	bin_counts:         [2][RASTER_BINS]u32,
-	bin_cursors:        [2][RASTER_BINS]u32,
-	raster_dispatch:    [3]u32, // groups of the passes that list the triangles of a round, a group a cluster: x, y, 1
-	raster_first:       u32,    // the entry of the visible list the first of them takes
-	raster_count:       u32,    // and how many they take
-	raster_pending:     [2]u32, // the first entry the next round takes, and one past its last
-	raster_vertices:    u32,    // the vertices the round wrote
-	raster_triangles:   u32,    // the triangles it listed
-	raster_counts:      [RASTER_BINS]u32,
-	raster_cursors:     [RASTER_BINS]u32,
-	dropped:            [Cull_List]u32, // past the capacities of the lists of the cull
-	raster_need:        [2]u32, // the vertices and the triangles the rounds of the view wrote and its last left out
-	shadow_groups:      u32, // of a cull of the maps: the groups of slots of the batches it listed, past the capacity too
-	instance_dispatch:  [3]u32, // groups of the cull by instance: of the instances of the scene, then of the batches listed
+	single_dispatch:    [3]u32,
+	singles:            u32,
+	chunk_dispatch:     [3]u32,
+	chunks:             u32,
+	pick_dispatch:      [3]u32,
+	picks:              u32,
+	late_dispatch:      [3]u32,
+	late_picks:         u32,
+	candidate_dispatch: [3]u32,
+	candidates:         u32,
+	copies:             u32, // past the capacity too
+	listed:             u32,
+	pad0, pad1:         u32,
+	draw_counts:        [2][abi.CLASSES]u32,
+	draws, drawn, triangles: u32, // of both phases: draws, copies and triangles drawn
+	pad2:               u32,
 }
-#assert(offset_of(Gpu_Cull_State, instance_dispatch) == abi.CULL_INSTANCE_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, shadow_groups) == abi.CULL_SHADOW_GROUPS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, dropped) == abi.CULL_DROPPED * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_need) == abi.CULL_RASTER_NEED * size_of(u32))
-#assert(size_of(rhi.Draw_Indexed_Indirect) == abi.CULL_DRAW_WORDS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_dispatch) == abi.CULL_RASTER_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_first) == abi.CULL_RASTER_FIRST * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_count) == abi.CULL_RASTER_COUNT * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_pending) == abi.CULL_RASTER_PENDING * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_vertices) == abi.CULL_RASTER_VERTICES * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_triangles) == abi.CULL_RASTER_TRIANGLES * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_counts) == abi.CULL_RASTER_COUNTS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, raster_cursors) == abi.CULL_RASTER_CURSORS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_DRAWS * size_of(u32))
+#assert(size_of(Gpu_Cull_State) == abi.CULL_STATE_WORDS * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, chunk_dispatch) == abi.CULL_CHUNK_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, chunk_count) == abi.CULL_CHUNK_COUNT * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, pick_dispatch) == abi.CULL_PICK_DISPATCH * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, late_dispatch) == abi.CULL_LATE_DISPATCH * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, candidate_dispatch) == abi.CULL_CANDIDATE_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, candidate_count) == abi.CULL_CANDIDATE_COUNT * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, copies) == abi.CULL_COPIES * size_of(u32))
 #assert(offset_of(Gpu_Cull_State, listed) == abi.CULL_LISTED * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, bins_dispatch) == abi.CULL_BINS_DISPATCH * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, bin_counts) == abi.CULL_BIN_COUNTS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, bin_cursors) == abi.CULL_BIN_CURSORS * size_of(u32))
-#assert(offset_of(Gpu_Cull_State, dropped) == abi.CULL_DROPPED * size_of(u32))
-RASTER_BINS :: abi.RASTER_BINS
-RASTER_DEPTH_BUCKETS :: abi.RASTER_DEPTH_BUCKETS
+#assert(offset_of(Gpu_Cull_State, draw_counts) == abi.CULL_DRAW_COUNTS * size_of(u32))
+#assert(offset_of(Gpu_Cull_State, draws) == abi.CULL_STATS * size_of(u32))
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
-RASTER_BIN_TWO_SIDED :: abi.RASTER_BIN_TWO_SIDED
-RASTER_BIN_TESTED :: abi.RASTER_BIN_TESTED
 
-Gpu_Cull_Stats :: struct {
-	visible_instances, visible_triangles, culled_instances, occluded_instances: u32,
-	probes_traced: u32, // copied at the end of the frame from the list of the probe volume
-	visible_clusters: u32,
-	kinds: [Draw_Kind]Visible_Kind,
-	tested: [Draw_Kind]Visible_Kind, // of each kind, the instances tested, and the clusters the cuts of those visible gave to test with their triangles
-	rastered: [Draw_Kind]u32, // of each kind, the triangles the raster drew
-	small: [Draw_Kind]u32, // of each kind, the triangles of the clusters drawn whose box spans less than a pixel each way (raster_triangle_shows)
-	late:  Visible_Kind,    // what phase 1 drew: instances and clusters the pyramid of the frame showed after all
-	dropped: [Cull_List]u32, // past the capacities of the lists of the cull, which grow from them
-	raster: [3]u32, // for the raster of the visibility target: the vertices written, the triangles listed, and the clusters a round left to the next for lack of room
-	resolved: [3]u32, // of the resolve (vis_resolve.frag): pixels shaded, helper lanes of their quads, quads evaluated again
-	probe_rays: [2]u32, // the rays the probes traced and the hits they lit, copied at the end of the frame from the list of the probe volume
-	lists: Light_List_Stats, // of the lists of the lights without shadows (light_lists.comp)
-	raster_need: [2]u32, // the most vertices and triangles the view would hold in a round of the raster (Gpu_Cull_State.raster_need)
-	shadow: Shadow_Stats,
-	probe:  [2]u32, // how the cull treated the instance it probes (abi.CULL_PROBE_*), and the finest level of its cut + 1 (0: none)
-	// Of dropped and raster_need, the most any view of the frame counted
-	// (cull_stats_fold.comp), which the lists grow from, and of shadow the sum
-	// of its views. The rest counts a view: the next clears it.
-	most_dropped:     [Cull_List]u32,
-	most_raster_need: [2]u32,
-	views_shadow:     Shadow_Stats,
-	shadow_need:      [2]u32, // the most vertices and triangles a round of the maps of the frame would hold in the lists of the raster
-	shadow_rows:      [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats, // of each level of the sun, then of each light with tiles, of the last view that drew maps
-}
-#assert(len(Cull_List) == 8)
-// What the maps of the shadows of a view drew in a frame: the maps drawn (the
-// levels of the sun, and the tiles of the lights whose casters changed), the
-// instances that handed clusters over, once for each map, the clusters their
-// cull listed, those of masked materials apart, and their triangles, the
-// clusters left out for lack of room in a list, the vertices the lists of the
-// raster placed and the triangles they kept, those that cover a texel of
-// their map (raster_lists.slang); and by Draw_Kind those triangles, and of
-// the triangles of the clusters drawn those whose box spans less than a texel
-// each way (SHADOW_STATS_* of cull_stats.slang).
-Shadow_Stats :: struct {
-	maps, instances, clusters, clusters_masked, triangles, clusters_left, raster_vertices, raster_triangles: u32,
-	rastered, small: [Draw_Kind]u32,
-}
-#assert(offset_of(Shadow_Stats, rastered) == 8 * size_of(u32) && size_of(Shadow_Stats) == (8 + 2 * abi.DRAW_KINDS) * size_of(u32))
-// And of them what one level of the sun, or the tiles of one light, drew: by
-// kind the instances that handed clusters over, its clusters, and by kind
-// the triangles drawn and those narrower than a texel (SHADOW_ROW_* of
-// cull_stats.slang).
-Shadow_Map_Stats :: struct {
-	instances:                 [Draw_Kind]u32,
-	clusters:                  u32,
-	rastered, small:           [Draw_Kind]u32,
-}
-#assert(size_of(Shadow_Map_Stats) == (1 + 3 * abi.DRAW_KINDS) * size_of(u32))
-// Instances, clusters and triangles that passed the cull of a frame, of one kind.
-Visible_Kind :: struct {instances, clusters, triangles: u32}
 // What an instance draws, for the counts of the frames: a mesh at rest, one a
 // pose moves (its mesh skinned), the ground, and vegetation: its meshes, their
 // far forms (impostors and crowns) and grass. Whoever draws it names it
 // (Instance_Desc.kind, Batch_Desc.kind); a Static instance of a skinned mesh
-// is Skinned. Gpu_Instance.bounds_max.w holds it (draw_kind of cull_stats.slang).
+// is Skinned.
 Draw_Kind :: enum u8 {Static, Skinned, Terrain, Foliage, Impostor, Grass}
-#assert(len(Draw_Kind) == abi.DRAW_KINDS)
 
 // The parameters of a post-process effect (Post_Parameters of common.slang).
 Gpu_Post_Parameters :: struct {program,exposed,outlined:u32,fade:f32,values:[16]Vec4}
-
-// A texel of the normal target of the G-buffer as gbuffer.slang decodes it:
-// the shading normal (octahedral), its roughness and the layer bits.
-gbuffer_normal_decode :: proc "contextless" (texel: Vec4) -> (normal: Vec3, roughness: f32, layers: u32) {
-	return mm.octahedral_decode(texel.xy), texel.z, u32(texel.w + 0.5)
-}
-
-// The lists of the cull of a view: chunks of the instance pass, visible
-// clusters of both phases, and clusters phase 0 found hidden; and of the cull
-// of its maps of the shadows, the groups of slots of the batches each map
-// draws, its chunks and the clusters each map draws, entries as those of the
-// visible list (shadow_cull.slang). What does not
-// fit is dropped and counted (Gpu_Cull_State.dropped, Gpu_Cull_Stats.dropped),
-// and the renderer grows the list for the frames after, and the host keeps
-// what it asked for by scene (Capacity_Marks): a frame may show holes where a
-// list first overflows in a scene, never again at that size. The visible
-// clusters are listed twice: as the cull finds them, and by raster bin. The
-// last two are what the raster of the visibility target draws of them
-// (raster_lists.slang): the vertices of the triangles that show, of
-// RASTER_VERTEX_WORDS, and those triangles, three indices and a word each.
-// They hold a round, not a frame: a cluster that finds no room in them is
-// listed and drawn in the round after, so a view shows a hole only when it
-// needs more than abi.RASTER_ROUNDS times what they hold, and they ask for
-// what all the rounds of a frame wrote, to hold it in one. A round of the maps
-// draws through them too, after the rounds of its view, and asks for what it
-// wrote and left out (Gpu_Cull_Stats.shadow_need): it is the only one of its
-// cull.
-Cull_List :: enum {Chunks, Visible, Candidates, Shadow_Groups, Shadow_Chunks, Shadow_Entries, Raster_Vertices, Raster_Triangles}
-CULL_START :: [Cull_List]u32{.Chunks = 1 << 16, .Visible = 1 << 18, .Candidates = 1 << 16, .Shadow_Groups = 1 << 14, .Shadow_Chunks = 1 << 16, .Shadow_Entries = 1 << 18, .Raster_Vertices = 1 << 20, .Raster_Triangles = 1 << 20}
-// The most entries a list holds, its slack included: what a mark or a frame
-// asks for past it is taken at it.
-CULL_MOST :: [Cull_List]u32{.Chunks = CULL_MARK_MAX, .Visible = CULL_MARK_MAX, .Candidates = CULL_MARK_MAX, .Shadow_Groups = CULL_MARK_MAX, .Shadow_Chunks = CULL_MARK_MAX, .Shadow_Entries = CULL_MARK_MAX, .Raster_Vertices = CULL_MARK_MAX, .Raster_Triangles = CULL_MARK_MAX}
-// The lists of the raster of the visibility target hold a third of what the
-// view that needs most writes (RASTER_LIST_SHARE), and grow by an eighth past
-// it (RASTER_LIST_SLACK: a view whose need creeps up by less takes no new
-// buffers); the rounds of a view take the rest. Four rounds of a third hold
-// a view whole but for the room a list leaves past its last cluster.
-RASTER_LIST_SHARE :: 3
-RASTER_LIST_SLACK :: 8
-#assert(abi.RASTER_ROUNDS > RASTER_LIST_SHARE)
-// The indices of the meshes drawn whole (Scene_State.mesh_draws) at first: 8 MB,
-// 5,461 clusters, all the levels of a mesh of about 250,000 triangles, or as
-// many glass, overlaid, highlighted and particle meshes as a frame draws.
-MESH_DRAWS_START :: u32(1) << 21
