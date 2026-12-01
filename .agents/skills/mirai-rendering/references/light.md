@@ -8,8 +8,8 @@ the faces of what surrounds the eye that a frame does not draw (`render/light.od
 - **Sun** (`maps.odin`, `sun_reaches`). `SUN_LEVELS` squares of one atlas about the eye, each twice
   as wide; a place reads the level its pixel is as wide as. `light_tiles.comp` marks the cells of
   each level the view reads (`sun_shown`), where its depth and the nearest of what blends
-  (`blend_depth_record`) are; sheets and what blends behind it read from `SUN_MEDIUM`. The cull draws
-  what casts on them, or on what surrounds the eye: copies, and parts of large levels
+  (`blend_depth_record`) are; sheets and what blends behind it read from `SUN_MEDIUM`. The cull
+  draws what casts on them, or on what surrounds the eye: copies, and parts of large levels
   (`cull_map_parts.comp`). `sun_soft` looks for what blocks and filters as wide as its penumbra;
   `contact_reaches` marches the depth of the view for what the maps leave out; `sun_tinted` is what
   glass within `TINT_REACH` lets through.
