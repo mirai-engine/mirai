@@ -31,9 +31,17 @@ float4 fog_medium(float3 position, float taken, float footprint, out float3 sun_
         float t = v.params.y * luminance(medium.rgb);
         if (fog_carve(v, FOG_CARVE_SUN_ONLY)) {
             // A medium the sun alone lights adds to what is there. One whose glass takes what it stops of
-            // the view stops nothing, but where the eye is in it and looks through no glass.
-            if (!fog_carve(v, FOG_CARVE_GLASS) || fog_volume_share(v, frame.camera_position.xyz) > 0.0) sum.a += medium.a * w;
-            sun_only += medium.rgb * w;
+            // the view sends its light dimmed by its way to the eye in it and stops nothing, but where the
+            // eye is in it and looks through no glass.
+            float seen = 1.0;
+            if (fog_carve(v, FOG_CARVE_GLASS) && !(fog_volume_share(v, frame.camera_position.xyz) > 0.0)) {
+                float3 toward = frame.camera_position.xyz - position;
+                float to_eye = length(toward);
+                seen = exp(-medium.a * min(fog_volume_exit(v, position, toward / max(to_eye, 1e-6)), to_eye));
+            } else {
+                sum.a += medium.a * w;
+            }
+            sun_only += medium.rgb * (w * seen);
             turned += t * w;
             continue;
         }
@@ -65,7 +73,7 @@ void main(uint3 id : SV_DispatchThreadID) {
         float3 eye_ray = normalize(world - frame.camera_position.xyz);
         float3 sun = media_sun(world, eye_ray, g, footprint) * fog_shade(world, light.sun.xyz, taken);
         lit += (medium.rgb + sun_only) * sun + render_units(glow);
-        if (any(medium.rgb > 0.0)) lit += medium.rgb * (media_ambient(world) + media_local(world, eye_ray, g, footprint, uv, depth));
+        if (any(medium.rgb > 0.0)) lit += medium.rgb * (media_ambient(world) * fog_shade(world, float3(0.0, 1.0, 0.0), taken) + media_local(world, eye_ray, g, footprint, uv, depth));
         stops += medium.a;
     }
     fog_light[id] = float4(finite_or_zero(lit) * 0.5, stops * 0.5);

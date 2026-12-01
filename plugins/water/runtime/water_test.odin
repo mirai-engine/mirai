@@ -158,7 +158,7 @@ the_fluids_nearest_the_view_are_drawn :: proc(t:^testing.T) {
 // a surface of glass or a lake, it does; a water that stops no light gives
 // no medium, and its caustics are still lit.
 @(test)
-water_hidden_under_an_opaque_surface_gives_no_medium :: proc(t:^testing.T) {
+water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^testing.T) {
     PLANE :: Gpu_Body{surface={2,1,0,0},look={0,0,1.2,0}}
     LAKE :: Gpu_Body{surface={2,0,0,0},look={0,0,1.4,0}}
     room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
@@ -173,21 +173,24 @@ water_hidden_under_an_opaque_surface_gives_no_medium :: proc(t:^testing.T) {
         media:[]Body_Medium,
         eye:f32,             // height of the eye
         given:int,           // media into the fog
+        wet,caustic:bool,
+        ior:f32,
     }
     cases:=[]Case{
-        {"over an opaque sea",{PLANE},0,{{water,0,true}},40,0},
-        {"under an opaque sea",{PLANE},0,{{water,0,true}},-5,1},
-        {"at the line of an opaque sea",{PLANE},0,{{water,0,true}},2.03,1},
-        {"over the crests of an opaque sea",{PLANE},1.5,{{water,0,true}},3,1},
-        {"over a sea of glass",{PLANE},0,{{water,0,false}},40,1},
-        {"over an opaque sea a dry box opens",{PLANE,dry},0,{{water,0,true},{air,1,false}},40,2},
-        {"over an opaque lake",{LAKE},0,{{water,0,true}},40,1},
-        {"over an opaque sea and a lake of glass",{PLANE,LAKE},0,{{water,0,true},{water,1,false}},40,1},
-        {"under clear water",{PLANE},0,{{clear,0,false}},-5,0},
-        {"a water not drawn",{},0,{{water,-1,false}},-5,1},
+        {"over an opaque sea",{PLANE},0,{{water,0,true,true}},40,0,false,false,WATER_IOR},
+        {"under an opaque sea",{PLANE},0,{{water,0,true,true}},-5,1,true,true,1.2},
+        {"at the line of an opaque sea",{PLANE},0,{{water,0,true,true}},2.03,1,true,true,1.2},
+        {"over the crests of an opaque sea",{PLANE},1.5,{{water,0,true,true}},3,1,true,true,1.2},
+        {"over a sea of glass",{PLANE},0,{{water,0,false,true}},40,1,true,true,1.2},
+        {"over an opaque sea a dry box opens",{PLANE,dry},0,{{water,0,true,true},{air,1,false,false}},40,2,true,true,1.2},
+        {"over an opaque lake",{LAKE},0,{{water,0,true,true}},40,1,true,true,1.4},
+        {"over an opaque sea and a lake of glass",{PLANE,LAKE},0,{{water,0,true,true},{water,1,false,true}},40,1,true,true,1.4},
+        {"under clear water",{PLANE},0,{{clear,0,false,true}},-5,0,true,true,1.2},
+        {"a water not drawn",{},0,{{water,-1,false,true}},-5,1,false,false,WATER_IOR},
     }
     for c in cases {
         state:Water_Gpu
+        state.ior=WATER_IOR
         copy(state.bodies[:],c.bodies)
         state.count=len(c.bodies)
         state.waves[0].waves[0]={direction={1,0},length=20,amplitude=c.waves,speed=5}
@@ -197,6 +200,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium :: proc(t:^testing.T) {
         view:=core.View{position={0,c.eye,0},rotation=1,fov=mm.PI/3,near=0.05,far=100,size={160,120}}
         water_media(&state,&media,c.media,view)
         testing.expectf(t,len(media.queue.items)==c.given,"%s: %d media, not %d",c.name,len(media.queue.items),c.given)
+        testing.expectf(t,state.wet==c.wet && state.caustic==c.caustic && state.ior==c.ior,"%s: wet %v, caustic %v at %v, not %v, %v at %v",c.name,state.wet,state.caustic,state.ior,c.wet,c.caustic,c.ior)
     }
 }
 

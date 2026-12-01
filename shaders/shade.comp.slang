@@ -25,8 +25,8 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// columns: groups across a dispatch of the lists; room: tiles each list holds.
-struct Params_Block { uint columns; uint room; uint pad0; uint pad1; };
+// columns: groups across a dispatch of the lists; room: tiles each list holds; scatters: the light of subsurfaces spreads (subsurface.comp).
+struct Params_Block { uint columns; uint room; uint scatters; uint pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> image : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
@@ -114,6 +114,11 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 [[vk::binding(SLOT_AMBIENT, 0)]] Texture2D<float4> ambient : register(MIRAI_REGISTER(t, SLOT_AMBIENT), space0);             // ambient.comp, at half the resolution
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float> ambient_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);           // the depth of each of its pixels
 
+#ifndef MIRAI_SHADE_PLAIN
+// Of a pixel of a subsurface, the light a white Lambert reflector there takes, and in alpha how far along the view it is.
+[[vk::binding(SLOT_PASS9, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> scattered : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
+#endif
+
 // What of the light around it reaches a pixel: of the four pixels of the half resolution about it, those nearest in depth.
 float4 ambient_at(uint2 pixel, float depth) {
     uint2 size;
@@ -145,6 +150,13 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     float4 around = ambient_at(id, depth);
     float open = g.occlusion * around.a;
     float3 direct = float3(0.0);
+#ifndef MIRAI_SHADE_PLAIN
+    // Of a subsurface, the share of its diffuse light that spreads is what it takes here, reflected after the spread.
+    bool scatters = params.scatters != 0u && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+    Shading white = shading_lambert(s);
+    float3 taken = float3(0.0);
+    if (scatters) s.diffuse *= 1.0 - g.layers.subsurface;
+#endif
     if (frame.sun_direction.w > 0.5) {
         float facing = saturate(dot(g.normal, light.sun.xyz));
         // What of the sun reaches the place, from the side of its triangle the sun is on: what lights
@@ -160,6 +172,9 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         sent *= sun_light(world);
         if (reaches > 0.0) sent *= sun_tinted(world);
         direct = shading_response(s, light.sun.xyz) * sent * facing;
+#ifndef MIRAI_SHADE_PLAIN
+        taken = sent * facing;
+#endif
         // Of a thin surface, how much the side the view sees is the one the sun is on: what reaches the other comes through
         // it, whatever way its shading normal points.
         float through_it = thin ? 1.0 - smoothstep(-0.08, 0.08, above * dot(g.face, to_camera)) : 0.0;
@@ -184,6 +199,15 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     direct += local_lights_send(s, g.face, id, width);
 #ifdef MIRAI_HOOK_LIGHTS
     direct += extension_lights_send(s);
+#endif
+#ifndef MIRAI_SHADE_PLAIN
+    if (scatters) {
+        taken += sky_gives(g.normal) * bounced + around.rgb * g.occlusion + local_lights_send(white, g.face, id, width);
+#ifdef MIRAI_HOOK_LIGHTS
+        taken += extension_lights_send(white);
+#endif
+        scattered[id] = float4(finite_or_zero(taken), depth_distance(depth));
+    }
 #endif
     return direct + through + sky;
 }

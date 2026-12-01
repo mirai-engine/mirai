@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:fmt"
 import "core:mem"
+import "mirai:asset"
 import "mirai:rhi"
 import "mirai:std/base"
 
@@ -19,6 +20,7 @@ Scene_State :: struct {
 	values:               Table(u32), // the pool of words (gpu_types.odin)
 	colors:               [dynamic]Colors_Range, // by Colors_Handle - 1; a count of 0 is free
 	draws:                Table(Gpu_Cull_Draw),
+	scatters:             bool, // some material has a subsurface
 	class_draws:          [CLASSES]u32, // draws of each class of pipeline
 	items:                Table(Gpu_Cull_Item),
 	items_stale:          bool, // the items of every instance are made again
@@ -196,6 +198,10 @@ upload_scene :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	base.profile_end(zone)
 	// What the frame's transient memory has no room for stays dirty and goes
 	// with the next frame: the GPU never falls behind the scene unnoticed.
+	if s.materials_dirty || len(s.material_ranges) > 0 {
+		s.scatters = false
+		for &m in s.materials {s.scatters ||= asset.Material_Layer.Subsurface in transmute(asset.Material_Layers)m.layers}
+	}
 	if s.materials_dirty {
 		if upload_transient(r, cmd, s.materials[:], s.material_buffer) {
 			s.materials_dirty = false

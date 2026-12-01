@@ -1,8 +1,8 @@
 #include "native.slang"
-// The tiles of 8 by 8 pixels of the view in three lists, with the dispatch of
-// each (shade.comp): those that show a surface and need no layer but what a
-// thin one lets through, the others that show one, and those with a pixel
-// nothing is drawn in.
+// The tiles of 8 by 8 pixels of the view in lists, with the dispatch of each:
+// those that show a surface and need no layer but what a thin one lets through,
+// the others that show one, and those with a pixel nothing is drawn in
+// (shade.comp); and those with a pixel of a subsurface (subsurface.comp).
 #include "gbuffer.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -17,6 +17,7 @@ struct Params_Block { uint columns; uint room; uint pad0; uint pad1; };
 groupshared uint shown;
 groupshared uint layered;
 groupshared uint empty;
+groupshared uint scatters;
 
 void list_tile(uint list, uint2 tile) {
     uint place;
@@ -33,6 +34,7 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint index :
         shown = 0u;
         layered = 0u;
         empty = 0u;
+        scatters = 0u;
     }
     GroupMemoryBarrierWithGroupSync();
     if (all(id.xy < uint2(frame.resolution))) {
@@ -42,10 +44,12 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint index :
             InterlockedOr(shown, 1u);
             uint bits = gbuffer_extra_target.Load(int3(int2(id.xy), 0)).x & (MATERIAL_LAYERS_HELD | MATERIAL_LAYER_UNLIT);
             if ((bits & ~MATERIAL_LAYERS_PLAIN) != 0u) InterlockedOr(layered, 1u);
+            if ((bits & MATERIAL_LAYER_SUBSURFACE) != 0u) InterlockedOr(scatters, 1u);
         }
     }
     GroupMemoryBarrierWithGroupSync();
     if (index != 0u) return;
     if (empty != 0u) list_tile(2u, group.xy);
+    if (scatters != 0u) list_tile(3u, group.xy);
     if (shown != 0u) list_tile(layered != 0u ? 1u : 0u, group.xy);
 }

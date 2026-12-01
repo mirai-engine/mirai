@@ -148,7 +148,8 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     middle:=[3]f32{math.round(view.position.x/SURFACE_STEP)*SURFACE_STEP,top,math.round(view.position.z/SURFACE_STEP)*SURFACE_STEP}
     instance,usable:=render.mesh_instance(assets,{mesh=state.surface},mm.transform_matrix({middle,1,1}))
     if !usable {return}
-    instance.material=render.Material_Handle(material)
+    // The light that comes down through it is under_record's.
+    instance.material,instance.shadowless=render.Material_Handle(material),true
     instance.object_id,instance.copy_owner=u64(e),base.name_hash("water")
     bounded:=lake!=nil
     points:[phys.FLUID_PATH_POINTS]mm.Path_Point

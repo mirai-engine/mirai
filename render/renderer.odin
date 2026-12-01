@@ -235,6 +235,7 @@ Frame_Targets :: struct {
 	distortion:              rhi.Texture, // RGBA16 float: how far the Blend stage displaces each pixel of image, in uv, and the depth of what displaces it by weight (pass_distortion_begin); made while the view distorts
 	// Of what blends over the lit image (blend.odin), made while something of it is in view: how far its nearest surface is, the depth buffer that finds it, and the linear depth before it.
 	blend_depth, blend_test, linear_depth_behind: rhi.Texture,
+	subsurface:              [2]rhi.Texture, // of the pixels of a subsurface, the light to spread and that light spread across the view (subsurface.comp); made while the scene has one
 	ambient:                 [2]rhi.Texture, // at half the size, what of the light around it reaches each pixel (ambient.comp), and before its blur
 	ambient_depth:           rhi.Texture,
 	nested_depth:            rhi.Texture, // the depth buffer of the nested views, which draw only the pixels their mask gave them

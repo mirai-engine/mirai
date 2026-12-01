@@ -187,13 +187,14 @@ pass_shade :: proc(p: ^Pass) -> bool {
 	if !light_record(p) {return false}
 	tiles := [2]u32{groups(t.width, 8), groups(t.height, 8)}
 	room := tiles.x * tiles.y
-	ok, _ := ensure_buffer(r, &l.tiles, (16 + 3 * u64(room)) * size_of(u32), {.Storage, .Indirect, .Transfer_Dst}, "shade tiles")
+	ok, _ := ensure_buffer(r, &l.tiles, (16 + 4 * u64(room)) * size_of(u32), {.Storage, .Indirect, .Transfer_Dst}, "shade tiles")
 	if !ok {set_error(r, "shade tiles: %s", rhi.device_error(r.device)); return false}
-	head := [12]u32{2 = 1, 6 = 1, 10 = 1}
+	head := [16]u32{2 = 1, 6 = 1, 10 = 1, 14 = 1}
 	if !upload_transient(r, cmd, head[:], l.tiles) {return false}
+	scatters := subsurface_begin(p)
 	rhi.cmd_timestamp(cmd, "shade")
-	Params :: struct {columns, room, pad0, pad1: u32}
-	params := Params{columns = SHADE_COLUMNS, room = room}
+	Params :: struct {columns, room, scatters, pad: u32}
+	params := Params{columns = SHADE_COLUMNS, room = room, scatters = 1 if scatters else 0}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shade_Tiles])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
@@ -206,10 +207,12 @@ pass_shade :: proc(p: ^Pass) -> bool {
 		gbuffer(p)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.ambient_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, l.tiles)
+		rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.subsurface[0] if scatters else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.scene_before if t.scene_before_valid else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.scene_before_depth if t.scene_before_valid else r.dummy_texture)
 		rhi.cmd_dispatch_indirect(cmd, l.tiles, u64(list * 4 * size_of(u32)))
 	}
+	if scatters {pass_subsurface(p, SHADE_COLUMNS, room)}
 	if p.inspection.record != nil {stage_inspect(p)}
 	return true
 }
