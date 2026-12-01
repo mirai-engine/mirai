@@ -140,7 +140,7 @@ write_dummy :: proc(w:^content.Writer) {
     joints:[3]asset.Rig_Joint
     for i in 0..<3 {joints[i]={node=u32(i),inverse_bind=mm.transform_matrix({-world[i],1,1})}}
     desc:=asset.Mesh_Desc{id=asset.content_id(PROJECT,"mesh","dummy"),skeleton=skeleton_id,joints=joints[:]}
-    if !asset.mesh_build({vertices=vertices[:],skin=skin[:],flags={.Has_Colors}},indices[:],nil,&desc.geometry,context.temp_allocator) {
+    if !asset.mesh_chains_make({vertices=vertices[:],skin=skin[:],flags={.Has_Colors}},indices[:],true,&desc.geometry,context.temp_allocator) {
         w.failed=true
         fmt.eprintln("content: the mesh of the dummy could not be built")
         return

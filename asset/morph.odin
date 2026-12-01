@@ -38,7 +38,7 @@ Morph_Target :: struct {
 // What a target at weight 1 adds to a vertex, in the space of the mesh: to
 // its position, and to its normal and its tangent before they are made unit
 // length again. Importers and generators give it at full precision
-// (Mesh_Source); mesh_build quantizes it.
+// (Mesh_Source); mesh_chains_make quantizes it.
 Morph_Delta :: struct {
     vertex:u32,
     position:[3]f32 `mirai:"unit=m"`,
