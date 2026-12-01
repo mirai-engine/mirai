@@ -243,7 +243,6 @@ View :: struct {
     fade:f32,          // how much of its own body it leaves out: 1 all of it, below that a share of its pixels
     own_hidden:u32,    // the layers of its own body it does not draw
     slot:u8,           // 1 + the local view it is, which takes the effects of where it is (camera_local_views); 0: the view of the frame
-    focus:f32,         // metres ahead of the eye, along where it looks, to what it looks at (the pivot of an orbit camera): the light the renderer gathers around the view centres there. 0: on the eye
 }
 
 View_Projection :: enum u8 {Perspective,Orthographic,Custom}

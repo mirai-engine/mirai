@@ -13,43 +13,32 @@ import "mirai:std/base"
 // (graphics_settings_for_device). A device that renders on the CPU keeps its
 // reduced budgets and takes only the pacing.
 
-Indirect_Light :: enum u8 {
-    Off,
-    Probes, // the probe volume, darkened at contact by short traced rays
-}
-Light_Probes :: enum u8 {Low,Medium,High}
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
 Textures :: enum u8 {Low,Medium,High,Ultra}
-// How far meshes keep their detail (GRAPHICS_DETAIL_PIXELS), and how far and dense a
-// plugin draws the scattered detail of a scene (foliage).
-Detail :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
     resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
-    indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
-    light_probes:Light_Probes `mirai:"graphics=Light probes"`,
-    sun_shadows:bool,                          // the sun casts shadows; off, it lights everything it faces
-    light_samples:u32 `mirai:"min=1,max=31,graphics=Light samples,choices=7|15|31"`, // samples of the direct light of a pixel, spread over its lights by what each gives it (GRAPHICS_LIGHT_SAMPLES_MAX)
-    light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
-    glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
-    textures:Textures `mirai:"section=Detail,graphics=Textures,choices=1K|2K|4K|8K"`,
-    detail:Detail `mirai:"graphics=Detail"`,
-    wind:bool `mirai:"graphics=Wind"`, // the wind moves foliage, as far from the eye as the detail reaches (GRAPHICS_WIND_DISTANCE); off, it stands still and its shadows stay drawn
+    geometry_detail:f32 `mirai:"min=0.5,max=8,unit=px,section=Detail,graphics=Geometry detail,choices=0.5|1|2|3|4|6|8"`, // pixels of error a mesh may show before it takes a simpler level: under one, most triangles cover the centre of none
+    object_size:f32 `mirai:"min=0.5,max=8,unit=px,graphics=Small objects,choices=0.5|1|1.5|2|3|4|8"`, // pixels across below which an object is gone
+    scatter_distance:f32 `mirai:"min=0.25,max=2,graphics=Scattered detail distance,choices=0.25|0.5|0.75|1|1.5|2"`, // of the distance each layer of scattered detail (foliage) asks for
+    scatter_density:f32 `mirai:"min=0.2,max=1,graphics=Scattered detail density,choices=0.2|0.4|0.6|0.8|1"`, // the share of it that only fills
+    wind_distance:f32 `mirai:"min=0,max=250,unit=m,graphics=Wind,choices=Off:0|30|60|120|250"`, // metres from the eye within which the wind moves foliage; 0: it stands still
+    textures:Textures `mirai:"graphics=Textures,choices=1K|2K|4K|8K"`,
     frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none
     vsync:bool `mirai:"graphics=VSync"`,
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
     show_fps:bool `mirai:"graphics=Show FPS"`, // the frames per second in the editor and the game
     texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's (GRAPHICS_TEXTURE_POOL_SHARE)
-    geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
+    geometry_memory:u32 `mirai:"min=0,max=16384,unit=MB,advanced"`, // GPU memory of the levels of the meshes, past which the finest of those far away go; 0: a share of the device's (gpu.geometry_memory)
 }
 
 // Without a device: the High preset. The views draw 1080 lines, so a
 // larger display costs what a 1080 one does, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    resolution=1080,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
-    sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
+    resolution=1080,antialiasing={0='t',1='a',2='a'},geometry_detail=2,object_size=1.5,scatter_distance=1,scatter_density=1,wind_distance=120,textures=.High,
+    frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
 // The presets, in their order, and Custom: none. No setting stores one: a
@@ -60,10 +49,10 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // The technique of antialiasing and the resolution are not of them: a preset
 // leaves them where they are.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={sun_shadows=true,indirect_light=.Probes,light_probes=.Low,light_samples=7,light_half_resolution=true,glass_layers=1,textures=.Low,detail=.Low},
-    .Medium={sun_shadows=true,indirect_light=.Probes,light_probes=.Medium,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.Medium,detail=.Medium},
-    .High  ={sun_shadows=true,indirect_light=.Probes,light_probes=.High,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,frame_generation=true},
-    .Ultra ={sun_shadows=true,indirect_light=.Probes,light_probes=.High,light_samples=31,glass_layers=2,textures=.Ultra,detail=.Ultra,frame_generation=true},
+    .Low   ={geometry_detail=4,object_size=3,scatter_distance=0.5,scatter_density=0.4,wind_distance=30,textures=.Low},
+    .Medium={geometry_detail=3,object_size=2,scatter_distance=0.75,scatter_density=0.8,wind_distance=60,textures=.Medium},
+    .High  ={geometry_detail=2,object_size=1.5,scatter_distance=1,scatter_density=1,wind_distance=120,textures=.High,frame_generation=true},
+    .Ultra ={geometry_detail=1,object_size=1,scatter_distance=1.5,scatter_density=1,wind_distance=250,textures=.Ultra,frame_generation=true},
 }
 
 // The frames per second of its own a game needs under generated ones (AMD's
@@ -88,11 +77,9 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     if preset==.Custom {return}
     presets:=GRAPHICS_PRESETS
     p:=presets[preset]
-    g.sun_shadows=p.sun_shadows
-    g.indirect_light,g.light_probes=p.indirect_light,p.light_probes
-    g.light_samples,g.glass_layers=p.light_samples,p.glass_layers
-    g.light_half_resolution=p.light_half_resolution
-    g.textures,g.detail=p.textures,p.detail
+    g.geometry_detail,g.object_size=p.geometry_detail,p.object_size
+    g.scatter_distance,g.scatter_density=p.scatter_distance,p.scatter_density
+    g.wind_distance,g.textures=p.wind_distance,p.textures
     g.frame_generation=p.frame_generation
 }
 
@@ -107,29 +94,19 @@ graphics_quality_of :: proc(g:Graphics_Settings) -> Graphics_Quality {
     return .Custom
 }
 
-// The default on a device: Medium on a GPU without hardware ray tracing or an
-// integrated one, High on the others.
+// The default on a device: Low on an integrated GPU, Medium on one with less
+// memory than GRAPHICS_HIGH_MEMORY, High on the others.
 graphics_settings_for_device :: proc(device:rhi.Device_Info) -> Graphics_Settings {
     g:=GRAPHICS_SETTINGS_DEFAULT
-    if !device.features.ray_query || device.type==.Integrated {graphics_preset_apply(&g,.Medium)}
+    switch {
+    case device.type==.Integrated:            graphics_preset_apply(&g,.Low)
+    case device.memory<GRAPHICS_HIGH_MEMORY: graphics_preset_apply(&g,.Medium)
+    }
     return g
 }
 
-GRAPHICS_PROBES :: [Light_Probes][2]u32{.Low={128,64},.Medium={256,96},.High={512,256}} // probes traced per frame, rays of each
-// The most samples of the direct light of a pixel: past it the image of a thousand lights does not change.
-GRAPHICS_LIGHT_SAMPLES_MAX :: 31
+GRAPHICS_HIGH_MEMORY :: u64(10)<<30
 GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra=8192}
-// Of error on the screen before a mesh takes a simpler level. Under a pixel
-// most triangles cover the centre of none, so the finest stops at one.
-GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
-// Metres from the eye the wind moves foliage within, by the detail: past
-// them a plant is too few pixels for its sway to read.
-GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
-// Metres from the eye the sun casts shadows within, by the detail, each the
-// half width of a level (render.SHADOW_SUN_FIRST times a power of two): all
-// they hold is drawn again every frame, but a batch draws no farther than its
-// cull distance, so past a few hundred metres a level holds few casters.
-GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=128,.Medium=512,.High=1024,.Ultra=2048}
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
@@ -137,29 +114,19 @@ GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
+    sizes:=GRAPHICS_TEXTURE_SIZES
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
     s.taa=base.text_get(technique[:])!=gpu.ANTIALIASING_OFF
-    s.gi_enabled=quality.indirect_light!=.Off
-    s.probe_budget,s.probe_rays=probes[quality.light_probes][0],probes[quality.light_probes][1]
-    // The finest cascade reaches 15 m from the eye: what changes where it hands over to the next is far.
-    s.probe_grid=quality.light_probes==.High?32:gpu.DEFAULT_SETTINGS.probe_grid
-    s.sun_shadows=quality.sun_shadows
-    s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)
-    s.direct_half_resolution=quality.light_half_resolution
-    s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)
+    s.geometry_detail,s.object_size,s.wind_distance=quality.geometry_detail,quality.object_size,quality.wind_distance
+    s.geometry_memory=u64(quality.geometry_memory)<<20
     s.texture_max_size=sizes[quality.textures]
-    s.lod_error_pixels=pixels[quality.detail]
-    s.wind_distance=winds[quality.detail] if quality.wind else 0
-    s.sun_distance=suns[quality.detail]
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=max(u32(f64(device.memory)*GRAPHICS_TEXTURE_POOL_SHARE/(1024*1024)),GRAPHICS_TEXTURE_POOL_MIN)
     case:                          s.texture_pool_megabytes=gpu.DEFAULT_SETTINGS.texture_pool_megabytes
     }
-    s.page_pool_bytes=quality.geometry_memory>0?u64(quality.geometry_memory)<<20:gpu.DEFAULT_SETTINGS.page_pool_bytes
     return s
 }
 

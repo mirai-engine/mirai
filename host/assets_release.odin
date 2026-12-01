@@ -7,13 +7,13 @@ import "mirai:std/jobs"
 // What jobs read for the loads (Assets_Prepared, the documents of a scene) is
 // freed in a job: giving back the memory of a large file and of what it
 // decoded holds a thread long enough to show in a frame. What the renderer
-// still uploads from (a texture or a mesh taken over frames) stays until all
-// of it went. What a library read in jobs goes the same way (app_release).
+// still uploads from (a texture taken over frames) stays until all of it went.
+// What a library read in jobs goes the same way (app_release).
 // The main thread queues and, between frames, hands the queue to one job at
 // a time; without job threads it frees in the call.
 
 Assets_Releases :: struct {
-    uploading:[dynamic]Assets_Prepared, // their levels or geometry go to the GPU (Assets_Prepared.upload, mesh_upload)
+    uploading:[dynamic]Assets_Prepared, // their levels go to the GPU (Assets_Prepared.upload)
     queued:[dynamic]Assets_Prepared,    // for the next job
     freeing:[dynamic]Assets_Prepared,   // of the job while counter is pending
     calls:[dynamic]Release_Call,        // for the next job
@@ -29,7 +29,7 @@ Release_Call :: struct {
 
 // Gives the assets what a job prepared (assets_take) and takes it from the
 // caller, which finds it zeroed: what it read is freed in a job once the
-// renderer no longer reads it. over_frames: a texture or a mesh larger than
+// renderer no longer reads it. over_frames: a texture larger than
 // LOAD_FRAME_BYTES goes over the frames that follow (app_assets_uploading).
 // False, with prepared as it was and nothing taken, when it waits for a
 // later frame: the renderer takes the levels of other textures. What it
@@ -136,7 +136,7 @@ releases_init :: proc(app:^App) {
 // Whether the renderer still uploads from what a load took over frames.
 @(private="file")
 assets_prepared_uploading :: proc(r:^render.Renderer,prepared:^Assets_Prepared) -> bool {
-    return render.mesh_upload_pending(r,prepared.mesh_upload) if prepared.kind==.Mesh else render.texture_upload_pending(r,prepared.upload)
+    return render.texture_upload_pending(r,prepared.upload)
 }
 
 // A job: frees what the main thread handed it.

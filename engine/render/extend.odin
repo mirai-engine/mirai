@@ -56,7 +56,7 @@ Material_Handle :: gpu.Material_Handle
 Instance_Desc :: gpu.Instance_Desc
 Gpu_Timing :: rhi.Gpu_Timing
 Pass_Commands :: rhi.Pass_Commands
-Draw_Kind :: gpu.Draw_Kind
+
 Gpu_Backend :: rhi.Backend
 Light_Desc :: gpu.Light_Desc
 LIGHT_POINT :: gpu.GPU_LIGHT_POINT
@@ -193,7 +193,7 @@ pass_mask_begin :: gpu.pass_mask_begin
 pass_decal_begin :: gpu.pass_decal_begin
 pass_decal_targets :: gpu.pass_decal_targets
 pass_surface_read :: gpu.pass_surface_read
-pass_shadow_data :: gpu.pass_shadow_data
+
 pass_image_bind :: gpu.pass_image_bind
 pass_image_write :: gpu.pass_image_write
 pass_texture :: gpu.pass_texture
@@ -225,13 +225,9 @@ pass_counters :: gpu.pass_counters
 pass_readback :: gpu.pass_readback
 pass_gbuffer_begin :: gpu.pass_gbuffer_begin
 pass_depth_pyramid :: gpu.pass_depth_pyramid
-pass_rest_write :: gpu.pass_rest_write
+
 pass_depth_pyramid_build :: gpu.pass_depth_pyramid_build
-// The next frame draws a mesh with a material (0: those of the mesh) in its
-// Gbuffer stage: each view keeps what they reflect and their layers.
-frame_gbuffer_mesh :: proc(renderer:^Renderer,mesh:Mesh_Handle,material:Material_Handle) {
-    if renderer!=nil {gpu.frame_gbuffer_mesh(renderer,mesh,material)}
-}
+
 // The next frame has up to `capacity` lights the plugin writes on the GPU
 // (gpu.DYNAMIC_LIGHTS_MAX at most): lights without shadows, which a pass of
 // its Simulate stage copies into the renderer (pass_dynamic_lights_copy) from
@@ -241,9 +237,9 @@ frame_dynamic_lights :: proc(renderer:^Renderer,capacity:u32) {
 }
 DYNAMIC_LIGHTS_MAX :: gpu.DYNAMIC_LIGHTS_MAX
 pass_dynamic_lights_copy :: gpu.pass_dynamic_lights_copy
-// Tells the frame that the plugin draws every cluster of level 0 of a mesh
-// (the meshes of particles): a mesh that streams loads its pages and keeps
-// them. Ask in each frame that draws it.
+// Tells the frame that the plugin draws the finest levels of a mesh (the
+// meshes of particles): they load, and stay while it asks. Ask in each frame
+// that draws it.
 frame_mesh_whole :: proc(renderer:^Renderer,mesh:Mesh_Handle) {
     if renderer!=nil {gpu.frame_mesh_whole(renderer,mesh)}
 }
@@ -282,8 +278,9 @@ counters :: proc(renderer:^Renderer,name:string) -> (values:[4]u32,ok:bool) {
 // Bytes a buffer of a pass may span at most on this device.
 max_storage_range :: proc(app:^host.App) -> u64 {return app.device!=nil?rhi.device_info(app.device).max_storage_range:0}
 
-// The primitives of level 0 of a mesh (geometry.slang): CLUSTER_TRIANGLES a
-// cluster, those past its own of no area. False for a mesh the renderer does not have.
+// The triangles of the finest levels of the chains of a mesh, one chain after
+// another (geometry.slang). False for a mesh the renderer does not have, or
+// whose finest levels are not there (frame_mesh_whole asks for them).
 mesh_primitive_count :: proc(renderer:^Renderer,mesh:Mesh_Handle) -> (count:u32,ok:bool) {
     if renderer==nil {return}
     return gpu.mesh_primitive_count(renderer,mesh)
@@ -552,7 +549,7 @@ batches_wind :: proc(renderer:^Renderer,wind:u32,share:f32) -> bool {
 }
 
 // Metres from the eye the wind moves what sways within (gpu.Settings.wind_distance,
-// Graphics_Settings.wind); 0: the wind moves nothing, nor without a renderer.
+// Graphics_Settings.wind_distance); 0: the wind moves nothing, nor without a renderer.
 wind_distance :: proc(renderer:^Renderer) -> f32 {return renderer!=nil?renderer.settings.wind_distance:0}
 
 // Changes when the renderer forgets every batch, along with every mesh (a

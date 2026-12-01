@@ -86,7 +86,7 @@ assets_geometry :: proc(a:^Assets,mesh:base.Asset_Id,shape:Shape,buffer:^geom.Me
 geometry_of_view :: proc(view:asset.Mesh_View,buffer:^geom.Mesh_Buffer,attributes:=false,slots:^Assets_Slots=nil,uv1s:^[dynamic]geom.Vec2=nil) -> bool {
     vertices:=make([dynamic]asset.Vertex,context.temp_allocator)
     indices:=make([dynamic]u32,context.temp_allocator)
-    if !asset.mesh_level_decode(view.geometry,0,&vertices,&indices) || len(indices)==0 {return false}
+    if !asset.mesh_decode(view.geometry,&vertices,&indices) || len(indices)==0 {return false}
     if !assets_geometry_reserve(buffer,len(vertices),len(indices),attributes) {return false}
     if uv1s!=nil && .Has_Uv1 in view.info.flags && reserve(uv1s,len(uv1s)+len(vertices))!=nil {return false}
     first:=u32(len(buffer.positions))

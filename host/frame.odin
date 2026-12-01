@@ -102,7 +102,7 @@ app_gpu_create :: proc(app:^App,desc:App_Desc) -> (App_Error,string) {
         }
     }
     device,device_error:=rhi.device_create({
-        app_name="Mirai",validation=desc.gpu_validation,allow_hardware_ray_tracing=true,
+        app_name="Mirai",validation=desc.gpu_validation,
         vulkan_instance_extensions=platform.vulkan_instance_extensions(p),
         upload_bytes_per_frame=32<<20,allocator=app.allocator,
         on_message=desc.gpu_message!=nil?desc.gpu_message:rhi.message_print,
@@ -531,7 +531,7 @@ app_frame_end :: proc(app:^App) {
     profile_gpu_want(app)
     drawn:=app_draw(app,frame.window)
     app_gpu_failure_check(app)
-    capacities_frame(app)
+
     base.profile_end(zone)
     app.extras.layer_count,app.extras.panel_count,app.extras.debug_count=0,0,0
     clear(&app.extras.instances)
@@ -823,7 +823,7 @@ camera_from_view :: proc "contextless" (view:core.View) -> render.Camera {
     return {
         position=view.position,forward=forward,up=up,
         fov_y=fov,near=view.near>0?view.near:0.1,far=max(view.far,0),
-        projection=projection,height=view.height,shift=view.shift,custom=view.custom,clip_plane=view.clip_plane,layers=view.layers,own=view.own,fade=view.fade,own_hidden=view.own_hidden,slot=view.slot,focus=view.focus,
+        projection=projection,height=view.height,shift=view.shift,custom=view.custom,clip_plane=view.clip_plane,layers=view.layers,own=view.own,fade=view.fade,own_hidden=view.own_hidden,slot=view.slot,
         exposure=render_exposure(view.exposure),
     }
 }
@@ -932,7 +932,7 @@ app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:
             views=app.views[:app.view_count],panels=extras.panels[:extras.panel_count],debug=extras.debug[:extras.debug_count],
             ui_textures=extras.ui_textures[:extras.ui_texture_count],effect_views=extras.effect_views[:extras.effect_view_count],
             texture_writes=extras.texture_writes[:extras.texture_write_count],
-            offscreen=true,streamed=wait>0,settle_gi=wait>0,detail=app.detail,
+            offscreen=true,streamed=wait>0,detail=app.detail,
         }
         seen:=[1]render.Frame_View{{camera=app.camera,camera_cut=frame==0,rect={0,0,size.x,size.y},texture=texture,inspection=app.inspection}}
         if alone {desc.ui,desc.views,desc.panels,desc.debug=nil,seen[:],nil,debug}
@@ -945,8 +945,8 @@ app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:
         app.view_count=0
         if !drawn {break}
         if wait>0 {
-            pending:=render.textures_update(r)+app_assets_arriving(app)
-            count=capture_frames_settle(count,frame,settle,pending,render.renderer_gi_settling(r) || render.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
+            pending:=render.textures_update(r)+app_assets_arriving(app)+int(render.geometry_loading(r))
+            count=capture_frames_settle(count,frame,settle,pending,render.renderer_exposure_settling(r),&light_limit,time.tick_since(started),wait)
         }
         // The last frame drew a program as its rows while its pipelines were made: one more with them.
         if frame==count-1 && render.renderer_pipelines_pending(r)>0 {
@@ -960,14 +960,14 @@ app_capture_world :: proc(app:^App,world:rawptr,frames:=8,size:=[2]i32{},editor:
     return render.renderer_capture(r,allocator)
 }
 
-// Maximum frames past texture streaming that an automatic capture (wait > 0)
-// waits for the probe volume and the exposure to settle.
+// Maximum frames past streaming that an automatic capture (wait > 0) waits for
+// the exposure to settle.
 CAPTURE_LIGHT_MAX :: 48
 
 // The frames an automatic capture draws in all after frame: settle more after
-// the last frame that still found textures pending (while wait lasts), then
-// frames while GI probes still gather or the exposure still adapts
-// (light_settling) up to light_limit in all.
+// the last frame that still found textures or geometry pending (while wait
+// lasts), then frames while the exposure still adapts (light_settling) up to
+// light_limit in all.
 capture_frames_settle :: proc "contextless" (count,frame,settle,pending:int,light_settling:bool,light_limit:^int,waited,wait:time.Duration) -> int {
     next:=count
     if pending>0 && waited<wait {

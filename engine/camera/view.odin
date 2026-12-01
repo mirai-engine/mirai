@@ -92,7 +92,7 @@ camera_blend :: proc(
     focus:=&views.slots[focus_slot]
     chosen.entity,chosen.posed,chosen.cut=focus.camera,focus.blending,focus.cut
     chosen.own=u8(focus_slot+1)
-    chosen.fade,chosen.focus=focus.fade,focus.pose.focus
+    chosen.fade=focus.fade
     if focus.blending {chosen.pose=focus.pose}
 }
 
@@ -294,7 +294,7 @@ camera_local_views :: proc(
         if !view.exposure.own {view.exposure=render.view_exposure_of(look)}
         render.view_postprocess_sync(app.assets,app.renderer,slot+1,look.layers,&views.effects[slot],view_volumes,problems)
         view.own,view.slot=u8(slot+1),u8(slot+1)
-        view.fade,view.focus=seen.fade,seen.pose.focus
+        view.fade=seen.fade
     }
     host.app_views_set(app,views.items[:n],rects[:n],seat_state.focus)
 }

@@ -541,7 +541,7 @@ View_Pose :: struct {
     shift:[2]f32,
     layers:u32, // of the meshes it draws; 0: every one
     own_hidden:u32, // of the body of its own player, those it does not draw
-    focus:f32, // m ahead of position to what it looks at (core.View.focus); 0: none
+    focus:f32, // m ahead of position to what it looks at; 0: none
 }
 
 // The camera the view of the game is drawn from: the library that chooses
@@ -557,7 +557,6 @@ View_Camera :: struct {
     cut:bool,
     own:u8,
     fade:f32,
-    focus:f32, // of entity, posed or not (core.View.focus)
     pose:View_Pose,
 }
 
@@ -591,7 +590,7 @@ camera_view :: proc(
     }
     posed:=chosen.ptr!=nil && best==chosen.entity && chosen.posed
     view_of_camera(view,cameras,exposures,worlds,best,host.app_scene_size(app),posed?&chosen.pose:nil,chosen.ptr!=nil && chosen.cut)
-    if chosen.ptr!=nil && best==chosen.entity {view.own,view.fade,view.focus=chosen.own,chosen.fade,chosen.focus}
+    if chosen.ptr!=nil && best==chosen.entity {view.own,view.fade=chosen.own,chosen.fade}
 }
 
 // The pose a camera is drawn from: where it is and its lens.
@@ -619,19 +618,13 @@ view_of_camera :: proc(view:^core.View,cameras:^core.Table(Camera,$A),exposures:
         view.height,view.shift,view.clip_plane,view.layers=p.height,p.shift,c.clip_plane,p.layers
         view.custom={}
         view.exposure={}
-        view.own,view.fade,view.own_hidden,view.focus=0,0,p.own_hidden,p.focus
+        view.own,view.fade,view.own_hidden=0,0,p.own_hidden
         if exposure,exposed:=core.get(exposures,e);exposed {view.exposure=exposure_of(exposure)}
     } else {view^=core.VIEW_DEFAULT}
     view.size=size
     view.cut=pose==nil && (previous!=view.camera || cut)
     view.carried={}
 }
-// The world id took another scene: the light the renderer kept for it, if it
-// is not the one shown, is of the scene before.
-world_light_forget :: proc(renderer:^Renderer,id:core.World_Id) {
-    if renderer!=nil {gpu.world_light_forget(renderer,world_key(id))}
-}
-
 // The world into the renderer, by what changed in it since the last frame:
 // the rows written, added or gone of each table it reads give the instances
 // and the lights to make again, and nothing else is looked at. Another world,
@@ -1781,7 +1774,7 @@ mesh_instance :: proc(a:^host.Assets,static:Mesh_Renderer,transform:mm.Mat4,valu
     values:=values
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil || mesh.handle==host.ASSETS_MESH_NONE {return {},false}
-    instance=gpu.Instance_Desc{mesh=mesh.handle,transform=transform,tint=values.color.rgb,emission=values.emission,shadowless=!static.shadows,kind=mesh.kind}
+    instance=gpu.Instance_Desc{mesh=mesh.handle,transform=transform,tint=values.color.rgb,emission=values.emission,shadowless=!static.shadows}
     instance.material_values.fade=1-clamp(values.color.a,0,1)
     shown:=slot_material(static,slots,mesh,0)
     if mesh.slot_count==0 {
