@@ -23,8 +23,9 @@ import mm "mirai:std/math"
 // reach of its layers, if less) and where the editor asks; farther it is
 // sparse: the samples around the points of the layers seen that far.
 
-// Samples of ground read in a frame: a count, not a time, so what a frame
-// reads does not depend on the load of the machine.
+// Samples of a ground of heights read in a frame, fewer of one whose probe
+// takes more (core.Ground_Query.work), a tile at least: a count, not a time,
+// so what a frame reads does not depend on the load of the machine.
 GROUND_SAMPLES :: 32768
 GROUND_COARSE :: GROUND_SAMPLES/4 // of them kept for coarse tiles while tiles wait
 GROUND_REACH :: f32(512)  // m from a source past which a tile is sparse
@@ -297,8 +298,8 @@ pcg_ground :: proc(
     defer {
         if !zones_moved && len(ground.queue)>0 {exclusions_gather(zones,at,&exclusions,problems)}
         ground_read(ground,&q,data.ptr,graphs,at,exclusions[:],sources.ptr,job_system,problems)
-        // The frame call ends the frame: its ticks came before it.
-        if frame.phase!=.Fixed {ground.spent=0}
+        // The frame call ends the frame: its ticks came before it. What a tile took past the budget, the next frames leave.
+        if frame.phase!=.Fixed {ground.spent=max(ground.spent-ground.budget,0)}
     }
     data_now:=[2]u64{data.made,data.stats.loads}
     moved:=core.touched(graphs,&ground.seen[0]) | core.touched(at.worlds,&ground.seen[1]) | core.touched(at.volumes,&ground.seen[2])
@@ -495,39 +496,66 @@ Tile_Work :: struct {
     any:bool,
 }
 
+// Some samples of a tile, read by one thread; layers: of those samples alone.
+@(private) STRIP_SAMPLES :: 256
+@(private)
+Tile_Strip :: struct {
+    work,first,last:int,
+    layers:Tile_Layers,
+    any:bool,
+}
+
 // The heights of a tile: the highest ground under each sample along the down
 // of the frame, in it, and the weights of its layers; without a probe, the
-// plane y = 0 of the frame. With keys, only the samples they name. False
-// when no ground covers any of it.
+// plane y = 0 of the frame. With keys, only the samples they name. any: ground
+// covers some of them.
 @(private)
-tile_sample :: proc(q:^core.Ground_Query,w:^Tile_Work) -> (any:bool) {
-    w.layers={}
+strip_sample :: proc(q:^core.Ground_Query,w:^Tile_Work,strip:^Tile_Strip) {
     down:=-(w.frame_world*[4]f32{0,1,0,0}).xyz
     step:=w.cell_size/f32(w.samples-1)
     corner:=cell_corner(w.cell_size,w.task.coord)
-    count:=len(w.keys)>0?len(w.keys):w.samples*w.samples
-    for i in 0..<count {
+    for i in strip.first..<strip.last {
         k:=len(w.keys)>0?int(w.keys[i]):i
         w.heights[i],w.weights[i]=NO_GROUND,{}
         if q.probe==nil {
             w.heights[i]=0
-            any=true
+            strip.any=true
             continue
         }
         hit,found:=q.probe(q.user,mm.mat4_point(w.frame_world,corner+{f32(k%w.samples)*step,0,f32(k/w.samples)*step}),down)
-        any||=found!=.None
+        strip.any||=found!=.None
         if found!=.Ground {continue}
         w.heights[i]=mm.mat4_point(w.frame_local,hit.point).y
         if hit.weights=={} {continue}
         weights,layers:=ground_layers_canonical(hit.weights,hit.layers)
         if weights=={} {continue}
-        at:=0
-        for at<w.layers.count && w.layers.items[at]!=layers {at+=1}
-        if at==TILE_LAYERS {w.layers.over=true;continue}
-        if at==w.layers.count {w.layers.items[at]=layers;w.layers.count+=1}
-        w.weights[i]={weights,u8(at)}
+        at,held:=tile_layers_index(&strip.layers,layers)
+        if held {w.weights[i]={weights,at}}
     }
-    return
+}
+
+// Where layers is among those of a tile, added if it is not; false past TILE_LAYERS of them.
+@(private)
+tile_layers_index :: proc "contextless" (l:^Tile_Layers,layers:Ground_Layers) -> (u8,bool) {
+    at:=0
+    for at<l.count && l.items[at]!=layers {at+=1}
+    if at==TILE_LAYERS {l.over=true;return 0,false}
+    if at==l.count {l.items[at]=layers;l.count+=1}
+    return u8(at),true
+}
+
+// The layers of a strip join those of its tile, and its samples name them there.
+@(private)
+strip_join :: proc "contextless" (w:^Tile_Work,strip:^Tile_Strip) {
+    w.any||=strip.any
+    w.layers.over||=strip.layers.over
+    index:[TILE_LAYERS]u8
+    held:[TILE_LAYERS]bool
+    for layers,i in strip.layers.items[:strip.layers.count] {index[i],held[i]=tile_layers_index(&w.layers,layers)}
+    for &sample in w.weights[strip.first:strip.last] {
+        if sample.weights=={} {continue}
+        if held[sample.layers] {sample.layers=index[sample.layers]} else {sample={}}
+    }
 }
 
 // The samples of a sparse tile, in order: the four around each point of the
@@ -587,15 +615,18 @@ sparse_keys :: proc(s:^Pcg_Source,seed:u32,coord:[2]i32,samples:int,reach:f32,ke
 
 // Reads the tiles at the end of the queue, in jobs, whole or sparse by where
 // the sources are then, as many as the samples left in the frame give room
-// for while keeping GROUND_COARSE, and writes them in that order. While some
+// for while keeping the share of GROUND_COARSE, and writes them in that order. While some
 // wait, the cells of those without a tile take a coarse one, nearest first.
 @(private)
 ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,$A),at:volume.Where,exclusions:[]Exclusion,sources:^scene.Streaming_Sources,job_system:^jobs.Job_System,problems:^core.Problems) {
-    left:=GROUND_SAMPLES-ground.spent
+    budget:=GROUND_SAMPLES
+    if q.work>1 {budget=max(int(GROUND_SAMPLES/q.work),SAMPLES_MIN*SAMPLES_MIN)}
+    ground.budget=budget
+    left,coarse:=budget-ground.spent,budget/(GROUND_SAMPLES/GROUND_COARSE)
     if len(ground.queue)==0 || left<=0 {return}
-    Reading :: struct {q:^core.Ground_Query,exclusions:[]Exclusion,work:[dynamic]Tile_Work}
+    Reading :: struct {q:^core.Ground_Query,exclusions:[]Exclusion,work:[dynamic]Tile_Work,strips:[dynamic]Tile_Strip}
     // Temporary like the slices it holds: kept in the storage, the world would free them.
-    reading:=Reading{q,exclusions,make([dynamic]Tile_Work,context.temp_allocator)}
+    reading:=Reading{q,exclusions,make([dynamic]Tile_Work,context.temp_allocator),make([dynamic]Tile_Strip,context.temp_allocator)}
     keys:=make([dynamic]u16,context.temp_allocator)
     Owned :: struct {owner:^Pcg_Ground_Owner,entry:^Pcg_Data_Entry,graph:Pcg_Graph,frame_world,frame_local:mm.Mat4,ok:bool}
     task_owner :: proc(ground:^Pcg_Ground,data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,$A),at:volume.Where,task:Pcg_Ground_Task) -> (o:Owned) {
@@ -632,7 +663,7 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
             }
             count=len(keys)
         }
-        if used+count>left-GROUND_COARSE {break}
+        if used+count>left-coarse && (used>0 || ground.spent>0) {break}
         pop(&ground.queue)
         if sparse {w.keys=slice.clone(keys[:],context.temp_allocator)}
         w.heights,w.weights=make([]f32,count,context.temp_allocator),make([]Layer_Weights,count,context.temp_allocator)
@@ -652,15 +683,25 @@ ground_read :: proc(ground:^Pcg_Ground,q:^core.Ground_Query,data:^Pcg_Data,graph
         used+=count
     }
     ground.spent+=used
+    for w,i in reading.work {
+        for first:=0;first<len(w.heights);first+=STRIP_SAMPLES {append(&reading.strips,Tile_Strip{work=i,first=first,last=min(first+STRIP_SAMPLES,len(w.heights))})}
+    }
     sample :: proc(reading:^Reading,first,last:int,worker:int) {
+        for &strip in reading.strips[first:last] {strip_sample(reading.q,&reading.work[strip.work],&strip)}
+    }
+    keep :: proc(reading:^Reading,first,last:int,worker:int) {
         for &w in reading.work[first:last] {
-            w.any=tile_sample(reading.q,&w)
             if w.any {tile_kept(reading.exclusions,w.frame_world,w.task.coord,{cell_size=w.cell_size,samples=w.samples,heights=w.heights,keys=w.keys},w.kept)}
         }
     }
-    if job_system!=nil && jobs.worker_count(job_system)>1 && len(reading.work)>1 {
-        jobs.parallel_for(job_system,jobs.OWNER,len(reading.work),1,sample,&reading)
-    } else {sample(&reading,0,len(reading.work),jobs.OWNER)}
+    parallel:=job_system!=nil && jobs.worker_count(job_system)>1
+    if parallel && len(reading.strips)>1 {
+        jobs.parallel_for(job_system,jobs.OWNER,len(reading.strips),1,sample,&reading)
+    } else {sample(&reading,0,len(reading.strips),jobs.OWNER)}
+    for &strip in reading.strips {strip_join(&reading.work[strip.work],&strip)}
+    if parallel && len(reading.work)>1 {
+        jobs.parallel_for(job_system,jobs.OWNER,len(reading.work),1,keep,&reading)
+    } else {keep(&reading,0,len(reading.work),jobs.OWNER)}
     for &w in reading.work {
         owner:=ground_owner(ground,w.task.entity)
         if owner==nil || !w.coarse && int(owner.samples)!=w.samples || owner.cell_size!=w.cell_size {continue}

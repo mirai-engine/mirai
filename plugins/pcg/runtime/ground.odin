@@ -30,6 +30,7 @@ Pcg_Ground :: struct {
     queue:[dynamic]Pcg_Ground_Task, // tiles to read, the next one last (queue_order)
     unordered:bool,                 // some were asked since the queue was ordered
     spent:int,                      // samples read in the frame so far (GROUND_SAMPLES)
+    budget:int,                     // of those a frame reads
     zones:[dynamic]Zone_Seen,       // where the excluding zones were when the tiles under them were last asked for
     zone_seen:[3]core.Seen,         // the tables of Pcg_Zone, Volume and Spline
 }
