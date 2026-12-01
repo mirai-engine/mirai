@@ -229,7 +229,7 @@ PART_TRIANGLES          :: 128
 PARTS_LEAST             :: 1024    // triangles of the levels that have parts
 PART_WORDS              :: 3       // the box of a part in the grid of its chain, the corners of 16 bits
 PARTS_LARGE             :: 64      // parts a thread tests
-PART_DRAWS              :: 16384   // of each class that is not posed, of a target
+PART_DRAWS              :: 8192    // of each class that is not posed, of a target
 MAP_ARGUMENTS           :: (MAP_TARGETS + MAP_TARGET_AROUND) * CLASSES // words before the draws of the maps: how many of each class of each target, then of their parts
 PART_FACE_BITS          :: 12      // of the last word of a large pick: its face; above, its parts by PARTS_LARGE
 // What surrounds the eye (render/around.odin): texels a side of a face of its

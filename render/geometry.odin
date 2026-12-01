@@ -85,6 +85,7 @@ Geometry_State :: struct {
 	writes:         [dynamic]Words_Write, // of words an owner took, with the next frame
 	pending:        int, // levels asked for that did not fit in the last frame
 	short:          bool, // the memory of the geometry is short of what the views ask for
+	parted:         int,  // levels that are there with parts
 	problem:        [256]u8,
 }
 
@@ -334,6 +335,9 @@ geometry_unregister :: proc(r: ^Renderer, m: ^Mesh_Record) {
 @(private)
 level_free :: proc(s: ^Geometry_State, row: u32) {
 	state := &s.level_states[row]
+	level := &s.levels.rows[row]
+	s.parted -= 1 if level.parts != 0 else 0
+	level.parts = 0
 	pool_release(&s.words, state.words)
 	pool_release(&s.indices, state.indices)
 	state^ = {}
@@ -601,6 +605,7 @@ geometry_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 		row := &s.levels.rows[load.level]
 		row.word, row.first_index = load.words.first, load.units.first * INDEX_UNIT
 		row.parts = load.words.first + u32(layout.indices) / 4 if level_parts(l) > 0 else 0
+		s.parted += 1 if row.parts != 0 else 0
 		table_touch(&s.levels, load.level, 1)
 		appears := chain.detail >= f32(chain.level_count - 1)
 		state.finest -= 1

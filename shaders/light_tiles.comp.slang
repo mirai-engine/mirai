@@ -161,7 +161,7 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
     uint tile = light_tile_at(group.xy);
     float3 lows[2], highs[2];
     float3 low = float3(FLT_MAX), high = float3(-FLT_MAX);
-    for (uint h = 0u; h < 2u; h++) {
+    [unroll] for (uint h = 0u; h < 2u; h++) {
         bool any_of = shown[h] != 0u;
         lows[h] = any_of ? float3(unordered(low_bits[3u * h]), unordered(low_bits[3u * h + 1u]), unordered(low_bits[3u * h + 2u])) : float3(FLT_MAX);
         highs[h] = any_of ? float3(unordered(high_bits[3u * h]), unordered(high_bits[3u * h + 1u]), unordered(high_bits[3u * h + 2u])) : float3(-FLT_MAX);
@@ -181,7 +181,7 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
                 float reach = light_row_reach(r);
                 float4 cluster = light_row_cluster(r);
                 float near2 = FLT_MAX;
-                for (uint h = 0u; h < 2u; h++) {
+                [unroll] for (uint h = 0u; h < 2u; h++) {
                     if (shown[h] == 0u) continue;
                     float3 to = max(max(lows[h] - sphere.xyz, sphere.xyz - highs[h]), float3(0.0));
                     float to2 = dot(to, to);
@@ -231,7 +231,7 @@ void main(uint3 group : SV_GroupID, uint3 id : SV_DispatchThreadID, uint lane : 
         InterlockedAdd(listed, 1u, at);
         if (at < LIGHT_TILE_LIGHTS) InterlockedOr(words[at >> 1u], held_rows[lane] << ((at & 1u) * 16u));
         if ((held_rows[lane] & LIGHT_DYNAMIC) == 0u) {
-            for (uint h = 0u; h < 2u; h++) {
+            [unroll] for (uint h = 0u; h < 2u; h++) {
                 if (shown[h] != 0u) far_keep(held_rows[lane], lows[h], highs[h]);
             }
         }

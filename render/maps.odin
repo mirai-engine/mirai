@@ -257,7 +257,7 @@ map_draws :: proc(p: ^Pass, target: u32, pipeline_first: Pipeline_Id) {
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[Pipeline_Id(int(pipeline_first) + class_pipeline(u32(class)))])
 		first := abi.MAP_ARGUMENTS + (s.cull.first_draw[class] + target * draws) * abi.DRAW_WORDS
 		rhi.cmd_draw_indexed_indirect_count(cmd, c.arguments, u64(first) * size_of(u32), u64(target * CLASSES + u32(class)) * size_of(u32), count, abi.DRAW_WORDS * size_of(u32))
-		if target >= abi.MAP_TARGET_AROUND || class >= abi.CLASS_POSED {continue}
+		if target >= abi.MAP_TARGET_AROUND || class >= abi.CLASS_POSED || s.geometry.parted == 0 {continue}
 		first = abi.MAP_ARGUMENTS + (abi.MAP_TARGETS * draws + (target * abi.CLASS_POSED + u32(class)) * abi.PART_DRAWS) * abi.DRAW_WORDS
 		rhi.cmd_draw_indexed_indirect_count(cmd, c.arguments, u64(first) * size_of(u32), u64((abi.MAP_TARGETS + target) * CLASSES + u32(class)) * size_of(u32), abi.PART_DRAWS, abi.DRAW_WORDS * size_of(u32))
 	}
