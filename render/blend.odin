@@ -31,6 +31,7 @@ Blend_Entry :: struct {
 	batch:   i32,  // the row of its batch; -1: of an instance alone
 	surface: bool, // it may be a surface, and not a sheet
 	tints:   bool, // the sun comes through it
+	plain:   bool, // its material has no layer but those of MATERIAL_LAYERS_PLAIN
 }
 
 @(private)
@@ -76,11 +77,12 @@ blend_entries :: proc(r: ^Renderer, inst: ^Gpu_Instance, instance, count: u32, b
 		draw := mesh_draws(r, mesh, slot.chain, slot.slot, 0)
 		if draw == GPU_NONE {return false}
 		glass := slot.shown.transmission > 0
-		unlit := asset.Material_Layer.Unlit in transmute(asset.Material_Layers)slot.shown.layers
+		layers := transmute(asset.Material_Layers)slot.shown.layers
+		unlit := asset.Material_Layer.Unlit in layers
 		entry := Blend_Entry{
 			row = {chain = s.meshes[mesh].chain_first + slot.chain, draw = draw, material = slot.row, base = slot.row},
 			program = slot.shown.program_id, batch = batch, tints = glass && inst.meta.x & INSTANCE_UNSHADOWED == 0,
-			surface = glass || slot.shown.program_id != 0 || !unlit && slot.shown.roughness < 0.5,
+			plain = layers - {.Unlit, .Diffuse_Transmission} == {}, surface = glass || slot.shown.program_id != 0 || !unlit && slot.shown.roughness < 0.5,
 		}
 		for at in instance ..< instance + count {
 			entry.row.instance = at
@@ -114,7 +116,7 @@ blend_record :: proc(p: ^Pass, pyramid: rhi.Texture) -> bool {
 	for o, k in b.order {
 		e := &b.entries[o.entry]
 		([^]Gpu_Entry)(rows.ptr)[k] = e.row
-		if n := len(list.runs); n > 0 && list.runs[n - 1].program == e.program {list.runs[n - 1].count += 1} else {append(&list.runs, Entry_Run{program = e.program, first = u32(k), count = 1})}
+		if n := len(list.runs); n > 0 && list.runs[n - 1].program == e.program && list.runs[n - 1].plain == e.plain {list.runs[n - 1].count += 1} else {append(&list.runs, Entry_Run{program = e.program, first = u32(k), count = 1, plain = e.plain})}
 	}
 	rhi.cmd_copy_buffer(cmd, rows.buffer, rows.offset, list.entries, 0, u64(count) * size_of(Gpu_Entry))
 	entries_dispatch(p, list, count, pyramid, false)
@@ -143,14 +145,14 @@ blend_view :: proc(p: ^Pass) -> bool {
 }
 
 @(private = "file")
-blend_draw :: proc(p: ^Pass, id: Pipeline_Id, programs := true) {
+blend_draw :: proc(p: ^Pass, id: Pipeline_Id, programs := true, plain: Pipeline_Id = {}) {
 	r, cmd := p.r, p.cmd
 	list := &r.scene.blend.list
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, list.entries)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, list.shapes)
 	rhi.cmd_bind_index_buffer(cmd, r.scene.geometry.indices.buffer, 0, short = true)
 	for run in list.runs {
-		rhi.cmd_bind_pipeline(cmd, program_graphics(r, &r.pipelines[id], run.program if programs else 0))
+		rhi.cmd_bind_pipeline(cmd, program_graphics(r, &r.pipelines[plain if run.plain && plain != {} else id], run.program if programs else 0))
 		medium := p.medium_reach
 		set_params(cmd, &medium)
 		entry_run_draw(cmd, list, run)
@@ -244,7 +246,7 @@ pass_transparent :: proc(p: ^Pass) {
 			pass.depth = {texture = t.depth, load = .Load, store = .Store}
 			rhi.cmd_begin_render_pass(cmd, &pass)
 			blend_bind(p)
-			blend_draw(p, .Blend_Surfaces)
+			blend_draw(p, .Blend_Surfaces, plain = .Blend_Surfaces_Plain)
 			rhi.cmd_end_render_pass(cmd)
 			p.blended = true
 		}
@@ -258,7 +260,7 @@ pass_transparent :: proc(p: ^Pass) {
 		pass.depth = {texture = t.depth, load = .Load, store = .Store}
 		rhi.cmd_begin_render_pass(cmd, &pass)
 		blend_bind(p)
-		blend_draw(p, .Blend_Sheets)
+		blend_draw(p, .Blend_Sheets, plain = .Blend_Sheets_Plain)
 		rhi.cmd_end_render_pass(cmd)
 	}
 	if p.blend {
@@ -341,10 +343,14 @@ blend_pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None, name = "blended surfaces",
 	}
 	pipeline_graphics_listed(list, r, .Blend_Surfaces, surfaces)
+	surfaces.fragment_constants = {BLEND_FRAG_PLAIN}
+	pipeline_graphics_listed(list, r, .Blend_Surfaces_Plain, surfaces)
 	sheets := surfaces
 	sheets.color_count, sheets.depth_write, sheets.name = 2, false, "sheets"
 	sheets.fragment_constants = {BLEND_FRAG_SHEETS}
 	pipeline_graphics_listed(list, r, .Blend_Sheets, sheets)
+	sheets.fragment_constants = {BLEND_FRAG_SHEETS, BLEND_FRAG_PLAIN}
+	pipeline_graphics_listed(list, r, .Blend_Sheets_Plain, sheets)
 	pipeline_graphics_listed(list, r, .Blend_Depth, {
 		vertex = &r.shader_codes[.Blend_Vert], fragment = &r.shader_codes[.Blend_Depth_Frag], color_count = 1, color_formats = {0 = .R32_Float},
 		depth_format = .D32_Float, depth_test = true, depth_write = true, depth_compare = .Greater, cull = .None, name = "blend depth",

@@ -38,6 +38,7 @@ Entry_Order :: struct {
 Entry_Run :: struct {
 	program, first, count: u32,
 	multiplies:            bool,
+	plain:                 bool, // of what blends: its materials have no layer but those of MATERIAL_LAYERS_PLAIN
 }
 
 @(private)
@@ -175,7 +176,7 @@ entries_sort :: proc(list: ^Entry_List) -> bool {
 			list.runs[n - 1].count += 1
 			continue
 		}
-		if _, error := append(&list.runs, Entry_Run{entry.program, u32(k), 1, entry.multiplies}); error != nil {return false}
+		if _, error := append(&list.runs, Entry_Run{entry.program, u32(k), 1, entry.multiplies, false}); error != nil {return false}
 	}
 	return true
 }

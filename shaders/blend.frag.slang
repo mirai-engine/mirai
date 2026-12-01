@@ -13,6 +13,9 @@
 // before it, and writes none of those.
 // sheets: it draws those, and not the surfaces.
 //! constant sheets MIRAI_BLEND_SHEETS
+// plain: of materials without the layers a surface that blends seldom has.
+//! constant plain MIRAI_BLEND_PLAIN
+#define MIRAI_MATERIAL_PLAIN MIRAI_BLEND_PLAIN
 #include "raster.slang"
 #include "aerial.slang"
 #include "light.slang"

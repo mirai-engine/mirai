@@ -37,7 +37,7 @@ Pipeline_Id :: enum {
 	Skin,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
 	Distortion, // the lit image displaced by what the Blend stage drew into the distortion target (distortion.odin)
-	Light_Clusters, Blend_Surfaces, Blend_Sheets, Blend_Depth, Tint,
+	Light_Clusters, Blend_Surfaces, Blend_Surfaces_Plain, Blend_Sheets, Blend_Sheets_Plain, Blend_Depth, Tint,
 	Taa, History_Scale,
 	Exposure_Histogram, Exposure_Adapt,
 	Air_Transmittance, Air_Scattering, Air_Sky, Air_Aerial,
