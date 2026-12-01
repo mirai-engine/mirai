@@ -244,7 +244,7 @@ a_micro_tile_is_generated_once_until_its_ground_or_occupancy_changes :: proc(t:^
     testing.expect(t,micro_tile_key(77,1,cell.occupied_hash~1,f.grass,32,max(u32))!=key,"another occupancy")
     testing.expect(t,micro_tile_key(78,1,cell.occupied_hash,f.grass,32,max(u32))!=key,"another source, seed or frame")
     testing.expect(t,micro_tile_key(77,1,cell.occupied_hash,f.grass,32,max(u32)/2)!=key,"another detail")
-    detail:=FOLIAGE_DETAIL[.High]
+    detail:=[2]f32{1,1}
     inputs:=micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app)
     testing.expect(t,inputs!=0 && inputs==micro_inputs(&f.data,&f.grounds,&f.generated,core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.worlds),&f.sources,detail,&f.app),"the same inputs, the same hash")
     f.grounds.owners[0].revision+=1
@@ -298,7 +298,7 @@ micro_foliage_does_nothing_without_a_renderer :: proc(t:^testing.T) {
     {
         context.allocator=mem.tracking_allocator(&tracking)
         for _ in 0..<3 {
-            foliage_micro(&m,core.ref(&f.data),core.ref(&f.grounds),core.ref(&f.generated),core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.zones),core.read(&f.w.ids),micro_where(f),core.ref(&f.sources),{detail=.High},{index=1},&f.app,&problems)
+            foliage_micro(&m,core.ref(&f.data),core.ref(&f.grounds),core.ref(&f.generated),core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.zones),core.read(&f.w.ids),micro_where(f),core.ref(&f.sources),{scatter_distance=1,scatter_density=1},{index=1},&f.app,&problems)
         }
     }
     testing.expect_value(t,tracking.total_allocation_count,i64(0))

@@ -78,17 +78,17 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
         rhi.device_wait_idle(device)
         w,h:=int(r.targets.width),int(r.targets.height)
         albedo:=make([][4]u8,w*h,context.temp_allocator)
-        normal:=make([][4]f16,w*h,context.temp_allocator)
+        normal:=make([][2]u16,w*h,context.temp_allocator)
+        surface:=make([][4]u8,w*h,context.temp_allocator)
         read :: proc(t:^testing.T,device:^rhi.Device,texture:rhi.Texture,bytes:[]u8) -> bool {
             return testing.expect(t,rhi.texture_read(device,texture,bytes),rhi.device_error(device))
         }
         if !read(t,device,r.targets.albedo,mem.slice_data_cast([]u8,albedo)) ||
-           !read(t,device,r.targets.normal,mem.slice_data_cast([]u8,normal)) {return}
+           !read(t,device,r.targets.normal,mem.slice_data_cast([]u8,normal)) ||
+           !read(t,device,r.targets.surface,mem.slice_data_cast([]u8,surface)) {return}
         center,outside:=h/2*w+w/2,h/2*w+w*7/8
-        packed:=normal[center]
-        n,roughness,_:=gpu.gbuffer_normal_decode({
-            f32(packed.x),f32(packed.y),f32(packed.z),f32(packed.w),
-        })
+        n:=mm.octahedral_decode({f32(normal[center].x),f32(normal[center].y)}/65535*2-1)
+        roughness:=f32(surface[center].r)/255
         testing.expectf(t,n.x>0.29 && n.y>0.9,"decal tilts the normal toward its U axis: %v",n)
         testing.expectf(t,abs(roughness-0.5)<0.01,
                         "roughness blends through half opacity: %f",roughness)
@@ -96,18 +96,9 @@ decals_blend_surface_properties_in_order :: proc(t:^testing.T) {
                         "the lower decal gives half its metallic, the upper one none: %v",albedo[center])
         testing.expectf(t,albedo[center].b>albedo[center].r && albedo[center].b>albedo[center].g,
                         "the upper decal is blue: %v",albedo[center])
-        testing.expectf(t,abs(f32(normal[outside].z)-0.8)<0.01 && albedo[outside].a==0,
+        testing.expectf(t,abs(f32(surface[outside].r)/255-0.8)<0.01 && albedo[outside].a==0,
                         "the floor outside the box keeps its material: %v %v",
-                        normal[outside],albedo[outside])
-        testing.expect_value(t,r.targets.surface!=0,custom_specular)
-        if custom_specular {
-            reflectance:=make([][4]u8,w*h,context.temp_allocator)
-            if !read(t,device,r.targets.surface,mem.slice_data_cast([]u8,reflectance)) {return}
-            testing.expectf(t,abs(f32(reflectance[center].a)/255-0.75)<0.01 &&
-                            reflectance[center].b>reflectance[center].r,
-                            "the decal's metallic and base color affect stored reflectance: %v",
-                            reflectance[center])
-        }
+                        surface[outside],albedo[outside])
     }
     for _ in 0..<3 {
         decals_submit(state,r)

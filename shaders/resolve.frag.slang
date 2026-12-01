@@ -208,7 +208,7 @@ Instance resolve_instance(Copy copy, uint index) {
     if (!instance_batched(index)) return instances[index];
     Instance inst = batch_row(batch_of(index));
     uint colors = batch_colors(inst);
-    if (colors != 0u) inst.wet = float(values[colors - 1u + index - frame.instance_count - batch_first(inst)] >> 24u) / 255.0;
+    if (colors != 0u) inst.wet = float(value_word(colors - 1u + index - frame.instance_count - batch_first(inst)) >> 24u) / 255.0;
     Chain chain = chains[copy.chain];
     float3 corner = chain.corner / chain.span;
     for (uint row = 0u; row < 3u; row++) inst.world[row] = float4(copy.world[row].xyz / chain.span, copy.world[row].w - dot(copy.world[row].xyz, corner));

@@ -57,7 +57,6 @@ preview_samples_compact_bones_and_frames_the_clip_without_changing_authored_pose
     skin.parents[0],skin.parents[1]=-1,0;skin.names[0],skin.names[1]=base.name_hash("root"),target
     skin.rest[0],skin.rest[1]=mm.TRANSFORM_IDENTITY,{position={0,1,0},rotation=1,scale={1,1,1}}
     append(&sub.skins,skin)
-    if !testing.expect(t,gpu.skin_preview_init(&renderer,&sub.skins[0].buffers,skin_geometry_level(&sub.skins[0].geometry),skin.geometry.influences,1)) {return}
     for index in indices {append(&sub.locals,gpu.Thumbnail_Vertex{position=points[index].position,normal={0,0,1}})}
     resize(&sub.posed,len(sub.locals))
     authored:=sub.parts

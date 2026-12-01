@@ -208,7 +208,7 @@ a_stroke_paints_every_level_of_a_mesh_two_entities_share :: proc(t:^testing.T) {
         append(&indices,a,a+CELLS+1,a+1,a+1,a+CELLS+1,a+CELLS+2)
     }}
     g:asset.Mesh_Geometry
-    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator) && len(g.levels)>1) {return}
+    if !testing.expect(t,asset.mesh_chains_make({vertices=vertices[:]},indices[:],true,&g,context.temp_allocator) && len(g.chains)==1 && len(g.levels)>1) {return}
     mesh:=base.Asset_Id{0x6c657665,0x6c73}
     testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/levels.mesh",f.root),&f.assets.types,{id=mesh,geometry=g}),asset.Error.None)
     testing.expect(t,host.assets_scan(&f.assets))
@@ -226,17 +226,15 @@ a_stroke_paints_every_level_of_a_mesh_two_entities_share :: proc(t:^testing.T) {
     call:=api.Call{method=&method,params=&params,result=&result,raw=`{"entity":"0000000000000007","points":[[0,0,0]]}`,allocator=context.temp_allocator}
     api_stroke(&f.session,&call)
     if !testing.expectf(t,!call.failed,"%s",call.error.message) {return}
-    level0:=0
-    for c in g.clusters[:g.levels[0].cluster_count] {level0+=int(asset.cluster_vertex_count(c))}
-    testing.expect_value(t,result.vertices,u32(len(g.vertices)))
-    testing.expectf(t,int(result.changed)==len(g.vertices) && level0<len(g.vertices),"every vertex of every level: %d of %d, %d in level 0",result.changed,len(g.vertices),level0)
+    testing.expect_value(t,result.vertices,g.vertex_count)
+    testing.expectf(t,result.changed==g.vertex_count && g.levels[0].vertex_count<g.vertex_count,"every vertex of every level: %d of %d, %d in level 0",result.changed,g.vertex_count,g.levels[0].vertex_count)
     testing.expect_value(t,core.at(&w.meshes,core.row_of(&w.meshes,f.cube)),shown)
     testing.expect_value(t,core.at(&w.meshes,core.row_of(&w.meshes,other)),shown)
     testing.expect(t,core.has(&w.painted,f.cube) && !core.has(&w.painted,other))
 }
 
 // A flat grid of cells with its vertices and triangles in order, or backwards
-// and each cell cut along its other diagonal: the clusters of a mesh order
+// and each cell cut along its other diagonal: the levels of a mesh order
 // its vertices by how their triangles reuse them, which the order given alone
 // does not change.
 @(private)

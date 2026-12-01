@@ -78,12 +78,13 @@ a_volume_node_is_the_surface_of_its_chunks_and_keeps_the_sides_it_shares_through
     }
     testing.expect_value(t,shared,on_face)
     // Its levels keep every locked vertex where it is: the coarsest still meets its neighbor.
-    if !testing.expect(t,chunk_render_prepare(&node,{},true)) {return}
+    if !testing.expect(t,chunk_render_prepare(&node,true)) {return}
     g:=node.render.geometry
-    if !testing.expect(t,len(g.levels)>1,"a node has levels for the renderer to choose from") {return}
+    chain:=g.chains[0]
+    if !testing.expect(t,len(g.chains)==1 && chain.level_count>2,"a node has levels for the renderer to choose from") {return}
     vertices:=make([dynamic]asset.Vertex);defer delete(vertices)
     indices:=make([dynamic]u32);defer delete(indices)
-    testing.expect(t,asset.mesh_level_decode(g,len(g.levels)-1,&vertices,&indices))
+    testing.expect(t,asset.mesh_level_decode(g,0,int(chain.level_count)-2,&vertices,&indices))
     testing.expect(t,len(indices)/3<triangles,"the coarsest level has fewer triangles")
     missing:=0
     for position,i in node.geometry.positions {

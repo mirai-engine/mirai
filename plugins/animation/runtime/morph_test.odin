@@ -223,7 +223,7 @@ animation_morph_follows_its_mesh_and_its_weights_and_reads_the_curves_of_its_rig
 }
 
 @(test)
-skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_renderer_stores_them :: proc(t:^testing.T) {
+skin_rigs_pack_the_influences_and_morph_deltas_of_the_vertices_a_mesh_draws :: proc(t:^testing.T) {
     directory:=base.test_folder(t,"animation-skin-levels")
     types:asset.Types
     asset.types_init(&types)
@@ -234,13 +234,12 @@ skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_r
     target:=asset.Morph_Target{count=3,weight=.7}
     base.text_set(target.name[:],"Stretch")
     id:=base.Asset_Id{613,617}
-    // Level 0 names vertices 6 to 9 and level 1 vertices 1 to 3: the mesh holds them in that order.
-    indices:=[9]u32{6,7,8,6,8,9,1,2,3}
-    levels:=[2]asset.Level_Source{{index_count=6},{first_index=6,index_count=3,error=.1}}
+    // The triangles name vertices 6 to 9: the mesh holds no other.
+    indices:=[6]u32{6,7,8,6,8,9}
     deltas:=[3]asset.Morph_Delta{{vertex=1,position={0,.1,0}},{vertex=6,position={0,.6,0},tangent={0,0,.5}},{vertex=9,position={0,.9,0}}}
     description:=asset.Mesh_Desc{id=id,skeleton={619,631},joints={{node=0,inverse_bind=1},{node=1,inverse_bind=1}}}
     source:=asset.Mesh_Source{vertices=vertices[:],skin=influences[:],morphs={target},morph_deltas=deltas[:]}
-    if !testing.expect(t,asset.mesh_chains_make(source,indices[:],true,&description.geometry,context.temp_allocator)) {return}
+    if !testing.expect(t,asset.mesh_chains_make(source,indices[:],false,&description.geometry,context.temp_allocator)) {return}
     if !testing.expect_value(t,asset.mesh_save(fmt.tprintf("%s/rig.mesh",directory),&types,description),asset.Error.None) {return}
     assets:host.Assets
     if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return}
@@ -251,16 +250,17 @@ skin_rigs_pack_the_influences_and_morph_deltas_of_every_level_in_the_order_the_r
     row:=skin_rig_load(&state,app.assets,app.allocator,id,nil,core.NONE)
     if !testing.expect(t,row!=max(u32)) {return}
     rig:=&state.rigs[row]
-    testing.expect(t,len(rig.influences)==7 && len(rig.morph.ranges)==7 && len(rig.morph.deltas)==3 && rig.morph.count==1)
-    for influence,i in rig.influences {testing.expect_value(t,influence.joints[0],u16(0 if i<4 else 1))}
-    expected:=[3]f32{.6,.9,.1}
-    for vertex,i in ([3]int{0,3,4}) {
-        range:=rig.morph.ranges[vertex]
-        testing.expect_value(t,range.count,u32(1))
-        testing.expect(t,abs(asset.morph_position(rig.morph.deltas[range.first].position,rig.morph.step).y-expected[i])<=rig.morph.step/2)
+    testing.expect(t,len(rig.influences)==4 && len(rig.morph.ranges)==4 && len(rig.morph.deltas)==2 && rig.morph.count==1)
+    for influence in rig.influences {testing.expect_value(t,influence.joints[0],u16(0))}
+    least,most,turned:=max(f32),f32(0),f32(0)
+    for range in rig.morph.ranges {
+        for delta in rig.morph.deltas[range.first:][:range.count] {
+            y:=asset.morph_position(delta.position,rig.morph.step).y
+            least,most=min(least,y),max(most,y)
+            turned=max(turned,asset.morph_tangent(delta.tangent).z)
+        }
     }
-    tangent:=asset.morph_tangent(rig.morph.deltas[rig.morph.ranges[0].first].tangent)
-    testing.expect(t,abs(tangent.z-.5)<=asset.MORPH_TANGENT_STEP/2 && tangent.x==0 && tangent.y==0)
+    testing.expect(t,abs(least-.6)<=rig.morph.step/2 && abs(most-.9)<=rig.morph.step/2 && abs(turned-.5)<=asset.MORPH_TANGENT_STEP/2)
     testing.expect_value(t,rig.morphs[0].weight,f32(.7))
 }
 

@@ -39,7 +39,7 @@ grids_fixture_settle :: proc(f:^Grids_Fixture) {test_world_settle(&f.w)}
 
 @(private="file")
 grids_fixture_sync :: proc(f:^Grids_Fixture) {
-    grids_sync(&f.g,&f.grids,&f.volumes,&f.textures,&f.worlds,{},&f.problems)
+    grids_sync(&f.g,&f.grids,&f.textures,&f.worlds,{},&f.problems)
 }
 
 // Deleting and adding grids leaves each new one with its own entity, and of

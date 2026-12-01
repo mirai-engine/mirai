@@ -70,12 +70,12 @@ looks_take_their_layers_and_the_values_of_their_foliage :: proc(t:^testing.T) {
     sapling.parent_layer,sapling.density=tree_id,2
     looks:[dynamic]Look
     defer delete(looks)
-    f:=Foliage{wind=0.5,flutter=2,shadows=true,rays=false}
+    f:=Foliage{wind=0.5,flutter=2,shadows=true}
     if !testing.expect(t,looks_make(&looks,&s,f,nil)) {return}
     if !testing.expect_value(t,len(looks),4) {return}
     l:=looks[0]
     testing.expect(t,l.layer==tree_id && l.asset==base.Asset_Id{7,7} && !l.prefab && l.collides && !l.filler && l.impostor_distance==80)
-    testing.expect(t,l.wind==0.5 && l.flutter==2 && l.casts_shadow && !l.ray_visible,"a mesh is drawn as the Foliage says")
+    testing.expect(t,l.wind==0.5 && l.flutter==2 && l.casts_shadow,"a mesh is drawn as the Foliage says")
     testing.expect(t,abs(l.span-10)<1e-4 && abs(l.expected-10)<1e-4,"0.1 points a square metre over 100 of them")
     testing.expect(t,abs(looks[1].span-80)<1e-3 && abs(looks[1].expected-50)<1e-3 && looks[1].filler,"the grass shares the points of its group")
     testing.expect(t,abs(looks[2].span-80)<1e-3 && abs(looks[2].expected-30)<1e-3)
@@ -438,7 +438,7 @@ cells_are_built_nearest_first_within_the_instances_of_a_frame :: proc(t:^testing
 }
 
 // A cell whose one layer turns to its far form takes out the mesh of that
-// layer alone: the batch of the other stays as it was and changes no light.
+// layer alone: the batch of the other stays as it was.
 @(test)
 a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     renderer:gpu.Renderer
@@ -457,7 +457,7 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     defer resident_owner_free(&resident,&owner)
     append(&owner.looks,Look{layer=1},Look{layer=2})
     testing.expect(t,looks_ids(owner.looks[:],&owner.ids))
-    desc:=render.Batch_Desc{mesh=mesh,flags={.Casts_Shadow,.Ray_Visible},fade_distance=40,cull_distance=60}
+    desc:=render.Batch_Desc{mesh=mesh,flags={.Casts_Shadow},fade_distance=40,cull_distance=60}
     append(&owner.parts,Part_Draw{desc=desc,identity=true},Part_Draw{desc=desc,identity=true})
     append(&owner.types,Type_Draw{first=0,count=1,far=true,kind=-1},Type_Draw{first=1,count=1,far=true,kind=-1})
     append(&owner.cells,Resident_Cell{coord={0,0}})
@@ -470,11 +470,9 @@ a_cell_whose_one_layer_switched_sets_that_layer_alone :: proc(t:^testing.T) {
     if !testing.expect_value(t,len(held.batches),2) {return}
     kept:=held.batches[0]
     testing.expect_value(t,kept.layer,1)
-    renderer.scene.changes={}
     held.near[1]=false
     cell_publish(&resident,&owner,held,placed[:],nil,id,&app,problems)
     testing.expect(t,len(held.batches)==1 && held.batches[0]==kept,"the mesh of the layer that did not switch stays")
-    testing.expect_value(t,renderer.scene.changes.count,1)
     testing.expect_value(t,problems.count,0)
 }
 

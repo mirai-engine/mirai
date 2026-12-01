@@ -84,8 +84,9 @@ the_gpu_bends_the_shared_mesh_where_the_cpu_curve_puts_it :: proc(t:^testing.T) 
         written,rest,count,_,known:=gpu.deformable_vertices(r,bent.mesh)
         if !testing.expectf(t,known && count>0,"%s: a deformable",what) {return}
         now:=make([]gpu.Gpu_Posed_Vertex,count,context.temp_allocator)
-        if !testing.expect(t,rhi.buffer_read_slice(device,r.scene.vertex_buffer,u64(written)*4,now)) {return}
-        at_rest:=([^]gpu.Gpu_Posed_Vertex)(&r.scene.vertices[rest])[:count]
+        at_rest:=make([]gpu.Gpu_Posed_Vertex,count,context.temp_allocator)
+        words:=r.scene.geometry.words.buffer
+        if !testing.expect(t,rhi.buffer_read_slice(device,words,u64(written)*4,now) && rhi.buffer_read_slice(device,words,u64(rest)*4,at_rest)) {return}
         bounds:=mm.Aabb{bent.rest_min,bent.rest_max}
         worst_place,worst_normal,worst_tangent:=f32(0),f32(1),f32(0)
         for v,i in now {

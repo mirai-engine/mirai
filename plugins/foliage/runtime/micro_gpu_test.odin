@@ -154,11 +154,11 @@ a_micro_tile_is_generated_once_and_each_view_draws_what_it_sees :: proc(t: ^test
 	testing.expectf(t, bright > len(pixels) / 4 / 20 && dark > len(pixels) / 4 / 4, "cubes over the floor: %d bright pixels, %d dark", bright, dark)
 	counted, has := render.counters(&g.renderer, MICRO_COUNTERS)
 	testing.expectf(t, has && counted[0] > 100 && counted[0] <= 32 * 32 && counted[1] == 0, "the cubes the view writes: %v", counted)
-	testing.expectf(t, g.renderer.stats.visible_instances > 100, "the scene draws them: %d visible", g.renderer.stats.visible_instances)
+	testing.expectf(t, g.renderer.stats.copies_drawn > 100, "the scene draws them: %d visible", g.renderer.stats.copies_drawn)
 	covered: []u8
 	if covered, ok = micro_frames(t, g, 4, micro_above(7), true); !ok {return}
 	delete(covered)
-	testing.expectf(t, g.renderer.stats.visible_instances <= 2, "the occluder hides them all: %d visible besides the floor and it", g.renderer.stats.visible_instances)
+	testing.expectf(t, g.renderer.stats.copies_drawn <= 2, "the occluder hides them all: %d visible besides the floor and it", g.renderer.stats.copies_drawn)
 	testing.expect_value(t, m.stats.generated, u64(1))
 	testing.expectf(t, rhi.device_validation_errors(g.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(g.device), rhi.device_validation_message(g.device))
 }

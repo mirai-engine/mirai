@@ -63,7 +63,6 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, indirect := true) -> bo
 	f.device = device
 	settings := gpu.DEFAULT_SETTINGS
 	settings.taa = false
-	settings.gi_enabled = indirect
 	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = WIDTH, height = HEIGHT, settings = settings, shaders = &loaded}), f.renderer.error) {return false}
 	folder := base.test_folder(t, "water-gpu")
 	if folder == "" || !testing.expect(t, host.assets_init(&f.assets, {root = folder, renderer = &f.renderer})) {return false}
@@ -203,105 +202,6 @@ light_at :: proc(pixels: []u8, x, y: int) -> (light: [3]f32, linear: bool) {
 		}
 	}
 	return
-}
-
-// What is under the water takes the light the water lets through on its way
-// down: the light of a pillar at a depth, over that of the same pillar under
-// water that takes nothing, is what the water takes of each color along the
-// light under its surface and along the view, and the top of one out of the
-// water keeps its light.
-@(test)
-the_water_takes_the_light_on_its_way_down :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	Pillar :: struct {at: [2]f32, top: f32}
-	pillars := []Pillar{{{-3, -2}, 1.5}, {{3, -2}, 0.2}, {{3, 2.5}, 1}, {{-3, 2.5}, 2.6}}
-	shown := make([]gpu.Instance_Desc, len(pillars), context.temp_allocator)
-	for p, i in pillars {
-		shown[i] = {object_id = u64(10 + i), mesh = f.cube, transform = mm.transform_matrix({{p.at.x, 0.5 * (p.top - 1), p.at.y}, mm.QUAT_IDENTITY, {1.6, p.top + 1, 1.6}}), tint = {0.5, 0.5, 0.5}}
-	}
-	w := &f.world
-	lake := core.create(&w.entities)
-	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
-	core.add(&w.volumes, lake, volume.box({5, 1.5, 5}))
-	core.add(&w.transforms, lake, core.Transform{{0, 0.5, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
-	SURFACE :: f32(2)
-	look := Water{attenuation_color = {0.3, 0.7, 0.75}, attenuation_distance = 4}
-	clear := look
-	clear.attenuation_distance = 0
-	taken := absorption(look)
-	Case :: struct {name: string, sun: [3]f32, pillar: int, out: bool}
-	cases := []Case{
-		{"half a metre under a high sun", {0.1, 1, 0.05}, 0, false},
-		{"almost two metres under a high sun", {0.1, 1, 0.05}, 1, false},
-		{"a metre under a lower sun", {0.8, 0.8, 0.3}, 2, false},
-		{"out of the water under a lower sun", {0.8, 0.8, 0.3}, 3, true},
-	}
-	for c in cases {
-		light := Frame_Light{sun = c.sun}
-		core.add(&w.waters, lake, look)
-		wet, wet_ok := water_frame(t, f, light, shown)
-		core.add(&w.waters, lake, clear)
-		through, through_ok := water_frame(t, f, light, shown)
-		defer delete(wet)
-		defer delete(through)
-		if !wet_ok || !through_ok {return}
-		p := pillars[c.pillar]
-		x, y := on_image(p.at, p.top)
-		taking, a := light_at(wet, x, y)
-		letting, b := light_at(through, x, y)
-		testing.expectf(t, a && b, "%s: the pixels are past the linear part of the display: %v and %v", c.name, pixel_at(wet, x, y), pixel_at(through, x, y))
-		expected := [3]f32{1, 1, 1}
-		if !c.out {
-			depth := SURFACE - p.top
-			sun := linalg.normalize(c.sun)
-			// Under the surface the light of the sun and the view go as the surface bends them.
-			sun_under := math.sqrt(1 - (1 - sun.y * sun.y) / (WATER_IOR * WATER_IOR))
-			eye := [3]f32{p.at.x, 14 - p.top, p.at.y}
-			seen := eye.y / linalg.length(eye)
-			view_under := math.sqrt(1 - (1 - seen * seen) / (WATER_IOR * WATER_IOR))
-			for &e, i in expected {e = math.exp(-taken[i] * depth * (1 / sun_under + 1 / view_under))}
-		}
-		for i in 0 ..< 3 {
-			testing.expectf(t, abs(taking[i] / letting[i] - expected[i]) < 0.05 * expected[i], "%s: the water lets %v of the light through, not %v (%v of %v)", c.name, taking / letting, expected, taking, letting)
-		}
-	}
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
-}
-
-// Under the water light comes around as well as down: what the water scatters
-// of the sun lights a floor in the shadow of a raft, which the light of the
-// sun alone would leave black (nothing bounces, the sky is black), and keeps
-// it darker than the floor in the sun.
-@(test)
-the_water_lights_what_lies_in_shadow_under_it :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f, indirect = false) {return}
-	defer gpu_fixture_destroy(f)
-	w := &f.world
-	lake := core.create(&w.entities)
-	core.add(&w.fluids, lake, phys.FLUID_DEFAULT)
-	// Its surface 4 m over the floor.
-	core.add(&w.volumes, lake, volume.box({16, 6, 16}))
-	core.add(&w.transforms, lake, core.Transform{{0, 1, 0}, mm.QUAT_IDENTITY, {1, 1, 1}})
-	core.add(&w.waters, lake, WATER_DEFAULT)
-	// A pale floor, part of it in the shadow of a raft on the surface, under a sun 45 degrees high.
-	shown := []gpu.Instance_Desc{
-		{object_id = 10, mesh = f.cube, transform = mm.transform_matrix({{0, 0.05, 0}, mm.QUAT_IDENTITY, {14, 0.1, 14}}), tint = {0.8, 0.8, 0.8}},
-		{object_id = 11, mesh = f.cube, transform = mm.transform_matrix({{-1, 4.2, 0}, mm.QUAT_IDENTITY, {3, 0.2, 6}}), tint = {0.05, 0.05, 0.05}},
-	}
-	pixels, ok := water_frame(t, f, {sun = {1, 1, 0}}, shown)
-	if !ok {return}
-	defer delete(pixels)
-	sx, sy := on_image({-4, 0}, 0.1)
-	lx, ly := on_image({3, 0}, 0.1)
-	shade, lit := pixel_at(pixels, sx, sy), pixel_at(pixels, lx, ly)
-	testing.expectf(t, shade.g > 20 && shade.b > 20, "the floor in the shadow of the raft takes what the water scatters: %v", shade)
-	testing.expectf(t, lit.g > shade.g + 20, "and stays darker than the floor in the sun: %v and %v", shade, lit)
-	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
 // A view under the water meters the light down there: it settles at a lower

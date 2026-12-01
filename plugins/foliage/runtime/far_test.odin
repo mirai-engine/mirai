@@ -9,61 +9,6 @@ import "mirai:std/base"
 import "mirai:std/geom"
 import pcg "plugins:pcg/runtime"
 
-// A crown of two quads that cross in a box, dense enough to be solid, and a
-// lone triangle elsewhere that is not: the crown is the closed surface of the
-// solid voxels, inside them by CROWN_INSET.
-@(test)
-a_crown_is_the_closed_surface_of_the_voxels_dense_with_leaves :: proc(t:^testing.T) {
-    positions:=make([dynamic][3]f32)
-    indices:=make([dynamic]u32)
-    defer delete(positions)
-    defer delete(indices)
-    leaf :: proc(positions:^[dynamic][3]f32,indices:^[dynamic]u32,a,b,c,d:[3]f32) {
-        first:=u32(len(positions))
-        append(positions,a,b,c,d)
-        append(indices,first,first+1,first+2,first,first+2,first+3)
-    }
-    // Leaves stacked every 0.1 m fill the box from 0 to 1 along every axis.
-    for k in 0..<10 {
-        y:=f32(k)*0.1+0.05
-        leaf(&positions,&indices,{0,y,0},{1,y,0},{1,y,1},{0,y,1})
-    }
-    // Far away, one small leaf: a voxel of it is not dense, and the box grows to hold it.
-    leaf(&positions,&indices,{7.9,0,7.9},{8,0,7.9},{8,0,8},{7.9,0,8})
-    shape:geom.Mesh_Buffer
-    geom.mesh_buffer_init(&shape)
-    defer geom.mesh_buffer_destroy(&shape)
-    if !testing.expect(t,crown_build(positions[:],indices[:],&shape)) {return}
-    // The box is 8 m: voxels of 1 m, and the dense one is a single cube of six faces.
-    testing.expect_value(t,len(shape.indices),6*6)
-    testing.expect_value(t,len(shape.normals),len(shape.positions))
-    inset:=CROWN_INSET
-    for p,i in shape.positions {
-        n:=shape.normals[i]
-        // Each face is inside its voxel by the inset, along its normal.
-        along:=linalg.dot(p,n)
-        want:=linalg.dot(n,[3]f32{1,1,1})>0?1-inset:-inset
-        testing.expectf(t,abs(along-want)<1e-4,"vertex %v of the face along %v",p,n)
-    }
-    // Triangles face out.
-    for i:=0;i<len(shape.indices);i+=3 {
-        a,b,c:=shape.positions[shape.indices[i]],shape.positions[shape.indices[i+1]],shape.positions[shape.indices[i+2]]
-        testing.expect(t,linalg.dot(linalg.cross(b-a,c-a),shape.normals[shape.indices[i]])>0)
-    }
-    // Sparse leaves alone make no crown.
-    sparse:=[8][3]f32{{0,0,0},{0.1,0,0},{0.1,0,0.1},{0,0,0.1},{7.9,0,7.9},{8,0,7.9},{8,0,8},{7.9,0,8}}
-    testing.expect(t,!crown_build(sparse[:],{0,1,2,0,2,3,4,5,6,4,6,7},&shape))
-    // Rays meet it as they meet its type: its shadow, and in reflections and
-    // indirect light in the mean linear color of the frames it covers.
-    tree:=Look{casts_shadow=true}
-    testing.expect_value(t,crown_flags(&tree),render.Batch_Flags{.Casts_Shadow,.Rays_Only})
-    tree.casts_shadow,tree.ray_visible=false,true
-    testing.expect_value(t,crown_flags(&tree),render.Batch_Flags{.Ray_Visible,.Rays_Only})
-    frames:=[12]u8{255,0,188,255, 0,0,188,255, 9,9,9,0}
-    albedo:=frames_albedo(frames[:])
-    testing.expectf(t,abs(albedo.x-0.5)<1e-3 && albedo.y==0 && abs(albedo.z-0.5)<5e-3,"%v",albedo)
-}
-
 // A layer casts swaying shadows by its size, not by its wind: one standing
 // lower than SHADOW_SWAY_HEIGHT casts at rest however much it sways, one
 // over it follows the wind if it sways at all, as far as its farthest point
@@ -161,107 +106,18 @@ a_cell_writes_only_its_block_of_impostors :: proc(t:^testing.T) {
     testing.expect(t,a==0 && len(d.instances)==8 && d.count==4)
 }
 
-// A deep canopy of sparse leaves, each voxel of it letting through 85% of the
-// light that crosses it: its crown lets through as much as its leaves on the
-// mean, about 0.85^8 of a column 8 voxels deep, where a crown of the voxels
-// whose leaves stop a set share would let all or none through. The same
-// leaves build the same crown each time.
+// When the renderer forgets its batches and meshes, the cells and the far forms
+// are made again.
 @(test)
-a_crown_lets_through_what_its_leaves_let_through :: proc(t:^testing.T) {
-    positions:=make([dynamic][3]f32)
-    indices:=make([dynamic]u32)
-    defer delete(positions)
-    defer delete(indices)
-    // A flat triangle to each corner of the box: it adds no leaf, and the voxels are of 1 m.
-    append(&positions,[3]f32{0,0,0},[3]f32{8,8,8})
-    append(&indices,0,1,0)
-    STOPPED :: f32(0.15)
-    side:=math.sqrt(-math.ln(1-STOPPED)/CROWN_SEEN)
-    for z in 0..<8 do for y in 0..<8 do for x in 0..<8 {
-        c:=[3]f32{f32(x),f32(y),f32(z)}+0.5
-        first:=u32(len(positions))
-        append(&positions,c+{-side/2,0,-side/2},c+{side/2,0,-side/2},c+{side/2,0,side/2},c+{-side/2,0,side/2})
-        append(&indices,first,first+1,first+2,first,first+2,first+3)
-    }
-    shape,again:geom.Mesh_Buffer
-    geom.mesh_buffer_init(&shape)
-    geom.mesh_buffer_init(&again)
-    defer geom.mesh_buffer_destroy(&shape)
-    defer geom.mesh_buffer_destroy(&again)
-    if !testing.expect(t,crown_build(positions[:],indices[:],&shape)) {return}
-    // The columns seen from above that the crown covers: those with a face up.
-    covered:[8][8]bool
-    for i:=0;i<len(shape.positions);i+=4 {
-        if shape.normals[i].y<0.5 {continue}
-        middle:=(shape.positions[i]+shape.positions[i+2])/2
-        covered[clamp(int(middle.z),0,7)][clamp(int(middle.x),0,7)]=true
-    }
-    share:=f32(0)
-    for row in covered {for c in row {if c {share+=1.0/64}}}
-    want:=1-math.pow(1-STOPPED,8)
-    testing.expectf(t,abs(share-want)<0.2,"the crown covers %.2f of the columns, its leaves %.2f",share,want)
-    testing.expect(t,crown_build(positions[:],indices[:],&again))
-    testing.expect(t,slice.equal(shape.positions[:],again.positions[:]) && slice.equal(shape.indices[:],again.indices[:]),"the same leaves build the same crown")
-}
-
-// The crown of a cell of a wood: the crowns of its trees, each a box of 4 m,
-// placed and scaled as each instance is, give one crown of the cell that
-// covers every tree and has fewer triangles than their crowns together.
-@(test)
-the_crown_of_a_cell_covers_its_trees_with_fewer_triangles_than_theirs :: proc(t:^testing.T) {
-    tree:geom.Mesh_Buffer
-    geom.mesh_buffer_init(&tree)
-    defer geom.mesh_buffer_destroy(&tree)
-    geom.cube_build(&tree,{4,4,4})
-    crowns:=[2]Crown_Triangles{{},{tree.positions[:],tree.indices[:]}}
-    placed:=make([dynamic]pcg.Placed,context.temp_allocator)
-    for z in 0..<10 {
-        for x in 0..<10 {
-            append(&placed,pcg.Placed{layer=1,position={f32(x)*3+2,4,f32(z)*3+2},rotation=1,scale={1,1,1}})
-        }
-    }
-    // A look without crown triangles adds nothing.
-    append(&placed,pcg.Placed{layer=0,position={100,0,100},rotation=1,scale={1,1,1}})
-    cell:geom.Mesh_Buffer
-    geom.mesh_buffer_init(&cell)
-    defer geom.mesh_buffer_destroy(&cell)
-    if !testing.expect(t,cell_crown_build(placed[:],crowns[:],&cell)) {return}
-    testing.expect(t,len(cell.indices)<100*len(tree.indices),"one crown, coarser than every tree's")
-    low,high:=geom.mesh_bounds(cell.positions[:])
-    testing.expectf(t,low.x<2 && low.z<2 && high.x>27 && high.z>27 && high.x<40,"it covers the wood and not the type without a crown: %v %v",low,high)
-    // A scaled tree is a taller crown.
-    tall:=[1]pcg.Placed{{layer=1,position={0,0,0},rotation=1,scale={1,3,1}}}
-    if !testing.expect(t,cell_crown_build(tall[:],crowns[:],&cell)) {return}
-    low,high=geom.mesh_bounds(cell.positions[:])
-    testing.expectf(t,high.y-low.y>2*(high.x-low.x),"%v %v",low,high)
-    // Cells share a crown when they are made of the same: the same trees on
-    // another ground, or with a layer near enough to draw its mesh, are not.
-    wood:=placed[:100]
-    key:=crown_key(wood,crowns[:])
-    same:=slice.clone(wood,context.temp_allocator)
-    testing.expect_value(t,crown_key(same,crowns[:]),key)
-    same[7].position.y+=0.5
-    testing.expect(t,crown_key(same,crowns[:])!=key,"a ground sculpted under one tree")
-    none:=[2]Crown_Triangles{}
-    testing.expect(t,crown_key(nil,none[:])!=key,"the layer near: its trees give no crown")
-}
-
-// When the renderer forgets its batches and meshes, the cells let go of the
-// crowns they share, and those and the far forms are made again: none is
-// kept for a cell that no longer traces it.
-@(test)
-what_the_renderer_forgets_takes_the_crowns_and_far_forms_with_it :: proc(t:^testing.T) {
+what_the_renderer_forgets_takes_the_far_forms_with_it :: proc(t:^testing.T) {
     resident:Foliage_Resident
     defer foliage_resident_free(&resident)
-    crown:=base.Asset_Id{5,5}
     owner:Resident_Owner
-    for coord in ([2][2]i32{{0,0},{1,0}}) {append(&owner.cells,Resident_Cell{coord=coord,crown=crown,built=true})}
+    for coord in ([2][2]i32{{0,0},{1,0}}) {append(&owner.cells,Resident_Cell{coord=coord,built=true})}
     append(&owner.kinds,Kind_Key{{6,6},64})
     append(&resident.owners,owner)
-    append(&resident.crowns,Shared_Crown{coord={0,0},mesh=crown,users=2})
     append(&resident.kinds,Resident_Kind{key={{6,6},64},made=true})
     resident_forget(&resident)
-    testing.expect_value(t,len(resident.crowns),0)
     testing.expect_value(t,len(resident.kinds),0)
     testing.expect(t,len(resident.owners[0].cells)==0 && !resident.owners[0].built && len(resident.owners[0].kinds)==0)
 }

@@ -46,7 +46,6 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture, window := false) -> boo
 	// Without the probes and their rays the image is the same from one frame
 	// to the next; without the shadows of the sun no lit pixel is black.
 	settings := gpu.DEFAULT_SETTINGS
-	settings.gi_enabled, settings.sun_shadows = false, false
 	if window {
 		shared_device.hold(t)
 		app, error, _ := host.app_create({gpu = true, gpu_validation = true, window = true, window_desc = {size = {WIDTH, HEIGHT}, hidden = true}, fixed_dt = 1.0 / 60, threads = 1, render_settings = settings})

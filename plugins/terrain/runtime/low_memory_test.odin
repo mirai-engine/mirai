@@ -25,7 +25,7 @@ a_build_without_memory_for_its_border_does_not_start_and_leaves_its_slot_free ::
     for served in 0..<8 {
         failure.remaining=served
         context.allocator={failing_allocator,&failure}
-        started:=work_build(&data,&slot,&entry,core.NONE,0,{},false,core.Phase(0),{},&border)
+        started:=work_build(&data,&slot,&entry,core.NONE,0,{},false,core.Phase(0),&border)
         context.allocator=owner
         piece_border_destroy(&slot.border)
         slot.border={}

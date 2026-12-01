@@ -71,15 +71,16 @@ bool fade_pixel_left(uint2 pixel, float fade) {
 #endif
 // The words of the scene: the instances of the batches and their groups, what
 // an instance alone shows, the material words of the slots of the meshes.
-[[vk::binding(SLOT_VALUES, 0)]] StructuredBuffer<uint> values : register(MIRAI_REGISTER(t, SLOT_VALUES), space0);
+[[vk::binding(SLOT_VALUES, 0)]] ByteAddressBuffer values : register(MIRAI_REGISTER(t, SLOT_VALUES), space0);
+uint value_word(uint at) { return values.Load(at * 4u); }
 #include "geometry.slang"
 // Of the words of a mesh in the pool (render.mesh_add_geometry): the material
 // of a slot, the row of the table and its source slot << 24; and the run of a
 // slot in a level, its first index among those of the level and how many.
-uint mesh_material(Mesh mesh, uint slot) { return values[mesh.slot_word + slot]; }
+uint mesh_material(Mesh mesh, uint slot) { return value_word(mesh.slot_word + slot); }
 uint2 mesh_run(Mesh mesh, uint level, uint slot) {
     uint at = mesh.slot_word + mesh.slot_count + ((level - chains[mesh.chain_first].first_level) * mesh.slot_count + slot) * 2u;
-    return uint2(values[at], values[at + 1u]);
+    return uint2(value_word(at), value_word(at + 1u));
 }
 [[vk::binding(SLOT_MATERIALS, 0)]] StructuredBuffer<Material_Row> materials : register(MIRAI_REGISTER(t, SLOT_MATERIALS), space0);
 [[vk::binding(SLOT_LIGHTS, 0)]] StructuredBuffer<Light> lights : register(MIRAI_REGISTER(t, SLOT_LIGHTS), space0);
@@ -301,7 +302,7 @@ float3 sky_reflected(float3 dir, float spread) {
 // each in the pool (render.batch_color).
 
 bool instance_batched(uint index) { return index >= frame.instance_count; }
-uint batch_of(uint index) { return values[frame.batches.y + (index - frame.instance_count) / BATCH_GROUP]; }
+uint batch_of(uint index) { return value_word(frame.batches.y + (index - frame.instance_count) / BATCH_GROUP); }
 Instance batch_row(uint batch) { return instances[frame.instance_count + batch]; }
 uint batch_records(Instance row) { return asuint(row.world[0].x); }  // the first word of its instances in the pool
 // Its instances: of one the GPU fills (render.batch_reserve), those its
@@ -309,7 +310,7 @@ uint batch_records(Instance row) { return asuint(row.world[0].x); }  // the firs
 // to its room.
 uint batch_count(Instance row) {
     uint filled = asuint(row.world_inv[2].z);
-    return filled != 0u ? min(values[filled - 1u], asuint(row.world[0].y)) : asuint(row.world[0].y);
+    return filled != 0u ? min(value_word(filled - 1u), asuint(row.world[0].y)) : asuint(row.world[0].y);
 }
 uint batch_first(Instance row) { return asuint(row.world[0].z); }    // the slot of its first instance
 float batch_fade(Instance row) { return row.world[1].y; }            // metres from the eye where it starts to fade out
@@ -327,8 +328,8 @@ float batch_swayed(Instance row) { return row.world_inv[2].y; }      // metres o
 // The transform of the instance of a batch whose words start at `words`,
 // moved by the anchor of its batch, and its inverse.
 void batch_placement(uint words, float3 anchor, out float4 world[3], out float4 inverse[3]) {
-    float3 p = asfloat(uint3(values[words], values[words + 1u], values[words + 2u])) + anchor;
-    batch_instance_placement(p, values[words + 3u], uint2(values[words + 4u], values[words + 5u]), world, inverse);
+    float3 p = asfloat(uint3(value_word(words), value_word(words + 1u), value_word(words + 2u))) + anchor;
+    batch_instance_placement(p, value_word(words + 3u), uint2(value_word(words + 4u), value_word(words + 5u)), world, inverse);
 }
 
 // The box in the world of a box of its own space under a transform.
@@ -353,7 +354,7 @@ Instance scene_instance(uint index) {
     Instance inst = batch_row(batch_of(index));
     uint k = index - frame.instance_count - batch_first(inst);
     uint colors = batch_colors(inst);
-    if (colors != 0u) inst.wet = float(values[colors - 1u + k] >> 24u) / 255.0;
+    if (colors != 0u) inst.wet = float(value_word(colors - 1u + k) >> 24u) / 255.0;
     float4 basis[3] = inst.prev_world;
     batch_placement(batch_records(inst) + k * BATCH_WORDS, batch_anchor(inst), inst.world, inst.world_inv);
     batch_basis_placement(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), basis, inst.world, inst.world_inv);
@@ -398,8 +399,8 @@ uint material_of(Instance inst, uint vertex_material) {
     uint slot = vertex_material >> 24;
 #ifndef MIRAI_NO_INSTANCES
     uint block = inst.material_values;
-    if (slot > 0u && block != 0u && slot <= values[block - 1u] >> INSTANCE_SLOTS_SHIFT) {
-        uint given = values[block - 1u + INSTANCE_VALUES_HEADER + slot - 1u];
+    if (slot > 0u && block != 0u && slot <= value_word(block - 1u) >> INSTANCE_SLOTS_SHIFT) {
+        uint given = value_word(block - 1u + INSTANCE_VALUES_HEADER + slot - 1u);
         if (given != 0u) return given - 1u;
     }
 #endif
@@ -433,12 +434,12 @@ uint material_values_of(uint instance_index) {
 uint material_given(uint block, uint row) {
 #ifndef MIRAI_NO_INSTANCES
     if (block != 0u) {
-        uint head = values[block - 1u];
+        uint head = value_word(block - 1u);
         uint rows = min(head & ((1u << INSTANCE_SLOTS_SHIFT) - 1u), INSTANCE_VALUES_MAX);
         uint first = block - 1u + INSTANCE_VALUES_HEADER + (head >> INSTANCE_SLOTS_SHIFT);
         for (uint i = 0u; i < rows; i++) {
             uint at = first + i * INSTANCE_ROW_WORDS;
-            if (values[at] == row) return at + 1u;
+            if (value_word(at) == row) return at + 1u;
         }
     }
 #endif
@@ -449,7 +450,7 @@ float3 material_values_color(uint block, uint word) {
 #ifdef MIRAI_NO_INSTANCES
     return float3(0.0);
 #else
-    return asfloat(uint3(values[block - 1u + word], values[block + word], values[block + 1u + word]));
+    return asfloat(uint3(value_word(block - 1u + word), value_word(block + word), value_word(block + 1u + word)));
 #endif
 }
 // What multiplies the base color of an instance: its own tint and, of an
@@ -461,7 +462,7 @@ float3 instance_tint(uint index, Instance inst) {
         Instance row = batch_row(batch_of(index));
         uint colors = batch_colors(row);
         if (colors != 0u) {
-            uint c = values[colors - 1u + index - frame.instance_count - batch_first(row)];
+            uint c = value_word(colors - 1u + index - frame.instance_count - batch_first(row));
             tint *= float3(float(c & 255u), float((c >> 8u) & 255u), float((c >> 16u) & 255u)) / 255.0;
         }
     }
@@ -472,18 +473,8 @@ float3 instance_tint(uint index, Instance inst) {
 float3 instance_emission(Instance inst) {
     return inst.material_values != 0u ? material_values_color(inst.material_values, INSTANCE_EMISSION_WORD) : float3(0.0);
 }
-// The N words of the pool from `at`, as a T: a stage loads those it reads.
-T material_words<T, let N : int>(uint at) {
-    uint words[N];
-    [ForceUnroll] for (int k = 0; k < N; k++) {
-#ifdef MIRAI_NO_INSTANCES
-        words[k] = 0u;
-#else
-        words[k] = values[at + uint(k)];
-#endif
-    }
-    return reinterpret<T>(words);
-}
+// What the pool holds from word `at`, as a T: a stage loads the fields it reads.
+T material_words<T>(uint at) { return values.Load<T>(at * 4u); }
 // How much an instance fades out by what it gives its rows (block:
 // Instance.material_values), 0 none to 1 all: its blended rows by their
 // opacity, the others by pixels (instance_fade).
@@ -491,7 +482,7 @@ float material_values_fade(uint block) {
 #ifdef MIRAI_NO_INSTANCES
     return 0.0;
 #else
-    return block != 0u ? asfloat(values[block]) : 0.0;
+    return block != 0u ? asfloat(value_word(block)) : 0.0;
 #endif
 }
 // A row as an instance shows it: its own of it, and the fade of a blended one.
@@ -499,7 +490,7 @@ Material material_row(uint row, uint block) {
     uint at = material_given(block, row);
     Material m;
     if (at == 0u) m = material_row(row);
-    else m = material_words<Material, MATERIAL_WORDS>(at);
+    else m = material_words<Material>(at);
     m.row = row;
     if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
     return m;
@@ -509,7 +500,7 @@ Material material_row(uint row, uint block) {
 void material_parameters(uint row, uint block, out float4 parameters[16]) {
     uint at = material_given(block, row);
     if (at == 0u) parameters = materials[row].custom_params;
-    else parameters = material_words<float4[16], PROGRAM_PARAMETER_BYTES / 4>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
+    else parameters = material_words<float4[16]>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
 }
 #ifdef MIRAI_TEXTURE_FEEDBACK
 // The finest level a stage that shades surfaces samples of each texture, for
@@ -840,7 +831,7 @@ Material_Layers material_layers(Material m, Mirai_Surface_Context ctx) {
     uint given = material_given(ctx.material_values, m.row);
     Material_Blocks blocks;
     if (given == 0u) blocks = materials[m.row].blocks;
-    else blocks = material_words<Material_Blocks, MATERIAL_BLOCK_WORDS>(given + MATERIAL_WORDS);
+    else blocks = material_words<Material_Blocks>(given + MATERIAL_WORDS);
     Material_Coat coat = blocks.coat;
     Material_Fuzz fuzz = blocks.fuzz;
     Material_Diffuse_Transmission transmission = blocks.diffuse_transmission;

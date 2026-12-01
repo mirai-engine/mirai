@@ -111,10 +111,8 @@ rigs_at_the_bind_pose_share_their_mesh_until_a_pose_leaves_it :: proc(t:^testing
         skin_shown(app,posed,core.read(&w.meshes),core.read(&w.worlds),core.read(&w.offsets),core.read(&w.parents),core.FRAME_TIME_DEFAULT)
     }
     measure :: proc(renderer:^gpu.Renderer,label:string) -> int {
-        s:=&renderer.scene
-        bytes:=len(s.vertices)*size_of(u32)+len(s.blas_nodes)*size_of(gpu.Gpu_Bvh_Node)+len(s.blas_triangles)*size_of(gpu.Gpu_Bvh_Triangle)
-        log.infof("%s: %d skinned copies, %d vertices, %d BVH nodes, %d BVH triangles, %.1f MB of geometry",label,len(s.skinned),len(s.vertices),len(s.blas_nodes),len(s.blas_triangles),f64(bytes)/(1<<20))
-        return len(s.skinned)
+        log.infof("%s: %d skinned copies",label,len(renderer.scene.skinned))
+        return len(renderer.scene.skinned)
     }
     measure(renderer,"loaded")
     tick(&app,&cache,&state,&w,&problems,&posed)
@@ -135,7 +133,7 @@ rigs_at_the_bind_pose_share_their_mesh_until_a_pose_leaves_it :: proc(t:^testing
     if !testing.expect(t,gpu.renderer_frame(renderer,{camera={position={1,2,8},forward={0,-1,-8},up={0,1,0},fov_y=50,near=0.1,far=100}}),renderer.error) {return}
     record:=renderer.scene.meshes[core.entity_map_get(&state.instances,draws[0]).mesh]
     result:[1]gpu.Gpu_Posed_Vertex
-    testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.vertex_buffer,u64(record.posed_word)*4,result[:]))
+    testing.expect(t,rhi.buffer_read_slice(device,renderer.scene.geometry.words.buffer,u64(record.posed.first)*4,result[:]))
     testing.expect_value(t,result[0].position,vertices[0].position+[3]f32{0,0.5,0})
     testing.expect_value(t,problems.count,0)
 

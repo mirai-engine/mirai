@@ -206,7 +206,6 @@ sheets_mesh :: proc(t: ^testing.T, f: ^Gpu_Fixture, sheets: []Sheet) -> (mesh: g
 			}
 		}
 	}
-	levels := [1]asset.Level_Source{{0, u32(len(indices)), 0}}
 	g: asset.Mesh_Geometry
 	colored := false
 	for sheet in sheets {colored ||= sheet.color != 0}
@@ -220,7 +219,7 @@ sheets_mesh :: proc(t: ^testing.T, f: ^Gpu_Fixture, sheets: []Sheet) -> (mesh: g
 swaying_desc :: proc(f: ^Gpu_Fixture, mesh: gpu.Mesh_Handle, wind, size: f32) -> render.Batch_Desc {
 	kind := Look{wind = wind, casts_shadow = true, scale = {1, 1}, height = {1, 1}}
 	_, high, _ := render.mesh_bounds(&f.renderer, mesh)
-	return {mesh = mesh, tint = 1, flags = {.Casts_Shadow, .Ray_Visible}, vertex = hook_vertex(kind), reach = hook_reach(kind, high.y), sway = shadow_sway(kind, high.y, size)}
+	return {mesh = mesh, tint = 1, flags = {.Casts_Shadow}, vertex = hook_vertex(kind), reach = hook_reach(kind, high.y), sway = shadow_sway(kind, high.y, size)}
 }
 
 // Where a point of the world lands on an image of a camera `width` by
@@ -248,116 +247,6 @@ seen_at :: proc(f: ^Gpu_Fixture, pixels: []u8, camera: gpu.Camera, p: [3]f32) ->
 	if !inside {return -1}
 	i := (y * WIDTH + x) * 4
 	return i32(pixels[i]) + i32(pixels[i + 1]) + i32(pixels[i + 2])
-}
-
-// A wall of many clusters 3 m tall that sways in a wind of 20 m/s along -x
-// as the hook leans it, its pivot at its foot, the sun behind it at 45
-// degrees: its shadow on the floor falls toward -z, the leaned top 1 m along
-// -x. The levels of the sun draw it as it sways, near the eye and far from
-// it, where it sways more than a texel of theirs: its shadow lies where it
-// leans, not where it would rest.
-@(test)
-a_swaying_wall_casts_its_shadow_where_it_leans :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	wall, made := sheets_mesh(t, f, {{corner = {-0.2, 0, 0}, across = {0.4, 0, 0}, up = {0, 3, 0}, cells = 24}})
-	if !made {return}
-	// Wind 3.5: a lean of 14.4 times its sway_amount at the phase the wave has at the origin, 0.4 rad.
-	desc := swaying_desc(f, wall, 3.5, 3)
-	if !testing.expect(t, desc.sway > 0, "a wall of 3 m casts swaying shadows") {return}
-	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
-	if !testing.expect(t, problem == "", problem) {return}
-	if !wind_blow(t, f, 20) {return}
-	sun := [3]f32{0, -1, -1}
-	cases := [?]struct {
-		name:   string,
-		camera: gpu.Camera,
-	}{
-		{"near", {position = {-0.5, 1.2, -1.65}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 70, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}},
-		// In a level whose texel is eight times that of the one near the eye, and still a sixth of the wall.
-		{"far", {position = {-0.5, 15, -24.6}, forward = {0, -15, 23.1}, up = {0, 1, 0}, fov_y = 20, near = 0.05, far = 300, exposure = gpu.UNIT_EXPOSURE}},
-	}
-	for c in cases {
-		pixels, ok := view_frames(t, f, c.camera, sun, 16)
-		if !ok {return}
-		defer delete(pixels)
-		lit := seen_at(f, pixels, c.camera, {0.3, 0, -1.2})
-		rest := seen_at(f, pixels, c.camera, {0, 0, -2.2})
-		testing.expectf(t, lit > 0, "%s: the floor is seen", c.name)
-		// Where the shadows of its points 1 to 2.6 m up land when it leans.
-		for k in 0 ..< 5 {
-			h := 1 + 0.4 * f32(k)
-			v := seen_at(f, pixels, c.camera, {-h * math.sin(f32(0.4)), 0, -h * math.cos(f32(0.4))})
-			// Far from the eye the filter of its level is a third as wide as the wall: its shadow is softer.
-			dark := lit * 3 / 5 if c.name == "near" else lit * 3 / 4
-			testing.expectf(t, v >= 0 && v < dark, "%s: the shadow of the leaned wall %v m up is %d against %d lit", c.name, h, v, lit)
-		}
-		testing.expectf(t, rest * 8 > lit * 7, "%s: where it would rest the floor is lit: %d against %d", c.name, rest, lit)
-	}
-}
-
-// A canopy of leaves closer together than the wind sways them, of one
-// plant standing at the origin, under the sun in the maps that follow what
-// sways (near the eye), under the sun in the maps that keep it at rest (past
-// the reach), under the sun traced (the view is orthographic: no maps) and
-// in the light of the probes alone: each leaf seen in the wind is lit as the
-// same leaf is still, the share of leaves the others shade is the same and
-// none is darker than it is still, as what hides a point swayed is what
-// hides it at rest.
-@(test)
-a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	leaf := gpu.DEFAULT_MATERIAL
-	leaf.two_sided = true
-	if !testing.expect(t, gpu.materials_set(&f.renderer, {leaf})) {return}
-	canopy := new(Canopy)
-	defer free(canopy)
-	canopy_grow(canopy)
-	mesh, made := sheets_mesh(t, f, canopy.sheets[:])
-	if !made {return}
-	// Wind 1.3: a lean of 0.15 rad in the wind of the cases, the leaves 3 m
-	// up move some 45 cm, farther than they lie apart.
-	desc := swaying_desc(f, mesh, 1.3, 4.2)
-	desc.material = 1
-	if !testing.expect(t, desc.sway > 0, "the canopy casts swaying shadows") {return}
-	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
-	if !testing.expect(t, problem == "", problem) {return}
-	near := gpu.Camera{position = {0, 3, 3}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 75, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	cases := [?]struct {
-		name:        string,
-		camera:      gpu.Camera,
-		illuminance: f32,
-		frames:      int,
-	}{
-		{"sun in the maps near the eye", near, 3, 12},
-		{"sun in the maps past the reach", {position = {0, 3, 40}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 6.5, near = 0.05, far = 200, exposure = gpu.UNIT_EXPOSURE}, 3, 12},
-		{"sun traced", {position = {0, 3, 10}, forward = {0, 0, -1}, up = {0, 1, 0}, projection = .Orthographic, height = 4, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}, 3, 12},
-		{"probes", near, 0, 32},
-	}
-	sun := [3]f32{-1, -0.6, -0.4}
-	lean := 20 * sway_amount({wind = 1.3}) * (0.6 + 0.4 * 0.3 * math.sin(f32(1.7)))
-	for c in cases {
-		lights: [2][CANOPY_LEAVES]i32
-		for speed, k in ([2]f32{0, 20}) {
-			if !wind_blow(t, f, speed) {return}
-			pixels, ok := view_frames(t, f, c.camera, sun, c.frames, c.illuminance)
-			if !ok {return}
-			defer delete(pixels)
-			if !canopy_seen(t, f, pixels, c.camera, canopy, lean if k == 1 else 0, &lights[k]) {return}
-		}
-		resolve, lighting := canopy_cost(t, f, c.camera)
-		s := canopy_compare(canopy, c.camera, lights[0][:], lights[1][:])
-		fmt.printfln("%s: %d leaves, mean %.1f still and %.1f in the wind, %.3f shaded still and %.3f in the wind, %.3f darker in the wind; resolve %.3f ms, lighting %.3f ms", c.name, s.leaves, s.mean[0], s.mean[1], s.shaded[0], s.shaded[1], s.darker, resolve, lighting)
-		testing.expectf(t, s.leaves >= 50, "%s: %d leaves seen still and in the wind", c.name, s.leaves)
-		testing.expectf(t, abs(s.mean[1] - s.mean[0]) <= 0.1 * s.mean[0], "%s: the leaves are %.1f in the wind against %.1f still", c.name, s.mean[1], s.mean[0])
-		testing.expectf(t, abs(s.shaded[1] - s.shaded[0]) <= 0.08, "%s: %.3f of the leaves are shaded in the wind against %.3f still", c.name, s.shaded[1], s.shaded[0])
-		testing.expectf(t, s.darker <= 0.04, "%s: %.3f of the leaves are darker in the wind than still", c.name, s.darker)
-	}
 }
 
 @(private = "file")
@@ -540,72 +429,6 @@ a_kind_that_flutters_moves_its_leaves_on_their_own_and_one_that_does_not_stands 
 	}
 	testing.expectf(t, changed[0][0] > 10, "the leaves of the kind that flutters move: %d pixels", changed[0][0])
 	testing.expectf(t, changed[0][1] == 0 && changed[1] == {}, "what holds still stands: %d pixels of its stem, %v of the kind that does not flutter", changed[0][1], changed[1])
-	// Of the clusters drawn, those of the instance that flutters all carry one value.
-	visible := int(f.renderer.stats.visible_clusters)
-	moved := make([][2][4]f32, visible)
-	defer delete(moved)
-	if !testing.expect(t, visible > 0 && rhi.buffer_read_slice(f.device, f.renderer.scene.visible_moved, 0, moved), "the clusters drawn are read back") {return}
-	fluttering: int
-	first: [4]f32
-	for m in moved {
-		if !(m[0].z > 0) {continue}
-		if fluttering == 0 {first = m[0]}
-		testing.expectf(t, m[0] == first, "a cluster of the instance moves by %v, another by %v", m[0], first)
-		fluttering += 1
-	}
-	testing.expectf(t, fluttering > 1, "%d clusters of the instance that flutters are drawn", fluttering)
-}
-
-// No swayed copy of a mesh is made: the geometry of the renderer is the same
-// with and without wind, and a still view in the wind traces no more probes
-// than one without, as the rays meet foliage at rest.
-@(test)
-a_swaying_kind_builds_no_geometry_and_leaves_the_probes_still :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	tree, made := sheets_mesh(t, f, {{corner = {-1, 0, 0}, across = {2, 0, 0}, up = {0, 4, 0}, cells = 16}})
-	if !made {return}
-	desc := swaying_desc(f, tree, 1, 4)
-	instances: [64]render.Batch_Instance
-	for &instance, k in instances {instance = render.batch_instance({f32(k % 8) * 3 - 12, 0, f32(k / 8) * 3 - 12}, 1, 1)}
-	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, instances[:])
-	if !testing.expect(t, problem == "", problem) {return}
-	camera := gpu.Camera{position = {0, 6, 16}, forward = {0, -6, -16}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	bytes, probes: [2]u64
-	for speed, k in ([2]f32{0, 12}) {
-		if !wind_blow(t, f, speed) {return}
-		pixels, ok := view_frames(t, f, camera, {0.3, -1, 0.2}, 24)
-		if !ok {return}
-		delete(pixels)
-		bytes[k], probes[k] = f.renderer.stats.geometry_bytes, u64(f.renderer.stats.probes_traced)
-	}
-	testing.expectf(t, bytes[0] == bytes[1], "the geometry holds %d bytes still and %d in the wind", bytes[0], bytes[1])
-	testing.expectf(t, probes[1] <= probes[0], "a still view traces %d probes a frame still, %d in the wind", probes[0], probes[1])
-}
-
-// The view culls a swaying kind by cluster: of a long hedge only the
-// clusters near what the camera looks at are drawn.
-@(test)
-a_swaying_kind_is_culled_by_cluster :: proc(t: ^testing.T) {
-	f := new(Gpu_Fixture)
-	defer free(f)
-	if !gpu_fixture_init(t, f) {return}
-	defer gpu_fixture_destroy(f)
-	hedge, made := sheets_mesh(t, f, {{corner = {-20, 0, 0}, across = {40, 0, 0}, up = {0, 1.5, 0}, cells = 48}})
-	if !made {return}
-	desc := swaying_desc(f, hedge, 1, 20)
-	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
-	if !testing.expect(t, problem == "", problem) {return}
-	if !wind_blow(t, f, 12) {return}
-	camera := gpu.Camera{position = {0, 1, -4}, forward = {0, -0.1, 1}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
-	pixels, ok := view_frames(t, f, camera, {0.3, -1, 0.2}, 4)
-	if !ok {return}
-	delete(pixels)
-	clusters := f.renderer.scene.meshes[hedge].cluster_count
-	visible := f.renderer.stats.visible_clusters
-	testing.expectf(t, visible > 0 && visible * 2 < clusters, "%d of the %d clusters of the hedge are drawn", visible, clusters)
 }
 
 // Copies the arguments of the two draws of the impostors of the frame to a

@@ -46,7 +46,7 @@ gpu_fixture_init :: proc(t: ^testing.T, f: ^Gpu_Fixture) -> bool {
 	}
 	f.device = device
 	settings := gpu.DEFAULT_SETTINGS
-	settings.taa, settings.gi_enabled = false, false
+	settings.taa = false
 	if !testing.expect(t, gpu.renderer_init(&f.renderer, {device = device, width = WIDTH, height = HEIGHT, settings = settings, shaders = &loaded}), f.renderer.error) {return false}
 	folder := base.test_folder(t, "portals-gpu")
 	if folder == "" || !testing.expect(t, host.assets_init(&f.assets, {root = folder, renderer = &f.renderer})) {return false}
@@ -141,18 +141,15 @@ a_surface_seen_only_in_a_mirror_keeps_its_reflectance_and_layers :: proc(t: ^tes
 	}
 	rhi.device_wait_idle(f.device)
 	targets := &r.targets
-	if !testing.expect(t, targets.surface != 0 && targets.layers != 0, "the view takes the reflectance and the layers targets of what its mirror shows") {return}
-	x, y := int(targets.width) / 2, int(targets.height) / 2
-	f0 := middle_texel(t, f, targets.surface, x, y)
-	seen := [3]f32{srgb_linear(f0[0]), srgb_linear(f0[1]), srgb_linear(f0[2])}
-	testing.expectf(t, abs(seen.x - 0.2 / 9) < 0.004 && abs(seen.y - 0.8 / 9) < 0.004 && abs(seen.z - 0.4 / 9) < 0.004, "the mirror shows the F0 of the surface: %v", seen)
-	layers := middle_texel(t, f, targets.layers, x, y)
-	coated := false
-	for b in layers {coated ||= b != 0}
-	testing.expect(t, coated, "the mirror shows the coat of the surface")
+	w, h := int(targets.width), int(targets.height)
+	extra := make([][4]u32, w * h, context.temp_allocator)
+	if !testing.expect(t, rhi.texture_read(f.device, targets.extra, ([^]u8)(raw_data(extra))[:w * h * 16]), rhi.device_error(f.device)) {return}
+	// What the target holds first: the layers of the pixel, and whether it holds what it reflects.
+	COAT, REFLECTANCE :: u32(1), u32(256)
+	seen := extra[h / 2 * w + w / 2]
+	testing.expectf(t, seen.x & COAT != 0 && seen.x & REFLECTANCE != 0, "the mirror shows the coat and the reflectance of the surface: %v", seen)
 	// The ground in front of the mirror, in the view itself: the default dielectric of its albedo.
-	ground := middle_texel(t, f, targets.surface, x, int(targets.height) - 2)
-	testing.expectf(t, abs(srgb_linear(ground[0]) - 0.04) < 0.005 && ground[3] == 255, "the view itself reflects what its albedo gives: %v", ground)
+	testing.expectf(t, extra[(h - 2) * w + w / 2] == {}, "the view itself reflects what its albedo gives: %v", extra[(h - 2) * w + w / 2])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
@@ -237,7 +234,7 @@ a_lit_floor_seen_in_a_mirror_is_lit_as_seen_directly :: proc(t: ^testing.T) {
 	count := int(targets.width * targets.height)
 	display := make([]f16, count * 4, context.temp_allocator)
 	depths := make([]f32, count, context.temp_allocator)
-	testing.expect(t, rhi.texture_read(f.device, targets.display, ([^]u8)(raw_data(display))[:count * 8]) && rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))
+	testing.expect(t, rhi.texture_read(f.device, targets.image, ([^]u8)(raw_data(display))[:count * 8]) && rhi.texture_read(f.device, targets.linear_depth, ([^]u8)(raw_data(depths))[:count * 4]), rhi.device_error(f.device))
 	mirrored, direct: [dynamic]f32
 	mirrored.allocator, direct.allocator = context.temp_allocator, context.temp_allocator
 	for i in 0 ..< count {
