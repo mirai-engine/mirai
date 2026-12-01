@@ -121,7 +121,9 @@ cleans its own temp files; only a successful compile sweeps other jobs' files ol
   the generator to the hashes and declarations of the plugin libraries in `job_start`, from
   `declare` to `engine_reach` in an engine build, and from `target_state` to `asset_paths_check`.
   Nothing mutates a parsed file. `target_state` hashes what the last build read before it parses:
-  an edit is stale without parsing. `engine_sources` hands the texts it read to `fingerprint`.
+  an edit is stale without parsing. Within planning, `Source_Inputs` shares directory entries
+  and source text between discovery, parsing, define scanning and fingerprints. Stamp publication
+  reads the files again and checks their dates after hashing.
 - `Game` with a new `--out` and matching fingerprint copies the executable without recompiling.
 
 ## Project shaders

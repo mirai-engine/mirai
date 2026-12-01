@@ -42,6 +42,34 @@ build_fingerprint_ignores_tests_and_tracks_runtime_source_changes :: proc(t:^tes
 }
 
 @(test)
+build_fingerprint_reuses_parser_inputs_without_changing_them :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"fingerprint-inputs")
+    if folder=="" {return}
+    source:=project.path(folder,"source.odin",allocator=context.temp_allocator)
+    before:="package source\r\nforeign import lib \"libplugin-test-12345678.dylib\"\r\n"
+    after:="package source\r\nforeign import lib \"libplugin-test-87654321.dylib\"\r\n"
+    if !testing.expect(t,os.write_entire_file(source,before)==nil) {return}
+
+    parsed:=parsed_make(context.temp_allocator)
+    errors:=make([dynamic]string,context.temp_allocator)
+    _,files,ok:=sources_read(folder,&errors,parsed=&parsed)
+    if !testing.expect(t,ok && len(files)==1) {return}
+    hash,latest:=fingerprint(folder,"odin",nil,{source},inputs=&parsed.inputs)
+    masked,_:=fingerprint(folder,"odin",nil,{source},masked=folder,inputs=&parsed.inputs)
+    testing.expect(t,masked!=hash)
+    testing.expect_value(t,files[0].src,before)
+    if !testing.expect(t,os.write_entire_file(source,after)==nil &&
+        os.change_times(source,latest,latest)==nil) {return}
+
+    repeated,_:=fingerprint(folder,"odin",nil,{source},inputs=&parsed.inputs)
+    fresh,_:=fingerprint(folder,"odin",nil,{source})
+    fresh_masked,_:=fingerprint(folder,"odin",nil,{source},masked=folder)
+    testing.expect_value(t,repeated,hash)
+    testing.expect(t,fresh!=hash)
+    testing.expect_value(t,fresh_masked,masked)
+}
+
+@(test)
 build_fingerprint_follows_content_not_dates_checkouts_copies_or_thread_counts :: proc(t:^testing.T) {
     roots:[2]string
     for &root in roots {
