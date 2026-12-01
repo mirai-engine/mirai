@@ -7,11 +7,14 @@
 // sky. Under an atmosphere, the image takes the air between the eye and each
 // pixel (aerial.slang). A group a tile of one of the lists of
 // shade_tiles.comp; plain: of the tiles that need no layer but what a thin
-// surface lets through, which keeps this small where most pixels are; sky: of
+// surface lets through, which keeps this small where most pixels are; scatters:
+// of those with a subsurface, whose light spreads (subsurface.comp); sky: of
 // those with a pixel nothing is drawn in, and the others left as they are;
-// inspect: of every tile, what the mode of inspection of the view shows, but
-// those of a part of its light, which the others show in its place.
+// inspect: of every tile, what the mode of inspection of the view shows; parts:
+// of every tile, the part of its light a mode shows.
 //! variant plain MIRAI_SHADE_PLAIN=1
+//! variant scatters MIRAI_SHADE_SCATTERS=1
+//! variant parts MIRAI_SHADE_PARTS=1
 //! variant sky MIRAI_SHADE_SKY=1
 //! variant inspect MIRAI_SHADE_SKY=1 MIRAI_SHADE_INSPECT=1
 #define GBUFFER_ALBEDO SLOT_PASS0
@@ -26,8 +29,8 @@
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
 
-// columns: groups across a dispatch of the lists; room: tiles each list holds; scatters: the light of subsurfaces spreads (subsurface.comp).
-struct Params_Block { uint columns; uint room; uint scatters; uint pad; };
+// columns: groups across a dispatch of the lists; room: tiles each list holds; list: the one of the dispatch.
+struct Params_Block { uint columns; uint room; uint list; uint pad; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> g_depth : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 [[vk::binding(SLOT_PASS5, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> image : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
@@ -76,8 +79,8 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     uint2 id = group.xy * 8u + local.xy;
 #else
     uint at = group.y * params.columns + group.x;
-    if (at >= tiles[11]) return;
-    uint tile = tiles[16u + 2u * params.room + at];
+    if (at >= tiles[4u * params.list + 3u]) return;
+    uint tile = tiles[16u + params.list * params.room + at];
     uint2 id = uint2(tile & 0xffffu, tile >> 16u) * 8u + local.xy;
 #endif
     if (any(id >= uint2(frame.resolution))) return;
@@ -115,7 +118,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
 [[vk::binding(SLOT_AMBIENT, 0)]] Texture2D<float4> ambient : register(MIRAI_REGISTER(t, SLOT_AMBIENT), space0);             // ambient.comp, at half the resolution
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float> ambient_depth : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);           // the depth of each of its pixels
 
-#ifndef MIRAI_SHADE_PLAIN
+#ifdef MIRAI_SHADE_SCATTERS
 // Of a pixel of a subsurface, the light a white Lambert reflector there takes, and in alpha how far along the view it is.
 [[vk::binding(SLOT_PASS9, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> scattered : register(MIRAI_REGISTER(u, SLOT_PASS9), space0);
 #endif
@@ -152,9 +155,9 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     float4 around = ambient_at(id, depth);
     float open = g.occlusion * around.a;
     float3 direct = float3(0.0), sunlight = float3(0.0);
-#ifndef MIRAI_SHADE_PLAIN
+#ifdef MIRAI_SHADE_SCATTERS
     // Of a subsurface, the share of its diffuse light that spreads is what it takes here, reflected after the spread.
-    bool scatters = params.scatters != 0u && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
+    bool scatters = (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u;
     Shading white = shading_lambert(s);
     float3 taken = float3(0.0);
     if (scatters) s.diffuse *= 1.0 - g.layers.subsurface;
@@ -175,7 +178,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         if (reaches > 0.0) sent *= sun_tinted(world);
         sunlight = sent * facing;
         direct = shading_response(s, light.sun.xyz) * sunlight;
-#ifndef MIRAI_SHADE_PLAIN
+#ifdef MIRAI_SHADE_SCATTERS
         taken = sunlight;
 #endif
         // Of a thin surface, how much the side the view sees is the one the sun is on: what reaches the other comes through
@@ -183,16 +186,14 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
         float through_it = thin ? 1.0 - smoothstep(-0.08, 0.08, above * dot(g.face, to_camera)) : 0.0;
         if (thin) direct = lerp(direct + s.diffuse * sent * behind, s.transmit * sent * (facing + behind), through_it);
     }
-    if (frame.debug_view != DEBUG_NONE) {
-        float3 toward = reflect(-to_camera, g.normal);
-        switch (frame.debug_view) {
-        case DEBUG_SUN: return sunlight;
-        case DEBUG_LOCAL_LIGHTS: return local_lights_send(shading_diffuse(world, g.normal, float3(1.0)), g.face, id, width);
-        case DEBUG_AMBIENT: return sky_gives(g.normal) * open + around.rgb * g.occlusion;
-        case DEBUG_AROUND: return lerp(sky_reflected(toward, 0.0), around_met(world, toward, 0.0).rgb, around_met(world, toward, 0.0).a);
-        default: return float3(0.0);
-        }
-    }
+#ifdef MIRAI_SHADE_PARTS
+    if (frame.debug_view == DEBUG_SUN) return sunlight;
+    if (frame.debug_view == DEBUG_LOCAL_LIGHTS) return local_lights_send(shading_diffuse(world, g.normal, float3(1.0)), g.face, id, width);
+    if (frame.debug_view == DEBUG_AMBIENT) return sky_gives(g.normal) * open + around.rgb * g.occlusion;
+    float3 mirrored = reflect(-to_camera, g.normal);
+    float4 surroundings = around_met(world, mirrored, 0.0);
+    return lerp(sky_reflected(mirrored, 0.0), surroundings.rgb, surroundings.a);
+#else
     float3 bounced = occlusion_bounced(g.base_color, open);
     // A thin surface lets through, from its other side, what it does not reflect (leaves, grass).
     float3 through = thin ? s.transmit * sky_gives(-g.normal) * bounced : float3(0.0);
@@ -213,7 +214,7 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
 #ifdef MIRAI_HOOK_LIGHTS
     direct += extension_lights_send(s);
 #endif
-#ifndef MIRAI_SHADE_PLAIN
+#ifdef MIRAI_SHADE_SCATTERS
     if (scatters) {
         taken += sky_gives(g.normal) * bounced + around.rgb * g.occlusion + local_lights_send(white, g.face, id, width);
 #ifdef MIRAI_HOOK_LIGHTS
@@ -223,20 +224,20 @@ float3 lit(Gbuffer_Pixel g, Pixel pixel, uint2 id, float depth) {
     }
 #endif
     return direct + through + sky;
+#endif
 }
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
-    uint at = group.y * params.columns + group.x;
-#ifdef MIRAI_SHADE_PLAIN
-    if (at >= tiles[3]) return;
-    uint tile = tiles[16u + at];
+#ifdef MIRAI_SHADE_PARTS
+    uint2 id = group.xy * 8u + local.xy;
 #else
-    if (at >= tiles[7]) return;
-    uint tile = tiles[16u + params.room + at];
-#endif
+    uint at = group.y * params.columns + group.x;
+    if (at >= tiles[4u * params.list + 3u]) return;
+    uint tile = tiles[16u + params.list * params.room + at];
     uint2 id = uint2(tile & 0xffffu, tile >> 16u) * 8u + local.xy;
+#endif
     if (any(id >= uint2(frame.resolution))) return;
     int2 p = int2(id);
     float depth = g_depth.Load(int3(p, 0)).r;
@@ -246,13 +247,13 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
     Gbuffer_Pixel g = gbuffer_read(p);
     float4 emitted = image[id];
     // What is unlit shows what it emits alone.
-    float3 color = emitted.rgb + ((g.bits & MATERIAL_LAYER_UNLIT) != 0u ? float3(0.0) : finite_or_zero(lit(g, pixel, id, depth)));
-    if (frame.debug_view != DEBUG_NONE) {
-        image[id] = float4(lit(g, pixel, id, depth), 0.0);
-        return;
-    }
+    float3 color = (g.bits & MATERIAL_LAYER_UNLIT) != 0u ? float3(0.0) : finite_or_zero(lit(g, pixel, id, depth));
+#ifdef MIRAI_SHADE_PARTS
+    image[id] = float4(color, 0.0);
+#else
     Air_Between air = air_between(uv, pixel.distance);
     // Its alpha: what of the image is emission, as a meter counts it (exposure_histogram.comp).
-    image[id] = float4(color * air.kept + air.sent, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u ? -1.0 : luminance(emitted.rgb) * air.kept);
+    image[id] = float4((color + emitted.rgb) * air.kept + air.sent, (g.bits & GBUFFER_EMISSION_RELATIVE) != 0u ? -1.0 : luminance(emitted.rgb) * air.kept);
+#endif
 }
 #endif

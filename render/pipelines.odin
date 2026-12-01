@@ -32,7 +32,7 @@ Pipeline_Id :: enum {
 	Entry_Draws, // the draws of decals, layers and outlines (entries.odin)
 	Decal, Decal_Emissive, Decal_Filtered, Decal_Multiply, Decal_Multiply_Emissive, Decal_Multiply_Filtered, // without the emission target, with it, and with the filter target too
 	Light_Tiles, // the local lights of each tile of a view (local_lights.odin)
-	Sky_Light, Ambient, Ambient_Blur, Shade_Tiles, Shade, Shade_Plain, Shade_Sky, Shade_Inspect, Subsurface, Scene_Before, // the light of a view (light.odin)
+	Sky_Light, Ambient, Ambient_Blur, Shade_Tiles, Shade, Shade_Plain, Shade_Scatters, Shade_Parts, Shade_Sky, Shade_Inspect, Subsurface, Scene_Before, // the light of a view (light.odin)
 	Around, Around_Take, Around_Half, Around_Mean, // what surrounds the eye (around.odin)
 	Skin,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
@@ -150,6 +150,8 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Shade_Tiles, .Shade_Tiles_Comp)
 	compute(list, r, .Shade, .Shade_Comp)
 	compute(list, r, .Shade_Plain, .Shade_Plain_Comp)
+	compute(list, r, .Shade_Scatters, .Shade_Scatters_Comp)
+	compute(list, r, .Shade_Parts, .Shade_Parts_Comp)
 	compute(list, r, .Shade_Sky, .Shade_Sky_Comp)
 	compute(list, r, .Shade_Inspect, .Shade_Inspect_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)

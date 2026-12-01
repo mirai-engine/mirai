@@ -210,26 +210,28 @@ pass_shade :: proc(p: ^Pass) -> bool {
 	if !ok {set_error(r, "shade tiles: %s", rhi.device_error(r.device)); return false}
 	head := [16]u32{2 = 1, 6 = 1, 10 = 1, 14 = 1}
 	if !upload_transient(r, cmd, head[:], l.tiles) {return false}
-	scatters := subsurface_begin(p)
+	scatters, parts := subsurface_begin(p), view_inspected(p.inspection)
 	rhi.cmd_timestamp(cmd, "shade")
-	Params :: struct {columns, room, scatters, pad: u32}
-	params := Params{columns = SHADE_COLUMNS, room = room, scatters = 1 if scatters else 0}
+	Params :: struct {columns, room, list, pad: u32}
+	params := Params{columns = SHADE_COLUMNS, room = room}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Shade_Tiles])
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.linear_depth)
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, l.tiles)
 	rhi.cmd_dispatch(cmd, tiles.x, tiles.y)
-	for pipeline, list in ([3]Pipeline_Id{.Shade_Plain, .Shade, .Shade_Sky}) {
+	for pipeline, list in ([4]Pipeline_Id{.Shade_Parts if parts else .Shade_Plain, .Shade, .Shade_Sky, .Shade_Scatters if scatters else .Shade}) {
+		if parts && list & 1 != 0 {continue} // of the parts, every tile
+		params.list = u32(list)
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[pipeline])
 		set_params(cmd, &params)
 		light_bind(p)
 		gbuffer(p)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.ambient_depth)
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, l.tiles)
-		rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.subsurface[0] if scatters else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.scene_before if t.scene_before_valid else r.dummy_texture)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.scene_before_depth if t.scene_before_valid else r.dummy_texture)
-		rhi.cmd_dispatch_indirect(cmd, l.tiles, u64(list * 4 * size_of(u32)))
+		if scatters {rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.subsurface[0])}
+		if pipeline == .Shade_Parts {rhi.cmd_dispatch(cmd, tiles.x, tiles.y)} else {rhi.cmd_dispatch_indirect(cmd, l.tiles, u64(list * 4 * size_of(u32)))}
 	}
 	if scatters {pass_subsurface(p, SHADE_COLUMNS, room)}
 	if p.inspection.record != nil {stage_inspect(p)}
