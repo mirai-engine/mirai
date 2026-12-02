@@ -554,6 +554,8 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
         near,far:=piece_near(&order.source.chunks[a],order.stream),piece_near(&order.source.chunks[b],order.stream)
         return near<far || near==far && a<b
     })
+    // A build that can wait found no slot: those after it wait without reading their pages.
+    full:=false
     for index in source.pending {
         i:=int(index)
         chunk:=&source.chunks[i]
@@ -568,15 +570,26 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
         case chunk.shown && chunk.revision==data_version(entry,i) && chunk.built==chunk.wanted && !chunk.bare:
         case:
             urgent:=!chunk.shown && chunk.urgent
+            // While the world plays the next call waits for a build whose collider changes. A
+            // chunk of a Heightfield collides with every sample whatever border it shows, and a
+            // piece built again only for its levels keeps its collider. A node of a Volume, which
+            // welds the surface of many chunks, is not waited for.
+            same_collider:=chunk.shown && chunk.built.collision && chunk.revision==data_version(entry,i) && chunk.built.join==chunk.wanted.join && (s.kind==.Heightfield && i<chunks || chunk.bare && chunk.built==chunk.wanted)
+            waits:=!resident.picking && !same_collider && chunk.wanted.collision && !(s.kind==.Volume && i>=chunks)
+            background:=!work_frame(urgent,waits)
             border:^Piece_Border
+            low,high:[3]int
             if s.kind==.Volume {
                 // Where its directory holds no surface a piece is empty: nothing is read or built.
-                low,high:=node_pages_region(s,q,i)
+                low,high=node_pages_region(s,q,i)
                 if i<chunks {low,high,_=chunk_pages_region(s,i)}
                 if !volume_region_surface(s,low,high) && chunk.wanted.join==0 {
                     piece_take_empty(resident,entry,source,i)
                     break build
                 }
+            }
+            if background && full {keep=true;break build}
+            if s.kind==.Volume {
                 if !pages_ready(data,resident,entry,low,high,urgent,phase,problems,terrains) {keep=true;break build}
             } else if i<chunks {
                 if low,high,ok:=chunk_pages_region(s,i);ok && !pages_ready(data,resident,entry,low,high,urgent,phase,problems,terrains) {keep=true;break build}
@@ -587,16 +600,11 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 piece_border(&levels,a,b,border)
                 if !node_border_ready(data,resident,entry,i,border,urgent,phase,problems,terrains) {keep=true;break build}
             }
-            // While the world plays the next call waits for a build whose collider changes. A
-            // chunk of a Heightfield collides with every sample whatever border it shows, and a
-            // piece built again only for its levels keeps its collider. A node of a Volume, which
-            // welds the surface of many chunks, is not waited for.
-            same_collider:=chunk.shown && chunk.built.collision && chunk.revision==data_version(entry,i) && chunk.built.join==chunk.wanted.join && (s.kind==.Heightfield && i<chunks || chunk.bare && chunk.built==chunk.wanted)
-            waits:=!resident.picking && !same_collider && chunk.wanted.collision && !(s.kind==.Volume && i>=chunks)
-            slot:=work_slot(data,urgent,!work_frame(urgent,waits))
+            slot:=work_slot(data,urgent,background)
             if slot==nil {
                 keep=true
                 if urgent {urgent_left^=true}
+                full||=background
                 break build
             }
             edges:[4]Edge_Read
