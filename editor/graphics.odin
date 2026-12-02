@@ -83,8 +83,14 @@ graphics_commit :: proc(s:^Session,next:erender.Graphics_Settings) -> bool {
             }
             settings_save(s,.Engine)
             g=graphics_settings(s)
-            if g!=nil {g^=next}
-            return g!=nil
+            if g==nil {return false}
+            // A field the project fixes came back from its file: the choice
+            // wins and the project forgets it, now equal to the engine layer.
+            if g^!=next {
+                g^=next
+                settings_save(s)
+            }
+            return true
         }
     }
     g^=next
@@ -340,10 +346,15 @@ graphics_row_commit :: proc(s:^Session,row:^Graphics_Row,choice:int) -> bool {
     graphics_row_write(row,graphics_setting_of(s,info),choice)
     if s.engine_root=="" {settings_save(s);return true}
     if s.settings_engine==nil {settings_engine_load(s)}
-    if engine:=setting_engine_value(s,info.name);engine!=nil {
-        graphics_row_write(row,engine,choice)
-        settings_save(s,.Engine)
-    } else {settings_save(s)}
+    engine:=setting_engine_value(s,info.name)
+    if engine==nil {settings_save(s);return true}
+    graphics_row_write(row,engine,choice)
+    settings_save(s,.Engine)
+    // A project that fixes the field put its value back: as in graphics_commit.
+    if setting:=graphics_setting_of(s,info);graphics_row_choice(row,setting)!=choice {
+        graphics_row_write(row,setting,choice)
+        settings_save(s)
+    }
     return true
 }
 

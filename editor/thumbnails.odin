@@ -128,8 +128,8 @@ Thumbnail_Cell :: struct {
     seen:u64,      // the last frame it was asked for
     ready:bool,    // false: its subject had nothing to draw
     stored:u64,    // the key in the store of the image it holds; 0: none
-    wanted:u64,    // the key there of the subject whose signature is checked
-    checked:u64,
+    wanted:u64,    // the key there of the subject whose stored signature is checked
+    checked:u64,   // the signature of the subject without what is loaded
     absent:u64,    // a key the store did not have
 }
 
@@ -235,9 +235,10 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     if level==.Large {key=thumbnail_key(mem.ptr_to_bytes(&key))}
     frame:=s.frame
     if p.loaded!=frame {p.loaded,p.loads=frame,0}
-    // What its stored key is made of; what is loaded is looked at again without it.
-    subject.revision=a.registry.revision
-    named:=thumbnail_key(mem.ptr_to_bytes(subject))
+    // The stored preview is found by the files and the programs alone: what
+    // loads meanwhile, every frame while a scene arrives, does not look again.
+    subject.revision=base.hash_combine(a.registry.revision,thumbnail_programs(s))
+    stored_signature:=thumbnail_key(mem.ptr_to_bytes(subject))
     subject.revision=base.hash_combine(a.revision,a.registry.revision)
     signature:=thumbnail_key(mem.ptr_to_bytes(subject))
     slot,free,oldest:=-1,-1,-1
@@ -265,8 +266,8 @@ preview_request :: proc(s:^Session,key:u64,subject:^Thumbnail_Subject,points:f32
     cell.seen=frame
     if cell.signature==signature || s.edits.open {return thumbnail_quad(cell,slot)}
     kept:=stored!={} && s.store.root!=""
-    if kept && cell.checked!=named {
-        cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),named
+    if kept && cell.checked!=stored_signature {
+        cell.wanted,cell.checked=thumbnail_key_of(s,stored,subject^,level),stored_signature
     }
     wanted:=cell.wanted if kept else 0
     sides:=THUMBNAIL_SIDES

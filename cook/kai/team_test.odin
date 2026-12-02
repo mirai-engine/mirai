@@ -96,6 +96,19 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     v:Org_View
     testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
     testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
+    testing.expect_value(t,v.repos[0].main_state,Repo_Main_State.Here)
+    // A view that knows nothing of main asks for a walk and shows it coming;
+    // once a walk found it whole, it is here without another.
+    known:Closures
+    defer closures_destroy(&known)
+    testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
+    if !testing.expect(t,v.repos[0].main_state==.Coming && len(known.asked)==1) {return}
+    org_store,store_error:=vcs.team_store(&mac.team,org)
+    testing.expect_value(t,store_error,vcs.Error.None)
+    testing.expect(t,whole_walk(org_store,known.asked[0].target))
+    known.whole[known.asked[0].target]={}
+    testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
+    testing.expect(t,v.repos[0].main_state==.Here && len(known.asked)==1,"nothing more is asked")
     secrets:=secret_paths(&p,published)
     testing.expect(t,len(secrets)==1 && secrets[0]==".env","a file named like a secret is told before a public publish")
 

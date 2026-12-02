@@ -122,6 +122,12 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
     kai_write(t,s,file,kai_scene(t,types,5,3))
     v:=&s.kai.state.view
     testing.expectf(t,len(v.files)==1 && v.files[0].path=="level.scene" && v.files[0].mark=='M',"%v",v.files)
+    // What the working change changed is read once: another read of the tab, as the agent moving asks, keeps it.
+    st:=s.kai.state
+    testing.expect(t,st.changed_of==vcs.repo_working(&w.repo))
+    read_before:=raw_data(st.changed)
+    kai_read(s)
+    testing.expect(t,raw_data(st.changed)==read_before && len(v.files)==1,"the same change is not read again")
     testing.expect_value(t,kai_describe(s,vcs.repo_working(&w.repo),"move the lamp"),"")
     ours:=vcs.repo_working(&w.repo)
 

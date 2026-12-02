@@ -6,9 +6,10 @@ package host
 // load whose next asset does not fit its part, though it took nothing in the
 // frame, gets the next frame to itself: a large asset goes alone, and no load
 // waits forever behind the others. A load with nothing on the screen to keep
-// smooth has the frames to itself (assets_load_whole): in the small part of
-// the others, a scene of thousands of assets would take one per frame and
-// wait for the frame rate, not for its work.
+// smooth has the frames to itself (assets_load_whole), and so has what
+// arrives while a scene is not resident (assets_load_follow): in the small
+// part of the others, a scene of thousands of assets would take one per frame
+// and wait for the frame rate, not for its work.
 
 LOAD_FRAME_SECONDS :: 0.002
 LOAD_FRAME_BYTES :: 16<<20
@@ -49,6 +50,14 @@ assets_load_close :: proc(a:^Assets,load:u64) {
 
 // The load has the frames to itself until it closes.
 assets_load_whole :: proc(a:^Assets,load:u64) {a.loads.whole=load}
+
+// The load has the frames while what it gives is what a screen waits for
+// (wanted), unless another has them; it gives them back once it is not.
+assets_load_follow :: proc(a:^Assets,load:u64,wanted:bool) {
+    b:=&a.loads
+    if wanted && b.whole==0 {b.whole=load}
+    if !wanted && b.whole==load {b.whole=0}
+}
 
 // The part of the frame a load may take now: what the loads that took theirs
 // in the frame left, shared with those that did not yet.

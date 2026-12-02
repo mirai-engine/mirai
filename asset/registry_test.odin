@@ -119,6 +119,20 @@ registry_scans_headers_and_answers_by_id_path_and_dependency :: proc(t:^testing.
     testing.expect(t,cached_found && cached.path=="materials/lost.mat" && len(registry_dependencies(&again,cached))==2 && registry_dependencies(&again,cached)[1]==brick)
     testing.expect(t,again.files[6].state==.Broken && again.files[8].state==.Broken)
 
+    // A run that mounts a folder of the program's own later does not find its
+    // files removed before it does.
+    os.make_directory_all(fmt.tprintf("%s/.far",root))
+    write_texture(t,&types,fmt.tprintf("%s/.far/far.tex",root),{12,12})
+    with:Registry;registry_init(&with,root,cache)
+    testing.expect(t,registry_mount(&with,fmt.tprintf("%s/.far",root),".far"))
+    testing.expect_value(t,registry_scan(&with),Error.None)
+    _,far_found:=registry_find(&with,{12,12})
+    testing.expect(t,far_found)
+    registry_destroy(&with)
+    without:Registry;registry_init(&without,root,cache);defer registry_destroy(&without)
+    testing.expect_value(t,registry_scan(&without),Error.None)
+    testing.expectf(t,len(without.removed)==0,"removed: %v",without.removed[:])
+
     // A cache that cannot be trusted is not used.
     bytes,_:=serial.file_read(cache)
     defer delete(bytes)

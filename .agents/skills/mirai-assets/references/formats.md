@@ -185,7 +185,8 @@ on `REGISTRY_CACHE_VERSION` or container `VERSION` mismatch; player/cook/`mirai 
   ([watching](../../mirai-core/references/host.md#failures-unloading-and-watching)).
   `Registry.revision` increments before every scan/refresh/load swap (even on failure); cached
   borrowed strings must check it. `Registry.removed` tracks vanished ids for
-  [previews](../../mirai-editor/references/panels.md#previews). `registry_prefab` reads
+  [previews](../../mirai-editor/references/panels.md#previews); a cached file under a dot mount
+  that is not mounted yet is not removed. `registry_prefab` reads
   `Registry_File.flags`. `registry_dependents` uses a live inverse index (`used_by`).
 - **Listed outputs** (`asset/packages_root.odin`): unedited import blobs live in the store via
   `root_packages` / `packages_resolve` (`Registry_File.listed`; `Not_Built` if missing, `Broken`

@@ -1,8 +1,13 @@
 package editor
 
+import "core:os"
+import "core:strings"
 import "core:testing"
 import "mirai:core"
 import erender "mirai:engine/render"
+import "mirai:host"
+import "mirai:project"
+import "mirai:std/base"
 
 // The rows of the Graphics popup come from the tags of the fields of the
 // settings of the machine, and each one names the choice a value is at.
@@ -64,4 +69,48 @@ the_render_resolution_says_what_is_drawn_and_what_shows_it :: proc(t:^testing.T)
         {{},""},
     }
     for c in cases {testing.expect_value(t,graphics_views_text(c.views),c.text)}
+}
+
+// A choice of the Graphics popup takes effect and stays although the project
+// fixes that field: the engine layer takes it and the project forgets it.
+@(test)
+a_graphics_choice_wins_over_the_project :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"editor-graphics-project")
+    if folder=="" {return}
+    defer free_all(context.temp_allocator)
+    root,engine:=project.path(folder,"project",allocator=context.temp_allocator),project.path(folder,"engine",allocator=context.temp_allocator)
+    testing.expect(t,base.make_directory_all(root)==nil && base.make_directory_all(engine)==nil)
+    world:Shell_Test_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    app:host.App
+    s:=Session{info=test_world_info(&world),edit_world=&world,app=&app,project_root=root,engine_root=engine,has_project=true}
+    defer settings_engine_free(&s)
+    project_file:=project.settings_file(.Project,root,engine,context.temp_allocator)
+    testing.expect(t,os.write_entire_file(project_file,`{"Graphics_Settings": {"resolution": 0}}`)==nil)
+    settings_load(&s)
+    testing.expect_value(t,world.graphics.resolution,0)
+    row:Graphics_Row
+    for each in graphics_rows_of(&s) {
+        if each.label=="Resolution" {row=each}
+    }
+    choice:=-1
+    for label,i in row.choices {
+        if label=="1080" {choice=i}
+    }
+    if !testing.expect(t,choice>=0) {return}
+    testing.expect(t,graphics_row_commit(&s,&row,choice))
+    testing.expect_value(t,world.graphics.resolution,1080)
+    settings_load(&s)
+    testing.expect_value(t,world.graphics.resolution,1080)
+    text,_:=os.read_entire_file(project_file,context.temp_allocator)
+    testing.expect(t,!strings.contains(string(text),"resolution"),string(text))
+
+    next:=world.graphics
+    next.resolution=720
+    testing.expect(t,os.write_entire_file(project_file,`{"Graphics_Settings": {"resolution": 0}}`)==nil)
+    settings_load(&s)
+    testing.expect(t,graphics_commit(&s,next))
+    settings_load(&s)
+    testing.expect_value(t,world.graphics.resolution,720)
 }

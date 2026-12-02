@@ -565,9 +565,21 @@ registry_scan :: proc(r:^Registry) -> Error {
     }
     if r.resolve_duplicates {registry_duplicates_resolve(r)}
     for file in previous {
-        if file.state==.Asset {registry_note_removed(r,file.id)}
+        if file.state==.Asset && registry_path_mounted(r,file.path) {registry_note_removed(r,file.id)}
     }
     return indexed
+}
+
+// Whether the folder of a path is in the registry now: the root, or a mount
+// of the program's own (its prefix starts with a dot) that is mounted. The
+// files of one that is not are not removed: they are not looked at.
+@(private)
+registry_path_mounted :: proc(r:^Registry,path:string) -> bool {
+    if len(path)==0 || path[0]!='.' {return true}
+    for mount in r.mounts {
+        if len(path)>len(mount.prefix) && path[len(mount.prefix)]=='/' && strings.has_prefix(path,mount.prefix) {return true}
+    }
+    return false
 }
 
 // Appends the files and folders of a folder under its prefix; a file that

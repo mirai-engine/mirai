@@ -14,6 +14,8 @@ import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:project"
 import "mirai:std/base"
+import "mirai:std/jobs"
+import "mirai:store"
 
 // The team from the editor: the Kai state of the machine of its store (its
 // profile and orgs) and the machine's agent, which runs in this process on
@@ -215,6 +217,19 @@ Kai_Team :: struct {
     screen:Kai_Team_Screen,  // of the launcher's Team view
     scroll:[2]f32,
     width:f32,
+    closures:ka.Closures,    // which mains the view knows whole
+    walk:Kai_Walk,
+}
+
+// A job that walks what a main reaches (ka.whole_walk): seconds in a large
+// repository, which no frame waits for.
+Kai_Walk :: struct {
+    ask:ka.Closure_Ask,
+    store:^store.Store,
+    whole:bool,
+    done:bool, // written by the job
+    busy:bool,
+    counter:jobs.Counter,
 }
 
 // Opens the team of the editor's store, and starts its agent when the
@@ -258,6 +273,8 @@ kai_team_close :: proc(s:^Session) {
     // A task sees the agent stop: its dial is cancelled and its peer ends.
     if t.status==.Running {vcs.agent_stop(&t.agent)}
     for &x in t.tasks {kai_task_end(&x)}
+    if jobs.pending(&t.walk.counter) {jobs.wait(&s.app.jobs,jobs.OWNER,&t.walk.counter)}
+    ka.closures_destroy(&t.closures)
     if t.status!=.Closed {vcs.team_close(&t.team)}
     vmem.arena_destroy(&t.arena)
     free(t)
@@ -333,6 +350,7 @@ kai_team_poll :: proc(s:^Session) {
             notify(s,x.state==.Done?string(x.said[:x.said_length]):fmt.tprintf("Kai: %s",why))
         }
     }
+    kai_walk_poll(s)
     if t.status!=.Running {return}
     if c:=&t.clone;c.state==.Pulling {
         if pull,ok:=vcs.agent_pull_of(&t.agent,c.org,c.repo);ok && pull.whole {
@@ -460,6 +478,44 @@ kai_team_wrote :: proc(s:^Session) {
 }
 
 // What the team views show, read again into the arena.
+// The walk that ended goes into what the view knows, which is read again; the
+// next main the view asked for is walked.
+@(private)
+kai_walk_poll :: proc(s:^Session) {
+    t:=s.kai.team
+    w:=&t.walk
+    if w.busy {
+        if !sync.atomic_load(&w.done) {return}
+        w.busy=false
+        if w.whole {t.closures.whole[w.ask.target]={}}
+        for a,i in t.closures.asked {
+            if a==w.ask {ordered_remove(&t.closures.asked,i);break}
+        }
+        kai_team_read(s)
+    }
+    if len(t.closures.asked)==0 || s.app==nil {return}
+    ask:=t.closures.asked[0]
+    org_store,e:=vcs.team_store(&t.team,ask.org)
+    if e!=.None {
+        ordered_remove(&t.closures.asked,0)
+        return
+    }
+    w^={ask=ask,store=org_store,busy=true}
+    if jobs.worker_count(&s.app.jobs)>1 {jobs.run(&s.app.jobs,jobs.OWNER,.Background,kai_walk_run,w,&w.counter)} else {kai_walk_run(w,jobs.OWNER)}
+}
+
+@(private="file")
+kai_walk_run :: proc(w:^Kai_Walk,worker:int) {
+    arena:vmem.Arena
+    if vmem.arena_init_growing(&arena)==nil {
+        context.allocator=vmem.arena_allocator(&arena)
+        context.temp_allocator=context.allocator
+        w.whole=ka.whole_walk(w.store,w.ask.target)
+        vmem.arena_destroy(&arena)
+    }
+    sync.atomic_store(&w.done,true)
+}
+
 kai_team_read :: proc(s:^Session) {
     t:=s.kai.team
     if t==nil {return}
@@ -473,7 +529,7 @@ kai_team_read :: proc(s:^Session) {
     repositories:=make([dynamic]Kai_Repository,a)
     for id in ids {
         o:ka.Org_View
-        if ka.org_view(&t.team,id,&o,a)!=.None {continue}
+        if ka.org_view(&t.team,id,&o,a,&t.closures)!=.None {continue}
         for _,r in o.repos {append(&repositories,Kai_Repository{len(orgs),r})}
         append(&orgs,o)
     }

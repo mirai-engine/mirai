@@ -111,6 +111,9 @@ Kai_State :: struct {
     seen_state,seen_epoch:u64, // of the history of the scene, whose steps after are authors
     arena:vmem.Arena,
     view:Kai_View,
+    changed:[]Kai_File,      // what the working change changed from its parents, read once per change
+    changed_of:vcs.Revision, // the working change of changed
+    changed_arena:vmem.Arena,
     unfolded:string,       // the conflict whose fields show; in the heap
     picks:[dynamic]bool,   // by field of view.fields: theirs
     unchecked_all:bool,      // CHANGES: every file unchecked but the toggled ones; false: checked
@@ -249,6 +252,7 @@ kai_close :: proc(s:^Session) {
     kai_detail_close(st)
     ka.project_close(&st.project)
     vmem.arena_destroy(&st.arena)
+    vmem.arena_destroy(&st.changed_arena)
     delete(st.unfolded)
     delete(st.picks)
     kai_checks_reset(st,false)
@@ -576,6 +580,21 @@ kai_unfold :: proc(s:^Session,path:string) {
 }
 
 // What the tab shows, read again into the arena.
+// What the working change changed from its parents, kept until it is another.
+@(private)
+kai_changed_read :: proc(st:^Kai_State,w:^vcs.Workspace,working:vcs.Revision) {
+    vmem.arena_destroy(&st.changed_arena)
+    st.changed,st.changed_of=nil,{}
+    if vmem.arena_init_growing(&st.changed_arena)!=nil {return}
+    a:=vmem.arena_allocator(&st.changed_arena)
+    diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
+    if ka.diff(w,working,&diffs,a)!=.None {return}
+    changed,e:=make([]Kai_File,len(diffs),a)
+    if e!=nil {return}
+    for d,i in diffs {changed[i]={d.path,vcs.diff_mark(d),true}}
+    st.changed,st.changed_of=changed,working
+}
+
 kai_read :: proc(s:^Session) {
     w:=kai_workspace(s)
     if w==nil {return}
@@ -593,10 +612,9 @@ kai_read :: proc(s:^Session) {
         v.description=c.description
         if len(c.parents)==1 {v.parent_revision=c.parents[0]}
     }
-    diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
-    ka.diff(w,working,&diffs,a)
+    if working!=st.changed_of {kai_changed_read(st,w,working)}
     // A conflict of a merge is in its parents' tree too: listed whether it changed or not.
-    files:=make([dynamic]Kai_File,0,len(diffs)+len(w.state.conflicts),a)
+    files:=make([dynamic]Kai_File,0,len(st.changed)+len(w.state.conflicts),a)
     unfolded:=false // the conflict unfolded is one still
     for m in w.state.conflicts {
         append(&files,Kai_File{strings.clone(m.path,a),'C',false})
@@ -608,13 +626,13 @@ kai_read :: proc(s:^Session) {
         st.unfolded=""
         clear(&st.picks)
     }
-    for d in diffs {
+    conflicts:=len(files)
+    for d in st.changed {
         listed:=false
-        for &f in files {
+        for &f in files[:conflicts] {
             if f.path==d.path {f.changed,listed=true,true;break}
         }
-        if listed {continue}
-        append(&files,Kai_File{d.path,vcs.diff_mark(d),true})
+        if !listed {append(&files,d)}
     }
     v.files=files[:]
     // A check of a file no longer listed goes.

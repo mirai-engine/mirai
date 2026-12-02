@@ -64,6 +64,27 @@ a_load_with_the_whole_frame_takes_more_than_a_shared_part :: proc(t:^testing.T) 
     testing.expect_value(t,a.loads.whole,0)
 }
 
+// What arrives while a scene is not resident has the frames, as a load with
+// nothing on the screen does, unless another load has them; it gives them
+// back once the scene is.
+@(test)
+what_arrives_for_a_scene_not_resident_has_the_frames :: proc(t:^testing.T) {
+    a:Assets
+    stream,other:=assets_load_open(&a),assets_load_open(&a)
+    shared:=assets_load_share(&a,1,stream)
+    assets_load_follow(&a,stream,true)
+    whole:=assets_load_share(&a,2,stream)
+    testing.expect(t,whole.seconds>shared.seconds*10,"a scene that waits takes far more than its part")
+    assets_load_follow(&a,stream,false)
+    testing.expect_value(t,assets_load_share(&a,3,stream).seconds,shared.seconds)
+    // Another load that has them keeps them.
+    assets_load_whole(&a,other)
+    assets_load_follow(&a,stream,true)
+    testing.expect_value(t,a.loads.whole,other)
+    assets_load_close(&a,other)
+    assets_load_close(&a,stream)
+}
+
 // A mesh read and checked on another thread and given to the assets on this
 // one loads as asking for it would; one whose file changed after it was read is
 // left to whoever asks for it.

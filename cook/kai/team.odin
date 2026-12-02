@@ -632,8 +632,32 @@ Org_View :: struct {
     repos:[]Repo_View,
 }
 
-// What an org shows; its strings in allocator.
-org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator) -> vcs.Error {
+// What a view knows of the closures of mains: one a walk found whole stays so
+// (a sweep keeps what a bookmark reaches). A main it does not know is Coming
+// in the view and asked, for a walk off the thread that shows it (whole_walk).
+Closures :: struct {
+    whole:map[vcs.Revision]struct{},
+    asked:[dynamic]Closure_Ask,
+}
+
+Closure_Ask :: struct {org:vcs.Org_Id,target:vcs.Revision}
+
+closures_destroy :: proc(c:^Closures) {
+    delete(c.whole)
+    delete(c.asked)
+    c^={}
+}
+
+// Whether every object target reaches is in the store s: a walk of them all.
+whole_walk :: proc(s:^store.Store,target:vcs.Revision) -> bool {
+    missing:=make([dynamic]store.Hash,context.temp_allocator)
+    vcs.closure_walk(s,{target},nil,&missing)
+    return len(missing)==0
+}
+
+// What an org shows; its strings in allocator. With known, a main is Here
+// only once a walk found it whole; without it, the walk is here.
+org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
     o,_:=vcs.team_org(t,id) or_return
     s:=vcs.team_store(t,id) or_return
     v^={id=id,version=o.version}
@@ -663,9 +687,16 @@ org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_a
                 if ce!=.None {continue}
                 x.main=change_text(c.id,allocator)
                 if totals,te:=vcs.tree_totals(s,c.tree);te==.None {x.size=i64(totals.size)}
-                missing:=make([dynamic]store.Hash,context.temp_allocator)
-                vcs.closure_walk(s,{b.target},nil,&missing)
-                if len(missing)==0 {x.main_state=.Here}
+                switch {
+                case known==nil:
+                    if whole_walk(s,b.target) {x.main_state=.Here}
+                case b.target in known.whole:
+                    x.main_state=.Here
+                case:
+                    asked:=false
+                    for a in known.asked {asked||=a=={id,b.target}}
+                    if !asked {append(&known.asked,Closure_Ask{id,b.target})}
+                }
             }
         }
         for l in links {x.linked||=l.org==id && l.repo==r.id}
