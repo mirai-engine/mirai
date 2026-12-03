@@ -1,8 +1,8 @@
+//! mirai constant HAIR_MAX_POINTS_PER_STRAND uint ../runtime/binding.odin
+//! mirai constant HAIR_COLLIDERS_MAX uint ../runtime/hair_strands.odin
 #ifndef MIRAI_HAIR_COMMON_SLANG
 #define MIRAI_HAIR_COMMON_SLANG
-
-#define HAIR_MAX_POINTS_PER_STRAND 32u
-#define HAIR_COLLIDERS_MAX 16u
+#include <constants/plugins/hair_strands.slang>
 
 // 32 bytes per strand root binding to a live scalp mesh triangle.
 struct Hair_Root {

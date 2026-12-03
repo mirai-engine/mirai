@@ -1,7 +1,7 @@
+//! mirai constant CLOTH_FLUID_MAX uint ../runtime/cloth.odin
 #ifndef MIRAI_CLOTH_COMMON_SLANG
 #define MIRAI_CLOTH_COMMON_SLANG
-
-#define CLOTH_FLUID_MAX 8u
+#include <constants/plugins/cloth.slang>
 
 // 128 bytes per simulated particle: what the solver moves. A reset fills it from its Cloth_Rest.
 struct Cloth_Particle {
