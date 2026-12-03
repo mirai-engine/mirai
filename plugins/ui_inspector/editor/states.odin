@@ -111,12 +111,16 @@ look_begin :: proc(p:^Pane,n:^ui.Tree_Node,states:ui.Style_States) {
     if .Shadow not_in f {v.shadow,v.shadow_color,v.shadow_blur,v.shadow_offset=under.shadow,under.shadow_color,under.shadow_blur,under.shadow_offset}
     if .Move not_in f {v.move=under.move}
     if .Scale not_in f {v.scale=under.scale}
+    if .Rotate not_in f {v.rotate=under.rotate}
+    if .Skew not_in f {v.skew=under.skew}
     if .Cursor not_in f {v.cursor=under.cursor}
+    if .Gradient not_in f {v.gradient,v.gradient_angle,v.fill3,v.fill4,v.stops=under.gradient,under.gradient_angle,under.fill3,under.fill4,under.stops}
     if .Text_Font not_in f {v.text.font=under.text.font}
     if .Text_Size not_in f {v.text.size=under.text.size}
     if .Text_Color not_in f {v.text.color=under.text.color}
     if .Text_Outline not_in f {v.text.outline,v.text.outline_color=under.text.outline,under.text.outline_color}
     if .Text_Shadow not_in f {v.text.shadow,v.text.shadow_color=under.text.shadow,under.text.shadow_color}
+    if .Text_Spacing not_in f {v.text.letter_spacing=under.text.letter_spacing}
     look.before=look.patch
 }
 
@@ -150,12 +154,16 @@ look_changed :: proc(p:^Pane,label:string,field:ui.Style_Field,changes:bool) {
     case .Shadow:       differs=v.shadow!=w.shadow || v.shadow_color!=w.shadow_color || v.shadow_blur!=w.shadow_blur || v.shadow_offset!=w.shadow_offset
     case .Move:         differs=v.move!=w.move
     case .Scale:        differs=v.scale!=w.scale
+    case .Rotate:       differs=v.rotate!=w.rotate
+    case .Skew:         differs=v.skew!=w.skew
     case .Cursor:       differs=v.cursor!=w.cursor
+    case .Gradient:     differs=v.gradient!=w.gradient || v.gradient_angle!=w.gradient_angle || v.fill3!=w.fill3 || v.fill4!=w.fill4 || v.stops!=w.stops
     case .Text_Font:    differs=v.text.font!=w.text.font
     case .Text_Size:    differs=v.text.size!=w.text.size
     case .Text_Color:   differs=v.text.color!=w.text.color
     case .Text_Outline: differs=v.text.outline!=w.text.outline || v.text.outline_color!=w.text.outline_color
     case .Text_Shadow:  differs=v.text.shadow!=w.text.shadow || v.text.shadow_color!=w.text.shadow_color
+    case .Text_Spacing: differs=v.text.letter_spacing!=w.text.letter_spacing
     }
     if differs {look.patch.fields+={field}} else {look.patch.fields-={field}}
 }
