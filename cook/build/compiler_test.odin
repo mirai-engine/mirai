@@ -209,3 +209,48 @@ a_finished_job_leaves_the_files_of_a_job_that_still_runs :: proc(t:^testing.T) {
     testing.expect(t,os.exists(fmt.tprintf("%s/%s",folder,running)),"the files of a job that runs stay")
     testing.expect(t,!os.exists(fmt.tprintf("%s/%s",folder,ended)),"those of a job that ended go")
 }
+
+// One reading gives both identities of a build: the plain one, as without a
+// masked folder, and the one that moves with a declaration under the masked
+// folder but not with the name of a plugin library in its foreign imports.
+@(test)
+build_fingerprint_gives_the_masked_identity_in_the_same_reading :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"fingerprint_masked")
+    if folder=="" {return}
+    decl:=project.path(folder,"decl",allocator=context.temp_allocator)
+    if !testing.expect(t,base.make_directory_all(decl)==nil) {return}
+    source:=project.path(folder,"main.odin",allocator=context.temp_allocator)
+    declared:=project.path(decl,"a.odin",allocator=context.temp_allocator)
+    compiler:=project.path(folder,"compiler","odin",allocator=context.temp_allocator)
+    if !testing.expect(t,os.write_entire_file(source,"package main")==nil) {return}
+    Identity :: struct {plain,masked:u64}
+    identity :: proc(folder,compiler,decl,source,declared,text:string) -> (got:Identity,ok:bool) {
+        if os.write_entire_file(declared,text)!=nil {return}
+        got.plain,_=fingerprint(folder,compiler,nil,{source,declared},masked=decl,masked_hash=&got.masked)
+        alone,_:=fingerprint(folder,compiler,nil,{source,declared})
+        return got,alone==got.plain
+    }
+    Case :: struct {name,text:string,plain,masked:bool}
+    cases:=[]Case{
+        {"another name of the library it links",`package a
+foreign import __mirai "../lib/plugin-a-runtime-minimal-11111111.lib"
+`,true,false},
+        {"another declaration",`package a
+foreign import __mirai "../lib/plugin-a-runtime-minimal-11111111.lib"
+value :: 2
+`,true,true},
+    }
+    first,ok:=identity(folder,compiler,decl,source,declared,`package a
+foreign import __mirai "../lib/plugin-a-runtime-minimal-8ed57662.lib"
+`)
+    if !testing.expect(t,ok,"the plain identity is the one without a masked folder") {return}
+    testing.expect(t,first.plain!=first.masked)
+    previous:=first
+    for c in cases {
+        got,same:=identity(folder,compiler,decl,source,declared,c.text)
+        testing.expectf(t,same,"%s: the plain identity is the one without a masked folder",c.name)
+        testing.expectf(t,(got.plain!=previous.plain)==c.plain,"%s: the plain identity moves: %v",c.name,c.plain)
+        testing.expectf(t,(got.masked!=previous.masked)==c.masked,"%s: the masked identity moves: %v",c.name,c.masked)
+        previous=got
+    }
+}

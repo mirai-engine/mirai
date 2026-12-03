@@ -1,5 +1,6 @@
 package build
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
@@ -87,17 +88,16 @@ plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocato
 	parts,folders:=project.PART_NAMES,project.FOLDER_NAMES
 	mode:=plugins_mode(p,dev)
 	folder:=plugins_folder(p.root,mode,context.temp_allocator)
-	add :: proc(list:^[dynamic]Plugin_Library,lib:Plugin_Library,id,mode,folder:string,allocator:=context.allocator) {
+	add :: proc(list:^[dynamic]Plugin_Library,lib:Plugin_Library,packages:[]string,id,mode,folder:string,allocator:=context.allocator) {
 		lib:=lib
-		packages:=make([dynamic]string,allocator)
-		part_packages(lib.root,lib.path,&packages,allocator)
 		if len(packages)==0 {return}
-		lib.packages=packages[:]
+		lib.packages=packages
 		lib.family=fmt.aprintf("%s%s-%s",lib.project?"":"plugin-",id,mode,allocator=allocator)
 		lib.stage=project.path(folder,fmt.tprintf("stage-%s",id),allocator=allocator)
 		lib.stamp=project.path(folder,fmt.tprintf("%s.stamp",id),allocator=allocator)
 		append(list,lib)
 	}
+	listed:=Parts_Listed{packages=make(map[Part_Key][]string,context.temp_allocator),visited=make(map[int]bool,context.temp_allocator),allocator=allocator}
 	for origin in ([2]project.Origin{.Engine,.Project}) {
 		for part in ([2]project.Plugin_Part{.Runtime,.Editor}) {
 			for index in p.active {
@@ -106,9 +106,10 @@ plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocato
 				name:=strings.clone(base.text_get(plugin.manifest.name[:]),allocator)
 				root,path:=part_path(p,plugin,part,allocator)
 				needs,project_needs:=make([dynamic]string,allocator),make([dynamic]string,allocator)
-				plugin_needs(p,index,part,&needs,&project_needs,allocator)
+				clear(&listed.visited)
+				plugin_needs(p,index,part,&needs,&project_needs,&listed,allocator)
 				id:=fmt.tprintf("%s%s-%s",origin==.Project?"project-":"",name,parts[part])
-				add(&list,{name=name,part=part,project=origin==.Project,root=root,path=path,needs=needs[:],project_needs=project_needs[:]},id,mode,folder,allocator)
+				add(&list,{name=name,part=part,project=origin==.Project,root=root,path=path,needs=needs[:],project_needs=project_needs[:]},part_packages_listed(p,index,part,&listed),id,mode,folder,allocator)
 			}
 			if origin==.Engine {continue}
 			// game/ and editor/ may use every part before them that their part may.
@@ -118,7 +119,9 @@ plugin_libraries :: proc(p:^project.Project,dev:bool,allocator:=context.allocato
 				append(before.project?&project_needs:&needs,..before.packages)
 			}
 			top:=folders[.Game if part==.Runtime else .Editor]
-			add(&list,{name=top,part=part,project=true,root=p.root,path=top,needs=needs[:],project_needs=project_needs[:]},fmt.tprintf("project-%s",top),mode,folder,allocator)
+			packages:=make([dynamic]string,allocator)
+			part_packages(p.root,top,&packages,allocator)
+			add(&list,{name=top,part=part,project=true,root=p.root,path=top,needs=needs[:],project_needs=project_needs[:]},packages[:],fmt.tprintf("project-%s",top),mode,folder,allocator)
 		}
 	}
 	return list[:]
@@ -177,31 +180,56 @@ part_packages :: proc(plugins,path:string,packages:^[dynamic]string,allocator:=c
 	}
 }
 
+// A part of a plugin: its index in the project's plugins and the part.
+@(private="file")
+Part_Key :: struct {plugin:int,part:project.Plugin_Part}
+
+// What plugin_libraries has found of the parts of the plugins: the packages of
+// each, listed once (part_packages) in allocator, and the plugins the needs of
+// one part went through (plugin_needs).
+@(private="file")
+Parts_Listed :: struct {
+	packages:map[Part_Key][]string,
+	visited:map[int]bool,
+	allocator:runtime.Allocator,
+}
+
+@(private="file")
+part_packages_listed :: proc(p:^project.Project,index:int,part:project.Plugin_Part,listed:^Parts_Listed) -> []string {
+	key:=Part_Key{index,part}
+	if found,ok:=listed.packages[key];ok {return found}
+	root,path:=part_path(p,&p.plugins[index],part,context.temp_allocator)
+	found:=make([dynamic]string,listed.allocator)
+	part_packages(root,path,&found,listed.allocator)
+	listed.packages[key]=found[:]
+	return found[:]
+}
+
 // What a part may import: the runtime of its own plugin from its editor, and
 // the parts of the active plugins it depends on, with theirs, each with all
 // its packages: those of engine plugins in needs, those of the project's in project_needs.
+// A plugin the dependencies reach twice adds nothing the second time.
 @(private="file")
-plugin_needs :: proc(p:^project.Project,index:int,part:project.Plugin_Part,needs,project_needs:^[dynamic]string,allocator:=context.allocator) {
+plugin_needs :: proc(p:^project.Project,index:int,part:project.Plugin_Part,needs,project_needs:^[dynamic]string,listed:^Parts_Listed,allocator:=context.allocator) {
+	if listed.visited[index] {return}
+	listed.visited[index]=true
 	plugin:=&p.plugins[index]
-	add :: proc(p:^project.Project,plugin:^project.Plugin,part:project.Plugin_Part,needs,project_needs:^[dynamic]string,allocator:=context.allocator) {
-		list:=project_needs if plugin.origin==.Project else needs
-		root,path:=part_path(p,plugin,part,context.temp_allocator)
-		found:=make([dynamic]string,context.temp_allocator)
-		part_packages(root,path,&found,context.temp_allocator)
-		for package_path in found {
+	add :: proc(p:^project.Project,index:int,part:project.Plugin_Part,needs,project_needs:^[dynamic]string,listed:^Parts_Listed,allocator:=context.allocator) {
+		list:=project_needs if p.plugins[index].origin==.Project else needs
+		for package_path in part_packages_listed(p,index,part,listed) {
 			if !slice.contains(list[:],package_path) {append(list,strings.clone(package_path,allocator))}
 		}
 	}
-	if part==.Editor && .Runtime in plugin.manifest.parts {add(p,plugin,.Runtime,needs,project_needs,allocator)}
+	if part==.Editor && .Runtime in plugin.manifest.parts {add(p,index,.Runtime,needs,project_needs,listed,allocator)}
 	for &dependency in plugin.manifest.dependencies {
 		wanted:=base.text_get(dependency[:])
 		if wanted=="" {continue}
 		for at in p.active {
 			other:=&p.plugins[at]
 			if base.text_get(other.manifest.name[:])!=wanted {continue}
-			if .Runtime in other.manifest.parts {add(p,other,.Runtime,needs,project_needs,allocator)}
-			if part==.Editor && .Editor in other.manifest.parts {add(p,other,.Editor,needs,project_needs,allocator)}
-			plugin_needs(p,at,part,needs,project_needs,allocator)
+			if .Runtime in other.manifest.parts {add(p,at,.Runtime,needs,project_needs,listed,allocator)}
+			if part==.Editor && .Editor in other.manifest.parts {add(p,at,.Editor,needs,project_needs,listed,allocator)}
+			plugin_needs(p,at,part,needs,project_needs,listed,allocator)
 		}
 	}
 }

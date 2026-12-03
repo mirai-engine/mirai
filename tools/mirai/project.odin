@@ -1,6 +1,7 @@
 package main
 
 import "core:fmt"
+import "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strconv"
@@ -137,17 +138,20 @@ cmd_build_project :: proc(root:string,args:[]string) -> int {
 // One line after the editor of a project builds when its scenes or the recipes
 // of the engine and its plugins store what its game no longer reads (a
 // component it lost, a field under no name), with the command that names
-// them. mirai scene check runs only when a file it reads changed since the
-// last one (SCENES_STAMP: their sizes and times, and how many problems it
-// found), and checks again only the scenes whose key moved. Nothing is
-// changed: a scene is fixed by writing it.
+// them. mirai scene check runs only when what it reads changed since the
+// last one (SCENES_STAMP: the sizes and times of the scenes, recipes and its
+// program, and of the record of the last compile of the editor library, and
+// how many problems it found), and checks again only the scenes whose key
+// moved. The types it reads change only with that compile: a change inside
+// procedures links the library again and leaves them. Nothing is changed: a
+// scene is fixed by writing it.
 @(private="file")
 scenes_stale_report :: proc(root,folder:string,mode:Build_Mode) {
     p,error:=project.open(folder,root,context.temp_allocator)
     if error.code!=.None {return}
     program:=project_engine_paths(root,folder,build.engine_mode_resolve(root,mode)).author_program
     read:=make([dynamic]string,context.temp_allocator)
-    append(&read,project.folder_path(p.root,.Assets),build.plugins_libraries_folder(p.root),build.target_output(&p,.Editor,"",context.temp_allocator),program)
+    append(&read,project.folder_path(p.root,.Assets),build.target_link_file(p.root,.Editor,context.temp_allocator),program)
     append(&read,..project.recipe_folders(&p,context.temp_allocator))
     key:=u64(0)
     for path in read {
@@ -412,7 +416,15 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     // Fresh before the library is looked at: a Slang interface that changed changes its Odin.
     written,problem:=build.shader_bindings_write(&p,context.temp_allocator)
     for file in written {fmt.fprintfln(os.stderr if library_only else os.stdout,"%s written: the Odin bindings of the shaders.",file)}
-    if target==.Editor && engine_current && library_current(root,&p,target,engine,mode==.Dev,shaders,library_only) {
+    // What the check of the library parses, the build reads on.
+    parsed_arena:virtual.Arena
+    if virtual.arena_init_growing(&parsed_arena)!=nil {
+        fmt.eprintln(out_of_memory_text("mirai build"))
+        return 1,"",false
+    }
+    defer virtual.arena_destroy(&parsed_arena)
+    parsed:=build.parsed_make(virtual.arena_allocator(&parsed_arena))
+    if target==.Editor && engine_current && library_current(root,&p,target,engine,mode==.Dev,&parsed,shaders,library_only) {
         log:=os.stderr if library_only else os.stdout
         if problem!="" {fmt.eprintfln("mirai build: %s",problem)}
         _=engine_report({status=.Up_To_Date,mode=engine,folder=paths.folder},root,log)
@@ -426,14 +438,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders,launch)
+        server,store_root,library_only,shaders,launch,&parsed)
     if code==0 && target==.Editor && !library_only {session_take(p.root,paths)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders:bool,launch:^^build.Shaders_Job) -> (code:int,output:string,shaders_failed:bool) {
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders:bool,launch:^^build.Shaders_Job,parsed:^build.Parsed) -> (code:int,output:string,shaders_failed:bool) {
     log:=os.stderr if library_only else os.stdout
     // The libraries of a project are built against the binaries of the engine,
     // made first in a turn that holds the engine; the game, against its sources.
@@ -468,7 +480,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     {
         job:=build.job_start({project=p,target=target,output=out,server=server,dev=mode==.Dev,
-            engine=engine.mode,store_root=store_root,asset_skip=library_only,peers=kai_assets.peers_open})
+            engine=engine.mode,store_root=store_root,asset_skip=library_only,peers=kai_assets.peers_open,parsed=parsed})
         workspace.lock_release(&engine_writes)
         defer build.job_destroy(job)
         if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
@@ -610,13 +622,12 @@ project_engine_paths :: proc(root,folder:string,mode:Build_Mode) -> build.Engine
 // library stand, and the paths of assets its code names name assets, which
 // the build would check. What has nothing to compile takes no turn.
 @(private="file")
-// shaders: those of the project are current too.
-library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,shaders:=true,library_only:=false) -> bool {
-    // What the generator parses, the check of the paths of assets reads again.
-    parsed:=build.parsed_make(context.temp_allocator)
+// shaders: those of the project are current too. parsed: what the generator
+// parses, which the check of the paths of assets reads again, and keeps.
+library_current :: proc(root:string,p:^project.Project,target:build.Target,engine:Build_Mode,dev:bool,parsed:^build.Parsed,shaders:=true,library_only:=false) -> bool {
     return c_libraries_current(root) && (!shaders || build.shaders_current(p)) &&
-        build.target_state(p,target,"",dev,engine,&parsed)==.Current &&
-        (library_only || len(build.asset_paths_check(p,context.temp_allocator,&parsed))==0)
+        build.target_state(p,target,"",dev,engine,parsed)==.Current &&
+        (library_only || len(build.asset_paths_check(p,context.temp_allocator,parsed))==0)
 }
 
 // The value after args[index^], advancing the index past it; false at their end.

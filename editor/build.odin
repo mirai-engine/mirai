@@ -15,9 +15,13 @@ import "mirai:cook/cache"
 import "mirai:cook/install"
 import ka "mirai:cook/kai"
 import "mirai:cook/shaders"
+import erender "mirai:engine/render"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:ui"
+
+// The bindings refuse Surface programs with more textures than an entity holds.
+#assert(shaders.MATERIAL_VALUES_TEXTURES==erender.MATERIAL_VALUES_TEXTURES)
 
 // Build: the shaders of the project and its library (the world generated from the attributes of
 // its packages, its game and its plugins) are made without stopping the
