@@ -37,6 +37,13 @@ import "mirai:std/serial"
 // take Pipeline_Store.lock themselves; a write holds it only to lay out the
 // file and to take the file it wrote, never while it reads or writes bytes, and
 // a pipeline reads its chunks outside it, so the threads that compile go on.
+//
+// Against one device-wide VkPipelineCache blob and against the driver's own
+// disk cache alone, this store ties on warm time and memory (demo, RTX 3070:
+// 690, 677 and 657-756 ms of startup), keeps 10% fewer bytes than the blob
+// (14.7 against 16.2 MiB), ages pipelines out, and is shared by executables of
+// any name, which the driver's cache is not (a renamed one compiled for 70 s):
+// the table is in the rendering skill's rhi reference, under Pipeline cache.
 PIPELINE_STORE_MAGIC :: u32(0x5350_494d) // "MIPS"
 PIPELINE_STORE_VERSION :: u32(4)
 PIPELINE_STORE_BYTES :: 256 << 20      // the most a store file holds, and the chunks a run adds in memory

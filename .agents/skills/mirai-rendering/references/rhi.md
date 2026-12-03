@@ -193,10 +193,31 @@ pipe := rhi.pipeline_create_compute(dev, {
   chunks from memory and files into the new file (`serial.file_atomic_*`), then reads them from it
   and frees memory; a merge takes another writer's file by its index. The store locks itself; no
   file I/O happens under the lock.
-- One cache per pipeline is deliberate: the blob read back is that pipeline's alone, which the
-  chunk store dedups. A shared `VkPipelineCache` returns everything at once and serializes
-  compiling threads in some drivers; graphics pipeline libraries would add a link step and
-  per-stage state to `rhi` for ~170 pipelines that compile on threads behind a warm store.
+- One cache per pipeline is measured, not assumed. RTX 3070, NVIDIA on Windows, `demo` start
+  scene, 147 pipelines, 300 frames; per-pipeline + this store (A), one device-wide
+  `VkPipelineCache` blob merged with `vkMergePipelineCaches` (B), no application cache, only the
+  driver's own disk cache (C):
+
+  | | A | B | C |
+  | --- | ---: | ---: | ---: |
+  | Warm Startup phase, ms | 690 | 677 | 657-756 |
+  | Warm driver time summed, ms | 86 | 94 | 81-104 |
+  | Warm peak working set / commit, MiB | 604 / 2200 | 620 / 2214 | 600 / 2193 |
+  | Application cache on disk, MiB | 14.7 | 16.2 | 0 |
+  | Driver cache on disk, MiB (written in every mode) | 16.3 | 16.3 | 16.3 |
+  | Load / save, ms | 0.7 / 13 | 7.0 / 8.2 | 0 / 0 |
+  | Warm, exe renamed: hits, Startup ms | 147/147, 1354 | 147/147, 2489 | 0/147, 70616 |
+  | Two cold processes at once: hits of the later | 136 | 2-4 | 0 |
+
+  Cold starts cost the same (~248 s of driver time summed over threads) in all three. Warm, the
+  three tie within noise, so the choice rests on the rest: the driver keys its cache by the name
+  of the executable (a moved or touched one stays warm, a renamed one is cold), so with C the
+  editor, players and a shipped game do not share and nothing bounds or checks it; B's blob is
+  10% larger than A's chunks (the 2.2 MiB a driver puts in each blob dedups to ~105 KiB a
+  pipeline), cannot age out a pipeline (it only grows across shader edits) and is shared between
+  running processes only at a save. Blobs do not compress (`gzip -1` saves 1%), so the
+  `store` package would not shrink them. The variants and their runner are on the branch
+  `t3/pipeline-cache-3way-experiment` (`MIRAI_PIPELINE_CACHE_MODE=per|device|none`).
 - Shader modules are shared per SPIR-V hash (`Device.modules`), held by the pipelines made from
   them and destroyed with the last one.
 - Players run from an engine checkout (`engine_root` set) share the editor's
