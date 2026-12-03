@@ -306,6 +306,7 @@ pipeline_store_gather :: proc(s: ^Pipeline_Store, chunks: []u32, out: []u8) -> b
 	}
 	sync.lock(&s.lock)
 	s.reading -= 1
+	pipeline_store_close_unread(s)
 	for r in reads[:failed] {s.chunks[r.chunk].verified = true}
 	if failed == len(reads) {return true}
 	// The entries that share it fail when they are taken; a blob put with the
@@ -412,8 +413,13 @@ pipeline_store_check :: proc(s: ^Pipeline_Store, cuts: []Pipeline_Cut, data: []u
 		defer from += cut.length
 		found, exists := base.hash_map_get(&s.by_id, cut.id[0])
 		if !exists {continue}
-		chunk := s.chunks[found]
-		if chunk.id != cut.id || chunk.verified || chunk.file == 0 || chunk.size != cut.length {continue}
+		chunk := &s.chunks[found]
+		if chunk.id != cut.id || chunk.verified || chunk.file == 0 {continue}
+		if chunk.size != cut.length {
+			chunk.bad = true
+			base.hash_map_remove(&s.by_id, chunk.id[0])
+			continue
+		}
 		if _, error := append(&checks, Check{found, s.files[chunk.file - 1], chunk.at, from, cut.length}); error != nil {return false}
 	}
 	if len(checks) == 0 {return true}
@@ -431,6 +437,7 @@ pipeline_store_check :: proc(s: ^Pipeline_Store, cuts: []Pipeline_Cut, data: []u
 	}
 	sync.lock(&s.lock)
 	s.reading -= 1
+	pipeline_store_close_unread(s)
 	for c, n in checks {
 		chunk := &s.chunks[c.chunk]
 		if same[n] {chunk.verified = true; continue}
@@ -479,7 +486,7 @@ pipeline_store_evict :: proc(s: ^Pipeline_Store, size: int) {
 // bytes are checked when it is read), or a copy. Not ok without memory.
 @(private = "file")
 pipeline_store_chunk :: proc(s: ^Pipeline_Store, bytes: []u8, id: [2]u64) -> (index: u32, ok: bool) {
-	if found, exists := base.hash_map_get(&s.by_id, id[0]); exists && s.chunks[found].id == id {
+	if found, exists := base.hash_map_get(&s.by_id, id[0]); exists && s.chunks[found].id == id && s.chunks[found].size == len(bytes) {
 		s.chunks[found].refs += 1
 		return found, true
 	}
@@ -561,20 +568,23 @@ pipeline_store_layout :: proc(s: ^Pipeline_Store, now: i64) -> (layout: Pipeline
 		return a.used > b.used if a.used != 0 else a.last > b.last
 	})
 	layout.size = STORE_HEADER
-	chunk_count, kept := 0, 0
+	chunk_count, kept, index_bytes := 0, 0, 0
 	outer: for e, rank in order {
 		cost := ENTRY_HEADER + 4 * len(e.chunks)
+		index_cost := cost
 		for c in e.chunks {
 			if s.chunks[c].bad {continue outer}
 			if placed[c] != 0 || seen[c] == u32(rank + 1) {continue}
 			seen[c] = u32(rank + 1)
 			cost += CHUNK_HEADER + s.chunks[c].size
+			index_cost += CHUNK_HEADER
 		}
-		if cost > s.limit - layout.size {continue}
+		if cost > s.limit - layout.size || index_cost > PIPELINE_STORE_INDEX_BYTES - index_bytes {continue}
 		for c in e.chunks {
 			if placed[c] == 0 {chunk_count += 1; placed[c] = u32(chunk_count)}
 		}
 		layout.size += cost
+		index_bytes += index_cost
 		order[kept] = e
 		kept += 1
 	}
@@ -701,7 +711,10 @@ pipeline_store_save :: proc(s: ^Pipeline_Store, path: string) -> bool {
 	defer sync.atomic_store(&s.saving, false)
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	start := time.tick_now()
-	if stamp := pipeline_file_stamp(path, s.allocator); stamp != s.stamp && stamp != {} {pipeline_store_merge(s, path)}
+	sync.lock(&s.lock)
+	prev_stamp := s.stamp
+	sync.unlock(&s.lock)
+	if stamp := pipeline_file_stamp(path, s.allocator); stamp != prev_stamp && stamp != {} {pipeline_store_merge(s, path)}
 	sync.lock(&s.lock)
 	layout, ok := pipeline_store_layout(s, time.to_unix_nanoseconds(time.now()))
 	s.unsaved = 0
@@ -721,11 +734,16 @@ pipeline_store_save :: proc(s: ^Pipeline_Store, path: string) -> bool {
 	if !ok {return false}
 	if written == nil {
 		removed := os.remove(path) == nil || !os.exists(path)
-		if removed {s.stamp = {}}
+		if removed {
+			sync.lock(&s.lock)
+			s.stamp = {}
+			sync.unlock(&s.lock)
+		}
 		return removed
 	}
-	s.stamp = pipeline_file_stamp(path, s.allocator)
+	next_stamp := pipeline_file_stamp(path, s.allocator)
 	sync.lock(&s.lock)
+	s.stamp = next_stamp
 	s.save_cost = time.tick_since(start)
 	sync.unlock(&s.lock)
 	return true
@@ -759,13 +777,13 @@ pipeline_store_merge :: proc(s: ^Pipeline_Store, path: string) {
 		for c in e.chunks {
 			if mapped[c] == 0 {
 				chunk := theirs.chunks[c]
-				if found, exists := base.hash_map_get(&s.by_id, chunk.id[0]); exists && s.chunks[found].id == chunk.id {
+				if found, exists := base.hash_map_get(&s.by_id, chunk.id[0]); exists && s.chunks[found].id == chunk.id && s.chunks[found].size == chunk.size {
 					mapped[c] = found + 1
 				} else {
 					if !pipeline_map_room(&s.by_id, s.allocator) {break}
 					if _, append_error := append(&s.chunks, Pipeline_Chunk{id = chunk.id, at = chunk.at, size = chunk.size, file = file}); append_error != nil {break}
 					mapped[c] = u32(len(s.chunks))
-					base.hash_map_set(&s.by_id, chunk.id[0], mapped[c] - 1)
+					if !base.hash_map_contains(&s.by_id, chunk.id[0]) {base.hash_map_set(&s.by_id, chunk.id[0], mapped[c] - 1)}
 				}
 			}
 			chunks[taken] = mapped[c] - 1

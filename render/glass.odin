@@ -112,6 +112,7 @@ glass_visible :: proc(r: ^Renderer, frame: ^Gpu_Frame) -> []Translucent {
 		if !mm.frustum_overlaps_aabb(frustum, box) {continue}
 		offset := (box.min + box.max) * 0.5 - frame.camera_position.xyz
 		entry.distance = linalg.dot(offset, offset)
+		entry.box = box
 		s.translucent[count], s.translucent[i] = s.translucent[i], s.translucent[count]
 		count += 1
 	}
@@ -158,8 +159,7 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	eye, forward := f.camera_position.xyz, f.camera_forward.xyz
 	margin := 2 / linalg.max(f.resolution, Vec2{1, 1})
 	// The nearest and farthest view depth (fragment_depth) of a box and the tiles it covers.
-	span :: proc(s: ^Scene_State, index: u32, f: ^Gpu_Frame, eye, forward: Vec3, margin: Vec2) -> (near, far: f32, lo, hi: [2]int) {
-		box := drawn_box(s, f, index)
+	span :: proc(box: mm.Aabb, f: ^Gpu_Frame, eye, forward: Vec3, margin: Vec2) -> (near, far: f32, lo, hi: [2]int) {
 		along := linalg.dot((box.min + box.max) * 0.5 - eye, forward)
 		reach := linalg.dot((box.max - box.min) * 0.5, linalg.abs(forward))
 		rect := projected_box(box, f.view_proj, eye)
@@ -175,7 +175,7 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 		slice.fill(nearest[:], max(f32))
 		for entry in p.translucent {
 			if !entry.glass {continue}
-			near, _, lo, hi := span(s, entry.instance, f, eye, forward, margin)
+			near, _, lo, hi := span(entry.box, f, eye, forward, margin)
 			for y in lo.y ..= hi.y {
 				for &tile in nearest[y * GLASS_TILES:][lo.x:hi.x + 1] {tile = min(tile, near)}
 			}
@@ -184,7 +184,7 @@ translucent_before_glass :: proc(p: ^Pass, f: ^Gpu_Frame) {
 	for &entry in p.translucent {
 		entry.before = false
 		if !p.draw_glass || !entry.forward {continue}
-		_, far, lo, hi := span(s, entry.instance, f, eye, forward, margin)
+		_, far, lo, hi := span(entry.box, f, eye, forward, margin)
 		entry.before = true
 		rows: for y in lo.y ..= hi.y {
 			for tile in nearest[y * GLASS_TILES:][lo.x:hi.x + 1] {

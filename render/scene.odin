@@ -157,6 +157,7 @@ Environment :: struct {
 Translucent :: struct {
 	instance:        u32,
 	distance:        f32,
+	box:             mm.Aabb, // world bounds as drawn in the view (scene instance or batch instance)
 	program:         u32, // its one blended Surface program (0: plain), when !multi_program
 	slots:           u8,  // mesh slots, capped at MESH_MAX_SLOTS, for render-pass command budget
 	multi_program:   bool, // more than one blended Surface program across its slots

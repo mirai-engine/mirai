@@ -1,5 +1,6 @@
 package render
 
+import "base:runtime"
 import "core:fmt"
 import "core:hash"
 import "core:mem"
@@ -179,6 +180,7 @@ Procedural_Texture_Build :: #type proc(data:rawptr,pixels:[]u8,width,height:int)
 // It draws: no collision. False, with what there was, when build fails, for
 // a mesh the assets refuse, a name of another kind or without memory.
 procedural_mesh_cached :: proc(p:^Procedural,a:^host.Assets,name:string,inputs:u64,build:Procedural_Mesh_Build,data:rawptr,slot_materials:[]base.Asset_Id=nil,no_lods:=false,label:="",kind:=gpu.Draw_Kind.Static) -> (id:base.Asset_Id,ok:bool) {
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     if p==nil || a==nil || build==nil || p.assets!=nil && p.assets!=a || len(slot_materials)>asset.MESH_MAX_SLOTS {return}
     key:=procedural_name(name)
     shape:=[3]u64{inputs,u64(no_lods),u64(kind)}
@@ -216,6 +218,7 @@ procedural_mesh_cached :: proc(p:^Procedural,a:^host.Assets,name:string,inputs:u
 // procedural_mesh_cached, read back from the .tex of a run before for the
 // same name, inputs and size without building its pixels.
 procedural_texture_cached :: proc(p:^Procedural,a:^host.Assets,name:string,inputs:u64,width,height:int,build:Procedural_Texture_Build,data:rawptr,srgb:=true) -> (id:base.Asset_Id,ok:bool) {
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     if p==nil || a==nil || build==nil || p.assets!=nil && p.assets!=a || width<=0 || height<=0 || width>asset.TEXTURE_MAX_SIZE || height>asset.TEXTURE_MAX_SIZE {return}
     key:=procedural_name(name)
     shape:=[4]u64{inputs,u64(width),u64(height),u64(srgb)}

@@ -221,11 +221,12 @@ include_target :: proc(directive:string) -> (name:string,ok:bool) {
     return directive[1:][:end],true
 }
 
-// The module of an `import a.b;` or `export import a.b;` line, or false.
+// The module of an `import a.b;`, `export import a.b;` or `__exported import a.b;` line, or false.
 @(private)
 import_module :: proc(line:string) -> (name:string,ok:bool) {
     text:=skip_spaces(line)
-    if strings.has_prefix(text,"export") && len(text)>6 && is_space(text[6]) {text=skip_spaces(text[6:])}
+    if strings.has_prefix(text,"__exported") && len(text)>10 && is_space(text[10]) {text=skip_spaces(text[10:])}
+    else if strings.has_prefix(text,"export") && len(text)>6 && is_space(text[6]) {text=skip_spaces(text[6:])}
     if !strings.has_prefix(text,"import") || len(text)<=6 || !is_space(text[6]) {return}
     text=skip_spaces(text[6:])
     end:=0

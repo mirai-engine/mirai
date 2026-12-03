@@ -531,6 +531,8 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     sha_begin(&engine)
     sha_text(&engine,BINDINGS_VERSION)
     sha_text(&engine,SLANG_VERSION)
+    sha_text(&engine,shared_constants())
+    sha_text(&engine,material_schema())
     for folder in ENGINE_INCLUDES {
         for path in sources_below(&files,path_join(root,folder,allocator=context.temp_allocator)) {
             sha_text(&engine,path[len(root):])
@@ -538,6 +540,11 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         }
     }
     engine_digest:=sha_hex(&engine,context.temp_allocator)
+
+    search_dirs:=make([dynamic]string,context.temp_allocator)
+    for folder in ENGINE_INCLUDES {append(&search_dirs,path_join(root,folder,allocator=context.temp_allocator))}
+    if project!="" {append(&search_dirs,path_join(project,"shaders",allocator=context.temp_allocator))}
+    for source in options.sources {append(&search_dirs,path_clean(source.folder,context.temp_allocator))}
 
     Pending :: struct {target:Bindings_Target,folder,file,stamp,digest:string,bindings:Bindings,declared:[]Declared_Struct,sources:[]string}
     pending:=make([dynamic]Pending,context.temp_allocator)
@@ -575,8 +582,43 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             }
             continue
         }
+        // Shared Odin constants (`//! mirai constant`) and cross-folder includes affect struct layouts.
+        constants_problem:=false
+        if owned_text,owned_err:=owned_constants(&files,Extension_Folder{label,folder});owned_err!="" {
+            constants_problem=true
+        } else {
+            sha_text(&digest,owned_text)
+        }
+        extra_deps:=make([dynamic]string,context.temp_allocator)
+        seen_deps:=make(map[string]bool,context.temp_allocator)
+        for path in slang_sources {
+            for dep in dependencies(path,search_dirs[:],context.temp_allocator,&files,literal=true) {
+                if path_inside(dep,folder) || seen_deps[dep] {continue}
+                seen_deps[dep]=true
+                append(&extra_deps,dep)
+            }
+        }
+        slice.sort(extra_deps[:])
+        for dep in extra_deps {
+            sha_text(&digest,dep)
+            sha_text(&digest,sources_file(&files,dep).hash)
+        }
+        for source in options.sources {
+            if source.name==target.plugin {continue}
+            sf:=path_clean(source.folder,context.temp_allocator)
+            reached:=false
+            for dep in extra_deps {if path_inside(dep,sf) {reached=true;break}}
+            if !reached {continue}
+            if owned_text,owned_err:=owned_constants(&files,Extension_Folder{strings.concatenate({"plugins/",source.name},context.temp_allocator),sf});owned_err!="" {
+                constants_problem=true
+            } else {
+                sha_text(&digest,owned_text)
+            }
+        }
         own:=sha_hex(&digest,context.temp_allocator)
-        if kept,error:=os.read_entire_file(stamp,context.temp_allocator);error==nil && string(kept)==fmt.tprintf("%s %d",own,int(os.is_file(file))) {continue}
+        if !constants_problem {
+            if kept,error:=os.read_entire_file(stamp,context.temp_allocator);error==nil && string(kept)==fmt.tprintf("%s %d",own,int(os.is_file(file))) {continue}
+        }
         append(&pending,Pending{target=target,folder=folder,file=file,stamp=stamp,digest=own,sources=slang_sources[:]})
     }
     if len(pending)==0 {return out[:],""}
@@ -722,7 +764,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             text:=bindings_text(b,context.temp_allocator)
             if kept,error:=os.read_entire_file(p.file,context.temp_allocator);error!=nil || string(kept)!=text {
                 os.make_directory_all(path_parent(p.file))
-                if !write_file(p.file,transmute([]u8)text) {return out[:],fmt.aprintf("could not write %s",p.file,allocator=allocator)}
+                if !write_file_atomic(p.file,transmute([]u8)text) {return out[:],fmt.aprintf("could not write %s",p.file,allocator=allocator)}
                 append(&out,strings.clone(p.file,allocator))
             }
         }

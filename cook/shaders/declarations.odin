@@ -157,6 +157,7 @@ declaration_name :: proc(item:string) -> string {
         header=header[close+1:]
     }
     word,rest:=declaration_word(header)
+    if word=="public" {word,rest=declaration_word(rest)}
     switch word {
     case "struct","interface","namespace","class":
         name,_:=declaration_word(rest)

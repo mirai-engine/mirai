@@ -253,7 +253,7 @@ play_view_authority :: proc(w:core.World_Ref,camera:core.Entity,allocator:=conte
     cameras,lenses:=core.world_storage_of(w,ecamera.Cameras),core.world_table_of(w,erender.Camera)
     if cameras!=nil && lenses!=nil && seat!=core.NONE {
         for item in cameras.overrides {
-            if item.active && item.seat==seat {a.overrides+=1}
+            if item.active && !item.held && item.seat==seat {a.overrides+=1}
         }
         if chosen:=ecamera.override_chosen(core.ref(cameras),lenses,seat);chosen!=nil {
             a.kind,a.order,owner=.Override,chosen.order,chosen.owner

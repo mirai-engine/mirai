@@ -157,6 +157,7 @@ an_enum_without_a_name_loads_no_tree :: proc(t:^testing.T) {
         {cast(^u8)&node.layout.width.kind,"width.kind"},{cast(^u8)&node.layout.height.kind,"height.kind"},{cast(^u8)&node.layout.direction,"direction"},
         {cast(^u8)&node.layout.align_x,"align_x"},{cast(^u8)&node.layout.align_y,"align_y"},
         {cast(^u8)&r.styles[0].text.align_x,"text.align_x"},{cast(^u8)&r.styles[0].text.align_y,"text.align_y"},{cast(^u8)&r.styles[0].text.wrap,"text.wrap"},
+        {cast(^u8)&r.styles[0].gradient,"style.gradient"},{cast(^u8)&r.images[0].mode,"image.mode"},
         {cast(^u8)&r.anims[0].kind,"anim kind"},{cast(^u8)&r.anims[0].loop,"anim loop"},{cast(^u8)&r.tracks[0].property,"track property"},{cast(^u8)&r.keys[1].ease,"key ease"},{cast(^u8)&r.keys[1].interpolation,"key interpolation"},
     }
     for entry in cases {
@@ -164,6 +165,19 @@ an_enum_without_a_name_loads_no_tree :: proc(t:^testing.T) {
         entry.field^=200
         testing.expect(t,!tree_load(&tree,data,{textures={7}}),entry.what)
         testing.expect(t,tree.nodes==nil && tree.anims.keys==nil,entry.what)
+        entry.field^=kept
+    }
+    nan:=math.nan_f32()
+    Float_Case :: struct {field:^f32,what:string}
+    floats:=[]Float_Case{
+        {&r.styles[0].rotate,"style.rotate"},{&r.styles[0].skew,"style.skew"},{&r.styles[0].gradient_angle,"style.gradient_angle"},
+        {&r.styles[0].stops[0],"style.stops[0]"},{&r.styles[0].stops[3],"style.stops[3]"},{&r.styles[0].text.letter_spacing,"style.text.letter_spacing"},
+    }
+    for entry in floats {
+        kept:=entry.field^
+        entry.field^=nan
+        testing.expect(t,!tree_load(&tree,data,{textures={7}}),entry.what)
+        testing.expect(t,tree.nodes==nil,entry.what)
         entry.field^=kept
     }
     testing.expect(t,tree_load(&tree,data,{textures={7}}),"The records load once every enum is one of its values")

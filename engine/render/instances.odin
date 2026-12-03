@@ -233,8 +233,8 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
         held=put
     }
     // The batch draws the mesh: the entity is not drawn at its own place.
-    if !held.elsewhere {
-        if !core.has(t.elsewhere,e) {core.commands_add(commands,e,Drawn_Elsewhere{})}
+    if !held.elsewhere && !core.has(t.elsewhere,e) {
+        core.commands_add(commands,e,Drawn_Elsewhere{})
         held.elsewhere=true
     }
     list:^Instance_List
@@ -251,12 +251,18 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
     if in_layers,layered:=core.get(t.layers,e);layered {key.layers=in_layers.mask}
     key.mesh,_=mesh_handle(app.assets,static)
     if held.handle!=0 && held.key==key {return}
+    if key.hidden || list==nil || len(list.instances)==0 {
+        if held.handle!=0 {batch_remove(app.renderer,held.handle)}
+        held.handle=0
+        held.key=key
+        return
+    }
     desc,known:=batch_desc(app.assets,static,shown,chosen)
-    if key.hidden || !known || list==nil || len(list.instances)==0 {
+    if !known {
         if held.handle!=0 {batch_remove(app.renderer,held.handle)}
         held.handle=0
         // A mesh still loading is drawn once the assets change.
-        held.key=known?key:{}
+        held.key={}
         return
     }
     if instances_glass(app.assets,static,chosen,desc) {

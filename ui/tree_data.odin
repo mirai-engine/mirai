@@ -410,7 +410,7 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
     }
     tree_rules_order(tree)
     for &image,i in data.images {
-        if !tree_finite(image.uv.x,image.uv.y,image.uv.w,image.uv.h) || len(serial.text_field(image.name[:]))>=len(image.name) {return false}
+        if image.mode>max(Image_Mode) || !tree_finite(image.uv.x,image.uv.y,image.uv.w,image.uv.h) || len(serial.text_field(image.name[:]))>=len(image.name) {return false}
         for side in 0..<4 {if !tree_finite(image.border[side],image.border_uv[side]) {return false}}
         named:=serial.text_field(image.name[:])
         stored:=Node_Image{name=base.name_hash(named) if named!="" else 0,border=image.border,border_uv=image.border_uv,fit=image.fit,mode=image.mode,frames=image.frames}
@@ -550,10 +550,10 @@ tree_text_fields :: proc(node:^Tree_Node) -> (fields:[TREE_TEXT_FIELDS]Node_Fiel
     return
 }
 
-// Its numbers finite and its cursor a shape.
+// Its numbers finite, its cursor a shape and its gradient a known mode.
 @(private)
 tree_style_valid :: proc "contextless" (s:Node_Style) -> bool {
-    return s.cursor<=max(Cursor) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.move.x,s.move.y,s.scale,s.arc.x,s.arc.y,
+    return s.cursor<=max(Cursor) && s.gradient<=max(Fill_Gradient) && tree_finite(s.radius[0],s.radius[1],s.radius[2],s.radius[3],s.transition,s.layout_transition,s.stroke_width,s.shadow_blur,s.shadow_offset.x,s.shadow_offset.y,s.text.size,s.text.line_height,s.text.outline,s.text.shadow.x,s.text.shadow.y,s.text.letter_spacing,s.move.x,s.move.y,s.scale,s.rotate,s.skew,s.arc.x,s.arc.y,s.gradient_angle,s.stops[0],s.stops[1],s.stops[2],s.stops[3],
         s.program_values[0],s.program_values[1],s.program_values[2],s.program_values[3])
 }
 @(private)

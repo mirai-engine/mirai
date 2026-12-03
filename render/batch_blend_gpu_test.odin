@@ -135,3 +135,40 @@ the_surface_program_of_a_batch_reads_the_custom_numbers_of_each_instance :: proc
 	testing.expect(t, batch_remove(r, handle))
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// A view with both a glass scene instance and a blended instanced batch renders
+// cleanly (translucent_before_glass reads the batch's bounds without indexing s.instances OOB).
+@(test)
+a_blended_batch_coexists_with_glass_in_the_same_view :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	glass := DEFAULT_MATERIAL
+	glass.alpha_mode = .Blend
+	glass.transmission = 0.8
+	glass.roughness = 0.05
+	blend := DEFAULT_MATERIAL
+	blend.alpha_mode = .Blend
+	blend.base_color, blend.opacity = {0.1, 0.85, 0.2}, 0.6
+	blend.emission = {0, 0.4, 0}
+	materials_set(r, {glass, blend})
+	corners := [4]Vec3{{-0.5, 0, -0.5}, {0.5, 0, -0.5}, {0.5, 0, 0.5}, {-0.5, 0, 0.5}}
+	vertices: [4]Mesh_Vertex
+	for c, i in corners {vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, uv = {c.x + 0.5, c.z + 0.5}, color = {1, 1, 1}}}
+	sheet, _ := mesh_add(r, vertices[:], []u32{0, 2, 1, 0, 3, 2})
+	pane := Mat4(1)
+	pane[0, 0], pane[2, 2], pane[1, 3] = 2, 2, 1
+	floor := Mat4(1)
+	floor[0, 0], floor[2, 2] = 20, 20
+	scene_given(r, {{object_id = 1, mesh = sheet, transform = floor, tint = {1, 1, 1}}, {object_id = 2, mesh = sheet, transform = pane, material = 1, tint = {1, 1, 1}}}, nil, {direction = {1, 1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true}, {})
+	instances := [2]Batch_Instance{batch_instance({0, 2, 0}, mm.QUAT_IDENTITY, 1), batch_instance({0, 0.5, 0}, mm.QUAT_IDENTITY, 1)}
+	handle, err := batch_set(r, 0, r.world_key, {mesh = sheet, material = 2}, instances[:], nil, nil)
+	if !testing.expect_value(t, err, "") {return}
+	camera := Camera{position = {0, 6, 0}, forward = {0, -6, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 2 {testing.expect(t, fixture_frame(&f, {camera = camera}), r.error)}
+	testing.expect(t, batch_remove(r, handle))
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}

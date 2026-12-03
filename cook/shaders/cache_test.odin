@@ -78,6 +78,14 @@ change_invalidates_only_the_stages_that_depend_on_it :: proc(t:^testing.T) {
     edited(t,root,"float second(","float first(int x) {return 0.0;}\nfloat second(")
     overloaded:=keys(root)
     testing.expect(t,overloaded[0]!=again[0] && overloaded[1]==again[1],"another function of a name a stage reaches is part of it")
+
+    // __exported import carries dependencies just like export import and import.
+    fixture_write(t,root,"include/dep_leaf.slang","module dep_leaf;\npublic float leaf_val() {return 1.0;}\n")
+    fixture_write(t,root,"include/dep_mid.slang","module dep_mid;\n__exported import dep_leaf;\n")
+    fixture_write(t,root,"mod_user.comp.slang","import dep_mid;\nvoid main() {leaf_val();}\n")
+    before_mod:=fingerprint_of(root,"mod_user.comp.slang")
+    fixture_write(t,root,"include/dep_leaf.slang","module dep_leaf;\npublic float leaf_val() {return 2.0;}\n")
+    testing.expect(t,fingerprint_of(root,"mod_user.comp.slang")!=before_mod,"__exported import invalidates its users")
 }
 
 @(test)

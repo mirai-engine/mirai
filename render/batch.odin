@@ -376,7 +376,7 @@ batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]
 			if cull > 0 && linalg.length(eye - linalg.clamp(eye, low, high)) >= cull {continue}
 			if !mm.frustum_overlaps_aabb(frustum, {low, high}) {continue}
 			between := (low + high) * 0.5 - eye
-			entry.instance, entry.distance = u32(len(s.instances)) + record.slot + k, linalg.dot(between, between)
+			entry.instance, entry.distance, entry.box = u32(len(s.instances)) + record.slot + k, linalg.dot(between, between), {low, high}
 			if _, error := append(visible, entry); error != nil {return}
 		}
 	}

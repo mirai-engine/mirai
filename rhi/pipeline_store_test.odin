@@ -484,3 +484,34 @@ pipeline_store_writes_and_merges_without_holding_the_file :: proc(t: ^testing.T)
 		delete(blob)
 	}
 }
+
+// A corrupt file-backed chunk whose stored size differs from a freshly inserted
+// chunk sharing the same id is marked bad and never aliased (no OOB slice on find).
+@(test)
+pipeline_store_rejects_mismatched_size_chunk_aliasing :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	small := test_blob(77, 128, nil, context.temp_allocator)
+	large := test_blob(77, 512, nil, context.temp_allocator)
+	seed: Pipeline_Store
+	pipeline_store_init(&seed, TEST_DEVICE, 1 << 20)
+	defer pipeline_store_destroy(&seed)
+	pipeline_store_put(&seed, 1, large)
+	testing.expect(t, pipeline_store_save(&seed, path))
+	// Corrupt the chunk id in the file's index so it collides with small's chunk id while keeping size 512.
+	small_id := base.hash128(small)
+	raw, err := os.read_entire_file(path, context.temp_allocator)
+	if !testing.expect(t, err == nil && len(raw) >= 48 + 24) {return}
+	store_write_u64(raw, 48, small_id[0])
+	store_write_u64(raw, 56, small_id[1])
+	testing.expect_value(t, os.write_entire_file(path, raw), nil)
+	s: Pipeline_Store
+	pipeline_store_init(&s, TEST_DEVICE, 1 << 20)
+	defer pipeline_store_destroy(&s)
+	testing.expect_value(t, pipeline_store_load(&s, path), Pipeline_Store_State.Read)
+	pipeline_store_put(&s, 2, small)
+	got := pipeline_store_find(&s, 2)
+	defer delete(got)
+	testing.expect(t, string(got) == string(small), "small blob reads back intact without aliasing larger corrupt chunk")
+}

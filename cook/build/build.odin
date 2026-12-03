@@ -242,7 +242,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     // The packages the generator reads, the plugin libraries hash and declare them again.
     own:Parsed
     parsed:=desc.parsed
-    if parsed==nil {
+    if parsed==nil || len(job.result.bindings)>0 {
         own=parsed_make(context.temp_allocator)
         parsed=&own
     }

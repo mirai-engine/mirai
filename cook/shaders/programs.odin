@@ -492,12 +492,12 @@ layout_write :: proc(path,layout_fingerprint:string,layout:Layout) {
 reflection_include_dirs :: proc(
     command:^[dynamic]string,root,copied,source_folder:string,plugins:[]string,
 ) {
-    for folder in ENGINE_INCLUDES {
-        append(command,"-I",path_join(root,folder,allocator=context.temp_allocator))
-    }
     append(command,"-I",path_parent(copied),
         "-I",path_join(copied,"builtin",allocator=context.temp_allocator),
         "-I",path_join(copied,"project",allocator=context.temp_allocator),"-I",source_folder)
+    for folder in ENGINE_INCLUDES {
+        append(command,"-I",path_join(root,folder,allocator=context.temp_allocator))
+    }
     for folder in plugins {append(command,"-I",folder)}
 }
 

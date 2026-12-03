@@ -221,7 +221,7 @@ cinematic_advance :: proc(
         shot,_:=cinematic_shot(actors.playback,actors.content_sources,app,entities.ptr,audience.cameras,e,at)
         seat:=config.seat if config.seat!=core.NONE else input.focused(audience.seat_state,audience.seats)
         asked:cam.Camera_Override
-        for item in audience.shown.ptr.overrides {if item.active && item.owner==e {asked=item}}
+        for item in audience.shown.ptr.overrides {if item.active && !item.held && item.owner==e {asked=item}}
         if !showing || shot.camera==core.NONE || !core.alive(entities.ptr,seat) {
             if asked.active {cam.camera_override_remove(audience.camera_requests,e)}
             if input.blocking(audience.seat_state,e) {input.input_unblock(audience.seat_requests,e)}

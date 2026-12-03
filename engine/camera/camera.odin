@@ -266,7 +266,7 @@ override_chosen :: proc(cameras_state:core.Ref(Cameras),cameras:^core.Table(rend
     if seat==core.NONE {return}
     if cameras_state.ptr==nil {return nil}
     for &item in cameras_state.ptr.overrides {
-        if !item.active || item.seat!=seat || !camera_valid(cameras,item.camera) {continue}
+        if !item.active || item.held || item.seat!=seat || !camera_valid(cameras,item.camera) {continue}
         if chosen==nil || item.order>chosen.order {chosen=&item}
     }
     return
@@ -399,7 +399,7 @@ camera_follow :: proc(
     shakes_take(follows,states,shakes,problems)
     modifiers_take(follows,states,modifiers,problems)
     for item in view.shown.overrides {
-        if !item.active || item.fov<=0 {continue}
+        if !item.active || item.held || item.fov<=0 {continue}
         if camera:=core.edit(cameras,item.camera);camera!=nil && (camera.fov!=item.fov || camera.near!=item.near) {camera.fov,camera.near=item.fov,item.near}
     }
     core.queue_serve(&look_input.looks,core.QUEUE_FIRST_ROOM,problems,"camera.looks","camera looks","the look request capacity")
