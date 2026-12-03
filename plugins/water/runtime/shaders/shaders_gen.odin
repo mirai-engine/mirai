@@ -9,12 +9,22 @@ Water_Params :: struct {
     texels:u32,
     lens:f32,
     ior:f32,
+    caustic_body:i32,
+    caustic_cascade:u32,
+    caustic_side:f32,
+    flags:u32,
+    sun_radius:f32,
 }
-#assert(size_of(Water_Params)==16)
+#assert(size_of(Water_Params)==36)
 #assert(offset_of(Water_Params,count)==0)
 #assert(offset_of(Water_Params,texels)==4)
 #assert(offset_of(Water_Params,lens)==8)
 #assert(offset_of(Water_Params,ior)==12)
+#assert(offset_of(Water_Params,caustic_body)==16)
+#assert(offset_of(Water_Params,caustic_cascade)==20)
+#assert(offset_of(Water_Params,caustic_side)==24)
+#assert(offset_of(Water_Params,flags)==28)
+#assert(offset_of(Water_Params,sun_radius)==32)
 
 Water_Body :: struct {
     to_box:[3][4]f32,
@@ -23,14 +33,64 @@ Water_Body :: struct {
     absorption:[4]f32,
     waves:[8][4]f32,
     phases:[2][4]f32,
+    ripples:[4]f32,
 }
-#assert(size_of(Water_Body)==256)
+#assert(size_of(Water_Body)==272)
 #assert(offset_of(Water_Body,to_box)==0)
 #assert(offset_of(Water_Body,surface)==48)
 #assert(offset_of(Water_Body,look)==64)
 #assert(offset_of(Water_Body,absorption)==80)
 #assert(offset_of(Water_Body,waves)==96)
 #assert(offset_of(Water_Body,phases)==224)
+#assert(offset_of(Water_Body,ripples)==256)
+
+Ocean_Params :: struct {
+    turn:f32,
+    choppiness:f32,
+    step:u32,
+    gain:f32,
+}
+#assert(size_of(Ocean_Params)==16)
+#assert(offset_of(Ocean_Params,turn)==0)
+#assert(offset_of(Ocean_Params,choppiness)==4)
+#assert(offset_of(Ocean_Params,step)==8)
+#assert(offset_of(Ocean_Params,gain)==12)
+
+Foam_Params :: struct {
+    low:[2]i32,
+    moved:[2]i32,
+    phase_x:[4]f32,
+    phase_z:[4]f32,
+    sides:[4]f32,
+    texel:f32,
+    dt:f32,
+    bias:f32,
+    rate:f32,
+    decay:f32,
+    fresh:u32,
+    pad:[2]u32,
+}
+#assert(size_of(Foam_Params)==96)
+#assert(offset_of(Foam_Params,low)==0)
+#assert(offset_of(Foam_Params,moved)==8)
+#assert(offset_of(Foam_Params,phase_x)==16)
+#assert(offset_of(Foam_Params,phase_z)==32)
+#assert(offset_of(Foam_Params,sides)==48)
+#assert(offset_of(Foam_Params,texel)==64)
+#assert(offset_of(Foam_Params,dt)==68)
+#assert(offset_of(Foam_Params,bias)==72)
+#assert(offset_of(Foam_Params,rate)==76)
+#assert(offset_of(Foam_Params,decay)==80)
+#assert(offset_of(Foam_Params,fresh)==84)
+#assert(offset_of(Foam_Params,pad)==88)
+
+Ocean_Mode :: struct {
+    h:[4]f32,
+    k:[4]f32,
+}
+#assert(size_of(Ocean_Mode)==32)
+#assert(offset_of(Ocean_Mode,h)==0)
+#assert(offset_of(Ocean_Mode,k)==16)
 
 Sheet_Params :: struct {
     rest:u32,
@@ -52,6 +112,79 @@ Sheet_Params :: struct {
 #assert(offset_of(Sheet_Params,half_cells)==28)
 #assert(offset_of(Sheet_Params,loop)==32)
 
+// Water_Ocean, the Surface program of plugins/water/water_ocean_surface.slang.
+Water_Ocean_Parameters :: struct {
+    tint:[3]f32,
+    roughness:f32,
+    foam:f32,
+    maps_a:[4]u32,
+    maps_b:[4]u32,
+    sides:[4]f32,
+    slopes:[4]f32,
+    foam_map:u32,
+    foam_corner:u32,
+    foam_grid:[4]f32,
+    ripple_map:u32,
+    ripple_corner:u32,
+    atlas:[4]f32,
+    atlas_more:[4]f32,
+    atlas_color:[3]f32,
+    atlas_bubble:[3]f32,
+}
+WATER_OCEAN_DEFAULTS :: Water_Ocean_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, foam=1.0, maps_a={4294967295,4294967295,4294967295,4294967295}, maps_b={4294967295,4294967295,4294967295,4294967295}, sides={1.0,1.0,1.0,1.0}, slopes={0.0,0.0,0.0,0.0}, foam_map=4294967295, foam_corner=4294967295, foam_grid={256.0,0.4,20.0,2.5}, ripple_map=4294967295, ripple_corner=4294967295, atlas={0.0,0.0,0.0,0.0}, atlas_more={1.0,0.075,1.33,0.0}, atlas_color={0.016,0.0736,0.16}, atlas_bubble={0.0,0.02,0.016}}
+WATER_OCEAN_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
+WATER_OCEAN_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
+WATER_OCEAN_FOAM :: u64(0xdcf00f790c082dfc) // name_hash("foam")
+WATER_OCEAN_MAPS_A :: u64(0x3701083ce951bcee) // name_hash("maps_a")
+WATER_OCEAN_MAPS_B :: u64(0x3701073ce951bb3b) // name_hash("maps_b")
+WATER_OCEAN_SIDES :: u64(0xd4cef54f2ce902d7) // name_hash("sides")
+WATER_OCEAN_SLOPES :: u64(0xd303c1ff6d2a84e1) // name_hash("slopes")
+WATER_OCEAN_FOAM_MAP :: u64(0x8e686582164aac75) // name_hash("foam_map")
+WATER_OCEAN_FOAM_CORNER :: u64(0xb7bce4039c1d609c) // name_hash("foam_corner")
+WATER_OCEAN_FOAM_GRID :: u64(0xe2acc25ee2f45785) // name_hash("foam_grid")
+WATER_OCEAN_RIPPLE_MAP :: u64(0x9dd8826123581c4e) // name_hash("ripple_map")
+WATER_OCEAN_RIPPLE_CORNER :: u64(0x2b4884f15b7f7385) // name_hash("ripple_corner")
+WATER_OCEAN_ATLAS :: u64(0x890c8c80c57b984c) // name_hash("atlas")
+WATER_OCEAN_ATLAS_MORE :: u64(0x549efce0bb30249c) // name_hash("atlas_more")
+WATER_OCEAN_ATLAS_COLOR :: u64(0xa72366a69a59b7cc) // name_hash("atlas_color")
+WATER_OCEAN_ATLAS_BUBBLE :: u64(0x9e95fc211ce17d7b) // name_hash("atlas_bubble")
+water_ocean_set_tint :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_TINT,{value[0],value[1],value[2],0},slot)}
+water_ocean_set_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ROUGHNESS,{value,0,0,0},slot)}
+water_ocean_set_foam :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM,{value,0,0,0},slot)}
+water_ocean_set_maps_a :: proc "contextless" (values:^$T,value:[4]u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_MAPS_A,{f32(value[0]),f32(value[1]),f32(value[2]),f32(value[3])},slot)}
+water_ocean_set_maps_b :: proc "contextless" (values:^$T,value:[4]u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_MAPS_B,{f32(value[0]),f32(value[1]),f32(value[2]),f32(value[3])},slot)}
+water_ocean_set_sides :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_SIDES,{value[0],value[1],value[2],value[3]},slot)}
+water_ocean_set_slopes :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_SLOPES,{value[0],value[1],value[2],value[3]},slot)}
+water_ocean_set_foam_map :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM_MAP,{f32(value),0,0,0},slot)}
+water_ocean_set_foam_corner :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM_CORNER,{f32(value),0,0,0},slot)}
+water_ocean_set_foam_grid :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_FOAM_GRID,{value[0],value[1],value[2],value[3]},slot)}
+water_ocean_set_ripple_map :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_RIPPLE_MAP,{f32(value),0,0,0},slot)}
+water_ocean_set_ripple_corner :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_RIPPLE_CORNER,{f32(value),0,0,0},slot)}
+water_ocean_set_atlas :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS,{value[0],value[1],value[2],value[3]},slot)}
+water_ocean_set_atlas_more :: proc "contextless" (values:^$T,value:[4]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS_MORE,{value[0],value[1],value[2],value[3]},slot)}
+water_ocean_set_atlas_color :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS_COLOR,{value[0],value[1],value[2],0},slot)}
+water_ocean_set_atlas_bubble :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_OCEAN_ATLAS_BUBBLE,{value[0],value[1],value[2],0},slot)}
+water_ocean_set :: proc "contextless" (values:^$T,parameters:Water_Ocean_Parameters,slot:=0) -> (ok:bool) {
+    ok=true
+    ok&&=water_ocean_set_tint(values,parameters.tint,slot)
+    ok&&=water_ocean_set_roughness(values,parameters.roughness,slot)
+    ok&&=water_ocean_set_foam(values,parameters.foam,slot)
+    ok&&=water_ocean_set_maps_a(values,parameters.maps_a,slot)
+    ok&&=water_ocean_set_maps_b(values,parameters.maps_b,slot)
+    ok&&=water_ocean_set_sides(values,parameters.sides,slot)
+    ok&&=water_ocean_set_slopes(values,parameters.slopes,slot)
+    ok&&=water_ocean_set_foam_map(values,parameters.foam_map,slot)
+    ok&&=water_ocean_set_foam_corner(values,parameters.foam_corner,slot)
+    ok&&=water_ocean_set_foam_grid(values,parameters.foam_grid,slot)
+    ok&&=water_ocean_set_ripple_map(values,parameters.ripple_map,slot)
+    ok&&=water_ocean_set_ripple_corner(values,parameters.ripple_corner,slot)
+    ok&&=water_ocean_set_atlas(values,parameters.atlas,slot)
+    ok&&=water_ocean_set_atlas_more(values,parameters.atlas_more,slot)
+    ok&&=water_ocean_set_atlas_color(values,parameters.atlas_color,slot)
+    ok&&=water_ocean_set_atlas_bubble(values,parameters.atlas_bubble,slot)
+    return
+}
+
 // Water_Surface, the Surface program of plugins/water/water_surface.slang.
 Water_Surface_Parameters :: struct {
     tint:[3]f32,
@@ -60,20 +193,26 @@ Water_Surface_Parameters :: struct {
     wakes:f32,
     wake_step:f32,
     foam_roughness:f32,
+    ripple_map:u32,
+    ripple_corner:u32,
 }
-WATER_SURFACE_DEFAULTS :: Water_Surface_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, detail=1.0, wakes=1.0, wake_step=0.15, foam_roughness=0.6}
+WATER_SURFACE_DEFAULTS :: Water_Surface_Parameters{tint={1.0,1.0,1.0}, roughness=0.02, detail=1.0, wakes=1.0, wake_step=0.15, foam_roughness=0.6, ripple_map=4294967295, ripple_corner=4294967295}
 WATER_SURFACE_TINT :: u64(0x1e4984ef2e958a4c) // name_hash("tint")
 WATER_SURFACE_ROUGHNESS :: u64(0xc65b493a4e9d7f55) // name_hash("roughness")
 WATER_SURFACE_DETAIL :: u64(0xa8a74aa141250df4) // name_hash("detail")
 WATER_SURFACE_WAKES :: u64(0xcd518b4d0fc1ceba) // name_hash("wakes")
 WATER_SURFACE_WAKE_STEP :: u64(0xc86264699a45b764) // name_hash("wake_step")
 WATER_SURFACE_FOAM_ROUGHNESS :: u64(0xbd61a5887d324cb9) // name_hash("foam_roughness")
+WATER_SURFACE_RIPPLE_MAP :: u64(0x9dd8826123581c4e) // name_hash("ripple_map")
+WATER_SURFACE_RIPPLE_CORNER :: u64(0x2b4884f15b7f7385) // name_hash("ripple_corner")
 water_surface_set_tint :: proc "contextless" (values:^$T,value:[3]f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_TINT,{value[0],value[1],value[2],0},slot)}
 water_surface_set_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_ROUGHNESS,{value,0,0,0},slot)}
 water_surface_set_detail :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_DETAIL,{value,0,0,0},slot)}
 water_surface_set_wakes :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_WAKES,{value,0,0,0},slot)}
 water_surface_set_wake_step :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_WAKE_STEP,{value,0,0,0},slot)}
 water_surface_set_foam_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_FOAM_ROUGHNESS,{value,0,0,0},slot)}
+water_surface_set_ripple_map :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_RIPPLE_MAP,{f32(value),0,0,0},slot)}
+water_surface_set_ripple_corner :: proc "contextless" (values:^$T,value:u32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,WATER_SURFACE_RIPPLE_CORNER,{f32(value),0,0,0},slot)}
 water_surface_set :: proc "contextless" (values:^$T,parameters:Water_Surface_Parameters,slot:=0) -> (ok:bool) {
     ok=true
     ok&&=water_surface_set_tint(values,parameters.tint,slot)
@@ -82,6 +221,8 @@ water_surface_set :: proc "contextless" (values:^$T,parameters:Water_Surface_Par
     ok&&=water_surface_set_wakes(values,parameters.wakes,slot)
     ok&&=water_surface_set_wake_step(values,parameters.wake_step,slot)
     ok&&=water_surface_set_foam_roughness(values,parameters.foam_roughness,slot)
+    ok&&=water_surface_set_ripple_map(values,parameters.ripple_map,slot)
+    ok&&=water_surface_set_ripple_corner(values,parameters.ripple_corner,slot)
     return
 }
 
@@ -106,6 +247,50 @@ SLOT_WATER_LIGHT_DIRECT :: 3 // Texture2D
 SLOT_WATER_LIGHT_BODIES :: 4 // StructuredBuffer
 water_light_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_LIGHT_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 SLOT_WATER_LIGHT_ALBEDO :: 5 // Texture2D
+SLOT_WATER_LIGHT_RIPPLES :: 6 // StructuredBuffer
+water_light_upload_ripples :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_LIGHT_RIPPLES,raw_data(rows),len(rows)*size_of(f32))}
+
+// water_ocean_fft.comp.slang
+water_ocean_fft_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_OCEAN_FFT_SPECTRA :: 1 // RWStructuredBuffer
+
+// water_ocean_foam.comp.slang
+water_ocean_foam_params :: proc(pass:^mirai_render.Pass,params:Foam_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_OCEAN_FOAM_MAPS :: 2 // StructuredBuffer
+water_ocean_foam_upload_maps :: proc(pass:^mirai_render.Pass,rows:[][2]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_FOAM_MAPS,raw_data(rows),len(rows)*size_of([2]u32))}
+SLOT_WATER_OCEAN_FOAM_FOAM :: 3 // RWStructuredBuffer
+SLOT_WATER_OCEAN_FOAM_FOAM_BYTES :: 4 // RWStructuredBuffer
+
+// water_ocean_mips.comp.slang
+water_ocean_mips_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_OCEAN_MIPS_MAPS :: 2 // RWStructuredBuffer
+
+// water_ocean_resolve.comp.slang
+water_ocean_resolve_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_OCEAN_RESOLVE_SPECTRA :: 1 // StructuredBuffer
+water_ocean_resolve_upload_spectra :: proc(pass:^mirai_render.Pass,rows:[][2]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_RESOLVE_SPECTRA,raw_data(rows),len(rows)*size_of([2]f32))}
+SLOT_WATER_OCEAN_RESOLVE_MAPS :: 2 // RWStructuredBuffer
+
+// water_ocean_spectrum.comp.slang
+water_ocean_spectrum_params :: proc(pass:^mirai_render.Pass,params:Ocean_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_OCEAN_SPECTRUM_MODES :: 0 // StructuredBuffer
+water_ocean_spectrum_upload_modes :: proc(pass:^mirai_render.Pass,rows:[]Ocean_Mode) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OCEAN_SPECTRUM_MODES,raw_data(rows),len(rows)*size_of(Ocean_Mode))}
+SLOT_WATER_OCEAN_SPECTRUM_SPECTRA :: 1 // RWStructuredBuffer
 
 // water_over.frag.slang
 water_over_frag_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
@@ -114,6 +299,17 @@ water_over_frag_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> b
 }
 SLOT_WATER_OVER_FRAG_BODIES :: 4 // StructuredBuffer
 water_over_frag_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_OVER_FRAG_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
+
+// water_ripple_caustics.comp.slang
+water_ripple_caustics_params :: proc(pass:^mirai_render.Pass,params:Water_Params) -> bool {
+    params:=params
+    return mirai_render.pass_params(pass,&params,size_of(params))
+}
+SLOT_WATER_RIPPLE_CAUSTICS_FOCUS :: 0 // RWTexture2D
+SLOT_WATER_RIPPLE_CAUSTICS_BODIES :: 4 // StructuredBuffer
+water_ripple_caustics_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_RIPPLE_CAUSTICS_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
+SLOT_WATER_RIPPLE_CAUSTICS_RIPPLES :: 6 // StructuredBuffer
+water_ripple_caustics_upload_ripples :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_RIPPLE_CAUSTICS_RIPPLES,raw_data(rows),len(rows)*size_of(f32))}
 
 // water_sheet.comp.slang
 water_sheet_params :: proc(pass:^mirai_render.Pass,params:Sheet_Params) -> bool {
@@ -124,3 +320,7 @@ SLOT_WATER_SHEET_BODIES :: 4 // StructuredBuffer
 water_sheet_upload_bodies :: proc(pass:^mirai_render.Pass,rows:[]Water_Body) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_SHEET_BODIES,raw_data(rows),len(rows)*size_of(Water_Body))}
 SLOT_WATER_SHEET_LOOP_POINTS :: 5 // StructuredBuffer
 water_sheet_upload_loop_points :: proc(pass:^mirai_render.Pass,rows:[][2]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_SHEET_LOOP_POINTS,raw_data(rows),len(rows)*size_of([2]f32))}
+SLOT_WATER_SHEET_WATER_OCEAN_MAPS :: 6 // StructuredBuffer
+water_sheet_upload_water_ocean_maps :: proc(pass:^mirai_render.Pass,rows:[][2]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_SHEET_WATER_OCEAN_MAPS,raw_data(rows),len(rows)*size_of([2]u32))}
+SLOT_WATER_SHEET_WATER_RIPPLES :: 7 // StructuredBuffer
+water_sheet_upload_water_ripples :: proc(pass:^mirai_render.Pass,rows:[]f32) -> bool {return mirai_render.pass_upload(pass,SLOT_WATER_SHEET_WATER_RIPPLES,raw_data(rows),len(rows)*size_of(f32))}

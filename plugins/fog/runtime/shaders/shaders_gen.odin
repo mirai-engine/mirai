@@ -26,9 +26,16 @@ Fog_Params :: struct {
     side:u32,
     pad0:u32,
     pad1:u32,
+    pattern_map:[4]f32,
+    pattern_depths:[4]f32,
+    pattern_more:[4]f32,
+    pattern_local:[4]f32,
+    pattern_varied:[4]f32,
+    pattern_look:[4]f32,
+    pattern_crossing:[4]f32,
     outlines:Gpu_Outlines,
 }
-#assert(size_of(Fog_Params)==592)
+#assert(size_of(Fog_Params)==704)
 #assert(offset_of(Fog_Params,grid)==0)
 #assert(offset_of(Fog_Params,kept)==16)
 #assert(offset_of(Fog_Params,distance)==20)
@@ -42,7 +49,14 @@ Fog_Params :: struct {
 #assert(offset_of(Fog_Params,side)==52)
 #assert(offset_of(Fog_Params,pad0)==56)
 #assert(offset_of(Fog_Params,pad1)==60)
-#assert(offset_of(Fog_Params,outlines)==64)
+#assert(offset_of(Fog_Params,pattern_map)==64)
+#assert(offset_of(Fog_Params,pattern_depths)==80)
+#assert(offset_of(Fog_Params,pattern_more)==96)
+#assert(offset_of(Fog_Params,pattern_local)==112)
+#assert(offset_of(Fog_Params,pattern_varied)==128)
+#assert(offset_of(Fog_Params,pattern_look)==144)
+#assert(offset_of(Fog_Params,pattern_crossing)==160)
+#assert(offset_of(Fog_Params,outlines)==176)
 
 Gpu_Volume :: struct {
     to_local:[3][4]f32,
@@ -60,17 +74,23 @@ Fog_Volume :: struct {
     params:[4]f32,
     carve:[4]f32,
     glow:[4]f32,
+    shade:[4]f32,
+    start:[4]f32,
+    light:[4]f32,
     cells:[3][4]i32,
     within:[3][4]f32,
 }
-#assert(size_of(Fog_Volume)==240)
+#assert(size_of(Fog_Volume)==288)
 #assert(offset_of(Fog_Volume,volume)==0)
 #assert(offset_of(Fog_Volume,medium)==80)
 #assert(offset_of(Fog_Volume,params)==96)
 #assert(offset_of(Fog_Volume,carve)==112)
 #assert(offset_of(Fog_Volume,glow)==128)
-#assert(offset_of(Fog_Volume,cells)==144)
-#assert(offset_of(Fog_Volume,within)==192)
+#assert(offset_of(Fog_Volume,shade)==144)
+#assert(offset_of(Fog_Volume,start)==160)
+#assert(offset_of(Fog_Volume,light)==176)
+#assert(offset_of(Fog_Volume,cells)==192)
+#assert(offset_of(Fog_Volume,within)==240)
 
 // fog_apply.comp.slang
 fog_apply_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
@@ -115,6 +135,8 @@ SLOT_FOG_LIGHT_MEDIUM_NOW :: 4 // RWTexture3D
 SLOT_FOG_LIGHT_VIEW_SHADOW_ATLAS :: 5 // Texture2D
 SLOT_FOG_LIGHT_VIEW_SHADOW_DATA :: 6 // StructuredBuffer
 fog_light_upload_view_shadow_data :: proc(pass:^mirai_render.Pass,rows:[][4]u32) -> bool {return mirai_render.pass_upload(pass,SLOT_FOG_LIGHT_VIEW_SHADOW_DATA,raw_data(rows),len(rows)*size_of([4]u32))}
+SLOT_FOG_LIGHT_SUN_PATTERN :: 7 // Texture2D
+SLOT_FOG_LIGHT_SUN_LOCAL :: 8 // Texture2D
 
 // fog_reach.comp.slang
 fog_reach_params :: proc(pass:^mirai_render.Pass,params:Fog_Params) -> bool {
