@@ -41,11 +41,36 @@ names the Surface program of a water without its own material (empty or unknown:
   shadows and glass see the same surface in which bodies float.
 - **`Water_Surface`** (`shaders/water_surface.slang`): bends the normal with the small-wave trains
   of `water.slang`, the same ones that the caustics follow.
+- **Spectral ocean** (`ocean.odin`): the first plane of the frame whose `Fluid_Waves.model` is
+  `Fourier` ([physics](../../mirai-physics/references/physics.md#fluids),
+  [oceanography](oceanography.md)). Its modes come from `phys.spectrum_mode`, made
+  on the CPU when the spectrum changes and uploaded once. In `Geometry`, before the sheets,
+  `water_ocean_spectrum.comp` takes them to the time of the frame, `water_ocean_fft.comp` transforms
+  rows then columns in group memory, and `water_ocean_resolve.comp` writes two maps per cascade
+  (A: displacement, height and `lambda dDx/dz`; B: slopes and `lambda dDx/dx`, `lambda dDz/dz`) as
+  halves into a world buffer, copied into eight dynamic RGBA16F textures.
+  Foam (`water_ocean_foam.comp`) gathers where the Jacobian of the whole map (every cascade summed)
+  is under `Water.foam_bias`, at `foam_rate` and fading in `foam_decay`, in a grid of the world
+  around the camera (`OCEAN_FOAM_SIDE` texels of `OCEAN_FOAM_TEXEL`, texel w at w mod the side,
+  cleared as it enters) copied into an R8 texture. The sheet moves each vertex by the maps (from the
+  buffer, each cascade at the level of its maps as wide as the cells of its ring,
+  `water_ocean_mips.comp`); the program `Water_Ocean`
+  (`water_ocean_surface.slang`) reads them at the rest point (`object_position + uv0`), fades
+  cascades from two to four texels a pixel and widens the lobe by the slope they leave out
+  (Toksvig), and lays foam as fuzz over the glass: the steady foam of the Jacobian of the pixel,
+  and where the grid holds the place (its corner in a 2 x 1 texture, the texel of the place by
+  `origin_lattice`) the foam it kept over it, as `1 / J` of the place (a layer gathers on crests
+  and thins between them), so near the eye folds keep the detail of the pixel. The
+  stages of the light read the textures (`WATER_OCEAN_TEXTURES`) and invert the displacement as the
+  physics does. One ocean a world (`OCEAN_WORLDS` worlds); another plane of the model Fourier draws
+  flat. Each world keeps its modes, foam and buffers, released with it; the textures are shared.
+  Every wave model and its sources: [waves](waves.md).
 - **Medium.** The glass solid absorbs and scatters on every path through the water, from above, from
   below and in what it traces ([glass](../../mirai-rendering/references/materials.md#glass)). Each
   fluid also hands `fog` a medium of its box under its lowest trough (that of a plane, a box around
   the camera)
-  that only gives the sun shafts (`shafts`), that is cut by the dry boxes of higher priority and
+  that only gives the sun shafts (scattering `scatter_color` of the extinction, b = albedo c of
+  Tessendorf §7.1), that is cut by the dry boxes of higher priority and
   that turns off the sunlight on the way down according to the water's absorption ([media from other
   plugins](../../mirai-plugins/references/render-plugins.md#media-from-other-plugins)).
 - **Light under the water.** `water_light.comp`, in the `Lit` stage before the fog, takes the lit
@@ -68,10 +93,42 @@ names the Surface program of a water without its own material (empty or unknown:
   light, a repetition of the waves per texture. `water_light.comp` adds to the direct light
   (`Direct`) of what is under a surface the part of the pattern where its light crossed the
   surface. It reads the pattern twice, turned apart and chosen in patches narrower than a repeat,
-  so the repeat of the waves does not show as a tile over a wide shallow floor.
+  so the repeat of the waves does not show as a tile over a wide shallow floor. Under a spectral
+  ocean whose maps are ready the pattern is one repeat of its cascade `CAUSTIC_CASCADE` (29.3 m),
+  from the slopes of its map B, so the caustics follow the waves it draws; read where that cascade
+  is, without the turned second reading.
+  - **Depths.** The pattern has one layer at each of 1.5, 3, 6, 12 and 24 m. A point reads between
+    the two around its depth, so the light focuses and spreads as [T] §7.2.1 says.
+  - **Sun disc and finer waves.** Each plane is the mean over a disc: the sun's at its depth,
+    d tan(r / n) wide (`render.sun_radius`), and under a spectral ocean, in quadrature, twice the
+    spread the cascades finer than the pattern's give the light, d (1 - 1/n) sqrt(S / 2) with S
+    their mean square slope. 13 taps once the disc passes a texel, under which the reading between
+    texels already blurs as much (quality setting `caustics_sharp`: a point sun, about 0.05 ms
+    spared).
+  - **Ripples.** Where the sun crosses the ripples the bodies make, they tilt the normal of its
+    Fresnel and focus its light ([waves](waves.md#ripples-of-bodies-iwave); quality setting
+    `light_unrippled`: the light crosses an unrippled surface, about 0.6 ms of the water's light
+    spared).
+  - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,
+    at their depth (`fog.Sun_Pattern`, [T] §7.2.2; quality setting `shafts_unpatterned`: even
+    shafts, about 0.5 ms of the fog's light spared), read as the floor reads it: at the strength
+    `Water.caustics`, twice in patches over the detail waves (`fog_pattern.slang`, shared). A
+    pattern is square (`fog.sun_pattern_usable`; another lights nothing), and a layer its local
+    texture lacks scales nothing.
+  - **Fresnel.** The surface lets in 1 - R of the sun at its normal where the sun crossed, none of a
+    sun at or under the horizon. It lets in the hemispherical mean of 1 - R of the sky the probes
+    give. The shafts take 1 - R through
+    `Medium.top_ior`, which also bends the sun down them; they take each colour by its c from the
+    still surface (`Medium.surface`), diffuse light by K (`Medium.diffuse_share`).
+  - **Atlas.** `Water.atlas` adds to the spectral ocean the scatter term of the Atlas game, as the
+    video shows it, unshadowed. It is off by default because it counts the volume's scatter
+    twice.
 - **Over the glass** (`water_over`, `Blend` stage, in front of the glass): the line of the surface
   over the lens where the near plane crosses it, over the waves. It only runs if the view's near
   plane can cross a surface.
+- **Eye and glass.** Each frame `water_render` gives the renderer the surface over the eye of a
+  plane (`render.frame_solid_top`, from `phys.fluid_at`, in the world): the glass holds that eye
+  while under it, not under the crests its sheet's box reaches to; other views keep the box.
 - The surface's IOR is that of its material (without `material`, the water's): the sunlight under
   the water and the caustics follow it, and they take that of the first fluid with caustics.
 - The frame's bodies (`Gpu_Body`) are built in the world and each pass uploads them relative to
@@ -94,6 +151,13 @@ rollback. The emitters of each channel draw their births with their effect:
 
 - a body that enters the water faster than `SPLASH_SPEED` pushes to the `CHANNEL_SPLASHES` channel
   a splash with droplets according to its size and speed, one every `SPLASH_PAUSE` ticks;
+- every `SPRAY_PAUSE` ticks `SPRAY_PROBES` places on a disc of `SPRAY_RADIUS` around the view ask
+  the spectral sea its fold (`phys.fluid_fold`); where its foam is made (J under the
+  `Water.foam_bias` of the sea) the crest throws spray to `CHANNEL_SPRAY`, more the further under,
+  up, thrown along the direction the water folds (e-, eq. 46-47, turned to the wind) and carried by
+  the wind, and `raft_oceanography/raft_spray.particle` draws it as puffs of mist. Where the map
+  folds over (J < 0, where Tessendorf §4.6 puts spray) is too rare to be seen: 1.1 % of a storm sea
+  at lambda 1.6, about five crests a second within `SPRAY_RADIUS`; under the bias of 0.4, 11 %;
 - a body with more than `BUBBLE_UNDER` below the surface that moves faster than `BUBBLE_SPEED` (a
   swimmer, a vehicle, a sinking box) pushes to `CHANNEL_BUBBLES` bubbles behind it and below the
   surface, according to its size and speed, once every `BUBBLE_PAUSE` ticks;
@@ -127,9 +191,9 @@ medium's weight fades in over `enter` and out over `exit` (`listener_hear`).
 
 A scene with water has the `Fluid` entity with its `Volume` (with `Water` if its appearance
 changes and `Fluid_Waves` if it has waves) and, for splashes, bubbles and suspended particles, an
-emitter with a `Particle_Channel` `splashes`, `bubbles` or `motes`, as the `raft` scene of the
-demo has them. Station 23 of its physics gallery has an L-shaped pool (an `Outline`) in its basin
-and a river that bends on open ground.
+emitter with a `Particle_Channel` `splashes`, `bubbles`, `motes` or `spray`, as the `raft`
+scenes of the demo have them. Station 23 of its physics gallery has an L-shaped pool (an
+`Outline`) in its basin and a river that bends on open ground.
 
 ## Limits
 

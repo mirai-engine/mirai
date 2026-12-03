@@ -3,7 +3,8 @@ name: mirai-std
 description: Mirai standard library for games, with the packages `std/base`, `std/jobs`, `std/math`,
   `std/anim` (clips, poses, motion matching, inertialization, IK), `std/ai` (A*, tiled navmesh,
   avoidance, minds, considerations), `std/input`, `std/geom`, `std/spatial`, `std/subprocess` and
-  `std/diff` (line diff of texts and three-way merge). Use when changing, extending or consuming
+  `std/diff` (line diff of texts and three-way merge) and `std/simd` (nvol's SIMD kernels, the same
+  bits on every CPU). Use when changing, extending or consuming
   any of those packages; enemies and NPCs that decide are in
   `mirai-world`.
 ---
@@ -115,6 +116,10 @@ description: Mirai standard library for games, with the packages `std/base`, `st
 - Child processes, their tree, their pipes read every frame and their console windows:
   [API](references/subprocess.md#api), [tree](references/subprocess.md#tree) and
   [Windows](references/subprocess.md#windows).
+
+- nvol's SIMD kernels behind one door, with the kind to run (Scalar, Float the scalar's bits,
+  Integer fixed point) as a parameter: [batched FFT, 13 x 13 correlation and the rule of the
+  bits](references/simd.md#kinds).
 
 ## Workflow
 

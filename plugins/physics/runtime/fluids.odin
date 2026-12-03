@@ -22,6 +22,27 @@ wave_terms :: sim.wave_terms
 wave_point :: sim.wave_point
 wave_surface :: sim.wave_surface
 Surface_Waves :: sim.Fluid_Waves
+Wave_Model :: sim.Wave_Model
+Wave_Spectrum :: sim.Wave_Spectrum
+Wave_Spreading :: sim.Wave_Spreading
+Fluid_Spectrum :: sim.Fluid_Spectrum
+Spectrum_Mode :: sim.Spectrum_Mode
+SPECTRUM_CASCADES :: sim.SPECTRUM_CASCADES
+SPECTRUM_SIZE :: sim.SPECTRUM_SIZE
+SPECTRUM_SIDES :: sim.SPECTRUM_SIDES
+spectrum_mode :: sim.spectrum_mode
+Spectrum_Sums :: sim.Spectrum_Sums
+spectrum_sums_make :: sim.spectrum_sums_make
+spectrum_sums_free :: sim.spectrum_sums_free
+spectrum_index :: sim.spectrum_index
+spectrum_measure :: sim.spectrum_measure
+spectrum_phase :: sim.spectrum_phase
+spectrum_modes_kept :: sim.spectrum_modes_kept
+spectrum_key :: sim.spectrum_key
+spectrum_gain :: sim.spectrum_gain
+spectrum_surface_at :: sim.spectrum_surface_at
+Spectrum_Now :: sim.Spectrum_Now
+wave_origin :: sim.wave_origin
 FLUID_PATH_POINTS :: sim.FLUID_PATH_POINTS
 #assert(FLUID_PATH_POINTS==volume.SPLINE_POINTS)
 
@@ -58,19 +79,61 @@ Fluid :: struct {
 
 FLUID_DEFAULT :: Fluid{density=1000}
 
-// The waves on the surface of a Fluid whose Volume is a Plane, waves of
-// Gerstner: those the Wind of the world raises where the volume is, as a sea
-// that has felt it long (Pierson-Moskowitz), and its own, as a swell from far
-// away. Bodies float on them, characters swim in them and the water draws
-// them, all from the one surface of the simulation. A box holds still water.
-@(component,replicated,description="The waves of the Fluid of this entity, when its Volume is a Plane: those the Wind of the world raises where it is, and its own. Bodies float on them, characters swim in them and the water draws them.")
+// The waves on the surface of a Fluid whose Volume is a Plane, a Box or an
+// Outline. Of the model Gerstner, on any of them: those the Wind of the world
+// raises where the volume is, as a sea that has felt it long
+// (Pierson-Moskowitz), and its own, as a swell from far away. Of the model
+// Fourier, on a Plane only: a random field of the spectrum of Phillips under
+// that Wind, by inverse FFT, with choppy displacement (Tessendorf 2004;
+// .agents/skills/mirai-world/references/oceanography.md). Bodies float on them, characters swim in them
+// and the water draws them, all from the one surface of the simulation. A
+// river and a dry box (density 0) hold still water.
+@(component,replicated,description="The waves of the Fluid of this entity, when its Volume is a Plane, a Box or an Outline: Gerstner, those the Wind of the world raises where it is and its own; or, on a Plane, Fourier, a random sea of the spectrum of Phillips under that Wind by inverse FFT. Bodies float on them, characters swim in them and the water draws them.")
 Fluid_Waves :: struct {
-    wind:f32 `mirai:"min=0,max=2"`,      // of the height of the sea the Wind where the volume is raises when it has blown long, the share it has; 0: no waves of the wind
+    model:Wave_Model,                   // Gerstner: a sum of waves; Fourier: a field of a spectrum by inverse FFT
+    wind:f32 `mirai:"min=0,max=2"`,      // Gerstner: of the height of the sea the Wind where the volume is raises when it has blown long, the share it has; Fourier: of A, the share; 0: no waves of the wind
     spread:f32 `mirai:"min=0,max=1"`,    // how far the waves of the wind stray from where it blows: 0 all along it, 1 up to across it
     steepness:f32 `mirai:"min=0,max=1"`, // how sharp the crests are: 0 round as sines, 1 as sharp as they go without folding
     speed:f32 `mirai:"min=0"`,           // of the speed of waves of their length in deep water, the share they go at
     seed:u32,                            // tells apart two seas that would rise as one
     waves:[FLUID_WAVES]Wave_Train `mirai:"section=Waves"`, // of its own besides those of the wind, which take the places these leave
+    spectrum:Wave_Spectrum `mirai:"section=Fourier"`, // P_h(k) of the model Fourier
+    amplitude:f32 `mirai:"min=0"`,      // A of the spectrum of Phillips (Tessendorf eq. 40), for the patch of the first cascade
+    align:f32 `mirai:"min=0,max=16"`,   // the power of |k.w| of Phillips: 2 in eq. 40; higher, the waves keep closer to the wind
+    cutoff:f32 `mirai:"min=0,unit=m"`,  // l of eq. 41: waves shorter than it fade
+    depth:f32 `mirai:"min=0,unit=m"`,   // D of eq. 32, the bottom under the still surface; 0 deep water
+    tension:f32 `mirai:"min=0,unit=m"`, // L of eq. 33, the scale of surface tension; 0 none
+    repeat:f32 `mirai:"min=1,unit=s"`,  // T of eq. 34: the sea repeats after it
+    choppiness:f32 `mirai:"min=-4,max=4"`, // lambda of eq. 44: how far the water moves sideways, sharpening the crests; past folding (Jacobian under 0) the crests break. Under 0: the sign of eq. 44 as printed, which sharpens the troughs (the equation as printed)
+    fetch:f32 `mirai:"min=1,unit=m"`,           // JONSWAP and TMA: how far the wind has blown over the water (Hasselmann et al. 1973), held to the sea fully developed; amplitude 1 is the sea it raises
+    peak_enhancement:f32 `mirai:"min=1,max=10"`, // gamma of JONSWAP: 3.3 its mean
+    spreading:Wave_Spreading,                    // JONSWAP and TMA: how the waves spread about the wind
+    swell:f32 `mirai:"min=0,max=1"`,             // Horvath 2015: the long waves elongate, as a swell from far away
+    spread_blend:f32 `mirai:"min=0,max=1"`,      // JONSWAP and TMA: the share of the spreading that is Cos2, the rest the spreading chosen
+    distant_share:f32 `mirai:"section=Distant sea,min=0"`, // JONSWAP and TMA: of the amplitude, the share of a second sea raised by another wind far away; 0 none
+    distant_speed:f32 `mirai:"min=0,unit=m/s"`,  // of the wind that raised it
+    distant_yaw:f32 `mirai:"unit=rad"`,          // where its waves travel, about +Y from the forward (-Z) of the entity
+    distant_fetch:f32 `mirai:"min=1,unit=m"`,    // how far that wind blew over the water
+    distant_swell:f32 `mirai:"min=0,max=1"`,     // the same of it
+    ripple_cell:f32 `mirai:"section=Ripples,min=0,unit=m"`, // on a Plane or a Box: the cells of a grid of RIPPLE_CELLS a side where the bodies in it make waves (Tessendorf's iWave), felt and drawn; 0 none
+    ripple_damping:f32 `mirai:"min=0,max=10"`,   // 1/s: how fast those waves fade (0.3 in Tessendorf's code)
+    ripple_follow:core.Entity,                   // the body the grid stays around; none: around the middle of the fluid
+    ripple_operator:Ripple_Operator,             // Exact: g sqrt(-laplacian) of the waves by FFT; Appendix: the 13 x 13 kernel of Tessendorf's code, cheaper with SIMD, true only for waves a few cells long
+    simd:Wave_Simd `mirai:"section=Compute"`,     // what runs the FFTs of the sea and the kernel of the ripples, a measured tradeoff: Scalar, the engine's loops; Float (the default), SIMD with the same bits, faster; Integer, SIMD in fixed point, its own bits, fastest on the kernel and slower on the FFTs
+}
+
+RIPPLE_CELLS :: sim.RIPPLE_CELLS
+RIPPLE_FINEST :: sim.RIPPLE_FINEST
+RIPPLE_COARSEST :: sim.RIPPLE_COARSEST
+Ripple_Grid :: sim.Ripple_Grid
+Ripple_Operator :: sim.Ripple_Operator
+Wave_Simd :: sim.Wave_Simd
+
+// The grid of the waves the bodies make on a fluid (Fluid_Waves.ripple_cell) and the metres of its cells; nil
+// without one.
+fluid_ripples :: proc(physics:core.Ref(Physics_State),fluid:sim.Fluid_Handle) -> (grid:^Ripple_Grid,cell:f32) {
+    if physics.ptr==nil || !physics.ready {return}
+    return sim.fluid_ripples_of(&physics.world,fluid)
 }
 
 // A wave of a Fluid_Waves of its own; an amplitude or a length of zero is none.
@@ -80,7 +143,7 @@ Wave_Train :: struct {
     yaw:f32 `mirai:"unit=rad"`,           // where it travels, about +Y from the forward (-Z) of the entity
 }
 
-FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1}
+FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6,ripple_damping=0.3,simd=.Float}
 
 @(private) WAVE_GRAVITY :: f32(9.81) // m/s2 of the deep-water speed of the waves
 @(private) WAVE_PEAK_LOW :: f32(0.8) // of the frequency at the peak of the sea of the wind, the lowest of its waves
@@ -88,8 +151,24 @@ FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1}
 
 // The waves of the simulation for a Fluid_Waves of a plane whose yaw is `yaw`, under a wind of `wind` m/s
 // (x and z of the world): the waves of its own first, then those of the wind in the places left, from the
-// longest. The height of these is that of the sea of Pierson-Moskowitz under that wind, by Fluid_Waves.wind.
-fluid_waves_of :: proc "contextless" (waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_Waves) {
+// longest. The height of these is that of the sea of Pierson-Moskowitz under that wind (at 10 m), by
+// Fluid_Waves.wind.
+fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_Waves) {
+    if waves.model==.Fourier {
+        out.model=.Fourier
+        s:=&out.spectrum
+        s^={kind=waves.spectrum,wind=wind,amplitude=max(waves.amplitude,0)*max(waves.wind,0),align=max(waves.align,0),cutoff=max(waves.cutoff,0),
+            depth=max(waves.depth,0),tension=max(waves.tension,0),repeat=max(waves.repeat,1),choppiness=waves.choppiness,seed=waves.seed,
+            fetch=waves.fetch,peak_enhancement=waves.peak_enhancement,spreading=waves.spreading,swell=waves.swell,spread_blend=waves.spread_blend}
+        if waves.distant_share>0 {
+            angle:=yaw+waves.distant_yaw
+            speed:=max(waves.distant_speed,0)
+            s.distant={wind={-math.sin(angle)*speed,-math.cos(angle)*speed},fetch=waves.distant_fetch,share=waves.distant_share,swell=waves.distant_swell}
+        }
+    }
+    out.ripple_cell,out.ripple_damping,out.ripple_follow=max(waves.ripple_cell,0),max(waves.ripple_damping,0),u64(waves.ripple_follow)
+    out.ripple_operator,out.simd=waves.ripple_operator,waves.simd
+    if waves.model==.Fourier {return}
     rng:=base.rng_make(u64(waves.seed),0x57415645)
     unit :: proc "contextless" (rng:^base.Rng) -> f32 {return f32(base.rng_u32(rng)>>8)/f32(1<<24)}
     toward :: proc "contextless" (angle:f32) -> [2]f32 {return {-math.sin(angle),-math.cos(angle)}}
@@ -104,9 +183,12 @@ fluid_waves_of :: proc "contextless" (waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> 
     blowing:=math.sqrt(wind.x*wind.x+wind.y*wind.y)
     left:=int(FLUID_WAVES-out.count)
     if !(waves.wind>0) || !(blowing>0.1) || left==0 {return}
-    // The spectrum of Pierson-Moskowitz under the wind, in bands of equal ratio from below its peak to above it.
-    peak:=0.877*WAVE_GRAVITY/blowing
-    height:=0.21*blowing*blowing/WAVE_GRAVITY*waves.wind
+    // The spectrum of Pierson-Moskowitz under the wind (Horvath 2015 eq. 18, sim.SPECTRUM_PM_ALPHA), in bands of
+    // equal ratio from below its peak, (4 beta / 5)^(1/4) w_0, to above it. Its significant height 4 sqrt(m0) is
+    // 4 sqrt(alpha / (4 beta)) g / w_0^2.
+    w0:=WAVE_GRAVITY/(sim.SPECTRUM_PM_HEIGHT*blowing)
+    peak:=math.pow(f32(0.8*sim.SPECTRUM_PM_BETA),0.25)*w0
+    height:=4*math.sqrt(f32(sim.SPECTRUM_PM_ALPHA/(4*sim.SPECTRUM_PM_BETA)))*WAVE_GRAVITY/(w0*w0)*waves.wind
     ratio:=left>1?math.pow(WAVE_PEAK_HIGH/WAVE_PEAK_LOW,1/f32(left-1)):1
     band:=left>1?math.sqrt(ratio)-1/math.sqrt(ratio):1
     along:=math.atan2(-wind.x,-wind.y)
@@ -114,7 +196,7 @@ fluid_waves_of :: proc "contextless" (waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> 
     first:=int(out.count)
     for i in 0..<left {
         w:=peak*WAVE_PEAK_LOW*math.pow(ratio,f32(i))
-        density:=0.0081*WAVE_GRAVITY*WAVE_GRAVITY/math.pow(w,5)*math.exp(-1.25*math.pow(peak/w,4))
+        density:=f32(sim.SPECTRUM_PM_ALPHA)*WAVE_GRAVITY*WAVE_GRAVITY/math.pow(w,5)*math.exp(-f32(sim.SPECTRUM_PM_BETA)*math.pow(w0/w,4))
         amplitude:=math.sqrt(2*density*w*band)
         length:=2*math.PI*WAVE_GRAVITY/(w*w)
         stray:=clamp(waves.spread,0,1)*0.5*math.PI*(2*unit(&rng)-1)
@@ -176,6 +258,16 @@ fluids_in :: proc(physics:core.Ref(Physics_State),box:mm.Aabb,out:[]Fluid_Info) 
         written+=batch
     }
     return count
+}
+
+Fluid_Fold :: sim.Fluid_Fold
+
+// The fold of the spectral sea under a place, x and z of the world (sim.fluid_fold), and the entity of the
+// sea; for what shows it, as spray.
+fluid_fold :: proc(physics:core.Ref(Physics_State),x,z:f32) -> (fold:Fluid_Fold,entity:core.Entity,ok:bool) {
+    if physics.ptr==nil || !physics.ready {return}
+    fold,ok=sim.fluid_fold(&physics.world,x,z)
+    return fold,core.Entity(fold.user_data),ok
 }
 
 // Seconds the simulation has stepped: the time of the waves of its fluids.
@@ -295,10 +387,17 @@ fluids_sync :: proc(
         raised:Fluid_Waves
         has_waves:=false
         if waves!=nil {raised,has_waves=core.get(waves,e)}
-        if has_waves && shaped && desc.shape!=.Path {
+        if has_waves && shaped && desc.shape==.Prism && raised.model==.Fourier {
+            core.report(problems,e,"physics.fluid_waves","its Fluid_Waves of the model Fourier makes no waves: a spectral sea fills a Plane, and a box or an outline holds still water; use the model Gerstner or a Volume of shape Plane")
+        } else if has_waves && shaped && desc.shape!=.Path {
             desc.waves=fluid_waves_of(raised,yaw,volume_wind(winds,{volumes,worlds,parents,sections,splines},world.position))
         } else if has_waves && shaped {
-            core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across; remove the Fluid_Waves")
+            // A river takes only the ripples of its Fluid_Waves: its surface follows its points.
+            desc.waves.ripple_cell,desc.waves.ripple_damping=max(raised.ripple_cell,0),max(raised.ripple_damping,0)
+            desc.waves.ripple_follow,desc.waves.ripple_operator,desc.waves.simd=u64(raised.ripple_follow),raised.ripple_operator,raised.simd
+            if !(raised.ripple_cell>0) {
+                core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across and takes only ripples; give it a ripple_cell, or remove the Fluid_Waves")
+            }
         }
         l:=core.entity_map_get(&state.fluids,e)
         if l==nil {

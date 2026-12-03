@@ -6,7 +6,32 @@
 // is the surface: the vertices inside it go down to its floor, and those
 // within a cell or so of its walls go onto them, so the sheet ends at them.
 #include "common.slang"
+// The maps of the cascades of a spectral ocean (water_ocean_resolve.comp); bound only for one.
+[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint2> water_ocean_maps : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+#define WATER_OCEAN_BUFFER
 #include "water_waves.slang"
+// The heights of the ripples of the plane (physics.fluid_ripples), row by row from the lowest cell of their
+// grid (Water_Body.ripples); one value for a plane without them.
+[[vk::binding(SLOT_PASS7, 0)]] StructuredBuffer<float> water_ripples : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+
+float ripple_cell(int2 c) {
+    if (any(c < 0) || any(c >= WATER_RIPPLE_CELLS)) return 0.0;
+    return water_ripples[c.y * WATER_RIPPLE_CELLS + c.x];
+}
+
+// The ripples over p, between the middles of their cells as the physics takes them (fluid_ripple_at), and
+// their slope; 0 without them.
+float sheet_ripple(Water_Body b, float2 p, out float2 slope) {
+    slope = float2(0.0);
+    if (!(b.ripples.x > 0.5) || !(b.ripples.y > 0.0)) return 0.0;
+    float cell = b.ripples.y;
+    float2 at = (p - b.ripples.zw) / cell - 0.5;
+    int2 i0 = int2(floor(at));
+    float2 f = at - floor(at);
+    float a = ripple_cell(i0), c = ripple_cell(i0 + int2(1, 0)), d = ripple_cell(i0 + int2(0, 1)), e = ripple_cell(i0 + int2(1, 1));
+    slope = float2(lerp(c - a, e - d, f.y), lerp(d - a, e - c, f.x)) / cell;
+    return lerp(lerp(a, c, f.x), lerp(d, e, f.x), f.y);
+}
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
 #define MIRAI_GROUP_Z 1
@@ -64,14 +89,28 @@ void main(uint3 id : SV_DispatchThreadID) {
     // A wave shows on cells of a quarter of its length; the cells double in each ring out from the camera.
     float far = max(abs(p.x - params.eye.x), abs(p.z - params.eye.y));
     float coarse = params.cell * max(1.0, 2.0 * far / (params.cell * params.half_cells));
-    float weights[WATER_WAVES];
-    for (uint i = 0u; i < WATER_WAVES; i++) {
-        float number = i < water_wave_count(plane) ? length(plane.waves[i].xy) : 1.0;
-        weights[i] = saturate(6.2831853 / max(number, 1e-6) / (4.0 * coarse) - 1.0);
+    Water_Point w;
+    if (water_is_ocean(plane)) {
+        // Each cascade from the level of its maps whose texels are as wide as the cells of the ring, so no
+        // wave shorter than two cells reaches the vertices (a band holds waves of 6 to ~35 steps of its patch).
+        float lods[OCEAN_CASCADES];
+        for (uint c = 0u; c < OCEAN_CASCADES; c++) lods[c] = log2(max(coarse * float(OCEAN_SIZE) / max(plane.waves[c].x, 1e-6), 1e-6));
+        w = water_ocean_point(plane, p.xz, lods);
+    } else {
+        float weights[WATER_WAVES];
+        for (uint i = 0u; i < WATER_WAVES; i++) {
+            float number = i < water_wave_count(plane) ? length(plane.waves[i].xy) : 1.0;
+            weights[i] = saturate(6.2831853 / max(number, 1e-6) / (4.0 * coarse) - 1.0);
+        }
+        w = water_wave_point(plane, p.xz, weights);
     }
-    Water_Point w = water_wave_point(plane, p.xz, weights);
     float3 moved = p + w.offset;
     float3 n = w.normal;
+    // Over the waves, the ripples the bodies make: their height, and their slope tilts the normal. They are of
+    // the place the water is (the physics feels them at the place it asks), not where it rests.
+    float2 slope;
+    moved.y += sheet_ripple(plane, moved.xz, slope);
+    n = normalize(float3(n.x - slope.x * n.y, n.y, n.z - slope.y * n.y));
     // The cell of the ring of the vertex, whose triangles reach that far from it.
     float ring = params.cell * exp2(max(0.0, ceil(log2(max(max(abs(p.x), abs(p.z)), 1e-6) / (params.cell * params.half_cells)))));
     float reach = 1.5 * ring;

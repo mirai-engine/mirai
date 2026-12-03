@@ -941,6 +941,9 @@ surface_probe :: proc(
     strings.write_string(&text,"c.vertex_color=mirai_probe_inputs[7];c.material_values=asuint(mirai_probe_inputs[8].x);c.material=asuint(mirai_probe_inputs[8].y);\n")
     strings.write_string(&text,"c.time=mirai_probe_time[0].x;c.previous_time=mirai_probe_time[0].y;\n")
     strings.write_string(&text,"c.screen=mirai_probe_view[0].xy;c.screen_size=mirai_probe_view[0].zw;c.depth=mirai_probe_view[1].x;c.scene_depth=mirai_probe_view[1].y;c.eye_distance=mirai_probe_view[1].z;c.view_direction=mirai_probe_view[2].xyz;\n")
+    // The sun of the view, as material_context gives it (scene.slang): a read or a derivative under a branch on it
+    // is the program's, not folded away as one under a sun that is never there.
+    strings.write_string(&text,"c.sun_direction=mirai_probe_view[3];c.sun_color=mirai_probe_view[4].xyz;\n")
     strings.write_string(&text,"c.world_position=mirai_probe_place[0].xyz;c.origin=asint(mirai_probe_place[1].xyz);c.object_position=mirai_probe_place[2].xyz;c.object_x=mirai_probe_place[3].xyz;c.object_y=mirai_probe_place[4].xyz;c.object_z=mirai_probe_place[5].xyz;\n")
     strings.write_string(&text,"c.object_center=mirai_probe_place[6].xyz;c.object_radius=mirai_probe_place[6].w;c.object_low=mirai_probe_place[7].xyz;c.object_high=mirai_probe_place[8].xyz;\n")
     strings.write_string(&text,"for (uint i=0u;i<4u;i++) {c.particle_data[i]=mirai_probe_particle[i];}c.particle_given=asuint(mirai_probe_particle[4].x);c.particle_random=mirai_probe_particle[4].y;c.particle_radius=mirai_probe_particle[4].z;c.particle_life=mirai_probe_particle[4].w;c.particle_color=mirai_probe_particle[5];c.particle_frame=mirai_probe_particle[6].x;\nreturn c;}\n")

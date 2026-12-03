@@ -288,3 +288,111 @@ bench_snapshot :: proc(t:^testing.T) {
     full,moving,still:=test_sleepers(&sleepers,&copy)
     fmt.printfln("BENCH state copy of 1000 bodies asleep: whole %v bytes, a tick with 10 falling %v bytes, a tick with all at rest %v bytes",full,moving,still)
 }
+
+// The spectral waves of the physics (fluid_spectrum.odin): the grids of a step, the measure of a spectrum, the
+// modes of a grid, and the surface over a place (Newton on the grids).
+@(test)
+bench_spectrum :: proc(t:^testing.T) {
+    if !PHYSICS_BENCH {return}
+    s:=Fluid_Spectrum{kind=.Phillips,wind={11,4},amplitude=1.6e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,seed=7}
+    best :: proc(start:time.Tick,best:^f64,count:int) {
+        ms:=time.duration_milliseconds(time.tick_since(start))/f64(count)
+        if best^==0 || ms<best^ {best^=ms}
+    }
+    measure,modes,evaluate,query:f64
+    for _ in 0..<5 {
+        start:=time.tick_now()
+        s.sigma=spectrum_measure(&s)
+        best(start,&measure,1)
+    }
+    g:Spectrum_Grid
+    if !spectrum_grid_make(&g,context.allocator) {return}
+    defer spectrum_grid_free(&g,context.allocator)
+    for _ in 0..<5 {
+        start:=time.tick_now()
+        spectrum_grid_modes(&g,&s)
+        best(start,&modes,1)
+    }
+    STEPS :: 60
+    for round in 0..<5 {
+        start:=time.tick_now()
+        for step in 0..<STEPS {spectrum_grid_evaluate(&g,&s,f64(round*STEPS+step)/60)}
+        best(start,&evaluate,STEPS)
+    }
+    QUERIES :: 10000
+    sink:f32
+    for _ in 0..<5 {
+        start:=time.tick_now()
+        for q in 0..<QUERIES {
+            h,_:=spectrum_surface(&g,&s,f64(q%100)*1.7,f64(q/100)*2.3)
+            sink+=h
+        }
+        best(start,&query,QUERIES)
+    }
+    fmt.printfln("BENCH spectrum: measure %.3f ms, modes of the grid %.3f ms, grid of a step %.3f ms (%d cascades x 4 transforms of %d^2), surface query %.3f us (check %v)",
+        measure,modes,evaluate,SPECTRUM_CASCADES,SPECTRUM_CPU,query*1000,sink)
+}
+
+// How far the surface the physics feels is from the drawn one: at random places, the fields of the grids of
+// the physics (the modes |n|, |m| < keep of each cascade, sampled bilinearly) against every mode the GPU
+// draws summed exactly, and against the kept modes summed exactly (the error of sampling alone), each as a
+// share of the root mean square of the drawn field. .agents/skills/mirai-world/references/oceanography.md has the results.
+@(test)
+bench_spectrum_fidelity :: proc(t:^testing.T) {
+    if !PHYSICS_BENCH {return}
+    s:=Fluid_Spectrum{kind=.Phillips,wind={11,4},amplitude=1.6e-8,align=2,cutoff=0.02,repeat=200,choppiness=0,seed=7}
+    s.sigma=spectrum_measure(&s)
+    Mode :: struct {k:[2]f64,h0,hm:complex128,q:f32,cpu:int} // cpu: largest |n|,|m| on its cascade
+    modes:[dynamic]Mode
+    defer delete(modes)
+    for c in 0..<SPECTRUM_CASCADES {
+        for m in -SPECTRUM_SIZE/2+1..<SPECTRUM_SIZE/2 {
+            for n in -SPECTRUM_SIZE/2+1..<SPECTRUM_SIZE/2 {
+                mode:=spectrum_mode(&s,c,n,m)
+                if mode.h0==0 && mode.h0_minus==0 {continue}
+                append(&modes,Mode{{f64(mode.k.x),f64(mode.k.y)},complex(f64(mode.h0.x),f64(mode.h0.y)),complex(f64(mode.h0_minus.x),f64(mode.h0_minus.y)),mode.q,max(abs(n),abs(m))})
+            }
+        }
+    }
+    time:=37.0
+    turn:=time/f64(s.repeat);turn-=cmath.floor(turn)
+    g:Spectrum_Grid
+    testing.expect(t,spectrum_grid_make(&g,context.allocator))
+    defer spectrum_grid_free(&g,context.allocator)
+    POINTS :: 400
+    // each by what runs its transforms (Fluid_Waves.simd): Scalar keeps the line of the runs before it
+    for kind in Wave_Simd do for keep in ([]int{SPECTRUM_CPU_MODES}) {
+        g.kind=kind
+        spectrum_grid_modes(&g,&s)
+        for &mode,i in g.modes {
+            j:=(i/SPECTRUM_CPU)%SPECTRUM_CPU;n,m:=spectrum_index(i%SPECTRUM_CPU,SPECTRUM_CPU),spectrum_index(j,SPECTRUM_CPU)
+            if abs(n)>=keep || abs(m)>=keep {mode.h0,mode.h0_minus={},{}}
+        }
+        spectrum_grid_evaluate(&g,&s,time)
+        rng:u64=12345
+        next :: proc(r:^u64) -> f64 {r^=r^*6364136223846793005+1442695040888963407;return f64(r^>>11)/f64(1<<53)}
+        e_h,e_s,e_hk,e_sk,v_h,v_s:f64
+        for _ in 0..<POINTS {
+            x,z:=1000*next(&rng),1000*next(&rng)
+            h,hx,hz,hk,hxk,hzk:f64
+            for mode in modes {
+                p:=spectrum_phase(mode.q,turn)
+                e:=complex(cmath.cos(p),cmath.sin(p))
+                a:=(mode.h0*e+mode.hm*conj(e))*complex(f64(spectrum_gain(&s)),0)
+                w:=a*complex(cmath.cos(mode.k.x*x+mode.k.y*z),cmath.sin(mode.k.x*x+mode.k.y*z))
+                re,im:=real(w),imag(w)
+                h+=re;hx+=-im*mode.k.x;hz+=-im*mode.k.y
+                if mode.cpu<keep {hk+=re;hxk+=-im*mode.k.x;hzk+=-im*mode.k.y}
+            }
+            v:=spectrum_fields_at(&g,x,z,spectrum_gain(&s))
+            e_h+=(f64(v[0])-h)*(f64(v[0])-h)
+            e_s+=(f64(v[3])-hx)*(f64(v[3])-hx)+(f64(v[4])-hz)*(f64(v[4])-hz)
+            e_hk+=(f64(v[0])-hk)*(f64(v[0])-hk)
+            e_sk+=(f64(v[3])-hxk)*(f64(v[3])-hxk)+(f64(v[4])-hzk)*(f64(v[4])-hzk)
+            v_h+=h*h;v_s+=hx*hx+hz*hz
+        }
+        line:=fmt.tprintf("BENCH spectrum fidelity, grid of %d, keep |n|<%2d: vs drawn: height %.3f, slope %.3f of their rms | vs the same modes exactly (sampling only): height %.3f, slope %.3f | drawn rms height %.3f m, slope %.3f",
+            SPECTRUM_CPU,keep,cmath.sqrt(e_h/v_h),cmath.sqrt(e_s/v_s),cmath.sqrt(e_hk/v_h),cmath.sqrt(e_sk/v_s),cmath.sqrt(v_h/POINTS),cmath.sqrt(v_s/POINTS))
+        if kind==.Scalar {fmt.println(line)} else {fmt.printfln("%s | simd %v",line,kind)}
+    }
+}

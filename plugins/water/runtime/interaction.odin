@@ -9,8 +9,9 @@ import phys "plugins:physics/runtime"
 // step and never given back: one that enters the water fast throws a splash
 // through the channel CHANNEL_SPLASHES, one that moves under the surface
 // leaves bubbles through CHANNEL_BUBBLES, one that moves across it leaves a
-// wake through CHANNEL_WAKES (wake.odin), and a camera under the water has
-// motes around it through CHANNEL_MOTES: the emitters of each channel start
+// wake through CHANNEL_WAKES (wake.odin), a camera under the water has
+// motes around it through CHANNEL_MOTES, and the crests of a spectral sea that
+// fold over around the camera throw spray through CHANNEL_SPRAY: the emitters of each channel start
 // the particles. A body stays wet after it leaves the water and dries in
 // WET_SECONDS (water_wet_render). Presentation alone: nothing of it enters
 // the simulation, a snapshot or a rollback.
@@ -18,6 +19,7 @@ import phys "plugins:physics/runtime"
 CHANNEL_SPLASHES :: "splashes"
 CHANNEL_BUBBLES :: "bubbles"
 CHANNEL_MOTES :: "motes"
+CHANNEL_SPRAY :: "spray"
 SPLASH_SPEED :: f32(1.5)   // m/s down through the surface below which a body makes no splash
 SPLASH_ENTERED :: f32(0.05) // share of a body under the surface past which it is in
 SPLASH_PAUSE :: 30          // ticks a body makes no other splash after one
@@ -31,6 +33,15 @@ BUBBLE_MOST :: 48           // bubbles of one birth
 BUBBLE_DEPTH :: f32(0.1)    // m under the surface the highest bubbles start
 MOTE_PAUSE :: 20            // ticks between the motes around a camera under the water
 MOTE_COUNT :: 24            // motes of one birth, which the effect spreads around the camera
+SPRAY_PAUSE :: 2            // ticks between the probes of the crests around the camera
+SPRAY_PROBES :: 64          // places of one probe, spread over a disc around the camera
+SPRAY_RADIUS :: f32(30)     // m: of that disc
+SPRAY_DROPS :: 24           // drops of a crest a Jacobian of 1 under the bias of its foam, at least SPRAY_FEWEST
+SPRAY_FEWEST :: 12          // drops of a crest just under that bias
+SPRAY_MOST :: 60            // drops of one crest
+SPRAY_UP :: f32(1.5)        // m/s the spray leaves a crest at
+SPRAY_WIND :: f32(0.25)     // of the speed of the wind, how fast it is carried along it
+SPRAY_THROW :: f32(1.5)     // m/s the spray leaves a crest at along the direction it folds (e-)
 WET_SECONDS :: f32(6)       // a body soaked dries in this long out of the water
 WET_CAPACITY :: 256         // bodies in the water or drying out of it
 
@@ -51,6 +62,34 @@ Water_Wet :: struct {
     marks:[WET_CAPACITY]Wet_Mark,
     count:int,
     motes:u32, // ticks left before the next motes around the camera
+    spray:u32, // ticks left before the next probe of the crests
+    probes:u32, // probes made, which turn the places probed
+}
+
+// The place probe `probe` looks at, of `count`: a sunflower over the disc of SPRAY_RADIUS around the eye,
+// turned by the golden ratio each probe so probes cover the disc.
+spray_place :: proc "contextless" (eye:[3]f32,probe:u32,i,count:int) -> [2]f32 {
+    turn:=f32(probe%1009)*0.618034+f32(i)*0.381966
+    angle:=2*math.PI*(turn-math.floor(turn))
+    r:=SPRAY_RADIUS*math.sqrt((f32(i)+0.5)/f32(count))
+    return {eye.x+r*math.cos(angle),eye.z+r*math.sin(angle)}
+}
+
+// The spray of a crest of a spectral sea where its foam is made (the Jacobian under bias, Water.foam_bias;
+// Tessendorf §4.6 puts spray, foam and breaking where the surface passes through itself, J under 0, and
+// the bias reaches the crests about to), from where the water is: up, thrown along the direction the
+// water folds (e-, eq. 46-47, the way the wind blows) and carried by the wind; false elsewhere.
+spray_of :: proc "contextless" (fold:phys.Fluid_Fold,bias:f32) -> (birth:core.Birth,ok:bool) {
+    if !(fold.j<bias) {return}
+    along:=fold.across
+    if along.x*fold.wind.x+along.y*fold.wind.y<0 {along=-along}
+    birth={
+        channel=core.birth_channel(CHANNEL_SPRAY),
+        position=fold.at,
+        velocity={SPRAY_THROW*along.x+SPRAY_WIND*fold.wind.x,SPRAY_UP,SPRAY_THROW*along.y+SPRAY_WIND*fold.wind.y},
+        count=u32(clamp(f32(SPRAY_DROPS)*(bias-fold.j),SPRAY_FEWEST,SPRAY_MOST)),
+    }
+    return birth,true
 }
 
 // The birth of the splash of a body that had `before` of itself under the
@@ -99,7 +138,7 @@ wet_after :: proc "contextless" (before,share,dt:f32) -> f32 {
 }
 
 @(step="fixed",loops="game editor",stage="simulate",after="physics_step")
-water_bodies :: proc(wet:^Water_Wet,physics:core.Ref(phys.Physics_State),births:^core.Births,view:core.View,time:core.Time) {
+water_bodies :: proc(wet:^Water_Wet,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),births:^core.Births,view:core.View,time:core.Time) {
     if !time.playing || !(time.dt>0) {return}
     found:[WET_CAPACITY]phys.Fluid_Body
     count:=min(phys.fluid_bodies(physics,found[:]),WET_CAPACITY)
@@ -112,6 +151,20 @@ water_bodies :: proc(wet:^Water_Wet,physics:core.Ref(phys.Physics_State),births:
     } else {
         core.birth(births,core.Birth{channel=core.birth_channel(CHANNEL_MOTES),position=view.position,count=MOTE_COUNT})
         wet.motes=MOTE_PAUSE
+    }
+    if wet.spray>0 {
+        wet.spray-=1
+        return
+    }
+    wet.spray=SPRAY_PAUSE
+    wet.probes+=1
+    for i in 0..<SPRAY_PROBES {
+        place:=spray_place(view.position,wet.probes,i,SPRAY_PROBES)
+        fold,entity,sea:=phys.fluid_fold(physics,place.x,place.y)
+        if !sea {break}
+        look,custom:=core.get(waters,entity)
+        if !custom {look=WATER_DEFAULT}
+        if birth,ok:=spray_of(fold,look.foam_bias);ok {core.birth(births,birth)}
     }
 }
 

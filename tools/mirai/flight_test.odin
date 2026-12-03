@@ -8,9 +8,9 @@ import "mirai:std/base"
 
 @(private="file")
 CAMERAS :: `{"size":[1440,900],"frames":600,"views":[
-    {"name":"wide","scene":"raft/raft.scene","position":[9,5,14],"target":[0,0,0],"fov":60,"threshold":0.99},
-    {"name":"under","scene":"raft/raft.scene","position":[3,-2.5,9],"target":[0,-0.5,0],"threshold":0.99},
-    {"name":"opening","scene":"raft/raft.scene","threshold":0.99},
+    {"name":"wide","scene":"raft_oceanography/raft.scene","position":[9,5,14],"target":[0,0,0],"fov":60,"threshold":0.99},
+    {"name":"under","scene":"raft_oceanography/raft.scene","position":[3,-2.5,9],"target":[0,-0.5,0],"threshold":0.99},
+    {"name":"opening","scene":"raft_oceanography/raft.scene","threshold":0.99},
     {"name":"night","scene":"lights/night.scene","position":[0,1,2],"target":[0,0,0],"threshold":0.99}]}`
 
 @(private="file")
@@ -46,25 +46,25 @@ a_flight_file_is_checked_with_what_to_fix :: proc(t:^testing.T) {
     cameras:=cameras_of(t)
     Case :: struct {text,problem:string}
     cases:=[]Case{
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","settle":600},{"frames":120},{"keys":["w","Left_Shift"],"turn":[0.5,0],"frames":300},{"position":[1,2,3],"target":[0,2,0],"fov":70,"frames":10}]}`,""},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","settle":10}],"speed":2}`,"speed"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","settle":600},{"frames":120},{"keys":["w","Left_Shift"],"turn":[0.5,0],"frames":300},{"position":[1,2,3],"target":[0,2,0],"fov":70,"frames":10}]}`,""},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","settle":10}],"speed":2}`,"speed"},
         {`{"segments":[{"camera":"wide","settle":10}]}`,"has no scene"},
-        {`{"scene":"raft/raft.scene","segments":[]}`,"has no segments"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide"}]}`,"segment 1: give it frames"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","frames":10,"settle":10}]}`,"segment 1: give it frames"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","frames":-1}]}`,"above 0"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","frames":40000}]}`,"36000 frames at most"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","settle":10,"keys":["W"]}]}`,"settle waits with the camera still"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","position":[1,2,3],"target":[0,0,0],"frames":1}]}`,"camera or position and target, not both"},
-        {`{"scene":"raft/raft.scene","segments":[{"position":[1,2,3],"frames":1}]}`,"go together"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","frames":1},{"fov":50,"frames":1}]}`,"segment 2: fov goes with position and target"},
-        {`{"scene":"raft/raft.scene","segments":[{"position":[1,2,3],"target":[0,0,0],"fov":200,"frames":1}]}`,"above 0 up to 170"},
-        {`{"scene":"raft/raft.scene","segments":[{"frames":1}]}`,"segment 1 places the camera"},
-        {`{"scene":"raft/raft.scene","segments":[{"position":[1,2,3],"target":[1,2,3],"frames":1}]}`,"the same point"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"wide","keys":["Shift"],"frames":1}]}`,"'Shift' is not a key"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"far","frames":1}]}`,"no view 'far'"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"night","frames":1}]}`,"is a view of lights/night.scene, and the flight flies raft/raft.scene"},
-        {`{"scene":"raft/raft.scene","segments":[{"camera":"opening","frames":1}]}`,"has no position"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[]}`,"has no segments"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide"}]}`,"segment 1: give it frames"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","frames":10,"settle":10}]}`,"segment 1: give it frames"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","frames":-1}]}`,"above 0"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","frames":40000}]}`,"36000 frames at most"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","settle":10,"keys":["W"]}]}`,"settle waits with the camera still"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","position":[1,2,3],"target":[0,0,0],"frames":1}]}`,"camera or position and target, not both"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"position":[1,2,3],"frames":1}]}`,"go together"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","frames":1},{"fov":50,"frames":1}]}`,"segment 2: fov goes with position and target"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"position":[1,2,3],"target":[0,0,0],"fov":200,"frames":1}]}`,"above 0 up to 170"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"frames":1}]}`,"segment 1 places the camera"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"position":[1,2,3],"target":[1,2,3],"frames":1}]}`,"the same point"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","keys":["Shift"],"frames":1}]}`,"'Shift' is not a key"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"far","frames":1}]}`,"no view 'far'"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"night","frames":1}]}`,"is a view of lights/night.scene, and the flight flies raft_oceanography/raft.scene"},
+        {`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"opening","frames":1}]}`,"has no position"},
     }
     for c in cases {
         _,problem:=flight_parse(c.text,"f.mirai",cameras,"")
@@ -75,7 +75,7 @@ a_flight_file_is_checked_with_what_to_fix :: proc(t:^testing.T) {
     testing.expect_value(t,flight.segments[0].fov,60)
     testing.expect_value(t,flight.segments[2].keys[0],"W")
     testing.expect_value(t,flight_label(flight.segments[2]),"fly W+Left_Shift, turn 0.5,0")
-    _,problem:=flight_parse(`{"scene":"raft/raft.scene","segments":[{"camera":"wide","frames":1}]}`,"f.mirai",{},"demo/captures.mirai is missing")
+    _,problem:=flight_parse(`{"scene":"raft_oceanography/raft.scene","segments":[{"camera":"wide","frames":1}]}`,"f.mirai",{},"demo/captures.mirai is missing")
     testing.expect(t,strings.contains(problem,"camera 'wide': demo/captures.mirai is missing"),problem)
 }
 
@@ -154,7 +154,7 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     cause:=flight_cause(frame_of(100,40,"Cpu","glass reflect","render"))
     testing.expect(t,strings.contains(cause,"bound by the cpu") && strings.contains(cause,"glass reflect (20.0 ms of 40.0") && strings.contains(cause,"render (60.0 ms"),cause)
 
-    run.project,run.flight,run.scene,run.commit="demo","demo/tests/flights/raft.mirai","raft/raft.scene","abc"
+    run.project,run.flight,run.scene,run.commit="demo","demo/tests/flights/raft.mirai","raft_oceanography/raft.scene","abc"
     run.segments[0].label="settle"
     table:=flight_markdown(run)
     for text in ([]string{"flight `raft`","| 1 settle | 4 | 47.5 | 120.0 | 120.0 |","| 0-9 | 4 | 3 | 2 | 1 |","| 10-99 | 1 | 1 | 1 | 0 |","| 100 or more |"}) {

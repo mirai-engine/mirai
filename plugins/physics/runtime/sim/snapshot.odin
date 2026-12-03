@@ -12,7 +12,7 @@ import "mirai:std/spatial"
 
 // The arrays of the state, which world_state_copy copies and world_hash hashes up to their counts.
 @(private)
-state_arrays :: proc(w:^World) -> [14]State_Array {
+state_arrays :: proc(w:^World) -> [15]State_Array {
     return {
         {mem.slice_to_bytes(w.bodies),type_info_of(Body),w.body_high,.Bodies},
         {mem.slice_to_bytes(w.shapes),type_info_of(Shape),w.shape_high,.Shapes},
@@ -25,6 +25,7 @@ state_arrays :: proc(w:^World) -> [14]State_Array {
         {mem.slice_to_bytes(w.islands),type_info_of(Island),w.island_high,.Islands},
         {mem.slice_to_bytes(w.fluids),type_info_of(Fluid),w.fluid_high,.Fluids},
         {mem.slice_to_bytes(w.fluid_paths),type_info_of([FLUID_PATH_POINTS]Path_Point),w.fluid_high,.Fluids},
+        {mem.slice_to_bytes(w.fluid_ripples),type_info_of(Ripple_Grid),w.rippled?w.fluid_high:0,.Fluids}, // none before the first fluid with ripples
         {mem.slice_to_bytes(w.breakables),type_info_of(Breakable),w.breakable_high,.Breakables},
         {mem.slice_to_bytes(w.pieces),type_info_of(Piece),w.piece_high,.Pieces},
         {mem.slice_to_bytes(w.bonds),type_info_of(Bond),w.bond_high,.Bonds},
@@ -41,6 +42,7 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
     if dst==src {return 0,true}
     if dst.allocator.procedure==nil || src.allocator.procedure==nil {return}
     if src.breaking.made && !dst.kept && !breakables_make(dst) {return}
+    if src.rippled && !ripples_make(dst) {return}
     if !world_state_fits(dst,src) {return}
     if src.fluid_count>0 && !dst.kept && !fluid_scratch_make(dst) {return}
     whole:=dst.lineage!=src.lineage
@@ -111,6 +113,7 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
     dst.events.counts={}
     if written>0 {static_log_restart(dst)}
     dst.step.woken_count,dst.step.awake_count,dst.step.active_count,dst.step.character_count=0,0,0,0
+    if !dst.kept {fluid_spectra_refresh(dst)}
     return written,true
 }
 
@@ -165,7 +168,7 @@ world_kept_init :: proc(w,src:^World,allocator:mem.Allocator) -> bool {
     d.event_capacity,d.static_change_capacity=0,0
     if !world_init(w,d) {return false}
     w.kept=true
-    if src.breaking.made && !breakables_make(w) {
+    if (src.breaking.made && !breakables_make(w)) || (src.rippled && !ripples_make(w)) {
         world_destroy(w)
         return false
     }

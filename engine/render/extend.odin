@@ -176,6 +176,14 @@ frame_eye_medium :: proc(renderer:^Renderer,taken:[3]f32) {
     if renderer!=nil {gpu.frame_eye_medium(renderer,taken)}
 }
 
+// The height of the surface of a solid of glass over an eye of the next frame, as the plugin that shapes it
+// knows it (water on its waves): a pass whose camera is at that eye takes it to be in it while under that
+// height, not under the top of its box; passes of other cameras keep the box. eye and top: in the world.
+// object and owner: of its instance (Instance_Desc.object_id, copy_owner). Ask in each frame, for each eye.
+frame_solid_top :: proc(renderer:^Renderer,object,owner:u64,eye:[3]f32,top:f32) {
+    if renderer!=nil {gpu.frame_solid_top(renderer,object,owner,eye,top)}
+}
+
 // Tells the next frame that its Decal stage draws decals that emit: every
 // view has the emission target. Ask in each frame that draws them.
 frame_decal_emission :: proc(renderer:^Renderer) {
@@ -309,6 +317,7 @@ program_named :: proc(a:^host.Assets,name:string) -> ^Program {
 
 program_defaults :: gpu.program_defaults
 program_parameter :: gpu.program_parameter
+program_parameter_set :: gpu.program_parameter_set
 
 // Where a quad of the world is in the view of a pass: the pixels its corners
 // enclose, as x, y, width, height, or none (zero) when some corner is behind
@@ -377,10 +386,18 @@ nested_faces_nearest :: proc(pass:^Pass,items:[]$T,face:proc(item:^T,origin:[3]f
     return
 }
 
-// The angular radius of the sun, radians, which gives its shadows their penumbra.
+// The angular radius of the sun, radians, which gives its shadows their penumbra: that of the frame, never under
+// the sun's own (gpu.SUN_RADIUS).
 sun_radius :: proc(renderer:^Renderer) -> f32 {
-    if renderer==nil {return 0}
-    return renderer.settings.sun_radius
+    if renderer==nil {return gpu.SUN_RADIUS}
+    return max(renderer.settings.sun_radius,gpu.SUN_RADIUS)
+}
+
+// Toward the sun that lights the frame, unit, and whether one shines: what a plugin bends or weighs once a
+// frame for its shaders (the shafts of the fog under water).
+sun_direction :: proc(renderer:^Renderer) -> (direction:[3]f32,on:bool) {
+    if renderer==nil || !renderer.scene.sun.enabled {return}
+    return renderer.scene.sun.direction,true
 }
 
 // The mesh an instance of the renderer shows and where it draws it, a

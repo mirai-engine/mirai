@@ -105,6 +105,7 @@ Pass :: struct {
 	glass_layered: bool, // the layers of glass were drawn before the Lit stage, which runs on each side of them
 	glass_medium: u32, // instance plus one of the solid of glass the camera may be in (glass_layers), 0 none
 	glass_medium_row: u32, // the row of the material of its medium
+	glass_medium_top: f32, // the height of its surface over the camera: the top of its box, or what frame_solid_top said
 	gi:    rhi.Texture, // the light of the probe volume at each pixel, or what a custom pass writes as Gi
 	gathered: bool, // gi holds the light of the probe volume (contact_pixels.comp)
 	shown: rhi.Texture, // the image so far: the Display or the Taa a pass last wrote, which the Output stage finishes
@@ -508,7 +509,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
     defer {
-        r.pass_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.dynamic_lights.asked=0
+        r.pass_count=0;r.main_pipeline=0;r.gbuffer_asked={};r.decal_emission_asked=false;r.eye_taken={};r.solid_top_count=0;r.dynamic_lights.asked=0
         r.antialiasing_offered=r.antialiasing
         r.antialiasing_offered_count=r.antialiasing_count
         r.antialiasing_count=0

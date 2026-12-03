@@ -1,0 +1,346 @@
+package water
+
+import "core:math"
+import "mirai:core"
+import render "mirai:engine/render"
+import phys "plugins:physics/runtime"
+
+// The spectral ocean: the first plane of the frame whose waves are of the
+// model Fourier (.agents/skills/mirai-world/references/oceanography.md). Its modes come from the
+// generator of the physics (phys.spectrum_mode), made on the CPU when its
+// spectrum changes and uploaded once; every frame the Geometry stage takes
+// them to the time of the frame (water_ocean_spectrum.comp), transforms them
+// (water_ocean_fft.comp) and resolves the maps of each cascade
+// (water_ocean_resolve.comp), which it copies into dynamic textures. The
+// sheet of the plane reads the maps from their buffer, the surface program
+// Water_Ocean and the stages of the light from the textures.
+//
+// Foam gathers where the surface folds: where the Jacobian of the whole map
+// x -> x + lambda D, every cascade summed (Tessendorf eq. 45), is under the
+// foam_bias of the Water. It is kept in a grid of the world around the
+// camera (water_ocean_foam.comp), OCEAN_FOAM_SIDE texels of OCEAN_FOAM_TEXEL
+// metres a side, texel w of the world at w modulo the side, so the grid
+// follows the camera in place and what enters it enters without foam.
+
+OCEAN_PROGRAM :: "Water_Ocean"
+OCEAN_MAPS :: 2 // of each cascade: A and B (water_ocean.slang)
+OCEAN_LEVELS :: 9 // of each map: the map, then each the average of 2 x 2 texels of the one before
+OCEAN_FOAM_SIDE :: 1024       // texels a side of the grid of foam
+OCEAN_FOAM_TEXEL :: f32(0.25) // m
+@(private) OCEAN_GRID :: phys.SPECTRUM_SIZE*phys.SPECTRUM_SIZE
+@(private) OCEAN_TEXTURES :: phys.SPECTRUM_CASCADES*OCEAN_MAPS
+@(private) OCEAN_CHAIN :: (OCEAN_GRID-1)/3 // texels of levels 1 to 8 of a map: sum of (SIZE >> l)^2
+#assert(OCEAN_CHAIN==21845) // water_ocean.slang OCEAN_CHAIN
+@(private) OCEAN_DT_MAX :: f32(0.1) // s of foam a frame writes at most, after a pause
+
+@(private) OCEAN_MODES :: "water ocean modes"
+@(private) OCEAN_SPECTRA :: "water ocean spectra"
+@(private) OCEAN_MAPS_BUFFER :: "water ocean maps"
+@(private) OCEAN_FOAM :: "water ocean foam"
+@(private) OCEAN_FOAM_BYTES :: "water ocean foam bytes"
+@(private) OCEAN_RIPPLES :: "water ocean ripples" // the ripples of its plane, then where their grid is
+
+// water_ocean.slang Ocean_Mode.
+@(private)
+Gpu_Ocean_Mode :: struct {
+    h:[4]f32, // h~0(k), conj(h~0(-k))
+    k:[4]f32, // kx, kz, q, 0
+}
+
+// water_ocean.slang Ocean_Params.
+@(private)
+Gpu_Ocean_Params :: struct {
+    turn,choppiness:f32,
+    step:u32,
+    gain:f32, // sqrt(A): the modes are of A = 1 (phys.spectrum_gain)
+}
+
+// water_ocean_foam.comp.slang Foam_Params.
+@(private)
+Gpu_Ocean_Foam :: struct {
+    low:[2]i32,   // the texel of the storage of the lowest corner of the grid: its texel of the world modulo the side
+    moved:[2]i32, // texels the lowest corner moved since the frame before (texels entering start without foam)
+    phase_x,phase_z:[4]f32, // of each cascade, the lowest corner in repeats of its patch, 0 to 1
+    sides:[4]f32,
+    texel,dt,bias,rate:f32,
+    decay:f32,
+    fresh:u32, // 1: every texel starts without foam
+    _:[2]u32,
+}
+
+// How foam gathers on the ocean: the values of its Water.
+@(private)
+Ocean_Foam :: struct {bias,decay,rate:f32}
+
+// What the oceans of every world share: the textures their maps and foam are copied into each frame before
+// they are drawn (a world draws its whole frame before another), and the pipelines.
+@(private)
+Ocean_Textures :: struct {
+    maps:[OCEAN_TEXTURES]render.Texture_Handle, // RGBA16F, map m of cascade c at c*OCEAN_MAPS+m
+    foam:render.Texture_Handle,                 // R8: the grid of foam
+    corner:render.Texture_Handle,               // RGBA8 2 x 1: the lowest texel of the world of the grid, x and z as i32
+    ripples:render.Texture_Handle,              // RGBA16F RIPPLE_CELLS^2: in r the heights of the ripples of the water of the frame that has them (ripples_record)
+    ripples_corner:render.Texture_Handle,       // RGBA8 3 x 1: the lowest world cell of their grid, x and z as i32, and the metres of a cell as f32; 0 none
+    renderer:^render.Renderer,                  // the textures are of
+    pipelines:[5]render.Pipeline,               // spectrum, transform, resolve, foam, levels
+}
+
+OCEAN_WORLDS :: 4 // worlds with a spectral ocean of their own at once; another draws its ocean flat
+
+// The spectral ocean of a world (Water_Gpu.oceans): its buffers on the GPU are of that world, and so are the
+// modes they were uploaded from and the grid of foam they keep.
+@(private)
+Water_Ocean :: struct {
+    used:bool,                    // the place is of a world
+    world:u64,                    // render.world_key of the world
+    shared:^Ocean_Textures,       // of the Water_Gpu
+    spectrum:phys.Fluid_Spectrum, // the modes are of
+    key:u64,                      // of the spectrum; 0 none
+    modes:[]Gpu_Ocean_Mode,       // SPECTRUM_CASCADES grids of SPECTRUM_SIZE^2, made the first time
+    kept:[dynamic]phys.Spectrum_Mode, // the modes the physics keeps (phys.spectrum_modes_kept)
+    now:[dynamic]phys.Spectrum_Now,   // as many: scratch of phys.spectrum_surface_at
+    upload:bool,                  // the modes changed since they were uploaded
+    slopes:[phys.SPECTRUM_CASCADES]f32, // the mean square slope of each cascade at A = 1: the sum of |k|^2 |h~|^2 of its modes
+    slot:int,                     // the ocean among the bodies of the frame, plus one; 0 none
+    time:f64,                     // s of the waves of the frame
+    written:f64,                  // s the foam was last written at; NaN: never
+    foam:Ocean_Foam,
+    eye:[3]f32,                   // of the view of the frame: the grid of foam is around it
+    low:[2]i64,                   // texel of the world at the lowest corner of the grid of foam
+    placed:bool,                  // low is that of a frame before
+}
+
+// A world that goes takes the buffers of its ocean with it: the renderer keeps
+// them under the world until they are released.
+// Its ocean goes with it too, so a pass of it still to record finds none (ocean_record) and makes no buffer
+// again.
+@(step="release")
+water_ocean_release :: proc(state:^Water_Gpu,id:core.World_Id,renderer:^render.Renderer) {
+    if renderer!=nil {
+        for name in ([]string{OCEAN_MODES,OCEAN_SPECTRA,OCEAN_MAPS_BUFFER,OCEAN_FOAM,OCEAN_FOAM_BYTES,OCEAN_RIPPLES}) {
+            render.buffer_release(renderer,id,name)
+        }
+    }
+    if state==nil {return}
+    key:=render.world_key(id)
+    for &o in state.oceans {if o.used && o.world==key {ocean_free(&o)}}
+    if state.ocean!=nil && !state.ocean.used {state.ocean=nil}
+}
+
+// The ocean of a world, taking a free place the first time; nil when every place is taken.
+@(private)
+ocean_of :: proc(state:^Water_Gpu,world:u64) -> ^Water_Ocean {
+    free:^Water_Ocean
+    for &o in state.oceans {
+        if o.used && o.world==world {return &o}
+        if !o.used && free==nil {free=&o}
+    }
+    if free!=nil {free^={used=true,world=world,shared=&state.ocean_textures,written=math.nan_f64()}}
+    return free
+}
+
+// The body of the frame that is the spectral ocean of its world; -1 none.
+@(private)
+ocean_body :: proc "contextless" (state:^Water_Gpu) -> int {
+    return state.ocean!=nil && state.ocean.slot>0?state.ocean.slot-1:-1
+}
+
+ocean_free :: proc(o:^Water_Ocean) {
+    delete(o.modes);delete(o.kept);delete(o.now)
+    o^={}
+}
+
+ocean_textures_free :: proc(t:^Ocean_Textures) {
+    if t.renderer!=nil {
+        for texture in t.maps {if texture!=0 {render.texture_remove(t.renderer,texture)}}
+        if t.foam!=0 {render.texture_remove(t.renderer,t.foam)}
+        if t.corner!=0 {render.texture_remove(t.renderer,t.corner)}
+        if t.ripples!=0 {render.texture_remove(t.renderer,t.ripples)}
+        if t.ripples_corner!=0 {render.texture_remove(t.renderer,t.ripples_corner)}
+    }
+    t^={}
+}
+
+// The modes of the ocean for a spectrum, made again when it changes, and the textures of its maps and of its
+// foam, made the first time. False when there is no memory for them.
+@(private)
+ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spectrum) -> bool {
+    if o.modes==nil {
+        made,failed:=make([]Gpu_Ocean_Mode,phys.SPECTRUM_CASCADES*OCEAN_GRID)
+        if failed!=nil {return false}
+        o.modes=made
+    }
+    if key:=phys.spectrum_key(s);key!=o.key {
+        s:=s
+        // Without memory for the sums of its rings the modes are not made (the physics' are of them): again next frame.
+        sums,made_sums:=phys.spectrum_sums_make(&s,context.allocator)
+        if !made_sums {return false}
+        defer phys.spectrum_sums_free(&sums,context.allocator)
+        o.slopes={}
+        for c in 0..<phys.SPECTRUM_CASCADES {
+            for j in 0..<phys.SPECTRUM_SIZE {
+                for i in 0..<phys.SPECTRUM_SIZE {
+                    n,m:=phys.spectrum_index(i,phys.SPECTRUM_SIZE),phys.spectrum_index(j,phys.SPECTRUM_SIZE)
+                    // The mode n = -SPECTRUM_SIZE/2 has no partner on the grid and stays zero.
+                    if n== -phys.SPECTRUM_SIZE/2 || m== -phys.SPECTRUM_SIZE/2 {
+                        o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={}
+                        continue
+                    }
+                    mode:=phys.spectrum_mode(&s,c,n,m,&sums)
+                    o.modes[c*OCEAN_GRID+j*phys.SPECTRUM_SIZE+i]={h={mode.h0.x,mode.h0.y,mode.h0_minus.x,mode.h0_minus.y},k={mode.k.x,mode.k.y,mode.q,0}}
+                    k2:=mode.k.x*mode.k.x+mode.k.y*mode.k.y
+                    o.slopes[c]+=k2*(mode.h0.x*mode.h0.x+mode.h0.y*mode.h0.y+mode.h0_minus.x*mode.h0_minus.x+mode.h0_minus.y*mode.h0_minus.y)
+                }
+            }
+        }
+        // The modes the physics keeps, to find the surface over the eye at the time of the frame
+        // (phys.spectrum_surface_at); without memory for them the eye takes the still surface.
+        if !phys.spectrum_modes_kept(&s,&o.kept) || resize(&o.now,len(o.kept))!=nil {clear(&o.kept)}
+        o.key,o.upload=key,true
+    }
+    o.spectrum=s
+    t:=o.shared
+    if renderer!=nil && t.maps[0]==0 {
+        t.renderer=renderer
+        for &texture in t.maps {
+            ok:bool
+            if texture,ok=render.texture_add_dynamic(renderer,phys.SPECTRUM_SIZE,phys.SPECTRUM_SIZE,.RGBA16F,false,"water ocean map");!ok {
+                for &made in t.maps {if made!=0 {render.texture_remove(renderer,made)};made=0}
+                return false
+            }
+        }
+    }
+    if renderer!=nil && t.foam==0 {
+        t.foam,_=render.texture_add_dynamic(renderer,OCEAN_FOAM_SIDE,OCEAN_FOAM_SIDE,.R8,false,"water ocean foam")
+    }
+    if renderer!=nil && t.corner==0 {
+        t.corner,_=render.texture_add_dynamic(renderer,2,1,.RGBA8,false,"water ocean foam corner")
+    }
+    return t.maps[0]!=0 && t.foam!=0 && t.corner!=0
+}
+
+// Of the ocean body of the frame relative to an origin: of each cascade, its side, x and z of the origin in
+// repeats of it and its mean square slope (both axes, at the amplitude of the sea), and the indices of the
+// textures of its maps A and B.
+@(private)
+ocean_relative :: proc "contextless" (o:^Water_Ocean,body:^Gpu_Body,origin:[3]f32) {
+    sides:=phys.SPECTRUM_SIDES
+    for c in 0..<phys.SPECTRUM_CASCADES {
+        side:=f64(sides[c])
+        x,z:=f64(origin.x)/side,f64(origin.z)/side
+        body.waves[c]={sides[c],f32(x-math.floor(x)),f32(z-math.floor(z)),o.slopes[c]*o.spectrum.amplitude}
+        body.phases[0][c]=transmute(f32)render.texture_index(o.shared.maps[c*OCEAN_MAPS])
+        body.phases[1][c]=transmute(f32)render.texture_index(o.shared.maps[c*OCEAN_MAPS+1])
+    }
+    for c in phys.SPECTRUM_CASCADES..<phys.FLUID_WAVES {body.waves[c]={}}
+}
+
+@(private)
+ocean_buffers :: proc "contextless" () -> (modes,spectra,maps,foam,bytes:render.Buffer_Desc) {
+    modes={name=OCEAN_MODES,size=u64(phys.SPECTRUM_CASCADES*OCEAN_GRID*size_of(Gpu_Ocean_Mode))}
+    spectra={name=OCEAN_SPECTRA,size=u64(phys.SPECTRUM_CASCADES*4*OCEAN_GRID*size_of([2]f32))}
+    maps={name=OCEAN_MAPS_BUFFER,size=u64(OCEAN_TEXTURES*(OCEAN_GRID+OCEAN_CHAIN)*size_of([2]u32))}
+    foam={name=OCEAN_FOAM,size=u64(OCEAN_FOAM_SIDE*OCEAN_FOAM_SIDE*size_of(f32))}
+    // The bytes of the grid, then its lowest texel of the world (2 i32) for the surface program.
+    bytes={name=OCEAN_FOAM_BYTES,size=u64(OCEAN_FOAM_SIDE*OCEAN_FOAM_SIDE+8)}
+    return
+}
+
+// Texel i of the world kept at i modulo the side of the grid of foam.
+@(private)
+ocean_foam_wrap :: proc "contextless" (i:i64) -> i32 {
+    m:=i%OCEAN_FOAM_SIDE
+    return i32(m+OCEAN_FOAM_SIDE if m<0 else m)
+}
+
+// The maps of the ocean at the time of the frame, into their buffer and their textures, and the foam around
+// the camera into its grid.
+@(private)
+ocean_record :: proc(pass:^render.Pass,user:rawptr) {
+    o:=cast(^Water_Ocean)user
+    if o.slot==0 || o.modes==nil || o.shared==nil {return}
+    t:=o.shared
+    modes,spectra,maps,foam,bytes:=ocean_buffers()
+    bound,made:=render.pass_buffer(pass,0,modes)
+    if !bound {return}
+    if made || o.upload {
+        if !render.pass_buffer_write(pass,modes,0,raw_data(o.modes),len(o.modes)*size_of(Gpu_Ocean_Mode)) {return}
+        o.upload=false
+    }
+    if ok,_:=render.pass_buffer(pass,1,spectra);!ok {return}
+    if ok,_:=render.pass_buffer(pass,2,maps);!ok {return}
+    s:=&o.spectrum
+    turn:=o.time/f64(s.repeat)
+    turn-=math.floor(turn)
+    params:=Gpu_Ocean_Params{turn=f32(turn),choppiness=s.choppiness,gain=phys.spectrum_gain(s)}
+    size:=u32(phys.SPECTRUM_SIZE)
+    render.pass_timestamp(pass,"water ocean")
+    render.pass_pipeline(pass,t.pipelines[0])
+    if !render.pass_params(pass,&params,size_of(params)) {return}
+    render.pass_dispatch(pass,size/8,size/8,phys.SPECTRUM_CASCADES)
+    render.pass_pipeline(pass,t.pipelines[1])
+    for step in u32(0)..<2 {
+        params.step=step
+        if !render.pass_params(pass,&params,size_of(params)) {return}
+        render.pass_dispatch(pass,size,phys.SPECTRUM_CASCADES*4)
+    }
+    render.pass_pipeline(pass,t.pipelines[2])
+    if !render.pass_params(pass,&params,size_of(params)) {return}
+    render.pass_dispatch(pass,size/8,size/8,phys.SPECTRUM_CASCADES)
+    // The levels of the maps the sheet reads by the size of its cells (water_ocean_mips.comp).
+    render.pass_pipeline(pass,t.pipelines[4])
+    for level in u32(1)..<OCEAN_LEVELS {
+        params.step=level
+        if !render.pass_params(pass,&params,size_of(params)) {return}
+        side:=size>>level
+        render.pass_dispatch(pass,max((side+7)/8,1),max((side+7)/8,1),OCEAN_TEXTURES)
+    }
+    for texture,i in t.maps {
+        render.pass_texture_copy(pass,maps,u64(i*OCEAN_GRID*size_of([2]u32)),texture)
+    }
+    // The grid of foam around the camera.
+    fresh:bool
+    if ok,started:=render.pass_buffer(pass,3,foam);!ok {return} else {fresh=started || !o.placed}
+    if ok,_:=render.pass_buffer(pass,4,bytes);!ok {return}
+    low:=[2]i64{i64(math.floor(f64(o.eye.x)/f64(OCEAN_FOAM_TEXEL)))-OCEAN_FOAM_SIDE/2,i64(math.floor(f64(o.eye.z)/f64(OCEAN_FOAM_TEXEL)))-OCEAN_FOAM_SIDE/2}
+    moved:=o.placed?low-o.low:[2]i64{}
+    dt:=f32(0)
+    if o.written==o.written {dt=clamp(f32(o.time-o.written),0,OCEAN_DT_MAX)}
+    o.written,o.low,o.placed=o.time,low,true
+    sides:=phys.SPECTRUM_SIDES
+    grid:=Gpu_Ocean_Foam{
+        low={ocean_foam_wrap(low.x),ocean_foam_wrap(low.y)},
+        moved={i32(clamp(moved.x,-OCEAN_FOAM_SIDE,OCEAN_FOAM_SIDE)),i32(clamp(moved.y,-OCEAN_FOAM_SIDE,OCEAN_FOAM_SIDE))},
+        sides=sides,texel=OCEAN_FOAM_TEXEL,dt=dt,bias=o.foam.bias,rate=o.foam.rate,decay=o.foam.decay,fresh=fresh?1:0,
+    }
+    for c in 0..<phys.SPECTRUM_CASCADES {
+        x,z:=f64(low.x)*f64(OCEAN_FOAM_TEXEL)/f64(sides[c]),f64(low.y)*f64(OCEAN_FOAM_TEXEL)/f64(sides[c])
+        grid.phase_x[c],grid.phase_z[c]=f32(x-math.floor(x)),f32(z-math.floor(z))
+    }
+    render.pass_timestamp(pass,"water ocean foam")
+    render.pass_pipeline(pass,t.pipelines[3])
+    if !render.pass_params(pass,&grid,size_of(grid)) {return}
+    render.pass_dispatch(pass,OCEAN_FOAM_SIDE/4/8,OCEAN_FOAM_SIDE/8)
+    render.pass_texture_copy(pass,bytes,0,t.foam)
+    // Where the grid is, so the surface program reads it only inside (the texel of the world, wrapping
+    // as i32 do, as origin_lattice gives it there).
+    corner:=[2]i32{i32(u32(u64(low.x)&0xffffffff)),i32(u32(u64(low.y)&0xffffffff))}
+    if render.pass_buffer_write(pass,bytes,OCEAN_FOAM_SIDE*OCEAN_FOAM_SIDE,&corner,size_of(corner)) {
+        render.pass_texture_copy(pass,bytes,OCEAN_FOAM_SIDE*OCEAN_FOAM_SIDE,t.corner)
+    }
+}
+
+// The pipelines of the ocean and its pass in the Geometry stage, before the sheets read its maps.
+@(private)
+ocean_draw :: proc(o:^Water_Ocean,renderer:^render.Renderer) -> bool {
+    t:=o.shared
+    t.pipelines={
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_spectrum",name="water ocean spectrum"}),
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_fft",name="water ocean fft"}),
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_resolve",name="water ocean resolve"}),
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_foam",name="water ocean foam"}),
+        render.stage_pipeline(renderer,{stage=.Geometry,shader="water_ocean_mips",name="water ocean mips"}),
+    }
+    for p in t.pipelines {if p==0 {return false}}
+    return render.frame_pass(renderer,.Geometry,ocean_record,o)
+}

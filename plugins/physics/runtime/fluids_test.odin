@@ -229,7 +229,9 @@ the_waves_of_a_plane_are_its_own_and_the_sea_of_the_wind :: proc(t:^testing.T) {
         testing.expectf(t,linalg.length(wave.direction-{0,-1})<1e-5,"along the wind: %v",wave.direction)
     }
     height:=4*linalg.sqrt(energy)
-    testing.expectf(t,abs(height-0.21*100/9.81)<1e-3,"significant height %v",height)
+    // Pierson-Moskowitz (Horvath 2015 eq. 18): 4 sqrt(alpha / (4 beta)) U_19.5^2 / g, U_19.5 = 1.026 U_10.
+    want:=4*linalg.sqrt(f32(8.1e-3)/(4*0.74))*(1.026*10)*(1.026*10)/9.81
+    testing.expectf(t,abs(height-want)<1e-3,"significant height %v, %v",height,want)
     testing.expect(t,waves==fluid_waves_of(raised,0.5*mm.PI,blowing))
     raised.seed=7
     testing.expect(t,waves!=fluid_waves_of(raised,0.5*mm.PI,blowing))

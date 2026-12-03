@@ -20,6 +20,8 @@ texts of the licenses are at the [end](#license-texts).
 - **stb** `stb_image` and `stb_vorbis` 1.22 (MIT or public domain; © 2017 Sean Barrett),
   <https://github.com/nothings/stb>. `stb_vorbis` in `third_party/stb_vorbis`, with the decoders
   of `shared.c` that share a setup. Game.
+- **nvol** (MIT or Apache-2.0; © 2026 The Mirai Authors), <https://github.com/mirai-engine/nvol>,
+  the Odin it generates for the kernels `std/simd` calls, in `third_party/nvol`. Game.
 - **FreeType 2.14.3** (FreeType License; © The FreeType Project), <https://freetype.org>. Game.
 - **cgltf** (MIT; © 2018-2021 Johannes Kuhlmann), <https://github.com/jkuhlmann/cgltf>. Editor.
 - **ufbx 0.23.1** (MIT or public domain; © 2020 Samuli Raivio), <https://github.com/ufbx/ufbx>.
@@ -70,6 +72,12 @@ are kept here and, where the license asks for it, in the header of the file.
 - **Jolt Physics** (MIT; © 2021 Jorrit Rouwe), <https://github.com/jrouwe/JoltPhysics>.
   `gjk.odin`, `mesh.odin` and `contact.odin` of `plugins/physics/runtime/sim`, and the scale
   checks of `plugins/physics/runtime/step.odin` and `geometry.odin`. Game.
+- **Water** (MIT; © 2023 Garrett Gunnell), <https://github.com/GarrettGunnell/Water>, and
+  **FFT-Ocean** (MIT; © 2020 Ivan Pensionerov), <https://github.com/gasgiant/FFT-Ocean>, which the
+  first credits for its JONSWAP. The second sea of another wind of
+  `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`), and the scatter term of Atlas
+  with its Beckmann masking in
+  `plugins/water/shaders/water_ocean_surface.slang` (`atlas_scatter`). Game.
 - **earcut** (ISC; © 2016 Mapbox), <https://github.com/mapbox/earcut>.
   `std/geom/triangulate.odin`. Game.
 - **Delaunator** (ISC; © 2021 Mapbox), <https://github.com/mapbox/delaunator>.

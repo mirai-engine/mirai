@@ -1,6 +1,7 @@
 package mirai_physics
 
 import cmath "core:math"
+import simd "mirai:std/simd"
 
 // The waves of the surface of a plane: a sum of waves of Gerstner. The water
 // at a point of the still surface goes round in the plane of each wave, up by
@@ -25,10 +26,22 @@ Fluid_Wave :: struct {
 }
 
 Fluid_Waves :: struct {
-    waves:[FLUID_WAVES]Fluid_Wave,
+    model:Wave_Model,
+    waves:[FLUID_WAVES]Fluid_Wave, // of Gerstner
     count:u32,
     steepness:f32, // 0 to 1: of what the water of a wave of Gerstner moves sideways, the share it does; 0 rounds the crests as sines
+    spectrum:Fluid_Spectrum, // of the model Fourier (fluid_spectrum.odin)
+    ripple_cell:f32,    // m of the cells of the grid of the waves bodies make on a plane (fluid_ripples.odin); 0 none
+    ripple_damping:f32, // a of that grid: 1/s its waves fade by
+    ripple_follow:u64,  // user_data of the body it follows; 0 none: where it is, or the middle of the fluid
+    ripple_operator:Ripple_Operator, // how the grid finds sqrt(-laplacian) of its heights
+    simd:Wave_Simd, // what runs the transforms of the spectrum and of the ripples (std/simd); a u32, so no padding follows ripple_follow
 }
+
+// What runs the FFTs of a sea and the kernel of its ripples (std/simd): Scalar, the engine's loops;
+// Float, nvol's f32 lanes, the same bits; Integer, nvol's fixed point, its own bits (an
+// approximation). Every CPU gives a kind the same bits: the world chooses it, not the machine.
+Wave_Simd :: simd.Kind
 
 // A wave at a time, measured from an origin: what wave_point evaluates, on
 // the CPU and in the shaders (water_waves.slang Water_Wave).
@@ -41,7 +54,10 @@ Wave_Term :: struct {
 
 @(private)
 waves_valid :: proc "contextless" (waves:Fluid_Waves) -> bool {
-    if waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
+    if waves.model>max(Wave_Model) || waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
+    if !(waves.ripple_cell==0 || (waves.ripple_cell>=RIPPLE_FINEST && waves.ripple_cell<=RIPPLE_COARSEST)) ||
+       !(waves.ripple_damping>=0 && waves.ripple_damping<=RIPPLE_DAMPEST) || waves.ripple_operator>max(Ripple_Operator) || waves.simd>max(Wave_Simd) {return false}
+    if waves.model==.Fourier {return waves.count==0 && spectrum_valid(waves.spectrum)}
     for i in 0..<waves.count {
         wave:=waves.waves[i]
         d:=wave.direction
@@ -63,6 +79,8 @@ waves_of :: proc "contextless" (waves:Fluid_Waves) -> Fluid_Waves {
 
 // How far above the still surface the crests can reach, and below it the troughs.
 waves_reach :: proc "contextless" (waves:^Fluid_Waves) -> (reach:f32) {
+    if waves.ripple_cell>0 {reach=RIPPLE_RISE}
+    if waves.model==.Fourier {return reach+spectrum_reach(&waves.spectrum)}
     for wave in waves.waves[:waves.count] {reach+=wave.amplitude}
     return
 }
@@ -116,23 +134,26 @@ wave_point :: proc "contextless" (terms:[]Wave_Term,p:[2]f32) -> (offset:Vec3,no
 
 // The height of the surface over x and z (from the origin of the terms) above
 // the still surface, and its normal: the place where the water that reaches
-// there rests, found by Newton from that point.
+// there rests, found by Newton from that point; of its iterates, the one that
+// misses least. A place it cannot measure (not finite) gives the still surface.
 wave_surface :: proc "contextless" (terms:[]Wave_Term,x,z:f32) -> (height:f32,normal:Vec3) {
-    if len(terms)==0 {return 0,UP}
+    normal=UP
+    if len(terms)==0 {return}
     p:=[2]f32{x,z}
-    for _ in 0..<WAVE_ITERATIONS {
-        offset,_,j:=wave_point(terms,p)
+    best:=max(f32)
+    for i in 0..=WAVE_ITERATIONS {
+        offset,n,j:=wave_point(terms,p)
         miss:=p+{offset.x,offset.z}-{x,z}
+        far:=miss.x*miss.x+miss.y*miss.y
+        if far<best {best,height,normal=far,offset.y,n}
         det:=j[0,0]*j[1,1]-j[0,1]*j[1,0]
-        if !(abs(det)>1e-6) {break}
+        if i==WAVE_ITERATIONS || !(abs(det)>1e-6) {break}
         p-={j[1,1]*miss.x-j[0,1]*miss.y,j[0,0]*miss.y-j[1,0]*miss.x}/det
     }
-    offset,n,_:=wave_point(terms,p)
-    return offset.y,n
+    return
 }
 
-// The origin a query of the solver near x and z measures the waves from.
-@(private)
+// The origin a query near x and z measures the waves from (the phases stay small in f32).
 wave_origin :: #force_inline proc "contextless" (x,z:f32) -> [2]f64 {
     return {cmath.round(f64(x)/WAVE_ORIGIN_STEP)*WAVE_ORIGIN_STEP,cmath.round(f64(z)/WAVE_ORIGIN_STEP)*WAVE_ORIGIN_STEP}
 }

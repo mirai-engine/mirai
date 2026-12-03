@@ -353,6 +353,7 @@ render_check :: proc(root:string,args:[]string) -> int {
         for i in order {
             if targets[i].editor=="" {continue}
             sub:=i==1 && base_ref!=""?render_plan_only(plan,missing[:],size):plan
+            if i==1 {sub=render_plan_moved(root,relative,base_commit!=""?base_commit:targets[1].checkout,sub)}
             if len(sub.views)==0 {continue}
             if !render_session(root,&report,&report.runs[i],targets[i],sub,size,out,false) {
                 fmt.eprintfln("mirai render: could not measure %s at %dx%d; see %s",targets[i].name,size.x,size.y,render_log(out,targets[i].name,size))
@@ -464,6 +465,39 @@ render_plan_only :: proc(plan:Render_Plan,keys:[]Render_Key,size:[2]int) -> Rend
     }
     only.views=views[:]
     return only
+}
+
+// The plan as the base names its scenes: a scene that git sees moved after
+// the base (a commit, or the HEAD of a checkout) is opened at the path the
+// base has it, so a view keeps comparing across the move.
+render_plan_moved :: proc(root,relative,base:string,plan:Render_Plan) -> Render_Plan {
+    if base=="" {return plan}
+    from:=base
+    if os.is_dir(base) {
+        head,found:=render_git(base,"rev-parse","HEAD")
+        if !found {return plan}
+        from=head
+    }
+    assets,_:=strings.replace_all(project.folder_path(relative,.Assets,context.temp_allocator),"\\","/",context.temp_allocator)
+    assets=strings.trim_prefix(assets,"./")
+    // Commit by commit, the newest first: a scene changed since the base and
+    // moved in a commit of its own is a rename there, not across the range.
+    listed,ok:=render_git(root,"log","--format=","--name-status","-M","--diff-filter=R",strings.concatenate({from,"..HEAD"},context.temp_allocator),"--",assets)
+    if !ok || listed=="" {return plan}
+    moved:=plan
+    views:=make([dynamic]Render_View)
+    for view in plan.views {
+        v:=view
+        for line in strings.split_lines(listed,context.temp_allocator) {
+            fields:=strings.split(line,"\t",context.temp_allocator)
+            if len(fields)!=3 {continue}
+            was,now:=strings.trim_prefix(fields[1],assets),strings.trim_prefix(fields[2],assets)
+            if strings.trim_prefix(now,"/")==v.scene {v.scene=strings.clone(strings.trim_prefix(was,"/"))}
+        }
+        append(&views,v)
+    }
+    moved.views=views[:]
+    return moved
 }
 
 // What a report marked: the views of its regressions and those it could not

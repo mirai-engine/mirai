@@ -32,6 +32,19 @@ struct Glass {
 Shading glass_shading(Material m, Glass g) {
     float diffused = 1.0 - m.transmission;
     Shading s = shading_make(g.position, g.normal, g.view, diffuse_reflectance(g.base_color, g.metallic) * diffused, g.f0, float3(g.f90), g.roughness);
+    // Glass, a dielectric seen from outside, reflects as Fresnel says (Tessendorf eq. 61-62) for the index
+    // its F0 is of. material_specular made F0 = color * ((n - 1) / (n + 1))^2 * factor and f90 = factor from
+    // the index the surface evaluated (a program's specular IOR, relative to the coat where one covers), so
+    // F0 / f90 of its largest channel gives that index back, n = (1 + r) / (1 - r) with r = sqrt(F0 / f90),
+    // with the factor out of it (taken from F0 itself, it would reflect as a weaker glass, and grazing whole
+    // whatever the factor). shading_fresnel scales R by F0 over the F0 of that index: by the factor and
+    // color, so it grazes to f90 as Schlick does. Set before the layers: the diffuse transmission they let
+    // through is what this reflectance leaves.
+    float f0 = max(g.f0.r, max(g.f0.g, g.f0.b)) / max(g.f90, 1e-6);
+    if (m.transmission > 0.0 && g.metallic <= 0.0 && g.f90 > 1e-6 && f0 > 1e-6 && f0 < 0.5) {
+        float r = sqrt(f0);
+        s.eta = (1.0 + r) / (1.0 - r);
+    }
     shading_layers(s, g.layers, g.metallic);
     s.footprint = frame.footprint.x + frame.footprint.y * max(view_depth(g.position), 0.0);
     s.transmit *= diffused;

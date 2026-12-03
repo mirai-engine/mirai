@@ -157,7 +157,7 @@ sheet_place :: proc(state:^Water_Gpu,assets:^host.Assets,renderer:^render.Render
     if bounded && len(loop)<3 {return}
     drawn:=!bounded
     defer if drawn {render.instance_add(extras,instance)}
-    moving:=state.waves[body].count>0
+    moving:=state.waves[body].count>0 || body==ocean_body(state)
     lowest:=f32(0)
     cut:=bounded
     key:=base.hash64(mem.ptr_to_bytes(&middle))
@@ -256,7 +256,15 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         // The loop relative to the middle of the grid; one point for a plane, which reads none.
         loop:[phys.FLUID_PATH_POINTS][2]f32
         for p,i in sheet.loop[:sheet.loop_count] {loop[i]=p-sheet.middle.xz}
-        if render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,n*size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
+        // The maps of the ocean for its sheet; another reads none.
+        _,_,maps,_,_:=ocean_buffers()
+        none:[2]u32
+        mapped:bool
+        if sheet.body==ocean_body(state) {mapped,_=render.pass_buffer(pass,6,maps)} else {mapped=render.pass_upload(pass,6,&none,size_of(none))}
+        // The ripples of its plane; another reads none.
+        still:f32
+        rippled:=sheet.body==state.ripple_body?render.pass_upload(pass,7,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,7,&still,size_of(still))
+        if mapped && rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,n*size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
             render.pass_dispatch(pass,(count+63)/64)
         }
 
