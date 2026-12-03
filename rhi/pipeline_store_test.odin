@@ -2,6 +2,7 @@ package rhi
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:sync"
 import "core:testing"
 import "core:thread"
@@ -150,15 +151,15 @@ pipeline_store_checks_the_chunks_of_a_pipeline_when_it_is_taken :: proc(t: ^test
 	path := fmt.tprintf("%s/pipelines.bin", folder)
 	test_run(path, {1, 2}, size = 64)
 	data, read_error := os.read_entire_file(path, context.temp_allocator)
-	if !testing.expect(t, read_error == nil && len(data) > 48 + 24) {return}
-	data[48 + 24] ~= 1 // the first chunk: that of the pipeline used last, 2
+	if !testing.expect(t, read_error == nil && len(data) > 48) {return}
+	data[48 + int(store_read_u32(data, 28))] ~= 1 // the bytes of the first chunk: that of the pipeline used last, 2
 	testing.expect_value(t, os.write_entire_file(path, data), nil)
 	{
 		s: Pipeline_Store
 		pipeline_store_init(&s, TEST_DEVICE)
 		defer pipeline_store_destroy(&s)
 		testing.expect_value(t, pipeline_store_load(&s, path), Pipeline_Store_State.Read)
-		for c in s.chunks {testing.expect(t, !c.verified, "reading the file hashes none of its chunks")}
+		for c in s.chunks {testing.expect(t, !c.verified && c.data == nil, "reading the file reads and hashes none of its chunks")}
 		// A blob put with the bytes the changed chunk should hold does not take it.
 		expected := test_blob(2, 64, nil, context.temp_allocator)
 		pipeline_store_put(&s, 7, expected)
@@ -234,9 +235,14 @@ pipeline_store_replaces_a_file_it_cannot_read :: proc(t: ^testing.T) {
 	Case :: struct {name: string, data: []u8}
 	cases := make([dynamic]Case, context.temp_allocator)
 	for size in ([]int{0, 1, 47, 48, 71, 100, len(valid) - 5, len(valid) - 1}) {append(&cases, Case{"truncated", valid[:size]})}
+	large := make([]u8, len(valid), context.temp_allocator)
+	copy(large, valid)
+	store_write_u32(large, 28, max(u32))
+	append(&cases, Case{"an index past the file", large})
+	index_end := 48 + int(store_read_u32(valid, 28))
 	flipped := make([]u8, len(valid), context.temp_allocator)
 	copy(flipped, valid)
-	flipped[len(flipped) - 1] ~= 0xff
+	flipped[index_end - 1] ~= 0xff
 	append(&cases, Case{"the last chunk index changed", flipped})
 	huge := make([]u8, len(valid), context.temp_allocator)
 	copy(huge, valid)
@@ -248,13 +254,17 @@ pipeline_store_replaces_a_file_it_cannot_read :: proc(t: ^testing.T) {
 	append(&cases, Case{"a chunk past the file", overflow})
 	index := make([]u8, len(valid), context.temp_allocator)
 	copy(index, valid)
-	store_write_u32(index, len(index) - 4, 99)
+	store_write_u32(index, index_end - 4, 99)
 	append(&cases, Case{"an entry of a chunk that is not there", index})
 	longer := make([]u8, len(valid) + 3, context.temp_allocator)
 	copy(longer, valid)
 	append(&cases, Case{"bytes after the last entry", longer})
 	driver := [?]u8{32, 0, 0, 0, 1, 0, 0, 0, 0xde, 0x10, 0, 0, 0x84, 0x24, 0, 0}
 	append(&cases, Case{"a driver blob of before", driver[:]})
+	before := make([]u8, len(valid), context.temp_allocator)
+	copy(before, valid)
+	store_write_u32(before, 4, PIPELINE_STORE_VERSION - 1)
+	append(&cases, Case{"a store of the version before", before})
 	state := u64(0x9e3779b97f4a7c15)
 	for _ in 0 ..< 32 {
 		random := make([]u8, 48 + int(state % 512), context.temp_allocator)
@@ -375,4 +385,102 @@ pipeline_keys_follow_the_code_the_state_and_the_constants :: proc(t: ^testing.T)
 	vertex, fragment := graphics, graphics
 	vertex.vertex_constants, fragment.fragment_constants = {0}, {0}
 	testing.expect(t, pipeline_key_graphics(vertex) != pipeline_key_graphics(fragment), "a constant belongs to its stage")
+}
+
+// A device reads the index of the file and none of the bytes of its chunks,
+// whatever the file holds: each pipeline reads its own when it is taken,
+// exactly, through the file it was read from even once another process
+// replaced it.
+@(test)
+pipeline_store_reads_the_index_and_the_chunks_of_each_pipeline_taken :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	Case :: struct {name: string, keys: int, size: int, shared: int}
+	for c in ([]Case{
+		{"one small pipeline", 1, 64, 0},
+		{"many pipelines", 4000, 200, 0},
+		{"blobs that share a dictionary", 40, 30000, 1 << 20},
+	}) {
+		os.remove(path)
+		shared := test_blob(0, c.shared, nil, context.temp_allocator) if c.shared > 0 else nil
+		keys := make([]u64, c.keys, context.temp_allocator)
+		for &key, i in keys {key = u64(i) + 1}
+		test_run(path, keys, size = c.size, shared = shared)
+		s: Pipeline_Store
+		pipeline_store_init(&s, TEST_DEVICE)
+		defer pipeline_store_destroy(&s)
+		if !testing.expectf(t, pipeline_store_load(&s, path) == .Read, "%s: read", c.name) {continue}
+		in_memory := 0
+		for chunk in s.chunks {in_memory += len(chunk.data)}
+		testing.expectf(t, in_memory == 0 && s.owned == 0, "%s: no chunk is read with the index (%d bytes)", c.name, in_memory)
+		testing.expectf(t, len(s.entries) == c.keys && s.by_key.count == c.keys, "%s: every entry is found by its key", c.name)
+		// Another process replaces the file meanwhile.
+		test_run(path, {1 << 40}, size = 64)
+		for key in keys {
+			blob := pipeline_store_find(&s, key)
+			if !testing.expectf(t, string(blob) == string(test_blob(key, c.size, shared, context.temp_allocator)), "%s: pipeline %d reads back exactly", c.name, key) {
+				delete(blob)
+				break
+			}
+			delete(blob)
+		}
+		testing.expectf(t, pipeline_store_find(&s, 1 << 41) == nil, "%s: a key it lacks is not found", c.name)
+		in_memory = 0
+		for chunk in s.chunks {in_memory += len(chunk.data)}
+		testing.expectf(t, in_memory == 0, "%s: what is read goes to the blobs, not to the store", c.name)
+	}
+}
+
+// A write moves to the file what the run compiled, which memory then lets go,
+// and takes in what another process wrote by its index alone: neither the
+// chunks of the other file nor a second copy of the file are held, and the
+// order of use of both is kept.
+@(test)
+pipeline_store_writes_and_merges_without_holding_the_file :: proc(t: ^testing.T) {
+	folder := base.test_folder(t, "pipeline-store")
+	if folder == "" {return}
+	path := fmt.tprintf("%s/pipelines.bin", folder)
+	limit := 48 + 6 * (24 + 1000 + 20 + 4)
+	ours, theirs: Pipeline_Store
+	pipeline_store_init(&ours, TEST_DEVICE, limit)
+	pipeline_store_init(&theirs, TEST_DEVICE, limit)
+	defer pipeline_store_destroy(&ours)
+	defer pipeline_store_destroy(&theirs)
+	pipeline_store_load(&ours, path)
+	pipeline_store_load(&theirs, path)
+	for key in ([]u64{1, 2, 3}) {pipeline_store_put(&ours, key, test_blob(key, 1000, nil, context.temp_allocator))}
+	testing.expect_value(t, ours.owned, 3 * 1000)
+	testing.expect(t, pipeline_store_save(&ours, path))
+	testing.expect_value(t, ours.owned, 0)
+	for chunk in ours.chunks {testing.expect(t, chunk.refs == 0 || chunk.data == nil && chunk.file != 0, "a written chunk is read from the file")}
+	for key in ([]u64{4, 5, 6, 7}) {pipeline_store_put(&theirs, key, test_blob(key, 1000, nil, context.temp_allocator))}
+	testing.expect(t, pipeline_store_save(&theirs, path), "the other process writes over the first")
+	// The first uses 3 and 1 again, then writes: what it used comes first, the other's next, while they fit.
+	for key in ([]u64{3, 1}) {
+		blob := pipeline_store_find(&ours, key)
+		testing.expect(t, string(blob) == string(test_blob(key, 1000, nil, context.temp_allocator)))
+		delete(blob)
+	}
+	testing.expect(t, pipeline_store_save(&ours, path))
+	testing.expect_value(t, ours.owned, 0)
+	open := 0
+	for f in ours.files {open += int(f != nil)}
+	testing.expect_value(t, open, 1)
+	read: Pipeline_Store
+	pipeline_store_init(&read, TEST_DEVICE, limit)
+	defer pipeline_store_destroy(&read)
+	if !testing.expect_value(t, pipeline_store_load(&read, path), Pipeline_Store_State.Read) {return}
+	order := make([]Pipeline_Entry, len(read.entries), context.temp_allocator)
+	copy(order, read.entries[:])
+	slice.sort_by(order, proc(a, b: Pipeline_Entry) -> bool {return a.last > b.last})
+	keys := make([dynamic]u64, context.temp_allocator)
+	for e in order {append(&keys, e.key)}
+	testing.expectf(t, len(keys) == 6 && keys[0] == 1 && keys[1] == 3, "the pipelines used last come first: %v", keys[:])
+	for key in ([]u64{4, 5, 6, 7}) {testing.expectf(t, slice.contains(keys[:], key) || key == 4, "the other process's pipeline %d is kept: %v", key, keys[:])}
+	for key in keys {
+		blob := pipeline_store_find(&read, key)
+		testing.expectf(t, string(blob) == string(test_blob(key, 1000, nil, context.temp_allocator)), "pipeline %d reads back", key)
+		delete(blob)
+	}
 }

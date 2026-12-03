@@ -23,8 +23,9 @@ import "mirai:std/base"
 // names a use that does not exist. features: what every material of the
 // project draws of the optional features of the renderer, by its values and
 // by those the entities that show it give it (abi.material_features), which
-// a shipped game starts with (project.RENDER_FEATURES_FILE).
-program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,problem:string) {
+// a shipped game starts with (project.RENDER_FEATURES_FILE). layered: one of
+// them, so given, draws layers (material_layered).
+program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,layered:bool,problem:string) {
     Material :: struct {program:string,info:asset.Material_Info,overlays:[]base.Asset_Id}
     Drawing :: struct {dependencies:[]base.Asset_Id,uses:abi.Program_Uses}
     // An entity whose Material_Values give it overlays or values of its own.
@@ -47,7 +48,7 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
                 use,known:=abi.program_use_named(word)
                 if !known {
                     names:=abi.PROGRAM_USE_NAMES
-                    return nil,{},fmt.aprintf("the plugin %s says its %s assets draw programs as %s, which is no use: the uses are %s",base.text_get(plugin.manifest.name[:]),extension,word,strings.join(slice.enumerated_array(&names),", ",context.temp_allocator),allocator=allocator)
+                    return nil,{},false,fmt.aprintf("the plugin %s says its %s assets draw programs as %s, which is no use: the uses are %s",base.text_get(plugin.manifest.name[:]),extension,word,strings.join(slice.enumerated_array(&names),", ",context.temp_allocator),allocator=allocator)
                 }
                 drawn+={use}
             }
@@ -107,6 +108,7 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
     }
     for id,m in materials {
         features+=abi.material_features(m.info)
+        layered||=material_layered(m.info)
         add(&found,materials,id,drawn_as(m.info))
         for overlay in m.overlays {add(&found,materials,overlay,{.Overlay})}
     }
@@ -135,6 +137,7 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
                     if int(v.slots[k])==slot {asset.material_standard_value(&info,v.names[k],&value,true)}
                 }
                 features+=abi.material_features(info)
+                layered||=material_layered(info)
                 add(&found,materials,id,drawn_as(info))
             }
         }
@@ -148,7 +151,16 @@ program_uses :: proc(p:^project.Project,allocator:=context.allocator) -> (uses:[
     list:=make([dynamic]shaders.Program_Uses_Of,0,len(found),allocator)
     for name,drawn in found {append(&list,shaders.Program_Uses_Of{strings.clone(name,allocator),drawn})}
     slice.sort_by(list[:],proc(a,b:shaders.Program_Uses_Of) -> bool {return a.program<b.program})
-    return list[:],features,""
+    return list[:],features,layered,""
+}
+
+// Whether the renderer draws a material with layers, which its stages write in
+// a target of their own (shaders.LAYERS_VARIANT): those of the OpenPBR model
+// but Unlit, on a material that is no decal (render.instance_alpha).
+@(private="file")
+material_layered :: proc(info:asset.Material_Info) -> bool {
+    info:=info
+    return info.alpha_mode!=.Decal && asset.material_layers(&info)-{.Unlit}!={}
 }
 
 // The fields of the Mesh_Renderer, the Material_Slots and the Material_Values

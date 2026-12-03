@@ -40,11 +40,21 @@ program_missing :: proc(r: ^Renderer, stage: string, program: u32) {
 	uses: abi.Program_Uses
 	for each in r.programs.surface_stages {if each.name == stage {uses = each.uses}}
 	p := program_of_id(r, program)
-	if uses == {} || p == nil || p.uses & uses != {} {return}
+	if uses == {} || p == nil {return}
+	// Compiled for what it is drawn as, the program lacks the stage that
+	// writes the layers of materials, which a generation leaves out while no
+	// material of the project has any (shaders.Options.unlayered).
+	dot := strings.index_byte(stage, '.')
+	layers := dot > 0 && strings.has_suffix(stage[:dot], "_layers")
+	if p.uses & uses != {} && !layers {return}
 	for miss in r.program_misses[:r.program_miss_count] {if miss.program == program && miss.uses == uses {return}}
 	if r.program_miss_count < PROGRAM_MISSES {
 		r.program_misses[r.program_miss_count] = {program, uses}
 		r.program_miss_count += 1
+	}
+	if p.uses & uses != {} {
+		r.program_problem = fmt.bprintf(r.program_problem_buffer[:], "the program %s draws a material with layers, which no material of the project had when its shaders were generated: its stage %s was not compiled, and it draws as its material until they are generated again", p.name, stage)
+		return
 	}
 	names := abi.PROGRAM_USE_NAMES
 	first: abi.Program_Use

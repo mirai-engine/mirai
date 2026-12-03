@@ -111,14 +111,50 @@ program_uses_are_what_the_assets_draw_each_program_as :: proc(t:^testing.T) {
     p,error:=project.open(root,"")
     defer project.close(&p)
     testing.expect_value(t,error.code,project.Error_Code.None)
-    uses,features,problem:=program_uses(&p,context.temp_allocator)
+    uses,features,layered,problem:=program_uses(&p,context.temp_allocator)
     testing.expect_value(t,problem,"")
     testing.expect_value(t,features,abi.Render_Features{.Glass,.Decals})
+    testing.expect(t,!layered,"no material draws layers")
     want:=[]struct{program:string,uses:abi.Program_Uses}{{"Ember",{.Opaque,.Particle_Sprite}},{"Glass",{.Blend}},{"Moss",{.Opaque,.Overlay}},{"Rune",{.Opaque,.Overlay}},{"Stone",{.Opaque,.Blend}},{"Tile",{.Opaque,.Blend}}}
     testing.expect_value(t,len(uses),len(want))
     for each,i in want {
         if i>=len(uses) {break}
         testing.expect_value(t,uses[i].program,each.program)
         testing.expect_value(t,uses[i].uses,each.uses)
+    }
+}
+
+// A material draws layers by those of the OpenPBR model it has, but Unlit
+// and on a decal: the generation leaves out the stages that write them while
+// no material of the project has any.
+@(test)
+program_uses_say_whether_a_material_draws_layers :: proc(t:^testing.T) {
+    Case :: struct{name:string,info:asset.Material_Info,layered:bool}
+    plain:=asset.MATERIAL_DEFAULTS
+    coat:=plain
+    coat.coat.weight=0.5
+    unlit:=plain
+    unlit.unlit=true
+    decal:=coat
+    decal.alpha_mode=.Decal
+    fuzz:=plain
+    fuzz.fuzz.weight=1
+    fuzz.alpha_mode=.Blend
+    for c in ([]Case{{"plain",plain,false},{"coat",coat,true},{"unlit",unlit,false},{"a decal with a coat",decal,false},{"blended fuzz",fuzz,true}}) {
+        root:=base.test_folder(t,"build-layers")
+        if root=="" {return}
+        m:=project.manifest_default("Layers Game")
+        uses_write(t,root,project.PROJECT_FILE,text=project.manifest_text(&m,context.temp_allocator))
+        types:asset.Types
+        asset.types_init(&types,context.temp_allocator)
+        path:=project.path(root,"assets","look.mat",allocator=context.temp_allocator)
+        uses_write(t,path,text="")
+        testing.expect_value(t,asset.material_save(path,&types,{id={2,1},info=c.info}),asset.Error.None)
+        p,error:=project.open(root,"")
+        testing.expect_value(t,error.code,project.Error_Code.None)
+        _,_,layered,problem:=program_uses(&p,context.temp_allocator)
+        project.close(&p)
+        testing.expect_value(t,problem,"")
+        testing.expectf(t,layered==c.layered,"%s: layered %v",c.name,layered)
     }
 }

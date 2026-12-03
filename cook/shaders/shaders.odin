@@ -138,10 +138,16 @@ Options :: struct {
     first_output:string, // "": none. Once the first stages compile, a generation that loads alone is written there: the catalog and the first stages of this one, the others as the output has them
     idle:    []string, // stages compiled after the others, by their names in the manifest: those whose code the one who loads the generation does not run now
     active_output:string, // "": none. Once every stage but the idle ones compiles, a generation that loads alone is written there: the catalog and those stages of this one, the idle ones as the output has them. Not without an idle stage
+    publish_active:bool, // with progress and an idle stage: that generation is also published as the output, which a run that loads it takes at once, and the whole one replaces it when it is done. A generation that fails after leaves it there, without the stamp, so the next one is not current
     progress:^Progress, // nil: none. One for each generation
     uses:    []Program_Uses_Of, // what the assets draw Surface programs as (build.program_uses), besides what their sources declare
     every:   abi.Program_Uses,  // uses of every Surface program: the tests of a package draw theirs every way
+    unlayered:bool,  // no material of the project draws layers (build.program_uses): the variant LAYERS_VARIANT of a stage per Surface program is compiled for none, unless a Surface program writes layers itself. A draw that needs it is reported (render.program_missing) and an editor generates again
 }
+
+// The variant of a stage that writes the layers of the materials it draws
+// (asset.Material_Layers) into their target: <stem>_layers.
+LAYERS_VARIANT :: "layers"
 
 // What a Surface program is drawn as by the assets of a project.
 Program_Uses_Of :: struct {program:string,uses:abi.Program_Uses}
@@ -150,6 +156,7 @@ Program_Uses_Of :: struct {program:string,uses:abi.Program_Uses}
 Progress :: struct {
     first: bool, // atomic: Options.first_output has the first stages
     active:bool, // atomic: Options.active_output has every stage but the idle ones
+    published:bool, // atomic: the output has every stage but the idle ones (Options.publish_active)
     runner:Runner,
 }
 
@@ -221,6 +228,7 @@ Generation :: struct {
     first_output: string,
     active_left:  int, // atomic: stages that are not idle still to compile
     active_output:string,
+    publish_active:bool, // Options.publish_active, with an idle stage and progress
     progress:     ^Progress,
     shader_jobs,extension_jobs:[]Job,
     program_jobs: []Job, // the stages of the engine compiled for one program each, by name outside Shader_Id
@@ -229,6 +237,7 @@ Generation :: struct {
     vfx:          []Vfx_Program_Uses, // the Vfx programs and their passes
     surface:      []string, // the Surface programs: a stage marked `//! per surface program <uses>` is compiled for each built for one of those uses
     surface_uses: []abi.Program_Uses, // by surface: what each is built for
+    unlayered:    bool, // no Surface program is compiled with its LAYERS_VARIANT stages (Options.unlayered)
     vertex:       []string, // those of them with a function vertex: a stage marked `//! per vertex program` is compiled once for each
     sky:          []string, // the Sky programs: a stage marked `//! per sky program` is compiled once for each, and never alone
     staging:      string,
@@ -788,6 +797,7 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         }
         for program in programs do for variant in variants(text,allocator) {
             if per_surface && program.folder==SURFACE_FOLDER && surface_problem=="" && surface_variant_uses(text,variant.name)&program.uses=={} {continue}
+            if per_surface && program.name!="" && g.unlayered && variant.name==LAYERS_VARIANT {continue}
             rays:=software_rays(text,variant)
             if program.folder==VFX_FOLDER {
                 used,needs_rays:=vfx_stage_uses(stem,variant.name,program.vfx)
@@ -1018,8 +1028,24 @@ stages_run :: proc(work:^Stages_Work,first,last:int,worker:int) {
         job_run(g,job,allocator)
         job.seconds=time.duration_seconds(time.tick_since(started)-job.waited)
         if job.first && sync.atomic_sub(&g.first_left,1)==1 && g.first_output!="" {early_write(g,g.first_output,&g.progress.first,false)}
-        if job.active && sync.atomic_sub(&g.active_left,1)==1 && g.active_output!="" {early_write(g,g.active_output,&g.progress.active,true)}
+        if job.active && sync.atomic_sub(&g.active_left,1)==1 {
+            if g.active_output!="" {early_write(g,g.active_output,&g.progress.active,true)}
+            if g.publish_active {active_publish(g)}
+        }
     }
+}
+
+// Publishes the generation of every stage but the idle ones as the output
+// (Options.publish_active). An idle stage that reads its prior code from the
+// output meanwhile finds it there again, the same files, or compiles it.
+@(private)
+active_publish :: proc(g:^Generation) {
+    folder:=path_join(g.staging,"active",allocator=context.temp_allocator)
+    written:bool
+    early_write(g,folder,&written,true)
+    if !written {return}
+    replacement:=[1]Publication{{source=folder,target=g.output,backup=path_join(g.staging,"before-active",allocator=context.temp_allocator)}}
+    if published,_:=publish(replacement[:]);published {sync.atomic_store(&g.progress.published,true)}
 }
 
 // The first stages compiled, or every stage but the idle ones (active): the
@@ -1179,7 +1205,7 @@ generation_setup :: proc(g:^Generation,options:Options,scratch:runtime.Allocator
             return odin,"",fmt.aprintf("%s not found: %s",names[tool],hint,allocator=scratch)
         }
     }
-    request=request_digest(g,options.sources,odin,options.uses,options.every,scratch)
+    request=request_digest(g,options.sources,odin,options.uses,options.every,options.unlayered,scratch)
     return odin,request,""
 }
 
@@ -1288,6 +1314,9 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     append(&bases,Base{"engine",g.root})
     g.includes,g.bases=includes,bases[:]
     g.catalog,g.vfx,g.surface,g.surface_uses,g.vertex,g.sky=catalog.fingerprint,catalog.vfx,catalog.surface,catalog.surface_uses,catalog.vertex,catalog.sky
+    // A program that writes layers gives them to every material that draws it (render.gpu_material_values).
+    g.unlayered=options.unlayered
+    for program in catalog.programs {g.unlayered&&=program.domain!=.Surface || program.layers-{.Unlit}=={}}
     // The tools after Slang shape the Metal output of a shader, not what a
     // generation shares with the engine: they are of each shader's digest.
     {
@@ -1347,6 +1376,7 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
     g.order=jobs_order(g,scratch)
     if g.first_left>0 && options.first_output!="" {g.first_output=path_clean(options.first_output,scratch)}
     if idle>0 && options.active_output!="" {g.active_output=path_clean(options.active_output,scratch)}
+    g.publish_active=idle>0 && options.publish_active && g.progress!=nil
     // How Slang lays out the structs shaders share with the CPU.
     {
         probe:=path_join(staging,"layouts_probe.slang",allocator=scratch)

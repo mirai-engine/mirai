@@ -56,7 +56,7 @@ file_state :: proc(path:string) -> (state:Stamp_File) {
 // Identity of what a generation was asked for.
 @(private)
 request_digest :: proc(
-    g:^Generation,sources:[]Source,odin:bool,uses:[]Program_Uses_Of,every:abi.Program_Uses,
+    g:^Generation,sources:[]Source,odin:bool,uses:[]Program_Uses_Of,every:abi.Program_Uses,unlayered:bool,
     allocator:=context.allocator,
 ) -> string {
     hash:Sha256
@@ -77,6 +77,8 @@ request_digest :: proc(
         sha_bytes(&hash,zero[:])
     }
     sha_text(&hash,fmt.tprint(transmute(u8)every))
+    sha_bytes(&hash,zero[:])
+    sha_text(&hash,"unlayered" if unlayered else "")
     sha_bytes(&hash,zero[:])
     for each in uses {
         sha_text(&hash,fmt.tprintf("%s %d",each.program,transmute(u8)each.uses))
