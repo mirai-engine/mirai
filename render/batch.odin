@@ -1,6 +1,7 @@
 package mirai_render
 
 import "core:fmt"
+import "core:mem"
 import "mirai:asset"
 import "core:math/linalg"
 import "mirai:rhi"
@@ -158,6 +159,8 @@ Batch_Record :: struct {
 	words:                  u32, // its instances in the u32 pool, BATCH_WORDS each
 	colors:                 u32, // with colored, a word of each of its instances in the u32 pool (batch_color)
 	colored:                bool,
+	custom:                 u32, // with customized, four words of each of its instances in the u32 pool: the numbers of Surface_Context.custom
+	customized:             bool,
 	order:                  u32, // the instances of the leaves of its tree, in the pool
 	tree, tree_nodes:       u32, // the tree of its instances in the BLAS nodes; no nodes when no ray meets it, or rays are traced by hardware
 	// The place of the world, a multiple of ORIGIN_STEP near its instances,
@@ -171,6 +174,12 @@ Batch_Record :: struct {
 	slot, groups:           u32,  // while drawn: its first instance slot and its groups of BATCH_GROUP slots
 	classes, tested:        u32,  // while drawn: the rays that meet it (batch_classes) and Gpu_Instance.tested of its row
 	reflective, layered, subsurface: bool, // while drawn: Reflective_Instance of its materials
+	// While drawn: some of its slots blend (Blend, Additive) without
+	// transmission, which the forward pass draws an instance at a time, sorted
+	// with the other blended instances of each view (batches_translucent) as
+	// translucent says.
+	blended:                bool,
+	translucent:            Translucent,
 	hooked:                 bool, // while drawn: it gives the vertex hook values
 	listed:                 [Batch_List]u32, // its entry in each list of Batch_State, plus one; 0: none
 	queued:                 bool, // in Batch_State.queue
@@ -209,6 +218,8 @@ Batch_State :: struct {
 	hooked:          bool,                       // a batch drawn gives the vertex hook values (Batch_Desc.vertex): the resolve leaves where its pixels rest
 	hooks:           int,                        // the batches drawn that give them
 	counts:          [dynamic]u32,               // the words of the counts of the batches drawn the GPU fills, which each view zeroes
+	blended:         int,                        // the instances of the batches drawn that blend (Batch_Record.blended)
+	visible:         [dynamic]Translucent,       // scratch of a view: its blended instances of the scene and of the batches, sorted (glass_visible)
 }
 
 // A batch drawn whose instances a native TLAS holds: their first custom
@@ -245,13 +256,14 @@ batches_init :: proc(r: ^Renderer) {
 	for &owners in b.owners {owners = make([dynamic]u32, a)}
 	b.winds = make([dynamic]f32, a)
 	b.counts = make([dynamic]u32, a)
+	b.visible = make([dynamic]Translucent, a)
 }
 
 @(private)
 batches_destroy :: proc(r: ^Renderer) {
 	b := &r.scene.batch
 	delete(b.records);delete(b.free);delete(b.queue);delete(b.dirty);delete(b.slots_free);delete(b.drawn);delete(b.rows);delete(b.boxes)
-	delete(b.traced);delete(b.hw);delete(b.reflective);delete(b.winds);delete(b.counts)
+	delete(b.traced);delete(b.hw);delete(b.reflective);delete(b.winds);delete(b.counts);delete(b.visible)
 	for owners in b.owners {delete(owners)}
 	b^ = {}
 }
@@ -316,8 +328,9 @@ batch_pool_words :: #force_inline proc "contextless" (record: ^Batch_Record) -> 
 batch_release :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	if record.count > 0 {pool_release(&s.indices, &s.pool_free[.Index], record.words - (1 if record.filled else 0), batch_pool_words(record))}
 	if record.count > 0 && record.colored {pool_release(&s.indices, &s.pool_free[.Index], record.colors, record.count)}
+	if record.count > 0 && record.customized {pool_release(&s.indices, &s.pool_free[.Index], record.custom, record.count * 4)}
 	batch_tree_release(s, record)
-	record.count, record.colored, record.filled = 0, false, false
+	record.count, record.colored, record.customized, record.filled = 0, false, false, false
 }
 
 @(private)
@@ -326,6 +339,47 @@ batch_tree_release :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	pool_release(&s.indices, &s.pool_free[.Index], record.order, record.count)
 	pool_release(&s.blas_nodes, &s.pool_free[.Node], record.tree, record.tree_nodes)
 	record.tree_nodes = 0
+}
+
+// The row of the instance table of an instance index: its own, or of an
+// instance of a batch drawn, that of its batch.
+@(private)
+scene_row :: proc "contextless" (s: ^Scene_State, index: u32) -> ^Gpu_Instance {
+	if int(index) < len(s.instances) {return &s.instances[index]}
+	b := &s.batch
+	return &b.rows[s.indices[b.groups.first + (index - u32(len(s.instances))) / BATCH_GROUP]]
+}
+
+// Appends to visible the blended instances of the batches drawn that the
+// view of frame sees, each with its distance from the eye squared: in its
+// layers, in the frustum and nearer than the cull distance of its batch.
+@(private)
+batches_translucent :: proc(r: ^Renderer, frame: ^Gpu_Frame, visible: ^[dynamic]Translucent) {
+	s := &r.scene
+	b := &s.batch
+	if b.blended == 0 {return}
+	frustum := transmute(mm.Frustum)frame.frustum
+	eye := frame.camera_position.xyz
+	for index in b.drawn {
+		record := &b.records[index]
+		if !record.blended {continue}
+		row := &b.rows[record.drawn]
+		if (row.meta.w >> INSTANCE_LAYERS_SHIFT) & frame.layers & LAYERS_ALL == 0 {continue}
+		offset := batch_offset(r, record)
+		if !mm.frustum_overlaps_aabb(frustum, {record.bounds_min + offset, record.bounds_max + offset}) {continue}
+		mesh := s.meshes[record.desc.mesh]
+		cull := record.desc.cull_distance
+		entry := record.translucent
+		for k in 0 ..< record.count {
+			low, high := rows_bounds(batch_rows(&record.desc, batch_instance_at(s, record, k)), mesh.bounds_min, mesh.bounds_max)
+			low, high = low + offset, high + offset
+			if cull > 0 && linalg.length(eye - linalg.clamp(eye, low, high)) >= cull {continue}
+			if !mm.frustum_overlaps_aabb(frustum, {low, high}) {continue}
+			between := (low + high) * 0.5 - eye
+			entry.instance, entry.distance = u32(len(s.instances)) + record.slot + k, linalg.dot(between, between)
+			if _, error := append(visible, entry); error != nil {return}
+		}
+	}
 }
 
 // The tree of the instances of a batch rays meet, for rays traced by
@@ -406,13 +460,15 @@ batch_desc_problem :: proc(s: ^Scene_State, desc: Batch_Desc, by: string) -> str
 // instances: a new batch for handle 0, or the batch handle names, which
 // keeps it. world: the key of the world it belongs to, as scene_world names
 // it; a frame draws the batches of the world shown. colors: none, or what
-// each instance shows of its own (batch_color), in their order. A load
+// each instance shows of its own (batch_color), in their order; custom:
+// none, or four numbers of each, as the game means them, which the Surface
+// programs of its materials read (Mirai_Surface_Context.custom). A load
 // transaction: the instances go to the u32 pool of the scene with the
 // geometry, and those rays meet get the tree rays walk. The light changes
 // around the instances rays met and those they meet now; set to what it
 // holds, nothing changes. On an error, which says what is wrong and how to
 // fix it, nothing changes.
-batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32 = nil) -> (Batch_Handle, string) {
+batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32 = nil, custom: [][4]f32 = nil) -> (Batch_Handle, string) {
 	s := &r.scene
 	b := &s.batch
 	index := -1
@@ -424,6 +480,12 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	if problem := batch_desc_problem(s, desc, "batch_set"); problem != "" {return handle, problem}
 	if len(colors) != 0 && len(colors) != len(instances) {
 		return handle, fmt.tprintf("batch_set: %d colors for %d instances; give one for each instance, or none", len(colors), len(instances))
+	}
+	if len(custom) != 0 && len(custom) != len(instances) {
+		return handle, fmt.tprintf("batch_set: %d custom numbers for %d instances; give four for each instance, or none", len(custom), len(instances))
+	}
+	for numbers, i in custom {
+		for v in numbers {if !finite(v) {return handle, fmt.tprintf("batch_set: the custom numbers of instance %d are not finite", i)}}
 	}
 	if len(instances) > BATCH_INDICES_MAX {
 		return handle, fmt.tprintf("batch_set: %d instances, more than the %d a batch holds; split them in several batches", len(instances), BATCH_INDICES_MAX)
@@ -440,8 +502,8 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	// The instances, their colors and, at most, their order for the tree; a
 	// batch it replaces gives its words back only after.
 	// One that holds them already changes nothing, nor the light around it.
-	if index >= 0 && batch_holds(s, &b.records[index], world, desc, instances, colors) {return handle, ""}
-	if !pool_room(r, .Index, len(instances) * (BATCH_WORDS + 1) + len(colors)) {
+	if index >= 0 && batch_holds(s, &b.records[index], world, desc, instances, colors, custom) {return handle, ""}
+	if !pool_room(r, .Index, len(instances) * (BATCH_WORDS + 1) + len(colors) + len(custom) * 4) {
 		s.refused.batches += 1
 		return handle, fmt.tprintf("batch_set: the GPU has no memory for %d instances (renderer_stats().problem says what it holds); fewer sections loaded at once or fewer instances avoid it", len(instances))
 	}
@@ -459,7 +521,7 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	record := &b.records[index]
 	record.desc = desc
 	record.used, record.gone, record.world, record.count = true, false, world, u32(len(instances))
-	record.colored = len(colors) > 0
+	record.colored, record.customized = len(colors) > 0, len(custom) > 0
 	record.bounds_min, record.bounds_max, record.reach, record.small, record.scale = {}, {}, 0, true, 0
 	record.anchor = batch_anchor(instances)
 	low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
@@ -488,6 +550,11 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 		append(&s.indices, ..colors)
 		record.colors = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
 	}
+	if record.customized {
+		first = u32(len(s.indices))
+		append(&s.indices, ..mem.slice_data_cast([]u32, custom))
+		record.custom = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
+	}
 	if !r.hardware_rt {batch_tree_build(r, record)}
 	batch_changed_near(r, record)
 	s.geometry_dirty = true
@@ -505,10 +572,10 @@ batch_anchor :: proc "contextless" (instances: []Batch_Instance) -> Vec3 {
 	return origin_snap(low * 0.5 + high * 0.5)
 }
 
-// Whether a batch holds, in world, desc and instances with colors, as batch_set keeps them.
+// Whether a batch holds, in world, desc and instances with colors and custom numbers, as batch_set keeps them.
 @(private)
-batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32) -> bool {
-	if record.gone || record.filled || record.world != world || record.desc != desc || int(record.count) != len(instances) || record.colored != (len(colors) > 0) {return false}
+batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, custom: [][4]f32) -> bool {
+	if record.gone || record.filled || record.world != world || record.desc != desc || int(record.count) != len(instances) || record.colored != (len(colors) > 0) || record.customized != (len(custom) > 0) {return false}
 	anchor := batch_anchor(instances)
 	if anchor != record.anchor {return false}
 	for given, k in instances {
@@ -517,6 +584,7 @@ batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Ba
 		if transmute([BATCH_WORDS]u32)instance != batch_words(s, record, u32(k)) {return false}
 	}
 	for color, k in colors {if s.indices[record.colors + u32(k)] != color {return false}}
+	for numbers, k in custom {if transmute([4]u32)numbers != ([^][4]u32)(&s.indices[record.custom])[k] {return false}}
 	return true
 }
 
@@ -581,7 +649,7 @@ batch_reserve :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batc
 	record.used, record.gone, record.world = true, false, world
 	record.anchor = origin_snap(low * 0.5 + high * 0.5)
 	record.bounds_min, record.bounds_max = origin_point(low, record.anchor), origin_point(high, record.anchor)
-	record.reach, record.small, record.scale, record.colored = linalg.length(high - low) * 0.5, false, 1, false
+	record.reach, record.small, record.scale, record.colored, record.customized = linalg.length(high - low) * 0.5, false, 1, false, false
 	if !kept {
 		record.count, record.filled = capacity, true
 		record.words = first + 1
@@ -631,7 +699,7 @@ batch_remove :: proc(r: ^Renderer, handle: Batch_Handle) -> bool {
 	if !ok {return false}
 	record := &s.batch.records[index]
 	batch_changed_near(r, record)
-	geometry_released(s, u64(batch_pool_words(record) + (record.count if !record.filled else 0) + (record.count if record.colored else 0)) * 4)
+	geometry_released(s, u64(batch_pool_words(record) + (record.count if !record.filled else 0) + (record.count if record.colored else 0) + (record.count * 4 if record.customized else 0)) * 4)
 	batch_release(s, record)
 	if record.drawn >= 0 {batch_unplace(s, record)}
 	generation := record.generation + 1
@@ -683,7 +751,7 @@ batches_clear :: proc(s: ^Scene_State) {
 	clear(&b.queue);clear(&b.dirty);clear(&b.drawn);clear(&b.rows);clear(&b.boxes);clear(&b.slots_free)
 	clear(&b.traced);clear(&b.hw);clear(&b.reflective);clear(&b.counts)
 	for &owners in b.owners {clear(&owners)}
-	b.groups, b.slots, b.hw_count, b.hooks, b.hooked = {}, 0, 0, 0, false
+	b.groups, b.slots, b.hw_count, b.hooks, b.hooked, b.blended = {}, 0, 0, 0, false, 0
 	b.bounds_min, b.bounds_max, b.bounds_stale = {1e30, 1e30, 1e30}, {-1e30, -1e30, -1e30}, false
 	b.built = false
 	b.epoch += 1
@@ -744,6 +812,8 @@ batches_build :: proc(r: ^Renderer) {
 		b.bounds_stale = false
 	}
 	b.hooked = b.hooks > 0
+	b.blended = 0
+	for index in b.drawn {if record := &b.records[index]; record.blended {b.blended += int(record.count)}}
 	s.geometry_dirty = true
 	b.tables += 1
 	tlas_build(s)
@@ -820,6 +890,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 		bounds_max = {high.x, high.y, high.z, bits(u32(desc.kind))},
 		material_values = held,
 		pose_slot = pose_header_word(r, desc.pose) if desc.pose != 0 else GPU_NONE,
+		custom = record.custom + 1 if record.customized else 0,
 	}
 	// A box that holds the one it had leaves no side of the box of all.
 	if had := b.boxes[k]; linalg.min(low, had.min) != low || linalg.max(high, had.max) != high {batch_bounds_leave(b, had)}
@@ -827,6 +898,10 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	if !b.bounds_stale {b.bounds_min, b.bounds_max = linalg.min(b.bounds_min, low), linalg.max(b.bounds_max, high)}
 	record.classes, record.tested = classes, a.tested
 	record.reflective, record.layered, record.subsurface = a.reflectance && !a.glass && layers != 0, a.layered, a.subsurface
+	// Its blends are drawn forward; glass, which needs the layers of a solid, is not.
+	record.blended = a.translucent.forward && layers != 0 && !record.filled
+	record.translucent = a.translucent
+	record.translucent.glass, record.translucent.medium, record.translucent.layered, record.translucent.transmits = false, 0, false, false
 	batch_hooked(b, record, desc.vertex != {})
 	batch_lists(b, u32(index), r.hardware_rt)
 	batch_row_dirty(b, k)
@@ -844,7 +919,7 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	batch_slots_release(b, record.slot / BATCH_GROUP, record.groups)
 	batch_bounds_leave(b, b.boxes[k])
 	batch_hooked(b, record, false)
-	record.drawn, record.groups = -1, 0
+	record.drawn, record.groups, record.blended = -1, 0, false
 	batch_lists(b, index, false)
 	instance_material_values_release(s, &b.rows[k])
 	if k != last {

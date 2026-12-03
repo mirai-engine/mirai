@@ -236,6 +236,14 @@ id (never reused; input buffers freeable on return):
 - `assets_mesh_regenerate`/`assets_texture_regenerate` give a generated id new content in place
   (same checks as generating; refused leaves it whole; `structure` advances, a texture refreshes
   the material rows); `engine/render.Procedural` keys them by name for game code.
+- `assets_mesh_publish`/`assets_mesh_republish` register (or replace in place) geometry already
+  encoded (far meshes, `.mesh` files of the procedural cache) with its slot materials; no
+  collision.
+- **Generated materials:** `assets_material_generate(a, info, parameters)` makes a material id
+  and row from `asset.Material_Info` and program parameters (checked by
+  `asset.material_problem`; no overlays); `assets_material_regenerate` keeps id and row
+  (`assets_material_set` path); `assets_material_release` frees the row and compacts
+  parameters. Generated meshes, textures and materials are never collected or reloaded.
 - `assets_mesh_release` frees CPU/GPU ranges and advances `revision` and `structure` (call
   before frame sync; consumers track `assets_structure_changes`). RHI defers native destruction
   ([contract](../../mirai-rendering/references/rhi.md#rhi-contract)).

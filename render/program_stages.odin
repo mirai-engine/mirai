@@ -425,7 +425,7 @@ ui_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, target: ^rhi.Pipe
 // the other materials.
 @(private)
 instance_blended_programs :: proc(s: ^Scene_State, instance: u32) -> (programs: [asset.MESH_MAX_SLOTS]u32, count: int) {
-	inst := &s.instances[instance]
+	inst := scene_row(s, instance)
 	mesh := inst.meta.x & INSTANCE_MESH_MASK
 	if int(mesh) >= len(s.meshes) {return}
 	m := &s.meshes[mesh]

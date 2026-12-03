@@ -570,7 +570,7 @@ glass_passes_preserve_the_image_past_the_command_budget :: proc(t: ^testing.T) {
 	view, projection, _ := camera_matrices(camera, 32.0 / 24.0)
 	frame := Gpu_Frame{frustum = frustum_from_eye(projection * matrix_from_eye(view), camera.position),
 		camera_position = {0, 0, 6, camera.near}, layers = LAYERS_ALL}
-	testing.expect_value(t, len(glass_visible(&r.scene, &frame)), FILLERS + 4)
+	testing.expect_value(t, len(glass_visible(r, &frame)), FILLERS + 4)
 }
 
 @(test)

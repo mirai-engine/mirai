@@ -93,7 +93,8 @@ glass_medium :: proc(r: ^Renderer, camera: Vec3) -> (medium, row: u32) {
 
 // Partitions the scene list in place. Only the visible prefix is sorted and drawn.
 @(private)
-glass_visible :: proc(s: ^Scene_State, frame: ^Gpu_Frame) -> []Translucent {
+glass_visible :: proc(r: ^Renderer, frame: ^Gpu_Frame) -> []Translucent {
+	s := &r.scene
 	frustum := transmute(mm.Frustum)frame.frustum
 	count := 0
 	for &entry, i in s.translucent {
@@ -115,6 +116,13 @@ glass_visible :: proc(s: ^Scene_State, frame: ^Gpu_Frame) -> []Translucent {
 		count += 1
 	}
 	visible := s.translucent[:count]
+	// With the blended instances of the batches, in a list of the view.
+	if s.batch.blended > 0 {
+		clear(&s.batch.visible)
+		append(&s.batch.visible, ..visible)
+		batches_translucent(r, frame, &s.batch.visible)
+		visible = s.batch.visible[:]
+	}
 	slice.sort_by(visible, proc(a, b: Translucent) -> bool {
 		return a.distance > b.distance || a.distance == b.distance && a.instance < b.instance
 	})
@@ -123,7 +131,7 @@ glass_visible :: proc(s: ^Scene_State, frame: ^Gpu_Frame) -> []Translucent {
 
 @(private)
 translucency_in_frustum :: proc(p: ^Pass, f: ^Gpu_Frame) {
-	p.translucent = glass_visible(&p.r.scene, f)
+	p.translucent = glass_visible(p.r, f)
 	for entry in p.translucent {
 		p.draw_forward ||= entry.forward
 		p.draw_glass ||= entry.glass

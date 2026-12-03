@@ -58,6 +58,10 @@ struct Mirai_Surface_Context {
     uint material_values;
     // The material the point shows, for mirai_surface_standard. The engine sets it.
     uint material;
+    // The four numbers the game gives the instance of a batch that shows the
+    // point, as it means them (a tint, a phase, damage, a height): zero
+    // elsewhere (engine/render.instances_set custom, render.batch_set).
+    float4 custom;
     // What the particle that draws the point gives its material, as its
     // program says (Mirai_Vfx_Visual.data), and which of them it gives: bit
     // i for particle_data[i]. None where no particle draws.

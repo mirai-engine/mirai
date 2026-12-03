@@ -188,7 +188,8 @@ struct Instance {
     uint colors;          // its own color of each vertex of its mesh in vertex_words, by index in the mesh (render.scene_set_instance_colors)
     uint color_count;     // 0: the colors of its mesh
     uint pose_slot;       // word of its Gpu_Pose in the index pool; INVALID: static/unposed
-    uint pad0; uint pad1; uint pad2;
+    uint custom;          // 1 + the word in the index pool of the four numbers of an instance of a batch (render.batch_set custom), of its first one in the row of its batch; 0: none
+    uint pad1; uint pad2;
 };
 uint instance_mesh(Instance inst) { return inst.meta.x & INSTANCE_MESH_MASK; }
 uint instance_ray_cut(Instance inst) { return (inst.meta.x >> INSTANCE_RAY_SHIFT) & 3u; }

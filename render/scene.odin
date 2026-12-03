@@ -2921,8 +2921,10 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.candidate_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(u32)), usage = {.Storage}, name = "occlusion candidates"})
 		s.candidate_capacity = capacity
 	}
-	if len(s.translucent) > s.translucent_draws_capacity || s.translucent_draws == 0 {
-		capacity := max(len(s.translucent) + len(s.translucent) / 2, abi.TRANSLUCENT_LIST_COLUMNS)
+	// The blended instances of the scene and of the batches drawn (batches_blended).
+	blended := len(s.translucent) + s.batch.blended
+	if blended > s.translucent_draws_capacity || s.translucent_draws == 0 {
+		capacity := max(blended + blended / 2, abi.TRANSLUCENT_LIST_COLUMNS)
 		capacity = (capacity + abi.TRANSLUCENT_LIST_COLUMNS - 1) / abi.TRANSLUCENT_LIST_COLUMNS * abi.TRANSLUCENT_LIST_COLUMNS
 		if s.translucent_draws != 0 {rhi.buffer_destroy(d, s.translucent_draws)}
 		if s.translucent_lists != 0 {rhi.texture_destroy(d, s.translucent_lists)}
@@ -2938,8 +2940,9 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		made := s.translucent_draws != 0 && s.translucent_lists != 0 && s.translucent_cell_jobs != 0
 		s.translucent_draws_capacity = capacity if made else 0
 	}
-	if len(s.instances) > s.translucent_entries_capacity || s.translucent_entries == 0 {
-		capacity := max(len(s.instances) + len(s.instances) / 2, 64)
+	// By instance index: those of the slots of the batches too while one of them blends.
+	if entries := len(s.instances) + (int(s.batch.slots) if s.batch.blended > 0 else 0); entries > s.translucent_entries_capacity || s.translucent_entries == 0 {
+		capacity := max(entries + entries / 2, 64)
 		if s.translucent_entries != 0 {rhi.buffer_destroy(d, s.translucent_entries)}
 		s.translucent_entries = rhi.buffer_create(d, {size = u64(capacity * size_of([2]u32)), usage = {.Storage}, name = "cells of the blended instances"})
 		s.translucent_entries_capacity = capacity if s.translucent_entries != 0 else 0

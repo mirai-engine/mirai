@@ -163,10 +163,11 @@ instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) 
     testing.expect_value(t,problems.count,0)
 }
 
-// Each slot of a batch draws opaque or masked: Instances whose material
-// blends (Blend or Additive) say so, and a blend asked of their values too.
+// Every slot of a batch draws, blends (Blend, Additive) too, forward: only
+// glass, a blend with transmission, is not drawn by a batch, and Instances
+// whose material is glass say so.
 @(test)
-instances_of_a_blended_material_report_it :: proc(t:^testing.T) {
+instances_of_a_glass_material_report_it :: proc(t:^testing.T) {
     f:=new(Sync_Fixture);defer free(f)
     if !sync_fixture_init(t,f) {return}
     defer sync_fixture_destroy(f)
@@ -174,20 +175,20 @@ instances_of_a_blended_material_report_it :: proc(t:^testing.T) {
     defer instances_drawn_free(&drawn)
     w:=&f.world
     one:=[1]Batch_Instance{batch_instance({0,0,0},1,1)}
-    cases:=[?]struct{mode:asset.Alpha_Mode,reported:bool}{{.Opaque,false},{.Mask,false},{.Blend,true},{.Additive,true}}
+    cases:=[?]struct{mode:asset.Alpha_Mode,transmission:f32,reported:bool}{{.Opaque,0,false},{.Mask,0,false},{.Blend,0,false},{.Additive,0,false},{.Blend,1,true}}
     for c in cases {
         problems:core.Problems
         e:=sync_cube(f,0)
         core.add(&w.instances,e,INSTANCES_DEFAULT)
         values:=MATERIAL_VALUES_DEFAULT
-        testing.expect(t,material_value(&values,"alpha_mode",f32(c.mode)))
+        testing.expect(t,material_value(&values,"alpha_mode",f32(c.mode)) && material_value(&values,"transmission",c.transmission))
         core.add(&w.values,e,values)
         testing.expect(t,instances_set(&w.instance_lists,e,one[:]))
         test_world_settle(w)
         instances_draw(&drawn,core.read(&w.instances),core.ref(&w.instance_lists),core.read(&w.meshes),core.read(&w.slots),core.read(&w.values),core.read(&w.worlds),core.read(&w.hidden),core.read(&w.parents),core.read(&w.layers),core.read(&w.elsewhere),core.commands(w,test_world_info(w)),{},&f.app,&problems)
         test_world_settle(w)
-        reported:=problems.count==1 && base.text_equal(problems.entries[0].code[:],"render.instances_blended")
-        testing.expectf(t,reported==c.reported,"%v: reported %v",c.mode,reported)
+        reported:=problems.count==1 && base.text_equal(problems.entries[0].code[:],"render.instances_glass")
+        testing.expectf(t,reported==c.reported && (problems.count==0)==!c.reported,"%v of transmission %v: reported %v",c.mode,c.transmission,reported)
     }
 }
 

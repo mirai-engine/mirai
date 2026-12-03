@@ -313,7 +313,8 @@ float3 sky_reflected(float3 dir, float spread) {
 // are and how they are drawn. An instance is BATCH_WORDS words of the pool:
 // its position, its rotation (quat_pack of std/math, 10 bits) and its scale
 // along x, y and z, half floats; a batch with colors has a word more of
-// each in the pool (render.batch_color).
+// each in the pool (render.batch_color), and one with custom numbers four
+// (render.batch_set custom, Instance.custom).
 
 bool instance_batched(uint index) { return index >= frame.instance_count; }
 uint batch_of(uint index) { return indices[frame.batches.y + (index - frame.instance_count) / BATCH_GROUP]; }
@@ -381,6 +382,7 @@ Instance scene_instance(uint index) {
     uint k = index - frame.instance_count - batch_first(inst);
     uint colors = batch_colors(inst);
     if (colors != 0u) inst.wet = float(indices[colors - 1u + k] >> 24u) / 255.0;
+    if (inst.custom != 0u) inst.custom += k * 4u;
     float4 basis[3] = inst.prev_world;
     batch_placement(batch_records(inst) + k * BATCH_WORDS, batch_anchor(inst), inst.world, inst.world_inv);
     batch_basis_placement(float3(inst.world[0].w, inst.world[1].w, inst.world[2].w), basis, inst.world, inst.world_inv);
@@ -1077,7 +1079,7 @@ Mirai_Surface_Context material_context(float3 position, float3 normal, float3 ve
     ctx.vertex_color = float4(1.0);
     ctx.object_position = float3(0.0); ctx.object_x = float3(1.0, 0.0, 0.0); ctx.object_y = float3(0.0, 1.0, 0.0); ctx.object_z = float3(0.0, 0.0, 1.0);
     ctx.object_center = float3(0.0); ctx.object_radius = 0.0; ctx.object_low = float3(0.0); ctx.object_high = float3(0.0); ctx.wet = 0.0;
-    ctx.material_values = 0u; ctx.material = INVALID;
+    ctx.material_values = 0u; ctx.material = INVALID; ctx.custom = float4(0.0);
     ctx.particle_data[0] = float4(0.0); ctx.particle_data[1] = float4(0.0); ctx.particle_data[2] = float4(0.0); ctx.particle_data[3] = float4(0.0); ctx.particle_given = 0u; ctx.particle_random = 0.0; ctx.particle_radius = 0.0;
     ctx.particle_color = float4(1.0); ctx.particle_life = 0.0; ctx.particle_frame = 0.0;
     float4 clip = view_clip(position);
@@ -1100,6 +1102,9 @@ Mirai_Surface_Context material_context_instance(Mirai_Surface_Context ctx, Insta
     ctx.object_low = mesh.bounds_min.xyz; ctx.object_high = mesh.bounds_max.xyz;
     ctx.wet = saturate(inst.wet);
     ctx.material_values = inst.material_values;
+#ifndef MIRAI_NO_INSTANCES
+    if (inst.custom != 0u) ctx.custom = asfloat(uint4(indices[inst.custom - 1u], indices[inst.custom], indices[inst.custom + 1u], indices[inst.custom + 2u]));
+#endif
     return ctx;
 }
 // The same for an instance an index names; INVALID (a surface an extension
