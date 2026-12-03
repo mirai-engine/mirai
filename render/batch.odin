@@ -799,6 +799,7 @@ batches_build :: proc(r: ^Renderer) {
 	b.changed = false
 	b.built, b.built_instances, b.built_world = true, len(s.instances), r.world_key
 	if !changed {return}
+	s.active_programs_dirty = true
 	// The rows follow the instances, wherever those end.
 	if instances {batch_rows_dirty(b, 0, len(b.rows))}
 	if len(b.drawn) == 0 && b.groups.count > 0 {

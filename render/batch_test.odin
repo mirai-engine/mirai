@@ -590,3 +590,22 @@ a_jump_of_the_origin_moves_the_row_of_a_batch_and_not_its_instances :: proc(t: ^
 	testing.expect(t, found && hit.instance == 1 && abs(hit.distance - 9) < 1e-3)
 	testing.expect(t, batch_remove(r, handle))
 }
+
+@(test)
+test_batch_marks_active_programs_dirty :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	r.scene.active_programs_dirty = false
+	instances := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1})}
+	handle, _ := batch_set(r, 0, 0, {mesh = mesh}, instances[:])
+	batches_build(r)
+	testing.expect(t, !r.scene.batch.changed, "batches_build settles batch.changed")
+	testing.expect(t, r.scene.active_programs_dirty, "upload_scene must refresh active_opaque_programs after batches_build")
+	r.scene.active_programs_dirty = false
+	testing.expect(t, batch_remove(r, handle))
+	batches_build(r)
+	testing.expect(t, r.scene.active_programs_dirty, "removing a batch must also mark active_programs_dirty")
+}
