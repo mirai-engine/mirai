@@ -222,6 +222,17 @@ heading (`Heading`, behind a hull that turns) or its whole rotation (`Rotation`,
   the lens of the mode, the shakes and the modifiers sum into `render.Camera.fov` each frame from
   `Camera_Follow_State.fov_own`, within `CAMERA_FOV_MIN..CAMERA_FOV_MAX`
   ([guide](../../../../docs/game/character/camera.md#add-to-the-view-without-changing-its-mode)).
+- **Look holds** (`hold.odin`): `camera_look_hold(&Look_Hold_Requests, owner, seat, move)` /
+  `camera_look_release(owner)`, served by `camera_look_holds` (`fixed`, `input`, before
+  `camera_drive`) into `Look_Holds` (`LOOK_HOLD_CAPACITY`, owner-keyed like overrides; a dead owner
+  or seat lets go; `camera.look_hold*` problems). While held the look action turns neither the
+  `Move_Input` look (`camera_drive`) nor a `turn` Orbit (`camera_follow`), and an Orbit does not
+  recenter; the action is not blocked, so the game still reads it. `move` zeroes the seat's
+  `Move_Input.move` (not of a body that steers itself). Release resumes from the held look.
+  `look_held(holds, seat)` tells. Modifiers, shakes, `camera_look` and `look_kick` still apply.
+- **Reticle** (`reticle.odin`, pure): the game keeps `at` (plane 1 m ahead, x right, y up);
+  `reticle_steer(at, look, fov, aspect)` turns it at `input.LOOK_SPEED` and clamps it to the view,
+  `reticle_direction(at, rotation)` is the world ray from `inp.aim`, `reticle_screen` gives -1..1.
 
 - **Own body**: `camera_blend` writes `render.View_Bodies`; lens `own_hidden` hides layers
   (`HEAD_LAYER`, `Skin_Part` in
@@ -256,6 +267,6 @@ heading (`Heading`, behind a hull that turns) or its whole rotation (`Rotation`,
 - `mirai test editor renaming_an_action_follows_the_code_in_input_settings
   the_bindings_are_set_as_settings_and_refused_with_the_fix`.
 - `mirai test plugins/spawn/runtime` and `mirai test engine/camera` (`rigs_test.odin`,
-  `drive_test.odin`).
+  `drive_test.odin` with the look holds, `reticle_test.odin`).
 - Integration: [control scene](demo.md#control) headless with input script, and dedicated server +
   client.

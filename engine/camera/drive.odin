@@ -19,7 +19,9 @@ import mm "mirai:std/math"
 // camera looks is the view of the seat for the tick (input.Seat_View), an
 // input as its actions are, never the cameras of this end: the server and a
 // tick run again move a body as the end of its player did. Where another end
-// decides the body, its Move_Input is that end's.
+// decides the body, its Move_Input is that end's. A seat whose look is held
+// (camera_look_hold) leaves the look of its body as it was, and with move asks
+// it to stay.
 //
 // With no body for player 1 when the Play of the editor starts and no active
 // camera, the player flies a camera of its own from where the editor looked:
@@ -41,9 +43,10 @@ Drive_View :: struct {
     parents:^core.Table(core.Parent,.Read),
     locals:^core.Table(core.Transform,.Read),
     verticals:^core.Table(core.Vertical,.Read),
+    holds:core.Ref(Look_Holds),
 }
 
-@(step="fixed",stage="input",after="camera_select input_drive")
+@(step="fixed",stage="input",after="camera_select camera_look_holds input_drive")
 camera_drive :: proc(
     moves:^core.Table(input.Move_Input),move_actions:input.Input_Of(input.Move_Action),
     look_actions:input.Input_Of(input.Look_Action),bindings:core.Ref(input.Input_Map),
@@ -73,6 +76,8 @@ camera_drive :: proc(
         move.buttons=input.seat_buttons(move_actions.runtime,seat,bindings)
         move.world_velocity=false
         wish:=input.seat_vector(move_actions,seat,.Move)
+        held,stays:=look_held(view.holds,seat)
+        if stays {wish={}}
         seen:=input.seat_view(move_actions.runtime,seat)
         camera,_:=camera_selected(view.sight.shown,view.sight.seats,view.sight.cameras,view.sight.hierarchy,view.sight.carried,seat)
         follow,follows_it:=core.get(view.follows,camera)
@@ -80,19 +85,21 @@ camera_drive :: proc(
         steers:=move.frame==.Body
         if looks_with(view.follows,view.parents,camera,body) {
             // Changing to it from one that turned apart, the body starts looking where that one looked.
-            if seen.kind==.Apart {
+            if !held && seen.kind==.Apart {
                 move.look_yaw=seen.yaw
                 move.look_pitch=seen.pitch+(follows_it && follow.mode==.Orbit?follow.pitch:0)
             }
-            look:=input.seat_vector(look_actions,seat,.Look)*input.LOOK_SPEED
-            low,high:f32=-PITCH_LIMIT,PITCH_LIMIT
-            if follows_it {
-                low,high=pitch_limits(follow)
-                // An Orbit pitches the other way, from its own pitch.
-                if follow.mode==.Orbit {low,high=follow.pitch-high,follow.pitch-low}
+            if !held {
+                look:=input.seat_vector(look_actions,seat,.Look)*input.LOOK_SPEED
+                low,high:f32=-PITCH_LIMIT,PITCH_LIMIT
+                if follows_it {
+                    low,high=pitch_limits(follow)
+                    // An Orbit pitches the other way, from its own pitch.
+                    if follow.mode==.Orbit {low,high=follow.pitch-high,follow.pitch-low}
+                }
+                move.look_yaw=mm.angle_wrap(move.look_yaw-look.x)
+                move.look_pitch=clamp(move.look_pitch+look.y,low,high)
             }
-            move.look_yaw=mm.angle_wrap(move.look_yaw-look.x)
-            move.look_pitch=clamp(move.look_pitch+look.y,low,high)
             if !steers {move.move=mm.quat_rotate(vertical*mm.quat_axis_angle({0,1,0},move.look_yaw),[3]f32{wish.x,0,-wish.y})}
             continue
         }

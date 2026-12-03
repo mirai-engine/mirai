@@ -71,6 +71,7 @@ cam.camera_mode(changes,camera,.Third_Person) // in a fixed step, changes:^cam.C
   camera, the view cuts or blends to it. A cutscene does not call it: the markers of its clip on
   cameras are its shots ([a cutscene](../animation/props.md#a-cutscene)).
 - `cam.camera_look(input,camera,yaw,pitch)` in `^cam.Camera_Input` turns an Orbit from code.
+- Holding the view while the look steers a reticle over it: [look-hold.md](look-hold.md).
 
 ## Shake the view by keys
 
