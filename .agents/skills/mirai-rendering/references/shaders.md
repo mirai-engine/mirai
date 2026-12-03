@@ -20,7 +20,8 @@ drives builds and editor hot-reload; `mirai shaders` (`tools/mirai/shaders.odin`
   and compiles Surface programs for project asset uses (`build.shaders_uses`).
 - **Compiler workers:** Generation spawns `mirai shaders compiler <slangc>` processes
   (`runner_close`) that load the Slang shared library once and run sequential requests with
-  byte-identical `slangc` output/reflection while isolating Slang crashes.
+  byte-identical `slangc` output/reflection/module (`-o <name>.slang-module`, written atomically)
+  while isolating Slang crashes.
 
 ```sh
 # Install Slang, compile project shaders (or all backends), and check a program:
@@ -44,6 +45,21 @@ mirai shaders check templates/empty/shaders/pulse.slang --project demo
   SPIRV-Cross MSL 2.4 (`--msl-decoration-binding`, set 1 argument buffer,
   [table](rhi.md#bindings-and-texture-table)). Stages with `OpImageTexelPointer` emit MSL 3.1
   (RHI sets `ShaderAtomic` on `R32_Uint` storage textures).
+- **Modules:** A source of `shaders/include` (or `engine/render/shaders`) that starts with
+  `module <name>;` is a Slang module: `base` (math constants, scene data structs, packing and
+  sampling helpers), `texture_table` (samplers and texture table), `brdf`, `air`, `mirai_dual`
+  and `mirai_dual_ops`. Exports are `public` (fields too); a module declares what it imports and
+  re-exports nothing but `mirai_dual_ops` (`__exported import mirai_dual`). `modules_compile`
+  (`programs_generate`) compiles each into the generation's `include/` before any reflection or
+  stage, all at once; every compilation searches that folder and loads the compiled module
+  instead of checking its source again; without it, it imports the source (same code, byte for
+  byte). Compiled modules come from the reflection cache (`<digest>.slang-module`: sources, tools,
+  flags, checkout) and are never published. Stage-configured code (`#ifdef` features, bindings
+  that switch, per-program and extension includes, `Frame_Data`) stays in includes
+  (`common.slang`, `scene.slang`, ...) that import the modules; plugins keep including those. A
+  module never `import glsl` (its intrinsics become other instructions than in stages: keep
+  `unpackUnorm4x8`-style helpers in includes). Cost: modules save ~10-25 ms of checking per stage
+  and ~90 ms per program stage (dual overloads); most front-end time is the configured layer.
 - **Shared ABI & constants:**
   - `SHARED_STRUCTS` (`cook/shaders/layouts.odin`): every variant must match layout;
     `render/shaders_gen.odin` emits `#assert` for `size_of` and every `offset_of` (`Frame_Data`
@@ -138,10 +154,10 @@ void render(
   `include/ui_programs.slang` (`ui.frag`); per Sky program `include/sky/<Name>/sky_programs.slang`
   (`mirai_sky_program`, no stub). No program alpha include: `alpha_probe` flags
   `coverage` in catalog, and masked materials whose program writes alpha error with `Coverage`.
-- **Dual arithmetic only in programs:** engine stages see the dual types and constructors
-  (`mirai_dual.slang`); `PROGRAM_LIBRARY` (`programs.odin`) adds the operator/intrinsic overloads
-  (`mirai_dual_ops.slang`) to every program header and probe. Slang checks overloads of builtin
-  names slowly (~70 ms per stage), so stages of no program never include them.
+- **Dual arithmetic only in programs:** engine stages import the dual types and constructors
+  (module `mirai_dual`); `PROGRAM_LIBRARY` (`programs.odin`) imports the operator/intrinsic
+  overloads (module `mirai_dual_ops`) in every program header and probe. Slang resolves overloads
+  of builtin names slowly, so stages of no program never import them.
 - **Stage expansion:** `//! per surface program <uses>` (`abi.Program_Use`: `opaque`, `blend`,
   `overlay`, `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `<variant>=<use>`,
   `only`) emits `<root>__<Program>[_<variant>]<suffix>` for matching programs;

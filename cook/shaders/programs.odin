@@ -722,10 +722,10 @@ UI_INCLUDE :: "ui_programs.slang"
 SKY_INCLUDE :: "sky_programs.slang"
 SKY_FOLDER :: "sky" // of the include, the folder of the include of each Sky program
 // What the programs of every domain but Vfx are written against: the contract
-// and the arithmetic of its duals, which the stages of no program go without
-// (mirai_dual.slang).
+// and the module of the arithmetic of its duals, which the stages of no
+// program go without (they import the types alone, mirai_dual).
 @(private)
-PROGRAM_LIBRARY :: "#include \"mirai_material.slang\"\n#include \"mirai_dual_ops.slang\"\n"
+PROGRAM_LIBRARY :: "#include \"mirai_material.slang\"\nimport mirai_dual_ops;\n"
 
 // The indices of the resources of a Vfx program in its namespace, before
 // its source: its functions name them.
@@ -1283,6 +1283,119 @@ programs_reflect :: proc(r:^Program_Reflection,workers:int) {
     jobs.system_destroy(&js)
 }
 
+// What Slang names a compiled module after its source.
+@(private)
+MODULE_SUFFIX :: ".slang-module"
+
+// The name a source declares with `module <name>;` before anything else but
+// comments, or false: a source that is included.
+@(private)
+module_declared :: proc(text:string) -> (name:string,ok:bool) {
+    rest:=text
+    for len(rest)>0 {
+        rest=strings.trim_left_space(rest)
+        switch {
+        case strings.has_prefix(rest,"//"):
+            end:=strings.index_byte(rest,'\n')
+            rest=rest[end+1:] if end>=0 else ""
+            continue
+        case strings.has_prefix(rest,"/*"):
+            end:=strings.index(rest,"*/")
+            rest=rest[end+2:] if end>=0 else ""
+            continue
+        case !strings.has_prefix(rest,"module") || len(rest)<7 || !is_space(rest[6]):
+            return
+        }
+        rest=skip_spaces(rest[6:])
+        end:=0
+        for end<len(rest) && is_word(rest[end]) {end+=1}
+        if end==0 || !strings.has_prefix(skip_spaces(rest[end:]),";") {return}
+        return rest[:end],true
+    }
+    return
+}
+
+// Compiles each module of the engine's include folders (a source that
+// declares `module`) into `include`, which every compilation of the
+// generation searches: one that imports it loads what was checked once here
+// instead of checking its source again. The modules read the includes the
+// generation writes there (the schema and the shared constants). A module
+// compiled before from the same sources, tools and checkout comes from
+// `cache` (the reflection cache), named by that digest; the others compile
+// at once: one imports another whole or, until it is written, from its
+// source. Its checkout is of the digest: a compiled module names the sources
+// of the checkout that compiled it in what Slang says of it. An error is in
+// `allocator`.
+@(private)
+modules_compile :: proc(
+    runner:^Runner,slangc,version,root,include,cache:string,files:^Sources,workers:int,memory:Memory,allocator:=context.allocator,
+) -> (error:string) {
+    Module :: struct {source,output,cached:string,said:string,failed:bool}
+    Modules :: struct {list:[]Module,runner:^Runner,command:[]string,memory:Memory}
+    found:=make([dynamic]Module,context.temp_allocator)
+    command:=make([dynamic]string,context.temp_allocator)
+    flags:=SLANG_FLAGS
+    append(&command,slangc,"")
+    append(&command,..flags[2:])
+    append(&command,SLANG_DIAGNOSTICS_FLAG,"-I",include)
+    folders:=make([dynamic]string,context.temp_allocator)
+    append(&folders,include)
+    for folder in ENGINE_INCLUDES {
+        directory:=path_join(root,folder,allocator=context.temp_allocator)
+        append(&command,"-I",directory)
+        append(&folders,directory)
+    }
+    configuration:=transmute([]u8)strings.concatenate({GENERATOR_CONTRACT,version,strings.join(flags[2:]," ",context.temp_allocator),root},context.temp_allocator)
+    bases:=[]Base{{"generated/include",include},{"engine",root}}
+    for directory in folders[1:] {
+        for path in sources_in(files,directory,".slang",context.temp_allocator) {
+            if _,declared:=module_declared(string(sources_file(files,path).data));!declared {continue}
+            name,_:=strings.replace(path_name(path),".slang",MODULE_SUFFIX,1,context.temp_allocator)
+            output:=path_join(include,name,allocator=context.temp_allocator)
+            digest:=fingerprint(path,folders[:],bases,configuration,context.temp_allocator,files)
+            cached:=path_join(cache,strings.concatenate({digest,MODULE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator)
+            if data,read_error:=os.read_entire_file(cached,context.temp_allocator);read_error==nil && write_file_atomic(output,data) {
+                cache_touch(cached)
+                continue
+            }
+            append(&found,Module{source=path,output=output,cached=cached})
+        }
+    }
+    if len(found)==0 {return}
+    work :: proc(m:^Modules,first,last,worker:int) {
+        for &module in m.list[first:last] {
+            runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+            command:=make([dynamic]string,context.temp_allocator)
+            append(&command,..m.command)
+            command[1]=module.source
+            append(&command,"-o",module.output)
+            said,ran:=slang_run(m.runner,command[:],context.temp_allocator,m.memory)
+            data,read_error:=os.read_entire_file(module.output,context.temp_allocator)
+            module.failed=!ran || read_error!=nil
+            if module.failed {module.said=diagnostics_text(slang_diagnostics(said,context.temp_allocator),runtime.heap_allocator());continue}
+            write_file_atomic(module.cached,data)
+        }
+    }
+    memory:=memory
+    memory.peaks=nil
+    m:=Modules{found[:],runner,command[:],memory}
+    js:jobs.Job_System
+    if jobs.system_init(&js,{threads=clamp(workers,1,len(found))-1}) {
+        jobs.parallel_for(&js,jobs.OWNER,len(found),1,work,&m)
+        jobs.system_destroy(&js)
+    } else {
+        work(&m,0,len(found),jobs.OWNER)
+    }
+    broken:=make([dynamic]string,context.temp_allocator)
+    for module in found {
+        if !module.failed {continue}
+        append(&broken,fmt.tprintf("%s:\n%s",module.source,module.said))
+        delete(module.said,runtime.heap_allocator())
+    }
+    if len(broken)>0 {return fmt.aprintf("the modules of the engine must compile, and these do not:\n%s",strings.join(broken[:],"\n",context.temp_allocator),allocator=allocator)}
+    return
+}
+
 // Builds the catalog of the built-in programs and those of a project into
 @(private)
 active_include_dirs :: proc(
@@ -1339,6 +1452,7 @@ programs_generate :: proc(
     }
     os.make_directory_all(include)
     if !schema_write(include) {return {},fmt.aprintf("could not write %s and %s",SCHEMA_INCLUDE,CONSTANTS_INCLUDE,allocator=allocator)}
+    if failed:=modules_compile(runner,slangc,version,root,include,cache,files,workers,memory,allocator);failed!="" {return {},failed}
     owned,owned_problem:=owned_constants_write(files,include,project,sources,allocator)
     if owned_problem!="" {return {},owned_problem}
     if os.exists(copied) {os.remove_all(copied)}

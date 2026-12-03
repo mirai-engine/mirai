@@ -47,6 +47,7 @@ BUFFER_SLOTS :: rhi.MAX_BUFFER_BINDING_SLOTS
 @(private)
 SAMPLER_SLOTS :: rhi.MAX_SAMPLER_BINDING_SLOTS
 
+// The entry first: a module (modules_compile) takes the rest.
 @(private)
 SLANG_FLAGS :: []string{
     "-entry","main","-matrix-layout-column-major","-line-directive-mode","none",
@@ -1437,6 +1438,12 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         for other in extension_jobs[:i] {if other.result.name==job.result.name {fail(&result,allocator,"%s: another extension has a stage of that name",job.source);return}}
     }
     out_include:=path_join(g.output,"include",allocator=scratch)
+    // The compiled modules served this generation's compilations alone (modules_compile).
+    if entries,listed:=os.read_all_directory_by_path(include,scratch);listed==nil {
+        for entry in entries {
+            if strings.has_suffix(entry.name,MODULE_SUFFIX) {os.remove(path_join(include,entry.name,allocator=scratch))}
+        }
+    }
     if os.rename(path_join(staging,"include",allocator=scratch),path_join(staging_shaders,"include",allocator=scratch))!=nil || os.rename(path_join(staging,abi.SHADER_CATALOG,allocator=scratch),path_join(staging_shaders,abi.SHADER_CATALOG,allocator=scratch))!=nil {
         fail(&result,allocator,"could not prepare the catalog in %s",staging)
         return

@@ -12,15 +12,16 @@ import "mirai:std/subprocess"
 
 // A Slang compiler that stays alive: the library of Slang in a process of its
 // own (`mirai shaders compiler`), which takes one compilation after another on
-// its input. Each is the command line of slangc and gives the same code and
-// reflection, byte for byte: the compile request is made from those arguments,
+// its input. Each is the command line of slangc and gives the same code,
+// reflection or module (`-o <name>.slang-module`), byte for byte: the compile
+// request is made from those arguments,
 // and only what a process of slangc starts with (loading the library and the
 // core module of Slang) is not done again. A compilation that brings the
 // library down ends that process alone.
 
 // What a compiler and the generation say to each other; raise it when either changes.
 @(private)
-COMPILER_PROTOCOL :: "mirai-slang/2"
+COMPILER_PROTOCOL :: "mirai-slang/3"
 
 // What starts the lines of the compiler that the generation reads: Slang may
 // write to the same stream.
@@ -49,6 +50,7 @@ Slang_Library :: struct {
     compile:         proc "c" (request:rawptr) -> i32 `dynlib:"spCompile"`,
     diagnostics:     proc "c" (request:rawptr) -> cstring `dynlib:"spGetDiagnosticOutput"`,
     entry_code:      proc "c" (request:rawptr,entry,target:i32,blob:^^Slang_Blob) -> i32 `dynlib:"spGetEntryPointCodeBlob"`,
+    container_code:  proc "c" (request:rawptr,blob:^^Slang_Blob) -> i32 `dynlib:"spGetContainerCode"`,
     handle:          dynlib.Library `dynlib:"__handle"`,
 }
 
@@ -127,9 +129,12 @@ compiler_serve :: proc(slangc:string) -> int {
         said:=strings.clone(string(library.diagnostics(request)),context.temp_allocator)
         if ok && output!="" {
             blob:^Slang_Blob
-            ok=library.entry_code(request,0,0,&blob)>=0 && blob!=nil
+            // A module is the container of the request; a stage, the code of its entry.
+            module:=strings.has_suffix(output,MODULE_SUFFIX)
+            ok=(library.container_code(request,&blob) if module else library.entry_code(request,0,0,&blob))>=0 && blob!=nil
             if ok {
-                ok=write_file(output,([^]u8)(blob.methods.pointer(blob))[:blob.methods.size(blob)])
+                // Whole or not at all: other compilers import a module while it is written.
+                ok=write_file_atomic(output,([^]u8)(blob.methods.pointer(blob))[:blob.methods.size(blob)])
                 blob.methods.release(blob)
                 if !ok {said=fmt.tprintf("%serror: could not write %s\n",said,output)}
             }

@@ -1,7 +1,7 @@
 #ifndef MIRAI_MATERIAL_CONTRACT
 #define MIRAI_MATERIAL_CONTRACT
 #include "origin.slang"
-#include "mirai_dual.slang"
+import mirai_dual;
 // Shared authoring contract: programs never own render passes or native handles.
 struct Mirai_Surface_Context {
     float3 world_position; // relative to the origin of the render, which follows the eye far from the centre of the world
