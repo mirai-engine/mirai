@@ -10,6 +10,7 @@ import "core:strings"
 // engine besides material programs. A source says it with lines of its own:
 //
 //   //! mirai frame <Struct> <name>          it declares <Struct>, which the constants of every view hold as <name>
+//   //! mirai shared <Struct>                its Odin code gets <Struct> as a buffer lays it out (odin_gen.odin)
 //   //! mirai needs nested_views             the stages are compiled with nested views
 //   //! mirai needs instance_ids             the G-buffer keeps the instance that drew each pixel
 //   //! mirai hook ray <function>            it defines the ray hook; one source of a generation may

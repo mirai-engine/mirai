@@ -556,6 +556,7 @@ shaders_report :: proc(generation:^build.Shaders_Job) -> (failed:bool) {
         fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
     }
     if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
+    for file in generation.result.bindings {fmt.printfln("%s written: the Odin bindings of the shaders.",file)}
     return
 }
 

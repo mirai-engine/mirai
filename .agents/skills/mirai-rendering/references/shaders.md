@@ -273,6 +273,35 @@ publishing (`material.program.check`/`create`/`edit`,
 - Plugin/project `shaders/` also supply extension stages (`name.comp.slang`, `.vert`, `.frag`)
   and [hooks/constants](views.md#extension-hooks-and-constants).
 
+### Odin bindings
+
+`cook/shaders/odin_gen.odin` (`bindings_generate`): after each successful project generation
+(`build.shaders_start`, `mirai shaders --project`) the Slang sources of the project and of each
+active plugin get `BINDINGS_FILE` in a package of their own beside their Odin code:
+`game/shaders` (`game_shaders`) and `<plugin>/runtime/shaders` (`<plugin>_shaders`), imported
+as `import "shaders"`. Kept under version control like `kinds_gen.odin`; written only when it
+changes. Never hand-edit; never hand-mirror what it declares.
+
+- Surface/PostProcess programs (from `catalog.json`): `<Program>_Parameters`,
+  `<PROGRAM>_DEFAULTS`, `<PROGRAM>_<PARAM>` (precomputed `base.name_hash`). Surface only:
+  `<program>_set_<param>` and `<program>_set` over `Material_Values`/`Material_Live`; a texture
+  parameter sets over `Material_Values`.
+- `//! mirai frame <Struct> <name>`: the struct and `frame_write_<name>(pass,value)`.
+  `//! mirai shared <Struct>` (not in a stage source): the struct as a buffer lays it out.
+- Each stage (plain variant; `//! per vertex|sky program` and `per surface program only` have
+  none): `ConstantBuffer` at `SLOT_PARAMS` with `<stem>_params(pass,value)`; each binding at
+  `SLOT_PASS0..9` as `SLOT_<STEM>_<BINDING>`, read-only `StructuredBuffer` with
+  `<stem>_upload_<binding>(pass,rows)`, `ConstantBuffer` with `<stem>_constants_<binding>`.
+- Structs keep Slang's names (a different layout under a taken name gets the stage's), the
+  scalar layout's offsets, `pad_<offset>` for gaps and `#assert` of size and every offset.
+  `float3` is `[3]f32`, `bool` `b32`, `floatRxC` `[C][R]f32` (column major). What Odin would lay
+  out otherwise (misaligned 64-bit, unsized arrays, other strides) fails the generation.
+- Stage reflection compiles with `SLANG_REFLECTION` against the published include folder;
+  `.mirai/shader-cache/bindings/<owner>.digest` (folder sources, engine includes, compiler)
+  skips it when nothing changed.
+- Tests: `cook/shaders/odin_gen_test.odin`; a game compiled against its bindings in
+  `cook/build/shaders_test.odin`.
+
 ### Publication from the editor
 
 `editor/material_programs.odin`: edits via `material.program.create`/`edit`, undo, or revert
