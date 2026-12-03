@@ -85,6 +85,7 @@ Desc :: struct {
     peers:cache.Peers_Open,      // Game: what gives its cook what the peers of the project's org built and takes what it builds (cook/kai.peers_open); nil: none
     cache_source:cache.Source,   // Game: the same through an agent its caller runs (cook/kai.agent_source), which outlives the job; peers is then not opened
     allocator:runtime.Allocator, // of the job. Unset: context.allocator
+    parsed:^Parsed,              // what the caller parsed of the project for this build (target_state), which outlives the job; nil: the job parses
 }
 
 // Everything it points to belongs to the job.
@@ -218,7 +219,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.sources_file=project.path(job.work,fmt.tprintf("%s.sources.json",name),allocator=a)
     job.stamp_file=project.path(job.work,fmt.tprintf("%s.stamp",name),allocator=a)
     job.sources_staged=project.path(job.work,fmt.tprintf("%s.sources.json",job.prefix),allocator=a)
-    job.link_file=project.path(job.work,fmt.tprintf("%s.link",name),allocator=a)
+    job.link_file=target_link_file(p.root,desc.target,a)
     job.masked=plugins_folder(p.root,plugins_mode(p,desc.dev),a)
     job.stream_files={
         project.path(job.work,fmt.tprintf("%s.err",job.prefix),allocator=a),
@@ -239,8 +240,13 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.store_root=strings.clone(desc.store_root!=""?desc.store_root:store.default_root(context.temp_allocator),a)
     job.peers,job.cache_source=desc.peers,desc.cache_source
     // The packages the generator reads, the plugin libraries hash and declare them again.
-    parsed:=parsed_make(context.temp_allocator)
-    generated,written:=generated_write(p,desc.target,&parsed)
+    own:Parsed
+    parsed:=desc.parsed
+    if parsed==nil {
+        own=parsed_make(context.temp_allocator)
+        parsed=&own
+    }
+    generated,written:=generated_write(p,desc.target,parsed)
     if !written {
         if len(generated.errors)>0 {
             job.result.text=strings.join(generated.errors,"\n",a)
@@ -306,7 +312,7 @@ job_start :: proc(desc:Desc) -> ^Job {
     job.force=desc.force
     job.compiles=make([dynamic]Compile,a)
     if desc.target!=.Game {
-        if failure:=job_plugins_plan(job,p,desc,&parsed);failure!=.None {return job_fail(job,failure)}
+        if failure:=job_plugins_plan(job,p,desc,parsed);failure!=.None {return job_fail(job,failure)}
     }
     return job_schedule(job)
 }
@@ -591,7 +597,8 @@ job_project_start :: proc(job:^Job) -> ^Job {
     if !job.force {
         if saved,built,stamped:=stamp_read(job.stamp_file);stamped {
             if sources,listed:=dependencies_read(job.sources_file,context.temp_allocator);listed {
-                current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,project_folder=job.root)
+                masked:u64
+                current,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,masked_hash=&masked,project_folder=job.root)
                 present:=current==saved && os.is_file(job.published)
                 // The game built for another folder is the same executable.
                 if current==saved && !present && job.target==.Game && built!="" && !project.path_same(built,job.published) && os.is_file(built) {
@@ -610,7 +617,6 @@ job_project_start :: proc(job:^Job) -> ^Job {
                 // What the library compiles to is what its last compile
                 // left but for the names of the plugin libraries: it links that again.
                 if job.target!=.Game && !job.compiled {
-                    masked,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,project_folder=job.root)
                     if record,ok:=link_record_read(job.link_file,virtual.arena_allocator(&job.arena));ok && link_record_stands(record,masked) {
                         a:=virtual.arena_allocator(&job.arena)
                         compile:=Compile{library=-1,staged=link_staged(record.folder,a),folder=record.folder,relink=true,streams=job.stream_files}
@@ -1079,7 +1085,8 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     }
     // The previous one, which a program may have loaded, is removed once it is free (job_files_remove).
     retired:=project.path(job.work,fmt.tprintf("%s.old",job.prefix),allocator=context.temp_allocator)
-    published,stamped:=publish_and_stamp(compile.staged,job.published,retired,sources,{file=job.stamp_file,sources_file=job.sources_file,sources_staged="" if compile.relink else job.sources_staged,root=job.engine_root,compiler=job.compiler,project=job.root,flags=job.flags,started=job.started})
+    masked:u64
+    published,stamped:=publish_and_stamp(compile.staged,job.published,retired,sources,{file=job.stamp_file,sources_file=job.sources_file,sources_staged="" if compile.relink else job.sources_staged,root=job.engine_root,compiler=job.compiler,project=job.root,flags=job.flags,started=job.started,masked=job.masked,masked_hash=&masked})
     if !published {
         job_fail(job,.Output_Locked)
         return
@@ -1088,7 +1095,6 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     if compile.folder!="" && !compile.relink {
         command,found:=link_command_find(output)
         if stamped && found {
-            masked,_:=fingerprint(job.engine_root,job.compiler,job.flags,sources,masked=job.masked,project_folder=job.root)
             link_folder_trim(compile.folder)
             link_record_write(job.link_file,{hash=masked,folder=compile.folder,command=command})
         } else {
@@ -1100,6 +1106,14 @@ job_finish :: proc(job:^Job,compile:^Compile,exit_code:int) {
     job_files_remove(job)
     objects_sweep(job.root,link_records(job.root))
     job_target_done(job,.Built)
+}
+
+// The record of the last compile of the library of a target (Link_Record):
+// written when its sources or the declarations it reads change beyond the
+// names of plugin libraries, not when it is only linked again.
+target_link_file :: proc(root:string,target:Target,allocator:=context.allocator) -> string {
+    names:=TARGET_NAMES
+    return project.path(project.folder_path(root,.Generated,context.temp_allocator),"build",fmt.tprintf("%s.link",names[target]),allocator=allocator)
 }
 
 // What the stamp of the last build of a target says: what a program that

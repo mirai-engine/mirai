@@ -432,17 +432,21 @@ world_write_files :: proc(p:^project.Project,shipped:=false,parsed:^Parsed=nil) 
 @(private="file")
 packages_find :: proc(g:^Generator,p:^project.Project) {
     add_tree :: proc(g:^Generator,folder,path:string,editor:bool,plugin:=-1) {
-        if !os.is_dir(folder) {return}
-        if has_sources(folder) {
-            pkg:=new(Package)
-            pkg.folder,pkg.path,pkg.editor,pkg.plugin=folder,path,editor,plugin
-            append(&g.packages,pkg)
-        }
         entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
         if error!=nil {return}
+        for entry in entries {
+            if entry.type!=.Directory && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {
+                pkg:=new(Package)
+                pkg.folder,pkg.path,pkg.editor,pkg.plugin=folder,path,editor,plugin
+                append(&g.packages,pkg)
+                break
+            }
+        }
         slice.sort_by(entries,proc(a,b:os.File_Info) -> bool {return a.name<b.name})
         for entry in entries {
-            if strings.has_prefix(entry.name,".") || entry.name=="testdata" || !os.is_dir(entry.fullpath) {continue}
+            // A link is followed to what it names.
+            folder_entry:=entry.type==.Directory || entry.type==.Symlink && os.is_dir(entry.fullpath)
+            if strings.has_prefix(entry.name,".") || entry.name=="testdata" || !folder_entry {continue}
             add_tree(g,project.path(folder,entry.name),fmt.aprintf("%s/%s",path,entry.name),editor,plugin)
         }
     }
@@ -491,16 +495,6 @@ plugin_imports_check :: proc(plugins:[]project.Plugin,index:int,files:[]^ast.Fil
             append(errors,fmt.aprintf("%s(%d:%d): imports %s, a plugin %s does not depend on; add %q to the %s of its plugin.mirai, or take the import out",file.fullpath,decl.pos.line,decl.pos.column,imported,base.text_get(plugins[index].manifest.name[:]),other,tests?"test_dependencies":"dependencies"))
         }
     }
-}
-
-@(private="file")
-has_sources :: proc(folder:string) -> bool {
-    entries,error:=os.read_all_directory_by_path(folder,context.temp_allocator)
-    if error!=nil {return false}
-    for entry in entries {
-        if entry.type!=.Directory && strings.has_suffix(entry.name,".odin") && !strings.has_suffix(entry.name,"_test.odin") {return true}
-    }
-    return false
 }
 
 // The packages one build has read and parsed, by folder, which its steps

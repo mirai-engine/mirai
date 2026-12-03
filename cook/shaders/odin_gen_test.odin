@@ -241,6 +241,18 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     testing.expectf(t,strings.contains(problem,fmt.tprintf("Many declares %d values and render.Material_Values holds %d",abi.INSTANCE_VALUES_MAX+1,abi.INSTANCE_VALUES_MAX)),"too many values: %s",problem)
     os.remove(path_join(project,"shaders/many.slang",allocator=context.temp_allocator))
 
+    // As many with more textures than an entity holds, where the values fit.
+    strings.builder_reset(&fields)
+    strings.builder_reset(&said)
+    for i in 0..=MATERIAL_VALUES_TEXTURES {
+        fmt.sbprintf(&said,"//! parameter map%d {{\"kind\":\"texture\"}}\n",i)
+        fmt.sbprintf(&fields,"uint map%d; ",i)
+    }
+    fixture_write(t,project,"shaders/maps.slang",fmt.tprintf("//! mirai surface Maps\n%snamespace Maps {{struct Parameters {{%s}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{return mirai_surface_default(ctx);}}}}\n",strings.to_string(said),strings.to_string(fields)))
+    _,problem=bindings_generate(options,targets,context.temp_allocator)
+    testing.expectf(t,strings.contains(problem,fmt.tprintf("Maps declares %d textures and render.Material_Values holds %d",MATERIAL_VALUES_TEXTURES+1,MATERIAL_VALUES_TEXTURES)),"too many textures: %s",problem)
+    os.remove(path_join(project,"shaders/maps.slang",allocator=context.temp_allocator))
+
     fixture_write(t,project,"shaders/bad.slang","//! mirai shared\n")
     _,problem=bindings_generate(options,targets,context.temp_allocator)
     testing.expect(t,strings.contains(problem,"`//! mirai shared <Struct>`"),problem)
