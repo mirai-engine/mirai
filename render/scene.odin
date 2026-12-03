@@ -544,6 +544,7 @@ Scene_State :: struct {
 	light_scale:          f32,  // render units per nit (light_scale_of)
 	light_key:            f32,  // what the strongest local light gives a white surface a metre away that faces it, nits
 	exposure:             Exposure, // of the views whose camera has no exposure of its own (Exposure.own)
+	display:              Display_Transform, // of every view of the scene (scene_set_display)
 	indirect:             f32,      // what multiplies the light of the probe volume where the views take it (scene_set_indirect)
 	changes:              Light_Changes, // where the light of the world changed since the GI last looked
 	occluders:            Occluder_Changes, // what casts shadows and changed since the last frame drew the scene

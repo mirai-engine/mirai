@@ -7,6 +7,19 @@ import "mirai:rhi"
 @(private = "file")
 srgb_decode :: proc(v: f32) -> f32 {return v / 12.92 if v <= 0.04045 else math.pow((v + 0.055) / 1.055, 2.4)}
 
+// What the display shows, in linear light, of a backdrop the view exposes to scene.
+@(private = "file")
+seen :: proc(t: ^testing.T, r: ^Renderer, scene: Vec3) -> (shown: Vec3, ok: bool) {
+	camera := Camera{position = {0, 1, 4}, forward = {0, 0, -4}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	renderer_set_backdrop(r, scene / exposure_of_ev100(UNIT_EXPOSURE.ev100))
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error) or_return
+	pixels, _, _, captured := golden_capture(r)
+	testing.expect(t, captured, r.error) or_return
+	defer delete(pixels)
+	center := (32 * 96 + 48) * 4
+	return {srgb_decode(f32(pixels[center]) / 255), srgb_decode(f32(pixels[center + 1]) / 255), srgb_decode(f32(pixels[center + 2]) / 255)}, true
+}
+
 // The image a frame draws shows the card a view exposes for as DISPLAY_GRAY,
 // a midtone as authored less the offset of PBR Neutral, and its highlights
 // rolling off along its curve.
@@ -19,17 +32,6 @@ the_display_shows_the_card_it_is_exposed_for_as_the_display_gray :: proc(t: ^tes
 	defer fixture_destroy(&f)
 	r, device := f.renderer, f.device
 	scene_given(r, nil, nil, {}, {})
-	// What the display shows, in linear light, of a backdrop the view exposes to scene.
-	seen :: proc(t: ^testing.T, r: ^Renderer, scene: Vec3) -> (shown: Vec3, ok: bool) {
-		camera := Camera{position = {0, 1, 4}, forward = {0, 0, -4}, up = {0, 1, 0}, fov_y = 50, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
-		renderer_set_backdrop(r, scene / exposure_of_ev100(UNIT_EXPOSURE.ev100))
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error) or_return
-		pixels, _, _, captured := golden_capture(r)
-		testing.expect(t, captured, r.error) or_return
-		defer delete(pixels)
-		center := (32 * 96 + 48) * 4
-		return {srgb_decode(f32(pixels[center]) / 255), srgb_decode(f32(pixels[center + 1]) / 255), srgb_decode(f32(pixels[center + 2]) / 255)}, true
-	}
 	card := MIDDLE_GRAY * math.pow(f32(2), EXPOSURE_BIAS)
 	gray, drawn := seen(t, r, {card, card, card})
 	if !drawn {return}
@@ -47,5 +49,40 @@ the_display_shows_the_card_it_is_exposed_for_as_the_display_gray :: proc(t: ^tes
 		if !lit {return}
 		testing.expectf(t, abs(bright.y - expected) < 0.012 && abs(bright.x - bright.z) < 0.008, "a white of %v shows as %v, not %v", white, bright, expected)
 	}
+	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// AgX shows the card a view is exposed for as DISPLAY_GRAY too, the same
+// frame after frame under a manual exposure, and keeps more of the chroma of
+// bright saturated light than PBR Neutral, which takes more of its midtones.
+@(test)
+agx_shows_the_card_as_the_display_gray_and_keeps_bright_light_saturated :: proc(t: ^testing.T) {
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	f: Fixture
+	if !fixture_init(t, &f, 96, 64, settings, hardware_rt = false) {return}
+	defer fixture_destroy(&f)
+	r, device := f.renderer, f.device
+	scene_given(r, nil, nil, {}, {})
+	scene_set_display(r, .AgX)
+	card := MIDDLE_GRAY * math.pow(f32(2), EXPOSURE_BIAS)
+	gray, drawn := seen(t, r, {card, card, card})
+	if !drawn {return}
+	testing.expectf(t, abs(gray.x - gray.y) < 0.008 && abs(gray.y - gray.z) < 0.008, "the card shows neutral: %v", gray)
+	testing.expectf(t, abs(gray.y - DISPLAY_GRAY) < 0.008, "the card shows as %v, not %v", gray.y, DISPLAY_GRAY)
+	for _ in 0 ..< 3 {
+		again, ok := seen(t, r, {card, card, card})
+		if !ok {return}
+		testing.expectf(t, again == gray, "a manual exposure shows the same each frame: %v, then %v", gray, again)
+	}
+	red := Vec3{5, 0.2, 0.1}
+	bright, lit := seen(t, r, red)
+	authored, mid := seen(t, r, {0.5, 0.3, 0.2})
+	scene_set_display(r, .PBR_Neutral)
+	neutral, shown := seen(t, r, red)
+	neutral_mid, shown_mid := seen(t, r, {0.5, 0.3, 0.2})
+	if !lit || !mid || !shown || !shown_mid {return}
+	testing.expectf(t, bright.x > 0.9 && bright.y / bright.x < neutral.y / neutral.x - 0.05, "bright red keeps its chroma: AgX %v, PBR Neutral %v", bright, neutral)
+	testing.expectf(t, authored.x < neutral_mid.x - 0.05, "a midtone of AgX is darker than as authored: AgX %v, PBR Neutral %v", authored, neutral_mid)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }

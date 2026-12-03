@@ -59,7 +59,7 @@ Gpu_Frame :: struct {
 	sky_from:         Vec4, // rgb the luminance a change of the sky comes from (render units), a how much of it still shows
 	sky_from_map:     Vec4, // the image it comes from, as sky_map
 	background_map:   Vec4, // the image of the background, as sky_map; y = 1 when what reflects the sky shows the background
-	tint:             Vec4, // rgb what the image is multiplied by before the display
+	tint:             Vec4, // rgb what the image is multiplied by before the display; w the Display_Transform of the view
 	air:              Gpu_Air, // the air of an atmosphere (sky_map.y), with sun_color the light of the sun above it
 	origin:           [4]i32, // xyz what every place of the frame is relative to (origin.odin), in steps of ORIGIN_STEP
 	scene_box:        [2]Vec4, // xyz the lowest corner of what rays meet, relative to the origin, then the highest; low above high: nothing

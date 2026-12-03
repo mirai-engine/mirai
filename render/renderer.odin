@@ -181,6 +181,14 @@ Exposure :: struct {
 	tint:            [3]f32, // multiplies the image before the display; zero: none
 }
 
+// How the display shows the exposed image: each one shows the card its meter
+// takes as average as DISPLAY_GRAY, so a scene keeps its brightness with
+// either; they differ in its colors (display.md#display-transform).
+Display_Transform :: enum u8 {
+	PBR_Neutral, // Khronos PBR Neutral: the colors of materials as authored up to their highlights, which roll off toward white
+	AgX,         // Sobotka's AgX: bright saturated light keeps its hue and more of its chroma on its way to white; midtones lose contrast and chroma
+}
+
 // From dim interiors to snow under the sun.
 AUTO_EXPOSURE_RANGE :: [2]f32{2, 16}
 // The calibration of a reflected-light meter, cd/m^2 at ISO 100 and EV 0 times 100.

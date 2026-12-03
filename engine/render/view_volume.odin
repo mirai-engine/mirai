@@ -14,22 +14,24 @@ import "mirai:std/base"
 // and its effects; a camera with an Exposure keeps its own exposure, and a
 // view of its own (a player of a split screen, a monitor) takes its exposure
 // where it is (view_volume_expose); a player of a split screen, its effects
-// too (view_postprocess_sync). The light of the sky and the sun does not
+// too (view_postprocess_sync). The display transform is that of where the
+// view of the game is, for every view. The light of the sky and the sun does not
 // change with them: it would change the light of the whole world as the
 // camera moves.
 
-@(component,replicated,description="How the views look where its Volume is: their exposure, a tint of the image and its effects. Without a Volume, in the whole world. A camera with its own Exposure keeps it.")
+@(component,replicated,description="How the views look where its Volume is: their exposure, a tint of the image, its effects and how the display shows it. Without a Volume, in the whole world. A camera with its own Exposure keeps it.")
 View_Volume :: struct {
     exposure:Exposure `mirai:"section=Exposure"`,
     tint:[3]f32 `mirai:"color"`, // multiplies the image before the display: white leaves it as it is
     layers:[POST_PROCESS_CAPACITY]Post_Process_Layer `mirai:"section=Effects"`, // the effects of the image, in order
+    display:Display_Transform `mirai:"section=Effects"`, // how the display shows the image: PBR Neutral keeps the colors of materials, AgX the hue of bright saturated light; the scene keeps its brightness with either
     zone:volume.Zone,
 }
 
 VIEW_VOLUME_DEFAULT :: View_Volume{exposure=EXPOSURE_DEFAULT,tint={1,1,1},zone=volume.ZONE_DEFAULT}
 
 // A volume that replaces blends the numbers of what is below into its own by
-// its weight, and takes its modes and effects past half; one that adds adds
+// its weight, and takes its modes, effects and display transform past half; one that adds adds
 // its compensation, multiplies its tint and puts its effects after.
 view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
     if add {
@@ -56,6 +58,7 @@ view_volume_mix :: proc(value:^View_Volume,by:View_Volume,weight:f32,add:bool) {
     if weight>=0.5 {
         e.mode,e.adaptation_mode=b.mode,b.adaptation_mode
         value.layers=by.layers
+        value.display=by.display
     }
 }
 

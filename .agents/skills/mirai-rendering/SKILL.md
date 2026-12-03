@@ -105,8 +105,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   [reference](references/gi.md#indirect-reference),
   [measuring](references/verification.md#measuring-gi)
 - Physical units of lights, sky and emission, light scale, exposure (EV100, auto, manual) →
-  [display](references/display.md#units); display transform (Khronos PBR Neutral, HDR) →
-  [display](references/display.md#display-transform)
+  [display](references/display.md#units); display transform (Khronos PBR Neutral or AgX by
+  `View_Volume.display`, HDR) → [display](references/display.md#display-transform)
 - Scene resolution (`Settings.resolution`, 1080 lines unless chosen) →
   [resolution](references/settings.md#scene-resolution)
 - `render.Settings` → [settings](references/settings.md#settings); inspection modes of a view
@@ -178,9 +178,10 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   on the CPU when the instance is given: no stage builds it again per pixel or per hit.
 - A graphics option keeps a choice, and a preset a step above another, only where the image
   differs to the eye: what costs more and looks the same is not offered.
-- The display transform is Khronos PBR Neutral alone, computed in each pass that encodes. Every
-  view is exposed `EXPOSURE_BIAS` above its meter, which shows the meter's card as `DISPLAY_GRAY`;
-  that calibration is not touched.
+- The display transform is computed in each pass that encodes (no LUT): Khronos PBR Neutral, or
+  AgX where the scene chooses it (`Display_Transform`). Every view is exposed `EXPOSURE_BIAS`
+  above its meter, and each transform shows the meter's card as `DISPLAY_GRAY`; that calibration
+  is not touched.
 - `render` does not see native handles: backend differences stay in `rhi`, with a single
   implementation of each pass for Vulkan and Metal. A plugin imports neither `render` nor `rhi`
   outside its tests, in its runtime or in its editor part: `mirai check` fails on it.
@@ -263,9 +264,9 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
   G-buffer. Back faces are drawn only of two-sided materials.
 - The passes read the G-buffer only with `include/gbuffer.slang`. A material's layers are prepared
   only with `shading_layers`, and direct and indirect light compose them the same.
-- A scene's image, previews, thumbnails and the UI studio reach the display only through
-  Khronos PBR Neutral (`display_encode`). No shader
-  applies another tone curve.
+- A scene's image reaches the display only through `display_encode_as` with its
+  `Display_Transform`; previews, thumbnails and the UI studio only through Khronos PBR Neutral
+  (`display_encode`). No shader applies another tone curve.
 
 ## Verification
 

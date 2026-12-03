@@ -6,6 +6,7 @@ import "mirai:core"
 import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
+import "mirai:std/base"
 import mm "mirai:std/math"
 
 // The values entities give their materials by name are held by their
@@ -101,5 +102,63 @@ values_of_an_entity_show_from_its_instance_without_a_row_of_their_own :: proc(t:
     draw(&sync,app,&w)
     shown=count(t,app)
     testing.expectf(t,shown.b==0 && shown.g>100,"%v",shown)
+    testing.expect_value(t,rhi.device_validation_errors(app.device),0)
+}
+
+// A batch of a mesh made at run time, of the default material with values by
+// name over it, draws as an entity with them would: masked by a texture made
+// at run time, with its light. Its instances hold no values, so its row takes
+// them: without it the batch is opaque and its cut half shows.
+@(test)
+a_batch_of_a_mesh_made_at_run_time_takes_its_values_whole :: proc(t:^testing.T) {
+    settings:=gpu.DEFAULT_SETTINGS
+    settings.gi_enabled,settings.taa=false,false
+    app,error,_:=host.app_create({gpu=true,gpu_validation=true,assets_root="assets",window_desc={size={160,120}},threads=1,render_settings=settings})
+    if !testing.expect_value(t,error,host.App_Error.None) || app==nil {return}
+    defer host.app_destroy(app)
+    w:Render_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    sync:Render_Sync;defer sync_free(&sync)
+    w.view.position,w.view.rotation,w.view.size={0,0,5},1,{160,120}
+    // A square facing the camera, wound both ways, u growing with x; its mask covers the half of u below 0.5.
+    positions:=[4][3]f32{{-1,-1,0},{1,-1,0},{1,1,0},{-1,1,0}}
+    normals:=[4][3]f32{{0,0,1},{0,0,1},{0,0,1},{0,0,1}}
+    uvs:=[4][2]f32{{0,1},{1,1},{1,0},{0,0}}
+    indices:=[12]u32{0,1,2,0,2,3,0,2,1,0,3,2}
+    mesh,made:=host.assets_mesh_generate(app.assets,{positions=positions[:],normals=normals[:],uvs=uvs[:],indices=indices[:]},options={label="square"})
+    if !testing.expect(t,made) {return}
+    texels:[4*4*4]u8
+    for i in 0..<16 {texels[i*4+3]=255 if i%4<2 else 0}
+    mask,masked:=host.assets_texture_generate(app.assets,texels[:],4,4,srgb=false,name="half")
+    if !testing.expect(t,masked) {return}
+    values:=MATERIAL_VALUES_DEFAULT
+    testing.expect(t,material_value(&values,"alpha_mode",f32(asset.Alpha_Mode.Mask)) && material_value(&values,"base_color",{0,0,0,0}) && material_value(&values,"emission",{0,3,0,0}))
+    testing.expect(t,material_texture(&values,base.name_hash("maps.mask"),0,mask))
+    static:=MESH_RENDERER_DEFAULT
+    static.mesh=mesh
+    desc,ready:=batch_desc(app.assets,static,values)
+    if !testing.expect(t,ready) {return}
+    row:=host.assets_material_values(app.assets,u32(desc.material))
+    testing.expectf(t,row.alpha_mode==.Mask && row.textures[.Mask]!=0 && row.emission=={0,3,0},"the row of the batch takes the values: %v %v %v",row.alpha_mode,row.textures[.Mask],row.emission)
+    desc.flags={.Casts_Shadow,.Ray_Visible}
+    batch,problem:=batch_set(app.renderer,{},0,desc,{batch_instance({0,0,0},1,{1,1,1})})
+    if !testing.expectf(t,problem=="","%s",problem) {return}
+    defer batch_remove(app.renderer,batch)
+    for _ in 0..<3 {
+        host.app_camera_set(app,host.camera_from_view(w.view),w.view.cut,w.view.carried)
+        host.app_frame_begin(app)
+        world_sync(&w,&sync,app)
+        host.app_frame_end(app)
+    }
+    pixels,width,_,captured:=host.app_capture_pixels(app)
+    defer delete(pixels)
+    if !testing.expect(t,captured) {return}
+    sides:[2]int
+    for at in 0..<len(pixels)/4 {
+        c:=pixels[at*4:][:3]
+        if int(c[1])>40 && int(c[1])>2*max(int(c[0]),int(c[2])) {sides[int(at%width>=width/2)]+=1}
+    }
+    testing.expectf(t,sides[0]>300 && sides[1]==0,"the covered half shows and the cut one does not: %v",sides)
     testing.expect_value(t,rhi.device_validation_errors(app.device),0)
 }

@@ -31,6 +31,21 @@ DOF_TILE :: 32
 // Levels of the bloom from half the size of the image: the last is a 128th of it.
 BLOOM_LEVELS :: 7
 
+// The image of a view blurred down a chain of levels, from half its size to
+// a 128th (BLOOM_LEVELS): what the bloom of its lens gathers, which the
+// passes of the Post stage after lens_render read for what is out of focus at
+// the edges, glows or fringes without blurring the image again. Each level
+// is the 13 samples of Jimenez 2014 over the one before; the first weighs
+// each box by how dark it is (Karis), so a single bright pixel neither
+// flickers nor dominates. In render units before exposure, as the image the
+// lens read. It is there only in a frame whose lens has bloom: a pass reads
+// it with render.pass_texture_sample(pass, slot, blurred(pass.output_width,
+// pass.output_height)), which is false without it, and samples the level it
+// wants (lod).
+blurred :: proc "contextless" (width,height:u32) -> render.Pass_Texture_Desc {
+    return {name="lens blur",format=.RGBA16_Float,width=(width+1)/2,height=(height+1)/2,mips=BLOOM_LEVELS}
+}
+
 @(component,description="How the camera of its entity makes its image besides exposing it: depth of field focused at a distance with the aperture of its Exposure, motion blur over its shutter time, bloom, vignette, distortion and color fringes. It replaces the Lens_Volume where the camera is.")
 Lens :: struct {
     depth_of_field:bool,                             // blurs what is off focus as the aperture (f-number) of the exposure of the view does
@@ -258,14 +273,16 @@ lens_motion :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,share:f
     return dispatch(pass,state.pipelines[.Motion_Blur],params,groups(width),groups(height))
 }
 
-// Bloom down a chain of levels from half the size of the image and back up,
+// Bloom down a chain of levels from half the size of the image (blurred),
+// which stays for the passes after it, and back up into a chain of its own,
 // each level adding the wider ones; then, in one pass over the image, the
 // bloom, the distortion with the fringes of the colors and the vignette.
 @(private)
 lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) {
     width,height:=pass.output_width,pass.output_height
     half_width,half_height:=(width+1)/2,(height+1)/2
-    chain:=render.Pass_Texture_Desc{name="lens bloom",format=.RGBA16_Float,width=half_width,height=half_height,mips=BLOOM_LEVELS}
+    chain:=blurred(width,height)
+    bloom:=render.Pass_Texture_Desc{name="lens bloom",format=.RGBA16_Float,width=half_width,height=half_height,mips=BLOOM_LEVELS-1}
     levels:=u32(0)
     if l.bloom>0 {
         levels=BLOOM_LEVELS
@@ -282,8 +299,10 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
             if !dispatch(pass,state.pipelines[.Bloom_Down],params,groups(w),groups(h)) {return}
         }
         for level:=int(levels)-2;level>=0;level-=1 {
-            render.pass_texture(pass,0,chain,mip=i32(level+1))
-            render.pass_texture(pass,1,chain,mip=i32(level))
+            // The widest level is the last of the chain down, the others what the bloom added up.
+            render.pass_texture(pass,0,chain if level==int(levels)-2 else bloom,mip=i32(level+1))
+            if ok,_:=render.pass_texture(pass,1,bloom,mip=i32(level));!ok {return}
+            render.pass_texture(pass,2,chain,mip=i32(level))
             w,h:=max(half_width>>u32(level),1),max(half_height>>u32(level),1)
             params.target=sizes(w,h)
             params.level={u32(level),0,0,0}
@@ -297,8 +316,12 @@ lens_final :: proc(pass:^render.Pass,state:^Lens_Gpu,params:^Gpu_Params,l:Lens) 
     params.optics={aberration,tan_half,f32(width)/f32(height),1/((1+max(distortion,0))*(1+aberration))}
     params.target=params.image
     render.pass_timestamp(pass,"lens")
-    // Without bloom the chain is not there: its slot reads the image, which the pass leaves alone.
-    if levels>0 {render.pass_texture(pass,2,chain,mip=0)} else {render.pass_image_bind(pass,2)}
+    // Without bloom the chains are not there: its slot reads the image, which the pass leaves alone.
+    switch {
+    case levels>1: render.pass_texture(pass,2,bloom,mip=0)
+    case levels==1: render.pass_texture(pass,2,chain,mip=0)
+    case: render.pass_image_bind(pass,2)
+    }
     if !render.pass_image_write(pass,0,1) {return}
     dispatch(pass,state.pipelines[.Final],params,groups(width),groups(height))
 }

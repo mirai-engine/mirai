@@ -107,7 +107,7 @@ struct Frame_Data {
     float4 sky_from;         // a change of the sky on its way: rgb the luminance it changes from (render units), a how much of it still shows
     float4 sky_from_map;     // the image it changes from, as sky_map
     float4 background_map;   // the image of the background, as sky_map, turned as the sky; y = 1 when what reflects the sky shows the background
-    float4 tint;             // rgb what the image is multiplied by before the display
+    float4 tint;             // rgb what the image is multiplied by before the display; w the Display_Transform of the view (display_encode_view)
     Air_Data air;            // the air of an atmosphere (sky_map.y), with sun_color the light of the sun above it
     int4 origin;             // xyz what every place of the frame is relative to (render/origin.odin), in steps of ORIGIN_STEP: what it adds to a place, origin.slang
     float4 scene_box[2];     // xyz the lowest corner of what rays meet, relative to the origin, then the highest; low above high: nothing (scene_reach)

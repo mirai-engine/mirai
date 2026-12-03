@@ -1,10 +1,12 @@
 #include "native.slang"
-// A level of the bloom adds the one below it, wider, through a tent of 3x3 of
-// its texels: the first level ends with every level added.
+// A level of the bloom is its level of the chain down with the one below it,
+// wider, added through a tent of 3x3 of its texels: the first level ends with
+// every level added. The chain down stays as it is for the passes after.
 #include "lens.slang"
 
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> chain : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);
 [[vk::binding(SLOT_PASS1, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> level : register(MIRAI_REGISTER(u, SLOT_PASS1), space0);
+[[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> down : register(MIRAI_REGISTER(t, SLOT_PASS2), space0); // this level of the chain down
 
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
@@ -20,5 +22,5 @@ void main(uint3 id : SV_DispatchThreadID) {
             wider += chain.SampleLevel(linear_sampler, uv + float2(x, y) * texel, 0.0).rgb * w;
         }
     }
-    level[p] = float4(level[p].rgb + wider / 16.0, 1.0);
+    level[p] = float4(down.Load(int3(p, 0)).rgb + wider / 16.0, 1.0);
 }

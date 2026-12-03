@@ -117,7 +117,9 @@ navmesh and foliage collision.
   `layers` (per split-screen `Camera.slot`; given again when the layers, or a material or program
   they name, change or load late; sky/sun stay global). An enabled layer whose material does not
   load or has no PostProcess program draws nothing and is a `render.postprocess` problem of its
-  `View_Volume` naming the layer.
+  `View_Volume` naming the layer. `display` picks the display transform (PBR Neutral, AgX) of
+  every view, from where the game's view is
+  ([display](../../mirai-rendering/references/display.md#display-transform)).
 - **`Material_Values` (`shared`) & `Material_Live` (derived):** per-entity `color`/fade, `emission`,
   named parameter/field overrides (`material_value`/`drop`, updated in place via `values_settle`),
   or texture/overlay overrides (derived content-shared material row). `Material_Live` layers
