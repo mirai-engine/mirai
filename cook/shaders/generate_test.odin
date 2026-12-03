@@ -175,6 +175,10 @@ generation_compiles_publishes_and_reuses_what_did_not_change :: proc(t:^testing.
         testing.expectf(t,!os.exists(path_join(mini.output,strings.concatenate({name,OTHER_CODE},context.temp_allocator),allocator=context.temp_allocator)),"%s%s is not made: the engine compiles for this system",name,OTHER_CODE)
     }
     testing.expect(t,os.is_file(path_join(mini.output,"catalog.json",allocator=context.temp_allocator)) && os.is_file(path_join(mini.output,"include",SURFACE_INCLUDE,allocator=context.temp_allocator)) && os.is_file(path_join(mini.output,"include",POSTPROCESS_INCLUDE,allocator=context.temp_allocator)))
+    // The compiled modules served the compilations of the generation alone: none is published.
+    for file in files_in(path_join(mini.output,"include",allocator=context.temp_allocator)) {
+        testing.expectf(t,!strings.has_suffix(file.name,MODULE_SUFFIX),"%s is not published",file.name)
+    }
     manifest:=mini_read(&mini,"shaders/build/manifest.json")
     testing.expect(t,strings.contains(manifest,first.engine),"the manifest names what its stages share with the engine")
     published:=manifest_read(mini.output,context.temp_allocator)

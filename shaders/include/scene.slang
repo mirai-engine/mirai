@@ -3,6 +3,9 @@
 #ifndef MIRAI_SCENE_SLANG
 #define MIRAI_SCENE_SLANG
 #include "common.slang"
+import texture_table;
+import brdf;
+import air;
 #include "mirai_material.slang"
 #include "batch_instance.slang"
 // The Surface program a stage evaluates: none in a stage of the engine (the
@@ -46,10 +49,6 @@ bool fade_pixel_left(uint2 pixel, float fade) {
     float turn = float(reversebits(frame.frame_index) >> 8u) * (1.0 / 16777216.0);
     return frac(fade_threshold(pixel) + turn) < fade;
 }
-[[vk::binding(SLOT_LINEAR_SAMPLER, 0)]] SamplerState linear_sampler : register(MIRAI_REGISTER(s, SLOT_LINEAR_SAMPLER), space0);
-[[vk::binding(SLOT_POINT_SAMPLER, 0)]] SamplerState point_sampler : register(MIRAI_REGISTER(s, SLOT_POINT_SAMPLER), space0);
-[[vk::binding(SLOT_MATERIAL_SAMPLER, 0)]] SamplerState material_sampler : register(MIRAI_REGISTER(s, SLOT_MATERIAL_SAMPLER), space0); // trilinear, anisotropic, repeating
-[[vk::binding(MATERIAL_TEXTURE_SLOT, 1)]] Texture2D<float4> material_textures[] : register(MIRAI_REGISTER(t, MATERIAL_TEXTURE_SLOT), space1);
 #ifdef INSTANCES_WRITABLE
 [[vk::binding(SLOT_INSTANCES, 0)]] RWStructuredBuffer<Instance> instances : register(MIRAI_REGISTER(u, SLOT_INSTANCES), space0);
 #else
@@ -78,8 +77,6 @@ bool fade_pixel_left(uint2 pixel, float fade) {
 // The views target of the view while it has nested views (FRAME_FLAG_NESTED):
 // 1 + the nested view of each pixel, 0 for the view itself (pixel_view).
 [[vk::binding(SLOT_VIEWS, 0)]] [[vk::image_format("r8ui")]] Texture2D<uint> pixel_views : register(MIRAI_REGISTER(t, SLOT_VIEWS), space0);
-#include "brdf.slang"
-#include "air.slang"
 
 // F0 and the encoded F90 of a G-buffer pixel. Most scenes hold only the
 // default dielectric, whose reflectance its albedo (a = metallic) gives by

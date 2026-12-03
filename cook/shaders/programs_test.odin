@@ -36,6 +36,20 @@ builtin_surface_programs :: proc() -> []string {
     return names[:]
 }
 
+// The modules of the engine's includes, which a cold catalog compiles (modules_compile).
+@(private)
+engine_modules :: proc() -> int {
+    count:=0
+    for folder in ENGINE_INCLUDES {
+        directory:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),folder,allocator=context.temp_allocator)
+        for path in listing_read(directory,false,context.temp_allocator).files {
+            data,_:=os.read_entire_file(path,context.temp_allocator)
+            if _,declared:=module_declared(string(data));declared && strings.has_suffix(path,".slang") {count+=1}
+        }
+    }
+    return count
+}
+
 // A project folder with shaders/, and what generating its catalog needs.
 @(private="file")
 Programs_Fixture :: struct {
@@ -222,7 +236,7 @@ programs_reuse_a_warm_reflection_and_reflect_again_only_what_changed :: proc(t:^
     fixture_write(t,f.project,"shaders/fixture.slang","//! mirai surface Cached\n#include \"helper.inc\"\nnamespace Cached {struct Parameters {float amount;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n")
     cold,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
-    testing.expect_value(t,f.runner.runs,reflections(cold))
+    testing.expect_value(t,f.runner.runs,reflections(cold)+engine_modules())
     f.runner.runs=0
     warm,_:=programs_of(&f)
     testing.expect_value(t,f.runner.runs,0)
@@ -849,4 +863,86 @@ gbuffer_frag_is_compiled_for_the_kinds_that_draw_program_meshes_into_the_g_buffe
         }
         testing.expectf(t,declared&stage!={},"%s draws its programs with gbuffer.frag (%v) and declares %v",kind.extension,stage,declared)
     }
+}
+
+@(test)
+a_module_is_a_source_that_declares_one_before_anything_else :: proc(t:^testing.T) {
+    Case :: struct {text,name:string}
+    for c in ([]Case{
+        {"module base;\npublic float f() {return 1.0;}\n","base"},
+        {"// The scene data.\n/* of every stage */\nmodule  mirai_dual_ops ;\n","mirai_dual_ops"},
+        {"#include <shared_constants.slang>\nmodule base;\n",""},
+        {"#ifndef A\n#define A\nstruct S {float x;};\n#endif\n",""},
+        {"modules base;\n",""},
+        {"module ;\n",""},
+        {"module base\nimport glsl;\n",""},
+        {"",""},
+    }) {
+        name,declared:=module_declared(c.text)
+        testing.expectf(t,name==c.name && declared==(c.name!=""),"%q declares %q, not %q",c.text,c.name,name)
+    }
+}
+
+// The engine's modules are compiled once into the include of the generation,
+// where a stage takes them whole: built from their compiled modules alone,
+// without their sources on any search path, a stage is the same code, byte for
+// byte, as one that checks their sources.
+@(test)
+the_engine_modules_compile_once_and_a_stage_takes_them_whole :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    defer runner_close(&f.runner)
+    root:=path_clean(ENGINE_ROOT,context.temp_allocator)
+    _,problem:=programs_generate(&f.runner,root,"",f.output,f.slangc,f.version,f.cache,allocator=context.temp_allocator)
+    testing.expect_value(t,problem,"")
+    if problem!="" {return}
+    include:=path_join(f.output,"include",allocator=context.temp_allocator)
+    for name in ([]string{"base","texture_table","brdf","air","mirai_dual","mirai_dual_ops"}) {
+        testing.expectf(t,os.is_file(path_join(include,strings.concatenate({name,MODULE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator)),"%s is compiled into the include of the generation",name)
+    }
+    stage:=path_join(f.project,"probe.comp.slang",allocator=context.temp_allocator)
+    fixture_write(t,f.project,"probe.comp.slang",
+        "#include <shared_constants.slang>\nimport base;\nimport texture_table;\nimport brdf;\nimport mirai_dual_ops;\n[[vk::binding(9,0)]] RWStructuredBuffer<float> written;\n"+
+        "[shader(\"compute\")][numthreads(1,1,1)] void main() {\n"+
+        "    Mirai_Dual a = sin(mirai_dual(written[1], 1.0, 0.0)) * PI;\n"+
+        "    written[0] = ggx_distribution(float3(0,0,1), normalize(float3(0,written[2],1)), MIN_ROUGHNESS) + a.dx + luminance(material_textures[DFG_TEXTURE].SampleLevel(linear_sampler, float2(0.5), 0.0).rgb);\n}\n")
+    compile :: proc(t:^testing.T,f:^Programs_Fixture,stage,output:string,folders:[]string) -> []u8 {
+        command:=make([dynamic]string,context.temp_allocator)
+        flags:=SLANG_FLAGS
+        append(&command,f.slangc,stage)
+        append(&command,..flags[:])
+        append(&command,"-stage","compute")
+        for folder in folders {append(&command,"-I",folder)}
+        append(&command,..SPIRV_FLAGS)
+        append(&command,"-o",output)
+        said,ran:=slang_run(&f.runner,command[:],context.temp_allocator)
+        testing.expectf(t,ran,"the stage compiles: %s",said)
+        code,_:=os.read_entire_file(output,context.temp_allocator)
+        return code
+    }
+    // The generated includes the modules read, without the modules.
+    sources:=path_join(f.project,"sources",allocator=context.temp_allocator)
+    for name in ([]string{SCHEMA_INCLUDE,CONSTANTS_INCLUDE}) {
+        data,_:=os.read_entire_file(path_join(include,name,allocator=context.temp_allocator),context.temp_allocator)
+        fixture_write(t,sources,name,string(data))
+    }
+    compiled:=compile(t,&f,stage,path_join(f.project,"compiled.spv",allocator=context.temp_allocator),{include})
+    checked:=compile(t,&f,stage,path_join(f.project,"checked.spv",allocator=context.temp_allocator),{sources,path_join(root,"shaders/include",allocator=context.temp_allocator)})
+    testing.expect(t,len(compiled)>0 && string(compiled)==string(checked),"a stage is the same code from the compiled modules as from their sources")
+}
+
+// A module that does not compile fails the generation with the place of its error in its source.
+@(test)
+a_module_that_does_not_compile_says_where :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    defer runner_close(&f.runner)
+    fixture_write(t,f.project,"shaders/include/broken.slang","module broken;\npublic float twice(float x) {\n    return x * undeclared_scale;\n}\n")
+    include:=path_join(f.project,"include",allocator=context.temp_allocator)
+    os.make_directory_all(include)
+    files:Sources
+    sources_init(&files,context.temp_allocator)
+    failed:=modules_compile(&f.runner,f.slangc,f.version,f.project,include,f.cache,&files,2,{},context.temp_allocator)
+    testing.expectf(t,strings.contains(failed,"broken.slang(3:") && strings.contains(failed,"undeclared_scale"),"the error names its line in the module: %s",failed)
+    testing.expect(t,!os.exists(path_join(include,strings.concatenate({"broken",MODULE_SUFFIX},context.temp_allocator),allocator=context.temp_allocator)),"a module that fails is not written")
 }
