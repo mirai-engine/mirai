@@ -339,6 +339,7 @@ Follow_View :: struct {
     look_actions:input.Frame_Input_Of(input.Look_Action),
     queries:core.Ref(core.World_Queries),
     verticals:^core.Table(core.Vertical,.Read),
+    holds:core.Ref(Look_Holds),
 }
 
 @(step="late")
@@ -382,8 +383,11 @@ camera_follow :: proc(
         target:=follow_target(e,follow.target,view.parents,seats,seat_state,player)
         state:=follow_state(states,e,problems)
         if state==nil {continue}
-        // The look of the local seat that drives its target turns it, from the devices of its slot.
-        if seat,local:=core.get(seats,input.seat_of(seat_state,target));local && input.seat_local(seat) && follow.turn && state.ready && follow.mode==.Orbit && !follow.aim {
+        // The look of the local seat that drives its target turns it, from the devices of its slot,
+        // unless that seat's look is held.
+        driver:=input.seat_of(seat_state,target)
+        held,_:=look_held(view.holds,driver)
+        if seat,local:=core.get(seats,driver);local && !held && input.seat_local(seat) && follow.turn && state.ready && follow.mode==.Orbit && !follow.aim {
             if turn:=input.slot_frame_state(view.look_actions,int(seat.slot),.Look).vector*input.LOOK_SPEED;turn!={} {
                 low,high:=pitch_limits(follow^)
                 state.looking={mm.angle_wrap(state.looking.x-turn.x),clamp(state.looking.y-turn.y,low,high)}
@@ -395,7 +399,7 @@ camera_follow :: proc(
             if core.has(view.verticals,target) {vertical=vertical_between(vertical,placed,frame.alpha)}
             vertical=follow_frame(follow.frame,vertical,placed,frame.alpha)
         }
-        follow_one(e,follow,state,target,transforms,view.worlds,view.parents,view.moves,vertical,query,frame,time.dt,core.edit(cameras,e))
+        follow_one(e,follow,state,target,transforms,view.worlds,view.parents,view.moves,vertical,query,frame,time.dt,core.edit(cameras,e),held)
     }
 }
 
@@ -563,14 +567,15 @@ arm_tune :: proc "contextless" (arm:^Spring_Arm,follow:Camera_Follow) {
 
 // vertical: the frame of the vertical of the target. tick: seconds of a fixed
 // tick, which the velocity of the target is measured over. camera: its lens,
-// which its shakes and modifiers widen; nil without one. It follows as setup
-// says with what its modifiers add.
+// which its shakes and modifiers widen; nil without one. held: the look of the
+// seat that drives the target is held, and an Orbit does not recenter. It
+// follows as setup says with what its modifiers add.
 @(private)
 follow_one :: proc(
     e:core.Entity,setup:^Camera_Follow,s:^Camera_Follow_State,target:core.Entity,transforms:^core.Table(core.Transform),
     worlds:^core.Table(core.World_Transform,$A),parents:^core.Table(core.Parent,$B),
     moves:^core.Table(input.Move_Input,$C),vertical:mm.Quat,query:core.World_Query,frame:core.Frame_Time,tick:f32,
-    camera:^render.Camera=nil,
+    camera:^render.Camera=nil,held:=false,
 ) {
     placed,has_target:=core.get(worlds,target)
     row:=core.edit(transforms,e)
@@ -619,6 +624,8 @@ follow_one :: proc(
     case .Orbit:
         if aiming && follow.aim {
             s.looking={mm.angle_wrap(look.look_yaw+follow.yaw),clamp(follow.pitch-look.look_pitch,low,high)}
+        } else if held {
+            s.idle=0
         } else if follow.recenter>0 {
             s.idle+=dt
             if s.idle>=follow.recenter && linalg.length(ground)>RECENTER_SPEED {
