@@ -124,6 +124,22 @@ navmesh and foliage collision.
   named parameter/field overrides (`material_value`/`drop`, updated in place via `values_settle`),
   or texture/overlay overrides (derived content-shared material row). `Material_Live` layers
   runtime overrides (`material_live`, `material_screen`) without dirtying scenes or undo.
+- **`Instances` (`instances.odin`):** draws the entity's `Mesh_Renderer` (with its
+  `Material_Values` and `Material_Slots`) at each instance of its `Instance_Lists` entry instead
+  of once, through one batch (`batch_set`: cull, G-buffer, shadow maps, rays and probes as any
+  batch). Game code gives the list in the entity's space (`instances_set(lists, e, instances,
+  colors)` with `batch_instance`/`batch_color`, or `instances_edit` to change it in place;
+  `instances_clear`); `instances_draw` (`late`, `end`) sets the batch only when the list, the
+  entity or its look changes, gives it `Drawn_Elsewhere`, and removes the batch while hidden or
+  without `Instances`. `shadows` of the renderer and `Instances.rays` pick the batch flags; fade
+  and cull distances are per component. Lists are run-time data, never saved. Slots that blend
+  (`Blend`, `Additive`) are not drawn by a batch: `render.instances_blended` problem.
+- **`Procedural` (`procedural.odin`, `host,by_world,shared`):** meshes and textures game code
+  makes at run time by name (`procedural_mesh` from a `geom.Mesh` of the `std/geom` builders,
+  `procedural_texture` from RGBA8 pixels, `procedural_find`, `procedural_release`): the same
+  content keeps the asset, other content remakes it in place with its id
+  (`host.assets_mesh_regenerate`/`assets_texture_regenerate`), and the world releases them when
+  it goes. Pixels that change every frame use a writable texture and `texture_write`.
 - **Outlines & offset:** `Highlight` (editor) overrides `Outline` (15 `Outline_Styles` styles read
   by `mirai_outline`); `Draw_Offset` smooths network visual corrections.
 - **Sync & settings:** `camera_view` writes `core.View`; `render_sync` diffs via `core.changes`

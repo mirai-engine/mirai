@@ -250,7 +250,10 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   `material_blended`): the same forward draw, its light weighted by `alpha`, written with an
   alpha of 0 so the premultiplied target keeps the whole background (no sort dependency, one
   pipeline for both). Its coverage goes to `Targets.reactive` for TAA. Never glass: its row keeps
-  no `transmission`. Previews and thumbnails show it as a blend.
+  no `transmission`. Previews and thumbnails show it as a blend. An unlit additive look (glows,
+  magic, discs) is this mode with a program that sets `s.unlit` and writes emission (or the
+  `Unlit` layer): no flag of its own. Batches (and `engine/render.Instances`) draw no blended
+  slot: it is drawn by a scene instance (a `Mesh_Renderer` per entity).
 - **Decal (`decal`):** Changes the surface under it before it is lit ([decals](#decals)); out of
   the visibility raster, shadow maps and rays like a blend (`material_apart`, `alpha_apart`), but
   never lit itself. Never glass. Previews and thumbnails show it as a blend.

@@ -899,6 +899,29 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
     return id,true
 }
 
+// Gives a generated mesh new geometry, keeping its id: what shows it shows
+// the new one. It takes what assets_mesh_generate takes; false, with the mesh
+// as it was, for an id that is not a generated mesh or a mesh that
+// assets_mesh_generate refuses. A transaction: between frames.
+assets_mesh_regenerate :: proc(a:^Assets,id:base.Asset_Id,mesh:geom.Mesh,slot_materials:[]base.Asset_Id=nil,uv1s:[]geom.Vec2=nil,options:Mesh_Generate_Options={}) -> bool {
+    ref,known:=a.index[id]
+    if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
+    made:=assets_mesh_generate(a,mesh,slot_materials,uv1s,options) or_return
+    fresh:=a.index[made]
+    entry:=&a.meshes[ref.index]
+    if a.renderer!=nil && entry.handle!=ASSETS_MESH_NONE {render.mesh_remove(a.renderer,entry.handle)}
+    assets_generated_free(entry,a.allocator)
+    entry^=a.meshes[fresh.index]
+    a.meshes[fresh.index]={handle=ASSETS_MESH_NONE}
+    delete_key(&a.index,made)
+    append(&a.free_meshes,fresh.index)
+    a.stats.meshes-=1
+    a.stats.generated-=1
+    a.revision+=1
+    assets_structure_changed(a,id)
+    return true
+}
+
 // The cuts the rays of the renderer of limits trace of out.geometry, which a
 // job encoded into the arena of out, and the rest the renderer derives of it
 // (render.mesh_ahead_make): what assets_mesh_publish takes with it. Any
@@ -1444,6 +1467,30 @@ assets_texture_generate :: proc(a:^Assets,pixels:[]u8,width,height:int,srgb:=tru
     entry^=made
     a.stats.generated+=1
     return id,true
+}
+
+// Gives a generated texture new pixels, keeping its id: the materials that
+// show it show them. It takes what assets_texture_generate takes; false, with
+// the texture as it was, for an id that is not a generated texture or pixels
+// that assets_texture_generate refuses. A transaction: between frames.
+assets_texture_regenerate :: proc(a:^Assets,id:base.Asset_Id,pixels:[]u8,width,height:int,srgb:=true,name:="generated texture",texels:=false,format:=asset.Texture_Format.RGBA8,writable:=false) -> bool {
+    ref,known:=a.index[id]
+    if !known || ref.kind!=.Texture || !a.textures[ref.index].generated {return false}
+    made:=assets_texture_generate(a,pixels,width,height,srgb,name,texels,format,writable) or_return
+    fresh:=a.index[made]
+    entry:=&a.textures[ref.index]
+    if a.renderer!=nil && entry.handle!=0 {render.texture_remove(a.renderer,entry.handle)}
+    entry^=a.textures[fresh.index]
+    a.textures[fresh.index]={}
+    delete_key(&a.index,made)
+    append(&a.free_textures,fresh.index)
+    a.stats.textures-=1
+    a.stats.generated-=1
+    a.revision+=1
+    // The rows of the materials that show it take its new texture, as a reload gives them.
+    assets_materials_refresh(a)
+    assets_structure_changed(a)
+    return true
 }
 
 // The texture of the renderer of a generated texture; 0 for another id and

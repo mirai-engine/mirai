@@ -183,3 +183,40 @@ generated_writable_textures_refuse_what_a_renderer_refuses :: proc(t:^testing.T)
         testing.expectf(t,made==c.made,"a writable %v texture with srgb %v is made: %v",c.format,c.srgb,made)
     }
 }
+
+// A generated mesh or texture made again keeps its id and takes the new
+// content; one refused, or an id that is no generated asset of its kind,
+// leaves everything as it was.
+@(test)
+generated_assets_made_again_keep_their_id_or_stay_as_they_were :: proc(t:^testing.T) {
+    assets:Assets
+    if !testing.expect(t,assets_init(&assets,{root="assets",capacity=4})) {return}
+    defer assets_destroy(&assets)
+    triangle:=geom.Mesh{positions={{0,0,0},{1,0,0},{0,0,1}},indices={0,2,1}}
+    quad:=geom.Mesh{positions={{0,0,0},{1,0,0},{0,0,1},{1,0,1}},indices={0,2,1,1,2,3}}
+    broken:=geom.Mesh{positions={{0,0,0}},indices={0,0,7}}
+    mesh,made:=assets_mesh_generate(&assets,triangle)
+    pixels:=[8]u8{255,0,0,255,0,255,0,255}
+    texture,painted:=assets_texture_generate(&assets,pixels[:4],1,1)
+    if !testing.expect(t,made && painted) {return}
+    meshes:=[?]struct{id:base.Asset_Id,mesh:geom.Mesh,ok:bool,indices:u32}{
+        {mesh,quad,true,6},
+        {mesh,broken,false,6},
+        {texture,triangle,false,6},
+        {{},triangle,false,6},
+    }
+    for c,i in meshes {
+        testing.expectf(t,assets_mesh_regenerate(&assets,c.id,c.mesh)==c.ok,"mesh case %d",i)
+        testing.expectf(t,assets_mesh(&assets,mesh).index_count==c.indices && assets.stats.generated==2,"mesh case %d keeps one mesh, of %d indices",i,c.indices)
+    }
+    textures:=[?]struct{id:base.Asset_Id,width:int,ok:bool}{
+        {texture,2,true},
+        {texture,3,false},
+        {mesh,1,false},
+    }
+    for c,i in textures {
+        testing.expectf(t,assets_texture_regenerate(&assets,c.id,pixels[:],c.width,1)==c.ok,"texture case %d",i)
+        testing.expectf(t,assets_texture(&assets,texture).width==2 && assets.stats.generated==2,"texture case %d keeps one texture, 2 wide",i)
+    }
+    testing.expect(t,assets_mesh_release(&assets,mesh) && assets_texture_release(&assets,texture) && assets.stats.generated==0)
+}

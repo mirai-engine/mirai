@@ -233,6 +233,9 @@ id (never reused; input buffers freeable on return):
   `hull_sizes` via `assets_collision_hulls`
   ([colliders](../../mirai-physics/references/engine.md#collider-fields))). Query with
   `assets_mesh_generated`, `assets_heightfield`, `assets_mesh_disabled_edges`.
+- `assets_mesh_regenerate`/`assets_texture_regenerate` give a generated id new content in place
+  (same checks as generating; refused leaves it whole; `structure` advances, a texture refreshes
+  the material rows); `engine/render.Procedural` keys them by name for game code.
 - `assets_mesh_release` frees CPU/GPU ranges and advances `revision` and `structure` (call
   before frame sync; consumers track `assets_structure_changes`). RHI defers native destruction
   ([contract](../../mirai-rendering/references/rhi.md#rhi-contract)).
