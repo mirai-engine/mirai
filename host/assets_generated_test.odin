@@ -220,3 +220,46 @@ generated_assets_made_again_keep_their_id_or_stay_as_they_were :: proc(t:^testin
     }
     testing.expect(t,assets_mesh_release(&assets,mesh) && assets_texture_release(&assets,texture) && assets.stats.generated==0)
 }
+
+// A generated material has an id and a row of its own with its values and
+// parameters, keeps both when made again, is refused whole for values a
+// material file could not hold, survives collection and reload, and gives
+// back its row when released.
+@(test)
+generated_materials_keep_their_id_and_row_and_refuse_what_a_file_could_not_hold :: proc(t:^testing.T) {
+    assets:Assets
+    if !testing.expect(t,assets_init(&assets,{root="assets",capacity=4})) {return}
+    defer assets_destroy(&assets)
+    info:=asset.MATERIAL_DEFAULTS
+    info.base_color,info.roughness,info.alpha_mode={1,0.5,0},0.25,.Additive
+    glow:asset.Material_Parameter
+    base.text_set(glow.name[:],"glow")
+    glow.kind,glow.components,glow.value=.Float,1,{2,0,0,0}
+    id,made:=assets_material_generate(&assets,info,{glow})
+    if !testing.expect(t,made && assets.stats.generated==1 && assets.stats.materials==1) {return}
+    row:=assets_material_row(&assets,id)
+    material:=assets_material(&assets,id)
+    testing.expect(t,row!=0 && material.generated && material.info.alpha_mode==.Additive && len(assets_material_parameters(&assets,material))==1)
+    testing.expect(t,assets_material_values(&assets,row).base_color=={1,0.5,0})
+    testing.expect(t,assets_collect(&assets)==0 && !assets_reload(&assets,id),"a generated material has no file to unload or read again")
+    bad:=info
+    bad.roughness=2
+    twice:=[2]asset.Material_Parameter{glow,glow}
+    cases:=[?]struct{id:base.Asset_Id,info:asset.Material_Info,parameters:[]asset.Material_Parameter,ok:bool,roughness:f32}{
+        {id,bad,nil,false,0.25},
+        {id,info,twice[:],false,0.25},
+        {{},info,nil,false,0.25},
+        {id,asset.MATERIAL_DEFAULTS,nil,true,1},
+    }
+    for c,i in cases {
+        testing.expectf(t,assets_material_regenerate(&assets,c.id,c.info,c.parameters)==c.ok,"case %d",i)
+        testing.expectf(t,assets_material_row(&assets,id)==row && assets_material_values(&assets,row).roughness==c.roughness,"case %d keeps its row, of roughness %v",i,c.roughness)
+    }
+    _,refused:=assets_material_generate(&assets,bad)
+    testing.expect(t,!refused && assets.stats.generated==1 && assets.stats.materials==1,"values a file could not hold make nothing")
+    revision:=assets.revision
+    testing.expect(t,assets_material_release(&assets,id) && !assets_material_release(&assets,id))
+    testing.expect(t,assets.stats.generated==0 && assets.stats.materials==0 && assets.revision>revision && len(assets.parameters)==0)
+    again,remade:=assets_material_generate(&assets,info)
+    testing.expect(t,remade && again!=id && assets_material_row(&assets,again)==row,"its row is given to the next")
+}

@@ -232,3 +232,98 @@ procedural_assets_are_made_once_by_content_and_again_in_place :: proc(t:^testing
     procedural_free(&p)
     testing.expect(t,assets.stats.generated==0 && !host.assets_mesh_generated(&assets,blade),"the world takes what it made with it")
 }
+
+// A material made by a name is made once for the same values, given others
+// in place with its id and row, refused whole for values a file could not
+// hold or a name of another kind, and released with the world.
+@(test)
+procedural_materials_are_made_once_by_values_and_again_in_place :: proc(t:^testing.T) {
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root="assets",capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    p:Procedural
+    defer procedural_free(&p)
+    white:=[4]u8{255,255,255,255}
+    noise,_:=procedural_texture(&p,&assets,"noise",white[:],1,1)
+    info:=asset.MATERIAL_DEFAULTS
+    info.base_color,info.alpha_mode=0.5,.Blend
+    info.maps.base_color.texture=noise
+    spark,made:=procedural_material(&p,&assets,"spark",info,{procedural_parameter("glow",2)})
+    if !testing.expect(t,made && assets.stats.generated==2) {return}
+    row:=host.assets_material_row(&assets,spark)
+    shown:=host.assets_material_values(&assets,row)
+    testing.expect(t,shown.alpha_mode==.Blend && shown.textures[.Base_Color]==0,"without a renderer no texture handle is given")
+    structure:=assets.structure
+    same,_:=procedural_material(&p,&assets,"spark",info,{procedural_parameter("glow",2)})
+    testing.expect(t,same==spark && assets.structure==structure)
+    info.roughness=0.3
+    again,_:=procedural_material(&p,&assets,"spark",info,{procedural_parameter("glow",3)})
+    testing.expect(t,again==spark && host.assets_material_row(&assets,spark)==row && host.assets_material_values(&assets,row).roughness==0.3)
+    bad:=info
+    bad.opacity=-1
+    refusals:=[?]struct{name:string,info:asset.Material_Info}{{"spark",bad},{"noise",info},{"fresh",bad}}
+    for r in refusals {
+        _,ok:=procedural_material(&p,&assets,r.name,r.info)
+        testing.expectf(t,!ok,"%s is refused",r.name)
+    }
+    testing.expect(t,host.assets_material_values(&assets,row).roughness==0.3 && assets.stats.generated==2,"a refusal leaves what there was")
+    procedural_free(&p)
+    testing.expect(t,assets.stats.generated==0 && assets.stats.materials==0,"the world takes what it made with it")
+}
+
+// Heavy meshes and textures made from inputs are built once, written to the
+// cache folder, and read back by the next world for the same inputs without
+// building them: the same asset. Other inputs build again in place.
+@(test)
+procedural_cached_assets_are_read_back_without_building :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"procedural-cache")
+    if folder=="" {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root="assets",capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    Built :: struct {meshes,textures:int,rows:int}
+    build_mesh :: proc(data:rawptr,mesh:^geom.Mesh) -> bool {
+        built:=(^Built)(data)
+        built.meshes+=1
+        buffer:geom.Mesh_Buffer
+        geom.mesh_buffer_init(&buffer,context.temp_allocator)
+        geom.plane_build(&buffer,rows=built.rows) or_return
+        mesh^=geom.mesh_buffer_view(&buffer)
+        return true
+    }
+    build_texture :: proc(data:rawptr,pixels:[]u8,width,height:int) -> bool {
+        (^Built)(data).textures+=1
+        for &v,i in pixels {v=u8(i*7)}
+        return true
+    }
+    built:=Built{rows=4}
+    runs:[2]struct{mesh:host.Assets_Mesh,pixels:[]u8,id:base.Asset_Id}
+    for &run,i in runs {
+        p:Procedural
+        testing.expect(t,procedural_cache_set(&p,folder))
+        mesh,made:=procedural_mesh_cached(&p,&assets,"rock",7,build_mesh,&built)
+        texture,painted:=procedural_texture_cached(&p,&assets,"lut",7,4,2,build_texture,&built)
+        testing.expectf(t,made && painted,"run %d makes both",i)
+        testing.expectf(t,built.meshes==1 && built.textures==1,"run %d: built once over both runs (%d meshes, %d textures)",i,built.meshes,built.textures)
+        run.mesh=host.assets_mesh(&assets,mesh)^
+        run.id=mesh
+        if i==0 {
+            again,_:=procedural_mesh_cached(&p,&assets,"rock",7,build_mesh,&built)
+            testing.expect(t,again==mesh && built.meshes==1,"the same inputs are the mesh there is")
+        }
+        procedural_free(&p)
+    }
+    testing.expect(t,runs[0].mesh.vertex_count>0 && runs[0].mesh.index_count==runs[1].mesh.index_count && runs[0].mesh.vertex_count==runs[1].mesh.vertex_count,"the mesh read back is the one built")
+    testing.expect(t,runs[0].mesh.bounds_min==runs[1].mesh.bounds_min && runs[0].mesh.bounds_max==runs[1].mesh.bounds_max)
+    p:Procedural
+    defer procedural_free(&p)
+    testing.expect(t,procedural_cache_set(&p,folder))
+    first,_:=procedural_mesh_cached(&p,&assets,"rock",7,build_mesh,&built)
+    built.rows=8
+    other,remade:=procedural_mesh_cached(&p,&assets,"rock",8,build_mesh,&built)
+    testing.expect(t,remade && other==first && built.meshes==2 && host.assets_mesh(&assets,first).index_count>runs[0].mesh.index_count,"other inputs build again in place, with its id")
+    texture,_:=procedural_texture_cached(&p,&assets,"lut",7,4,2,build_texture,&built)
+    testing.expect(t,built.textures==1 && host.assets_texture(&assets,texture).width==4,"the pixels read back are not built")
+    _,refused:=procedural_mesh_cached(&p,&assets,"lut",7,build_mesh,&built)
+    testing.expect(t,!refused,"a name of another kind is refused")
+}
