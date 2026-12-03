@@ -449,6 +449,19 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
             testing.expectf(t,found && program.reads==c.reads && program.vertex.reads==c.vertex_reads,"%s reads %v and its vertex %v, not %v and %v",c.name,c.reads,c.vertex_reads,program.reads,program.vertex.reads)
         }
     }
+    // The arithmetic of the duals reaches the stages of a program (Dual uses
+    // it) and no stage of none, which Slang would check it in for nothing.
+    include:=path_join(f.output,"include",allocator=context.temp_allocator)
+    engine:=path_join(path_clean(ENGINE_ROOT,context.temp_allocator),"shaders/include",allocator=context.temp_allocator)
+    reaches :: proc(source:string,folders:[]string) -> bool {
+        for path in dependencies(source,folders,context.temp_allocator) {
+            if path_name(path)=="mirai_dual_ops.slang" {return true}
+        }
+        return false
+    }
+    testing.expect(t,!reaches(path_join(engine,"scene.slang",allocator=context.temp_allocator),{include,engine}),"a stage of no program does not include the arithmetic of the duals")
+    own_include:=path_join(include,SURFACE_FOLDER,"Dual",allocator=context.temp_allocator)
+    testing.expect(t,reaches(path_join(engine,"scene.slang",allocator=context.temp_allocator),{own_include,include,engine}),"a stage of a program includes the arithmetic of the duals")
 }
 
 @(test)
