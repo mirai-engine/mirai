@@ -515,6 +515,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
         }
         if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
+        for file in generation.result.bindings {fmt.printfln("%s written: the Odin bindings of the shaders.",file)}
     }
     if target==.Editor && rebuilt && !editor_methods_register(root,p.root,engine) {return 1,"",shaders_failed}
     return 0,output,shaders_failed

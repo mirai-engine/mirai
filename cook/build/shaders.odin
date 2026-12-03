@@ -45,6 +45,7 @@ Shaders_Result :: struct {
     refused:string,      // the programs left out of the generation and why, one a line
     diagnostics:[]shaders.Diagnostic, // Failed: what the compiler said of the stage that failed, by its sources
     features:abi.Render_Features, // what the assets of the project draw of the optional features of the renderer (program_uses)
+    bindings:[]string,   // the Odin bindings of its Slang sources written again (shaders.bindings_generate)
 }
 
 Shaders_Job :: struct {
@@ -52,6 +53,7 @@ Shaders_Job :: struct {
     allocator:runtime.Allocator,
     arena:virtual.Arena,
     options:shaders.Options,
+    bindings:[]shaders.Bindings_Target,
     worker:^thread.Thread,
     done:bool, // atomic
     tick:time.Tick,
@@ -124,6 +126,7 @@ shaders_start :: proc(
         root=strings.clone(p.engine_root,a),project=strings.clone(p.root,a),sources=sources,output=job.result.output,
         progress=&job.progress,uses=uses,
     }
+    job.bindings=shader_bindings(p,sources,a)
     if len(first)>0 {
         folder,error:=os.make_directory_temp("","mirai-shaders-first-*",a)
         if error!=nil {return finish(job,.Failed,"the folder of the first stages could not be made")}
@@ -189,11 +192,36 @@ shaders_work :: proc(job:^Shaders_Job) {
         r.status,r.message=.Cancelled,result.error
     } else if result.error!="" {
         r.status,r.message,r.diagnostics=.Failed,result.error,result.diagnostics
+    } else if written,problem:=shaders.bindings_generate(job.options,job.bindings,a);problem!="" {
+        r.status,r.message=.Failed,fmt.aprintf("the Odin bindings of the shaders: %s",problem,allocator=a)
     } else {
         r.status=result.changed?.Built:.Up_To_Date
         r.message=strings.trim_space(result.warnings)
         r.refused=result.refused
+        r.bindings=written
     }
+}
+
+// Where the Odin bindings of the Slang sources of a project go
+// (shaders.bindings_generate): those of the project into game/shaders, those
+// of each plugin of sources into the shaders/ of its runtime part, each a
+// package of its own that the code beside it imports as "shaders". An owner
+// without that Odin part has none.
+shader_bindings :: proc(p:^project.Project,sources:[]shaders.Source,allocator:=context.allocator) -> []shaders.Bindings_Target {
+    targets:=make([dynamic]shaders.Bindings_Target,allocator)
+    if game:=project.folder_path(p.root,.Game,context.temp_allocator);os.is_dir(game) {
+        append(&targets,shaders.Bindings_Target{folder=project.path(game,shaders.BINDINGS_FOLDER,allocator=allocator)})
+    }
+    parts:=project.PART_NAMES
+    for source in sources {
+        for index in p.active {
+            plugin:=&p.plugins[index]
+            if base.text_get(plugin.manifest.name[:])!=source.name {continue}
+            runtime_folder:=project.path(plugin.folder,parts[.Runtime],allocator=context.temp_allocator)
+            if os.is_dir(runtime_folder) {append(&targets,shaders.Bindings_Target{plugin=strings.clone(source.name,allocator),folder=project.path(runtime_folder,shaders.BINDINGS_FOLDER,allocator=allocator)})}
+        }
+    }
+    return targets[:]
 }
 
 // The folder of the generation of the first stages once they compiled, while

@@ -1,5 +1,7 @@
 package build
 
+import "core:fmt"
+import "core:log"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -9,6 +11,7 @@ import "mirai:project"
 import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/serial"
+import "mirai:std/subprocess"
 import "mirai:store"
 
 @(private="file")
@@ -176,4 +179,129 @@ a_game_carries_the_manifest_the_catalog_and_the_code_of_its_system_but_no_tools 
     editor_manifest,_:=os.read_entire_file(project.path(root,".mirai/shaders/manifest.json",allocator=context.temp_allocator),context.temp_allocator)
     testing.expect(t,strings.contains(string(editor_manifest),"translucent__Grass_Tall_cost.frag"))
     testing.expect(t,strings.contains(string(editor_manifest),"thumbnail_values.frag"))
+}
+
+// The Odin bindings of the shaders go into a package of their own beside
+// the Odin code of each owner: game/shaders for the project, runtime/shaders
+// for each plugin whose Slang sources the generation reads. An owner without
+// that Odin part has none.
+@(test)
+shader_bindings_go_beside_the_odin_code_of_each_owner :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"build-shaders")
+    if root=="" {return}
+    shaders_fixture(t,root,true)
+    shaders_write(t,root,"game","game.odin",text="package game\n")
+    glow:project.Plugin_Manifest
+    base.text_set(glow.name[:],"glow")
+    base.text_set(glow.version[:],"1.0.0")
+    glow.parts={.Shaders,.Runtime}
+    shaders_write(t,root,"plugins","glow",project.PLUGIN_FILE,text=project.plugin_text(&glow,context.temp_allocator))
+    shaders_write(t,root,"plugins","glow","runtime","glow.odin",text="package glow\n")
+    p,error:=project.open(root,"")
+    defer project.close(&p)
+    testing.expect_value(t,error.code,project.Error_Code.None)
+    sources,_:=shader_sources(&p,context.temp_allocator)
+    targets:=shader_bindings(&p,sources,context.temp_allocator)
+    if !testing.expect_value(t,len(targets),2) {return}
+    testing.expect_value(t,targets[0],shaders.Bindings_Target{folder=project.path(root,"game/shaders",allocator=context.temp_allocator)})
+    testing.expect_value(t,targets[1],shaders.Bindings_Target{plugin="glow",folder=project.path(root,"plugins/glow/runtime/shaders",allocator=context.temp_allocator)})
+    testing.expect_value(t,shaders.bindings_package("glow",context.temp_allocator),"glow_shaders")
+    testing.expect_value(t,shaders.bindings_package("",context.temp_allocator),"game_shaders")
+    os.remove_all(project.path(root,"plugins/glow/runtime",allocator=context.temp_allocator))
+    testing.expect_value(t,len(shader_bindings(&p,sources,context.temp_allocator)),1)
+}
+
+@(private="file")
+BINDINGS_STAGE :: `#include "native.slang"
+#include "common.slang"
+struct Pulse_Params { float3 center; float radius; uint count; };
+struct Pulse_Row { float3 position; float2 size; };
+[[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Pulse_Params> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
+[[vk::binding(SLOT_PASS2, 0)]] StructuredBuffer<Pulse_Row> rows : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
+[[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<float4> moved : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    if (id.x >= params.count) return;
+    moved[id.x] = float4(rows[id.x].position * params.radius + params.center, rows[id.x].size.x);
+}
+`
+
+@(private="file")
+BINDINGS_WIND :: "//! mirai frame Wind_Frame wind\nstruct Wind_Frame {float3 direction; float speed;};\n"
+
+@(private="file")
+BINDINGS_GLOW :: `//! mirai surface Glow
+//! parameter amount {"default":0.5,"min":0,"max":1}
+//! parameter tint {"default":[1,0.5,0.25],"min":0,"max":1,"color":true}
+namespace Glow {struct Parameters {float amount; float3 tint;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {Mirai_Surface s=mirai_surface_default(ctx);s.base_color=p.tint*p.amount;return s;}}
+`
+
+// The code of a game, built against the engine, uses what a build generated
+// from its Slang sources: typed values of a program on an entity, typed params
+// and rows of a pass and its frame constants.
+@(private="file")
+BINDINGS_GAME :: `package game
+
+import "shaders"
+import render "mirai:engine/render"
+
+#assert(shaders.SLOT_PULSE_ROWS==2 && shaders.SLOT_PULSE_MOVED==0)
+
+glow_entity :: proc(values:^render.Material_Values,live:^render.Material_Live) -> bool {
+    glow:=shaders.GLOW_DEFAULTS
+    glow.amount=0.8
+    return shaders.glow_set(values,glow) && shaders.glow_set_tint(values,{1,0,0},1) && shaders.glow_set_amount(live,0.2)
+}
+
+pulse :: proc(pass:^render.Pass,rows:[]shaders.Pulse_Row) -> bool {
+    return shaders.pulse_params(pass,{center={1,2,3},radius=4,count=u32(len(rows))}) && shaders.pulse_upload_rows(pass,rows) && shaders.frame_write_wind(pass,{direction={1,0,0},speed=2})
+}
+`
+
+// A parameter the program does not declare.
+@(private="file")
+BINDINGS_TYPO :: `package game
+
+import "shaders"
+import render "mirai:engine/render"
+
+typo :: proc(values:^render.Material_Values) -> bool {return shaders.glow_set_amout(values,1)}
+`
+
+@(test)
+a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
+    engine:=slashes(project.path_absolute(#directory+"../..",context.temp_allocator),context.temp_allocator)
+    if _,found:=shaders.tool_find(engine,.Slangc,context.temp_allocator);!found {log.warn("slangc is not installed: the bindings are not compiled");return}
+    compiler,found:=compiler_find(engine,context.temp_allocator)
+    if !testing.expect(t,found,"no Odin compiler") {return}
+    root:=base.test_folder(t,"build-bindings")
+    if root=="" {return}
+    m:=project.manifest_default("Bound Game")
+    shaders_write(t,root,project.PROJECT_FILE,text=project.manifest_text(&m,context.temp_allocator))
+    shaders_write(t,root,"shaders","pulse.comp.slang",text=BINDINGS_STAGE)
+    shaders_write(t,root,"shaders","wind.slang",text=BINDINGS_WIND)
+    shaders_write(t,root,"shaders","glow.slang",text=BINDINGS_GLOW)
+    shaders_write(t,root,"game","game.odin",text=BINDINGS_GAME)
+    p,error:=project.open(root,engine)
+    defer project.close(&p)
+    if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
+    job:=shaders_run(&p)
+    defer shaders_destroy(job)
+    if !testing.expectf(t,job.result.status==.Built,"%v: %s",job.result.status,job.result.message) {return}
+    file:=project.path(root,"game/shaders",shaders.BINDINGS_FILE,allocator=context.temp_allocator)
+    testing.expect(t,len(job.result.bindings)==1 && job.result.bindings[0]==file,"the build names the bindings it wrote")
+
+    check :: proc(compiler,engine,root:string) -> (ok:bool,said:string) {
+        command:=[]string{compiler,"check",project.path(root,"game",allocator=context.temp_allocator),fmt.tprintf("-collection:mirai=%s",engine),fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),"-no-entry-point"}
+        state,_,errors,run_error:=subprocess.exec({command=command,env=child_environment(engine,context.temp_allocator)},context.temp_allocator)
+        return run_error==nil && state.exit_code==0,string(errors)
+    }
+    compiled,said:=check(compiler,engine,root)
+    testing.expectf(t,compiled,"the game compiles against its bindings:\n%s",said)
+
+    // A typo is an error of the compiler, not a value that does nothing.
+    shaders_write(t,root,"game","typo.odin",text=BINDINGS_TYPO)
+    compiled,said=check(compiler,engine,root)
+    testing.expectf(t,!compiled && strings.contains(said,"glow_set_amout"),"a typo does not compile:\n%s",said)
 }
