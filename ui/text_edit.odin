@@ -53,6 +53,7 @@ Text_Edit :: struct {
     drag:Edit_Drag,
     caret_started:f64,
     font:u8,            // of the text: what the caret and the lines are measured with; the field sets it each frame
+    spacing:f32,        // its letter spacing in em, set with font
     steps:[TEXT_EDIT_STEPS]Edit_Step,
     history:[TEXT_EDIT_HISTORY]u8,
     done:int,           // steps undo can take back
@@ -139,7 +140,7 @@ Edit_Lines :: struct {
 @(private)
 text_edit_lines :: proc(ctx:^Context,e:^Text_Edit,size:f32) -> (it:Edit_Lines) {
     it.text=text_edit_value(e)
-    if !text_begin(ctx,{font=e.font,size=size,wrap=.Words if e.multiline && e.wrap>0 else .None},measure=true) {return}
+    if !text_begin(ctx,{font=e.font,size=size,letter_spacing=e.spacing,wrap=.Words if e.multiline && e.wrap>0 else .None},measure=true) {return}
     text_span(ctx,it.text)
     ctx.text_open.open=false
     t:=&ctx.layout
@@ -210,14 +211,14 @@ text_edit_line_at :: proc(ctx:^Context,e:^Text_Edit,size:f32,row:int) -> (start,
 text_edit_line_move :: proc(ctx:^Context,e:^Text_Edit,size:f32,step:int,extend:bool) {
     row,start,end,count:=text_edit_line_of(ctx,e,size,e.cursor)
     text:=text_edit_value(e)
-    if e.goal_x<0 {e.goal_x=text_width(&ctx.font,text[start:clamp(e.cursor,start,end)],size,int(e.font))}
+    if e.goal_x<0 {e.goal_x=text_width(&ctx.font,text[start:clamp(e.cursor,start,end)],size,int(e.font),e.spacing)}
     target:=row+step
     if target<0 || target>=count {
         text_edit_move(e,e.length if step>0 else 0,extend)
         return
     }
     line_start,line_end:=text_edit_line_at(ctx,e,size,target)
-    text_edit_move(e,line_start+text_index_at(&ctx.font,text[line_start:line_end],size,e.goal_x,f=int(e.font)),extend)
+    text_edit_move(e,line_start+text_index_at(&ctx.font,text[line_start:line_end],size,e.goal_x,f=int(e.font),spacing=e.spacing),extend)
 }
 
 // Puts text in the place of bytes lo..hi, the caret after it. text may be
@@ -410,9 +411,9 @@ text_edit_reveal :: proc(ctx:^Context,e:^Text_Edit,size,room,height:f32) {
         return
     }
     text:=text_edit_value(e)
-    caret:=text_width(&ctx.font,text[:e.cursor],size,int(e.font))
+    caret:=text_width(&ctx.font,text[:e.cursor],size,int(e.font),e.spacing)
     e.scroll=clamp(e.scroll,caret-room,caret)
-    e.scroll=clamp(e.scroll,0,max(text_width(&ctx.font,text,size,int(e.font))-room,0))
+    e.scroll=clamp(e.scroll,0,max(text_width(&ctx.font,text,size,int(e.font),e.spacing)-room,0))
 }
 
 // The caret index under a point of the text of the field, which is in a, by
@@ -420,10 +421,10 @@ text_edit_reveal :: proc(ctx:^Context,e:^Text_Edit,size,room,height:f32) {
 @(private)
 text_edit_index_at :: proc(ctx:^Context,e:^Text_Edit,size:f32,a:Rect,cell:bool=false) -> int {
     x:=ctx.pointer.x-a.x+e.scroll
-    if !e.multiline {return text_index_at(&ctx.font,text_edit_value(e),size,x,cell,int(e.font))}
+    if !e.multiline {return text_index_at(&ctx.font,text_edit_value(e),size,x,cell,int(e.font),e.spacing)}
     row:=max(int((ctx.pointer.y-a.y+e.scroll_y)/(size*TEXT_LINE)),0)
     start,end:=text_edit_line_at(ctx,e,size,row)
-    return start+text_index_at(&ctx.font,text_edit_value(e)[start:end],size,x,cell,int(e.font))
+    return start+text_index_at(&ctx.font,text_edit_value(e)[start:end],size,x,cell,int(e.font),e.spacing)
 }
 
 // A press on the field being edited: the first click places the caret (Shift
@@ -468,11 +469,11 @@ edit_request :: proc(ctx:^Context,id:Id) {ctx.edit_request=id;ctx.edit_request_f
 // One frame of the field being edited: the pointer on it, the keys and the
 // caret kept in sight. tab: 1 or -1 when Tab or Shift+Tab ended the edit.
 @(private)
-field_edit_update :: proc(ctx:^Context,id:Id,it:Interaction,size:f32,words:=true,font:u8=0) -> (event:Edit_Event,tab:int) {
+field_edit_update :: proc(ctx:^Context,id:Id,it:Interaction,size:f32,words:=true,font:u8=0,spacing:f32=0) -> (event:Edit_Event,tab:int) {
     e:=&ctx.edit
     cursor,anchor:=e.cursor,e.anchor
     e.frame=ctx.stats.frame
-    e.font=font
+    e.font,e.spacing=font,spacing
     area,_:=widget_rect(ctx,field_area(ctx,id))
     e.wrap=area.w
     in_:=&ctx.input
@@ -522,8 +523,8 @@ Field_Look :: struct {
 }
 // The look of a field of the theme.
 @(private)
-field_look :: proc(ctx:^Context,text:string,size:f32,font:u8,disabled:bool) -> Field_Look {
-    return {text=text,style={font=font,size=size,color=tone(ctx,"text_faint") if disabled else tone(ctx,"text")},faint=tone(ctx,"text_faint"),selection=tone(ctx,"text_select")}
+field_look :: proc(ctx:^Context,text:string,size:f32,font:u8,disabled:bool,spacing:f32=0) -> Field_Look {
+    return {text=text,style={font=font,size=size,letter_spacing=spacing,color=tone(ctx,"text_faint") if disabled else tone(ctx,"text")},faint=tone(ctx,"text_faint"),selection=tone(ctx,"text_select")}
 }
 // The room between the sides of a field and what it shows: that of the
 // editor when pad is 0; the unit keeps the right end.
@@ -617,9 +618,10 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
     if field.disabled && e.id==id && id!=0 {e^={};result.cancelled=true}
     size:=field.size if field.size>0 else metric(ctx,"font_small")
     font:=field.font
+    spacing:f32
     if look!=nil {
         if look.text.size>0 {size=look.text.size}
-        font=look.text.font
+        font,spacing=look.text.font,look.text.letter_spacing
     }
     capacity:=min(len(buffer),TEXT_EDIT_CAPACITY)
     if field.limit>0 {capacity=min(capacity,field.limit)}
@@ -627,7 +629,7 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
     if it.hot && !field.disabled {ctx.cursor=.Text}
     if e.id==id && id!=0 {
         e.newline=field.enter_inserts
-        event,tab:=field_edit_update(ctx,id,it,size,font=font)
+        event,tab:=field_edit_update(ctx,id,it,size,font=font,spacing=spacing)
         switch event {
         case .None:
         case .Changed:
@@ -647,7 +649,7 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
         }
     } else if !field.disabled && id!=0 && (it.pressed || ctx.activate==id || ctx.edit_request==id) {
         field_edit_begin(ctx,id,string(buffer[:length^]),field.filter,capacity,!field.keep_caret && look==nil,field.multiline)
-        e.font,e.read_only=font,field.read_only
+        e.font,e.spacing,e.read_only=font,spacing,field.read_only
         // The press that starts a field of a game places its caret.
         if look!=nil && it.pressed {
             if area,found:=widget_rect(ctx,field_area(ctx,id));found {text_edit_press(ctx,e,size,area)}
@@ -655,7 +657,7 @@ text_field :: proc(ctx:^Context,id:Id,buffer:[]u8,length:^int,field:Text_Field={
         result.began=true
     }
     result.editing=e.id==id && id!=0
-    f:=field_look(ctx,text_edit_value(e) if result.editing else string(buffer[:length^]),size,font,field.disabled)
+    f:=field_look(ctx,text_edit_value(e) if result.editing else string(buffer[:length^]),size,font,field.disabled,spacing)
     f.placeholder,f.label,f.icon,f.multiline=field.placeholder,field.label,field.icon,field.multiline
     if field.password {
         masked:=text_reserve(ctx,len(f.text))

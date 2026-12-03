@@ -28,6 +28,7 @@ Image :: struct {
     border:[4]f32,       // nine slice when any is set: left, top, right, bottom in layout units
     border_uv:[4]f32,    // the same borders as a fraction of the image
     fit:Image_Fit,       // how it takes its rectangle, keeping size
+    mode:Image_Mode,     // how it takes tint: Alpha and Luminance cut tint, or the gradient of look, to it
     size:[2]f32,         // of the part shown, in texels; zero: unknown, it stretches
     // Its shadow, corners and stroke, and the values of program, as a Box takes
     // them from its look; nil: none.
@@ -36,10 +37,11 @@ Image :: struct {
 }
 @(private)
 image_paint :: proc(i:Image) -> Paint {
-    p:=Paint{kind=.Image,quad=i.quad,fill=i.tint,fit=i.fit,image_size=i.size,program=i.program}
+    p:=Paint{kind=.Image,quad=i.quad,fill=i.tint,fit=i.fit,image_mode=i.mode,image_size=i.size,program=i.program}
     if i.border!={} {p.kind,p.border,p.border_uv=.Nine_Slice,i.border,i.border_uv}
     if l:=i.look;l!=nil {
         p.corners,p.stroke,p.stroke_width,p.program_values=l.radius,l.stroke,l.stroke_width,l.program_values
+        if i.mode!=.Color {p.fill2,p.gradient=l.fill2,style_gradient(l)}
         p.shadow,p.shadow_color,p.shadow_blur,p.shadow_offset=l.shadow,l.shadow_color,l.shadow_blur,l.shadow_offset
     }
     return p
@@ -211,7 +213,7 @@ control_step :: proc(ctx:^Context,focused:bool) -> (step:int) {
 }
 @(private)
 game_background :: proc(style:^Node_Style) -> Paint {
-    return {kind=.Rect,fill=style.fill,fill2=style.fill2,gradient=style.gradient,stroke=style.stroke,stroke_width=style.stroke_width,corners=style.radius,
+    return {kind=.Rect,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,stroke_width=style.stroke_width,corners=style.radius,
         shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset}
 }
 // An arrow of a control: as wide as the control is tall, it steps the control when clicked.

@@ -541,6 +541,80 @@ ui_12_upgrades_zero_fill_images_to_white :: proc(t:^testing.T) {
     }
 }
 
+@(private="file") UI_Gradient_13 :: enum u8 {Down,Right}
+@(private="file") UI_Style_13 :: struct {fill,fill2:[4]u8,gradient:UI_Gradient_13,stroke_width:f32}
+@(private="file") UI_Gradient_14 :: enum u8 {Linear,Radial}
+@(private="file") UI_Style_14 :: struct {fill,fill2:[4]u8,gradient:UI_Gradient_14,gradient_angle,stroke_width:f32}
+
+@(private="file")
+ui_13_doc_bytes :: proc(t:^testing.T,types:^asset.Types,styles:[]UI_Style_13) -> []u8 {
+    doc:asset.Document
+    asset.document_init(&doc,asset.KIND_UI,{0x01,13})
+    defer asset.document_destroy(&doc)
+    doc.kind_version=13
+    nodes:=[1]UI_Node_12{{.Box,-1,0,0}}
+    _,e1:=asset.document_put(&doc,types,asset.UI_TABLE_NODES,nodes[:])
+    testing.expect_value(t,e1,asset.Error.None)
+    if len(styles)>0 {_,e2:=asset.document_put(&doc,types,asset.UI_TABLE_STYLES,styles);testing.expect_value(t,e2,asset.Error.None)}
+    raw,err:=asset.document_bytes(&doc)
+    testing.expect_value(t,err,asset.Error.None)
+    return raw
+}
+
+// A .ui of version 13 goes by an angle: a style that went Down is Linear at 0,
+// one that went Right Linear at a quarter turn, and the rest of each style
+// stays; a second pass does nothing, and hostile files never get through
+// broken.
+@(test)
+ui_13_gradients_go_by_an_angle :: proc(t:^testing.T) {
+    RED,BLUE :: [4]u8{255,0,0,255},[4]u8{0,0,255,255}
+    QUARTER :: f32(1.5707964)
+    cases:=[]struct{name:string,styles:[]UI_Style_13,want:[]UI_Style_14}{
+        {"down stays at angle 0",{{RED,BLUE,.Down,2}},{{RED,BLUE,.Linear,0,2}}},
+        {"right is a quarter turn",{{RED,BLUE,.Right,1}},{{RED,BLUE,.Linear,QUARTER,1}}},
+        {"each style keeps its own",{{},{RED,BLUE,.Right,0},{RED,{},.Down,3}},{{},{RED,BLUE,.Linear,QUARTER,0},{RED,{},.Linear,0,3}}},
+        {"no styles",{},{}},
+    }
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    c:=Context{types=&types};defer delete(c.slots)
+    for tc in cases {
+        old:=ui_13_doc_bytes(t,&types,tc.styles);defer delete(old)
+        out,changed,err:=bytes(old,&c,steps());defer delete(out)
+        if !testing.expectf(t,err==.None && changed,"%s: err=%v changed=%v",tc.name,err,changed) {continue}
+        again,changed2,err2:=bytes(out,&c,steps());defer delete(again)
+        testing.expectf(t,err2==.None && !changed2,"%s: second pass err=%v changed=%v",tc.name,err2,changed2)
+        a:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&a,out,context.temp_allocator),asset.Error.None) {continue}
+        testing.expect_value(t,a.blob.header.kind_version,asset.UI_VERSION)
+        if len(tc.want)==0 {continue}
+        styles,se:=asset.asset_rows(&a,&types,asset.UI_TABLE_STYLES,"",UI_Style_14)
+        if !testing.expectf(t,se==.None && len(styles)==len(tc.want),"%s: %v, %d styles",tc.name,se,len(styles)) {continue}
+        for want,i in tc.want {testing.expectf(t,styles[i]==want,"%s: style %d is %v, not %v",tc.name,i,styles[i],want)}
+    }
+    sample:=ui_13_doc_bytes(t,&types,{{},{RED,BLUE,.Right,1}})
+    defer delete(sample)
+    check :: proc(t:^testing.T,c:^Context,data:[]u8,what:string,at:int) {
+        out,changed,error:=bytes(data,c,steps());defer delete(out)
+        if error!=.None || !changed {return}
+        a:asset.Asset
+        opened:=asset.asset_open(&a,out,context.temp_allocator)
+        testing.expectf(t,opened==.None && asset.blob_verify_hash(&a.blob) && a.blob.header.kind_version==asset.UI_VERSION,"%s at %d: invalid output",what,at)
+    }
+    for length in 0..<len(sample) {check(t,&c,sample[:length],"truncated",length)}
+    hostile:=make([]u8,len(sample));defer delete(hostile)
+    for round in 0..<1000 {
+        copy(hostile,sample)
+        for _ in 0..<1+round%4 {hostile[rand.int_max(len(hostile))]=u8(rand.uint32())}
+        if round%2==0 {
+            if header,read:=asset.header_read(hostile);read==.None {
+                header.content_hash=asset.blob_hash(hostile)
+                mem.copy(raw_data(hostile),&header,size_of(header))
+            }
+        }
+        check(t,&c,hostile,"mutated",round)
+    }
+}
+
 // A .pcg of version 2 moves authored points off Scatter layers onto first-class
 // Authored layers: density-0 Scatter converts in place, density>0 splits to a
 // new Authored layer, and a second pass does nothing. A point of a layer the

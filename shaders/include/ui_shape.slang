@@ -1,14 +1,52 @@
 #ifndef MIRAI_UI_SHAPE_SLANG
 #define MIRAI_UI_SHAPE_SLANG
 
+// ui.Shape. kind (params.y): 0 a rounded rectangle, 1 an ellipse, 2 a shadow,
+// 3 an image mask (ui.frag). gradient (params.w): 0 none, 1 fill to fill2
+// along a line, 2 the stops along a line, 3 the stops from the middle out; a
+// line turns params.z radians from down toward right. The stops keep their
+// places in fill and their colors in the bits of fill2.
 struct Ui_Shape {
     float4 bounds;
     float4 radii;  // of the corners; of an ellipse: the turn its arc starts at and whether its ends are round
     float4 fill;
     float4 fill2;
-    float4 stroke;
-    float4 params; // stroke width, kind, shadow sigma or the part of the turn an arc covers, gradient direction
+    float4 stroke; // of a mask: the part of its image
+    float4 params; // stroke width or the texture of a mask, kind, shadow sigma or the part of the turn an arc covers or the angle of a gradient or the blur of a mask, gradient
 };
+
+// Four bytes of display color in the bits of a float, red in the lowest.
+float4 ui_unpack_color(float bits) {
+    uint v = asuint(bits);
+    return float4(uint4(v, v >> 8, v >> 16, v >> 24) & 0xffu) / 255.0;
+}
+float4 ui_premultiply(float4 c) { return float4(c.rgb * c.a, c.a); }
+
+// Where p is along the gradient of a shape, 0 at its first stop and 1 at its
+// last: along a line as long as the box is across it, so the corners take the
+// ends (CSS), or out of the middle to an ellipse through the corners.
+float ui_gradient_place(float2 p, Ui_Shape shape, bool radial) {
+    float2 half_size = max(shape.bounds.zw * 0.5, float2(1e-4));
+    float2 d = p - shape.bounds.xy - half_size;
+    if (radial) return length(d / half_size) * 0.70710678;
+    float2 direction = float2(sin(shape.params.z), cos(shape.params.z));
+    float span = abs(shape.bounds.z * direction.x) + abs(shape.bounds.w * direction.y);
+    return dot(d, direction) / max(span, 1e-4) + 0.5;
+}
+
+// The fill of a shape at p, premultiplied: its colors mix premultiplied, so a
+// transparent stop only fades the others (ui.gradient_color).
+float4 ui_fill_color(float2 p, Ui_Shape shape) {
+    if (shape.params.w < 0.5) return ui_premultiply(shape.fill);
+    if (shape.params.w < 1.5) return lerp(ui_premultiply(shape.fill), ui_premultiply(shape.fill2), saturate(ui_gradient_place(p, shape, false)));
+    float t = ui_gradient_place(p, shape, shape.params.w > 2.5);
+    float4 c = ui_premultiply(ui_unpack_color(shape.fill2.x));
+    [unroll] for (int i = 1; i < 4; ++i) {
+        float k = saturate((t - shape.fill[i - 1]) / max(shape.fill[i] - shape.fill[i - 1], 1e-5));
+        c = lerp(c, ui_premultiply(ui_unpack_color(shape.fill2[i])), k);
+    }
+    return c;
+}
 
 float ui_rounded_distance(float2 p, float4 bounds, float4 radii) {
     float2 half_size = max(bounds.zw * 0.5, float2(1e-4));
@@ -100,13 +138,12 @@ float4 ui_shape_color(float2 p, Ui_Shape shape) {
     float distance = shape.params.y > 0.5 ? ui_ellipse_distance(p, shape.bounds) : ui_rounded_distance(p, shape.bounds, shape.radii);
     float aa = max(fwidth(distance), 1e-4);
     float outer = saturate(0.5 - distance / aa);
-    float amount = shape.params.w < 0.5 ? 0.0 : saturate(shape.params.w < 1.5 ? (p.y - shape.bounds.y) / max(shape.bounds.w, 1e-4) : (p.x - shape.bounds.x) / max(shape.bounds.z, 1e-4));
-    float4 fill = lerp(shape.fill, shape.fill2, amount);
+    float4 fill = ui_fill_color(p, shape);
     float inner = saturate(0.5 - (distance + max(shape.params.x, 0.0)) / aa);
     float border = saturate((outer - inner) / max(outer, 1e-6)) * shape.stroke.a;
-    float arc = ui_arc_coverage(p, shape, aa);
+    float arc = shape.params.y > 0.5 ? ui_arc_coverage(p, shape, aa) : 1.0;
     float alpha = (border + fill.a * (1.0 - border)) * outer * arc;
-    float3 premultiplied = (shape.stroke.rgb * border + fill.rgb * fill.a * (1.0 - border)) * outer * arc;
+    float3 premultiplied = (shape.stroke.rgb * border + fill.rgb * (1.0 - border)) * outer * arc;
     return float4(alpha > 1e-6 ? premultiplied / alpha : float3(0.0), alpha);
 }
 #endif

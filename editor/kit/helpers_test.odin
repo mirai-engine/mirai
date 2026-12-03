@@ -122,7 +122,7 @@ atlas_sample :: proc(font:^ui.Font,uv:[2]f32) -> f32 {
 raster_distance :: proc(p:[2]f32,shape:ui.Shape) -> f32 {
     half:=[2]f32{max(shape.bounds.z*0.5,1e-4),max(shape.bounds.w*0.5,1e-4)}
     q:=p-shape.bounds.xy-half
-    if shape.params.y>0.5 {
+    if shape.params.y>0.5 && shape.params.y<1.5 {
         q/=half
         length:=math.sqrt(q.x*q.x+q.y*q.y)
         d:=q/half
@@ -205,22 +205,18 @@ raster_shape :: proc(p,neighbor_x,neighbor_y:[2]f32,shape:ui.Shape) -> [4]f32 {
     distance:=raster_distance(p,shape)
     aa:=max(abs(raster_distance(neighbor_x,shape)-distance)+abs(raster_distance(neighbor_y,shape)-distance),1e-4)
     outer:=clamp(0.5-distance/aa,0,1)
-    amount:f32
-    if shape.params.w>=0.5 {
-        amount=clamp(shape.params.w<1.5 ? (p.y-shape.bounds.y)/max(shape.bounds.w,1e-4) : (p.x-shape.bounds.x)/max(shape.bounds.z,1e-4),0,1)
-    }
-    fill:=shape.fill*(1-amount)+shape.fill2*amount
+    fill:=ui.shape_fill_at(shape,p)
     inner:=clamp(0.5-(distance+max(shape.params.x,0))/aa,0,1)
     border:=clamp((outer-inner)/max(outer,1e-6),0,1)*shape.stroke.a
     // As ui_arc_coverage: the sector an arc keeps.
     arc:f32=1
-    if sweep:=abs(shape.params.z);sweep>0 && sweep<1 {
+    if sweep:=abs(shape.params.z);shape.params.y>0.5 && sweep>0 && sweep<1 {
         d:=p-(shape.bounds.xy+shape.bounds.zw*0.5)
         place:=raster_arc_place(p,shape)
         arc=clamp(0.5+(place.y-abs(place.x))*math.TAU*math.sqrt(d.x*d.x+d.y*d.y)/aa,0,1)
     }
     alpha:=(border+fill.a*(1-border))*outer*arc
-    rgb:=(shape.stroke.rgb*border+fill.rgb*fill.a*(1-border))*outer*arc
+    rgb:=(shape.stroke.rgb*border+fill.rgb*(1-border))*outer*arc
     return alpha>1e-6 ? [4]f32{rgb.r/alpha,rgb.g/alpha,rgb.b/alpha,alpha} : [4]f32{}
 }
 

@@ -65,7 +65,7 @@ tree_build_leaf :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,slot:in
     case .Text:
         tree_build_text(ctx,node,style,node_id,content,reveal)
     case .Image:
-        image(ctx,{id=node_id,quad=image_ref.quad,tint=style.fill,width=node.layout.width,height=node.layout.height,border=image_ref.border,border_uv=image_ref.border_uv,fit=image_ref.fit,size=image_ref.size,
+        image(ctx,{id=node_id,quad=image_ref.quad,tint=style.fill,width=node.layout.width,height=node.layout.height,border=image_ref.border,border_uv=image_ref.border_uv,fit=image_ref.fit,mode=image_ref.mode,size=image_ref.size,
             look=style,program=tree_program(tree,node.style)})
     case .Progress:
         // The bar redraws when its fill moves a pixel.

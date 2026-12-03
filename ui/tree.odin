@@ -34,8 +34,6 @@ Node_Flags :: bit_set[Node_Flag;u16]
 
 // How a Progress fills: Right grows from the left edge toward the right.
 Progress_Fill :: enum u8 {Right,Left,Down,Up,Center,Radial}
-// The way a fill goes to its fill2: down from the top edge, or right from the left one.
-Fill_Gradient :: enum u8 {Down,Right}
 
 // When a node plays the sounds of its style.
 Sound_Cue :: enum u8 {
@@ -56,7 +54,10 @@ Node_Style :: struct {
     mark:Color,        // the thumb of the bar of a Scroll under the pointer, the filled part of a Slider, the dot of a Radio, the tick of a Checkbox, the arrows of a Selector and a Number, the accent of a Dropdown, the bar of a held Button
     radius:[4]f32,     // of the corners: top left, top right, bottom right, bottom left
     fill2:Color,
-    gradient:Fill_Gradient, // the way fill goes to fill2
+    gradient:Fill_Gradient, // the way fill goes to fill2, and on through fill3 and fill4
+    gradient_angle:f32,     // of a Linear gradient: radians from down toward right (pi/2: right)
+    fill3,fill4:Color,      // the third and the fourth color of a gradient, when their stops are above 0
+    stops:[GRADIENT_STOPS]f32, // where fill, fill2, fill3 and fill4 are along the gradient, 0 to 1; all 0: fill at 0 and fill2 at 1
     stroke_width:f32,
     shadow:bool,
     shadow_color:Color,
@@ -87,6 +88,7 @@ Node_Image :: struct {
     quad:Quad,
     border,border_uv:[4]f32,
     fit:Image_Fit,
+    mode:Image_Mode,
     frames:[2]u16, // columns and rows of a sheet of sprites; 0: one
     size:[2]f32,   // of the part shown, in texels: what Contain, Cover and Center keep
 }
@@ -642,9 +644,13 @@ tree_name_id :: proc(ctx:^Context,name:u64) -> Id {
     value:=hash.fnv32a(mem.ptr_to_bytes(&name),seed)
     return Id(value) if value!=0 else Id(1)
 }
+// The gradient of a style, as a box and a paint take it.
+style_gradient :: proc "contextless" (s:^Node_Style) -> Gradient {
+    return {kind=s.gradient,angle=s.gradient_angle,fill3=s.fill3,fill4=s.fill4,stops=s.stops}
+}
 @(private)
 tree_box :: proc(node:^Node,style:^Node_Style,id:Id) -> Box {
-    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style.gradient,stroke=style.stroke,corners=style.radius,stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,layer=node.layer,block=node.block}
+    return {id=id,layout=node.layout,float=node.float,clip_x=node.clip,clip_y=node.clip,fill=style.fill,fill2=style.fill2,gradient=style_gradient(style),stroke=style.stroke,corners=style.radius,stroke_width=style.stroke_width if style.stroke_width>0 || style.stroke[3]==0 else 1,shadow=style.shadow,shadow_color=style.shadow_color,shadow_blur=style.shadow_blur,shadow_offset=style.shadow_offset,layer=node.layer,block=node.block}
 }
 
 @(private)
@@ -957,7 +963,7 @@ tree_build_container :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index,next,sl
     tree:=b.tree
     box:=tree_box(node,style,node_id)
     box.float.layer=i16(clamp(b.floor+int(node.float.layer),int(min(i16)),int(max(i16))))
-    box.image,box.image_border,box.image_border_uv,box.image_fit,box.image_size=image_ref.quad,image_ref.border,image_ref.border_uv,image_ref.fit,image_ref.size
+    box.image,box.image_border,box.image_border_uv,box.image_fit,box.image_mode,box.image_size=image_ref.quad,image_ref.border,image_ref.border_uv,image_ref.fit,image_ref.mode,image_ref.size
     box.program,box.program_values=tree_program(tree,node.style),style.program_values
     // The rows of the grid tracks of the tree follow those the frame had when it began to build it.
     if box.tracks!=0 {box.tracks=u16(b.tracks+int(box.tracks)) if b.tracks+int(box.tracks)<=b.tracks_end else 0}

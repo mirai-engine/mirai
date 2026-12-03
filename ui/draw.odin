@@ -297,20 +297,121 @@ draw_rect_lines :: proc(ctx:^Context,r:Rect,thickness:f32,color:Color) {
 
 // One quad per shape: the radius and the border do not add geometry.
 draw_shape :: proc(ctx:^Context,r:Rect,style:Shape_Style) {
-    if r.w<=0 || r.h<=0 || style.fill[3]==0 && style.fill2[3]==0 && style.stroke[3]==0 {return}
+    if r.w<=0 || r.h<=0 || !gradient_visible(style.fill,style.fill2,style.gradient) && style.stroke[3]==0 {return}
     radius:=style.radii
     for &v in radius {v=clamp(v,0,min(r.w,r.h)*0.5)}
     // A border is whole device pixels wide, as the edges of the boxes are.
     stroke:=style.stroke_width
     if stroke>0 {stroke=max(math.round(stroke*ctx.draw.ppu),1)*ctx.draw.pixel}
-    shape:=Shape{
-        bounds={r.x,r.y,r.w,r.h},radii=radius,
-        fill=[4]f32{f32(style.fill[0]),f32(style.fill[1]),f32(style.fill[2]),f32(style.fill[3])}/255,
-        fill2=[4]f32{f32(style.fill2[0]),f32(style.fill2[1]),f32(style.fill2[2]),f32(style.fill2[3])}/255,
-        stroke=[4]f32{f32(style.stroke[0]),f32(style.stroke[1]),f32(style.stroke[2]),f32(style.stroke[3])}/255,
-        params={clamp(stroke,0,min(r.w,r.h)*0.5),0,0,f32(style.gradient)},
-    }
+    shape:=Shape{bounds={r.x,r.y,r.w,r.h},radii=radius,stroke=shape_color(style.stroke)}
+    shape_fill(&shape,style.fill,style.fill2,style.gradient)
+    shape.params.x=clamp(stroke,0,min(r.w,r.h)*0.5)
     shape_emit(ctx,shape,ctx.draw.pixel)
+}
+
+@(private)
+shape_color :: #force_inline proc "contextless" (c:Color) -> [4]f32 {
+    return [4]f32{f32(c[0]),f32(c[1]),f32(c[2]),f32(c[3])}/255
+}
+// A color in the bits of a float, as the shader unpacks it: red in the lowest byte.
+shape_pack_color :: #force_inline proc "contextless" (c:Color) -> f32 {
+    return transmute(f32)(u32(c[0])|u32(c[1])<<8|u32(c[2])<<16|u32(c[3])<<24)
+}
+
+// Whether a gradient is on: fill2 is set, or it has stops.
+gradient_on :: #force_inline proc "contextless" (fill2:Color,g:Gradient) -> bool {
+    return fill2[3]>0 || g.stops!={}
+}
+// Whether a fill shows anything at all.
+@(private)
+gradient_visible :: proc "contextless" (fill,fill2:Color,g:Gradient) -> bool {
+    if !gradient_on(fill2,g) {return fill[3]>0}
+    colors,_,count:=gradient_stops(fill,fill2,g)
+    for c in colors[:count] {if c[3]>0 {return true}}
+    return false
+}
+
+// The colors of a fill and where each is along it, as the shader goes through
+// them: fill and fill2, then fill3 and fill4 while their stops are above 0.
+// Without stops fill is at 0 and fill2 at 1; a stop is never before the one
+// before it. The stops after count repeat the last.
+gradient_stops :: proc "contextless" (fill,fill2:Color,g:Gradient) -> (colors:[GRADIENT_STOPS]Color,places:[GRADIENT_STOPS]f32,count:int) {
+    colors={fill,fill2,g.fill3,g.fill4}
+    if !gradient_on(fill2,g) {return {fill,fill,fill,fill},{},1}
+    if g.stops=={} {return {fill,fill2,fill2,fill2},{0,1,1,1},2}
+    count=2
+    if g.stops[2]>0 {count=3;if g.stops[3]>0 {count=4}}
+    for i in 0..<GRADIENT_STOPS {
+        if i>=count {colors[i],places[i]=colors[count-1],places[count-1];continue}
+        place:=g.stops[i] if tree_finite(g.stops[i]) else 0
+        places[i]=clamp(place,places[i-1] if i>0 else 0,1)
+    }
+    return
+}
+
+// The fill of a shape at p, premultiplied, as ui_fill_color of the shader
+// gives it from the same data: colors mix premultiplied, so a transparent stop
+// only fades the others. A line goes as long as the box is across it, so its
+// corners take the ends; a radial one reaches its last stop at the corners.
+shape_fill_at :: proc "contextless" (shape:Shape,p:[2]f32) -> [4]f32 {
+    premultiply :: proc "contextless" (c:[4]f32) -> [4]f32 {return {c.r*c.a,c.g*c.a,c.b*c.a,c.a}}
+    unpack :: proc "contextless" (bits:f32) -> [4]f32 {
+        v:=transmute(u32)bits
+        return [4]f32{f32(v&0xff),f32(v>>8&0xff),f32(v>>16&0xff),f32(v>>24)}/255
+    }
+    place :: proc "contextless" (shape:Shape,p:[2]f32,radial:bool) -> f32 {
+        half:=[2]f32{max(shape.bounds.z*0.5,1e-4),max(shape.bounds.w*0.5,1e-4)}
+        d:=p-shape.bounds.xy-half
+        if radial {
+            q:=d/half
+            return math.sqrt(q.x*q.x+q.y*q.y)*0.70710678
+        }
+        direction:=[2]f32{math.sin(shape.params.z),math.cos(shape.params.z)}
+        span:=abs(shape.bounds.z*direction.x)+abs(shape.bounds.w*direction.y)
+        return (d.x*direction.x+d.y*direction.y)/max(span,1e-4)+0.5
+    }
+    switch {
+    case shape.params.w<0.5: return premultiply(shape.fill)
+    case shape.params.w<1.5:
+        k:=clamp(place(shape,p,false),0,1)
+        return premultiply(shape.fill)*(1-k)+premultiply(shape.fill2)*k
+    }
+    t:=place(shape,p,shape.params.w>2.5)
+    c:=premultiply(unpack(shape.fill2[0]))
+    for i in 1..<GRADIENT_STOPS {
+        k:=clamp((t-shape.fill[i-1])/max(shape.fill[i]-shape.fill[i-1],1e-5),0,1)
+        c+=(premultiply(unpack(shape.fill2[i]))-c)*k
+    }
+    return c
+}
+
+// The straight color of a fill over r at p, as the shader draws it.
+gradient_color :: proc "contextless" (r:Rect,fill,fill2:Color,g:Gradient,p:[2]f32) -> [4]f32 {
+    shape:=Shape{bounds={r.x,r.y,r.w,r.h}}
+    shape_fill(&shape,fill,fill2,g)
+    c:=shape_fill_at(shape,p)
+    return c.a>1e-6 ? [4]f32{c.r/c.a,c.g/c.a,c.b/c.a,c.a} : {}
+}
+
+// Puts the fill of a shape: one color, two along a line, or the stops of a
+// gradient (Shape).
+@(private)
+shape_fill :: proc "contextless" (shape:^Shape,fill,fill2:Color,g:Gradient) {
+    colors,places,count:=gradient_stops(fill,fill2,g)
+    angle:=g.angle if tree_finite(g.angle) else 0
+    switch {
+    case count==1:
+        shape.fill=shape_color(fill)
+        shape.params.w=SHAPE_GRADIENT_NONE
+    case count==2 && g.kind==.Linear && g.stops=={}:
+        shape.fill,shape.fill2=shape_color(fill),shape_color(fill2)
+        shape.params.z,shape.params.w=angle,SHAPE_GRADIENT_TWO
+    case:
+        shape.fill=places
+        for c,i in colors {shape.fill2[i]=shape_pack_color(c)}
+        shape.params.z=angle
+        shape.params.w=SHAPE_GRADIENT_RADIAL if g.kind==.Radial else SHAPE_GRADIENT_LINEAR
+    }
 }
 
 // A rounded rectangle colored by a ui program of the renderer (its id): it
@@ -334,6 +435,22 @@ draw_program :: proc(ctx:^Context,r:Rect,program:u32,values:[4]f32,color:Color,r
     shape_emit(ctx,shape,ctx.draw.pixel,.Program)
 }
 
+// An image of the texture table whose alpha, or luminance times alpha (mode),
+// cuts a fill to its shape: one color, or a gradient over r, with the corners
+// of radii. blur, of a fill of one color: how far the image spreads in layout
+// units, as the shadow of its shape (a coarser level of its texture).
+draw_image_mask :: proc(ctx:^Context,r:Rect,image:Quad,mode:Image_Mode,fill:Color,fill2:Color={},gradient:Gradient={},radii:[4]f32={},blur:f32=0) {
+    if r.w<=0 || r.h<=0 || image.kind!=.Image || mode==.Color || !gradient_visible(fill,fill2,gradient) {return}
+    radius:=radii
+    for &v in radius {v=clamp(v,0,min(r.w,r.h)*0.5)}
+    shape:=Shape{bounds={r.x,r.y,r.w,r.h},radii=radius,stroke={image.uv.x,image.uv.y,image.uv.w,image.uv.h}}
+    shape_fill(&shape,fill,fill2,gradient)
+    shape.params.x=transmute(f32)(image.data|(SHAPE_MASK_LUMINANCE if mode==.Luminance else 0))
+    shape.params.y=SHAPE_MASK
+    if shape.params.w==SHAPE_GRADIENT_NONE && blur>0 && tree_finite(blur) {shape.params.z=blur}
+    shape_emit(ctx,shape,ctx.draw.pixel)
+}
+
 @(private)
 shape_emit :: proc(ctx:^Context,shape:Shape,padding:f32,kind:=Quad_Kind.Shape) {
     d:=&ctx.draw
@@ -354,7 +471,7 @@ draw_rounded_corners :: proc(ctx:^Context,r:Rect,radii:[4]f32,color:Color) {
 draw_rounded :: proc(ctx:^Context,r:Rect,radius:f32,color:Color) {
     draw_rounded_corners(ctx,r,{radius,radius,radius,radius},color)
 }
-draw_rounded_gradient :: proc(ctx:^Context,r:Rect,radius:f32,first,last:Color,gradient:Gradient=.Vertical) {
+draw_rounded_gradient :: proc(ctx:^Context,r:Rect,radius:f32,first,last:Color,gradient:Gradient={}) {
     draw_shape(ctx,r,{fill=first,fill2=last,radii={radius,radius,radius,radius},gradient=gradient})
 }
 draw_rounded_stroke :: proc(ctx:^Context,r:Rect,radius,thickness:f32,color:Color) {
@@ -533,13 +650,14 @@ draw_nine_slice :: proc(ctx:^Context,rect:Rect,image:Quad,border,border_uv:[4]f3
 }
 
 // Draws one run of text with its top-left corner at (x, y); a newline starts
-// the next line TEXT_LINE sizes below. The pen advances in layout units with
+// the next line TEXT_LINE sizes below. spacing: em after each character
+// (Text_Style.letter_spacing). The pen advances in layout units with
 // the kerning of the font; the baseline snaps to device pixels and each glyph
 // to the nearest phase its face keeps. A glyph f lacks is drawn from the face
 // of the font that has it, at the same size. A glyph the atlas does not have yet is
 // asked for: the owner of the font rasterizes it then (Context_Desc.font_ask)
 // or before the next frame, and until then it is left out.
-draw_text :: proc(ctx:^Context,text:string,x,y,size:f32,color:Color,f:int=0) {
+draw_text :: proc(ctx:^Context,text:string,x,y,size:f32,color:Color,f:int=0,spacing:f32=0) {
     font:=&ctx.font
     if !font.ready || size<=0 || f<0 || f>=font.font_count || color[3]==0 {return}
     d:=&ctx.draw
@@ -554,7 +672,7 @@ draw_text :: proc(ctx:^Context,text:string,x,y,size:f32,color:Color,f:int=0) {
     scale:f32
     exact:bool
     metrics:=&font.metrics[f]
-    pen:=text_pen(font,size,f)
+    pen:=text_pen(font,size,f,spacing)
     at:=x
     baseline:=math.round(y*ppu+math.round(metrics.ascent*size*ppu))
     d.shear_base=baseline/ppu

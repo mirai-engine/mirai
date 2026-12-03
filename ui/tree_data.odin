@@ -141,6 +141,7 @@ Tree_Image :: struct {
     uv:Rect, // the part of the texture shown; all zero: the whole
     border,border_uv:[4]f32,
     fit:Image_Fit,
+    mode:Image_Mode, // how it takes the fill of its node
     frames:[2]u16, // columns and rows of a sheet of sprites; 0: one
 }
 Tree_Track :: struct {
@@ -412,7 +413,7 @@ tree_fill :: proc(tree:^Widget_Tree,data:Tree_Data,resources:Tree_Resources) -> 
         if !tree_finite(image.uv.x,image.uv.y,image.uv.w,image.uv.h) || len(serial.text_field(image.name[:]))>=len(image.name) {return false}
         for side in 0..<4 {if !tree_finite(image.border[side],image.border_uv[side]) {return false}}
         named:=serial.text_field(image.name[:])
-        stored:=Node_Image{name=base.name_hash(named) if named!="" else 0,border=image.border,border_uv=image.border_uv,fit=image.fit,frames=image.frames}
+        stored:=Node_Image{name=base.name_hash(named) if named!="" else 0,border=image.border,border_uv=image.border_uv,fit=image.fit,mode=image.mode,frames=image.frames}
         if i<len(resources.sizes) {
             uv:=image.uv if image.uv!={} else Rect{0,0,1,1}
             stored.size=resources.sizes[i]*{uv.w,uv.h}

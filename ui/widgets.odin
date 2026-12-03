@@ -118,9 +118,9 @@ button_begin :: proc(ctx:^Context,id:Id,b:Button) -> Interaction {
     if !b.block {style.wrap=.None}
     fill:=look.fill
     if b.image.quad.kind!=.Solid && fill=={} {fill={255,255,255,255}}
-    paint:=paint_add(ctx,{kind=.Box,fill=fill,fill2=look.fill2,gradient=look.gradient,stroke=look.stroke,corners=look.radius,stroke_width=look.stroke_width,
+    paint:=paint_add(ctx,{kind=.Box,fill=fill,fill2=look.fill2,gradient=style_gradient(look),stroke=look.stroke,corners=look.radius,stroke_width=look.stroke_width,
         shadow=look.shadow,shadow_color=look.shadow_color,shadow_blur=look.shadow_blur,shadow_offset=look.shadow_offset,
-        program=b.program,program_values=look.program_values,quad2=b.image.quad,border=b.image.border,border_uv=b.image.border_uv})
+        program=b.program,program_values=look.program_values,quad2=b.image.quad,border=b.image.border,border_uv=b.image.border_uv,image_mode=b.image.mode})
     layout:=Layout{width=width,height=height,padding=padding,gap=box_gap(b.label,b.detail),align_y=.Center}
     if b.holds && b.layout!=nil {
         layout=b.layout^
@@ -206,7 +206,7 @@ checkbox :: proc(ctx:^Context,id:Id,value:^bool,disabled:bool=false,look:^Node_S
     w:=width if width!={} else fixed(line)
     h:=height if height!={} else fixed(line)
     side:=line if h==fixed(line) else control_height(ctx,id,h,line)
-    paint:=paint_add(ctx,{kind=.Box,fill=look.fill,fill2=look.fill2,gradient=look.gradient,stroke=look.stroke,stroke_width=look.stroke_width,corners=look.radius,
+    paint:=paint_add(ctx,{kind=.Box,fill=look.fill,fill2=look.fill2,gradient=style_gradient(look),stroke=look.stroke,stroke_width=look.stroke_width,corners=look.radius,
         shadow=look.shadow,shadow_color=look.shadow_color,shadow_blur=look.shadow_blur,shadow_offset=look.shadow_offset})
     if element_open(ctx,{id=id,layout={width=w,height=h,align_x=.Center,align_y=.Center},custom=paint}) && on {icon(ctx,.Check,look.mark,side*0.75)}
     element_close(ctx)
