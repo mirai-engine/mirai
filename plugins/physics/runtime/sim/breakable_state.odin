@@ -20,20 +20,9 @@ Breakable_Pose :: struct {
 }
 
 @(private) Break_State_Header :: struct {pieces,connections,original,revision:u32}
-@(private) Break_State_Piece :: struct {remaining:u64,parent:i32,group:u32,flags:Piece_Flags,front:u32,normal:Vec3,offset:f32,cluster:i32,_:u32}
-@(private) Break_State_Bond :: struct {a,b:i32,flags:Bond_Flags,area,strain:f32,center:Vec3,strength:f32,cluster:i32}
-#assert(size_of(Break_State_Header)==16 && size_of(Break_State_Piece)==48 && size_of(Break_State_Bond)==40)
-
-@(private)
-cluster_ordinal :: proc(w:^World,d:^Breakable,slot:i32) -> i32 {
-    ordinal:i32
-    for at:=d.bond_list;at>=0;at=w.bonds[at].next {
-        if .Cluster not_in w.bonds[at].flags {continue}
-        if at==slot {return ordinal}
-        ordinal+=1
-    }
-    return -1
-}
+@(private) Break_State_Piece :: struct {remaining:u64,parent:i32,group:u32,flags:Piece_Flags,front:u32,normal:Vec3,offset:f32}
+@(private) Break_State_Bond :: struct {a,b:i32,flags:Bond_Flags,area,strain:f32,center:Vec3,strength:f32}
+#assert(size_of(Break_State_Header)==16 && size_of(Break_State_Piece)==40 && size_of(Break_State_Bond)==36)
 
 // Counts every group that left, every cut and every piece removed: whoever mirrors the pieces of the
 // breakable looks at them again when it changes. Zero while it is as created.
@@ -44,18 +33,20 @@ breakable_revision :: proc(w:^World,h:Breakable_Handle) -> u32 {
 
 // Cuts the hull of a piece by a plane of its frame into two new pieces, the one in front first, which
 // are not in the list of the breakable nor on a body yet. False, with nothing made, when a side has no
-// volume or a capacity runs out.
+// volume or a capacity runs out. It builds them with the scratch of the cuts, which a repeated cut
+// finds as large as it needs.
 @(private)
-piece_cut :: proc(w:^World,index,current:i32,n:Vec3,offset:f32,slicer:^geom.Slicer,buffers:^[3]geom.Mesh_Buffer,counts,indices:^[dynamic]u8) -> (halves:[2]i32,ok:bool) {
+piece_cut :: proc(w:^World,index,current:i32,n:Vec3,offset:f32) -> (halves:[2]i32,ok:bool) {
     halves={-1,-1}
     hull:=hull_get(w,w.pieces[current].hull)
     if hull==nil {return}
+    buffers:=&w.breaking.buffers
     hull_to_mesh(hull,&buffers[0])
-    result,error:=geom.mesh_slice(slicer,geom.mesh_buffer_view(&buffers[0]),geom.Plane{n,offset},&buffers[1],&buffers[2])
+    result,error:=geom.mesh_slice(&w.breaking.slicer,geom.mesh_buffer_view(&buffers[0]),geom.Plane{n,offset},&buffers[1],&buffers[2])
     if error!=.None || result.front.triangles==0 || result.back.triangles==0 {return}
-    halves[0]=piece_build(w,index,buffers[1].positions[:],counts,indices)
+    halves[0]=piece_build(w,index,buffers[1].positions[:])
     if halves[0]<0 {return}
-    halves[1]=piece_build(w,index,buffers[2].positions[:],counts,indices)
+    halves[1]=piece_build(w,index,buffers[2].positions[:])
     if halves[1]<0 {
         piece_release(w,halves[0])
         halves[0]=-1
@@ -65,7 +56,6 @@ piece_cut :: proc(w:^World,index,current:i32,n:Vec3,offset:f32,slicer:^geom.Slic
         w.piece_origins[half]={source=-1,parent=current,plane=n,offset=offset,front=k==0}
         w.pieces[half].group=w.pieces[current].group
         w.pieces[half].expire=w.pieces[current].expire
-        w.pieces[half].cluster=w.pieces[current].cluster
     }
     return halves,true
 }
@@ -100,7 +90,7 @@ breakable_check :: proc(w:^World,h:Breakable_Handle) -> u32 {
     }
     for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
-        mix(&hash,.Cluster in c.flags?u32(cluster_ordinal(w,d,slot)):u32(ordinals[c.a])<<16|u32(ordinals[c.b]))
+        mix(&hash,u32(ordinals[c.a])<<16|u32(ordinals[c.b]))
         mix(&hash,transmute(u32)c.flags)
     }
     return hash
@@ -135,7 +125,7 @@ breakable_state_write :: proc(w:^World,h:Breakable_Handle,out:[]u8,debris:=false
         piece:=&w.pieces[slot]
         origin:=w.piece_origins[slot]
         remaining:=piece.expire==max(u64)?max(u64):piece.expire>w.tick?piece.expire-w.tick:0
-        record:=Break_State_Piece{remaining=remaining,parent=-1,group=piece.group,flags=piece.flags,front=u32(origin.front),normal=origin.plane,offset=origin.offset,cluster=cluster_ordinal(w,d,piece.cluster)}
+        record:=Break_State_Piece{remaining=remaining,parent=-1,group=piece.group,flags=piece.flags,front=u32(origin.front),normal=origin.plane,offset=origin.offset}
         if origin.parent>=0 {record.parent=ordinals[origin.parent]} else {header.original+=1}
         if !shape_valid(w,piece.shape) || .Debris in piece.flags && !debris {record.flags+={.Gone}}
         mem.copy(&out[at],&record,size_of(Break_State_Piece))
@@ -143,7 +133,7 @@ breakable_state_write :: proc(w:^World,h:Breakable_Handle,out:[]u8,debris:=false
     }
     for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
-        record:=Break_State_Bond{a=c.a>=0?ordinals[c.a]:-1,b=c.b>=0 && .Cluster not_in c.flags?ordinals[c.b]:-1,flags=c.flags,area=c.area,strain=c.strain,center=c.center,strength=c.strength,cluster=cluster_ordinal(w,d,c.cluster)}
+        record:=Break_State_Bond{a=ordinals[c.a],b=ordinals[c.b],flags=c.flags,area=c.area,strain=c.strain,center=c.center,strength=c.strength}
         mem.copy(&out[at],&record,size_of(Break_State_Bond))
         at+=size_of(Break_State_Bond)
     }
@@ -155,7 +145,9 @@ breakable_state_write :: proc(w:^World,h:Breakable_Handle,out:[]u8,debris:=false
 // of that one, in place: the same cuts, pieces gone, groups, bonds and strains. The cuts both share stay
 // and the others are undone; the body of a group both have stays where it is, with its velocity, and a
 // group it lacks starts in the frame of the breakable, at rest: whoever wrote the state says where its
-// bodies are (breakable_poses_apply). Only repeating a cut allocates. False when the state is not of such
+// bodies are (breakable_poses_apply). Only repeating a cut allocates, and not even that when the hull
+// slots it builds over hold hulls of the same size, as going back and forth through a cut finds them, and
+// the scratch of the cuts is as large as it needs. False when the state is not of such
 // a breakable or a capacity runs out; the breakable may then be half changed and is only good for
 // breakable_destroy.
 breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
@@ -182,21 +174,15 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
         mem.copy(&record,&state[size_of(Break_State_Header)+pieces*size_of(Break_State_Piece)+at*size_of(Break_State_Bond)],size_of(Break_State_Bond))
         return
     }
-    // The clusters are those it was made with, which keep their hulls, and come before what they hold.
-    standing,clusters:=0,0
-    for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {standing+=int(.Cluster in w.bonds[slot].flags)}
     for at in 0..<connections {
         record:=bond_record(state,pieces,at)
-        is_cluster:=.Cluster in record.flags
-        if record.flags-{.Broken,.Cluster}!={} || record.a<0 || int(record.a)>=pieces || !is_cluster && (record.b<0 || int(record.b)>=pieces) || is_cluster && record.b!=-1 ||
-           record.cluster < -1 || int(record.cluster)>=clusters || !finite(record.area,record.strain,record.strength,record.center.x,record.center.y,record.center.z) ||
-           record.area<0 || record.strain<0 || record.strength<0 || is_cluster && (at!=clusters || clusters>=len(s.ids)) {return false}
-        clusters+=int(is_cluster)
+        if record.flags-{.Broken}!={} || record.a<0 || int(record.a)>=pieces || record.b<0 || int(record.b)>=pieces ||
+           !finite(record.area,record.strain,record.strength,record.center.x,record.center.y,record.center.z) ||
+           record.area<0 || record.strain<0 || record.strength<0 {return false}
     }
-    if clusters!=standing {return false}
     for at in 0..<pieces {
         record:=piece_record(state,at)
-        if record.flags-{.Anchor,.Debris,.Gone}!={} || record.cluster < -1 || int(record.cluster)>=clusters {return false}
+        if record.flags-{.Anchor,.Debris,.Gone}!={} {return false}
         if at<original || (at-original)%2!=0 {continue}
         back:=piece_record(state,at+1)
         if record.parent<0 || int(record.parent)>=at || back.parent!=record.parent || record.front==0 || back.front!=0 ||
@@ -266,29 +252,15 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
         d.piece_tail,d.piece_count=slots[keep-1],i32(keep)
         w.pieces[d.piece_tail].next=-1
     }
-    if pieces>keep {
-        slicer:geom.Slicer
-        buffers:[3]geom.Mesh_Buffer
-        geom.slicer_init(&slicer,w.allocator)
-        for &buffer in buffers {geom.mesh_buffer_init(&buffer,w.allocator)}
-        counts:=make([dynamic]u8,w.allocator)
-        indices:=make([dynamic]u8,w.allocator)
-        defer {
-            geom.slicer_destroy(&slicer)
-            for &buffer in buffers {geom.mesh_buffer_destroy(&buffer)}
-            delete(counts)
-            delete(indices)
-        }
-        for at:=keep;at<pieces;at+=2 {
-            front:=piece_record(state,at)
-            parent:=slots[front.parent]
-            if hull_get(w,w.pieces[parent].hull)==nil {return false}
-            halves:=piece_cut(w,index,parent,front.normal,front.offset,&slicer,&buffers,&counts,&indices) or_return
-            piece_detach(w,parent)
-            for half,k in halves {
-                piece_append(w,d,half)
-                slots[at+k]=half
-            }
+    for at:=keep;at<pieces;at+=2 {
+        front:=piece_record(state,at)
+        parent:=slots[front.parent]
+        if hull_get(w,w.pieces[parent].hull)==nil {return false}
+        halves:=piece_cut(w,index,parent,front.normal,front.offset) or_return
+        piece_detach(w,parent)
+        for half,k in halves {
+            piece_append(w,d,half)
+            slots[at+k]=half
         }
     }
     // What is gone leaves, and every other piece goes to the body of its group.
@@ -316,14 +288,8 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
             break
         }
     }
-    phantoms:=s.cluster_body // the slot of the hull of each cluster, in order
-    clusters=0
     for slot:=d.bond_list;slot>=0; {
         next:=w.bonds[slot].next
-        if .Cluster in w.bonds[slot].flags {
-            phantoms[clusters]=w.bonds[slot].b
-            clusters+=1
-        }
         stamp(w,.Bonds,slot)
         w.bonds[slot]={next=w.bond_free}
         w.bond_free=slot
@@ -331,21 +297,13 @@ breakable_state_apply :: proc(w:^World,h:Breakable_Handle,state:[]u8) -> bool {
         slot=next
     }
     d.bond_list,d.bond_tail,d.bond_count=-1,-1,0
-    clusters=0
     for at in 0..<connections {
         record:=bond_record(state,pieces,at)
-        is_cluster:=.Cluster in record.flags
-        parent:=record.cluster>=0?i32(s.ids[record.cluster]):-1
-        bond_append(w,d,{a=slots[record.a],b=is_cluster?phantoms[clusters]:slots[record.b],flags=record.flags,area=record.area,strain=record.strain,center=record.center,strength=record.strength,cluster=parent})
-        if is_cluster {s.ids[clusters]=u32(d.bond_tail);clusters+=1}
-    }
-    for at in 0..<pieces {
-        record:=piece_record(state,at)
-        w.pieces[slots[at]].cluster=record.cluster>=0?i32(s.ids[record.cluster]):-1
+        bond_append(w,d,{a=slots[record.a],b=slots[record.b],flags=record.flags,area=record.area,strain=record.strain,center=record.center,strength=record.strength})
     }
     d.revision=header.revision
     d.version+=1
-    return break_collide(w,index,true)
+    return break_place(w,d)
 }
 
 // The pose of every body of the breakable, the one it was created as first, written to `out`; returns

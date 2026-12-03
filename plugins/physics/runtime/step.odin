@@ -532,9 +532,10 @@ pose_differs :: proc "contextless" (current:sim.Transform,target:sim.Transform) 
 
 // Writes a world pose into the Transform of the entity.
 @(private)
-pose_write :: proc(s:^Sync,l:^Link,e:core.Entity,pose:sim.Transform) {
+pose_write :: proc(s:^Sync,l:^Link,e:core.Entity,body:sim.Transform) {
     row:=core.row_of(s.transforms,e)
     if row<0 {return}
+    pose:=link_entity_pose(l,body)
     position,rotation,ok:=local_of(s.transforms,s.parents,e,pose)
     if !ok {return}
     local:=s.transforms.values[row]
@@ -1307,14 +1308,17 @@ places_apply :: proc(s:^Sync,places:[]core.Place_Request) {
             rotation=sim.body_rotation(w,body)
             if request.at_rest {sim.character_launch(w,l.character,{},true)}
             jumped(s,e,was.p,rotation*conj(was.q),request.position)
+            link_touch(s.state,l)
+            pose_write(s,l,e,{request.position,rotation})
         } else {
-            was:=sim.body_transform(w,l.body)
-            sim.body_set_transform(w,l.body,request.position,rotation)
+            was:=link_entity_pose(l,sim.body_transform(w,l.body))
+            at:=link_body_pose(l,{request.position,rotation})
+            sim.body_set_transform(w,l.body,at.p,at.q)
             if request.at_rest {sim.body_set_velocity(w,l.body,{},{})}
             jumped(s,e,was.p,rotation*conj(was.q),request.position)
+            link_touch(s.state,l)
+            pose_write(s,l,e,at)
         }
-        link_touch(s.state,l)
-        pose_write(s,l,e,{request.position,rotation})
         s.state.stats.teleports+=1
     }
 }
@@ -1349,6 +1353,8 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             continue
         }
         rotation:=request.rotation==0?mm.QUAT_IDENTITY:request.rotation
+        // What places the entity of a proxy places its body behind it.
+        at:=link_body_pose(l,{request.position,rotation})
         if l.kind==.Character {
             switch request.kind {
             case .Velocity:         sim.character_launch(w,l.character,request.linear,true)
@@ -1378,10 +1384,10 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
         case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple:
         case .Kinematic:
             if s.playing {
-                sim.body_set_kinematic_target(w,l.body,request.position,rotation,s.dt)
+                sim.body_set_kinematic_target(w,l.body,at.p,at.q,s.dt)
             } else {
-                sim.body_set_transform(w,l.body,request.position,rotation)
-                pose_write(s,l,e,{request.position,rotation})
+                sim.body_set_transform(w,l.body,at.p,at.q)
+                pose_write(s,l,e,at)
             }
         case .Manipulate:
             qscale:=max(abs(rotation.x),abs(rotation.y),abs(rotation.z),abs(rotation.w))
@@ -1406,7 +1412,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             }
             h.follow=request.override || sim.body_own_type(w,l.body)!=.Dynamic
             h.by+={.Manipulation}
-            h.pose[.Manipulation]={request.position,rotation}
+            h.pose[.Manipulation]=link_body_pose(l,{request.position,rotation})
             h.release=false
             pulled:=hold_type(state,h,l,e,was,s.rigids)
             for _ in 0..<ended {sim.body_hold(w,l.body,false)}
@@ -1417,12 +1423,13 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             }
             // A body its pose target holds heads for the manipulation once the target lets it go.
             if .Target in h.by {continue}
+            pose:=h.pose[.Manipulation]
             if !s.playing {
-                sim.body_set_transform(w,l.body,request.position,rotation)
+                sim.body_set_transform(w,l.body,pose.p,pose.q)
                 sim.body_set_velocity(w,l.body,{},{})
                 pose_write(s,l,e,sim.body_transform(w,l.body))
             } else if h.follow {
-                sim.body_set_kinematic_target(w,l.body,request.position,rotation,s.dt)
+                sim.body_set_kinematic_target(w,l.body,pose.p,pose.q,s.dt)
             }
         case .Release_Manipulation:
             if h:=held_of(state,e);h!=nil && .Manipulation in h.by {
@@ -1504,7 +1511,7 @@ link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
         if !sim.body_valid(w,l.body) || l.kind==.Body && sim.body_type(w,l.body)==.Static {return}
         awake:=sim.body_is_awake(w,l.body)
         if awake {pose_write(s,l,e,sim.body_transform(w,l.body))}
-        return motion_write(s,e,l.body,awake,l.kind==.Proxy)!=0 && !awake
+        return motion_write(s,e,l.body,awake,l.kind==.Proxy,l.kind==.Proxy?l.pose.p:{})!=0 && !awake
     case .Character:
         if !sim.character_valid(w,l.character) {return}
         if row:=core.row_of(s.character_states,e);row>=0 {
@@ -1526,14 +1533,14 @@ link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
 }
 
 // The core.Motion of what a body moves; a proxy gets its row here, the others when they are made.
-// Returns the group it wrote.
+// Returns the group it wrote. The entity stands at offset (m) in the frame of the body.
 @(private)
-motion_write :: proc(s:^Sync,e:core.Entity,body:sim.Body_Handle,awake,add:bool) -> u32 {
+motion_write :: proc(s:^Sync,e:core.Entity,body:sim.Body_Handle,awake,add:bool,offset:=[3]f32{}) -> u32 {
     w:=&s.state.world
     _,center,_:=sim.body_mass_properties(w,body)
     next:=core.Motion{
         linear=sim.body_linear_velocity(w,body),angular=sim.body_angular_velocity(w,body),
-        center=center,island=s.grouped?sim.body_group(w,body):0,awake=awake,
+        center=center-offset,island=s.grouped?sim.body_group(w,body):0,awake=awake,
     }
     if row:=core.row_of(s.motions,e);row>=0 {
         core.edit_at(s.motions,row)^=next

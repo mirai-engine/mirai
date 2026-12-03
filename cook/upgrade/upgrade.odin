@@ -51,6 +51,7 @@ steps :: proc() -> []Step {
     @(static,rodata) table:=[?]Step{
         {asset.KIND_SCENE,5,scene_5},
         {asset.KIND_SCENE,6,scene_6},
+        {asset.KIND_SCENE,7,scene_7},
         {asset.KIND_MESH,14,mesh_14},
         {asset.Fourcc(0x52414843),12,character_12}, // CHAR
         {asset.Fourcc(0x52414843),13,character_13},
@@ -58,6 +59,7 @@ steps :: proc() -> []Step {
         {asset.KIND_UI,13,ui_13},
         {PCG_KIND,2,pcg_2},
         {PARTICLE_KIND,14,particle_14},
+        {FRACTURE_KIND,4,fracture_4},
     }
     return table[:]
 }

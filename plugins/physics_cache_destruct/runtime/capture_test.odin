@@ -1,6 +1,7 @@
 package physics_cache_destruct
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -55,14 +56,14 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     defer cache.record_destroy(&record)
     source:=[1]Capture_Source{{entity=owner,object=1}}
     capture :: proc(r:^cache.Cache_Recorder,w:^Cache_Test_World,g:^destruct.Destruct_Cache,sources:[]Capture_Source,time:f32)->cache.Cache_Error {
-        return capture_destructible(r,time,sources,destruct.Destruct_View{core.ref(&w.physics),core.read(&w.states),core.read(&w.groups)},core.ref(g))
+        return capture_destructible(r,time,sources,destruct.Destruct_View{core.ref(&w.physics),core.read(&w.states),core.read(&w.groups),core.ref(g)})
     }
     testing.expect_value(t,capture(&record,&world,&h.cache,source[:],0),cache.Cache_Error.None)
     testing.expect_value(t,len(record.tracks),4)
-    destruct.strain(&world.requests,owner,{3,2,-4},4,1e6,{2,4,1})
+    destruct.damage(&world.requests,owner,{3,2,-4},4,1e6,{2,4,1})
     cache_test_step(&world,&h,4)
     groups:[16]destruct.Group_Info
-    count:=destruct.groups(destruct.Destruct_View{core.ref(&world.physics),core.read(&world.states),core.read(&world.groups)},owner,groups[:])
+    count:=destruct.groups(destruct.Destruct_View{core.ref(&world.physics),core.read(&world.states),core.read(&world.groups),core.ref(&h.cache)},owner,groups[:])
     testing.expect(t,count>1)
     for group in groups[:count] {
         testing.expect_value(t,phys.body_of(core.ref(&world.physics),group.entity),group.body)
@@ -77,6 +78,16 @@ destructible_geometry_and_detached_group_poses_play_after_the_source_world_is_de
     testing.expect(t,len(record.tracks)>4)
     expected:[16]cache.Playback_Piece
     end:=cache.cache_sample(cache.record_view(&record),2.0/60,expected[:])
+    // Each piece plays where its body is, as destruct draws it: its geometry is in the frame of its body.
+    infos:[16]destruct.Piece_Info
+    listed:=min(destruct.pieces(destruct.Destruct_View{core.ref(&world.physics),core.read(&world.states),core.read(&world.groups),core.ref(&h.cache)},owner,infos[:]),len(infos))
+    for played in expected[:end] {
+        for piece in infos[:listed] {
+            if piece.id!=record.tracks[played.track].piece || piece.body=={} {continue}
+            body,_:=phys.body_pose(core.ref(&world.physics),piece.body)
+            testing.expectf(t,linalg.length(played.pose.position-(body.p-[3]f32{3,2,-4}))<1e-4 && abs(linalg.dot(played.pose.rotation,body.q))>1-1e-5,"piece %v plays at %v, not where its body is",piece.id,played.pose.position)
+        }
+    }
     path:=fmt.tprintf("%s/destruct.physics_cache",base.test_folder(t,"cache-file"))
     testing.expect_value(t,cache.cache_save(path,&h.assets.types,{456,789},cache.record_view(&record)),asset.Error.None)
     destruct.cache_destroy(h.app.assets,&h.app.jobs,&h.cache)

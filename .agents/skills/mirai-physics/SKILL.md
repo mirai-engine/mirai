@@ -41,7 +41,7 @@ tables and is the only package that imports it. The game and the other plugins, 
   plugin) →
   [engine.md#locomotion](references/engine.md#locomotion); at normal speed in slow motion
   (`core.Own_Pace`) → [engine.md#own-pace](references/engine.md#own-pace)
-- Breakable bodies of the solver (pieces, bonds, clusters, damage, cut, state, poses, copy) and
+- Breakable bodies of the solver (pieces, bonds, damage in m/s, cut, state, poses, copy) and
   their facade `physics.breakable_*` → [with the world](references/destruction.md#with-the-world),
   [construction](references/destruction.md#construction),
   [damage and fields](references/destruction.md#damage-and-fields),
@@ -89,7 +89,7 @@ tables and is the only package that imports it. The game and the other plugins, 
      per substep).
    - `character.odin`: support, ground probe at the end of the step, constraint and push.
    - `breakable.odin` (pools, pieces, bonds, regrouping, cut and the end of the step),
-     `breakable_damage.odin` (regions, clusters, removal) and `breakable_state.odin` (the state
+     `breakable_damage.odin` (regions, crack, removal) and `breakable_state.odin` (the state
      without geometry).
    - `debug_draw.odin`: lines and points for a debug view.
 2. Decide whether the new data is **state** or **scratch**.
@@ -105,7 +105,7 @@ tables and is the only package that imports it. The game and the other plugins, 
 
 - **Own implementation in Odin.** `physics` is implemented from scratch in Odin. Jolt guides the
   architecture and the collision algorithms; Box2D v3 and Box3D, the substepped soft-constraint
-  solver and the data design; Chaos, cluster destruction and the physical character.
+  solver and the data design; Chaos, the physical character.
 - **Determinism.** The same state and the same calls give the same result in the same binary, with
   any number of workers: nothing depends on addresses or thread arrival order, new pairs are sorted
   before creating contacts, parallel stages write only to their own element and shared consequences
@@ -136,8 +136,10 @@ tables and is the only package that imports it. The game and the other plugins, 
 - A break event carries no geometry, and applying it to a world in the same state gives the same
   state. One limited to the body of a piece does not depend on where the other bodies are: it is the
   one that travels over the network.
-- Damage follows the bonds, not meters: an impact strains the piece it hit, a crack runs along the
-  bond graph, and the default is brittle (`propagation` 1); a tougher material sets less as data.
+- Damage is a speed and follows the bonds, not meters: an impact strains the piece it hit by the
+  speed change it gives it, so mass does not change what breaks; a crack runs along the bond graph
+  by `brittleness`. The hits of one step on a breakable apply together: one regroup per breakable
+  per step, and a replay of them uses `break_impacts`.
 - The frame of each body of a breakable is the frame of the breakable: the shapes of its pieces
   have an identity local transform.
 - Breaking changes bodies and shapes at the end of `world_step`, once its hits are gathered, or

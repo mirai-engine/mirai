@@ -159,7 +159,9 @@ joint_reconcile :: proc(s:^Sync,states:^core.Table(Joint_State),e:core.Entity,jo
     if !valid {
         frame_b:=sim.Transform{joint.b_anchor,joint_quat(joint.b_rotation)}
         if !joint.b_frame {frame_b={st.b_anchor,joint_quat(st.b_rotation)}}
+        frame_b.p+=proxy_center(s.state,joint.b)
         frame_a,_:=joint_frame_a(s,a,joint)
+        frame_a.p+=proxy_center(s.state,a)
         desc:=sim.Joint_Desc{
             body_a=body_a,body_b=body_b,frame_a=frame_a,frame_b=frame_b,
             // The world body carries the static colliders: what is jointed to the world collides with them.

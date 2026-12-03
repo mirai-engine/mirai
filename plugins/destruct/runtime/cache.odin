@@ -12,10 +12,10 @@ import "mirai:std/geom"
 import "mirai:std/jobs"
 
 // What the application derives from the destructibles of a world: the cut of
-// each mesh into pieces, the geometry of every piece, and the meshes
-// generated for the bodies. None of it is the state of the world, so none is
-// copied: it is rebuilt from the components and from the simulation, and
-// each world keeps its own.
+// each mesh into pieces, the geometry and the generated mesh of every piece,
+// and the bodies each broken one is drawn on. None of it is the state of the
+// world, so none is copied: it is rebuilt from the components and from the
+// simulation, and each world keeps its own.
 @(storage,host,by_world,free="cache_free")
 Destruct_Cache :: struct {
     epoch:u32,                // of the simulation the entries were made for
@@ -24,31 +24,38 @@ Destruct_Cache :: struct {
     entries:core.Entity_Map(Entry), // by destructible
     seen:[Watched]core.Seen,  // of what a destructible is made of, and of the groups: what changed is looked at again
     role:core.Network_Role,   // the destructibles were looked at for
-    meshes:[dynamic]base.Asset_Id, // generated for the groups, which hold them
     infos:[]physics.Piece_Info,   // the pieces of the destructible being looked at
+    visual_of:[]i32,          // by piece id: its visual in the entry of its destructible, -1 none
     marks:[]u32,              // by body slot: equal to mark for the bodies already taken in the pass under way
-    group_of:[]i32,           // by body slot: index of its group in this pass
+    body_of:[]i32,            // by body slot: index of its body in the entry being mirrored
     firsts:[]i32,             // one piece of each body of a destructible
-    flat:[]i32,               // piece ids of every group, one after another
     mark:u32,
-    groups:[dynamic]Scratch_Group,
+    bodies:[dynamic]Body_Draw, // the bodies a mirror makes, before they replace those of the entry
+    impacts:[dynamic]physics.Break_Event, // replayed impacts of one tick of a destructible, applied together
     slicer:geom.Slicer,
     halves:[2]geom.Mesh_Buffer,
-    merged:geom.Mesh_Buffer,
 }
 
 @(private)
 Watched :: enum u8 {Destructible,Rigid_Body,Collider,Mesh_Renderer,Groups}
 
+// A body of a broken destructible and the pieces drawn on it.
 @(private)
-Scratch_Group :: struct {
-    group:u32,
+Body_Draw :: struct {
     body:physics.Body_Handle,
-    entity:core.Entity, // that has it already
+    entity:core.Entity,   // the destructible for group 0, the Destructible_Group of one that came off, NONE for debris
+    group:u32,
+    first,count:i32,      // its pieces in Entry.drawn
     debris:bool,
-    first,count:int, // in flat
-    members:u64,     // Destructible_Group.members of its pieces
+    center:[3]f32,        // of mass of its pieces, in the frame of the body: where its entity stands
+    volume:f32,           // m3 of its pieces
+    previous,current:physics.Body_Pose, // at the tick before posed, and at posed: what a frame between them draws
+    posed:u64,            // tick of current; max: none yet
+    expire:u64,           // tick at which debris disappears; max: never
+    fade:[2]f32,          // 1 shown, 0 gone, at the ticks of previous and current
 }
+
+DEBRIS_FADE_SECONDS :: 0.5 // debris fades out over the last of its lifetime
 
 // The pieces a mesh is cut into. A job writes it while counter is pending;
 // after that it is kept, so making the destructible again costs no new cut.
@@ -62,9 +69,6 @@ Prepared :: struct {
     error:geom.Fracture_Error,
     interior:u32,
     anchors:[dynamic]bool,
-    clusters:[dynamic]physics.Cluster_Desc,
-    cluster_points:[dynamic][3]f32, // of the hulls of the clusters, at the size of the entity
-    piece_clusters:[dynamic]i32,
     connection_strength:[dynamic]f32,
     counter:jobs.Counter,
 }
@@ -82,28 +86,34 @@ Prepared_Key :: struct {
     interior:u32,
 }
 
-// The geometry of a piece: a view of the cut it came from, or its own after a slice.
+// The geometry of a piece: a view of the cut it came from, or its own after a cut, and the mesh made
+// of it once for the renderer.
 @(private)
 Visual :: struct {
-    piece:i32,            // physics.Piece_Info.id
+    piece:i32,            // physics.Piece_Info.id; -1 for a half no piece took yet
     center:[3]f32,        // of the piece it was made for: a slot that holds another piece is made again
     volume:f32,
-    source:i32,           // piece of the fracture; -1 for a half of a slice
+    source:i32,           // piece of the fracture; -1 for a half of a cut
     geometry:geom.Mesh_Buffer,
+    mesh:base.Asset_Id,   // generated the first time the piece is drawn; zero before, or without geometry
+    halves:[2]i32,        // visuals of the halves in front of and behind the plane it was cut by; -1 before
+    plane:geom.Plane,     // of that cut, once both halves have their geometry; zero before
 }
 
 @(private)
 Entry :: struct {
     prepared:^Prepared,
     visuals:[dynamic]Visual,
-    shadows:bool,                                   // of the Mesh_Renderer of the groups
-    generated:[asset.MESH_MAX_SLOTS]base.Asset_Id,  // of the meshes generated for them: what the entity shows in each slot
+    bodies:[dynamic]Body_Draw,                      // of the broken destructible, as the last mirror found them
+    drawn:[dynamic]i32,                             // the visual of each piece on them, body after body
+    shadows:bool,                                   // of its Mesh_Renderer, which its pieces cast as
+    generated:[asset.MESH_MAX_SLOTS]base.Asset_Id,  // material of each slot of the meshes of the pieces
     slots:u32,                                      // material slots of those meshes; the last is the interior
     event:physics.Break_Event,                       // the strongest applied in event_tick: what Fracture tells
     event_tick:u64,
     pass:u32,                                       // the last tick that looked at it
-    mirrored:bool,                                  // its groups were drawn from this entry
-    restated:bool,                                  // a state replaced its pieces: its groups are looked at again
+    mirrored:bool,                                  // its bodies were taken from this entry
+    restated:bool,                                  // a state replaced its pieces: its bodies are looked at again
 }
 
 // Frees the memory of the cache and the meshes it made.
@@ -114,19 +124,17 @@ cache_destroy :: proc(assets:^host.Assets,job_system:^jobs.Job_System,cache:^Des
 
 @(private)
 scratch_free :: proc(cache:^Destruct_Cache) {
-    delete(cache.infos);delete(cache.marks);delete(cache.group_of);delete(cache.firsts);delete(cache.flat)
-    cache.infos,cache.marks,cache.group_of,cache.firsts,cache.flat=nil,nil,nil,nil,nil
+    delete(cache.infos);delete(cache.visual_of);delete(cache.marks);delete(cache.body_of);delete(cache.firsts)
+    cache.infos,cache.visual_of,cache.marks,cache.body_of,cache.firsts=nil,nil,nil,nil,nil
 }
 
 // Frees the memory of the cache when the application ends: its meshes go with the assets.
 cache_free :: proc(cache:^Destruct_Cache) {
-    core.entity_map_destroy(&cache.entries);delete(cache.groups);delete(cache.meshes)
+    for &entry in cache.entries.values {entry_free(&entry)}
+    core.entity_map_destroy(&cache.entries);delete(cache.bodies);delete(cache.impacts)
     scratch_free(cache)
-    if cache.ready {
-        geom.slicer_destroy(&cache.slicer)
-        for &half in cache.halves {geom.mesh_buffer_destroy(&half)}
-        geom.mesh_buffer_destroy(&cache.merged)
-    }
+    geom.slicer_destroy(&cache.slicer)
+    for &half in cache.halves {geom.mesh_buffer_destroy(&half)}
     cache^={}
 }
 
@@ -139,9 +147,8 @@ destruct_release :: proc(cache:^Destruct_Cache,assets:^host.Assets,job_system:^j
 // Releases what the cache derived, for a simulation that was replaced: every destructible is looked at again.
 @(private)
 cache_reset :: proc(assets:^host.Assets,job_system:^jobs.Job_System,cache:^Destruct_Cache) {
-    for &entry in cache.entries.values {entry_release(job_system,&entry)}
+    for &entry in cache.entries.values {entry_release(assets,job_system,&entry)}
     core.entity_map_clear(&cache.entries)
-    #reverse for mesh in cache.meshes {mesh_release(assets,cache,mesh)}
     cache.seen={}
 }
 
@@ -152,20 +159,20 @@ cache_make :: proc(cache:^Destruct_Cache,room:physics.Breakable_Room) -> bool {
     if cache.ready && len(cache.infos)==pieces && len(cache.marks)==bodies {return true}
     scratch_free(cache)
     infos,infos_error:=make([]physics.Piece_Info,pieces)
+    visual_of,visual_error:=make([]i32,pieces)
     marks,marks_error:=make([]u32,bodies)
-    group_of,group_error:=make([]i32,bodies)
+    body_of,body_error:=make([]i32,bodies)
     firsts,firsts_error:=make([]i32,pieces)
-    flat,flat_error:=make([]i32,pieces)
-    if infos_error!=nil || marks_error!=nil || group_error!=nil || firsts_error!=nil || flat_error!=nil || reserve(&cache.groups,bodies)!=nil {
-        delete(infos);delete(marks);delete(group_of);delete(firsts);delete(flat)
+    if infos_error!=nil || visual_error!=nil || marks_error!=nil || body_error!=nil || firsts_error!=nil || reserve(&cache.bodies,bodies)!=nil || reserve(&cache.impacts,max(room.events,1))!=nil {
+        delete(infos);delete(visual_of);delete(marks);delete(body_of);delete(firsts)
         return false
     }
-    cache.infos,cache.marks,cache.group_of,cache.firsts,cache.flat=infos,marks,group_of,firsts,flat
+    for &at in visual_of {at=-1}
+    cache.infos,cache.visual_of,cache.marks,cache.body_of,cache.firsts=infos,visual_of,marks,body_of,firsts
     cache.mark=0
     if !cache.ready {
         geom.slicer_init(&cache.slicer)
         for &half in cache.halves {geom.mesh_buffer_init(&half)}
-        geom.mesh_buffer_init(&cache.merged)
         cache.ready=true
     }
     return true
@@ -184,22 +191,14 @@ entry_take :: proc(cache:^Destruct_Cache,e:core.Entity) -> ^Entry {
     return entry
 }
 
+// Ends the geometry of the pieces and the meshes made of it.
 @(private)
-visuals_release :: proc(entry:^Entry) {
-    for &visual in entry.visuals {geom.mesh_buffer_destroy(&visual.geometry)}
-    clear(&entry.visuals)
-}
-
-// Releases a mesh generated for a group.
-@(private)
-mesh_release :: proc(assets:^host.Assets,cache:^Destruct_Cache,mesh:base.Asset_Id) {
-    if mesh=={} {return}
-    for id,at in cache.meshes {
-        if id!=mesh {continue}
-        unordered_remove(&cache.meshes,at)
-        if assets!=nil {host.assets_mesh_release(assets,mesh)}
-        return
+visuals_release :: proc(assets:^host.Assets,entry:^Entry) {
+    for &visual in entry.visuals {
+        if visual.mesh!={} && assets!=nil {host.assets_mesh_release(assets,visual.mesh)}
+        geom.mesh_buffer_destroy(&visual.geometry)
     }
+    clear(&entry.visuals);clear(&entry.drawn);clear(&entry.bodies)
 }
 
 @(private)
@@ -210,24 +209,30 @@ prepared_release :: proc(job_system:^jobs.Job_System,entry:^Entry) {
     geom.mesh_buffer_destroy(&p.source)
     delete(p.sites)
     geom.fracture_destroy(&p.fracture)
-    delete(p.anchors);delete(p.clusters);delete(p.cluster_points);delete(p.piece_clusters);delete(p.connection_strength)
+    delete(p.anchors);delete(p.connection_strength)
     free(p)
     entry.prepared=nil
 }
 
-// Ends an entry: its geometry and its cut. Taking it out of the cache is the caller's.
+// Ends an entry: its geometry, its meshes and its cut. Taking it out of the cache is the caller's.
 @(private)
-entry_release :: proc(job_system:^jobs.Job_System,entry:^Entry) {
-    visuals_release(entry)
-    delete(entry.visuals)
+entry_release :: proc(assets:^host.Assets,job_system:^jobs.Job_System,entry:^Entry) {
+    visuals_release(assets,entry)
     prepared_release(job_system,entry)
+    entry_free(entry)
+}
+
+// The memory of an entry whose meshes went with the assets and whose cut was released.
+@(private)
+entry_free :: proc(entry:^Entry) {
+    for &visual in entry.visuals {geom.mesh_buffer_destroy(&visual.geometry)}
+    delete(entry.visuals);delete(entry.bodies);delete(entry.drawn)
     entry^={}
 }
 
 // The material slots of the meshes of the pieces: those of the mesh of the
 // entity, each with the material the entity shows in it (render.slot_material),
-// and one more, the last, for the faces the fracture opens. The meshes of the
-// pieces come with them: their Mesh_Renderer gives no other.
+// and one more, the last, for the faces the fracture opens.
 @(private)
 slots_of :: proc(assets:^host.Assets,d:Destructible,static:render.Mesh_Renderer,given:render.Material_Slots) -> (slots,interior:u32,generated:[asset.MESH_MAX_SLOTS]base.Asset_Id) {
     slots=1
@@ -255,9 +260,6 @@ prepare_start :: proc(assets:^host.Assets,job_system:^jobs.Job_System,entry:^Ent
         p.sites=make([dynamic][3]f32)
         geom.fracture_init(&p.fracture)
         p.anchors=make([dynamic]bool)
-        p.clusters=make([dynamic]physics.Cluster_Desc)
-        p.cluster_points=make([dynamic][3]f32)
-        p.piece_clusters=make([dynamic]i32)
         p.connection_strength=make([dynamic]f32)
         entry.prepared=p
     } else {
@@ -265,7 +267,7 @@ prepare_start :: proc(assets:^host.Assets,job_system:^jobs.Job_System,entry:^Ent
         jobs.wait(job_system,jobs.OWNER,&p.counter)
     }
     p.key,p.error={},.None
-    clear(&p.anchors);clear(&p.clusters);clear(&p.cluster_points);clear(&p.piece_clusters);clear(&p.connection_strength)
+    clear(&p.anchors);clear(&p.connection_strength)
     geom.mesh_buffer_clear(&p.source)
     if d.fracture!={} {
         if !prepare_authored(assets,p,d,static,scale,interior) {p.error=.Invalid_Mesh;return false}
@@ -295,12 +297,13 @@ prepare_job :: proc(p:^Prepared,worker:int) {
 @(private)
 prepared_pending :: proc(p:^Prepared) -> bool {return jobs.pending(&p.counter)}
 
+// The visual of a piece of a destructible, by its id, and its index; nil when it has none.
 @(private)
-visual_find :: proc(entry:^Entry,piece:i32) -> ^Visual {
-    for &visual in entry.visuals {
-        if visual.piece==piece {return &visual}
-    }
-    return nil
+visual_find :: proc(cache:^Destruct_Cache,entry:^Entry,piece:i32) -> (^Visual,i32) {
+    if piece<0 || int(piece)>=len(cache.visual_of) {return nil,-1}
+    at:=cache.visual_of[piece]
+    if at<0 || int(at)>=len(entry.visuals) || entry.visuals[at].piece!=piece {return nil,-1}
+    return &entry.visuals[at],at
 }
 
 @(private)
@@ -312,92 +315,122 @@ visual_mesh :: proc(entry:^Entry,visual:^Visual) -> (result:geom.Mesh) {
     return geom.mesh_buffer_view(&visual.geometry)
 }
 
+// A new visual, -1 without memory for it.
+@(private)
+visual_add :: proc(entry:^Entry) -> i32 {
+    if _,err:=append(&entry.visuals,Visual{piece=-1,source=-1,halves={-1,-1}});err!=nil {return -1}
+    geom.mesh_buffer_init(&entry.visuals[len(entry.visuals)-1].geometry)
+    return i32(len(entry.visuals)-1)
+}
+
+// Gives a visual to a piece: its id finds it from then on.
+@(private)
+visual_take :: proc(cache:^Destruct_Cache,entry:^Entry,at:i32,piece:physics.Piece_Info) {
+    visual:=&entry.visuals[at]
+    if visual.mesh!={} && (visual.center!=piece.center || visual.volume!=piece.volume) {
+        // The slot holds another piece than the one its mesh was made for.
+        visual.mesh=visual_mesh_drop(visual)
+    }
+    visual.piece,visual.center,visual.volume=piece.id,piece.center,piece.volume
+    cache.visual_of[piece.id]=at
+}
+
+// The mesh a visual drops when its geometry changes: the caller releases it.
+@(private)
+visual_mesh_drop :: proc(visual:^Visual) -> base.Asset_Id {
+    dropped:=visual.mesh
+    visual.mesh={}
+    return dropped
+}
+
 // Notes the geometry of a piece of the cut: kept when the slot still holds the piece it was made for.
 // False without memory to note it.
 @(private)
-visual_source :: proc(entry:^Entry,piece:physics.Piece_Info) -> bool {
-    visual:=visual_find(entry,piece.id)
-    if visual!=nil && visual.center==piece.center && visual.volume==piece.volume {return true}
+visual_source :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,piece:physics.Piece_Info) -> bool {
+    visual,at:=visual_find(cache,entry,piece.id)
+    if visual!=nil && visual.center==piece.center && visual.volume==piece.volume && visual.source==piece.source {return true}
     if visual==nil {
-        if _,err:=append(&entry.visuals,Visual{piece=piece.id});err!=nil {return false}
-        visual=&entry.visuals[len(entry.visuals)-1]
-        geom.mesh_buffer_init(&visual.geometry)
+        at=visual_add(entry)
+        if at<0 {return false}
+        visual=&entry.visuals[at]
     }
-    visual.center,visual.volume,visual.source=piece.center,piece.volume,piece.source
+    if mesh:=visual_mesh_drop(visual);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
+    geom.mesh_buffer_clear(&visual.geometry)
+    visual.source,visual.halves,visual.plane=piece.source,{-1,-1},{}
+    visual_take(cache,entry,at,piece)
     return true
 }
 
 // visual_source for the pieces of the cut of an entity, which is told when one found no memory.
 @(private)
-visuals_source :: proc(problems:^core.Problems,e:core.Entity,entry:^Entry,pieces:[]physics.Piece_Info) {
+visuals_source :: proc(cache:^Destruct_Cache,assets:^host.Assets,problems:^core.Problems,e:core.Entity,entry:^Entry,pieces:[]physics.Piece_Info) {
     noted:=true
     for piece in pieces {
-        if piece.source>=0 && !visual_source(entry,piece) {noted=false}
+        if piece.source>=0 && !visual_source(cache,assets,entry,piece) {noted=false}
     }
     if !noted {core.report(problems,e,"destruct.memory","out of memory for the geometry of the pieces of its Destructible: they collide, and are not drawn; free memory")}
 }
 
-// The geometry of a half: the geometry of the piece it was cut from, cut by the same plane.
+// The geometry of a half: the piece it was cut from is cut once by that plane, and both halves are kept,
+// so the other half finds its geometry made. False when the piece it came from has none, or without memory.
 @(private)
-visual_cut :: proc(cache:^Destruct_Cache,entry:^Entry,piece:physics.Piece_Info) -> bool {
-    if visual:=visual_find(entry,piece.id);visual!=nil && visual.center==piece.center && visual.volume==piece.volume {return true}
-    parent:=visual_find(entry,piece.parent)
-    if parent==nil {return false}
-    _,error:=geom.mesh_slice(&cache.slicer,visual_mesh(entry,parent),geom.Plane{piece.cut_normal,piece.cut_offset},&cache.halves[0],&cache.halves[1],{cap_material=entry.slots-1})
-    half:=&cache.halves[piece.front?0:1]
-    if error!=.None || len(half.indices)==0 {return false}
-    visual:=visual_find(entry,piece.id)
-    if visual==nil {
-        if _,err:=append(&entry.visuals,Visual{piece=piece.id});err!=nil {return false}
-        visual=&entry.visuals[len(entry.visuals)-1]
-        geom.mesh_buffer_init(&visual.geometry)
+visual_cut :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,piece:physics.Piece_Info) -> bool {
+    if visual,_:=visual_find(cache,entry,piece.id);visual!=nil && visual.center==piece.center && visual.volume==piece.volume {return true}
+    _,parent:=visual_find(cache,entry,piece.parent)
+    if parent<0 {return false}
+    plane:=geom.Plane{piece.cut_normal,piece.cut_offset}
+    // The plane a parent was cut by is zero until a cut of it made both halves.
+    if entry.visuals[parent].plane!=plane {
+        for side in 0..<2 {
+            if entry.visuals[parent].halves[side]>=0 {continue}
+            half:=visual_add(entry)
+            if half<0 {return false}
+            entry.visuals[parent].halves[side]=half
+        }
+        halves:=entry.visuals[parent].halves
+        _,error:=geom.mesh_slice(&cache.slicer,visual_mesh(entry,&entry.visuals[parent]),plane,&cache.halves[0],&cache.halves[1],{cap_material=entry.slots-1})
+        cut:=error==.None
+        for half,side in halves {
+            v:=&entry.visuals[half]
+            if mesh:=visual_mesh_drop(v);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
+            v.piece,v.source=-1,-1
+            if !cut || !geometry_copy(&v.geometry,&cache.halves[side]) {
+                geom.mesh_buffer_clear(&v.geometry)
+                cut=false
+            }
+        }
+        entry.visuals[parent].plane=cut?plane:{}
     }
-    g:=&visual.geometry
+    at:=entry.visuals[parent].halves[piece.front?0:1]
+    if len(entry.visuals[at].geometry.indices)==0 {return false}
+    visual_take(cache,entry,at,piece)
+    return true
+}
+
+// Copies a mesh, all or nothing.
+@(private)
+geometry_copy :: proc(g:^geom.Mesh_Buffer,from:^geom.Mesh_Buffer) -> bool {
     geom.mesh_buffer_clear(g)
-    _,no_positions:=append(&g.positions,..half.positions[:])
-    _,no_normals:=append(&g.normals,..half.normals[:])
-    _,no_uvs:=append(&g.uvs,..half.uvs[:])
-    _,no_colors:=append(&g.colors,..half.colors[:])
-    _,no_indices:=append(&g.indices,..half.indices[:])
-    _,no_materials:=append(&g.materials,..half.materials[:])
+    _,no_positions:=append(&g.positions,..from.positions[:])
+    _,no_normals:=append(&g.normals,..from.normals[:])
+    _,no_uvs:=append(&g.uvs,..from.uvs[:])
+    _,no_colors:=append(&g.colors,..from.colors[:])
+    _,no_indices:=append(&g.indices,..from.indices[:])
+    _,no_materials:=append(&g.materials,..from.materials[:])
     if no_positions!=nil || no_normals!=nil || no_uvs!=nil || no_colors!=nil || no_indices!=nil || no_materials!=nil {
         geom.mesh_buffer_clear(g)
         return false
     }
-    visual.center,visual.volume,visual.source=piece.center,piece.volume,-1
     return true
 }
 
-// A mesh with the geometry of the pieces of a body, generated for the renderer:
-// none and true when they have no geometry, false when it was not made.
+// The mesh of a piece for the renderer, made the first time it is asked, without levels of detail: zero
+// when the piece has no geometry or the mesh could not be made.
 @(private)
-group_mesh_make :: proc(assets:^host.Assets,cache:^Destruct_Cache,entry:^Entry,members:[]i32) -> (id:base.Asset_Id,ok:bool) {
-    if assets==nil {return}
-    m:=&cache.merged
-    geom.mesh_buffer_clear(m)
-    for piece in members {
-        visual:=visual_find(entry,piece)
-        if visual==nil {continue}
-        mesh:=visual_mesh(entry,visual)
-        first:=u32(len(m.positions))
-        append(&m.positions,..mesh.positions)
-        append(&m.normals,..mesh.normals)
-        append(&m.uvs,..mesh.uvs)
-        append(&m.colors,..mesh.colors)
-        for index in mesh.indices {append(&m.indices,first+index)}
-        append(&m.materials,..mesh.materials)
-    }
-    // Pieces without geometry have their own problem: no mesh is wanted.
-    if len(m.indices)==0 {return {},true}
-    // A stream that not every piece brought is left out.
-    if len(m.normals)!=len(m.positions) {clear(&m.normals)}
-    if len(m.uvs)!=len(m.positions) {clear(&m.uvs)}
-    if len(m.colors)!=len(m.positions) {clear(&m.colors)}
-    if len(m.materials)*3!=len(m.indices) {clear(&m.materials)}
-    id,ok=host.assets_mesh_generate(assets,geom.mesh_buffer_view(m),entry.generated[:entry.slots],options={label="fractured pieces"})
-    if _,err:=append(&cache.meshes,id);ok && err!=nil {
-        host.assets_mesh_release(assets,id)
-        return {},false
-    }
-    return
+visual_mesh_of :: proc(assets:^host.Assets,entry:^Entry,visual:^Visual) -> base.Asset_Id {
+    if visual.mesh!={} || assets==nil {return visual.mesh}
+    mesh:=visual_mesh(entry,visual)
+    if len(mesh.indices)==0 {return {}}
+    visual.mesh,_=host.assets_mesh_generate(assets,mesh,entry.generated[:entry.slots],options={no_lods=true,label="fractured piece"})
+    return visual.mesh
 }

@@ -9,11 +9,11 @@ Defined by `destruct` (`plugins/destruct/runtime/fracture_asset.odin`); runtime 
 [destruction](../../mirai-physics/references/destruction.md).
 
 - `Fracture_Info.source_mesh` optionally links intact mesh (0 = independent). Pieces are closed
-  meshes with local indices covering geometry exactly once; connection strength 0 inherits
-  component strength; every cluster needs pieces.
-- `fracture_document` bakes 1 convex hull per cluster; `fracture_source_check` validates authored
-  source without hulls. `Fracture_Builder` authors pieces/levels/proximity connections (area and
-  strength are authored inputs).
+  meshes with local indices covering geometry exactly once; connection strength (m/s) 0 inherits
+  component strength.
+- `fracture_check` validates the pieces and connections. `Fracture_Builder` authors pieces and
+  connections; `fracture_connect_proximity(b,distance,strength=0)` bonds pieces closer than
+  `distance` with the area they really share.
 - `fracture_geometry` converts validated source for runtime/cook; non-uniform scale multiplies
   areas by the largest two-axis product.
 

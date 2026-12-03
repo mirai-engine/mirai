@@ -3,7 +3,6 @@ package destruct
 import "mirai:asset"
 import render "mirai:engine/render"
 import "mirai:host"
-import physics "plugins:physics/runtime"
 import "mirai:std/geom"
 
 @(private)
@@ -16,18 +15,9 @@ prepare_authored :: proc(assets:^host.Assets,p:^Prepared,d:Destructible,static:r
     if view.info.source_mesh!={} && view.info.source_mesh!=static.mesh {return false}
     f:=&p.fracture
     if fracture_geometry(view,f,scale)!=.None {return false}
-    for piece in view.pieces {
-        append(&p.anchors,piece.anchor)
-        append(&p.piece_clusters,piece.cluster)
-    }
-    for connection in view.connections {
-        append(&p.connection_strength,connection.strength)
-    }
-    for cluster,at in view.clusters {
-        hull:=view.cluster_hulls[at]
-        append(&p.clusters,physics.Cluster_Desc{parent=cluster.parent,strength=cluster.strength,first_point=u32(len(p.cluster_points)),point_count=hull.point_count})
-        for point in view.cluster_points[hull.first_point:][:hull.point_count] {append(&p.cluster_points,point*scale)}
-    }
+    if reserve(&p.anchors,len(view.pieces))!=nil || reserve(&p.connection_strength,len(view.connections))!=nil {return false}
+    for piece in view.pieces {append(&p.anchors,piece.anchor)}
+    for connection in view.connections {append(&p.connection_strength,connection.strength)}
     p.desc.lo,p.desc.hi=geom.mesh_bounds(f.mesh.positions[:])
     p.interior=interior
     p.key={pieces=d.pieces,seed=d.seed,pattern=d.pattern,mesh=static.mesh,fracture=d.fracture,shape=static.shape,scale=scale,interior=interior}

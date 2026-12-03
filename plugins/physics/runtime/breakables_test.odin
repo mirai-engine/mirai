@@ -34,7 +34,7 @@ a_copy_and_a_kept_copy_carry_what_broke_and_step_as_their_source :: proc(t:^test
     job_system:jobs.Job_System
     wall,error:=test_wall(&source)
     if !testing.expect_value(t,error,Breakable_Error.None) {return}
-    test_ball(&source,{0,1.2,3},{0,0,-30})
+    test_ball(&source,{0,1.2,3},{0,0,-30},radius=0.5)
     for _ in 0..<30 {
         testing.expect(t,simulate(&source,nil,&job_system,1.0/60))
         if breakable_revision(core.ref(&source),wall)!=0 {break}
@@ -135,7 +135,6 @@ the_breakables_of_a_simulation_that_is_not_ready_or_of_stale_handles_are_refused
     for c in ([]Case{{&missing,wall},{nil,wall},{&ready,{}},{&ready,stale},{&ready,Breakable_Handle(max(u64))}}) {
         view:=core.ref(c.state)
         testing.expect(t,!breakable_valid(view,c.handle) && breakable_body(view,c.handle)=={} && breakable_pieces(view,c.handle,out[:])==0)
-        testing.expect(t,breakable_clusters(view,c.handle,nil)==0)
         testing.expect(t,breakable_revision(view,c.handle)==0 && breakable_check(view,c.handle)==0 && breakable_state_size(view,c.handle)==0)
         testing.expect(t,breakable_state_write(view,c.handle,bytes[:])==0 && !breakable_state_apply(c.state,c.handle,bytes[:]))
         poses:[2]Breakable_Pose

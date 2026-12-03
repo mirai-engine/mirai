@@ -17,9 +17,9 @@ import "mirai:std/base"
 // connection that enters its world and gives a client whose pieces stop
 // matching. Nothing of the pieces travels.
 //
-// The bodies of the groups that are not debris are entities with the Id both
-// ends draw alike (destruct.Grouped), replicated by the server as bodies; the
-// client binds them to its own groups. Debris is of each end.
+// The bodies that come off, debris aside, are entities with the Id both ends
+// draw alike (destruct.Grouped), replicated by the server as bodies; the
+// client binds them to its own groups. Debris has no entity: it is of each end.
 
 DESTRUCT_JOURNAL :: u32(0x64657374)
 
@@ -65,8 +65,8 @@ destruct_net_follow :: proc(
 
 // After destruct in the tick. Server: the events it applied are published,
 // and the broken destructibles go to the connections that entered or asked.
-// Client: what the replays did. Both: the groups that are not debris stand
-// for their bodies on the network.
+// Client: what the replays did. Both: the entities of the bodies that came
+// off stand for them on the network.
 @(step="fixed",stage="react")
 destruct_net_send :: proc(
     authority:core.Ref(core.Network),n:^Destruct_Net,time:core.Time,outbox:^multiplayer.Net_Outbox,spawns:^multiplayer.Net_Spawns,session:core.Ref(multiplayer.Net_Session),
@@ -125,7 +125,6 @@ destruct_net_send :: proc(
         multiplayer.journal_flush(j,outbox,time,session)
     }
     for group in events.grouped.items {
-        if group.debris {continue}
         if authority.role==.Server {
             if held,found:=core.get(objects,group.owner);found {
                 core.commands_add(commands,group.entity,multiplayer.Replicate{audience=held.audience,priority=held.priority,radius=multiplayer.REPLICATE_DEFAULT.radius})

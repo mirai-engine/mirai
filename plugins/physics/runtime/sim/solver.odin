@@ -715,7 +715,7 @@ step_hits :: proc(w:^World) {
         if contact.shape_b<0 || contact.flags&{.Touching,.Overlap}!={.Touching} {continue}
         if .Hits not_in (w.shapes[contact.shape_a].flags+w.shapes[contact.shape_b].flags) {continue}
         if .Debris in (w.bodies[contact.body_a].flags+w.bodies[contact.body_b].flags) {continue}
-        impulse:f32
+        impulse,approach:f32
         point:Vec3
         points:=0
         for m in 0..<contact.manifold_count {
@@ -723,6 +723,7 @@ step_hits :: proc(w:^World) {
             for p in manifold.points[:manifold.count] {
                 if p.approach<w.desc.hit_speed {continue}
                 impulse+=p.impulse
+                approach=max(approach,p.approach)
                 point+=p.point
                 points+=1
             }
@@ -730,7 +731,7 @@ step_hits :: proc(w:^World) {
         if points==0 || impulse<=0 {continue}
         shape_a,shape_b,_,_:=contact_handles(w,contact)
         through:=contact_through(w,contact)
-        event_push(w,w.events.hit,7,Contact_Hit_Event{shape_a=shape_a,shape_b=shape_b,point=xf_point(through,point/f32(points)),normal=q_rotate(through.q,w.manifolds[i].normal),impulse=impulse,surface=manifold_surface(w,contact,w.manifolds[i].surface)})
+        event_push(w,w.events.hit,7,Contact_Hit_Event{shape_a=shape_a,shape_b=shape_b,point=xf_point(through,point/f32(points)),normal=q_rotate(through.q,w.manifolds[i].normal),impulse=impulse,approach=approach,surface=manifold_surface(w,contact,w.manifolds[i].surface)})
     }
 }
 

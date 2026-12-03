@@ -125,7 +125,7 @@ an_anchored_wall_hit_by_a_fast_sphere_loses_pieces_and_keeps_its_mass :: proc(t:
     testing.expectf(t,abs(volume-3.2)<0.01,"volume of the pieces %v",volume)
     testing.expect(t,anchors>0 && anchors<count)
     mass:=breakable_mass(&w,wall)
-    testing.expect(t,abs(mass-2000*volume)<1)
+    testing.expect(t,abs(mass-1000*volume)<1)
     testing.expect(t,breakable_bonds(&w,wall,nil)>count)
     test_steps(&w,10)
     testing.expect_value(t,len(world_events(&w).breaks),0)
@@ -157,7 +157,7 @@ an_anchored_wall_hit_by_a_fast_sphere_loses_pieces_and_keeps_its_mass :: proc(t:
     total:f32
     for piece in pieces[:count] {
         if piece.body==root {
-            total+=2000*piece.volume
+            total+=1000*piece.volume
             continue
         }
         loose+=1
@@ -344,17 +344,18 @@ debris_touches_only_static_bodies_raises_no_events_and_expires :: proc(t:^testin
     defer world_destroy(&w)
     test_ground(&w)
     desc:=BREAKABLE_DESC_DEFAULT
-    desc.debris_volume,desc.debris_ticks=0.06,50
-    block,error:=test_destructible(&w,{0.5,0.5,0.5},{0,0.26,0},8,false,desc)
+    desc.debris_ticks=50
+    // 64 pieces: each is well under DEBRIS_SHARE of the block.
+    block,error:=test_destructible(&w,{0.5,0.5,0.5},{0,0.26,0},64,false,desc)
     testing.expect_value(t,error,Breakable_Error.None)
     box:=test_body(&w,Box{{0.25,0.25,0.25}},{0.9,0.25,0})
     test_steps(&w,20)
     rest:=body_position(&w,box)
     bodies:=world_stats(&w).bodies
     whole:=breakable_mass(&w,block)
-    _,broke:=breakable_damage(&w,block,body_center(&w,breakable_body(&w,block)),2,{4000,500,0})
+    _,broke:=breakable_strain(&w,block,body_center(&w,breakable_body(&w,block)),2,100,{2000,250,0})
     testing.expect(t,broke)
-    pieces:[16]Piece_Info
+    pieces:[128]Piece_Info
     count:=breakable_pieces(&w,block,pieces[:])
     debris:=0
     for piece in pieces[:count] {
@@ -399,7 +400,7 @@ debris_touches_only_static_bodies_raises_no_events_and_expires :: proc(t:^testin
     }
     test_steps(&w,15)
     testing.expect_value(t,world_stats(&w).bodies,bodies)
-    after:[16]Piece_Info
+    after:[128]Piece_Info
     breakable_pieces(&w,block,after[:])
     for piece,i in after[:count] {
         if .Debris in pieces[i].flags {testing.expect(t,.Gone in piece.flags && piece.body=={} && !body_valid(&w,pieces[i].body))}
@@ -418,7 +419,7 @@ a_slice_produces_two_closed_pieces_whose_volumes_add_up :: proc(t:^testing.T) {
     root:=breakable_body(&w,crate)
     body_set_velocity(&w,root,{3,0,0},{0,2,0})
     mass:=body_mass(&w,root)
-    testing.expect(t,abs(mass-2000)<1)
+    testing.expect(t,abs(mass-1000)<1)
     event,cut:=breakable_slice(&w,crate,{2.2,3,1},{1,0.3,0})
     testing.expect(t,cut && event.kind==.Slice)
     pieces:[8]Piece_Info
@@ -565,9 +566,9 @@ impacts_beyond_the_events_of_a_step_count_against_their_destructible :: proc(t:^
     // One crate falls on the other: their hit is one event of the step and damages both.
     crates:[2]Breakable_Handle
     for &crate,i in crates {
-        crate,_=test_destructible(&w,{1,1,1},{0,0.5+f32(i)*2,0},1,i==0)
+        crate,_=test_destructible(&w,{1,1,1},{0,0.5+f32(i)*3,0},1,i==0)
     }
-    for _ in 0..<30 {
+    for _ in 0..<60 {
         world_step(&w,1.0/60)
         if len(world_events(&w).breaks)==0 {continue}
         lost:=0

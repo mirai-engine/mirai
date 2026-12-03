@@ -11,22 +11,20 @@ Fracture_Builder :: struct {
     indices:[dynamic]u32,
     pieces:[dynamic]Fracture_Piece,
     connections:[dynamic]Fracture_Connection,
-    clusters:[dynamic]Fracture_Cluster,
 }
 
 fracture_builder_init :: proc(b:^Fracture_Builder,allocator:=context.allocator) {
     b.vertices=make([dynamic]asset.Vertex,allocator);b.indices=make([dynamic]u32,allocator)
     b.pieces=make([dynamic]Fracture_Piece,allocator);b.connections=make([dynamic]Fracture_Connection,allocator)
-    b.clusters=make([dynamic]Fracture_Cluster,allocator)
 }
 
 fracture_builder_destroy :: proc(b:^Fracture_Builder) {
-    delete(b.vertices);delete(b.indices);delete(b.pieces);delete(b.connections);delete(b.clusters)
+    delete(b.vertices);delete(b.indices);delete(b.pieces);delete(b.connections)
     b^={}
 }
 
-fracture_piece_add :: proc(b:^Fracture_Builder,mesh:geom.Mesh,pose:=mm.TRANSFORM_IDENTITY,cluster:i32=-1,anchor:=false) -> (piece:u32,error:asset.Error) {
-    if !geom.mesh_is_valid(mesh) || !geom.mesh_is_closed(mesh.positions,mesh.indices) || cluster < -1 || int(cluster)>=len(b.clusters) {return 0,.Invalid}
+fracture_piece_add :: proc(b:^Fracture_Builder,mesh:geom.Mesh,pose:=mm.TRANSFORM_IDENTITY,anchor:=false) -> (piece:u32,error:asset.Error) {
+    if !geom.mesh_is_valid(mesh) || !geom.mesh_is_closed(mesh.positions,mesh.indices) {return 0,.Invalid}
     if !asset.finite(pose.position.x,pose.position.y,pose.position.z,pose.scale.x,pose.scale.y,pose.scale.z,pose.rotation.x,pose.rotation.y,pose.rotation.z,pose.rotation.w) ||
        pose.scale.x<=0 || pose.scale.y<=0 || pose.scale.z<=0 {return 0,.Invalid}
     if u64(len(b.vertices))+u64(len(mesh.indices))>u64(max(u32)) || u64(len(b.indices))+u64(len(mesh.indices))>u64(max(u32)) {return 0,.Invalid}
@@ -52,41 +50,75 @@ fracture_piece_add :: proc(b:^Fracture_Builder,mesh:geom.Mesh,pose:=mm.TRANSFORM
         }
     }
     piece=u32(len(b.pieces))
-    append(&b.pieces,Fracture_Piece{first_vertex,u32(len(mesh.indices)),first_index,u32(len(mesh.indices)),cluster,anchor})
+    append(&b.pieces,Fracture_Piece{first_vertex,u32(len(mesh.indices)),first_index,u32(len(mesh.indices)),anchor})
     return piece,.None
 }
 
-fracture_cluster_add :: proc(b:^Fracture_Builder,parent:i32,strength:f32) -> (cluster:i32,error:asset.Error) {
-    if parent < -1 || int(parent)>=len(b.clusters) || !(strength>0) || !asset.finite(strength) {return -1,.Invalid}
-    if reserve(&b.clusters,len(b.clusters)+1)!=nil {return -1,.Out_Of_Memory}
-    cluster=i32(len(b.clusters));append(&b.clusters,Fracture_Cluster{parent,strength})
-    return cluster,.None
-}
-
+// Faces of two pieces that touch closer than this cosine of opposite share area; a slanted one does not.
 @(private="file")
-fracture_triangles_near :: proc(a,b:mm.Triangle,distance:f32) -> bool {
-    first:=[3]mm.Vec3{a.a,a.b,a.c};second:=[3]mm.Vec3{b.a,b.b,b.c}
-    limit:=distance*distance
-    for point in first {delta:=point-mm.closest_point_triangle(point,b);if linalg.dot(delta,delta)<=limit {return true}}
-    for point in second {delta:=point-mm.closest_point_triangle(point,a);if linalg.dot(delta,delta)<=limit {return true}}
-    for point,edge in first {
-        to:=first[(edge+1)%3]
-        if fraction,_,hit:=mm.ray_triangle({point,to-point},b);hit && fraction<=1 {return true}
-        for other,other_edge in second {
-            end:=second[(other_edge+1)%3]
-            p,q,_,_:=mm.closest_segment_segment({point,to},{other,end})
-            delta:=p-q
-            if linalg.dot(delta,delta)<=limit {return true}
+FRACTURE_CONTACT_FACING :: 0.9
+@(private="file")
+FRACTURE_CONTACT_AREA_MIN :: 1e-6 // m2: less is an edge or a corner that touches
+@(private="file")
+FRACTURE_CONTACT_SLACK :: 1e-5 // m: of a face to the plane of the other, beyond distance
+
+// The area two pieces share: each triangle of a that faces the other way of a
+// triangle of b lying within distance of its plane, clipped by it seen across
+// that plane. Faces that touch on an edge or a corner share none.
+@(private="file")
+fracture_contact_area :: proc(b:^Fracture_Builder,first,second:Fracture_Piece,distance:f32) -> f32 {
+    corners :: proc(b:^Fracture_Builder,piece:Fracture_Piece,triangle:int) -> [3]mm.Vec3 {
+        local:=b.indices[piece.first_index:][:piece.index_count]
+        at:=piece.first_vertex
+        return {b.vertices[at+local[triangle*3]].position,b.vertices[at+local[triangle*3+1]].position,b.vertices[at+local[triangle*3+2]].position}
+    }
+    limit:=distance+FRACTURE_CONTACT_SLACK
+    total:f32
+    for ta in 0..<int(first.index_count)/3 {
+        a:=corners(b,first,ta)
+        normal:=linalg.normalize0(linalg.cross(a[1]-a[0],a[2]-a[0]))
+        if normal=={} {continue}
+        for tb in 0..<int(second.index_count)/3 {
+            other:=corners(b,second,tb)
+            facing:=linalg.normalize0(linalg.cross(other[1]-other[0],other[2]-other[0]))
+            if linalg.dot(normal,facing)> -FRACTURE_CONTACT_FACING {continue}
+            near:=true
+            for &point in other {
+                height:=linalg.dot(normal,point-a[0])
+                near=near && abs(height)<=limit
+                point-=normal*height
+            }
+            if !near {continue}
+            // a clipped by the three edges of other, on the plane of a.
+            winding:=linalg.dot(linalg.cross(other[1]-other[0],other[2]-other[0]),normal)
+            if winding==0 {continue}
+            polygon,clipped:[9]mm.Vec3
+            count:=3
+            polygon[0],polygon[1],polygon[2]=a[0],a[1],a[2]
+            for edge in 0..<3 {
+                from,to:=other[edge],other[(edge+1)%3]
+                side :: proc(from,to,point,normal:mm.Vec3,winding:f32) -> f32 {return linalg.dot(linalg.cross(to-from,point-from),normal)*winding}
+                kept:=0
+                for at in 0..<count {
+                    p,q:=polygon[at],polygon[(at+1)%count]
+                    sp,sq:=side(from,to,p,normal,winding),side(from,to,q,normal,winding)
+                    if sp>=0 {clipped[kept]=p;kept+=1}
+                    if (sp<0)!=(sq<0) {clipped[kept]=p+(q-p)*(sp/(sp-sq));kept+=1}
+                }
+                count=kept
+                polygon=clipped
+                if count<3 {break}
+            }
+            for at in 1..<count-1 {total+=linalg.dot(linalg.cross(polygon[at]-polygon[0],polygon[at+1]-polygon[0]),normal)*.5}
         }
     }
-    for point,edge in second {
-        if fraction,_,hit:=mm.ray_triangle({point,second[(edge+1)%3]-point},a);hit && fraction<=1 {return true}
-    }
-    return false
+    return total
 }
 
-fracture_connect_proximity :: proc(b:^Fracture_Builder,distance,area:f32,strength:f32=0) -> asset.Error {
-    if distance<0 || !(area>0) || strength<0 || !asset.finite(distance,area,strength) {return .Invalid}
+// Bonds every two pieces closer than distance (m) that share a face, with the
+// area they share. strength is in m/s; 0 takes the Destructible's.
+fracture_connect_proximity :: proc(b:^Fracture_Builder,distance:f32,strength:f32=0) -> asset.Error {
+    if distance<0 || strength<0 || !asset.finite(distance,strength) {return .Invalid}
     bounds,error:=make([]mm.Aabb,len(b.pieces))
     if error!=nil {return .Out_Of_Memory}
     defer delete(bounds)
@@ -106,26 +138,13 @@ fracture_connect_proximity :: proc(b:^Fracture_Builder,distance,area:f32,strengt
         for c in a+1..<len(b.pieces) {
             gap:=linalg.max(linalg.max(bounds[a].min-bounds[c].max,bounds[c].min-bounds[a].max),mm.Vec3{})
             if linalg.dot(gap,gap)>distance*distance {continue}
-            first,second:=b.pieces[a],b.pieces[c]
-            ai:=b.indices[first.first_index:][:first.index_count]
-            bi:=b.indices[second.first_index:][:second.index_count]
-            found:=false
-            for ta in 0..<len(ai)/3 {
-                at:=first.first_vertex
-                triangle:=mm.Triangle{b.vertices[at+ai[ta*3]].position,b.vertices[at+ai[ta*3+1]].position,b.vertices[at+ai[ta*3+2]].position}
-                for tb in 0..<len(bi)/3 {
-                    bt:=second.first_vertex
-                    other:=mm.Triangle{b.vertices[bt+bi[tb*3]].position,b.vertices[bt+bi[tb*3+1]].position,b.vertices[bt+bi[tb*3+2]].position}
-                    if fracture_triangles_near(triangle,other,distance) {found=true;break}
-                }
-                if found {break}
-            }
-            if found {append(&b.connections,Fracture_Connection{u32(a),u32(c),area,strength})}
+            area:=fracture_contact_area(b,b.pieces[a],b.pieces[c],distance)
+            if area>FRACTURE_CONTACT_AREA_MIN && asset.finite(area) {append(&b.connections,Fracture_Connection{u32(a),u32(c),area,strength})}
         }
     }
     return .None
 }
 
 fracture_builder_desc :: proc(b:^Fracture_Builder,id:base.Asset_Id,source_mesh:base.Asset_Id={}) -> Fracture_Desc {
-    return {id=id,source_mesh=source_mesh,vertices=b.vertices[:],indices=b.indices[:],pieces=b.pieces[:],connections=b.connections[:],clusters=b.clusters[:]}
+    return {id=id,source_mesh=source_mesh,vertices=b.vertices[:],indices=b.indices[:],pieces=b.pieces[:],connections=b.connections[:]}
 }

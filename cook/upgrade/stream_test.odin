@@ -222,7 +222,7 @@ a_project_of_streams_of_version_0_opens :: proc(t:^testing.T) {
     for line in ([?]string{
         "records: 1 written again with streams of version 1","texture: 1 written again with streams of version 1",
         "ui: 1 written again with streams of version 1","THNG: 1 written again with streams of version 1",
-        "FRAC: 1 written again with streams of version 1",
+        "FRAC: 1 upgraded to version 5",
         fmt.tprintf("mesh: 1 upgraded to version %d",asset.MESH_VERSION),fmt.tprintf("scene: 1 upgraded to version %d",asset.SCENE_VERSION),
     }) {
         found:=false

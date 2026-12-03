@@ -39,7 +39,7 @@ the_scratch_of_the_cache_without_memory_is_refused_and_holds_nothing :: proc(t:^
             limit.remaining=max(int)
             if made {break}
             refused=true
-            testing.expectf(t,!cache.ready && cache.infos==nil && cache.marks==nil && cache.group_of==nil && cache.firsts==nil && cache.flat==nil,"%v with %d requests served keeps scratch",capacity,served)
+            testing.expectf(t,!cache.ready && cache.infos==nil && cache.marks==nil && cache.body_of==nil && cache.firsts==nil && cache.visual_of==nil,"%v with %d requests served keeps scratch",capacity,served)
         }
         testing.expectf(t,made && refused && cache.ready && len(cache.infos)==capacity[0] && len(cache.marks)==capacity[1],"%v: refused without memory, and made with it",capacity)
         cache_free(&cache)
@@ -69,25 +69,27 @@ the_geometry_of_a_piece_without_memory_is_not_noted :: proc(t:^testing.T) {
     for served:=0;!noted && served<8;served+=1 {
         limit.remaining=served
         context.allocator=limited
-        visuals_source(&problems,core.NONE,&entry,{{id=1,source=0,parent=-1,volume=1}})
+        visuals_source(&cache,nil,&problems,core.NONE,&entry,{{id=1,source=0,parent=-1,volume=1}})
         context.allocator=owner
         limit.remaining=max(int)
-        noted=visual_find(&entry,1)!=nil
+        found,_:=visual_find(&cache,&entry,1)
+        noted=found!=nil
         if noted {break}
         told=true
         testing.expectf(t,len(entry.visuals)==0 && core.problem_find(&problems,core.NONE,"destruct.memory")!=nil,"with %d requests served: %d visuals, and no problem says the memory",served,len(entry.visuals))
     }
     if !testing.expect(t,noted && told,"refused without memory, and noted with it") {return}
-    if !testing.expect(t,geom.cube_build(&visual_find(&entry,1).geometry)) {return}
+    whole,_:=visual_find(&cache,&entry,1)
+    if !testing.expect(t,geom.cube_build(&whole.geometry)) {return}
     half:=phys.Piece_Info{id=2,source=-1,parent=1,volume=0.5,cut_normal={0,1,0},front=true}
     cut,refused:=false,false
     for served:=0;!cut && served<64;served+=1 {
         limit.remaining=served
         context.allocator=limited
-        cut=visual_cut(&cache,&entry,half)
+        cut=visual_cut(&cache,nil,&entry,half)
         context.allocator=owner
         limit.remaining=max(int)
-        made:=visual_find(&entry,2)
+        made,_:=visual_find(&cache,&entry,2)
         if cut {
             testing.expect(t,made!=nil && len(made.geometry.indices)>0 && len(made.geometry.normals)==len(made.geometry.positions),"the half has its geometry")
             break

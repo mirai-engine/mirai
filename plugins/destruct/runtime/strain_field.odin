@@ -13,7 +13,7 @@ import phys "plugins:physics/runtime"
 // break travels in its event as a box or a sphere, so no other shape strains.
 @(component,description="Strains the destructibles in the Volume of its entity, a box or a sphere, every tick: damage that breaks them, or with weakening, strain they keep without letting pieces go.")
 Strain_Field :: struct {
-    strain:f32 `mirai:"min=0"`, // N s per second
+    strain:f32 `mirai:"min=0,unit=m/s"`, // per second, on every bond inside (compare Destructible.strength)
     weakening:bool,
     blend:f32 `mirai:"min=0,unit=m"`, // inside the border of the Volume, where the strain rises from 0
     filter:phys.Query_Filter,

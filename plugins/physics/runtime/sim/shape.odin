@@ -1,5 +1,6 @@
 package mirai_physics
 
+import "base:runtime"
 import cmath "core:math"
 import "mirai:std/base"
 import "mirai:std/spatial"
@@ -43,14 +44,25 @@ hull_create :: proc(w:^World,desc:Hull_Desc,convex_radius:f32=0) -> (Hull_Handle
 }
 // Builds the hull again from desc under the same handle while no shape uses it: whoever repeats what
 // made it gets the same handle. A snapshot whose shapes name the hull as it was is refused afterwards.
-// The old geometry stays when desc is not valid.
+// The old geometry stays when desc is not valid. A hull of as many vertices, faces and half edges as the
+// one it holds, as repeating what made it gives, is built over its memory without allocating.
 hull_rebuild :: proc(w:^World,h:Hull_Handle,desc:Hull_Desc) -> bool {
     slot,_:=hull_slot(w,h)
     if slot==nil || slot.refs>0 {return false}
-    next:Hull
-    if !hull_init(&next,desc,w.allocator) {return false}
-    hull_free(&slot.hull,w.allocator)
-    slot.hull=next
+    old:=&slot.hull
+    if old.core==nil && len(old.vertices)==len(desc.vertices) && len(old.planes)==len(desc.face_counts) && len(old.edges)==len(desc.face_indices) {
+        runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+        next:Hull
+        if !hull_init(&next,desc,context.temp_allocator) {return false}
+        copy(old.vertices,next.vertices);copy(old.planes,next.planes);copy(old.face_edges,next.face_edges);copy(old.edges,next.edges)
+        next.vertices,next.planes,next.face_edges,next.edges=old.vertices,old.planes,old.face_edges,old.edges
+        old^=next
+    } else {
+        next:Hull
+        if !hull_init(&next,desc,w.allocator) {return false}
+        hull_free(old,w.allocator)
+        old^=next
+    }
     slot.revision+=1
     return true
 }

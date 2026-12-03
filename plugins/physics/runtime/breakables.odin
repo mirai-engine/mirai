@@ -23,8 +23,6 @@ Break_Capacities :: sim.Break_Capacities
 Piece_Info :: sim.Piece_Info
 Piece_Flag :: sim.Piece_Flag
 Piece_Flags :: sim.Piece_Flags
-Cluster_Desc :: sim.Cluster_Desc
-Cluster_Info :: sim.Cluster_Info
 Breakable_Pose :: sim.Breakable_Pose
 Body_Pose :: sim.Transform
 
@@ -60,6 +58,10 @@ breakable_valid :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle) -> b
 breakable_of :: proc(physics:core.Ref(Physics_State),e:core.Entity) -> Breakable_Handle {
     return made(physics.ptr)?sim.breakable_find(&physics.world,u64(e)):{}
 }
+// The entity a breakable was made for (Breakable_Desc.user_data).
+breakable_entity :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle) -> core.Entity {
+    return made(physics.ptr)?core.Entity(sim.breakable_user_data(&physics.world,h)):core.NONE
+}
 breakable_body :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle) -> Body_Handle {
     return made(physics.ptr)?sim.breakable_body(&physics.world,h):{}
 }
@@ -79,9 +81,6 @@ breakable_set_filter :: proc(state:^Physics_State,h:Breakable_Handle,filter:Coll
 }
 breakable_pieces :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle,out:[]Piece_Info) -> int {
     return made(physics.ptr)?sim.breakable_pieces(&physics.world,h,out):0
-}
-breakable_clusters :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle,out:[]Cluster_Info) -> int {
-    return made(physics.ptr)?sim.breakable_clusters(&physics.world,h,out):0
 }
 breakable_revision :: proc(physics:core.Ref(Physics_State),h:Breakable_Handle) -> u32 {
     return made(physics.ptr)?sim.breakable_revision(&physics.world,h):0
@@ -123,6 +122,11 @@ break_apply :: proc(state:^Physics_State,event:Break_Event) -> (applied:Break_Ev
     return sim.break_apply(&state.world,event)
 }
 
+// Strains a breakable by hits recorded together, as one tick of its own steps strained it: sim.break_impacts.
+break_impacts :: proc(state:^Physics_State,events:[]Break_Event) -> (changed:bool) {
+    return made(state) && sim.break_impacts(&state.world,events)
+}
+
 // What broke the breakables in the last step: its hits, what expired and what strain_area asked. The slice
 // lasts until the next step.
 breakable_events :: proc(physics:core.Ref(Physics_State)) -> []Break_Event {
@@ -130,7 +134,7 @@ breakable_events :: proc(physics:core.Ref(Physics_State)) -> []Break_Event {
 }
 
 // Strains the breakables the filter meets in a volume placed at pose, a box or a sphere, each of their
-// bodies by itself: amount N s on every bond, by the weight of the volume there, rising over blend metres
+// bodies by itself: amount m/s on every bond, by the weight of the volume there, rising over blend metres
 // from its border; with weakening nothing breaks yet. Applied once the step of the tick ran, with its hits:
 // what it did is in breakable_events.
 strain_area :: proc(requests:^Body_Requests,area:volume.Volume,pose:mm.Transform,amount:f32,weakening:=false,filter:=QUERY_FILTER_DEFAULT,blend:f32=0) {

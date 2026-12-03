@@ -20,13 +20,12 @@ bench_destruct_world :: proc(w:^World) -> bool {
     return world_init(w,desc)
 }
 
-// A slab of 16 x 4 x 16 cubes of 25 cm whose faces bond, in four clusters under one root when `hierarchy`.
+// A slab of 16 x 4 x 16 cubes of 25 cm whose faces bond.
 @(private="file")
-bench_slab :: proc(w:^World,position:Vec3,hierarchy:bool) -> (h:Breakable_Handle,error:Breakable_Error) {
+bench_slab :: proc(w:^World,position:Vec3) -> (h:Breakable_Handle,error:Breakable_Error) {
     f:geom.Fracture;geom.fracture_init(&f);defer geom.fracture_destroy(&f)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube)
     geom.cube_build(&cube)
-    membership:[dynamic]i32;defer delete(membership)
     index :: proc(x,y,z:int) -> u32 {return u32((y*BENCH_SIDE+z)*BENCH_SIDE+x)}
     for y in 0..<BENCH_LAYERS {for z in 0..<BENCH_SIDE {for x in 0..<BENCH_SIDE {
         first_vertex,first_index:=u32(len(f.mesh.positions)),u32(len(f.mesh.indices))
@@ -36,7 +35,6 @@ bench_slab :: proc(w:^World,position:Vec3,hierarchy:bool) -> (h:Breakable_Handle
         for _ in 0..<len(cube.indices)/3 {append(&f.mesh.materials,0)}
         append(&f.pieces,geom.Fracture_Piece{site=index(x,y,z),first_vertex=first_vertex,vertex_count=u32(len(cube.positions)),
             first_index=first_index,index_count=u32(len(cube.indices)),volume=BENCH_CUBE*BENCH_CUBE*BENCH_CUBE,center=center})
-        append(&membership,1+i32(x*2/BENCH_SIDE)+2*i32(z*2/BENCH_SIDE))
     }}}
     area:=BENCH_CUBE*BENCH_CUBE
     for y in 0..<BENCH_LAYERS {for z in 0..<BENCH_SIDE {for x in 0..<BENCH_SIDE {
@@ -44,11 +42,9 @@ bench_slab :: proc(w:^World,position:Vec3,hierarchy:bool) -> (h:Breakable_Handle
         if y+1<BENCH_LAYERS {append(&f.connections,geom.Fracture_Connection{index(x,y,z),index(x,y+1,z),area})}
         if z+1<BENCH_SIDE {append(&f.connections,geom.Fracture_Connection{index(x,y,z),index(x,y,z+1),area})}
     }}}
-    clusters:=[5]Cluster_Desc{{parent=-1,strength=100},{parent=0,strength=50},{parent=0,strength=50},{parent=0,strength=50},{parent=0,strength=50}}
     desc:=BREAKABLE_DESC_DEFAULT
     desc.fracture,desc.position=&f,position
     desc.impact_damage=false
-    if hierarchy {desc.clusters,desc.piece_clusters=clusters[:],membership[:]}
     return breakable_create(w,desc)
 }
 
@@ -57,7 +53,7 @@ bench_slab :: proc(w:^World,position:Vec3,hierarchy:bool) -> (h:Breakable_Handle
 bench_destruct :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}
     ROUNDS :: 5
-    build,flat_build,root,split:f64
+    build,shatter,split:f64
     shapes,contacts:int
     step:f64
     for _ in 0..<ROUNDS {
@@ -65,17 +61,15 @@ bench_destruct :: proc(t:^testing.T) {
         if !bench_destruct_world(w) {free(w);return}
         test_ground(w)
         mark:=time.tick_now()
-        h,error:=bench_slab(w,{0,0.5,0},true)
+        h,error:=bench_slab(w,{0,0.5,0})
         build+=time.duration_milliseconds(time.tick_since(mark))/ROUNDS
         if error!=.None {fmt.printfln("BENCH destruct: %v",error);world_destroy(w);free(w);return}
-        other,other_error:=bench_slab(w,{20,0.5,0},true)
+        other,other_error:=bench_slab(w,{20,0.5,0})
         mark=time.tick_now()
         _,broke:=breakable_strain(w,other,{20,0.5,0},100,1000)
-        root+=time.duration_milliseconds(time.tick_since(mark))/ROUNDS
+        shatter+=time.duration_milliseconds(time.tick_since(mark))/ROUNDS
         breakable_destroy(w,other)
-        mark=time.tick_now()
-        flat,flat_error:=bench_slab(w,{-20,0.5,0},false)
-        flat_build+=time.duration_milliseconds(time.tick_since(mark))/ROUNDS
+        flat,flat_error:=bench_slab(w,{-20,0.5,0})
         mark=time.tick_now()
         _,split_broke,_:=breakable_strain_region(w,flat,-1,{point={-20,0.5,0},half_extents={0.1,10,10},rotation=QUAT_IDENTITY},1e9)
         split+=time.duration_milliseconds(time.tick_since(mark))/ROUNDS
@@ -95,7 +89,7 @@ bench_destruct :: proc(t:^testing.T) {
         world_destroy(w)
         free(w)
     }
-    fmt.printfln("BENCH destruct 1024 pieces: build %.3f ms (flat %.3f), root break into 4 clusters %.3f ms, flat split in two %.3f ms",build,flat_build,root,split)
+    fmt.printfln("BENCH destruct 1024 pieces: build %.3f ms, shatter into single pieces %.3f ms, split in two %.3f ms",build,shatter,split)
     fmt.printfln("BENCH destruct whole slab on the ground: %.4f ms/step, %v shapes, %v active contacts",step,shapes,contacts)
 }
 
@@ -117,7 +111,6 @@ bench_wall :: proc(t:^testing.T) {
     anchors:=[1]Aabb{{{-4.1,-2.1,-0.4},{4.1,-1.95,0.4}}}
     desc:=BREAKABLE_DESC_DEFAULT
     desc.mesh,desc.sites,desc.anchors,desc.position=geom.mesh_buffer_view(&mesh),sites[:],anchors[:],{0,2,0}
-    desc.debris_volume=0.06
     mark:=time.tick_now()
     wall,error:=breakable_create(w,desc)
     build:=time.duration_milliseconds(time.tick_since(mark))

@@ -13,7 +13,6 @@ breakable_bonds :: proc(w:^World,h:Breakable_Handle,out:[]Bond_Info) -> int {
     count:=0
     for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
-        if .Cluster in c.flags {continue}
         if count<len(out) {out[count]={c.a,c.b,c.area,c.strain,.Broken in c.flags}}
         count+=1
     }

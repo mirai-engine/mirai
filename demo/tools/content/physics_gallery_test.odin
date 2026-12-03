@@ -51,7 +51,7 @@ gallery_mixed_source_keeps_supports_and_full_collision_leaves_while_only_small_p
     if !testing.expect(t,physics_mixed_build(&builder,geom.mesh_buffer_view(&cube))) {return}
     desc:=destruct.fracture_builder_desc(&builder,{})
     info:destruct.Fracture_Info
-    view:=destruct.Fracture_View{info=&info,vertices=desc.vertices,indices=desc.indices,pieces=desc.pieces,connections=desc.connections,clusters=desc.clusters}
+    view:=destruct.Fracture_View{info=&info,vertices=desc.vertices,indices=desc.indices,pieces=desc.pieces,connections=desc.connections}
     fracture:geom.Fracture;geom.fracture_init(&fracture);defer geom.fracture_destroy(&fracture)
     if !testing.expect_value(t,destruct.fracture_geometry(view,&fracture),asset.Error.None) {return}
     anchors:[8]bool
@@ -60,7 +60,7 @@ gallery_mixed_source_keeps_supports_and_full_collision_leaves_while_only_small_p
     job_system:jobs.Job_System;problems:core.Problems
     if !testing.expect(t,phys.state_make(&physics,&settings,&job_system,&problems)) {return};defer phys.state_destroy(&physics)
     view_of:=core.ref(&physics)
-    dd:=phys.BREAKABLE_DESC_DEFAULT;dd.fracture=&fracture;dd.piece_anchors=anchors[:];dd.debris_volume=.1;dd.debris_ticks=480
+    dd:=phys.BREAKABLE_DESC_DEFAULT;dd.fracture=&fracture;dd.piece_anchors=anchors[:];dd.debris_ticks=480
     h,error:=phys.breakable_create(&physics,dd)
     if !testing.expect_value(t,error,phys.Breakable_Error.None) {return}
     root:=phys.breakable_body(view_of,h)
@@ -72,11 +72,11 @@ gallery_mixed_source_keeps_supports_and_full_collision_leaves_while_only_small_p
         if .Anchor in piece.flags {
             supports+=1;testing.expect_value(t,piece.body,root);testing.expect(t,.Debris not_in piece.flags)
         } else if .Debris in piece.flags {
-            debris+=1;testing.expect(t,piece.volume<dd.debris_volume)
+            debris+=1;testing.expect(t,piece.volume<.1)
             remaining,expires:=phys.breakable_body_remaining_ticks(view_of,h,piece.body)
             testing.expect(t,expires && remaining==480)
         } else {
-            solids+=1;testing.expect(t,piece.volume>dd.debris_volume && piece.body!=root)
+            solids+=1;testing.expect(t,piece.volume>.1 && piece.body!=root)
             _,expires:=phys.breakable_body_remaining_ticks(view_of,h,piece.body);testing.expect(t,!expires)
         }
     }

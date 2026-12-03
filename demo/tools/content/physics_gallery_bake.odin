@@ -85,7 +85,7 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
     owner:=core.create(&world.entities)
     core.add(&world.transforms,owner,core.Transform{position={0,2,0},rotation=1,scale={1,1,1}})
     core.add(&world.meshes,owner,render.Mesh_Renderer{mesh=mesh,shape=.None,shadows=true})
-    config:=destruct.destructible();config.fracture=fracture;config.impact_damage=false;config.debris_volume=0
+    config:=destruct.destructible();config.fracture=fracture;config.impact_damage=false
     config.interior=material_id("Cobblestone");core.add(&world.configs,owner,config);dense:=phys.COLLIDER_DEFAULT;dense.density=2000;core.add(&world.colliders,owner,dense)
     physics_bake_settle(&world,nil,nil)
     record:cache.Cache_Recorder
@@ -97,7 +97,7 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
     for frame in 0..=150 {
         if frame==15 || frame==30 {
             pieces:[128]destruct.Piece_Info
-            count:=destruct.pieces(destruct.Destruct_View{core.ref(&physics),core.read(&world.states),core.read(&world.groups)},owner,pieces[:])
+            count:=destruct.pieces(destruct.Destruct_View{core.ref(&physics),core.read(&world.states),core.read(&world.groups),core.ref(&geometry)},owner,pieces[:])
             for piece in pieces[:min(count,len(pieces))] {
                 if piece.body==0 {continue}
                 body,_:=phys.body_info(core.ref(&physics),piece.body)
@@ -108,18 +108,18 @@ physics_cache_bake :: proc(o:^Out,fracture,mesh:base.Asset_Id) {
         }
         if frame==45 {
             gravity={0,-9.81,0}
-            destruct.strain(&requests,owner,{0,2,0},10,10000,{0,3,2})
+            destruct.damage(&requests,owner,{0,2,0},10,50,{0,3,2})
         }
         if frame==120 {
             for e in world.groups.entities {
-                if e!=owner && destruct.remove(&requests,&world.groups,e)==.None {break}
+                if destruct.remove(&requests,&world.groups,e) {break}
             }
         }
         destruct.destruct_step(&physics,&geometry,&requests,&events,core.ref(&alone),app.assets,&app.jobs,{playing=true,dt=1.0/30,tick=u64(frame)},core.commands(&world,&info),
-            core.read(&world.configs),&world.meshes,core.read(&world.slots),&world.tints,core.read(&world.parents),&world.states,&world.groups,&world.elsewhere,&world.transforms,&world.ids,core.read(&world.colliders),core.read(&world.rigids),{},nil)
+            core.read(&world.configs),core.read(&world.meshes),core.read(&world.slots),core.read(&world.parents),&world.states,&world.groups,&world.elsewhere,&world.transforms,&world.ids,core.read(&world.colliders),core.read(&world.rigids),{},nil)
         physics_bake_settle(&world,nil,nil)
         if frame==15 || frame==30 {phys.apply_area(&bodies,volume.sphere(4),{position={0,2.5,0}},.6,impulse=true,per_mass=true)}
-        error:=capture.capture_destructible(&record,f32(frame)/30,source[:],destruct.Destruct_View{core.ref(&physics),core.read(&world.states),core.read(&world.groups)},core.ref(&geometry))
+        error:=capture.capture_destructible(&record,f32(frame)/30,source[:],destruct.Destruct_View{core.ref(&physics),core.read(&world.states),core.read(&world.groups),core.ref(&geometry)})
         if error!=.None {fmt.eprintfln("demo_content: geometry bake frame %d: %v",frame,error);o.w.failed=true;return}
         if frame<150 && !phys.simulate(&physics,&bodies,&app.jobs,1.0/30,gravity,&problems) {o.w.failed=true;return}
     }

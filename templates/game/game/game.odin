@@ -34,7 +34,8 @@ import "mirai:std/base"
 // game_equip puts it in the player's hands.
 
 HIT_RADIUS :: f32(0.6)
-HIT_IMPULSE :: f32(40)                  // N s, along the view
+HIT_DAMAGE :: f32(6)                    // m/s on the bonds around a hit; they keep it, so hits add up to the strength of the wall
+HIT_IMPULSE :: f32(40)                  // N s, along the view, that what a hit breaks off shares
 SHATTER_RADIUS :: f32(3)                // around the wall a held use shatters
 SAVE_SLOT :: "quick"
 
@@ -122,7 +123,7 @@ game_shots :: proc(shots:core.Ref(abilities.Ability_Events),damage:^destruct.Des
     for event in shots.queue.items {
         if event.kind!=.Hit || event.distance<=0 {continue}
         along:=linalg.normalize0(event.point-event.origin)
-        destruct.damage(damage,event.target,event.point,HIT_RADIUS,along*HIT_IMPULSE)
+        destruct.damage(damage,event.target,event.point,HIT_RADIUS,HIT_DAMAGE,along*HIT_IMPULSE)
     }
 }
 
@@ -136,7 +137,7 @@ game_shatter :: proc(used:core.Ref(scene.Interaction_Events),aims:inp.Aims,damag
         wall,placed:=core.get(aims.worlds,event.target)
         if !placed {continue}
         _,ahead,_,_:=inp.aim(aims,event.actor)
-        destruct.damage(damage,event.target,wall.position,SHATTER_RADIUS,ahead*HIT_IMPULSE*4)
+        destruct.damage(damage,event.target,wall.position,SHATTER_RADIUS,HIT_DAMAGE*8,ahead*HIT_IMPULSE*4)
     }
 }
 

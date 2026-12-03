@@ -1,6 +1,5 @@
 package destruct
 
-import "core:math/linalg"
 import "mirai:core"
 import phys "plugins:physics/runtime"
 import "mirai:std/base"
@@ -9,8 +8,15 @@ import "mirai:std/base"
 // Destructible is fractured when the game starts simulating it: one convex
 // piece per site, joined to its neighbours. Contacts and the game damage it;
 // the pieces that come loose become bodies of the simulation. The pieces are
-// data of the simulation, not entities: once the destructible is broken it is
-// drawn by one generated mesh per body, on an entity of this library.
+// data of the simulation, not entities: once the destructible is broken this
+// library draws each piece where its body is, and gives each body that came
+// off, debris aside, an entity of its own at its center of mass.
+//
+// Damage is a speed, so it does not depend on mass: a bond breaks when the
+// speed change it is asked to carry reaches strength. A contact strains the
+// piece it hits by how much faster than min_impact_speed it came in; a cup and
+// a block of stone made of as many pieces break alike when they fall from the
+// same height.
 
 Destruct_Pattern :: enum u8 {
     Uniform,   // sites spread evenly in the bounds of the mesh
@@ -22,7 +28,6 @@ Fracture_Kind :: phys.Break_Kind
 Piece_Info :: phys.Piece_Info
 Piece_Flags :: phys.Piece_Flags
 Piece_Flag :: phys.Piece_Flag
-Destruct_Cluster_Info :: phys.Cluster_Info
 Group_Pose :: phys.Breakable_Pose
 
 // The mesh must be closed. Its pieces replace the Collider of the entity, of
@@ -33,29 +38,25 @@ Group_Pose :: phys.Breakable_Pose
 // kinematic one.
 @(component)
 Destructible :: struct {
-    pieces:u32 `mirai:"min=1,section=Fracture"`,
+    fracture:base.Asset_Id `mirai:"kind=.fracture,section=Fracture"`, // authored pieces and bonds; zero: the mesh is cut into pieces
+    pieces:u32 `mirai:"min=1"`,
     seed:u64,
     pattern:Destruct_Pattern,
-    anchored:bool,                              // the pieces that reach the base of the mesh, its lowest local Y, are fixed to the world
-    fracture:base.Asset_Id `mirai:"kind=.fracture"`,
-    hull_vertices:u32 `mirai:"min=4,max=255,section=Pieces"`,
-    strength:f32 `mirai:"min=0,unit=N s/m2,section=Damage"`,    // N s per m2 of shared face that a connection takes before it breaks
+    anchored:bool, // the pieces that reach the base of the mesh, its lowest local Y, are fixed to the world
+    strength:f32 `mirai:"min=0,unit=m/s,section=Damage"`, // speed change a bond carries before it breaks
     impact_damage:bool,
-    damage_threshold:f32 `mirai:"min=0,unit=N s"`, // N s of an impact in one tick below which it does no damage
-    propagation:f32 `mirai:"min=0,max=1"`,      // share of the strain a broken connection held beyond its strength that goes on to its neighbours: 1 brittle, 0 a crack that stops at the piece hit
-    debris_volume:f32 `mirai:"min=0,unit=m3,section=Debris"`,  // a group that comes off smaller than this is debris: it touches only static bodies
-    debris_lifetime:f32 `mirai:"min=0,unit=s"`, // and disappears after this long
-    removal_lifetime:f32 `mirai:"min=0,unit=s"`,
-    remove_on_sleep:bool,
-    interior:base.Asset_Id `mirai:"section=Appearance,kind=.mat"`,                    // material of the faces a fracture opens; zero: the one of the first slot
+    min_impact_speed:f32 `mirai:"min=0,unit=m/s"`, // a contact slower than this does no damage
+    brittleness:f32 `mirai:"min=0,max=1"`,        // share of the strain a broken bond had beyond its strength that goes on to its neighbours
+    debris_lifetime:f32 `mirai:"min=0,unit=s,section=Debris"`, // of a body that comes off with less than 5% of the volume, which touches only static bodies; 0: it stays
+    interior:base.Asset_Id `mirai:"kind=.mat,section=Appearance"`, // material of the faces a fracture opens; zero: the one of the first slot
 }
 
 // The values of physics.BREAKABLE_DESC_DEFAULT.
 destructible :: proc "contextless" (pieces:u32=16,anchored:=false,seed:u64=1) -> Destructible {
     d:=phys.BREAKABLE_DESC_DEFAULT
     return {
-        pieces=pieces,seed=seed,anchored=anchored,hull_vertices=u32(d.hull_vertices),strength=d.strength,
-        impact_damage=d.impact_damage,damage_threshold=d.damage_threshold,propagation=d.propagation,debris_volume=d.debris_volume,debris_lifetime=5,
+        pieces=pieces,seed=seed,anchored=anchored,strength=d.strength,impact_damage=d.impact_damage,
+        min_impact_speed=d.min_impact_speed,brittleness=d.brittleness,debris_lifetime=8,
     }
 }
 
@@ -69,22 +70,20 @@ Destructible_State :: struct {
     detached:u32 `mirai:"transient,readonly"`,                // pieces that left the body of the entity
     sequence:u32 `mirai:"transient,readonly,hidden"`,         // fracture events applied to it since it was made; a state that broke it counts as one
     passive:bool `mirai:"transient,readonly,hidden"`,           // made on a client: only what the server says damages it
-    broken:bool `mirai:"transient,readonly"`,                 // drawn by its groups instead of its own mesh
+    broken:bool `mirai:"transient,readonly"`,                 // drawn piece by piece instead of by its own mesh
     waiting:bool `mirai:"transient,readonly,hidden"`,         // its pieces are being cut
     failed:bool `mirai:"transient,readonly,hidden"`,          // it could not be made: not tried again until what it is made from changes
 }
 
-// On the entity this library makes for a body of a broken destructible: the
-// body that is still the destructible's own is a child of it (group 0), each
-// one that came off an entity of its own with the Transform of its body. It is
-// a proxy of that body in physics, which writes its Transform.
+// On the entity this library makes for a body that came off a broken
+// destructible, debris aside: it stands at the center of mass of the pieces
+// that body had when it came off, with the axes of the destructible, and is a
+// proxy of that body in physics, which writes its Transform. It has no mesh:
+// the destructible draws its pieces.
 @(component,derived,locks="core.Transform")
 Destructible_Group :: struct {
     owner:core.Entity `mirai:"transient,readonly"`, // the destructible
     group:u32 `mirai:"transient,readonly"`,         // physics.Piece_Info.group: the same on every end of a network session
-    debris:bool `mirai:"transient,readonly"`,       // cosmetic: of this world alone
-    mesh:base.Asset_Id `mirai:"transient,readonly,hidden"`, // generated for its pieces, which its Mesh_Renderer shows
-    members:u64 `mirai:"transient,readonly,hidden"`,        // hash of the ids, centers and volumes of the pieces mesh was made of
 }
 
 // What is asked of a destructible, or of one body that broke off it: the event each of its bodies gets.
@@ -97,6 +96,7 @@ Destruct_Request :: struct {
 // about, so that it applies the same to the same destructible made from the
 // same mesh wherever that body is: what another end replays.
 Fracture_Record :: struct {
+    tick:u32,      // of the simulation that applied it: the hits of one tick are replayed together, as they were applied
     piece:u32,     // place in the list of pieces of one of the body it is about, whose frame point and vector are in; max: the destructible's own body
     kind:Fracture_Kind,
     point,vector:[3]f32,
@@ -167,17 +167,15 @@ poses_replay :: proc(requests:^Destruct_Requests,e:core.Entity,poses:[]Group_Pos
     for pose in poses {core.push(&requests.pose_values,pose)}
 }
 
-// Damages a destructible around a world point: every connection within the
-// radius takes the size of the impulse, fading to nothing at the radius, and
-// what comes off shares the impulse.
-damage :: proc(requests:^Destruct_Requests,e:core.Entity,point:[3]f32,radius:f32,impulse:[3]f32) {
-    core.push(&requests.queue,Destruct_Request{e,{kind=.Damage,region={point=point,radius=radius,blend=radius},vector=impulse,strain=linalg.length(impulse)}})
-}
-
-strain :: proc(requests:^Destruct_Requests,e:core.Entity,point:[3]f32,radius,amount:f32,impulse:[3]f32={}) {
+// Damages a destructible, or a body that came off it, around a world point:
+// every bond within the radius takes amount (m/s, compare Destructible.strength),
+// fading to nothing at the radius; what comes off shares the impulse (N s),
+// which may be zero.
+damage :: proc(requests:^Destruct_Requests,e:core.Entity,point:[3]f32,radius,amount:f32,impulse:[3]f32={}) {
     core.push(&requests.queue,Destruct_Request{e,{kind=.Damage,region={point=point,radius=radius,blend=radius},vector=impulse,strain=amount}})
 }
 
+// damage that breaks nothing yet: the bonds keep the strain, and the next damage breaks them sooner.
 weaken :: proc(requests:^Destruct_Requests,e:core.Entity,point:[3]f32,radius,amount:f32) {
     core.push(&requests.queue,Destruct_Request{e,{kind=.Weaken,region={point=point,radius=radius,blend=radius},strain=amount}})
 }
@@ -188,14 +186,12 @@ slice :: proc(requests:^Destruct_Requests,e:core.Entity,point,normal:[3]f32) {
     core.push(&requests.queue,Destruct_Request{e,{kind=.Slice,region={point=point},vector=normal}})
 }
 
-Remove_Error :: enum {None,Missing_Group,Retained_Group}
-
-remove :: proc(requests:^Destruct_Requests,groups:^core.Table(Destructible_Group,$A),e:core.Entity) -> Remove_Error {
-    group,has:=core.get(groups,e)
-    if !has {return .Missing_Group}
-    if group.group==0 {return .Retained_Group}
+// Takes a body that came off a destructible out of the world, with its pieces. False when e is not the
+// entity of one (Destructible_Group).
+remove :: proc(requests:^Destruct_Requests,groups:^core.Table(Destructible_Group,$A),e:core.Entity) -> bool {
+    if !core.has(groups,e) {return false}
     core.push(&requests.queue,Destruct_Request{e,{kind=.Remove}})
-    return .None
+    return true
 }
 
 Fracture :: struct {
@@ -228,7 +224,6 @@ Replayed :: struct {
 Grouped :: struct {
     owner,entity:core.Entity,
     id:base.Entity_Id,
-    debris:bool, // of each end: it is not replicated
 }
 
 // What happened to the destructibles in the tick: pieces that left their

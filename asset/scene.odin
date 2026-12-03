@@ -34,7 +34,7 @@ import "mirai:std/serial"
 // places in its hierarchy an instance set itself as of that file; updating
 // it from its prefab replaces everything else.
 
-SCENE_VERSION :: 7 // 7: a Joint holds its frame on a (a_anchor, a_rotation) and a NONE is its own entity (cook/upgrade)
+SCENE_VERSION :: 8 // 8: the damage of a Destructible and the strain of a Strain_Field are speeds (cook/upgrade)
 ENTITY_NAME_BYTES :: 64
 OVERRIDE_PATH_BYTES :: 96
 

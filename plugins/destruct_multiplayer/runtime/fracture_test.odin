@@ -46,7 +46,7 @@ end_init :: proc(t:^testing.T,f:^End,name:string,role:core.Network_Role) -> bool
     b:destruct.Fracture_Builder;destruct.fracture_builder_init(&b);defer destruct.fracture_builder_destroy(&b)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
     for part in 0..<2 {destruct.fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(part)*1.02-.51,0,0},1,{1,1,1}},anchor=part==0)}
-    if destruct.fracture_connect_proximity(&b,.03,.5,10)!=.None {return false}
+    if destruct.fracture_connect_proximity(&b,.03)!=.None {return false}
     if destruct.fracture_save(fmt.tprintf("%s/source.fracture",folder),&types,destruct.fracture_builder_desc(&b,{1,2}))!=.None {return false}
     if !test_world_init(t,&f.w) {return false}
     f.app.assets,f.app.allocator=&f.assets,context.allocator
@@ -113,7 +113,7 @@ saved_destroy :: proc(saved:^Saved) {test_world_destroy(&saved.w)}
 // The destructible of an end, whole, with the Id both ends give it.
 @(private="file")
 end_whole :: proc(f:^End) -> core.Entity {
-    config:=destruct.destructible();config.fracture={1,2};config.debris_volume=0
+    config:=destruct.destructible();config.fracture={1,2}
     e:=core.create(&f.entities)
     core.add(&f.configs,e,config);core.add(&f.transforms,e,core.TRANSFORM_IDENTITY)
     core.add(&f.meshes,e,render.Mesh_Renderer{shape=.Cube});core.add(&f.ids,e,core.Id{42})
@@ -127,7 +127,7 @@ end_pair :: proc(t:^testing.T,a,b:^End,name:string) -> (server,client:core.Entit
     if !testing.expect(t,end_init(t,b,fmt.tprintf("%s-client",name),.Client)) {return}
     server,client=end_whole(a),end_whole(b)
     for _ in 0..<2 {end_tick(a);end_tick(b)}
-    destruct.strain(&a.requests,server,{},4,1000)
+    destruct.damage(&a.requests,server,{},4,1000)
     end_tick(a)
     return server,client,true
 }

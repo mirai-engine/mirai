@@ -108,7 +108,7 @@ target_follow :: proc(state:^Physics_State,h:^Held,l:^Link,e:core.Entity,target:
     }
     was:=held_kinematic(h^)
     h.by+={.Target}
-    h.pose[.Target]={target.position,target.rotation==0?mm.QUAT_IDENTITY:linalg.normalize(target.rotation)}
+    h.pose[.Target]=link_body_pose(l,{target.position,target.rotation==0?mm.QUAT_IDENTITY:linalg.normalize(target.rotation)})
     hold_type(state,h,l,e,was,rigids)
     h.linear=target.linear
 }
@@ -140,13 +140,13 @@ target_place :: proc(state:^Physics_State,l:^Link,e:core.Entity,local:^core.Tran
         sim.body_set_linear_velocity(world,body,linear)
         local.position,local.rotation=position,sim.body_rotation(world,body)
     } else {
-        at:=sim.Transform{position,rotation}
+        at:=link_body_pose(l,{position,rotation})
 
         same:=!pose_differs(sim.body_transform(world,l.body),at)
         if rest && sim.body_type(world,l.body)==.Dynamic {
-            if !same || sim.body_is_awake(world,l.body) {sim.body_rest(world,l.body,position,rotation)}
+            if !same || sim.body_is_awake(world,l.body) {sim.body_rest(world,l.body,at.p,at.q)}
         } else if !same || sim.body_linear_velocity(world,l.body)!=linear || sim.body_angular_velocity(world,l.body)!=angular {
-            sim.body_set_transform(world,l.body,position,rotation)
+            sim.body_set_transform(world,l.body,at.p,at.q)
             sim.body_set_velocity(world,l.body,linear,angular)
         }
         local.position,local.rotation=position,rotation

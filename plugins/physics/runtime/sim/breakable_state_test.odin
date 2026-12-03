@@ -20,7 +20,7 @@ pieces_name_their_group_and_origin_and_the_revision_counts_changes :: proc(t:^te
         testing.expect(t,piece.group==0 && piece.parent==-1 && piece.source==i32(at))
     }
     check:=breakable_check(&w,wall)
-    _,broke:=breakable_damage(&w,wall,{0.3,1.5,0.2},1.5,{0,0,-9000})
+    _,broke:=breakable_strain(&w,wall,{0.3,1.5,0.2},1.5,40,{0,0,-9000})
     testing.expect(t,broke)
     revision:=breakable_revision(&w,wall)
     testing.expect(t,revision>0 && breakable_check(&w,wall)!=check)
@@ -105,7 +105,7 @@ a_written_state_makes_an_intact_destructible_what_the_other_became :: proc(t:^te
     testing.expect(t,breakable_state_apply(&b,walls[1],buffer[:size]))
     testing.expect(t,breakable_revision(&b,walls[1])==0 && breakable_check(&a,walls[0])==breakable_check(&b,walls[1]))
 
-    _,broke:=breakable_damage(&a,walls[0],{0.3,1.5,0.2},0.8,{0,0,-200})
+    _,broke:=breakable_strain(&a,walls[0],{0.3,1.5,0.2},0.8,40,{0,0,-200})
     _,cut:=breakable_slice(&a,walls[0],{-0.9,1,0},{1,0.2,0})
     _,strained:=breakable_damage(&a,walls[0],{-1.5,0.4,0.2},0.6,{0,0,-1})
     testing.expect(t,broke,"the first damage breaks")
@@ -152,7 +152,7 @@ a_written_state_makes_an_intact_destructible_what_the_other_became :: proc(t:^te
         }
     }
     testing.expect_value(t,bodies[1],bodies[0])
-    testing.expect(t,abs(breakable_mass(&b,walls[1])-(breakable_mass(&a,walls[0])-debris*2000))<0.01)
+    testing.expect(t,abs(breakable_mass(&b,walls[1])-(breakable_mass(&a,walls[0])-debris*1000))<0.01)
     ca,cb:[512]Bond_Info
     connections:=breakable_bonds(&a,walls[0],ca[:])
     testing.expect_value(t,breakable_bonds(&b,walls[1],cb[:]),connections)
@@ -162,7 +162,7 @@ a_written_state_makes_an_intact_destructible_what_the_other_became :: proc(t:^te
     // The groups of the copy are still where the breakable is: they fall like the others did.
     test_steps(&b,30)
     // From here on the same damage breaks the same on both, and names the new groups the same.
-    event,again:=breakable_damage(&a,walls[0],{-1.5,0.4,0.2},0.8,{0,0,-4000})
+    event,again:=breakable_strain(&a,walls[0],{-1.5,0.4,0.2},0.8,200,{0,0,-4000})
     testing.expect(t,again && break_event_apply(&b,event))
     testing.expect_value(t,breakable_check(&b,walls[1]),breakable_check(&a,walls[0]))
 }
@@ -241,12 +241,19 @@ record :: proc(w:^World,h:Breakable_Handle,r:^Recorded) {
     r.count=breakable_poses(w,h,r.poses[:])
 }
 
-// A wall of 64 pieces anchored by its base whose single pieces come off as debris that lasts 20 steps.
+// A wall of 64 pieces anchored by its base whose small groups come off as debris that lasts 20 steps.
 @(private="file")
 test_debris_wall :: proc(w:^World) -> (Breakable_Handle,Breakable_Error) {
     desc:=BREAKABLE_DESC_DEFAULT
-    desc.debris_volume,desc.debris_ticks=0.08,20
+    desc.debris_ticks=20
     return test_destructible(w,{4,2,0.4},{0,1,0},64,true,desc)
+}
+
+// Strains a band across the debris wall: its pieces come off as debris and what stands over it as a chunk.
+@(private="file")
+test_debris_wall_break :: proc(w:^World,h:Breakable_Handle) -> bool {
+    _,broke,_:=breakable_strain_region(w,h,-1,{point={0.3,1,0},half_extents={3,0.4,1}},30,{0,0,-6000})
+    return broke
 }
 
 // Debris a state carries expires in the world that takes it as many steps later as it does in the world
@@ -265,7 +272,7 @@ debris_a_state_carries_expires_after_the_steps_it_had_left :: proc(t:^testing.T)
         walls[i]=wall
     }
     test_steps(&b,7)
-    _,broke:=breakable_damage(&a,walls[0],{0.3,1.5,0.2},1.2,{0,0,-6000})
+    broke:=test_debris_wall_break(&a,walls[0])
     testing.expect(t,broke)
     test_steps(&a,3)
     state:=make([]u8,breakable_state_size(&a,walls[0]))
@@ -301,7 +308,7 @@ a_broken_breakable_takes_back_each_recorded_state_in_place_and_without_allocatin
     versions:[4]u32
     record(&w,wall,&stages[0])
     versions[0]=breakable_state_version(&w,wall)
-    _,broke:=breakable_damage(&w,wall,{0.3,1.5,0.2},1.2,{0,0,-6000})
+    broke:=test_debris_wall_break(&w,wall)
     testing.expect(t,broke)
     test_steps(&w,10)
     record(&w,wall,&stages[1])
@@ -390,7 +397,7 @@ a_held_breakable_does_not_fall_break_or_expire_and_goes_on_from_its_poses_when_l
     if !testing.expect_value(t,error,Breakable_Error.None) {return}
     crate,_:=test_destructible(&w,{1,1,1},{6,3,0},8,false)
     mass:=body_mass(&w,breakable_body(&w,crate))
-    _,broke:=breakable_damage(&w,wall,{0.3,1.5,0.2},1.2,{0,0,-6000})
+    broke:=test_debris_wall_break(&w,wall)
     testing.expect(t,broke)
     test_steps(&w,3)
     poses:[64]Breakable_Pose
@@ -463,7 +470,7 @@ poses_and_states_that_are_not_of_the_breakable_change_nothing :: proc(t:^testing
     test_ground(&w)
     wall,_:=test_debris_wall(&w)
     other:=test_wall(&w,16)
-    _,broke:=breakable_damage(&w,wall,{0.3,1.5,0.2},1.2,{0,0,-6000})
+    broke:=test_debris_wall_break(&w,wall)
     testing.expect(t,broke)
     test_steps(&w,3)
     poses:[64]Breakable_Pose
@@ -509,7 +516,7 @@ test_breakable_intact :: proc(w:^World,h:Breakable_Handle) -> bool {
     bonds:=0
     for slot:=d.bond_list;slot>=0;slot=w.bonds[slot].next {
         c:=&w.bonds[slot]
-        if bonds>len(w.bonds) || c.flags-{.Broken,.Cluster}!={} || !of(w,index,c.a) || .Cluster not_in c.flags && !of(w,index,c.b) {return false}
+        if bonds>len(w.bonds) || c.flags-{.Broken}!={} || !of(w,index,c.a) || !of(w,index,c.b) {return false}
         bonds+=1
     }
     return count==int(d.piece_count) && bonds==int(d.bond_count)
@@ -526,7 +533,7 @@ a_state_of_hostile_bytes_is_taken_or_refused_without_harm :: proc(t:^testing.T) 
     test_ground(&w)
     broken :: proc(w:^World) -> Breakable_Handle {
         h,_:=test_destructible(w,{2,1,0.4},{0,0.5,0},12,true)
-        _,_=breakable_damage(w,h,{0.3,0.8,0.2},0.8,{0,0,-3000})
+        _,_=breakable_strain(w,h,{0.3,0.8,0.2},0.8,40,{0,0,-3000})
         _,_=breakable_slice(w,h,{-0.4,0.5,0},{1,0.2,0})
         return h
     }
@@ -564,7 +571,7 @@ a_state_of_hostile_bytes_is_taken_or_refused_without_harm :: proc(t:^testing.T) 
             if !testing.expectf(t,test_breakable_intact(&w,wall),"trial %v leaves a breakable that is not whole",trial) {return}
             // It goes on breaking from there.
             if taken%4==0 {
-                _,_=breakable_damage(&w,wall,{0.3,0.8,0.2},0.8,{0,0,-3000})
+                _,_=breakable_strain(&w,wall,{0.3,0.8,0.2},0.8,40,{0,0,-3000})
                 if !testing.expectf(t,test_breakable_intact(&w,wall),"trial %v breaks into a breakable that is not whole",trial) {return}
             }
         } else {
@@ -576,4 +583,48 @@ a_state_of_hostile_bytes_is_taken_or_refused_without_harm :: proc(t:^testing.T) 
         test_steps(&w,1)
     }
     testing.expectf(t,taken>0 && refused>0,"%v taken and %v refused",taken,refused)
+}
+
+// After a first cut, the same cut again once a state took the breakable back to whole, and that state
+// taking it forward through the cut, build over hull slots that held hulls of the same size with the scratch
+// of the first cut: neither allocates, and both leave what the first cut left.
+@(test)
+a_cut_repeated_or_taken_forward_by_a_state_allocates_nothing :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_destruct_world(&w))
+    defer world_destroy(&w)
+    world_set_gravity(&w,{})
+    crate,error:=test_destructible(&w,{1,1,1},{0,3,0},4,false)
+    if !testing.expect_value(t,error,Breakable_Error.None) {return}
+    whole:=make([]u8,breakable_state_size(&w,crate))
+    defer delete(whole)
+    breakable_state_write(&w,crate,whole,true)
+    cut:=Break_Event{breakable=crate,piece=-1,region={point={0.1,3,0}},vector={1,0.3,0},kind=.Slice}
+    _,warmed,_:=break_apply(&w,cut)
+    if !testing.expect(t,warmed,"the plane cuts") {return}
+    sliced:=make([]u8,breakable_state_size(&w,crate))
+    defer delete(sliced)
+    breakable_state_write(&w,crate,sliced,true)
+    written:=make([]u8,len(sliced))
+    defer delete(written)
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,w.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    backing:=w.allocator
+    for forward in ([4]bool{false,true,false,true}) {
+        testing.expect(t,breakable_state_apply(&w,crate,whole))
+        w.allocator=mem.tracking_allocator(&tracker)
+        context.allocator=w.allocator
+        done:bool
+        if forward {
+            done=breakable_state_apply(&w,crate,sliced)
+        } else {
+            _,done,_=break_apply(&w,cut)
+        }
+        w.allocator=backing
+        context.allocator=backing
+        testing.expectf(t,done && tracker.total_allocation_count==0,"forward %v: %v allocations",forward,tracker.total_allocation_count)
+        size:=breakable_state_write(&w,crate,written,true)
+        testing.expectf(t,size==len(sliced) && mem.compare(written[:size],sliced)==0,"forward %v leaves what the first cut left",forward)
+    }
 }

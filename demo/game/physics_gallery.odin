@@ -5,7 +5,6 @@ import "mirai:core"
 import destruct "plugins:destruct/runtime"
 import inp "mirai:engine/input"
 import phys "plugins:physics/runtime"
-import render "mirai:engine/render"
 import "mirai:engine/scene"
 import volume "mirai:engine/volume"
 import mm "mirai:std/math"
@@ -23,7 +22,6 @@ Physics_Gallery :: struct {
     origin:mm.Vec3,
     target,secondary,field:core.Entity,
     trigger:u32,
-    fade_seconds:f32 `mirai:"min=0,unit=s"`,
     activations:u32 `mirai:"transient,readonly"`,
 }
 
@@ -77,8 +75,8 @@ physics_gallery_actions :: proc(
             normal:=mm.Vec3{1,0,0} if item.activations%2==1 else mm.Vec3{0,1,0}
             destruct.slice(requests,item.target,point,normal)
         case 11:
-            if item.activations%2==1 {destruct.weaken(requests,item.target,point,4,10000)}
-            else {destruct.strain(requests,item.target,point,4,1)}
+            if item.activations%2==1 {destruct.weaken(requests,item.target,point,4,50)}
+            else {destruct.damage(requests,item.target,point,4,.1)}
         case 12,14:
             // The force of the field and, where it has one, its strain: on and off together.
             if on,_,found:=core.raw_state(core.raw(force_fields),item.field);found {
@@ -92,7 +90,7 @@ physics_gallery_actions :: proc(
         case 20:
             phys.apply_impulse(bodies,item.target,{30,10,0})
         case:
-            destruct.strain(requests,item.target,point,4,300 if item.station==3 else 10000,impulse={0,30,0} if item.station==9 || item.station==10 else {})
+            destruct.damage(requests,item.target,point,4,2 if item.station==3 else 50,impulse={0,30,0} if item.station==9 || item.station==10 else {})
         }
     }
 }
@@ -103,7 +101,11 @@ physics_gallery_piece_center :: proc(view:destruct.Destruct_View,e:core.Entity,f
     bodies:=min(destruct.groups(view,e,poses[:]),len(poses))
     for piece in pieces[:count] {
         if piece.body==0 {continue}
-        for pose in poses[:bodies] {if pose.body==piece.body {return pose.position+mm.quat_rotate(pose.rotation,piece.center)}}
+        for pose in poses[:bodies] {
+            if pose.body!=piece.body {continue}
+            info,_:=phys.body_info(view.physics,pose.body)
+            return info.pose.position+mm.quat_rotate(info.pose.rotation,piece.center)
+        }
     }
     return fallback
 }
@@ -137,26 +139,6 @@ physics_gallery_events :: proc(stations:^core.Table(Physics_Gallery,.Read),count
             if item.station==10 {
                 scene.spawn(spawner,PHYSICS_GALLERY_BURST,{position=physics_gallery_burst_at(event.point)},transient=true)
             }
-        }
-    }
-}
-
-@(step="fixed")
-physics_gallery_fade :: proc(stations:^core.Table(Physics_Gallery,.Read),view:destruct.Destruct_View,tints:^core.Table(render.Material_Values),time:core.Time) {
-    if !(time.dt>0) {return}
-    for row in 0..<core.count(stations) {
-        station:=core.at(stations,row)
-        if !(station.fade_seconds>0 && station.fade_seconds<=max(f32)) {continue}
-        poses:[128]destruct.Group_Info
-        count:=min(destruct.groups(view,station.target,poses[:]),len(poses))
-        for group in poses[:count] {
-            if !group.expires {continue}
-            alpha:=clamp(core.seconds_of(time,u64(group.remaining_ticks))/station.fade_seconds,0,1)
-            tint,has:=core.get(tints,group.entity)
-            if !has {tint=render.MATERIAL_VALUES_DEFAULT}
-            if tint.color.a==alpha {continue}
-            tint.color.a=alpha
-            if has {core.edit(tints,group.entity)^=tint} else {core.add(tints,group.entity,tint)}
         }
     }
 }

@@ -320,6 +320,7 @@ Contact_Hit_Event :: struct {
     shape_a,shape_b:Shape_Handle,
     point,normal:Vec3, // mean of those points; normal from A to B
     impulse:f32,       // N s, normal impulse of those points in the step
+    approach:f32,      // m/s, the fastest of those points approached at
     surface:Surface,   // of shape A, as Contact_Begin_Event
 }
 

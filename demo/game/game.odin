@@ -34,7 +34,7 @@ LOOK_SPEED :: inp.LOOK_SPEED
 VIEW_FOV :: f32(70)*mm.RAD_PER_DEG     // vertical
 THROW_SPEED :: f32(12)
 CUBE_SECONDS :: f32(8)
-PROJECTILE_MASS :: 60   // kg a thrown cube hits a destructible with
+PROJECTILE_MASS :: 60   // kg a thrown cube throws what it breaks off with
 PROJECTILE_REACH :: 0.8 // m around the point of the hit that take the blow
 // The lamp of a door of the portal chamber, a dim room: nits.
 DOOR_OPEN_GLOW   :: [3]f32{3,48,10}
@@ -330,8 +330,8 @@ game_glow :: proc(
 
 // A thrown cube is a body: it is launched the first tick its body exists,
 // tumbles and bounces on its own, and goes after CUBE_SECONDS. A destructible
-// it strikes takes a blow of its velocity before the strike times PROJECTILE_MASS;
-// destruct leaves alone what is not one.
+// it strikes takes damage of its speed before the strike, and what comes off
+// shares its velocity times PROJECTILE_MASS; destruct leaves alone what is not one.
 @(step="fixed",stage="react")
 game_projectiles :: proc(
     es:core.Commands,projectiles:^core.Table(Projectile),transforms:^core.Table(core.Transform,.Read),body_states:^core.Table(core.Motion,.Read),
@@ -340,7 +340,7 @@ game_projectiles :: proc(
 ) {
     strike :: proc(projectiles:^core.Table(Projectile),damage:^destruct.Destruct_Requests,cube,struck:core.Entity,point:[3]f32) {
         if projectile,found:=core.get(projectiles,cube);found && projectile.flight.active {
-            destruct.damage(damage,struck,point,PROJECTILE_REACH,projectile.velocity*PROJECTILE_MASS)
+            destruct.damage(damage,struck,point,PROJECTILE_REACH,linalg.length(projectile.velocity),projectile.velocity*PROJECTILE_MASS)
         }
     }
     for contact in events.contact_begin.items {

@@ -36,21 +36,22 @@ physics_sources :: proc(o:^Out) {
         _,error:=destruct.fracture_piece_add(&b,geom.mesh_buffer_view(&cube),pose)
         if error!=.None {o.w.failed=true;return}
     }}
-    content.check(&o.w,"bricks proximity",destruct.fracture_connect_proximity(&b,.04,.3,60))
+    content.check(&o.w,"bricks proximity",destruct.fracture_connect_proximity(&b,.04,1))
     physics_source_save(o,&b,"bricks")
-    destruct.fracture_cluster_add(&b,-1,150);destruct.fracture_cluster_add(&b,0,100);destruct.fracture_cluster_add(&b,0,100)
-    for &piece,at in b.pieces {piece.cluster=1 if at%4<2 else 2}
+    // Two halves, left and right, bonded strongly inside and weakly to each other: a hit splits it in two
+    // before either half breaks.
+    for &connection in b.connections {connection.strength=4 if connection.a%4<2==(connection.b%4<2) else .5}
     hierarchy,hierarchy_mesh:=physics_source_save(o,&b,"hierarchy")
     physics_cache_bake(o,hierarchy,hierarchy_mesh)
     mixed:destruct.Fracture_Builder;destruct.fracture_builder_init(&mixed);defer destruct.fracture_builder_destroy(&mixed)
     if !physics_mixed_build(&mixed,geom.mesh_buffer_view(&cube)) {o.w.failed=true;return}
     physics_source_save(o,&mixed,"mixed_bricks")
-    clear(&b.vertices);clear(&b.indices);clear(&b.pieces);clear(&b.connections);clear(&b.clusters)
+    clear(&b.vertices);clear(&b.indices);clear(&b.pieces);clear(&b.connections)
     for y in 0..<4 {for x in 0..<4 {
         _,error:=destruct.fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(x)*.52-.78,f32(y)*.52+.26,0},1,{.5,.5,.4}},anchor=y==0)
         if error!=.None {o.w.failed=true;return}
     }}
-    content.check(&o.w,"wall proximity",destruct.fracture_connect_proximity(&b,.04,.2,35))
+    content.check(&o.w,"wall proximity",destruct.fracture_connect_proximity(&b,.04,.6))
     physics_source_save(o,&b,"wall")
 }
 
@@ -62,5 +63,5 @@ physics_mixed_build :: proc(b:^destruct.Fracture_Builder,cube:geom.Mesh) -> bool
         _,error:=destruct.fracture_piece_add(b,cube,{{f32(x)*.62-.93,height,0},1,size},anchor=y==0)
         if error!=.None {return false}
     }}
-    return destruct.fracture_connect_proximity(b,.04,.3,60)==.None
+    return destruct.fracture_connect_proximity(b,.04,1)==.None
 }

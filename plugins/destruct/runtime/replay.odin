@@ -26,7 +26,7 @@ event_note :: proc(c:^Ctx,e:core.Entity,event:physics.Break_Event) {
     inverse:=conj(frame.q)
     st.sequence+=1
     core.push(&c.events.applied,Applied{e,{
-        piece=place,kind=event.kind,
+        tick=event.tick,piece=place,kind=event.kind,
         point=mm.quat_rotate(inverse,event.point-frame.p),vector=mm.quat_rotate(inverse,event.vector),radius=event.radius,strain=event.strain,
         half_extents=event.half_extents,rotation=inverse*(event.rotation==0?mm.QUAT_IDENTITY:event.rotation),blend=event.blend,
     }})
@@ -34,7 +34,8 @@ event_note :: proc(c:^Ctx,e:core.Entity,event:physics.Break_Event) {
 
 // The states, the poses, then the events, other ends or other ticks recorded,
 // in the order asked. A destructible whose replay is not done takes no more
-// replays in the tick.
+// replays in the tick. The impacts recorded in one tick of a destructible, which
+// follow each other, apply together, as the step that recorded them applied them.
 @(private)
 replays_apply :: proc(c:^Ctx,states:[]State_Replay,poses:[]Pose_Replay,pose_values:[]Group_Pose,replays:[]Replay) {
     from:=len(c.events.replayed.items) // those of this tick come after
@@ -54,20 +55,32 @@ replays_apply :: proc(c:^Ctx,states:[]State_Replay,poses:[]Pose_Replay,pose_valu
             core.report(c.problems,asked.entity,"destruct.replay_poses","poses of this Destructible were not applied: a position, rotation or velocity is not finite; replay poses written by destruct.poses")
         }
     }
-    for asked in replays {
+    for first:=0;first<len(replays); {
+        asked:=replays[first]
+        count:=1
+        if asked.record.kind==.Impact {
+            for first+count<len(replays) {
+                next:=replays[first+count]
+                if next.entity!=asked.entity || next.record.kind!=.Impact || next.record.tick!=asked.record.tick {break}
+                count+=1
+            }
+        }
+        batch:=replays[first:][:count]
+        first+=count
         if replay_stopped(c,asked.entity,from) {continue}
         st:=core.edit(c.states,asked.entity)
         entry:=entry_find(c.cache,asked.entity)
         done:=false
         check:u32
         if st!=nil && entry!=nil && physics.breakable_valid(c.view,st.handle) {
-            done=event_replay(c,asked.entity,st,entry,asked.record)
-            st.sequence+=1
+            done=events_replay(c,asked.entity,st,entry,batch)
+            st.sequence+=u32(count)
             check=physics.breakable_check(c.view,st.handle)
-            // The check is of the last event of a tick of the other end.
-            if asked.check!=0 && asked.check!=check {done=false}
         }
-        core.push(&c.events.replayed,Replayed{entity=asked.entity,tag=asked.tag,done=done,check=check})
+        for item in batch {
+            // The check is of the last event of a tick of the other end.
+            core.push(&c.events.replayed,Replayed{entity=item.entity,tag=item.tag,done=done && (item.check==0 || item.check==check),check=check})
+        }
     }
 }
 
@@ -79,28 +92,45 @@ replay_stopped :: proc(c:^Ctx,e:core.Entity,from:int) -> bool {
     return false
 }
 
-// An event another end recorded, from the frame of the body it was recorded
-// in to where this end has that body.
+// Events another end recorded, from the frame of the body each was recorded in to where this end has
+// that body: one, or the impacts of one tick, which apply together. False when one does not apply here.
 @(private)
-event_replay :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,record:Fracture_Record) -> bool {
+events_replay :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,batch:[]Replay) -> bool {
     count:=min(physics.breakable_pieces(c.view,st.handle,c.cache.infos),len(c.cache.infos))
-    event:=physics.Break_Event{breakable=st.handle,piece=-1,kind=record.kind,region={radius=record.radius,half_extents=record.half_extents,blend=record.blend},strain=record.strain}
-    frame:physics.Body_Pose
-    if record.piece==max(u32) {
-        frame,_=physics.body_pose(c.view,physics.breakable_body(c.view,st.handle))
-    } else {
-        if int(record.piece)>=count {return false}
-        piece:=c.cache.infos[record.piece]
-        if piece.body=={} {return record.kind==.Remove}
-        frame,_=physics.body_pose(c.view,piece.body)
-        event.piece=piece.id
+    impacts:=&c.cache.impacts
+    clear(impacts)
+    all:=true
+    for asked in batch {
+        record:=asked.record
+        event:=physics.Break_Event{breakable=st.handle,piece=-1,kind=record.kind,region={radius=record.radius,half_extents=record.half_extents,blend=record.blend},strain=record.strain}
+        frame:physics.Body_Pose
+        if record.piece==max(u32) {
+            frame,_=physics.body_pose(c.view,physics.breakable_body(c.view,st.handle))
+        } else {
+            if int(record.piece)>=count {all=false;continue}
+            piece:=c.cache.infos[record.piece]
+            if piece.body=={} {
+                all&&=record.kind==.Remove
+                continue
+            }
+            frame,_=physics.body_pose(c.view,piece.body)
+            event.piece=piece.id
+        }
+        event.point=frame.p+mm.quat_rotate(frame.q,record.point)
+        event.vector=mm.quat_rotate(frame.q,record.vector)
+        event.rotation=frame.q*record.rotation
+        if record.kind==.Impact {
+            if _,err:=append(impacts,event);err!=nil {all=false}
+            continue
+        }
+        event,_,_=physics.break_apply(c.state,event)
+        event_applied(c,e,entry,event,false)
     }
-    event.point=frame.p+mm.quat_rotate(frame.q,record.point)
-    event.vector=mm.quat_rotate(frame.q,record.vector)
-    event.rotation=frame.q*record.rotation
-    event,_,_=physics.break_apply(c.state,event)
-    event_applied(c,e,entry,event,false)
-    return true
+    if len(impacts)>0 {
+        physics.break_impacts(c.state,impacts[:])
+        for event in impacts {event_applied(c,e,entry,event,false)}
+    }
+    return all
 }
 
 // Makes the destructible what the other end, or another tick, said it became,
@@ -132,12 +162,12 @@ state_apply :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,asked:State_Repl
 // The entity of a group of a broken destructible gets, in a network session,
 // the Id every end draws alike from the Id of the destructible and the group.
 @(private)
-group_identify :: proc(c:^Ctx,owner,e:core.Entity,group:Scratch_Group) {
+group_identify :: proc(c:^Ctx,owner,e:core.Entity,group:u32) {
     if c.authority==.Standalone {return}
     destructible:=core.id_of(c.ids,owner)
     if destructible==0 {return}
-    state:=base.hash_combine(u64(destructible),u64(group.group)+1)
+    state:=base.hash_combine(u64(destructible),u64(group)+1)
     id:=core.id_new(c.es,&state)
     core.add(c.ids,e,core.Id{id})
-    core.push(&c.events.grouped,Grouped{owner=owner,entity=e,id=id,debris=group.debris})
+    core.push(&c.events.grouped,Grouped{owner=owner,entity=e,id=id})
 }

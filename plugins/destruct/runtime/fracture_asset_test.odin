@@ -1,7 +1,6 @@
 package destruct
 
 import "mirai:asset"
-import "core:math/linalg"
 import "core:testing"
 import "mirai:std/serial"
 import "mirai:std/geom"
@@ -14,7 +13,6 @@ Test_Fracture :: struct {
     indices:[24]u32,
     pieces:[2]Fracture_Piece,
     connections:[1]Fracture_Connection,
-    clusters:[1]Fracture_Cluster,
 }
 
 @(private="file")
@@ -24,16 +22,15 @@ test_fracture :: proc(s:^Test_Fracture) -> Fracture_Desc {
     for part in 0..<2 {
         for point,at in tetra {s.vertices[part*4+at]={position=point+[3]f32{f32(part)*1.1,0,0},color=0xffffffff}}
         copy(s.indices[part*12:][:12],triangles[:])
-        s.pieces[part]={u32(part*4),4,u32(part*12),12,0,part==0}
+        s.pieces[part]={u32(part*4),4,u32(part*12),12,part==0}
     }
     s.info.source_mesh={42,3}
-    s.connections[0]={0,1,0.1,30}
-    s.clusters[0]={-1,100}
-    return {id={42,2},source_mesh=s.info.source_mesh,vertices=s.vertices[:],indices=s.indices[:],pieces=s.pieces[:],connections=s.connections[:],clusters=s.clusters[:]}
+    s.connections[0]={0,1,0.1,3}
+    return {id={42,2},source_mesh=s.info.source_mesh,vertices=s.vertices[:],indices=s.indices[:],pieces=s.pieces[:],connections=s.connections[:]}
 }
 
 @(test)
-fracture_preserves_authored_geometry_proximity_graph_and_clusters :: proc(t:^testing.T) {
+fracture_preserves_authored_geometry_and_proximity_graph :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     storage:Test_Fracture
@@ -51,78 +48,33 @@ fracture_preserves_authored_geometry_proximity_graph_and_clusters :: proc(t:^tes
     testing.expect_value(t,view.info.source_mesh,desc.source_mesh)
     testing.expect_value(t,view.vertices[7],desc.vertices[7])
     testing.expect_value(t,view.pieces[0].anchor,true)
-    testing.expect_value(t,view.connections[0].strength,f32(30))
-    testing.expect_value(t,view.clusters[0].strength,f32(100))
+    testing.expect_value(t,view.connections[0],Fracture_Connection{0,1,0.1,3})
     testing.expect_value(t,a.blob.header.kind,FRACTURE_KIND)
-    // The cook gives the cluster the hull of both pieces: the corners of the two tetrahedra it spans.
-    testing.expect_value(t,len(view.cluster_hulls),1)
-    testing.expect_value(t,view.cluster_hulls[0],Fracture_Cluster_Hull{0,u32(len(view.cluster_points))})
-    lo,hi:=view.cluster_points[0],view.cluster_points[0]
-    for point in view.cluster_points {lo,hi=linalg.min(lo,point),linalg.max(hi,point)}
-    testing.expect(t,lo==[3]f32{0,0,0} && abs(hi.x-2.1)<1e-5 && hi.y==1 && hi.z==1)
-    testing.expect(t,len(view.cluster_points)>=5 && len(view.cluster_points)<=8)
+    testing.expect_value(t,a.blob.header.kind_version,FRACTURE_VERSION)
 }
 
 @(test)
-fracture_refuses_cluster_hulls_out_of_range_short_or_not_finite :: proc(t:^testing.T) {
+fracture_refuses_bad_piece_ranges_indices_and_connections :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
     storage:Test_Fracture
     desc:=test_fracture(&storage)
-    points:=[5][3]f32{{0,0,0},{2.1,0,0},{0,1,0},{0,0,1},{2.1,1,1}}
-    hulls:=[1]Fracture_Cluster_Hull{{0,5}}
-    view:=Fracture_View{&storage.info,desc.vertices,desc.indices,desc.pieces,desc.connections,desc.clusters,hulls[:],points[:]}
+    view:=Fracture_View{info=&storage.info,vertices=desc.vertices,indices=desc.indices,pieces=desc.pieces,connections=desc.connections}
     testing.expect(t,fracture_check(view))
-    hulls[0]={1,4}
-    testing.expect(t,!fracture_check(view))
-    hulls[0]={0,4}
-    testing.expect(t,!fracture_check(view),"every point belongs to a cluster")
-    view.cluster_points=points[:4]
-    testing.expect(t,fracture_check(view))
-    hulls[0]={0,3}
-    view.cluster_points=points[:3]
-    testing.expect(t,!fracture_check(view),"a hull has four points at least")
-    hulls[0]={0,5}
-    view.cluster_points=points[:]
-    points[4].y=transmute(f32)u32(0x7fc00000)
-    testing.expect(t,!fracture_check(view))
-    view.cluster_hulls=nil
-    testing.expect(t,!fracture_check(view))
-}
-
-@(test)
-fracture_cook_refuses_a_cluster_without_pieces :: proc(t:^testing.T) {
-    defer free_all(context.temp_allocator)
-    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
-    storage:Test_Fracture
-    desc:=test_fracture(&storage)
-    clusters:=[2]Fracture_Cluster{{-1,100},{0,50}}
-    desc.clusters=clusters[:]
-    doc:asset.Document
-    testing.expect_value(t,fracture_document(&doc,&types,desc),asset.Error.Invalid)
-}
-
-@(test)
-fracture_refuses_bad_piece_ranges_indices_cluster_cycles_and_connections :: proc(t:^testing.T) {
-    defer free_all(context.temp_allocator)
-    storage:Test_Fracture
-    desc:=test_fracture(&storage)
-    view:=Fracture_View{info=&storage.info,vertices=desc.vertices,indices=desc.indices,pieces=desc.pieces,connections=desc.connections,clusters=desc.clusters}
-    testing.expect(t,fracture_source_check(view))
-    testing.expect(t,!fracture_check(view),"a cluster needs its cooked hull")
     storage.pieces[1].first_vertex=max(u32)
-    testing.expect(t,!fracture_source_check(view))
+    testing.expect(t,!fracture_check(view))
     storage.pieces[1].first_vertex=4
     storage.indices[23]=4
-    testing.expect(t,!fracture_source_check(view))
+    testing.expect(t,!fracture_check(view))
     storage.indices[23]=3
-    storage.clusters[0].parent=0
-    testing.expect(t,!fracture_source_check(view))
-    storage.clusters[0].parent=-1
     storage.connections[0].b=2
-    testing.expect(t,!fracture_source_check(view))
+    testing.expect(t,!fracture_check(view))
     storage.connections[0].b=1
+    storage.connections[0].strength=-1
+    testing.expect(t,!fracture_check(view))
+    storage.connections[0].strength=0
+    testing.expect(t,fracture_check(view),"a bond without strength takes the Destructible's")
     storage.vertices[0].position.x=transmute(f32)u32(0x7fc00000)
-    testing.expect(t,!fracture_source_check(view))
+    testing.expect(t,!fracture_check(view))
 }
 
 // A file cut anywhere does not open; one with damaged bytes opens or not,
@@ -164,27 +116,62 @@ fracture_builder_preserves_attributes_and_cooks_exact_gap_proximity :: proc(t:^t
     for _ in 0..<len(cube.indices)/3 {append(&cube.materials,1)}
     for _ in cube.positions {append(&cube.colors,{.2,.5,.8,1})}
     b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
-    root,error:=fracture_cluster_add(&b,-1,150)
+    _,error:=fracture_piece_add(&b,geom.mesh_buffer_view(&cube),anchor=true)
     testing.expect_value(t,error,asset.Error.None)
-    _,error=fracture_piece_add(&b,geom.mesh_buffer_view(&cube),cluster=root,anchor=true)
+    _,error=fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{1.06,0,0},1,{1,1,1}})
     testing.expect_value(t,error,asset.Error.None)
-    _,error=fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{1.06,0,0},1,{1,1,1}},cluster=root)
-    testing.expect_value(t,error,asset.Error.None)
-    testing.expect_value(t,fracture_connect_proximity(&b,.04,.5,12),asset.Error.None)
+    testing.expect_value(t,fracture_connect_proximity(&b,.04,12),asset.Error.None)
     testing.expect_value(t,len(b.connections),0)
-    testing.expect_value(t,fracture_connect_proximity(&b,.07,.5,12),asset.Error.None)
-    testing.expect_value(t,len(b.connections),1)
-    testing.expect_value(t,b.connections[0],Fracture_Connection{0,1,.5,12})
+    testing.expect_value(t,fracture_connect_proximity(&b,.07,12),asset.Error.None)
+    if !testing.expect_value(t,len(b.connections),1) {return}
+    testing.expect(t,b.connections[0].a==0 && b.connections[0].b==1 && abs(b.connections[0].area-1)<1e-4 && b.connections[0].strength==12)
+    testing.expect(t,b.pieces[0].anchor && !b.pieces[1].anchor)
     info:=Fracture_Info{}
-    view:=Fracture_View{info=&info,vertices=b.vertices[:],indices=b.indices[:],pieces=b.pieces[:],connections=b.connections[:],clusters=b.clusters[:]}
+    view:=Fracture_View{info=&info,vertices=b.vertices[:],indices=b.indices[:],pieces=b.pieces[:],connections=b.connections[:]}
     f:geom.Fracture;geom.fracture_init(&f);defer geom.fracture_destroy(&f)
     testing.expect_value(t,fracture_geometry(view,&f,{2,1,.5}),asset.Error.None)
     testing.expect_value(t,f.mesh.positions[36],b.vertices[36].position*[3]f32{2,1,.5})
     testing.expect_value(t,f.mesh.materials[0],u32(1))
     testing.expect(t,abs(f.mesh.colors[0].g-.5)<.005)
-    testing.expect_value(t,f.connections[0].area,f32(1))
-    testing.expect_value(t,fracture_connect_proximity(&b,-1,.5),asset.Error.Invalid)
+    testing.expect(t,abs(f.connections[0].area-2)<1e-3)
+    testing.expect_value(t,fracture_connect_proximity(&b,-1),asset.Error.Invalid)
+    testing.expect_value(t,fracture_connect_proximity(&b,.1,-1),asset.Error.Invalid)
     testing.expect_value(t,fracture_geometry(view,&f,{-1,1,1}),asset.Error.Invalid)
+}
+
+// The area of a bond is the face two pieces share, whichever their sizes: an
+// edge or a corner that touches shares none and bonds nothing.
+@(test)
+fracture_proximity_bonds_pieces_by_the_area_they_share :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube)
+    geom.cube_build(&cube)
+    Case :: struct {name:string,offset,size:[3]f32,distance:f32,bonded:bool,area:f32}
+    for c in ([?]Case{
+        {"face",{1,0,0},1,0,true,1},
+        {"face across a gap",{1.02,0,0},1,.03,true,1},
+        {"half a face",{1,.5,0},1,0,true,.5},
+        {"a smaller cube on a face",{.75,0,0},{.5,.5,.5},0,true,.25},
+        {"a turned face",{1,0,0},1,0,true,1},
+        {"edge",{1,1,0},1,.01,false,0},
+        {"corner",{1,1,1},1,.01,false,0},
+        {"far",{3,0,0},1,.1,false,0},
+    }) {
+        b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
+        _,first:=fracture_piece_add(&b,geom.mesh_buffer_view(&cube))
+        rotation:=mm.QUAT_IDENTITY
+        // Turned a quarter about the axis across the shared face: its triangles cross those of the first.
+        if c.name=="a turned face" {rotation=quaternion128(quaternion(w=0.70710678,x=0.70710678,y=0,z=0))}
+        _,second:=fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{c.offset,rotation,c.size})
+        if !testing.expectf(t,first==.None && second==.None,"%s: pieces",c.name) {continue}
+        testing.expect_value(t,fracture_connect_proximity(&b,c.distance),asset.Error.None)
+        if !c.bonded {
+            testing.expectf(t,len(b.connections)==0,"%s: bonded with %v",c.name,b.connections[:])
+            continue
+        }
+        if !testing.expectf(t,len(b.connections)==1,"%s: %d bonds",c.name,len(b.connections)) {continue}
+        testing.expectf(t,abs(b.connections[0].area-c.area)<1e-4 && b.connections[0].strength==0,"%s: area %v, not %v",c.name,b.connections[0].area,c.area)
+    }
 }
 
 // A fracture a tool saves with the codecs of a project is the file the cook's

@@ -3,14 +3,17 @@ package destruct
 import "mirai:core"
 import phys "plugins:physics/runtime"
 import "mirai:std/geom"
+import mm "mirai:std/math"
 
+// A body of a destructible: the one it was made as (group 0, its own entity), one that came off (the
+// entity of its Destructible_Group), or debris (no entity).
 Group_Info :: struct {
     group:u32,
     entity:core.Entity,
     body:phys.Body_Handle,
-    position:[3]f32,
-    rotation:quaternion128,
-    linear,angular:[3]f32,
+    center:[3]f32,         // world, of mass of its pieces
+    rotation:quaternion128, // the axes of the destructible as the body turned them
+    linear,angular:[3]f32,  // m/s of its center of mass, rad/s
     awake,debris:bool,
     remaining_ticks:u32,
     expires:bool,
@@ -22,6 +25,7 @@ Destruct_View :: struct {
     physics:core.Ref(phys.Physics_State),
     states:^core.Table(Destructible_State,.Read),
     groups:^core.Table(Destructible_Group,.Read),
+    cache:core.Ref(Destruct_Cache),
 }
 
 // The destructible e is part of: itself, or the one a body that broke off it
@@ -36,28 +40,29 @@ pieces :: proc(v:Destruct_View,e:core.Entity,out:[]phys.Piece_Info) -> int {
     return has?phys.breakable_pieces(v.physics,state.handle,out):0
 }
 
-clusters :: proc(v:Destruct_View,e:core.Entity,out:[]phys.Cluster_Info) -> int {
-    state,has:=core.get(v.states,e)
-    return has?phys.breakable_clusters(v.physics,state.handle,out):0
-}
-
+// The bodies of a broken destructible as the last tick found them, debris included; its own body alone
+// while it is whole. Returns how many there are, which may be more than out holds.
 groups :: proc(v:Destruct_View,e:core.Entity,out:[]Group_Info) -> int {
     state,has:=core.get(v.states,e)
-    if !has {return 0}
-    fill :: proc(v:Destruct_View,handle:phys.Breakable_Handle,e:core.Entity,id:u32,body:phys.Body_Handle,debris:bool,out:[]Group_Info,at:int) -> bool {
-        info:=phys.body_info(v.physics,body) or_return
+    if !has || !phys.breakable_valid(v.physics,state.handle) {return 0}
+    fill :: proc(v:Destruct_View,handle:phys.Breakable_Handle,b:Body_Draw,out:[]Group_Info,at:int) -> bool {
+        info:=phys.body_info(v.physics,b.body) or_return
         if at<len(out) {
-            ticks,expires:=phys.breakable_body_remaining_ticks(v.physics,handle,body)
-            out[at]={id,e,body,info.pose.position,info.pose.rotation,info.linear,info.angular,info.awake,debris,ticks,expires}
+            ticks,expires:=phys.breakable_body_remaining_ticks(v.physics,handle,b.body)
+            center:=info.pose.position+mm.quat_rotate(info.pose.rotation,b.center)
+            out[at]={b.group,b.entity,b.body,center,info.pose.rotation,info.linear,info.angular,info.awake,b.debris,ticks,expires}
         }
         return true
     }
-    count:=int(fill(v,state.handle,e,0,phys.breakable_body(v.physics,state.handle),false,out,0))
-    for row in 0..<core.count(v.groups) {
-        group:=core.at(v.groups,row)
-        if group.owner!=e || group.group==0 {continue}
-        entity:=core.entity_at(v.groups,row)
-        if fill(v,state.handle,entity,group.group,phys.body_of(v.physics,entity),group.debris,out,count) {count+=1}
+    entry:=entry_find(v.cache.ptr,e)
+    if !state.broken || entry==nil || len(entry.bodies)==0 {
+        whole:=Body_Draw{body=phys.breakable_body(v.physics,state.handle),entity=e}
+        if info,ok:=phys.body_info(v.physics,whole.body);ok {whole.center=info.center}
+        return int(fill(v,state.handle,whole,out,0))
+    }
+    count:=0
+    for b in entry.bodies {
+        if fill(v,state.handle,b,out,count) {count+=1}
     }
     return count
 }
@@ -87,11 +92,12 @@ poses :: proc(v:Destruct_View,e:core.Entity,out:[]Group_Pose) -> int {
 
 poses_blend :: phys.breakable_poses_blend
 
+// The geometry of a piece of a destructible, in the frame of its body.
 piece_geometry :: proc(cache:core.Ref(Destruct_Cache),e:core.Entity,id:i32,out:^geom.Mesh_Buffer) -> bool {
     if out==nil {return false}
     entry:=entry_find(cache.ptr,e)
     if entry==nil {return false}
-    visual:=visual_find(entry,id)
+    visual,_:=visual_find(cache.ptr,entry,id)
     if visual==nil {return false}
     mesh:=visual_mesh(entry,visual)
     if !geom.mesh_is_valid(mesh) || len(mesh.indices)==0 {return false}

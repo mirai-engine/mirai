@@ -20,6 +20,7 @@ Test_Destruct :: struct {
     meshes:core.Table(render.Mesh_Renderer),
     slots:core.Table(render.Material_Slots),
     tints:core.Table(render.Material_Values),
+    hidden:core.Table(render.Hidden),
     elsewhere:core.Table(render.Drawn_Elsewhere),
     ids:core.Table(core.Id),
     physics:phys.Physics_State,
@@ -41,5 +42,5 @@ Test_Destruct_Host :: struct {
 // destruct_step alone, on the rows as they are and as the loop calls it.
 test_step :: proc(d:^Test_Destruct,h:^Test_Destruct_Host,commands:core.Commands,time:core.Time) {
     destruct_step(&d.physics,&h.cache,&d.requests,&d.events,core.ref(&d.authority),h.app.assets,&h.app.jobs,time,commands,
-        core.read(&d.configs),&d.meshes,core.read(&d.slots),&d.tints,core.read(&d.parents),&d.states,&d.groups,&d.elsewhere,&d.transforms,&d.ids,core.read(&d.colliders),core.read(&d.rigids),{},&h.problems)
+        core.read(&d.configs),core.read(&d.meshes),core.read(&d.slots),core.read(&d.parents),&d.states,&d.groups,&d.elsewhere,&d.transforms,&d.ids,core.read(&d.colliders),core.read(&d.rigids),{},&h.problems)
 }

@@ -12,12 +12,13 @@ a_hit_breaks_two_equal_worlds_alike_and_restoring_mid_break_repeats_the_rest :: 
     testing.expect(t,test_destruct_world(&a) && test_destruct_world(&b))
     defer world_destroy(&a)
     defer world_destroy(&b)
+    wall:Breakable_Handle
     for w in ([2]^World{&a,&b}) {
         test_ground(w)
-        // Small groups are debris that expires, and the rest is removed, within the steps of the test.
+        // Small groups are debris that expires within the steps of the test; the rest stays.
         desc:=BREAKABLE_DESC_DEFAULT
-        desc.debris_volume,desc.debris_ticks,desc.removal_ticks=0.1,20,40
-        test_destructible(w,{4,2,0.4},{0,1,0},24,true,desc)
+        desc.debris_ticks=20
+        wall,_=test_destructible(w,{4,2,0.4},{0,1,0},24,true,desc)
         test_cannonball(w,{0,1.2,3},{0,0,-30})
     }
     hashes:[STEPS]u64
@@ -43,7 +44,11 @@ a_hit_breaks_two_equal_worlds_alike_and_restoring_mid_break_repeats_the_rest :: 
             taken=step
         }
     }
-    if !testing.expect(t,taken>=0 && kinds>={.Impact,.Remove},"the wall broke and what came off expired") {return}
+    if !testing.expect(t,taken>=0 && kinds=={.Impact},"the wall broke, and what expired raised no event") {return}
+    pieces:[64]Piece_Info
+    expired:=0
+    for piece in pieces[:min(breakable_pieces(&a,wall,pieces[:]),len(pieces))] {expired+=int(piece.flags>={.Debris,.Gone})}
+    testing.expect(t,expired>0,"the debris expired")
     testing.expect(t,test_restore(&a,&snapshot))
     testing.expect_value(t,world_hash(&a),hashes[taken])
     for step in taken+1..<STEPS {
@@ -124,7 +129,7 @@ a_strain_over_a_region_reaches_each_body_of_the_breakables_its_filter_meets :: p
     testing.expect(t,test_destruct_world(&w))
     defer world_destroy(&w)
     desc:=BREAKABLE_DESC_DEFAULT
-    desc.gravity_scale,desc.debris_volume=0,0
+    desc.gravity_scale=0
     near,_:=test_destructible(&w,{2,1,1},{0,3,0},6,false,desc)
     desc.filter.layers=4
     other,_:=test_destructible(&w,{2,1,1},{0,6,0},6,false,desc)
@@ -271,4 +276,67 @@ the_first_breakable_without_memory_for_its_pools_is_refused_and_leaves_none :: p
     testing.expect(t,made && refused,"refused without memory, and made with it")
     h,error:=test_destructible(&w,{1,1,1},{0,4,0},4,false)
     testing.expect(t,error==.None && breakable_valid(&w,h))
+}
+
+// min_impact_speed is a speed, so it holds whatever the mass: a cup of 0.3 kg and a block of 1.5 t of as
+// many pieces land alike. Under it neither loses a piece; well over it both break, and a modest excess at
+// the default brittleness breaks some of the bonds, not all of them.
+@(test)
+a_cup_and_a_block_of_as_many_pieces_break_alike_by_the_speed_they_land_at :: proc(t:^testing.T) {
+    Case :: struct {size,mass:f32}
+    for c in ([2]Case{{0.08,0.3},{1.2,1500}}) {
+        for speed in ([2]f32{3,12}) {
+            w:World
+            testing.expect(t,test_destruct_world(&w))
+            test_ground(&w)
+            desc:=BREAKABLE_DESC_DEFAULT
+            desc.density=c.mass/(c.size*c.size*c.size)
+            h,error:=test_destructible(&w,{c.size,c.size,c.size},{0,0.5*c.size+0.01,0},8,false,desc)
+            if !testing.expect_value(t,error,Breakable_Error.None) {world_destroy(&w);continue}
+            testing.expect(t,abs(breakable_mass(&w,h)-c.mass)<1e-3*c.mass)
+            body_set_linear_velocity(&w,breakable_body(&w,h),{0,-speed,0})
+            test_steps(&w,60)
+            bonds:[64]Bond_Info
+            count:=min(breakable_bonds(&w,h,bonds[:]),len(bonds))
+            broken:=0
+            for bond in bonds[:count] {broken+=int(bond.broken)}
+            if speed<desc.min_impact_speed {
+                testing.expectf(t,breakable_revision(&w,h)==0 && broken==0,"%v kg at %v m/s: %v bonds broke",c.mass,speed,broken)
+            } else {
+                testing.expectf(t,breakable_revision(&w,h)>0 && broken>0 && broken<count,"%v kg at %v m/s: %v of %v bonds broke",c.mass,speed,broken,count)
+            }
+            world_destroy(&w)
+        }
+    }
+}
+
+// Rubble comes to rest: thrown up off a block on the floor, its 40 pieces land and all sleep within 8 s
+// (without the damping and sleep threshold of a fragment, some still move after 15 s). Its debris lasts,
+// so that a piece that expires is not taken for one that sleeps.
+@(test)
+the_fragments_thrown_off_a_block_on_the_floor_fall_asleep :: proc(t:^testing.T) {
+    LIMIT :: 480
+    w:World
+    testing.expect(t,test_destruct_world(&w))
+    defer world_destroy(&w)
+    test_ground(&w)
+    desc:=BREAKABLE_DESC_DEFAULT
+    desc.debris_ticks=0
+    block,error:=test_destructible(&w,{1,0.5,1},{0,0.25,0},40,false,desc)
+    if !testing.expect_value(t,error,Breakable_Error.None) {return}
+    _,broke:=breakable_strain(&w,block,{0,0.25,0},3,100,{0,1500,0})
+    testing.expect(t,broke)
+    pieces:[64]Piece_Info
+    count:=min(breakable_pieces(&w,block,pieces[:]),len(pieces))
+    awake:=0
+    for _ in 0..<LIMIT {
+        world_step(&w,1.0/60)
+        awake=0
+        for piece in pieces[:count] {
+            testing.expect(t,body_valid(&w,piece.body))
+            awake+=int(body_is_awake(&w,piece.body))
+        }
+        if awake==0 {return}
+    }
+    testing.expectf(t,false,"%v of %v fragments are still awake after %v steps",awake,count,LIMIT)
 }
