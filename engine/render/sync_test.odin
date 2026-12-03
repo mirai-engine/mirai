@@ -12,6 +12,7 @@ import "mirai:asset"
 import "mirai:core"
 import "mirai:host"
 import gpu "mirai:render"
+import "mirai:render/abi"
 import "mirai:rhi/shared_device"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -404,6 +405,84 @@ an_entity_whose_mesh_arrives_is_drawn_alone_once_it_arrived :: proc(t:^testing.T
     testing.expect_value(t,len(s.instances),len(cubes)+1)
     testing.expect_value(t,len(f.sync.arriving),0)
     testing.expect_value(t,sync_frame(f),0)
+}
+
+// A material whose mask arrives after entities that give it values by name
+// were drawn with it: what each instance holds of the row in place of it
+// takes the mask too, whether it gave its values before the mask arrived or
+// in a frame between.
+@(test)
+values_an_instance_holds_of_a_row_take_a_mask_that_arrives_later :: proc(t:^testing.T) {
+    device:=shared_device.take_or_skip(t,hardware_rt=false)
+    if device==nil {return}
+    root:=base.test_folder(t,"held-arrivals")
+    if root=="" {return}
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    SIZE :: 256
+    mips:=make([dynamic][]u8,context.temp_allocator)
+    for side:=SIZE;;side/=2 {
+        level:=make([]u8,side*side*4,context.temp_allocator)
+        for &value in level {value=200}
+        append(&mips,level)
+        if side==1 {break}
+    }
+    mask,leaf:=base.Asset_Id{0x6d61736b,1},base.Asset_Id{0x6c656166,1}
+    testing.expect_value(t,asset.texture_save(fmt.tprintf("%s/mask.tex",root),&types,{id=mask,width=SIZE,height=SIZE,format=.RGBA8,mips=mips[:]}),asset.Error.None)
+    info:=asset.MATERIAL_DEFAULTS
+    info.alpha_mode=.Mask
+    info.maps.mask.texture=mask
+    testing.expect_value(t,asset.material_save(fmt.tprintf("%s/leaf.mat",root),&types,{id=leaf,info=info}),asset.Error.None)
+    f:=new(Sync_Fixture);defer free(f)
+    if !testing.expect(t,gpu.renderer_init(&f.renderer,{device=device,width=64,height=64}),f.renderer.error) {return}
+    defer gpu.renderer_destroy(&f.renderer)
+    if !testing.expect(t,host.assets_init(&f.assets,{root=root,capacity=64,renderer=&f.renderer})) {return}
+    defer host.assets_destroy(&f.assets)
+    f.app.assets,f.app.renderer=&f.assets,&f.renderer
+    defer host.extras_free(&f.app.extras)
+    if !test_world_init(t,&f.world) {return}
+    defer test_world_destroy(&f.world)
+    defer sync_free(&f.sync)
+    defer host.app_assets_releases_stop(&f.app)
+    defer host.app_textures_stream_stop(&f.app)
+    f.assets.arrive=true
+    values:=MATERIAL_VALUES_DEFAULT
+    values.count,values.slots[0],values.names[0],values.values[0]=1,0,base.name_hash("roughness"),{0.3,0,0,0}
+    first,late:=core.create(&f.world.entities),core.create(&f.world.entities)
+    for e,i in ([]core.Entity{first,late}) {
+        place:=core.World_Transform{transform={position={f32(i)*2,0,0},rotation=1,scale=1},previous={position={f32(i)*2,0,0},rotation=1,scale=1}}
+        core.add(&f.world.worlds,e,place)
+        core.add(&f.world.meshes,e,Mesh_Renderer{material=leaf,shape=.Cube,shadows=true})
+    }
+    core.add(&f.world.values,first,values)
+    // The mask word of the row an instance holds in place of the table's, and that of the table.
+    MASK_WORD :: int(offset_of(gpu.Gpu_Material_Row,textures)/4)+int(asset.Material_Map_Kind.Mask)
+    held :: proc(f:^Sync_Fixture,e:core.Entity) -> (word,table:u32,ok:bool) {
+        s:=&f.renderer.scene
+        at:=instance_of(&f.sync,e)
+        if at<0 || s.instances[at].material_values==0 {return}
+        block:=s.indices[s.instances[at].material_values-1:]
+        slots,rows:=int(block[0]>>abi.INSTANCE_SLOTS_SHIFT),int(block[0]&(1<<abi.INSTANCE_SLOTS_SHIFT-1))
+        if rows==0 {return}
+        row:=block[abi.INSTANCE_VALUES_HEADER+slots:][:abi.INSTANCE_ROW_WORDS]
+        return row[1+MASK_WORD],(cast([^]u32)&s.materials[row[0]])[MASK_WORD],true
+    }
+    sync_frame(f)
+    if !testing.expect(t,host.assets_arriving(&f.assets,mask),"its mask arrives") {return}
+    before,_,holds:=held(f,first)
+    testing.expect(t,holds,"the instance holds the row with its roughness")
+    core.add(&f.world.values,late,values)
+    sync_frame(f)
+    for _ in 0..<8 {
+        if !host.assets_arriving(&f.assets,mask) {break}
+        f.app.stats.frames+=1
+        host.app_textures_stream(&f.app)
+    }
+    if !testing.expect(t,!host.assets_arriving(&f.assets,mask),"it arrived") {return}
+    sync_frame(f)
+    for e in ([]core.Entity{first,late}) {
+        word,table,ok:=held(f,e)
+        testing.expect(t,ok && word==table && word!=before,"what the instance holds of the row has the mask the table has")
+    }
 }
 
 // A Viewmodel under the body of a local player marks its meshes as the

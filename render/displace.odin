@@ -201,7 +201,7 @@ Displace_Params :: struct {
 // Runs AFTER skin.comp and AFTER stage_run(.Geometry) external deformers, and
 // right BEFORE poses_refit (pose_bounds.comp + ray refit).
 @(private)
-displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
+displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, constants: rhi.Transient) -> bool {
 	s := &r.scene
 	begun := false
 	for handle in s.pose_active {
@@ -256,6 +256,7 @@ displaced_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 				first_vertex = p.first_vertex,
 			}
 			rhi.cmd_bind_pipeline(cmd, pipeline)
+			rhi.cmd_bind_transient(cmd, SLOT_FRAME, constants)
 			rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, s.instance_buffer)
 			rhi.cmd_bind_buffer(cmd, SLOT_MESHES, s.mesh_buffer)
 			rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, s.vertex_buffer)

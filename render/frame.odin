@@ -652,11 +652,12 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     }
     if recorded_ok && !frame.ui_only {
         zone=render_zone_begin(r,"extensions")
-        geometry:=Pass{r=r,cmd=cmd,slot=slot}
+        // The constants of the frame without a view: what extensions write in this stage, the vertex programs read.
+        geometry:=Pass{r=r,cmd=cmd,slot=slot,constants=frame_constants(r,{time={r.time,r.previous_time,r.delta_time,0},resolution={f32(r.window_width),f32(r.window_height)}})}
         stage_run(&geometry,.Geometry)
         base.profile_end(zone)
         zone=render_zone_begin(r,"programs")
-        recorded_ok=displaced_record(r,cmd)
+        recorded_ok=geometry.constants.ptr!=nil && displaced_record(r,cmd,geometry.constants)
         base.profile_end(zone)
         zone=render_zone_begin(r,"ray structures")
         eyes:[VIEW_CAPACITY+TEXTURE_VIEW_CAPACITY+2]Vec3

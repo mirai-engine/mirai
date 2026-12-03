@@ -12,7 +12,7 @@ import "mirai:render/abi"
 
 // Where in a frame an extension records passes of its own.
 Frame_Stage :: enum u8 {
-	Geometry, // once a frame, before its views: the vertices an extension deforms
+	Geometry, // once a frame, before its views: the vertices an extension deforms, and the data of the frame without a view (pass_extension_data) the vertex programs of surfaces read
 	Instances, // each view, before its cull: the instances it draws of the batches the GPU fills (batch_reserve), which an extension writes (pass_batch_target)
 	Simulate, // once a frame, with the first view of the window after its G-buffer: what moves on the GPU against the depth of that view, the traced scene, its lights and probes
 	Gbuffer,  // each view, after Simulate: surfaces an extension draws into the G-buffer, lit like the scene (pass_gbuffer_begin)

@@ -453,6 +453,7 @@ Scene_State :: struct {
 	displaced:            map[Instance_Key]Pose_Handle, // the displaced Pose_Slots of unposed instances whose material programs move their vertices (displace.odin)
 	displaced_stale:      bool, // an instance may need a pose it lacks or have one it no longer needs: displaced_reconcile
 	material_versions:    [dynamic]u32, // of each row of the table, counted up whenever its values change
+	material_epoch:       u64, // counted up whenever a row of the table changes values (materials_epoch)
 	tlas_nodes:           [dynamic]Gpu_Bvh_Node,
 	tlas_refs:            [dynamic]u32,
 	tlas_off:             bool, // rays are traced by hardware: the tree of the instances is not kept, and stays stale until they are not
@@ -736,6 +737,12 @@ gpu_material :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row {
 	return result
 }
 
+// Counts up whenever a row of the material table takes other values. What an
+// instance shows of a row in place of it (the values it gives, instance_own_give)
+// is a copy of the row as it was given: whoever gives those values gives them
+// again when this changed.
+materials_epoch :: proc "contextless" (r: ^Renderer) -> u64 {return r.scene.material_epoch}
+
 // Replaces the material table: materials[i] becomes row i + 1, and row 0 stays
 // the default material. Vertices and instances name rows, so while meshes are
 // resident the table only grows or changes the values of its rows. Only the
@@ -821,6 +828,7 @@ material_store :: proc(s: ^Scene_State, row: u32, value: Gpu_Material_Row, chang
 	}
 	held^ = value
 	if int(row) < len(s.material_versions) {s.material_versions[row] += 1}
+	s.material_epoch += 1
 	material_range_add(s, row)
 }
 

@@ -486,6 +486,7 @@ Render_Sync :: struct {
     owned:[VIEW_SLOTS]core.Entity, // the bodies of View_Bodies the instances are marked with
     round:u32, // of the frame: Drawn.replaced of what a visual instance replaces in it
     assets_structure,assets_appearance:u64,
+    material_epoch:u64, // gpu.materials_epoch when the values of the deriving instances were last given
     derived:int, // the derived rows there were after the last round of them
     extra_rows:u64, // and what the rows the visual instances showed in it add up to
     environment:gpu.Environment,
@@ -917,6 +918,12 @@ render_sync :: proc(
     clear(&sync.tinted);clear(&sync.tinted_colors);clear(&sync.tinted_emissions);clear(&sync.tinted_values)
     values_settle(sync,a,r,t,t.values,&c.values)
     lives_settle(sync,a,r,t,hierarchy,t.lives,&c.lives)
+    // What an instance gives over the rows it shows holds them as they were then: a row that
+    // took other values since (a texture that arrived, an edit) has them given again.
+    if epoch:=gpu.materials_epoch(r);epoch!=sync.material_epoch {
+        sync.material_epoch=epoch
+        for e in sync.deriving {values_settle_entity(sync,a,r,t,e)}
+    }
     // The instances to make again, in runs the renderer takes at once: those that came are the last one.
     clear(&sync.made)
     for e in sync.changed {
@@ -1355,6 +1362,11 @@ values_settle_entity :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:
         instance_changed(sync,e)
         return
     }
+    // Values given in place are as derived as those it was made with: a row they hold that changes gives them again.
+    drawn:=&sync.drawn.values[at]
+    derives:=!material_values_plain(&values) || live!={} || made.overlays.count>0
+    if derives && !drawn.derives {push(sync,&sync.deriving,e)}
+    drawn.derives=derives
     push(sync,&sync.tinted,u32(at));push(sync,&sync.tinted_colors,made.tint);push(sync,&sync.tinted_emissions,made.emission);push(sync,&sync.tinted_values,made.material_values)
 }
 
