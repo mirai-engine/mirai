@@ -38,6 +38,8 @@ Render_World :: struct {
     cameras:core.Table(Camera),
     viewmodels:core.Table(Viewmodel),
     arrows:core.Table(Arrow),
+    instances:core.Table(Instances),
+    instance_lists:Instance_Lists,
     hierarchy:core.Hierarchy,
     view:core.View,
     outline_styles:Outline_Styles,

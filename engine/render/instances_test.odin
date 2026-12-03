@@ -1,0 +1,234 @@
+package render
+
+import "core:math"
+import "core:mem"
+import "core:testing"
+import "mirai:asset"
+import "mirai:core"
+import "mirai:host"
+import gpu "mirai:render"
+import "mirai:std/base"
+import "mirai:std/geom"
+import mm "mirai:std/math"
+
+// A list is taken whole or refused whole: colors that are not one an
+// instance and more instances than a batch holds leave what it had.
+@(test)
+instances_set_takes_a_list_whole_or_leaves_what_it_had :: proc(t:^testing.T) {
+    lists:Instance_Lists
+    defer core.value_free(&lists,type_info_of(Instance_Lists))
+    e:=core.entity_make(7,1)
+    two:=[2]Batch_Instance{batch_instance({1,0,0},1,1),batch_instance({2,0,0},1,1)}
+    testing.expect(t,instances_set(&lists,e,two[:]))
+    // A slice as long as more than a batch holds, refused before a read of it.
+    hostile:=([^]Batch_Instance)(&two[0])[:BATCH_INDICES_MAX+1]
+    cases:=[?]struct{instances:[]Batch_Instance,colors:[]u32}{
+        {two[:1],[]u32{1,2}},
+        {two[:],[]u32{1}},
+        {hostile,nil},
+    }
+    for c,i in cases {
+        revision:=lists.revision
+        testing.expectf(t,!instances_set(&lists,e,c.instances,c.colors),"case %d is refused",i)
+        list:=core.entity_map_get(&lists.lists,e)
+        testing.expectf(t,lists.revision==revision && len(list.instances)==2 && list.instances[1]==two[1] && len(list.colors)==0,"case %d leaves what it had",i)
+    }
+    testing.expect(t,!instances_set(nil,e,two[:]))
+}
+
+// A list given again within its room allocates nothing; one of an entity
+// that took the index of another frees the older's, and clearing frees it.
+@(test)
+instances_lists_keep_their_room_and_free_what_goes :: proc(t:^testing.T) {
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    context.allocator=mem.tracking_allocator(&tracking)
+    lists:Instance_Lists
+    many:[64]Batch_Instance
+    for &b,i in many {b=batch_instance({f32(i),0,0},1,1)}
+    colors:[64]u32
+    for &c in colors {c=BATCH_COLOR_PLAIN}
+    first:=core.entity_make(3,1)
+    testing.expect(t,instances_set(&lists,first,many[:],colors[:]))
+    allocations:=tracking.total_allocation_count
+    testing.expect(t,instances_set(&lists,first,many[:32],colors[:32]) && instances_set(&lists,first,many[:],colors[:]))
+    testing.expect_value(t,tracking.total_allocation_count,allocations)
+    list:=instances_edit(&lists,first)
+    testing.expect(t,list!=nil && list.revision==lists.revision && len(list.instances)==64)
+    // The entity of the same index and another generation takes the place of the first.
+    second:=core.entity_make(3,2)
+    testing.expect(t,core.entity_index(second)==core.entity_index(first) && second!=first)
+    testing.expect(t,instances_set(&lists,second,many[:4]))
+    testing.expect(t,core.entity_map_get(&lists.lists,first)==nil && len(core.entity_map_get(&lists.lists,second).instances)==4)
+    testing.expect(t,instances_clear(&lists,second) && !instances_clear(&lists,second))
+    core.value_free(&lists,type_info_of(Instance_Lists))
+    testing.expect_value(t,len(tracking.allocation_map),0)
+}
+
+// Instances in the space of an entity land where its place, turn and scale
+// put them; under the identity they are copied as given.
+@(test)
+instances_place_puts_them_in_the_space_of_the_entity :: proc(t:^testing.T) {
+    turn:=mm.Quat(quaternion(w=math.cos(f32(math.PI)/4),x=0,y=math.sin(f32(math.PI)/4),z=0)) // a quarter turn around +Y
+    local:=[2]Batch_Instance{batch_instance({1,0,0},1,1),batch_instance({0,0,2},turn,{1,2,1})}
+    cases:=[?]struct{world:mm.Transform,positions:[2][3]f32,scale:[2][3]f32}{
+        {mm.TRANSFORM_IDENTITY,{{1,0,0},{0,0,2}},{{1,1,1},{1,2,1}}},
+        {{{10,0,-5},1,{1,1,1}},{{11,0,-5},{10,0,-3}},{{1,1,1},{1,2,1}}},
+        {{{0,0,0},1,{2,2,2}},{{2,0,0},{0,0,4}},{{2,2,2},{2,4,2}}},
+        {{{0,1,0},turn,{1,1,1}},{{0,1,-1},{2,1,0}},{{1,1,1},{1,2,1}}},
+    }
+    placed:[dynamic]Batch_Instance
+    defer delete(placed)
+    for c,i in cases {
+        testing.expect(t,instances_place(c.world,local[:],&placed) && len(placed)==2)
+        if c.world==mm.TRANSFORM_IDENTITY {testing.expectf(t,placed[0]==local[0] && placed[1]==local[1],"case %d copies them as given",i)}
+        for b,k in placed {
+            rotation,scale:=batch_instance_unpack(b)
+            testing.expectf(t,near(b.position,c.positions[k]) && near(scale,c.scale[k]),"case %d instance %d: %v %v",i,k,b.position,scale)
+            want:=mm.quat_rotate(c.world.rotation,mm.quat_rotate(k==1?turn:1,{1,0,0}))
+            testing.expectf(t,near(mm.quat_rotate(rotation,{1,0,0}),want,0.01),"case %d instance %d turns with the entity",i,k)
+        }
+    }
+    near :: proc(a,b:[3]f32,within:f32=1e-3) -> bool {return abs(a.x-b.x)<within && abs(a.y-b.y)<within && abs(a.z-b.z)<within}
+}
+
+// The batch of an entity with Instances: set in the first frame with what
+// its list holds where the entity puts it, while the entity's own instance
+// is drawn elsewhere; set again only when the list, the entity or what it
+// shows changes; removed while hidden, and when the entity loses Instances,
+// which draws its mesh again.
+@(test)
+instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    drawn:Instances_Drawn
+    defer instances_drawn_free(&drawn)
+    problems:core.Problems
+    w:=&f.world
+    e:=sync_cube(f,100)
+    core.add(&w.instances,e,INSTANCES_DEFAULT)
+    grid:[16]Batch_Instance
+    for &b,i in grid {b=batch_instance({f32(i%4)*2,0,f32(i/4)*2},1,1)}
+    testing.expect(t,instances_set(&w.instance_lists,e,grid[:]))
+    frame :: proc(f:^Sync_Fixture,drawn:^Instances_Drawn,problems:^core.Problems) -> u64 {
+        w:=&f.world
+        test_world_settle(w)
+        instances_draw(drawn,core.read(&w.instances),core.ref(&w.instance_lists),core.read(&w.meshes),core.read(&w.slots),core.read(&w.values),core.read(&w.worlds),core.read(&w.hidden),core.read(&w.parents),core.read(&w.layers),core.read(&w.elsewhere),core.commands(w,test_world_info(w)),{},&f.app,problems)
+        test_world_settle(w)
+        sync_frame(f)
+        return batches_revision(&f.renderer)
+    }
+    met :: proc(f:^Sync_Fixture,e:core.Entity,x,z:f32) -> bool {
+        hit,found:=batch_ray(&f.renderer,{},{x+0.25,5,z+0.25},{0,-1,0},10)
+        return found && hit.object_id==u64(e)
+    }
+    count :: proc(f:^Sync_Fixture) -> (batches,instances:int) {return gpu.batch_count(&f.renderer)}
+
+    revision:=frame(f,&drawn,&problems)
+    batches,instances:=count(f)
+    testing.expect(t,batches==1 && instances==len(grid),"one batch holds every instance")
+    testing.expect(t,core.has(&w.elsewhere,e) && instance_of(&f.sync,e)<0,"the entity's own mesh is drawn elsewhere: by its batch")
+    testing.expect(t,met(f,e,106,6) && met(f,e,100,0) && !met(f,e,99,0),"each instance is where the entity puts it")
+    testing.expect_value(t,frame(f,&drawn,&problems),revision)
+
+    cases:=[?]struct{name:string,change:proc(f:^Sync_Fixture,e:core.Entity),count:int,at:[2]f32}{
+        {"a list given again",proc(f:^Sync_Fixture,e:core.Entity) {list:=instances_edit(&f.world.instance_lists,e);resize(&list.instances,2)},2,{102,0}},
+        {"the entity moved",proc(f:^Sync_Fixture,e:core.Entity) {core.edit(&f.world.worlds,e).transform.position.x=200},2,{202,0}},
+        {"what it shows",proc(f:^Sync_Fixture,e:core.Entity) {core.add(&f.world.values,e,Material_Values{color={0.5,0.5,0.5,1}})},2,{202,0}},
+        {"its fade",proc(f:^Sync_Fixture,e:core.Entity) {core.edit(&f.world.instances,e).cull_distance=50},2,{202,0}},
+    }
+    for c in cases {
+        before:=batches_revision(&f.renderer)
+        c.change(f,e)
+        after:=frame(f,&drawn,&problems)
+        batches,instances=count(f)
+        testing.expectf(t,after!=before && batches==1 && instances==c.count && met(f,e,c.at.x,c.at.y),"%s sets the batch again",c.name)
+        testing.expectf(t,frame(f,&drawn,&problems)==after,"after %s a frame sets nothing",c.name)
+    }
+
+    core.add(&w.hidden,e,Hidden{})
+    frame(f,&drawn,&problems)
+    batches,_=count(f)
+    testing.expect(t,batches==0 && core.has(&w.elsewhere,e),"hidden, it draws nothing")
+    core.remove(&w.hidden,e)
+    frame(f,&drawn,&problems)
+    batches,_=count(f)
+    testing.expect_value(t,batches,1)
+    core.remove(&w.instances,e)
+    frame(f,&drawn,&problems)
+    batches,_=count(f)
+    testing.expect(t,batches==0 && !core.has(&w.elsewhere,e) && instance_of(&f.sync,e)>=0,"without Instances the entity draws its own mesh again")
+    testing.expect_value(t,problems.count,0)
+}
+
+// Each slot of a batch draws opaque or masked: Instances whose material
+// blends (Blend or Additive) say so, and a blend asked of their values too.
+@(test)
+instances_of_a_blended_material_report_it :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    drawn:Instances_Drawn
+    defer instances_drawn_free(&drawn)
+    w:=&f.world
+    one:=[1]Batch_Instance{batch_instance({0,0,0},1,1)}
+    cases:=[?]struct{mode:asset.Alpha_Mode,reported:bool}{{.Opaque,false},{.Mask,false},{.Blend,true},{.Additive,true}}
+    for c in cases {
+        problems:core.Problems
+        e:=sync_cube(f,0)
+        core.add(&w.instances,e,INSTANCES_DEFAULT)
+        values:=MATERIAL_VALUES_DEFAULT
+        testing.expect(t,material_value(&values,"alpha_mode",f32(c.mode)))
+        core.add(&w.values,e,values)
+        testing.expect(t,instances_set(&w.instance_lists,e,one[:]))
+        test_world_settle(w)
+        instances_draw(&drawn,core.read(&w.instances),core.ref(&w.instance_lists),core.read(&w.meshes),core.read(&w.slots),core.read(&w.values),core.read(&w.worlds),core.read(&w.hidden),core.read(&w.parents),core.read(&w.layers),core.read(&w.elsewhere),core.commands(w,test_world_info(w)),{},&f.app,&problems)
+        test_world_settle(w)
+        reported:=problems.count==1 && base.text_equal(problems.entries[0].code[:],"render.instances_blended")
+        testing.expectf(t,reported==c.reported,"%v: reported %v",c.mode,reported)
+    }
+}
+
+// What a world makes by a name is made once for the same content, made again
+// keeping its id for other content, and released with the world.
+@(test)
+procedural_assets_are_made_once_by_content_and_again_in_place :: proc(t:^testing.T) {
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root="assets",capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    p:Procedural
+    plane,cube:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&plane);geom.mesh_buffer_init(&cube)
+    defer {geom.mesh_buffer_destroy(&plane);geom.mesh_buffer_destroy(&cube)}
+    testing.expect(t,geom.plane_build(&plane) && geom.cube_build(&cube))
+    blade,made:=procedural_mesh(&p,&assets,"blade",geom.mesh_buffer_view(&plane))
+    testing.expect(t,made && host.assets_mesh_generated(&assets,blade) && assets.stats.generated==1)
+    structure:=assets.structure
+    again,_:=procedural_mesh(&p,&assets,"blade",geom.mesh_buffer_view(&plane))
+    testing.expect(t,again==blade && assets.structure==structure,"the same content is the mesh there is")
+    found,known:=procedural_find(&p,"blade")
+    testing.expect(t,known && found==blade)
+    reshaped,_:=procedural_mesh(&p,&assets,"blade",geom.mesh_buffer_view(&cube))
+    testing.expect(t,reshaped==blade && assets.stats.generated==1 && assets.structure>structure && host.assets_mesh(&assets,blade).index_count==36,"other content is made again in place, with its id")
+
+    white:=[4]u8{255,255,255,255}
+    red:=[4]u8{255,0,0,255}
+    noise,painted:=procedural_texture(&p,&assets,"noise",white[:],1,1)
+    testing.expect(t,painted && assets.stats.generated==2)
+    same,_:=procedural_texture(&p,&assets,"noise",white[:],1,1)
+    repainted,_:=procedural_texture(&p,&assets,"noise",red[:],1,1)
+    testing.expect(t,same==noise && repainted==noise && assets.stats.generated==2)
+    refusals:=[?]struct{name:string,texture:bool}{{"blade",true},{"noise",false}}
+    for r in refusals {
+        ok:bool
+        if r.texture {_,ok=procedural_texture(&p,&assets,r.name,white[:],1,1)} else {_,ok=procedural_mesh(&p,&assets,r.name,geom.mesh_buffer_view(&plane))}
+        testing.expectf(t,!ok,"%s is of the other kind",r.name)
+    }
+    _,ok:=procedural_texture(&p,&assets,"short",white[:],2,2)
+    testing.expect(t,!ok && assets.stats.generated==2,"pixels that are not width by height make nothing")
+    testing.expect(t,procedural_release(&p,"noise") && !procedural_release(&p,"noise") && assets.stats.generated==1)
+    procedural_free(&p)
+    testing.expect(t,assets.stats.generated==0 && !host.assets_mesh_generated(&assets,blade),"the world takes what it made with it")
+}
