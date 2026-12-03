@@ -157,7 +157,8 @@ Gpu_Instance :: struct {
 	colors:     u32,    // its own color of each vertex of its mesh in the vertex pool, by index in the mesh (scene_set_instance_colors)
 	color_count: u32,   // the vertices of its mesh; 0: the colors of the mesh
 	pose_slot:  u32,    // word offset in the index pool of Gpu_Pose; GPU_NONE for static/unposed
-	pad0, pad1, pad2: u32,
+	custom:     u32,    // of the row of a batch: 1 + the word in the index pool of the four numbers of its first instance (batch_set custom); 0: none, and for an instance of the scene
+	pad1, pad2: u32,
 }
 #assert(size_of(Gpu_Instance) % 16 == 0)
 GPU_NONE :: max(u32)

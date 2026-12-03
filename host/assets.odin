@@ -175,11 +175,12 @@ Assets_Material :: struct {
     overlays:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay,
     failed:bool,
     waiting:bool, // its row leaves out textures that are arriving
+    generated:bool, // made by assets_material_generate: it has no file
 }
 
 Assets_Stats :: struct {
     meshes,textures,materials,scenes:int,
-    generated:int,         // meshes and textures made at run time that are alive
+    generated:int,         // meshes, textures and materials made at run time that are alive
     derived:int,           // derived material rows in use
     loads:int,             // assets read from their file
     reloads:int,
@@ -209,7 +210,7 @@ Assets :: struct {
     free_meshes:[dynamic]u32, // entries of meshes that released or unloaded meshes left
     free_textures,free_materials,free_scenes:[dynamic]u32,
     scopes:[ASSETS_SCOPES]Assets_Scope_State,
-    generated_next:u64,       // id of the next generated mesh or texture
+    generated_next:u64,       // id of the next generated mesh, texture or material
     textures:[dynamic]Assets_Texture,
     materials:[dynamic]Assets_Material,
     scenes:[dynamic]Assets_Scene,
@@ -742,7 +743,7 @@ assets_file_bytes :: proc(a:^Assets,id:base.Asset_Id) -> i64 {
     return file.size if found else 0
 }
 
-@(private="file") ASSETS_GENERATED_TAG :: 0x6d697261695f6765 // first word of the id of every generated mesh and texture
+@(private="file") ASSETS_GENERATED_TAG :: 0x6d697261695f6765 // first word of the id of every generated mesh, texture and material
 
 // A mesh made at run time instead of read from a file, with an id of its own
 // that a Mesh_Renderer shows like any other. Each triangle belongs to the slot
@@ -907,17 +908,7 @@ assets_mesh_regenerate :: proc(a:^Assets,id:base.Asset_Id,mesh:geom.Mesh,slot_ma
     ref,known:=a.index[id]
     if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
     made:=assets_mesh_generate(a,mesh,slot_materials,uv1s,options) or_return
-    fresh:=a.index[made]
-    entry:=&a.meshes[ref.index]
-    if a.renderer!=nil && entry.handle!=ASSETS_MESH_NONE {render.mesh_remove(a.renderer,entry.handle)}
-    assets_generated_free(entry,a.allocator)
-    entry^=a.meshes[fresh.index]
-    a.meshes[fresh.index]={handle=ASSETS_MESH_NONE}
-    delete_key(&a.index,made)
-    append(&a.free_meshes,fresh.index)
-    a.stats.meshes-=1
-    a.stats.generated-=1
-    a.revision+=1
+    assets_mesh_take_place(a,ref.index,made)
     assets_structure_changed(a,id)
     return true
 }
@@ -934,26 +925,29 @@ assets_render_geometry_rays :: proc(out:^Mesh_Render_Geometry,limits:Assets_Limi
     return made
 }
 
-// A mesh made at run time whose geometry a job already encoded, with its
-// rays (assets_render_geometry_make, or asset.mesh_build_far and
-// assets_render_geometry_rays into the arena of made): a far mesh, of one slot
-// of the default material, without collision. Like assets_mesh_generate it
-// lives until assets_mesh_release; label says what it is, as for
-// assets_mesh_generate. A transaction: between frames.
-assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="") -> (id:base.Asset_Id,ok:bool) {
+// A mesh made at run time whose geometry is already encoded, with its rays
+// (assets_render_geometry_make, or asset.mesh_build_far and
+// assets_render_geometry_rays into the arena of made; without them the
+// renderer makes them), or read from a .mesh file: a far mesh, a cached one,
+// without collision. slot_materials: the material of each of its made.slots
+// slots; none for a mesh of one slot of the default material. Like
+// assets_mesh_generate it lives until assets_mesh_release; label says what it
+// is, as for assets_mesh_generate. A transaction: between frames.
+assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static) -> (id:base.Asset_Id,ok:bool) {
     g:=made.geometry
-    if len(g.clusters)==0 || len(g.levels)==0 || made.slots>1 {return}
+    if len(g.clusters)==0 || len(g.levels)==0 || made.slots>asset.MESH_MAX_SLOTS || len(slot_materials)>0 && len(slot_materials)!=made.slots || len(slot_materials)==0 && made.slots>1 {return}
     if len(a.free_meshes)==0 && !base.region_grow(&a.regions[0],&a.meshes) {
         assets_fail(a,{},.Mesh,.Capacity)
         return
     }
-    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,index_count=g.levels[0].triangle_count*3,generated=true}
+    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,index_count=g.levels[0].triangle_count*3,slot_count=u32(len(slot_materials)),generated=true,kind=kind}
     base.text_set(entry.label[:],label)
+    copy(entry.slot_materials[:],slot_materials)
     for c in g.clusters[:g.levels[0].cluster_count] {entry.vertex_count+=asset.cluster_vertex_count(c)}
     entry.bounds_min,entry.bounds_max=g.bounds_min,g.bounds_max
     if a.renderer!=nil {
         added:bool
-        if entry.handle,added=assets_render_geometry_add(a,made,nil);!added {
+        if entry.handle,added=assets_render_geometry_add(a,made,slot_materials);!added {
             assets_fail(a,{},.Mesh,.Rejected)
             return
         }
@@ -972,6 +966,36 @@ assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="") -> (
     a.stats.meshes+=1
     a.stats.generated+=1
     return id,true
+}
+
+// Gives a generated mesh geometry already encoded, keeping its id, as
+// assets_mesh_regenerate gives it a mesh: what assets_mesh_publish takes.
+// False, with the mesh as it was, for an id that is not a generated mesh or
+// geometry that assets_mesh_publish refuses. A transaction: between frames.
+assets_mesh_republish :: proc(a:^Assets,id:base.Asset_Id,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static) -> bool {
+    ref,known:=a.index[id]
+    if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
+    fresh:=assets_mesh_publish(a,made,label,slot_materials,kind) or_return
+    assets_mesh_take_place(a,ref.index,fresh)
+    assets_structure_changed(a,id)
+    return true
+}
+
+// The generated mesh fresh takes the entry at of another, which it replaces,
+// with its id; fresh names nothing after.
+@(private="file")
+assets_mesh_take_place :: proc(a:^Assets,at:u32,fresh:base.Asset_Id) {
+    made:=a.index[fresh]
+    entry:=&a.meshes[at]
+    if a.renderer!=nil && entry.handle!=ASSETS_MESH_NONE {render.mesh_remove(a.renderer,entry.handle)}
+    assets_generated_free(entry,a.allocator)
+    entry^=a.meshes[made.index]
+    a.meshes[made.index]={handle=ASSETS_MESH_NONE}
+    delete_key(&a.index,fresh)
+    append(&a.free_meshes,made.index)
+    a.stats.meshes-=1
+    a.stats.generated-=1
+    a.revision+=1
 }
 
 // Registers render geometry with the rows of the materials of its slots.
@@ -1622,14 +1646,7 @@ assets_material_load :: proc(a:^Assets,id:base.Asset_Id,entry:^Assets_Material) 
 // The values of a material of view in its entry.
 @(private="file")
 assets_material_install :: proc(a:^Assets,view:asset.Material_View,entry:^Assets_Material) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
-    count:=u32(len(view.parameters))
-    if count>entry.parameter_room {
-        if resize(&a.parameters,len(a.parameters)+int(count))!=nil {return .Rejected,.Out_Of_Memory,false}
-        entry.first_parameter,entry.parameter_room=u32(len(a.parameters))-count,count
-    }
-    entry.parameter_count=count
-    copy(assets_material_parameters(a,entry),view.parameters)
-    entry.info=view.info^
+    if !assets_material_store(a,entry,view.info^,view.parameters) {return .Rejected,.Out_Of_Memory,false}
     entry.overlay_count=u32(copy(entry.overlays[:],view.overlays))
     entry.failed=false
     return {},.None,true
@@ -1684,6 +1701,108 @@ assets_material_loaded :: proc(a:^Assets,entry:^Assets_Material,problem:Assets_P
     }
     a.material_descs[entry.row-1]=assets_material_desc(a,entry,entry.id)
     assets_row_changed(a,entry.row)
+}
+
+// A material made at run time instead of read from a file, with an id of its
+// own that a Mesh_Renderer, a slot or a generated mesh shows as it shows a
+// material asset: info as a .mat holds it (asset.MATERIAL_DEFAULTS and the
+// fields that change; program names a Surface program) and the values of the
+// parameters of its program, textures (generated ones too) loaded as for a
+// file. It lives until assets_material_release. A transaction: between
+// frames. False, with nothing made, for values asset.material_problem
+// refuses, parameters of an overlay (it has none) and without room for
+// another material.
+assets_material_generate :: proc(a:^Assets,info:asset.Material_Info,parameters:[]asset.Material_Parameter=nil) -> (id:base.Asset_Id,ok:bool) {
+    assets_material_generated_valid(info,parameters) or_return
+    a.generated_next+=1
+    made:=base.Asset_Id{ASSETS_GENERATED_TAG,a.generated_next}
+    entry:=assets_material_entry(a,made)
+    if entry==nil {return {},false}
+    if !assets_material_store(a,entry,info,parameters) {
+        assets_material_free(a,made)
+        return {},false
+    }
+    entry.generated=true
+    a.stats.generated+=1
+    a.material_descs[entry.row-1]=assets_material_desc(a,entry,made)
+    assets_row_changed(a,entry.row)
+    return made,true
+}
+
+// Gives a generated material other values, keeping its id and its row: what
+// shows it shows them from the next assets_commit. It takes what
+// assets_material_generate takes; false, with the material as it was, for an
+// id that is not a generated material or values it refuses.
+assets_material_regenerate :: proc(a:^Assets,id:base.Asset_Id,info:asset.Material_Info,parameters:[]asset.Material_Parameter=nil) -> bool {
+    ref,known:=a.index[id]
+    if !known || ref.kind!=.Material || !a.materials[ref.index].generated {return false}
+    assets_material_generated_valid(info,parameters) or_return
+    return assets_material_set(a,id,info,parameters)
+}
+
+// Removes a generated material and gives back its row: its id names nothing
+// from here on, and a.revision advances so that what shows it lets it go.
+// False for an id that is not a generated material.
+assets_material_release :: proc(a:^Assets,id:base.Asset_Id) -> bool {
+    ref,known:=a.index[id]
+    if !known || ref.kind!=.Material || !a.materials[ref.index].generated {return false}
+    assets_material_free(a,id)
+    assets_parameters_compact(a)
+    a.stats.generated-=1
+    a.materials_dirty=true
+    a.revision+=1
+    assets_structure_changed(a,id)
+    return true
+}
+
+@(private="file")
+assets_material_generated_valid :: proc(info:asset.Material_Info,parameters:[]asset.Material_Parameter) -> bool {
+    values:=info
+    return asset.material_problem({info=&values,parameters=parameters})==""
+}
+
+// The values and the parameters of a material in its entry, in a run of
+// a.parameters it keeps; false without memory for them.
+@(private="file")
+assets_material_store :: proc(a:^Assets,entry:^Assets_Material,info:asset.Material_Info,parameters:[]asset.Material_Parameter) -> bool {
+    count:=u32(len(parameters))
+    if count>entry.parameter_room {
+        if resize(&a.parameters,len(a.parameters)+int(count))!=nil {return false}
+        entry.first_parameter,entry.parameter_room=u32(len(a.parameters))-count,count
+    }
+    entry.parameter_count=count
+    copy(assets_material_parameters(a,entry),parameters)
+    entry.info=info
+    return true
+}
+
+// The entry and the row of a material go, and its id from the index.
+@(private="file")
+assets_material_free :: proc(a:^Assets,id:base.Asset_Id) {
+    ref:=a.index[id]
+    entry:=&a.materials[ref.index]
+    a.material_descs[entry.row-1]={}
+    assets_row_free(a,entry.row)
+    entry^={}
+    append(&a.free_materials,ref.index)
+    a.stats.materials-=1
+    delete_key(&a.index,id)
+}
+
+// The parameters of the materials that remain, one run after another;
+// without memory for it they stay where they are.
+@(private="file")
+assets_parameters_compact :: proc(a:^Assets) {
+    kept,error:=make([dynamic]asset.Material_Parameter,0,len(a.parameters),a.allocator)
+    if error!=nil {return}
+    for &material in a.materials {
+        if material.row==0 {continue}
+        first:=u32(len(kept))
+        append(&kept,..assets_material_parameters(a,&material))
+        material.first_parameter,material.parameter_room=first,material.parameter_count
+    }
+    delete(a.parameters)
+    a.parameters=kept
 }
 
 // ------------------------------------------------------------ prepared in jobs
@@ -2181,7 +2300,7 @@ assets_materials_refresh :: proc(a:^Assets) {
 // it is asked for again.
 assets_reload :: proc(a:^Assets,id:base.Asset_Id) -> bool {
     ref,known:=a.index[id]
-    if !known || ref.kind==.Mesh && a.meshes[ref.index].generated || ref.kind==.Texture && a.textures[ref.index].generated {return false}
+    if !known || assets_generated(a,ref) {return false}
     // What arrives reads the file as it is when its job runs.
     if assets_arriving(a,id) {return true}
     assets_errors_forget(a,id)
@@ -2347,7 +2466,7 @@ assets_arriving :: proc(a:^Assets,id:base.Asset_Id) -> bool {
 // references and that nothing a scope references depends on, by the
 // dependencies their files declare. Meshes and textures leave the renderer,
 // materials give back their rows and scenes are closed. Shapes, generated
-// meshes and the stand-ins stay. A transaction between frames: a.revision
+// meshes, textures and materials and the stand-ins stay. A transaction between frames: a.revision
 // and a.structure advance when anything was unloaded, and whoever extracted
 // the scene does it again.
 // Returns how many assets it unloaded.
@@ -2355,11 +2474,22 @@ assets_collect :: proc(a:^Assets) -> (unloaded:int) {
     keep:=assets_reached(a,context.temp_allocator)
     gone:=make([dynamic]base.Asset_Id,context.temp_allocator)
     for id,ref in a.index {
-        if keep[id] || ref.kind==.Shape || ref.kind==.Mesh && a.meshes[ref.index].generated || ref.kind==.Texture && a.textures[ref.index].generated {continue}
+        if keep[id] || ref.kind==.Shape || assets_generated(a,ref) {continue}
         append(&gone,id)
     }
     if len(gone)==0 {return 0}
     return assets_unload(a,gone[:])
+}
+
+// Whether an entry was made at run time: it has no file to read again or unload.
+@(private="file")
+assets_generated :: proc(a:^Assets,ref:Assets_Ref) -> bool {
+    #partial switch ref.kind {
+    case .Mesh:     return a.meshes[ref.index].generated
+    case .Texture:  return a.textures[ref.index].generated
+    case .Material: return a.materials[ref.index].generated
+    }
+    return false
 }
 
 // What the scopes reach: the assets they reference and everything those depend on.
@@ -2410,12 +2540,7 @@ assets_unload :: proc(a:^Assets,gone:[]base.Asset_Id) -> int {
             append(&a.free_textures,ref.index)
             a.stats.textures-=1
         case .Material:
-            entry:=&a.materials[ref.index]
-            a.material_descs[entry.row-1]={}
-            assets_row_free(a,entry.row)
-            entry^={}
-            append(&a.free_materials,ref.index)
-            a.stats.materials-=1
+            assets_material_free(a,id)
             materials=true
         case .Scene,.Document:
             asset.asset_close(&a.scenes[ref.index].file)
@@ -2426,20 +2551,7 @@ assets_unload :: proc(a:^Assets,gone:[]base.Asset_Id) -> int {
         delete_key(&a.index,id)
         assets_errors_forget(a,id)
     }
-    if materials {
-        // The parameters of the materials that remain, one run after another;
-        // without memory for it they stay where they are.
-        if kept,error:=make([dynamic]asset.Material_Parameter,0,len(a.parameters),a.allocator);error==nil {
-            for &material in a.materials {
-                if material.row==0 {continue}
-                first:=u32(len(kept))
-                append(&kept,..assets_material_parameters(a,&material))
-                material.first_parameter,material.parameter_room=first,material.parameter_count
-            }
-            delete(a.parameters)
-            a.parameters=kept
-        }
-    }
+    if materials {assets_parameters_compact(a)}
     a.stats.unloads+=len(gone)
     a.materials_dirty=true
     a.revision+=1

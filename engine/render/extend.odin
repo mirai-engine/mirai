@@ -564,14 +564,15 @@ world_key :: proc "contextless" (id:core.World_Id) -> u64 {return u64(id.generat
 
 // Gives a batch of the world `world` its mesh, materials, how it is drawn and
 // traced, its instances (Batch_Instance, 24 bytes each) and, or none, what
-// each of them shows of its own (batch_color, a word each): a new one for
-// handle 0, or the one handle names, which keeps it. A load transaction; the
-// error says what is wrong and how to fix it, and changes nothing. A batch
-// stays until batch_remove, or until the renderer forgets every batch
+// each of them shows of its own (batch_color, a word each) and four numbers
+// of each its Surface programs read (Mirai_Surface_Context.custom): a new one
+// for handle 0, or the one handle names, which keeps it. A load transaction;
+// the error says what is wrong and how to fix it, and changes nothing. A
+// batch stays until batch_remove, or until the renderer forgets every batch
 // (batches_epoch).
-batch_set :: proc(renderer:^Renderer,world:core.World_Id,handle:Batch_Handle,desc:Batch_Desc,instances:[]Batch_Instance,colors:[]u32=nil) -> (Batch_Handle,string) {
+batch_set :: proc(renderer:^Renderer,world:core.World_Id,handle:Batch_Handle,desc:Batch_Desc,instances:[]Batch_Instance,colors:[]u32=nil,custom:[][4]f32=nil) -> (Batch_Handle,string) {
     if renderer==nil {return handle,"batch_set: there is no renderer"}
-    return gpu.batch_set(renderer,handle,world_key(world),desc,instances,colors)
+    return gpu.batch_set(renderer,handle,world_key(world),desc,instances,colors,custom)
 }
 
 // Gives a batch of the world `world` whose instances the GPU writes in each

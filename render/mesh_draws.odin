@@ -3,8 +3,8 @@ package mirai_render
 import "mirai:rhi"
 
 // The meshes a frame draws whole, out of the raster of a view: those of the
-// instances drawn by themselves (glass and its filter, translucents, decals,
-// overlays, the highlight) and those extensions ask for (frame_mesh_whole:
+// instances drawn by themselves (glass and its filter, translucents and the
+// instances of batches that blend, decals, overlays, the highlight) and those extensions ask for (frame_mesh_whole:
 // the meshes of particles). Each takes CLUSTER_DRAW_VERTICES indices a
 // cluster in Scene_State.mesh_draws, the three vertices of each triangle of
 // the cluster as its cluster << DRAW_VERTEX_BITS | the vertex in it, and the
@@ -29,6 +29,12 @@ mesh_draws_plan :: proc(r: ^Renderer) {
 		if int(mesh) < len(s.meshes) {s.meshes[mesh].draw_asked = asked}
 	}
 	for entry in s.translucent {if int(entry.instance) < len(s.instances) {ask(s, int(entry.instance), asked)}}
+	// The meshes of the batches drawn that blend, which the forward pass draws an instance at a time.
+	if s.batch.blended > 0 {
+		for index in s.batch.drawn {
+			if record := &s.batch.records[index]; record.blended {s.meshes[record.desc.mesh].draw_asked = asked}
+		}
+	}
 	decals_meshes_ask(s, asked)
 	for inst, index in s.instances {
 		if highlight_drawn(inst.meta.w) || index < len(s.overlays) && s.overlays[index].count > 0 {ask(s, index, asked)}

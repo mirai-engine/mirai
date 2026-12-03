@@ -14,7 +14,12 @@ import mm "mirai:std/math"
 // (instances_set or instances_edit); instances_draw sets its batch again in
 // the frames where they, the entity or what it shows changed, and in no
 // other. Its Material_Values and Material_Slots apply to every instance, and
-// each instance has its own place, turn, scale and tint (batch_color).
+// each instance has its own place, turn, scale and tint (batch_color), and
+// four numbers of its own the Surface programs of its materials read
+// (Mirai_Surface_Context.custom: a tint, a phase, damage, a height). Slots
+// that blend (Blend, Additive) are drawn forward, an instance at a time,
+// sorted with the other blended surfaces of each view; glass (a blend with
+// transmission) is not drawn by a batch.
 
 @(component,description="Draws the Mesh_Renderer of this entity at each instance the game gives it, in place of once at the entity: thousands of copies of one mesh at the cost of one, with their shadows and indirect light. Its Material_Values and Material_Slots apply to every instance.")
 Instances :: struct {
@@ -37,30 +42,33 @@ Instance_Lists :: struct {
 Instance_List :: struct {
     instances:[dynamic]Batch_Instance,
     colors:[dynamic]u32, // none, or one an instance (batch_color): a tint over the batch's and how wet
+    custom:[dynamic][4]f32, // none, or four numbers an instance, as the game means them: Mirai_Surface_Context.custom of its Surface programs
     revision:u64, // of Instance_Lists when it was last given
 }
 
-// Gives an entity its instances, in its own space (batch_instance), and what
-// each shows of its own (batch_color) or none: its batch is set again in the
-// frame. A list given again within the room it had allocates nothing. False,
-// with what it had, for colors that are not one an instance, more than
+// Gives an entity its instances, in its own space (batch_instance), what
+// each shows of its own (batch_color) or none, and four numbers of each for
+// its Surface programs or none: its batch is set again in the frame. A list
+// given again within the room it had allocates nothing. False, with what it
+// had, for colors or custom numbers that are not one an instance, more than
 // BATCH_INDICES_MAX instances, or without memory.
-instances_set :: proc(lists:^Instance_Lists,e:core.Entity,instances:[]Batch_Instance,colors:[]u32=nil) -> bool {
-    if lists==nil || len(colors)!=0 && len(colors)!=len(instances) || len(instances)>BATCH_INDICES_MAX {return false}
+instances_set :: proc(lists:^Instance_Lists,e:core.Entity,instances:[]Batch_Instance,colors:[]u32=nil,custom:[][4]f32=nil) -> bool {
+    if lists==nil || len(colors)!=0 && len(colors)!=len(instances) || len(custom)!=0 && len(custom)!=len(instances) || len(instances)>BATCH_INDICES_MAX {return false}
     list:=instances_list(lists,e)
-    if list==nil || reserve(&list.instances,len(instances))!=nil || reserve(&list.colors,len(colors))!=nil {return false}
-    // Within the room just reserved: neither allocates.
-    if resize(&list.instances,len(instances))!=nil || resize(&list.colors,len(colors))!=nil {return false}
+    if list==nil || reserve(&list.instances,len(instances))!=nil || reserve(&list.colors,len(colors))!=nil || reserve(&list.custom,len(custom))!=nil {return false}
+    // Within the room just reserved: none allocates.
+    if resize(&list.instances,len(instances))!=nil || resize(&list.colors,len(colors))!=nil || resize(&list.custom,len(custom))!=nil {return false}
     copy(list.instances[:],instances)
     copy(list.colors[:],colors)
+    copy(list.custom[:],custom)
     lists.revision+=1
     list.revision=lists.revision
     return true
 }
 
 // The list of an entity to change in place, marked as given again: its batch
-// is set again in the frame from what its arrays hold then. Colors are none
-// or one an instance. Nil without memory.
+// is set again in the frame from what its arrays hold then. Colors and
+// custom numbers are none or one an instance. Nil without memory.
 instances_edit :: proc(lists:^Instance_Lists,e:core.Entity) -> ^Instance_List {
     if lists==nil {return nil}
     list:=instances_list(lists,e)
@@ -78,6 +86,7 @@ instances_clear :: proc(lists:^Instance_Lists,e:core.Entity) -> bool {
     if list==nil {return false}
     delete(list.instances)
     delete(list.colors)
+    delete(list.custom)
     core.entity_map_remove(&lists.lists,e)
     lists.revision+=1
     return true
@@ -250,8 +259,8 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
         held.key=known?key:{}
         return
     }
-    if instances_blended(app.assets,static,chosen,desc) {
-        core.report(problems,e,"render.instances_blended","a slot of the material of these Instances blends (Blend or Additive), and the instances of a batch draw opaque and masked slots alone; give them an opaque or masked material, or draw the blended look with a Mesh_Renderer per entity")
+    if instances_glass(app.assets,static,chosen,desc) {
+        core.report(problems,e,"render.instances_glass","a slot of the material of these Instances is glass (a blend with transmission), which the instances of a batch do not draw; give it no transmission, or draw the glass with a Mesh_Renderer per entity")
     }
     desc.flags={}
     if static.shadows {desc.flags+={.Casts_Shadow}}
@@ -262,7 +271,7 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
         core.report(problems,e,"render.instances","these Instances are not drawn: there is no memory to place them")
         return
     }
-    next,error:=batch_set(app.renderer,id,held.handle,desc,drawn.placed[:],list.colors[:])
+    next,error:=batch_set(app.renderer,id,held.handle,desc,drawn.placed[:],list.colors[:],list.custom[:])
     if error!="" {
         if held.handle!=0 {batch_remove(app.renderer,held.handle)}
         held.handle,held.key=0,{}
@@ -282,10 +291,10 @@ instances_drop :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core.C
     core.entity_map_remove(&drawn.held,e)
 }
 
-// Whether a slot a batch of desc draws shows a blended material (Blend or
-// Additive), which the instances of a batch leave out.
+// Whether a slot a batch of desc draws shows glass (a blended material with
+// transmission), which the instances of a batch leave out.
 @(private="file")
-instances_blended :: proc(a:^host.Assets,static:Mesh_Renderer,slots:Material_Slots,desc:Batch_Desc) -> bool {
+instances_glass :: proc(a:^host.Assets,static:Mesh_Renderer,slots:Material_Slots,desc:Batch_Desc) -> bool {
     mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
     if mesh==nil {return false}
     for slot in 0..<max(int(mesh.slot_count),1) {
@@ -293,7 +302,7 @@ instances_blended :: proc(a:^host.Assets,static:Mesh_Renderer,slots:Material_Slo
         if mesh.slot_count>0 {
             if desc.slot_materials[slot]>0 {row=desc.slot_materials[slot]-1} else if desc.material==0 {row=host.assets_material_row(a,slot_material(static,slots,mesh,slot))}
         }
-        if asset.alpha_blended(host.assets_material_values(a,row).alpha_mode) {return true}
+        if values:=host.assets_material_values(a,row);asset.alpha_blended(values.alpha_mode) && values.transmission>0 {return true}
     }
     return false
 }

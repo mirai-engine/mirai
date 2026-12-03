@@ -16,6 +16,8 @@ unlit mode.
 - **Overlays (`overlay.frag.slang`):** Drawn over an instance's opaque base with the same mesh.
   `Alpha` covers lit; `Additive` adds light; `Multiply` filters base color unlit (independent of
   lighting and exposure).
+- **Generated materials:** `host.assets_material_generate` (and `engine/render.procedural_material`)
+  make rows from `Material_Info` at run time, kept in place by `assets_material_regenerate`.
 - Instances may override all mesh materials with one row (`meta.y`), any slot of their mesh
   with a row of its own, tint base color, and add emission; material-less objects use row 0
   tinted.
@@ -72,6 +74,10 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
   bounds (`mirai_object_point` divides by squared axis lengths); previews/extensions use world
   space. Vertex color and object match across G-buffer, translucents, overlays, coverage, and
   ray hits; each batch instance is its own object.
+- **Custom (`ctx.custom`):** four numbers per instance of a batch (`batch_set` `custom`,
+  `Instances` lists), 4 pool words each named by `Instance.custom` (row: first instance; 0 none);
+  zero for scene instances and outside instances. Vertex programs run per scene instance and do
+  not get it.
 - **Wet (`ctx.wet`, 0..1):** Set per instance via [`instance_wet_set`](views.md#extension-stages)
   (0 without instance or in batches). `material_wet_apply` (Lagarde "Water drop 3b") runs after
   evaluation on all non-transmissive, lit materials: darkens rough dielectrics and lowers
@@ -252,8 +258,11 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   pipeline for both). Its coverage goes to `Targets.reactive` for TAA. Never glass: its row keeps
   no `transmission`. Previews and thumbnails show it as a blend. An unlit additive look (glows,
   magic, discs) is this mode with a program that sets `s.unlit` and writes emission (or the
-  `Unlit` layer): no flag of its own. Batches (and `engine/render.Instances`) draw no blended
-  slot: it is drawn by a scene instance (a `Mesh_Renderer` per entity).
+  `Unlit` layer): no flag of its own. Batches (and `engine/render.Instances`) draw blended slots
+  forward: each drawn batch with a forward blend (`Batch_Record.blended`, counted in
+  `Batch_State.blended`) adds one entry per instance (index past the scene's, by its slot) to
+  the view's sorted list (`batches_translucent` in `glass_visible`), with cull distance and
+  frustum per instance; its mesh is listed for whole draws. Glass is never drawn by a batch.
 - **Decal (`decal`):** Changes the surface under it before it is lit ([decals](#decals)); out of
   the visibility raster, shadow maps and rays like a blend (`material_apart`, `alpha_apart`), but
   never lit itself. Never glass. Previews and thumbnails show it as a blend.
