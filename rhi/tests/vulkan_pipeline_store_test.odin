@@ -53,7 +53,7 @@ rhi_kept_pipelines_are_read_back_and_do_not_grow :: proc(t: ^testing.T) {
 		})
 		testing.expect(t, compute != 0 && graphics != 0, rhi.device_error(d))
 		testing.expectf(t, len(d.pipelines_kept.entries) == 2, "run %d keeps one entry per pipeline", run)
-		testing.expectf(t, (d.pipelines_kept.file != nil) == (run > 0), "run %d reads the file of the run before", run)
+		testing.expectf(t, (rhi.device_stats(d).pipeline_store == .Read) == (run > 0), "run %d reads the file of the run before", run)
 		rhi.pipeline_destroy(d, compute)
 		rhi.pipeline_destroy(d, graphics)
 		rhi.device_destroy(d)
