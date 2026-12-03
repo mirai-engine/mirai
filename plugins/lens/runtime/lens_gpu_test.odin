@@ -61,14 +61,22 @@ lens_bloom_mip_chain_runs_without_sync_hazards :: proc(t:^testing.T) {
         if !testing.expectf(t,pipeline!=0,"lens pipeline %s",sh[pass]) {return}
     }
 
+    // A pass of the Post stage after the lens samples the image it blurred down.
+    blur_read :: proc(pass:^gpu.Stage_Pass,user:rawptr) {
+        (cast(^bool)user)^=gpu.pass_texture_sample(pass,0,blurred(pass.output_width,pass.output_height))
+    }
+    read:bool
     before_errors:=rhi.device_validation_errors(device)
     for frame in 0..<3 {
+        read=false
         gpu.frame_pass(r,.Post,lens_record,state)
+        gpu.frame_pass(r,.Post,blur_read,&read)
         if !testing.expect(t,gpu.renderer_frame(r,{camera=camera,time=f32(frame)/60}),r.error) {return}
     }
     rhi.device_wait_idle(device)
     after_errors:=rhi.device_validation_errors(device)
     testing.expectf(t,after_errors==before_errors,"bloom produced %d validation error(s): %s",after_errors-before_errors,rhi.device_validation_message(device))
+    testing.expect(t,read,"a pass after the lens finds its blurred levels")
 
     pixels,width,height,captured:=gpu.renderer_capture(r,context.temp_allocator)
     if !testing.expect(t,captured,r.error) {return}

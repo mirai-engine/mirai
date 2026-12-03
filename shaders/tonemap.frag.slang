@@ -58,10 +58,10 @@ Stage_Output main(Stage_Input input, float4 pixel_position : SV_Position) {
         return output;
     }
     if (params.wide.x > 0.5) {
-        output.out_color = float4(frame.debug_view == 0u ? display_encode(hdr * exposure[0].exposure * frame.tint.rgb) : inspected(hdr), 1.0);
+        output.out_color = float4(frame.debug_view == 0u ? display_encode_as(hdr * exposure[0].exposure * frame.tint.rgb, frame.tint.w) : inspected(hdr), 1.0);
         return output;
     }
-    float3 color = frame.debug_view == 0u ? display_encode(hdr * exposure[0].exposure * frame.tint.rgb) : inspected(hdr);
+    float3 color = frame.debug_view == 0u ? display_encode_as(hdr * exposure[0].exposure * frame.tint.rgb, frame.tint.w) : inspected(hdr);
     if (params.outline.x > 0.5 && all(((input.in_uv) >= (params.bounds.xy))) && all(((input.in_uv) <= (params.bounds.zw)))) {
         float4 coat = highlight_mask.SampleLevel(linear_sampler, input.in_uv, 0.0);
         color = color * (1.0 - coat.a) + coat.rgb;

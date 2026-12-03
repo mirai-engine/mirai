@@ -651,10 +651,37 @@ batch_ray :: proc(renderer:^Renderer,world:core.World_Id,origin,direction:[3]f32
 }
 
 // The mesh, materials and tint of a batch from what a Mesh_Renderer shows with
-// its Material_Values and Material_Slots, as an entity with them would be drawn. False while its mesh is not loaded.
+// its Material_Values and Material_Slots, as an entity with them would be drawn:
+// a mesh made at run time (host.assets_mesh_generate) with values by name over
+// the default material (alpha_mode, maps.mask, base_color...) is a batch of
+// its own look. Its instances hold no values of their own, as those of an
+// entity do: the rows of the batch take them, derived once and kept while the
+// batch draws with them. The color of the values is the tint of the batch.
+// False while its mesh is not loaded.
 batch_desc :: proc(a:^host.Assets,static:Mesh_Renderer,values:=MATERIAL_VALUES_DEFAULT,slots:=Material_Slots{}) -> (desc:Batch_Desc,ok:bool) {
+    values:=values
     instance:=mesh_instance(a,static,1,values,nil,slots) or_return
-    return {mesh=instance.mesh,material=instance.material,slot_materials=instance.slot_materials,tint=instance.tint},true
+    desc={mesh=instance.mesh,material=instance.material,slot_materials=instance.slot_materials,tint=instance.tint}
+    mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
+    if mesh.slot_count==0 {
+        if material_values_slot(&values,0) {desc.material=Material_Handle(batch_row(a,u32(desc.material),&values,0))}
+        return desc,true
+    }
+    for slot in 0..<int(mesh.slot_count) {
+        if material_values_slot(&values,slot) {desc.slot_materials[slot]=batch_row(a,mesh_slot_row(a,static,slots,&instance,u32(slot)),&values,slot)+1}
+    }
+    return desc,true
+}
+
+// The row a slot of a batch draws with: that of the material it shows with
+// the values an entity gives the slot over it, which an instance of a batch
+// does not hold.
+@(private)
+batch_row :: proc(a:^host.Assets,row:u32,values:^Material_Values,slot:int) -> u32 {
+    given:=host.assets_material_values(a,row)
+    material_values_apply(a,&given,values,slot)
+    derived,made:=host.assets_material_derive(a,given)
+    return derived if made else row
 }
 
 // Whether the renderer draws what a Mesh_Renderer shows as its assets say:

@@ -255,10 +255,17 @@ and `Lens.sensor` (0.024 = full frame). Deterministic sampling (no per-frame jit
      foreground dilation; sharp pixels keep full res. No ortho DoF or shaped blades.
   2. **Motion blur:** velocity scaled by `shutter / dt`, capped at `MOTION_MAX` (tile size); sky
      uses camera turn.
-  3. **Bloom:** `BLOOM_LEVELS` downsample (Karis average on mip 0) + 3×3 tent upsample;
+  3. **Bloom:** `BLOOM_LEVELS` downsample (Karis average on mip 0) into `lens blur`, then a 3×3
+     tent upsample into `lens bloom` (`BLOOM_LEVELS - 1` mips), which leaves `lens blur` whole;
      energy-conserving blend by `bloom` (no threshold).
   4. **Final:** radial `distortion` (auto-scaled to fill), `chromatic_aberration`, `cos^4`
      `vignette`. GPU timers: `lens dof`, `lens motion`, `lens bloom`, `lens`.
+- **Shared blur levels.** A `Post` pass recorded after `lens_render` samples the blurred image
+  (peripheral blur, glow, fringes) with `render.pass_texture_sample(pass, slot,
+  lens.blurred(pass.output_width, pass.output_height))` and the level it wants: no second
+  downsample. Only in a frame whose lens has bloom (false without it). It costs a second
+  half-size RGBA16F chain (5.5 MB at 1080p) and takes 2 of the view's
+  `EXTENSION_TEXTURE_CAPACITY` (8) textures.
 
 ## Verification
 

@@ -300,6 +300,7 @@ ev100_for_gain :: proc "contextless" (gain:f32) -> f32 {
 
 // The linear light an SDR display shows for the card a meter takes as average.
 DISPLAY_GRAY :: gpu.DISPLAY_GRAY
+Display_Transform :: gpu.Display_Transform
 
 // The exposure of the view through a camera.
 exposure_of :: proc "contextless" (e:Exposure) -> core.View_Exposure {
@@ -1001,6 +1002,7 @@ render_sync :: proc(
     exposure:=host.render_exposure(view_exposure_of(look))
     exposure.own=false
     gpu.scene_set_exposure(r,exposure)
+    gpu.scene_set_display(r,look.display)
     if whole || outline_styles.ptr^!=sync.outline_styles {
         gpu.renderer_set_outline_style(r,outline_style_of(outline_styles.ptr^))
         sync.outline_styles=outline_styles.ptr^

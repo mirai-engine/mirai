@@ -188,9 +188,15 @@ zeros (a new Vulkan image is undefined). Outside streaming and the pool; sampled
 
 Custom instanced cards that cast shadows are a `batch_set` batch of a Mask material with
 `.Casts_Shadow` ([batches](#instance-batches)) whose per-instance data a dynamic texture can
-carry; ribbons, trails and beams are `plugins/vfx` `.Ribbon`/`.Trail`/`.Beam`
-([vfx](../../mirai-world/references/vfx.md)). There is no camera-facing batch mode nor a
-GPU-filled batch that casts shadows.
+carry. Game code makes one in memory: a mesh of `host.assets_mesh_generate`, values by name over
+the default material (`alpha_mode`, `maps.mask` of `host.assets_texture_generate`) and
+`engine/render.batch_desc`, whose rows take those values whole (an instance of a batch holds
+none), derived once and kept while the batch draws with them
+(`a_batch_of_a_mesh_made_at_run_time_takes_its_values_whole`). Grass, flowers and leaf cards
+so enter the visibility raster, the maps of the sun and the rays like any masked surface; ribbons,
+trails and beams are `plugins/vfx` `.Ribbon`/`.Trail`/`.Beam`
+([vfx](../../mirai-world/references/vfx.md)). There is no camera-facing batch mode nor a GPU-filled
+batch that casts shadows.
 
 ## Geometry publication
 

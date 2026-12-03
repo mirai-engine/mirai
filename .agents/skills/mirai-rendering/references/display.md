@@ -157,15 +157,37 @@ set.
 The tonemap takes the exposed image (scene-linear Rec.709) to the display with `display_encode`
 and then the dither. The debug views show sRGB in [0, 1].
 
-- **Khronos PBR Neutral** (`pbr_neutral` of `display.slang`), the one transform: it leaves the
-  colors of a material as authored up to their highlights, which roll off toward white. Each pass
-  that encodes computes it: its curve bends over the gray axis, and a LUT would show that in rings.
+- **Choice.** `View_Volume.display` (`render.Display_Transform`, `scene_set_display`) of where
+  the view of the game is, for every view of the scene; it travels in `Gpu_Frame.tint.w` to the
+  tonemap (`display_encode_as`). Each pass that encodes computes it: a curve that bends over the
+  gray axis shows a LUT in rings. Both show the meter's card as `DISPLAY_GRAY` (within 0.008), so
+  a scene keeps its brightness when it changes transform; they differ in color:
+
+  | Exposed scene-linear | PBR Neutral | AgX |
+  | --- | --- | --- |
+  | Card (0.249, 0.249, 0.249) | 0.209 | 0.209 |
+  | Authored (0.5, 0.3, 0.2) | (0.46, 0.26, 0.16): as authored less 0.04 | (0.35, 0.24, 0.18) |
+  | Bright red (5, 0.2, 0.1) | (0.99, 0.39, 0.38): G/R 0.39 | (0.96, 0.28, 0.23): G/R 0.29 |
+  | Bright blue (0, 0, 10) | (0.57, 0.57, 0.99) | (0.41, 0.41, 1.0) |
+
+  (linear display values). **PBR Neutral** (`pbr_neutral`, default) buys colors of materials as
+  authored up to 0.76 and highlights that roll off toward white; it bleaches bright saturated
+  light. **AgX** (`agx`: Sobotka's inset primaries, 16.5 stops of log2 from 10 below the card,
+  Wrensch's fit of its default contrast, outset as the inverse) buys bright saturated light
+  (fire, neon, magic, sunsets) that keeps its hue and more chroma on its way to white (table),
+  at the cost of midtones up to 0.15 darker and less saturated than authored. Same cost: a few
+  ALU in one fullscreen pass. A grade over either is `ColorGrade`.
 - **Grading.** The built-in PostProcess program `ColorGrade` (`shaders/materials/color_grade.slang`)
   in a layer of a `View_Volume`: tint, saturation, contrast around middle gray and gamma, for the
   image and for its shadows, midtones and highlights. Without the layer nothing runs.
 - **HDR.** The swapchain is SDR sRGB; PQ or scRGB are pending (issue #53).
-- **Previews.** Thumbnails, document previews, their background and the UI studio encode the same
-  way. The studio exposes by its main light (`STUDIO_EXPOSURE`); a preview with sun and sky, like
-  its frame ([previews](materials.md#material-previews-and-thumbnails)).
+- **Previews.** Thumbnails, document previews, their background and the UI studio encode with PBR
+  Neutral whatever the scene chooses. The studio exposes by its main light (`STUDIO_EXPOSURE`); a
+  preview with sun and sky, like its frame
+  ([previews](materials.md#material-previews-and-thumbnails)).
 
-Tests: `render/display_test.odin` and `render/display_calibration_test.odin`.
+- **Manual is exact.** `Manual` takes `ev100` as given in `exposure_adapt.comp` (no histogram
+  nor adaptation): the same image frame after frame, under a light scale that changes too.
+
+Tests: `render/display_test.odin` (both transforms, a manual exposure over frames) and
+`render/display_calibration_test.odin`.

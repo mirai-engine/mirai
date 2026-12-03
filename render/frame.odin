@@ -998,6 +998,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	air_view(p, &f)
 	tint := exposure_of_camera(r, camera).tint
 	f.tint = {1, 1, 1, 0} if tint == {} else {tint.x, tint.y, tint.z, 0}
+	f.tint.w = f32(s.display)
 	orientation := s.environment.sky_orientation
 	if orientation == {} {orientation = 1}
 	f.sky_orientation = {imag(orientation), jmag(orientation), kmag(orientation), real(orientation)}

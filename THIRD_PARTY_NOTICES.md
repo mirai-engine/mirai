@@ -149,6 +149,11 @@ are kept here and, where the license asks for it, in the header of the file.
   `shaders/include/brdf.slang`. Game.
 - **Khronos PBR Neutral** (Apache-2.0; © The Khronos Group Inc.),
   <https://github.com/KhronosGroup/ToneMapping>. `shaders/include/display.slang`. Game.
+- **Minimal AgX** (MIT; © 2024 Missing Deadlines, Benjamin Wrensch), the fit of the default
+  contrast curve of Troy Sobotka's AgX (<https://github.com/sobotka/AgX>), with its inset
+  matrix as Bevy writes it and the outset as its inverse,
+  <https://github.com/MissingDeadlines/iolite>. `agx` of `shaders/include/display.slang`,
+  altered: its log2 window is centred on the card the view is exposed for. Game.
 - **AMD FidelityFX Super Resolution 3.1.4** (MIT; © 2024 Advanced Micro Devices, Inc.),
   <https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK>. `plugins/fsr/shaders/fsr3` (the
   upscaler, optical flow, frame interpolation and SPD headers, altered: reduced to the one

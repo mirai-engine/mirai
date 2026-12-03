@@ -187,6 +187,10 @@ frame_exposure_copy :: proc(p: ^Pass, constants: rhi.Transient) {
 // The exposure of the views whose camera has none of its own; zero: Auto at once.
 scene_set_exposure :: proc(r: ^Renderer, e: Exposure) {r.scene.exposure = e}
 
+// The display transform of every view of the scene; zero: PBR Neutral.
+// Previews, thumbnails and the UI studio keep PBR Neutral.
+scene_set_display :: proc(r: ^Renderer, d: Display_Transform) {r.scene.display = d}
+
 // Meters the light of the image before its temporal resolve (auto) and leaves the exposure
 // of this frame in view.exposure, with a copy for the CPU.
 @(private)
