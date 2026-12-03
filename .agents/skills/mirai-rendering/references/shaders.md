@@ -279,17 +279,23 @@ publishing (`material.program.check`/`create`/`edit`,
 
 ### Odin bindings
 
-`cook/shaders/odin_gen.odin` (`bindings_generate`): after each successful project generation
-(`build.shaders_start`, `mirai shaders --project`) the Slang sources of the project and of each
-active plugin get `BINDINGS_FILE` in a package of their own beside their Odin code:
+`cook/shaders/odin_gen.odin` (`bindings_generate`): before every Odin compile
+(`build.job_start` via `build.shader_bindings_write`, and `mirai build` before it decides the
+library is current), and in `mirai shaders --project`, the Slang sources of the project and of
+each active plugin get `BINDINGS_FILE` in a package of their own beside their Odin code:
 `game/shaders` (`game_shaders`) and `<plugin>/runtime/shaders` (`<plugin>_shaders`), imported
 as `import "shaders"`. Kept under version control like `kinds_gen.odin`; written only when it
-changes. Never hand-edit; never hand-mirror what it declares.
+changes, so an edit of a stage's body keeps the file and its time and recompiles no Odin. The
+code of the stages compiles apart, in parallel with the Odin (`build.shaders_start`). `mirai
+shaders` without `--project` writes those of every engine plugin with Slang sources and a
+runtime part, against the plugins it depends on, so plugins no project activates do not drift.
+Never hand-edit; never hand-mirror what it declares.
 
 - Surface/PostProcess programs (from `catalog.json`): `<Program>_Parameters`,
   `<PROGRAM>_DEFAULTS`, `<PROGRAM>_<PARAM>` (precomputed `base.name_hash`). Surface only:
   `<program>_set_<param>` and `<program>_set` over `Material_Values`/`Material_Live`; a texture
-  parameter sets over `Material_Values`.
+  parameter sets over `Material_Values`. A Surface program with more non-texture parameters than
+  `MATERIAL_VALUES_CAPACITY` (`abi.INSTANCE_VALUES_MAX`) fails the bindings.
 - `//! mirai frame <Struct> <name>`: the struct and `frame_write_<name>(pass,value)`.
   `//! mirai shared <Struct>` (not in a stage source): the struct as a buffer lays it out.
 - Each stage (plain variant; `//! per vertex|sky program` and `per surface program only` have
@@ -300,9 +306,11 @@ changes. Never hand-edit; never hand-mirror what it declares.
   scalar layout's offsets, `pad_<offset>` for gaps and `#assert` of size and every offset.
   `float3` is `[3]f32`, `bool` `b32`, `floatRxC` `[C][R]f32` (column major). What Odin would lay
   out otherwise (misaligned 64-bit, unsized arrays, other strides) fails the generation.
-- Stage reflection compiles with `SLANG_REFLECTION` against the published include folder;
-  `.mirai/shader-cache/bindings/<owner>.digest` (folder sources, engine includes, compiler)
-  skips it when nothing changed.
+- It needs no generation: the programs are reflected as a generation does (`programs_generate`
+  and `extensions_generate` into a temporary folder, through the shared reflection cache), each
+  stage once with `SLANG_REFLECTION`. `.mirai/shader-cache/bindings/<owner>.digest` (folder
+  sources, engine includes, pinned Slang version) skips it, without running Slang, when nothing
+  changed; `bindings.lock` there, not the generation's lock, so a build never waits on one.
 - Tests: `cook/shaders/odin_gen_test.odin`; a game compiled against its bindings in
   `cook/build/shaders_test.odin`.
 

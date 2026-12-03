@@ -222,14 +222,15 @@ heading (`Heading`, behind a hull that turns) or its whole rotation (`Rotation`,
   the lens of the mode, the shakes and the modifiers sum into `render.Camera.fov` each frame from
   `Camera_Follow_State.fov_own`, within `CAMERA_FOV_MIN..CAMERA_FOV_MAX`
   ([guide](../../../../docs/game/character/camera.md#add-to-the-view-without-changing-its-mode)).
-- **Look holds** (`hold.odin`): `camera_look_hold(&Look_Hold_Requests, owner, seat, move)` /
-  `camera_look_release(owner)`, served by `camera_look_holds` (`fixed`, `input`, before
-  `camera_drive`) into `Look_Holds` (`LOOK_HOLD_CAPACITY`, owner-keyed like overrides; a dead owner
-  or seat lets go; `camera.look_hold*` problems). While held the look action turns neither the
-  `Move_Input` look (`camera_drive`) nor a `turn` Orbit (`camera_follow`), and an Orbit does not
-  recenter; the action is not blocked, so the game still reads it. `move` zeroes the seat's
-  `Move_Input.move` (not of a body that steers itself). Release resumes from the held look.
-  `look_held(holds, seat)` tells. Modifiers, shakes, `camera_look` and `look_kick` still apply.
+- **Look holds**: `camera_look_hold(&Camera_Requests, owner, seat, move)` /
+  `camera_look_release(owner)`, served by `camera_select` into `Cameras.overrides` as a `held`
+  `Camera_Override` (no camera; each owner has one held and one shown entry, sharing
+  `OVERRIDE_CAPACITY`; a dead owner or seat lets go; `camera.look_hold_seat`). While held the look
+  action turns neither the `Move_Input` look (`camera_drive`) nor a `turn` Orbit (`camera_follow`),
+  and an Orbit does not recenter; the action is not blocked, so the game still reads it. `move`
+  zeroes the seat's `Move_Input.move` (not of a body that steers itself). Release resumes from the
+  held look. `look_held(cameras, seat)` tells. Modifiers, shakes, `camera_look` and `look_kick`
+  still apply.
 - **Reticle** (`reticle.odin`, pure): the game keeps `at` (plane 1 m ahead, x right, y up);
   `reticle_steer(at, look, fov, aspect)` turns it at `input.LOOK_SPEED` and clamps it to the view,
   `reticle_direction(at, rotation)` is the world ray from `inp.aim`, `reticle_screen` gives -1..1.

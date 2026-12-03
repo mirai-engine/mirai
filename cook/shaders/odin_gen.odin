@@ -11,7 +11,6 @@ import "mirai:cook/workspace"
 import "mirai:render/abi"
 import "mirai:std/base"
 import "mirai:std/jobs"
-import "mirai:std/serial"
 
 // The Odin side of the Slang sources of a project and of each of its plugins:
 // one file, in a package of its own, that a generation writes from what Slang
@@ -434,6 +433,19 @@ declared_structs :: proc(text,path:string,allocator:=context.allocator) -> (foun
     return list[:],""
 }
 
+// Why the setters of a Surface program could not give all its values to one entity: they go
+// into render.Material_Values and Material_Live, which hold MATERIAL_VALUES_CAPACITY
+// (abi.INSTANCE_VALUES_MAX) of them, one a parameter that is not a texture. "" when they fit.
+// The values of the other domains are those of their material.
+@(private)
+program_capacity :: proc(program:abi.Program) -> string {
+    if program.domain!=.Surface {return ""}
+    values:=0
+    for parameter in program.parameters {values+=int(parameter.kind!=.Texture)}
+    if values<=abi.INSTANCE_VALUES_MAX {return ""}
+    return fmt.tprintf("the Surface program %s declares %d values and render.Material_Values holds %d of an entity, so %s_set could not give them all; join parameters into vectors or split the program",program.name,values,abi.INSTANCE_VALUES_MAX,strings.to_lower(program.name,context.temp_allocator))
+}
+
 // A compilation whose reflection a target reads: a stage, or the program
 // that declares the structs of its frame and shared lines.
 @(private)
@@ -478,44 +490,35 @@ reflections_run :: proc(r:^Reflection_Jobs,workers:int) {
     jobs.system_destroy(&js)
 }
 
-// Writes the bindings of each target from the generation that options last
-// published, when what they are made from changed: the sources of its folder,
-// the includes of the engine and the compiler. A folder without anything to
-// bind leaves no file. written: the files written; problem says why one could
-// not be. Run after the generation, whose includes the reflections read.
+// Writes the bindings of each target when what they are made from changed: the sources of its
+// folder, the includes of the engine and the compiler. It reflects them on its own (the programs
+// as a generation does, through the shared reflection cache, and each stage once) without
+// compiling the code of any stage, so a build writes them before the Odin that imports them
+// compiles. A file whose text would be the same is left as it is: an edit of the body of a stage
+// changes no binding and so no Odin. A folder without anything to bind leaves no file. written:
+// the files written; problem says why one could not be.
 bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=context.allocator) -> (written:[]string,problem:string) {
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore=allocator==context.temp_allocator)
     root:=path_clean(options.root,context.temp_allocator)
     project:=path_clean(options.project,context.temp_allocator) if options.project!="" else ""
-    output:=path_clean(options.output,context.temp_allocator) if options.output!="" else path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
     cache:string
     switch {
     case options.cache!="": cache=path_clean(options.cache,context.temp_allocator)
     case project!="": cache=path_join(project,".mirai/shader-cache",allocator=context.temp_allocator)
     case: cache=path_join(root,".mirai/shader-cache",allocator=context.temp_allocator)
     }
-    lock,locked:=workspace.lock_acquire(strings.concatenate({cache,".lock"},context.temp_allocator),fmt.tprintf("pid %d",os.get_pid()))
+    // Its own lock, not the one of the generation: a build does not wait for one that compiles.
+    os.make_directory_all(cache)
+    lock,locked:=workspace.lock_acquire(path_join(cache,"bindings.lock",allocator=context.temp_allocator),fmt.tprintf("pid %d",os.get_pid()))
     if !locked {return nil,fmt.aprintf("could not create %s",cache,allocator=allocator)}
     defer workspace.lock_release(&lock)
 
-    catalog:abi.Shader_Catalog
-    text,read_error:=os.read_entire_file(path_join(output,abi.SHADER_CATALOG,allocator=context.temp_allocator),context.temp_allocator)
-    if read_error!=nil {return nil,fmt.aprintf("%s has no %s: generate the shaders first",output,abi.SHADER_CATALOG,allocator=allocator)}
-    if invalid:=serial.text_decode(string(text),&catalog,context.temp_allocator,skip_unknown=true);invalid!="" {return nil,fmt.aprintf("%s: %s",abi.SHADER_CATALOG,invalid,allocator=allocator)}
-    slangc:=options.tools[.Slangc]
-    if slangc=="" {
-        found:bool
-        if slangc,found=tool_find(root,.Slangc,context.temp_allocator);!found {return nil,strings.clone("slangc is not installed (`mirai setup slang`)",allocator)}
-    }
-
     files:Sources
     sources_init(&files,context.temp_allocator)
-    include:=path_join(output,"include",allocator=context.temp_allocator)
-    includes:=active_include_dirs(&files,root,project,include,options.sources,context.temp_allocator)
     engine:Sha256
     sha_begin(&engine)
     sha_text(&engine,BINDINGS_VERSION)
-    sha_text(&engine,catalog.compiler)
+    sha_text(&engine,SLANG_VERSION)
     for folder in ENGINE_INCLUDES {
         for path in sources_below(&files,path_join(root,folder,allocator=context.temp_allocator)) {
             sha_text(&engine,path[len(root):])
@@ -524,14 +527,8 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     }
     engine_digest:=sha_hex(&engine,context.temp_allocator)
 
-    temporary,temporary_error:=os.make_directory_temp("","mirai-bindings-*",context.temp_allocator)
-    if temporary_error!=nil {return nil,strings.clone("could not create the temporary folder of the bindings",allocator)}
-    temporary=path_clean(temporary,context.temp_allocator)
-    defer os.remove_all(temporary)
-
     Pending :: struct {target:Bindings_Target,folder,file,stamp,digest:string,bindings:Bindings,declared:[]Declared_Struct,sources:[]string}
     pending:=make([dynamic]Pending,context.temp_allocator)
-    reflections:=make([dynamic]Reflection_Job,context.temp_allocator)
     out:=make([dynamic]string,allocator)
     for target in targets {
         folder:string
@@ -557,10 +554,48 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             sha_text(&digest,path[len(folder):])
             sha_text(&digest,sources_file(&files,path).hash)
         }
+        // Without sources there is nothing to bind, and nothing to reflect.
+        if len(slang_sources)==0 {
+            if os.is_file(file) {
+                if os.remove(file)!=nil {return out[:],fmt.aprintf("could not remove %s",file,allocator=allocator)}
+                os.remove(path_parent(file))
+                append(&out,strings.clone(file,allocator))
+            }
+            continue
+        }
         own:=sha_hex(&digest,context.temp_allocator)
         if kept,error:=os.read_entire_file(stamp,context.temp_allocator);error==nil && string(kept)==fmt.tprintf("%s %d",own,int(os.is_file(file))) {continue}
-        p:=Pending{target=target,folder=folder,file=file,stamp=stamp,digest=own,sources=slang_sources[:]}
-        p.bindings.package_name=bindings_package(target.plugin,context.temp_allocator)
+        append(&pending,Pending{target=target,folder=folder,file=file,stamp=stamp,digest=own,sources=slang_sources[:]})
+    }
+    if len(pending)==0 {return out[:],""}
+
+    runner:Runner
+    defer runner_close(&runner)
+    slangc:=options.tools[.Slangc]
+    if slangc=="" {
+        found:bool
+        if slangc,found=tool_find(root,.Slangc,context.temp_allocator);!found {return out[:],strings.clone("slangc is not installed (`mirai setup slang`)",allocator)}
+    }
+    version,ensured:string
+    if slangc,version,ensured=slang_ensure(root,slangc,options.tools,&runner,context.temp_allocator);ensured!="" {return out[:],strings.clone(ensured,allocator)}
+    runner_compiler(&runner,context.temp_allocator)
+    workers:=min(options.workers if options.workers>0 else max(os.get_processor_core_count(),1),RUNNER_CAPACITY)
+
+    temporary,temporary_error:=os.make_directory_temp("","mirai-bindings-*",context.temp_allocator)
+    if temporary_error!=nil {return out[:],strings.clone("could not create the temporary folder of the bindings",allocator)}
+    temporary=path_clean(temporary,context.temp_allocator)
+    defer os.remove_all(temporary)
+    // The includes a generation writes before it compiles a stage, which the stages include.
+    reflection_cache:=path_join(workspace.cache_folder(root,CACHE_NAME,context.temp_allocator),CACHE_REFLECTION,allocator=context.temp_allocator)
+    catalog,catalog_error:=programs_generate(&runner,root,project,temporary,slangc,version,reflection_cache,options.sources,context.temp_allocator,&files,workers)
+    if catalog_error!="" {return out[:],strings.clone(catalog_error,allocator)}
+    if _,extensions_error:=extensions_generate(&runner,root,project,temporary,slangc,options.sources,&files,context.temp_allocator);extensions_error!="" {return out[:],strings.clone(extensions_error,allocator)}
+    includes:=active_include_dirs(&files,root,project,path_join(temporary,"include",allocator=context.temp_allocator),options.sources,context.temp_allocator)
+
+    reflections:=make([dynamic]Reflection_Job,context.temp_allocator)
+    for &p,index in pending {
+        label:=strings.concatenate({"plugins/",p.target.plugin},context.temp_allocator) if p.target.plugin!="" else "project"
+        p.bindings.package_name=bindings_package(p.target.plugin,context.temp_allocator)
         p.bindings.label=label
         p.bindings.structs=make([dynamic]Bound_Struct,context.temp_allocator)
         p.bindings.programs=make([dynamic]abi.Program,context.temp_allocator)
@@ -568,16 +603,20 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
         p.bindings.stages=make([dynamic]Bound_Stage,context.temp_allocator)
         prefix:=strings.concatenate({label,"/"},context.temp_allocator)
         for program in catalog.programs {
-            if (program.domain==.Surface || program.domain==.Postprocess) && strings.has_prefix(program.source,prefix) {append(&p.bindings.programs,program)}
+            if (program.domain==.Surface || program.domain==.Postprocess) && strings.has_prefix(program.source,prefix) {
+                if invalid:=program_capacity(program);invalid!="" {return out[:],fmt.aprintf("%s: %s",label,invalid,allocator=allocator)}
+                append(&p.bindings.programs,program)
+            }
         }
+        folder:=p.folder
         declared:=make([dynamic]Declared_Struct,context.temp_allocator)
         wrapper:=strings.builder_make(context.temp_allocator)
         strings.write_string(&wrapper,"#include \"native.slang\"\n")
         stems:=make(map[string]int,context.temp_allocator)
-        for path in slang_sources {
+        for path in p.sources {
             if stem,_,is_stage:=stage_of(path_name(path));is_stage {stems[stem]+=1}
         }
-        for path in slang_sources {
+        for path in p.sources {
             source_text:=string(sources_file(&files,path).data)
             relative,_:=path_relative(path,folder)
             found,invalid:=declared_structs(source_text,relative,context.temp_allocator)
@@ -595,7 +634,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             suffixes:=STAGE_SUFFIXES
             name:=stem if stems[stem]==1 else strings.concatenate({stem,"_",suffixes[stage][1:]},context.temp_allocator)
             append(&p.bindings.stages,Bound_Stage{stem=stem,name=name,source=path_name(path)})
-            reflection:=path_join(temporary,fmt.tprintf("%d-%d.json",len(pending),len(p.bindings.stages)-1),allocator=context.temp_allocator)
+            reflection:=path_join(temporary,fmt.tprintf("%d-%d.json",index,len(p.bindings.stages)-1),allocator=context.temp_allocator)
             command:=make([dynamic]string,context.temp_allocator)
             stage_names:=SLANG_STAGES
             append(&command,slangc,path)
@@ -605,8 +644,8 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             for directory in includes {append(&command,"-I",directory)}
             for constant,id in constants(source_text,context.temp_allocator) {append(&command,fmt.tprintf("-D%s="+CONSTANT_SYMBOL,constant.define,id))}
             append(&command,..SPIRV_FLAGS)
-            append(&command,"-o",path_join(temporary,fmt.tprintf("%d-%d.spv",len(pending),len(p.bindings.stages)-1),allocator=context.temp_allocator),"-reflection-json",reflection)
-            append(&reflections,Reflection_Job{target=len(pending),stage=len(p.bindings.stages)-1,command=command[:],reflection=reflection})
+            append(&command,"-o",path_join(temporary,fmt.tprintf("%d-%d.spv",index,len(p.bindings.stages)-1),allocator=context.temp_allocator),"-reflection-json",reflection)
+            append(&reflections,Reflection_Job{target=index,stage=len(p.bindings.stages)-1,command=command[:],reflection=reflection})
         }
         p.declared=declared[:]
         if len(declared)>0 {
@@ -615,9 +654,9 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
                 else {fmt.sbprintf(&wrapper,"[[vk::binding(%d,0)]] StructuredBuffer<%s> mirai_struct_%d;\n",i,each.type,i)}
             }
             fmt.sbprintf(&wrapper,"[[vk::binding(%d,0)]] RWStructuredBuffer<uint> mirai_result;\n[shader(\"compute\")][numthreads(1,1,1)] void main(uint3 id:SV_DispatchThreadID) {{mirai_result[id.x]=id.x;}}\n",len(declared))
-            source:=path_join(temporary,fmt.tprintf("%d-structs.comp.slang",len(pending)),allocator=context.temp_allocator)
+            source:=path_join(temporary,fmt.tprintf("%d-structs.comp.slang",index),allocator=context.temp_allocator)
             if !write_file(source,wrapper.buf[:]) {return out[:],fmt.aprintf("could not write %s",source,allocator=allocator)}
-            reflection:=path_join(temporary,fmt.tprintf("%d-structs.json",len(pending)),allocator=context.temp_allocator)
+            reflection:=path_join(temporary,fmt.tprintf("%d-structs.json",index),allocator=context.temp_allocator)
             command:=make([dynamic]string,context.temp_allocator)
             append(&command,slangc,source)
             append(&command,..SLANG_FLAGS)
@@ -625,18 +664,13 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             append(&command,SLANG_DIAGNOSTICS_FLAG,"-stage","compute")
             for directory in includes {append(&command,"-I",directory)}
             append(&command,..SPIRV_FLAGS)
-            append(&command,"-o",path_join(temporary,fmt.tprintf("%d-structs.spv",len(pending)),allocator=context.temp_allocator),"-reflection-json",reflection)
-            append(&reflections,Reflection_Job{target=len(pending),stage=-1,command=command[:],reflection=reflection})
+            append(&command,"-o",path_join(temporary,fmt.tprintf("%d-structs.spv",index),allocator=context.temp_allocator),"-reflection-json",reflection)
+            append(&reflections,Reflection_Job{target=index,stage=-1,command=command[:],reflection=reflection})
         }
-        append(&pending,p)
     }
-    if len(pending)==0 {return out[:],""}
 
-    runner:Runner
-    runner_compiler(&runner,context.temp_allocator)
     run:=Reflection_Jobs{&runner,reflections[:]}
-    reflections_run(&run,min(options.workers if options.workers>0 else max(os.get_processor_core_count(),1),RUNNER_CAPACITY))
-    runner_close(&runner)
+    reflections_run(&run,workers)
     defer {for &job in reflections {virtual.arena_destroy(&job.arena)}}
 
     for &p,index in pending {

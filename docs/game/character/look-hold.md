@@ -4,9 +4,9 @@ A slow-motion aim, a stroke drawn over a still world or a radial menu holds the 
 while the player moves a reticle with the same look action:
 
 ```odin
-// holds:^cam.Look_Hold_Requests; move: the body stays too
-cam.camera_look_hold(holds,owner,seat,move=true)
-cam.camera_look_release(holds,owner) // the look goes on from where it stayed
+// requests:^cam.Camera_Requests; move: the body stays too
+cam.camera_look_hold(requests,owner,seat,move=true)
+cam.camera_look_release(requests,owner) // the look goes on from where it stayed
 ```
 
 - While held, the look action turns neither the body's look (`Eyes`, an `Orbit` that `aim`s) nor

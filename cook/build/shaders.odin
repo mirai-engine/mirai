@@ -45,7 +45,6 @@ Shaders_Result :: struct {
     refused:string,      // the programs left out of the generation and why, one a line
     diagnostics:[]shaders.Diagnostic, // Failed: what the compiler said of the stage that failed, by its sources
     features:abi.Render_Features, // what the assets of the project draw of the optional features of the renderer (program_uses)
-    bindings:[]string,   // the Odin bindings of its Slang sources written again (shaders.bindings_generate)
 }
 
 Shaders_Job :: struct {
@@ -53,7 +52,6 @@ Shaders_Job :: struct {
     allocator:runtime.Allocator,
     arena:virtual.Arena,
     options:shaders.Options,
-    bindings:[]shaders.Bindings_Target,
     worker:^thread.Thread,
     done:bool, // atomic
     tick:time.Tick,
@@ -129,7 +127,6 @@ shaders_start :: proc(
         root=strings.clone(p.engine_root,a),project=strings.clone(p.root,a),sources=sources,output=job.result.output,
         progress=&job.progress,uses=uses,unlayered=!layered,
     }
-    job.bindings=shader_bindings(p,sources,a)
     if len(first)>0 {
         folder,error:=os.make_directory_temp("","mirai-shaders-first-*",a)
         if error!=nil {return finish(job,.Failed,"the folder of the first stages could not be made")}
@@ -202,14 +199,25 @@ shaders_work :: proc(job:^Shaders_Job) {
         r.status,r.message=.Cancelled,result.error
     } else if result.error!="" {
         r.status,r.message,r.diagnostics=.Failed,result.error,result.diagnostics
-    } else if written,problem:=shaders.bindings_generate(job.options,job.bindings,a);problem!="" {
-        r.status,r.message=.Failed,fmt.aprintf("the Odin bindings of the shaders: %s",problem,allocator=a)
     } else {
         r.status=result.changed?.Built:.Up_To_Date
         r.message=strings.trim_space(result.warnings)
         r.refused=result.refused
-        r.bindings=written
     }
+}
+
+// Writes the Odin bindings of the Slang sources of a project and of its active plugins where
+// shader_bindings says, from what Slang reflects of them now: a build writes them before the
+// Odin that imports them compiles, while the code of the stages is compiled apart
+// (shaders_start). written: the files whose text changed; problem: why one could not be.
+shader_bindings_write :: proc(p:^project.Project,allocator:=context.allocator) -> (written:[]string,problem:string) {
+    sources,_:=shader_sources(p,context.temp_allocator)
+    targets:=shader_bindings(p,sources,context.temp_allocator)
+    if len(targets)==0 {return}
+    if written,problem=shaders.bindings_generate({root=p.engine_root,project=p.root,sources=sources},targets,allocator);problem!="" {
+        problem=fmt.aprintf("the Odin bindings of the shaders: %s",problem,allocator=allocator)
+    }
+    return
 }
 
 // Where the Odin bindings of the Slang sources of a project go

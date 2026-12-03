@@ -43,8 +43,8 @@ Drive_World :: struct {
     chosen:render.View_Camera,
     view_bodies:render.View_Bodies,
     slot_views:input.Slot_Views,
-    holds:Look_Holds,
-    hold_requests:Look_Hold_Requests,
+    requests:Camera_Requests,
+    activations:core.Table(Camera_Activation),
 }
 
 @(private="file") DRIVE_LOOK :: input.Action(0)
@@ -99,7 +99,7 @@ drive_run :: proc(w:^Drive_World,problems:^core.Problems) {
         {sight={shown=core.ref(&w.shown),seats=core.read(&w.seats),cameras=core.read(&w.cameras),
                 hierarchy=core.ref(&w.hierarchy),carried=core.read(&w.carried),worlds=core.read(&w.worlds)},
          follows=core.read(&w.follows),parents=core.read(&w.parents),
-         locals=core.read(&w.transforms),verticals=core.read(&w.verticals),holds=core.ref(&w.holds)},
+         locals=core.read(&w.transforms),verticals=core.read(&w.verticals)},
         core.read(&w.remotes),problems,
     )
 }
@@ -107,7 +107,7 @@ drive_run :: proc(w:^Drive_World,problems:^core.Problems) {
 @(private="file")
 drive_holds :: proc(w:^Drive_World,problems:^core.Problems) {
     drive_settle(w)
-    camera_look_holds(core.ref(&w.entities),&w.holds,&w.hold_requests,core.read(&w.seats),problems)
+    camera_select(core.ref(&w.entities),core.read(&w.cameras),&w.shown,&w.requests,core.read(&w.activations),core.read(&w.follows),core.read(&w.parents),core.read(&w.seats),core.ref(&w.seat_state),core.ref(&w.seat_runtime),problems)
 }
 
 @(private="file")
@@ -119,7 +119,7 @@ drive_follow :: proc(w:^Drive_World,problems:^core.Problems,dt:f32) {
          moves=core.read(&w.moves),shown=core.ref(&w.shown),
          look_actions={actions=core.ref(&w.frame),state=core.ref(&w.seat_state),runtime=core.ref(&w.seat_runtime),
                        seats=core.read(&w.seats),base=DRIVE_LOOK},
-         queries=core.ref(&w.queries),verticals=core.read(&w.verticals),holds=core.ref(&w.holds)},
+         queries=core.ref(&w.queries),verticals=core.read(&w.verticals)},
         &w.look_input,&w.changes,{dt=dt,alpha=1},{dt=dt},problems,&w.shakes,&w.modifiers,
     )
 }
@@ -401,11 +401,11 @@ a_held_look_leaves_the_body_looking_where_it_did :: proc(t:^testing.T) {
         p.held_seat,p.held,_=drive_body(w,1,c.follow,true,with_body)
         p.free_seat,p.free,_=drive_body(w,1,c.follow,true,with_body)
         owners[i]=core.create(&w.entities)
-        camera_look_hold(&w.hold_requests,owners[i],p.held_seat,c.move)
+        camera_look_hold(&w.requests,owners[i],p.held_seat,c.move)
     }
     problems:core.Problems
     // A hold of what is no seat is refused.
-    camera_look_hold(&w.hold_requests,owner,owner)
+    camera_look_hold(&w.requests,owner,owner)
     drive_holds(w,&problems)
     testing.expect(t,core.problem_find(&problems,owner,"camera.look_hold_seat")!=nil,"a hold of no seat is refused")
     problems={}
@@ -421,12 +421,12 @@ a_held_look_leaves_the_body_looking_where_it_did :: proc(t:^testing.T) {
         testing.expectf(t,input.seat_vector(looks,p.held_seat,.Look)==[2]f32{10,0},"%s: the game reads the whole look",c.name)
         ahead:=c.move?[3]f32{}:mm.quat_rotate(mm.quat_axis_angle({0,1,0},0.5),[3]f32{0,0,-1})
         testing.expectf(t,linalg_close(held.move,ahead),"%s: it goes %v, not %v",c.name,held.move,ahead)
-        stays,_:=look_held(core.ref(&w.holds),p.free_seat)
+        stays,_:=look_held(core.ref(&w.shown),p.free_seat)
         testing.expectf(t,!stays,"%s: the seat beside it is not held",c.name)
     }
     // Released without look, nothing moves; with look, one tick of it.
     for c,i in cases {
-        camera_look_release(&w.hold_requests,owners[i])
+        camera_look_release(&w.requests,owners[i])
         input.seat_runtime_edit(&w.seat_runtime,pairs[i].held_seat).actions.states[DRIVE_LOOK].vector={}
     }
     drive_holds(w,&problems)
@@ -443,14 +443,24 @@ a_held_look_leaves_the_body_looking_where_it_did :: proc(t:^testing.T) {
     }
     testing.expect_value(t,problems.count,0)
 
-    // An owner that is gone lets go.
-    camera_look_hold(&w.hold_requests,owner,pairs[0].held_seat)
+    // An owner holds a look and shows a camera apart: releasing one keeps the other.
+    _,_,eye:=drive_body(w,1,nil)
+    camera_look_hold(&w.requests,owner,pairs[0].held_seat)
+    camera_override(&w.requests,owner,pairs[0].held_seat,eye)
+    camera_look_release(&w.requests,owner)
     drive_holds(w,&problems)
-    stays,_:=look_held(core.ref(&w.holds),pairs[0].held_seat)
+    released,_:=look_held(core.ref(&w.shown),pairs[0].held_seat)
+    testing.expect(t,!released && camera_overriding(core.ref(&w.shown),owner),"released, its camera stays")
+    camera_override_remove(&w.requests,owner)
+
+    // An owner that is gone lets go.
+    camera_look_hold(&w.requests,owner,pairs[0].held_seat)
+    drive_holds(w,&problems)
+    stays,_:=look_held(core.ref(&w.shown),pairs[0].held_seat)
     testing.expect(t,stays,"held again")
     core.destroy(&w.entities,owner)
     drive_holds(w,&problems)
-    stays,_=look_held(core.ref(&w.holds),pairs[0].held_seat)
+    stays,_=look_held(core.ref(&w.shown),pairs[0].held_seat)
     testing.expect(t,!stays,"its owner gone, the seat is let go")
 }
 
@@ -482,7 +492,7 @@ a_held_look_keeps_an_orbit_still_and_its_lens_free :: proc(t:^testing.T) {
         w.frame.slots[slot].states[DRIVE_LOOK].vector={10,5}
     }
     owner:=core.create(&w.entities)
-    camera_look_hold(&w.hold_requests,owner,seats[0])
+    camera_look_hold(&w.requests,owner,seats[0])
     problems:core.Problems
     drive_settle(w)
     input.input_seat_index(core.ref(&w.entities),core.read(&w.seats),&w.seat_state,&problems)
@@ -540,7 +550,7 @@ a_held_look_keeps_an_orbit_still_and_its_lens_free :: proc(t:^testing.T) {
     testing.expect_value(t,last,render.CAMERA_DEFAULT.fov)
 
     // Let go without look, it stays; with look, it turns from there.
-    camera_look_release(&w.hold_requests,owner)
+    camera_look_release(&w.requests,owner)
     drive_holds(w,&problems)
     drive_follow(w,&problems,DT)
     held,_=core.get(&w.states,eyes[0])

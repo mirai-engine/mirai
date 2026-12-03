@@ -273,9 +273,9 @@ BINDINGS_GLOW :: `//! mirai surface Glow
 namespace Glow {struct Parameters {float amount; float3 tint;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {Mirai_Surface s=mirai_surface_default(ctx);s.base_color=p.tint*p.amount;return s;}}
 `
 
-// The code of a game, built against the engine, uses what a build generated
-// from its Slang sources: typed values of a program on an entity, typed params
-// and rows of a pass and its frame constants.
+// The code of a game, built against the engine, uses what its build writes from
+// its Slang sources before the Odin compiles: typed values of a program on an
+// entity, typed params and rows of a pass and its frame constants.
 @(private="file")
 BINDINGS_GAME :: `package game
 
@@ -322,11 +322,11 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     p,error:=project.open(root,engine)
     defer project.close(&p)
     if !testing.expect_value(t,error.code,project.Error_Code.None) {return}
-    job:=shaders_run(&p)
-    defer shaders_destroy(job)
-    if !testing.expectf(t,job.result.status==.Built,"%v: %s",job.result.status,job.result.message) {return}
+    // What a build writes before the Odin compiles: no generation of the shaders yet.
     file:=project.path(root,"game/shaders",shaders.BINDINGS_FILE,allocator=context.temp_allocator)
-    testing.expect(t,len(job.result.bindings)==1 && job.result.bindings[0]==file,"the build names the bindings it wrote")
+    written,problem:=shader_bindings_write(&p,context.temp_allocator)
+    testing.expect(t,problem=="" && len(written)==1 && written[0]==file,"the build names the bindings it wrote")
+    testing.expect(t,!os.exists(project.shader_generation(root,context.temp_allocator)),"without compiling the code of a stage")
 
     check :: proc(compiler,engine,root:string) -> (ok:bool,said:string) {
         command:=[]string{compiler,"check",project.path(root,"game",allocator=context.temp_allocator),fmt.tprintf("-collection:mirai=%s",engine),fmt.tprintf("-custom-attribute:%s",CUSTOM_ATTRIBUTES),"-no-entry-point"}
@@ -335,6 +335,26 @@ a_game_compiles_against_the_bindings_its_build_generates :: proc(t:^testing.T) {
     }
     compiled,said:=check(compiler,engine,root)
     testing.expectf(t,compiled,"the game compiles against its bindings:\n%s",said)
+
+    // A field added to the params of a stage is in the Odin the same build compiles.
+    widened,_:=strings.replace(BINDINGS_STAGE,"uint count;","uint count; float fade;",1,context.temp_allocator)
+    shaders_write(t,root,"shaders","pulse.comp.slang",text=widened)
+    shaders_write(t,root,"game","fade.odin",text="package game\n\nimport \"shaders\"\n\nfaded :: proc() -> shaders.Pulse_Params {return {fade=0.5}}\n")
+    written,problem=shader_bindings_write(&p,context.temp_allocator)
+    testing.expect(t,problem=="" && len(written)==1,"a changed interface writes them again")
+    compiled,said=check(compiler,engine,root)
+    testing.expectf(t,compiled,"the game compiles against the new field at once:\n%s",said)
+
+    // An edit of the body of a stage leaves the file as it was, its time too: no Odin compiles again.
+    text,_:=os.read_entire_file(file,context.temp_allocator)
+    stamped,_:=os.modification_time_by_path(file)
+    body,_:=strings.replace(widened,"rows[id.x].size.x","rows[id.x].size.y",1,context.temp_allocator)
+    shaders_write(t,root,"shaders","pulse.comp.slang",text=body)
+    written,problem=shader_bindings_write(&p,context.temp_allocator)
+    testing.expect(t,problem=="" && len(written)==0,"a body edit writes nothing")
+    again,_:=os.read_entire_file(file,context.temp_allocator)
+    later,_:=os.modification_time_by_path(file)
+    testing.expect(t,string(again)==string(text) && later==stamped,"the bindings stay as they were")
 
     // A typo is an error of the compiler, not a value that does nothing.
     shaders_write(t,root,"game","typo.odin",text=BINDINGS_TYPO)
