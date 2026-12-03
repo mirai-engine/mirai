@@ -1174,12 +1174,16 @@ peer_text :: proc(p:^Peer) -> string {
     return net.address_to_string(p.remote.address,context.temp_allocator)
 }
 
-// Takes a Tell: what the peer holds now, for the orgs both are in.
+// Takes a Tell: what the peer holds now, for the orgs both are in. Its
+// entries reach p.told at once, so a reader never sees a Hello's org without
+// the repositories it tells of.
 @(private)
 peer_told :: proc(p:^Peer,r:^Reader) -> bool {
     a:=p.agent
     count:=int(read_value(r,u16le))
     if !count_fits(r,u64(count),size_of(Tell_Entry)) {return false}
+    kept,ke:=make([dynamic]Tell_Entry,0,count,context.temp_allocator)
+    if ke!=nil {return false}
     for _ in 0..<count {
         e:=read_value(r,Tell_Entry)
         if e.kind>max(Tell_Kind) {return false}
@@ -1192,16 +1196,16 @@ peer_told :: proc(p:^Peer,r:^Reader) -> bool {
             sync.mutex_unlock(&a.lock)
             if !a.options.node || e.address=={} {continue}
         }
-        sync.mutex_lock(&p.lock)
+        append(&kept,e)
+    }
+    sync.mutex_lock(&p.lock)
+    defer sync.mutex_unlock(&p.lock)
+    defer sync.cond_broadcast(&p.cond)
+    for e in kept {
         k:=Tell_Key{e.kind,e.org,e.id}
-        full:=len(p.told)>=TOLD_MAX && k not_in p.told
-        if !full {
-            p.told[k]=e.address
-            p.dirty=true
-        }
-        sync.cond_broadcast(&p.cond)
-        sync.mutex_unlock(&p.lock)
-        if full {return false}
+        if len(p.told)>=TOLD_MAX && k not_in p.told {return false}
+        p.told[k]=e.address
+        p.dirty=true
     }
     return true
 }

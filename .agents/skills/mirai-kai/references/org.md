@@ -115,11 +115,14 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   bookmark is now (`publish_descends`: another machine published since, so the publish would drop
   it; `mirai kai update` or the tab's Update takes it, then a publish goes) or one whose bookmark is
   not all here yet; with an agent it first lets the connected members' records of the bookmarks
-  arrive (`vcs.agent_refs_settle`), so it checks against what the org holds, not what this store
-  last heard. A plugin from git pinned at a commit no remote-tracking branch of its checkout holds
-  is refused too, with the `git push` that fixes it (`cook/install` `pin_unpushed`): the machines
-  that pull the project could not fetch it. There is no `--force`; `mirai kai bookmarks move` moves
-  a shared bookmark anywhere. `a_publish_that_would_drop_main_is_refused`.
+  arrive and this store take them (`vcs.agent_refs_settle`, which `mirai kai update` waits for
+  too), so it checks against what the org holds, not what this store last heard; a record here
+  that its puller has not taken yet still waits.
+  `shared_bookmarks_settle_once_what_a_member_told_is_taken`. A plugin from git pinned at a commit
+  no remote-tracking branch of its checkout holds is refused too, with the `git push` that fixes it
+  (`cook/install` `pin_unpushed`): the machines that pull the project could not fetch it. There is
+  no `--force`; `mirai kai bookmarks move` moves a shared bookmark anywhere.
+  `a_publish_that_would_drop_main_is_refused`.
 - A project in no org says its repository id and the command that links it (`link_missing_why`):
   an org of this machine that lists the repository, one with another repository of the project's
   name (pull that one, or add this one beside it), or the orgs to add it to.

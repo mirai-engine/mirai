@@ -527,19 +527,27 @@ refs_sign :: proc(s:^store.Store,org:^Org,repo:Repo_Id,identity:^Identity,bookma
     return object_put(s,.Repo_Refs,bytes)
 }
 
-// Takes the record a peer named at address, already in the store: signed by
-// a writer of org now, of a repository of org, and newer than the one held.
+// Takes the record a peer named at address, already in the store, when it
+// follows the one held (repo_refs_follows).
 repo_refs_accept :: proc(s:^store.Store,org:^Org,address:store.Hash) -> (changed:bool,error:Error) {
-    r:=repo_refs_get(s,address,true,context.temp_allocator) or_return
-    if r.org!=org.id || org_repo(org,r.repo)<0 {return false,.Invalid_Argument}
-    if role,ok:=org_role(org,r.signer);!ok || role<.Writer {return false,.Unauthorized}
-    held,held_address,e:=repo_refs_head(s,org.id,r.repo,context.temp_allocator)
-    if e!=.None && e!=.Missing {return false,e}
-    if e==.None && !refs_newer(&r,address,&held,held_address) {return false,.None}
+    r,follows:=repo_refs_follows(s,org,address) or_return
+    if !follows {return false,.None}
     ns:[len(REPO_PREFIX)+32]u8
     name:[32]u8
     if e:=store.ref_set(s,repo_namespace(org.id,&ns),repo_ref_name(r.repo,&name),address);e!=.None {return false,store_error(e)}
     return true,.None
+}
+
+// Whether the record at address, in the store, would move the shared
+// bookmarks of its repository: signed by a writer of org now, of a repository
+// of org, and newer than the one held. Missing while it is not here.
+repo_refs_follows :: proc(s:^store.Store,org:^Org,address:store.Hash) -> (r:Repo_Refs,follows:bool,error:Error) {
+    r=repo_refs_get(s,address,true,context.temp_allocator) or_return
+    if r.org!=org.id || org_repo(org,r.repo)<0 {return r,false,.Invalid_Argument}
+    if role,ok:=org_role(org,r.signer);!ok || role<.Writer {return r,false,.Unauthorized}
+    held,held_address,e:=repo_refs_head(s,org.id,r.repo,context.temp_allocator)
+    if e!=.None && e!=.Missing {return r,false,e}
+    return r,e==.Missing || refs_newer(&r,address,&held,held_address),.None
 }
 
 // Whether the record r at address follows the one held: a higher seq, or the

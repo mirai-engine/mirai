@@ -433,6 +433,54 @@ copy_object :: proc(t:^testing.T,from,into:^store.Store,address:store.Hash) {
     store.commit(into)
 }
 
+// The shared bookmarks a member told settle only once this store took them:
+// a newer record here that its puller has not taken yet still waits, so an
+// update right after it never reads the main it held before.
+@(test)
+shared_bookmarks_settle_once_what_a_member_told_is_taken :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-refs-settle")
+    if folder=="" {return}
+    mac:Machine
+    if !machine_open(t,&mac,folder,"Ana") {return}
+    defer machine_close(&mac)
+    org,_:=vcs_org(t,&mac)
+    repo:=random_id(Repo_Id)
+    testing.expect_value(t,team_repo_set(&mac.team,org,{id=repo,name="game"}),Error.None)
+    s,_:=team_store(&mac.team,org)
+    o,_,_:=org_effective_head(s,org,context.temp_allocator)
+    older,_:=repo_refs_publish(s,&o,repo,&mac.team.identity,{{"main",{0=1}}},1)
+    held,_:=repo_refs_publish(s,&o,repo,&mac.team.identity,{{"main",{0=2}}},2)
+    fetched,se:=repo_refs_sign(s,&o,repo,&mac.team.identity,{{"main",{0=3}}},3)
+    testing.expect_value(t,se,Error.None)
+    absent:store.Hash
+    crypto.rand_bytes(absent[:])
+    // The agent's member is this machine's own key: no other member to wait for.
+    a:Agent
+    a.team=mac.team
+    a.peers=make([dynamic]^Peer,context.temp_allocator)
+    conn:=Conn{peer=mac.team.identity.key}
+    peer:=Peer{agent=&a,conn=&conn,phase=.Live,told=make(map[Tell_Key]store.Hash,allocator=context.temp_allocator)}
+    append(&a.peers,&peer)
+    repo_key:=Tell_Key{kind=.Repo,org=org}
+    copy(repo_key.id[:16],repo[:])
+    Case :: struct {name:string,org_told,repo_told:bool,address:store.Hash,settled:bool}
+    cases:=[]Case{
+        {"a member that told nothing yet",false,false,{},false},
+        {"a member that holds no bookmarks of the repository",true,false,{},true},
+        {"the record held here",true,true,held,true},
+        {"an older record",true,true,older,true},
+        {"a newer record here and not taken yet",true,true,fetched,false},
+        {"a record not here yet",true,true,absent,false},
+    }
+    for c in cases {
+        clear(&peer.told)
+        if c.org_told {peer.told[{kind=.Org,org=org}]={0=1}}
+        if c.repo_told {peer.told[repo_key]=c.address}
+        settled:=agent_refs_settle(&a,org,repo,60*time.Millisecond)
+        testing.expectf(t,settled==c.settled,"%s: settled %v",c.name,settled)
+    }
+}
+
 // A closure is whole only when every chunk of every object is here: a file
 // whose root arrived and part of whose chunks did not is missing, so a pull
 // cut midway never reads as complete.

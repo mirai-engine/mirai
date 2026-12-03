@@ -136,9 +136,9 @@ agent_org_peers :: proc(a:^Agent,org:Org_Id) -> (n:int) {
 
 // Waits, at most timeout, for the members a process that just started asks
 // first (agent_org_wait), then until each connected member of org told of the
-// shared bookmarks of repo it holds and they are here, taken when newer: a
-// publish then checks where they are against what the org holds, not against
-// what this store last heard. Whether they settled.
+// shared bookmarks of repo it holds and this store took them when newer: an
+// update or a publish then reads where they are as the org holds them, not as
+// this store last heard. Whether they settled.
 agent_refs_settle :: proc(a:^Agent,org:Org_Id,repo:Repo_Id,timeout:time.Duration) -> bool {
     started:=time.tick_now()
     agent_org_wait(a,org,timeout)
@@ -148,16 +148,22 @@ agent_refs_settle :: proc(a:^Agent,org:Org_Id,repo:Repo_Id,timeout:time.Duration
     id:=repo
     copy(k.id[:16],id[:])
     for {
+        o,_,oe:=org_effective_head(s,org,context.temp_allocator)
+        if oe!=.None {return false}
         settled:=true
         peers:=peers_live(a)
         for p in peers {
-            if _,member:=agent_role(a,org,p.conn.peer);!member {continue}
+            if _,member:=org_role(&o,p.conn.peer);!member {continue}
             sync.mutex_lock(&p.lock)
             told,ok:=p.told[k]
-            // A member tells its org first: one that told nothing yet may still tell of the repository.
+            // A member tells all it holds in its Hello: one that told nothing yet may still tell of the repository.
             heard:=len(p.told)>0
             sync.mutex_unlock(&p.lock)
-            if !heard || (ok && !object_present(s,told)) {settled=false}
+            if !heard {settled=false} else if ok {
+                // Here is not taken: its puller moves the head after it fetched the record.
+                _,follows,fe:=repo_refs_follows(s,&o,told)
+                if fe==.Missing || follows {settled=false}
+            }
         }
         peers_unpin(a,peers)
         if settled {return true}
