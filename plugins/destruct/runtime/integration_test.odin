@@ -32,19 +32,24 @@ Destruct_Test :: struct {
 
 // A .fracture of pieces cubes of 1 m in a row along X, bonded to their neighbours, the first anchored
 // with anchor_first; with debris, a cube of 0.25 m more after the last, under the share of volume that
-// makes debris. folder: of base.test_folder, asked for before the test puts an allocator of its own in the
-// context.
+// makes debris: asset {1,2} of folder.
 @(private)
-destruct_test_init :: proc(t:^testing.T,f:^Destruct_Test,folder:string,hulls:int=8,anchor_first:bool=true,pieces:int=2,events:int=0,debris:=false) -> bool {
-    if folder=="" {return false}
-    f.folder=folder
+fracture_test_save :: proc(folder:string,anchor_first:bool,pieces:int,debris:bool) -> bool {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube);geom.cube_build(&cube)
     for part in 0..<pieces {fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(part)*1.02-f32(pieces-1)*.51,0,0},1,{1,1,1}},anchor=anchor_first && part==0)}
     if debris {fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{f32(pieces-1)*.51+.5+.01+.125,0,0},1,{.25,.25,.25}})}
     if fracture_connect_proximity(&b,.03)!=.None {return false}
-    if fracture_save(fmt.tprintf("%s/source.fracture",folder),&types,fracture_builder_desc(&b,{1,2}))!=.None {return false}
+    return fracture_save(fmt.tprintf("%s/source.fracture",folder),&types,fracture_builder_desc(&b,{1,2}))==.None
+}
+
+// The test world of fracture_test_save, with its destruct step. folder: of base.test_folder, asked for
+// before the test puts an allocator of its own in the context.
+@(private)
+destruct_test_init :: proc(t:^testing.T,f:^Destruct_Test,folder:string,hulls:int=8,anchor_first:bool=true,pieces:int=2,events:int=0,debris:=false) -> bool {
+    if folder=="" || !fracture_test_save(folder,anchor_first,pieces,debris) {return false}
+    f.folder=folder
     if !test_world_init(t,&f.w) {return false}
     f.app.assets,f.app.allocator=&f.assets,context.allocator
     if !jobs.system_init(&f.app.jobs,{threads=0}) {return false}
@@ -60,12 +65,12 @@ destruct_test_destroy :: proc(f:^Destruct_Test) {
 }
 
 @(private)
-destruct_test_step :: proc(f:^Destruct_Test,resimulating:=false) {
+destruct_test_step :: proc(f:^Destruct_Test,resimulating:=false,jumps:^core.Jumps=nil) {
     test_world_settle(&f.w)
     // The logs of a tick, as their readers are handed them.
     clear(&f.events.fractured.items);clear(&f.events.applied.items);clear(&f.events.replayed.items);clear(&f.events.grouped.items)
     f.tick+=1
-    test_step(&f.rows,&f.application,core.commands_of(test_world_ref(&f.w)),{dt=1.0/60,playing=true,tick=f.tick,resimulating=resimulating})
+    test_step(&f.rows,&f.application,core.commands_of(test_world_ref(&f.w)),{dt=1.0/60,playing=true,tick=f.tick,resimulating=resimulating},jumps)
     test_world_settle(&f.w)
 }
 
@@ -852,4 +857,298 @@ a_state_that_cuts_again_into_the_same_slots_draws_each_piece_as_it_collides :: p
     }
     pieces_drawn_as_they_collide(t,&f,e)
     testing.expect_value(t,f.problems.count,0)
+}
+
+// The fade of the debris of a destructible, as the frames until the next tick draw it.
+@(private="file")
+debris_fade :: proc(f:^Destruct_Test,e:core.Entity) -> (fade:f32,found:bool) {
+    entry:=entry_find(&f.cache,e)
+    if entry==nil {return}
+    for b in entry.bodies {
+        if b.debris {return b.fade[1],true}
+    }
+    return
+}
+
+// Debris lives as long as what is replayed says: poses held from a tick when it had more life, or a state
+// that gives it more, bring it back to full, not left fading to its old end.
+@(test)
+debris_given_more_life_by_a_replay_is_drawn_whole_again :: proc(t:^testing.T) {
+    for by_state in ([2]bool{false,true}) {
+        f:Destruct_Test
+        if !testing.expect(t,destruct_test_init(t,&f,base.test_folder(t,fmt.tprintf("destruct-debris-life-%v",by_state)),pieces=3,debris=true)) {return}
+        defer destruct_test_destroy(&f)
+        config:=authored();config.debris_lifetime=0.6
+        e:=destruct_test_entity(&f,config,gravity_scale=0)
+        view:=destruct_test_view(&f)
+        destruct_test_tick(&f);destruct_test_tick(&f)
+        damage(&f.requests,e,{},4,1000)
+        destruct_test_tick(&f)
+        recorded:[8]Group_Pose
+        count:=min(poses(view,e,recorded[:]),len(recorded))
+        state:=make([]u8,state_size(view,e))
+        defer delete(state)
+        testing.expect_value(t,state_write(view,e,state,true),len(state))
+        for _ in 0..<30 {destruct_test_tick(&f)}
+        fading,_:=debris_fade(&f,e)
+        if !testing.expectf(t,fading>0 && fading<1,"by state %v: the debris fades near its end: %v",by_state,fading) {continue}
+        if by_state {state_replay(&f.requests,e,state)} else {poses_replay(&f.requests,e,recorded[:count],hold=true)}
+        destruct_test_tick(&f)
+        fade,found:=debris_fade(&f,e)
+        testing.expectf(t,found && fade==1,"by state %v: the debris given its life back fades %v",by_state,fade)
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// The entities of the groups a destructible owns, alive.
+@(private="file")
+groups_alive :: proc(f:^Destruct_Test,owner:core.Entity) -> int {
+    count:=0
+    for row in 0..<core.count(&f.groups) {
+        if f.groups.values[row].owner==owner && core.alive(&f.entities,f.groups.entities[row]) {count+=1}
+    }
+    return count
+}
+
+// A broken destructible of two pieces, with the entity of the body that came off, and the state it had
+// whole, which the caller deletes.
+@(private="file")
+broken_test :: proc(t:^testing.T,f:^Destruct_Test,name:string) -> (e:core.Entity,whole:[]u8,ok:bool) {
+    if !testing.expect(t,destruct_test_init(t,f,base.test_folder(t,name))) {return}
+    e=destruct_test_entity(f,authored(),gravity_scale=0)
+    destruct_test_step(f);destruct_test_step(f)
+    view:=destruct_test_view(f)
+    whole=make([]u8,state_size(view,e))
+    if !testing.expect_value(t,state_write(view,e,whole),len(whole)) {return}
+    damage(&f.requests,e,{},4,1000)
+    destruct_test_tick(f)
+    return e,whole,testing.expect(t,groups_alive(f,e)==1 && core.has(&f.elsewhere,e),"broken, with the entity of a group")
+}
+
+// The simulation the cache was made for replaced (a world copied or restored): the destructible that
+// leaves in that tick ends with its breakable, its state and its groups, which the cache no longer tracks;
+// one made again in it ends the groups it had; one whole there drops them.
+@(test)
+a_destructible_whose_simulation_was_replaced_ends_the_groups_it_no_longer_has :: proc(t:^testing.T) {
+    Case :: enum {Leaves,Made_Again,Whole_There}
+    for c in Case {
+        f:Destruct_Test
+        e,whole,ok:=broken_test(t,&f,fmt.tprintf("destruct-replaced-%v",c))
+        defer destruct_test_destroy(&f)
+        defer delete(whole)
+        if !ok {continue}
+        view:=destruct_test_view(&f)
+        switch c {
+        case .Leaves:
+            core.remove(&f.configs,e)
+        case .Made_Again:
+            denser:=phys.COLLIDER_DEFAULT;denser.density*=2
+            core.add(&f.colliders,e,denser)
+        case .Whole_There:
+            // What a simulation of before the break holds of it.
+            handle:=destruct_test_handle(&f,e)
+            if !testing.expect(t,phys.breakable_state_apply(&f.physics,handle,whole) && phys.breakable_revision(view.physics,handle)==0) {continue}
+        }
+        f.physics.epoch+=1
+        destruct_test_step(&f)
+        testing.expectf(t,groups_alive(&f,e)==0,"%v: %d entities of its groups are left",c,groups_alive(&f,e))
+        if c==.Leaves {
+            testing.expectf(t,!core.has(&f.states,e) && phys.breakable_of(view.physics,e)==0 && f.physics.world.body_count==0,"%v: its state or its breakable is left",c)
+            continue
+        }
+        st,_:=core.get(&f.states,e)
+        testing.expectf(t,phys.breakable_valid(view.physics,st.handle) && !st.broken && !core.has(&f.elsewhere,e),"%v: it is whole again",c)
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// A replayed state that makes a broken destructible again, empty or one that does not apply here, leaves
+// it whole in that tick: drawn by its own mesh, without the entities of its groups; made in the next.
+@(test)
+a_state_that_makes_a_broken_destructible_again_ends_its_groups_at_once :: proc(t:^testing.T) {
+    for refused in ([2]bool{false,true}) {
+        f:Destruct_Test
+        e,whole,ok:=broken_test(t,&f,fmt.tprintf("destruct-remade-%v",refused))
+        defer destruct_test_destroy(&f)
+        defer delete(whole)
+        if !ok {continue}
+        garbage:=[16]u8{0..<16=0xff}
+        state_replay(&f.requests,e,refused?garbage[:]:nil)
+        destruct_test_step(&f)
+        entry:=entry_find(&f.cache,e)
+        testing.expectf(t,groups_alive(&f,e)==0 && !core.has(&f.elsewhere,e),"refused %v: %d entities of its groups, drawn elsewhere %v",refused,groups_alive(&f,e),core.has(&f.elsewhere,e))
+        testing.expectf(t,entry!=nil && !entry.mirrored && len(entry.bodies)==0,"refused %v: its entry still holds its bodies",refused)
+        testing.expect_value(t,core.problem_find(&f.problems,e,"destruct.replay_state")!=nil,refused)
+        destruct_test_step(&f)
+        st,_:=core.get(&f.states,e)
+        view:=destruct_test_view(&f)
+        testing.expectf(t,phys.breakable_valid(view.physics,st.handle) && phys.breakable_revision(view.physics,st.handle)==0 && groups_alive(&f,e)==0,"refused %v: made whole in the next tick",refused)
+    }
+}
+
+// A body whose entity jumped in the tick (core.Jumps: a teleport) is drawn from where it was moved as the
+// jump moved it, so the frames between the ticks do not streak across the jump; the others are not moved.
+@(test)
+a_body_whose_entity_jumped_is_drawn_from_where_the_jump_took_it :: proc(t:^testing.T) {
+    f:Destruct_Test
+    e,whole,ok:=broken_test(t,&f,"destruct-jump")
+    defer destruct_test_destroy(&f)
+    defer delete(whole)
+    if !ok {return}
+    destruct_test_tick(&f)
+    entry:=entry_find(&f.cache,e)
+    if !testing.expect(t,entry!=nil && len(entry.bodies)==2) {return}
+    before:[2]phys.Body_Pose
+    jumped:core.Entity
+    for b,at in entry.bodies {
+        before[at]=b.current
+        if b.entity!=e {jumped=b.entity}
+    }
+    jumps:core.Jumps
+    defer delete(jumps.queue.items)
+    by:=mm.Transform{position={10,0,0},rotation=mm.quat_axis_angle({0,1,0},0.5),scale={1,1,1}}
+    core.jump(&jumps,jumped,by)
+    phys.simulate(&f.physics,nil,&f.app.jobs,1.0/60)
+    destruct_test_step(&f,jumps=&jumps)
+    for b,at in entry.bodies {
+        want:=before[at]
+        if b.entity==jumped {
+            moved:=mm.transform_compose(by,{want.p,want.q,{1,1,1}})
+            want={moved.position,moved.rotation}
+        }
+        testing.expectf(t,linalg.length(b.previous.p-want.p)<1e-4 && abs(linalg.dot(b.previous.q,want.q))>1-1e-5,"the body of %v is drawn from %v, not %v",b.entity,b.previous,want)
+    }
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// A world with physics and destruct, stepped as the loop steps them: physics writes the Transform of the
+// destructibles and of their groups.
+@(private)
+@(test_world)
+Destruct_Physics_World :: struct {
+    using world:Test_World,
+    using physics:phys.Test_Physics,
+    configs:core.Table(Destructible),
+    slots:core.Table(render.Material_Slots),
+    states:core.Table(Destructible_State),
+    groups:core.Table(Destructible_Group),
+    elsewhere:core.Table(render.Drawn_Elsewhere),
+    ids:core.Table(core.Id),
+    destruct_requests:Destruct_Requests,
+    destruct_events:Destruct_Events,
+    authority:core.Network,
+}
+
+@(private)
+Destruct_Physics_Test :: struct {
+    using w:Destruct_Physics_World,
+    physics_host:phys.Test_Physics_Host,
+    assets:host.Assets,
+    cache:Destruct_Cache,
+    tick:u64,
+}
+
+@(private="file")
+destruct_physics_init :: proc(t:^testing.T,f:^Destruct_Physics_Test,folder:string,pieces:int) -> bool {
+    if folder=="" || !fracture_test_save(folder,false,pieces,false) || !test_world_init(t,&f.w) {return false}
+    f.settings={bodies=16,shapes=32,contacts=64,joints=4,hulls=16,breakables=2,pieces=32,bonds=64}
+    f.physics_host.app.assets,f.physics_host.app.allocator=&f.assets,context.allocator
+    return jobs.system_init(&f.physics_host.app.jobs,{threads=0}) && host.assets_init(&f.assets,{root=folder,capacity=32})
+}
+
+@(private="file")
+destruct_physics_destroy :: proc(f:^Destruct_Physics_Test) {
+    cache_destroy(&f.assets,&f.physics_host.app.jobs,&f.cache);jobs.system_destroy(&f.physics_host.app.jobs)
+    phys.test_host_destroy(&f.physics_host)
+    test_world_destroy(&f.w)
+    host.assets_destroy(&f.assets)
+}
+
+// A tick of the loop: physics steps, then destruct.
+@(private="file")
+destruct_physics_tick :: proc(f:^Destruct_Physics_Test) {
+    test_world_settle(&f.w)
+    phys.test_step(&f.physics,&f.physics_host,1.0/60)
+    test_world_settle(&f.w)
+    f.tick+=1
+    destruct_step(&f.state,&f.cache,&f.destruct_requests,&f.destruct_events,core.ref(&f.authority),&f.assets,&f.physics_host.app.jobs,{dt=1.0/60,playing=true,tick=f.tick},core.commands_of(test_world_ref(&f.w)),
+        core.read(&f.configs),core.read(&f.statics),core.read(&f.slots),core.read(&f.parents),&f.states,&f.groups,&f.elsewhere,&f.transforms,&f.ids,core.read(&f.colliders),core.read(&f.rigids),core.ref(&f.collision),{},&f.physics_host.problems)
+    test_world_settle(&f.w)
+}
+
+// The center of mass of a body that came off changes while it stays one body: it loses pieces to a second
+// break or a cut, awake or after it slept, or a state played back held gives back what it lost. After the
+// next tick its entity stands at the center of mass of the pieces it holds.
+@(test)
+the_entity_of_a_body_whose_pieces_change_stands_at_their_center_of_mass :: proc(t:^testing.T) {
+    Case :: struct {name:string,cut,slept,restate:bool}
+    for c in ([?]Case{{"a break",false,false,false},{"a break after it slept",false,true,false},{"a cut after it slept",true,true,false},{"a state played back held",false,false,true}}) {
+        f:Destruct_Physics_Test
+        if !testing.expectf(t,destruct_physics_init(t,&f,base.test_folder(t,fmt.tprintf("destruct-proxy-center-%v",c.name)),4),"%s",c.name) {continue}
+        defer destruct_physics_destroy(&f)
+        e:=core.create(&f.entities)
+        // Without brittleness a damage breaks the bonds in its radius alone.
+        config:=authored();config.brittleness=0
+        core.add(&f.configs,e,config);core.add(&f.transforms,e,core.TRANSFORM_IDENTITY);core.add(&f.statics,e,render.Mesh_Renderer{shape=.Cube})
+        destruct_physics_tick(&f);destruct_physics_tick(&f)
+        view:=Destruct_View{core.ref(&f.state),core.read(&f.states),core.read(&f.groups),core.ref(&f.cache)}
+        sleep :: proc(f:^Destruct_Physics_Test,body:phys.Body_Handle) -> bool {
+            for _ in 0..<600 {
+                info,_:=phys.body_info(core.ref(&f.state),body)
+                if !info.awake {return true}
+                destruct_physics_tick(f)
+            }
+            return false
+        }
+        find :: proc(view:Destruct_View,e,entity:core.Entity) -> (found:Group_Info,ok:bool) {
+            out:[8]Group_Info
+            for group in out[:min(groups(view,e,out[:]),len(out))] {if group.entity==entity {return group,true}}
+            return
+        }
+        // Split in the middle: two bodies of two cubes each.
+        damage(&f.destruct_requests,e,{},0.3,1000)
+        destruct_physics_tick(&f)
+        out:[8]Group_Info
+        if !testing.expectf(t,groups(view,e,out[:])==2,"%s: split in two",c.name) {continue}
+        target:Group_Info
+        for group in out[:2] {if group.entity!=e {target=group}}
+        split:=make([]u8,state_size(view,e))
+        defer delete(split)
+        state_write(view,e,split)
+        recorded:[8]Group_Pose
+        recorded_count:=min(poses(view,e,recorded[:]),len(recorded))
+        if c.slept {testing.expectf(t,sleep(&f,target.body),"%s: the body that came off sleeps",c.name)}
+        // The middle of its two cubes, through the second of them for a cut.
+        infos:[8]Piece_Info
+        count:=min(pieces(view,e,infos[:]),len(infos))
+        pose,_:=phys.body_pose(view.physics,target.body)
+        point:[3]f32
+        held:=0
+        for piece in infos[:count] {
+            if piece.body!=target.body {continue}
+            at:=pose.p+mm.quat_rotate(pose.q,piece.center)
+            point=held==0?at:c.cut?at:0.5*(point+at)
+            held+=1
+        }
+        if !testing.expectf(t,held==2,"%s: the body that came off holds %d cubes",c.name,held) {continue}
+        if c.cut {slice(&f.destruct_requests,target.entity,point,{1,0,0})} else {damage(&f.destruct_requests,target.entity,point,0.3,1000)}
+        destruct_physics_tick(&f)
+        if c.restate {
+            // Played back held where it was split: kinematic and at rest.
+            target,_=find(view,e,target.entity)
+            state_replay(&f.destruct_requests,e,split)
+            poses_replay(&f.destruct_requests,e,recorded[:recorded_count],hold=true)
+            destruct_physics_tick(&f)
+        }
+        destruct_physics_tick(&f)
+        count=min(groups(view,e,out[:]),len(out))
+        for group in out[:count] {
+            if group.entity==e || group.entity==core.NONE {continue}
+            stands,placed:=core.get(&f.transforms,group.entity)
+            testing.expectf(t,placed && linalg.length(stands.position-group.center)<1e-3,"%s: group %v stands at %v, not at its center of mass %v",c.name,group.group,stands.position,group.center)
+        }
+        now,kept:=find(view,e,target.entity)
+        testing.expectf(t,kept && linalg.length(now.center-target.center)>0.2,"%s: the body keeps its entity and moves its center from %v to %v",c.name,target.center,now.center)
+        testing.expect_value(t,f.physics_host.problems.count,0)
+    }
 }

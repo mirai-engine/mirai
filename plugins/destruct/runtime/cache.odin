@@ -106,7 +106,6 @@ Entry :: struct {
     visuals:[dynamic]Visual,
     bodies:[dynamic]Body_Draw,                      // of the broken destructible, as the last mirror found them
     drawn:[dynamic]i32,                             // the visual of each piece on them, body after body
-    shadows:bool,                                   // of its Mesh_Renderer, which its pieces cast as
     generated:[asset.MESH_MAX_SLOTS]base.Asset_Id,  // material of each slot of the meshes of the pieces
     slots:u32,                                      // material slots of those meshes; the last is the interior
     event:physics.Break_Event,                       // the strongest applied in event_tick: what Fracture tells
@@ -325,11 +324,11 @@ visual_add :: proc(entry:^Entry) -> i32 {
 
 // Gives a visual to a piece: its id finds it from then on.
 @(private)
-visual_take :: proc(cache:^Destruct_Cache,entry:^Entry,at:i32,piece:physics.Piece_Info) {
+visual_take :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,at:i32,piece:physics.Piece_Info) {
     visual:=&entry.visuals[at]
-    if visual.mesh!={} && (visual.center!=piece.center || visual.volume!=piece.volume) {
+    if visual.center!=piece.center || visual.volume!=piece.volume {
         // The slot holds another piece than the one its mesh was made for.
-        visual.mesh=visual_mesh_drop(visual)
+        if mesh:=visual_mesh_drop(visual);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
     }
     visual.piece,visual.center,visual.volume=piece.id,piece.center,piece.volume
     cache.visual_of[piece.id]=at
@@ -356,8 +355,9 @@ visual_source :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,pie
     }
     if mesh:=visual_mesh_drop(visual);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
     geom.mesh_buffer_clear(&visual.geometry)
-    visual.source,visual.halves,visual.plane=piece.source,{-1,-1},{}
-    visual_take(cache,entry,at,piece)
+    // Its halves keep their slots for the next cut of it.
+    visual.source,visual.plane=piece.source,{}
+    visual_take(cache,assets,entry,at,piece)
     return true
 }
 
@@ -393,7 +393,8 @@ visual_cut :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,piece:
         for half,side in halves {
             v:=&entry.visuals[half]
             if mesh:=visual_mesh_drop(v);mesh!={} && assets!=nil {host.assets_mesh_release(assets,mesh)}
-            v.piece,v.source=-1,-1
+            // Its geometry changes: a cut of it made before no longer holds.
+            v.piece,v.source,v.plane=-1,-1,{}
             if !cut || !geometry_copy(&v.geometry,&cache.halves[side]) {
                 geom.mesh_buffer_clear(&v.geometry)
                 cut=false
@@ -403,7 +404,7 @@ visual_cut :: proc(cache:^Destruct_Cache,assets:^host.Assets,entry:^Entry,piece:
     }
     at:=entry.visuals[parent].halves[piece.front?0:1]
     if len(entry.visuals[at].geometry.indices)==0 {return false}
-    visual_take(cache,entry,at,piece)
+    visual_take(cache,assets,entry,at,piece)
     return true
 }
 

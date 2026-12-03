@@ -1044,12 +1044,13 @@ breakable_regroup :: proc(w:^World,index:i32,events:[]Break_Event) {
         body_set_velocity(w,body,body_linear_velocity(w,parent)+cross(angular,body_center(w,body)-body_center(w,parent)),angular)
     }
     // The groups share the impulse of a damage by volume and closeness to its point; that of an impact goes
-    // to the group of the piece it hit, only when it leaves a static body: the solver already hit the dynamic.
+    // to the group of the piece it hit, only when it leaves a body that is not dynamic: the solver already hit
+    // a dynamic one.
     for &event in events {
         if event.kind==.Impact {
             if event.piece<0 || s.body[event.piece]=={} {continue}
             root:=union_find(s.parent,event.piece)
-            if s.group[root]!=0 || body_type(w,s.from[root])!=.Static {continue}
+            if s.group[root]!=0 || body_type(w,s.from[root])==.Dynamic {continue}
             if body:=s.made_body[root];body_type(w,body)==.Dynamic {
                 body_set_linear_velocity(w,body,body_linear_velocity(w,body)+event.vector/body_mass(w,body))
             }
@@ -1179,7 +1180,8 @@ break_slice :: proc(w:^World,index:i32,event:^Break_Event) -> bool {
             a:=sa==2?(k==0?s.group[c.a]:s.source[c.a]):sa==want?c.a:-1
             b:=sb==2?(k==0?s.group[c.b]:s.source[c.b]):sb==want?c.b:-1
             if a<0 || b<0 {continue}
-            bond_append(w,d,{a=a,b=b,area=c.area*scale,strain=c.strain*scale,center=c.center,strength=c.strength})
+            // Strain is a speed: a bond cut along its length shares its area, not what it took.
+            bond_append(w,d,{a=a,b=b,area=c.area*scale,strain=c.strain,center=c.center,strength=c.strength})
         }
     }
     if changed {

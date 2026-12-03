@@ -15,9 +15,9 @@ test_destruct_world :: proc(w:^World,pieces:=512,hulls:=256) -> bool {
 }
 
 // A box of `size` centered at `position`, fractured at `count` sites; the pieces that reach its bottom
-// 5 cm are anchors when `anchored`.
+// 5 cm are anchors when `anchored`. Its mesh is centered at `center` of the frame of the breakable.
 @(private)
-test_destructible :: proc(w:^World,size,position:Vec3,count:int,anchored:bool,desc:=Breakable_Desc{}) -> (Breakable_Handle,Breakable_Error) {
+test_destructible :: proc(w:^World,size,position:Vec3,count:int,anchored:bool,desc:=Breakable_Desc{},center:=Vec3{}) -> (Breakable_Handle,Breakable_Error) {
     d:=desc
     if d.density==0 {d=BREAKABLE_DESC_DEFAULT}
     mesh:geom.Mesh_Buffer
@@ -31,9 +31,11 @@ test_destructible :: proc(w:^World,size,position:Vec3,count:int,anchored:bool,de
     } else {
         geom.sites_generate(sites,{pattern=.Uniform,seed=7,lo=-0.5*size,hi=0.5*size})
     }
+    for &p in mesh.positions {p+=center}
+    for &site in sites {site+=center}
     half:=0.5*size
-    anchors:=[1]Aabb{{{-half.x-0.1,-half.y-0.1,-half.z-0.1},{half.x+0.1,-half.y+0.05,half.z+0.1}}}
-    d.mesh,d.sites,d.position=geom.mesh_buffer_view(&mesh),sites,position
+    anchors:=[1]Aabb{{center+{-half.x-0.1,-half.y-0.1,-half.z-0.1},center+{half.x+0.1,-half.y+0.05,half.z+0.1}}}
+    d.mesh,d.sites,d.position=geom.mesh_buffer_view(&mesh),sites,position-center
     if anchored {d.anchors=anchors[:]}
     return breakable_create(w,d)
 }

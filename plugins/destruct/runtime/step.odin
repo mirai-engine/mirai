@@ -57,7 +57,7 @@ destruct_step :: proc(
     destructibles:^core.Table(Destructible,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),slots:^core.Table(render.Material_Slots,.Read),parents:^core.Table(core.Parent,.Read),
     states:^core.Table(Destructible_State),groups:^core.Table(Destructible_Group),
     elsewhere:^core.Table(render.Drawn_Elsewhere),transforms:^core.Table(core.Transform),ids:^core.Table(core.Id),
-    colliders:^core.Table(physics.Collider,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),collision:core.Ref(physics.Collision_Settings),problems:^core.Problems,
+    colliders:^core.Table(physics.Collider,.Read),rigids:^core.Table(physics.Rigid_Body,.Read),collision:core.Ref(physics.Collision_Settings),jumps:core.Ref(core.Jumps),problems:^core.Problems,
 ) {
     if cache==nil || !state.ready || !time.playing || time.dt<=0 {return}
     room:=physics.breakable_room(core.ref(state))
@@ -80,6 +80,12 @@ destruct_step :: proc(
         authority=authority.role,
         destructibles=destructibles,colliders=colliders,rigids=rigids,collision=collision.ptr,meshes=meshes,slots=slots,parents=parents,
         states=states,groups=groups,elsewhere=elsewhere,transforms=transforms,ids=ids,problems=problems,
+    }
+    if replaced {
+        // The entries went with the cache: a destructible that left in the same tick is ended from its state.
+        #reverse for e in states.entities[:core.count(states)] {
+            if !core.has(destructibles,e) {entity_end(&c,e,nil)}
+        }
     }
     if left:=core.changes(groups,&cache.seen[.Groups]);!left.all {
         for e in left.gone {physics.proxy_remove(state,e)}
@@ -118,7 +124,7 @@ destruct_step :: proc(
         entry:=entry_find(cache,e)
         if entry==nil || entry.prepared==nil || prepared_pending(entry.prepared) || entry.prepared.error!=.None || !physics.breakable_valid(c.view,st.handle) {continue}
         if revision:=physics.breakable_revision(c.view,st.handle);revision!=st.revision || !entry.mirrored || entry.restated {mirror(&c,e,core.edit_at(states,row),entry,revision)}
-        if states.values[row].broken {bodies_pose(&c,entry)}
+        if states.values[row].broken {bodies_pose(&c,entry,jumps.ptr!=nil?jumps.queue.items[:]:nil)}
     }
 }
 
@@ -128,13 +134,20 @@ entity_end :: proc(c:^Ctx,e:core.Entity,entry:^Entry) {
     physics.proxy_remove(c.state,e)
     if handle:=physics.breakable_of(c.view,e);handle!=0 {physics.breakable_destroy(c.state,handle)}
     if core.has(c.states,e) {core.remove(c.states,e)}
-    groups_end(c,entry)
+    groups_end(c,e,entry)
     if core.has(c.elsewhere,e) {core.remove(c.elsewhere,e)}
 }
 
-// Ends the entities of the bodies that came off a destructible.
+// Ends the entities of the bodies that came off a destructible: those its entry tracks, or, for an entry
+// that did not mirror it yet (the cache was made again), those of the table.
 @(private)
-groups_end :: proc(c:^Ctx,entry:^Entry) {
+groups_end :: proc(c:^Ctx,e:core.Entity,entry:^Entry) {
+    if entry==nil || !entry.mirrored {
+        for row in 0..<core.count(c.groups) {
+            if c.groups.values[row].owner==e {group_drop(c,c.groups.entities[row])}
+        }
+    }
+    if entry==nil {return}
     for b in entry.bodies {
         if b.group!=0 && b.entity!=core.NONE {group_drop(c,b.entity)}
     }
@@ -186,7 +199,7 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     }
     if !(st.waiting && same) {
         if physics.breakable_valid(c.view,st.handle) {physics.breakable_destroy(c.state,st.handle)}
-        groups_end(c,entry)
+        groups_end(c,e,entry)
         visuals_release(c.assets,entry)
         entry.mirrored=false
         if core.has(c.elsewhere,e) {core.remove(c.elsewhere,e)}
@@ -206,7 +219,6 @@ reconcile :: proc(c:^Ctx,e:core.Entity,remake:bool) {
     }
     entry.slots=interior+1
     entry.generated=generated
-    entry.shadows=static.shadows
     if entry.prepared==nil || entry.prepared.key!=key {
         if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {
             name:[base.ASSET_ID_TEXT]u8
@@ -304,7 +316,6 @@ cache_recover :: proc(c:^Ctx,e:core.Entity,d:Destructible,static:render.Mesh_Ren
         _,interior,generated:=slots_of(c.assets,d,static,given)
         entry.slots=interior+1
         entry.generated=generated
-        entry.shadows=static.shadows
         if !prepare_start(c.assets,c.job_system,entry,d,static,scale,interior) {st.failed=true;return}
     }
     st.waiting=prepared_pending(entry.prepared)
@@ -374,7 +385,7 @@ mirror :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,revision
     }
     // An entry made again for a destructible that kept its groups (a simulation that was replaced, a world
     // that went back in time) finds their entities in the table, once; those of no body end.
-    if !entry.mirrored && len(entry.bodies)==0 && revision!=0 {
+    if !entry.mirrored && len(entry.bodies)==0 && (revision!=0 || st.broken || st.revision!=0) {
         for row in 0..<core.count(c.groups) {
             group,held:=c.groups.values[row],c.groups.entities[row]
             if group.owner!=e || !core.alive(c.es,held) {continue}
@@ -410,10 +421,10 @@ mirror :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,revision
         switch {
         case b.group==0: b.entity=e
         case b.debris:
+            // Read again each time: a state or poses replayed may have given it another life.
             b.entity=core.NONE
-            if b.expire==max(u64) {
-                if ticks,expires:=physics.breakable_body_remaining_ticks(c.view,st.handle,b.body);expires {b.expire=c.time.tick+u64(ticks)}
-            }
+            ticks,expires:=physics.breakable_body_remaining_ticks(c.view,st.handle,b.body)
+            b.expire=expires?c.time.tick+u64(ticks):max(u64)
         case: group_sync(c,e,&b)
         }
         physics.breakable_body_name(c.state,b.body,b.entity!=core.NONE?b.entity:e)
@@ -453,8 +464,9 @@ group_sync :: proc(c:^Ctx,owner:core.Entity,b:^Body_Draw) {
 
 // Where each body of a broken destructible is at this tick, and how much of it shows: what the frames
 // until the next tick draw.
+// A body whose entity jumped this tick (core.Jumps: a teleport) is drawn from where it was, moved as it was.
 @(private)
-bodies_pose :: proc(c:^Ctx,entry:^Entry) {
+bodies_pose :: proc(c:^Ctx,entry:^Entry,jumped:[]core.Jump) {
     tick:=c.time.tick
     for &b in entry.bodies {
         if b.posed==tick {continue}
@@ -464,6 +476,11 @@ bodies_pose :: proc(c:^Ctx,entry:^Entry) {
         if b.expire!=max(u64) {fade=clamp(f32(core.seconds_of(c.time,b.expire>tick?b.expire-tick:0))/DEBRIS_FADE_SECONDS,0,1)}
         if b.posed!=max(u64) && b.posed+1==tick {
             b.previous,b.fade[0]=b.current,b.fade[1]
+            for jump in jumped {
+                if jump.entity!=b.entity || b.entity==core.NONE {continue}
+                moved:=mm.transform_compose(jump.by,{b.previous.p,b.previous.q,{1,1,1}})
+                b.previous={moved.position,moved.rotation}
+            }
         } else {
             b.previous,b.fade[0]=pose,fade
         }

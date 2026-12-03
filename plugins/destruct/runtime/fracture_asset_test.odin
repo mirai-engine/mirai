@@ -1,6 +1,7 @@
 package destruct
 
 import "mirai:asset"
+import "core:math/linalg"
 import "core:testing"
 import "mirai:std/serial"
 import "mirai:std/geom"
@@ -140,25 +141,28 @@ fracture_builder_preserves_attributes_and_cooks_exact_gap_proximity :: proc(t:^t
 }
 
 // The area of a bond is the face two pieces share, whichever their sizes: an
-// edge or a corner that touches shares none and bonds nothing.
+// edge or a corner that touches shares none and bonds nothing, nor does a face
+// behind the plane of the other.
 @(test)
 fracture_proximity_bonds_pieces_by_the_area_they_share :: proc(t:^testing.T) {
     defer free_all(context.temp_allocator)
     cube:geom.Mesh_Buffer;geom.mesh_buffer_init(&cube);defer geom.mesh_buffer_destroy(&cube)
     geom.cube_build(&cube)
-    Case :: struct {name:string,offset,size:[3]f32,distance:f32,bonded:bool,area:f32}
+    Case :: struct {name:string,offset,size:[3]f32,distance:f32,bonded:bool,area:f32,first:[3]f32}
     for c in ([?]Case{
-        {"face",{1,0,0},1,0,true,1},
-        {"face across a gap",{1.02,0,0},1,.03,true,1},
-        {"half a face",{1,.5,0},1,0,true,.5},
-        {"a smaller cube on a face",{.75,0,0},{.5,.5,.5},0,true,.25},
-        {"a turned face",{1,0,0},1,0,true,1},
-        {"edge",{1,1,0},1,.01,false,0},
-        {"corner",{1,1,1},1,.01,false,0},
-        {"far",{3,0,0},1,.1,false,0},
+        {"face",{1,0,0},1,0,true,1,1},
+        {"face across a gap",{1.02,0,0},1,.03,true,1,1},
+        {"half a face",{1,.5,0},1,0,true,.5,1},
+        {"a smaller cube on a face",{.75,0,0},{.5,.5,.5},0,true,.25,1},
+        {"a turned face",{1,0,0},1,0,true,1,1},
+        {"edge",{1,1,0},1,.01,false,0,1},
+        {"corner",{1,1,1},1,.01,false,0,1},
+        {"far",{3,0,0},1,.1,false,0,1},
+        // The far faces of two slabs thinner than distance face each other from behind: inside, not shared.
+        {"thin slabs",{0,.01,0},{1,.01,1},.03,true,1,{1,.01,1}},
     }) {
         b:Fracture_Builder;fracture_builder_init(&b);defer fracture_builder_destroy(&b)
-        _,first:=fracture_piece_add(&b,geom.mesh_buffer_view(&cube))
+        _,first:=fracture_piece_add(&b,geom.mesh_buffer_view(&cube),{{},mm.QUAT_IDENTITY,c.first})
         rotation:=mm.QUAT_IDENTITY
         // Turned a quarter about the axis across the shared face: its triangles cross those of the first.
         if c.name=="a turned face" {rotation=quaternion128(quaternion(w=0.70710678,x=0.70710678,y=0,z=0))}
@@ -190,4 +194,53 @@ a_saved_fracture_is_what_the_repack_of_the_cook_writes :: proc(t:^testing.T) {
     repacked,repack_error:=asset.document_repack(saved,.Fast,.Compressed,context.temp_allocator)
     testing.expect_value(t,repack_error,asset.Error.None)
     testing.expect(t,string(saved)==string(repacked),"a save and a repack write other bytes")
+}
+
+// Faces that coincide up to rounding, the hostile case of the clip of one by the other: every bond is
+// found or not without writing past what the clip holds, and its area is at most the face.
+@(test)
+fracture_proximity_of_faces_that_coincide_up_to_rounding_stays_in_bounds :: proc(t:^testing.T) {
+    defer free_all(context.temp_allocator)
+    state:=u64(0x9e3779b97f4a7c15)
+    next :: proc(state:^u64) -> f32 {
+        state^=state^*6364136223846793005+1442695040888963407
+        return f32(state^>>40)/f32(1<<24)*2-1
+    }
+    // A tetrahedron of a face and an apex, its triangles facing out.
+    tetra :: proc(points:[4][3]f32,indices:^[12]u32) {
+        faces:=[4][4]u32{{0,1,2,3},{0,1,3,2},{0,2,3,1},{1,2,3,0}}
+        for f,at in faces {
+            normal:=linalg.cross(points[f[1]]-points[f[0]],points[f[2]]-points[f[0]])
+            flip:=linalg.dot(normal,points[f[3]]-points[f[0]])>0
+            indices[at*3],indices[at*3+1],indices[at*3+2]=f[0],flip?f[2]:f[1],flip?f[1]:f[2]
+        }
+    }
+    bonded:=0
+    for round in 0..<20000 {
+        face:[3][3]f32
+        for &point in face {point={next(&state),next(&state),0}}
+        if abs(linalg.cross(face[1]-face[0],face[2]-face[0]).z)<0.05 {continue}
+        // From none to a few ulps of the coordinates, and beyond.
+        jitters:=[4]f32{0,1e-8,1e-7,1e-6}
+        jitter:=jitters[round%4]
+        a,b:[4][3]f32
+        for point,at in face {
+            a[at]=point
+            b[(at+round)%3]=point+{next(&state)*jitter,next(&state)*jitter,next(&state)*jitter}
+        }
+        a[3],b[3]={0,0,-1},{0,0,1}
+        ia,ib:[12]u32
+        tetra(a,&ia);tetra(b,&ib)
+        builder:Fracture_Builder;fracture_builder_init(&builder);defer fracture_builder_destroy(&builder)
+        _,first:=fracture_piece_add(&builder,{positions=a[:],indices=ia[:]})
+        _,second:=fracture_piece_add(&builder,{positions=b[:],indices=ib[:]})
+        if first!=.None || second!=.None {continue}
+        if !testing.expect_value(t,fracture_connect_proximity(&builder,1e-4),asset.Error.None) {return}
+        area:=0.5*abs(linalg.cross(face[1]-face[0],face[2]-face[0]).z)
+        for bond in builder.connections {
+            bonded+=1
+            testing.expectf(t,bond.area<=area*(1+1e-3),"round %v: %v shared of a face of %v",round,bond.area,area)
+        }
+    }
+    testing.expect(t,bonded>0,"faces that coincide are bonded")
 }

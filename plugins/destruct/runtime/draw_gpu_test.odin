@@ -13,7 +13,8 @@ import phys "plugins:physics/runtime"
 
 // A broken destructible is drawn by destruct_draw: one instance per piece, with the mesh made once for it,
 // exactly where the body of the piece is between the last two ticks, tinted and faded by the Material_Values
-// of the destructible, and its debris fading out near its end. Whole, or Hidden, it adds none.
+// of the destructible, and its debris fading out near its end. Whole, or Hidden, it adds none; nor does a
+// body that came off whose entity is Hidden. Its Material_Slots do not reach the interior of the pieces.
 @(test)
 a_broken_destructible_draws_each_piece_on_its_body :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"destruct-draw")
@@ -95,6 +96,26 @@ a_broken_destructible_draws_each_piece_on_its_body :: proc(t:^testing.T) {
     // The debris ends, and draws no more.
     for _ in 0..<20 {destruct_test_tick(&f)}
     testing.expect_value(t,len(draw(&f,&extras,1)),listed-1)
+    // The Material_Slots of the destructible give its own slots, not the interior, the last of the pieces.
+    entry:=entry_find(&f.cache,e)
+    if !testing.expect(t,entry!=nil && entry.slots==2) {return}
+    core.add(&f.slots,e,render.Material_Slots{materials={0={7,1},1={7,2}}})
+    test_world_settle(&f.w)
+    for instance in draw(&f,&extras,1) {
+        testing.expectf(t,instance.slot_materials[0]!=0 && instance.slot_materials[1]==0,"the slots of the destructible reach the pieces as %v and %v",instance.slot_materials[0],instance.slot_materials[1])
+    }
+    core.remove(&f.slots,e)
+    // A body that came off whose entity is Hidden draws none of its pieces.
+    for b in bodies[:count] {
+        if b.debris || b.entity==e {continue}
+        core.add(&f.hidden,b.entity,render.Hidden{})
+        test_world_settle(&f.w)
+        testing.expect_value(t,len(draw(&f,&extras,1)),listed-1-b.pieces)
+        for instance in draw(&f,&extras,1) {testing.expect(t,instance.object_id!=u64(b.entity),"a hidden body is not drawn")}
+        core.remove(&f.hidden,b.entity)
+        test_world_settle(&f.w)
+        break
+    }
     core.add(&f.hidden,e,render.Hidden{})
     test_world_settle(&f.w)
     testing.expect_value(t,len(draw(&f,&extras,1)),0)

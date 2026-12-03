@@ -352,8 +352,10 @@ shape_extent :: proc "contextless" (w:^World,shape:^Shape,from:Vec3) -> f32 {
     case .Box: return offset+length(shape.size)
     case .Cylinder: return offset+length(Vec3{shape.size.x,shape.size.y,0})
     case .Hull,.Mesh,.Heightfield:
+        // The bounds of the resource are in the frame of the shape, which need not hold its center.
         box:=resource_aabb(w,shape)
-        return offset+length(vmax(vabs(box.min),vabs(box.max)))
+        local:=xf_inv_point(shape.local,from)
+        return length(vmax(vabs(box.min-local),vabs(box.max-local)))
     }
     return offset
 }

@@ -140,6 +140,7 @@ Held :: struct {
     pose:[Hold_Source]sim.Transform,
     linear:[3]f32,         // of a character a following target leads
     pull:sim.Joint_Handle, // the spring from the world body of a manipulation that pulls
+    pull_center:[3]f32,    // m, in the frame of the body: where that spring holds it
 }
 
 @(private)
@@ -491,7 +492,9 @@ raycast :: proc(physics:core.Ref(Physics_State),origin,direction:[3]f32,max_dist
 // it was at another time, as the lag compensation of the network tells (physics_multiplayer).
 raycast_at :: proc(physics:core.Ref(Physics_State),e:core.Entity,position:[3]f32,rotation:mm.Quat,origin,direction:[3]f32,max_distance:f32=1000) -> (hit:Hit,ok:bool) {
     translation,_:=query_prepare(physics,direction,max_distance,core.NONE,{}) or_return
-    found:=sim.body_ray_cast(&physics.world,body_of(physics,e),{position,rotation},origin,translation) or_return
+    at:=sim.Transform{position,rotation}
+    if l:=link_find(physics.ptr,e);l!=nil {at=link_body_pose(l,at)}
+    found:=sim.body_ray_cast(&physics.world,body_of(physics,e),at,origin,translation) or_return
     return hit_of(&physics.world,found,max_distance),true
 }
 

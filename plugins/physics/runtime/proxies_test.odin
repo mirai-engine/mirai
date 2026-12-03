@@ -79,3 +79,94 @@ the_entity_of_a_proxy_stands_at_its_center_and_what_places_it_places_the_body_be
         }
     }
 }
+
+// The entity of a proxy of a body of one box of half `half` at `at` in the frame of the body, its center.
+@(private="file")
+proxy_test_box :: proc(f:^Physics_Test,desc:sim.Body_Desc,half,at,center:[3]f32) -> (e:core.Entity,body:sim.Body_Handle,ok:bool) {
+    body=sim.body_create(&f.state.world,desc)
+    shape:=sim.SHAPE_DESC_DEFAULT
+    shape.geometry,shape.transform=sim.Box{half},{at,sim.QUAT_IDENTITY}
+    sim.shape_create(&f.state.world,body,shape)
+    e=core.create(&f.entities)
+    sim.body_set_user_data(&f.state.world,body,u64(e))
+    core.add(&f.transforms,e,core.TRANSFORM_IDENTITY)
+    core.add(&f.rigids,e,desc.type==.Kinematic?RIGID_BODY_KINEMATIC:RIGID_BODY_DYNAMIC)
+    physics_test_step(f,0)
+    return e,body,proxy_set(&f.state,e,body,center)
+}
+
+@(private="file")
+proxy_test_at_center :: proc(f:^Physics_Test,e:core.Entity,body:sim.Body_Handle,center:[3]f32) -> bool {
+    pose:=sim.body_transform(&f.state.world,body)
+    entity:=physics_test_pose(f,e)
+    return linalg.length(entity.position-(pose.p+mm.quat_rotate(pose.q,center)))<1e-4 && abs(linalg.dot(entity.rotation,pose.q))>1-1e-5
+}
+
+// The step that puts the body of a proxy to sleep writes where it stopped, and a new center given to a body
+// asleep moves its entity there at the next step, though the body does not move.
+@(test)
+a_proxy_asleep_stands_at_the_center_of_where_its_body_stopped_and_follows_a_new_center :: proc(t:^testing.T) {
+    f:Physics_Test
+    if !physics_test_init(t,&f) {return}
+    defer physics_test_destroy(&f)
+    physics_test_step(&f,0)
+    // At 1 m/s under a sleep threshold of 5 m/s, it falls asleep 1.7 cm from where the step before left it.
+    desc:=sim.BODY_DESC_DEFAULT
+    desc.gravity_scale,desc.linear_velocity,desc.sleep_threshold=0,{1,0,0},5
+    center:=[3]f32{0.5,-0.25,1}
+    e,body,made:=proxy_test_box(&f,desc,{0.5,0.5,0.5},{},center)
+    if !testing.expect(t,made) {return}
+    for _ in 0..<120 {
+        physics_test_step(&f)
+        if !sim.body_is_awake(&f.state.world,body) {break}
+    }
+    if !testing.expect(t,!sim.body_is_awake(&f.state.world,body),"the body fell asleep") {return}
+    testing.expectf(t,proxy_test_at_center(&f,e,body,center),"the entity at %v is not at the center of the body asleep at %v",physics_test_pose(&f,e).position,sim.body_position(&f.state.world,body))
+    moved:=[3]f32{-1,0.5,0}
+    testing.expect(t,proxy_set(&f.state,e,body,moved))
+    physics_test_step(&f)
+    testing.expectf(t,proxy_test_at_center(&f,e,body,moved),"the entity at %v did not follow the new center of the body asleep at %v",physics_test_pose(&f,e).position,sim.body_position(&f.state.world,body))
+}
+
+// raycast_at takes the pose of the entity: the body of a proxy is placed its center behind it, 3 m to -x here.
+@(test)
+a_ray_at_a_pose_of_a_proxy_meets_the_body_its_center_behind_the_entity :: proc(t:^testing.T) {
+    f:Physics_Test
+    if !physics_test_init(t,&f) {return}
+    defer physics_test_destroy(&f)
+    physics_test_step(&f,0)
+    desc:=sim.BODY_DESC_DEFAULT
+    desc.type=.Kinematic
+    e,_,made:=proxy_test_box(&f,desc,{0.5,0.5,0.5},{},{3,0,0})
+    if !testing.expect(t,made) {return}
+    for c in ([2]struct{x:f32,hit:bool}{{-3,true},{0,false}}) {
+        hit,ok:=raycast_at(core.ref(&f.state),e,{0,10,0},1,{c.x,15,0},{0,-1,0},10)
+        testing.expectf(t,ok==c.hit && (!ok || abs(hit.point.y-10.5)<1e-3),"a ray down at x=%v hit %v at %v",c.x,ok,hit.point)
+    }
+}
+
+// A manipulation pulls a dynamic proxy by its center, where its entity stands: here its center of mass, 2 m
+// from the origin of its body. Under gravity it settles with the entity at the target, on its axes, and does
+// not swing; a spring on the origin of the body could not hold the weight 2 m off it with its bounded torque.
+@(test)
+a_pulled_proxy_settles_with_its_entity_at_the_target_without_swinging :: proc(t:^testing.T) {
+    f:Physics_Test
+    if !physics_test_init(t,&f) {return}
+    defer physics_test_destroy(&f)
+    f.gravity={0,-9.81,0}
+    physics_test_step(&f,0)
+    center:=[3]f32{2,0,0}
+    desc:=sim.BODY_DESC_DEFAULT
+    desc.position=[3]f32{0,3,0}-center
+    e,body,made:=proxy_test_box(&f,desc,{0.2,0.2,0.2},center,center)
+    if !testing.expect(t,made) {return}
+    target:=[3]f32{1,3,0.5}
+    for _ in 0..<180 {
+        manipulation_target(&f.requests,e,target)
+        physics_test_step(&f)
+    }
+    entity:=physics_test_pose(&f,e)
+    spin:=linalg.length(sim.body_angular_velocity(&f.state.world,body))
+    testing.expectf(t,linalg.length(entity.position-target)<0.02,"the entity is at %v, not at %v",entity.position,target)
+    testing.expectf(t,abs(entity.rotation.w)>0.999 && spin<0.05,"it turned to %v and spins at %v rad/s",entity.rotation,spin)
+}

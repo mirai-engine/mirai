@@ -119,7 +119,9 @@ Topology:
 ## Cut
 
 - A `Slice` event cuts by the plane through its point, whose normal is its vector. It builds the
-  halves with the reserved scratch of the cuts and allocates nothing.
+  halves with the reserved scratch of the cuts; only the hulls of the halves allocate, and not even
+  they when their slots hold hulls of the same size, as a rollback, a replay or a repeated cut
+  finds them.
   - A crossed piece receives two hulls and leaves its original `Gone`; the sides regroup without
     impulse. Bonds between sides break and the others pass to the corresponding half.
   - It needs two slots and two hulls per cut piece; if they are not enough, it does not cut.
@@ -164,7 +166,8 @@ State without geometry (`breakable_state_size/write/apply`):
   works in place, broken or not: the cuts both share stay, the others are undone and the missing
   ones repeated; the body of a group both have stays with its pose and velocity, bodies of groups
   the state lacks go, and a new group starts in the frame of the breakable at rest. The writer
-  supplies the poses afterwards. It allocates nothing, repeating a cut included.
+  supplies the poses afterwards. Only repeating a cut allocates, and not when the hull slots it
+  builds over hold hulls of the same size, as going back and forth through a cut finds them.
 - `breakable_state_version` changes with every change of what it writes except passing time
   (strain, breakage, cut, removal, expiry, an applied state): a recording writes the state again
   only when it changes.
@@ -185,15 +188,16 @@ Poses and playback (`breakable_poses/poses_apply/poses_blend`):
 - `breakable_poses_blend` gives the poses between two lists at `t` by group (slerp, `remaining`
   interpolated): a recording kept at a lower rate plays back at every step.
 - A playback of a recording applies each state where it changed and the poses of every step,
-  held, and lets go with the last poses. Neither going back nor going forward through a cut
-  allocates.
+  held, and lets go with the last poses. Going back and forth through a cut allocates nothing once
+  each cut was made.
 
 Copy and memory:
 
 - Hulls are geometry of the world, not state: a snapshot is valid while the slot is not reused with
   other geometry.
-- Only construction allocates. Damage, fields, regrouping, cuts, removal, poses and applying a
-  state use the reserved scratch (`Break_Scratch`: links, marks, batches, slicer and hull buffers).
+- Construction and the hulls of a new cut allocate. Damage, fields, regrouping, removal, poses,
+  cuts over hull slots of the same size and applying a state use the reserved scratch
+  (`Break_Scratch`: links, marks, batches, slicer and hull buffers).
 - The [portable cache](../../mirai-plugins/references/physics-cache.md) stores geometry and poses,
   allows reverse playback without resimulating and does not depend on those slots.
 

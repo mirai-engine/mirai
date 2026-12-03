@@ -1510,7 +1510,8 @@ link_write :: proc(s:^Sync,l:^Link,e:core.Entity) -> (again:bool) {
         // A held body is kinematic: one static is as its rows say.
         if !sim.body_valid(w,l.body) || l.kind==.Body && sim.body_type(w,l.body)==.Static {return}
         awake:=sim.body_is_awake(w,l.body)
-        if awake {pose_write(s,l,e,sim.body_transform(w,l.body))}
+        // A proxy is touched when its center changes, asleep or not.
+        if awake || l.kind==.Proxy {pose_write(s,l,e,sim.body_transform(w,l.body))}
         return motion_write(s,e,l.body,awake,l.kind==.Proxy,l.kind==.Proxy?l.pose.p:{})!=0 && !awake
     case .Character:
         if !sim.character_valid(w,l.character) {return}
@@ -1625,13 +1626,16 @@ pull_set :: proc(state:^Physics_State,h:^Held,l:^Link) -> bool {
     mass,_,inertia:=sim.body_mass_properties(w,l.body)
     force:=PULL_WEIGHTS*PULL_GRAVITY*mass
     gyration:=mass>0?math.sqrt((inertia[0,0]+inertia[1,1]+inertia[2,2])/(3*mass)):0
-    desc:=sim.Joint_Desc{body_a=world_body(state),body_b=l.body,collide_connected=true}
-    pose:=h.pose[.Manipulation]
+    // A proxy is pulled by where its entity stands, its center, not by the origin of its body.
+    center:=l.kind==.Proxy?l.pose.p:{}
+    desc:=sim.Joint_Desc{body_a=world_body(state),body_b=l.body,frame_b={center,sim.QUAT_IDENTITY},collide_connected=true}
+    pose:=link_entity_pose(l,h.pose[.Manipulation])
     if sim.joint_drive_pose(&desc,pose.p,pose.q,PULL_HERTZ,1,force,force*gyration)!=.None {return false}
     if sim.joint_valid(w,h.pull) {
-        if _,b:=sim.joint_bodies(w,h.pull);b==l.body {return sim.joint_set_axes(w,h.pull,desc.linear,desc.angular)==.None}
+        if _,b:=sim.joint_bodies(w,h.pull);b==l.body && h.pull_center==center {return sim.joint_set_axes(w,h.pull,desc.linear,desc.angular)==.None}
         sim.joint_destroy(w,h.pull)
     }
+    h.pull_center=center
     h.pull=sim.joint_create(w,desc)
     return h.pull!={}
 }

@@ -28,8 +28,10 @@ destruct_draw :: proc(
         values,tinted:=core.get(tints,e)
         if !tinted {values=render.MATERIAL_VALUES_DEFAULT}
         given,_:=core.get(slots,e)
+        // The last slot of the pieces is the interior: what the entity gives its own slots does not reach it.
+        if entry.slots>0 {given.materials[entry.slots-1]={}}
         for b in entry.bodies {
-            if b.posed==max(u64) {continue}
+            if b.posed==max(u64) || b.entity!=e && b.entity!=core.NONE && core.has(hidden,b.entity) {continue}
             shown:=values
             if b.entity!=e && b.entity!=core.NONE {
                 if own,has:=core.get(tints,b.entity);has {shown=own}

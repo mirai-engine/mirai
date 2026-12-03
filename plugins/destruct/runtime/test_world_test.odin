@@ -39,8 +39,9 @@ Test_Destruct_Host :: struct {
     problems:core.Problems,
 }
 
-// destruct_step alone, on the rows as they are and as the loop calls it.
-test_step :: proc(d:^Test_Destruct,h:^Test_Destruct_Host,commands:core.Commands,time:core.Time) {
+// destruct_step alone, on the rows as they are and as the loop calls it; jumps: the entities that jumped in
+// the tick, none when nil.
+test_step :: proc(d:^Test_Destruct,h:^Test_Destruct_Host,commands:core.Commands,time:core.Time,jumps:^core.Jumps=nil) {
     destruct_step(&d.physics,&h.cache,&d.requests,&d.events,core.ref(&d.authority),h.app.assets,&h.app.jobs,time,commands,
-        core.read(&d.configs),core.read(&d.meshes),core.read(&d.slots),core.read(&d.parents),&d.states,&d.groups,&d.elsewhere,&d.transforms,&d.ids,core.read(&d.colliders),core.read(&d.rigids),{},&h.problems)
+        core.read(&d.configs),core.read(&d.meshes),core.read(&d.slots),core.read(&d.parents),&d.states,&d.groups,&d.elsewhere,&d.transforms,&d.ids,core.read(&d.colliders),core.read(&d.rigids),{},{jumps},&h.problems)
 }

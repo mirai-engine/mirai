@@ -84,14 +84,16 @@ fracture_contact_area :: proc(b:^Fracture_Builder,first,second:Fracture_Piece,di
             if linalg.dot(normal,facing)> -FRACTURE_CONTACT_FACING {continue}
             near:=true
             for &point in other {
+                // In front of the face of a, which points out of it: a face behind it is inside a.
                 height:=linalg.dot(normal,point-a[0])
-                near=near && abs(height)<=limit
+                near=near && height>=-FRACTURE_CONTACT_SLACK && height<=limit
                 point-=normal*height
             }
             if !near {continue}
             // a clipped by the three edges of other, on the plane of a.
-            winding:=linalg.dot(linalg.cross(other[1]-other[0],other[2]-other[0]),normal)
-            if winding==0 {continue}
+            turn:=linalg.dot(linalg.cross(other[1]-other[0],other[2]-other[0]),normal)
+            if turn==0 {continue}
+            winding:f32=turn>0?1:-1
             polygon,clipped:[9]mm.Vec3
             count:=3
             polygon[0],polygon[1],polygon[2]=a[0],a[1],a[2]
@@ -102,8 +104,8 @@ fracture_contact_area :: proc(b:^Fracture_Builder,first,second:Fracture_Piece,di
                 for at in 0..<count {
                     p,q:=polygon[at],polygon[(at+1)%count]
                     sp,sq:=side(from,to,p,normal,winding),side(from,to,q,normal,winding)
-                    if sp>=0 {clipped[kept]=p;kept+=1}
-                    if (sp<0)!=(sq<0) {clipped[kept]=p+(q-p)*(sp/(sp-sq));kept+=1}
+                    if sp>=0 && kept<len(clipped) {clipped[kept]=p;kept+=1}
+                    if (sp<0)!=(sq<0) && kept<len(clipped) {clipped[kept]=p+(q-p)*(sp/(sp-sq));kept+=1}
                 }
                 count=kept
                 polygon=clipped

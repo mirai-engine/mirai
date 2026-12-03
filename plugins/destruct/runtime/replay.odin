@@ -51,8 +51,13 @@ replays_apply :: proc(c:^Ctx,states:[]State_Replay,poses:[]Pose_Replay,pose_valu
     for asked in poses {
         st,has:=core.get(c.states,asked.entity)
         if !has || replay_stopped(c,asked.entity,from) || int(asked.first)+int(asked.count)>len(pose_values) {continue}
-        if !physics.breakable_poses_apply(c.state,st.handle,pose_values[asked.first:][:asked.count],asked.hold) && physics.breakable_valid(c.view,st.handle) {
-            core.report(c.problems,asked.entity,"destruct.replay_poses","poses of this Destructible were not applied: a position, rotation or velocity is not finite; replay poses written by destruct.poses")
+        given:=pose_values[asked.first:][:asked.count]
+        if !physics.breakable_poses_apply(c.state,st.handle,given,asked.hold) {
+            if physics.breakable_valid(c.view,st.handle) {
+                core.report(c.problems,asked.entity,"destruct.replay_poses","poses of this Destructible were not applied: a position, rotation or velocity is not finite; replay poses written by destruct.poses")
+            }
+        } else if entry:=entry_find(c.cache,asked.entity);entry!=nil {
+            debris_lives(c,entry,given)
         }
     }
     for first:=0;first<len(replays); {
@@ -133,6 +138,23 @@ events_replay :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,entry:^Entry,b
     return all
 }
 
+// The debris of a destructible lives as long as the poses replayed say (Group_Pose.remaining): what its fade
+// is drawn by, back in time or held.
+@(private)
+debris_lives :: proc(c:^Ctx,entry:^Entry,poses:[]Group_Pose) {
+    for pose,at in poses {
+        if pose.remaining==max(u32) {continue}
+        found:=-1
+        // Poses list the bodies in the order mirror does.
+        if at<len(entry.bodies) && entry.bodies[at].group==pose.group {
+            found=at
+        } else {
+            for b,i in entry.bodies {if b.group==pose.group {found=i;break}}
+        }
+        if found>=0 && entry.bodies[found].debris {entry.bodies[found].expire=c.time.tick+u64(pose.remaining)}
+    }
+}
+
 // Makes the destructible what the other end, or another tick, said it became,
 // in place. Empty data makes a broken one again: the tick that follows makes
 // it and the state is asked again, not done while that waits. failed: it does
@@ -142,6 +164,12 @@ state_apply :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State,asked:State_Repl
     remake :: proc(c:^Ctx,e:core.Entity,st:^Destructible_State) {
         physics.breakable_destroy(c.state,st.handle)
         core.add(c.states,e,Destructible_State{})
+        // Whole until it is made again: drawn by its own mesh, without the entities of its groups.
+        if entry:=entry_find(c.cache,e);entry!=nil {
+            groups_end(c,e,entry)
+            entry.mirrored=false
+        }
+        if core.has(c.elsewhere,e) {core.remove(c.elsewhere,e)}
     }
     if len(asked.data)==0 {
         if physics.breakable_revision(c.view,st.handle)==0 && st.sequence==0 {return true,false}

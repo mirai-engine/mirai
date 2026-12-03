@@ -484,3 +484,59 @@ a_piece_without_room_for_its_shape_leaves_the_world_alone :: proc(t:^testing.T) 
         testing.expectf(t,w.pieces[slot].shape!={} && shape_body(&w,w.pieces[slot].shape)==other,"piece %d is on the body it goes to",slot)
     }
 }
+
+// An impact throws the group it breaks off a body that does not move with its impulse over the mass of the
+// group: off a static body or a kinematic one (a destructible an animation carries) alike. Off a dynamic body
+// the solver already threw the body it hit, and the group leaves with the velocity it had there.
+@(test)
+an_impact_throws_what_it_breaks_off_a_body_that_is_not_dynamic :: proc(t:^testing.T) {
+    Case :: struct {type:Body_Type,thrown:f32}
+    for c in ([?]Case{{.Static,-1},{.Kinematic,-1},{.Dynamic,0}}) {
+        w:World;testing.expect(t,test_destruct_world(&w))
+        defer world_destroy(&w)
+        anchors:=[2]bool{true,false}
+        settings:=BREAKABLE_DESC_DEFAULT;settings.gravity_scale=0
+        settings.kinematic=c.type==.Kinematic
+        if c.type!=.Dynamic {settings.piece_anchors=anchors[:]}
+        // Two cubes of 1000 kg bonded by 1 m2; the impact hits the second, which comes off.
+        centers:=[2]Vec3{{-0.55,3,0},{0.55,3,0}}
+        connections:=[1]geom.Fracture_Connection{{0,1,1}}
+        h,error:=test_bonded_cubes(&w,settings,centers[:],connections[:])
+        if !testing.expect_value(t,error,Breakable_Error.None) {continue}
+        testing.expect_value(t,body_type(&w,breakable_body(&w,h)),c.type)
+        pieces:[2]Piece_Info
+        breakable_pieces(&w,h,pieces[:])
+        _,broke,_:=break_apply(&w,{breakable=h,piece=pieces[1].id,vector={0,0,-1000},strain=20,kind=.Impact})
+        breakable_pieces(&w,h,pieces[:])
+        if !testing.expectf(t,broke && pieces[1].body!=pieces[0].body,"%v: the hit cube did not come off",c.type) {continue}
+        v:=body_linear_velocity(&w,pieces[1].body)
+        testing.expectf(t,abs(v.z-c.thrown)<1e-3 && abs(v.x)<1e-3 && abs(v.y)<1e-3,"%v: the cube left at %v m/s, not %v along z",c.type,v,c.thrown)
+    }
+}
+
+// A cut along a bond, through both of its pieces, leaves a bond on each side with half its area and all of
+// the strain it had taken: strain is a speed, not a share of what the bond holds.
+@(test)
+a_bond_cut_along_its_length_keeps_its_strain_on_each_side :: proc(t:^testing.T) {
+    w:World;testing.expect(t,test_destruct_world(&w));defer world_destroy(&w)
+    settings:=BREAKABLE_DESC_DEFAULT;settings.gravity_scale=0
+    centers:=[2]Vec3{{-0.55,3,0},{0.55,3,0}}
+    connections:=[1]geom.Fracture_Connection{{0,1,1}}
+    h,error:=test_bonded_cubes(&w,settings,centers[:],connections[:])
+    if !testing.expect_value(t,error,Breakable_Error.None) {return}
+    _,strained:=breakable_weaken(&w,h,{0,3,0},2,5)
+    bonds:[8]Bond_Info
+    testing.expect_value(t,breakable_bonds(&w,h,bonds[:]),1)
+    before:=bonds[0].strain
+    if !testing.expectf(t,strained && before>0 && !bonds[0].broken,"the bond took %v m/s",before) {return}
+    _,cut:=breakable_slice(&w,h,{0,3,0},{0,1,0})
+    testing.expect(t,cut)
+    count:=min(breakable_bonds(&w,h,bonds[:]),len(bonds))
+    kept:=0
+    for bond in bonds[:count] {
+        if bond.broken {continue}
+        kept+=1
+        testing.expectf(t,abs(bond.area-0.5)<1e-4 && abs(bond.strain-before)<1e-4,"a bond of %v m2 has %v m/s, not 0.5 m2 with %v",bond.area,bond.strain,before)
+    }
+    testing.expect_value(t,kept,2)
+}

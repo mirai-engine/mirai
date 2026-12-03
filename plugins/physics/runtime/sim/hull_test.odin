@@ -85,3 +85,27 @@ a_hull_scaled_along_its_axes_is_the_box_it_scales_to :: proc(t:^testing.T) {
     scaled.scale={1,0,1}
     testing.expect(t,shape_create(&w,piece,scaled)=={})
 }
+
+// A hull whose vertices sit away from the origin of its shape, as the hull of a piece of a breakable sits in
+// the frame of the breakable, reaches from its center of mass only as far as its own corners: the reach that
+// sleep and continuous collision read is not twice the distance to that origin.
+@(test)
+a_hull_away_from_the_origin_of_its_shape_reaches_only_as_far_as_its_corners :: proc(t:^testing.T) {
+    w:World
+    if !testing.expect(t,test_world(&w)) {return}
+    defer world_destroy(&w)
+    counts,indices:=BOX_FACE_COUNTS,BOX_FACE_INDICES
+    for center in ([?]Vec3{{},{5,0,0},{0,-3,4}}) {
+        cube:[8]Vec3
+        for &v,i in cube {v=center+{i&1!=0?0.1:-0.1,i&2!=0?0.1:-0.1,i&4!=0?0.1:-0.1}}
+        hull,made:=hull_create(&w,{cube[:],counts[:],indices[:]})
+        if !testing.expect(t,made) {continue}
+        shape:=SHAPE_DESC_DEFAULT
+        shape.geometry=hull
+        h:=body_create(&w,BODY_DESC_DEFAULT)
+        shape_create(&w,h,shape)
+        body,_:=body_get(&w,h)
+        testing.expectf(t,abs(body.max_extent-0.17320508)<1e-3,"a hull centered at %v reaches %v m",center,body.max_extent)
+        body_destroy(&w,h)
+    }
+}

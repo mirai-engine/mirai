@@ -310,33 +310,37 @@ a_cup_and_a_block_of_as_many_pieces_break_alike_by_the_speed_they_land_at :: pro
     }
 }
 
-// Rubble comes to rest: thrown up off a block on the floor, its 40 pieces land and all sleep within 8 s
-// (without the damping and sleep threshold of a fragment, some still move after 15 s). Its debris lasts,
-// so that a piece that expires is not taken for one that sleeps.
+// Rubble comes to rest: thrown up off a block on the floor, or sideways along it, its 40 pieces land and
+// all sleep within 8 s, whether the block is at the origin of its breakable or 8 m from it, as the pieces of
+// a fractured asset may be (their hulls sit in the frame of the breakable, away from the center of the body
+// that holds them). Its debris lasts, so that a piece that expires is not taken for one that sleeps.
 @(test)
 the_fragments_thrown_off_a_block_on_the_floor_fall_asleep :: proc(t:^testing.T) {
     LIMIT :: 480
-    w:World
-    testing.expect(t,test_destruct_world(&w))
-    defer world_destroy(&w)
-    test_ground(&w)
-    desc:=BREAKABLE_DESC_DEFAULT
-    desc.debris_ticks=0
-    block,error:=test_destructible(&w,{1,0.5,1},{0,0.25,0},40,false,desc)
-    if !testing.expect_value(t,error,Breakable_Error.None) {return}
-    _,broke:=breakable_strain(&w,block,{0,0.25,0},3,100,{0,1500,0})
-    testing.expect(t,broke)
-    pieces:[64]Piece_Info
-    count:=min(breakable_pieces(&w,block,pieces[:]),len(pieces))
-    awake:=0
-    for _ in 0..<LIMIT {
-        world_step(&w,1.0/60)
-        awake=0
-        for piece in pieces[:count] {
-            testing.expect(t,body_valid(&w,piece.body))
-            awake+=int(body_is_awake(&w,piece.body))
+    Case :: struct {center,impulse:Vec3}
+    for c in ([?]Case{{{},{0,1500,0}},{{8,0,0},{0,1500,0}},{{},{6000,0,0}}}) {
+        w:World
+        testing.expect(t,test_destruct_world(&w))
+        defer world_destroy(&w)
+        test_ground(&w)
+        desc:=BREAKABLE_DESC_DEFAULT
+        desc.debris_ticks=0
+        block,error:=test_destructible(&w,{1,0.5,1},{0,0.25,0},40,false,desc,c.center)
+        if !testing.expect_value(t,error,Breakable_Error.None) {continue}
+        _,broke:=breakable_strain(&w,block,{0,0.25,0},3,100,c.impulse)
+        testing.expect(t,broke)
+        pieces:[64]Piece_Info
+        count:=min(breakable_pieces(&w,block,pieces[:]),len(pieces))
+        awake:=0
+        for _ in 0..<LIMIT {
+            world_step(&w,1.0/60)
+            awake=0
+            for piece in pieces[:count] {
+                testing.expect(t,body_valid(&w,piece.body))
+                awake+=int(body_is_awake(&w,piece.body))
+            }
+            if awake==0 {break}
         }
-        if awake==0 {return}
+        testing.expectf(t,awake==0,"a block at %v of its breakable thrown by %v N s: %v of %v fragments are still awake after %v steps",c.center,c.impulse,awake,count,LIMIT)
     }
-    testing.expectf(t,false,"%v of %v fragments are still awake after %v steps",awake,count,LIMIT)
 }

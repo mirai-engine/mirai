@@ -2,7 +2,9 @@ package destruct
 
 import "core:testing"
 import "mirai:core"
+import "mirai:host"
 import phys "plugins:physics/runtime"
+import "mirai:std/base"
 import "mirai:std/geom"
 
 // A piece cut in two is sliced once: both halves keep their geometry, so the second half, whichever comes
@@ -55,4 +57,59 @@ a_cut_slices_its_piece_once_and_keeps_both_halves :: proc(t:^testing.T) {
         testing.expect(t,wrong==nil,"a visual that holds another piece is not that of the piece")
         testing.expect_value(t,problems.count,0)
     }
+}
+
+// A slot another piece takes releases the mesh made for the piece it held: the assets no longer know it. The
+// piece it was made for keeps it.
+@(test)
+a_visual_another_piece_takes_releases_the_mesh_of_the_piece_before :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"destruct-visual-take")
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=folder,capacity=8})) {return}
+    defer host.assets_destroy(&assets)
+    cache:Destruct_Cache
+    if !testing.expect(t,cache_make(&cache,{pieces=8,bodies=4})) {return}
+    defer cache_free(&cache)
+    entry:Entry
+    entry.slots=1
+    defer entry_free(&entry)
+    at:=visual_add(&entry)
+    if !testing.expect(t,at>=0 && geom.cube_build(&entry.visuals[at].geometry)) {return}
+    first:=phys.Piece_Info{id=1,source=-1,parent=-1,volume=1}
+    visual_take(&cache,&assets,&entry,at,first)
+    made:=visual_mesh_of(&assets,&entry,&entry.visuals[at])
+    if !testing.expect(t,made!={} && host.assets_mesh_generated(&assets,made)) {return}
+    visual_take(&cache,&assets,&entry,at,first)
+    testing.expect(t,entry.visuals[at].mesh==made && host.assets_mesh_generated(&assets,made),"the piece it was made for keeps it")
+    visual_take(&cache,&assets,&entry,at,{id=2,source=-1,parent=-1,volume=0.5,center={0.25,0,0}})
+    testing.expect(t,entry.visuals[at].mesh=={} && !host.assets_mesh_generated(&assets,made),"the mesh of the piece before is released")
+    testing.expect_value(t,assets.stats.generated,0)
+}
+
+// A rollback that cuts a piece by another plane changes the geometry of its halves: a half cut before by
+// a plane is sliced again by that plane from its new geometry, not taken from the cut of the old one.
+@(test)
+a_half_of_a_piece_cut_again_otherwise_is_sliced_from_its_new_geometry :: proc(t:^testing.T) {
+    cache:Destruct_Cache
+    if !testing.expect(t,cache_make(&cache,{pieces=8,bodies=4})) {return}
+    defer cache_free(&cache)
+    entry:Entry
+    entry.slots=2
+    defer entry_free(&entry)
+    problems:core.Problems
+    visuals_source(&cache,nil,&problems,core.NONE,&entry,{{id=1,source=0,parent=-1,volume=1}})
+    whole,_:=visual_find(&cache,&entry,1)
+    if !testing.expect(t,whole!=nil && geom.cube_build(&whole.geometry)) {return}
+    // The cube cut at x=offset, then its front half cut at y=0: the front of both is what the second takes.
+    Cut :: struct {offset:f32,low:[3]f32}
+    for cut in ([2]Cut{{0,{0,0,-.5}},{.2,{.2,0,-.5}}}) {
+        half:=phys.Piece_Info{id=2,source=-1,parent=1,volume=0.5-cut.offset,center={0.25+cut.offset/2,0,0},cut_normal={1,0,0},cut_offset=cut.offset,front=true}
+        if !testing.expectf(t,visual_cut(&cache,nil,&entry,half),"cut at %v",cut.offset) {return}
+        quarter:=phys.Piece_Info{id=4,source=-1,parent=2,volume=half.volume/2,center={half.center.x,0.25,0},cut_normal={0,1,0},front=true}
+        if !testing.expectf(t,visual_cut(&cache,nil,&entry,quarter),"cut at %v",cut.offset) {return}
+        made,_:=visual_find(&cache,&entry,4)
+        lo,hi:=geom.mesh_bounds(made.geometry.positions[:])
+        testing.expectf(t,abs(lo.x-cut.low.x)<1e-5 && abs(lo.y-cut.low.y)<1e-5 && abs(hi.x-.5)<1e-5 && abs(hi.y-.5)<1e-5,"cut at %v: the quarter spans %v to %v",cut.offset,lo,hi)
+    }
+    testing.expect_value(t,problems.count,0)
 }
