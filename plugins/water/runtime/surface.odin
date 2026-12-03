@@ -261,7 +261,10 @@ sheet_record :: proc(pass:^render.Pass,user:rawptr) {
         none:[2]u32
         mapped:bool
         if sheet.body==ocean_body(state) {mapped,_=render.pass_buffer(pass,6,maps)} else {mapped=render.pass_upload(pass,6,&none,size_of(none))}
-        if mapped && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,n*size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
+        // The ripples of its plane; another reads none.
+        still:f32
+        rippled:=sheet.body==state.ripple_body?render.pass_upload(pass,7,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,7,&still,size_of(still))
+        if mapped && rippled && render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,n*size_of(Gpu_Body)) && render.pass_upload(pass,5,&loop,max(sheet.loop_count,1)*size_of([2]f32)) {
             render.pass_dispatch(pass,(count+63)/64)
         }
 

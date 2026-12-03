@@ -59,6 +59,7 @@ Water_Settings :: struct {
     // Quality: each spares GPU time for less of the light under the water; off, the physical side.
     shafts_unpatterned:bool `mirai:"section=Quality"`, // the shafts of the sun in the water are even, not gathered and spread as the caustics are ([T] 7.2.2): spares about 0.5 ms of the fog's light on an RX 580
     caustics_sharp:bool,     // the caustic planes are as sharp as a point sun makes them, not blurred by the disc of the sun: spares about 0.05 ms
+    light_unrippled:bool,    // the light under the water crosses the surface as if the ripples the bodies make were not on it: spares about 0.6 ms of the water's light
 }
 
 CAUSTIC_CASCADE :: 2 // the cascade of a spectral ocean whose maps make its caustic pattern, one repeat of its patch
@@ -75,12 +76,15 @@ Gpu_Body :: struct {
     absorption:[4]f32, // xyz 1/m it takes of red, green and blue light; w of the spectral ocean how far its waves reach, else 0
     waves:[phys.FLUID_WAVES][4]f32, // physics.Wave_Term: k along x and z, amplitude, across; of the ocean, of each cascade its side and the origin in repeats of it (ocean_relative)
     phases:[2][4]f32, // of each wave, at the origin of the pass and the time of the frame; of the ocean the textures of its maps A and B
+    ripples:[4]f32,   // of a plane with ripples (phys.fluid_ripples): x 1, y m of a cell, z and w x and z of the lowest corner of their grid; else 0
 }
-#assert(size_of(Gpu_Body)==256)
+#assert(size_of(Gpu_Body)==272)
+
+RIPPLE_GRID :: phys.RIPPLE_CELLS*phys.RIPPLE_CELLS
 
 // The height of the surface drawn over the eye: of its plane's Gerstner waves or of the spectral ocean at
-// the time of the frame; a plane drawn flat (a second spectral sea) at its still height; else, or out of
-// the reach of the waves, as physics.
+// the time of the frame, with the ripples the bodies make on it as the sheet draws them; a plane drawn flat
+// (a second spectral sea) at its still height; else, or out of the reach of the waves, as physics.
 @(private)
 eye_surface :: proc(state:^Water_Gpu,fluids:[]phys.Fluid_Info,entity:core.Entity,eye:[3]f32,physics:f32) -> f32 {
     for &info,i in fluids {
@@ -89,20 +93,37 @@ eye_surface :: proc(state:^Water_Gpu,fluids:[]phys.Fluid_Info,entity:core.Entity
         waves:=&info.desc.waves
         // Out of the reach of the waves the eye is over or under all of them at either time.
         if abs(eye.y-still)>phys.waves_reach(waves^) {return physics}
+        rippled:=i==state.ripple_body?eye_ripple(state,eye.x,eye.z):0
         if waves.model==.Fourier {
             o:=state.ocean
             if o==nil || o.slot!=i+1 {return still}
             if len(o.kept)==0 {return physics}
             h,_:=phys.spectrum_surface_at(o.kept[:],o.now[:],&o.spectrum,state.time,f64(eye.x),f64(eye.z))
-            return still+h
+            return still+h+rippled
         }
-        if waves.count==0 {return still}
+        if waves.count==0 {return still+rippled}
         origin:=phys.wave_origin(eye.x,eye.z)
         terms,count:=phys.wave_terms(waves,state.time,origin)
         h,_:=phys.wave_surface(terms[:count],eye.x-f32(origin.x),eye.z-f32(origin.y))
-        return still+h
+        return still+h+rippled
     }
     return physics
+}
+
+// The ripples of the frame over (x, z), between the middles of their cells as the sheet draws them
+// (water_sheet.comp.slang sheet_ripple) and the physics takes them; 0 off their grid or without them.
+@(private)
+eye_ripple :: proc "contextless" (state:^Water_Gpu,x,z:f32) -> f32 {
+    N::phys.RIPPLE_CELLS
+    if !state.rippled || !(state.ripple_cell>0) {return 0}
+    u,v:=f32(f64(x)-state.ripple_low.x)/state.ripple_cell-0.5,f32(f64(z)-state.ripple_low.y)/state.ripple_cell-0.5
+    i0,j0:=int(math.floor(u)),int(math.floor(v))
+    fu,fv:=u-f32(i0),v-f32(j0)
+    at :: proc "contextless" (state:^Water_Gpu,i,j:int) -> f32 {
+        if i<0 || j<0 || i>=N || j>=N {return 0}
+        return state.ripples[j*N+i]
+    }
+    return (at(state,i0,j0)*(1-fu)+at(state,i0+1,j0)*fu)*(1-fv)+(at(state,i0,j0+1)*(1-fu)+at(state,i0+1,j0+1)*fu)*fv
 }
 
 // water_light.comp.slang Water_Params.
@@ -115,14 +136,15 @@ Gpu_Params :: struct {
     caustic_body:i32,    // the spectral ocean the pattern is made of, among the bodies; -1: the detail waves
     caustic_cascade:u32, // its cascade
     caustic_side:f32,    // m: the repeat of the pattern
-    flags:u32,           // WATER_CAUSTICS_SHARP
+    flags:u32,           // WATER_CAUSTICS_SHARP, WATER_LIGHT_UNRIPPLED
     sun_radius:f32,      // radians: the angular radius of the sun over the water (render.sun_radius)
 }
 
 WATER_CAUSTICS_SHARP :: u32(1) // Gpu_Params.flags: the caustic planes of a point sun (Water_Settings.caustics_sharp)
+WATER_LIGHT_UNRIPPLED :: u32(2) // Gpu_Params.flags: the light under the water does not see the ripples (Water_Settings.light_unrippled)
 CAUSTIC_PLANES :: 5 // layers of the caustic pattern, one a depth (water.slang WATER_CAUSTIC_DEPTHS)
 CAUSTIC_DEPTHS :: [CAUSTIC_PLANES]f32{1.5,3,6,12,24} // water.slang WATER_CAUSTIC_DEPTHS
-CAUSTIC_PATCHES :: f32(280)                 // m: water_light.comp.slang WATER_CAUSTIC_PATCHES
+CAUSTIC_PATCHES :: f32(280)                 // m: water_ripple_light.slang WATER_CAUSTIC_PATCHES
 DETAIL_SIZE :: f32(8) // m: water.slang WATER_DETAIL_SIZE, the repeat of the detail waves
 
 // The caustic pattern of the frame (water_caustics.comp), as under_record makes it and the fog reads it.
@@ -130,7 +152,15 @@ caustic_pattern_desc :: proc "contextless" () -> render.Pass_Texture_Desc {
     return {name="water caustics",format=.R16_Float,width=CAUSTIC_TEXELS,height=CAUSTIC_TEXELS,layers=CAUSTIC_PLANES}
 }
 
-// The caustic pattern of a body, for the fog to light the shafts of the sun in it by (§7.2.2).
+RIPPLE_FOCUS_TEXELS :: 128 // across the focus of the ripples (water_ripple_caustics.comp WATER_RIPPLE_FOCUS_TEXELS)
+
+// The focus of the ripples of the frame at the depths of the caustic pattern (water_ripple_caustics.comp).
+ripple_focus_desc :: proc "contextless" () -> render.Pass_Texture_Desc {
+    return {name="water ripple focus",format=.R16_Float,width=RIPPLE_FOCUS_TEXELS,height=RIPPLE_FOCUS_TEXELS,layers=CAUSTIC_PLANES}
+}
+
+// The caustic pattern of a body, for the fog to light the shafts of the sun in it by (§7.2.2), with the focus
+// of its ripples over their grid.
 caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.Sun_Pattern) {
     #assert(CAUSTIC_PLANES==fog.SUN_PATTERN_LAYERS)
     sides:=phys.SPECTRUM_SIDES
@@ -142,6 +172,9 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
     p.strength=state.bodies[body].look.x
     // The detail waves read it twice, as the light under the water does; a cascade of the ocean once.
     if state.caustic_body<0 {p.patches=CAUSTIC_PATCHES}
+    if body==state.ripple_body && !state.unrippled {
+        p.local,p.local_low,p.local_side=ripple_focus_desc(),state.ripple_low,state.bodies[body].ripples.y*phys.RIPPLE_CELLS
+    }
     return
 }
 
@@ -149,7 +182,7 @@ caustic_sun_pattern :: proc "contextless" (state:^Water_Gpu,body:int) -> (p:fog.
 Water_Gpu :: struct {
     surface:base.Asset_Id, // the generated grid of the planes
     made:bool,             // surface was asked for
-    pipelines:[3]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens
+    pipelines:[4]render.Pipeline, // the caustic pattern, the light under the water, the line on the lens, the focus of the ripples
     bodies:[CAPACITY]Gpu_Body,
     waves:[CAPACITY]phys.Surface_Waves, // of each body, in the world
     count:int,
@@ -158,7 +191,15 @@ Water_Gpu :: struct {
     caustic:bool, // some fluid of the frame has caustics
     ior:f32,      // of the first fluid of the frame with caustics
     caustic_body:i32, // that fluid when it is the spectral ocean and its own maps make the pattern; else -1
+    ripples:[RIPPLE_GRID]f32, // the heights of the ripples of the plane ripple_body, row by row from their lowest cell
+    ripple_body:int,          // the body of the frame whose ripples those are; -1 none
+    ripple_low:[2]f64,        // m: x and z of the lowest corner of their grid in the world
+    ripple_cells:[2]i32,      // the world cell of that corner
+    ripple_cell:f32,          // m of a cell of their grid
+    rippled:bool,             // ripples holds those of a water this frame (of ripple_body, or of a river)
+    ripple_textures:bool,     // ocean_textures has the textures of the ripples (ripples_prepare)
     sharp:bool,       // Water_Settings.caustics_sharp
+    unrippled:bool,   // Water_Settings.light_unrippled
     sun_radius:f32,   // radians, of the renderer
     looks:[CAPACITY]Water_Look,
     look_count:int,
@@ -223,13 +264,13 @@ Water_Look :: struct {
 
 // The row of the material of a volume and the index of refraction of its surface.
 @(private)
-look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,program:string,ocean:^Water_Ocean=nil) -> Water_Look {
+look_of :: proc(state:^Water_Gpu,assets:^host.Assets,e:core.Entity,look:Water,program:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil) -> Water_Look {
     for known in state.looks[:state.look_count] {if known.entity==e {return known}}
     made:=Water_Look{entity=e,ior=WATER_IOR}
     if look.material!={} {
         made.row=host.assets_material_row(assets,look.material)
         made.ior=max(host.assets_material_values(assets,made.row).ior,1)
-    } else {made.row,_=default_material(assets,look,program,ocean)}
+    } else {made.row,_=default_material(assets,look,program,ocean,ripples)}
     made.opaque=made.row!=0 && surface_opaque(host.assets_material_values(assets,made.row))
     // A material not loaded yet is asked for again.
     if made.row!=0 && state.look_count<CAPACITY {
@@ -251,7 +292,7 @@ surface_opaque :: proc "contextless" (m:render.Material_Desc) -> bool {
 // named (Water_Settings); that of the spectral ocean, the program
 // OCEAN_PROGRAM over its maps.
 @(private)
-default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water_Ocean=nil) -> (row:u32,ok:bool) {
+default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water_Ocean=nil,ripples:^Ocean_Textures=nil) -> (row:u32,ok:bool) {
     desc:=host.assets_material_values(assets,0)
     desc.roughness,desc.transmission,desc.ior,desc.thickness=0.02,1,WATER_IOR,1
     desc.attenuation_color,desc.attenuation_distance,desc.scatter_color=look.attenuation_color,look.attenuation_distance,look.scatter_color
@@ -274,6 +315,8 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
             {"maps_a",maps[0]},{"maps_b",maps[1]},
             {"foam_map",{f64(render.texture_index(ocean.shared.foam)),0,0,0}},
             {"foam_corner",{f64(render.texture_index(ocean.shared.corner)),0,0,0}},
+            {"ripple_map",{f64(render.texture_index(ocean.shared.ripples)),0,0,0}},
+            {"ripple_corner",{f64(render.texture_index(ocean.shared.ripples_corner)),0,0,0}},
             {"foam_grid",{f64(OCEAN_FOAM_SIDE)*f64(OCEAN_FOAM_TEXEL),f64(look.foam_bias),f64(max(look.foam_rate,0)),f64(max(look.foam_decay,0))}},
             {"sides",{f64(sides[0]),f64(sides[1]),f64(sides[2]),f64(sides[3])}},
             {"slopes",{f64(ocean.slopes[0]*a),f64(ocean.slopes[1]*a),f64(ocean.slopes[2]*a),f64(ocean.slopes[3]*a)}},
@@ -286,8 +329,67 @@ default_material :: proc(assets:^host.Assets,look:Water,name:string,ocean:^Water
             parameter:=render.program_parameter(program,value.name)
             if parameter==nil || !render.program_parameter_set(&desc.custom_params,parameter,value.v) {return}
         }
+    } else if ripples!=nil && program!=nil {
+        // A river's: the ripples, where its program takes them (Water_Surface; another program does not).
+        for value in ([?]struct{name:string,v:[4]f64}{{"ripple_map",{f64(render.texture_index(ripples.ripples)),0,0,0}},{"ripple_corner",{f64(render.texture_index(ripples.ripples_corner)),0,0,0}}}) {
+            if parameter:=render.program_parameter(program,value.name);parameter!=nil {render.program_parameter_set(&desc.custom_params,parameter,value.v)}
+        }
     }
     return host.assets_material_derive(assets,desc)
+}
+
+// The ripples of a fluid (phys.fluid_ripples) into those of the frame, at the time of the frame: between the
+// last two steps, as the bodies are drawn. False without a grid.
+@(private)
+ripples_gather :: proc(state:^Water_Gpu,physics:core.Ref(phys.Physics_State),info:phys.Fluid_Info,time:core.Time,frame:core.Frame_Time) -> bool {
+    grid,cell:=phys.fluid_ripples(physics,info.fluid)
+    if grid==nil {return false}
+    N::phys.RIPPLE_CELLS
+    blend:=time.playing?clamp(frame.alpha,0,1):1
+    for j in 0..<i32(N) {
+        for i in 0..<i32(N) {
+            x,z:=grid.low.x+i,grid.low.y+j
+            slot:=int(((z%N)+N)%N)*N+int(((x%N)+N)%N)
+            state.ripples[int(j)*N+int(i)]=grid.before[slot]+blend*(grid.now[slot]-grid.before[slot])
+        }
+    }
+    state.ripple_low={f64(grid.low.x)*f64(cell),f64(grid.low.y)*f64(cell)}
+    state.ripple_cells,state.ripple_cell,state.rippled=grid.low,cell,true
+    return true
+}
+
+// The textures of the ripples the surface programs read (water_ripple_surface.slang), made the first time;
+// false without them.
+@(private)
+ripples_prepare :: proc(state:^Water_Gpu,renderer:^render.Renderer) -> bool {
+    t:=&state.ocean_textures
+    if t.renderer==nil {t.renderer=renderer}
+    if t.renderer!=renderer {return false}
+    if t.ripples==0 {t.ripples,_=render.texture_add_dynamic(renderer,phys.RIPPLE_CELLS,phys.RIPPLE_CELLS,.RGBA16F,false,"water ripples")}
+    if t.ripples_corner==0 {t.ripples_corner,_=render.texture_add_dynamic(renderer,3,1,.RGBA8,false,"water ripples corner")}
+    if t.ripples==0 || t.ripples_corner==0 {return false}
+    return render.frame_pass(renderer,.Geometry,ripples_record,state)
+}
+
+// The ripples of the frame into their textures, and where their grid is: no cell without them.
+@(private)
+ripples_record :: proc(pass:^render.Pass,user:rawptr) {
+    state:=cast(^Water_Gpu)user
+    t:=&state.ocean_textures
+    ripples:=render.Buffer_Desc{name=OCEAN_RIPPLES,size=u64(RIPPLE_GRID*size_of([4]f16)+size_of([3]i32))}
+    if ok,_:=render.pass_buffer(pass,5,ripples);!ok {return}
+    placed:=[3]i32{}
+    if state.rippled {
+        halves:[RIPPLE_GRID][4]f16
+        for h,i in state.ripples {halves[i].r=f16(clamp(h,-60000,60000))}
+        if render.pass_buffer_write(pass,ripples,0,&halves,size_of(halves)) {
+            render.pass_texture_copy(pass,ripples,0,t.ripples)
+            placed={state.ripple_cells.x,state.ripple_cells.y,transmute(i32)state.ripple_cell}
+        }
+    }
+    if render.pass_buffer_write(pass,ripples,RIPPLE_GRID*size_of([4]f16),&placed,size_of(placed)) {
+        render.pass_texture_copy(pass,ripples,RIPPLE_GRID*size_of([4]f16),t.ripples_corner)
+    }
 }
 
 // The bodies of the frame for its shaders, whose places are relative to an
@@ -300,6 +402,7 @@ bodies_relative :: proc "contextless" (state:^Water_Gpu,origin:[3]f32) -> (bodie
         bodies[i]=b
         bodies[i].to_box=render.origin_from_world(b.to_box,origin)
         bodies[i].surface.x=render.origin_point({0,b.surface.x,0},origin).y
+        if b.ripples.x>0 {bodies[i].ripples.zw={f32(state.ripple_low.x-f64(origin.x)),f32(state.ripple_low.y-f64(origin.z))}}
         if i==ocean_body(state) {
             ocean_relative(state.ocean,&bodies[i],origin)
             continue
@@ -381,11 +484,12 @@ water_render :: proc(
     state:^Water_Gpu,media:^fog.Fog_Media,waters:^core.Table(Water,.Read),physics:core.Ref(phys.Physics_State),
     settings:Water_Settings,view:core.View,app:^host.App,time:core.Time,frame:core.Frame_Time,id:core.World_Id,
 ) {
-    state.count,state.wet,state.caustic,state.ior,state.caustic_body=0,false,false,WATER_IOR,-1
+    state.count,state.wet,state.caustic,state.ior,state.caustic_body,state.ripple_body,state.rippled=0,false,false,WATER_IOR,-1,-1,false
     state.frame+=1
     defer sheets_release(state,app.renderer)
     defer ribbons_release(state,app.assets)
     if app.renderer==nil || app.assets==nil {return}
+    state.ripple_textures=false
     far:=f32(1e30)
     everywhere:=mm.Aabb{{-far,-far,-far},{far,far,far}}
     total:=phys.fluids_in(physics,everywhere,state.fluids[:])
@@ -398,6 +502,8 @@ water_render :: proc(
     count:=water_nearest(state.fluids[:total],view.position,CAPACITY)
     copy(found[:],state.fluids[:count])
     if count==0 {return}
+    // The textures of the ripples and the pass that writes them, only for a frame with water.
+    state.ripple_textures=ripples_prepare(state,app.renderer)
     if !state.made {
         state.made=true
         buffer:geom.Mesh_Buffer
@@ -439,11 +545,14 @@ water_render :: proc(
         look,custom:=core.get(waters,info.entity)
         if !custom {look=WATER_DEFAULT}
         dry:=desc.density<=0
+        // A river's ribbon is made once: its program tilts it by the ripples, of the first water that has them.
+        river_ripples:=desc.shape==.Path && desc.waves.ripple_cell>0 && state.ripple_textures
         // A dry box draws no surface of its own: its row is derived only where its floor is drawn, below. A row
         // derived and drawn by nothing would be freed by every round of derived rows and derived again, a new
         // round each frame that the renderer takes for materials changing (the probes trace again).
-        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil)
+        made:=dry?Water_Look{entity=info.entity,ior=WATER_IOR}:look_of(state,app.assets,info.entity,look,program,i==ocean_at?state.ocean:nil,river_ripples?&state.ocean_textures:nil)
         if desc.shape==.Path {
+            if river_ripples && !state.rippled {ripples_gather(state,physics,info,time,frame)}
             ribbon_place(state,app,physics,found[:count],i,made.row)
             continue
         }
@@ -491,6 +600,11 @@ water_render :: proc(
             state.ocean.slot=state.count+1
             state.ocean.foam={look.foam_bias,max(look.foam_decay,0),max(look.foam_rate,0)}
         }
+        // The ripples the bodies in it make, of the first water that has them.
+        if !dry && !state.rippled && ripples_gather(state,physics,info,time,frame) {
+            state.ripple_body=state.count
+            body.ripples={1,state.ripple_cell,0,0}
+        }
         pending[pending_count-1].body,pending[pending_count-1].opaque,pending[pending_count-1].caustics=state.count,made.opaque,!dry && look.caustics>0
         lens||=!dry && abs(view.position.y-top)<=LENS_WIDTH+reach+lens_reach(view)
         materials[state.count]=made.row
@@ -508,7 +622,7 @@ water_render :: proc(
             state.ocean.slot=0
         }
     }
-    state.sharp=settings.caustics_sharp
+    state.sharp,state.unrippled=settings.caustics_sharp,settings.light_unrippled
     water_media(state,media,pending[:pending_count],view,!settings.shafts_unpatterned)
     state.sun_radius=render.sun_radius(app.renderer)
     for info,i in kept[:state.count] {
@@ -554,6 +668,7 @@ water_render :: proc(
         render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_caustics",name="water caustics"}),
         render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_light",name="water light"}),
         render.stage_pipeline(app.renderer,{stage=.Blend,shader="water_over",name="water over",blend=.Alpha}),
+        render.stage_pipeline(app.renderer,{stage=.Lit,shader="water_ripple_caustics",name="water ripple focus"}),
     }
     if state.wet && state.pipelines[0]!=0 && state.pipelines[1]!=0 {render.frame_pass(app.renderer,.Lit,under_record,state)}
     // Over the glass: the line of a surface the near plane may cross.
@@ -646,6 +761,16 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
         if !bodies_bind(pass,state) {return}
         render.pass_dispatch(pass,(CAUSTIC_TEXELS+7)/8,(CAUSTIC_TEXELS+7)/8,CAUSTIC_PLANES)
     }
+    // The focus of the ripples at those depths, for the shafts of the fog.
+    still:f32
+    if state.ripple_body>=0 && !state.unrippled && state.pipelines[3]!=0 {
+        if ok,_:=render.pass_texture(pass,0,ripple_focus_desc());ok {
+            render.pass_timestamp(pass,"water ripple focus")
+            render.pass_pipeline(pass,state.pipelines[3])
+            if !bodies_bind(pass,state) || !render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)) {return}
+            render.pass_dispatch(pass,(RIPPLE_FOCUS_TEXELS+7)/8,(RIPPLE_FOCUS_TEXELS+7)/8,CAUSTIC_PLANES)
+        }
+    }
     render.pass_image_bind(pass,0)
     render.pass_texture_sample(pass,1,pattern)
     render.pass_surface_read(pass,2,.Linear_Depth)
@@ -654,6 +779,8 @@ under_record :: proc(pass:^render.Pass,user:rawptr) {
     render.pass_timestamp(pass,"water light")
     render.pass_pipeline(pass,state.pipelines[1])
     if !bodies_bind(pass,state) {return}
+    // The ripples of the body that has them (Gpu_Body.ripples), which the light crosses; one value for none.
+    if !(state.ripple_body>=0?render.pass_upload(pass,6,&state.ripples,RIPPLE_GRID*size_of(f32)):render.pass_upload(pass,6,&still,size_of(still))) {return}
     render.pass_dispatch(pass,(pass.width+7)/8,(pass.height+7)/8)
 }
 
@@ -675,7 +802,7 @@ bodies_bind :: proc(pass:^render.Pass,state:^Water_Gpu) -> bool {
     sides:=phys.SPECTRUM_SIDES
     params:=Gpu_Params{count=u32(state.count),texels=CAUSTIC_TEXELS,lens=LENS_WIDTH,ior=state.ior,caustic_body=state.caustic_body,
         caustic_cascade=CAUSTIC_CASCADE,caustic_side=state.caustic_body>=0?sides[CAUSTIC_CASCADE]:0,
-        flags=state.sharp?WATER_CAUSTICS_SHARP:0,sun_radius=state.sun_radius}
+        flags=(state.sharp?WATER_CAUSTICS_SHARP:0)|(state.unrippled?WATER_LIGHT_UNRIPPLED:0),sun_radius=state.sun_radius}
     bodies:=bodies_relative(state,pass.origin)
     return render.pass_params(pass,&params,size_of(params)) && render.pass_upload(pass,4,&bodies,state.count*size_of(Gpu_Body))
 }

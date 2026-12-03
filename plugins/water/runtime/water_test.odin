@@ -288,3 +288,22 @@ the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
     }
     testing.expect(t,slopes_key(1.5e-8)==slopes_key(1.5e-8*1.001),"a tenth of a percent keeps them")
 }
+
+// The surface over the eye takes the ripples the sheet draws: an eye 5 cm under the still surface but under
+// a crest of 20 cm is under the water, as the sheet it sees is over it.
+@(test)
+the_eye_sees_the_ripples_over_it :: proc(t:^testing.T) {
+    state:=new(Water_Gpu)
+    defer free(state)
+    entity:=core.Entity(7)
+    fluids:=[]phys.Fluid_Info{{entity=entity,desc={shape=.Plane,density=1000,waves={ripple_cell=0.5}}}}
+    N::phys.RIPPLE_CELLS
+    for &h in state.ripples {h=0.2}
+    state.ripple_body,state.rippled,state.ripple_cell=0,true,0.5
+    state.ripple_low={-f64(N)*0.25,-f64(N)*0.25}
+    eye:=[3]f32{0.3,-0.05,-0.7}
+    height:=eye_surface(state,fluids,entity,eye,0)
+    testing.expectf(t,abs(height-0.2)<1e-5 && height>eye.y,"the surface over the eye is the crest: %v",height)
+    state.rippled=false
+    testing.expect_value(t,eye_surface(state,fluids,entity,eye,0),f32(0))
+}

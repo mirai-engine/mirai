@@ -180,7 +180,7 @@ Sun_Pattern :: struct {
     side:f32,    // m of the world across one repeat of the texture, anchored at the origin of the world
     surface:f32, // y of the still surface in the world
     ior:f32,     // of the surface
-    local:render.Pass_Texture_Desc, // R16 floats, one layer a depth as texture: what scales it over a square of the world (a focus of its own there); no name: none
+    local:render.Pass_Texture_Desc, // R16 floats, one layer a depth as texture: what scales it over a square of the world, as ripples there focus it; no name: none
     local_low:[2]f64,               // m: x and z of the lowest corner of that square in the world
     local_side:f32,                 // m across it
     strength:f32, // how much it changes the light of the sun: by 1 + (pattern - 1) strength

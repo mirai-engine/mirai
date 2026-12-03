@@ -12,11 +12,14 @@
 //! parameter foam_map {"default":4294967295}
 //! parameter foam_corner {"default":4294967295}
 //! parameter foam_grid {"default":[256,0.4,20,2.5],"min":0}
+//! parameter ripple_map {"default":4294967295}
+//! parameter ripple_corner {"default":4294967295}
 //! parameter atlas {"default":[0,0,0,0],"min":0}
 //! parameter atlas_more {"default":[1,0.075,1.33,0],"min":0}
 //! parameter atlas_color {"default":[0.016,0.0736,0.16],"min":0,"max":1,"color":true}
 //! parameter atlas_bubble {"default":[0,0.02,0.016],"min":0,"max":1,"color":true}
 #include "fresnel.slang"
+#include "water_ripple_surface.slang"
 namespace Water_Ocean {
 // The maps of the cascades of the ocean (water_ocean_resolve.comp), as indices of the texture table: A and
 // B of each; sides, metres of the patch of each; slopes, the mean square slope each adds (sum of
@@ -27,7 +30,9 @@ namespace Water_Ocean {
 // wave peaks, k2 of the face toward the eye, k3 toward the sun and k4 of bubbles, all 0 none; atlas_more: x the
 // height modifier of k1, y the Beckmann roughness of its masking, z the index of the surface; atlas_color its
 // scatter color and atlas_bubble that of its bubbles.
-struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;float4 slopes;uint foam_map;uint foam_corner;float4 foam_grid;float4 atlas;float4 atlas_more;float3 atlas_color;float3 atlas_bubble;};
+// ripple_map: the heights of the ripples the bodies make on its plane (physics.fluid_ripples), ripple_corner
+// where their grid is and its cells.
+struct Parameters {float3 tint;float roughness;float foam;uint4 maps_a;uint4 maps_b;float4 sides;float4 slopes;uint foam_map;uint foam_corner;float4 foam_grid;uint ripple_map;uint ripple_corner;float4 atlas;float4 atlas_more;float3 atlas_color;float3 atlas_bubble;};
 static const uint NONE = 0xffffffffu;
 static const int FOAM_SIDE = 1024; // water.OCEAN_FOAM_SIDE: texels a side of the grid of foam
 // An i32 of four RGBA8 bytes (water.ocean_record writes the corner of the grid so).
@@ -93,6 +98,9 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     float3 n=cross(float3(a.w,b.y,1.0+b.w),float3(1.0+b.z,b.x,a.w));
     float nn=dot(n,n);
     n=nn>1e-20?n*rsqrt(nn):ctx.vertex_normal;
+    // The ripples the bodies make tilt it by their slope, of the place the water is (a.x, a.z: lambda D), as
+    // the physics feels them.
+    n=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,rest+float2(a.x,a.z),n);
     if (dot(n,ctx.vertex_normal)<0) n=-n;
     s.normal=n;
     s.base_color=p.tint;

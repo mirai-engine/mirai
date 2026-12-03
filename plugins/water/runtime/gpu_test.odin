@@ -167,6 +167,20 @@ a_dry_box_that_draws_nothing_derives_no_material :: proc(t: ^testing.T) {
 	testing.expectf(t, f.assets.stats.derived == before, "rows derived for a dry box that draws nothing: %v", f.assets.stats.derived - before)
 }
 
+// A frame without water makes no textures of the ripples and records no pass for them: the water costs
+// nothing where there is none.
+@(test)
+a_frame_without_water_makes_nothing_of_the_ripples :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f, indirect = false) {return}
+	defer gpu_fixture_destroy(f)
+	pixels, ok := water_frame(t, f)
+	if !ok {return}
+	delete(pixels)
+	testing.expectf(t, f.state.ocean_textures.ripples == 0 && f.state.ocean_textures.ripples_corner == 0 && !f.state.ripple_textures, "the ripples of a frame without water: textures %v and %v", f.state.ocean_textures.ripples, f.state.ocean_textures.ripples_corner)
+}
+
 // A lake is a box drawn within its walls, and water along a path a ribbon
 // along it: each changes the floor where its fluid is and leaves it as it was
 // away from it. Probe lighting is off because the added surfaces also change
@@ -793,8 +807,8 @@ the_surface_reflects_as_fresnel_says :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation reported %d errors; last: %s", rhi.device_validation_errors(f.device), rhi.device_validation_message(f.device))
 }
 
-// Each switch of Water_Settings that changes the light under the water changes what a floor under waves
-// shows, lit by a low sun: whole, the light lights it more; each of the others, which compare a rule
+// Each switch of Water_Settings that changes the light under the water changes what a floor under waves and
+// ripples shows, lit by a low sun: whole, the light lights it more; each of the others, which compare a rule
 // with what the light does, changes it. 12 m down, the disc of the sun blurs the caustics over more than a
 // texel, so that a point sun changes them.
 @(test)
@@ -806,12 +820,13 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	first, first_ok := water_frame(t, f)
 	if !first_ok {return}
 	delete(first)
-	// A sea 12 m deep over a pale floor.
+	// A sea 12 m deep over a pale floor, with ripples spreading from a drop at its middle.
 	desc := phys.Fluid_Desc{shape = .Plane, position = {0, 12, 0}, density = 1000}
 	desc.waves.count, desc.waves.steepness = 2, 0.6
 	desc.waves.waves[0] = {direction = {1, 0}, length = 9, amplitude = 0.15, speed = 3.7, phase = 0.3}
 	desc.waves.waves[1] = {direction = {0.6, 0.8}, length = 5, amplitude = 0.08, speed = 2.8, phase = 2}
-	if !testing.expect(t, phys.test_fluid_create(&f.world.physics, desc), "the sea is made") {return}
+	desc.waves.ripple_cell = 0.25
+	if !testing.expect(t, phys.test_fluid_ripples(&f.world.physics, &f.host, desc, 0, 0, 1.5, 1, 1.0 / 60), "the sea and its ripples are made") {return}
 	for _ in 0 ..< 20 {phys.test_step(&f.world.physics, &f.host, 1.0 / 60)}
 	shown := []gpu.Instance_Desc{{object_id = 10, mesh = f.cube, transform = mm.transform_matrix({{0, 0.05, 0}, mm.QUAT_IDENTITY, {80, 0.1, 80}}), tint = {0.8, 0.8, 0.8}}}
 	light := Frame_Light{sun = {1, 0.35, 0.2}, sky = {0.3, 0.4, 0.5}}
@@ -855,6 +870,7 @@ each_switch_of_the_light_under_the_water_changes_it :: proc(t: ^testing.T) {
 	Case :: struct {name: string, settings: Water_Settings, brighter: bool}
 	cases := []Case{
 		{"caustics_sharp", {caustics_sharp = true}, false},
+		{"light_unrippled", {light_unrippled = true}, false},
 	}
 	for c in cases {
 		pixels, ok := frame(t, f, light, shown, c.settings)

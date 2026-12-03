@@ -38,6 +38,7 @@ OCEAN_FOAM_TEXEL :: f32(0.25) // m
 @(private) OCEAN_MAPS_BUFFER :: "water ocean maps"
 @(private) OCEAN_FOAM :: "water ocean foam"
 @(private) OCEAN_FOAM_BYTES :: "water ocean foam bytes"
+@(private) OCEAN_RIPPLES :: "water ocean ripples" // the ripples of its plane, then where their grid is
 
 // water_ocean.slang Ocean_Mode.
 @(private)
@@ -78,6 +79,8 @@ Ocean_Textures :: struct {
     maps:[OCEAN_TEXTURES]render.Texture_Handle, // RGBA16F, map m of cascade c at c*OCEAN_MAPS+m
     foam:render.Texture_Handle,                 // R8: the grid of foam
     corner:render.Texture_Handle,               // RGBA8 2 x 1: the lowest texel of the world of the grid, x and z as i32
+    ripples:render.Texture_Handle,              // RGBA16F RIPPLE_CELLS^2: in r the heights of the ripples of the water of the frame that has them (ripples_record)
+    ripples_corner:render.Texture_Handle,       // RGBA8 3 x 1: the lowest world cell of their grid, x and z as i32, and the metres of a cell as f32; 0 none
     renderer:^render.Renderer,                  // the textures are of
     pipelines:[5]render.Pipeline,               // spectrum, transform, resolve, foam, levels
 }
@@ -114,7 +117,7 @@ Water_Ocean :: struct {
 @(step="release")
 water_ocean_release :: proc(state:^Water_Gpu,id:core.World_Id,renderer:^render.Renderer) {
     if renderer!=nil {
-        for name in ([]string{OCEAN_MODES,OCEAN_SPECTRA,OCEAN_MAPS_BUFFER,OCEAN_FOAM,OCEAN_FOAM_BYTES}) {
+        for name in ([]string{OCEAN_MODES,OCEAN_SPECTRA,OCEAN_MAPS_BUFFER,OCEAN_FOAM,OCEAN_FOAM_BYTES,OCEAN_RIPPLES}) {
             render.buffer_release(renderer,id,name)
         }
     }
@@ -152,6 +155,8 @@ ocean_textures_free :: proc(t:^Ocean_Textures) {
         for texture in t.maps {if texture!=0 {render.texture_remove(t.renderer,texture)}}
         if t.foam!=0 {render.texture_remove(t.renderer,t.foam)}
         if t.corner!=0 {render.texture_remove(t.renderer,t.corner)}
+        if t.ripples!=0 {render.texture_remove(t.renderer,t.ripples)}
+        if t.ripples_corner!=0 {render.texture_remove(t.renderer,t.ripples_corner)}
     }
     t^={}
 }
@@ -167,9 +172,11 @@ ocean_prepare :: proc(o:^Water_Ocean,renderer:^render.Renderer,s:phys.Fluid_Spec
     }
     if key:=phys.spectrum_key(s);key!=o.key {
         s:=s
-        o.slopes={}
-        sums:=phys.spectrum_sums_make(&s,context.allocator)
+        // Without memory for the sums of its rings the modes are not made (the physics' are of them): again next frame.
+        sums,made_sums:=phys.spectrum_sums_make(&s,context.allocator)
+        if !made_sums {return false}
         defer phys.spectrum_sums_free(&sums,context.allocator)
+        o.slopes={}
         for c in 0..<phys.SPECTRUM_CASCADES {
             for j in 0..<phys.SPECTRUM_SIZE {
                 for i in 0..<phys.SPECTRUM_SIZE {

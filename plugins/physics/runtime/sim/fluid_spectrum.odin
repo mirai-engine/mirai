@@ -471,7 +471,8 @@ spectrum_peak_number :: proc "contextless" (s:^Fluid_Spectrum,omega:f64) -> f64 
 
 // What the modes of one |k| (one n^2 + m^2 of a cascade) of a sea of the wind share: all of P but D(theta), and
 // the spreading at that frequency (its shapes and, with a swell, its integral; Horvath 2015 §6 suggests a
-// table). Each is made the first time a mode asks. Without them every mode makes its own: the same numbers.
+// table). Each is made the first time a mode asks, with the |k| of that mode: the modes of one n^2 + m^2 whose
+// |k| rounds otherwise ((5, 0) and (3, 4)) take its, so the sums are part of the numbers, never left out.
 Spectrum_Ring :: struct {
     made:bool,
     radial:f64, // E(w) (dw/dk) / k exp(-k^2 l^2) dk_c^2 / 2 (spectrum_wind_sea)
@@ -487,9 +488,10 @@ Spectrum_Sums :: struct {
 @(private) SPECTRUM_RINGS :: 2*(SPECTRUM_SIZE/2)*(SPECTRUM_SIZE/2)+1 // n^2 + m^2 of a mode of a grid
 @(private) SPECTRUM_SEAS :: 2 // the sea of the wind of the plane, and its distant sea
 
-// The rings of a spectrum of the wind; empty for Phillips, or without memory (each mode then makes its own).
-spectrum_sums_make :: proc(s:^Fluid_Spectrum,allocator:mem.Allocator) -> (sums:Spectrum_Sums) {
-    if s.kind==.Phillips {return}
+// The rings of a spectrum of the wind; empty for Phillips. ok false without memory for them: the caller fails,
+// as a machine without them would make other bits than its peers.
+spectrum_sums_make :: proc(s:^Fluid_Spectrum,allocator:mem.Allocator) -> (sums:Spectrum_Sums,ok:bool) {
+    if s.kind==.Phillips {return {},true}
     slot,failed:=make([]i32,SPECTRUM_RINGS,allocator)
     if failed!=nil {return}
     for &x in slot {x=-1}
@@ -504,10 +506,10 @@ spectrum_sums_make :: proc(s:^Fluid_Spectrum,allocator:mem.Allocator) -> (sums:S
     rings,lost:=make([]Spectrum_Ring,seas*SPECTRUM_CASCADES*sums.slots,allocator)
     if lost!=nil {
         delete(slot,allocator)
-        return {}
+        return {},false
     }
     sums.rings,sums.slot=rings,slot
-    return
+    return sums,true
 }
 
 spectrum_sums_free :: proc(sums:^Spectrum_Sums,allocator:mem.Allocator) {
@@ -582,9 +584,11 @@ spectrum_mode :: proc "contextless" (s:^Fluid_Spectrum,cascade,n,m:int,sums:^Spe
 }
 
 // The standard deviation of the height the modes of the GPU give: the sum of the mean of |h~(k,t)|^2, which is
-// P(k) + P(-k) by [T] 42-43. The horizontal displacement has the same ([T] 44 only turns each mode).
+// P(k) + P(-k) by [T] 42-43. The horizontal displacement has the same ([T] 44 only turns each mode). NaN
+// without memory for the sums of its rings.
 spectrum_measure :: proc(s:^Fluid_Spectrum,allocator:=context.allocator) -> f32 {
-    sums:=spectrum_sums_make(s,allocator)
+    sums,ok:=spectrum_sums_make(s,allocator)
+    if !ok {return cmath.nan_f32()}
     defer spectrum_sums_free(&sums,allocator)
     sum:f64
     for c in 0..<SPECTRUM_CASCADES {
@@ -648,17 +652,26 @@ spectrum_grid_make :: proc(g:^Spectrum_Grid,allocator:mem.Allocator) -> bool {
 // The signed index of grid row or column i: i, or i - size past the middle.
 spectrum_index :: #force_inline proc "contextless" (i,size:int) -> int {return i<size/2?i:i-size}
 
-// The modes of the grid of a spectrum: those |n|, |m| < SPECTRUM_CPU_MODES, the rest zero.
+// The modes of the grid of a spectrum: those |n|, |m| < SPECTRUM_CPU_MODES, the rest zero. False, the grid
+// untouched, without memory for the sums of its rings.
 @(private)
-spectrum_grid_modes :: proc(g:^Spectrum_Grid,s:^Fluid_Spectrum,allocator:=context.allocator) {
-    sums:=spectrum_sums_make(s,allocator)
+spectrum_grid_modes :: proc(g:^Spectrum_Grid,s:^Fluid_Spectrum,allocator:=context.allocator) -> bool {
+    sums,ok:=spectrum_sums_make(s,allocator)
+    if !ok {return false}
     defer spectrum_sums_free(&sums,allocator)
+    spectrum_grid_modes_of(g,s,&sums)
+    return true
+}
+
+// The modes of the grid of a spectrum from the sums of its rings (spectrum_sums_make).
+@(private)
+spectrum_grid_modes_of :: proc(g:^Spectrum_Grid,s:^Fluid_Spectrum,sums:^Spectrum_Sums) {
     for c in 0..<SPECTRUM_CASCADES {
         for j in 0..<SPECTRUM_CPU {
             for i in 0..<SPECTRUM_CPU {
                 n,m:=spectrum_index(i,SPECTRUM_CPU),spectrum_index(j,SPECTRUM_CPU)
                 kept:=abs(n)<SPECTRUM_CPU_MODES && abs(m)<SPECTRUM_CPU_MODES
-                g.modes[(c*SPECTRUM_CPU+j)*SPECTRUM_CPU+i]=kept?spectrum_mode(s,c,n,m,&sums):Spectrum_Mode{k=spectrum_k(c,n,m)}
+                g.modes[(c*SPECTRUM_CPU+j)*SPECTRUM_CPU+i]=kept?spectrum_mode(s,c,n,m,sums):Spectrum_Mode{k=spectrum_k(c,n,m)}
             }
         }
     }
@@ -803,7 +816,10 @@ fluid_spectra_refresh :: proc(w:^World,allocate:=true) -> bool {
                 made=false
                 continue
             }
-            spectrum_grid_modes(g,&f.waves.spectrum,w.allocator)
+            if !spectrum_grid_modes(g,&f.waves.spectrum,w.allocator) {
+                made=false
+                continue
+            }
             g.key=key
             g.time=cmath.nan_f64()
         }
@@ -827,13 +843,58 @@ fluid_spectrum_room :: proc(w:^World,index:i32) -> bool {
     return fluid_spectra_room(w) && spectrum_grid_make(&w.spectra[index],w.allocator)
 }
 
-// The memory of the grids of the spectral seas of src in the slots of dst, made before a copy of src changes
-// dst: refreshed after it, dst then allocates and fails at nothing. False without memory; dst.fluids holds
-// the slots of src (world_state_fits).
+// The grid of slot index made, with the modes of the spectral sea of d, before the fluid takes the slot or
+// changes (fluid_create, fluid_set): fluid_spectra_refresh then allocates and fails at nothing. False without
+// memory, the modes of the grid as they were. prior: the waves of the fluid d changes.
+@(private)
+fluid_spectrum_ready :: proc(w:^World,index:i32,d:Fluid_Desc,prior:^Fluid_Waves=nil) -> bool {
+    waves:=waves_of(d.waves)
+    if waves.model!=.Fourier {return true}
+    if !fluid_spectrum_room(w,index) || !fluid_spread_ready(w,d,prior) {return false}
+    g:=&w.spectra[index]
+    key:=spectrum_key(waves.spectrum)
+    if g.key==key {return true}
+    if !spectrum_grid_modes(g,&waves.spectrum,w.allocator) {return false}
+    g.key,g.time=key,cmath.nan_f64()
+    return true
+}
+
+// The grids of the spectral seas of src made in the slots of dst, with their modes, before a copy of src changes
+// dst: refreshed after it, dst then allocates and fails at nothing. All or none: false without memory, the
+// modes of every grid of dst as they were. dst.fluids holds the slots of src (world_state_fits).
 @(private)
 fluid_spectra_reserve :: proc(dst,src:^World) -> bool {
-    for f,i in src.fluids[:src.fluid_high] {
-        if f.generation&1==1 && f.waves.model==.Fourier && !fluid_spectrum_room(dst,i32(i)) {return false}
+    other :: proc(dst:^World,f:^Fluid,i:int) -> bool {
+        return f.generation&1==1 && f.waves.model==.Fourier && dst.spectra[i].key!=spectrum_key(f.waves.spectrum)
+    }
+    others:=0
+    for &f,i in src.fluids[:src.fluid_high] {
+        if f.generation&1==0 || f.waves.model!=.Fourier {continue}
+        if !fluid_spectrum_room(dst,i32(i)) {return false}
+        if other(dst,&f,i) {others+=1}
+    }
+    if others==0 {return true}
+    // The sums of the rings of every sea first: only they ask for memory.
+    sums,failed:=make([]Spectrum_Sums,others,dst.allocator)
+    if failed!=nil {return false}
+    defer {
+        for &s in sums {spectrum_sums_free(&s,dst.allocator)}
+        delete(sums,dst.allocator)
+    }
+    k:=0
+    for &f,i in src.fluids[:src.fluid_high] {
+        if !other(dst,&f,i) {continue}
+        ok:bool
+        if sums[k],ok=spectrum_sums_make(&f.waves.spectrum,dst.allocator);!ok {return false}
+        k+=1
+    }
+    k=0
+    for &f,i in src.fluids[:src.fluid_high] {
+        if !other(dst,&f,i) {continue}
+        g:=&dst.spectra[i]
+        spectrum_grid_modes_of(g,&f.waves.spectrum,&sums[k])
+        g.key,g.time=spectrum_key(f.waves.spectrum),cmath.nan_f64()
+        k+=1
     }
     return true
 }
@@ -844,17 +905,30 @@ fluid_spectra_reserve :: proc(dst,src:^World) -> bool {
 SPECTRUM_SPREADS :: 4
 Spectrum_Spread :: struct {key:u64,spread:f32}
 
+// False, keeping nothing, without memory to measure it.
 @(private)
-spectrum_spread_of :: proc(w:^World,s:Fluid_Spectrum) -> f32 {
+spectrum_spread_of :: proc(w:^World,s:Fluid_Spectrum) -> (f32,bool) {
     key:=spectrum_key(s)
-    for kept in w.spreads {if kept.key==key {return kept.spread}}
+    for kept in w.spreads {if kept.key==key {return kept.spread,true}}
     unit:=s
     unit.amplitude=1
     spread:=spectrum_measure(&unit,w.allocator)
+    if spread!=spread {return 0,false}
     w.spreads[w.spread_next%SPECTRUM_SPREADS]={key,spread}
     w.spread_next+=1
     w.stats.spectrum_measures+=1
-    return spread
+    return spread,true
+}
+
+// The spread a fluid put with d takes, measured before it takes its slot or changes (fluid_put then finds it
+// kept): false without memory for it, and the fluid is not made or changed.
+@(private)
+fluid_spread_ready :: proc(w:^World,d:Fluid_Desc,prior:^Fluid_Waves=nil) -> bool {
+    waves:=waves_of(d.waves)
+    if waves.model!=.Fourier {return true}
+    if prior!=nil && prior.model==.Fourier && spectrum_modes_of(prior.spectrum)==spectrum_modes_of(waves.spectrum) {return true}
+    _,ok:=spectrum_spread_of(w,waves.spectrum)
+    return ok
 }
 
 // Whether a body of the world may reach the waves of a fluid by the next step: some body that is not static
@@ -1005,7 +1079,8 @@ fluid_fold :: proc(w:^World,x,z:f32) -> (fold:Fluid_Fold,ok:bool) {
 // spectrum_surface_at. False when there is no memory for them.
 spectrum_modes_kept :: proc(s:^Fluid_Spectrum,modes:^[dynamic]Spectrum_Mode) -> bool {
     clear(modes)
-    sums:=spectrum_sums_make(s,context.allocator)
+    sums,ok:=spectrum_sums_make(s,context.allocator)
+    if !ok {return false}
     defer spectrum_sums_free(&sums,context.allocator)
     for c in 0..<SPECTRUM_CASCADES {
         for m in -SPECTRUM_CPU_MODES+1..<SPECTRUM_CPU_MODES {

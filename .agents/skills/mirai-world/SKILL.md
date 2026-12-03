@@ -79,8 +79,9 @@ rules of [the plugin system](../mirai-plugins/SKILL.md). Layout, manifests and b
   [spectra](references/ocean-spectra.md#from-a-frequency-spectrum-to-the-modes-of-a-grid),
   [spreading](references/ocean-spectra.md#directional-spreading),
   [Fresnel](references/ocean-optics.md#exact-fresnel-t-6162),
-  [caustics](references/ocean-optics.md#caustics-t-721) and
-  [shafts](references/ocean-optics.md#sun-shafts-t-722)
+  [caustics](references/ocean-optics.md#caustics-t-721),
+  [shafts](references/ocean-optics.md#sun-shafts-t-722) and
+  [ripples of bodies](references/ocean-ripples.md#the-grid-and-its-step)
 - `terrain` (format, chunks, material layers, levels of detail, holes, tool, in-game editing,
   residency): [source and chunks](references/terrain.md#entity-source-and-chunks),
   [volume with heightfield](references/terrain.md#joining-a-volume-with-a-heightfield),

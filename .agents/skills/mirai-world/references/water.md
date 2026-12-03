@@ -105,6 +105,10 @@ names the Surface program of a water without its own material (empty or unknown:
     their mean square slope. 13 taps once the disc passes a texel, under which the reading between
     texels already blurs as much (quality setting `caustics_sharp`: a point sun, about 0.05 ms
     spared).
+  - **Ripples.** Where the sun crosses the ripples the bodies make, they tilt the normal of its
+    Fresnel and focus its light ([waves](waves.md#ripples-of-bodies-iwave); quality setting
+    `light_unrippled`: the light crosses an unrippled surface, about 0.6 ms of the water's light
+    spared).
   - **Shafts.** The fog lights the shafts of the water by the same pattern where the sun crossed,
     at their depth (`fog.Sun_Pattern`, [T] §7.2.2; quality setting `shafts_unpatterned`: even
     shafts, about 0.5 ms of the fog's light spared), read as the floor reads it: at the strength

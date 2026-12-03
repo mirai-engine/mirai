@@ -50,10 +50,11 @@ struct Water_Params {
     int caustic_body;     // the spectral ocean the pattern is made of, one repeat of a cascade; -1: the detail waves
     uint caustic_cascade; // its cascade
     float caustic_side;   // m: the repeat of the pattern
-    uint flags;           // WATER_CAUSTICS_SHARP
+    uint flags;           // WATER_CAUSTICS_SHARP, WATER_LIGHT_UNRIPPLED
     float sun_radius;     // radians: the angular radius of the sun over the water
 };
 static const uint WATER_CAUSTICS_SHARP = 1u; // water.WATER_CAUSTICS_SHARP
+static const uint WATER_LIGHT_UNRIPPLED = 2u; // water.WATER_LIGHT_UNRIPPLED
 // m under the surface of the planes of the caustic pattern, a layer each (water.CAUSTIC_PLANES): twice as deep
 // each, as the light focuses and spreads again on a scale of the depth.
 static const uint WATER_CAUSTIC_PLANES = 5u;

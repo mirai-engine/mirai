@@ -3,6 +3,7 @@ package mirai_physics
 import "core:mem"
 import "core:time"
 import "mirai:std/base"
+import math "mirai:std/math"
 import "mirai:std/spatial"
 
 // Counters and list heads of the pools. Copied by snapshots with the arrays they describe.
@@ -33,7 +34,8 @@ World_State :: struct {
     twins:[TWIN_CAPACITY]Twin,
     cuts:[CUT_CAPACITY]Cut,
     awake_head,moved_head:i32, // the lists of the awake bodies and of the moved shapes
-    tire_joint_high,tire_joint_free,tire_joint_count,_tire_pad:i32,
+    tire_joint_high,tire_joint_free,tire_joint_count:i32,
+    rippled:b32, // the ripple grids are state (ripples_start): made with the first fluid with ripples
 }
 #assert(size_of(World_State)==4240)
 
@@ -67,6 +69,12 @@ World :: struct {
     spectra:[]Spectrum_Grid, // derived from the fluids of the model Fourier and the time, outside snapshots; nil until one is made
     spreads:[SPECTRUM_SPREADS]Spectrum_Spread, // the spreads measured last (fluid_put), by the key of their modes: derived
     spread_next:u32,
+    fluid_ripples:[]Ripple_Grid, // of each fluid slot, the grid of the waves its bodies make (fluid_ripples.odin); nil until ripples_room
+    ripple_kernels:[]Ripple_Kernel, // of each fluid slot, derived from the depth of its grid, outside snapshots
+    ripple_fft:math.Fft_Complex,    // of RIPPLE_WIDE, made with the grids in a world that steps
+    ripple_work:[]f32,              // RIPPLE_WIDE^2 + RIPPLE_WIDE complex (ripple_exact), made with them
+    ripple_scratch:^Ripple_Scratch, // what a step of a grid works in, made with them
+    ripple_factors:^Ripple_Factors, // the factors of ripple_exact of the last depth and cell, made with them
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,
@@ -218,7 +226,7 @@ world_destroy :: proc(w:^World) {
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);fluid_spectra_free(w)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);ripples_free(w);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)

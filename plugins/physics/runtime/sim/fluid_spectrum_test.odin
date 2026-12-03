@@ -696,7 +696,7 @@ the_shared_sums_of_a_swell_give_the_same_modes :: proc(t:^testing.T) {
     s.swell,s.spread_blend=0.6,0.3
     s.distant={wind={0,10},fetch=2e5,share=0.5,swell=1}
     testing.expect(t,spectrum_swell_integrated(&s))
-    sums:=spectrum_sums_make(&s,context.allocator)
+    sums,_:=spectrum_sums_make(&s,context.allocator)
     defer spectrum_sums_free(&sums,context.allocator)
     testing.expect(t,len(sums.rings)>0)
     worst:f64
@@ -759,7 +759,7 @@ the_rings_of_a_spectrum_give_the_modes_of_each_mode :: proc(t:^testing.T) {
         s:=wind_sea(kind,spreading,kind==.TMA || kind==.TMA_1987?12:0)
         s.swell,s.spread_blend=swell,0.25
         if distant>0 {s.distant={wind={0,9},fetch=3e5,share=distant,swell=swell}}
-        sums:=spectrum_sums_make(&s,context.allocator)
+        sums,_:=spectrum_sums_make(&s,context.allocator)
         defer spectrum_sums_free(&sums,context.allocator)
         if !testing.expect(t,len(sums.rings)>0) {return}
         worst:f64
@@ -909,6 +909,59 @@ a_sea_without_memory_for_its_grid_is_not_made_and_its_steps_allocate_nothing :: 
     testing.expect(t,w.spectra[0].time==w.time,"the steps took the grid to their time")
 }
 
+// The rings shared by the modes of one n^2 + m^2 take the |k| of the first mode that asks, and two modes of it
+// can round |k| otherwise ((5, 0) and (3, 4)): a mode that makes its own ring makes other bits. So a sea of
+// the wind without memory for its rings is not made, rather than made of other bits than a machine with it:
+// whatever is served, the sea made has the modes of the sea made with all the memory it wants.
+@(test)
+a_sea_of_the_wind_without_memory_for_its_rings_is_not_made_of_other_bits :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    world :: proc(w:^World,allocator:runtime.Allocator) -> bool {
+        desc:=world_desc_default()
+        desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+        desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+        desc.allocator=allocator
+        return world_init(w,desc)
+    }
+    s:=wind_sea(.JONSWAP,.Mitsuyasu)
+    reference:World
+    if !testing.expect(t,world(&reference,context.allocator)) {return}
+    defer world_destroy(&reference)
+    sea:=fluid_create(&reference,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=s}})
+    _,index:=fluid_read(&reference,sea)
+    if !testing.expect(t,sea!={} && reference.spectra!=nil) {return}
+    want:=reference.spectra[index].modes
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    w:World
+    if !testing.expect(t,world(&w,{limited,&limit})) {return}
+    defer world_destroy(&w)
+    made,refused:=false,false
+    for served in 0..<64 {
+        limit.remaining=served
+        h:=fluid_create(&w,{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=s}})
+        limit.remaining=max(int)
+        if h=={} {
+            refused=true
+            continue
+        }
+        made=true
+        _,at:=fluid_read(&w,h)
+        same:=len(w.spectra[at].modes)==len(want)
+        for mode,i in w.spectra[at].modes {same&=mode==want[i]}
+        testing.expectf(t,same,"with %d requests served the sea is made of the bits of the one with all its memory",served)
+        break
+    }
+    testing.expect(t,made && refused,"refused without memory, and made with it")
+}
+
 // A world that takes the state of one with a spectral sea makes the grid of that sea before it changes: without
 // memory for it the copy fails and the world is as it was; with it, the sea of the copy has its waves.
 @(test)
@@ -950,4 +1003,59 @@ a_copy_without_memory_for_the_grid_of_a_sea_fails_and_changes_nothing :: proc(t:
     testing.expect(t,copied && refused,"refused without memory, and copied with it")
     testing.expect(t,dst.fluid_count==1 && world_hash(&dst)==world_hash(&src),"the copy is the world it took")
     testing.expect(t,dst.spectra!=nil && dst.spectra[0].key==spectrum_key(s),"the sea of the copy has its grid")
+}
+
+// Making a sea of the wind with ripples, changing a fluid to one or copying a world with one asks for all the
+// memory it needs before it changes anything: refused without it, the world is as it was, hash and all.
+@(test)
+a_sea_with_ripples_refused_for_memory_leaves_the_world_as_it_was :: proc(t:^testing.T) {
+    Limit :: struct {owner:runtime.Allocator,remaining:int}
+    limited :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
+        limit:=(^Limit)(data)
+        if mode==.Alloc || mode==.Alloc_Non_Zeroed || mode==.Resize || mode==.Resize_Non_Zeroed {
+            if limit.remaining<=0 {return nil,.Out_Of_Memory}
+            limit.remaining-=1
+        }
+        return limit.owner.procedure(limit.owner.data,mode,size,alignment,old_memory,old_size,loc)
+    }
+    desc:=world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=8,8,64,4
+    desc.hull_capacity,desc.mesh_capacity,desc.heightfield_capacity,desc.event_capacity=2,2,2,16
+    sea:=Fluid_Desc{shape=.Plane,density=1025,waves={model=.Fourier,spectrum=wind_sea(.JONSWAP,.Mitsuyasu),ripple_cell=0.5,ripple_damping=0.3}}
+    src:World
+    if !testing.expect(t,world_init(&src,desc)) {return}
+    defer world_destroy(&src)
+    if !testing.expect(t,fluid_create(&src,sea)!={} && bool(src.rippled)) {return}
+    key:=spectrum_key(src.fluids[0].waves.spectrum)
+    limit:=Limit{owner=context.allocator,remaining=max(int)}
+    desc.allocator={limited,&limit}
+    Way :: enum {Create,Set,Copy}
+    for way in Way {
+        w:World
+        if !testing.expect(t,world_init(&w,desc)) {return}
+        defer world_destroy(&w)
+        still:Fluid_Handle
+        if way==.Set {still=fluid_create(&w,{shape=.Plane,density=1025})}
+        before:=world_hash(&w)
+        done,refused:=false,false
+        for served in 0..<4096 {
+            limit.remaining=served
+            ok:bool
+            switch way {
+            case .Create: ok=fluid_create(&w,sea)!={}
+            case .Set:    ok=fluid_set(&w,still,sea)
+            case .Copy:   _,ok=world_state_copy(&w,&src)
+            }
+            limit.remaining=max(int)
+            if ok {
+                done=true
+                break
+            }
+            refused=true
+            if !testing.expectf(t,!w.rippled && world_hash(&w)==before,"%v with %d requests served: the refusal changed the world",way,served) {return}
+        }
+        testing.expectf(t,done && refused,"%v: refused without memory, and done with it",way)
+        testing.expectf(t,bool(w.rippled) && w.spectra!=nil && w.spectra[0].key==key,"%v: the sea has its ripples and its grid",way)
+        if way==.Copy {testing.expect(t,world_hash(&w)==world_hash(&src),"the copy is the world it took")}
+    }
 }

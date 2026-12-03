@@ -53,8 +53,8 @@ $$
 T_\odot = 1 - R(\mathbf s\cdot\mathbf n', n) ,
 $$
 
-where $\mathbf n'$ is the normal of the surface at the crossing; a sun at or under the horizon
-lets nothing in.
+where $\mathbf n'$ is the normal of the surface at the crossing, tilted by the ripples; a sun at or
+under the horizon lets nothing in.
 
 **Sky.** Diffuse sky light enters through the hemispherical transmittance:
 
@@ -142,6 +142,14 @@ $$
 
 - **Shared code.** The floor and the sun shafts take it from the same functions
   (`fog_pattern.slang`).
+
+**Focus of the ripples [E].** $F_{rip} = A_{waves}/A_{both}$ is the ratio of the landing areas of
+a half-cell patch: with the slopes of the waves alone, and with the waves plus the ripples.
+
+- **Computed** by finite differences, and capped at 6.
+- **To first order** it is $1/\det(I - (1 - 1/n)\,w\,\mathbf H)$, with $\mathbf H$ the Hessian of
+  the ripples.
+- **Switch.** `light_unrippled`.
 
 ## Sun shafts ([T] §7.2.2)
 

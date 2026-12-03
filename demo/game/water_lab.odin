@@ -9,10 +9,10 @@ import water "plugins:water/runtime"
 
 // The oceanography lab of the demo: L (Action.Water_Lab) shows assets/raft_oceanography/water_lab.ui over the
 // game, a screen on an entity named WATER_LAB whose UI_Screen.entity is the sea it shows (each raft_oceanography
-// scene has one). Its controls show the
-// Fluid_Waves and Water of the sea and the Water_Settings of the world, and change every method of the water to
-// set them while playing: the surface (Gerstner, Fourier), the spectrum, the spreading, the swell, the storm
-// (the share of the wind's sea, choppiness), the light (each quality setting of Water_Settings, the Atlas term).
+// scene has one). Its controls show the Fluid_Waves and Water of the sea and the Water_Settings of the world,
+// and change every method of the water to set them while playing: the surface (Gerstner, Fourier), the
+// spectrum, the spreading, the swell, the ripples and their operator, the storm (the share of the wind's sea,
+// choppiness), the light (each quality setting of Water_Settings, the Atlas term).
 // A control is named as the field it writes. A scene without the entity has no lab and pays nothing for it. The
 // game writes the screen and its Hidden here, as it writes those of its other screens.
 
@@ -56,6 +56,9 @@ water_lab :: proc(
         if v,ok:=gui.changed_value(events,lab,"wind");ok {sea.wind=f32(clamp(v,0,2))}
         if v,ok:=gui.changed_value(events,lab,"depth");ok {sea.depth=f32(max(v,0))}
         if v,ok:=gui.changed_value(events,lab,"fetch");ok {sea.fetch=f32(max(v,1))}
+        // Ripples: cells of 0 none, from sim.RIPPLE_FINEST on a grid; by the exact operator or the appendix's kernel.
+        if v,ok:=gui.changed_value(events,lab,"ripple_cell");ok {sea.ripple_cell=v<f64(phys.RIPPLE_FINEST)?0:min(f32(v),phys.RIPPLE_COARSEST)}
+        if v,ok:=gui.changed_value(events,lab,"ripple_operator");ok {sea.ripple_operator=phys.Ripple_Operator(clamp(int(v),0,len(phys.Ripple_Operator)-1))}
     }
     if sea:=core.edit(seas,screen.entity);sea!=nil {
         if state.sea!=screen.entity {
@@ -68,6 +71,7 @@ water_lab :: proc(
     }
     switches:=[?]struct{name:string,field:^bool}{
         {"caustics_sharp",&settings.caustics_sharp},{"shafts_unpatterned",&settings.shafts_unpatterned},
+        {"light_unrippled",&settings.light_unrippled},
     }
     for s in switches {
         if on,ok:=gui.changed(events,lab,s.name,interface);ok {s.field^=on}

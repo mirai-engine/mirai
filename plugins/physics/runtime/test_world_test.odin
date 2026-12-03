@@ -121,3 +121,13 @@ test_fluid_create :: proc(p:^Test_Physics,desc:Fluid_Desc) -> bool {
     return p.state.ready && sim.fluid_create(&p.state.world,desc)!={}
 }
 
+// A fluid made from its description, as test_fluid_create, whose ripples (desc.waves.ripple_cell) are raised by
+// a volume over a disc around x, z after the step of dt that places their grid. False when the simulation
+// refuses either.
+test_fluid_ripples :: proc(p:^Test_Physics,h:^Test_Physics_Host,desc:Fluid_Desc,x,z,radius,volume,dt:f32) -> bool {
+    if !p.state.ready {return false}
+    fluid:=sim.fluid_create(&p.state.world,desc)
+    if fluid=={} {return false}
+    test_step(p,h,dt)
+    return sim.fluid_ripple_push(&p.state.world,fluid,x,z,radius,volume)
+}

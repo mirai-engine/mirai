@@ -22,4 +22,5 @@ the_state_of_a_fluid_has_no_padding :: proc(t:^testing.T) {
         testing.expectf(t,sum==info.size,"%s (%v): %d bytes of fields in %d",name,info.id,sum,info.size)
     }
     unpadded(t,type_info_of(Fluid),"Fluid")
+    unpadded(t,type_info_of(Ripple_Grid),"Ripple_Grid")
 }

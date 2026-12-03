@@ -16,7 +16,9 @@ struct Water_Body {
     float4 absorption; // xyz 1/m it takes of red, green and blue light; w of a spectral ocean, how far its waves reach (0 for others)
     float4 waves[WATER_WAVES]; // of a plane: physics.Wave_Term k along x and z, amplitude, across; of an ocean, of each cascade: its side, x and z of the origin in repeats of it (0 to 1) and its mean square slope
     float4 phases[2];          // of each wave, at the origin and the time of the frame; of an ocean, the indices of the textures of its maps A and B
+    float4 ripples;            // of a plane with ripples (physics.fluid_ripples): x 1, y m of a cell, z and w the lowest corner of their grid; else 0
 };
+static const int WATER_RIPPLE_CELLS = 64; // physics.RIPPLE_CELLS
 
 // Whether a body is a spectral ocean (.agents/skills/mirai-world/references/oceanography.md), whose surface its maps hold.
 bool water_is_ocean(Water_Body b) { return b.absorption.w > 0.0; }

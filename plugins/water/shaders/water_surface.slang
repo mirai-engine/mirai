@@ -7,10 +7,15 @@
 //! parameter wakes {"default":1,"min":0,"max":4}
 //! parameter wake_step {"default":0.15,"min":0.02,"max":2}
 //! parameter foam_roughness {"default":0.6,"min":0,"max":1}
+//! parameter ripple_map {"default":4294967295}
+//! parameter ripple_corner {"default":4294967295}
 #include "water.slang"
 #include "vfx_world_texture.slang"
+#include "water_ripple_surface.slang"
 namespace Water_Surface {
-struct Parameters {float3 tint;float roughness;float detail;float wakes;float wake_step;float foam_roughness;};
+// ripple_map, ripple_corner: the ripples of a river, whose ribbon is made once (water_ripple_surface.slang);
+// none on a sheet, whose vertices take them.
+struct Parameters {float3 tint;float roughness;float detail;float wakes;float wake_step;float foam_roughness;uint ripple_map;uint ripple_corner;};
 // The surface of the water of the plugin water: a glass the small waves bend
 // (water.slang, the same the caustics follow). tint filters what is seen
 // through it. On a river the waves drift with its flow, which the blue of
@@ -41,6 +46,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     slope+=(ahead-wake.x)*(p.wakes/step);
     float3 bent=normalize(float3(-slope.x,1.0,-slope.y));
     s.normal=normalize(ctx.normal+bent-float3(0.0,1.0,0.0));
+    s.normal=water_ripple_tilt(p.ripple_map,p.ripple_corner,ctx.origin,ctx.world_position.xz,s.normal);
     float foam=saturate(wake.z);
     s.base_color=lerp(p.tint,float3(1.0),foam);
     s.roughness=lerp(p.roughness,p.foam_roughness,foam);

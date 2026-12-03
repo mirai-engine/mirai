@@ -11,6 +11,7 @@
 #include "scene.slang"
 #include "water.slang"
 #include "depth.slang"
+#include "water_ripple_light.slang"
 #include "fog_pattern.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -34,16 +35,8 @@ float pattern_at(float2 texel, uint plane) {
     return lerp(lerp(a, b, f.x), lerp(c, d, f.x), f.y);
 }
 
-// What keeps the repeats of the pattern from lining up: a second reading of it
-// turned by the angle of a 3-4-5 triangle, which shares its grid every
-// WATER_CAUSTIC_TURNS repeats so that origin_wrap stays exact, chosen against
-// the first in patches narrower than a repeat. The patches have their own
-// period, far beyond what a view takes in.
-static const float WATER_CAUSTIC_TURNS = 5.0;
-static const float WATER_CAUSTIC_PATCHES = 280.0;
-
-// A second reading of the pattern turned against the first, chosen in patches (fog_pattern.slang, which the
-// shafts read it by too).
+// A second reading of the pattern turned against the first, chosen in patches (WATER_CAUSTIC_TURNS, in
+// water_ripple_light.slang; fog_pattern.slang, which the shafts read it by too).
 float pattern_varied(float2 crossed, uint plane) {
     // Of a spectral ocean: one repeat of its cascade, where that cascade is (its origin in repeats), as drawn.
     if (water.caustic_body >= 0) {
@@ -101,6 +94,11 @@ void main(uint3 id : SV_DispatchThreadID) {
     float3 normal;
     float2 crossed = water_crossed(b, position, toward, under, normal);
     if (!(under > 0.0)) return;
+    float rippled = 1.0;
+    if (sun) {
+        normal = ripple_normal(b, crossed, normal);
+        rippled = ripple_focus(b, crossed, under, b.look.z);
+    }
     float3 through = water_through(b, position, toward, under, b.absorption.xyz);
     // What the surface lets in of the sun: of the direct light and of what the water scatters of it.
     float entering = sun ? water_sun_entering(b.look.z, normal) : 1.0;
@@ -111,7 +109,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (sun && b.look.x > 0.0) {
         // The planes of its depth: the light focuses and spreads again as it goes down (§7.2.1).
         float gathered = pattern_deep(crossed, under);
-        lit *= 1.0 + (gathered - 1.0) * b.look.x;
+        lit *= 1.0 + (gathered * rippled - 1.0) * b.look.x;
     }
     // What the water scattered ahead of the sun that came down to the depth,
     // on a horizontal surface: all that diffuse light lets through, but the beam.

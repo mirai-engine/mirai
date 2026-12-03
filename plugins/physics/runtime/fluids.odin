@@ -115,6 +115,23 @@ Fluid_Waves :: struct {
     distant_yaw:f32 `mirai:"unit=rad"`,          // where its waves travel, about +Y from the forward (-Z) of the entity
     distant_fetch:f32 `mirai:"min=1,unit=m"`,    // how far that wind blew over the water
     distant_swell:f32 `mirai:"min=0,max=1"`,     // the same of it
+    ripple_cell:f32 `mirai:"section=Ripples,min=0,unit=m"`, // on a Plane or a Box: the cells of a grid of RIPPLE_CELLS a side where the bodies in it make waves (Tessendorf's iWave), felt and drawn; 0 none
+    ripple_damping:f32 `mirai:"min=0,max=10"`,   // 1/s: how fast those waves fade (0.3 in Tessendorf's code)
+    ripple_follow:core.Entity,                   // the body the grid stays around; none: around the middle of the fluid
+    ripple_operator:Ripple_Operator,             // Exact: g sqrt(-laplacian) of the waves by FFT; Appendix: the 13 x 13 kernel of Tessendorf's code, cheaper with SIMD, true only for waves a few cells long
+}
+
+RIPPLE_CELLS :: sim.RIPPLE_CELLS
+RIPPLE_FINEST :: sim.RIPPLE_FINEST
+RIPPLE_COARSEST :: sim.RIPPLE_COARSEST
+Ripple_Grid :: sim.Ripple_Grid
+Ripple_Operator :: sim.Ripple_Operator
+
+// The grid of the waves the bodies make on a fluid (Fluid_Waves.ripple_cell) and the metres of its cells; nil
+// without one.
+fluid_ripples :: proc(physics:core.Ref(Physics_State),fluid:sim.Fluid_Handle) -> (grid:^Ripple_Grid,cell:f32) {
+    if physics.ptr==nil || !physics.ready {return}
+    return sim.fluid_ripples_of(&physics.world,fluid)
 }
 
 // A wave of a Fluid_Waves of its own; an amplitude or a length of zero is none.
@@ -124,7 +141,7 @@ Wave_Train :: struct {
     yaw:f32 `mirai:"unit=rad"`,           // where it travels, about +Y from the forward (-Z) of the entity
 }
 
-FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6}
+FLUID_WAVES_DEFAULT :: Fluid_Waves{wind=1,spread=0.5,steepness=0.6,speed=1,amplitude=2e-8,align=2,cutoff=0.02,repeat=200,choppiness=0.8,fetch=1e5,peak_enhancement=3.3,distant_fetch=1e6,ripple_damping=0.3}
 
 @(private) WAVE_GRAVITY :: f32(9.81) // m/s2 of the deep-water speed of the waves
 @(private) WAVE_PEAK_LOW :: f32(0.8) // of the frequency at the peak of the sea of the wind, the lowest of its waves
@@ -147,6 +164,8 @@ fluid_waves_of :: proc(waves:Fluid_Waves,yaw:f32,wind:[2]f32) -> (out:sim.Fluid_
             s.distant={wind={-math.sin(angle)*speed,-math.cos(angle)*speed},fetch=waves.distant_fetch,share=waves.distant_share,swell=waves.distant_swell}
         }
     }
+    out.ripple_cell,out.ripple_damping,out.ripple_follow=max(waves.ripple_cell,0),max(waves.ripple_damping,0),u64(waves.ripple_follow)
+    out.ripple_operator=waves.ripple_operator
     if waves.model==.Fourier {return}
     rng:=base.rng_make(u64(waves.seed),0x57415645)
     unit :: proc "contextless" (rng:^base.Rng) -> f32 {return f32(base.rng_u32(rng)>>8)/f32(1<<24)}
@@ -371,7 +390,12 @@ fluids_sync :: proc(
         } else if has_waves && shaped && desc.shape!=.Path {
             desc.waves=fluid_waves_of(raised,yaw,volume_wind(winds,{volumes,worlds,parents,sections,splines},world.position))
         } else if has_waves && shaped {
-            core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across; remove the Fluid_Waves")
+            // A river takes only the ripples of its Fluid_Waves: its surface follows its points.
+            desc.waves.ripple_cell,desc.waves.ripple_damping=max(raised.ripple_cell,0),max(raised.ripple_damping,0)
+            desc.waves.ripple_follow,desc.waves.ripple_operator=u64(raised.ripple_follow),raised.ripple_operator
+            if !(raised.ripple_cell>0) {
+                core.report(problems,e,"physics.fluid_waves","its Fluid_Waves makes no waves: a river holds still water across and takes only ripples; give it a ripple_cell, or remove the Fluid_Waves")
+            }
         }
         l:=core.entity_map_get(&state.fluids,e)
         if l==nil {

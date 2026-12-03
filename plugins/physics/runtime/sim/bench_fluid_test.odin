@@ -55,9 +55,10 @@ bench_fluids :: proc(t:^testing.T) {
     }
 }
 
-// 16 boxes bobbing in a sea of the waves given, on one thread: what a step takes.
+// 16 boxes bobbing in a sea of the waves given, on one thread: what a step takes, and what the step of the
+// ripples' grid alone takes (fluid_ripples.odin).
 @(private="file")
-bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int,pool:^Test_Pool=nil) -> (step:Bench_Result) {
+bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int,pool:^Test_Pool=nil) -> (step,ripples:Bench_Result) {
     w:=new(World)
     defer free(w)
     if !test_world_threaded(w,pool,1024,8192,16) {return}
@@ -74,18 +75,23 @@ bench_waves_run :: proc(waves:Fluid_Waves,settle,measure:int,pool:^Test_Pool=nil
         shape_create(w,body,shape)
     }
     for _ in 0..<settle {world_step(w,1.0/60)}
-    times:=new(Bench_Times)
+    times,alone:=new(Bench_Times),new(Bench_Times)
     defer free(times)
+    defer free(alone)
     for _ in 0..<measure {
         lap:=time.tick_now()
         world_step(w,1.0/60)
         bench_record(times,time.duration_milliseconds(time.tick_since(lap)),world_profile(w))
+        // The grid's step once more, alone (it changes the state; the measure only needs its time).
+        lap=time.tick_now()
+        fluid_ripples_step(w,1.0/60)
+        bench_record(alone,time.duration_milliseconds(time.tick_since(lap)),{})
     }
-    return bench_result(times)
+    return bench_result(times),bench_result(alone)
 }
 
-// Every surface the bodies can float on (still, Gerstner, Fourier of each spectrum, with a distant sea): the
-// step of 16 boxes bobbing.
+// Every surface the bodies can float on (still, Gerstner, Fourier of each spectrum, with a distant sea) by
+// every way of ripples (none, Exact, Appendix of 0.5 m cells): the step of 16 boxes bobbing.
 @(test)
 bench_waves :: proc(t:^testing.T) {
     if !PHYSICS_BENCH {return}
@@ -116,15 +122,23 @@ bench_waves :: proc(t:^testing.T) {
     two.spectrum.distant={wind={0,10},fetch=1e6,share=0.25,swell=1}
     surfaces[7]={"Fourier JONSWAP + distant sea",two}
     for surface in surfaces {
-        step:=bench_waves_run(surface.waves,120,BENCH_STEPS)
-        fmt.printfln("BENCH waves | %s | step median %.3f ms | best %.3f",surface.name,step.median,step.best)
+        for operator in 0..=len(Ripple_Operator) {
+            waves:=surface.waves
+            name:="none"
+            if operator<len(Ripple_Operator) {
+                waves.ripple_cell,waves.ripple_damping,waves.ripple_operator=0.5,0.3,Ripple_Operator(operator)
+                name=fmt.tprint(Ripple_Operator(operator))
+            }
+            step,alone:=bench_waves_run(waves,120,BENCH_STEPS)
+            fmt.printfln("BENCH waves | %s | ripples %s | step median %.3f ms | best %.3f | grid alone %.3f ms",surface.name,name,step.median,step.best,alone.median)
+        }
     }
     // On 4 threads: the cascades of a Fourier sea take their fields in parallel.
     pool:Test_Pool
     test_pool_init(&pool,4)
     defer test_pool_destroy(&pool)
     for surface in surfaces {
-        step:=bench_waves_run(surface.waves,120,BENCH_STEPS,&pool)
+        step,_:=bench_waves_run(surface.waves,120,BENCH_STEPS,&pool)
         fmt.printfln("BENCH waves 4 threads | %s | step median %.3f ms | best %.3f",surface.name,step.median,step.best)
     }
 }

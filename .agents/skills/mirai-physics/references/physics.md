@@ -166,7 +166,7 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
   in snapshot, f64 phase reduction, `wave_terms`/`wave_point`/`wave_surface`, `WAVE_FOLD` cap, Slang
   twin). Public queries: `fluid_sample`, `fluids_overlap`, `fluid_bounds`, `fluid_surface`,
   `fluid_holds`. Integration `Fluid_Waves` generates Pierson-Moskowitz waves from `Wind`; a river
-  holds still water across (`physics.fluid_waves` on one); overlapping fluids report
+  takes only its ripples (`physics.fluid_waves` without a `ripple_cell`); overlapping fluids report
   `physics.fluid_overlap` (`fluids_meet`).
 - **Spectral waves (`model = Fourier`, `fluid_spectrum.odin`):** a gaussian field of the Phillips
   spectrum by inverse FFT over `SPECTRUM_CASCADES` patches, with choppy displacement and its

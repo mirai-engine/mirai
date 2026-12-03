@@ -879,3 +879,68 @@ a_fog_lets_through_what_its_density_says :: proc(t: ^testing.T) {
 	}
 	expect_clean(t, f.device)
 }
+
+@(private = "file")
+LOCAL_FILL :: render.Pass_Texture_Desc{name = "test sun pattern local", format = .R16_Float, width = 16, height = 16, layers = 2}
+
+// A local map of two layers, filled with values[0] and values[1].
+@(private = "file")
+local_fill_record :: proc(pass: ^render.Pass, user: rawptr) {
+	fill := cast(^Pattern_Fill)user
+	if fill.pipeline == 0 || pass.glass == .Front {return}
+	if ok, _ := render.pass_texture(pass, 0, LOCAL_FILL); !ok {return}
+	params := struct {
+		low, more: [4]f32,
+		texels:    u32,
+		pad:       [3]u32,
+	}{{fill.values[0], fill.values[1], 0, 0}, {}, 16, {}}
+	render.pass_pipeline(pass, fill.pipeline)
+	if !render.pass_params(pass, &params, size_of(params)) {return}
+	render.pass_dispatch(pass, 2, 2, 2)
+}
+
+// A local map of fewer layers than its pattern scales only the depths it has: past its last layer it scales
+// nothing (fog_local_at's guard), rather than its last layer standing for every deeper one.
+@(test)
+a_local_map_scales_only_the_layers_it_has :: proc(t: ^testing.T) {
+	f := new(Gpu_Fixture)
+	defer free(f)
+	if !gpu_fixture_init(t, f) {return}
+	defer gpu_fixture_destroy(f)
+	r := &f.renderer
+	gpu.scene_update(r, 0, {{object_id = 1, mesh = f.cube, transform = trs({0, -12, -6}, {200, 1, 200}), tint = {0, 0, 0}}}, true)
+	gpu.scene_set_environment(r, {direction = linalg.normalize([3]f32{0.77, 0.64, 0}), color = {1, 1, 1}, illuminance = 3 * math.PI, enabled = true, indirect = 1, scattering = 1}, {})
+	camera := gpu.Camera{position = {0, -2, 0}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = gpu.UNIT_EXPOSURE}
+	pipeline := render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})
+	if pipeline == 0 {gpu.renderer_pipelines_wait(r); pipeline = render.stage_pipeline(r, {stage = .Lit, shader = "fog_pattern_fill_test", name = "fog pattern fill test"})}
+	if !testing.expect(t, pipeline != 0, "the fill pipeline is made") {return}
+	fill := Pattern_Fill{pipeline = pipeline, values = {1, 1, 1, 1, 1}}
+	local := Pattern_Fill{pipeline = pipeline}
+	shafts :: proc(t: ^testing.T, f: ^Gpu_Fixture, camera: gpu.Camera, medium: Medium, fill, local: ^Pattern_Fill) -> (sum: f32) {
+		for frame in 0 ..< 6 {
+			f.state.count, f.state.dry, f.state.shade, f.state.outlines.count = 0, false, false, {}
+			f.state.pattern, f.state.pattern_volume = {}, -1
+			testing.expect(t, medium_gpu(&f.state, medium))
+			testing.expect(t, render.frame_pass(&f.renderer, .Lit, pattern_fill_record, fill))
+			testing.expect(t, render.frame_pass(&f.renderer, .Lit, local_fill_record, local))
+			fog_submit(&f.state, &f.app)
+			testing.expect(t, gpu.renderer_frame(&f.renderer, {camera = camera, camera_cut = frame == 0}), f.renderer.error)
+		}
+		for cell in fog_light_read(t, f) {sum += cell.g}
+		return
+	}
+	box := mm.Transform{position = {0, -5, -6}, rotation = 1, scale = {40, 10, 30}} // its top at y = 0
+	water := Medium{box = box, density = 0.1, color = {1, 1, 1}, anisotropy = 0, carved = true, sun_only = true, shade = {0.2, 0.2, 0.2}, top_ior = 1.333, surface = 0}
+	water.pattern = {texture = PATTERN_FILL, depths = {1, 2, 4, 8, 16}, side = 4, surface = 0, ior = 1.333, strength = 1}
+	plain := shafts(t, f, camera, water, &fill, &local)
+	scaled := water
+	scaled.pattern.local, scaled.pattern.local_low, scaled.pattern.local_side = LOCAL_FILL, {-100, -100}, 200
+	local.values[0], local.values[1] = 0, 0
+	first_out := shafts(t, f, camera, scaled, &fill, &local)
+	dark_fill := Pattern_Fill{pipeline = pipeline}
+	dark := shafts(t, f, camera, water, &dark_fill, &local)
+	testing.expectf(t, plain > 0 && dark < 0.25 * plain, "the sun lights the medium, and a pattern of 0 puts it out: %v, %v", plain, dark)
+	testing.expectf(t, first_out < 0.98 * plain, "a local map of 0 dims the depths of its layers: %v of %v", first_out, plain)
+	testing.expectf(t, first_out > dark + 0.1 * plain, "and only those: %v, all put out %v, of %v", first_out, dark, plain)
+	expect_clean(t, f.device)
+}
