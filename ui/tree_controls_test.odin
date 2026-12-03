@@ -281,7 +281,7 @@ a_button_takes_italics_the_gradients_and_the_program_of_its_style :: proc(t:^tes
     test_shop_init(t,&s)
     defer test_shop_destroy(&s)
     left,right:=Color{10,20,30,255},Color{200,100,50,255}
-    flat,_:=tree_style(&s.tree,{fill=left,fill2=right,gradient=.Right,text={size=14,color={255,255,255,255},italic=true}})
+    flat,_:=tree_style(&s.tree,{fill=left,fill2=right,gradient_angle=math.PI*0.5,text={size=14,color={255,255,255,255},italic=true}})
     cut,_:=tree_style(&s.tree,{fill=left,program_values={0.3,0,0,0},text={size=14,color={255,255,255,255}}})
     gold,_:=tree_style(&s.tree,{text={size=14,color={255,255,0,255},color2={255,0,0,255}}})
     tree_node(&s.tree,-1,{kind=.Box,name="column",layout={direction=.Column}})
@@ -305,7 +305,7 @@ a_button_takes_italics_the_gradients_and_the_program_of_its_style :: proc(t:^tes
     testing.expect(t,graded>0,"the glyphs of a style with color2 go down to it")
     horizontal,program:=false,false
     for shape in frame.shapes {
-        if shape.params[3]==f32(Gradient.Horizontal) && shape.fill2[0]>shape.fill[0] {horizontal=true}
+        if shape.params[3]==SHAPE_GRADIENT_TWO && abs(shape.params[2]-math.PI*0.5)<1e-6 && shape.fill2[0]>shape.fill[0] {horizontal=true}
         if transmute(u32)shape.stroke[0]==9 && shape.params[0]==0.3 {program=true}
     }
     testing.expect(t,horizontal,"the gradient of the style goes right")
@@ -346,6 +346,60 @@ a_style_turns_and_leans_its_node_and_the_pointer_follows :: proc(t:^testing.T) {
         if quad_kind(v[i].quad)==.Shape && top.y<bottom.y-1 && test_near(top.x-bottom.x,(bottom.y-top.y)*0.5,0.5) && top.y>banner.y-12 {leans=true}
     }
     testing.expect(t,leans,"a leaning node goes right half a unit per unit up")
+}
+
+// A state turns, leans and spaces what its rule says, and a style's transition carries the turn,
+// the lean, the angle of its gradient and its colors from the look shown to the new one. A turned
+// node draws its fill and its shadow turned around its center, each still one analytic quad.
+@(test)
+a_state_turns_its_node_and_the_transition_carries_the_turn :: proc(t:^testing.T) {
+    QUARTER :: f32(math.PI*0.5)
+    patch:=Style_Patch{fields={.Rotate,.Skew,.Text_Spacing,.Gradient},values={rotate=QUARTER,skew=0.5,text={letter_spacing=0.1},gradient=.Radial,gradient_angle=1,fill3={1,2,3,4},fill4={5,6,7,8},stops={0,0.5,0.75,1}}}
+    patched:Node_Style
+    style_patch(&patched,&patch)
+    testing.expect(t,patched.rotate==QUARTER && patched.skew==0.5 && patched.text.letter_spacing==0.1,"a rule sets the turn, the lean and the spacing")
+    testing.expect(t,patched.gradient==.Radial && patched.gradient_angle==1 && patched.fill3=={1,2,3,4} && patched.fill4=={5,6,7,8} && patched.stops=={0,0.5,0.75,1},"a rule sets the whole gradient")
+    // Halfway through a transition of one second, each value is halfway.
+    look:Style_Transition
+    from:=Node_Style{fill3={0,0,0,255}}
+    style_transition(&look,&from,1,0.5)
+    to:=Node_Style{rotate=QUARTER,skew=1,gradient_angle=2,fill3={200,100,0,255}}
+    style_transition(&look,&to,1,0.5)
+    to2:=Node_Style{rotate=QUARTER,skew=1,gradient_angle=2,fill3={200,100,0,255}}
+    style_transition(&look,&to2,1,0)
+    testing.expectf(t,test_near(to2.rotate,QUARTER*0.5,1e-4) && test_near(to2.skew,0.5,1e-4) && test_near(to2.gradient_angle,1,1e-4),"halfway it turns %v, leans %v and its gradient goes at %v",to2.rotate,to2.skew,to2.gradient_angle)
+    testing.expectf(t,to2.fill3=={100,50,0,255},"halfway its third color is %v",to2.fill3)
+
+    s:Test_Shop
+    test_shop_init(t,&s)
+    defer test_shop_destroy(&s)
+    tree_style(&s.tree,{})
+    style,_:=tree_style(&s.tree,{fill={200,0,0,255},shadow=true,shadow_color={0,0,0,255},shadow_blur=2})
+    tree_style_variant(&s.tree,{style=style,states={.Hovered},patch={fields={.Rotate},values={rotate=QUARTER}}})
+    tree_node(&s.tree,-1,{kind=.Box,name="column",layout={direction=.Column,padding={40,40,40,40}}})
+    tree_node(&s.tree,0,{kind=.Button,name="badge",style=style,layout={width=fixed(60),height=fixed(20)}})
+    testing.expect(t,test_shop_instance(&s))
+    ctx:Context
+    test_shop_context(t,&ctx)
+    defer context_destroy(&ctx)
+    input:=test_input()
+    test_frame(&ctx,&input,test_shop_build,&s)
+    r:=test_rect(t,&ctx,tree_element_id(&ctx,"badge"))
+    input.pointer=rect_center(r)
+    test_frame(&ctx,&input,test_shop_build,&s)
+    frame:=test_frame(&ctx,&input,test_shop_build,&s)
+    // The box of the vertices of each shape: a 60 by 20 box turned a quarter is 20 by 60 around the same center.
+    turned:=0
+    v:=frame.vertices
+    for i:=0;i+6<=len(v);i+=6 {
+        if quad_kind(v[i].quad)!=.Shape {continue}
+        lo,hi:=[2]f32{max(f32),max(f32)},[2]f32{min(f32),min(f32)}
+        for k in 0..<6 {lo={min(lo.x,v[i+k].position.x),min(lo.y,v[i+k].position.y)};hi={max(hi.x,v[i+k].position.x),max(hi.y,v[i+k].position.y)}}
+        shape:=frame.shapes[quad_data(v[i].quad)]
+        center:=rect_center(r)+(shape.bounds.xy+shape.bounds.zw*0.5-rect_center(r))
+        if hi.y-lo.y>hi.x-lo.x && test_near((lo.x+hi.x)*0.5,center.x,0.5) && test_near((lo.y+hi.y)*0.5,center.y,0.5) {turned+=1}
+    }
+    testing.expectf(t,turned==2,"the fill and the shadow of the hovered node are turned, %d are",turned)
 }
 
 // The layout transition of a style carries the rectangle of its node to a new layout: from where

@@ -21,6 +21,7 @@ Style_Key :: enum u8 {
     Fill_Mode, Program, Program_Values, Sounds, Transition, Layout_Transition, Blur,
     Width, Height, Direction, Padding, Gap, Align_X, Align_Y, Columns, Span, Self_X, Self_Y, Aspect,
     Italic, Gradient, Bar, Rotate, Skew, Color2, Cursor, Arc_Start, Arc_Sweep,
+    Gradient_Angle, Fill3, Fill4, Stops, Letter_Spacing,
 }
 Style_Keys :: bit_set[Style_Key;u64]
 
@@ -109,14 +110,19 @@ STYLE_KEYS := [Style_Key]Style_Key_Info{
     .Self_Y={name="self_y",kind=.Enum,place=.Layout,offset=u16(offset_of(Layout,self_y)),size=size_of(Self_Align),type=Self_Align},
     .Aspect={name="aspect",kind=.Number,place=.Layout,offset=u16(offset_of(Layout,aspect)),size=size_of(f32)},
     .Italic={name="italic",kind=.Flag,offset=u16(offset_of(Node_Style,text)+offset_of(Text_Style,italic)),size=size_of(bool)},
-    .Gradient={name="gradient",kind=.Enum,offset=u16(offset_of(Node_Style,gradient)),size=size_of(Fill_Gradient),type=Fill_Gradient},
+    .Gradient={name="gradient",kind=.Enum,offset=u16(offset_of(Node_Style,gradient)),size=size_of(Fill_Gradient),type=Fill_Gradient,rule=true,field=.Gradient},
     .Bar={name="bar",kind=.Number,offset=u16(offset_of(Node_Style,bar)),size=size_of(f32)},
-    .Rotate={name="rotate",kind=.Number,offset=u16(offset_of(Node_Style,rotate)),size=size_of(f32)},
-    .Skew={name="skew",kind=.Number,offset=u16(offset_of(Node_Style,skew)),size=size_of(f32)},
+    .Rotate={name="rotate",kind=.Number,offset=u16(offset_of(Node_Style,rotate)),size=size_of(f32),rule=true,field=.Rotate},
+    .Skew={name="skew",kind=.Number,offset=u16(offset_of(Node_Style,skew)),size=size_of(f32),rule=true,field=.Skew},
     .Color2={name="color2",kind=.Color,offset=u16(offset_of(Node_Style,text)+offset_of(Text_Style,color2)),size=size_of(Color),rule=true,field=.Text_Color},
     .Cursor={name="cursor",kind=.Enum,offset=u16(offset_of(Node_Style,cursor)),size=size_of(Cursor),type=Cursor,rule=true,field=.Cursor},
     .Arc_Start={name="arc_start",kind=.Number,offset=u16(offset_of(Node_Style,arc)),size=size_of(f32)},
     .Arc_Sweep={name="arc_sweep",kind=.Number,offset=u16(offset_of(Node_Style,arc)+size_of(f32)),size=size_of(f32)},
+    .Gradient_Angle={name="gradient_angle",kind=.Number,offset=u16(offset_of(Node_Style,gradient_angle)),size=size_of(f32),rule=true,field=.Gradient},
+    .Fill3={name="fill3",kind=.Color,offset=u16(offset_of(Node_Style,fill3)),size=size_of(Color),rule=true,field=.Gradient},
+    .Fill4={name="fill4",kind=.Color,offset=u16(offset_of(Node_Style,fill4)),size=size_of(Color),rule=true,field=.Gradient},
+    .Stops={name="stops",kind=.Numbers,offset=u16(offset_of(Node_Style,stops)),size=size_of([GRADIENT_STOPS]f32),rule=true,field=.Gradient},
+    .Letter_Spacing={name="letter_spacing",kind=.Number,offset=u16(offset_of(Node_Style,text)+offset_of(Text_Style,letter_spacing)),size=size_of(f32),rule=true,field=.Text_Spacing},
 }
 
 // The bytes of a value of a style; none for a key of its layout or its blur.

@@ -73,7 +73,7 @@ Layout_Measure :: struct {
 @(private)
 Layout_Measured :: struct {
     measure:Layout_Measure,
-    size:f32,
+    size,spacing:f32,
     text_first:i32, // in chars
     face:u8,
 }
@@ -370,7 +370,8 @@ layout_text_span :: proc(t:^Layout_Tree,font:^Font,span:Layout_Span) -> bool {
     if !(s.gap>0) {s.gap=0}
     if !(s.height>0) {s.height=0}
     if !s.box && s.text!="" {
-        s.measure=layout_measure(t,font,s.text,s.size,s.font)
+        if !(abs(s.spacing)<1e3) {s.spacing=0}
+        s.measure=layout_measure(t,font,s.text,s.size,s.font,s.spacing)
         s.width=s.measure.width+s.pad+(s.size+6 if s.icon!=.None else 0)
     }
     t.span_count+=1
@@ -442,7 +443,7 @@ context_whole :: #force_inline proc "contextless" (ctx:^Context,v:f32) -> f32 {r
 @(private)
 layout_span_walk :: proc "contextless" (t:^Layout_Tree,font:^Font,s:^Layout_Span) -> (w:Layout_Walk) {
     m:=&s.measure
-    w={font=font,text=s.text,size=s.size,face=int(s.font),space=m.space}
+    w={font=font,text=s.text,size=s.size,spacing=s.spacing,face=int(s.font),space=m.space}
     if m.words_first>=0 {w.words=t.measures[0].words[m.words_first:][:m.words_len]}
     return
 }
@@ -503,15 +504,16 @@ layout_find :: proc(t:^Layout_Tree,id:Id) -> (Rect,bool) {
 // ---------------------------------------------------------------- text
 
 // What a run measures to, from this frame or an earlier one when it says the
-// same in the same size and face.
+// same in the same size, face and letter spacing.
 @(private)
-layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8) -> Layout_Measure {
+layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8,spacing:f32=0) -> Layout_Measure {
     key:=base.hash_mix(base.name_hash(text),u64(transmute(u32)size)|u64(face)<<32)
+    if spacing!=0 {key=base.hash_mix(key,u64(transmute(u32)spacing))}
     current:=&t.measures[0]
-    slot,found:=layout_measures_find(current,key,text,size,face)
+    slot,found:=layout_measures_find(current,key,text,size,face,spacing)
     if found {t.reused+=1;return current.entries[slot].measure}
     m:Layout_Measure
-    if from,kept:=layout_measures_find(&t.measures[1],key,text,size,face);kept {
+    if from,kept:=layout_measures_find(&t.measures[1],key,text,size,face,spacing);kept {
         previous:=&t.measures[1]
         m=previous.entries[from].measure
         t.reused+=1
@@ -523,7 +525,7 @@ layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8) -
         m.words_first=i32(current.word_count)
         current.word_count+=int(m.words_len)
     } else {
-        m=layout_measure_run(current,font,text,size,int(face))
+        m=layout_measure_run(current,font,text,size,int(face),spacing)
         t.measured+=1
         if m.words_first<0 {return m}
     }
@@ -532,7 +534,7 @@ layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8) -
         copy(current.chars[current.char_count:],text)
         current.generations[slot]=current.generation
         current.keys[slot]=key
-        current.entries[slot]={m,size,i32(current.char_count),face}
+        current.entries[slot]={m,size,spacing,i32(current.char_count),face}
         current.char_count+=len(text)
         current.count+=1
     }
@@ -540,11 +542,11 @@ layout_measure :: proc(t:^Layout_Tree,font:^Font,text:string,size:f32,face:u8) -
 }
 // The slot of a run in a generation, or the free slot it would take.
 @(private)
-layout_measures_find :: proc(g:^Layout_Measures,key:u64,text:string,size:f32,face:u8) -> (u32,bool) {
+layout_measures_find :: proc(g:^Layout_Measures,key:u64,text:string,size:f32,face:u8,spacing:f32) -> (u32,bool) {
     slot:=u32((key>>32)~key)&g.mask
     for g.generations[slot]==g.generation {
         e:=&g.entries[slot]
-        if g.keys[slot]==key && e.size==size && e.face==face && string(g.chars[e.text_first:][:e.measure.length])==text {
+        if g.keys[slot]==key && e.size==size && e.face==face && e.spacing==spacing && string(g.chars[e.text_first:][:e.measure.length])==text {
             return slot,true
         }
         slot=(slot+1)&g.mask
@@ -555,12 +557,12 @@ layout_measures_find :: proc(g:^Layout_Measures,key:u64,text:string,size:f32,fac
 // One walk over the text: what the run asks for follows from the words it is
 // cut into. The widest word is the least it can shrink to.
 @(private)
-layout_measure_run :: proc(g:^Layout_Measures,font:^Font,text:string,size:f32,face:int) -> (m:Layout_Measure) {
-    m.space=text_width(font," ",size,face)
+layout_measure_run :: proc(g:^Layout_Measures,font:^Font,text:string,size:f32,face:int,spacing:f32) -> (m:Layout_Measure) {
+    m.space=text_width(font," ",size,face,spacing)
     m.words_first=i32(g.word_count)
     m.length=i32(len(text))
     kept:=true
-    walk:=Layout_Walk{font=font,text=text,size=size,face=face,space=m.space}
+    walk:=Layout_Walk{font=font,text=text,size=size,spacing=spacing,face=face,space=m.space}
     for {
         w,bare,more:=layout_walk(&walk)
         if !more {break}
@@ -571,7 +573,7 @@ layout_measure_run :: proc(g:^Layout_Measures,font:^Font,text:string,size:f32,fa
         } else {kept=false}
     }
     // As wide as it is drawn on one line, with the kerning across its spaces.
-    m.width=text_width(font,text,size,face)
+    m.width=text_width(font,text,size,face,spacing)
     m.words_len=i32(g.word_count)-m.words_first
     if !kept {
         g.word_count=int(m.words_first)
@@ -598,7 +600,7 @@ text_mark :: #force_inline proc "contextless" (text:string,end:int) -> int {
 // after the word before it.
 @(private)
 Layout_Walk :: struct {
-    font:^Font,text:string,size:f32,face:int,space:f32,
+    font:^Font,text:string,size,spacing:f32,face:int,space:f32,
     words:[]Layout_Word, // those a measure kept, given instead of walking the text
     at:int,     // the byte of text, or the word of words, it goes on from
     broke:bool, // a word before a line break was given: the break comes next
@@ -624,19 +626,19 @@ layout_walk :: proc "contextless" (w:^Layout_Walk) -> (word:Layout_Word,bare:f32
             if n==0 || i+1-n<=start || i+1>=len(w.text) {continue}
             if next:=w.text[i+1];next==' ' || next=='\n' || n==1 && next>='0' && next<='9' {continue}
             w.at=i+1
-            bare=text_width(w.font,w.text[start:i+1],w.size,w.face)
+            bare=text_width(w.font,w.text[start:i+1],w.size,w.face,w.spacing)
             return {i32(start),i32(i+1-start),bare},bare,true
         }
         w.at=i+1
         if c=='\n' && i==start {return {i32(i+1),0,0},0,true}
-        bare=text_width(w.font,w.text[start:i],w.size,w.face)
+        bare=text_width(w.font,w.text[start:i],w.size,w.face,w.spacing)
         if c==' ' {return {i32(start),i32(i-start+1),bare+w.space},bare,true}
         w.broke=true
         return {i32(start),i32(i-start),bare},bare,true
     }
     if start<len(w.text) {
         w.at=len(w.text)
-        bare=text_width(w.font,w.text[start:],w.size,w.face)
+        bare=text_width(w.font,w.text[start:],w.size,w.face,w.spacing)
         return {i32(start),i32(len(w.text)-start),bare},bare,true
     }
     return
@@ -840,12 +842,12 @@ flow_put :: proc "contextless" (f:^Flow,font:^Font,p:^Flow_Piece) -> bool {
         bare:=len(p.text)
         for bare>0 && p.text[bare-1]==' ' {bare-=1}
         if !s.box && bare>0 {
-            n,width:=text_prefix(font,p.text,s.size,room-s.pad,int(s.font))
+            n,width:=text_prefix(font,p.text,s.size,room-s.pad,int(s.font),s.spacing)
             // A line holds at least one character.
             if n==0 && f.count==0 {
                 n=1
                 for n<len(p.text) && p.text[n]&0xc0==0x80 {n+=1}
-                width=text_width(font,p.text[:n],s.size,int(s.font))
+                width=text_width(font,p.text[:n],s.size,int(s.font),s.spacing)
             }
             if n<bare {
                 if n>0 {
@@ -857,8 +859,8 @@ flow_put :: proc "contextless" (f:^Flow,font:^Font,p:^Flow_Piece) -> bool {
                     a,b:=n-1,n+1
                     for a>0 && p.text[a]&0xc0==0x80 {a-=1}
                     for b<len(p.text) && p.text[b]&0xc0==0x80 {b+=1}
-                    pair:=text_width(font,p.text[a:b],s.size,int(s.font))
-                    kern:=pair-text_width(font,p.text[a:n],s.size,int(s.font))-text_width(font,p.text[n:b],s.size,int(s.font))
+                    pair:=text_width(font,p.text[a:b],s.size,int(s.font),s.spacing)
+                    kern:=pair-text_width(font,p.text[a:n],s.size,int(s.font),s.spacing)-text_width(font,p.text[n:b],s.size,int(s.font),s.spacing)
                     p.text=p.text[n:]
                     p.width-=width+kern
                 }
@@ -877,7 +879,7 @@ flow_put :: proc "contextless" (f:^Flow,font:^Font,p:^Flow_Piece) -> bool {
         switch text_mark(p.text,len(p.text)) {
         case 0:f.glued=p.text[len(p.text)-1]!=' '
         // A soft hyphen breaks only where the hyphen it draws still fits.
-        case 2:f.glued=f.used+text_width(font,"-",s.size,int(s.font))>f.width
+        case 2:f.glued=f.used+text_width(font,"-",s.size,int(s.font),s.spacing)>f.width
         }
     }
     return true
@@ -901,10 +903,10 @@ flow_line :: proc "contextless" (f:^Flow,font:^Font) -> []Flow_Piece {
         if s:=&f.spans[last.span];flow_words(f,last) && len(last.text)>0 {
             if last.text[len(last.text)-1]==' ' {
                 last.text=last.text[:len(last.text)-1]
-                last.width-=text_width(font," ",s.size,int(s.font))
+                last.width-=text_width(font," ",s.size,int(s.font),s.spacing)
                 if last.text=="" {n-=1}
             } else if text_mark(last.text,len(last.text))==2 {
-                last.width+=text_width(font,"-",s.size,int(s.font))
+                last.width+=text_width(font,"-",s.size,int(s.font),s.spacing)
             }
         }
     }

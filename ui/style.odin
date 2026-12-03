@@ -24,6 +24,10 @@ Style_Field :: enum u8 {
     Move,         // Node_Style.move: where it is drawn from where the layout put it
     Scale,        // Node_Style.scale, around its center
     Cursor,       // Node_Style.cursor
+    Rotate,       // Node_Style.rotate, around its center
+    Skew,         // Node_Style.skew
+    Text_Spacing, // Text_Style.letter_spacing
+    Gradient,     // how fill goes through its colors: gradient, gradient_angle, fill3, fill4 and stops
 }
 Style_Fields :: bit_set[Style_Field; u32]
 Style_Patch :: struct {
@@ -45,6 +49,7 @@ style_patch :: proc "contextless" (style:^Node_Style,patch:^Style_Patch) {
     if .Text_Color in patch.fields {style.text.color,style.text.color2=v.text.color,v.text.color2}
     if .Text_Outline in patch.fields {style.text.outline,style.text.outline_color=v.text.outline,v.text.outline_color}
     if .Text_Shadow in patch.fields {style.text.shadow,style.text.shadow_color=v.text.shadow,v.text.shadow_color}
+    if .Text_Spacing in patch.fields {style.text.letter_spacing=v.text.letter_spacing}
     if .Fill in patch.fields {style.fill=v.fill}
     if .Fill2 in patch.fields {style.fill2=v.fill2}
     if .Stroke in patch.fields {style.stroke=v.stroke}
@@ -57,6 +62,9 @@ style_patch :: proc "contextless" (style:^Node_Style,patch:^Style_Patch) {
     if .Move in patch.fields {style.move=v.move}
     if .Scale in patch.fields {style.scale=v.scale}
     if .Cursor in patch.fields {style.cursor=v.cursor}
+    if .Rotate in patch.fields {style.rotate=v.rotate}
+    if .Skew in patch.fields {style.skew=v.skew}
+    if .Gradient in patch.fields {style.gradient,style.gradient_angle,style.fill3,style.fill4,style.stops=v.gradient,v.gradient_angle,v.fill3,v.fill4,v.stops}
 }
 
 // Where a rule goes among those that hold: by the latest state it names, and
@@ -127,9 +135,9 @@ STYLE_STATES_NAMED :: u8(1<<len(Style_State)-1)
 
 // What of a style Node_Style.transition carries from one state to the next.
 Style_Look :: struct {
-    fill,fill2,stroke,track,knob,mark,text,shadow_color:Color,
+    fill,fill2,fill3,fill4,stroke,track,knob,mark,text,shadow_color:Color,
     shadow_offset,move:[2]f32,
-    scale:f32,
+    scale,rotate,skew,gradient_angle:f32,
 }
 // Where that look is on its way: from what was shown when the state changed
 // to what the new one resolves to.
@@ -144,13 +152,13 @@ Style_Transition :: struct {
 // Returns true while it is on its way.
 style_transition :: proc "contextless" (t:^Style_Transition,style:^Node_Style,seconds,dt:f32) -> bool {
     s:=style
-    target:=Style_Look{s.fill,s.fill2,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color,s.shadow_offset,s.move,s.scale if s.scale>0 else 1}
+    target:=Style_Look{s.fill,s.fill2,s.fill3,s.fill4,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color,s.shadow_offset,s.move,s.scale if s.scale>0 else 1,s.rotate,s.skew,s.gradient_angle}
     if !t.seen {t^={from=target,to=target,time=seconds,seen=true}}
     if target!=t.to {t.from,t.to,t.time=style_look_mix(t.from,t.to,min(t.time/seconds,1)),target,0}
     k:=min(t.time/seconds,1)
     c:=style_look_mix(t.from,t.to,k)
-    s.fill,s.fill2,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color=c.fill,c.fill2,c.stroke,c.track,c.knob,c.mark,c.text,c.shadow_color
-    s.shadow_offset,s.move,s.scale=c.shadow_offset,c.move,c.scale
+    s.fill,s.fill2,s.fill3,s.fill4,s.stroke,s.track,s.knob,s.mark,s.text.color,s.shadow_color=c.fill,c.fill2,c.fill3,c.fill4,c.stroke,c.track,c.knob,c.mark,c.text,c.shadow_color
+    s.shadow_offset,s.move,s.scale,s.rotate,s.skew,s.gradient_angle=c.shadow_offset,c.move,c.scale,c.rotate,c.skew,c.gradient_angle
     t.time+=dt
     return k<1
 }
@@ -164,10 +172,14 @@ style_look_mix :: proc "contextless" (a,b:Style_Look,k:f32) -> (out:Style_Look) 
         for i in 0..<4 {c[i]=u8(f32(a[i])+(f32(b[i])-f32(a[i]))*k+0.5)}
         return
     }
-    out={mix(a.fill,b.fill,k),mix(a.fill2,b.fill2,k),mix(a.stroke,b.stroke,k),mix(a.track,b.track,k),mix(a.knob,b.knob,k),mix(a.mark,b.mark,k),mix(a.text,b.text,k),mix(a.shadow_color,b.shadow_color,k),{},{},0}
+    out={fill=mix(a.fill,b.fill,k),fill2=mix(a.fill2,b.fill2,k),fill3=mix(a.fill3,b.fill3,k),fill4=mix(a.fill4,b.fill4,k),stroke=mix(a.stroke,b.stroke,k),
+        track=mix(a.track,b.track,k),knob=mix(a.knob,b.knob,k),mark=mix(a.mark,b.mark,k),text=mix(a.text,b.text,k),shadow_color=mix(a.shadow_color,b.shadow_color,k)}
     out.shadow_offset=a.shadow_offset+(b.shadow_offset-a.shadow_offset)*k
     out.move=a.move+(b.move-a.move)*k
     out.scale=a.scale+(b.scale-a.scale)*k
+    out.rotate=a.rotate+(b.rotate-a.rotate)*k
+    out.skew=a.skew+(b.skew-a.skew)*k
+    out.gradient_angle=a.gradient_angle+(b.gradient_angle-a.gradient_angle)*k
     return
 }
 

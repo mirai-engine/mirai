@@ -89,7 +89,7 @@ Box :: struct {
     // Background; nothing is drawn while fill and stroke are transparent.
     fill,stroke:Color,
     fill2:Color,     // when set: a gradient from fill to it, over a line of stroke
-    gradient:Fill_Gradient,
+    gradient:Gradient, // how fill goes to fill2, and on to the colors after it
     radius:f32,
     shadow:bool,
     stroke_width:f32,
@@ -100,6 +100,7 @@ Box :: struct {
     image:Quad,      // drawn instead of the fill, tinted by it (white when transparent)
     image_border,image_border_uv:[4]f32, // nine slice: see draw_nine_slice
     image_fit:Image_Fit,  // without a nine slice: how the image takes the box, keeping image_size
+    image_mode:Image_Mode,// how the image takes the fill
     image_size:[2]f32,    // of the part of the image shown, in texels; zero: unknown, it stretches
     program:u32,     // a ui program that colors the fill instead, given fill: see draw_program
     program_values:[4]f32,
@@ -136,15 +137,16 @@ box_begin :: proc(ctx:^Context,b:Box) {
     if b.float.to!=.None {layer_push(ctx,float_layer(b.float,ctx.layer))}
     paint:Paint
     if b.image.kind!=.Solid {
-        paint=image_paint({quad=b.image,tint=b.fill,border=b.image_border,border_uv=b.image_border_uv,fit=b.image_fit,size=b.image_size,program=b.program})
+        paint=image_paint({quad=b.image,tint=b.fill,border=b.image_border,border_uv=b.image_border_uv,fit=b.image_fit,mode=b.image_mode,size=b.image_size,program=b.program})
+        paint.fill2,paint.gradient=b.fill2,b.gradient
         paint.stroke,paint.stroke_width,paint.radius,paint.corners,paint.program_values=b.stroke,b.stroke_width,b.radius,b.corners,b.program_values
         paint.shadow,paint.shadow_color,paint.shadow_blur,paint.shadow_offset=b.shadow,b.shadow_color,b.shadow_blur,b.shadow_offset
     } else {
-        paint={kind=.Bar if b.fill2[3]>0 && b.radius==0 && b.corners=={} && b.stroke_width==0 && !b.shadow else .Panel if b.stroke[3]>0 || b.shadow else .Rect,fill=b.fill,fill2=b.fill2,gradient=b.gradient,stroke=b.stroke,radius=b.radius,corners=b.corners,shadow=b.shadow,stroke_width=b.stroke_width,shadow_color=b.shadow_color,shadow_blur=b.shadow_blur,shadow_offset=b.shadow_offset,
+        paint={kind=.Bar if gradient_on(b.fill2,b.gradient) && b.radius==0 && b.corners=={} && b.stroke_width==0 && !b.shadow else .Panel if b.stroke[3]>0 || b.shadow else .Rect,fill=b.fill,fill2=b.fill2,gradient=b.gradient,stroke=b.stroke,radius=b.radius,corners=b.corners,shadow=b.shadow,stroke_width=b.stroke_width,shadow_color=b.shadow_color,shadow_blur=b.shadow_blur,shadow_offset=b.shadow_offset,
             program=b.program,program_values=b.program_values}
     }
     pp:^Paint
-    if b.layer.enabled || b.image.kind!=.Solid || b.fill[3]>0 || b.fill2[3]>0 || b.stroke[3]>0 || b.shadow || b.program!=0 {
+    if b.layer.enabled || b.image.kind!=.Solid || b.fill[3]>0 || gradient_on(b.fill2,b.gradient) || b.stroke[3]>0 || b.shadow || b.program!=0 {
         paint.layer=b.layer
         pp=paint_add(ctx,paint)
         element.custom=pp

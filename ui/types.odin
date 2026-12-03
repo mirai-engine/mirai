@@ -68,19 +68,51 @@ quad_whole :: proc "contextless" (kind:Quad_Kind,data:u32) -> Quad {return {kind
 
 // Per-primitive data; the shader evaluates coverage in local coordinates.
 // The vertex color applies the scope tint without duplicating this data.
-// params: stroke width, kind, shadow sigma or the turn an arc covers, gradient;
-// radii of an ellipse: the turn its arc starts at and whether its ends are round.
+// params: stroke width, kind (SHAPE_*), shadow sigma or the turn an arc covers
+// or the angle of a gradient, gradient (SHAPE_GRADIENT_*); radii of an ellipse:
+// the turn its arc starts at and whether its ends are round. A gradient of
+// stops keeps their places in fill and their colors in fill2, each four bytes
+// of display color in the bits of a float (shape_pack_color). A mask keeps the
+// part of its image in stroke, the texture in the bits of params.x (plus
+// SHAPE_MASK_LUMINANCE) and, filled by one color, its blur in params.z.
 Shape :: struct {
     bounds,radii,fill,fill2,stroke,params:[4]f32,
 }
 #assert(size_of(Shape)==96)
-Gradient :: enum u8 {Solid,Vertical,Horizontal}
+SHAPE_BOX :: 0     // a rounded rectangle with a border
+SHAPE_ELLIPSE :: 1 // and the arcs of one
+SHAPE_SHADOW :: 2  // a gaussian shadow of a rounded rectangle
+SHAPE_MASK :: 3    // an image of the texture table whose alpha or luminance cuts the fill of a rounded rectangle
+SHAPE_MASK_LUMINANCE :: u32(1)<<30
+SHAPE_GRADIENT_NONE :: 0   // fill alone
+SHAPE_GRADIENT_TWO :: 1    // from fill to fill2 along a line
+SHAPE_GRADIENT_LINEAR :: 2 // through the stops along a line
+SHAPE_GRADIENT_RADIAL :: 3 // through the stops from the middle out
+GRADIENT_STOPS :: 4
+
+// How a fill goes through its colors. Linear: along a line turned angle from
+// down, as long as the box is across it, so its corners take the first and the
+// last color (CSS). Radial: out from the middle to an ellipse through the
+// corners (CSS farthest-corner).
+Fill_Gradient :: enum u8 {Linear,Radial}
+// What a fill goes through after fill and fill2, whose colors are elsewhere: a
+// gradient is on while fill2 is set or it has stops.
+Gradient :: struct {
+    kind:Fill_Gradient,
+    angle:f32,         // of Linear: radians from down toward right (pi/2: right)
+    fill3,fill4:Color, // the third and the fourth color, when their stops are above 0
+    stops:[GRADIENT_STOPS]f32, // where fill, fill2, fill3 and fill4 are along it, 0 to 1; all 0: fill at 0 and fill2 at 1
+}
 Shape_Style :: struct {
     fill,fill2,stroke:Color,
-    radii:[4]f32, // superior izquierda, superior derecha, inferior derecha, inferior izquierda
+    radii:[4]f32, // top left, top right, bottom right, bottom left
     stroke_width:f32,
     gradient:Gradient,
 }
+// How an image takes the fill of its node. Color: the image tinted by it.
+// Alpha: the alpha of the image cuts the fill, its gradient included.
+// Luminance: its luminance times its alpha does.
+Image_Mode :: enum u8 {Color,Alpha,Luminance}
 
 // A layer isolates its content before compositing it over its parent.
 Layer_Style :: struct {enabled:bool,opacity,radius,backdrop_blur:f32}

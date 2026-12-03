@@ -533,3 +533,32 @@ a_multiline_edit_holds_a_long_message_and_moves_through_all_its_lines :: proc(t:
     row,_,_,_=text_edit_line_of(&ctx,&e,10,e.cursor)
     testing.expect_value(t,row,300)
 }
+
+// A field whose look spaces its letters puts the caret where the spaced
+// letters are: without an atlas a character of size 10 is 5 wide, and 5 more
+// at half an em of spacing.
+@(test)
+a_click_puts_the_caret_between_spaced_letters :: proc(t:^testing.T) {
+    Spaced :: struct {value:[16]u8,length:int,look:Node_Style}
+    build :: proc(ctx:^Context,user:rawptr) {
+        s:=cast(^Spaced)user
+        text_field(ctx,id(ctx,"spaced"),s.value[:],&s.length,{width=fixed(200),style=&s.look})
+    }
+    for spacing in ([]f32{0,0.5}) {
+        ctx:Context
+        testing.expect(t,test_context_init(&ctx,TEST_SMALL))
+        defer context_destroy(&ctx)
+        s:=Spaced{look={text={size=10,color={255,255,255,255},letter_spacing=spacing}}}
+        s.length=copy(s.value[:],"hello")
+        input:=test_input()
+        test_frame(&ctx,&input,build,&s)
+        rect,_:=widget_rect(&ctx,id(&ctx,"spaced"))
+        // Three units into the third letter of the spaced text.
+        input.pointer={rect.x+8+23,rect.y+rect.h*0.5}
+        test_frame(&ctx,&input,build,&s)
+        test_press(&input)
+        test_frame(&ctx,&input,build,&s)
+        want:=2 if spacing>0 else 5
+        testing.expectf(t,ctx.edit.cursor==want,"spacing %v: the caret at %d, not %d",spacing,ctx.edit.cursor,want)
+    }
+}

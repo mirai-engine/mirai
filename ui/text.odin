@@ -23,6 +23,7 @@ Text_Span :: struct {
     icon:Icon,    // of a chip: before its text, as large as it and 6 units from it
     edge:Color,   // of a chip: its outline
     solid:bool,   // its text breaks at no space, only where each line ends (code)
+    spacing:f32,  // em of letter spacing; 0: that of its text
 }
 
 // The text being built between text_begin and text_end.
@@ -70,6 +71,7 @@ text_put :: proc(ctx:^Context,s:Layout_Span) {
     o:=&ctx.text_open
     s:=s
     if s.size<=0 {s.font,s.size,s.color=o.style.font,o.style.size,o.style.color}
+    if s.spacing==0 {s.spacing=o.style.letter_spacing}
     // Italics are drawn with the italic of the font when it has one, its glyphs leaning otherwise.
     if o.style.italic && !s.box {s.decoration+={.Italic}}
     if .Italic in s.decoration {
@@ -120,7 +122,7 @@ text_span_widget :: proc(ctx:^Context,content:string,span:Text_Span,widget:i32) 
 text_space :: proc(ctx:^Context) {
     o:=&ctx.text_open
     if !o.open {return}
-    text_put(ctx,{width=text_width(&ctx.font," ",o.style.size,int(o.style.font))})
+    text_put(ctx,{width=text_width(&ctx.font," ",o.style.size,int(o.style.font),o.style.letter_spacing)})
 }
 // A box in the line of the text begun, which does not break: an image, a
 // pill. gap: room after it. After interact(ctx,id), it takes the pointer as
@@ -223,7 +225,7 @@ text_chars_before :: proc(t:^Layout_Tree,text:^Layout_Text,piece:^Layout_Piece) 
 @(private)
 text_piece_style :: #force_inline proc(p:^Paint,s:^Layout_Span) -> (style:Text_Style,decoration:Text_Decorations) {
     style=p.style
-    style.font,style.size,style.color=s.font,s.size,s.color
+    style.font,style.size,style.color,style.letter_spacing=s.font,s.size,s.color,s.spacing
     return style,p.decoration+s.decoration
 }
 
@@ -251,7 +253,7 @@ text_draw_line :: proc(ctx:^Context,n:^Layout_Node,index:i32) {
         for &piece,i in pieces {
             s:=&t.spans[piece.span]
             style,_:=text_piece_style(p,s)
-            dots:=text_width(font,ELLIPSIS,style.size,int(style.font))
+            dots:=text_width(font,ELLIPSIS,style.size,int(style.font),style.letter_spacing)
             room:=r.w-dots-piece.x
             last:=i==len(pieces)-1
             cut_piece=i
@@ -262,7 +264,7 @@ text_draw_line :: proc(ctx:^Context,n:^Layout_Node,index:i32) {
                 continue
             }
             shown:=s.text[piece.start:][:piece.length]
-            cut_length,cut_width=text_prefix(font,shown,style.size,room-s.pad,int(style.font))
+            cut_length,cut_width=text_prefix(font,shown,style.size,room-s.pad,int(style.font),style.letter_spacing)
             cut_width+=s.pad
             if cut_length<len(shown) || last {
                 x=r.x+align_offset(text.align_x,r.w-(piece.x+cut_width+dots))
@@ -340,7 +342,7 @@ text_draw_line :: proc(ctx:^Context,n:^Layout_Node,index:i32) {
         }
         // A line that breaks at a soft hyphen draws it as a hyphen.
         if whole && i==len(pieces)-1 && shown!="" && text_mark(shown,len(shown))==2 {
-            draw_text_decorated(ctx,"-",px+text_width(font,shown,style.size,int(style.font)),py,style,decoration)
+            draw_text_decorated(ctx,"-",px+text_width(font,shown,style.size,int(style.font),style.letter_spacing),py,style,decoration)
         }
     }
 }

@@ -96,6 +96,23 @@ float4 ui_program_color(float2 p, Ui_Shape shape) {
     return float4(color.rgb, saturate(color.a) * coverage);
 }
 
+// An image of the texture table whose alpha, or luminance times alpha, cuts
+// the fill of a rounded rectangle (ui.draw_image_mask): the part of the image
+// in stroke, the texture in the bits of params.x, and of a fill of one color a
+// blur in params.z, which samples a coarser level of the image.
+float4 ui_mask_color(float2 p, Ui_Shape shape) {
+    float distance = ui_rounded_distance(p, shape.bounds, shape.radii);
+    float coverage = saturate(0.5 - distance / max(fwidth(distance), 1e-4));
+    float2 uv = shape.stroke.xy + (p - shape.bounds.xy) / max(shape.bounds.zw, float2(1e-4)) * shape.stroke.zw;
+    float spread = shape.params.w < 0.5 ? 1.0 + max(shape.params.z, 0.0) / max(length(ddx(p)), 1e-4) : 1.0;
+    float2 dx = ddx(uv) * spread, dy = ddy(uv) * spread;
+    uint texture = asuint(shape.params.x);
+    float4 c = mirai_sample_texture_grad(texture & 0x3fffffffu, uv, dx, dy);
+    float mask = (texture & 0x40000000u) != 0u ? dot(linear_to_srgb(c.rgb), float3(0.2126, 0.7152, 0.0722)) * c.a : c.a;
+    float4 fill = ui_fill_color(p, shape);
+    return float4(fill.a > 1e-6 ? fill.rgb / fill.a : float3(0.0), fill.a * saturate(mask) * coverage);
+}
+
 struct Stage_Input {
     [[vk::location(0)]] float4 in_color : TEXCOORD0;
     [[vk::location(1)]] float2 in_uv : TEXCOORD1;
@@ -112,7 +129,10 @@ Stage_Output main(Stage_Input input) {
     if (MIRAI_UI_WORLD && params.origin.w > 0.5 && overlay_occluded(scene_depth, input.pixel.xy / params.viewport, input.in_depth)) discard;
     if ((input.in_material & 0x20000000u) != 0u && (input.in_material & 0xc0000000u) == 0u) {
         uint index = input.in_material & 0x1fffffffu;
-        output.out_color = index < params.shape_count ? ui_shape_color(input.in_uv, ui_shapes[params.shape_base + index]) * input.in_color : float4(0.0);
+        if (index < params.shape_count) {
+            Ui_Shape shape = ui_shapes[params.shape_base + index];
+            output.out_color = (shape.params.y > 2.5 ? ui_mask_color(input.in_uv, shape) : ui_shape_color(input.in_uv, shape)) * input.in_color;
+        } else output.out_color = float4(0.0);
     } else if ((input.in_material & 0xf0000000u) == 0x10000000u) {
         uint index = input.in_material & 0x0fffffffu;
         output.out_color = index < params.shape_count ? ui_program_color(input.in_uv, ui_shapes[params.shape_base + index]) * input.in_color : float4(0.0);

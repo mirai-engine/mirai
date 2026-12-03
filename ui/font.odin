@@ -736,33 +736,40 @@ Text_Pen :: struct {
     font:^Font,
     f:int,
     size:f32,
+    spacing:f32,   // layout units after each character that takes room: letter spacing
     ready:bool,    // false without an atlas: characters take the widths of font_advance
     previous:int,  // glyph of the last character, -1 at the start, after a tab, a newline or what is not drawn
     from:int,      // the font of that glyph (font_glyph)
 }
-text_pen :: proc "contextless" (font:^Font,size:f32,f:int=0) -> Text_Pen {
-    return {font=font,f=f,size=size,previous=-1,from=f,ready=font!=nil && font.ready && f>=0 && f<font.font_count}
+// spacing: em after each character (Text_Style.letter_spacing), as CSS
+// letter-spacing: the last of a line keeps it too, so a run measures the sum
+// of its parts.
+text_pen :: proc "contextless" (font:^Font,size:f32,f:int=0,spacing:f32=0) -> Text_Pen {
+    gap:=spacing*size if abs(spacing)<1e3 else 0
+    return {font=font,f=f,size=size,spacing=gap,previous=-1,from=f,ready=font!=nil && font.ready && f>=0 && f<font.font_count}
 }
 // How far character moves the pen: its kerning with the character before
-// in the same font (kern) and its advance. A soft hyphen and a zero width
-// space take no room and draw nothing.
+// in the same font (kern) and its advance with the letter spacing. A newline,
+// a soft hyphen and a zero width space take no room and draw nothing.
 text_pen_step :: #force_inline proc "contextless" (pen:^Text_Pen,character:rune) -> (kern,advance:f32) #no_bounds_check {
     if !pen.ready || character=='\t' || character=='\n' || character==0xad || character==0x200b {
         pen.previous=-1
-        return 0,font_advance(pen.font,pen.f,character,pen.size)
+        advance=font_advance(pen.font,pen.f,character,pen.size)
+        if character!='\n' && character!=0xad && character!=0x200b {advance+=pen.spacing}
+        return 0,advance
     }
     // font_glyph gives a glyph of the atlas.
     from,index:=font_glyph(pen.font,pen.f,character)
     m:=&pen.font.metrics[from]
     if from==pen.from {kern=metrics_kerning(m,pen.previous,index)*m.unit*pen.size}
     pen.previous,pen.from=index,from
-    return kern,m.advances[index]*pen.size
+    return kern,m.advances[index]*pen.size+pen.spacing
 }
 
-// Width of the widest line of text.
-text_width :: proc "contextless" (font:^Font,text:string,size:f32,f:int=0) -> f32 {
+// Width of the widest line of text; spacing: em of letter spacing.
+text_width :: proc "contextless" (font:^Font,text:string,size:f32,f:int=0,spacing:f32=0) -> f32 {
     current,largest:f32
-    pen:=text_pen(font,size,f)
+    pen:=text_pen(font,size,f,spacing)
     for character in text {
         kern,advance:=text_pen_step(&pen,character)
         if character=='\n' {largest=max(largest,current);current=0;continue}
@@ -788,14 +795,14 @@ ELLIPSIS :: "…"
 
 // The longest prefix of one line of text that leaves room for the ellipsis
 // inside width.
-text_cut :: proc "contextless" (font:^Font,text:string,size,width:f32,f:int=0) -> string {
-    cut,_:=text_prefix(font,text,size,width-text_width(font,ELLIPSIS,size,f),f)
+text_cut :: proc "contextless" (font:^Font,text:string,size,width:f32,f:int=0,spacing:f32=0) -> string {
+    cut,_:=text_prefix(font,text,size,width-text_width(font,ELLIPSIS,size,f,spacing),f,spacing)
     return text[:cut]
 }
 
 // The longest start of one line of text no wider than width: its bytes and its width.
-text_prefix :: proc "contextless" (font:^Font,text:string,size,width:f32,f:int=0) -> (cut:int,cut_width:f32) {
-    pen:=text_pen(font,size,f)
+text_prefix :: proc "contextless" (font:^Font,text:string,size,width:f32,f:int=0,spacing:f32=0) -> (cut:int,cut_width:f32) {
+    pen:=text_pen(font,size,f,spacing)
     for character,i in text {
         kern,advance:=text_pen_step(&pen,character)
         if cut_width+kern+advance>width+0.01 {return i,cut_width}
@@ -806,9 +813,9 @@ text_prefix :: proc "contextless" (font:^Font,text:string,size,width:f32,f:int=0
 
 // Caret position nearest to x in a line that starts at 0. cell: the
 // character under x instead.
-text_index_at :: proc "contextless" (font:^Font,text:string,size,x:f32,cell:bool=false,f:int=0) -> int {
+text_index_at :: proc "contextless" (font:^Font,text:string,size,x:f32,cell:bool=false,f:int=0,spacing:f32=0) -> int {
     at:f32
-    pen:=text_pen(font,size,f)
+    pen:=text_pen(font,size,f,spacing)
     for character,i in text {
         kern,advance:=text_pen_step(&pen,character)
         at+=kern

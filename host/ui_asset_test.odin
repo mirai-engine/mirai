@@ -34,11 +34,12 @@ Roundtrip_Records :: struct {
 roundtrip_records :: proc(r:^Roundtrip_Records) -> ui.Tree_Data {
     r.text=make([dynamic]u8,context.temp_allocator)
     t:=&r.text
-    r.styles={{},{text={font=ui.FONT_TREE,size=24,color={255,255,255,255}}},{fill={40,40,40,255},radius={4,4,4,4},text={size=14}}}
+    r.styles={{},{text={font=ui.FONT_TREE,size=24,color={255,255,255,255},letter_spacing=0.05},rotate=0.25},
+        {fill={40,40,40,255},fill2={90,0,0,255},gradient=.Radial,gradient_angle=0.5,fill3={0,90,0,255},fill4={0,0,90,128},stops={0,0.3,0.6,1},radius={4,4,4,4},text={size=14}}}
     ui.tree_text_set(r.style_infos[1].name[:],"Title");r.style_infos[1].family=.Text
     ui.tree_text_set(r.style_infos[2].name[:],"Button");r.style_infos[2].family=.Control
     r.variants={ui.tree_variant_record(2,"big",{.Hovered},{fields={.Fill},values={fill={90,90,90,255}}})}
-    r.images={{texture={0x7e,3},uv={0,0,0.5,0.5},border={2,2,2,2},border_uv={0.1,0.1,0.1,0.1},fit=.Contain}}
+    r.images={{texture={0x7e,3},uv={0,0,0.5,0.5},border={2,2,2,2},border_uv={0.1,0.1,0.1,0.1},fit=.Contain,mode=.Luminance}}
     ui.tree_text_set(r.images[0].name[:],"coin")
     r.fonts={{font={0xf0,2}}}
     r.keys={{time=0,value={0,0,0,0}},{time=0.25,value={1,0,0,0},ease=.Linear},{time=0,value={1,1,0,0}},{time=0.5,value={1.2,1.2,0,0},ease=.Linear}}
@@ -123,6 +124,11 @@ a_ui_written_to_its_file_reads_back_the_same_records_and_tree :: proc(t:^testing
     testing.expect_value(t,b.node_count,a.node_count)
     testing.expect(t,mem.compare(mem.slice_to_bytes(a.nodes[:a.node_count]),mem.slice_to_bytes(b.nodes[:b.node_count]))==0,"The nodes of both trees are the same")
     testing.expect_value(t,string(b.strings[:b.string_length]),string(a.strings[:a.string_length]))
+    // What 14 added reaches the tree: spacing, the turn, the stops and the mode of a mask.
+    title,button:=b.styles[1],b.styles[2]
+    testing.expect(t,title.text.letter_spacing==0.05 && title.rotate==0.25,"the spacing and the turn of a style")
+    testing.expect(t,button.gradient==.Radial && button.gradient_angle==0.5 && button.fill4=={0,0,90,128} && button.stops=={0,0.3,0.6,1},"the gradient of a style")
+    testing.expect_value(t,b.images[0].mode,ui.Image_Mode.Luminance)
 
     // What it writes again is the same file.
     again,again_error:=ui_tree_bytes(&types,ROUNDTRIP_ID,read,{},context.temp_allocator)

@@ -47,6 +47,7 @@ Text_Style :: struct {
     ellipsis:bool,       // text that does not fit ends in an ellipsis
     italic:bool,         // its glyphs lean as synthetic italics
     line_height:f32,     // in sizes; 0 means TEXT_LINE
+    letter_spacing:f32,  // em after each character, as CSS letter-spacing: in its measure, its lines, its caret and its glyphs
     outline:f32,         // width, in layout units
     outline_color:Color,
     shadow:[2]f32,       // offset of the shadow
@@ -57,7 +58,7 @@ Paint :: struct {
     kind:Paint_Kind,
     surface,scope:u16,
     fill,fill2,stroke:Color,
-    gradient:Fill_Gradient,  // of Rect, Panel, Bar and Box: the way fill goes to fill2
+    gradient:Gradient,       // of Rect, Panel, Bar, Box and a masked Image: how fill goes to fill2 and on
     radius,stroke_width:f32,
     corners:[4]f32,          // of Rect and Panel: of each corner instead of radius when any is set
     shadow_color:Color,
@@ -88,6 +89,7 @@ Paint :: struct {
     fill_mode:Progress_Fill, // of a Progress
     arc:[2]f32,              // of a Radial Progress: Progress.arc
     fit:Image_Fit,           // of an Image, keeping image_size
+    image_mode:Image_Mode,   // of an Image and the image of a Box: how it takes fill
     image_size:[2]f32,       // of the part of the image shown, in texels; zero: unknown, it stretches
     decoration:Text_Decorations, // of a text
     revealed:i32,            // of a text: the characters it draws plus one; 0: all
@@ -125,8 +127,7 @@ paint_background :: proc(ctx:^Context,r:Rect,p:^Paint) {
         draw_shape(ctx,r,{stroke=p.stroke,radii=radii,stroke_width=p.stroke_width if p.stroke_width>0 else 1})
         return
     }
-    gradient:=Gradient.Solid if p.fill2[3]==0 else .Horizontal if p.gradient==.Right else .Vertical
-    draw_shape(ctx,r,{fill=p.fill,fill2=p.fill2,stroke=p.stroke,radii=radii,stroke_width=p.stroke_width if p.stroke_width>0 else 1,gradient=gradient})
+    draw_shape(ctx,r,{fill=p.fill,fill2=p.fill2,stroke=p.stroke,radii=radii,stroke_width=p.stroke_width if p.stroke_width>0 else 1,gradient=p.gradient})
 }
 
 @(private)
@@ -136,11 +137,7 @@ paint_draw :: proc(ctx:^Context,r:Rect,p:^Paint) {
     case .Rect,.Panel:
         paint_background(ctx,r,p)
     case .Bar:
-        switch {
-        case p.program!=0:        draw_program(ctx,r,p.program,p.program_values,p.fill,{})
-        case p.gradient==.Right: draw_quad_colors(ctx,{{r.x,r.y},{r.x+r.w,r.y},{r.x+r.w,r.y+r.h},{r.x,r.y+r.h}},{p.fill,p.fill2,p.fill2,p.fill})
-        case:                     draw_rect_gradient(ctx,r,p.fill,p.fill2)
-        }
+        if p.program!=0 {draw_program(ctx,r,p.program,p.program_values,p.fill,{})} else {draw_shape(ctx,r,{fill=p.fill,fill2=p.fill2,gradient=p.gradient})}
         draw_rect(ctx,{r.x,r.y+r.h-1,r.w,1},p.stroke)
     case .Box:
         if p.quad2.kind==.Solid {paint_background(ctx,r,p)} else {paint_image(ctx,r,p,p.quad2)}
@@ -278,23 +275,24 @@ draw_text_decorated :: proc(ctx:^Context,text:string,x,y:f32,style:Text_Style,de
     if .Italic in decoration {d.shear=TEXT_ITALIC}
     defer d.shear=shear
     bold:=max(style.size*TEXT_BOLD,d.pixel) if .Bold in decoration else 0
-    run :: proc(ctx:^Context,text:string,x,y,size,bold:f32,color:Color,f:int) {
-        draw_text(ctx,text,x,y,size,color,f)
-        if bold>0 {draw_text(ctx,text,x+bold,y,size,color,f)}
+    run :: proc(ctx:^Context,text:string,x,y,size,bold,spacing:f32,color:Color,f:int) {
+        draw_text(ctx,text,x,y,size,color,f,spacing)
+        if bold>0 {draw_text(ctx,text,x+bold,y,size,color,f,spacing)}
     }
-    if style.shadow_color[3]>0 && style.shadow!={} {run(ctx,text,x+style.shadow.x,y+style.shadow.y,style.size,bold,style.shadow_color,f)}
+    spacing:=style.letter_spacing
+    if style.shadow_color[3]>0 && style.shadow!={} {run(ctx,text,x+style.shadow.x,y+style.shadow.y,style.size,bold,spacing,style.shadow_color,f)}
     if style.outline>0 && style.outline_color[3]>0 {
         o:=style.outline;e:=o*0.70710678
         for offset in ([8][2]f32{{o,0},{-o,0},{0,o},{0,-o},{e,e},{-e,e},{e,-e},{-e,-e}}) {
-            run(ctx,text,x+offset.x,y+offset.y,style.size,bold,style.outline_color,f)
+            run(ctx,text,x+offset.x,y+offset.y,style.size,bold,spacing,style.outline_color,f)
         }
     }
     ascent:=ctx.font.metrics[f].ascent if ctx.font.ready && f>=0 && f<ctx.font.font_count else f32(0.97)
     if style.color2[3]>0 {d.color2,d.band=style.color2,{y,y+ascent*style.size}}
-    run(ctx,text,x,y,style.size,bold,style.color,f)
+    run(ctx,text,x,y,style.size,bold,spacing,style.color,f)
     d.color2={}
     if decoration&{.Underline,.Strike}=={} || text=="" {return}
-    width:=text_width(&ctx.font,text,style.size,f)+bold
+    width:=text_width(&ctx.font,text,style.size,f,spacing)+bold
     thickness:=max(style.size*TEXT_RULE,d.pixel)
     baseline:=y+ascent*style.size
     if .Underline in decoration {draw_rect(ctx,{x,baseline+thickness,width,thickness},style.color)}
@@ -303,15 +301,27 @@ draw_text_decorated :: proc(ctx:^Context,text:string,x,y:f32,style:Text_Style,de
 
 // An image as fit and its borders place it in r, over its shadow and under its
 // stroke. With corners or a program, one of the texture table is cut to them
-// and colored by it (draw_program).
+// and colored by it (draw_program). One that is a mask (image_mode) cuts its
+// fill and gradient to its shape, and its shadow is that shape too; a nine
+// slice is never a mask.
 @(private)
 paint_image :: proc(ctx:^Context,r:Rect,p:^Paint,quad:Quad) {
     radii:=paint_radii(p)
     place,shown:=r,quad
     fitted:=p.border=={} && p.fit!=.Stretch && p.image_size.x>0 && p.image_size.y>0
     if fitted {place,shown.uv=image_fit(r,quad.uv,p.image_size,p.fit)}
-    paint_shadow(ctx,place,p,radii)
+    masked:=p.image_mode!=.Color && quad.kind==.Image && p.border=={} && p.program==0
+    if masked && p.shadow {
+        color:=p.shadow_color if p.shadow_color[3]>0 else tone(ctx,"shadow")
+        offset,blur:=p.shadow_offset,p.shadow_blur
+        if blur<=0 && offset=={} {offset,blur={0,2},6} // as draw_shadow
+        draw_image_mask(ctx,{place.x+offset.x,place.y+offset.y,place.w,place.h},shown,p.image_mode,color,radii=radii,blur=blur)
+    } else {paint_shadow(ctx,place,p,radii)}
     switch {
+    case masked:
+        if fitted {clip_push(ctx,r)}
+        draw_image_mask(ctx,place,shown,p.image_mode,p.fill,p.fill2,p.gradient,radii)
+        if fitted {clip_pop(ctx)}
     case p.border!={}:
         draw_nine_slice(ctx,r,quad,p.border,p.border_uv,p.fill)
     case quad.kind==.Image && (p.program!=0 || radii!={}):

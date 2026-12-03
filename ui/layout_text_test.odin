@@ -322,3 +322,74 @@ a_grid_takes_the_heights_of_its_row_tracks_and_children_span_rows :: proc(t:^tes
     testing.expectf(t,test_near(one.y,70) && test_rect_snapped(one,{one.x,70,one.w,25.5}) && test_rect_snapped(three,{three.x,105.5,three.w,76.5*0.5}),"one %v, three %v",one,three)
     testing.expectf(t,test_near(rect(t,&ctx,"after").y,192,0.05),"after %v in %v",rect(t,&ctx,"after"),rect(t,&ctx,"rows"))
 }
+
+// Letter spacing puts its em after each character in every measure of a text:
+// its width, the caret a point falls on, the start that fits, its width on
+// one line in the layout, where it breaks, where its ellipsis cuts and where
+// its glyphs are drawn. A text with none measures as before.
+@(test)
+letter_spacing_reaches_the_measure_the_lines_and_the_glyphs_of_a_text :: proc(t:^testing.T) {
+    ctx:Context
+    testing.expect(t,test_context_init(&ctx,TEST_FONT))
+    defer context_destroy(&ctx)
+    SIZE :: f32(20)
+    PHRASE :: "FIRE AND ICE"
+    Case :: struct {name:string,spacing:f32}
+    cases:=[]Case{{"none",0},{"wide",0.25},{"tight",-0.04}}
+    font:=&ctx.font
+    for c in cases {
+        gap:=c.spacing*SIZE
+        plain,spaced:=text_width(font,"FIRE",SIZE),text_width(font,"FIRE",SIZE,0,c.spacing)
+        testing.expectf(t,test_near(spaced,plain+4*gap,1e-3),"%s: FIRE is %v wide, %v without spacing",c.name,spaced,plain)
+        testing.expectf(t,test_near(text_width(font,"FI",SIZE,0,c.spacing)+text_width(font,"RE",SIZE,0,c.spacing),spaced,0.5),"%s: a run measures the sum of its parts",c.name)
+        before:=text_width(font,"FI",SIZE,0,c.spacing)
+        testing.expectf(t,text_index_at(font,"FIRE",SIZE,before+1,true,0,c.spacing)==2,"%s: a point just after FI falls on R",c.name)
+        cut,width:=text_prefix(font,"FIRE",SIZE,text_width(font,"FIR",SIZE,0,c.spacing)+0.001,0,c.spacing)
+        testing.expectf(t,cut==3 && test_near(width,text_width(font,"FIR",SIZE,0,c.spacing),1e-3),"%s: FIR fits where it measures, not %d",c.name,cut)
+    }
+    whole:=text_width(font,PHRASE,SIZE)
+    Built :: struct {spacing:f32,room:f32}
+    build :: proc(ctx:^Context,user:rawptr) {
+        b:=cast(^Built)user
+        style:=Text_Style{size=SIZE,color={255,255,255,255},letter_spacing=b.spacing}
+        if box(ctx,{width=fixed(800),height=FIT,direction=.Column}) {
+            text(ctx,PHRASE,style,FIT,FIT,id(ctx,"fit"))
+            style.wrap=.Words
+            text(ctx,PHRASE,style,fixed(b.room),FIT,id(ctx,"wrap"))
+            style.wrap,style.ellipsis=.None,true
+            text(ctx,PHRASE,style,fixed(b.room),FIT,id(ctx,"cut"))
+        }
+    }
+    unspaced:f32
+    for c in cases {
+        b:=Built{c.spacing,math.ceil(whole)+1}
+        input:=test_input()
+        test_frame(&ctx,&input,build,&b)
+        test_frame(&ctx,&input,build,&b)
+        fit:=test_rect(t,&ctx,id(&ctx,"fit"))
+        if c.spacing==0 {unspaced=fit.w}
+        testing.expectf(t,test_near(fit.w-unspaced,f32(len(PHRASE))*c.spacing*SIZE,1),"%s: on one line it is %v wide, %v without spacing",c.name,fit.w,unspaced)
+        lines:[4]string
+        count:=test_text_lines(&ctx,id(&ctx,"wrap"),lines[:])
+        testing.expectf(t,(count>1)==(c.spacing>0),"%s: %d lines in the width of the text without spacing",c.name,count)
+        t_:=&ctx.layout
+        leaf:=&t_.texts[t_.nodes[layout_index(t_,id(&ctx,"cut"))].text]
+        testing.expectf(t,t_.lines[leaf.lines_first].cut==(c.spacing>0),"%s: an ellipsis only where the spacing widens it",c.name)
+    }
+    // Each glyph is drawn spacing further than the one before it.
+    lefts :: proc(ctx:^Context,spacing:f32) -> (x:[4]f32,count:int) {
+        frame_begin(ctx,test_input())
+        draw_text(ctx,"FIRE",0,0,SIZE,{255,255,255,255},0,spacing)
+        frame:=frame_end(ctx)
+        for i:=0;i+6<=len(frame.vertices) && count<4;i+=6 {
+            if quad_kind(frame.vertices[i].quad)!=.Glyph {continue}
+            x[count]=frame.vertices[i].position.x
+            count+=1
+        }
+        return
+    }
+    plain,plain_count:=lefts(&ctx,0)
+    spaced,spaced_count:=lefts(&ctx,0.25)
+    testing.expect(t,plain_count==4 && spaced_count==4,"the glyphs of FIRE are drawn")
+    for i in 0..<4 {testing.expectf(t,test_near(spaced[i]-plain[i],f32(i)*0.25*SIZE,0.5),"glyph %d is %v further, not %v",i,spaced[i]-plain[i],f32(i)*0.25*SIZE)}
+}

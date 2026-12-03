@@ -51,7 +51,9 @@ Modified Odin port of Clay v0.14 (`layout_tree.odin`), resolved in `frame_end`:
 Single layout leaf (`text.odin`) shared by `label`, `text` (`prose`), `rich_text`, `markdown`,
 tooltips and controls: `text_begin` -> `text_span`/`text_link`/`text_box`/`text_space` ->
 `text_end`. `FIT` width requests single line; wrapped text breaks down to widest word; `text_height`
-measures off-screen rows identically without building them.
+measures off-screen rows identically without building them. `Text_Style.letter_spacing` (em,
+`letter_spacing` in `.ui`) is added after every character as in CSS, so a run measures the sum of
+its parts; measure, wrap, ellipsis, caret hits and glyphs all take it.
 
 ## Draw list
 
@@ -64,6 +66,14 @@ measures off-screen rows identically without building them.
   shadow), `draw_text_decorated` (shadow/outline/italic/bold/underline/strike), `color2` text
   gradients, and `draw_program` (renderer UI shaders + optional masked image). Overflow drops whole
   and increments stats.
+- Fills (`Gradient`): `Linear` at `angle` (radians from down toward right; corners take the end
+  stops, CSS) or `Radial` (to the ellipse through the corners), up to `GRADIENT_STOPS` colors
+  (`fill`, `fill2`, `fill3`, `fill4`) at `stops`, mixed premultiplied. Two colors along a line keep
+  `SHAPE_GRADIENT_TWO`; more stops pack places in `fill` and colors in `fill2`, so `Shape` stays 96
+  bytes. `gradient_color` mirrors the shader on the CPU.
+- `draw_image_mask` (`SHAPE_MASK`): an image of the texture table in `Image_Mode.Alpha` or
+  `Luminance` cuts the node's fill and gradient; its drop shadow is the same mask, blurred through a
+  coarser mip. Nine-slices, host quads and programs draw as plain images.
 
 ### Screen composition
 
@@ -159,7 +169,9 @@ and `animating`.
 
 `Style_Patch` overrides per field; `Style_Variant` matches `(variant, states)` (named beats
 wildcard, last wins; `Focused` is nav focus only). Supports `transition` (colors/shadow/move/scale)
-and `layout_transition` (Clay-style `Cubic_Out` rect glide, `Frame.transitioning`). `tree_settle`
+and `layout_transition` (Clay-style `Cubic_Out` rect glide, `Frame.transitioning`); rules and
+transitions also carry `rotate`/`skew` (radians about the center: shape, shadow, clip and hit test
+turn together), the gradient and `letter_spacing`. `tree_settle`
 (`tree_names.odin`) resolves tokens/`extends`/layout inheritance at write/link time (`STYLE_KEYS`).
 
 ### Widget files
