@@ -114,3 +114,10 @@ test_step :: proc(p:^Test_Physics,h:^Test_Physics_Host,dt:f32) {
         gravities,core.read(&p.volumes),worlds,{},{},h.whole?{}:core.ref(&p.hierarchy),core.read(&p.splines),{},{},{},core.read(&p.carried),
     )
 }
+
+// A fluid of the simulation of a test world made from its description, without rows: what a test of another
+// plugin uses for waves no row of its world describes. False when the simulation refuses it.
+test_fluid_create :: proc(p:^Test_Physics,desc:Fluid_Desc) -> bool {
+    return p.state.ready && sim.fluid_create(&p.state.world,desc)!={}
+}
+

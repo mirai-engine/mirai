@@ -349,6 +349,9 @@ Stats :: struct {
     // Shapes a swept body went through in a step beyond the CCD_OVERLAP_CAPACITY it keeps, without their overlap
     // events, since the world was created.
     ccd_overlaps_dropped:int,
+    // Times the spread of a spectral sea was measured (milliseconds each, when its modes change and are not
+    // among the last measured), since the world was created.
+    spectrum_measures:int,
 }
 
 // Milliseconds spent in each stage of the last step.

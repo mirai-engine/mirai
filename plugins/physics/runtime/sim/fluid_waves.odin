@@ -25,9 +25,11 @@ Fluid_Wave :: struct {
 }
 
 Fluid_Waves :: struct {
-    waves:[FLUID_WAVES]Fluid_Wave,
+    model:Wave_Model,
+    waves:[FLUID_WAVES]Fluid_Wave, // of Gerstner
     count:u32,
     steepness:f32, // 0 to 1: of what the water of a wave of Gerstner moves sideways, the share it does; 0 rounds the crests as sines
+    spectrum:Fluid_Spectrum, // of the model Fourier (fluid_spectrum.odin)
 }
 
 // A wave at a time, measured from an origin: what wave_point evaluates, on
@@ -41,7 +43,8 @@ Wave_Term :: struct {
 
 @(private)
 waves_valid :: proc "contextless" (waves:Fluid_Waves) -> bool {
-    if waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
+    if waves.model>max(Wave_Model) || waves.count>FLUID_WAVES || !(waves.steepness>=0 && waves.steepness<=1) {return false}
+    if waves.model==.Fourier {return waves.count==0 && spectrum_valid(waves.spectrum)}
     for i in 0..<waves.count {
         wave:=waves.waves[i]
         d:=wave.direction
@@ -63,6 +66,7 @@ waves_of :: proc "contextless" (waves:Fluid_Waves) -> Fluid_Waves {
 
 // How far above the still surface the crests can reach, and below it the troughs.
 waves_reach :: proc "contextless" (waves:^Fluid_Waves) -> (reach:f32) {
+    if waves.model==.Fourier {return reach+spectrum_reach(&waves.spectrum)}
     for wave in waves.waves[:waves.count] {reach+=wave.amplitude}
     return
 }
@@ -116,23 +120,26 @@ wave_point :: proc "contextless" (terms:[]Wave_Term,p:[2]f32) -> (offset:Vec3,no
 
 // The height of the surface over x and z (from the origin of the terms) above
 // the still surface, and its normal: the place where the water that reaches
-// there rests, found by Newton from that point.
+// there rests, found by Newton from that point; of its iterates, the one that
+// misses least. A place it cannot measure (not finite) gives the still surface.
 wave_surface :: proc "contextless" (terms:[]Wave_Term,x,z:f32) -> (height:f32,normal:Vec3) {
-    if len(terms)==0 {return 0,UP}
+    normal=UP
+    if len(terms)==0 {return}
     p:=[2]f32{x,z}
-    for _ in 0..<WAVE_ITERATIONS {
-        offset,_,j:=wave_point(terms,p)
+    best:=max(f32)
+    for i in 0..=WAVE_ITERATIONS {
+        offset,n,j:=wave_point(terms,p)
         miss:=p+{offset.x,offset.z}-{x,z}
+        far:=miss.x*miss.x+miss.y*miss.y
+        if far<best {best,height,normal=far,offset.y,n}
         det:=j[0,0]*j[1,1]-j[0,1]*j[1,0]
-        if !(abs(det)>1e-6) {break}
+        if i==WAVE_ITERATIONS || !(abs(det)>1e-6) {break}
         p-={j[1,1]*miss.x-j[0,1]*miss.y,j[0,0]*miss.y-j[1,0]*miss.x}/det
     }
-    offset,n,_:=wave_point(terms,p)
-    return offset.y,n
+    return
 }
 
-// The origin a query of the solver near x and z measures the waves from.
-@(private)
+// The origin a query near x and z measures the waves from (the phases stay small in f32).
 wave_origin :: #force_inline proc "contextless" (x,z:f32) -> [2]f64 {
     return {cmath.round(f64(x)/WAVE_ORIGIN_STEP)*WAVE_ORIGIN_STEP,cmath.round(f64(z)/WAVE_ORIGIN_STEP)*WAVE_ORIGIN_STEP}
 }

@@ -179,13 +179,17 @@ debug_fluid_plane :: proc "contextless" (out:^Debug_Draw,w:^World,index:i32,regi
     at :: proc "contextless" (w:^World,f:i32,x,z:f32) -> Vec3 {
         return {x,fluid_spot(w,f,{x,0,z}).top,z}
     }
+    // Each point of a line is asked once: a piece starts where the one before ended.
     for line in 0..=DEBUG_PLANE_LINES {
         t:=f32(line)/DEBUG_PLANE_LINES
         x,z:=lo.x+(hi.x-lo.x)*t,lo.z+(hi.z-lo.z)*t
+        along_z,along_x:=at(w,index,x,lo.z),at(w,index,lo.x,z)
         for piece in 0..<DEBUG_PLANE_PIECES {
-            a,b:=f32(piece)/DEBUG_PLANE_PIECES,f32(piece+1)/DEBUG_PLANE_PIECES
-            debug_line(out,at(w,index,x,lo.z+(hi.z-lo.z)*a),at(w,index,x,lo.z+(hi.z-lo.z)*b),.Fluid)
-            debug_line(out,at(w,index,lo.x+(hi.x-lo.x)*a,z),at(w,index,lo.x+(hi.x-lo.x)*b,z),.Fluid)
+            b:=f32(piece+1)/DEBUG_PLANE_PIECES
+            next_z,next_x:=at(w,index,x,lo.z+(hi.z-lo.z)*b),at(w,index,lo.x+(hi.x-lo.x)*b,z)
+            debug_line(out,along_z,next_z,.Fluid)
+            debug_line(out,along_x,next_x,.Fluid)
+            along_z,along_x=next_z,next_x
         }
     }
 }

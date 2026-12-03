@@ -64,6 +64,9 @@ World :: struct {
     characters:[]Character,
     fluids:[]Fluid,
     fluid_paths:[][FLUID_PATH_POINTS]Path_Point, // the points of the fluid of each slot that is a path
+    spectra:[]Spectrum_Grid, // derived from the fluids of the model Fourier and the time, outside snapshots; nil until one is made
+    spreads:[SPECTRUM_SPREADS]Spectrum_Spread, // the spreads measured last (fluid_put), by the key of their modes: derived
+    spread_next:u32,
     breakables:[]Breakable, // nil, with their pieces and bonds, until the first one is made
     pieces:[]Piece,
     bonds:[]Bond,
@@ -215,7 +218,7 @@ world_destroy :: proc(w:^World) {
     }
     delete(w.bodies,a);delete(w.shapes,a);delete(w.contacts,a);delete(w.joints,a);delete(w.blocks,a)
     delete(w.joint_axes,a);delete(w.tire_joints,a);delete(w.islands,a)
-    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a)
+    delete(w.hulls,a);delete(w.meshes,a);delete(w.heightfields,a);delete(w.characters,a);delete(w.fluids,a);delete(w.fluid_paths,a);fluid_spectra_free(w)
     delete(w.events.hit,a)
     delete(w.manifolds,a);delete(w.extra_manifolds,a)
     delete(w.events.contact_begin,a);delete(w.events.contact_end,a)
@@ -381,11 +384,12 @@ joint_valid :: proc(w:^World,h:Joint_Handle) -> bool {
     return joint!=nil
 }
 
-// Runs a stage over [0,count) through the job interface of the world, or inline when it is small.
+// Runs a stage over [0,count) through the job interface of the world, or inline when it is small or when no job
+// system is linked (parallel_user is set only while a step runs: a fluid made or a world restored between steps).
 @(private)
 world_parallel :: proc(w:^World,count,grain:int,data:rawptr,body:proc(data:rawptr,first,last,worker:int)) {
     if count<=0 {return}
-    if w.desc.parallel_for==nil || w.desc.worker_count<=1 || count<=grain {
+    if w.desc.parallel_for==nil || w.desc.parallel_user==nil || w.desc.worker_count<=1 || count<=grain {
         body(data,0,count,0)
         return
     }

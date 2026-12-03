@@ -6,6 +6,9 @@
 // is the surface: the vertices inside it go down to its floor, and those
 // within a cell or so of its walls go onto them, so the sheet ends at them.
 #include "common.slang"
+// The maps of the cascades of a spectral ocean (water_ocean_resolve.comp); bound only for one.
+[[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<uint2> water_ocean_maps : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+#define WATER_OCEAN_BUFFER
 #include "water_waves.slang"
 #define MIRAI_GROUP_X 64
 #define MIRAI_GROUP_Y 1
@@ -64,12 +67,21 @@ void main(uint3 id : SV_DispatchThreadID) {
     // A wave shows on cells of a quarter of its length; the cells double in each ring out from the camera.
     float far = max(abs(p.x - params.eye.x), abs(p.z - params.eye.y));
     float coarse = params.cell * max(1.0, 2.0 * far / (params.cell * params.half_cells));
-    float weights[WATER_WAVES];
-    for (uint i = 0u; i < WATER_WAVES; i++) {
-        float number = i < water_wave_count(plane) ? length(plane.waves[i].xy) : 1.0;
-        weights[i] = saturate(6.2831853 / max(number, 1e-6) / (4.0 * coarse) - 1.0);
+    Water_Point w;
+    if (water_is_ocean(plane)) {
+        // Each cascade from the level of its maps whose texels are as wide as the cells of the ring, so no
+        // wave shorter than two cells reaches the vertices (a band holds waves of 6 to ~35 steps of its patch).
+        float lods[OCEAN_CASCADES];
+        for (uint c = 0u; c < OCEAN_CASCADES; c++) lods[c] = log2(max(coarse * float(OCEAN_SIZE) / max(plane.waves[c].x, 1e-6), 1e-6));
+        w = water_ocean_point(plane, p.xz, lods);
+    } else {
+        float weights[WATER_WAVES];
+        for (uint i = 0u; i < WATER_WAVES; i++) {
+            float number = i < water_wave_count(plane) ? length(plane.waves[i].xy) : 1.0;
+            weights[i] = saturate(6.2831853 / max(number, 1e-6) / (4.0 * coarse) - 1.0);
+        }
+        w = water_wave_point(plane, p.xz, weights);
     }
-    Water_Point w = water_wave_point(plane, p.xz, weights);
     float3 moved = p + w.offset;
     float3 n = w.normal;
     // The cell of the ring of the vertex, whose triangles reach that far from it.

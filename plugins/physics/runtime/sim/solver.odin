@@ -271,6 +271,7 @@ world_step :: proc(w:^World,dt:f32) {
     w.stats.constraints=st.ref_count
     w.tick+=1
     w.time+=f64(dt)
+    fluid_spectra_refresh(w,allocate=false)
     breakables_update(w)
     profile_lap(&w.profile.sleep,&mark)
 }

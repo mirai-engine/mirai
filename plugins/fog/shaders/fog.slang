@@ -19,6 +19,13 @@ struct Fog_Params {
     float reach;    // metres along the view where the last of them begins
     uint side;      // FOG_SIDE_*: of the nearest layer of glass, where fog_apply lays the fog
     uint pad0, pad1;
+    float4 pattern_map;    // of the sun pattern: x texels a metre, yz the texel of the origin of the render, w y of its surface
+    float4 pattern_depths; // m under the surface of its layers 0 to 3
+    float4 pattern_more;   // x of layer 4, y the index of the surface, z layers, w the volume it lights (-1 none)
+    float4 pattern_local;  // of the square its local texture scales it over: xy its lowest corner (x, z), z m across (0 none); w m of the patches of its second reading (0 none)
+    float4 pattern_varied; // of its second reading: xy the texel of the origin of the render where the turned grid repeats, zw the origin in turns of the patches
+    float4 pattern_look;   // x strength; yzw none
+    float4 pattern_crossing; // xy m of x and z back to where the sun crossed the surface, for each metre under it; z texels across the pattern, w layers of its local texture
     Gpu_Outlines outlines; // of the volumes
 };
 // render.Glass_Side.
@@ -40,8 +47,11 @@ struct Fog_Volume {
     Gpu_Volume volume;
     float4 medium; // rgb what it scatters in a metre, a what it stops; of a variable one, the mean
     float4 params; // x 1 over its wisp size (0: it does not vary), y anisotropy, z falloff, w the height of its base
-    float4 carve;  // x priority, y FOG_CARVE_* bits, z 1/m it takes of the light of the sun that crosses it, w metres from the eye where its medium begins
-    float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops
+    float4 carve;  // x priority, y FOG_CARVE_* bits, z the most of shade.rgb (over 0: it takes of the sun), w the index of the surface over it (0 none)
+    float4 glow;   // rgb the luminance it gives off where it is thick, nits: for each metre of what it stops; w of shade, what diffuse light coming down takes (0: as the sun)
+    float4 shade;  // rgb 1/m it takes of each colour of the light of the sun that crosses it; w the height of the still surface over it (FOG_CARVE_SURFACE)
+    float4 start;  // x metres from the eye where its medium begins; y of the light of the sky, the share its surface lets in (1 without one)
+    float4 light;  // of the sun this frame: xyz toward it at a point inside, bent by the surface over it; w the share that surface lets in (1 without one)
     int4 cells[FOG_WISP_OCTAVES];    // xyz the cell of each layer of its wisps at the origin of the render now
     float4 within[FOG_WISP_OCTAVES]; // xyz where in that cell, 0 to 1
 };
@@ -50,6 +60,7 @@ struct Fog_Volume {
 #define FOG_CARVE_SUN_ONLY 4u
 // The glass of its surface takes what it stops of the view (fog.Medium.glass).
 #define FOG_CARVE_GLASS 8u
+#define FOG_CARVE_SURFACE 64u   // fog.CARVE_SURFACE
 bool fog_carve(Fog_Volume v, uint bit) { return (uint(v.carve.y) & bit) != 0u; }
 
 // What the light of a cell is given for each unit of (fog_light.comp): of a
@@ -191,19 +202,19 @@ float fog_segment_weight(Fog_Volume v, float3 a, float3 b, float start, float en
 
 // The share of a cell around a point, `footprint` metres along the view,
 // that lies past where the medium of a volume begins from the eye (its
-// carve.w): 1 for one that begins at the eye.
+// start.x): 1 for one that begins at the eye.
 float fog_start_share(Fog_Volume v, float3 position, float footprint) {
-    if (!(v.carve.w > 0.0)) return 1.0;
-    return saturate((distance(position, frame.camera_position.xyz) - v.carve.w) / max(footprint, 1e-4) + 0.5);
+    if (!(v.start.x > 0.0)) return 1.0;
+    return saturate((distance(position, frame.camera_position.xyz) - v.start.x) / max(footprint, 1e-4) + 0.5);
 }
 
 // The share of a segment from a to b, both on one ray from the eye with b
 // past a, where the medium of a volume begins from the eye, raised into
 // start: past it alone the volume holds a medium.
 void fog_start_segment(Fog_Volume v, float3 a, float3 b, inout float start) {
-    if (!(v.carve.w > 0.0)) return;
+    if (!(v.start.x > 0.0)) return;
     float from = distance(a, frame.camera_position.xyz), length = distance(a, b);
-    start = max(start, length > 0.0 ? (v.carve.w - from) / length : (from < v.carve.w ? 1.0 : 0.0));
+    start = max(start, length > 0.0 ? (v.start.x - from) / length : (from < v.start.x ? 1.0 : 0.0));
 }
 
 // What a volume stops along length metres between heights ya and yb, by

@@ -82,9 +82,14 @@ float media_sun_through(float3 position, inout bool changed) {
 // (media_sun_through), times sun_kept, what the medium itself lets through,
 // and the phase towards the eye; none without a sun.
 float3 media_sun(float3 position, float3 eye_ray, float g, float3 sun_kept, inout bool changed) {
+    return media_sun(position, eye_ray, g, sun_kept, changed, frame.sun_direction.xyz);
+}
+// The same, with the light of the sun going along -toward where it scatters (bent by a surface over the
+// medium): the phase is of that way.
+float3 media_sun(float3 position, float3 eye_ray, float g, float3 sun_kept, inout bool changed, float3 toward) {
     if (frame.sun_direction.w < 0.5 || !(frame.sun_shares.y > 0.0)) return float3(0.0);
     float3 through = media_sun_through(position, changed);
-    return media_sun_light(position) * through * sun_kept * media_phase(dot(eye_ray, frame.sun_direction.xyz), g);
+    return media_sun_light(position) * through * sun_kept * media_phase(dot(eye_ray, toward), g);
 }
 float3 media_sun(float3 position, float3 eye_ray, float g, float3 sun_kept) {
     bool changed = false;

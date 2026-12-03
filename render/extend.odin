@@ -137,6 +137,29 @@ frame_eye_medium :: proc(r: ^Renderer, taken: Vec3) {
 	for c, i in taken {r.eye_taken[i] = c if c > 0 && c < 1e30 else 0}
 }
 
+// The height of the surface of a solid of glass over an eye of the next
+// frame, as the extension that shapes it knows it: a sheet whose top is not
+// flat, as water on its waves, whose box reaches over the crests. A pass whose
+// camera is at that eye takes it to be in that solid while under this height,
+// not under the top of its box; the passes of other cameras (another view of a
+// split screen, a portal) keep the top of the box. eye and top: in the world,
+// not relative to the renderer's origin (the origin may move after the call).
+// object and owner: those of its instance (Instance_Desc.object_id,
+// copy_owner). Ask in each frame it lasts; past SOLID_TOPS a frame, or not
+// finite, ignored.
+SOLID_TOPS :: 8
+SOLID_TOP_EYE :: f32(0.05) // m: how near a pass's camera is to the eye a top was given for to take it
+Solid_Top :: struct {
+	object, owner: u64,
+	eye:           Vec3,
+	top:           f32,
+}
+frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32) {
+	if r.solid_top_count >= SOLID_TOPS || top - top != 0 || eye - eye != {} {return}
+	r.solid_tops[r.solid_top_count] = {object, owner, eye, top}
+	r.solid_top_count += 1
+}
+
 // The targets of the G-buffer a view has only while a surface needs them:
 // what it reflects other than the default dielectric, and the layers of its
 // material.

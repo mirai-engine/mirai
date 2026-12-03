@@ -1,5 +1,5 @@
 {
-  "scene": "raft/raft.scene",
+  "scene": "raft_oceanography/raft.scene",
   "segments": [
     {"camera": "raft", "settle": 1200},
     {"frames": 120},

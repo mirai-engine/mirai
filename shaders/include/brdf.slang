@@ -71,6 +71,9 @@ struct Shading {
     float3 diffuse;    // diffuse reflectance
     float3 f0;         // specular reflectance at normal incidence; zero for a diffuse-only point
     float3 f90;        // grazing reflectance; specular factor can remove the lobe
+    float eta;         // over 0: its index over that of the side of the view, and the base reflects as Fresnel
+                       // says for it (fresnel_dielectric) times f0 over the F0 of that index, at most 1; 0:
+                       // Schlick from f0
     float roughness; // perceptual
     bool glossy;       // it has a specular lobe
     float alpha;       // of the lobe for direct light
@@ -175,6 +178,20 @@ float3 fresnel_schlick(float3 f0, float3 f90, float voh) {
 
 float3 fresnel_schlick(float3 f0, float f90, float voh) { return fresnel_schlick(f0, float3(f90), voh); }
 
+#include "fresnel.slang"
+
+// Of light that comes evenly from the whole hemisphere over a smooth face (as a sky), the share the face
+// lets through: 1 - R over the hemisphere weighed by the cosine, 2 int (1 - R(mu)) mu dmu (Tessendorf eq.
+// 61-62), by the midpoints of 16 steps of mu: within 4e-4 of the integral for water and glass.
+float fresnel_diffuse_transmittance(float eta) {
+    float sum = 0.0;
+    for (uint i = 0u; i < 16u; i++) {
+        float mu = (float(i) + 0.5) / 16.0;
+        sum += (1.0 - fresnel_dielectric(mu, eta)) * mu;
+    }
+    return sum * (2.0 / 16.0);
+}
+
 // F0 and the grazing reflectance of a surface in a target of 8 bits per
 // channel: the color is stored as sRGB by the target, and alpha keeps f90.
 float4 specular_pack(float3 f0, float f90) { return float4(saturate(f0), saturate(f90)); }
@@ -222,9 +239,31 @@ float2 dfg_lookup(float nov, float roughness) {
     return material_textures[DFG_TEXTURE].SampleLevel(linear_sampler, uv, 0.0).rg;
 }
 
+// The Fresnel reflectance of the base at cosine voh of the half vector: Schlick from f0, or with an index
+// (Shading.eta) the exact one of Tessendorf eq. 62 scaled to f0 at normal incidence.
+float3 shading_fresnel(Shading s, float voh) {
+    if (!(s.eta > 0.0)) return fresnel_schlick(s.f0, s.f90, voh);
+    float r = (s.eta - 1.0) / (s.eta + 1.0);
+    return saturate(s.f0 * (fresnel_dielectric(voh, s.eta) / max(r * r, 1e-6)));
+}
+
 // What the specular lobe reflects of light that comes evenly from around it,
-// the light that bounces between its microfacets included.
-float3 environment_reflectance(Shading s) { return (s.f0 * s.dfg.x + s.f90 * s.dfg.y) * s.energy; }
+// the light that bounces between its microfacets included. With an index, the
+// exact Fresnel at the view times the albedo of the lobe (x + y of the table):
+// exact as the lobe narrows to a mirror. A rough lobe reflects by its microfacets,
+// at the angles of their half vectors, not of the view: the Fresnel at the view
+// alone would reach 1 at grazing where the facets' mean stays lower (a rim that
+// glows). The split sum already holds that mean for Schlick's curve, so the lobe
+// goes over to it as it roughens, fully by a perceptual roughness of 0.5, where
+// the two curves differ least on what the lobe averages; no table more.
+float3 environment_reflectance(Shading s) {
+    float3 split = s.f0 * s.dfg.x + s.f90 * s.dfg.y;
+    if (s.eta > 0.0) {
+        float3 exact = shading_fresnel(s, s.nov) * (s.dfg.x + s.dfg.y);
+        return lerp(exact, split, smoothstep(0.0, 0.5, s.roughness)) * s.energy;
+    }
+    return split * s.energy;
+}
 // What the specular lobe of the base leaves to what it covers, the diffuse
 // lobe and the diffuse transmission, for every light alike: one minus its
 // directional albedo at the view (the albedo scaling of OpenPBR).
@@ -623,7 +662,7 @@ void shading_lobes(Shading s, float3 light, Highlight base, Highlight coat, out 
         diffuse *= base_diffuse_share(s);
         float3 h = normalize(base.towards + s.view);
         float nol = saturate(dot(s.normal, base.towards));
-        float3 fresnel = fresnel_schlick(s.f0, s.f90, saturate(dot(s.view, h)));
+        float3 fresnel = shading_fresnel(s, saturate(dot(s.view, h)));
         float lobe = (s.layers & MATERIAL_LAYER_ANISOTROPY) != 0u ? ggx_anisotropic(s, h, base.towards) : ggx_distribution(s.normal, h, s.alpha) * ggx_visibility(nol, s.nov, s.alpha);
         specular = fresnel * (lobe * base.keep * PI) * s.energy * base.tint;
     }

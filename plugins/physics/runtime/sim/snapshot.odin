@@ -35,14 +35,16 @@ state_arrays :: proc(w:^World) -> [14]State_Array {
 // (world_kept_init) or holds the geometry src names. Between two worlds of one timeline, a world kept for
 // another that only takes its copies and gives them back, only the chunks written since they were last
 // alike are copied; otherwise all of them. Fails, leaving dst unchanged, for a world never made, when the
-// pools of dst do not hold what src uses, or when dst lacks the geometry a shape to copy names or has
-// rebuilt its hull since. Returns the bytes of the pools and trees written.
+// pools of dst do not hold what src uses, when dst lacks the geometry a shape to copy names or has
+// rebuilt its hull since, or without memory for the grids of the spectral seas of src. Returns the bytes
+// of the pools and trees written.
 world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
     if dst==src {return 0,true}
     if dst.allocator.procedure==nil || src.allocator.procedure==nil {return}
     if src.breaking.made && !dst.kept && !breakables_make(dst) {return}
     if !world_state_fits(dst,src) {return}
     if src.fluid_count>0 && !dst.kept && !fluid_scratch_make(dst) {return}
+    if !dst.kept && !fluid_spectra_reserve(dst,src) {return}
     whole:=dst.lineage!=src.lineage
     into,from:=dst.stamps[.Shapes],src.stamps[.Shapes]
     shape_chunks:=base.chunks_of(int(max(src.shape_high,dst.shape_high)))
@@ -111,6 +113,10 @@ world_state_copy :: proc(dst,src:^World) -> (written:int,ok:bool) {
     dst.events.counts={}
     if written>0 {static_log_restart(dst)}
     dst.step.woken_count,dst.step.awake_count,dst.step.active_count,dst.step.character_count=0,0,0,0
+    if !dst.kept {
+        refreshed:=fluid_spectra_refresh(dst)
+        assert(refreshed,"the grids of the seas were reserved before the copy")
+    }
     return written,true
 }
 

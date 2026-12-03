@@ -15,7 +15,7 @@
 // may be in, 0 none, and medium_row the row of its material; near_top: m over
 // and under its top within which each pixel decides whether it starts in it
 // (glass_inside.comp).
-struct Params_Block { uint light_budget; uint pad; float max_distance; uint snapshot; uint medium; float near_top; uint medium_row; uint pad1; };
+struct Params_Block { uint light_budget; uint pad; float max_distance; uint snapshot; uint medium; float near_top; uint medium_row; float medium_top; };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 [[vk::binding(SLOT_PASS0, 0)]] Texture2D<float4> layer_albedo : register(MIRAI_REGISTER(t, SLOT_PASS0), space0);   // rgb base color, a metallic
 [[vk::binding(SLOT_PASS1, 0)]] Texture2D<float4> layer_normal : register(MIRAI_REGISTER(t, SLOT_PASS1), space0);   // encoded as the normal target of the G-buffer
@@ -174,12 +174,17 @@ Sheet_Seen sheet_through(Material m, Glass g, float2 uv) {
 // What the scene shows of the view that leaves the layer at `exit` along
 // `direction`: the screen where the view would be as far beyond `exit` as the
 // pixel holds the opaque scene, clamped to its edges. Where that point holds
-// something in front of the layer, the pixel shows its own.
+// something in front of the layer, or something the view cannot meet (behind
+// where it leaves, or under it as it goes up, or over it as it goes down:
+// from under a rippled sea, the parts of a hull under the water where the view
+// goes up into the air), the pixel shows its own.
 float3 scene_refracted(float3 exit, float3 direction, float depth, float roughness, float2 uv) {
     float reach = min(length(position_from_depth(uv, opaque_depth(uv)) - exit), params.max_distance);
     float3 met = exit + direction * reach;
     float2 at = view_depth(met) > 0.0 ? clamp(project_uv(met), 0.5 * frame.inv_resolution, 1.0 - 0.5 * frame.inv_resolution) : uv;
-    if (opaque_depth(at) < depth) at = uv;
+    float behind = opaque_depth(at);
+    float3 hit = position_from_depth(at, behind) - exit;
+    if (behind < depth || dot(hit, direction) <= 0.0 || hit.y * direction.y < 0.0) at = uv;
     return scene_through(at, depth, roughness);
 }
 #endif

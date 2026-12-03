@@ -62,6 +62,28 @@ a_body_that_enters_the_water_fast_splashes_once_and_a_still_one_does_not :: proc
     testing.expect(t,!ok)
 }
 
+// A crest where the foam of the sea is made (its Jacobian under the bias) throws spray up and with the
+// wind, more the further under; one over it throws none; the places probed lie on the disc around the eye
+// and turn from probe to probe.
+@(test)
+a_crest_where_foam_is_made_throws_spray_and_one_over_the_bias_none :: proc(t:^testing.T) {
+    _,ok:=spray_of({j=0.5,at={1,2,3},wind={12,0}},0.4)
+    testing.expect(t,!ok)
+    birth,folds:=spray_of({j=0.3,across={-0.6,0.8},at={1,2,3},wind={12,0}},0.4)
+    testing.expect(t,folds && birth.channel==core.birth_channel(CHANNEL_SPRAY) && birth.position==[3]f32{1,2,3})
+    // Along e- turned to the wind (0.6, -0.8), and with the wind.
+    testing.expect(t,birth.velocity.y>0 && birth.velocity.x==SPRAY_THROW*0.6+SPRAY_WIND*12 && birth.velocity.z==-SPRAY_THROW*0.8)
+    deeper,_:=spray_of({j=-2,at={1,2,3},wind={12,0}},0.4)
+    testing.expect(t,deeper.count>birth.count && deeper.count<=SPRAY_MOST)
+    eye:=[3]f32{100,5,-40}
+    for i in 0..<SPRAY_PROBES {
+        p:=spray_place(eye,7,i,SPRAY_PROBES)
+        d:=p-eye.xz
+        testing.expect(t,d.x*d.x+d.y*d.y<=SPRAY_RADIUS*SPRAY_RADIUS*1.0001)
+    }
+    testing.expect(t,spray_place(eye,7,3,SPRAY_PROBES)!=spray_place(eye,8,3,SPRAY_PROBES))
+}
+
 // The shaders get the bodies relative to the origin the renderer draws from:
 // its box moves by it, and its surface by the height of the origin.
 @(test)
@@ -163,7 +185,7 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
     LAKE :: Gpu_Body{surface={2,0,0,0},look={0,0,1.4,0}}
     room:=mm.Transform{{30,1.5,0},1,{6,4,6}}
     dry:=Gpu_Body{to_box=mm.mat4_rows(linalg.inverse(mm.transform_matrix(room))),surface={3.5,0,1,1}}
-    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade=0.3,glass=true}
+    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade={0.3,0.3,0.3},glass=true}
     clear:=fog.Medium{carved=true,sun_only=true,glass=true}
     air:=fog.Medium{priority=1,dry=true}
     Case :: struct {
@@ -198,7 +220,19 @@ water_hidden_under_an_opaque_surface_gives_no_medium_and_no_light :: proc(t:^tes
         media:fog.Fog_Media
         defer delete(media.queue.items)
         view:=core.View{position={0,c.eye,0},rotation=1,fov=mm.PI/3,near=0.05,far=100,size={160,120}}
-        water_media(&state,&media,c.media,view)
+        state.caustic_body=-1
+        water_media(&state,&media,c.media,view,true)
+        // Without a spectral ocean ready the pattern is of the detail waves.
+        testing.expect_value(t,state.caustic_body,i32(-1))
+        // The medium of the water whose caustics are drawn lights its shafts by them, at the depths of the
+        // pattern, repeating as the detail waves do; no other medium does.
+        patterned:=0
+        for m in media.queue.items {
+            if m.pattern.texture.name=="" {continue}
+            patterned+=1
+            testing.expectf(t,m.pattern.side==DETAIL_SIZE && m.pattern.depths==CAUSTIC_DEPTHS && m.pattern.texture==caustic_pattern_desc(),"%s: the shafts read the caustic pattern",c.name)
+        }
+        testing.expectf(t,patterned==(state.caustic && c.given>0 && c.media[0].body>=0?1:0),"%s: %d media lit by the caustics",c.name,patterned)
         testing.expectf(t,len(media.queue.items)==c.given,"%s: %d media, not %d",c.name,len(media.queue.items),c.given)
         testing.expectf(t,state.wet==c.wet && state.caustic==c.caustic && state.ior==c.ior,"%s: wet %v, caustic %v at %v, not %v, %v at %v",c.name,state.wet,state.caustic,state.ior,c.wet,c.caustic,c.ior)
     }
@@ -215,4 +249,42 @@ a_surface_is_opaque_without_glass_blending_or_holes :: proc(t:^testing.T) {
         m.alpha_mode,m.transmission=c.mode,c.transmission
         testing.expectf(t,surface_opaque(m)==c.opaque,"%v with transmission %v",c.mode,c.transmission)
     }
+}
+
+// The shafts of a water read its caustics as the light under it does: at the strength of its caustics, twice
+// in patches as the detail waves are read, by the planes of their depth, and not at all with
+// shafts_unpatterned.
+@(test)
+the_shafts_of_a_water_read_its_caustics_as_the_light_under_it :: proc(t:^testing.T) {
+    sea:=Gpu_Body{surface={2,1,0,0},look={0.8,0,1.33,0}}
+    water:=fog.Medium{density=0.3,carved=true,sun_only=true,shade={0.3,0.3,0.3},glass=true}
+    view:=core.View{position={0,-5,0},rotation=1,fov=mm.PI/3,near=0.05,far=100,size={160,120}}
+    Case :: struct {name:string,patterned:bool}
+    for c in ([]Case{{"by depth",true},{"unpatterned",false}}) {
+        state:Water_Gpu
+        state.bodies[0]=sea
+        state.count=1
+        state.caustic_body=-1
+        media:fog.Fog_Media
+        defer delete(media.queue.items)
+        water_media(&state,&media,{{water,0,true,true}},view,c.patterned)
+        if !testing.expectf(t,len(media.queue.items)==1,"%s: one medium",c.name) {continue}
+        p:=media.queue.items[0].pattern
+        if !c.patterned {
+            testing.expectf(t,p.texture.name=="","%s: the shafts are even",c.name)
+            continue
+        }
+        testing.expectf(t,p.texture==caustic_pattern_desc() && p.strength==0.8 && p.patches==CAUSTIC_PATCHES && p.depths==CAUSTIC_DEPTHS,"%s: the pattern at the strength of the caustics, read twice, by depth: %v",c.name,p)
+    }
+}
+
+// The looks of an ocean are made again when its amplitude changes enough to change the slopes its material
+// widens its lobe by (the storm of a rising wind): by 10 % they are, by a tenth of a percent they hold.
+@(test)
+the_looks_of_an_ocean_follow_its_amplitude :: proc(t:^testing.T) {
+    for a in ([]f32{2e-8,1.6e-8,3.5e-7,1}) {
+        testing.expectf(t,slopes_key(a)!=slopes_key(a*1.1),"%v and 10 %% more make the looks again",a)
+        testing.expectf(t,slopes_key(a)!=slopes_key(a*0.9),"%v and 10 %% less make the looks again",a)
+    }
+    testing.expect(t,slopes_key(1.5e-8)==slopes_key(1.5e-8*1.001),"a tenth of a percent keeps them")
 }

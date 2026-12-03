@@ -28,6 +28,7 @@
 #include <extension_hooks.slang>
 #define FOG_VOLUMES_SLOT SLOT_PASS2
 #include "fog_volumes.slang"
+#include "fog_pattern.slang"
 #define MIRAI_GROUP_X 4
 #define MIRAI_GROUP_Y 4
 #define MIRAI_GROUP_Z 4
@@ -41,6 +42,74 @@
 [[vk::binding(SLOT_PASS3, 0)]] Texture2D<float4> column_reach : register(MIRAI_REGISTER(t, SLOT_PASS3), space0);
 // rgb what the medium of the cell scatters in a metre, a what it stops.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]] RWTexture3D<float4> medium_now : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
+// The sun pattern of a medium (fog.Sun_Pattern), one layer a depth under its surface.
+[[vk::binding(SLOT_PASS7, 0)]] Texture2DArray<float> sun_pattern : register(MIRAI_REGISTER(t, SLOT_PASS7), space0);
+// What scales it over a square of the world (fog.Sun_Pattern.local), one layer a depth as it.
+[[vk::binding(SLOT_PASS8, 0)]] Texture2DArray<float> sun_local : register(MIRAI_REGISTER(t, SLOT_PASS8), space0);
+
+// A layer of what scales the pattern where the sun crossed, filtered by the sampler; 1 off its square, and for
+// a layer the local texture does not have (a plugin may give it fewer layers than the pattern).
+float fog_local_at(float2 crossed, uint layer) {
+    if (!(fog.pattern_local.z > 0.0) || layer >= uint(fog.pattern_crossing.w)) return 1.0;
+    float2 at = (crossed - fog.pattern_local.xy) / fog.pattern_local.z;
+    if (any(at < 0.0) || any(at > 1.0)) return 1.0;
+    return sun_local.SampleLevel(linear_sampler, float3(at, float(layer)), 0.0);
+}
+
+// A layer of the sun pattern at a point in texels, repeating, filtered by the sampler.
+float fog_pattern_at(float2 texel, uint layer) {
+    return sun_pattern.SampleLevel(material_sampler, float3(texel / fog.pattern_crossing.z, float(layer)), 0.0);
+}
+
+// A layer of the sun pattern where the sun crossed, with its second reading where it has one
+// (fog_pattern.slang), each read only where the choice between them takes some of it, scaled by what scales it
+// there.
+float fog_pattern_read(float2 crossed, uint layer) {
+    float patches = fog.pattern_local.w;
+    float g;
+    if (!(patches > 0.0)) {
+        g = fog_pattern_at(crossed * fog.pattern_map.x + fog.pattern_map.yz, layer);
+    } else {
+        float2 texel = crossed * fog.pattern_map.x + fog.pattern_varied.xy;
+        float choice = sun_pattern_choice(crossed / patches + fog.pattern_varied.zw);
+        float a = choice < 1.0 ? fog_pattern_at(texel, layer) : 0.0;
+        float b = choice > 0.0 ? fog_pattern_at(sun_pattern_turn(texel), layer) : 0.0;
+        g = lerp(a, b, choice);
+    }
+    return g * fog_local_at(crossed, layer);
+}
+
+float fog_pattern_depth(uint layer) { return layer < 4u ? fog.pattern_depths[layer] : fog.pattern_more.x; }
+
+// What the sun pattern makes of the light of the sun at a point of the medium it lights: the sun crosses the
+// still surface bent by its index (Snell, Tessendorf eq. 56-58), and the point takes the pattern where it
+// crossed, between the layers around its depth by the logarithm of the depth; over the first, from 1 at the
+// surface; under the last, the last. Its strength scales what it changes.
+// 1 elsewhere.
+float fog_sun_pattern(float3 position) {
+    int at = int(fog.pattern_more.w);
+    if (at < 0 || uint(at) >= fog.grid.w) return 1.0;
+    if (!(fog_volume_share(fog_volumes[at], position) > 0.0)) return 1.0;
+    float under = fog.pattern_map.w - position.y;
+    if (!(under > 0.0)) return 1.0;
+    float2 crossed = position.xz + fog.pattern_crossing.xy * under;
+    float strength = fog.pattern_look.x;
+    uint layers = uint(clamp(fog.pattern_more.z, 1.0, 5.0));
+    float first = fog_pattern_depth(0u);
+    float g;
+    if (under <= first) {
+        g = lerp(1.0, fog_pattern_read(crossed, 0u), saturate(under / first));
+    } else if (layers == 1u) {
+        g = fog_pattern_read(crossed, 0u);
+    } else {
+        uint low = 0u;
+        for (uint k = 1u; k + 1u < layers; k++) if (under >= fog_pattern_depth(k)) low = k;
+        float a = fog_pattern_depth(low), b = fog_pattern_depth(low + 1u);
+        float t = saturate(log(under / a) / log(b / a));
+        g = lerp(fog_pattern_read(crossed, low), fog_pattern_read(crossed, low + 1u), t);
+    }
+    return 1.0 + (g - 1.0) * strength;
+}
 
 // The media of the volumes at a point, without what dry boxes take out
 // (taken, fog_dry_at), for a cell footprint metres across: rgb what they
@@ -134,7 +203,9 @@ float3 fog_cell_sun(uint3 id, float3 first, float3 eye_ray, float g, float taken
         float along;
         float3 at = k == 0u ? first : fog_cell_point(id, k, uv, along);
         bool moved = false;
-        sun += media_sun(at, eye_ray, g, float3(fog_shade(at, frame.sun_direction.xyz, taken)), moved);
+        float3 toward;
+        float3 kept = fog_shade_sun(at, taken, toward) * fog_sun_pattern(at);
+        sun += media_sun(at, eye_ray, g, kept, moved, toward);
         changed = changed || moved;
     }
     return sun / float(FOG_SUN_POINTS);
@@ -280,7 +351,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     // The volumes that take the light of the sun dim what reaches the point from above and from the sun.
     float3 sun = frame.sun_direction.w > 0.5 ? fog_cell_sun(id, position, eye_ray, g, taken, changed) : float3(0.0);
     float3 light = sun * mean_sun_only + render_units(glow);
-    if (luminance(mean.rgb) > 0.0) light += mean.rgb * (media_ambient(position, -eye_ray) * fog_shade(position, float3(0.0, 1.0, 0.0), taken) + media_local_light(position, eye_ray, g, changed) + sun);
+    if (luminance(mean.rgb) > 0.0) light += mean.rgb * (media_ambient(position, -eye_ray) * fog_shade_sky(position, taken) + media_local_light(position, eye_ray, g, changed) + sun);
     float4 now = float4(light / amount, 1.0);
     if (!changed && held) now = lerp(now, before, fog.history);
     light_now[id] = float4(finite_or_zero(now.rgb), saturate(now.a));

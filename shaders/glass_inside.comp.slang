@@ -18,15 +18,16 @@
 // The two ways of the light that comes to the eye from inside a solid
 // through a back face of it: what bends out of it within the window of Snell,
 // and what the face reflects back in, all of it beyond the critical angle.
-// The face reflects as its F0 says at the angle outside, where the light is
-// in the thinner medium. Each adds to the image under what the solid absorbs
-// between the camera and the face.
+// The face reflects as Fresnel says for the index of the solid (Tessendorf eq.
+// 62), the one that refracts it. Each adds to the image under what the solid
+// absorbs between the camera and the face.
 float3 leaving_reflectance(Material m, Glass g, out bool out_way) {
     float ior = m.ior;
     float cos_inside = saturate(dot(g.view, g.normal));
     float sin2_outside = ior * ior * (1.0 - cos_inside * cos_inside);
     out_way = sin2_outside < 1.0;
-    return out_way ? g.f0 + (1.0 - g.f0) * pow(1.0 - sqrt(1.0 - sin2_outside), 5.0) : float3(1.0);
+    if (!out_way) return float3(1.0);
+    return float3(fresnel_dielectric(cos_inside, 1.0 / max(ior, 1e-3)));
 }
 
 // Whether the view of a pixel starts in the solid: the camera is under the top
@@ -49,7 +50,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float depth = layer_depth.Load(int3(p, 0)).r;
     float2 uv = (float2(p) + 0.5) * frame.inv_resolution;
     uint instance = params.medium - 1u;
-    float top = instances[instance].bounds_max.y;
+    float top = params.medium_top;
     // Near the top the ray of the pixel starts where it crosses the near plane, over or under the top.
     float3 lens = view_origin(uv) + view_ray(uv) * frame.camera_position.w;
     float3 eye = view_direction(uv);

@@ -18,11 +18,13 @@
     {"name": "ocean", "scene": "ocean/ocean.scene", "position": [9.71, 10.33, 17.66], "target": [0, 1.5, 0], "threshold": 0.995},
     {"name": "physics", "scene": "physics_gallery/physics.scene", "position": [9.71, 9.83, -2.34], "target": [0.0, 1.0, -20.0], "threshold": 0.995},
     {"name": "portals", "scene": "portals/portals.scene", "position": [9.71, 10.33, 17.66], "target": [0, 1.5, 0], "threshold": 0.995},
-    {"name": "raft", "scene": "raft/raft.scene", "position": [9.71, 10.33, 17.66], "target": [0, 1.5, 0], "threshold": 0.995},
-    {"name": "raft_above", "scene": "raft/raft.scene", "position": [9, 5, 14], "target": [0, 0, 0], "threshold": 0.995},
-    {"name": "raft_under", "scene": "raft/raft.scene", "position": [3, -2.5, 9], "target": [0, -0.5, 0], "threshold": 0.995},
-    {"name": "raft_dry_room", "scene": "raft/raft.scene", "position": [-10.5, 3.5, 14], "target": [-16, -0.5, 8], "threshold": 0.995},
-    {"name": "raft_waterline", "scene": "raft/raft.scene", "position": [7, -0.066, 9], "target": [0, -0.066, 0], "threshold": 0.995},
+    {"name": "raft", "scene": "raft_oceanography/raft.scene", "position": [9.71, 10.33, 17.66], "target": [0, 1.5, 0], "threshold": 0.995},
+    {"name": "raft_above", "scene": "raft_oceanography/raft.scene", "position": [9, 5, 14], "target": [0, 0, 0], "threshold": 0.995},
+    {"name": "raft_under", "scene": "raft_oceanography/raft.scene", "position": [3, -2.5, 9], "target": [0, -0.5, 0], "threshold": 0.995},
+    {"name": "raft_dry_room", "scene": "raft_oceanography/raft.scene", "position": [-10.5, 3.5, 14], "target": [-16, -0.5, 8], "threshold": 0.995},
+    {"name": "raft_waterline", "scene": "raft_oceanography/raft.scene", "position": [7, -0.066, 9], "target": [0, -0.066, 0], "threshold": 0.995},
+    {"name": "raft_spectral", "scene": "raft_oceanography/raft_spectral.scene", "position": [9, 5, 14], "target": [0, 0, 0], "threshold": 0.995},
+    {"name": "raft_spectral_horizon", "scene": "raft_oceanography/raft_spectral.scene", "position": [12, 5, 18], "target": [-30, 0, -40], "threshold": 0.995},
     {"name": "vfx", "scene": "vfx_gallery/vfx.scene", "position": [9.71, 10.33, 17.66], "target": [0, 1.5, 0], "threshold": 0.995}
   ]
 }

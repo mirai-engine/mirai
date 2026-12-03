@@ -38,6 +38,7 @@ float2 water_detail_place(float2 xz, int3 origin) {
 
 #ifdef WATER_STAGE
 #include "fog_dry.slang"
+#define WATER_OCEAN_TEXTURES
 #include "water_waves.slang"
 
 // water.Gpu_Params.
@@ -46,7 +47,17 @@ struct Water_Params {
     uint texels; // across the caustic pattern
     float lens;  // m over and under the near plane where the line of the surface shows on the lens
     float ior;   // of the surface the caustic pattern is made for
+    int caustic_body;     // the spectral ocean the pattern is made of, one repeat of a cascade; -1: the detail waves
+    uint caustic_cascade; // its cascade
+    float caustic_side;   // m: the repeat of the pattern
+    uint flags;           // WATER_CAUSTICS_SHARP
+    float sun_radius;     // radians: the angular radius of the sun over the water
 };
+static const uint WATER_CAUSTICS_SHARP = 1u; // water.WATER_CAUSTICS_SHARP
+// m under the surface of the planes of the caustic pattern, a layer each (water.CAUSTIC_PLANES): twice as deep
+// each, as the light focuses and spreads again on a scale of the depth.
+static const uint WATER_CAUSTIC_PLANES = 5u;
+static const float WATER_CAUSTIC_DEPTHS[WATER_CAUSTIC_PLANES] = { 1.5, 3.0, 6.0, 12.0, 24.0 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Water_Params> water : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 
 [[vk::binding(SLOT_PASS4, 0)]] StructuredBuffer<Water_Body> bodies : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
@@ -86,17 +97,26 @@ float3 water_sun_under(float ior) {
 
 // The way back from a point under the surface of a body, up along toward,
 // to where its light crossed the surface: over waves, the surface where it
-// crosses it. under: the depth of the point there, 0 or less over the surface.
-float2 water_crossed(Water_Body b, float3 position, float3 toward, out float under) {
+// crosses it. under: the depth of the point there, 0 or less over the surface;
+// normal: of the surface where the light crossed it (up on a still one).
+float2 water_crossed(Water_Body b, float3 position, float3 toward, out float under, out float3 normal) {
     bool plane = b.surface.y > 0.5;
-    under = (plane ? water_surface_at(b, position.xz) : b.surface.x) - position.y;
+    normal = float3(0.0, 1.0, 0.0);
+    under = (plane ? water_surface_at(b, position.xz, normal) : b.surface.x) - position.y;
     float rise = max(toward.y, 0.2);
     float2 crossed = position.xz + toward.xz * (under / rise);
-    if (plane && under > 0.0 && water_wave_count(b) > 0u) {
-        under = max(water_surface_at(b, crossed) - position.y, 0.0);
+    // Over waves (of Gerstner or of the spectral ocean, whose look.w counts no trains) the surface where the way
+    // crosses it; a still plane gives the same again.
+    if (plane && under > 0.0) {
+        under = max(water_surface_at(b, crossed, normal) - position.y, 0.0);
         crossed = position.xz + toward.xz * (under / rise);
     }
     return crossed;
+}
+
+float2 water_crossed(Water_Body b, float3 position, float3 toward, out float under) {
+    float3 normal;
+    return water_crossed(b, position, toward, under, normal);
 }
 
 // What of the light that reaches a point at a depth under a body, from up

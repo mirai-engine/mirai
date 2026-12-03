@@ -246,6 +246,11 @@ demo enables. How an `editor/` adds steps, panels and tools:
 - **`imprint`** (`Runtime`, `Shaders`; depends on `vfx` and `physics`): snow, mud and sand
   [footprints](../../mirai-world/references/imprint.md) in a height clipmap on a `vfx` grid, with
   the ground meshes displaced on the GPU for the raster and the rays.
+- **`water`** (`Runtime`, `Editor`, `Shaders`, `Assets`, `Recipes`; depends on `physics`, `fog`
+  and `vfx`): draws the fluids of `physics` and the light under them
+  ([water](../../mirai-world/references/water.md)). Create > Water places the seas of its recipes
+  and the Oceanography Laboratory, an optional screen (L) that compares every method of the water
+  while playing ([testbed](../../mirai-world/references/oceanography.md#testbed)).
 - **`decals`, `deform`, `monitors`, `portals`, `fog`**
   - Parts: `Runtime`; `Shaders` except `monitors`; `Editor` except `deform`.
   - Renderer extensions: decals on the G-buffer, meshes deformed on the GPU with their own
