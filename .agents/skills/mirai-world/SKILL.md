@@ -59,6 +59,29 @@ rules of [the plugin system](../mirai-plugins/SKILL.md). Layout, manifests and b
   [what physics shows](references/water.md#what-physics-shows),
   [sound](references/water.md#sound), [scene](references/water.md#scene) and
   [limits](references/water.md#limits)
+- Waves (every model of a moving water surface and its source: Gerstner sum, wind sea, spectral
+  ocean, detail trains, demo ripples, deform kinds):
+  [overview](references/waves.md#overview), [Gerstner sum](references/waves.md#gerstner-sum),
+  [wind sea](references/waves.md#wind-sea-pierson-moskowitz),
+  [spectral ocean](references/waves.md#spectral-ocean),
+  [detail trains](references/waves.md#detail-trains-and-caustics),
+  [demo ripples](references/waves.md#demo-ripples),
+  [deform kinds](references/waves.md#deform-ripple-and-wave) and
+  [not implemented](references/waves.md#not-implemented)
+- Oceanography (the mathematics of the water as the code evaluates it, with its sources and
+  measurements): [testbed](references/oceanography.md#testbed),
+  [data flow](references/oceanography.md#engine-data-flow),
+  [decisions and measurements](references/oceanography.md#decisions-and-measurements),
+  [sources](references/oceanography.md#sources),
+  [the two surfaces](references/ocean-waves.md#the-two-surfaces),
+  [the random field](references/ocean-waves.md#the-random-field-t-36-4243),
+  [foam](references/ocean-waves.md#foam-t-45-accumulation-from-a),
+  [spectra](references/ocean-spectra.md#from-a-frequency-spectrum-to-the-modes-of-a-grid),
+  [spreading](references/ocean-spectra.md#directional-spreading),
+  [Fresnel](references/ocean-optics.md#exact-fresnel-t-6162),
+  [caustics](references/ocean-optics.md#caustics-t-721),
+  [shafts](references/ocean-optics.md#sun-shafts-t-722) and
+  [ripples of bodies](references/ocean-ripples.md#the-grid-and-its-step)
 - `terrain` (format, chunks, material layers, levels of detail, holes, tool, in-game editing,
   residency): [source and chunks](references/terrain.md#entity-source-and-chunks),
   [volume with heightfield](references/terrain.md#joining-a-volume-with-a-heightfield),

@@ -1,5 +1,5 @@
 {
-  "scene": "raft/raft.scene",
+  "scene": "raft_oceanography/raft.scene",
   "steps": [
     {"name": "the swimmer stands on the raft", "method": "play.step", "params": {"for": 30}},
     {"name": "go to the hatch of the boat", "method": "play.step",

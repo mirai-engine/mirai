@@ -82,8 +82,9 @@ fluid_desc_valid :: proc "contextless" (d:Fluid_Desc,points:[]Path_Point) -> boo
     if !waves_valid(d.waves) {return false}
     switch d.shape {
     case .Plane: return d.density>0
-    case .Prism: return (d.density>0 || d.waves.count==0) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
-    case .Path:  return d.waves.count==0 && d.density>0 && d.current.z==0 && path_valid(points)
+    // A spectral sea fills a plane alone; a dry box holds no waves nor ripples, a river only still water across.
+    case .Prism: return d.waves.model!=.Fourier && (d.density>0 || (d.waves.count==0 && d.waves.ripple_cell==0)) && d.depth>0 && d.depth<=max(f32) && prism_valid(points)
+    case .Path:  return d.waves.model!=.Fourier && d.waves.count==0 && d.density>0 && d.current.z==0 && path_valid(points)
     }
     return false
 }
@@ -116,7 +117,7 @@ fluid_valid :: proc(w:^World,h:Fluid_Handle) -> bool {
 }
 
 // Null when the description is not usable (a dry plane, a prism without depth or area or with more than
-// FLUID_PATH_POINTS points, a dry prism with waves, a dry path, one with waves or a current along it, with
+// FLUID_PATH_POINTS points, a dry prism with waves or ripples, a dry path, one with waves or a current along it, with
 // fewer than two points or more than FLUID_PATH_POINTS, a point without width or depth or over the one
 // before it, values that are not finite, waves of no length or of no direction) or World_Desc.fluid_capacity
 // is exhausted. points: of a Path, in the world, one higher than the one before lowered to it; of a Prism,
@@ -128,6 +129,11 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
         w.stats.fluid_capacity_exhausted+=1
         return {}
     }
+    // The ripple grids, with the first fluid that has them, and the grid of a spectral sea are made here, not in
+    // a step: without memory for them the fluid is not made, and the world is as it was.
+    if desc.waves.ripple_cell>0 && !ripples_room(w) {return {}}
+    if !fluid_spectrum_ready(w,index>=0?index:w.fluid_high,desc) {return {}}
+    if desc.waves.ripple_cell>0 {ripples_start(w)}
     if index>=0 {
         w.fluid_free=w.fluids[index].next_free
     } else {
@@ -137,6 +143,8 @@ fluid_create :: proc(w:^World,desc:Fluid_Desc,points:[]Path_Point={}) -> Fluid_H
     w.fluid_count+=1
     stamp(w,.Fluids,index)
     fluid_put(w,index,desc,points,w.fluids[index].generation+1)
+    refreshed:=fluid_spectra_refresh(w)
+    assert(refreshed,"the grid of the sea was made before it")
     fluid_changed(w,w.fluids[index].bounds)
     return fluid_handle(w,index)
 }
@@ -151,12 +159,18 @@ fluid_destroy :: proc(w:^World,h:Fluid_Handle) {
 }
 
 // Changes a fluid in place, as a room that floods; wakes what it covered and what it covers now. False,
-// changing nothing, for a description that is not usable.
+// changing nothing, for a description that is not usable or without memory for its grids.
 fluid_set :: proc(w:^World,h:Fluid_Handle,desc:Fluid_Desc,points:[]Path_Point={}) -> bool {
-    f,index:=fluid_get(w,h)
+    f,index:=fluid_read(w,h)
     if f==nil || !fluid_desc_valid(desc,points) {return false}
+    if desc.waves.ripple_cell>0 && !ripples_room(w) {return false}
+    if !fluid_spectrum_ready(w,index,desc,&f.waves) {return false}
+    if desc.waves.ripple_cell>0 {ripples_start(w)}
+    stamp(w,.Fluids,index)
     before:=f.bounds
     fluid_put(w,index,desc,points,f.generation)
+    refreshed:=fluid_spectra_refresh(w)
+    assert(refreshed,"the grid of the sea was made before it")
     fluid_changed(w,before)
     fluid_changed(w,f.bounds)
     return true
@@ -256,9 +270,20 @@ fluid_reaches :: proc "contextless" (w:^World,from,into:i32) -> bool {
 
 // Makes slot index the fluid of a valid description, of that generation.
 @(private)
-fluid_put :: proc "contextless" (w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation:u32) {
+fluid_put :: proc(w:^World,index:i32,d:Fluid_Desc,points:[]Path_Point,generation:u32) {
     f:=&w.fluids[index]
+    prior:=f.waves
     f^={user_data=d.user_data,position=d.position,current=d.current,density=d.density,priority=d.priority,shape=d.shape,waves=waves_of(d.waves),generation=generation,next_free=-1}
+    // The spread of the modes: measured (milliseconds) when they change, kept while they do not, as while A
+    // and lambda alone change (a storm rising).
+    if s:=&f.waves.spectrum;f.waves.model==.Fourier {
+        if prior.model==.Fourier && spectrum_modes_of(prior.spectrum)==spectrum_modes_of(s^) {
+            s.spread=prior.spectrum.spread
+        } else {
+            s.spread,_=spectrum_spread_of(w,s^) // kept: fluid_spread_ready measured it
+        }
+        s.sigma=spectrum_gain(s)*s.spread
+    }
     f.reach=waves_reach(&f.waves)
     stored:=&w.fluid_paths[index]
     switch d.shape {
@@ -309,21 +334,52 @@ fluid_spot :: proc "contextless" (w:^World,index:i32,p:Vec3,hint:i32=-1) -> (spo
     case .Path:
         at:=path_spot(fluid_points(w,index),p.x,p.z,hint)
         y:=at.point.position.y
-        return {top=y,bottom=y-at.point.height,normal=path_normal(at.along),current=path_current(at,f.current),segment=at.segment,inside=at.inside}
+        spot={top=y,bottom=y-at.point.height,normal=path_normal(at.along),current=path_current(at,f.current),segment=at.segment,inside=at.inside}
+        if f.waves.ripple_cell>0 && spot.inside {ripple_tilt(w,index,p,&spot)}
+        return
     case .Prism:
         spot.inside,spot.bottom=prism_column(w,index,p),f.position.y-f.depth
     case .Plane:
         spot.inside,spot.bottom=true,-FLUID_FAR
     }
     spot.top,spot.normal,spot.current=f.position.y,UP,f.current
-    if f.waves.count>0 && spot.inside {
+    if f.waves.model==.Fourier && spot.inside {
+        if int(index)<len(w.spectra) && w.spectra[index].key!=0 {
+            // On the grids at the time of the world, whatever asked before.
+            g:=&w.spectra[index]
+            spectrum_grid_at(g,&f.waves.spectrum,w.time)
+            height,normal:=spectrum_surface(g,&f.waves.spectrum,f64(p.x),f64(p.z))
+            spot.top+=height
+            spot.normal=normal
+        }
+    } else if f.waves.count>0 && spot.inside {
         origin:=wave_origin(p.x,p.z)
         terms,count:=wave_terms(&f.waves,w.time,origin)
         height,normal:=wave_surface(terms[:count],f32(f64(p.x)-origin.x),f32(f64(p.z)-origin.y))
         spot.top+=height
         spot.normal=normal
     }
+    // The waves the bodies make on a plane or in a prism (fluid_ripples.odin), over those: their height, and
+    // their slope tilts the normal.
+    if f.waves.ripple_cell>0 && spot.inside {ripple_tilt(w,index,p,&spot)}
     return
+}
+
+// Adds to a spot the ripples over (x, z) of a point: their height, and their slope tilts the normal.
+@(private)
+ripple_tilt :: proc "contextless" (w:^World,index:i32,p:Vec3,spot:^Fluid_Spot) {
+    height,slope:=fluid_ripple_at(w,index,p.x,p.z)
+    spot.top+=height
+    n:=spot.normal
+    tilted:=Vec3{n.x-slope.x*n.y,n.y,n.z-slope.y*n.y}
+    spot.normal=tilted/cmath.sqrt(tilted.x*tilted.x+tilted.y*tilted.y+tilted.z*tilted.z)
+}
+
+// The grid of the waves the bodies make on a fluid, and the metres of its cells; nil without one.
+fluid_ripples_of :: proc "contextless" (w:^World,h:Fluid_Handle) -> (grid:^Ripple_Grid,cell:f32) {
+    f,index:=fluid_read(w,h)
+    if f==nil || !(f.waves.ripple_cell>0) || int(index)>=len(w.fluid_ripples) || !w.fluid_ripples[index].placed {return}
+    return &w.fluid_ripples[index],f.waves.ripple_cell
 }
 
 // The surface of a fluid or the top of a dry box over (x, z) (fluid_spot); false for a handle that is gone.

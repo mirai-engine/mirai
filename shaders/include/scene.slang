@@ -1072,6 +1072,7 @@ Mirai_Surface_Context material_context(float3 position, float3 normal, float3 ve
     Mirai_Surface_Context ctx;
     ctx.world_position = position; ctx.view_direction = to_eye(position); ctx.eye_distance = eye_distance(position); ctx.origin = frame.origin.xyz; ctx.normal = normal; ctx.vertex_normal = vertex_normal; ctx.tangent = tangent; ctx.uv0 = uv0; ctx.uv1 = uv1;
     ctx.time = frame.time.x; ctx.previous_time = frame.time.y; ctx.lod = lod.x; ctx.lod1 = lod.y; ctx.ray = ray;
+    ctx.sun_direction = frame.sun_direction; ctx.sun_color = frame.sun_color.rgb;
     ctx.position_dx = float3(0.0); ctx.position_dy = float3(0.0);
     ctx.vertex_color = float4(1.0);
     ctx.object_position = float3(0.0); ctx.object_x = float3(1.0, 0.0, 0.0); ctx.object_y = float3(0.0, 1.0, 0.0); ctx.object_z = float3(0.0, 0.0, 1.0);

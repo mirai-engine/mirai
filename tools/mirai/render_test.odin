@@ -447,3 +447,35 @@ render_base_prepare_refuses_a_folder_that_is_not_a_worktree :: proc(t:^testing.T
     branch,attached:=render_git(root,"symbolic-ref","--short","HEAD")
     testing.expect(t,attached && branch=="main","the checkout keeps its branch")
 }
+
+// A scene the head moved (git sees the rename) is measured in the base where
+// the base has it; the others keep their path.
+@(test)
+render_plan_moved_opens_a_moved_scene_where_the_base_has_it :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    root:=base.test_folder(t,"render-moved")
+    if root=="" {return}
+    git :: proc(t:^testing.T,root:string,args:..string) {
+        _,ok:=render_git(root,..args)
+        testing.expectf(t,ok,"git %v",args)
+    }
+    _,created:=render_git(root,"init","--quiet","--initial-branch=main")
+    if !testing.expect(t,created) {return}
+    assets:=join(root,"demo","assets","raft")
+    testing.expect(t,base.make_directory_all(assets)==nil)
+    testing.expect(t,os.write_entire_file(join(assets,"raft.scene"),"a scene of a raft")==nil)
+    testing.expect(t,os.write_entire_file(join(root,"demo","assets","sky.scene"),"a scene of a sky")==nil)
+    git(t,root,"add",".")
+    git(t,root,"-c","user.name=mirai","-c","user.email=mirai@test","commit","--quiet","-m","one")
+    git(t,root,"mv","demo/assets/raft","demo/assets/raft_oceanography")
+    git(t,root,"-c","user.name=mirai","-c","user.email=mirai@test","commit","--quiet","-m","two")
+    // Changed past recognition after the move: across the range it is no rename.
+    testing.expect(t,os.write_entire_file(join(root,"demo","assets","raft_oceanography","raft.scene"),"the sea under it now")==nil)
+    git(t,root,"-c","user.name=mirai","-c","user.email=mirai@test","commit","--quiet","--all","-m","three")
+    plan:=Render_Plan{views={{name="raft",scene="raft_oceanography/raft.scene"},{name="sky",scene="sky.scene"}}}
+    moved:=render_plan_moved(root,"demo","main~2",plan)
+    testing.expect_value(t,moved.views[0].scene,"raft/raft.scene")
+    testing.expect_value(t,moved.views[1].scene,"sky.scene")
+    testing.expect_value(t,plan.views[0].scene,"raft_oceanography/raft.scene")
+    testing.expect_value(t,render_plan_moved(root,"demo","main",plan).views[0].scene,"raft_oceanography/raft.scene")
+}

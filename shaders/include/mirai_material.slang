@@ -15,6 +15,11 @@ struct Mirai_Surface_Context {
     float2 uv1;
     float time;
     float previous_time;
+    // The sun of the view: sun_direction xyz towards it, w over 0.5 when there is one; sun_color its
+    // illuminance over pi in render units, above the air of an atmosphere. Neither knows what shadows the
+    // point: what a program makes of them is not shadowed.
+    float4 sun_direction;
+    float3 sun_color;
     float lod;
     float lod1;
     bool ray;

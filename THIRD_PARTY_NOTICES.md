@@ -70,6 +70,12 @@ are kept here and, where the license asks for it, in the header of the file.
 - **Jolt Physics** (MIT; © 2021 Jorrit Rouwe), <https://github.com/jrouwe/JoltPhysics>.
   `gjk.odin`, `mesh.odin` and `contact.odin` of `plugins/physics/runtime/sim`, and the scale
   checks of `plugins/physics/runtime/step.odin` and `geometry.odin`. Game.
+- **Water** (MIT; © 2023 Garrett Gunnell), <https://github.com/GarrettGunnell/Water>, and
+  **FFT-Ocean** (MIT; © 2020 Ivan Pensionerov), <https://github.com/gasgiant/FFT-Ocean>, which the
+  first credits for its JONSWAP. The second sea of another wind of
+  `plugins/physics/runtime/sim/fluid_spectrum.odin` (`Distant_Sea`), and the scatter term of Atlas
+  with its Beckmann masking in
+  `plugins/water/shaders/water_ocean_surface.slang` (`atlas_scatter`). Game.
 - **earcut** (ISC; © 2016 Mapbox), <https://github.com/mapbox/earcut>.
   `std/geom/triangulate.odin`. Game.
 - **Delaunator** (ISC; © 2021 Mapbox), <https://github.com/mapbox/delaunator>.

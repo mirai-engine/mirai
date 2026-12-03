@@ -2,6 +2,7 @@
 //! mirai constant HAIR_COLLIDERS_MAX uint ../runtime/hair_strands.odin
 #ifndef MIRAI_HAIR_COMMON_SLANG
 #define MIRAI_HAIR_COMMON_SLANG
+
 #include <constants/plugins/hair_strands.slang>
 
 // 32 bytes per strand root binding to a live scalp mesh triangle.

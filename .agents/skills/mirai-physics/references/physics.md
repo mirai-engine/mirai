@@ -162,12 +162,28 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
   `depth`), `Path` (monotone-y `math.path_at` river in `World.fluid_paths`; terrain ground-
   snapped on `core.Ground_Queries.changed`). Zero-density `Prism` is a dry cutout subtracting
   lower-priority fluids; highest priority wins; wakes reached bodies; lazy step scratch.
-- **Surface & waves:** single `fluid_spot` query; Gerstner waves (`Fluid_Desc.waves`,
-  `world_time` in snapshot, f64 phase reduction, `wave_terms`/`wave_point`/`wave_surface`,
-  `WAVE_FOLD` cap, Slang twin). Public queries: `fluid_sample`, `fluids_overlap`,
-  `fluid_bounds`, `fluid_surface`, `fluid_holds`. Integration `Fluid_Waves` generates
-  Pierson-Moskowitz waves from `Wind` (`physics.fluid_waves` on river); overlapping fluids
-  report `physics.fluid_overlap` (`fluids_meet`).
+- **Surface & waves:** single `fluid_spot` query; Gerstner waves (`Fluid_Desc.waves`, `world_time`
+  in snapshot, f64 phase reduction, `wave_terms`/`wave_point`/`wave_surface`, `WAVE_FOLD` cap, Slang
+  twin). Public queries: `fluid_sample`, `fluids_overlap`, `fluid_bounds`, `fluid_surface`,
+  `fluid_holds`. Integration `Fluid_Waves` generates Pierson-Moskowitz waves from `Wind`; a river
+  takes only its ripples (`physics.fluid_waves` without a `ripple_cell`); overlapping fluids report
+  `physics.fluid_overlap` (`fluids_meet`).
+- **Spectral waves (`model = Fourier`, `fluid_spectrum.odin`):** a gaussian field of the Phillips
+  spectrum by inverse FFT over `SPECTRUM_CASCADES` patches, with choppy displacement and its
+  Jacobian (Tessendorf 2004, eq. 36-47; design and every choice in
+  [oceanography](../../mirai-world/references/oceanography.md)). `spectrum_mode` is the one
+  generator of the CPU and the GPU; each step (and after a snapshot copy) `fluid_spectra_refresh`
+  takes the modes `|n|,|m| < SPECTRUM_CPU_MODES` of every cascade (grids of `SPECTRUM_CPU`) to the
+  world time into `World.spectra` (outside snapshots, derived) while a body reaches the waves
+  (`spectrum_wanted`; else the first query of a time takes them there, `spectrum_grid_at`, so the
+  answer never hangs on what asked before). A spectral sea fills a `Plane` alone (a box or a river
+  with `Fourier` is refused); its grid is made with it (`fluid_create`/`fluid_set` fail without
+  memory, a step never allocates). `fluid_put` measures sigma when its modes are new to the world
+  (`World.spreads` keeps the last `SPECTRUM_SPREADS` by `spectrum_key`; `Stats.spectrum_measures`
+  counts them), never for the amplitude alone; and `fluid_spot` inverts `x0 + lambda D(x0) = x` by
+  Newton (`spectrum_surface`), keeping the unfolded iterate that misses least. Reach is
+  `SPECTRUM_REACH` standard deviations (`spectrum_measure`, measured when the spectrum changes).
+  Every wave model and its sources: [waves](../../mirai-world/references/waves.md).
 - **Buoyancy & drag:** bodies sample up to 2 fluids (`fluid_find`), use tangent wave plane per
   step, exact clipped submerged volume/CoB (`prism_walls`), buoyancy `ρ V g` (scaled by
   `gravity_scale`), waterline damping (`FLUID_DAMPING_RATIO`), and implicit linear/angular drag

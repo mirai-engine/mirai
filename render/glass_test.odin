@@ -187,11 +187,13 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	}
 	clear := card(1, 1)
 	clear.base_color = {1, 1, 1}
-	materials_set(r, {card(0, 0), card(0.5, 0), card(1, 0), clear})
+	faint := clear
+	faint.specular_factor = 0.3
+	materials_set(r, {card(0, 0), card(0.5, 0), card(1, 0), clear, faint})
 	mirror := Camera{position = {-3, 3, 0}, forward = {3, -3, 0}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 	scene_given(r, {}, nil, SUN, {})
 	empty := shown(t, &f, mirror, {})
-	gleams: [4]Vec3
+	gleams: [5]Vec3
 	for &gleam, i in gleams {
 		scene_given(r, {{object_id = 1, mesh = sheet, transform = placed({}, {4, 1, 4}), material = Material_Handle(i + 1), tint = {1, 1, 1}}}, nil, SUN, {})
 		gleam = shown(t, &f, mirror, {})
@@ -201,7 +203,16 @@ glass_filters_the_scene_where_a_coat_covers_it :: proc(t: ^testing.T) {
 	testing.expectf(t, full.x > empty.x + 0.05, "a black coat mirrors the sun: %v over %v", full, empty)
 	testing.expectf(t, near(gleams[0], empty, full), "a card that covers nothing shows nothing: %v, without it %v", gleams[0], empty)
 	testing.expectf(t, near(gleams[1], 0.5 * (full + empty), full), "a card that covers half mirrors half: %v, whole %v, without it %v", gleams[1], full, empty)
-	testing.expectf(t, near(gleams[3], full + 0.96 * empty, full), "glass mirrors the sun whole: %v, a black coat %v", gleams[3], full)
+	// Glass seen from outside reflects as Fresnel says for its index (Tessendorf eq. 62): for 1.5 at the 45
+	// degrees of this sun and view, 0.0502 where Schlick's approximation of the same F0 gives 0.0421 (the black
+	// coat): about 1.19 of it.
+	exact := (gleams[3].x - 0.96 * empty.x) / full.x
+	testing.expectf(t, exact > 1.1 && exact < 1.3, "glass mirrors the sun as Fresnel says: %v of a black coat, about 1.19 (%v, %v)", exact, gleams[3], full)
+	// Its specular factor scales that reflectance at every angle, as it scales F0 and f90: the index the
+	// reflectance is of is the material's, not one guessed from the scaled F0 (which would reflect as much
+	// as a weaker glass, and grazing whole whatever the factor).
+	scaled := (gleams[4].x - 0.96 * empty.x) / full.x
+	testing.expectf(t, abs(scaled - 0.3 * exact) < 0.1 * 0.3 * exact + 0.01, "a specular factor of 0.3 scales the reflectance: %v of a black coat, %v unscaled (%v)", scaled, exact, gleams[4])
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
@@ -262,6 +273,10 @@ glass_left_for_later_is_made_by_the_frame_that_first_sees_it :: proc(t: ^testing
 @(test)
 glass_wears_the_layers_of_its_material :: proc(t: ^testing.T) {
 	f: Fixture
+	// The base of the glass reflects as Fresnel says for its index, the opaque one by Schlick from its F0 (about
+	// 1.18 of it here): the layers are compared, so each pane may outshine its opaque twin by no more than
+	// their bases do, and by no less than nothing (a coat reflects by Schlick on both)
+	// (glass_filters_the_scene_where_a_coat_covers_it compares the Fresnel of the base).
 	if !fixture_init(t, &f, 64, 64, glass_settings(), reference = {.Lights}) {return}
 	defer fixture_destroy(&f)
 	r := f.renderer
@@ -297,13 +312,15 @@ glass_wears_the_layers_of_its_material :: proc(t: ^testing.T) {
 		return shown(t, f, camera, {})
 	}
 	plain := seen(t, &f, sheet, 0, mirror)
+	base := plain.x / seen(t, &f, sheet, 4, mirror).x // how much the base of glass outshines the opaque one
 	for name, i in NAMES {
 		glass := seen(t, &f, sheet, i, mirror)
 		testing.expectf(t, len(r.scene.translucent) == 1 && r.scene.translucent[0].layered == (i > 0) && !r.scene.translucent[0].transmits, "%s: the pane is glass, with layers or without, and transmits nothing diffusely", name)
 		opaque := seen(t, &f, sheet, 4 + i, mirror)
-		testing.expectf(t, abs(glass.x - opaque.x) <= 0.05 * opaque.x + 2e-3 && abs(glass.z - opaque.z) <= 0.05 * opaque.z + 2e-3, "%s: glass %v, black opaque surface %v", name, glass, opaque)
+		ratio := glass.x / opaque.x
+		testing.expectf(t, ratio > 0.95 && ratio < 1.05 * base && abs(glass.x - glass.z) <= 0.05 * glass.x + 2e-3, "%s: glass %v, black opaque surface %v (%v of it), the bases %v", name, glass, opaque, ratio, base)
 		// The fuzz changes least there: it takes a few percent of the lobe and adds its sheen.
-		if i > 0 {testing.expectf(t, abs(glass.x - plain.x) > 0.05 * plain.x, "%s: the layer shows on glass: %v, without it %v", name, glass, plain)}
+		if i > 0 {testing.expectf(t, abs(glass.x - plain.x) > 0.03 * plain.x, "%s: the layer shows on glass: %v, without it %v", name, glass, plain)}
 	}
 
 	floor := Instance_Desc{object_id = 1, mesh = sheet, transform = placed({}, {20, 1, 20}), tint = {1, 1, 1}}
@@ -688,6 +705,13 @@ glass_seen_from_inside_bends_out_reflects_past_the_critical_angle_absorbs_and_sc
 		mirror := look(inside, critical + 0.1)
 		reflected := shown(t, &f, mirror, mirror.position + mirror.forward, 16)
 		testing.expectf(t, reflected.g > 2 * reflected.b && reflected.g > 0.05, "%v: past the critical angle the top reflects the floor inside: %v", provider, reflected)
+		// Just within the window, at 48 degrees, a view leaving the water reflects 0.39 as Fresnel says
+		// (Tessendorf eq. 62), where Schlick's approximation from F0 gives 0.45; well within it, 0.25 rad
+		// below the critical angle, about 0.025. The sky through the edge is 0.61 / 0.975 = 0.63 of that
+		// through the middle of the window (0.56 by Schlick).
+		edge := look(inside, critical - 0.013)
+		exact := shown(t, &f, edge, edge.position + edge.forward)
+		testing.expectf(t, exact.b > 0.59 * up.b && exact.b < 0.7 * up.b, "%v: near the critical angle the sky leaves as the exact Fresnel says: %v, 0.63 of %v", provider, exact, up)
 		// Looking down at the floor a metre away, with nothing of the glass between.
 		down := Camera{position = {0, -0.9, 0}, forward = {0, -1, 0}, up = {0, 0, -1}, fov_y = 30, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
 		clear := shown(t, &f, down, {0, -1.9, 0})

@@ -179,6 +179,7 @@ Body_Request_Kind :: enum u8 {
     Kinematic, // the pose a kinematic body reaches in the tick
     Manipulate,
     Release_Manipulation,
+    Ripple,    // on the ripples of a Fluid: position the middle, linear.x the radius (m), linear.y the volume (m3)
 }
 
 Body_Request :: struct {
@@ -218,6 +219,13 @@ set_velocity :: proc(requests:^Body_Requests,e:core.Entity,linear:[3]f32,angular
 apply_impulse :: proc(requests:^Body_Requests,e:core.Entity,impulse:[3]f32,point:Maybe([3]f32)=nil) {
     p,at_point:=point.?
     core.push(&requests.queue,Body_Request{entity=e,kind=.Impulse,linear=impulse,point=p,at_point=at_point})
+}
+// Raises the water of the Fluid of e by a volume (m3; under 0 it sinks) over a disc of a radius (m) around
+// a place, where its Fluid_Waves keep ripples (ripple_cell): a drop, a splash, a blast, whose waves spread
+// from the next step, felt by the bodies in it and drawn. A fluid without ripples, or a disc off their
+// grid, reports a problem.
+push_ripples :: proc(requests:^Body_Requests,e:core.Entity,place:[3]f32,radius,volume:f32) {
+    core.push(&requests.queue,Body_Request{entity=e,kind=.Ripple,position=place,linear={radius,volume,0}})
 }
 apply_angular_impulse :: proc(requests:^Body_Requests,e:core.Entity,impulse:[3]f32) {
     core.push(&requests.queue,Body_Request{entity=e,kind=.Impulse,angular=impulse})

@@ -45,8 +45,9 @@ $P scene.write '{"entities":[
   its `Fluid` a higher `priority` than that of the water it cuts.
 - `Fluid_Waves` makes waves on a sea or a lake, from the `Wind` of the world (a `Wind` with no
   `Volume` blows everywhere) and its own trains; bodies float on them and swimmers ride them.
-- `Water` changes the look: its `material` (a `.mat`), how it absorbs and scatters light, shafts
-  and caustics. Through the API, `{}` adds it at its starting value, `water.WATER_DEFAULT`.
+- `Water` changes the look: its `material` (a `.mat`), how it absorbs and scatters light (which
+  gives its shafts) and caustics. Through the API, `{}` adds it at its starting value,
+  `water.WATER_DEFAULT`.
 - Code: `phys.Fluid{density=1025}` with `volume.plane()` is a sea, `phys.FLUID_DEFAULT` with
   `volume.outline(depth)` and a `volume.Spline` a lake, with `volume.box(half)` a pool, and
   `phys.Fluid{priority=1}` with `volume.box(half)` a dry box.

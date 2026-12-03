@@ -427,7 +427,7 @@ api_condition_read :: proc(
         }
         if problem=="" && there {
             doc:string
-            doc,problem=play_view_json(w,targets[:int(entity!="")],allocator,s.app.renderer if s!=nil else nil)
+            doc,problem=play_view_json(w,targets[:int(entity!="")],allocator,s.app.renderer if s!=nil && s.app!=nil else nil)
             if problem=="" {
                 parsed,error:=json.parse_string(doc,allocator=allocator)
                 if error!=nil {problem="the view could not be read as JSON"}

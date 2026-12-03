@@ -1326,6 +1326,13 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
     for request in requests {
         if area_apply(s,request) {continue}
         e:=request.entity
+        if request.kind==.Ripple {
+            l:=core.entity_map_get(&state.fluids,e)
+            if l==nil || !sim.fluid_ripple_push(w,l.fluid,request.position.x,request.position.z,request.linear.x,request.linear.y) {
+                request_problem(s,e,request.kind,"physics.request_ripples","it has no Fluid with ripples whose grid holds that disc, or the radius or the volume is out of range","send it to the entity of a Fluid whose Fluid_Waves have a ripple_cell, with a radius over 0 within the grid")
+            }
+            continue
+        }
         if !sim.finite(request.linear,request.angular,request.point,request.position) || !sim.finite(request.rotation) {
             request_problem(s,e,request.kind,"physics.request_value","its position, rotation, linear, angular or point values are not finite","send finite values")
             continue
@@ -1347,7 +1354,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
             case .Velocity:         sim.character_launch(w,l.character,request.linear,true)
             case .Impulse:          sim.character_launch(w,l.character,request.linear/sim.character_desc(w,l.character).mass)
             case .Force:            sim.body_apply_force(w,sim.character_body(w,l.character),request.linear)
-            case .Area_Force,.Area_Impulse,.Area_Strain:
+            case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple:
             case .Kinematic,.Manipulate,.Release_Manipulation: request_problem(s,e,request.kind,"physics.request_character","a Character moves by its Character_Move","teleport it, give it a velocity or an impulse, or write its Character_Move")
             }
             continue
@@ -1368,7 +1375,7 @@ requests_apply :: proc(s:^Sync,requests:[]Body_Request) {
         case .Force:
             if request.at_point {sim.body_apply_force_at(w,l.body,request.linear,request.point)} else {sim.body_apply_force(w,l.body,request.linear)}
             if request.angular!={} {sim.body_apply_torque(w,l.body,request.angular)}
-        case .Area_Force,.Area_Impulse,.Area_Strain:
+        case .Area_Force,.Area_Impulse,.Area_Strain,.Ripple:
         case .Kinematic:
             if s.playing {
                 sim.body_set_kinematic_target(w,l.body,request.position,rotation,s.dt)

@@ -209,13 +209,18 @@ immediately) or `Every_Frame`.
 
 Enqueue boxes into `Fog_Media` via `medium_add` before `fog_render` (used by
 [water](../../mirai-world/references/water.md)): `dry` carves lower-priority `carved` media and
-their sun shade; `sun_only` receives sun shafts only; `shade` (1/m) attenuates sun/ambient along
-exit path (`fog_shade`).
+their sun shade; `sun_only` receives sun shafts only; `shade` (1/m of red, green and blue)
+attenuates sun/ambient along the exit path (`fog_shade`), ambient by `diffuse_share` of it.
+`top_ior` > 1 puts a still surface over the medium at `surface` (world y): the sun's 1 - R and the
+sky's hemispherical 1 - R come off (none of a sun at or under the horizon comes in), the sun
+goes down refracted (path and phase), and its path starts at that surface. `glass`: the glass of the
+surface takes what it stops of the view.
 
 ```odin
 fog.medium_add(media, {
-    box = water_xform, density = 0.25, color = {0.2, 0.6, 0.7},
-    anisotropy = 0.6, priority = 10, carved = true, sun_only = true, shade = 0.15,
+    box = water_xform, density = 0.25, color = {0.2, 0.6, 0.7}, anisotropy = 0.6,
+    priority = 10, carved = true, sun_only = true, shade = {0.3, 0.09, 0.07},
+    top_ior = 1.333, surface = 0, diffuse_share = 0.78,
 })
 ```
 
