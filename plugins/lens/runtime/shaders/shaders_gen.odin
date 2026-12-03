@@ -37,6 +37,7 @@ lens_bloom_up_params :: proc(pass:^mirai_render.Pass,params:Lens_Params) -> bool
 }
 SLOT_LENS_BLOOM_UP_CHAIN :: 0 // Texture2D
 SLOT_LENS_BLOOM_UP_LEVEL :: 1 // RWTexture2D
+SLOT_LENS_BLOOM_UP_DOWN :: 2 // Texture2D
 
 // lens_dof_apply.comp.slang
 lens_dof_apply_params :: proc(pass:^mirai_render.Pass,params:Lens_Params) -> bool {
