@@ -274,10 +274,13 @@ cmd_edit :: proc(root:string,args:[]string) -> int {
     if !named && !os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator)) {
         folder,launcher=edit_unnamed(root)
     }
-    // The launcher draws its screen alone with the shaders of the engine: those of its project are not generated.
-    code,_,_:=build_project(root,.Editor,{folder},mode,shaders=!launcher)
-    if code!=0 {return code}
     headless:=slice.contains(rest,"--headless")
+    // A window opens once the shaders it runs are published; the others are waited for after it.
+    launched:^build.Shaders_Job
+    defer shaders_launched_finish(launched)
+    // The launcher draws its screen alone with the shaders of the engine: those of its project are not generated.
+    code,_,_:=build_project(root,.Editor,{folder},mode,shaders=!launcher,launch=nil if headless else &launched)
+    if code!=0 {return code}
     if headless {layers_isolate(root)}
     absolute:=project.path_absolute(folder)
     // A person at a terminal opening a window takes the GPU without waiting.
@@ -322,9 +325,12 @@ cmd_play :: proc(root:string,args:[]string) -> int {
     mode,args:=build_mode_take(args)
     folder:=len(args)>0 && !strings.has_prefix(args[0],"-")?args[0]:"."
     rest:=len(args)>0 && folder==args[0]?args[1:]:args
-    code,_,_:=build_project(root,.Editor,{folder},mode)
-    if code!=0 {return code}
     headless:=play_runs_headless(rest)
+    // A window opens once the shaders it runs are published; what runs alone waits for all of them.
+    launched:^build.Shaders_Job
+    defer shaders_launched_finish(launched)
+    code,_,_:=build_project(root,.Editor,{folder},mode,launch=nil if headless else &launched)
+    if code!=0 {return code}
     if headless {layers_isolate(root)}
     absolute:=project.path_absolute(folder)
     // The player lives as long as this command, which holds its turn.
@@ -363,7 +369,10 @@ play_arguments :: proc(args:[]string) -> []string {
 
 // Builds a target of a project. shaders_failed: the generation of its shaders
 // failed and the library was built with the ones it had.
-build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true) -> (code:int,output:string,shaders_failed:bool) {
+// launch: a run starts with the generation of the shaders of the project
+// once the stages it runs are published (build.shaders_start); the job of the
+// stages that go on compiling is left there, for shaders_launched_finish.
+build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_Mode,server:=false,store_root:="",library_only:=false,shaders:=true,launch:^^build.Shaders_Job=nil) -> (code:int,output:string,shaders_failed:bool) {
     folder,out:=".",""
     named:=false
     for i:=0;i<len(args);i+=1 {
@@ -413,14 +422,14 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     }
     if !engine_current {engine_release(p.root,paths.folder,"build")}
     code,output,shaders_failed=build_project_run(root,&p,target,out,mode,paths,engine_current,
-        server,store_root,library_only,shaders)
+        server,store_root,library_only,shaders,launch)
     if code==0 && target==.Editor && !library_only {session_take(p.root,paths)}
     return
 }
 
 // What build_project does once it has to compile, in its turn.
 @(private="file")
-build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders:bool) -> (code:int,output:string,shaders_failed:bool) {
+build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out:string,mode:Build_Mode,engine:build.Engine_Paths,engine_current,server:bool,store_root:string,library_only,shaders:bool,launch:^^build.Shaders_Job) -> (code:int,output:string,shaders_failed:bool) {
     log:=os.stderr if library_only else os.stdout
     // The libraries of a project are built against the binaries of the engine,
     // made first in a turn that holds the engine; the game, against its sources.
@@ -458,7 +467,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
             engine=engine.mode,store_root=store_root,asset_skip=library_only,peers=kai_assets.peers_open})
         workspace.lock_release(&engine_writes)
         defer build.job_destroy(job)
-        if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p)}
+        if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
         build.job_wait(job)
         result:=&job.result
         for diagnostic in result.diagnostics {
@@ -505,34 +514,58 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     built=true
     if library_only {return 0,output,false}
     if generation!=nil {
-        shaders_await(generation,log)
-        switch generation.result.status {
-        case .Running,.None,.Cancelled:
-        case .Up_To_Date: fmt.printfln("%s unchanged.",generation.result.output)
-        case .Built:      fmt.printfln("%s ready (%.1f s): %d material programs, %d stages compiled and %d reused.",generation.result.output,generation.result.seconds,generation.result.programs,generation.result.compiled,generation.result.reused)
-        case .Failed:
-            shaders_failed=true
-            fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
+        if launch!=nil && shaders_await(generation,log,published=true) {
+            fmt.printfln("%s: the stages in use published (%.1f s); the others go on compiling.",generation.result.output,time.duration_seconds(time.tick_since(generation.tick)))
+            launch^=generation
+            generation=nil
+        } else {
+            shaders_failed=shaders_report(generation)
         }
-        if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
     }
     if target==.Editor && rebuilt && !editor_methods_register(root,p.root,engine) {return 1,"",shaders_failed}
     return 0,output,shaders_failed
 }
 
 // Waits for a generation of the shaders of a project, saying it compiles
-// when it takes a while.
+// when it takes a while. published: until it is over or has published the
+// stages in use (build.shaders_published), which it says.
 @(private="file")
-shaders_await :: proc(generation:^build.Shaders_Job,log:^os.File) {
+shaders_await :: proc(generation:^build.Shaders_Job,log:^os.File,published:=false) -> (early:bool) {
     started:=time.tick_now()
     noticed:=false
     for !build.shaders_poll(generation) {
+        if published && build.shaders_published(generation) {return true}
         if !noticed && time.tick_since(started)>=2*time.Second {
             fmt.fprintfln(log,"%s: compiling shaders...",generation.result.output)
             noticed=true
         }
         time.sleep(100*time.Millisecond)
     }
+    return false
+}
+
+// Says how a generation that is over ended; true when it failed.
+@(private="file")
+shaders_report :: proc(generation:^build.Shaders_Job) -> (failed:bool) {
+    switch generation.result.status {
+    case .Running,.None,.Cancelled:
+    case .Up_To_Date: fmt.printfln("%s unchanged.",generation.result.output)
+    case .Built:      fmt.printfln("%s ready (%.1f s): %d material programs, %d stages compiled and %d reused.",generation.result.output,generation.result.seconds,generation.result.programs,generation.result.compiled,generation.result.reused)
+    case .Failed:
+        failed=true
+        fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
+    }
+    if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
+    return
+}
+
+// Waits for the stages a launched run did not wait for (build_project with
+// launch) and says how the generation ended. Nothing without one.
+shaders_launched_finish :: proc(generation:^build.Shaders_Job) {
+    if generation==nil {return}
+    shaders_await(generation,os.stdout)
+    shaders_report(generation)
+    build.shaders_destroy(generation)
 }
 
 // Whether an editor of the build registers every method of the project and

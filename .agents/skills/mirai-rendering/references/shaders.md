@@ -143,6 +143,9 @@ void render(
   `only`) emits `<root>__<Program>[_<variant>]<suffix>` for matching programs;
   `//! per vertex program` emits `surface_vertices.comp` for vertex-moving programs only;
   `//! per sky program` emits `sky_bake__<Sky>.comp` per Sky program and nothing without one.
+  `Options.unlayered` (no project material draws layers, `build.program_uses`, and no Surface
+  program writes them) skips each program's `layers` variant; a draw that needs one reports it
+  (`program_missing`) and the editor regenerates.
   Editing a program recompiles only its domain stages (never tracing, visibility, or shadows).
 - **Program uses (`build.program_uses`):** Inferred from project materials, overlays, plugin
   `program_uses` (`.particle`, `.pcg`), `//! use <uses>`, and editor on-demand `preview`
@@ -207,7 +210,10 @@ void render(
 - `Options.first` (`thumbnail.frag`) compiles first and publishes a loadable partial generation
   to `Options.first_output` (`Progress.first`).
 - `Options.idle` compiles last; once active stages finish, `Options.active_output` publishes
-  (`Progress.active`, skipped if no idle stages).
+  (`Progress.active`, skipped if no idle stages). `Options.publish_active` also publishes that
+  generation as the output (`Progress.published`) before the whole one replaces it: `mirai edit`
+  and `mirai play` (`build.shaders_start` with `launch`, idle `abi.TOOL_STAGES`) start the run
+  then and wait for the rest after it. A failure after leaves it there without the stamp.
 - `cancel(&progress)` kills running compilers and exits with `Result.cancelled` without
   publishing.
 

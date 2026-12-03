@@ -7,6 +7,7 @@ import "core:log"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -658,6 +659,49 @@ stage_per_surface_program_is_compiled_for_each_program_and_only_that_program_rea
     testing.expect_value(t,edited.compiled,1)
 }
 
+@(private="file")
+SHADE_LAYERS :: "//! per surface program opaque\n//! variant layers MIRAI_LAYERS\n" + SHADE
+
+// A project none of whose materials draws layers (Options.unlayered) leaves
+// out the variant that writes them of every stage of a program, never that of
+// the materials without one; a material that gains layers brings them back,
+// compiling only them.
+@(test)
+stage_per_surface_program_leaves_out_its_layers_while_no_material_draws_them :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_LAYERS)
+    engine_options:=mini.options
+    engine_options.odin=false
+    engine:=mini_generate(t,&mini,engine_options)
+    testing.expect_value(t,engine.error,"")
+    if engine.error!="" {return}
+    host:=HOST_CODE
+    published :: proc(folder,stage,host:string) -> bool {return os.is_file(path_join(folder,strings.concatenate({stage,host},context.temp_allocator),allocator=context.temp_allocator))}
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
+    options:=engine_options
+    options.project=project
+    programs:=[?]string{"Grid","Ocean","Pieces","Tint"}
+    Case :: struct {name:string,unlayered:bool,compiled:int}
+    for c in ([]Case{
+        {"no material draws layers",true,1},
+        {"a material gained layers",false,1}, // those of the programs of the engine are its build's
+        {"the last material with layers lost them",true,0},
+    }) {
+        options.unlayered=c.unlayered
+        result:=mini_generate(t,&mini,options)
+        testing.expectf(t,result.error=="" && !result.current,"%s: generated (%s)",c.name,result.error)
+        testing.expectf(t,result.compiled==c.compiled,"%s: %d stages compiled, %d expected",c.name,result.compiled,c.compiled)
+        testing.expectf(t,published(output,"shade_layers.frag",host),"%s: the stage of the materials without a program keeps its layers",c.name)
+        for program in programs {
+            testing.expectf(t,published(output,fmt.tprintf("shade__%s.frag",program),host),"%s: %s has its stage",c.name,program)
+            testing.expectf(t,published(output,fmt.tprintf("shade__%s_layers.frag",program),host)!=c.unlayered,"%s: %s has its layers: %v",c.name,program,!c.unlayered)
+        }
+    }
+}
+
 @(test)
 generation_is_current_until_a_source_a_folder_the_request_or_an_output_changes :: proc(t:^testing.T) {
     mini:Mini
@@ -1019,6 +1063,67 @@ stages_in_use_go_out_before_the_idle_ones :: proc(t:^testing.T) {
     again:=mini_generate(t,&mini,options)
     testing.expect_value(t,again.error,"")
     testing.expect(t,whole.first && !whole.active && !os.exists(active))
+}
+
+@(private="file")
+GLOW_STAGE :: `#include "native.slang"
+struct Stage_Output { [[vk::location(0)]] float4 out_color : SV_Target0; };
+[shader("fragment")]
+Stage_Output main() { Stage_Output o; o.out_color = float4(1.0, 1.0, 1.0, 1.0); return o; }
+`
+
+// With publish_active the generation of the stages in use is published as the
+// output once they compile, before the idle ones: an idle stage that fails
+// leaves it there, the stages in use new and the idle one as it was, and the
+// next generation is not current.
+@(test)
+stages_in_use_are_published_before_the_idle_ones_compile :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/shade.frag.slang",SHADE_EACH)
+    engine_options:=mini.options
+    engine_options.odin=false
+    engine:=mini_generate(t,&mini,engine_options)
+    testing.expect_value(t,engine.error,"")
+    if engine.error!="" {return}
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
+    fixture_write(t,project,"shaders/glow.frag.slang",GLOW_STAGE)
+    options:=engine_options
+    options.project=project
+    whole:=mini_generate(t,&mini,options)
+    testing.expect_value(t,whole.error,"")
+    if whole.error!="" {return}
+    code :: proc(folder,stage:string) -> string {
+        data,_:=os.read_entire_file(path_join(folder,strings.concatenate({stage,HOST_CODE},context.temp_allocator),allocator=context.temp_allocator),context.temp_allocator)
+        return string(data)
+    }
+    shade,glow:=code(output,"shade__Tint.frag"),code(output,"glow.frag")
+    testing.expect(t,len(shade)>0 && len(glow)>0)
+
+    fixture_write(t,project,"shaders/tint.slang",tint_program("0.5"))
+    broken,_:=strings.replace_all(GLOW_STAGE,"1.0, 1.0);","1.0, 1.0;",context.temp_allocator)
+    fixture_write(t,project,"shaders/glow.frag.slang",broken)
+    progress:Progress
+    options.idle={"glow.frag"}
+    options.publish_active=true
+    options.progress=&progress
+    failed:=mini_generate(t,&mini,options)
+    testing.expect(t,failed.error!="","the idle stage does not compile")
+    testing.expect(t,sync.atomic_load(&progress.published),"the stages in use were published first")
+    testing.expect(t,len(code(output,"shade__Tint.frag"))>0 && code(output,"shade__Tint.frag")!=shade,"the output has the stage in use of the program as it changed")
+    testing.expect(t,code(output,"glow.frag")==glow,"and the idle stage as it was")
+    testing.expect(t,manifest_read(output,context.temp_allocator).catalog!="","the output loads alone")
+    testing.expect(t,!current(options),"a generation that failed is not current")
+
+    // Fixed, the whole generation replaces the one in use.
+    fixture_write(t,project,"shaders/glow.frag.slang",GLOW_STAGE)
+    again:Progress
+    options.progress=&again
+    fixed:=mini_generate(t,&mini,options)
+    testing.expect_value(t,fixed.error,"")
+    testing.expect(t,code(output,"glow.frag")==glow && code(output,"shade__Tint.frag")!=shade)
 }
 
 @(test)

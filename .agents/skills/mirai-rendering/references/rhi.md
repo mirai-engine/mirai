@@ -186,9 +186,13 @@ pipe := rhi.pipeline_create_compute(dev, {
   against device/driver/UUID, atomically renamed after `PIPELINE_STORE_SAVE_SHARE`x write cost and
   on destroy, merging concurrent writers and cleaning stale staging (`serial.file_remove_stale`).
   A write keeps the entries used last (by time, across processes) up to `PIPELINE_STORE_BYTES`; a
-  larger file is read and cut, never discarded. Chunk hashes are checked when an entry is first
-  taken, not at load (a mismatch drops only that pipeline). The store locks itself; a write holds
-  the lock only to lay out the file, not to copy or write it.
+  larger file is read and cut, never discarded. The file starts with its index: a device reads
+  the header and index alone (entries by key in a hash map) and each pipeline reads its chunks
+  from the file when taken, through a handle that survives another process's rename. Chunk hashes
+  are checked on first read, not at load (a mismatch drops only that pipeline). A save streams
+  chunks from memory and files into the new file (`serial.file_atomic_*`), then reads them from it
+  and frees memory; a merge takes another writer's file by its index. The store locks itself; no
+  file I/O happens under the lock.
 - One cache per pipeline is deliberate: the blob read back is that pipeline's alone, which the
   chunk store dedups. A shared `VkPipelineCache` returns everything at once and serializes
   compiling threads in some drivers; graphics pipeline libraries would add a link step and

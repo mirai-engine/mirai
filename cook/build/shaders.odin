@@ -91,9 +91,12 @@ shader_sources :: proc(p:^project.Project,allocator:=context.allocator) -> (sour
 // in the manifest); once they are, shaders_first names a generation that
 // loads alone with them. idle: stages compiled after the others; once every
 // other one is, shaders_active names a generation that loads alone with
-// them.
+// them. launch: a run is launched with the output, which does not wait for
+// the stages only the tools of an editor run (abi.TOOL_STAGES): they are idle
+// too, and once every other stage compiles that generation is published as
+// the output (shaders_published), before the whole one replaces it.
 shaders_start :: proc(
-    p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},
+    p:^project.Project,first:[]string={},idle:[]string={},previews:[]string={},launch:=false,
     allocator:=context.allocator,
 ) -> ^Shaders_Job {
     job:=new(Shaders_Job,allocator)
@@ -110,7 +113,7 @@ shaders_start :: proc(
         return job
     }
     sources,own:=shader_sources(p,a)
-    uses,features,problem:=shaders_uses(p,previews,a)
+    uses,features,layered,problem:=shaders_uses(p,previews,a)
     if problem!="" {return finish(job,.Failed,problem)}
     job.result.features=features
     if !own && len(sources)==0 {
@@ -122,7 +125,7 @@ shaders_start :: proc(
     if p.engine_root=="" {return finish(job,.Failed,"the root of the engine is not known")}
     job.options={
         root=strings.clone(p.engine_root,a),project=strings.clone(p.root,a),sources=sources,output=job.result.output,
-        progress=&job.progress,uses=uses,
+        progress=&job.progress,uses=uses,unlayered=!layered,
     }
     if len(first)>0 {
         folder,error:=os.make_directory_temp("","mirai-shaders-first-*",a)
@@ -136,9 +139,14 @@ shaders_start :: proc(
         folder,error:=os.make_directory_temp("","mirai-shaders-active-*",a)
         if error!=nil {return finish(job,.Failed,"the folder of the stages in use could not be made")}
         job.active=folder
-        job.options.idle=slice.clone(idle,a)
-        for &name in job.options.idle {name=strings.clone(name,a)}
         job.options.active_output=folder
+    }
+    {
+        names:=make([dynamic]string,0,len(idle)+len(abi.TOOL_STAGES),a)
+        for name in idle {append(&names,strings.clone(name,a))}
+        if launch {for name in abi.TOOL_STAGES {append(&names,name)}}
+        job.options.idle=names[:]
+        job.options.publish_active=launch
     }
     job.worker=thread.create_and_start_with_poly_data(job,shaders_work)
     if job.worker==nil {return finish(job,.Failed,"the thread of the generation could not be started")}
@@ -150,23 +158,25 @@ shaders_start :: proc(
 shaders_current :: proc(p:^project.Project,previews:[]string={}) -> bool {
     sources,own:=shader_sources(p,context.temp_allocator)
     output:=project.shader_generation(p.root,context.temp_allocator)
-    uses,_,problem:=shaders_uses(p,previews,context.temp_allocator)
+    uses,_,layered,problem:=shaders_uses(p,previews,context.temp_allocator)
     if problem!="" {return false}
     if !own && len(sources)==0 {
         return !os.is_file(project.path(output,project.SHADERS_MANIFEST,allocator=context.temp_allocator))
     }
     return p.engine_root!="" && shaders.current({
-        root=p.engine_root,project=p.root,sources=sources,output=output,uses=uses,
+        root=p.engine_root,project=p.root,sources=sources,output=output,uses=uses,unlayered=!layered,
     })
 }
 
 // What the generation of a project compiles its Surface programs for: what
 // its assets draw them as (program_uses) and, for the programs named, the
 // previews of the editor, which compiles them when it first shows one.
-// features: what the assets draw of the optional features of the renderer.
-shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,problem:string) {
+// features: what the assets draw of the optional features of the renderer;
+// layered: whether one of their materials draws layers, without which the
+// generation is unlayered (shaders.Options.unlayered).
+shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.allocator) -> (uses:[]shaders.Program_Uses_Of,features:abi.Render_Features,layered:bool,problem:string) {
     drawn:[]shaders.Program_Uses_Of
-    if drawn,features,problem=program_uses(p,context.temp_allocator);problem!="" {return nil,{},strings.clone(problem,allocator)}
+    if drawn,features,layered,problem=program_uses(p,context.temp_allocator);problem!="" {return nil,{},false,strings.clone(problem,allocator)}
     list:=make([dynamic]shaders.Program_Uses_Of,0,len(drawn)+len(previews),allocator)
     for each in drawn {append(&list,shaders.Program_Uses_Of{strings.clone(each.program,allocator),each.uses})}
     outer: for name in previews {
@@ -174,7 +184,7 @@ shaders_uses :: proc(p:^project.Project,previews:[]string,allocator:=context.all
         append(&list,shaders.Program_Uses_Of{strings.clone(name,allocator),{.Preview}})
     }
     slice.sort_by(list[:],proc(a,b:shaders.Program_Uses_Of) -> bool {return a.program<b.program})
-    return list[:],features,""
+    return list[:],features,layered,""
 }
 
 @(private)
@@ -211,6 +221,12 @@ shaders_first :: proc(job:^Shaders_Job) -> string {
 shaders_active :: proc(job:^Shaders_Job) -> string {
     if job.active=="" || !sync.atomic_load(&job.progress.active) {return ""}
     return job.active
+}
+
+// Whether a job started to launch a run published the generation of every
+// stage but the idle ones as the output, while those still compile.
+shaders_published :: proc(job:^Shaders_Job) -> bool {
+    return sync.atomic_load(&job.progress.published)
 }
 
 // Stops a job that runs: no stage starts any more, the compilers that run are

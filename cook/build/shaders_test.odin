@@ -123,6 +123,42 @@ shaders_that_cannot_be_generated_say_why_and_leave_what_was_published :: proc(t:
     testing.expect_value(t,string(manifest),"{}")
 }
 
+// A job started to launch a run leaves idle the stages only the tools of an
+// editor run, with those the caller names, and publishes the others as the
+// output first; one started otherwise waits for the whole generation. A
+// project none of whose materials draws layers is generated unlayered.
+@(test)
+shaders_of_a_launch_go_out_before_those_of_the_tools :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"build-shaders")
+    if root=="" {return}
+    engine:=base.test_folder(t,"build-shaders")
+    if engine=="" {return}
+    shaders_fixture(t,root,true)
+    p,error:=project.open(root,engine)
+    defer project.close(&p)
+    testing.expect_value(t,error.code,project.Error_Code.None)
+    Case :: struct{name:string,idle:[]string,launch:bool,count:int}
+    for c in ([]Case{
+        {"a build",{},false,0},
+        {"a launch",{},true,len(abi.TOOL_STAGES)},
+        {"an editor",{"sky.comp"},false,1},
+        {"a launched editor",{"sky.comp"},true,1+len(abi.TOOL_STAGES)},
+    }) {
+        job:=shaders_start(&p,idle=c.idle,launch=c.launch)
+        shaders_wait(job)
+        testing.expectf(t,job.options.publish_active==c.launch,"%s: published early: %v",c.name,job.options.publish_active)
+        testing.expectf(t,len(job.options.idle)==c.count,"%s: %d idle stages, %d expected",c.name,len(job.options.idle),c.count)
+        for stage in abi.TOOL_STAGES {
+            idle:=false
+            for name in job.options.idle {idle||=name==stage}
+            testing.expectf(t,idle==c.launch,"%s: %s idle: %v",c.name,stage,idle)
+        }
+        testing.expectf(t,job.options.unlayered,"%s: no material draws layers",c.name)
+        testing.expect(t,!shaders_published(job))
+        shaders_destroy(job)
+    }
+}
+
 // A shipped game carries the catalog, the code of this system and a manifest
 // that keeps every stage of the engine, without the code of those only the
 // tools of an editor run nor what they were compiled for a program as.
