@@ -14,8 +14,8 @@ BENCH_PIPELINES_USAGE :: "bench pipelines [project] [--scene S] [--frames N] [--
 // mirai bench pipelines: what compiling the GPU pipelines costs a start of the
 // game, the first after an install or an update against the next. It plays
 // the project twice with a window, a cold start and a warm one, and writes the
-// table of each: the start, the pipelines the driver compiled and what the
-// frames lost to them. Both runs use a temporary application cache and direct
+// table of each: the start, the pipelines the driver compiled, what the
+// frames lost to them and the bytes each cache holds on disk. Both runs use a temporary application cache and direct
 // drivers that support a cache location to a temporary folder.
 
 BENCH_PIPELINES_FRAMES :: 300
@@ -36,6 +36,7 @@ Bench_Pipelines_Run :: struct {
     driver_ms,longest_ms:f64,
     store:string,
     found:bool,
+    kept_bytes,driver_bytes:i64, // on disk after the run: the application cache and the driver's folder
 }
 
 @(private)
@@ -169,9 +170,9 @@ bench_pipelines :: proc(root:string,args:[]string) -> int {
             fmt.eprintfln("mirai bench: the %s start ended without pipeline statistics",names[i])
             return 1
         }
-        if i==0 {
-            if entries,read_error:=os.read_all_directory_by_path(driver,context.temp_allocator);read_error==nil {driver_wrote=len(entries)>0}
-        }
+        if info,stat_error:=os.stat(cache,context.temp_allocator);stat_error==nil {run.kept_bytes=info.size}
+        run.driver_bytes=bench_pipelines_folder_bytes(driver)
+        if i==0 {driver_wrote=run.driver_bytes>0}
     }
     table:=bench_pipelines_table(o,runs,bench_pipelines_cold_doubt(runs[0],driver_wrote))
     fmt.print(table)
@@ -180,6 +181,17 @@ bench_pipelines :: proc(root:string,args:[]string) -> int {
         return 1
     }
     return 0
+}
+
+// The bytes of the files under folder.
+@(private="file")
+bench_pipelines_folder_bytes :: proc(folder:string) -> (bytes:i64) {
+    walker:=os.walker_create(folder)
+    defer os.walker_destroy(&walker)
+    for entry in os.walker_walk(&walker) {
+        if entry.type!=.Directory {bytes+=entry.size}
+    }
+    return
 }
 
 // The table of the two starts, in Markdown, with what to doubt.
@@ -198,6 +210,8 @@ bench_pipelines_table :: proc(o:Bench_Pipelines_Options,runs:[2]Bench_Pipelines_
     fmt.sbprintfln(&b,"| Longest pipeline, ms | %.1f | %.1f |",cold.longest_ms,warm.longest_ms)
     fmt.sbprintfln(&b,"| Frames late (materials as rows) | %d | %d |",cold.late,warm.late)
     fmt.sbprintfln(&b,"| Kept pipelines found | %s | %s |",cold.store,warm.store)
+    fmt.sbprintfln(&b,"| Application cache, MiB on disk | %.1f | %.1f |",f64(cold.kept_bytes)/(1<<20),f64(warm.kept_bytes)/(1<<20))
+    fmt.sbprintfln(&b,"| Driver cache, MiB on disk | %.1f | %.1f |",f64(cold.driver_bytes)/(1<<20),f64(warm.driver_bytes)/(1<<20))
     if doubt!="" {fmt.sbprintfln(&b,"\nThe cold start may not have been cold: %s.",doubt)}
     return strings.to_string(b)
 }

@@ -27,6 +27,11 @@ bench_pipelines_reads_what_the_player_says :: proc(t:^testing.T) {
     testing.expect(t,!bench_pipelines_parse("mirai: 299 frames, mean frame time 18 ms").found,"no summary, nothing found")
     later:=bench_pipelines_parse("  phases: Nav_Tiles 1074 ms (summed) Startup 1027 ms Prepare 53 ms (summed)")
     testing.expect_value(t,later.startup_ms,1027)
+    runs:=[2]Bench_Pipelines_Run{run,run}
+    runs[1].kept_bytes,runs[1].driver_bytes=15<<20,33<<19
+    table:=bench_pipelines_table({folder="demo",frames=300},runs,"")
+    testing.expect(t,strings.contains(table,"| Application cache, MiB on disk | 0.0 | 15.0 |"),table)
+    testing.expect(t,strings.contains(table,"| Driver cache, MiB on disk | 0.0 | 16.5 |"),table)
 }
 
 // A cold start is believed only with both caches empty: the kept pipelines
