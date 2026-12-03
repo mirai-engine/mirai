@@ -134,11 +134,14 @@ camera_look_toward :: proc(
 // A camera the seat sees through for as long as the owner asks; the latest
 // asked wins. A lens (fov above zero) is given to the camera while the
 // override stands. With a blend, the view comes into it and back out over it.
+// A held one shows no camera: it holds the look of the seat (camera_look_hold).
 Camera_Override :: struct {
     owner,seat,camera:core.Entity,
     fov,near:f32,
     blend:Camera_Blend,
     order:u64,
+    held:bool, // holds the look of seat instead of showing camera; each owner has one of each
+    move:bool, // held: the body the seat drives stays too, its move 0
     active:bool,
 }
 
@@ -179,6 +182,33 @@ camera_override :: proc(r:^Camera_Requests,owner,seat,camera:core.Entity,fov:f32
 }
 camera_override_remove :: proc(r:^Camera_Requests,owner:core.Entity) {
     core.offer(&r.queue,Camera_Request{override={owner=owner}})
+}
+
+// Holds the look of seat until owner releases it, and with move what the body it drives does:
+// the look action no longer turns the look of the body (Eyes, an Orbit that aims) nor an Orbit
+// that turns, and an Orbit does not recenter; with move the body's move is 0. The look action
+// itself is not blocked, so the game goes on reading it (a reticle over the still view,
+// reticle.odin), and what it asks by code (camera_look, input.look_kick, modifiers, shakes)
+// still turns or changes the view. Asked again by the same owner, it changes what that owner
+// holds. The seat is held while any owner holds it.
+camera_look_hold :: proc(r:^Camera_Requests,owner,seat:core.Entity,move:=false) {
+    core.offer(&r.queue,Camera_Request{add=true,override={owner=owner,seat=seat,held=true,move=move}})
+}
+
+// What owner held is let go: the look goes on from where it stayed, without a jump.
+camera_look_release :: proc(r:^Camera_Requests,owner:core.Entity) {
+    core.offer(&r.queue,Camera_Request{override={owner=owner,held=true}})
+}
+
+// Whether the look of seat is held, and whether its body stays too.
+look_held :: proc "contextless" (cameras_state:core.Ref(Cameras),seat:core.Entity) -> (held,move:bool) {
+    if cameras_state.ptr==nil || seat==core.NONE {return}
+    for item in cameras_state.overrides {
+        if !item.active || !item.held || item.seat!=seat {continue}
+        held=true
+        move||=item.move
+    }
+    return
 }
 
 // What the players see through, for a step to receive in one parameter.
@@ -225,7 +255,7 @@ body_camera :: proc(hierarchy:core.Ref(core.Hierarchy),cameras:^core.Table(rende
 camera_overriding :: proc "contextless" (cameras_state:core.Ref(Cameras),owner:core.Entity) -> bool {
     if cameras_state.ptr==nil {return false}
     for item in cameras_state.overrides {
-        if item.active && item.owner==owner {return true}
+        if item.active && !item.held && item.owner==owner {return true}
     }
     return false
 }
@@ -248,8 +278,9 @@ camera_valid :: proc(cameras:^core.Table(render.Camera,$A),e:core.Entity) -> boo
     return ok && render.camera_fov_valid(camera.fov) && camera.near>=0
 }
 
-// The overrides as they were asked, and those of the activations whose action is held: with who
-// drives what, so a camera and a seat request land together, before the Move_Input of the seats.
+// The overrides and look holds as they were asked, and the overrides of the activations whose
+// action is held: with who drives what, so a camera and a seat request land together, before the
+// Move_Input of the seats.
 @(step="fixed",stage="input")
 camera_select :: proc(
     es:core.Ref(core.Entities),cameras:^core.Table(render.Camera,.Read),cameras_state:^Cameras,requests:^Camera_Requests,
@@ -261,11 +292,17 @@ camera_select :: proc(
         r:=request.override
         if !request.add {
             for &item in cameras_state.overrides {
-                if item.active && item.owner==r.owner {item.active=false}
+                if item.active && item.owner==r.owner && item.held==r.held {item.active=false}
             }
             continue
         }
         switch {
+        case r.held && (!core.alive(es.ptr,r.seat) || !core.has(seats,r.seat)):
+            core.report(problems,r.owner,"camera.look_hold_seat","holding the look of entity 0x%016x was refused: it is not a live Seat; hold the seat of a player",u64(r.seat))
+        case r.held:
+            if !override_set(cameras_state,r) {
+                core.report(problems,r.owner,"camera.overrides_full","holding a look was refused: %d camera overrides and look holds are active, as many as fit; release the ones no longer needed with camera_look_release",OVERRIDE_CAPACITY)
+            }
         case !core.alive(es.ptr,r.seat):
             core.report(problems,r.owner,"camera.override_seat","a camera override for seat 0x%016x was refused: that seat is not alive; ask for one of a live seat",u64(r.seat))
         case !camera_valid(cameras,r.camera):
@@ -278,7 +315,7 @@ camera_select :: proc(
     }
     for &item in cameras_state.overrides {
         if !item.active {continue}
-        if !core.alive(es.ptr,item.seat) || !camera_valid(cameras,item.camera) || item.owner!=core.NONE && !core.alive(es.ptr,item.owner) {item.active=false}
+        if !core.alive(es.ptr,item.seat) || !item.held && !camera_valid(cameras,item.camera) || item.owner!=core.NONE && !core.alive(es.ptr,item.owner) {item.active=false}
     }
     player:=input.focused(seat_state,seats)
     for row in 0..<core.count(activations) {
@@ -300,7 +337,7 @@ camera_select :: proc(
             }
         }
         for &item in cameras_state.overrides {
-            if item.active && item.owner==camera {item.active=false}
+            if item.active && !item.held && item.owner==camera {item.active=false}
         }
     }
 }
@@ -309,7 +346,7 @@ camera_select :: proc(
 override_set :: proc(cameras_state:^Cameras,r:Camera_Override) -> bool {
     free:^Camera_Override
     for &item in cameras_state.overrides {
-        if item.active && item.owner==r.owner {
+        if item.active && item.owner==r.owner && item.held==r.held {
             free=&item
             break
         }
@@ -339,7 +376,6 @@ Follow_View :: struct {
     look_actions:input.Frame_Input_Of(input.Look_Action),
     queries:core.Ref(core.World_Queries),
     verticals:^core.Table(core.Vertical,.Read),
-    holds:core.Ref(Look_Holds),
 }
 
 @(step="late")
@@ -386,7 +422,7 @@ camera_follow :: proc(
         // The look of the local seat that drives its target turns it, from the devices of its slot,
         // unless that seat's look is held.
         driver:=input.seat_of(seat_state,target)
-        held,_:=look_held(view.holds,driver)
+        held,_:=look_held(view.shown,driver)
         if seat,local:=core.get(seats,driver);local && !held && input.seat_local(seat) && follow.turn && state.ready && follow.mode==.Orbit && !follow.aim {
             if turn:=input.slot_frame_state(view.look_actions,int(seat.slot),.Look).vector*input.LOOK_SPEED;turn!={} {
                 low,high:=pitch_limits(follow^)

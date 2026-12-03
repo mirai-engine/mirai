@@ -409,8 +409,12 @@ build_project :: proc(root:string,target:build.Target,args:[]string,mode:Build_M
     // A game is built against the sources of the engine.
     engine_current:=target==.Game || build.engine_current(root,engine,paths.defines)
     shaders:=shaders && !library_only
+    // Fresh before the library is looked at: a Slang interface that changed changes its Odin.
+    written,problem:=build.shader_bindings_write(&p,context.temp_allocator)
+    for file in written {fmt.fprintfln(os.stderr if library_only else os.stdout,"%s written: the Odin bindings of the shaders.",file)}
     if target==.Editor && engine_current && library_current(root,&p,target,engine,mode==.Dev,shaders,library_only) {
         log:=os.stderr if library_only else os.stdout
+        if problem!="" {fmt.eprintfln("mirai build: %s",problem)}
         _=engine_report({status=.Up_To_Date,mode=engine,folder=paths.folder},root,log)
         if shaders && os.is_file(project.path(project.shader_generation(p.root,context.temp_allocator),project.SHADERS_MANIFEST,allocator=context.temp_allocator)) {
             fmt.printfln("%s unchanged.",project.shader_generation(p.root,context.temp_allocator))
@@ -470,6 +474,8 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
         if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
         build.job_wait(job)
         result:=&job.result
+        for file in result.bindings {fmt.fprintfln(log,"%s written: the Odin bindings of the shaders.",file)}
+        if result.bindings_problem!="" {fmt.eprintfln("mirai build: %s",result.bindings_problem)}
         for diagnostic in result.diagnostics {
             fmt.eprintfln("%s(%d:%d) %s: %s",diagnostic.file,diagnostic.line,diagnostic.column,diagnostic.severity==.Error?"Error":"Warning",diagnostic.message)
         }
@@ -556,7 +562,6 @@ shaders_report :: proc(generation:^build.Shaders_Job) -> (failed:bool) {
         fmt.eprintfln("mirai build: could not generate the shaders of the project: %s",generation.result.message)
     }
     if generation.result.status!=.Failed && generation.result.message!="" {fmt.eprintln(generation.result.message)}
-    for file in generation.result.bindings {fmt.printfln("%s written: the Odin bindings of the shaders.",file)}
     return
 }
 

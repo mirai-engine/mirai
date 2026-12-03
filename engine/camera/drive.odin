@@ -43,10 +43,9 @@ Drive_View :: struct {
     parents:^core.Table(core.Parent,.Read),
     locals:^core.Table(core.Transform,.Read),
     verticals:^core.Table(core.Vertical,.Read),
-    holds:core.Ref(Look_Holds),
 }
 
-@(step="fixed",stage="input",after="camera_select camera_look_holds input_drive")
+@(step="fixed",stage="input",after="camera_select input_drive")
 camera_drive :: proc(
     moves:^core.Table(input.Move_Input),move_actions:input.Input_Of(input.Move_Action),
     look_actions:input.Input_Of(input.Look_Action),bindings:core.Ref(input.Input_Map),
@@ -76,7 +75,7 @@ camera_drive :: proc(
         move.buttons=input.seat_buttons(move_actions.runtime,seat,bindings)
         move.world_velocity=false
         wish:=input.seat_vector(move_actions,seat,.Move)
-        held,stays:=look_held(view.holds,seat)
+        held,stays:=look_held(view.sight.shown,seat)
         if stays {wish={}}
         seen:=input.seat_view(move_actions.runtime,seat)
         camera,_:=camera_selected(view.sight.shown,view.sight.seats,view.sight.cameras,view.sight.hierarchy,view.sight.carried,seat)

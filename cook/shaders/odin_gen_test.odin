@@ -176,9 +176,9 @@ void main(uint3 id : SV_DispatchThreadID) {
 }
 `
 
-// A project's sources, compiled by Slang as a generation compiles them: the
-// file holds their layouts, is written only when they change, and goes when
-// nothing is left to bind.
+// A project's sources, reflected by Slang as a generation compiles them, with
+// no generation of the project: the file holds their layouts, is written only
+// when they change, and goes when nothing is left to bind.
 @(test)
 bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     engine:=path_clean(ENGINE_ROOT,context.temp_allocator)
@@ -192,8 +192,6 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
     fixture_write(t,project,"shaders/spark.slang","//! mirai shared Spark\n#ifndef SPARK_SLANG\n#define SPARK_SLANG\nstruct Spark {float3 position; float life; uint4 color; float2 size;};\n#endif\n")
     fixture_write(t,project,"shaders/glow.slang","//! mirai surface Glow\n//! parameter amount {\"default\":0.5,\"min\":0,\"max\":1}\n//! parameter tint {\"default\":[1,0.5,0.25],\"min\":0,\"max\":1,\"color\":true}\nnamespace Glow {struct Parameters {float amount; float3 tint;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {Mirai_Surface s=mirai_surface_default(ctx);s.base_color=p.tint*p.amount;return s;}}\n")
     options:=Options{root=engine,project=project,workers=4}
-    generated:=generate(options,context.temp_allocator)
-    if !testing.expect_value(t,generated.error,"") {return}
     folder:=path_join(project,"game",BINDINGS_FOLDER,allocator=context.temp_allocator)
     file:=path_join(folder,BINDINGS_FILE,allocator=context.temp_allocator)
     targets:=[]Bindings_Target{{folder=folder}}
@@ -218,10 +216,9 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
 
     written,problem=bindings_generate(options,targets,context.temp_allocator)
     testing.expect(t,problem=="" && len(written)==0,"sources that did not change write nothing")
+    testing.expect(t,!os.exists(path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)),"they need no generation")
 
     fixture_write(t,project,"shaders/spark.slang","//! mirai shared Spark\nstruct Spark {float3 position; float life;};\n")
-    generated=generate(options,context.temp_allocator)
-    testing.expect_value(t,generated.error,"")
     written,problem=bindings_generate(options,targets,context.temp_allocator)
     testing.expect(t,problem=="" && len(written)==1,"a changed source writes the file again")
     data,_=os.read_entire_file(file,context.temp_allocator)
@@ -229,10 +226,20 @@ bindings_of_a_project_follow_what_slang_reflects :: proc(t:^testing.T) {
 
     for name in ([]string{"pulse.comp.slang","wind.slang","spark.slang","glow.slang"}) {os.remove(path_join(project,"shaders",name,allocator=context.temp_allocator))}
     fixture_write(t,project,"shaders/notes.slang","// a module that declares nothing to bind\n")
-    generated=generate(options,context.temp_allocator)
-    testing.expect_value(t,generated.error,"")
     written,problem=bindings_generate(options,targets,context.temp_allocator)
     testing.expect(t,problem=="" && len(written)==1 && !os.exists(file),"a folder with nothing to bind leaves no file")
+
+    // A Surface program with more values than an entity holds fails, rather than setters that
+    // drop the last ones.
+    fields,said:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+    for i in 0..=abi.INSTANCE_VALUES_MAX {
+        fmt.sbprintf(&said,"//! parameter v%d {{\"default\":0}}\n",i)
+        fmt.sbprintf(&fields,"float v%d; ",i)
+    }
+    fixture_write(t,project,"shaders/many.slang",fmt.tprintf("//! mirai surface Many\n%snamespace Many {{struct Parameters {{%s}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{return mirai_surface_default(ctx);}}}}\n",strings.to_string(said),strings.to_string(fields)))
+    _,problem=bindings_generate(options,targets,context.temp_allocator)
+    testing.expectf(t,strings.contains(problem,fmt.tprintf("Many declares %d values and render.Material_Values holds %d",abi.INSTANCE_VALUES_MAX+1,abi.INSTANCE_VALUES_MAX)),"too many values: %s",problem)
+    os.remove(path_join(project,"shaders/many.slang",allocator=context.temp_allocator))
 
     fixture_write(t,project,"shaders/bad.slang","//! mirai shared\n")
     _,problem=bindings_generate(options,targets,context.temp_allocator)

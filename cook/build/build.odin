@@ -101,6 +101,8 @@ Result :: struct {
     plugins_relinked:int,     // of those, the ones whose objects were linked again (relink.odin)
     relinked:bool,            // the output was linked again from the objects of its last compile
     tests:Test_Report,        // Test
+    bindings:[]string,        // the Odin bindings of the Slang sources written again before the compile (shader_bindings_write)
+    bindings_problem:string,  // why they could not be: the compile reads them as they were, and the shaders say what failed
     seconds:f64,
 }
 
@@ -231,6 +233,8 @@ job_start :: proc(desc:Desc) -> ^Job {
             return job_fail(job,.Engine_Defines)
         }
     }
+    // What the Odin reads of the Slang sources, before it reads it.
+    job.result.bindings,job.result.bindings_problem=shader_bindings_write(p,a)
     job.engine=desc.engine
     job.store_root=strings.clone(desc.store_root!=""?desc.store_root:store.default_root(context.temp_allocator),a)
     job.peers,job.cache_source=desc.peers,desc.cache_source
