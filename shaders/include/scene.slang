@@ -871,14 +871,19 @@ float material_mask(Material m, float2 uv0, float2 uv1, float2 lod, bool ray) {
 // The uv set the mask map of a material row reads.
 uint mask_uv_set(uint row) { return materials[row].map_transforms[MATERIAL_MAP_MASK].uv_set; }
 
-// The layers a pass shades of those a material holds: all of them, or the
+// The layers a pass shades of those a material holds: all of them, the
 // unlit bit alone in a pass that only sees surfaces without layers
-// (MIRAI_MATERIAL_NO_LAYERS: true, or a constant of the stage).
+// (MIRAI_MATERIAL_NO_LAYERS: true, or a constant of the stage), or with it a
+// thin diffuse transmission in one that sees no other (MIRAI_MATERIAL_THIN_LAYERS).
 uint material_layers_allowed(uint layers) {
 #ifdef MIRAI_MATERIAL_NO_LAYERS
     if (MIRAI_MATERIAL_NO_LAYERS) return layers & MATERIAL_LAYER_UNLIT;
 #endif
+#ifdef MIRAI_MATERIAL_THIN_LAYERS
+    return layers & (MATERIAL_LAYER_UNLIT | MATERIAL_LAYER_DIFFUSE_TRANSMISSION);
+#else
     return layers;
+#endif
 }
 // A subsurface takes the place of a diffuse transmission, as a solid that of
 // a thin surface; neither is held with a weight of 0.

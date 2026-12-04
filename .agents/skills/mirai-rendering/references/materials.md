@@ -105,6 +105,10 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
 - `asset.material_layers` sets row `layers` bits; Surface programs add bits for fields written
   on `Mirai_Surface`. `unlit` and `stylized` exclude all other layers. Layers only enable the
   [layers target](frame-graph.md) while visible; they never change scene lighting mode.
+- **Thin transmission:** a diffuse transmission alone on a surface of default reflectance
+  (`instance_alpha`: `transmits`, not `layered`) needs no layers target: the resolve without it
+  writes color and weight to the reflectance target and sets `GBUFFER_TRANSMISSION_THIN`;
+  readers take f0 from albedo and metallic. `p.transmits` keeps the back-side passes on.
 - **Stack order:** Fuzz over coat over base via albedo scaling (`shading_layers` prepares once
   for raster, `glass_shading`, `surface_shading`, GI, and studio; `shading_lobes` and
   `indirect_compose` match).

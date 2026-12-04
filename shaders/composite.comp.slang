@@ -1,5 +1,6 @@
 #include "native.slang"
-// unlayered: while no instance with layers is in sight (gbuffer.slang).
+// unlayered: while no instance with layers or a thin diffuse transmission is in
+// sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
 // unscattered: while no instance with a subsurface is in sight (subsurface.comp).
 //! constant unscattered MIRAI_NO_SUBSURFACE

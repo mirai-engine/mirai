@@ -162,9 +162,10 @@ frame_solid_top :: proc(r: ^Renderer, object, owner: u64, eye: Vec3, top: f32) {
 
 // The targets of the G-buffer a view has only while a surface needs them:
 // what it reflects other than the default dielectric, and the layers of its
-// material.
+// material; a thin diffuse transmission the reflectance target holds, which
+// the passes after the G-buffer light (Transmission).
 @(private)
-Gbuffer_Target :: enum u8 {Reflectance, Layers}
+Gbuffer_Target :: enum u8 {Reflectance, Layers, Transmission}
 
 // Tells the next frame that its Gbuffer stage draws surfaces of a mesh of the
 // scene with a material (0: those of the mesh), wherever they are: every view
@@ -172,11 +173,12 @@ Gbuffer_Target :: enum u8 {Reflectance, Layers}
 // them.
 frame_gbuffer_mesh :: proc(r: ^Renderer, mesh: Mesh_Handle, material: Material_Handle) {
 	s := &r.scene
-	if int(mesh) >= len(s.meshes) || r.gbuffer_asked == {.Reflectance, .Layers} {return}
+	if int(mesh) >= len(s.meshes) || {.Reflectance, .Layers} <= r.gbuffer_asked {return}
 	row := u32(material) if material != 0 && int(material) < len(s.materials) else GPU_NONE
 	a := instance_alpha(s, s.meshes[mesh], row)
 	if a.reflectance {r.gbuffer_asked += {.Reflectance}}
 	if a.layered {r.gbuffer_asked += {.Layers}}
+	if a.transmits {r.gbuffer_asked += {.Transmission}}
 }
 
 // The lights an extension writes on the GPU, at most DYNAMIC_LIGHTS_MAX of a

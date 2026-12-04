@@ -173,7 +173,7 @@ Batch_Record :: struct {
 	drawn:                  i32,  // its row among those drawn; -1 when it is not drawn
 	slot, groups:           u32,  // while drawn: its first instance slot and its groups of BATCH_GROUP slots
 	classes, tested:        u32,  // while drawn: the rays that meet it (batch_classes) and Gpu_Instance.tested of its row
-	reflective, layered, subsurface: bool, // while drawn: Reflective_Instance of its materials
+	reflective, layered, transmits, subsurface: bool, // while drawn: Reflective_Instance of its materials
 	// While drawn: some of its slots blend (Blend, Additive) without
 	// transmission, which the forward pass draws an instance at a time, sorted
 	// with the other blended instances of each view (batches_translucent) as
@@ -900,7 +900,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	b.boxes[k] = {low, high}
 	if !b.bounds_stale {b.bounds_min, b.bounds_max = linalg.min(b.bounds_min, low), linalg.max(b.bounds_max, high)}
 	record.classes, record.tested = classes, a.tested
-	record.reflective, record.layered, record.subsurface = a.reflectance && !a.glass && layers != 0, a.layered, a.subsurface
+	record.reflective, record.layered, record.transmits, record.subsurface = a.reflectance && !a.glass && layers != 0, a.layered, a.transmits, a.subsurface
 	// Its blends are drawn forward; glass, which needs the layers of a solid, is not.
 	record.blended = a.translucent.forward && layers != 0 && !record.filled
 	record.translucent = a.translucent
@@ -952,7 +952,7 @@ batch_lists :: proc(b: ^Batch_State, index: u32, hardware: bool) {
 	if at := record.listed[.Hw]; at > 0 {b.hw_count -= int(b.hw[at - 1].count)}
 	batch_listed(b, &b.hw, .Hw, index, Batch_Hw{record = index, slot = record.slot, count = record.count, mask = u8(record.classes), tested = record.tested}, ray && hardware)
 	if ray && hardware {b.hw_count += int(record.count)}
-	batch_listed(b, &b.reflective, .Reflective, index, Reflective_Instance{k, record.layered, record.subsurface}, drawn && record.reflective)
+	batch_listed(b, &b.reflective, .Reflective, index, Reflective_Instance{k, record.layered, record.transmits, record.subsurface}, drawn && record.reflective)
 	batch_listed(b, &b.counts, .Counts, index, record.words - 1, drawn && record.filled)
 }
 

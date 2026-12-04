@@ -1,6 +1,7 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
-// unlayered: while no instance with layers is in sight (gbuffer.slang).
+// unlayered: while no instance with layers or a thin diffuse transmission is in
+// sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
 // unlisted: while no light is without shadows, and no tile has a list (light_lists.slang).
 //! constant unlisted MIRAI_NO_LIGHT_LISTS

@@ -1157,3 +1157,52 @@ light_changes_past_their_room_join_the_nearest_place_of_their_kind :: proc(t: ^t
 		}
 	}
 }
+
+// A diffuse transmission alone on a surface that reflects the default
+// dielectric is thin: the reflectance target holds it, without the layers
+// target. With another layer or a reflectance of its own it is layered.
+@(test)
+a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testing.T) {
+	Case :: struct {name: string, given: Material_Desc, reflectance, layered, transmits: bool}
+	plain := DEFAULT_MATERIAL
+	thin := DEFAULT_MATERIAL
+	thin.diffuse_transmission.weight = 0.5
+	metal := thin
+	metal.metallic = 1
+	coated := thin
+	coated.coat.weight = 1
+	tinted := thin
+	tinted.specular_color = {0.5, 0.8, 1}
+	dense := thin
+	dense.ior = 2
+	fuzzy := DEFAULT_MATERIAL
+	fuzzy.fuzz.weight = 1
+	blend := thin
+	blend.alpha_mode = .Blend
+	cases := []Case{
+		{"plain", plain, false, false, false},
+		{"thin", thin, true, false, true},
+		{"thin metal", metal, true, false, true},
+		{"with a coat", coated, true, true, true},
+		{"with a specular color", tinted, true, true, true},
+		{"with another IOR", dense, true, true, true},
+		{"fuzz alone", fuzzy, true, true, false},
+		{"blended", blend, false, false, false},
+	}
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	for c in cases {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		materials_set(r, {DEFAULT_MATERIAL, c.given})
+		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
+		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
+		testing.expectf(t, a.reflectance == c.reflectance && a.layered == c.layered && a.transmits == c.transmits,
+			"%s: reflectance %v layered %v transmits %v", c.name, a.reflectance, a.layered, a.transmits)
+	}
+}

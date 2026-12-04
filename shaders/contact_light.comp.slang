@@ -1,5 +1,6 @@
 #include "native.slang"
-// unlayered: while no instance with layers is in sight (gbuffer.slang).
+// unlayered: while no instance with layers or a thin diffuse transmission is in
+// sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
 // The light the probe volume gives each point of contact.comp, around its
 // normal and the specular lobe of its roughness, bent along an anisotropic
