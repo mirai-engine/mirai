@@ -837,10 +837,6 @@ render_session :: proc(root:string,report:^Render_Report,r:^Render_Run,target:Re
     defer os.remove_all(render_copies(e.run.project))
     defer headless_close(&e)
     if !headless_open(&e,"render",label,target.editor,target.project,target.checkout,render_log(out,label,size),size,&port) {return false}
-    // Auto defaults one step below native; render check compares at native viewport size.
-    if rendered,shown,said:=view_sizes(e.port); said && rendered.y>0 && rendered.y<shown.y {
-        api.rpc_call(e.port,"settings.set",`{"settings":{"Graphics_Settings":{"resolution":16384}}}`,1,RENDER_TIMEOUT_MS,context.temp_allocator)
-    }
     // The load matters only to the cost.
     if !r.quality {
         measure=measure_lock(root,"render check")

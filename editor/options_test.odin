@@ -19,6 +19,21 @@ a_headless_editor_takes_the_density_of_its_ui :: proc(t:^testing.T) {
     testing.expect(t,!ok)
 }
 
+// --native-resolution draws a headless editor at the lines its views span, which a restart keeps;
+// a window takes what its settings say.
+@(test)
+a_headless_editor_draws_at_native_resolution_when_asked :: proc(t:^testing.T) {
+    o,ok:=options_read({"--headless","--native-resolution"})
+    testing.expect(t,ok && o.native_resolution)
+    o,ok=options_read({"--headless"})
+    testing.expect(t,ok && !o.native_resolution)
+    _,ok=options_read({"--native-resolution"})
+    testing.expect(t,!ok,"a window draws at the resolution of its settings")
+    kept:=options_passed({"--headless","--native-resolution","--frames","3"})
+    testing.expect_value(t,len(kept),2)
+    if len(kept)==2 {testing.expect_value(t,kept[1],"--native-resolution")}
+}
+
 // --api-port 0 asks for a free port, never the default one, which stays the one of the user's editor.
 @(test)
 api_port_zero_is_a_free_one_and_never_the_default :: proc(t:^testing.T) {
