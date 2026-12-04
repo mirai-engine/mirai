@@ -200,6 +200,7 @@ Session :: struct {
     settings_layer:project.Settings_Layer, // the one the settings dialog edits
     settings_engine:[]project.Setting,     // the settings dialog: the values of the code and of the file of the engine (settings.odin)
     settings_machine:string,               // the engine layer an editor no person drives keeps in place of its file (machine_kept); "": the file
+    native_resolution:bool,                // --native-resolution: headless views draw at Native over any settings layer; cleared by editor.show
     settings_plugins:Settings_Plugins,     // the settings dialog: the plugins the project can activate (settings.odin)
     settings_project:Settings_Project,     // the settings dialog: project.mirai as it edits it (project_settings.odin)
     plugins_git:Plugins_Git,               // plugins from git and the catalog: what git does for them (plugins_git.odin)
@@ -494,8 +495,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     }
     s.has_project=has_project
     if has_project {s.build.sources=code_fingerprint(root)}
-    s.headless,s.hidden=options.headless,options.hidden
-    if options.native_resolution {settings_native_resolution(s)}
+    s.headless,s.hidden,s.native_resolution=options.headless,options.hidden,options.native_resolution
+    if s.native_resolution {settings_apply_native(s,settings_all(s))}
     s.frames=options.frames
     s.capture=strings.clone(options.capture)
     s.gpu_lost_before=strings.clone(options.gpu_lost)
