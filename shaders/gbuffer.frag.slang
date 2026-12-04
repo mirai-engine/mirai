@@ -12,9 +12,13 @@
 // Both are variants: a stage declares its targets, and a pipeline has them all.
 // Behind a constant, Vulkan warns of a write to an absent target at each draw,
 // and the Metal source, made once, writes a color the pipeline has no target for.
-#ifndef MIRAI_GBUFFER_LAYERS
-// Without the layers target no instance with layers is in sight.
+#if defined(MIRAI_GBUFFER_PLAIN)
+// Without the reflectance target no instance with layers is in sight.
 #define MIRAI_MATERIAL_NO_LAYERS true
+#elif !defined(MIRAI_GBUFFER_LAYERS)
+// Without the layers target a thin diffuse transmission is the one layer in
+// sight, which the reflectance target holds (gbuffer_output.slang).
+#define MIRAI_MATERIAL_THIN_LAYERS
 #endif
 // It reports the levels it samples of each texture (texture_feedback in scene.slang).
 #define MIRAI_TEXTURE_FEEDBACK

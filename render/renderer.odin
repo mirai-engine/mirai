@@ -328,7 +328,7 @@ Pipeline_Id :: enum {
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
 	Ddgi_Trace, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Composite, Subsurface, Taa, Hiz,
+	Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Contact_Pixels_Back, Composite, Subsurface, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent, Glass_Overflow,
@@ -442,6 +442,7 @@ Targets :: struct {
 	hiz_levels:              u32,
 	hiz_valid:               bool, // the previous pyramid holds last frame's depth
 	contact_scale:           u32, // the pixels across a point of contact_points
+	contact_back:            bool, // contact keeps the back-side irradiance too (RGBA32, else RG32): made so once the view shows a layer that lets light through
 	transient:               int, // 1 + the heap of Renderer.transients its transient targets are in (targets.odin); 0: none
 	ldr:                     rhi.Texture,
 	generated:               rhi.Texture, // the image shown before ldr, while the pipeline generates frames: made with the first one
@@ -1072,6 +1073,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Contact, .Contact_Comp, .Contact_Hw_Comp)
 	compute(list, r, .Contact_Light, .Contact_Light_Comp)
 	compute(list, r, .Contact_Pixels, .Contact_Pixels_Comp)
+	compute(list, r, .Contact_Pixels_Back, .Contact_Pixels_Back_Comp)
 	compute(list, r, .Rest, .Rest_Comp)
 	compute(list, r, .Composite, .Composite_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)
@@ -2028,6 +2030,7 @@ ensure_rest_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 destroy_gi_targets :: proc(r: ^Renderer, t: ^Targets) {
 	shared_targets_release(r, targets_frame(&t.contact_targets))
 	t.contact_scale = 0
+	t.contact_back = false
 }
 
 @(private)
@@ -2476,23 +2479,28 @@ scene_layered :: proc(s: ^Scene_State) -> bool {
 @(private)
 // Whether some instance in the frustum needs the reflectance target, whether
 // one needs the layers target too, and whether one has a subsurface.
-reflectance_in_frustum :: proc(r: ^Renderer, planes: [6]Vec4) -> (reflectance, layered, subsurface: bool) {
+reflectance_in_frustum :: proc(r: ^Renderer, planes: [6]Vec4) -> (reflectance, layered, transmits, subsurface: bool) {
 	frustum := transmute(mm.Frustum)planes
+	known :: proc "contextless" (entry: Reflective_Instance, reflectance, layered, transmits, subsurface: bool) -> bool {
+		return reflectance && (layered || !entry.layered) && (transmits || !entry.transmits) && (subsurface || !entry.subsurface)
+	}
 	for entry in r.scene.reflective {
-		if reflectance && (layered || !entry.layered) && (subsurface || !entry.subsurface) {continue}
+		if known(entry, reflectance, layered, transmits, subsurface) {continue}
 		inst := &r.scene.instances[entry.instance]
 		if mm.frustum_overlaps_aabb(frustum, {inst.bounds_min.xyz, inst.bounds_max.xyz}) {
 			reflectance = true
 			layered ||= entry.layered
+			transmits ||= entry.transmits
 			subsurface ||= entry.subsurface
 		}
 	}
 	for entry in r.scene.batch.reflective {
-		if reflectance && (layered || !entry.layered) && (subsurface || !entry.subsurface) {continue}
+		if known(entry, reflectance, layered, transmits, subsurface) {continue}
 		box := &r.scene.batch.boxes[entry.instance]
 		if mm.frustum_overlaps_aabb(frustum, box^) {
 			reflectance = true
 			layered ||= entry.layered
+			transmits ||= entry.transmits
 			subsurface ||= entry.subsurface
 		}
 	}
