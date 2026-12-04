@@ -80,19 +80,8 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	scene_init(r)
 	defer scene_destroy(r)
 	defer program_catalog_destroy(&r.programs)
-	vertices := make([]asset.Vertex, 9, context.temp_allocator)
-	for &v, i in vertices {
-		x, z := f32(i % 3), f32(i / 3)
-		v = {position = {x, 0, z}, normal = mm.normal_pack({0, 1, 0}), color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1), uv = {x / 2, z / 2}, uv1 = {f32(i), 0}}
-	}
-	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
-	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
-	source, added := mesh_add_geometry(r, g, {0})
-	if !testing.expect(t, added) {return}
-	if !fixture_catalog(t, r) {return}
-	pieces := program_find(r, "Pieces", .Surface)
-	if !testing.expect(t, pieces != nil && pieces.vertex.declared && pieces.vertex.reach_offset >= 0, "the tests have the Pieces program, whose reach is a parameter") {return}
+	source, pieces, ready := moved_grid(t, r)
+	if !ready {return}
 	moving := DEFAULT_MATERIAL
 	moving.program_id = pieces.id
 	moving.custom_params = program_defaults(pieces)
@@ -157,4 +146,118 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	scene_given(r, {}, nil, {}, {})
 	displaced_prepare(r)
 	testing.expect(t, len(s.displaced) == 0 && !pose_valid(r, moved))
+}
+
+// A grid of 3 by 3 vertices, and the Pieces program of the tests, which moves vertices.
+@(private = "file")
+moved_grid :: proc(t: ^testing.T, r: ^Renderer) -> (source: Mesh_Handle, pieces: ^Program, ok: bool) {
+	vertices := make([]asset.Vertex, 9, context.temp_allocator)
+	for &v, i in vertices {
+		x, z := f32(i % 3), f32(i / 3)
+		v = {position = {x, 0, z}, normal = mm.normal_pack({0, 1, 0}), color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1), uv = {x / 2, z / 2}, uv1 = {f32(i), 0}}
+	}
+	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
+	g: asset.Mesh_Geometry
+	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
+	added: bool
+	source, added = mesh_add_geometry(r, g, {0})
+	if !testing.expect(t, added) || !fixture_catalog(t, r) {return}
+	pieces = program_find(r, "Pieces", .Surface)
+	ok = testing.expect(t, pieces != nil && pieces.vertex.declared && pieces.vertex.reach_offset >= 0, "the tests have the Pieces program, whose reach is a parameter")
+	return
+}
+
+// What a frame that moved, traced and measured a pose leaves of it (poses_refit).
+@(private = "file")
+pose_settled :: proc(p: ^Pose_Slot) {
+	p.dirty, p.retrace, p.settle, p.fresh = false, false, false, false
+}
+
+// A displaced pose whose program reads the time sways: the time moves it again
+// each frame where the wind reaches it, but traces it again and measures its
+// boxes for nothing, which stay those of where it rests grown by its reach;
+// what else it reads does both. What does not sway, a pose moved by a program
+// that reads no time or by a deformer, is traced and measured each time it moves.
+@(test)
+a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	defer program_catalog_destroy(&r.programs)
+	source, pieces, ready := moved_grid(t, r)
+	if !ready {return}
+	pieces.vertex.reads += {.Time}
+	swaying := DEFAULT_MATERIAL
+	swaying.program_id = pieces.id
+	swaying.custom_params = program_defaults(pieces)
+	testing.expect(t, program_parameter_set(&swaying.custom_params, program_parameter(pieces, "reach"), {0.5, 0, 0, 0}))
+	materials_set(r, {swaying, DEFAULT_MATERIAL})
+	s := &r.scene
+	desc := Instance_Desc{object_id = 1, mesh = source, transform = Mat4(1), material = 1, tint = {1, 1, 1}}
+	scene_given(r, {desc}, nil, {}, {})
+	displaced_prepare(r)
+	pose := s.instance_pose[0]
+	p := pose_get(s, pose)
+	if !testing.expect(t, p != nil && pose_displaced(s, pose) && p.sways && p.reach == 0.5, "a displaced pose whose program reads the time sways") {return}
+	eye := Vec3{1, 0, 1}
+	near := []Camera{{position = eye}}
+	far := []Camera{{position = {1000, 0, 1}}}
+	job, queued := pose_bounds_job(p, 0)
+	testing.expect(t, p.dirty && p.retrace && pose_traced(r, p, {eye}), "its first frame traces it")
+	testing.expect(t, queued && job.rest == 1 && job.reach == 0.5, "and measures its boxes from where it rests, grown by its reach")
+	pose_settled(p)
+	r.settings.wind_distance = 30
+	for frame in 1 ..= 3 {
+		r.previous_time, r.time = r.time, f32(frame) / 60
+		displaced_prepare(r)
+		testing.expect(t, !p.dirty, "the time is no input of a sway")
+		pose_sway(r, p, near)
+		testing.expectf(t, p.dirty && !p.retrace, "frame %d: the time moves it near", frame)
+		_, queued = pose_bounds_job(p, 0)
+		testing.expectf(t, !queued && !pose_traced(r, p, {eye}), "frame %d: but measures no box and traces nothing", frame)
+		pose_settled(p)
+	}
+	r.previous_time, r.time = r.time, 1
+	pose_sway(r, p, far)
+	testing.expect(t, !p.dirty, "past the wind it keeps the sway it had")
+	r.settings.wind_distance = 0
+	pose_sway(r, p, far)
+	testing.expect(t, p.dirty, "a wind of no distance leaves the program to say how far it sways")
+	pose_sway(r, p, near)
+	pose_settled(p)
+	pose_sway(r, p, near)
+	testing.expect(t, !p.dirty, "a time that stands moves nothing")
+	// What else it reads, where it stands, traces it again and measures its boxes.
+	moved := desc
+	moved.transform[0, 3] = 2
+	testing.expect(t, scene_update(r, 0, {moved}))
+	displaced_prepare(r)
+	job, queued = pose_bounds_job(p, 0)
+	testing.expect(t, p.dirty && p.retrace && pose_traced(r, p, {eye}) && queued && job.rest == 1, "a move traces it again and measures its boxes")
+	pose_settled(p)
+	// Without the time it moves only as its inputs do, and each move measures where its vertices are.
+	pieces.vertex.reads -= {.Time}
+	displaced_programs_changed(r)
+	displaced_prepare(r)
+	job, queued = pose_bounds_job(p, 0)
+	testing.expect(t, !p.sways && p.dirty && pose_traced(r, p, {eye}), "what reads no time does not sway")
+	testing.expect(t, queued && job.rest == 0 && job.reach == 0, "its boxes are of where its vertices are")
+	// A deformer moves its pose each frame: each is measured and traced.
+	deformed, made := deformable_create(r, source)
+	if !testing.expect(t, made) {return}
+	held := desc
+	held.object_id, held.pose = 2, deformed
+	scene_given(r, {held}, nil, {}, {})
+	displaced_prepare(r)
+	q := pose_get(s, deformed)
+	if !testing.expect(t, q != nil && q.has_external && q.first_instance >= 0 && !q.sways) {return}
+	for frame in 0 ..< 2 {
+		pose_settled(q)
+		testing.expect(t, deformable_update(r, deformed, s.meshes[source].bounds_min, s.meshes[source].bounds_max + f32(frame)))
+		q.retrace = false
+		job, queued = pose_bounds_job(q, 0)
+		testing.expectf(t, q.dirty && queued && job.rest == 0 && pose_traced(r, q, {eye}), "frame %d: a deformed pose is measured and traced", frame)
+	}
+	testing.expect(t, pose_remove(r, deformed))
 }

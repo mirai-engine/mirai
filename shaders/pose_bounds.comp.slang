@@ -2,7 +2,8 @@
 #include "common.slang"
 // Batched per-cluster posed AABB + normal cone computation: runs once after
 // skinning, external GPU deformers, and surface vertex hooks have written the
-// final posed vertex positions. One workgroup per posed cluster: every lane
+// final posed vertex positions; for a sway of a declared reach, from where the
+// vertices rest, grown by it (rest), with no cone. One workgroup per posed cluster: every lane
 // takes its share of the vertices and the triangles, and what each found is
 // reduced through group memory.
 #define MIRAI_GROUP_X 64
@@ -17,7 +18,7 @@ struct Pose_Bounds_Job {
     uint first_vertex;
     uint bounds_word;
     float reach;
-    uint pad;
+    uint rest; // 1: the boxes of where the vertices rest, grown by reach
 };
 [[vk::binding(SLOT_PARAMS,0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b,SLOT_PARAMS),space0);
 [[vk::binding(SLOT_PASS0,0)]] StructuredBuffer<Pose_Bounds_Job> jobs : register(MIRAI_REGISTER(t,SLOT_PASS0),space0);
@@ -66,8 +67,9 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     }
     uint vcount = cluster_vertex_count(c);
     float3 low = float3(FLT_MAX), high = float3(-FLT_MAX);
+    Cluster_Block block = cluster_block(mesh, c);
     for (uint local = lane.x; local < vcount; local += MIRAI_GROUP_X) {
-        float3 position = posed_position(job.posed_word, c.vertex_first + local - job.first_vertex);
+        float3 position = job.rest != 0u ? block_rest_position(mesh, c, block, local) : posed_position(job.posed_word, c.vertex_first + local - job.first_vertex);
         posed_positions[local] = position;
         low = min(low, position);
         high = max(high, position);
@@ -75,7 +77,6 @@ void main(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
     lane_low[lane.x] = low;
     lane_high[lane.x] = high;
     GroupMemoryBarrierWithGroupSync();
-    Cluster_Block block = cluster_block(mesh, c);
     uint tcount = cluster_triangle_count(c);
     float3 sum = float3(0.0);
     for (uint t = lane.x; t < tcount; t += MIRAI_GROUP_X) sum += posed_face(block, t);

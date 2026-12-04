@@ -201,7 +201,7 @@ Pose_Bounds_Job :: struct {
 	first_vertex:  u32,
 	bounds_word:   u32,
 	reach:         f32,
-	pad:           u32,
+	rest:          u32, // 1: the boxes of where its vertices rest, grown by reach; 0: of where they are posed
 }
 #assert(size_of(Pose_Bounds_Job) == 32)
 
@@ -291,6 +291,8 @@ Pose_Slot :: struct {
 	displaced_owned:    bool,
 	displaced_pending:  bool,
 	moves:              bool,
+	sways:              bool, // displaced_owned, and its programs read the time: the wind moves it (pose_sway)
+	swayed:             f32,  // the time its sway was last moved to
 	reach:              f32,
 	inputs:             u64,
 	// Dirty / motion / bounds
@@ -1826,6 +1828,33 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 	return false
 }
 
+// A pose its programs sway with time (Pose_Slot.sways) moves again when the
+// time moved and the wind reaches it: within Settings.wind_distance of an eye
+// (0: at every distance). Past it, it keeps the sway it last had. Time alone
+// traces nothing again and measures no box (pose_traced, pose_bounds_job).
+@(private)
+pose_sway :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) {
+	if !p.sways || p.swayed == r.time || !pose_in_wind(r, p, cams) {return}
+	p.swayed = r.time
+	p.dirty = true
+	p.settle = !p.fresh
+}
+
+// Whether an instance of a pose is within Settings.wind_distance of an eye.
+@(private)
+pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
+	reach := r.settings.wind_distance
+	if !(reach > 0) || r.frame_layout.nested || len(cams) == 0 {return true}
+	s := &r.scene
+	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
+		low, high := s.instances[index].bounds_min.xyz, s.instances[index].bounds_max.xyz
+		for cam in cams {
+			if linalg.length(cam.position - linalg.clamp(cam.position, low, high)) <= reach {return true}
+		}
+	}
+	return false
+}
+
 // Single batched compute skinning dispatch across all dirty/settling active poses,
 // plus dirty-range uploads of the persistent GPU bone & morph weight buffers.
 @(private)
@@ -1876,6 +1905,7 @@ poses_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, frame: Frame_Desc) ->
 				}
 			}
 		}
+		pose_sway(r, p, cams)
 	}
 
 	// Always sync persistent bone/morph buffers (only dirty ranges upload!).
@@ -1993,6 +2023,8 @@ pose_traced :: proc(r: ^Renderer, p: ^Pose_Slot, eyes: []Vec3) -> bool {
 		for k in 0 ..< 3 {scale = max(scale, linalg.length(Vec3{inst.world[0][k], inst.world[1][k], inst.world[2][k]}))}
 	}
 	if !met {return false}
+	// Rays meet a sway as it was when what else it reads last changed.
+	if p.sways {return p.retrace}
 	if p.retrace || p.has_external || p.displaced_owned || p.moves || !p.has_skin || p.binding == nil || len(p.traced) != int(p.joint_count) {return true}
 	if len(eyes) == 0 {return true}
 	moved: f32
@@ -2126,6 +2158,26 @@ poses_recompute_tangents :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> bool {
 	return true
 }
 
+// The boxes pose_bounds.comp measures for a pose this frame, if any: where its
+// vertices are, each time they move. A sway of a declared reach keeps the boxes
+// of where they rest grown by it, measured again only with its rays
+// (pose_traced), never for the time alone.
+@(private)
+pose_bounds_job :: proc(p: ^Pose_Slot, start_group: u32) -> (job: Pose_Bounds_Job, queued: bool) {
+	rests := p.sways && p.reach > 0
+	if !(p.retrace || p.dirty && !rests) || p.bounds_word == GPU_NONE || p.cluster_count == 0 {return}
+	return {
+		start_group = start_group,
+		cluster_first = p.first_cluster,
+		mesh = u32(p.source),
+		posed_word = p.posed_word,
+		first_vertex = p.first_vertex,
+		bounds_word = p.bounds_word,
+		reach = p.reach if rests || p.displaced_pending else 0,
+		rest = u32(rests),
+	}, true
+}
+
 // After skinning, external GPU deformers, and //! vertex surface hooks have all
 // written final posed vertices: recomputes normals & tangents where requested,
 // computes exact per-cluster bounds/cones in one batched dispatch, refits SW
@@ -2147,16 +2199,8 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 			rhi.cmd_copy_buffer(cmd, s.vertex_buffer, u64(p.posed_word) * 4, s.vertex_buffer, u64(p.previous_word) * 4, bytes)
 			fresh_copied = true
 		}
-		if (p.dirty || p.retrace) && p.bounds_word != GPU_NONE && p.cluster_count > 0 {
-			append(&bounds_jobs, Pose_Bounds_Job{
-				start_group = bounds_groups,
-				cluster_first = p.first_cluster,
-				mesh = u32(p.source),
-				posed_word = p.posed_word,
-				first_vertex = p.first_vertex,
-				bounds_word = p.bounds_word,
-				reach = p.reach if p.displaced_pending else 0,
-			})
+		if job, queued := pose_bounds_job(p, bounds_groups); queued {
+			append(&bounds_jobs, job)
 			bounds_groups += p.cluster_count
 		}
 	}
@@ -2190,7 +2234,7 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
 		p.trace = false
 		if !pose_traced(r, p, eyes) {
-			if p.dirty {p.behind = true}
+			if p.dirty && !p.sways {p.behind = true}
 			continue
 		}
 		p.trace = true
