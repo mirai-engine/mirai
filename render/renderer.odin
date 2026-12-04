@@ -69,6 +69,7 @@ Settings :: struct {
 	sun_radius:           f32, // angular radius of the sun, radians
 	ground_chunks:        u32, // chunks of terrain that keep the color of their ground at once (ground.odin), up to GROUND_CHUNKS_MAX: GROUND_CHUNK_BYTES each
 	wind_distance:        f32, // metres from the eye within which what a vertex hook sways in the wind moves (Gpu_Frame.cut.z); 0: the wind moves nothing
+	detail_rays:          bool, // contact occlusion traces short rays, which see what the view does not show, besides searching the depth of the view (contact.comp), and the sun through what lets light through traces rays, which take the color of what it crosses; off, the depth of the view alone and the maps of the sun (direct_filter.comp), at a cost that does not grow with the scene
 }
 
 // Outlines drawn after tonemapping around instances with an outline level:
@@ -102,6 +103,7 @@ DEFAULT_SETTINGS :: Settings{
 	sun_radius = SUN_RADIUS,
 	ground_chunks = 16,
 	wind_distance = 120,
+	detail_rays = true,
 }
 
 // The sun as seen from the Earth: 0.27 degrees.
@@ -120,6 +122,7 @@ CPU_DEVICE_SETTINGS :: Settings{
 	sun_radius = SUN_RADIUS,
 	ground_chunks = 4,
 	wind_distance = 30,
+	detail_rays = false,
 }
 
 // How a camera turns what is in front of it into an image.
@@ -328,7 +331,7 @@ Pipeline_Id :: enum {
 	Direct_Maps, Direct_Rays, Direct_Samples, Direct_Points, Direct_Spread, Direct_Filter,
 	Ddgi_Trace, Ddgi_Irradiance, Ddgi_Distance, Ddgi_Keep,
 	Ground_Bake, // the color of the ground of a chunk (ground.odin)
-	Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Contact_Pixels_Back, Composite, Subsurface, Taa, Hiz,
+	Ddgi_Relocate, Ddgi_Select, Ddgi_Touch, Ddgi_Mark, Contact, Contact_Light, Contact_Pixels, Composite, Subsurface, Taa, Hiz,
 	Exposure_Histogram, Exposure_Adapt, Tonemap, Tonemap_Wide, Ui, Thumbnail, Thumbnail_Values,
 	Impostor, Preview_Backdrop, Blit, Highlight, Highlight_Filter,
 	Translucent, Glass_Overflow,
@@ -406,6 +409,7 @@ Frame_Targets :: struct {
 		contact_rays:            rhi.Texture, // at each point, its contact occlusion, linear depth and normal (contact.comp)
 		contact_points:          [3]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance (contact_light.comp)
 		contact:                 rhi.Texture, // both at each pixel, packed (contact_pixels.comp)
+		contact_back:            rhi.Texture, // RGBA16 float: the back-side irradiance at each pixel; made when the view first shows what lets light through
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).
 	using decal_targets: struct {
@@ -442,7 +446,6 @@ Targets :: struct {
 	hiz_levels:              u32,
 	hiz_valid:               bool, // the previous pyramid holds last frame's depth
 	contact_scale:           u32, // the pixels across a point of contact_points
-	contact_back:            bool, // contact keeps the back-side irradiance too (RGBA32, else RG32): made so once the view shows a layer that lets light through
 	transient:               int, // 1 + the heap of Renderer.transients its transient targets are in (targets.odin); 0: none
 	ldr:                     rhi.Texture,
 	generated:               rhi.Texture, // the image shown before ldr, while the pipeline generates frames: made with the first one
@@ -1073,7 +1076,6 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	traced(list, r, .Contact, .Contact_Comp, .Contact_Hw_Comp)
 	compute(list, r, .Contact_Light, .Contact_Light_Comp)
 	compute(list, r, .Contact_Pixels, .Contact_Pixels_Comp)
-	compute(list, r, .Contact_Pixels_Back, .Contact_Pixels_Back_Comp)
 	compute(list, r, .Rest, .Rest_Comp)
 	compute(list, r, .Composite, .Composite_Comp)
 	compute(list, r, .Subsurface, .Subsurface_Comp)
@@ -2030,7 +2032,6 @@ ensure_rest_target :: proc(r: ^Renderer, t: ^Targets) -> bool {
 destroy_gi_targets :: proc(r: ^Renderer, t: ^Targets) {
 	shared_targets_release(r, targets_frame(&t.contact_targets))
 	t.contact_scale = 0
-	t.contact_back = false
 }
 
 @(private)

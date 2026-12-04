@@ -33,7 +33,8 @@
 - `Graphics_Settings.light_probes` sets `probe_budget`, `probe_rays` (`GRAPHICS_PROBES`) and
   `probe_grid` (`GRAPHICS_PROBE_GRIDS`): Low 128x64, Medium 256x96, High 256x128 in a grid of 24
   (32k rays a frame, a high frame rate), Ultra 512x256 in a grid of 32 (131k), the probes of the
-  Ultra preset.
+  Ultra preset. From Ultra (`GRAPHICS_DETAIL_RAYS`) it also sets `detail_rays`: contact occlusion
+  and sun transmission trace rays ([contact](gi.md#contact-occlusion)).
 - `Graphics_Settings.texture_memory` and `geometry_memory` set `texture_pool_megabytes` and
   `page_pool_bytes`; at 0 they are automatic (a part of the device memory and the renderer
   default), and no preset touches them.

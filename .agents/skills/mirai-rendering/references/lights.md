@@ -111,7 +111,9 @@ rect := render.Light_Desc{
   more is two cells split at the geometric middle of those depths, each with its own list (far
   blocks after the near ones, then a row per tile row with each split depth); a pixel takes the
   list of its side (`light_list_of_pixel`), so the edge of what stands before something far
-  neither lists nor walks for lights that reach only the background.
+  neither lists nor walks for lights that reach only the background. Demo `lights.scene` with
+  its 1024 lights shadowless, Apple M4, High: direct pixels 31.8/34.1 ms split, 33.4/34.8 ms
+  unsplit, for 0.08 ms more of lists, the same image (SSIM 1.000); no cost without listed lights.
 - **Exact walk equivalence:** Pixels weight list entries with `estimate_node` / `local_node`
   against their own estimate (no tile seams). Bounds use `LIGHTS_GROUPED` conservatively
   (omitting sun/shadowed light). Overflow falls back to per-pixel walk
@@ -165,8 +167,11 @@ The `direct` pass ([frame graph](frame-graph.md#passes)) distributes `direct_sam
 - **Filter (`direct_points`, `direct_spread`, `direct_filter`):** Averages unshadowed local
   light over 3x3 pattern, filters visibility over blocker-derived penumbra width, then adds
   [shadowless lists](#lists-of-a-cell), [extension lights](views.md#extension-hooks-and-constants)
-  (hard rays), and back-side `direct_lighting` (skipped without local or extension lights).
-- **Diffuse sun transmission:** While the view drew sun maps (`DIRECT_FILTER_COMP_MAPPED`), the
+  (hard rays), and back-side `direct_lighting`, dropped by `DIRECT_FILTER_COMP_NO_LOCAL` without
+  local lights (Small Magic, Apple M4, High: direct pixels 0.91 ms with it, 1.19 ms with a
+  uniform branch in its place).
+- **Diffuse sun transmission:** While the view drew sun maps (`DIRECT_FILTER_COMP_MAPPED`) and
+  `Settings.detail_rays` is off (below Ultra light probes), the
   sun through a surface that lets light through takes the sun part of its points, else
   `sun_shadow_seen` on the side the sun is, with no ray: achromatic, without the color of what
   it crosses. Without sun maps it traces `trace_through`. Local lights keep their rays. Small

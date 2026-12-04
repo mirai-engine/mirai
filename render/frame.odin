@@ -1710,8 +1710,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({} if p.frame.light_nodes != 0 else {DIRECT_FILTER_COMP_NO_LOCAL})
-	// Below Ultra (lod_error_pixels > 1), sun transmission uses the shadow maps; Ultra traces stacked leaves.
-	if maps && pass_lets_through(p) && r.settings.lod_error_pixels > 1 {filter += {DIRECT_FILTER_COMP_MAPPED}}
+	// What lets the sun through takes its shadow from the maps that hold it, unless it traces the detail (Settings.detail_rays).
+	if maps && pass_lets_through(p) && !r.settings.detail_rays {filter += {DIRECT_FILTER_COMP_MAPPED}}
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
@@ -1797,23 +1797,16 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
-	// The back-side irradiance takes a target twice as wide, made once the view
-	// first shows a layer that lets light through and kept, as the layers target.
 	through := pass_lets_through(p)
-	if through && t.contact != 0 && !t.contact_back {
-		rhi.device_wait_idle(r.device)
-		shared_target_release(r, t.contact)
-		t.contact = 0
-	}
-	t.contact_back ||= through
 	ok := transient_targets(r, t)
-	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RGBA32_Float if t.contact_back else .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
+	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
+	// Made when the view first shows what lets light through, and kept.
+	if through {ok &&= target(r, cmd, &t.contact_back, t.width, t.height, .RGBA16_Float, {.Sampled, .Storage}, "contact back", shared = true)}
 	if !ok {return false}
 	Params :: struct {scale, pad0, pad1, pad2: u32}
 	params := Params{scale = scale}
 	rhi.cmd_timestamp(cmd, "contact")
-	// Rays only at the finest detail: every other searches the depth of the view (contact.comp).
-	screen := rhi.Shader_Constants{} if r.settings.lod_error_pixels <= 1 else {CONTACT_COMP_SCREEN}
+	screen := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, screen, {CONTACT_COMP_SCREEN})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
@@ -1832,7 +1825,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
 	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 	rhi.cmd_timestamp(cmd, "contact pixels")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels_Back if t.contact_back else .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1841,6 +1834,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_points[0])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
+	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_back if through else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	p.gi, p.gathered = t.contact, true
 	return true
@@ -1866,6 +1860,7 @@ pass_composite :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if p.subsurface else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.motion)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.display)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.contact_back if p.gathered && pass_lets_through(p) else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	if p.subsurface {pass_subsurface(p)}
 	p.shown = t.display

@@ -1,20 +1,21 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
-// screen: the points search the horizon of the depth of the view, with no ray.
+// screen: the points search the horizon of the depth of the view alone, with no
+// ray (render.Settings.detail_rays off).
 //! constant screen MIRAI_CONTACT_SCREEN
 // The contact occlusion of the light the probe volume gives each point (the
 // first pixel of each scale x scale), which contact_pixels.comp takes to the
 // pixels: the probes are a metre apart and do not see the corner of a table or
-// the floor under a wardrobe. A point traces CONTACT_RAYS short rays of its
+// the floor under a wardrobe. A point searches the horizon of the depth of the
+// view (contact_horizon), at a cost that does not grow with what the scene
+// holds or how much of it lets light through, which sees only what the view
+// shows but sees it all, what casts no rays too (grass). Unless
+// MIRAI_CONTACT_SCREEN it also traces CONTACT_RAYS short rays of its
 // hemisphere in the world, so what shadows it counts also off the screen or
-// behind something nearer the eye. The rays of a point turn by a fixed pattern
-// of 4x4 points, all of which contact_pixels.comp averages.
+// behind something nearer the eye, and keeps the darker of both. A point turns
+// by a fixed pattern of 4x4 points, all of which contact_pixels.comp averages.
 // Beyond the probe volume the light of a point is the sky's, and its rays go as
 // far as rays go: they leave it as much of that light as it sees of the sky.
-// With MIRAI_CONTACT_SCREEN (pass_contact: every detail but the finest) a point
-// traces nothing: it searches the horizon of the depth of the view instead
-// (contact_horizon), at a cost that does not grow with what the scene holds or
-// how much of it lets light through, and sees only what the view shows.
 #include "lighting.slang"
 #include <extension_hooks.slang>
 #define MIRAI_GROUP_X 8
@@ -161,12 +162,9 @@ void main(uint3 id : SV_DispatchThreadID) {
     float beyond = probe_volume_beyond(pixel.position);
     float contact = 1.0;
     if (beyond > 0.0 || bias < CONTACT_RADIUS) {
-        if (MIRAI_CONTACT_SCREEN) {
-            contact = contact_horizon(p, turn, pixel.position, normal, depth, bias, beyond);
-        } else {
-            // Its rays leave from where the point rests: what they meet rests there.
-            contact = contact_occlusion(turn, pixel.position - pixel_rest(p, depth), normal, bias, beyond);
-        }
+        contact = contact_horizon(p, turn, pixel.position, normal, depth, bias, beyond);
+        // Its rays leave from where the point rests: what they meet rests there.
+        if (!MIRAI_CONTACT_SCREEN) contact = min(contact, contact_occlusion(turn, pixel.position - pixel_rest(p, depth), normal, bias, beyond));
     }
     out_contact[q] = float4(contact, depth_distance(depth), oct_encode(normal));
 }

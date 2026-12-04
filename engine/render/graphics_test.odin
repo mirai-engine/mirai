@@ -280,6 +280,32 @@ each_step_of_the_light_probes_costs_more_and_the_grid_goes_back_when_lowered :: 
     }
 }
 
+// Contact occlusion and the sun through what lets light through trace rays
+// at the light probes of the most rays and at none below, whatever the detail
+// of the meshes; the Ultra preset traces them and High does not.
+@(test)
+the_light_probes_alone_decide_the_rays_of_the_detail_of_light :: proc(t:^testing.T) {
+    cases:=[]struct{probes:Light_Probes,detail:Detail,rays:bool}{
+        {.Low,.Low,false},
+        {.Medium,.Ultra,false},
+        {.High,.Ultra,false},
+        {.High,.Low,false},
+        {.Ultra,.Low,true},
+        {.Ultra,.Ultra,true},
+    }
+    for c in cases {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.light_probes,g.detail=c.probes,c.detail
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        testing.expectf(t,s.detail_rays==c.rays,"%v probes, %v detail: rays %v, not %v",c.probes,c.detail,s.detail_rays,c.rays)
+    }
+    for preset in ([]Graphics_Quality{.High,.Ultra}) {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        graphics_preset_apply(&g,preset)
+        testing.expect_value(t,graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete}).detail_rays,preset==.Ultra)
+    }
+}
+
 @(test)
 memory_chosen_in_megabytes_replaces_the_automatic_pools_and_no_preset_touches_it :: proc(t:^testing.T) {
     g:=GRAPHICS_SETTINGS_DEFAULT
