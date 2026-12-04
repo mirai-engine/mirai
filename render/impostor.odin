@@ -253,6 +253,18 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 	if state.color == 0 || state.normal == 0 || state.surface == 0 || state.transmitted == 0 || state.depth == 0 {return}
 	rows := s.materials[:] if len(s.materials) > 0 else []Gpu_Material_Row{{}}
 	if !rhi.buffer_upload(device, state.vertices, 0, slice_bytes(vertices)) || !rhi.buffer_upload(device, state.materials, 0, slice_bytes(rows)) || !rhi.buffer_upload(device, state.frames, 0, frames) {return}
+	// Of the table, the rows the parts show: the capture draws with their programs alone.
+	shown := make([dynamic]Gpu_Material_Row, context.temp_allocator)
+	last := GPU_NONE
+	for v in vertices {
+		if v.vertex.material == last {continue}
+		last = v.vertex.material
+		row := rows[last]
+		known := false
+		for each in shown {known ||= each.program_id == row.program_id}
+		if known {continue}
+		if _, error := append(&shown, row); error != nil {return}
+	}
 	cmd := rhi.immediate_begin(device)
 	if cmd == nil {return}
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, state.vertices)
@@ -271,7 +283,7 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 			rhi.cmd_set_viewport(cmd, f32(x * frame), f32(y * frame), f32(frame), f32(frame))
 			rhi.cmd_set_scissor(cmd, i32(x * frame), i32(y * frame), frame, frame)
 			rhi.cmd_bind_buffer(cmd, SLOT_FRAME, state.frames, u64(int(y * grid + x) * stride), u64(stride))
-			rows_programs_draw(r, cmd, &r.pipelines[.Impostor], rows, u32(len(vertices)), now = true)
+			rows_programs_draw(r, cmd, &r.pipelines[.Impostor], shown[:], u32(len(vertices)), now = true)
 		}
 	}
 	rhi.cmd_end_render_pass(cmd)
