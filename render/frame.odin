@@ -1300,18 +1300,6 @@ cull_record :: proc(p: ^Pass, params: Cull_Params, hiz: rhi.Texture, stats, glas
 	rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
 }
 
-// Whether a view may need the rounds of its raster past the late one: the
-// most any view needed of a list (cull_wanted keeps a share of it) passes
-// what a round of a view takes of it.
-@(private = "file")
-raster_rest_needed :: proc(s: ^Scene_State) -> bool {
-	for list, k in ([2]Cull_List{.Raster_Vertices, .Raster_Triangles}) {
-		room := min(s.raster_share[k], s.cull_capacity[list])
-		if u64(s.cull_wanted[list]) * RASTER_LIST_SHARE > u64(room) {return true}
-	}
-	return false
-}
-
 // Culling and the G-buffer. Phase 0 rasters into the visibility target what
 // last frame's depth pyramid says is visible; the pyramid of this frame then
 // rescues occlusion-rejected instances and clusters that are visible after
@@ -1367,22 +1355,15 @@ pass_gbuffer :: proc(p: ^Pass) -> bool {
 			rhi.cmd_dispatch_indirect(cmd, s.cull_state_buffer, u64(offset_of(Gpu_Cull_State, candidate_dispatch)))
 		}
 		cull_bins_dispatch(r, cmd, 1)
-		// The rounds after both phases draw what found no room in their lists.
-		// A view that drew the frame before, while the most any view needed
-		// fits in a round, has nothing for them: its late round is its last,
-		// which counts what it leaves out, so they come back with the frame
-		// that reads it instead of costing two passes over the targets.
-		rest := !p.pyramid_previous || raster_rest_needed(s)
 		rhi.cmd_timestamp(cmd, "visible triangles late")
-		raster_round_record(r, cmd, 1, !rest, r.stats_buffer, cost = p.cost)
+		raster_round_record(r, cmd, 1, false, r.stats_buffer, cost = p.cost)
 		rhi.cmd_timestamp(cmd, "visibility late")
 		visibility_pass(p, 1, .Load, .Load, t.depth, keep_depth, clip)
-		if rest {
-			rhi.cmd_timestamp(cmd, "visibility rest")
-			for round in u32(2) ..< abi.RASTER_ROUNDS {
-				raster_round_record(r, cmd, round, round == abi.RASTER_ROUNDS - 1, r.stats_buffer, cost = p.cost)
-				visibility_pass(p, round, .Load, .Load, t.depth, keep_depth, clip)
-			}
+		// What found no room in the lists of the rounds of both phases.
+		rhi.cmd_timestamp(cmd, "visibility rest")
+		for round in u32(2) ..< abi.RASTER_ROUNDS {
+			raster_round_record(r, cmd, round, round == abi.RASTER_ROUNDS - 1, r.stats_buffer, cost = p.cost)
+			visibility_pass(p, round, .Load, .Load, t.depth, keep_depth, clip)
 		}
 		// The pyramid the next frame tests against holds what both phases drew:
 		// what phase 1 rescued hides what is behind it from the next phase 0.
