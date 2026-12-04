@@ -24,7 +24,8 @@ uint gbuffer_corner(bool mirrored, uint corner) {
 // for the three corners of a triangle: its material, whether the color of
 // its vertices tints its row, the poses its vertices are read from, how far
 // its islands are on their way to the next level (cluster_along), its flags,
-// whether it is where it was in the frame before, whether its instance
+// whether it rests where it rested in the frame before (the vertex hook
+// aside) and whether it is where it was then, whether its instance
 // mirrors its mesh (instance_mirrored) and, of an instance of a batch, what
 // the vertex hook moves it by.
 struct Gbuffer_Cluster {
@@ -35,6 +36,7 @@ struct Gbuffer_Cluster {
     uint first_vertex;
     float along;
     uint flags;
+    bool placed; // its instance and its vertices as in the frame before: it rests where it did
     bool still;
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
     float3 pivot;         // of the instance, in the world
@@ -68,8 +70,9 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
     float fade = instance_fade(index, inst);
     k.flags = ((inst.meta.w >> INSTANCE_HIGHLIGHT_SHIFT) & RASTER_HIGHLIGHT_MASK)
         | (fade > 0.0 ? RASTER_FLAG_FADING | (uint(saturate(fade) * 65535.0 + 0.5) << RASTER_FADE_SHIFT) : 0u);
-    k.still = k.posed == INVALID && k.previous == INVALID
+    k.placed = k.posed == INVALID && k.previous == INVALID
         && all(inst.world[0] == inst.prev_world[0]) && all(inst.world[1] == inst.prev_world[1]) && all(inst.world[2] == inst.prev_world[2]);
+    k.still = k.placed;
 #if defined(MIRAI_BATCHES) && defined(MIRAI_HOOK_VERTEX)
     k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     k.moved = float4(0.0);
@@ -88,7 +91,7 @@ float4 gbuffer_moved(uint index, Instance inst, float time) {
 void gbuffer_cluster_moved(inout Gbuffer_Cluster k, float4 moved, float4 before) {
     k.moved = moved;
     k.before = before;
-    k.still = k.still && all(moved == before);
+    k.still = k.placed && all(moved == before);
 }
 #endif
 
@@ -137,11 +140,13 @@ Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster
 }
 
 // Where the vertex hook puts a corner of an instance in the frame before, in
-// the world: motion vectors see what the hook moves since then.
+// the world: motion vectors see what the hook moves since then. One that
+// rests where it did (a swaying instance of a batch) starts from its rest.
 float3 gbuffer_corner_world_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
     if (k.still) return p.world;
-    float3 before = block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex) + p.offset;
-    return gbuffer_hooked(k, transform_point(inst.prev_world, before), p.v.color, false);
+    float3 rest = p.rest;
+    if (!k.placed) rest = transform_point(inst.prev_world, block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex) + p.offset);
+    return gbuffer_hooked(k, rest, p.v.color, false);
 }
 
 Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {
