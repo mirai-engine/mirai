@@ -107,7 +107,8 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 - Physical units of lights, sky and emission, light scale, exposure (EV100, auto, manual) →
   [display](references/display.md#units); display transform (Khronos PBR Neutral or AgX by
   `View_Volume.display`, HDR) → [display](references/display.md#display-transform)
-- Scene resolution (`Settings.resolution`, 1080 lines unless chosen) →
+- Scene resolution (`Settings.resolution`, Auto: a step of lines below the display, unless chosen),
+  the image TAA resolves at a pixel per point on Retina (`Targets.resolved_width`) →
   [resolution](references/settings.md#scene-resolution)
 - `render.Settings` → [settings](references/settings.md#settings); inspection modes of a view
   (`View_Inspection`, `Debug_View`) → [modes](references/settings.md#inspection-modes)

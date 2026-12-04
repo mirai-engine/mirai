@@ -139,7 +139,7 @@ pipelines_keep_their_order_leave_out_what_nothing_reads_and_say_what_is_wrong ::
 
 @(test)
 pipeline_resources_follow_the_view_by_shift_align_and_pixels :: proc(t: ^testing.T) {
-	targets := Targets{width = 1001, height = 563, output_width = 1920, output_height = 1080}
+	targets := Targets{width = 1001, height = 563, resolved_width = 1920, resolved_height = 1080, output_width = 3840, output_height = 2160}
 	w, h := resource_size(&targets, {size = .Full, shift = 1, align = 32})
 	testing.expect_value(t, w, u32(512))
 	testing.expect_value(t, h, u32(288))
@@ -149,9 +149,24 @@ pipeline_resources_follow_the_view_by_shift_align_and_pixels :: proc(t: ^testing
 	w, h = resource_size(&targets, {size = .Output, shift = 3})
 	testing.expect_value(t, w, u32(240))
 	testing.expect_value(t, h, u32(135))
+	// After the Output stage, the size the view is shown at: a pixel per device pixel.
+	w, h = resource_size(&targets, {size = .Output, shift = 3}, late = true)
+	testing.expect_value(t, w, u32(480))
+	testing.expect_value(t, h, u32(270))
 	w, h = resource_size(&targets, {size = .Fixed, width = 1, height = 1})
 	testing.expect_value(t, w, u32(1))
 	testing.expect_value(t, mip_count(512, 288), u32(10))
+	// The image is resolved at a pixel per point: half the drawable of a
+	// Retina display, never under what is drawn nor over the output.
+	Resolved :: struct {output, rendered: u32, density: f32, resolved: u32}
+	for c in ([]Resolved{{1698, 720, 2, 849}, {2896, 1228, 2, 1448}, {1080, 900, 1, 1080}, {2160, 1440, 1, 2160}, {1800, 1000, 2, 1000}, {100, 50, 0.5, 100}}) {
+		testing.expectf(t, resolved_extent(c.output, c.rendered, c.density) == c.resolved, "%v: %d", c, resolved_extent(c.output, c.rendered, c.density))
+	}
+	// Automatic lines: a step below the lines of points spanned.
+	Auto :: struct {points: f32, lines: u32}
+	for c in ([]Auto{{2160, 1440}, {1440, 1080}, {1080, 900}, {900, 720}, {849, 720}, {1600, 1080}, {600, 720}}) {
+		testing.expectf(t, resolution_auto(c.points) == c.lines, "%v: %d", c, resolution_auto(c.points))
+	}
 	testing.expect_value(t, upscale_jitter_phases(1280, 1920), u32(18))
 	testing.expect_value(t, upscale_jitter_phases(1920, 1920), u32(8))
 	// The slots of a custom pass, as custom_slots.slang declares them for shaders.

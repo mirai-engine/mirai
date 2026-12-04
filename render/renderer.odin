@@ -47,7 +47,7 @@ SOFTWARE_TRACER :: rhi.SHADER_FORMAT != .Msl
 Settings :: struct {
 	gi_enabled:           bool,
 	trace_mode:           Trace_Mode,
-	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, native: the lines they span
+	resolution:           u32,    // the lines the views of the window aim for together, as a fraction of the lines they span, never above one pixel per point nor under RENDER_SCALE_MIN of one: the cost per pixel does not grow with the output; 0, automatic: the step below the lines they span (resolution_auto); RESOLUTION_NATIVE: the lines they span
 	taa:                  bool,   // temporal anti-aliasing / upscaling to the window resolution
 	lod_error_pixels:     f32,    // raster LOD switch threshold (0 = always full detail)
 	batch_min_pixels:     f32,    // an instance of a batch whose box is fewer pixels across is not rasterized, and fades out from twice that; rays still meet it. 0: every one is drawn
@@ -93,7 +93,7 @@ DEFAULT_HIGHLIGHT_STYLE :: Highlight_Style{
 }
 
 DEFAULT_SETTINGS :: Settings{
-	gi_enabled = true, trace_mode = .Auto, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
+	gi_enabled = true, trace_mode = .Auto, resolution = RESOLUTION_NATIVE, taa = true, lod_error_pixels = 1, batch_min_pixels = 1,
 	probe_spacing = 1.0, probe_grid = 16, probe_cascades = 6, probe_rays = 128, probe_budget = 640,
 	gi_max_distance = 1e4, sun_shadows = true, light_budget = 8, direct_samples = 15,
 	texture_max_size = 2048,
@@ -432,8 +432,10 @@ Targets :: struct {
 	half_width, half_height: u32,
 	output_width:            u32, // window resolution (LDR + UI)
 	output_height:           u32,
+	resolved_width:          u32, // what TAA resolves the image to and Post works at: a pixel per point of the output, never under the scene's size; the tonemap takes it to the output, under the UI of the output's pixels
+	resolved_height:         u32,
 	using frame:              Frame_Targets,
-	taa:                     [2]rhi.Texture, // output-resolution history
+	taa:                     [2]rhi.Texture, // history at the resolved size
 	taa_frames:              [2]rhi.Texture, // the frames the history of each of its pixels holds
 	taa_valid:               bool,
 	hiz:                     [2]rhi.Texture, // depth pyramids: this frame / last frame
@@ -584,7 +586,7 @@ View_State :: struct {
 	targets:Targets,
 	pipeline:Render_Pipeline_Handle, // the one it was last drawn with
 	resources:[CUSTOM_RESOURCE_CAPACITY]View_Resource, // of that pipeline
-	resources_size:[4]u32, // the sizes of the targets the resources were made for
+	resources_size:[6]u32, // the sizes of the targets the resources were made for
 	resources_made:bool, // some resource of that pipeline was made in this frame: those with history hold nothing of the frame before
 	resources_frames:u32, // the frames drawn since its resources hold a history
 	extension_textures:[EXTENSION_TEXTURE_CAPACITY]Extension_Texture, // of pass_texture
@@ -880,7 +882,7 @@ renderer_init :: proc(r: ^Renderer, desc: Renderer_Desc) -> bool {
 	r.scene.tlas_off = r.hardware_rt
 	r.window_width = max(width, 1)
 	r.window_height = max(height, 1)
-	if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), true) {return false}
+	if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), pixel_density(r), true) {return false}
 	r.scene.instances_dirty = true
 	r.scene.lights_dirty = true
 	r.scene.tlas_dirty = true
@@ -1817,7 +1819,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	// The views of several are made again at their next frame, at the scale it gives them.
 	if resolution {
 		destroy_targets(r, &r.main.targets, shadows = true)
-		if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), true) {return false}
+		if !create_targets(r, &r.main, r.window_width, r.window_height, window_render_scale(r, f32(r.window_height)), pixel_density(r), true) {return false}
 	}
 	return true
 }
@@ -2107,10 +2109,31 @@ window_render_scale :: proc(r: ^Renderer, height: f32) -> f32 {
 }
 
 // Of the device pixels of views that span `height` of them, what a target of
-// lines draws the scene at; 0 lines, native: a pixel per point.
+// lines draws the scene at; 0 lines, automatic: resolution_auto of the points
+// they span.
 views_render_scale :: proc "contextless" (lines: u32, height, density: f32) -> f32 {
-	if height <= 0 || lines == 0 {return 1 / density}
-	return min(max(f32(lines) / height, RENDER_SCALE_MIN / density), 1 / density)
+	if height <= 0 {return 1 / density}
+	target := f32(lines) if lines != 0 else f32(resolution_auto(height / density))
+	return min(max(target / height, RENDER_SCALE_MIN / density), 1 / density)
+}
+
+// The lines of Settings.resolution a pixel per point always reaches: views draw those they span.
+RESOLUTION_NATIVE :: u32(16384)
+// The targets of lines the settings offer, in their order.
+RESOLUTION_STEPS :: [?]u32{720, 900, 1080, 1440, 2160}
+// Of the lines views span, what the automatic resolution draws at most: one
+// step of RESOLUTION_STEPS below them (2160 -> 1440, 1440 -> 1080, 1080 -> 900,
+// 900 -> 720), for any lines between.
+RESOLUTION_AUTO_SHARE :: f32(0.85)
+
+// The lines the automatic resolution draws views that span `points` lines
+// of points: the largest step at most RESOLUTION_AUTO_SHARE of them; under
+// the first, the first, a pixel per point where the views span fewer lines.
+resolution_auto :: proc "contextless" (points: f32) -> u32 {
+	steps := RESOLUTION_STEPS
+	lines := steps[0]
+	for step in steps {if f32(step) <= RESOLUTION_AUTO_SHARE * points {lines = step}}
+	return lines
 }
 
 // The least of a pixel per point the views of the window are drawn at.
@@ -2134,21 +2157,33 @@ renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 @(private)
 render_extent :: proc "contextless" (output: u32, scale: f32) -> u32 {return max(u32(f32(output) * scale + 0.5), 8)}
 
+// Of a side of `output` device pixels drawn at `rendered`, what the image is
+// resolved at: a pixel per point, as UE's secondary screen percentage, never
+// under what is drawn nor over the output.
+@(private)
+resolved_extent :: proc "contextless" (output, rendered: u32, density: f32) -> u32 {
+	return clamp(render_extent(output, 1 / max(density, 1)), rendered, output)
+}
+
 // The targets of a view: what it shows and, but for the main view, those
 // every frame of its scene writes (scene_targets); those of an effect are
 // made when the view first runs it. width and height: what the view shows, in
 // device pixels, and scale what the scene is drawn at of them:
 // window_render_scale for a view of the window, 1 for one drawn into a
-// texture. main: the view the UI of the screen is composed on, which holds its
-// isolated layers and draws a scene only while the window has no views.
+// texture; density: its device pixels per point, pixel_density for a view of
+// the window, 1 for a texture. main: the view the UI of the screen is
+// composed on, which holds its isolated layers and draws a scene only while
+// the window has no views.
 @(private)
-create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale: f32, main := false) -> bool {
+create_targets :: proc(r: ^Renderer, v: ^View_State, width, height: u32, scale, density: f32, main := false) -> bool {
 	t := &v.targets
 	d := r.device
 	t.output_width = width
 	t.output_height = height
 	t.width = render_extent(width, scale)
 	t.height = render_extent(height, scale)
+	t.resolved_width = resolved_extent(width, t.width, density)
+	t.resolved_height = resolved_extent(height, t.height, density)
 	t.half_width = max((t.width + 1) / 2, 1)
 	t.half_height = max((t.height + 1) / 2, 1)
 	t.ldr = rhi.texture_create(d, {width = t.output_width, height = t.output_height, format = .RGBA8_Unorm, usage = {.Color_Target, .Sampled, .Transfer_Src}, name = "ldr"})
@@ -2181,8 +2216,8 @@ scene_targets :: proc(r: ^Renderer, v: ^View_State) -> bool {
 	ok &&= full(r, t, &t.direct, .RGBA16_Float, {.Sampled, .Storage}, "direct light")
 	ok &&= full(r, t, &t.display, .RGBA16_Float, HISTORY_USAGE + {.Transfer_Src}, "display") // copied into scene_copy
 	if !ok {return false}
-	for i in 0 ..< 2 {t.taa[i] = rhi.texture_create(d, {width = t.output_width, height = t.output_height, format = .RGBA16_Float, usage = HISTORY_USAGE, name = "taa history"})}
-	for i in 0 ..< 2 {t.taa_frames[i] = rhi.texture_create(d, {width = t.output_width, height = t.output_height, format = .R16_Float, usage = HISTORY_USAGE, name = "taa frames"})}
+	for i in 0 ..< 2 {t.taa[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .RGBA16_Float, usage = HISTORY_USAGE, name = "taa history"})}
+	for i in 0 ..< 2 {t.taa_frames[i] = rhi.texture_create(d, {width = t.resolved_width, height = t.resolved_height, format = .R16_Float, usage = HISTORY_USAGE, name = "taa frames"})}
 	t.taa_valid = false
 	// Level 0 covers the view in texels of 2x2 pixels, each level above it
 	// those of the one below, to a single texel (hiz.comp): levels of powers
@@ -2214,6 +2249,7 @@ main_scene_release :: proc(r: ^Renderer) {
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = 0, 0, {}, {}
 	destroy_targets(r, t)
 	t.width, t.height, t.half_width, t.half_height = kept.width, kept.height, kept.half_width, kept.half_height
+	t.resolved_width, t.resolved_height = kept.resolved_width, kept.resolved_height
 	t.ldr, t.generated, t.ui_layers, t.ui_blur = kept.ldr, kept.generated, kept.ui_layers, kept.ui_blur
 	r.main.has_previous = false
 }
@@ -2236,7 +2272,7 @@ renderer_resize :: proc(r: ^Renderer, requested_width, requested_height: u32, ui
 	rhi.device_wait_idle(r.device)
 	destroy_view_targets(r)
 	destroy_targets(r, &r.main.targets, shadows = true)
-	create_targets(r, &r.main, width, height, window_render_scale(r, f32(height)), true)
+	create_targets(r, &r.main, width, height, window_render_scale(r, f32(height)), density, true)
 	rhi.swapchain_resize(r.device, width, height)
 }
 

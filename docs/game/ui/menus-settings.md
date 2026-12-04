@@ -78,8 +78,8 @@ after it stay on top, and `render.graphics_quality_of(graphics^)` gives the pres
 at, `Custom` when a field was changed by hand. A preset selector is a `Selector` of its own name
 (inside a `select_row` every control is named `control`), bound to a field the game fills with
 that value; on `Changed` the game calls `render.graphics_preset_apply`. `resolution` (Render
-resolution, default 1080) is the lines drawn, never above a pixel per point (0, Native: the
-window's); TAA or FSR (no scale of its own) shows them at the window's size, or off stretches them.
+resolution) is the lines drawn, never above a pixel per point: 0, Auto (default), a step below the
+display (1080 draws 900, 4K 1440), `render.RESOLUTION_NATIVE` all; TAA or FSR shows them full size.
 `render.graphics_views(graphics^,app.renderer)` gives the `rendered`, `shown` and `scaler`.
 
 ## Persist

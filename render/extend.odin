@@ -55,7 +55,7 @@ Stage_Pass :: struct {
 	texture:         Texture_Handle, // Effect: the texture of the effect view
 	pass:            ^Pass,
 	uses:            []Render_Use, // Custom: what the pass declared
-	output_width, output_height: u32, // the size the view is shown at: that of the image of Post
+	output_width, output_height: u32, // the size of the image of Post: what the Resolve stage resolves it to, a pixel per point of the view (Targets.resolved_width); of a Custom pass after the Output stage, the size the view is shown at
 	delta_time:      f32,  // seconds of the world since the frame before, over which the motion of the view went
 	// Custom: what a pass in place of the Resolve stage resolves with.
 	jitter, previous_jitter:     Vec2, // the offset of the projection in pixels, x right and y down, of this frame and of the frame before
@@ -294,7 +294,7 @@ stage_pass :: proc(p: ^Pass, stage: Frame_Stage) -> (s: Stage_Pass) {
 	s = {stage = stage, pass = p, world = p.r.world_key, origin = p.r.origin, frame = p.r.frame, time = p.r.time, glass = p.glass}
 	if p.view != nil {
 		s.width, s.height, s.eye, s.view_projection, s.camera = p.t.width, p.t.height, p.frame.eye, p.unjittered, p.camera
-		s.output_width, s.output_height, s.delta_time = p.t.output_width, p.t.output_height, p.r.delta_time
+		s.output_width, s.output_height, s.delta_time = p.t.resolved_width, p.t.resolved_height, p.r.delta_time
 		s.jitter = p.jitter
 	}
 	return

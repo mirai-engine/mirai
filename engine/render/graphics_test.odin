@@ -60,10 +60,13 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     g:=GRAPHICS_SETTINGS_DEFAULT
     settings:=gpu.DEFAULT_SETTINGS
     settings.resolution=360
-    // Native where chosen: the lines the views span.
-    g.resolution=0
+    // Auto by default, Native where chosen: the renderer takes the lines from those the views span.
+    testing.expect_value(t,g.resolution,u32(0))
     s:=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.resolution,u32(0))
+    g.resolution=gpu.RESOLUTION_NATIVE
+    s=graphics_render_settings(settings,g,{type=.Discrete})
+    testing.expect_value(t,s.resolution,gpu.RESOLUTION_NATIVE)
     g.resolution=720
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.resolution,u32(720))
@@ -82,19 +85,20 @@ graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testin
     FSR :: "FSR 3.1"
     Case :: struct {window,span:[2]u32, density:f32, lines:u32, technique:string, offered:bool, rendered:[2]u32, scaler:string}
     hd,uhd:=[2]u32{1920,1080},[2]u32{3840,2160}
+    NATIVE :: gpu.RESOLUTION_NATIVE
     cases:=[?]Case{
-        {hd,{},1,0,"off",true,hd,""},
-        {hd,{},1,0,"taa",true,hd,"TAA"},
-        {hd,{},1,0,"fsr3",true,hd,FSR},
+        {hd,{},1,NATIVE,"off",true,hd,""},
+        {hd,{},1,NATIVE,"taa",true,hd,"TAA"},
+        {hd,{},1,NATIVE,"fsr3",true,hd,FSR},
         {hd,{},1,720,"off",true,{1280,720},""},
         {hd,{},1,720,"taa",true,{1280,720},"TAA"},
         {hd,{},1,720,"fsr3",true,{1280,720},FSR},
         {hd,{},1,1080,"off",true,hd,""},
         {hd,{},1,1080,"taa",true,hd,"TAA"},
         {hd,{},1,1080,"fsr3",true,hd,FSR},
-        {uhd,{},1,0,"off",true,uhd,""},
-        {uhd,{},1,0,"taa",true,uhd,"TAA"},
-        {uhd,{},1,0,"fsr3",true,uhd,FSR},
+        {uhd,{},1,NATIVE,"off",true,uhd,""},
+        {uhd,{},1,NATIVE,"taa",true,uhd,"TAA"},
+        {uhd,{},1,NATIVE,"fsr3",true,uhd,FSR},
         {uhd,{},1,720,"off",true,{1280,720},""},
         {uhd,{},1,720,"taa",true,{1280,720},"TAA"},
         {uhd,{},1,720,"fsr3",true,{1280,720},FSR},
@@ -113,7 +117,17 @@ graphics_views_say_what_is_drawn_what_is_shown_and_what_scales :: proc(t:^testin
         {hd,{1920,1080},1,720,"taa",true,{1280,720},"TAA"},
         // Two pixels per point: never above one per point.
         {{2880,1800},{},2,1080,"taa",true,{1440,900},"TAA"},
-        {{2880,1800},{},2,0,"taa",true,{1440,900},"TAA"},
+        {{2880,1800},{},2,NATIVE,"taa",true,{1440,900},"TAA"},
+        // Auto, the default: one step of lines below those spanned, on every display.
+        {uhd,{},1,0,"taa",true,{2560,1440},"TAA"},
+        {{2560,1440},{},1,0,"taa",true,{1920,1080},"TAA"},
+        {hd,{},1,0,"taa",true,{1600,900},"TAA"},
+        {{1600,900},{},1,0,"taa",true,{1280,720},"TAA"},
+        // A Retina MacBook, 849 lines of points: 720.
+        {{2896,1698},{},2,0,"taa",true,{1228,720},"TAA"},
+        // Under the first step it draws that one, and never above a pixel per point.
+        {hd,{1400,787},1,0,"taa",true,{1281,720},"TAA"},
+        {hd,{1280,600},1,0,"taa",true,{1280,600},"TAA"},
     }
     r:=new(gpu.Renderer)
     defer free(r)
@@ -233,13 +247,33 @@ textures_and_detail_set_the_limits_of_the_renderer_and_the_pool_follows_the_memo
     testing.expect_value(t,unknown.texture_pool_megabytes,gpu.DEFAULT_SETTINGS.texture_pool_megabytes)
 }
 
+// Each step of the light probes traces more rays a frame than the one below
+// it and reaches as far or farther; High stays a budget of a high frame rate,
+// and the grid of Ultra goes back when the probes are lowered.
 @(test)
-the_probe_grid_of_high_probes_goes_back_when_the_probes_are_lowered :: proc(t:^testing.T) {
+each_step_of_the_light_probes_costs_more_and_the_grid_goes_back_when_lowered :: proc(t:^testing.T) {
+    cases:=[]struct{probes:Light_Probes,budget,rays,grid:u32}{
+        {.Low,128,64,gpu.DEFAULT_SETTINGS.probe_grid},
+        {.Medium,256,96,gpu.DEFAULT_SETTINGS.probe_grid},
+        {.High,256,128,24},
+        {.Ultra,512,256,32},
+    }
     g:=GRAPHICS_SETTINGS_DEFAULT
-    g.light_probes=.High
-    s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-    testing.expect_value(t,s.probe_grid,u32(32))
+    rays:=u32(0)
+    for c in cases {
+        g.light_probes=c.probes
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        testing.expectf(t,s.probe_budget==c.budget && s.probe_rays==c.rays && s.probe_grid==c.grid,"%v: %v probes of %v rays in a grid of %v",c.probes,s.probe_budget,s.probe_rays,s.probe_grid)
+        testing.expectf(t,s.probe_budget*s.probe_rays>rays,"%v traces no more rays than the step below",c.probes)
+        rays=s.probe_budget*s.probe_rays
+    }
+    // At most twice the rays of Medium for High.
+    testing.expect(t,GRAPHICS_PROBES[.High][0]*GRAPHICS_PROBES[.High][1]<=2*GRAPHICS_PROBES[.Medium][0]*GRAPHICS_PROBES[.Medium][1])
+    presets:=GRAPHICS_PRESETS
+    testing.expect(t,presets[.High].light_probes==.High && presets[.Ultra].light_probes==.Ultra)
     // The renderer hands back its own settings: lowered, the grid is not left at the high one.
+    g.light_probes=.Ultra
+    s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
     for probes in ([]Light_Probes{.Medium,.Low}) {
         g.light_probes=probes
         testing.expect_value(t,graphics_render_settings(s,g,{type=.Discrete}).probe_grid,gpu.DEFAULT_SETTINGS.probe_grid)

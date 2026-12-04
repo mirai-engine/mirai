@@ -30,6 +30,10 @@
 - `page_pool_bytes` recreates nothing: it is the most the
   [pages](scene.md#scene-and-instances) region grows to, read when it grows; a region already
   past a lower value keeps its slots.
+- `Graphics_Settings.light_probes` sets `probe_budget`, `probe_rays` (`GRAPHICS_PROBES`) and
+  `probe_grid` (`GRAPHICS_PROBE_GRIDS`): Low 128x64, Medium 256x96, High 256x128 in a grid of 24
+  (32k rays a frame, a high frame rate), Ultra 512x256 in a grid of 32 (131k), the probes of the
+  Ultra preset.
 - `Graphics_Settings.texture_memory` and `geometry_memory` set `texture_pool_megabytes` and
   `page_pool_bytes`; at 0 they are automatic (a part of the device memory and the renderer
   default), and no preset touches them.
@@ -38,14 +42,25 @@
 
 - `Settings.resolution` is a target of lines: the window views draw that fraction of the lines
   they span together, never above one pixel per point (on Retina, half the pixels of the drawable
-  per axis) nor below `RENDER_SCALE_MIN`; 0, native, draws the lines they span. The cost per
-  pixel does not grow with the output, and in split screen all take the same scale. TAA brings
-  the image to the drawable resolution. A texture view draws it at the size of the texture.
-- The UI, panels, lines and outline are drawn after TAA at the drawable resolution: a budget does
-  not blur them. Textures are read with a mip bias of `log2` of the scale, which keeps their
-  detail.
+  per axis) nor below `RENDER_SCALE_MIN`; `RESOLUTION_NATIVE` draws the lines they span. 0,
+  automatic (`resolution_auto`), draws the largest of `RESOLUTION_STEPS` (720, 900, 1080, 1440,
+  2160) at most `RESOLUTION_AUTO_SHARE` (85%) of the lines of points they span: one step below
+  the display (2160 -> 1440, 1440 -> 1080, 1080 -> 900, a 849-point Retina window -> 720), and
+  720 under that, which views of fewer points draw natively. The cost per pixel does not grow
+  with the output, and in split screen all take the same scale. A texture view draws it at the
+  size of the texture.
+- TAA resolves the image at a pixel per point (`Targets.resolved_width`, `resolved_extent`: the
+  output over the pixel density, never under what is drawn), as UE's secondary screen
+  percentage: on Retina its histories, the Post stage, the PostProcess effects before the tonemap
+  and the HDR transients shade a quarter of the drawable's pixels. The tonemap takes the image to
+  the drawable bilinearly. `Stage_Pass.output_width` is that size, and an `.Output` resource of a
+  pipeline too, but one that the passes after the Output stage (frame generation) first use,
+  which is the drawable's. Jitter phases and the mip bias follow the resolved size.
+- The UI, panels, lines and outline are drawn after the tonemap at the drawable resolution: a
+  budget does not blur them. Textures are read with a mip bias of `log2` of the scale to the
+  resolved size, which keeps their detail.
 - Changing the size, the number of views or the target recreates their targets.
-- `Graphics_Settings.resolution` is that target, 1080 lines unless chosen (0: Native), and no preset
+- `Graphics_Settings.resolution` is that target, Auto (0) unless chosen, and no preset
   writes it: the quality of a preset does not change the pixels of the window. No setting stores the
   preset: what names one (a control, `graphics_preset` of `settings.set`, the code of a game) writes
   its fields with `graphics_preset_apply`, before the fields that go on top; `graphics_quality_of`

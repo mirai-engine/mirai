@@ -70,7 +70,7 @@ Render_Use :: struct {
 // Of a resource of a pipeline: its size follows the view.
 Render_Size :: enum u8 {
 	Full,   // the internal resolution of the view
-	Output, // the size the view is shown at
+	Output, // the size of the image the Resolve stage resolves (Targets.resolved_width), a pixel per point; of a resource first used after the Output stage, the size the view is shown at
 	Fixed,  // width and height
 }
 
@@ -563,7 +563,7 @@ view_resources_free :: proc(r: ^Renderer, view: ^View_State) {
 @(private)
 view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pipeline_Handle, plan: ^Render_Plan) -> bool {
 	t := &view.targets
-	size := [4]u32{t.width, t.height, t.output_width, t.output_height}
+	size := [6]u32{t.width, t.height, t.resolved_width, t.resolved_height, t.output_width, t.output_height}
 	view.resources_made = false
 	if view.pipeline != handle || view.resources_size != size {
 		view_resources_free(r, view)
@@ -581,6 +581,7 @@ view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pi
 				other := plan.resources[prior]
 				other.id = desc.id
 				if prior not_in plan.declared || other != desc || plan.first_use[prior] < 0 || plan.last_use[prior] >= plan.first_use[index] {continue}
+				if plan_late(plan, plan.first_use[prior]) != plan_late(plan, plan.first_use[index]) {continue}
 				free := true
 				for sharer in 0 ..< index {
 					if view.resources[sharer].textures != view.resources[prior].textures || view.resources[sharer].buffers != view.resources[prior].buffers {continue}
@@ -594,7 +595,7 @@ view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pi
 		}
 		resource.owned, resource.needs_clear = true, desc.history || desc.kept
 		view.resources_made = true
-		width, height := resource_size(t, desc)
+		width, height := resource_size(t, desc, plan_late(plan, plan.first_use[index]))
 		for at in 0 ..< (2 if desc.history else 1) {
 			if bytes := u64(desc.bytes) if desc.bytes > 0 else u64(desc.pixel_bytes) * u64(width) * u64(height); bytes > 0 {
 				resource.buffers[at] = rhi.buffer_create(r.device, {size = bytes, usage = {.Storage, .Transfer_Dst}, name = "pipeline buffer"})
@@ -619,13 +620,27 @@ view_pipeline_prepare :: proc(r: ^Renderer, view: ^View_State, handle: Render_Pi
 	return true
 }
 
-// The size of a resource of a pipeline in a view, in pixels.
+// Whether a place in the order of a plan comes after its Output stage: the
+// passes there generate a frame, from the image at the size the view is shown
+// at; those before it resolve the image at the resolved size.
 @(private)
-resource_size :: proc "contextless" (t: ^Targets, desc: Render_Resource_Desc) -> (width, height: u32) {
+plan_late :: proc "contextless" (plan: ^Render_Plan, place: i8) -> bool {
+	for at, output in plan.order[:plan.order_count] {
+		if plan.passes[at].stage == .Output {return int(place) > output}
+	}
+	return false
+}
+
+// The size of a resource of a pipeline in a view, in pixels. late: the
+// passes that use it come after the Output stage (plan_late).
+@(private)
+resource_size :: proc "contextless" (t: ^Targets, desc: Render_Resource_Desc, late := false) -> (width, height: u32) {
 	width, height = desc.width, desc.height
 	switch desc.size {
 	case .Full:   width, height = t.width, t.height
-	case .Output: width, height = t.output_width, t.output_height
+	case .Output:
+		width, height = t.resolved_width, t.resolved_height
+		if late {width, height = t.output_width, t.output_height}
 	case .Fixed:  return
 	}
 	if desc.shift > 0 {
@@ -692,10 +707,15 @@ custom_pass_record :: proc(p: ^Pass, pass: ^Plan_Pass) {
 	}
 	name := string(pass.name[:pass.name_size])
 	rhi.cmd_timestamp(p.cmd, name)
+	late := false
+	for at, place in p.plan.order[:p.plan.order_count] {
+		if &p.plan.passes[at] == pass {late = plan_late(p.plan, i8(place))}
+	}
+	shown := [2]u32{p.t.output_width, p.t.output_height} if late else {p.t.resolved_width, p.t.resolved_height}
 	s := Stage_Pass{
 		stage = .Custom, pass = p, width = p.t.width, height = p.t.height, eye = p.frame.eye, view_projection = p.unjittered, uses = pass.uses[:pass.use_count],
 		origin = p.r.origin,
-		output_width = p.t.output_width, output_height = p.t.output_height,
+		output_width = shown.x, output_height = shown.y,
 		jitter = p.jitter, previous_jitter = p.view.prev_jitter, jitter_phases = p.jitter_phases,
 		camera = p.camera, delta_time = p.r.delta_time,
 	}

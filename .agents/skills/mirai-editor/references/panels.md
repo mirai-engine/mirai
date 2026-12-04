@@ -226,7 +226,9 @@ by content (`sources.source_kind`, including plugin formats/whole sources); infe
 
 ## Graphics
 
-Popup editing machine `Graphics_Settings` (Quality & Frame rate sections). Presets
+Popup editing machine `Graphics_Settings`, a folding card per `section=` of its fields
+(Resolution, Lighting, Detail, Frames; the rows of a plugin that names none join the first, which
+holds the preset row). Presets
 (`GRAPHICS_PRESETS`) set quality fields (GPU default via `graphics_settings_for_device`);
 Render resolution and Antialiasing stay outside presets (unavailable AA falls back to TAA). Under
 Render resolution a read-only line says what the window's views render, the size they are shown
