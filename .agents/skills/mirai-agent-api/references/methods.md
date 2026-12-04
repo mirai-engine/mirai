@@ -193,8 +193,10 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
   `driver_bytes`, `outside_bytes`) without advancing a frame.
-- Reading captures: limiter is `paced`, `gpu`, or `cpu`; `self_ms` excludes child zones; Metal
-  reports whole-frame GPU only (`gpu_measured:false` frames are excluded from summaries). Each GPU
+- Reading captures: limiter is `paced`, `gpu`, or `cpu`; `self_ms` excludes child zones;
+  `gpu_measured:false` frames are excluded from summaries. On Metal, encoders overlap: each pass
+  runs from the previous pass's end to its own last encoder's end and counts only busy GPU time
+  within, so work hidden under an earlier pass reports 0 and the passes sum to `gpu_ms`. Each GPU
   pass carries the `commands` it recorded: `profile.summary` `gpu[].commands` the most a frame
   recorded in that pass.
 - Breakdown of one frame (a still camera): `profile.capture` with `advance`, then
