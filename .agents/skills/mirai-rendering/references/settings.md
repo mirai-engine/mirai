@@ -50,12 +50,13 @@
   with the output, and in split screen all take the same scale. A texture view draws it at the
   size of the texture.
 - TAA resolves the image at a pixel per point (`Targets.resolved_width`, `resolved_extent`: the
-  output over the pixel density, never under what is drawn), as UE's secondary screen
-  percentage: on Retina its histories, the Post stage, the PostProcess effects before the tonemap
-  and the HDR transients shade a quarter of the drawable's pixels. The tonemap takes the image to
-  the drawable bilinearly. `Stage_Pass.output_width` is that size, and an `.Output` resource of a
-  pipeline too, but one that the passes after the Output stage (frame generation) first use,
-  which is the drawable's. Jitter phases and the mip bias follow the resolved size.
+  output over the pixel density, never under what is drawn), a second
+  scale after the render resolution: on Retina its histories, the Post stage, the PostProcess
+  effects before the tonemap and the HDR transients shade a quarter of the drawable's pixels. The
+  tonemap takes the image to the drawable bilinearly. `Stage_Pass.output_width` is that size, and an
+  `.Output` resource of a pipeline too, but one that the passes after the Output stage (frame
+  generation) first use, which is the drawable's. Jitter phases and the mip bias follow the resolved
+  size.
 - The UI, panels, lines and outline are drawn after the tonemap at the drawable resolution: a
   budget does not blur them. Textures are read with a mip bias of `log2` of the scale to the
   resolved size, which keeps their detail.

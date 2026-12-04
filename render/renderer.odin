@@ -2161,8 +2161,8 @@ renderer_window_views :: proc(r: ^Renderer) -> (rendered, shown: [2]u32) {
 render_extent :: proc "contextless" (output: u32, scale: f32) -> u32 {return max(u32(f32(output) * scale + 0.5), 8)}
 
 // Of a side of `output` device pixels drawn at `rendered`, what the image is
-// resolved at: a pixel per point, as UE's secondary screen percentage, never
-// under what is drawn nor over the output.
+// resolved at: a pixel per point, never under what is drawn nor over the output;
+// the tonemap then scales it up to the device pixels.
 @(private)
 resolved_extent :: proc "contextless" (output, rendered: u32, density: f32) -> u32 {
 	return clamp(render_extent(output, 1 / max(density, 1)), rendered, output)

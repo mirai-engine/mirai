@@ -172,9 +172,10 @@ The `direct` pass ([frame graph](frame-graph.md#passes)) distributes `direct_sam
   it crosses. Without sun maps it traces `trace_through`. Local lights keep their rays. Small
   Magic, Apple M4, High at 1590x900 (240 frames, twice): direct filter 2.1 ms with maps, 6.6 ms
   with rays (adapted from Bevy).
-- **Sun contact shadow (`sun_contact_shadow`):** 8 full-resolution depth steps toward the sun
-  within 0.25 m, stopping once something hides the pixel whole. It reads the full depth, not
-  the depth pyramid, whose farthest-depth texels lose the blades that ground grass.
+- **Sun contact shadow (`sun_contact_shadow`):** 5 full-resolution depth steps
+  (`CONTACT_SHADOW_STEPS`) toward the sun within 24 pixels and at most 0.25 m, stopping once
+  something hides the pixel whole. It reads the full depth, not the depth pyramid, whose
+  farthest-depth texels lose the blades that ground grass.
 - **Tiles (`direct_maps`, `Targets.direct_tiles`, `abi.DIRECT_TILES_*`):** While a view draws
   maps, `direct_maps` lists the 8x8 tiles with a sampled point, the 16x16 ray tiles over them and
   their 3x3 neighbours (whose blockers `direct_samples` reads) and the 64x64 spread blocks with a
