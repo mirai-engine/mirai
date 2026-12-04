@@ -1729,8 +1729,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({} if p.frame.light_nodes != 0 else {DIRECT_FILTER_COMP_NO_LOCAL})
-	// What lets the sun through takes its shadow from the maps that hold it (direct_filter.comp).
-	if maps && pass_lets_through(p) {filter += {DIRECT_FILTER_COMP_MAPPED}}
+	// Below Ultra (lod_error_pixels > 1), sun transmission uses the shadow maps; Ultra traces stacked leaves.
+	if maps && pass_lets_through(p) && r.settings.lod_error_pixels > 1 {filter += {DIRECT_FILTER_COMP_MAPPED}}
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
