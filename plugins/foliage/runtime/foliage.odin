@@ -170,7 +170,8 @@ Foliage_Resident :: struct {
     world:core.World_Id, // the world it publishes in
     owners:[dynamic]Resident_Owner,
     prefabs:[dynamic]Resident_Prefab,
-    kinds:[dynamic]Resident_Kind, // the far forms of the assets layers show
+    store:^Foliage_Kinds,           // the far forms of every world, which this one takes from
+    kinds:[dynamic]^Resident_Kind, // the far forms of the assets layers show, held
     crowns:[dynamic]Shared_Crown, // the crowns of cells, which the Foliage that show one source share
     winds:[dynamic]Wind_Zone,     // the zones of wind cells that cast swaying shadows stand in
     zones:volume.Index,           // of the Wind zones, which the cells take their wind by
@@ -346,8 +347,10 @@ resident_forget :: proc(resident:^Foliage_Resident) {
         clear(&owner.kinds)
         owner.built=false
     }
-    for &kind in resident.kinds {kind_free(resident.app,&kind)}
-    clear(&resident.kinds)
+    for len(resident.kinds)>0 {
+        resident.kinds[0].stale=true
+        kind_release(resident,0)
+    }
     clear(&resident.winds)
     impostor_draw_clear(&resident.impostors)
 }
@@ -356,13 +359,11 @@ resident_forget :: proc(resident:^Foliage_Resident) {
 // longer, or of all of them.
 @(private)
 resident_sweep :: proc(resident:^Foliage_Resident,all:=false) {
-    app:=resident.app
     for i:=len(resident.kinds)-1;i>=0;i-=1 {
         used:=false
         if !all {for owner in resident.owners {for key in owner.kinds {used||=key==resident.kinds[i].key}}}
         if used {continue}
-        kind_free(app,&resident.kinds[i])
-        unordered_remove(&resident.kinds,i)
+        kind_release(resident,i)
     }
     for i:=len(resident.winds)-1;i>=0;i-=1 {
         used:=false
@@ -445,12 +446,13 @@ batch_instance_of :: proc "contextless" (p:pcg.Placed,frame:mm.Transform) -> ren
 foliage_render :: proc(
     resident:^Foliage_Resident,data:core.Ref(pcg.Pcg_Data),generated:core.Ref(pcg.Pcg_Generated),marks:core.Ref(Foliage_Marks),
     foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),worlds:^core.Table(core.World_Transform,.Read),kept:^core.Table(scene.Far_Kept,.Read),
-    sources:core.Ref(scene.Streaming_Sources),graphics:render.Graphics_Settings,id:core.World_Id,app:^host.App,problems:^core.Problems,
+    sources:core.Ref(scene.Streaming_Sources),graphics:render.Graphics_Settings,id:core.World_Id,app:^host.App,kinds:^Foliage_Kinds,problems:^core.Problems,
 ) {
     if resident==nil || data.ptr==nil || app.renderer==nil || app.assets==nil {return}
     a:=app.assets
     context.allocator=app.allocator
-    resident.app,resident.world=app,id
+    resident.app,resident.world,resident.store=app,id,kinds
+    if kinds!=nil {kinds.app=app}
     changed:=false
     details:=FOLIAGE_DETAIL
     if detail:=details[clamp(graphics.detail,.Low,.Ultra)];detail!=resident.detail {
@@ -483,6 +485,7 @@ foliage_render :: proc(
                 clear(&owner.kinds)
                 owner.built=false
             }
+            for kind in resident.kinds {kind.stale=true}
             resident_sweep(resident)
         }
     }
@@ -627,7 +630,7 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
             parts:=owner.parts[draw.first:][:draw.count]
             key={look.asset,kind_frame(renderer,look,parts)}
             draw.kind=kind_ensure(resident,assets,renderer,job_system,allocator,key,parts,settled,problems,owner.entity)
-            if draw.kind>=0 && kind_ready(&resident.kinds[draw.kind]) {
+            if draw.kind>=0 && kind_ready(resident.kinds[draw.kind]) {
                 draw.far=true
                 fade,cull=mesh_distances(look,true)
                 fade,cull=fade*distance,cull*distance
@@ -856,7 +859,7 @@ cell_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
             publish(resident,owner,held,look.layer,u32(k),ROLE_MESH,desc,id,app,problems)
         }
         if !draw.far || draw.kind<0 {continue}
-        kind:=&resident.kinds[draw.kind]
+        kind:=resident.kinds[draw.kind]
         row:=owner.slot<<16 | u32(i*DENSITY_BANDS)+u32(held.bands[i])
         for at in order {
             b:=batch_instance_of(placed[at],transform)
@@ -986,7 +989,7 @@ cell_crown_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     for draw,i in owner.types {
         look:=&owner.looks[i]
         if !draw.far || draw.kind<0 || !(look.casts_shadow || look.ray_visible) || i<len(held.near) && held.near[i] {continue}
-        kind:=&resident.kinds[draw.kind]
+        kind:=resident.kinds[draw.kind]
         work.crowns[i]={kind.crown_positions,kind.crown_indices}
         if len(kind.crown_indices)==0 {continue}
         flags+=crown_flags(look)

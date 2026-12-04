@@ -61,6 +61,34 @@ volume_density :: proc "contextless" (s:^Source,point:[3]f32) -> f32 {
     return result
 }
 
+// Whether the corners of a cell of a Volume are on both sides of its surface;
+// known: they are in memory.
+@(private)
+volume_cell_crossed :: proc "contextless" (s:^Source,cell:[3]int) -> (crossed,known:bool) #no_bounds_check {
+    g:=&s.field
+    q:=cell/BLOCK
+    l:=cell-q*BLOCK
+    if l.x<BLOCK-1 && l.y<BLOCK-1 && l.z<BLOCK-1 {
+        slot,_:=grid_find(g,q)
+        if slot<0 {return false,true}
+        values:=g.pages[slot].values
+        if values==nil {return false,!g.paged || g.blocks[slot].size==0}
+        across,above:=min(BLOCK,g.size.x-q.x*BLOCK),min(BLOCK,g.size.y-q.y*BLOCK)
+        at:=l.x+across*(l.y+above*l.z)
+        side:=values[at]<0
+        for corner in 1..<8 {
+            if (values[at+(corner&1)+across*(corner>>1&1+above*(corner>>2&1))]<0)!=side {return true,true}
+        }
+        return false,true
+    }
+    if grid_region_absent(g,cell,cell+1) {return}
+    side:=block_get(g,cell)<0
+    for corner in 1..<8 {
+        if (block_get(g,cell+{corner&1,corner>>1&1,corner>>2&1})<0)!=side {return true,true}
+    }
+    return false,true
+}
+
 // The first surface of a Volume a ray from origin along d meets between near and far.
 @(private)
 volume_ray :: proc(s:^Source,origin,d,low:[3]f32,near,far:f32) -> (point,normal:[3]f32,ok:bool) {
@@ -77,22 +105,49 @@ volume_ray :: proc(s:^Source,origin,d,low:[3]f32,near,far:f32) -> (point,normal:
     start:=(origin+d*(near+s.cell*1e-5)-low)/s.cell
     cell,advance:[3]int
     for axis in 0..<3 {cell[axis]=clamp(int(math.floor(start[axis])),0,int(s.samples[axis])-2);advance[axis]=d[axis]>=0?1:-1}
+    block:=[3]int{-1,-1,-1}
+    clear:bool // no cell of the block the ray is in holds a surface
     for _ in 0..<int(s.samples.x+s.samples.y+s.samples.z)+4 {
+        if at:=cell/BLOCK;at!=block {
+            block=at
+            first,last:[3]int
+            for axis in 0..<3 {first[axis],last[axis]=at[axis]*BLOCK,min(at[axis]*BLOCK+BLOCK,int(s.samples[axis])-1)}
+            clear=!grid_region_absent(&s.field,first,last) && !volume_region_surface(s,first,last)
+        }
         next:=[3]f32{1e9,1e9,1e9}
+        if clear {
+            // To where it leaves the block.
+            end,out:=far,-1
+            for axis in 0..<3 {
+                if abs(d[axis])<=1e-9 {continue}
+                t:=(low[axis]+f32((block[axis]+(advance[axis]>0?1:0))*BLOCK)*s.cell-origin[axis])/d[axis]
+                if t<end {end,out=t,axis}
+            }
+            if out<0 {return}
+            near=max(near,end)
+            for axis in 0..<3 {
+                from:=block[axis]*BLOCK
+                cell[axis]=clamp(int(math.floor((origin[axis]+d[axis]*near-low[axis])/s.cell)),from,min(from+BLOCK-1,int(s.samples[axis])-2))
+            }
+            cell[out]=advance[out]>0?(block[out]+1)*BLOCK:block[out]*BLOCK-1
+            if cell[out]<0 || cell[out]>=int(s.samples[out])-1 {return}
+            continue
+        }
         for axis in 0..<3 {if abs(d[axis])>1e-9 {next[axis]=(low[axis]+f32(cell[axis]+(advance[axis]>0?1:0))*s.cell-origin[axis])/d[axis]}}
         end:=min(far,min(next.x,min(next.y,next.z)))
-        last:[3]int
-        for axis in 0..<3 {grid.first[axis],last[axis]=max(cell[axis]-1,0),min(cell[axis]+2,int(s.samples[axis])-1)}
+        crossed,known:=volume_cell_crossed(s,cell)
+        if crossed {
+            last:[3]int
+            for axis in 0..<3 {grid.first[axis],last[axis]=max(cell[axis]-1,0),min(cell[axis]+2,int(s.samples[axis])-1)}
+            known=source_region_held(s,grid.first,last)
+            grid.extent=last-grid.first+1
+            grid.values=window[:grid.extent.x*grid.extent.y*grid.extent.z]
+            for z in 0..<grid.extent.z {for y in 0..<grid.extent.y {for x in 0..<grid.extent.x {
+                window[x+grid.extent.x*(y+grid.extent.y*z)]=block_get(&s.field,grid.first+{x,y,z})
+            }}}
+        }
         // A cell whose blocks are not in memory ends the ray: nothing is known past it.
-        if !source_region_held(s,grid.first,last) {return}
-        grid.extent=last-grid.first+1
-        grid.values=window[:grid.extent.x*grid.extent.y*grid.extent.z]
-        for z in 0..<grid.extent.z {for y in 0..<grid.extent.y {for x in 0..<grid.extent.x {
-            window[x+grid.extent.x*(y+grid.extent.y*z)]=block_get(&s.field,grid.first+{x,y,z})
-        }}}
-        // A cell with every sample around it on one side holds no surface.
-        crossed:=false
-        for value in grid.values[1:] {if (value<0)!=(grid.values[0]<0) {crossed=true;break}}
+        if !known {return}
         if !crossed {
             if end>=far {return}
             for axis in 0..<3 {

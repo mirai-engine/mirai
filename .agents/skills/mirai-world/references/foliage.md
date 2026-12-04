@@ -49,7 +49,9 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 ## Far: impostor and crown
 
 Layers with `impostor_distance > 0` and `< cull_distance` (or cull 0) build a far shape (`far.odin`)
-per `(asset, frame_size, world)` (`Kind_Key`) once `render.mesh_renderer_settled` is true:
+per `(asset, frame_size)` (`Kind_Key`) once `render.mesh_renderer_settled` is true. Every world of
+the application that shows it holds the same one, frames and crown (`Foliage_Kinds`), so Play
+makes none again; the bake job also finds the light its leaves let through:
 
 - **Octahedral impostor**: `render.impostor_capture` renders `IMPOSTOR_GRID`² upper-hemisphere
   frames sized to match the largest instance at `impostor_distance` (`impostor_frame`). Mesh until

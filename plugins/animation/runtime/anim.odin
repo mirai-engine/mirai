@@ -311,7 +311,8 @@ Playback :: struct {
     follow_order:[dynamic]Rig_Follow, // the rigs that follow another, each after the rig it follows
     rigs_stamp:u64,
     rigs_seen:[3]core.Seen, // the meshes and the pose sources the rigs were made from
-    rigs_assets:u64,
+    rigs_assets,rigs_structure:u64, // the stamp of the assets and their structure then
+    rigs_looked:u64, // moves when what the rigs show may have changed
     hierarchy_seen:[3]core.Seen, // the parents, names and targets the bones of the rigs were bound with
     hierarchy_shapes:[2]core.Shape, // and the rows of the transforms and the animations
     hierarchy_stamp:u64, // moves when any of them does
@@ -719,13 +720,17 @@ animation_valid :: proc "contextless" (animation:Animation) -> bool {
 // known yet, and animating it as entities without bones would pose it wrong.
 @(private)
 rigs_update :: proc(playback:^Playback,meshes:^core.Table(erender.Mesh_Renderer,$A),skins:^core.Table(Pose_Source,$B),assets:^host.Assets,attachments:^core.Table(Bone_Attachment,.Read)=nil) -> bool {
-    if meshes==nil {if len(playback.rigs)>0 {clear(&playback.rigs);clear(&playback.follow_order);playback.rigs_stamp+=1};playback.rigs_seen,playback.rigs_assets={},0;return true}
+    if meshes==nil {if len(playback.rigs)>0 {clear(&playback.rigs);clear(&playback.follow_order);playback.rigs_stamp+=1};playback.rigs_seen,playback.rigs_assets,playback.rigs_structure={},0,0;return true}
     // Kept only when the rigs were made: without memory they are made again.
-    seen,loaded:=playback.rigs_seen,base.hash_combine(assets_stamp(assets),assets.structure)
+    seen,loaded:=playback.rigs_seen,assets_stamp(assets)
     moved:=core.touched(meshes,&seen[0])
     if skins!=nil {moved|=core.touched(skins,&seen[1])} else {moved|=seen[1]!={};seen[1]={}}
     if attachments!=nil {moved|=core.touched(attachments,&seen[2])} else {moved|=seen[2]!={};seen[2]={}}
-    if !moved && loaded==playback.rigs_assets {return true}
+    if !moved && loaded==playback.rigs_assets {
+        if assets.structure==playback.rigs_structure {return true}
+        // Pieces of what is generated, as of a terrain, come and go: those no entity of the world shows are not of a rig.
+        if !meshes_concerned(meshes,assets,playback.rigs_structure) {playback.rigs_structure=assets.structure;return true}
+    }
     skeleton_of :: proc(meshes:^core.Table(erender.Mesh_Renderer,$A),assets:^host.Assets,e:core.Entity) -> (skeleton:base.Asset_Id,arriving:bool) {
         static,has:=core.get(meshes,e)
         if !has || static.mesh=={} {return}
@@ -769,8 +774,22 @@ rigs_update :: proc(playback:^Playback,meshes:^core.Table(erender.Mesh_Renderer,
         if !follow_order_update(playback) {playback.rigs=previous;delete(next);return false}
         delete(previous);playback.rigs_stamp+=1
     }
-    playback.rigs_seen,playback.rigs_assets=seen,loaded
+    playback.rigs_seen,playback.rigs_assets,playback.rigs_structure=seen,loaded,assets.structure
+    playback.rigs_looked+=1
     return true
+}
+
+// Whether a change of the structure of the assets since `seen` is of a mesh that is shown.
+@(private)
+meshes_concerned :: proc(meshes:^core.Table(erender.Mesh_Renderer,$A),assets:^host.Assets,seen:u64) -> bool {
+    changes,complete:=host.assets_structure_changes(assets,seen)
+    if !complete {return true}
+    for change in changes {if change.id=={} {return true}}
+    for row in 0..<core.count(meshes) {
+        mesh:=core.at(meshes,row).mesh
+        for change in changes {if change.id==mesh {return true}}
+    }
+    return false
 }
 
 // The rigs that follow another, by how many leaders are above them, so that

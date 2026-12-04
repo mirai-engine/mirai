@@ -15,11 +15,13 @@ import phys "plugins:physics/runtime"
 // viewer, where the pages of a source are not in memory, a Heightfield
 // answers from its coarse grid and a Volume answers Unloaded until the page
 // that comes announces its columns.
-// Another epoch of Terrain_Data (a copy of the world, a swap, a scene loaded)
-// starts its views anew, and with them every terrain is announced: they point
-// into the sources of the Terrain_Data they were made from, so a copy or a
-// swap of the world does not move them.
-@(storage,copy=false)
+// Another epoch of Terrain_Data (a swap, a scene loaded) starts its views
+// anew, and with them every terrain is announced: they point into the sources
+// of the Terrain_Data they were made from, so a swap of the world does not
+// move them. A copy of the world has the ground of the one it copies, and what
+// read it there: its views wait without a source for the first update, which
+// announces only what differs.
+@(storage,copy="ground_copy",free="ground_free")
 Terrain_Ground :: struct {
     views:[dynamic]Ground_View,
     spacing:f32,
@@ -28,6 +30,25 @@ Terrain_Ground :: struct {
     marks:u64,            // Terrain_Resident.marks when the unloaded boxes were last made
     stroke:Terrain_Focus, // the stroke held, its center and radius left out; zero: none
     unloaded:[dynamic]mm.Aabb,
+    copied:bool,          // its views are those of the world it was copied from
+}
+
+ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
+    if dst==src {return true}
+    if reserve(&dst.views,len(src.views))!=nil {return false}
+    clear(&dst.views)
+    append(&dst.views,..src.views[:])
+    for &view in dst.views {view.source=nil}
+    clear(&dst.unloaded)
+    dst.spacing,dst.seen,dst.data,dst.marks=src.spacing,{},0,0
+    dst.stroke,dst.copied=src.stroke,true
+    return true
+}
+
+ground_free :: proc(g:^Terrain_Ground) {
+    delete(g.views)
+    delete(g.unloaded)
+    g^={}
 }
 
 // Where the ground of a source changed: regions of its samples, each with the
@@ -96,8 +117,11 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
     change:=terrain_data_change({data})
     edited:=change!=g.data
     // Another epoch: the sources the views point at went, and every terrain is announced.
-    if change>>32!=g.data>>32 {clear(&g.views);clear(&g.unloaded)}
-    g.data=change
+    if change>>32!=g.data>>32 {
+        if !g.copied {clear(&g.views)}
+        clear(&g.unloaded)
+    }
+    g.data,g.copied=change,false
     if placed || edited {
         views:=make([dynamic]Ground_View,0,len(g.views),context.temp_allocator)
         g.spacing=0
@@ -173,6 +197,7 @@ ground_probe :: proc(user:rawptr,origin,down:[3]f32) -> (best:core.Ground_Hit,fo
     if up=={} || linalg.is_nan(up.x) || !(abs(origin.x)<max(f32) && abs(origin.y)<max(f32) && abs(origin.z)<max(f32)) {return}
     top:f32
     for &view in g.views {
+        if view.source==nil {continue}
         hit,state:=view_probe(g,&view,origin,-up)
         if state==.Ground {
             height:=linalg.dot(hit.point,up)
