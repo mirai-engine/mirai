@@ -304,7 +304,12 @@ scene_set_changes_the_light_only_around_what_comes_goes_or_changes :: proc(t:^te
     s.changes={}
     small:=Instance_Desc{object_id=4,mesh=handle,transform=at(40)*Mat4{0.1,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0,1},tint={1,1,1}}
     scene_given(r,{a,moved,small},nil,{},{})
-    testing.expect(t,s.changes.count==1 && s.changes.spheres[0].w<2,"a small one changes the light only within ten of its sizes")
+    testing.expect(t,!s.changes.all && s.changes.count==0,"a small one, which the rays of the probes do not meet, changes no light they keep")
+    scene_given(r,{a,moved},nil,{},{})
+    small.shadowless=true
+    s.changes={}
+    scene_given(r,{a,moved,small},nil,{},{})
+    testing.expect(t,s.changes.count==1 && s.changes.spheres[0].w<2,"a small one they meet changes the light only within ten of its sizes")
     s.changes={}
     glowing:=small
     glowing.emission={1,1,1}
@@ -331,7 +336,7 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
     replacement:=Instance_Desc{object_id=2,copy_owner=1,mesh=handle,transform=Mat4(1),material=2,tint={0,0,1}}
     r.scene.changes={}
     testing.expect(t,scene_update(r,1,{replacement}))
-    testing.expect(t,!r.scene.changes.all && r.scene.changes.count==2,"the light changes around the instance before and after, not everywhere")
+    testing.expect(t,!r.scene.changes.all && r.scene.changes.count==1,"the light changes around the instance before, not everywhere: the rays of the probes go through the glass it is after")
     testing.expect_value(t,r.scene.instances[0],kept)
     testing.expect(t,!r.scene.instances_dirty && r.scene.instances[1].meta.w&INSTANCE_FLAG_TRANSLUCENT!=0)
     testing.expect_value(t,len(r.scene.translucent),1)
