@@ -17,7 +17,7 @@ Indirect_Light :: enum u8 {
     Off,
     Probes, // the probe volume, darkened at contact by short traced rays
 }
-Light_Probes :: enum u8 {Low,Medium,High}
+Light_Probes :: enum u8 {Low,Medium,High,Ultra}
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
 Textures :: enum u8 {Low,Medium,High,Ultra}
 // How far meshes keep their detail (GRAPHICS_DETAIL_PIXELS), and how far and dense a
@@ -26,7 +26,7 @@ Detail :: enum u8 {Low,Medium,High,Ultra}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
-    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Native:0|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Native: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
+    resolution:u32 `mirai:"min=0,max=16384,section=Resolution,graphics=Resolution,choices=Auto:0|Native:16384|720|900|1080|1440|2160"`, // the lines the views of the window draw the scene at together, never above one pixel per point (gpu.Settings.resolution); 0, Auto: the step of gpu.RESOLUTION_STEPS below those they span; gpu.RESOLUTION_NATIVE: those they span. The image is shown at the size of the views: graphics_views. No preset changes it
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
@@ -45,10 +45,10 @@ Graphics_Settings :: struct {
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
 }
 
-// Without a device: the High preset. The views draw 1080 lines, so a
-// larger display costs what a 1080 one does, and the TAA takes them to it.
+// Without a device: the High preset. The views draw a step of lines below
+// those they span (Auto), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    resolution=1080,antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
+    antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
     sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
@@ -63,7 +63,7 @@ GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
     .Low   ={sun_shadows=true,indirect_light=.Probes,light_probes=.Low,light_samples=7,light_half_resolution=true,glass_layers=1,textures=.Low,detail=.Low},
     .Medium={sun_shadows=true,indirect_light=.Probes,light_probes=.Medium,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.Medium,detail=.Medium},
     .High  ={sun_shadows=true,indirect_light=.Probes,light_probes=.High,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,frame_generation=true},
-    .Ultra ={sun_shadows=true,indirect_light=.Probes,light_probes=.High,light_samples=31,glass_layers=2,textures=.Ultra,detail=.Ultra,frame_generation=true},
+    .Ultra ={sun_shadows=true,indirect_light=.Probes,light_probes=.Ultra,light_samples=31,glass_layers=2,textures=.Ultra,detail=.Ultra,frame_generation=true},
 }
 
 // The frames per second of its own a game needs under generated ones (AMD's
@@ -115,7 +115,10 @@ graphics_settings_for_device :: proc(device:rhi.Device_Info) -> Graphics_Setting
     return g
 }
 
-GRAPHICS_PROBES :: [Light_Probes][2]u32{.Low={128,64},.Medium={256,96},.High={512,256}} // probes traced per frame, rays of each
+GRAPHICS_PROBES :: [Light_Probes][2]u32{.Low={128,64},.Medium={256,96},.High={256,128},.Ultra={512,256}} // probes traced per frame, rays of each
+// The probes of a cascade along x and z by the light probes: the finest
+// cascade reaches farther from the eye with more of them (render.Settings.probe_grid).
+GRAPHICS_PROBE_GRIDS :: [Light_Probes]u32{.Low=gpu.DEFAULT_SETTINGS.probe_grid,.Medium=gpu.DEFAULT_SETTINGS.probe_grid,.High=24,.Ultra=32}
 // The most samples of the direct light of a pixel: past it the image of a thousand lights does not change.
 GRAPHICS_LIGHT_SAMPLES_MAX :: 31
 GRAPHICS_TEXTURE_SIZES :: [Textures]u32{.Low=1024,.Medium=2048,.High=4096,.Ultra=8192}
@@ -137,15 +140,14 @@ GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
+    probes,grids,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
     s.taa=base.text_get(technique[:])!=gpu.ANTIALIASING_OFF
     s.gi_enabled=quality.indirect_light!=.Off
     s.probe_budget,s.probe_rays=probes[quality.light_probes][0],probes[quality.light_probes][1]
-    // The finest cascade reaches 15 m from the eye: what changes where it hands over to the next is far.
-    s.probe_grid=quality.light_probes==.High?32:gpu.DEFAULT_SETTINGS.probe_grid
+    s.probe_grid=grids[quality.light_probes]
     s.sun_shadows=quality.sun_shadows
     s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)
     s.direct_half_resolution=quality.light_half_resolution

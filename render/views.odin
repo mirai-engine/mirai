@@ -183,7 +183,7 @@ texture_views_prepare :: proc(r:^Renderer,views:[]Frame_View) -> bool {
             view_state_destroy(r,state)
         }
         state.texture,state.last_frame=view.texture,r.frame
-        if !create_targets(r,state,u32(size[0]),u32(size[1]),1) || !view_glass_buffers(r,state) {
+        if !create_targets(r,state,u32(size[0]),u32(size[1]),1,1) || !view_glass_buffers(r,state) {
             set_error(r,"view texture targets: %s",rhi.device_error(r.device))
             view_state_destroy(r,state)
             return false
@@ -277,11 +277,12 @@ prepare_views :: proc(r:^Renderer,views:[]Frame_View,alone:=false) -> bool {
         index+=1
         t:=&state.targets
         width,height:=u32(view.rect.z),u32(view.rect.w)
-        if t.output_width!=width || t.output_height!=height || t.width!=render_extent(width,scale) || t.height!=render_extent(height,scale) {
+        if t.output_width!=width || t.output_height!=height || t.width!=render_extent(width,scale) || t.height!=render_extent(height,scale) ||
+           t.resolved_width!=resolved_extent(width,t.width,pixel_density(r)) || t.resolved_height!=resolved_extent(height,t.height,pixel_density(r)) {
             rhi.device_wait_idle(r.device)
             destroy_targets(r,t,shadows=true)
         }
-        if t.ldr==0 && !create_targets(r,state,width,height,scale) {return false}
+        if t.ldr==0 && !create_targets(r,state,width,height,scale,pixel_density(r)) {return false}
         if !ensure_glass_targets(r,t) {return false}
         if !view_glass_buffers(r,state) {set_error(r,"view buffers: %s",rhi.device_error(r.device));return false}
     }

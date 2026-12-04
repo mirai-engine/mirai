@@ -24,8 +24,8 @@ Transient_Target :: enum u8 {
 
 // What a transient target is as large as: the scene, the points of the direct
 // light and of the contact occlusion (a point for each scale x scale pixels),
-// or what the view shows.
-Transient_Extent :: enum u8 {Scene, Points, Output}
+// the image TAA resolves (Targets.resolved_width) or what the view shows.
+Transient_Extent :: enum u8 {Scene, Points, Resolved, Output}
 
 Transient_Desc :: struct {
 	stage:  Transient_Stage,
@@ -54,8 +54,8 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Contact_Rays      = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact rays"},
 	.Contact_Light     = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact light"},
 	.Contact_Specular  = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact specular"},
-	.Post_Hdr          = {.Post, .Output, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
-	.Post_Hdr_2        = {.Post, .Output, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
+	.Post_Hdr          = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
+	.Post_Hdr_2        = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
 	.Post_Ldr_2        = {.Post, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR 2"},
 }
@@ -63,7 +63,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 
 // What the transient targets of a view are made for: its sizes and the
 // pixels across a point of the direct light and of the contact occlusion.
-Transient_Key :: struct {width, height, output_width, output_height, scale: u32}
+Transient_Key :: struct {width, height, resolved_width, resolved_height, output_width, output_height, scale: u32}
 
 // A heap of the transient targets of the views of one key, with the views that hold it.
 Transient_Heap :: struct {
@@ -112,7 +112,7 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 @(private)
 transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transient_Target]rhi.Texture_Desc, size: u64, ok: bool) {
 	points := [2]u32{(key.width + key.scale - 1) / key.scale, (key.height + key.scale - 1) / key.scale}
-	extents := [Transient_Extent][2]u32{.Scene = {key.width, key.height}, .Points = points, .Output = {key.output_width, key.output_height}}
+	extents := [Transient_Extent][2]u32{.Scene = {key.width, key.height}, .Points = points, .Resolved = {key.resolved_width, key.resolved_height}, .Output = {key.output_width, key.output_height}}
 	for stage in Transient_Stage {
 		staged: [len(Transient_Target)]rhi.Texture_Desc
 		targets: [len(Transient_Target)]Transient_Target
@@ -140,7 +140,7 @@ transient_layout :: proc(d: ^rhi.Device, key: Transient_Key) -> (descs: [Transie
 // again when the key changes.
 @(private)
 transient_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
-	key := Transient_Key{t.width, t.height, t.output_width, t.output_height, transient_scale(r)}
+	key := Transient_Key{t.width, t.height, t.resolved_width, t.resolved_height, t.output_width, t.output_height, transient_scale(r)}
 	if t.transient > 0 && r.transients[t.transient - 1].key != key {transient_release(r, t)}
 	if t.transient == 0 {
 		free := -1

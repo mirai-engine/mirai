@@ -578,7 +578,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // of the window as they are: it records those alone.
     alone:=frame.offscreen && len(frame.views)>0
     for view in frame.views {if view.texture==0 {alone=false}}
-    prepared_ok:=(r.main.targets.ldr!=0 || create_targets(r,&r.main,r.window_width,r.window_height,window_render_scale(r,f32(r.window_height)),true)) &&
+    prepared_ok:=(r.main.targets.ldr!=0 || create_targets(r,&r.main,r.window_width,r.window_height,window_render_scale(r,f32(r.window_height)),pixel_density(r),true)) &&
                  prepare_views(r,frame.views,alone) && (r.view_count>0 || (alone || frame.ui_only || scene_targets(r,&r.main)) && ensure_glass_targets(r,&r.main.targets)) &&
                  (frame.ui_only || air_tables_ensure(r) && points_prepare(r))
     if prepared_ok {ground_prepare(r)}
@@ -927,7 +927,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	switch p.plan.jitter {
 	case .Resolve: if settings.taa && .Resolve in p.plan.stages {phases = TAA_JITTER_PHASES}
 	case .None:
-	case .Upscale: phases = upscale_jitter_phases(t.width, t.output_width)
+	case .Upscale: phases = upscale_jitter_phases(t.width, t.resolved_width)
 	}
 	jitter := taa_jitter(p.view.turn, phases) if phases > 0 else Vec2{}
 	p.jitter_phases = phases
@@ -957,8 +957,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 		debug_view = DEBUG_VIEW_EXTENSION if p.inspection.mode == .None && p.inspection.record != nil else u32(p.inspection.mode),
 		indirect = s.indirect,
 		exposure = view_exposure(p),
-		// Rendering below the output resolution samples the mips the output would use.
-		texturing = {clamp(math.log2(f32(t.width) / f32(t.output_width)), -2, 0), 0, 0, 0},
+		// Rendering below the resolved resolution samples the mips the resolved image would use.
+		texturing = {clamp(math.log2(f32(t.width) / f32(t.resolved_width)), -2, 0), 0, 0, 0},
 	}
 	frame_view_constants(&f, camera, view, shift * proj, proj, forward, f32(t.height))
 	// The detail is that of the views of the window, also those of a frame that captures it.
@@ -1899,7 +1899,7 @@ side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side) {
 	p.glass = .All
 }
 
-// Temporal anti-aliasing and upscaling to the size the view is shown at.
+// Temporal anti-aliasing and upscaling to the resolved size of the view, a pixel per point.
 @(private)
 pass_taa :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -1923,7 +1923,7 @@ pass_taa :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.taa_frames[p.previous])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.taa_frames[p.current])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.direct_marks if marks else r.dummy_texture)
-	rhi.cmd_dispatch(cmd, groups(t.output_width, 8), groups(t.output_height, 8))
+	rhi.cmd_dispatch(cmd, groups(t.resolved_width, 8), groups(t.resolved_height, 8))
 	p.shown = t.taa[p.current]
 	t.taa_valid = true
 }
