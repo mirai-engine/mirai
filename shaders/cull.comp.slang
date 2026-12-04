@@ -138,15 +138,12 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         bool hidden = in_frustum && params.occlusion != 0u && occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz);
         visible = in_frustum && !hidden;
         if (!MIRAI_CULL_VIEWMODEL) candidates[i] = hidden ? 1u : 0u;
-        uint culled = WaveActiveCountBits(!in_frustum && !blended);
-        if (WaveIsFirstLane() && culled != 0u) InterlockedAdd(stats[0].culled_instances, culled);
-        uint kind = draw_kind(inst);
-        WAVE_KEYED_ADD(stats[0].tested[kind * 3u], kind, blended ? 0u : 1u);
+        if (!in_frustum && !blended) InterlockedAdd(stats[0].culled_instances, 1u);
+        if (!blended) InterlockedAdd(stats[0].tested[draw_kind(inst) * 3u], 1u);
     } else {
         bool candidate = candidates[i] != 0u;
         visible = candidate && !(params.occlusion != 0u && occluded(inst.bounds_min.xyz, inst.bounds_max.xyz, frame.view_proj_unjittered, frame.camera_position.xyz));
-        uint occluded_count = WaveActiveCountBits(candidate && !visible && !blended);
-        if (WaveIsFirstLane() && occluded_count != 0u) InterlockedAdd(stats[0].occluded_instances, occluded_count);
+        if (candidate && !visible && !blended) InterlockedAdd(stats[0].occluded_instances, 1u);
     }
     if (probed && visible) {
         InterlockedOr(stats[0].probe[0], CULL_PROBE_VISIBLE);
@@ -158,37 +155,28 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, 
         InterlockedMax(glass_dispatch[2], 1u);
     }
     if (!visible || blended) return;
-    // The lanes of a wave that hand clusters over count them, and take their
-    // chunks, with an atomic of each.
-    uint shown = WaveActiveCountBits(true);
-    if (WaveIsFirstLane()) {
-        InterlockedAdd(stats[0].visible_instances, shown);
-        if (params.phase != 0u) InterlockedAdd(stats[0].late[0], shown);
-    }
+    InterlockedAdd(stats[0].visible_instances, 1u);
 #ifdef MIRAI_COST
     cost_add(instance_mesh(inst), INVALID, COST_INSTANCES, 1u);
 #endif
-    uint kind = draw_kind(inst);
-    WAVE_KEYED_ADD(stats[0].kinds[kind * 3u], kind, 1u);
+    InterlockedAdd(stats[0].kinds[draw_kind(inst) * 3u], 1u);
+    if (params.phase != 0u) InterlockedAdd(stats[0].late[0], 1u);
     uint2 clusters = instance_clusters(view_detail(), inst, mesh);
     uint count = (clusters.y + CULL_CHUNK - 1u) / CULL_CHUNK;
-    uint asked = WaveActiveSum(count), base = 0u;
-    if (WaveIsFirstLane() && asked != 0u) InterlockedAdd(cull_state[CULL_CHUNK_COUNT], asked, base);
-    base = WaveReadLaneFirst(base) + WavePrefixSum(count);
+    uint base;
+    InterlockedAdd(cull_state[CULL_CHUNK_COUNT], count, base);
     uint kept = base >= params.chunk_capacity ? 0u : min(count, params.chunk_capacity - base);
-    uint dropped = WaveActiveSum(count - kept), total = WaveActiveMax(kept > 0u ? base + kept : 0u);
-    if (WaveIsFirstLane()) {
-        if (dropped != 0u) {
-            InterlockedAdd(cull_state[CULL_DROPPED], dropped);
-            InterlockedAdd(stats[0].dropped[0], dropped);
-        }
-        if (total != 0u) {
-            InterlockedMax(cull_state[CULL_CHUNK_DISPATCH], min(total, CULL_DISPATCH_X));
-            InterlockedMax(cull_state[CULL_CHUNK_DISPATCH + 1u], (total + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
-        }
+    if (kept < count) {
+        InterlockedAdd(cull_state[CULL_DROPPED], count - kept);
+        InterlockedAdd(stats[0].dropped[0], count - kept);
     }
     for (uint k = 0u; k < kept; k++) {
         uint first = k * CULL_CHUNK;
         chunks[base + k] = uint2(i, ((clusters.x + first) << 6u) | (min(CULL_CHUNK, clusters.y - first) - 1u));
+    }
+    if (kept > 0u) {
+        uint total = base + kept;
+        InterlockedMax(cull_state[CULL_CHUNK_DISPATCH], min(total, CULL_DISPATCH_X));
+        InterlockedMax(cull_state[CULL_CHUNK_DISPATCH + 1u], (total + CULL_DISPATCH_X - 1u) / CULL_DISPATCH_X);
     }
 }

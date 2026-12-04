@@ -29,10 +29,7 @@ omit or interleave stages.
 4. **occlusion & extension geometry.** Depth pyramid of the farthest reverse Z (gathers, 4x4
    footprint, +1 step; `pyramid_hides` compares projected depth with a slack) -> phase 1
    retest/raster -> rebuild pyramid (`pass_depth_pyramid_build` for `Gbuffer` extensions). Rounds 2+
-   run only on a view's first frame (no pyramid before) or while `cull_wanted` x `RASTER_LIST_SHARE`
-   of a raster list passes a round's share; otherwise the late round is the last and counts what it
-   leaves out, so the rounds return with the readback (a need that more than doubles past a
-   round within ~2 frames, without a cut, can show holes those frames).
+   draw what found no room in the lists of both phases; the last counts what it leaves out.
    `Stats.resolved_pixels`, `resolve_helpers`, `resolve_quads_again` (counted only while
    `Renderer.resolve_counted`: atomics per wave); `Stats.cull_dropped` grows
    lists and caches peaks in `Capacity_Marks` (`host/capacities.odin`). Runs `Simulate` (first
