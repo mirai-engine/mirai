@@ -10,6 +10,7 @@ import input "mirai:engine/input"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:project"
+import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -160,6 +161,23 @@ settings_machine_drop :: proc(s:^Session) {
     s.settings_machine=""
     settings_engine_free(s)
     settings_load(s)
+}
+
+// The views of a headless editor that measures (--native-resolution) draw the
+// scene at the lines they span: the engine layer it keeps in memory in place
+// of its file (machine_kept) takes Native over what the file says, so no file
+// changes and editor.show, which hands the editor to a person, drops it.
+settings_native_resolution :: proc(s:^Session) {
+    if !s.has_project || s.engine_root=="" || machine_kept(s) {return}
+    next:=project.settings_clone(settings_all(s),context.temp_allocator)
+    if error,layer:=project.settings_load(next,s.project_root,s.engine_root,{.Engine},machine=s.settings_machine);error.code!=.None {
+        notify(s,settings_error_text(s,error,layer))
+        return
+    }
+    for setting in next {
+        if setting.name=="Graphics_Settings" {(^erender.Graphics_Settings)(setting.value).resolution=gpu.RESOLUTION_NATIVE}
+    }
+    if message:=settings_store(s,next,.Engine);message!="" {notify(s,message)}
 }
 
 // Writes the values of a layer into its file, or keeps the engine layer in

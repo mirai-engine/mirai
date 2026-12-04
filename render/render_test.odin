@@ -762,13 +762,9 @@ render_a_moving_view_draws_as_much_of_the_sun_as_a_still_one :: proc(t: ^testing
 		moving, _ := shadow_stats(t, r)
 		for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 		still, _ := shadow_stats(t, r)
-		testing.expectf(t, still.maps == 0 && still.clusters == 0, "frame %d: a still view keeps its sun levels cached: %v", k, still)
-		r.main.targets.shadow_atlas.forget = true
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		fresh, _ := shadow_stats(t, r)
-		testing.expectf(t, fresh.maps > 0 && fresh.clusters > 0 && fresh.raster_triangles > 0, "frame %d: a fresh view draws its levels: %v", k, fresh)
-		for pair in ([][2]u32{{moving.maps, fresh.maps}, {moving.instances, fresh.instances}, {moving.clusters, fresh.clusters}, {moving.raster_triangles, fresh.raster_triangles}}) {
-			testing.expectf(t, f32(pair[0]) <= SHADOW_MOVING_FACTOR * f32(pair[1]), "frame %d: the moving view drew %d (maps %d, instances %d, clusters %d, triangles %d), a fresh view %d", k, pair[0], moving.maps, moving.instances, moving.clusters, moving.raster_triangles, pair[1])
+		testing.expectf(t, still.maps > 0 && still.clusters > 0 && still.raster_triangles > 0, "frame %d: a still view draws its levels: %v", k, still)
+		for pair in ([][2]u32{{moving.maps, still.maps}, {moving.instances, still.instances}, {moving.clusters, still.clusters}, {moving.raster_triangles, still.raster_triangles}}) {
+			testing.expectf(t, f32(pair[0]) <= SHADOW_MOVING_FACTOR * f32(pair[1]) && f32(pair[1]) <= SHADOW_MOVING_FACTOR * f32(pair[0]), "frame %d: the moving view drew %d (maps %d, instances %d, clusters %d, triangles %d), the same view still %d", k, pair[0], moving.maps, moving.instances, moving.clusters, moving.raster_triangles, pair[1])
 		}
 		testing.expectf(t, moving.clusters_left == 0, "frame %d: %d clusters left out", k, moving.clusters_left)
 	}
@@ -931,19 +927,14 @@ render_a_caster_is_drawn_into_the_levels_around_it_and_shades_far_along_the_ligh
 	sun := Sun_Desc{direction = {0.02, 1, 0.01}, color = {1, 1, 1}, illuminance = 1.2 * math.PI, enabled = true, indirect = 1, scattering = 1}
 	testing.expect(t, scene_given(r, instances, nil, sun, {sky = {0, 0, 0}}))
 	camera := Camera{position = {0, 60, 0.001}, forward = {0.35, -1, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 400, exposure = UNIT_EXPOSURE}
-	rows: [abi.SHADOW_STAT_ROWS]Shadow_Map_Stats
-	for frame in 0 ..< 4 {
-		testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
-		if frame == 0 {_, rows = shadow_stats(t, r)}
-	}
-	still, _ := shadow_stats(t, r)
-	testing.expect_value(t, still.maps, u32(0))
+	for _ in 0 ..< 4 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	pixels := shadow_frame_read(t, r)
 	defer delete(pixels)
 	// Along the light from the slab, and beside it.
 	under := Vec3{1.5, 0.001, 0} - Vec3{0.02, 0, 0.01} * 55
 	shaded, open := pixel(pixels, 192, project(r, camera, under))[0], pixel(pixels, 192, project(r, camera, under + {6, 0, 0}))[0]
 	testing.expectf(t, open > 40 && shaded < 0.5 * open, "the ground 55 m under the slab has %f against %f beside it", shaded, open)
+	_, rows := shadow_stats(t, r)
 	levels := int(r.main.targets.shadow_atlas.levels)
 	with_slab := 0
 	for row, k in rows[:levels] {

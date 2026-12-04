@@ -479,3 +479,15 @@ render_plan_moved_opens_a_moved_scene_where_the_base_has_it :: proc(t:^testing.T
     testing.expect_value(t,plan.views[0].scene,"raft_oceanography/raft.scene")
     testing.expect_value(t,render_plan_moved(root,"demo","main",plan).views[0].scene,"raft_oceanography/raft.scene")
 }
+
+// The editor mirai render and mirai bench measure draws at the lines its views
+// span, by its arguments alone (no settings file changes); one older than the
+// flag is opened without it.
+@(test)
+headless_command_asks_for_native_resolution_only_when_told :: proc(t:^testing.T) {
+    native:=headless_command("editor","demo",7990,{1440,900},true)
+    testing.expect(t,slice.contains(native[:],"--native-resolution") && slice.contains(native[:],"--headless"),strings.join(native[:]," ",context.temp_allocator))
+    older:=headless_command("editor","demo",7990,{1440,900},false)
+    testing.expect(t,!slice.contains(older[:],"--native-resolution"))
+    testing.expect_value(t,len(native),len(older)+1)
+}
