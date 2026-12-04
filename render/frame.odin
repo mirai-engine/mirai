@@ -1701,7 +1701,9 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED})
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED})^)
+	// What lets the sun through takes its shadow from the maps that hold it (direct_filter.comp).
+	if maps && p.layered {filter += {DIRECT_FILTER_COMP_MAPPED}}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_MAPPED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1792,7 +1794,9 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	Params :: struct {scale, pad0, pad1, pad2: u32}
 	params := Params{scale = scale}
 	rhi.cmd_timestamp(cmd, "contact")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact)^)
+	// Rays only at the finest detail: every other searches the depth of the view (contact.comp).
+	screen := rhi.Shader_Constants{} if r.settings.lod_error_pixels <= 1 else {CONTACT_COMP_SCREEN}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, screen, {CONTACT_COMP_SCREEN})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)

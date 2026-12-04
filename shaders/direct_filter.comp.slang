@@ -6,6 +6,9 @@
 //! constant unlisted MIRAI_NO_LIGHT_LISTS
 // unscattered: while no instance with a subsurface is in sight (subsurface.comp).
 //! constant unscattered MIRAI_NO_SUBSURFACE
+// mapped: while the view drew the maps of the sun, which then shadow the sun
+// through what lets light through, with no ray.
+//! constant mapped MIRAI_SUN_MAPPED
 // The last pass of the direct light of a view (direct_samples.slang): each
 // pixel takes what its points hold (direct_points.comp, direct_spread.comp),
 // with a point for each 2x2 pixels from the four around it of its surface.
@@ -15,7 +18,9 @@
 // got there: its shape is that of the pixels, not of the points. Then the
 // lights that cast no shadows as they are, from the list of its tile
 // (light_lists.slang), those of extensions each through its ray, and the
-// other side of a surface that lets light through by its own rays
+// other side of a surface that lets light through: the sun by the maps of the
+// sun where the view drew them (MIRAI_SUN_MAPPED), which hold no color of what
+// it crosses, else by its ray, and the local lights by their own rays
 // (direct_lighting). It also leaves 1 where a sample met what changed, for
 // TAA. Of a pixel with a subsurface it leaves the light of the share its base
 // does not spread, and apart the light a white Lambert reflector there takes
@@ -51,7 +56,9 @@ struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uin
 
 // Short-range screen-space raymarch toward the sun in linear depth so fine
 // geometry absent from the shadow maps and TLAS (such as GPU-scattered grass)
-// grounds itself onto terrain and self-shadows.
+// grounds itself onto terrain and self-shadows. It reads the full depth, not
+// the depth pyramid, whose texels keep the farthest of what they cover and so
+// lose the blades that ground it.
 static const uint CONTACT_SHADOW_STEPS = 8u;
 static const float CONTACT_SHADOW_PIXELS = 24.0;
 static const float CONTACT_SHADOW_MAX_LEN = 0.25; // metres
@@ -103,6 +110,8 @@ float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
                 }
             }
         }
+        // What hides it whole leaves the steps after it nothing to add.
+        if (occlusion >= 1.0) break;
         sample_t += step_t;
     }
     return 1.0 - occlusion * dist_fade * CONTACT_SHADOW_STRENGTH;
@@ -129,7 +138,7 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             known += luminance(irradiance);
         }
     }
-    if (!MIRAI_NO_LIGHT_LISTS) light += light_list_lighting(s, known, light_list_of_pixel(p));
+    if (!MIRAI_NO_LIGHT_LISTS) light += light_list_lighting(s, known, light_list_of_pixel(p, depth_distance(depth)));
     float bias = view_bias(pixel.distance);
 #ifdef MIRAI_HOOK_LIGHTS
     light += direct_lighting(s, bias, 0u, LIGHTS_EXTENSION, float2(-1.0, 0.0), swayed);
@@ -141,12 +150,23 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             if (luminance(transmit) > light_cutoff()) {
                 // Offset toward the sun-facing hemisphere so upward-facing foliage does not self-intersect.
                 float3 side = cosine > 0.0 ? normal : -normal;
-                float3 origin = offset_origin(pixel.position - swayed, side, bias);
-                uint crossed;
-                float3 through = trace_through(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), s.transmit, crossed);
+                float3 through;
+                if (MIRAI_SUN_MAPPED) {
+                    // The part of the sun its points hold, else what its map holds on the side the sun is.
+                    float seen = sun < 0.0 ? sun_shadow_seen(pixel.position, side, false) : sun;
+                    through = float3(seen < 0.0 ? 1.0 : seen);
+                } else {
+                    float3 origin = offset_origin(pixel.position - swayed, side, bias);
+                    uint crossed;
+                    through = trace_through(origin, frame.sun_direction.xyz, sun_reach(origin, frame.sun_direction.xyz), s.transmit, crossed);
+                }
                 light += transmit * through;
             }
         }
+        // Without local lights nor those of extensions its other side takes none.
+#ifndef MIRAI_HOOK_LIGHTS
+        if (frame.light_nodes != 0u)
+#endif
         light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
     }
     return finite_or_zero(light);

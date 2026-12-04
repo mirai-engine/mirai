@@ -8,8 +8,11 @@ import "mirai:rhi"
 // for the cell, which each point then sums with no walk. The cells of a view
 // are the tiles of its screen, LIGHT_LIST_TILE pixels a side, listed again
 // each frame from the depths and the normals of their pixels
-// (shaders/light_lists.comp.slang). A list is a block of Targets.light_lists,
-// that many texels across and LIGHT_LIST_ROWS down, a word each.
+// (shaders/light_lists.comp.slang): a tile whose depths lie far apart is two
+// cells, its near points and its far ones. A list is a block of
+// Targets.light_lists, that many texels across and LIGHT_LIST_ROWS down, a
+// word each: the near lists of the tiles, then their far lists, then a row of
+// texels for each row of tiles with the depth each splits at.
 //
 // What a list holds does not depend on where its cell comes from: a list of a
 // cell of the world takes the same block, the same fill over the box of its
@@ -39,7 +42,7 @@ light_lists_record :: proc(p: ^Pass) -> (lists: rhi.Texture, ok: bool) {
 	r, cmd, t := p.r, p.cmd, p.t
 	if !lights_listed(p.frame) {return r.dummy_uint, true}
 	tiles := [2]u32{groups(t.width, LIGHT_LIST_TILE), groups(t.height, LIGHT_LIST_TILE)}
-	target(r, cmd, &t.light_lists, tiles.x * LIGHT_LIST_TILE, tiles.y * LIGHT_LIST_ROWS, .R32_Uint, {.Sampled, .Storage}, "light lists", shared = true) or_return
+	target(r, cmd, &t.light_lists, tiles.x * LIGHT_LIST_TILE, tiles.y * (2 * LIGHT_LIST_ROWS + 1), .R32_Uint, {.Sampled, .Storage}, "light lists", shared = true) or_return
 	Params :: struct {tiles: [2]u32, pad: [2]u32}
 	params := Params{tiles = tiles}
 	rhi.cmd_timestamp(cmd, "light lists")
