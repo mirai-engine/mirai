@@ -48,7 +48,7 @@ Impostor_Images :: struct {
 	center:                 Vec3, // of the sphere every frame sees, in the space of the impostor
 	radius:                 f32,
 	color, normal, surface: []u8, // RGBA8, (grid * frame) pixels a side, rows from the top
-	transmission:           Vec3, // the color of the light its materials let through, by how much they do
+	transmitted:            []u8, // RGBA8, the color of the light its materials let through (impostor_transmission)
 }
 
 // What the captures keep on the GPU from one to the next, which the renderer holds.
@@ -72,6 +72,7 @@ impostor_images_destroy :: proc(images: ^Impostor_Images, allocator := context.a
 	delete(images.color, allocator)
 	delete(images.normal, allocator)
 	delete(images.surface, allocator)
+	delete(images.transmitted, allocator)
 	images^ = {}
 }
 
@@ -291,21 +292,19 @@ impostor_capture :: proc(r: ^Renderer, parts: []Impostor_Part, grid, frame: u32,
 	images = {grid = grid, frame = frame, center = center, radius = radius}
 	texels := int(side) * int(side) * 4
 	color_error, normal_error, surface_error, transmitted_error: mem.Allocator_Error
-	transmitted: []u8
 	images.color, color_error = make([]u8, texels, allocator)
 	images.normal, normal_error = make([]u8, texels, allocator)
 	images.surface, surface_error = make([]u8, texels, allocator)
-	transmitted, transmitted_error = make([]u8, texels, context.temp_allocator)
+	images.transmitted, transmitted_error = make([]u8, texels, allocator)
 	if color_error != nil || normal_error != nil || surface_error != nil || transmitted_error != nil {
 		set_error(r, "impostor capture: out of memory for %dx%d images", side, side)
 		impostor_images_destroy(&images, allocator)
 		return {}, false
 	}
-	if !rhi.texture_read(device, state.color, images.color) || !rhi.texture_read(device, state.normal, images.normal) || !rhi.texture_read(device, state.surface, images.surface) || !rhi.texture_read(device, state.transmitted, transmitted) {
+	if !rhi.texture_read(device, state.color, images.color) || !rhi.texture_read(device, state.normal, images.normal) || !rhi.texture_read(device, state.surface, images.surface) || !rhi.texture_read(device, state.transmitted, images.transmitted) {
 		impostor_images_destroy(&images, allocator)
 		return {}, false
 	}
-	images.transmission = impostor_transmission(images.surface, transmitted)
 	return images, true
 }
 

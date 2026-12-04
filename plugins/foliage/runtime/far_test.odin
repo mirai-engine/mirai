@@ -1,5 +1,6 @@
 package foliage
 
+import "base:runtime"
 import "core:math"
 import "core:math/linalg"
 import "core:slice"
@@ -111,7 +112,7 @@ a_layer_with_an_impostor_draws_its_mesh_up_to_its_distance :: proc(t:^testing.T)
     defer foliage_resident_free(&resident)
     resident.detail={1,1}
     key:=Kind_Key{{6,6},64}
-    append(&resident.kinds,Resident_Kind{key=key,made=true,color=1,normal=2,surface=3})
+    append(&resident.kinds,kind_for_test({key=key,holds=1,made=true,color=1,normal=2,surface=3}))
     sparse,full:=impostor_row(&resident,&tree,key,0),impostor_row(&resident,&tree,key,DENSITY_BANDS-1)
     testing.expect(t,sparse.low.w==100 && abs(full.low.w-100*DENSITY_LOD_MIN)<1e-3 && full.high.w<sparse.high.w,"the full cell gives way sooner")
     testing.expect(t,full.far==sparse.far,"and is gone where the sparse one is")
@@ -259,11 +260,40 @@ what_the_renderer_forgets_takes_the_crowns_and_far_forms_with_it :: proc(t:^test
     append(&owner.kinds,Kind_Key{{6,6},64})
     append(&resident.owners,owner)
     append(&resident.crowns,Shared_Crown{coord={0,0},mesh=crown,users=2})
-    append(&resident.kinds,Resident_Kind{key={{6,6},64},made=true})
+    append(&resident.kinds,kind_for_test({key={{6,6},64},holds=1,made=true}))
     resident_forget(&resident)
     testing.expect_value(t,len(resident.crowns),0)
     testing.expect_value(t,len(resident.kinds),0)
     testing.expect(t,len(resident.owners[0].cells)==0 && !resident.owners[0].built && len(resident.owners[0].kinds)==0)
+}
+
+@(private="file")
+kind_for_test :: proc(kind:Resident_Kind) -> ^Resident_Kind {
+    made:=new(Resident_Kind,runtime.heap_allocator())
+    made^=kind
+    return made
+}
+
+// A far form is made once for the worlds that show it: the second takes that
+// of the first without spending its budget, one that changed is not taken,
+// and the last to let go frees it.
+@(test)
+worlds_share_the_far_forms_of_an_asset :: proc(t:^testing.T) {
+    store:Foliage_Kinds
+    defer foliage_kinds_free(&store)
+    a,b:=Foliage_Resident{store=&store},Foliage_Resident{store=&store}
+    key:=Kind_Key{{6,6},64}
+    a.kinds_left,b.kinds_left=1,1
+    testing.expect_value(t,kind_ensure(&a,nil,nil,nil,context.allocator,key,nil,true,nil,{}),0)
+    testing.expect_value(t,kind_ensure(&b,nil,nil,nil,context.allocator,key,nil,true,nil,{}),0)
+    testing.expect(t,len(store.kinds)==1 && a.kinds[0]==b.kinds[0] && a.kinds[0].holds==2 && b.kinds_left==1)
+    a.kinds[0].stale=true
+    testing.expect_value(t,kind_ensure(&b,nil,nil,nil,context.allocator,key,nil,true,nil,{}),1)
+    testing.expect_value(t,len(store.kinds),2)
+    foliage_resident_free(&a)
+    testing.expect_value(t,len(store.kinds),2)
+    foliage_resident_free(&b)
+    testing.expect_value(t,len(store.kinds),0)
 }
 
 // The far form of a layer is not made, nor the budget of the frame spent on
