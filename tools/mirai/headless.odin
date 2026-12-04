@@ -61,6 +61,12 @@ headless_fit :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:s
     for attempt in 0..<2 {
         if !headless_open(e,tool,label,editor,project,checkout,log,window,port,given if attempt==0 else nil,charge) {return false}
         rendered,shown,said:=view_sizes(e.port)
+        // Auto defaults one step below native; headless_fit measures at the exact size requested.
+        if said && rendered.y>0 && rendered.y<shown.y {
+            if _,_,set:=api.rpc_call(e.port,"settings.set",`{"settings":{"Graphics_Settings":{"resolution":16384}}}`,1,RENDER_TIMEOUT_MS,context.temp_allocator);set {
+                rendered,shown,said=view_sizes(e.port)
+            }
+        }
         fitted,problem:=view_window(size,window,rendered,shown,said)
         if problem!="" {fmt.eprintfln("mirai %s: %s %s",tool,label,problem);return false}
         if fitted==window {
