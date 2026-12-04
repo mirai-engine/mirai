@@ -155,6 +155,8 @@ if rhi.device_shares_textures(dev) {
   (`tlas_translator_set` before self-test). BLAS/TLAS suballocate from `ACCEL_BLOCK_BYTES` blocks
   (`rhi/arena.odin`, `accel_memory`). Build failure sets `device_error`; renderer retries and sets
   `Stats.problem` (`engine.status` `renderer_problem`, `engine.diagnostics` `renderer`).
+- Metal makes a bound TLAS's BLASes and instance buffer resident with one `useResources` per
+  encoder (`Mtl_Accel.referenced`, `Command_List.resident_accel`), not a call per BLAS per bind.
 
 ```odin
 inst := rhi.Tlas_Instance{
