@@ -173,8 +173,10 @@ are kept here and, where the license asks for it, in the header of the file.
   entropy libraries. See `std/compressor/data/LICENSE-zstd.txt`. Game.
 - **Bevy** (MIT or Apache-2.0; © the Bevy contributors), <https://github.com/bevyengine/bevy>.
   The band over which a level of the sun blends into the next, in
-  `shaders/include/shadow_maps.slang` and `shaders/direct_maps.comp.slang`, and the auto-exposure
-  speed and transition defaults of `shaders/exposure_adapt.comp.slang`, altered. Game.
+  `shaders/include/shadow_maps.slang` and `shaders/direct_maps.comp.slang`, the auto-exposure
+  speed and transition defaults of `shaders/exposure_adapt.comp.slang`, and the sun's diffuse
+  transmission shadowed by the sun's shadow maps in `shaders/direct_filter.comp.slang`,
+  altered. Game.
 - **Filament** (Apache-2.0; © Google LLC), <https://github.com/google/filament>. Multi-scattering
   energy compensation and anisotropic bent reflection references in `shaders/include/brdf.slang`,
   altered. Game.

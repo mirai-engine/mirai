@@ -58,6 +58,15 @@
   reach). Fixed 4x4 rotation averaged by `contact_pixels.comp`; `contact_light.comp` evaluates
   diffuse/specular probe light. Nested views trace in world space without filtering across portals.
 - **Beyond volume.** Rays trace full range for sky visibility (caves stay dark; no bounce gather).
+- **Screen horizon (`CONTACT_COMP_SCREEN`).** At every detail but the finest
+  (`lod_error_pixels > 1`; Ultra and `DEFAULT_SETTINGS` keep the rays), a point traces nothing:
+  `contact_horizon` searches the linear depth along 2 lines turned by the 4x4 pattern, 3 taps a
+  side (12), denser near the point, within the reach (0.6 m near; a share of the distance beyond
+  the volume) and at most 6% of the view height. Each side keeps the highest rise over the
+  tangent plane (`sin^2`, past a rise bias for normal maps); near, what stands nearer hides
+  more (x1.5, as the rays); a tap on a diffuse-transmission surface hides 0.7 of a solid one.
+  Constant cost whatever the scene holds; it sees only what the view shows (no off-screen or
+  hidden occluders, no caves beyond the volume).
 - **Small instances** (< `SMALL_INSTANCE_REACH`): `RAY_SMALL`—seen by contact and
   direct light, skipped by `MIRAI_TRACE_PROBES` (moves never wake volume; emissives need
   `light_stands_for`). Resizing/posing updates class.
