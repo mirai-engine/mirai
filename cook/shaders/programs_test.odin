@@ -387,6 +387,7 @@ the_probe_of_a_surface_program_says_whether_it_sets_alpha :: proc(t:^testing.T) 
         {"Built","s=mirai_surface_standard(ctx);s.emission+=p.tint;",false}, // the alpha of its material
         {"Rebuilt","s=mirai_surface_standard(ctx);s.alpha*=p.tint.z;",true},
         {"Specular","s.specular_factor=p.tint.x;",false},
+        {"Unspecular","s.specular_factor = 0.0;",false}, // reflects nothing: GBUFFER_SPECULAR_NONE
     }
     for c in cases {
         fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\nnamespace %s {{struct Parameters {{float3 tint;uint map;}}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);%sreturn s;}}}}\n",c.name,c.name,c.body))
