@@ -24,7 +24,7 @@ float stage_time() {
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID) {
-    Particle_Work work;
+    Particle_Work work = (Particle_Work)0;
     if (params.mode != 3u) {
         work = particle_work(group, local.x, params.emitter_first);
         if (work.slot == INVALID) return;
