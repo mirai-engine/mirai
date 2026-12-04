@@ -184,8 +184,17 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 		r.stats.cull_dropped = stats.most_dropped
 		r.stats.raster_vertices, r.stats.raster_triangles, r.stats.raster_deferred = stats.raster[0], stats.raster[1], stats.raster[2]
 		// A list that dropped grows for the frames after, by what it lacked.
+		shadow_dropped := stats.views_shadow.clusters_left > 0
 		for dropped, list in stats.most_dropped {
-			if dropped > 0 && list < .Raster_Vertices {r.scene.cull_wanted[list] = max(r.scene.cull_wanted[list], r.scene.cull_capacity[list] + dropped)}
+			if dropped > 0 && list < .Raster_Vertices {
+				r.scene.cull_wanted[list] = max(r.scene.cull_wanted[list], r.scene.cull_capacity[list] + dropped)
+				if list == .Shadow_Groups || list == .Shadow_Chunks || list == .Shadow_Entries {shadow_dropped = true}
+			}
+		}
+		if shadow_dropped {
+			r.main.targets.shadow_atlas.forget = true
+			for &view in r.views {view.targets.shadow_atlas.forget = true}
+			for &view in r.texture_views {if view.texture != 0 {view.targets.shadow_atlas.forget = true}}
 		}
 		most := CULL_MOST
 		for &wanted, list in r.scene.cull_wanted {wanted = min(wanted, most[list])}

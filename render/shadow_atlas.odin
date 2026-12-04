@@ -15,13 +15,12 @@ import "mirai:std/base"
 // drawn through the lists of the raster of the view (raster_lists.slang).
 //
 // The sun has a level for each octave of the distance from the eye: squares
-// across the light, each twice as wide as the one before, all drawn again
-// every frame from the camera and the sun alone. A frame holds nothing of the
-// frame before, so no level shows a caster, a camera or a sun where it was:
-// a view that turns, an eye that jumps and a sun that turns cost what a still
-// one costs. A level does not turn with the view and moves by whole texels of
-// its own, which lie on the world, so that its texels hold the same places
-// while the eye moves.
+// across the light, each twice as wide as the one before. A level does not
+// turn with the view and moves by whole texels of its own, which lie on the
+// world, so that its texels hold the same places while the eye moves. Levels
+// are kept in the atlas across frames and drawn again only when their map,
+// cull cell, cut, list capacities or a caster overlapping their ring changed,
+// or when a frame asks for cost counts.
 //
 // A local light whose sphere covers SHADOW_LIGHT_SHARE of the view (and keeps
 // SHADOW_LIGHT_KEEP once it does) takes a tile for each face of the cube
@@ -120,6 +119,7 @@ Shadow_Atlas :: struct {
 	changes: Occluder_Changes, // what casts shadows and changed since its tiles were last drawn
 	forget:  bool,   // every tile is drawn again in the next frame
 	cut:     f32,    // the threshold of the cut the tiles were drawn with
+	cull_capacity: [3]u32, // capacities of Shadow_Groups, Shadow_Chunks, Shadow_Entries the atlas was drawn with
 	cull:    [3]i32, // the cell of the world of the eye its tiles leave out the batches past their cull distance from (SHADOW_CULL_STEP)
 	culled:  bool,   // its tiles were drawn from that cell
 	tables:  u64,    // the tables of the batches cull_near and cull_far were found in (Batch_State.tables)
@@ -547,7 +547,7 @@ shadow_atlas_plan :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) -> (ro
 			texel := (m.span.z - m.span.x) / f32(abi.SHADOW_SUN_SIDE)
 			// Timed wind sway only shifts shadow texels visibly on near cascades (<= 2 cm/texel).
 			near_wind := texel <= 0.02
-			stale := a.forget || k >= a.sun_cached || a.changes.covers || cull_moved ||
+			stale := a.forget || p.cost != 0 || k >= a.sun_cached || a.changes.covers || cull_moved ||
 				mem.compare_ptrs(&a.sun_maps[k], &m, size_of(Gpu_Shadow_Map)) != 0 ||
 				(batch_sways && near_wind)
 			for box in a.changes.boxes[:a.changes.count] {
@@ -618,8 +618,9 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	s := &r.scene
 	if !p.draw {return false}
 	a, d := &t.shadow_atlas, &r.shadow_buffers
-	// The tiles hold nothing they can keep when the atlas is new or the cut changed.
-	if a.depth == 0 || a.cut != r.settings.lod_error_pixels {a.forget = true}
+	// The atlas holds nothing it can keep when new, the cut changed, or shadow list capacities changed.
+	caps := [3]u32{s.cull_capacity[.Shadow_Groups], s.cull_capacity[.Shadow_Chunks], s.cull_capacity[.Shadow_Entries]}
+	if a.depth == 0 || a.cut != r.settings.lod_error_pixels || a.cull_capacity != caps {a.forget = true}
 	zone := render_zone_begin(r, "shadow plan")
 	plan: Shadow_Plan
 	rows, ok := shadow_atlas_plan(p, a, &plan)
@@ -633,6 +634,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 		return false
 	}
 	a.cut = r.settings.lod_error_pixels
+	a.cull_capacity = caps
 	// What the passes after this one read of the maps (sun_shadow_seen): the
 	// constants of the view are read when the frame runs.
 	copy(p.frame.sun_map_rows[:], ([^][4]u32)(raw_data(plan.maps[:]))[:plan.levels * SHADOW_MAP_ROWS])

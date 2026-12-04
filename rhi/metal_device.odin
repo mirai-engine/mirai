@@ -40,6 +40,7 @@ Mtl_Texture :: struct {
 // accesses to the textures that overlap.
 Mtl_Heap :: struct {
 	handle:   ^MTL.Heap,
+	size:     u64,
 	textures: [HEAP_TEXTURES]Texture,
 	count:    int,
 	name:     Resource_Name,
