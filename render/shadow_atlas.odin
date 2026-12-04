@@ -112,8 +112,10 @@ Shadow_Light :: struct {
 Shadow_Atlas :: struct {
 	depth:   rhi.Texture,
 	data:    rhi.Transient, // of this frame
-	levels:  u32, // of the sun it drew in its last frame
-	lights:  [SHADOW_LIGHTS]Shadow_Light,
+	levels:     u32, // of the sun it drew in its last frame
+	sun_maps:   [SHADOW_SUN_LEVELS]Gpu_Shadow_Map, // what the sun squares of depth hold
+	sun_cached: u32, // sun levels whose squares in depth hold sun_maps
+	lights:     [SHADOW_LIGHTS]Shadow_Light,
 	cells:   [abi.SHADOW_TILE_ROWS]u32, // a bit a cell a tile takes
 	changes: Occluder_Changes, // what casts shadows and changed since its tiles were last drawn
 	forget:  bool,   // every tile is drawn again in the next frame
@@ -486,11 +488,41 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 	a.changes, a.forget = {}, false
 }
 
-// The maps of this frame: the levels of the sun, drawn every frame, and the
-// tiles of the lights, of which those whose casters changed are drawn;
-// written to a buffer of this frame: a word for each light of the scene (its
-// first map + 1, and from bit abi.SHADOW_LIGHT_FACES the faces it has), the
-// rows of each map, then the maps the frame draws, a word each.
+// Whether a world-space AABB casts shadows into orthographic sun map `m` outside
+// any finer cascade `inner` (when `has_inner` is true). In orthographic light
+// space every sun ray is perpendicular to (right, up), so a caster whose light-
+// space footprint lies strictly inside `inner` (with a margin for cascade blend)
+// cannot shadow any pixel that samples `m`.
+@(private)
+shadow_sun_box_hits :: proc "contextless" (m: Gpu_Shadow_Map, low, high: Vec3, inner: Gpu_Shadow_Map = {}, has_inner := false) -> bool {
+	c := (low + high) * 0.5
+	e := (high - low) * 0.5
+	d := c - m.origin
+	rx := linalg.dot(d, m.right)
+	ex := abs(m.right.x) * e.x + abs(m.right.y) * e.y + abs(m.right.z) * e.z
+	if rx + ex < m.span.x || rx - ex > m.span.z {return false}
+	ry := linalg.dot(d, m.up)
+	ey := abs(m.up.x) * e.x + abs(m.up.y) * e.y + abs(m.up.z) * e.z
+	if ry + ey < m.span.y || ry - ey > m.span.w {return false}
+	rz := linalg.dot(d, m.forward)
+	ez := abs(m.forward.x) * e.x + abs(m.forward.y) * e.y + abs(m.forward.z) * e.z
+	if rz - ez > m.far {return false}
+	if has_inner {
+		// Leave a 4-texel border of `inner` so pixels near the cascade edge still see casters.
+		pad := 4 * (inner.span.z - inner.span.x) / f32(abi.SHADOW_SUN_SIDE)
+		if rx - ex >= inner.span.x + pad && rx + ex <= inner.span.z - pad &&
+		   ry - ey >= inner.span.y + pad && ry + ey <= inner.span.w - pad {
+			return false
+		}
+	}
+	return true
+}
+
+// The maps of this frame: the levels of the sun whose map or casters changed,
+// and the tiles of the lights whose casters changed; written to a buffer of
+// this frame: a word for each light of the scene (its first map + 1, and from
+// bit abi.SHADOW_LIGHT_FACES the faces it has), the rows of each map, then the
+// maps the frame draws, a word each.
 @(private)
 shadow_atlas_plan :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) -> (rows: u32, ok: bool) {
 	r := p.r
@@ -498,8 +530,56 @@ shadow_atlas_plan :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) -> (ro
 	sun := s.sun
 	if sun.enabled && r.settings.sun_shadows && !sun.shadowless && p.camera.projection != .Orthographic {
 		plan.levels = u32(shadow_sun_levels(plan.maps[:], sun.direction, p.frame.camera_position.xyz, r.origin, p.camera.far, r.settings.sun_distance, s.bounds_min, s.bounds_max, s.has_bounds))
-		for k in 0 ..< plan.levels {plan.draws[k] = k}
-		plan.count, plan.any = plan.levels, plan.levels > 0
+		eye := p.frame.camera_position.xyz
+		cell := shadow_cull_cell(eye, r.origin)
+		cull_moved := a.culled && !shadow_cull_holds(a.cull, eye, r.origin) && cell != a.cull && a.cull_near <= a.cull_far
+		batch_sways := false
+		if r.settings.wind_distance > 0 {
+			for index in s.batch.drawn {
+				desc := &s.batch.records[index].desc
+				if .Casts_Shadow in desc.flags && desc.sway > 0 {batch_sways = true; break}
+			}
+		}
+		for k in 0 ..< plan.levels {
+			m := plan.maps[k]
+			has_inner := k > 0
+			inner := plan.maps[k - 1] if has_inner else Gpu_Shadow_Map{}
+			texel := (m.span.z - m.span.x) / f32(abi.SHADOW_SUN_SIDE)
+			// Timed wind sway only shifts shadow texels visibly on near cascades (<= 2 cm/texel).
+			near_wind := texel <= 0.02
+			stale := a.forget || k >= a.sun_cached || a.changes.covers || cull_moved ||
+				mem.compare_ptrs(&a.sun_maps[k], &m, size_of(Gpu_Shadow_Map)) != 0 ||
+				(batch_sways && near_wind)
+			for box in a.changes.boxes[:a.changes.count] {
+				if stale {break}
+				stale = shadow_sun_box_hits(m, box.low, box.high, inner, has_inner)
+			}
+			if !stale {
+				for handle in s.pose_active {
+					pose := pose_get(s, handle)
+					if pose == nil || !(pose.dirty || pose.settle) || pose.first_instance < 0 {continue}
+					if pose.sways && !near_wind {continue}
+					for idx := pose.first_instance; idx >= 0; idx = s.instance_pose_next[idx] {
+						inst := s.instances[idx]
+						if inst.meta.x & INSTANCE_UNSHADOWED != 0 {continue}
+						if shadow_sun_box_hits(m, inst.bounds_min.xyz, inst.bounds_max.xyz, inner, has_inner) {
+							stale = true
+							break
+						}
+					}
+					if stale {break}
+				}
+			}
+			a.sun_maps[k] = m
+			if stale {
+				plan.draws[plan.count] = k
+				plan.count += 1
+			}
+		}
+		a.sun_cached = plan.levels
+		plan.any = plan.levels > 0
+	} else {
+		a.sun_cached = 0
 	}
 	a.levels = plan.levels
 	shadow_light_tiles(p, a, plan)

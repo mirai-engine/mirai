@@ -1,4 +1,6 @@
 #include "native.slang"
+// unlayered: while no instance with layers is in sight (gbuffer.slang).
+//! constant unlayered MIRAI_GBUFFER_NO_LAYERS
 // The light of the probe volume at each pixel from the points of contact.comp
 // and contact_light.comp around it on its surface, on its side of the opening of a nested view: the
 // contact occlusion over the 4x4 points around it, which hold each turn of
@@ -23,18 +25,20 @@ struct Params_Block { uint scale; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PASS2, 0)]] Texture2D<float4> contact_in : register(MIRAI_REGISTER(t, SLOT_PASS2), space0);
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> irradiance_in : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> specular_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
-// x: the irradiance by the contact occlusion; y: the light around the specular lobe.
-[[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_indirect : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
+[[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> back_in : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
+// x: the irradiance by the contact occlusion; y: the light around the specular lobe; z: back-side irradiance for thin surfaces.
+[[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> out_indirect : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
 
 // The points a group of pixels takes, from the first of the 4x4 around its
 // first pixel: the position of each and on which side of the opening of a
 // nested view it is (0: none there), its normal and contact occlusion, and its
-// irradiance and specular light.
+// irradiance, specular and back-side light.
 #define CONTACT_TILE 11
 groupshared float4 tile_points[CONTACT_TILE * CONTACT_TILE];
 groupshared float4 tile_normals[CONTACT_TILE * CONTACT_TILE];
 groupshared float3 tile_irradiance[CONTACT_TILE * CONTACT_TILE];
 groupshared float3 tile_specular[CONTACT_TILE * CONTACT_TILE];
+groupshared float3 tile_back[CONTACT_TILE * CONTACT_TILE];
 int2 contact_first(int2 p, int scale) { return scale == 1 ? p - 2 : (p - 3) >> 1; }
 
 // How much a point of the tile weighs for a pixel at `position` with normal
@@ -50,7 +54,7 @@ float contact_weight(int i, float3 position, float3 n, float depth, float width,
     return exp(-abs(dot(point.xyz - position, n)) / (width * float(max(apart.x, apart.y) + 1))) * facing2 * facing2;
 }
 
-float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
+float4 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
     float3 position = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth).position;
     float3 n = gbuffer_normal(p);
     float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
@@ -71,7 +75,7 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
     // The light bilinearly from the 2x2 points around, a point on the pixel of each.
     int2 low = p / scale;
     float2 f = float2(p - low * scale) / float(scale);
-    float3 irradiance = float3(0.0), specular = float3(0.0);
+    float3 irradiance = float3(0.0), specular = float3(0.0), back = float3(0.0);
     float near = 0.0;
     for (uint k = 0u; k < 4u; k++) {
         int2 o = int2(int(k & 1u), int(k >> 1u));
@@ -82,6 +86,7 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
         b *= contact_weight(i, position, n, depth, width, abs(q * scale - p));
         irradiance += tile_irradiance[i] * b;
         specular += tile_specular[i] * b;
+        if (!MIRAI_GBUFFER_NO_LAYERS) back += tile_back[i] * b;
         near += b;
     }
     // Else from the 4x4 points around of its surface, or the nearest of any.
@@ -97,6 +102,7 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
                 float w = contact_weight(i, position, n, depth, width, apart);
                 irradiance += tile_irradiance[i] * w;
                 specular += tile_specular[i] * w;
+                if (!MIRAI_GBUFFER_NO_LAYERS) back += tile_back[i] * w;
                 near += w;
                 if (tile_points[i].w != 0.0 && apart.x + apart.y < best) {
                     best = apart.x + apart.y;
@@ -107,11 +113,12 @@ float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
         if (near <= 0.0 && nearest >= 0) {
             irradiance = tile_irradiance[nearest];
             specular = tile_specular[nearest];
+            if (!MIRAI_GBUFFER_NO_LAYERS) back = tile_back[nearest];
             near = 1.0;
         }
     }
     near = max(near, 1e-20);
-    return float2(light_pack(irradiance / near * contact), light_pack(specular / near));
+    return float4(light_pack(irradiance / near * contact), light_pack(specular / near), MIRAI_GBUFFER_NO_LAYERS ? 0.0 : light_pack(back / near), 0.0);
 }
 
 [shader("compute")]
@@ -126,7 +133,7 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     for (uint i = index; i < uint(tile * tile); i += uint(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
         int2 q = corner + int2(int(i % uint(tile)), int(i / uint(tile)));
         float4 point = float4(0.0), normal = float4(0.0);
-        float3 irradiance = float3(0.0), specular = float3(0.0);
+        float3 irradiance = float3(0.0), specular = float3(0.0), back = float3(0.0);
         if (all(q >= 0) && all(q < points)) {
             int2 source = q * scale;
             float d = g_depth.Load(int3(source, 0)).r;
@@ -135,15 +142,17 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
                 normal = float4(gbuffer_normal(source), contact_in.Load(int3(q, 0)).r);
                 irradiance = irradiance_in.Load(int3(q, 0)).rgb;
                 specular = specular_in.Load(int3(q, 0)).rgb;
+                if (!MIRAI_GBUFFER_NO_LAYERS) back = back_in.Load(int3(q, 0)).rgb;
             }
         }
         tile_points[i] = point;
         tile_normals[i] = normal;
         tile_irradiance[i] = irradiance;
         tile_specular[i] = specular;
+        if (!MIRAI_GBUFFER_NO_LAYERS) tile_back[i] = back;
     }
     GroupMemoryBarrierWithGroupSync();
     if (any(at >= int2(frame.resolution))) return;
     float depth = g_depth.Load(int3(at, 0)).r;
-    out_indirect[at] = depth_empty(depth) ? float2(0.0) : contact_pixel(at, depth, corner, tile, scale);
+    out_indirect[at] = depth_empty(depth) ? float4(0.0) : contact_pixel(at, depth, corner, tile, scale);
 }

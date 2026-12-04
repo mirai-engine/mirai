@@ -79,11 +79,12 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     if (instance_batched(entry.instance)) gbuffer_cluster_moved(k, visible_moved[e * 2u], visible_moved[e * 2u + 1u]);
 #endif
     uint first = visibility_triangle(id) * 3u;
-    float3 placed[3];
+    bool tangents = material_tangents(m);
+    Gbuffer_Corner corners[3];
     float4 clip[3];
     [unroll] for (uint c = 0u; c < 3u; c++) {
-        placed[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c).world;
-        clip[c] = view_clip(placed[c]);
+        corners[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c);
+        clip[c] = view_clip(corners[c].world);
     }
     Visibility_Edges edges = visibility_edges(clip[0], clip[1], clip[2]);
     // Counter-clockwise on the screen is the front, as the raster takes it.
@@ -92,18 +93,16 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     float3 wx = visibility_barycentrics(edges, pixel + float2(1.0, 0.0));
     float3 wy = visibility_barycentrics(edges, pixel + float2(0.0, 1.0));
     Resolve_Point s;
-    s.input.in_world = placed[0] * w.x + placed[1] * w.y + placed[2] * w.z;
-    s.world_dx = placed[0] * wx.x + placed[1] * wx.y + placed[2] * wx.z - s.input.in_world;
-    s.world_dy = placed[0] * wy.x + placed[1] * wy.y + placed[2] * wy.z - s.input.in_world;
+    s.input.in_world = corners[0].world * w.x + corners[1].world * w.y + corners[2].world * w.z;
+    s.world_dx = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - s.input.in_world;
+    s.world_dy = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - s.input.in_world;
 
-    bool tangents = material_tangents(m);
     float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0), before = float3(0.0);
     float4 color = float4(0.0), tangent = float4(0.0);
     float2 uv = float2(0.0), uv_x = float2(0.0), uv_y = float2(0.0);
     float2 uv1 = float2(0.0), uv1_x = float2(0.0), uv1_y = float2(0.0);
-    uint2 surface = uint2(0u, 0u);
     [unroll] for (uint c = 0u; c < 3u; c++) {
-        Gbuffer_Corner p = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c);
+        Gbuffer_Corner p = corners[c];
         float3 n = transform_normal(inst.world_inv, p.v.normal);
         normal += n * w[c];
         normal_x += n * wx[c];
@@ -117,9 +116,8 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
         uv1_x += p.v.uv1 * wx[c];
         uv1_y += p.v.uv1 * wy[c];
         if (!k.still) before += gbuffer_corner_world_previous(inst, mesh, cluster, block, k, p) * w[c];
-        // A far mesh: its first corner says the surface of the triangle.
-        if (c == 0u) surface = p.v.surface;
     }
+    uint2 surface = corners[0].v.surface;
     s.input.in_normal = normal;
     s.input.in_vertex_color = color;
     s.input.in_color = (k.tinted ? color.rgb : float3(1.0)) * instance_tint(entry.instance, inst);

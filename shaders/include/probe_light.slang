@@ -74,15 +74,18 @@ float3 probe_specular(float4 around, float3 direction, float roughness) {
 #define INDIRECT_DIFFUSE (1u << PROBE_DIFFUSE)
 #define INDIRECT_SPECULAR (1u << PROBE_SPECULAR)
 #define INDIRECT_COAT (1u << PROBE_COAT)
+// Skip sampling back-side transmission irradiance when the caller supplies it (contact_pixels.comp).
+#define INDIRECT_NO_BACK (1u << 3u)
 
 // The light around a point of shading `s` for the lobes in `wants`, from one
 // read of the probe volume, or without it from the sky, by frame.indirect;
 // zero for the others. A point that lets light through also gets the irradiance around its other
-// side.
+// side unless INDIRECT_NO_BACK is set.
 Indirect indirect_lobes(float3 position, float3 normal, float3 view_dir, Shading s, uint wants, float occlusion) {
     Indirect light = indirect_make(float3(0.0), float3(0.0), occlusion);
     light.coat_radiance = float3(0.0);
-    if (shading_transmits(s)) light.back_irradiance = indirect_irradiance(position, -normal, view_dir);
+    if ((wants & INDIRECT_NO_BACK) == 0u && shading_transmits(s)) light.back_irradiance = indirect_irradiance(position, -normal, view_dir);
+    wants &= ~INDIRECT_NO_BACK;
     if (wants == 0u) return light;
     Probe_Directions directions;
     directions.at[PROBE_DIFFUSE] = normal;

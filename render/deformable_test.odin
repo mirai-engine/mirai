@@ -222,9 +222,11 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 	pose_sway(r, p, far)
 	testing.expect(t, !p.dirty, "past the wind it keeps the sway it had")
 	r.settings.wind_distance = 0
-	pose_sway(r, p, far)
-	testing.expect(t, p.dirty, "a wind of no distance leaves the program to say how far it sways")
 	pose_sway(r, p, near)
+	testing.expect(t, !p.dirty, "wind_distance 0 moves nothing")
+	r.settings.wind_distance = 30
+	pose_sway(r, p, near)
+	testing.expect(t, p.dirty, "turning wind back on moves it near")
 	pose_settled(p)
 	pose_sway(r, p, near)
 	testing.expect(t, !p.dirty, "a time that stands moves nothing")

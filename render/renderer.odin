@@ -404,7 +404,7 @@ Frame_Targets :: struct {
 	views:                   rhi.Texture, // R8 uint: 1 + the nested view of each pixel, 0 the view itself (pass_nested_add)
 	using contact_targets: struct {
 		contact_rays:            rhi.Texture, // at each point, its contact occlusion, linear depth and normal (contact.comp)
-		contact_points:          [2]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe (contact_light.comp)
+		contact_points:          [3]rhi.Texture, // at each point, the irradiance of the probe volume / its light around the specular lobe / its back-side irradiance (contact_light.comp)
 		contact:                 rhi.Texture, // both at each pixel, packed (contact_pixels.comp)
 	},
 	// What the decals give the surface of each pixel (decals.odin): transient targets (targets.odin).

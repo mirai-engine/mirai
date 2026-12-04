@@ -18,7 +18,7 @@ Transient_Stage :: enum u8 {
 Transient_Target :: enum u8 {
 	Decal_Color, Decal_Normal, Decal_Surface, Decal_Emission,
 	Direct_Blockers, Direct_Samples, Direct_Sun, Direct_Depth, Direct_Sun_Points, Direct_Spread,
-	Contact_Rays, Contact_Light, Contact_Specular,
+	Contact_Rays, Contact_Light, Contact_Specular, Contact_Back,
 	Post_Hdr, Post_Hdr_2, Post_Ldr, Post_Ldr_2,
 }
 
@@ -54,6 +54,7 @@ TRANSIENT_TARGETS :: [Transient_Target]Transient_Desc{
 	.Contact_Rays      = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact rays"},
 	.Contact_Light     = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact light"},
 	.Contact_Specular  = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact specular"},
+	.Contact_Back      = {.Contact, .Points, .RGBA16_Float, TRANSIENT_WRITTEN, "contact back"},
 	.Post_Hdr          = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR"},
 	.Post_Hdr_2        = {.Post, .Resolved, .RGBA16_Float, TRANSIENT_DRAWN + {.Storage}, "post HDR 2"},
 	.Post_Ldr          = {.Post, .Output, .RGBA8_Unorm, TRANSIENT_DRAWN, "post LDR"},
@@ -98,6 +99,7 @@ transient_slot :: proc "contextless" (t: ^Targets, target: Transient_Target) -> 
 	case .Contact_Rays:      return &t.contact_rays
 	case .Contact_Light:     return &t.contact_points[0]
 	case .Contact_Specular:  return &t.contact_points[1]
+	case .Contact_Back:      return &t.contact_points[2]
 	case .Post_Hdr:          return &t.post_hdr[0]
 	case .Post_Hdr_2:        return &t.post_hdr[1]
 	case .Post_Ldr:          return &t.post_ldr[0]

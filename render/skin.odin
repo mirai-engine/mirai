@@ -1830,7 +1830,7 @@ pose_active_in_frame :: proc(r: ^Renderer, p: ^Pose_Slot, frame: Frame_Desc, cam
 
 // A pose its programs sway with time (Pose_Slot.sways) moves again when the
 // time moved and the wind reaches it: within Settings.wind_distance of an eye
-// (0: at every distance). Past it, it keeps the sway it last had. Time alone
+// (0: the wind moves nothing). Past it, it keeps the sway it last had. Time alone
 // traces nothing again and measures no box (pose_traced, pose_bounds_job).
 @(private)
 pose_sway :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) {
@@ -1844,7 +1844,8 @@ pose_sway :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) {
 @(private)
 pose_in_wind :: proc(r: ^Renderer, p: ^Pose_Slot, cams: []Camera) -> bool {
 	reach := r.settings.wind_distance
-	if !(reach > 0) || r.frame_layout.nested || len(cams) == 0 {return true}
+	if !(reach > 0) {return false}
+	if r.frame_layout.nested || len(cams) == 0 {return true}
 	s := &r.scene
 	for index := p.first_instance; index >= 0; index = s.instance_pose_next[index] {
 		low, high := s.instances[index].bounds_min.xyz, s.instances[index].bounds_max.xyz

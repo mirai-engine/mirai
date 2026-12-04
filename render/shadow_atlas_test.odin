@@ -204,3 +204,30 @@ a_light_takes_a_map_for_each_face_it_lights_through :: proc(t: ^testing.T) {
 		}
 	}
 }
+
+
+// A coarser sun cascade ignores casters whose orthographic light-space footprint
+// lies strictly inside the finer cascade (inset by the edge blend margin), and
+// still dirties for casters straddling the border or lying in the outer ring.
+@(test)
+a_sun_level_skips_casters_inside_its_finer_level :: proc(t: ^testing.T) {
+	inner := Gpu_Shadow_Map{right = {1, 0, 0}, up = {0, 0, 1}, forward = {0, -1, 0}, near = -100, far = 100, span = {-16, -16, 16, 16}}
+	outer := Gpu_Shadow_Map{right = {1, 0, 0}, up = {0, 0, 1}, forward = {0, -1, 0}, near = -100, far = 100, span = {-32, -32, 32, 32}}
+	cases := []struct {
+		name:      string,
+		low, high: Vec3,
+		has_inner: bool,
+		want:      bool,
+	}{
+		{"small caster at center hits cascade 0", {-1, 0, -1}, {1, 2, 1}, false, true},
+		{"small caster at center skipped by cascade 1", {-1, 0, -1}, {1, 2, 1}, true, false},
+		{"caster straddling cascade 0 border hits cascade 1", {14, 0, -1}, {18, 2, 1}, true, true},
+		{"caster in outer ring hits cascade 1", {20, 0, 20}, {24, 5, 24}, true, true},
+		{"caster outside cascade 1 skipped", {40, 0, 40}, {44, 5, 44}, true, false},
+		{"caster past far plane skipped", {20, -120, 20}, {24, -110, 24}, true, false},
+	}
+	for c in cases {
+		got := shadow_sun_box_hits(outer if c.has_inner else inner, c.low, c.high, inner, c.has_inner)
+		testing.expectf(t, got == c.want, "%s: got %v, want %v", c.name, got, c.want)
+	}
+}

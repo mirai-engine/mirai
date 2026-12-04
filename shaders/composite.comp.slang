@@ -77,13 +77,14 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 direct = direct_light.Load(int3(p, 0)).rgb;
     bool given = (frame.flags & (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN)) == (FRAME_FLAG_GI | FRAME_FLAG_GI_GIVEN);
     bool gathered = params.gathered != 0u;
-    uint wants = (s.coat > 0.0 ? INDIRECT_COAT : 0u) | (gathered ? 0u : INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE));
+    uint wants = (s.coat > 0.0 ? INDIRECT_COAT : 0u) | (gathered ? INDIRECT_NO_BACK : INDIRECT_SPECULAR | (given ? 0u : INDIRECT_DIFFUSE));
     Indirect light = indirect_lobes(s.position, s.normal, s.view, s, wants, g.occlusion);
     float4 around = indirect_input.Load(int3(p, 0));
     if (given) light.irradiance = around.rgb * frame.indirect;
     if (gathered) {
         light.irradiance = light_unpack(around.x);
         light.radiance = light_unpack(around.y);
+        if (!MIRAI_GBUFFER_NO_LAYERS) light.back_irradiance = light_unpack(around.z);
     }
     float3 indirect = light.irradiance;
     float3 color = finite_or_zero(direct + indirect_compose(s, light) + g.emission);

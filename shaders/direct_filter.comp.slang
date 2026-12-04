@@ -9,6 +9,9 @@
 // mapped: while the view drew the maps of the sun, which then shadow the sun
 // through what lets light through, with no ray.
 //! constant mapped MIRAI_SUN_MAPPED
+// no_local: while the scene has no local lights (frame.light_nodes == 0), so
+// specialization drops the back-side direct_lighting ray stack completely.
+//! constant no_local MIRAI_NO_LOCAL_LIGHTS
 // The last pass of the direct light of a view (direct_samples.slang): each
 // pixel takes what its points hold (direct_points.comp, direct_spread.comp),
 // with a point for each 2x2 pixels from the four around it of its surface.
@@ -59,12 +62,12 @@ struct Params_Block { uint pad0; uint samples; float sun_radius; uint scale; uin
 // grounds itself onto terrain and self-shadows. It reads the full depth, not
 // the depth pyramid, whose texels keep the farthest of what they cover and so
 // lose the blades that ground it.
-static const uint CONTACT_SHADOW_STEPS = 8u;
+static const uint CONTACT_SHADOW_STEPS = 5u;
 static const float CONTACT_SHADOW_PIXELS = 24.0;
 static const float CONTACT_SHADOW_MAX_LEN = 0.25; // metres
 static const float CONTACT_SHADOW_STRENGTH = 0.75;
-static const float CONTACT_SHADOW_FADE_START = 35.0; // metres
-static const float CONTACT_SHADOW_FADE_END = 55.0; // metres
+static const float CONTACT_SHADOW_FADE_START = 22.0; // metres
+static const float CONTACT_SHADOW_FADE_END = 35.0; // metres
 
 float sun_contact_shadow(int2 p, Pixel pixel, float depth, float3 normal) {
     if (depth_nested(depth)) return 1.0;
@@ -128,12 +131,17 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
     // The light that got there, which the lights without shadows err against.
     float known = luminance(open) * part;
     float cosine = dot(s.normal, frame.sun_direction.xyz);
+    float front_seen = sun;
+    bool front_sampled = sun >= 0.0;
     if (frame.sun_direction.w > 0.5 && cosine > 0.0) {
         float3 irradiance = sun_light(pixel.position) * cosine;
         if (luminance(irradiance) > 0.0) {
             // Where no point of its surface tells, its map does, as it tells the points.
-            float seen = sun < 0.0 ? sun_shadow_seen(pixel.position, normal, false) : sun;
-            irradiance *= (seen < 0.0 ? 1.0 : seen) * sun_contact;
+            if (!front_sampled) {
+                front_seen = sun_shadow_seen(pixel.position, normal, false);
+                front_sampled = true;
+            }
+            irradiance *= (front_seen < 0.0 ? 1.0 : front_seen) * sun_contact;
             light += irradiance * shading_response(s, frame.sun_direction.xyz);
             known += luminance(irradiance);
         }
@@ -152,8 +160,8 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
                 float3 side = cosine > 0.0 ? normal : -normal;
                 float3 through;
                 if (MIRAI_SUN_MAPPED) {
-                    // The part of the sun its points hold, else what its map holds on the side the sun is.
-                    float seen = sun < 0.0 ? sun_shadow_seen(pixel.position, side, false) : sun;
+                    // Reuse the front sun map sample when side == normal (upward-facing foliage).
+                    float seen = (cosine > 0.0 && front_sampled) ? front_seen : (sun < 0.0 ? sun_shadow_seen(pixel.position, side, false) : sun);
                     through = float3(seen < 0.0 ? 1.0 : seen);
                 } else {
                     float3 origin = offset_origin(pixel.position - swayed, side, bias);
@@ -164,10 +172,13 @@ float3 filter_light(int2 p, Pixel pixel, Shading s, float depth, float3 normal, 
             }
         }
         // Without local lights nor those of extensions its other side takes none.
-#ifndef MIRAI_HOOK_LIGHTS
-        if (frame.light_nodes != 0u)
-#endif
+#ifdef MIRAI_HOOK_LIGHTS
         light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
+#else
+        if (!MIRAI_NO_LOCAL_LIGHTS) {
+            light += direct_lighting(shading_back(s), bias, params.hard, LIGHTS_LOCAL | LIGHTS_EXTENSION | LIGHTS_THROUGH, float2(-1.0, 0.0), swayed);
+        }
+#endif
     }
     return finite_or_zero(light);
 }
