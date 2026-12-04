@@ -396,6 +396,15 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   rays (refit BLAS/tree like [skinning](scene.md#gpu-skinning)), outlines, and motion vectors.
 - **Dirty-only execution:** Runs only when transform, material parameters, instance values, or
   time (if `vertex.reads` reads time) change. Bounds grow by `reach` per axis in mesh space.
+- **Sway:** a displaced pose whose programs read time sways (`Pose_Slot.sways`). Time moves it
+  only while one of its instances is within `Settings.wind_distance` of an eye (0: at every
+  distance); past it, it keeps its last sway (`pose_sway`). Time alone refits no BLAS/tree,
+  dirties no TLAS and runs no `pose_bounds.comp`: rays meet the pose of the frame another input
+  last changed (within `reach` of rest), and with a declared `reach` its cluster boxes are those
+  of rest grown by `reach` (no cone), measured again only on such a change (`pose_bounds_job`).
+  Timed sway without a reach, programs that read no time, skins and deformers are measured and
+  traced each time they move. The rest target (`rest.comp`) covers batches alone: a pixel of a
+  displaced pose sends its rays from where it is shown.
 - **Skins:** Displaced in-place after skinning (current and previous frames); deformables and
   batches are not displaced. While the pipeline builds, vertices remain at rest/previous pose.
 
@@ -424,7 +433,8 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     `material_program_moves_the_vertices_the_camera_the_rays_and_the_motion_see`,
     `gpu_a_program_moves_a_skin_after_its_skin_now_and_before`,
     `gi_reference_gives_the_light_of_a_white_furnace`
-  - CPU (`--no-gpu`): `an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own`
+  - CPU (`--no-gpu`): `an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own`,
+    `a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes`
 
 ## LOD
 

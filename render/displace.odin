@@ -154,6 +154,8 @@ displaced_reconcile :: proc(r: ^Renderer) {
 
 // Before the boxes of the poses: reconciles displaced poses and detects input
 // changes on both displaced-owned poses and skinned/external poses with //! vertex.
+// The time is an input of the latter alone: a displaced pose whose programs read
+// it sways (Pose_Slot.sways), moved by the time where the wind reaches (pose_sway).
 @(private)
 displaced_prepare :: proc(r: ^Renderer) {
 	s := &r.scene
@@ -167,8 +169,9 @@ displaced_prepare :: proc(r: ^Renderer) {
 			v = instance_vertex(r, s.meshes[p.source], inst.meta.y, instance_slots(s, inst.material_values), inst.material_values)
 			for row in inst.world {for value in row {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)value))}}
 			for row in inst.prev_world {for value in row {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)value))}}
-			if v.timed {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)r.time) << 32 | u64(transmute(u32)r.previous_time))}
+			if v.timed && !p.displaced_owned {v.inputs = base.hash_mix(v.inputs, u64(transmute(u32)r.time) << 32 | u64(transmute(u32)r.previous_time))}
 		}
+		p.sways = p.displaced_owned && v.timed
 		if !p.displaced_owned && v.moves != p.moves {
 			p.moves = v.moves
 			p.dirty, p.retrace = true, true
