@@ -15,7 +15,7 @@ import "mirai:std/base"
 
 Indirect_Light :: enum u8 {
     Off,
-    Probes, // the probe volume, darkened at contact by short traced rays
+    Probes, // the probe volume, darkened at contact by the depth of the view, and by short traced rays at Ultra light probes (GRAPHICS_DETAIL_RAYS)
 }
 Light_Probes :: enum u8 {Low,Medium,High,Ultra}
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
@@ -133,6 +133,10 @@ GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
 // they hold is drawn again every frame, but a batch draws no farther than its
 // cull distance, so past a few hundred metres a level holds few casters.
 GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=128,.Medium=512,.High=1024,.Ultra=2048}
+// The light probes from which contact occlusion and the sun through what lets
+// light through trace rays (gpu.Settings.detail_rays): those of the most rays,
+// whose frames afford rays that grow with what the scene holds.
+GRAPHICS_DETAIL_RAYS :: Light_Probes.Ultra
 // Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
@@ -148,6 +152,7 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.gi_enabled=quality.indirect_light!=.Off
     s.probe_budget,s.probe_rays=probes[quality.light_probes][0],probes[quality.light_probes][1]
     s.probe_grid=grids[quality.light_probes]
+    s.detail_rays=quality.light_probes>=GRAPHICS_DETAIL_RAYS
     s.sun_shadows=quality.sun_shadows
     s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)
     s.direct_half_resolution=quality.light_half_resolution

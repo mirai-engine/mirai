@@ -48,7 +48,8 @@ omit or interleave stages.
    `direct_lighting`.
 6. **ddgi.** First window view updates [probe volume](gi.md#probe-volume) by priority; still scenes
    update only time-reading Surface programs in turns.
-7. **contact.** [Contact occlusion](gi.md#contact-occlusion) short rays + probe light to pixels.
+7. **contact.** [Contact occlusion](gi.md#contact-occlusion) depth horizon (+ short rays with
+   `detail_rays`) + probe light to pixels.
 8. **composite.** `direct + indirect_compose + emission`
    ([composition](materials.md#indirect-composition)) or [inspection](settings.md#inspection-modes)
    + aerial + background [grid](#reference-grid). Specular reads probe volume and sky. Runs

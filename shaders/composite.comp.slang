@@ -9,8 +9,8 @@
 // volume, darkened by its contact occlusion, or from the reference of the
 // indirect light while it is on; the specular lobe takes the probe volume
 // around its dominant direction. contact_pixels.comp leaves both lights of the
-// probe volume at each pixel; the coat and the other side of what lets light
-// through read it here. Under an atmosphere, the image shown takes the air
+// probe volume at each pixel and the irradiance on the other side of what lets
+// light through; the coat reads it here. Under an atmosphere, the image shown takes the air
 // between the eye and each pixel (its aerial perspective, aerial.slang).
 // A pixel with a subsurface shows the share of its diffuse light its base
 // does not spread, and leaves the light a white Lambert reflector there takes
@@ -37,6 +37,8 @@ struct Params_Block { uint gathered; uint scattered; uint pad1; uint pad2; };
 // contact occlusion and around the specular lobe, packed (contact_pixels.comp);
 // rgb with FRAME_FLAG_GI_GIVEN: the diffuse indirect light a custom pass of the pipeline gives.
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> indirect_input : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
+// With params.gathered, rgb: the irradiance on the other side of what lets light through.
+[[vk::binding(SLOT_PASS9, 0)]] Texture2D<float4> back_input : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
 // rgb: of a pixel with a subsurface, the light a white Lambert reflector there
 // takes, of the lights in, then with the light around, as the air keeps it; a:
 // its distance, below 0 for every other pixel.
@@ -85,7 +87,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     if (gathered) {
         light.irradiance = light_unpack(around.x);
         light.radiance = light_unpack(around.y);
-        if (!MIRAI_GBUFFER_NO_LAYERS) light.back_irradiance = light_unpack(around.z);
+        if (!MIRAI_GBUFFER_NO_LAYERS) light.back_irradiance = back_input.Load(int3(p, 0)).rgb;
     }
     float3 indirect = light.irradiance;
     float3 color = finite_or_zero(direct + indirect_compose(s, light) + g.emission);

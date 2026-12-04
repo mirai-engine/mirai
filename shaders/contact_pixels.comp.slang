@@ -2,9 +2,6 @@
 // unlayered: while no instance with layers or a thin diffuse transmission is in
 // sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
-// back: the target keeps the back-side irradiance too (RGBA32 in place of
-// RG32), made once the view first shows a layer that lets light through.
-//! variant back MIRAI_CONTACT_BACK=1
 // The light of the probe volume at each pixel from the points of contact.comp
 // and contact_light.comp around it on its surface, on its side of the opening of a nested view: the
 // contact occlusion over the 4x4 points around it, which hold each turn of
@@ -12,7 +9,8 @@
 // filter, or over the 4x4 where none of those is on it; a pixel with no point
 // of its surface around (a wire thinner than a point) takes the light of the
 // nearest point. It leaves the irradiance by its contact occlusion and the light around the
-// specular lobe, packed (light_pack), for the composition.
+// specular lobe, packed (light_pack), for the composition, and apart the
+// irradiance on the other side of what lets light through.
 #include "lighting.slang"
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
@@ -30,16 +28,11 @@ struct Params_Block { uint scale; uint pad0; uint pad1; uint pad2; };
 [[vk::binding(SLOT_PASS4, 0)]] Texture2D<float4> irradiance_in : register(MIRAI_REGISTER(t, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] Texture2D<float4> specular_in : register(MIRAI_REGISTER(t, SLOT_PASS5), space0);
 [[vk::binding(SLOT_PASS6, 0)]] Texture2D<float4> back_in : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
-// x: the irradiance by the contact occlusion; y: the light around the specular lobe; z: back-side irradiance for thin surfaces.
-#ifdef MIRAI_CONTACT_BACK
-#define CONTACT_NO_BACK MIRAI_GBUFFER_NO_LAYERS
-[[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rgba32f")]] RWTexture2D<float4> out_indirect : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
-void contact_write(int2 p, float4 v) { out_indirect[p] = v; }
-#else
-#define CONTACT_NO_BACK true
+// x: the irradiance by the contact occlusion; y: the light around the specular lobe.
 [[vk::binding(SLOT_PASS3, 0)]] [[vk::image_format("rg32f")]] RWTexture2D<float2> out_indirect : register(MIRAI_REGISTER(u, SLOT_PASS3), space0);
-void contact_write(int2 p, float4 v) { out_indirect[p] = v.xy; }
-#endif
+// rgb: the irradiance on the other side; untouched while MIRAI_GBUFFER_NO_LAYERS.
+[[vk::binding(SLOT_PASS7, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> out_back : register(MIRAI_REGISTER(u, SLOT_PASS7), space0);
+#define CONTACT_NO_BACK MIRAI_GBUFFER_NO_LAYERS
 
 // The points a group of pixels takes, from the first of the 4x4 around its
 // first pixel: the position of each and on which side of the opening of a
@@ -66,7 +59,7 @@ float contact_weight(int i, float3 position, float3 n, float depth, float width,
     return exp(-abs(dot(point.xyz - position, n)) / (width * float(max(apart.x, apart.y) + 1))) * facing2 * facing2;
 }
 
-float4 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
+float2 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
     float3 position = pixel_at(p, (float2(p) + 0.5) * frame.inv_resolution, depth).position;
     float3 n = gbuffer_normal(p);
     float width = frame.footprint.x + frame.footprint.y * depth_distance(depth);
@@ -130,7 +123,8 @@ float4 contact_pixel(int2 p, float depth, int2 corner, int tile, int scale) {
         }
     }
     near = max(near, 1e-20);
-    return float4(light_pack(irradiance / near * contact), light_pack(specular / near), CONTACT_NO_BACK ? 0.0 : light_pack(back / near), 0.0);
+    if (!CONTACT_NO_BACK) out_back[p] = float4(back / near, 0.0);
+    return float2(light_pack(irradiance / near * contact), light_pack(specular / near));
 }
 
 [shader("compute")]
@@ -166,5 +160,10 @@ void main(uint3 group : SV_GroupID, uint3 local : SV_GroupThreadID, uint index :
     GroupMemoryBarrierWithGroupSync();
     if (any(at >= int2(frame.resolution))) return;
     float depth = g_depth.Load(int3(at, 0)).r;
-    contact_write(at, depth_empty(depth) ? float4(0.0) : contact_pixel(at, depth, corner, tile, scale));
+    if (depth_empty(depth)) {
+        out_indirect[at] = float2(0.0);
+        if (!CONTACT_NO_BACK) out_back[at] = float4(0.0);
+        return;
+    }
+    out_indirect[at] = contact_pixel(at, depth, corner, tile, scale);
 }
