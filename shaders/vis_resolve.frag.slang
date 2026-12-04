@@ -51,85 +51,8 @@
 #endif
 #include "gbuffer_build.slang"
 
-// A corner of the triangle a pixel shows, as the raster placed it, with what
-// it gives a point of the triangle.
-struct Resolve_Corner {
-    float4 position; // jittered clip
-    float3 world;
-    float3 before;   // in the world, in the frame before
-    float3 normal;   // a unit, in the world
-    float4 tangent;  // zero where the material reads none (material_tangents)
-    float2 uv, uv1;
-    float4 color;    // of the vertex, with the colors of the instance
-    uint2 surface;   // of a far mesh (Mesh_Point.surface)
-};
-
-Resolve_Corner resolve_corner(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint corner, bool tangents) {
-    Gbuffer_Corner p = gbuffer_corner_place(inst, mesh, c, b, k, corner);
-    Resolve_Corner r;
-    r.position = view_clip(p.world);
-    r.world = p.world;
-    r.before = gbuffer_corner_world_previous(inst, mesh, c, b, k, p);
-    r.normal = transform_normal(inst.world_inv, p.v.normal);
-    r.tangent = tangents ? instance_tangent(inst, k.mirrored, block_tangent_at(mesh, c, b, p.local, k.posed, k.first_vertex)) : float4(0.0);
-    r.uv = p.v.uv;
-    r.uv1 = p.v.uv1;
-    r.color = p.v.color;
-    r.surface = p.v.surface;
-    return r;
-}
-
-// A triangle as the raster placed it: its corners, and what they share.
-struct Resolve_Triangle {
-    Resolve_Corner a, b, c;
-    Visibility_Edges edges;
-    float3 tint;     // of the base color: the instance's, and the color of the vertices where it tints the row
-    bool tinted;
-    float3 emission;
-    uint surface;
-    uint flags;
-    uint material;
-    uint instance;
-    Instance inst;   // decoded once (scene_instance), for its material too
-    Material m;      // the row as the instance shows it
-};
-
-Resolve_Triangle resolve_triangle(uint id) {
-    uint e = visibility_entry(id);
-    Visible_Cluster entry = visible[e];
-    Resolve_Triangle t;
-    t.inst = scene_instance(entry.instance);
-    t.m = material_row(entry.material, t.inst.material_values);
-    Mesh mesh = meshes[instance_mesh(t.inst)];
-    Cluster cluster = cluster_at(entry.cluster);
-    Cluster_Block block = visible_block(mesh, cluster, entry);
-    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, t.inst, mesh, entry.material, entry.along);
-#ifdef MIRAI_HOOK_VERTEX
-    if (instance_batched(entry.instance)) gbuffer_cluster_moved(k, visible_moved[e * 2u], visible_moved[e * 2u + 1u]);
-#endif
-    uint corner = visibility_triangle(id) * 3u;
-    bool tangents = material_tangents(t.m);
-    t.a = resolve_corner(t.inst, mesh, cluster, block, k, corner, tangents);
-    t.b = resolve_corner(t.inst, mesh, cluster, block, k, corner + 1u, tangents);
-    t.c = resolve_corner(t.inst, mesh, cluster, block, k, corner + 2u, tangents);
-    t.edges = visibility_edges(t.a.position, t.b.position, t.c.position);
-    t.tint = instance_tint(entry.instance, t.inst);
-    t.tinted = k.tinted;
-    // A far mesh: its emission joins that of the instance, and its roughness
-    // and metallic replace those of its material, as its first corner says.
-    t.emission = instance_emission(t.inst) + ((t.a.surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(t.a.surface.y) : float3(0.0));
-    t.surface = t.a.surface.x;
-    t.flags = k.flags;
-    t.material = k.material;
-    t.instance = entry.instance;
-    return t;
-}
-
-float2 resolve_mix(float2 a, float2 b, float2 c, float3 w) { return a * w.x + b * w.y + c * w.z; }
-float3 resolve_mix(float3 a, float3 b, float3 c, float3 w) { return a * w.x + b * w.y + c * w.z; }
-float4 resolve_mix(float4 a, float4 b, float4 c, float3 w) { return a * w.x + b * w.y + c * w.z; }
-
-// A point of a triangle at a pixel, with the screen gradients of its inputs.
+// A point of the triangle a pixel shows, at the pixel, with the screen
+// gradients of its inputs.
 struct Resolve_Point {
     Raster_Input input;
     float4 uv_gradients;  // of uv0: xy along x, zw along y
@@ -138,34 +61,86 @@ struct Resolve_Point {
     float3 normal_x, normal_y; // the interpolated normal at the next pixels along x and y
 };
 
-Resolve_Point resolve_point(Resolve_Triangle t, float2 pixel) {
-    float3 w = visibility_barycentrics(t.edges, pixel);
-    float3 wx = visibility_barycentrics(t.edges, pixel + float2(1.0, 0.0));
-    float3 wy = visibility_barycentrics(t.edges, pixel + float2(0.0, 1.0));
+// The point of the triangle `id` names at a pixel, with its instance, decoded
+// once (scene_instance), and its row as the instance shows it. The places of
+// the corners come first and give the weights of the point and of the next
+// pixels along x and y; then each corner adds what it has by those weights,
+// so what is held at once is a point and not three corners.
+Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Material m) {
+    uint e = visibility_entry(id);
+    Visible_Cluster entry = visible[e];
+    inst = scene_instance(entry.instance);
+    m = material_row(entry.material, inst.material_values);
+    Mesh mesh = meshes[instance_mesh(inst)];
+    Cluster cluster = cluster_at(entry.cluster);
+    Cluster_Block block = visible_block(mesh, cluster, entry);
+    Gbuffer_Cluster k = gbuffer_cluster_of(entry.instance, inst, mesh, entry.material, entry.along);
+#ifdef MIRAI_HOOK_VERTEX
+    if (instance_batched(entry.instance)) gbuffer_cluster_moved(k, visible_moved[e * 2u], visible_moved[e * 2u + 1u]);
+#endif
+    uint first = visibility_triangle(id) * 3u;
+    float3 placed[3];
+    float4 clip[3];
+    [unroll] for (uint c = 0u; c < 3u; c++) {
+        placed[c] = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c).world;
+        clip[c] = view_clip(placed[c]);
+    }
+    Visibility_Edges edges = visibility_edges(clip[0], clip[1], clip[2]);
+    // Counter-clockwise on the screen is the front, as the raster takes it.
+    bool front = visibility_counterclockwise(edges, clip[0]);
+    float3 w = visibility_barycentrics(edges, pixel);
+    float3 wx = visibility_barycentrics(edges, pixel + float2(1.0, 0.0));
+    float3 wy = visibility_barycentrics(edges, pixel + float2(0.0, 1.0));
     Resolve_Point s;
-    s.input.in_normal = resolve_mix(t.a.normal, t.b.normal, t.c.normal, w);
-    s.input.in_vertex_color = resolve_mix(t.a.color, t.b.color, t.c.color, w);
-    s.input.in_color = (t.tinted ? s.input.in_vertex_color.rgb : float3(1.0)) * t.tint;
-    s.input.in_emission = t.emission;
-    s.input.in_surface = t.surface;
-    s.input.in_world = resolve_mix(t.a.world, t.b.world, t.c.world, w);
+    s.input.in_world = placed[0] * w.x + placed[1] * w.y + placed[2] * w.z;
+    s.world_dx = placed[0] * wx.x + placed[1] * wx.y + placed[2] * wx.z - s.input.in_world;
+    s.world_dy = placed[0] * wy.x + placed[1] * wy.y + placed[2] * wy.z - s.input.in_world;
+
+    bool tangents = material_tangents(m);
+    float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0), before = float3(0.0);
+    float4 color = float4(0.0), tangent = float4(0.0);
+    float2 uv = float2(0.0), uv_x = float2(0.0), uv_y = float2(0.0);
+    float2 uv1 = float2(0.0), uv1_x = float2(0.0), uv1_y = float2(0.0);
+    uint2 surface = uint2(0u, 0u);
+    [unroll] for (uint c = 0u; c < 3u; c++) {
+        Gbuffer_Corner p = gbuffer_corner_place(inst, mesh, cluster, block, k, first + c);
+        float3 n = transform_normal(inst.world_inv, p.v.normal);
+        normal += n * w[c];
+        normal_x += n * wx[c];
+        normal_y += n * wy[c];
+        color += p.v.color * w[c];
+        if (tangents) tangent += instance_tangent(inst, k.mirrored, block_tangent_at(mesh, cluster, block, p.local, k.posed, k.first_vertex)) * w[c];
+        uv += p.v.uv * w[c];
+        uv_x += p.v.uv * wx[c];
+        uv_y += p.v.uv * wy[c];
+        uv1 += p.v.uv1 * w[c];
+        uv1_x += p.v.uv1 * wx[c];
+        uv1_y += p.v.uv1 * wy[c];
+        if (!k.still) before += gbuffer_corner_world_previous(inst, mesh, cluster, block, k, p) * w[c];
+        // A far mesh: its first corner says the surface of the triangle.
+        if (c == 0u) surface = p.v.surface;
+    }
+    s.input.in_normal = normal;
+    s.input.in_vertex_color = color;
+    s.input.in_color = (k.tinted ? color.rgb : float3(1.0)) * instance_tint(entry.instance, inst);
+    // A far mesh: its emission joins that of the instance, and its roughness
+    // and metallic replace those of its material.
+    s.input.in_emission = instance_emission(inst) + ((surface.x & MESH_SURFACE_SET) != 0u ? surface_emission(surface.y) : float3(0.0));
+    s.input.in_surface = surface.x;
     // What is linear in the triangle is taken to the clip spaces once.
     s.input.in_clip = view_clip_unjittered(s.input.in_world);
-    s.input.in_prev_clip = view_clip_previous(resolve_mix(t.a.before, t.b.before, t.c.before, w));
-    s.input.in_flags = t.flags;
-    s.input.in_uv = resolve_mix(t.a.uv, t.b.uv, t.c.uv, w);
-    s.input.in_material = t.material;
-    s.input.in_instance = t.instance;
-    s.input.in_uv1 = resolve_mix(t.a.uv1, t.b.uv1, t.c.uv1, w);
-    s.input.in_tangent = resolve_mix(t.a.tangent, t.b.tangent, t.c.tangent, w);
-    // Counter-clockwise on the screen is the front, as the raster takes it.
-    s.input = raster_facing(s.input, visibility_counterclockwise(t.edges, t.a.position));
-    s.uv_gradients = float4(resolve_mix(t.a.uv, t.b.uv, t.c.uv, wx) - s.input.in_uv, resolve_mix(t.a.uv, t.b.uv, t.c.uv, wy) - s.input.in_uv);
-    s.uv1_gradients = float4(resolve_mix(t.a.uv1, t.b.uv1, t.c.uv1, wx) - s.input.in_uv1, resolve_mix(t.a.uv1, t.b.uv1, t.c.uv1, wy) - s.input.in_uv1);
-    s.world_dx = resolve_mix(t.a.world, t.b.world, t.c.world, wx) - s.input.in_world;
-    s.world_dy = resolve_mix(t.a.world, t.b.world, t.c.world, wy) - s.input.in_world;
-    s.normal_x = resolve_mix(t.a.normal, t.b.normal, t.c.normal, wx);
-    s.normal_y = resolve_mix(t.a.normal, t.b.normal, t.c.normal, wy);
+    s.input.in_prev_clip = view_clip_previous(k.still ? s.input.in_world : before);
+    s.input.in_flags = k.flags;
+    s.input.in_uv = uv;
+    s.input.in_material = k.material;
+    s.input.in_instance = entry.instance;
+    s.input.in_uv1 = uv1;
+    s.input.in_tangent = tangent;
+    s.input = raster_facing(s.input, front);
+    s.uv_gradients = float4(uv_x - uv, uv_y - uv);
+    s.uv1_gradients = float4(uv1_x - uv1, uv1_y - uv1);
+    s.normal_x = normal_x;
+    s.normal_y = normal_y;
     return s;
 }
 
@@ -205,7 +180,7 @@ uint quad_first(uint value) {
     return l0 != 0u ? l0 : l1 != 0u ? l1 : l2 != 0u ? l2 : l3;
 }
 
-Stage_Output resolve_shade(Resolve_Triangle t, Resolve_Point s, bool2 steady, int2 pixel) {
+Stage_Output resolve_shade(Instance inst, Material m, Resolve_Point s, bool2 steady, int2 pixel) {
     material_uv_gradients[0] = s.uv_gradients;
     material_uv_gradients[1] = s.uv1_gradients;
     material_world_gradients[0] = s.world_dx;
@@ -214,7 +189,7 @@ Stage_Output resolve_shade(Resolve_Triangle t, Resolve_Point s, bool2 steady, in
     // not steady) or a program (mirai_vertex_normal) reads them.
     material_normal_gradients[0] = float3(0.0);
     material_normal_gradients[1] = float3(0.0);
-    if (!all(steady) || t.m.program_id != 0u) {
+    if (!all(steady) || m.program_id != 0u) {
         float3 n = normalize(s.input.in_normal);
         material_normal_gradients[0] = normalize(s.normal_x) - n;
         material_normal_gradients[1] = normalize(s.normal_y) - n;
@@ -222,8 +197,8 @@ Stage_Output resolve_shade(Resolve_Triangle t, Resolve_Point s, bool2 steady, in
     material_steady = steady;
     float3 to_camera = to_eye(s.input.in_world);
     float3 n;
-    Mirai_Surface_Context ctx = fragment_context(s.input, t.inst, t.m, to_camera, n);
-    Fragment f = fragment_evaluate(s.input, t.m, to_camera, ctx, n);
+    Mirai_Surface_Context ctx = fragment_context(s.input, inst, m, to_camera, n);
+    Fragment f = fragment_evaluate(s.input, m, to_camera, ctx, n);
     if (MIRAI_DECALS) {
         float3 smooth = normalize(s.input.in_normal);
         decal_apply(f, pixel, fragment_turned(s.input, to_camera) ? -smooth : smooth);
@@ -232,6 +207,10 @@ Stage_Output resolve_shade(Resolve_Triangle t, Resolve_Point s, bool2 steady, in
     if (MIRAI_NESTED_PIXELS) output = gbuffer_output_nested(output);
     return output;
 }
+
+// The least cosine between the interpolated normals of two pixels of a quad
+// that continue one surface: below it they are across a hard edge.
+static const float RESOLVE_STEADY_LEAST = 0.9;
 
 // The tests of the program depth run before the fragment: a pixel of
 // another program fails them, and is a helper of its quad.
@@ -247,8 +226,9 @@ Stage_Output main(float4 pixel : SV_Position) {
     // No pixel of the quad shows a triangle of this program (the same in all
     // four): nothing is built, nor read through an id that names none.
     if (id == 0u) return (Stage_Output)0;
-    Resolve_Triangle t = resolve_triangle(id);
-    Resolve_Point s = resolve_point(t, pixel.xy);
+    Instance inst;
+    Material m;
+    Resolve_Point s = resolve_point(id, pixel.xy, inst, m);
 
     // What each neighbor shows, against what this triangle says it shows.
     uint2 odd = uint2(pixel.xy) & 1u;
@@ -260,6 +240,13 @@ Stage_Output main(float4 pixel : SV_Position) {
     steady.x = QuadReadAcrossX(material) == material && resolve_continues(s, step.x, s.world_dx, s.uv_gradients.xy, s.uv1_gradients.xy, QuadReadAcrossX(world), QuadReadAcrossX(uv), QuadReadAcrossX(uv1));
     steady.y = QuadReadAcrossY(material) == material && resolve_continues(s, step.y, s.world_dy, s.uv_gradients.zw, s.uv1_gradients.zw, QuadReadAcrossY(world), QuadReadAcrossY(uv), QuadReadAcrossY(uv1));
     uint broken = all(steady) ? 0u : 1u;
+    // The spread of the normal for specular antialiasing stops at a hard
+    // edge, where the place and the uv go on but the normal turns: there the
+    // interpolated normal of the triangle gives it. The derivatives of a
+    // program, which take uv and place, still hold across it.
+    float3 smooth = normalize(s.input.in_normal);
+    steady.x = steady.x && dot(QuadReadAcrossX(smooth), smooth) > RESOLVE_STEADY_LEAST;
+    steady.y = steady.y && dot(QuadReadAcrossY(smooth), smooth) > RESOLVE_STEADY_LEAST;
     broken |= QuadReadAcrossX(broken) | QuadReadAcrossY(broken) | QuadReadAcrossDiagonal(broken);
 
     bool again = broken != 0u && mirai_program_derivatives;
@@ -277,13 +264,12 @@ Stage_Output main(float4 pixel : SV_Position) {
             texture_feedback_quiet = pending != leader;
             // A triangle already built is not built again.
             if (leader != built) {
-                t = resolve_triangle(leader);
-                s = resolve_point(t, pixel.xy);
+                s = resolve_point(leader, pixel.xy, inst, m);
                 built = leader;
             }
             steady = bool2(true, true);
         }
-        Stage_Output shaded = resolve_shade(t, s, steady, int2(pixel.xy));
+        Stage_Output shaded = resolve_shade(inst, m, s, steady, int2(pixel.xy));
         if (!again) return shaded;
         if (pending == leader) {
             output = shaded;

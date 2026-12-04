@@ -45,6 +45,7 @@ Command_List :: struct {
 	index_buffer:     Buffer,
 	index_offset:     u64,
 	scratch_used:     u64, // acceleration structure scratch bytes used by the current encoder
+	resident_accel:   Accel, // the instance structure whose references the current encoder made resident
 	// Debug labels form a stack that every encoder mirrors as debug groups:
 	// an encoder pushes the whole stack when it opens and pops it before it
 	// ends, so groups stay balanced whatever the encoder boundaries are.
@@ -71,6 +72,7 @@ mtl_list_reset :: proc(c: ^Command_List, cmd: ^MTL.CommandBuffer) {
 	c.index_buffer = 0
 	c.index_offset = 0
 	c.scratch_used = 0
+	c.resident_accel = 0
 	c.label_count = 0
 	c.label_overflow = 0
 }
@@ -108,6 +110,7 @@ mtl_end_encoder :: proc(c: ^Command_List) {
 	c.pipeline_applied = false
 	c.dirty = ~Mtl_Slots{}
 	c.table = {}
+	c.resident_accel = 0
 }
 
 @(private)
@@ -121,6 +124,7 @@ mtl_opened_encoder :: proc(c: ^Command_List, encoder: ^MTL.CommandEncoder, kind:
 	c.dirty = ~Mtl_Slots{}
 	c.table = {}
 	c.scratch_used = 0
+	c.resident_accel = 0
 }
 
 // Metal's MTLCounterDontSample.
@@ -407,18 +411,21 @@ mtl_texture_view :: proc(t: ^Mtl_Texture, mip: i32) -> ^MTL.Texture {
 	return t.handle
 }
 
-// An instance acceleration structure reaches its primitive structures
-// indirectly; Metal requires them to be made resident on the encoder.
+// An instance acceleration structure reaches its primitive structures and
+// its instances indirectly; Metal requires them to be made resident on the
+// encoder: all in one call, once an encoder.
 @(private)
-mtl_use_accel :: proc(c: ^Command_List, a: ^Mtl_Accel) {
+mtl_use_accel :: proc(c: ^Command_List, accel: Accel, a: ^Mtl_Accel) {
+	if c.resident_accel == accel || len(a.referenced) == 0 {return}
 	read := MTL.ResourceUsage{.Read}
 	if c.encoder_kind == .Compute {
-		for blas in a.referenced {MTL.ComputeCommandEncoder_useResource(c.compute, cast(^MTL.Resource)blas, read)}
-		if a.instance_buffer != nil {MTL.ComputeCommandEncoder_useResource(c.compute, cast(^MTL.Resource)a.instance_buffer, read)}
+		MTL.ComputeCommandEncoder_useResources(c.compute, a.referenced[:], read)
 	} else if c.encoder_kind == .Render {
-		for blas in a.referenced {MTL.RenderCommandEncoder_useResource(c.render, cast(^MTL.Resource)blas, read)}
-		if a.instance_buffer != nil {MTL.RenderCommandEncoder_useResource(c.render, cast(^MTL.Resource)a.instance_buffer, read)}
+		MTL.RenderCommandEncoder_useResources(c.render, a.referenced[:], read)
+	} else {
+		return
 	}
+	c.resident_accel = accel
 }
 
 // Applies the bound pipeline and every dirty slot it uses to the current
@@ -500,7 +507,7 @@ mtl_flush_bindings :: proc(c: ^Command_List, compute: bool) -> bool {
 				if vertex {MTL.RenderCommandEncoder_setVertexAccelerationStructure(c.render, a.handle, index)}
 				if fragment {MTL.RenderCommandEncoder_setFragmentAccelerationStructure(c.render, a.handle, index)}
 			}
-			mtl_use_accel(c, a)
+			mtl_use_accel(c, s.accel, a)
 		case .Texture_Table:
 		}
 	}

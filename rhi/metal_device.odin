@@ -86,7 +86,7 @@ Mtl_Accel :: struct {
 	max_instances:   u32,
 	scratch_size:    u64,
 	instanced:       ^NS.Array, // TLAS: retained array of the BLASes referenced by the last build
-	referenced:      [dynamic]^MTL.AccelerationStructure, // contents of instanced (kept alive by it), for useResource
+	referenced:      [dynamic]^MTL.Resource, // TLAS: the contents of instanced (kept alive by it) and instance_buffer, what a binding makes resident at once
 	instance_buffer: ^MTL.Buffer, // TLAS: retained instance descriptor buffer of the last build
 	built:           bool,        // a build was recorded; tracing an unbuilt structure is undefined
 	// TLAS: the instance descriptors its builds translate, kept and grown to the count asked.

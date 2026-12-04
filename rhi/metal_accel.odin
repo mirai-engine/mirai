@@ -149,7 +149,7 @@ tlas_create :: proc(d: ^Device, max_instances: u32, name: string = "tlas") -> Ac
 	if handle == nil {set_error(d, "newAccelerationStructureWithSize(%d) failed for TLAS %s", sizes.accelerationStructureSize, name); return 0}
 	mtl_set_label(handle, name)
 	a := Mtl_Accel{handle = handle, top_level = true, max_instances = count, scratch_size = u64(sizes.buildScratchBufferSize), block = i32(block + 1), offset = offset, size = taken}
-	a.referenced = make([dynamic]^MTL.AccelerationStructure, d.allocator)
+	a.referenced = make([dynamic]^MTL.Resource, d.allocator)
 	resource_name_set(&a.name, name)
 	return Accel(pool_add(&d.accels, a))
 }
@@ -379,11 +379,11 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	if c.encoder_kind == .Accel {mtl_end_encoder(c)}
 	encoder, scratch, offset := mtl_build_target(c, a.scratch_size)
 	if scratch == nil {mtl_release(array); set_error(d, "no scratch for a TLAS build"); return false}
-	for blas in blases {MTL.AccelerationStructureCommandEncoder_useResource(encoder, cast(^MTL.Resource)blas, {.Read})}
+	MTL.AccelerationStructureCommandEncoder_useResources(encoder, transmute([]^MTL.Resource)blases[:], {.Read})
 	MTL.AccelerationStructureCommandEncoder_buildAccelerationStructure(encoder, a.handle, cast(^MTL.AccelerationStructureDescriptor)instance, scratch, NS.UInteger(offset))
 
 	// Keep the referenced primitive structures (and the instance data) alive
-	// with the TLAS so that binds can make them resident with useResource.
+	// with the TLAS so that binds can make them resident with one call.
 	// The previous set may still be used by frames in flight.
 	mtl_defer(d, a.instanced)
 	mtl_defer(d, a.instance_buffer)
@@ -391,7 +391,10 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	mtl_retain(native)
 	a.instance_buffer = native
 	clear(&a.referenced)
-	append(&a.referenced, ..blases[:])
-	a.built = true
+	_, err := append(&a.referenced, ..transmute([]^MTL.Resource)blases[:])
+	if err == nil {_, err = append(&a.referenced, cast(^MTL.Resource)native)}
+	// A structure whose references are not all held is not traced.
+	a.built = err == nil
+	if err != nil {set_error(d, "out of memory for the references of TLAS %s", resource_name(&a.name)); return false}
 	return true
 }

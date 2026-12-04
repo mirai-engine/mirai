@@ -20,12 +20,19 @@ omit or interleave stages.
    rasters 1 indexed indirect draw/bin (untested: no discard; tested: nearest-first via fade +
    [mask map](materials.md#alpha), no feedback; no blends). `vis_classify.frag` writes 16-bit
    program depth; early-Z equal resolve runs material once/pixel (`gbuffer_build.slang`,
-   `gbuffer_output.slang`; read only via `include/gbuffer.slang`). Optional reflectance/layers
+   `gbuffer_output.slang`; read only via `include/gbuffer.slang`), placing the three corners first
+   and then summing each corner's attributes by its weights (one point held, not three corners);
+   specular antialiasing takes the triangle's normal spread across a hard edge (normals of a quad
+   under cos 0.9). Optional reflectance/layers
    targets exist only when visible (`frame_gbuffer_mesh`, `frame_mesh_whole` pins level-0 pages;
    nested views after `Mask` backfill reflectance + `FRAME_FLAG_REFLECTANCE`).
 4. **occlusion & extension geometry.** Depth pyramid of the farthest reverse Z (gathers, 4x4
    footprint, +1 step; `pyramid_hides` compares projected depth with a slack) -> phase 1
-   retest/raster -> rebuild pyramid (`pass_depth_pyramid_build` for `Gbuffer` extensions).
+   retest/raster -> rebuild pyramid (`pass_depth_pyramid_build` for `Gbuffer` extensions). Rounds 2+
+   run only on a view's first frame (no pyramid before) or while `cull_wanted` x `RASTER_LIST_SHARE`
+   of a raster list passes a round's share; otherwise the late round is the last and counts what it
+   leaves out, so the rounds return with the readback (a need that more than doubles past a
+   round within ~2 frames, without a cut, can show holes those frames).
    `Stats.resolved_pixels`, `resolve_helpers`, `resolve_quads_again` (counted only while
    `Renderer.resolve_counted`: atomics per wave); `Stats.cull_dropped` grows
    lists and caches peaks in `Capacity_Marks` (`host/capacities.odin`). Runs `Simulate` (first

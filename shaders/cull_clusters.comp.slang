@@ -128,7 +128,8 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
     uint bucket = 0u;
     if ((bin & RASTER_BIN_TESTED) != 0u) {
         bucket = depth_bucket(low, high);
-        InterlockedAdd(depth_buckets[cull_depth_word(phase, bin & RASTER_BIN_TWO_SIDED, bucket)], 1u);
+        uint word = cull_depth_word(phase, bin & RASTER_BIN_TWO_SIDED, bucket);
+        WAVE_KEYED_ADD(depth_buckets[word], word, 1u);
     }
     listed[base + slot] = uint4(index, mesh_cluster_word(mesh, ordinal), cull_listed_word(bin, bucket), program);
     for (uint b = 0u; b < RASTER_BINS; b++) {
@@ -138,13 +139,18 @@ void cluster_visible(uint index, Mesh mesh, uint ordinal, Cluster c, float3 low,
     uint last = WaveActiveMax(slot);
     if (WaveIsFirstLane()) InterlockedMax(cull_state[CULL_BINS_DISPATCH + 3u * phase], last / CULL_BINS_GROUP + 1u);
     if (program != 0u) {
-        uint at = program * PROGRAM_DRAW_WORDS;
-        program_draws[at + 1u] = 1u;
+        // The lanes of a wave of one program widen its draw once.
         uint4 rect = cluster_pixels(low, high, boxed);
-        InterlockedMin(program_draws[at + 4u], rect.x);
-        InterlockedMin(program_draws[at + 5u], rect.y);
-        InterlockedMax(program_draws[at + 6u], rect.z);
-        InterlockedMax(program_draws[at + 7u], rect.w);
+        bool one = WaveActiveAllEqual(program);
+        if (one) rect = uint4(WaveActiveMin(rect.x), WaveActiveMin(rect.y), WaveActiveMax(rect.z), WaveActiveMax(rect.w));
+        if (!one || WaveIsFirstLane()) {
+            uint at = program * PROGRAM_DRAW_WORDS;
+            program_draws[at + 1u] = 1u;
+            InterlockedMin(program_draws[at + 4u], rect.x);
+            InterlockedMin(program_draws[at + 5u], rect.y);
+            InterlockedMax(program_draws[at + 6u], rect.z);
+            InterlockedMax(program_draws[at + 7u], rect.w);
+        }
     }
     page_stamp(mesh, c);
     uint triangles = cluster_triangle_count(c);
@@ -221,14 +227,19 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID, uint3 dispatc
                     float3 before_low, before_high;
                     box_before(inst, low, high, before_low, before_high);
                     if (occluded(before_low, before_high, frame.prev_view_proj, frame.prev_eye.xyz)) {
-                        uint slot;
-                        InterlockedAdd(cull_state[CULL_CANDIDATE_COUNT], 1u, slot);
-                        if (slot < params.candidate_capacity) {
-                            cluster_candidates[slot] = uint2(index, ordinal);
-                            InterlockedMax(cull_state[CULL_CANDIDATE_DISPATCH], slot / MIRAI_GROUP_X + 1u);
-                        } else {
-                            InterlockedAdd(cull_state[CULL_DROPPED + 2u], 1u);
-                            InterlockedAdd(stats[0].dropped[2], 1u);
+                        // The lanes of a wave the pyramid hides take their slots with an atomic.
+                        uint hidden = WaveActiveCountBits(true), first = 0u;
+                        if (WaveIsFirstLane()) InterlockedAdd(cull_state[CULL_CANDIDATE_COUNT], hidden, first);
+                        uint slot = WaveReadLaneFirst(first) + WavePrefixCountBits(true);
+                        bool kept = slot < params.candidate_capacity;
+                        if (kept) cluster_candidates[slot] = uint2(index, ordinal);
+                        uint groups = WaveActiveMax(kept ? slot / MIRAI_GROUP_X + 1u : 0u), dropped = WaveActiveCountBits(!kept);
+                        if (WaveIsFirstLane()) {
+                            if (groups != 0u) InterlockedMax(cull_state[CULL_CANDIDATE_DISPATCH], groups);
+                            if (dropped != 0u) {
+                                InterlockedAdd(cull_state[CULL_DROPPED + 2u], dropped);
+                                InterlockedAdd(stats[0].dropped[2], dropped);
+                            }
                         }
                         return;
                     }
