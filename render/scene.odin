@@ -213,8 +213,9 @@ OCCLUDER_CHANGES_MAX :: abi.OCCLUDER_CHANGES_MAX
 LIGHT_MOVES_MAX :: abi.LIGHT_MOVES_MAX
 OCCLUDERS_MANY :: abi.OCCLUDERS_MANY
 Occluder_Change :: struct {
-	low, high: Vec3,
-	instance:  u32, // OCCLUDERS_MANY: several, or one that is gone
+	low, high:  Vec3,
+	instance:   u32,  // OCCLUDERS_MANY: several, or one that is gone
+	probes_see: bool, // the rays of the probe volume meet it, or one of those it joins (instance_probes_see)
 }
 Occluder_Changes :: struct {
 	boxes:       [OCCLUDER_CHANGES_MAX]Occluder_Change,
@@ -229,24 +230,25 @@ Occluder_Changes :: struct {
 // covers it now: the box it changed in grows by it, for the samples and for
 // the tiles of the lights it lies within (Scene_State.shadow_stale).
 @(private)
-occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3) {
-	occluder_add(&s.occluders, instance, low, high)
-	occluder_add(&s.shadow_stale, instance, low, high)
+occluder_changed :: proc(s: ^Scene_State, instance: u32, low, high: Vec3, probes_see: bool) {
+	occluder_add(&s.occluders, instance, low, high, probes_see)
+	occluder_add(&s.shadow_stale, instance, low, high, probes_see)
 }
 
 // The box of an instance (OCCLUDERS_MANY: of several) joins a list of changes.
 @(private)
-occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, high: Vec3) {
+occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, high: Vec3, probes_see := true) {
 	if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {return}
 	if instance != OCCLUDERS_MANY {
 		for &box in o.boxes[:o.count] {
 			if box.instance != instance {continue}
 			box.low, box.high = linalg.min(box.low, low), linalg.max(box.high, high)
+			box.probes_see ||= probes_see
 			return
 		}
 	}
 	if o.count < OCCLUDER_CHANGES_MAX {
-		o.boxes[o.count] = {low, high, instance}
+		o.boxes[o.count] = {low, high, instance, probes_see}
 		o.count += 1
 		return
 	}
@@ -258,6 +260,7 @@ occluder_add :: proc "contextless" (o: ^Occluder_Changes, instance: u32, low, hi
 	}
 	box := &o.boxes[best]
 	box.low, box.high, box.instance = linalg.min(box.low, low), linalg.max(box.high, high), OCCLUDERS_MANY
+	box.probes_see ||= probes_see
 }
 
 // What an instance that came or went covers in the frame it is not there.
@@ -268,8 +271,8 @@ INSTANCE_ABSENT :: Gpu_Instance{meta = {0, 0, 0, INSTANCE_FLAG_HIDDEN}, pose_slo
 // the one now.
 @(private)
 occluder_moved :: proc(s: ^Scene_State, index: u32, before, after: Gpu_Instance) {
-	if instance_casts(before) {occluder_changed(s, index, before.bounds_min.xyz, before.bounds_max.xyz)}
-	if instance_casts(after) {occluder_changed(s, index, after.bounds_min.xyz, after.bounds_max.xyz)}
+	if instance_casts(before) {occluder_changed(s, index, before.bounds_min.xyz, before.bounds_max.xyz, instance_probes_see(before))}
+	if instance_casts(after) {occluder_changed(s, index, after.bounds_min.xyz, after.bounds_max.xyz, instance_probes_see(after))}
 }
 
 // Whether an instance is drawn in the depth of the maps of the shadows and stops their rays.
@@ -1207,17 +1210,31 @@ instance_word_flags :: proc "contextless" (a: Instance_Alpha) -> u32 {
 	return (INSTANCE_FLAG_GLASS if a.translucent.glass else 0) | (INSTANCE_FLAG_DECAL if a.decals != 0 else 0)
 }
 
-@(private = "file")
-instance_small :: proc "contextless" (low, high: Vec3) -> u32 {
-	return INSTANCE_FLAG_SMALL if linalg.length(high - low) * 0.5 <= SMALL_INSTANCE_REACH else 0
+// Whether an instance whose mesh box is low to high is small under a
+// transform: the half diagonal of that box scaled by the lengths of the axes
+// of the transform, which a rotation leaves, so turning never changes the
+// class (the box in the world grows and shrinks as it turns).
+@(private)
+instance_small :: proc "contextless" (transform: Mat4, low, high: Vec3) -> u32 {
+	m := transform
+	scale := Vec3{linalg.length(Vec3{m[0, 0], m[1, 0], m[2, 0]}), linalg.length(Vec3{m[0, 1], m[1, 1], m[2, 1]}), linalg.length(Vec3{m[0, 2], m[1, 2], m[2, 2]})}
+	reach := linalg.length((high - low) * 0.5 * scale)
+	return INSTANCE_FLAG_SMALL if reach <= SMALL_INSTANCE_REACH else 0
 }
 
-// The class of rays an instance meets follows its box, which a move or a pose changes.
+// The class of rays an instance meets follows its mesh box and the scale of its transform.
 @(private)
-instance_resized :: proc(s: ^Scene_State, index: int, low, high: Vec3) {
+instance_resized :: proc(s: ^Scene_State, index: int, transform: Mat4, low, high: Vec3) {
 	inst := &s.instances[index]
-	inst.meta.w = (inst.meta.w & ~u32(INSTANCE_FLAG_SMALL)) | instance_small(low, high)
+	inst.meta.w = (inst.meta.w & ~u32(INSTANCE_FLAG_SMALL)) | instance_small(transform, low, high)
 	s.hw_instances[index].mask_flags = instance_tlas_flags(s, inst^)
+}
+
+// Whether the rays of the probe volume meet an instance (probes_see_ray_class):
+// a change of one they do not meet leaves what the probes keep.
+@(private)
+instance_probes_see :: proc "contextless" (inst: Gpu_Instance) -> bool {
+	return probes_see_ray_class(u32(ray_class(inst.meta.x, inst.meta.w)))
 }
 
 // The mask and the flags of an instance of the native TLAS.
@@ -1733,8 +1750,6 @@ scene_move :: proc(r: ^Renderer, descs: []u32, transforms: []Mat4, anchors: []Ve
 		if inst.world == world {continue}
 		mesh := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
 		inverse, bmin, bmax, invertible := instance_placement(transform, mesh.bounds_min, mesh.bounds_max)
-		scene_changed_box(s, inst.bounds_min.xyz, inst.bounds_max.xyz)
-		scene_changed_box(s, bmin, bmax)
 		before := inst^
 		inst.prev_world = inst.world
 		inst.world = world
@@ -1748,7 +1763,12 @@ scene_move :: proc(r: ^Renderer, descs: []u32, transforms: []Mat4, anchors: []Ve
 		} else if invertible && instance_uncollapse(s, u32(index)) {
 			collapsed = true
 		}
-		instance_resized(s, int(index), bmin, bmax)
+		instance_resized(s, int(index), transform, mesh.bounds_min, mesh.bounds_max)
+		// A move from or to a class the probes meet (small to solid) changes what they see.
+		if instance_probes_see(before) || instance_probes_see(inst^) {
+			scene_changed_box(s, before.bounds_min.xyz, before.bounds_max.xyz)
+			scene_changed_box(s, bmin, bmax)
+		}
 		occluder_moved(s, u32(index), before, inst^)
 		s.tlas_items[index] = {bmin, bmax}
 		s.hw_instances[index].transform = world if invertible else {}
@@ -2285,7 +2305,8 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		if desc.highlight != 0 {s.highlighted += 1}
 		if hidden {s.hidden_count += 1}
 		material := u32(desc.material) if desc.material != 0 && int(desc.material) < len(s.materials) else GPU_NONE
-		flags |= instance_small(bmin, bmax)
+		// Of the mesh box, not the pose, which changes as it plays (instance_small).
+		flags |= instance_small(desc.transform, mesh.bounds_min, mesh.bounds_max)
 		s.instances[index]=Gpu_Instance{
 			world = rows_3x4(desc.transform),
 			world_inv = rows_3x4(inverse),
@@ -2476,6 +2497,7 @@ instance_changed_near :: proc(s: ^Scene_State, inst: ^Gpu_Instance, glowed := fa
 // The same of an instance as it was, whose words in the pool are no longer its own: glows says whether it glowed.
 @(private = "file")
 instance_changed_around :: proc(s: ^Scene_State, inst: ^Gpu_Instance, glows: bool) {
+	if !instance_probes_see(inst^) {return}
 	radius := linalg.length(inst.bounds_max.xyz - inst.bounds_min.xyz) * 0.5
 	reach := LIGHT_CHANGE_REACH if glows else min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * radius)
 	scene_changed_seen(s, inst.bounds_min.xyz, inst.bounds_max.xyz, reach)

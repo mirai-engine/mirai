@@ -301,15 +301,17 @@ rows_bounds :: proc "contextless" (rows: [3]Vec4, low, high: Vec3) -> (Vec3, Vec
 }
 
 // The light changes around what the instances of a batch block and reflect,
-// as around an instance that comes or goes: none for one no ray meets. One
-// that casts shadows changes them in its box (occluder_changed).
+// as around an instance that comes or goes: none for one the rays of the
+// probes do not meet (probes_see_ray_class). One that casts shadows changes
+// them in its box (occluder_changed).
 @(private)
 batch_changed_near :: proc(r: ^Renderer, record: ^Batch_Record) {
-	if batch_classes(record.desc.flags, record.small) == 0 || record.count == 0 || record.world != r.world_key {return}
+	if record.count == 0 || record.world != r.world_key {return}
 	offset := batch_offset(r, record)
-	scene_changed_seen(&r.scene, record.bounds_min + offset, record.bounds_max + offset, min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * record.reach))
+	probes_see := probes_see_ray_class(batch_classes(record.desc.flags, record.small))
+	if probes_see {scene_changed_seen(&r.scene, record.bounds_min + offset, record.bounds_max + offset, min(LIGHT_CHANGE_REACH, LIGHT_CHANGE_SIZES * record.reach))}
 	sway := record.desc.sway * record.scale
-	if .Casts_Shadow in record.desc.flags {occluder_changed(&r.scene, OCCLUDERS_MANY, record.bounds_min + offset - sway, record.bounds_max + offset + sway)}
+	if .Casts_Shadow in record.desc.flags {occluder_changed(&r.scene, OCCLUDERS_MANY, record.bounds_min + offset - sway, record.bounds_max + offset + sway, probes_see)}
 }
 
 // Where the anchor of a batch is from the origin: what takes its instances,
