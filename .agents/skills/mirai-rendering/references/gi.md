@@ -84,7 +84,8 @@
   in changed light spheres or shadow paths, and re-read bounces otherwise. Global stamps
   (`lit_everywhere`/`seen_everywhere`) handle sky/sun/blackout/scale/world changes; removed
   textures dirty only referencing materials. Volume rays see swaying batches at rest
-  (`MIRAI_TRACE_PROBES`). Time-reading Surface programs (`abi.Program.reads`), extension gates and
+  (`MIRAI_TRACE_PROBES`). Time-reading Surface programs (`abi.Program.reads`, `ctx.time` or
+  `frame.time`; other `frame` fields, extensions included, do not count), extension gates and
   extension lights are never cached; hidden worlds drop kept hits.
 - **Convergence & priority.** Tracks bounce settling (`Probe.frames.w`), encodes fifth-root nearest
   half (`probe_light_encode`), blends mutually visible neighbors from `kept` (`ddgi_keep.comp`).

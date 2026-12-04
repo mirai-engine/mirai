@@ -465,6 +465,38 @@ the_probe_of_a_surface_program_says_its_derivatives_and_what_it_reads :: proc(t:
             testing.expectf(t,found && program.reads==c.reads && program.vertex.reads==c.vertex_reads,"%s reads %v and its vertex %v, not %v and %v",c.name,c.reads,c.vertex_reads,program.reads,program.vertex.reads)
         }
     }
+    // A program that names the frame compiles in its probes as in its stages,
+    // with the fields an extension adds: what it reads of them is the class
+    // of the field, and only time changes with nothing that says so. One
+    // that did not compile took derivatives and read everything.
+    fixture_write(t,f.project,"shaders/magic_frame.slang","//! mirai frame Magic_Frame magic\nstruct Magic_Frame {uint4 textures;float4 glow;};\n")
+    Framed :: struct {name,body,vertex:string,derivatives,coverage:bool,reads,vertex_reads:abi.Program_Reads}
+    framed:=[]Framed{
+        {"Glowing","if (frame.magic.glow.w>0.0) {s.emission=frame.magic.glow.rgb*mirai_sample_texture_level(frame.magic.textures.w,ctx.uv0,0.0).r;}","",false,false,{.View},{}},
+        {"Ticking","s.emission=p.tint*sin(frame.time.x);","",false,false,{.Time},{}},
+        {"Placed","s.base_color=p.tint*float(frame.origin.x&1);","",false,false,{.Place},{}},
+        {"Veiled","s.alpha=frame.magic.glow.a;","",false,true,{.View},{}},
+        {"Swept","s.base_color=p.tint;","\n#ifndef MIRAI_MATERIAL_REFLECTION\nv.position.x+=frame.magic.glow.x;\n#endif\n",false,false,{.View},{.View}},
+    }
+    for c in framed {
+        vertex,line:="",""
+        if c.vertex!="" {
+            line="//! vertex reach 0.1\n"
+            vertex=fmt.tprintf("Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {{Mirai_Vertex v=mirai_vertex_default(ctx);%sreturn v;}} ",c.vertex)
+        }
+        // As a project guards what its reflection does not have.
+        fixture_write(t,f.project,fmt.tprintf("shaders/%s.slang",c.name),fmt.tprintf("//! mirai surface %s\n%snamespace %s {{struct Parameters {{float3 tint;uint map;}}; %sMirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{Mirai_Surface s=mirai_surface_default(ctx);\n#ifndef MIRAI_MATERIAL_REFLECTION\n%s\n#endif\nreturn s;}}}}\n",c.name,line,c.name,vertex,c.body))
+    }
+    framed_catalog,framed_problem:=programs_of(&f)
+    testing.expect_value(t,framed_problem,"")
+    for c in framed {
+        own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,c.name,SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
+        said:=fmt.tprintf("mirai_program_derivatives = %v;",c.derivatives)
+        testing.expectf(t,strings.contains(string(own),said),"%s: its include says %s",c.name,said)
+        program,found:=program_named(framed_catalog,c.name)
+        testing.expectf(t,found && program.reads==c.reads && program.vertex.reads==c.vertex_reads,"%s reads %v and its vertex %v, not %v and %v",c.name,c.reads,c.vertex_reads,program.reads,program.vertex.reads)
+        testing.expectf(t,program.coverage==c.coverage,"%s: coverage %v",c.name,program.coverage)
+    }
     // The arithmetic of the duals reaches the stages of a program (Dual uses
     // it) and no stage of none, which Slang would check it in for nothing.
     include:=path_join(f.output,"include",allocator=context.temp_allocator)

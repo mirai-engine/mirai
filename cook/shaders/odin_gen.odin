@@ -643,7 +643,6 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
     reflection_cache:=path_join(workspace.cache_folder(root,CACHE_NAME,context.temp_allocator),CACHE_REFLECTION,allocator=context.temp_allocator)
     catalog,catalog_error:=programs_generate(&runner,root,project,temporary,slangc,version,reflection_cache,options.sources,context.temp_allocator,&files,workers)
     if catalog_error!="" {return out[:],strings.clone(catalog_error,allocator)}
-    if _,extensions_error:=extensions_generate(&runner,root,project,temporary,slangc,options.sources,&files,context.temp_allocator);extensions_error!="" {return out[:],strings.clone(extensions_error,allocator)}
     includes:=active_include_dirs(&files,root,project,path_join(temporary,"include",allocator=context.temp_allocator),options.sources,context.temp_allocator)
 
     reflections:=make([dynamic]Reflection_Job,context.temp_allocator)
