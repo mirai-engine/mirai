@@ -1159,8 +1159,8 @@ light_changes_past_their_room_join_the_nearest_place_of_their_kind :: proc(t: ^t
 }
 
 // A diffuse transmission alone on a surface that reflects the default
-// dielectric is thin: the reflectance target holds it, without the layers
-// target. With another layer or a reflectance of its own it is layered.
+// dielectric or none is thin: the reflectance target holds it, without the
+// layers target. With another layer or a reflectance of its own it is layered.
 @(test)
 a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testing.T) {
 	Case :: struct {name: string, given: Material_Desc, reflectance, layered, transmits: bool}
@@ -1179,6 +1179,13 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 	fuzzy.fuzz.weight = 1
 	blend := thin
 	blend.alpha_mode = .Blend
+	// A specular factor of 0 reflects nothing, whatever its color and IOR: the normal target holds it.
+	bare := thin
+	bare.specular_factor = 0
+	bare.specular_color = {0.5, 0.8, 1}
+	bare.ior = 2
+	unlit_bare := DEFAULT_MATERIAL
+	unlit_bare.specular_factor = 0
 	cases := []Case{
 		{"plain", plain, false, false, false},
 		{"thin", thin, true, false, true},
@@ -1188,6 +1195,8 @@ a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testi
 		{"with another IOR", dense, true, true, true},
 		{"fuzz alone", fuzzy, true, true, false},
 		{"blended", blend, false, false, false},
+		{"thin without specular", bare, true, false, true},
+		{"without specular", unlit_bare, false, false, false},
 	}
 	vertices, indices := edit_grid(2, 1)
 	defer delete(vertices)

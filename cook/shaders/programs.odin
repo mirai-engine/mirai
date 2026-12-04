@@ -59,13 +59,25 @@ PROGRAM_LAYERS :: [asset.Material_Layer]string{.Coat="coat_weight",.Fuzz="fuzz_w
 
 // Whether a Surface program may give a reflectance that its base color and
 // metallic do not, by the fields of Mirai_Surface its source names: the G-buffer
-// keeps what its pixels reflect only then (abi.Program.reflectance).
+// keeps what its pixels reflect only then (abi.Program.reflectance). A
+// specular_factor it only sets to a literal 0 reflects nothing, which the
+// normal target holds by itself (GBUFFER_SPECULAR_NONE).
 @(private)
 program_reflectance :: proc(text:string) -> bool {
-    for field in ([]string{"specular_color","specular_factor","specular_ior"}) {
-        if word_in(text,field) {return true}
+    if word_in(text,"specular_color") || word_in(text,"specular_ior") {return true}
+    rest,offset:=text,0
+    for {
+        at:=strings.index(rest,"specular_factor")
+        if at<0 {return false}
+        start,end:=offset+at,offset+at+len("specular_factor")
+        rest,offset=text[end:],end
+        if start>0 && is_word(text[start-1]) || end<len(text) && is_word(text[end]) {continue}
+        after:=strings.trim_left_space(text[end:])
+        if !strings.has_prefix(after,"=") || strings.has_prefix(after,"==") {return true}
+        value,semicolon,_:=strings.partition(after[1:],";")
+        whole,_,fraction:=strings.partition(strings.trim_suffix(strings.trim_space(value),"f"),".")
+        if semicolon=="" || whole=="" || strings.trim_left(whole,"0")!="" || strings.trim_left(fraction,"0")!="" {return true}
     }
-    return false
 }
 
 // Strips // and /* */ comments so identifier checks ignore words in comments.

@@ -4,7 +4,7 @@
 //   GBUFFER_ALBEDO   RGBA8 sRGB: base color, a metallic
 //   GBUFFER_NORMAL   RGBA16F: xy the shading normal (octahedral), z its
 //                    roughness widened by specular antialiasing, w its
-//                    MATERIAL_LAYER_* bits and GBUFFER_EMISSION_RELATIVE
+//                    MATERIAL_LAYER_* bits and the GBUFFER_* bits below
 //   GBUFFER_EMISSION RGBA16F: emission in render units, a ambient occlusion
 // The other targets of the G-buffer are bound for every pass: the views
 // target pixel_views (pixel_view), the reflectance target surface_specular
@@ -37,6 +37,13 @@ uint gbuffer_bits_unpack(float4 texel) { return uint(texel.w + 0.5); }
 // in place of what it reflects, which its albedo and metallic give: a view
 // without the layers target (gbuffer_thin_pack).
 #define GBUFFER_TRANSMISSION_THIN 512u
+// Its dielectric reflects nothing (a specular factor of 0, or a full metal):
+// its albedo and metallic give what it reflects (gbuffer_specular_none) in
+// every variant, with the reflectance target, without it or with a thin
+// diffuse transmission in its place.
+#define GBUFFER_SPECULAR_NONE 1024u
+// F0 and F90 of a pixel with GBUFFER_SPECULAR_NONE (material_specular with a factor of 0).
+float4 gbuffer_specular_none(float4 albedo) { return float4(albedo.rgb * albedo.a, albedo.a); }
 // A thin diffuse transmission as the reflectance target (RGBA8 sRGB) holds it:
 // its color in rgb, its weight in a.
 float4 gbuffer_thin_pack(Material_Layers l) { return float4(saturate(l.diffuse_transmission_color), saturate(l.diffuse_transmission)); }
@@ -264,7 +271,7 @@ struct Gbuffer_Pixel {
     float f90;        // the grazing reflectance of its specular lobe
     float3 emission;  // render units
     float occlusion;
-    uint bits;        // MATERIAL_LAYER_* and GBUFFER_EMISSION_RELATIVE
+    uint bits;        // MATERIAL_LAYER_* and GBUFFER_*
     Material_Layers layers;
 };
 
@@ -280,7 +287,8 @@ Gbuffer_Pixel gbuffer_read(int2 p, bool stored, float4 normal) {
     g.roughness = normal.z;
     g.bits = gbuffer_bits_unpack(normal);
     g.layers = gbuffer_layers(p, g.bits);
-    float4 specular = pixel_reflectance(p, albedo, stored && (g.bits & GBUFFER_TRANSMISSION_THIN) == 0u);
+    float4 specular = (g.bits & GBUFFER_SPECULAR_NONE) != 0u ? gbuffer_specular_none(albedo)
+        : pixel_reflectance(p, albedo, stored && (g.bits & GBUFFER_TRANSMISSION_THIN) == 0u);
     g.f0 = specular.rgb;
     g.f90 = specular.a;
 #ifdef GBUFFER_EMISSION

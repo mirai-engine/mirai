@@ -139,14 +139,19 @@ Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster
     return gbuffer_local_place(inst, mesh, c, b, k, block_corner(b, gbuffer_corner(k.mirrored, corner)));
 }
 
+// Where a corner of an instance rested in the world in the frame before,
+// before the vertex hook moved it: where it rests now while the instance and
+// its pose are where they were (a swaying instance of a batch).
+float3 gbuffer_corner_rest_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
+    if (k.placed) return p.rest;
+    return transform_point(inst.prev_world, block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex) + p.offset);
+}
+
 // Where the vertex hook puts a corner of an instance in the frame before, in
-// the world: motion vectors see what the hook moves since then. One that
-// rests where it did (a swaying instance of a batch) starts from its rest.
+// the world: motion vectors see what the hook moves since then.
 float3 gbuffer_corner_world_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
     if (k.still) return p.world;
-    float3 rest = p.rest;
-    if (!k.placed) rest = transform_point(inst.prev_world, block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex) + p.offset);
-    return gbuffer_hooked(k, rest, p.v.color, false);
+    return gbuffer_hooked(k, gbuffer_corner_rest_previous(inst, mesh, c, b, k, p), p.v.color, false);
 }
 
 Gbuffer_Vertex gbuffer_local_build(uint index, Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, uint local) {

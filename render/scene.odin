@@ -1120,8 +1120,8 @@ tlas_refs_classify :: proc(s: ^Scene_State) {
 // of the G-buffer give by themselves; layered: one of its opaque materials
 // has layers the reflectance target cannot hold; transmits: one of them a
 // diffuse transmission; subsurface: one of them a subsurface. A diffuse
-// transmission alone on a surface that reflects the default is thin: the
-// reflectance target holds it in place of the reflectance (gbuffer.slang).
+// transmission alone on a surface that reflects the default or nothing is
+// thin: the reflectance target holds it in place of the reflectance (gbuffer.slang).
 @(private)
 Instance_Alpha :: struct {
 	tested, decals: u32,
@@ -1152,8 +1152,9 @@ instance_alpha :: proc(s: ^Scene_State, mesh: Mesh_Record, material: u32, given:
             // A program departs where its source may give a reflectance of its own (abi.Program.reflectance).
             held:=&s.materials[row]
             programmed:=values.program_id!=0 && (values.program_id!=held.program_id || held.volume.flags&abi.MATERIAL_PROGRAM_REFLECTANCE!=0)
-            departs:=programmed || values.specular_color!=defaults.specular_color || values.specular_factor!=defaults.specular_factor || values.ior!=defaults.ior
-            departs ||= values.textures[.Specular]!=GPU_NONE || values.textures[.Specular_Color]!=GPU_NONE
+            // A specular factor of 0 reflects nothing, which the normal target holds without the reflectance target (GBUFFER_SPECULAR_NONE).
+            departs:=programmed || values.specular_factor!=0 && (values.specular_color!=defaults.specular_color || values.specular_factor!=defaults.specular_factor || values.ior!=defaults.ior ||
+                values.textures[.Specular]!=GPU_NONE || values.textures[.Specular_Color]!=GPU_NONE)
             if !asset.alpha_blended(m) && !decal && departs {a.reflectance=true}
             lit:=transmute(asset.Material_Layers)values.layers-{.Unlit}
             if asset.alpha_blended(m) {

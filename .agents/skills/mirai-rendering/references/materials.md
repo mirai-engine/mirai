@@ -85,6 +85,10 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
 - Masked coverage reads only opacity and mask map, program or not ([alpha](#alpha)).
 - Non-default F0/F90 instances are cached; the reflectance target allocates lazily and is used
   only while such a box lies in the view or a nested frustum ([G-buffer](frame-graph.md#passes)).
+  A specular factor of 0 (no dielectric specular) is not such a departure: the resolve sets
+  `GBUFFER_SPECULAR_NONE` in the normal target and readers take F0 = base color x metallic,
+  F90 = metallic in every variant. A program departs (`Program.reflectance`) only if it names
+  `specular_color` or `specular_ior`, or sets `specular_factor` to anything but a literal 0.
 
 ## BRDF
 
@@ -105,7 +109,7 @@ erender.material_texture(&values, base.name_hash("maps.mask"), 0, mask_tex_id)
 - `asset.material_layers` sets row `layers` bits; Surface programs add bits for fields written
   on `Mirai_Surface`. `unlit` and `stylized` exclude all other layers. Layers only enable the
   [layers target](frame-graph.md) while visible; they never change scene lighting mode.
-- **Thin transmission:** a diffuse transmission alone on a surface of default reflectance
+- **Thin transmission:** a diffuse transmission alone on a surface of default or no reflectance
   (`instance_alpha`: `transmits`, not `layered`) needs no layers target: the resolve without it
   writes color and weight to the reflectance target and sets `GBUFFER_TRANSMISSION_THIN`;
   readers take f0 from albedo and metallic. `p.transmits` keeps the back-side passes on.
