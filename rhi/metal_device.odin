@@ -3,6 +3,7 @@ package rhi
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -860,12 +861,19 @@ timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
 @(private)
 MTL_COUNTER_ERROR :: max(u64)
 
-// The timings of the slot's completed command buffer. Each interval between
-// two marks spans the encoders that ran in it, from the first start to the
-// last end; one without encoders has no length. A frame without marks (or
-// without counters) reports its command buffer as one "frame" interval.
-// Times are moved to the clock of time.tick_now with a pair of CPU and GPU
-// timestamps sampled now, and the rate measured since the device was made.
+// The timings of the slot's completed command buffer. Apple GPUs overlap
+// encoders that do not depend on each other, and a render pass samples its
+// start when its vertices begin, long before its fragments may run, so the
+// passes are laid end to end: each runs from where the one before ended to
+// the last end of its own encoders (never earlier), and lasts the time some
+// encoder of the frame ran within that stretch, so the passes sum to the time
+// the frame kept the GPU busy and its idle gaps count in none. Its interval
+// ends there and starts that length before. A mark without encoders lasts
+// nothing. Samples outside the command buffer's run are ones Metal did not
+// write this time (left from an older frame) and are ignored. A frame without
+// marks (or without counters) reports its command buffer as one "frame"
+// interval. Times are moved to the clock of time.tick_now with a pair of CPU
+// and GPU timestamps sampled now, and the rate measured since the device was made.
 @(private)
 mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	NS.scoped_autoreleasepool()
@@ -873,7 +881,8 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	marks, encoders := f.recorded.count, f.encoder_count
 	d.timing_commands = f.recorded.total if f.submitted else {}
 	f.recorded.count, f.recorded.total, f.encoder_count = 0, {}, 0
-	if begun, ended := MTL.CommandBuffer_GPUStartTime(f.cmd), MTL.CommandBuffer_GPUEndTime(f.cmd); ended > begun && begun > 0 {
+	begun, ended := MTL.CommandBuffer_GPUStartTime(f.cmd), MTL.CommandBuffer_GPUEndTime(f.cmd)
+	if ended > begun && begun > 0 {
 		present_latency(d, f.begun_ns, f.submitted_ns, i64((ended - begun) * 1e9))
 	}
 	cpu, gpu: MTL.Timestamp
@@ -882,32 +891,54 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	rate := 1.0
 	if gpu > d.clock_gpu && cpu > d.clock_cpu {rate = f64(cpu - d.clock_cpu) / f64(gpu - d.clock_gpu)}
 	tick_of :: proc "contextless" (t: u64, gpu: MTL.Timestamp, now: i64, rate: f64) -> i64 {return now + i64((f64(t) - f64(gpu)) * rate)}
-	if f.passes && marks >= 2 && encoders > 0 && f.queries != nil {
+	if f.passes && marks >= 2 && encoders > 0 && f.queries != nil && ended > begun && begun > 0 {
 		data := MTL.CounterSampleBuffer_resolveCounterRange(f.queries, NS.Range{0, NS.UInteger(encoders * 2)})
 		if data != nil && u32(NS.Data_length(data)) >= encoders * 2 * size_of(u64) {
 			samples := cast([^]u64)NS.Data_bytes(data)
 			intervals := int(marks) - 1
-			starts, ends: [MAX_TIMESTAMPS]u64
-			for i in 0 ..< intervals {starts[i] = max(u64)}
+			// The run of the command buffer on the GPU clock, with 0.1 ms to spare.
+			// Its times are seconds of the host clock the CPU timestamps count in.
+			gpu_at :: proc "contextless" (seconds: f64, cpu, gpu: MTL.Timestamp, rate: f64) -> f64 {return f64(gpu) + (seconds * 1e9 - f64(cpu)) / rate}
+			low, high := gpu_at(begun, cpu, gpu, rate) - 1e5 / rate, gpu_at(ended, cpu, gpu, rate) + 1e5 / rate
+			written :: proc "contextless" (sample: u64, low, high: f64) -> bool {return sample != 0 && sample != MTL_COUNTER_ERROR && f64(sample) >= low && f64(sample) <= high}
+			ends: [MAX_TIMESTAMPS]u64
+			busy: [MAX_TIMESTAMPS][2]u64
+			busy_count := 0
 			for k in 0 ..< int(encoders) {
 				mark := int(f.encoder_marks[k])
 				first, last := samples[2 * k], samples[2 * k + 1]
-				if mark >= intervals || first == 0 || last == 0 || first == MTL_COUNTER_ERROR || last == MTL_COUNTER_ERROR {continue}
-				starts[mark] = min(starts[mark], first)
-				ends[mark] = max(ends[mark], max(first, last))
+				if mark >= intervals || !written(last, low, high) {continue}
+				ends[mark] = max(ends[mark], last)
+				if written(first, low, high) && first <= last {
+					busy[busy_count] = {first, last}
+					busy_count += 1
+				}
 			}
-			previous := u64(0)
-			for i in 0 ..< intervals {
-				if ends[i] != 0 {previous = starts[i]; break}
-			}
-			if previous != 0 {
+			if busy_count > 0 {
+				// The stretches the GPU ran some encoder in, in order and apart.
+				slice.sort_by(busy[:busy_count], proc(a, b: [2]u64) -> bool {return a[0] < b[0]})
+				runs := 1
+				for k in 1 ..< busy_count {
+					if busy[k][0] <= busy[runs - 1][1] {
+						busy[runs - 1][1] = max(busy[runs - 1][1], busy[k][1])
+					} else {
+						busy[runs] = busy[k]
+						runs += 1
+					}
+				}
+				previous, run := busy[0][0], 0
 				for i in 0 ..< intervals {
-					start, end := previous, previous
-					if ends[i] != 0 {start, end = max(starts[i], previous), ends[i]}
+					end := max(ends[i], previous)
+					ran: u64
+					for ; run < runs && busy[run][0] < end; run += 1 {
+						ran += min(busy[run][1], end) - max(busy[run][0], previous)
+						if busy[run][1] > end {break}
+					}
 					previous = end
-					start_ns, end_ns := tick_of(start, gpu, now, rate), tick_of(end, gpu, now, rate)
+					end_ns := tick_of(end, gpu, now, rate)
+					length_ns := i64(f64(ran) * rate)
 					name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], f.recorded.names[i])])
-					d.timings[i] = {name = name, ms = f32(f64(end_ns - start_ns) / 1e6), start_ns = start_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
+					d.timings[i] = {name = name, ms = f32(f64(length_ns) / 1e6), start_ns = end_ns - length_ns, end_ns = end_ns, commands = f.recorded.commands[i]}
 				}
 				d.timing_count = intervals
 				return

@@ -1096,3 +1096,91 @@ rhi_textures_of_a_heap_share_its_memory_in_turn :: proc(t: ^testing.T) {
 	rhi.heap_destroy(d, heap)
 	expect_clean(t, d)
 }
+
+// Independent encoders overlap on the GPU: the draw and the short spin end
+// before the long spin marked ahead of them. No pass lasts a negative time,
+// the passes follow one another, the work that runs after the long spin (it
+// reads what it wrote) has a length of its own, a mark without work lasts
+// nothing, and the passes sum to the time the GPU was busy.
+@(test)
+rhi_overlapping_passes_split_the_frame_without_overlap :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	if !d.info.features.timestamps {
+		fmt.eprintln("rhi overlapping passes skipped: the device does not support timestamps")
+		return
+	}
+	COUNT :: 64 * 1024
+	spin := rhi.pipeline_create_compute(d, {shader = rhi.test_shader("spin.comp"), name = "spin"})
+	triangle := rhi.pipeline_create_graphics(d, {
+		vertex = rhi.test_shader("triangle.vert"), fragment = rhi.test_shader("triangle.frag"),
+		color_formats = {0 = .RGBA8_Unorm}, color_count = 1, name = "triangle",
+	})
+	long := rhi.buffer_create(d, {size = 4 * COUNT, usage = {.Storage}, memory = .GPU, name = "long"})
+	short := rhi.buffer_create(d, {size = 4 * COUNT, usage = {.Storage}, memory = .GPU, name = "short"})
+	target := rhi.texture_create(d, {width = 64, height = 64, format = .RGBA8_Unorm, usage = {.Color_Target}, name = "target"})
+	defer {
+		rhi.pipeline_destroy(d, spin)
+		rhi.pipeline_destroy(d, triangle)
+		rhi.buffer_destroy(d, long)
+		rhi.buffer_destroy(d, short)
+		rhi.texture_destroy(d, target)
+	}
+	if !testing.expect(t, spin != 0 && triangle != 0 && long != 0 && short != 0 && target != 0, rhi.device_error(d)) {return}
+	Params :: struct {count, rounds, pad0, pad1: u32}
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	timings: []rhi.Gpu_Timing
+	for frame in 0 ..< 3 * rhi.MAX_FRAMES_IN_FLIGHT {
+		cmd, ok := rhi.frame_begin(d, false)
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		if frame >= rhi.MAX_FRAMES_IN_FLIGHT {
+			if got, _, measured := rhi.frame_timings(d); measured {timings = got}
+		}
+		rhi.cmd_timestamp(cmd, "long")
+		params := Params{count = COUNT, rounds = 1 << 13}
+		rhi.cmd_bind_pipeline(cmd, spin)
+		rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+		rhi.cmd_bind_buffer(cmd, 1, long)
+		rhi.cmd_dispatch(cmd, COUNT / 64)
+		rhi.cmd_timestamp(cmd, "draw")
+		pass := rhi.Render_Pass_Desc{color_count = 1, name = "draw"}
+		pass.colors[0] = {texture = target, load = .Clear, store = .Store}
+		rhi.cmd_begin_render_pass(cmd, &pass)
+		rhi.cmd_bind_pipeline(cmd, triangle)
+		rhi.cmd_draw(cmd, 3)
+		rhi.cmd_end_render_pass(cmd)
+		rhi.cmd_timestamp(cmd, "short")
+		params.rounds = 1
+		rhi.cmd_bind_pipeline(cmd, spin)
+		rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+		rhi.cmd_bind_buffer(cmd, 1, short)
+		rhi.cmd_dispatch(cmd, COUNT / 64)
+		rhi.cmd_timestamp(cmd, "after")
+		params.rounds = 1 << 11
+		rhi.cmd_bind_pipeline(cmd, spin)
+		rhi.cmd_set_constants(cmd, 0, &params, size_of(params))
+		rhi.cmd_bind_buffer(cmd, 1, long)
+		rhi.cmd_dispatch(cmd, COUNT / 64)
+		rhi.cmd_timestamp(cmd, "empty")
+		rhi.cmd_timestamp(cmd, "end")
+		testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d))
+	}
+	rhi.device_wait_idle(d)
+	if !testing.expect_value(t, len(timings), 5) {return}
+	names := [5]string{"long", "draw", "short", "after", "empty"}
+	total: f64
+	for timing, i in timings {
+		testing.expect_value(t, timing.name, names[i])
+		testing.expectf(t, timing.ms >= 0, "%s lasts %.4f ms", timing.name, timing.ms)
+		testing.expectf(t, timing.end_ns >= timing.start_ns, "%s ends at %d before it starts at %d", timing.name, timing.end_ns, timing.start_ns)
+		if i > 0 {testing.expectf(t, timing.start_ns >= timings[i - 1].end_ns, "%s starts at %d before %s ends at %d", timing.name, timing.start_ns, timings[i - 1].name, timings[i - 1].end_ns)}
+		total += f64(timing.ms)
+	}
+	testing.expect_value(t, timings[4].ms, 0)
+	testing.expectf(t, timings[0].ms > timings[3].ms && timings[3].ms > 0, "the long spin lasts %.4f ms, the one after it %.4f ms", timings[0].ms, timings[3].ms)
+	span := f64(timings[4].end_ns - timings[0].start_ns) / 1e6
+	testing.expectf(t, abs(total - span) < 0.001, "the passes sum to %.4f ms, not the %.4f ms the busy GPU spans", total, span)
+	expect_clean(t, d)
+}
