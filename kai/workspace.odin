@@ -729,9 +729,16 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
         if os.rename(temp,path)==nil {return .None}
         os.remove(temp)
     }
-    o,open:=store.object_open(w.repo.s,address)
-    if open!=.None {return store_error(open)}
-    defer store.object_close(&o)
+    // The empty object is never fetched (see walk_all), so a store may not hold it.
+    o:store.Object
+    total:u64
+    if address!=empty_address() {
+        open:store.Error
+        o,open=store.object_open(w.repo.s,address)
+        if open!=.None {return store_error(open)}
+        total=store.object_size(&o)
+    }
+    defer if address!=empty_address() {store.object_close(&o)}
     perm:=os.Permissions_Read_All+{.Write_User}
     if executable {perm+=os.Permissions_Execute_All}
     file,e:=os.open(temp,{.Write,.Create,.Trunc},perm)
@@ -742,7 +749,6 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
         os.remove(temp)
         return .Out_Of_Memory
     }
-    total:=store.object_size(&o)
     failed:Error
     for at:=u64(0);at<total; {
         n:=min(u64(len(buffer)),total-at)

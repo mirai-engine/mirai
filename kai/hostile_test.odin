@@ -137,3 +137,24 @@ peers_messages_parse_only_whole_and_bounded :: proc(t:^testing.T) {
         if parsed_ok {testing.expect(t,2+len(parsed)*size_of(Gossip_Entry)==n,"what parses is exactly its entries")}
     }
 }
+
+// A pull never fetches the empty object, so a store that does not hold it
+// still checks an empty file out.
+@(test)
+an_empty_file_is_written_by_a_store_without_its_object :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-empty-file")
+    if folder=="" {return}
+    s,ok:=hostile_store(t,folder,"store")
+    if !ok {return}
+    defer store.close(&s)
+    root:=strings.concatenate({folder,"/work"},context.temp_allocator)
+    os.make_directory_all(root)
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    tree,e:=tree_build(&s,[]File{{path="empty.log",kind=.File,address=empty_address(),size=0}})
+    testing.expect_value(t,e,Error.None)
+    testing.expect_value(t,checkout(&w,tree),Error.None)
+    bytes,read:=os.read_entire_file(strings.concatenate({root,"/empty.log"},context.temp_allocator),context.temp_allocator)
+    testing.expect(t,read==nil && len(bytes)==0,"the empty file is written")
+}
