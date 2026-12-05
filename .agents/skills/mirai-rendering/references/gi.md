@@ -53,11 +53,27 @@
 
 `shaders/contact.comp.slang` (`pass_contact`, `Indirect`): tight contact darkening probes miss.
 
-- Traces short hemisphere rays per 2x2 or 1x1 point (sees off-screen geometry; distance falloff),
-  skipping thin transmissive surfaces (`trace_past_thin`). Uses `view_bias` (skips if bias >=
-  reach). Fixed 4x4 rotation averaged by `contact_pixels.comp`; `contact_light.comp` evaluates
-  diffuse/specular probe light. Nested views trace in world space without filtering across portals.
-- **Beyond volume.** Rays trace full range for sky visibility (caves stay dark; no bounce gather).
+- **Screen horizon (every level).** Per 2x2 or 1x1 point, `contact_horizon` searches the
+  linear depth along 2 lines turned by the 4x4 pattern, 3 taps a side (12), denser near the
+  point, within the reach (0.6 m near; a share of the distance beyond the volume) and at most 6%
+  of the view height. Each side keeps the highest rise over the tangent plane (`sin^2`, past a
+  rise bias for normal maps); near, what stands nearer hides more (x1.5); a tap on a
+  diffuse-transmission surface hides 0.7 of a solid one. Constant cost whatever the scene
+  holds; it sees what the view shows, including what casts no rays (grass with `rays: false`).
+  Uses `view_bias` (skips if bias >= reach). Fixed 4x4 rotation averaged by
+  `contact_pixels.comp`; `contact_light.comp` evaluates diffuse/specular probe light.
+- **Rays (`Settings.detail_rays`, Ultra light probes).** Without `CONTACT_COMP_SCREEN` a point
+  also traces short hemisphere rays (sees off-screen and hidden geometry; distance falloff),
+  skipping thin transmissive surfaces (`trace_past_thin`), and keeps the darker of rays and
+  horizon. Beyond the volume rays trace full range for sky visibility (caves stay dark). Nested
+  views trace in world space without filtering across portals. The one decision is
+  `graphics_render_settings` (`GRAPHICS_DETAIL_RAYS`); it also picks traced sun transmission
+  ([direct light](lights.md#direct-light-of-a-view)).
+- **Back side.** For what lets light through (`pass_lets_through`) `contact_light.comp` reads
+  the back-side irradiance at each point and `contact_pixels.comp` filters it into
+  `Targets.contact_back` (RGBA16 float, made when first needed and kept), which the composite
+  reads: Small Magic, Apple M4, High, the composite takes 0.51 ms instead of 1.41 ms reading the
+  probes at every pixel, for 0.1 ms more in the contact passes.
 - **Small instances** (< `SMALL_INSTANCE_REACH`): `RAY_SMALL`—seen by contact and
   direct light, skipped by `MIRAI_TRACE_PROBES` (moves never wake volume; emissives need
   `light_stands_for`). Resizing/posing updates class.
@@ -75,7 +91,8 @@
   in changed light spheres or shadow paths, and re-read bounces otherwise. Global stamps
   (`lit_everywhere`/`seen_everywhere`) handle sky/sun/blackout/scale/world changes; removed
   textures dirty only referencing materials. Volume rays see swaying batches at rest
-  (`MIRAI_TRACE_PROBES`). Time-reading Surface programs (`abi.Program.reads`), extension gates and
+  (`MIRAI_TRACE_PROBES`). Time-reading Surface programs (`abi.Program.reads`, `ctx.time` or
+  `frame.time`; other `frame` fields, extensions included, do not count), extension gates and
   extension lights are never cached; hidden worlds drop kept hits.
 - **Convergence & priority.** Tracks bounce settling (`Probe.frames.w`), encodes fifth-root nearest
   half (`probe_light_encode`), blends mutually visible neighbors from `kept` (`ddgi_keep.comp`).

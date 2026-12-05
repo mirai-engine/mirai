@@ -59,13 +59,25 @@ PROGRAM_LAYERS :: [asset.Material_Layer]string{.Coat="coat_weight",.Fuzz="fuzz_w
 
 // Whether a Surface program may give a reflectance that its base color and
 // metallic do not, by the fields of Mirai_Surface its source names: the G-buffer
-// keeps what its pixels reflect only then (abi.Program.reflectance).
+// keeps what its pixels reflect only then (abi.Program.reflectance). A
+// specular_factor it only sets to a literal 0 reflects nothing, which the
+// normal target holds by itself (GBUFFER_SPECULAR_NONE).
 @(private)
 program_reflectance :: proc(text:string) -> bool {
-    for field in ([]string{"specular_color","specular_factor","specular_ior"}) {
-        if word_in(text,field) {return true}
+    if word_in(text,"specular_color") || word_in(text,"specular_ior") {return true}
+    rest,offset:=text,0
+    for {
+        at:=strings.index(rest,"specular_factor")
+        if at<0 {return false}
+        start,end:=offset+at,offset+at+len("specular_factor")
+        rest,offset=text[end:],end
+        if start>0 && is_word(text[start-1]) || end<len(text) && is_word(text[end]) {continue}
+        after:=strings.trim_left_space(text[end:])
+        if !strings.has_prefix(after,"=") || strings.has_prefix(after,"==") {return true}
+        value,semicolon,_:=strings.partition(after[1:],";")
+        whole,_,fraction:=strings.partition(strings.trim_suffix(strings.trim_space(value),"f"),".")
+        if semicolon=="" || whole=="" || strings.trim_left(whole,"0")!="" || strings.trim_left(fraction,"0")!="" {return true}
     }
-    return false
 }
 
 // Strips // and /* */ comments so identifier checks ignore words in comments.
@@ -850,6 +862,14 @@ PROBE_ALPHA :: f32(0.7568359375)
 @(private)
 PROBE_BINDING :: 100 // past those of what a program includes
 
+// The constants of the frame of a probe, `frame` as scene.slang names them,
+// with what the extensions of the generation add (extensions.slang): a
+// program reads them as in its stages, each value one the probe does not know.
+@(private)
+probe_frame :: proc(b:^strings.Builder,binding:int) {
+    fmt.sbprintf(b,"#include \"native.slang\"\n#include \"common.slang\"\n[[vk::binding(%d,0)]] ConstantBuffer<Frame_Data> frame;\n",binding)
+}
+
 // Whether a Surface program sets alpha, by its alpha alone compiled and
 // optimized: what keeps the alpha of the default material or of the standard
 // model folds into the constant they give. A masked material whose program
@@ -867,6 +887,7 @@ alpha_probe :: proc(
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] RWStructuredBuffer<float4> mirai_probe_values;\n",PROBE_BINDING)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] RWStructuredBuffer<Mirai_Surface_Context> mirai_probe_contexts;\n",PROBE_BINDING+1)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] RWStructuredBuffer<float> mirai_probe_alpha;\n",PROBE_BINDING+2)
+    probe_frame(&text,PROBE_FRAME)
     // A read of a texture depends on all it is given and on how it reads.
     strings.write_string(&text,"float4 mirai_probe_value(uint kind,uint index,float2 uv,float4 more=float4(0.0)) {return mirai_probe_values[(kind*977u+index+asuint(uv.x)*3u+asuint(uv.y)*5u+asuint(more.x)*7u+asuint(more.y)*11u+asuint(more.z)*13u+asuint(more.w)*17u)&63u];}\n")
     fmt.sbprintf(&text,"Mirai_Surface mirai_surface_default(Mirai_Surface_Context ctx) {{Mirai_Surface s=(Mirai_Surface)0;s.normal=ctx.normal;s.alpha=%.10f;return s;}}\n",PROBE_ALPHA)
@@ -911,6 +932,9 @@ PROBE_READS :: PROBE_BINDING+6
 PROBE_READ_CLASSES :: len(abi.Program_Read)
 @(private)
 PROBE_READ_NAMES :: [abi.Program_Read]string{.Time="time",.View="view",.Place="place",.Particle="particle"}
+// Where a probe has the constants of the frame (probe_frame).
+@(private)
+PROBE_FRAME :: PROBE_READS+2*PROBE_READ_CLASSES
 
 // Whether a Surface program takes derivatives across the pixels of a quad,
 // and what it and its function vertex read of their contexts: its evaluation
@@ -936,6 +960,7 @@ surface_probe :: proc(
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] StructuredBuffer<float4> mirai_probe_inputs;\n",PROBE_BINDING+1)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] Texture2D mirai_probe_texture;\n[[vk::binding(%d,0)]] SamplerState mirai_probe_sampler;\n",PROBE_BINDING+2,PROBE_BINDING+3)
     fmt.sbprintf(&text,"[[vk::binding(%d,0)]] RWStructuredBuffer<Mirai_Vertex> mirai_probe_vertices;\n",PROBE_BINDING+5)
+    probe_frame(&text,PROBE_FRAME)
     for class_name,class in PROBE_READ_NAMES {
         fmt.sbprintf(&text,"[[vk::binding(%d,0)]] StructuredBuffer<float4> mirai_probe_%s;\n",PROBE_READS+int(class),class_name)
         fmt.sbprintf(&text,"[[vk::binding(%d,0)]] StructuredBuffer<float4> mirai_probe_vertex_%s;\n",PROBE_READS+PROBE_READ_CLASSES+int(class),class_name)
@@ -990,7 +1015,9 @@ surface_probe :: proc(
     if _,ran:=slang_run(runner,command[:],context.temp_allocator,memory);!ran {return}
     spirv,read_error:=os.read_entire_file(compiled,context.temp_allocator)
     if read_error!=nil {return}
-    return spirv_takes_derivatives(spirv),spirv_reads(spirv,PROBE_READS),spirv_reads(spirv,PROBE_READS+PROBE_READ_CLASSES),true
+    // The frame of its function vertex is the same: a read of it counts for both.
+    return spirv_takes_derivatives(spirv),spirv_reads(spirv,PROBE_READS,PROBE_FRAME),
+        spirv_reads(spirv,PROBE_READS+PROBE_READ_CLASSES,PROBE_FRAME if vertex else -1),true
 }
 
 // Whether a Sky program reads the sun of its context (sun_direction and sun):
@@ -1029,28 +1056,61 @@ sky_probe :: proc(
 }
 
 // The classes whose buffer, at `first` plus the class, the code of a module
-// reads. Anything it does not follow counts as a read of every class.
+// reads, and of the constants of the frame at `frame` (-1: none): time is
+// Time, origin is Place and any other field View, those of the extensions
+// too. Anything it does not follow counts as a read of every class.
 @(private)
-spirv_reads :: proc(spirv:[]u8,first:int) -> (reads:abi.Program_Reads) {
+spirv_reads :: proc(spirv:[]u8,first:int,frame:=-1) -> (reads:abi.Program_Reads) {
     every:=~abi.Program_Reads{}
     if len(spirv)<20 || len(spirv)%4!=0 {return every}
     word :: proc(spirv:[]u8,at:int) -> u32 {value,_:=endian.get_u32(spirv[at*4:],.Little);return value}
     count:=len(spirv)/4
-    // The decorations come before the code that names their variables.
+    // The names and the decorations come before the types and the variables,
+    // and those before the code that reads them.
     variables:=make(map[u32]abi.Program_Read,context.temp_allocator)
+    named:=make(map[[2]u32]abi.Program_Read,context.temp_allocator) // of the members time and origin of a struct
+    described:=make(map[u32]bool,context.temp_allocator) // the structs whose members have names
+    pointees:=make(map[u32]u32,context.temp_allocator)
+    constants:=make(map[u32]u32,context.temp_allocator)
+    framed:=make(map[u32]bool,context.temp_allocator) // the variable of the frame, decorated
+    fields:=u32(0) // the struct of the frame
+    every_field:=abi.Program_Reads{.Time,.View,.Place}
     at:=5
     for at<count {
         instruction:=word(spirv,at)
         op,length:=instruction&0xffff,int(instruction>>16)
         if length==0 || at+length>count {return every}
         switch {
+        case op==6 && length>=4: // OpMemberName
+            name:=string(spirv[(at+3)*4:(at+length)*4])
+            if end:=strings.index_byte(name,0);end>=0 {name=name[:end]}
+            described[word(spirv,at+1)]=true
+            switch name {
+            case "time":   named[{word(spirv,at+1),word(spirv,at+2)}]=.Time
+            case "origin": named[{word(spirv,at+1),word(spirv,at+2)}]=.Place
+            }
         case op==71 && length>=4 && word(spirv,at+2)==33: // OpDecorate Binding
-            binding:=int(word(spirv,at+3))-first
-            if binding>=0 && binding<PROBE_READ_CLASSES {variables[word(spirv,at+1)]=abi.Program_Read(binding)}
+            binding:=int(word(spirv,at+3))
+            if binding-first>=0 && binding-first<PROBE_READ_CLASSES {variables[word(spirv,at+1)]=abi.Program_Read(binding-first)}
+            if frame>=0 && binding==frame {framed[word(spirv,at+1)]=true}
+        case op==32 && length==4: pointees[word(spirv,at+1)]=word(spirv,at+3) // OpTypePointer
+        case op==43 && length==4: constants[word(spirv,at+2)]=word(spirv,at+3) // OpConstant of 32 bits
+        case op==59 && length>=4 && framed[word(spirv,at+2)]: fields=pointees[word(spirv,at+1)] // OpVariable
         case (op==65 || op==66) && length>=4: // OpAccessChain, OpInBoundsAccessChain
-            if class,read:=variables[word(spirv,at+3)];read {reads+={class}}
+            base:=word(spirv,at+3)
+            if class,read:=variables[base];read {reads+={class}}
+            if !framed[base] {break}
+            member,constant:=u32(0),false
+            if length>=5 {member,constant=constants[word(spirv,at+4)]}
+            class,known:=named[{fields,member}]
+            switch {
+            case !constant || !described[fields]: reads+=every_field
+            case known:     reads+={class}
+            case:           reads+={.View}
+            }
         case op==61 && length>=4: // OpLoad
             if class,read:=variables[word(spirv,at+3)];read {reads+={class}}
+            if framed[word(spirv,at+3)] {reads+=every_field}
         }
         at+=length
     }
@@ -1477,6 +1537,9 @@ programs_generate :: proc(
             sha_bytes(&hash,sources_file(files,path).data)
         }
     }
+    // What the extensions add to the frame, which a program reads in its probes as in its stages.
+    extensions,extensions_error:=extensions_generate(runner,root,project,output,slangc,sources,files,allocator)
+    if extensions_error!="" {return {},extensions_error}
     temporary,temporary_error:=os.make_directory_temp("","mirai-material-reflection-*",context.temp_allocator)
     if temporary_error!=nil {return {},strings.clone("could not create the temporary reflection folder",allocator)}
     temporary=path_clean(temporary,context.temp_allocator)
@@ -1747,7 +1810,7 @@ programs_generate :: proc(
     stage_folders:=make([dynamic]string,context.temp_allocator)
     append(&stage_folders,path_join(root,"shaders",allocator=context.temp_allocator))
     for entry in extension_folders(files,project,sources,context.temp_allocator) {append(&stage_folders,entry.folder)}
-    catalog={fingerprint=sha_hex(&hash,allocator),compiler=strings.clone(version,allocator),programs=programs[:],refused=refused[:],vfx=vfx_names[:],surface=surface_names[:],vertex=vertex_names[:],sky=sky_names[:],surface_uses=surface_uses[:],surface_stages=surface_stages(files,stage_folders[:],allocator)}
+    catalog={fingerprint=sha_hex(&hash,allocator),compiler=strings.clone(version,allocator),programs=programs[:],extensions=extensions,refused=refused[:],vfx=vfx_names[:],surface=surface_names[:],vertex=vertex_names[:],sky=sky_names[:],surface_uses=surface_uses[:],surface_stages=surface_stages(files,stage_folders[:],allocator)}
     if !write_file(path_join(output,abi.SHADER_CATALOG,allocator=context.temp_allocator),catalog_text(catalog)) {return {},fmt.aprintf("could not write %s",abi.SHADER_CATALOG,allocator=allocator)}
     return catalog,""
 }

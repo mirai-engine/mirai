@@ -203,7 +203,7 @@ modifier_prepare :: proc(runtime:^Modifier_Runtime,animations:^core.Table(Animat
     context.allocator=allocator
     revision:=assets_stamp(loaded)
     headers:=[8]u64{core.layout(animations),core.version(animations),revision,
-        core.layout(attachments),core.version(attachments),playback.rigs_stamp,loaded.structure,runtime.attach_serial}
+        core.layout(attachments),core.version(attachments),playback.rigs_stamp,playback.rigs_looked,runtime.attach_serial}
     if runtime.inputs==headers {return true}
     pending:=false
     if runtime.inputs[0]!=headers[0] || runtime.inputs[1]!=headers[1] || runtime.inputs[2]!=headers[2] {

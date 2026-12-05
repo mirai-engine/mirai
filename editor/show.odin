@@ -88,7 +88,7 @@ restart_args_windowed :: proc(s:^Session) {
     kept:=0
     for i:=0;i<len(s.args);i+=1 {
         switch s.args[i] {
-        case "--headless","--hidden","--preferences","--no-gpu":
+        case "--headless","--hidden","--preferences","--no-gpu","--native-resolution":
             delete(s.args[i])
             continue
         case "--width","--height","--density":

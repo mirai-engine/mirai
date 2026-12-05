@@ -121,8 +121,8 @@ texture_create :: proc(d: ^Device, desc: Texture_Desc) -> Texture {
 		switch {
 		case desc.offset % u64(placed.align) != 0:
 			set_error(d, "texture %s: offset %d is not a multiple of its alignment %d (texture_placement)", desc.name, desc.offset, placed.align); return 0
-		case desc.offset + u64(placed.size) > u64(MTL.Heap_size(heap.handle)):
-			set_error(d, "texture %s: %d bytes from offset %d go past the %d of its heap %s", desc.name, placed.size, desc.offset, MTL.Heap_size(heap.handle), resource_name(&heap.name)); return 0
+		case desc.offset + u64(placed.size) > heap.size:
+			set_error(d, "texture %s: %d bytes from offset %d go past the %d of its heap %s", desc.name, placed.size, desc.offset, heap.size, resource_name(&heap.name)); return 0
 		}
 		t.handle = MTL.Heap_newTextureWithDescriptor_offset(heap.handle, td, NS.UInteger(desc.offset))
 	} else {
@@ -193,7 +193,7 @@ heap_create :: proc(d: ^Device, desc: Heap_Desc) -> Heap {
 	MTL.HeapDescriptor_setStorageMode(descriptor, .Private)
 	MTL.HeapDescriptor_setHazardTrackingMode(descriptor, .Tracked)
 	MTL.HeapDescriptor_setSize(descriptor, NS.UInteger(desc.size))
-	h := Mtl_Heap{handle = MTL.Device_newHeapWithDescriptor(d.device, descriptor)}
+	h := Mtl_Heap{handle = MTL.Device_newHeapWithDescriptor(d.device, descriptor), size = desc.size}
 	if h.handle == nil {set_error(d, "heap %s: no memory for %d bytes", desc.name, desc.size); return 0}
 	mtl_set_label(h.handle, desc.name)
 	resource_name_set(&h.name, desc.name)

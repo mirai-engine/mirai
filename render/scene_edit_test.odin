@@ -304,7 +304,12 @@ scene_set_changes_the_light_only_around_what_comes_goes_or_changes :: proc(t:^te
     s.changes={}
     small:=Instance_Desc{object_id=4,mesh=handle,transform=at(40)*Mat4{0.1,0,0,0,0,0.1,0,0,0,0,0.1,0,0,0,0,1},tint={1,1,1}}
     scene_given(r,{a,moved,small},nil,{},{})
-    testing.expect(t,s.changes.count==1 && s.changes.spheres[0].w<2,"a small one changes the light only within ten of its sizes")
+    testing.expect(t,!s.changes.all && s.changes.count==0,"a small one, which the rays of the probes do not meet, changes no light they keep")
+    scene_given(r,{a,moved},nil,{},{})
+    small.shadowless=true
+    s.changes={}
+    scene_given(r,{a,moved,small},nil,{},{})
+    testing.expect(t,s.changes.count==1 && s.changes.spheres[0].w<2,"a small one they meet changes the light only within ten of its sizes")
     s.changes={}
     glowing:=small
     glowing.emission={1,1,1}
@@ -331,7 +336,7 @@ scene_update_replaces_geometry_and_classification_and_keeps_other_rows :: proc(t
     replacement:=Instance_Desc{object_id=2,copy_owner=1,mesh=handle,transform=Mat4(1),material=2,tint={0,0,1}}
     r.scene.changes={}
     testing.expect(t,scene_update(r,1,{replacement}))
-    testing.expect(t,!r.scene.changes.all && r.scene.changes.count==2,"the light changes around the instance before and after, not everywhere")
+    testing.expect(t,!r.scene.changes.all && r.scene.changes.count==1,"the light changes around the instance before, not everywhere: the rays of the probes go through the glass it is after")
     testing.expect_value(t,r.scene.instances[0],kept)
     testing.expect(t,!r.scene.instances_dirty && r.scene.instances[1].meta.w&INSTANCE_FLAG_TRANSLUCENT!=0)
     testing.expect_value(t,len(r.scene.translucent),1)
@@ -1150,5 +1155,63 @@ light_changes_past_their_room_join_the_nearest_place_of_their_kind :: proc(t: ^t
 		for listed in got.spheres[:got.count] {
 			testing.expectf(t, linalg.length(FAR - listed.xyz) > listed.w, "%s: %v reaches the far point", c.name, listed)
 		}
+	}
+}
+
+// A diffuse transmission alone on a surface that reflects the default
+// dielectric or none is thin: the reflectance target holds it, without the
+// layers target. With another layer or a reflectance of its own it is layered.
+@(test)
+a_thin_diffuse_transmission_needs_the_reflectance_target_alone :: proc(t: ^testing.T) {
+	Case :: struct {name: string, given: Material_Desc, reflectance, layered, transmits: bool}
+	plain := DEFAULT_MATERIAL
+	thin := DEFAULT_MATERIAL
+	thin.diffuse_transmission.weight = 0.5
+	metal := thin
+	metal.metallic = 1
+	coated := thin
+	coated.coat.weight = 1
+	tinted := thin
+	tinted.specular_color = {0.5, 0.8, 1}
+	dense := thin
+	dense.ior = 2
+	fuzzy := DEFAULT_MATERIAL
+	fuzzy.fuzz.weight = 1
+	blend := thin
+	blend.alpha_mode = .Blend
+	// A specular factor of 0 reflects nothing, whatever its color and IOR: the normal target holds it.
+	bare := thin
+	bare.specular_factor = 0
+	bare.specular_color = {0.5, 0.8, 1}
+	bare.ior = 2
+	unlit_bare := DEFAULT_MATERIAL
+	unlit_bare.specular_factor = 0
+	cases := []Case{
+		{"plain", plain, false, false, false},
+		{"thin", thin, true, false, true},
+		{"thin metal", metal, true, false, true},
+		{"with a coat", coated, true, true, true},
+		{"with a specular color", tinted, true, true, true},
+		{"with another IOR", dense, true, true, true},
+		{"fuzz alone", fuzzy, true, true, false},
+		{"blended", blend, false, false, false},
+		{"thin without specular", bare, true, false, true},
+		{"without specular", unlit_bare, false, false, false},
+	}
+	vertices, indices := edit_grid(2, 1)
+	defer delete(vertices)
+	defer delete(indices)
+	for c in cases {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		materials_set(r, {DEFAULT_MATERIAL, c.given})
+		mesh, ok := edit_add(r, vertices[:], indices[:], {1, 2})
+		if !testing.expectf(t, ok, "%s: the mesh is added", c.name) {continue}
+		a := instance_alpha(&r.scene, r.scene.meshes[mesh], GPU_NONE)
+		testing.expectf(t, a.reflectance == c.reflectance && a.layered == c.layered && a.transmits == c.transmits,
+			"%s: reflectance %v layered %v transmits %v", c.name, a.reflectance, a.layered, a.transmits)
 	}
 }

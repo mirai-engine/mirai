@@ -26,8 +26,6 @@ import "mirai:ui"
 GRAPHICS_WIDTH :: f32(420)
 GRAPHICS_LABEL_GAP :: f32(16) // from the widest name of a row to its choices
 GRAPHICS_QUALITY_LABELS :: [erender.Graphics_Quality]string{.Low="Low",.Medium="Medium",.High="High",.Ultra="Ultra",.Custom="Custom"}
-// The section of Graphics_Settings whose rows go to the Frame rate card.
-GRAPHICS_RATE_SECTION :: "Frames"
 // The rows graphics.status reports, at most.
 GRAPHICS_ROWS_CAPACITY :: 32
 
@@ -134,11 +132,13 @@ graphics_build :: proc(s:^Session) {
             ui.label(ctx,fmt.tprintf("GPU %.1f ms",gpu_ms),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
         }
         if ui.scroll_area(ctx,ui.id(ctx,"rows"),&gs.scroll,{height=ui.FIT,max_height=max(ctx.size.y-ui.metric(ctx,"bar_height")-row_height-80,row_height),gap=0,fade=ui.tone(ctx,"popup")}) {
-            // Two sections, each under its band that folds it: what the presets set,
-            // and the frame rate. A section_card ends with the if that opens it.
-            for rate in ([]bool{false,true}) {
-                if section_card(s,ui.id(ctx,"graphics_section",int(rate)+1),"Frame rate" if rate else "Quality") {
-                    if !rate {
+            // The sections, each under its band that folds it; the preset is over the
+            // rows of the first. A section_card ends with the if that opens it.
+            for first:=0;first<len(rows); {
+                section,last:=rows[first].section,first
+                for last<len(rows) && rows[last].section==section {last+=1}
+                if section_card(s,ui.id(ctx,"graphics_section",first+1),section) {
+                    if first==0 {
                         ui.box_begin(ctx,row)
                         defer ui.box_end(ctx,{})
                         ui.label(ctx,"Preset",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),label_width)
@@ -158,9 +158,8 @@ graphics_build :: proc(s:^Session) {
                         }
                         ui.spacer(ctx,REVERT_SIDE,1)
                     }
-                    for &each,r in rows {
-                        if each.rate!=rate {continue}
-                        graphics_row(s,&each,r,row,segment,label_width)
+                    for &each,r in rows[first:last] {
+                        graphics_row(s,&each,first+r,row,segment,label_width)
                         if !graphics_row_is_resolution(s,&each) {continue}
                         // Under its choices, what they give now: read only.
                         if text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer));text!="" {
@@ -171,6 +170,7 @@ graphics_build :: proc(s:^Session) {
                         }
                     }
                 }
+                first=last
             }
         }
         ui.id_pop(ctx)
@@ -201,14 +201,14 @@ graphics_views_text :: proc(views:erender.Graphics_Views) -> string {
 // `choices=A|B` in their order or else by their names; a number offers the
 // values `choices` lists, each `label:value` or a label that is its value. The
 // text of the technique of antialiasing offers Off, TAA and the techniques
-// active plugins offer (erender.antialiasing_offer). The rows of
-// GRAPHICS_RATE_SECTION go to the Frame rate card, the others to Quality.
+// active plugins offer (erender.antialiasing_offer). The rows of a section go
+// to its card, those of a plugin that names none to the first.
 Graphics_Row :: struct {
     storage:int,
     type:serial.Type, // of the field
     offset:uintptr,
     label:string,
-    rate:bool,
+    section:string,
     choices:[]string,
     values:[]f64,   // of each choice of a number, a bool or an enum
     texts:[]string, // of each choice of a text
@@ -225,16 +225,22 @@ graphics_rows_of :: proc(s:^Session,offered:[]erender.Antialiasing_Desc=nil) -> 
             // By its type info: the type of a plugin is of the module of its library.
             schema,type:=type_schema(s.info,info.info)
             if schema==nil {continue}
-            section:=""
+            section:="" if len(rows)==0 else rows[0].section
             for field in serial.schema_fields(schema,type) {
                 if field.section!="" {section=field.section}
                 if field.graphics=="" {continue}
-                row:=Graphics_Row{storage=index,type=schema.types[field.type],offset=uintptr(field.offset),label=field.graphics,rate=section==GRAPHICS_RATE_SECTION}
+                row:=Graphics_Row{storage=index,type=schema.types[field.type],offset=uintptr(field.offset),label=field.graphics,section=section}
                 if graphics_row_choices(&row,schema,field.choices,offered) {append(&rows,row)}
             }
         }
     }
-    return rows[:]
+    // A card after another, each with all its rows.
+    sorted:=make([dynamic]Graphics_Row,0,len(rows),context.temp_allocator)
+    each: for row,i in rows {
+        for before in rows[:i] {if before.section==row.section {continue each}}
+        for other in rows[i:] {if other.section==row.section {append(&sorted,other)}}
+    }
+    return sorted[:]
 }
 
 // The choices of a row from its type and its tag; false for a type without them.

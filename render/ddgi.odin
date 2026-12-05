@@ -220,6 +220,15 @@ probe_hits_release :: proc(r: ^Renderer) {
 	h.records, h.slots, h.changes, h.count, h.rays = 0, 0, 0, 0, 0
 }
 
+// The classes of instances the rays of the probe volume meet (MIRAI_TRACE_PROBES
+// of trace.slang): what their rays see (RAY_SEEN) and what stops the shadow rays
+// of the lights at their hits (RAY_SHADOWS), neither small nor glass. A change
+// of anything else leaves what they keep.
+PROBE_RAYS :: RAY_SOLID | RAY_UNSHADOWED | RAY_SHADOW_ONLY
+
+@(private)
+probes_see_ray_class :: #force_inline proc "contextless" (classes: u32) -> bool {return classes & PROBE_RAYS != 0}
+
 // Lists what changed since the last update for what the probes keep of their
 // rays, with `stamp`: the boxes in which what a ray may meet changed and the
 // spheres of the lights that did (Light_Changes), and what casts shadows and
@@ -242,6 +251,7 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 	}
 	seen, lit = true, true
 	for box in moved.boxes[:moved.count] {
+		if !box.probes_see {continue}
 		seen &&= add(&fresh, &count, {low = box.low, high = box.high, kind = abi.PROBE_CHANGE_CASTER, stamp = stamp})
 	}
 	each: for i in 0 ..< changes.count {
@@ -249,6 +259,7 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 		if !(low.x <= high.x && low.y <= high.y && low.z <= high.z) {continue}
 		// What casts shadows and changed is listed with its shadows.
 		for caster in moved.boxes[:moved.count] {
+			if !caster.probes_see {continue}
 			if low.x >= caster.low.x && low.y >= caster.low.y && low.z >= caster.low.z && high.x <= caster.high.x && high.y <= caster.high.y && high.z <= caster.high.z {continue each}
 		}
 		seen &&= add(&fresh, &count, {low = low, high = high, kind = abi.PROBE_CHANGE_SEEN, stamp = stamp})
@@ -262,6 +273,7 @@ probe_changes_list :: proc(r: ^Renderer, changes: ^Light_Changes, moved: ^Occlud
 		}
 	}
 	shadows: for box in moved.boxes[:moved.count] {
+		if !box.probes_see {continue}
 		for light in s.lights {
 			// The box is within the reach of the light: the rays to it of what it lights may cross the box.
 			reach := light.position_range.w

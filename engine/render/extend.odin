@@ -726,6 +726,7 @@ impostor_unfold :: gpu.impostor_unfold
 impostor_axes :: gpu.impostor_axes
 impostor_images_destroy :: gpu.impostor_images_destroy
 impostor_dilate :: gpu.impostor_dilate
+impostor_transmission :: gpu.impostor_transmission
 
 // The frames of an octahedral impostor of some meshes (gpu.impostor_capture),
 // read back: a blocking transaction between frames. impostor_dilate fills

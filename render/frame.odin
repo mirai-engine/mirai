@@ -83,6 +83,7 @@ Pass :: struct {
 	pyramid:          bool, // that of this frame holds what the view drew of the opaque scene
 	reflectance:    bool, // the G-buffer keeps what each pixel reflects
 	layered:        bool, // and the layers of its material (gbuffer.slang)
+	transmits:      bool, // a diffuse transmission is in sight, in the layers target or the reflectance one: the passes light its back
 	subsurface:     bool, // an instance with a subsurface is in sight and the view shows the image lit: the subsurface passes run (subsurface.odin)
 	decals:         bool, // the scene has decals or an extension asks for the Decal stage: the view draws them and its resolve applies them (decals.odin)
 	decal_emission: bool, // and one of them emits: the view has the emission target
@@ -214,6 +215,12 @@ read_stats :: proc(r: ^Renderer, slot: int) {
 	for t in r.stats.timings {total += t.ms}
 	r.stats.gpu_ms = total
 }
+
+// Whether the passes after the G-buffer light layers (their constant
+// MIRAI_GBUFFER_NO_LAYERS off): those of the layers target, or a thin diffuse
+// transmission the reflectance target holds.
+@(private)
+pass_lets_through :: proc "contextless" (p: ^Pass) -> bool {return p.layered || p.transmits}
 
 // The targets of the G-buffer a view draws to: the reflectance and the
 // layers only while a surface in sight needs them, then the instance ids
@@ -578,7 +585,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     // of the window as they are: it records those alone.
     alone:=frame.offscreen && len(frame.views)>0
     for view in frame.views {if view.texture==0 {alone=false}}
-    prepared_ok:=(r.main.targets.ldr!=0 || create_targets(r,&r.main,r.window_width,r.window_height,window_render_scale(r,f32(r.window_height)),true)) &&
+    prepared_ok:=(r.main.targets.ldr!=0 || create_targets(r,&r.main,r.window_width,r.window_height,window_render_scale(r,f32(r.window_height)),pixel_density(r),true)) &&
                  prepare_views(r,frame.views,alone) && (r.view_count>0 || (alone || frame.ui_only || scene_targets(r,&r.main)) && ensure_glass_targets(r,&r.main.targets)) &&
                  (frame.ui_only || air_tables_ensure(r) && points_prepare(r))
     if prepared_ok {ground_prepare(r)}
@@ -927,7 +934,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	switch p.plan.jitter {
 	case .Resolve: if settings.taa && .Resolve in p.plan.stages {phases = TAA_JITTER_PHASES}
 	case .None:
-	case .Upscale: phases = upscale_jitter_phases(t.width, t.output_width)
+	case .Upscale: phases = upscale_jitter_phases(t.width, t.resolved_width)
 	}
 	jitter := taa_jitter(p.view.turn, phases) if phases > 0 else Vec2{}
 	p.jitter_phases = phases
@@ -957,8 +964,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 		debug_view = DEBUG_VIEW_EXTENSION if p.inspection.mode == .None && p.inspection.record != nil else u32(p.inspection.mode),
 		indirect = s.indirect,
 		exposure = view_exposure(p),
-		// Rendering below the output resolution samples the mips the output would use.
-		texturing = {clamp(math.log2(f32(t.width) / f32(t.output_width)), -2, 0), 0, 0, 0},
+		// Rendering below the resolved resolution samples the mips the resolved image would use.
+		texturing = {clamp(math.log2(f32(t.width) / f32(t.resolved_width)), -2, 0), 0, 0, 0},
 	}
 	frame_view_constants(&f, camera, view, shift * proj, proj, forward, f32(t.height))
 	// The detail is that of the views of the window, also those of a frame that captures it.
@@ -1018,14 +1025,15 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.hardware_rt {f.flags |= FRAME_FLAG_HW_RT}
 	if s.environment.ground_grid && !p.texture {f.flags |= FRAME_FLAG_GRID}
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
-	p.reflectance, p.layered, p.subsurface = reflectance_in_frustum(r, f.frustum)
+	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
 	// A mode of inspection shows each pixel as the G-buffer and the lights give it.
 	p.subsurface &&= p.inspection.mode == .None
 	p.scattered = false
 	// What the surfaces of the Gbuffer stage of extensions need, wherever they are.
 	if stage_asked(r, .Gbuffer) {
 		p.layered ||= .Layers in r.gbuffer_asked
-		p.reflectance ||= p.layered || .Reflectance in r.gbuffer_asked
+		p.transmits ||= .Transmission in r.gbuffer_asked
+		p.reflectance ||= p.layered || p.transmits || .Reflectance in r.gbuffer_asked
 	}
 	if p.reflectance && !ensure_surface_target(r, t) {return false}
 	if p.layered && !ensure_layers_target(r, t) {return false}
@@ -1410,9 +1418,10 @@ nested_targets :: proc(p: ^Pass) -> bool {
 	if p.nested_count == 0 || p.layered {return true}
 	reflectance, layered := p.reflectance, false
 	for &nested in p.nested[:p.nested_count] {
-		seen, seen_layered, _ := reflectance_in_frustum(r, nested_frustum(p.frame.frustum, &nested))
+		seen, seen_layered, seen_transmits, _ := reflectance_in_frustum(r, nested_frustum(p.frame.frustum, &nested))
 		reflectance ||= seen
 		layered ||= seen_layered
+		p.transmits ||= seen_transmits
 		if layered {break}
 	}
 	if layered {
@@ -1577,7 +1586,7 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	base.profile_end(zone)
 	atlas := t.shadow_atlas.depth if mapped else r.dummy_texture
 	table := r.shadow_buffers.table if mapped else r.dummy_buffer
-	unlayered := rhi.Shader_Constants{} if p.layered else {DIRECT_MAPS_COMP_UNLAYERED}
+	unlayered := rhi.Shader_Constants{} if pass_lets_through(p) else {DIRECT_MAPS_COMP_UNLAYERED}
 	#assert(DIRECT_MAPS_COMP_UNLAYERED == DIRECT_SAMPLES_COMP_UNLAYERED && DIRECT_MAPS_COMP_UNLAYERED == DIRECT_FILTER_COMP_UNLAYERED)
 	// The light of what the maps hold, while the view drew them: the samples
 	// add the rest where it marks a point (Frame.sun_maps.z, direct_maps.comp),
@@ -1700,8 +1709,10 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	base.profile_end(zone)
 	if !listed {return false}
 	rhi.cmd_timestamp(cmd, "direct pixels")
-	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED})
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED})^)
+	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({} if p.frame.light_nodes != 0 else {DIRECT_FILTER_COMP_NO_LOCAL})
+	// What lets the sun through takes its shadow from the maps that hold it, unless it traces the detail (Settings.detail_rays).
+	if maps && pass_lets_through(p) && !r.settings.detail_rays {filter += {DIRECT_FILTER_COMP_MAPPED}}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1786,28 +1797,35 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	}
 	t.contact_scale = scale
 	points := [2]u32{(t.width + scale - 1) / scale, (t.height + scale - 1) / scale}
+	through := pass_lets_through(p)
 	ok := transient_targets(r, t)
 	ok &&= target(r, cmd, &t.contact, t.width, t.height, .RG32_Float, {.Sampled, .Storage}, "contact", shared = true)
+	// Made when the view first shows what lets light through, and kept.
+	if through {ok &&= target(r, cmd, &t.contact_back, t.width, t.height, .RGBA16_Float, {.Sampled, .Storage}, "contact back", shared = true)}
 	if !ok {return false}
 	Params :: struct {scale, pad0, pad1, pad2: u32}
 	params := Params{scale = scale}
 	rhi.cmd_timestamp(cmd, "contact")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact)^)
+	screen := rhi.Shader_Constants{} if r.settings.detail_rays else {CONTACT_COMP_SCREEN}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact, screen, {CONTACT_COMP_SCREEN})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_rays)
 	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 	rhi.cmd_timestamp(cmd, "contact light")
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light, {} if p.layered else {CONTACT_LIGHT_COMP_UNLAYERED}, {CONTACT_LIGHT_COMP_UNLAYERED})^)
+	unlayered := rhi.Shader_Constants{} if through else {CONTACT_LIGHT_COMP_UNLAYERED}
+	#assert(CONTACT_LIGHT_COMP_UNLAYERED == CONTACT_PIXELS_COMP_UNLAYERED)
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Light, unlayered, {CONTACT_LIGHT_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact_points[0])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
+	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
 	rhi.cmd_dispatch(cmd, groups(points.x, 8), groups(points.y, 8))
 	rhi.cmd_timestamp(cmd, "contact pixels")
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Contact_Pixels])
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Contact_Pixels, unlayered, {CONTACT_PIXELS_COMP_UNLAYERED})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1815,6 +1833,8 @@ pass_contact :: proc(p: ^Pass) -> bool {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS3, t.contact)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS4, t.contact_points[0])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS5, t.contact_points[1])
+	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.contact_points[2])
+	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.contact_back if through else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	p.gi, p.gathered = t.contact, true
 	return true
@@ -1826,7 +1846,7 @@ pass_contact :: proc(p: ^Pass) -> bool {
 pass_composite :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	rhi.cmd_timestamp(cmd, "composite")
-	constants := ({} if p.layered else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if p.subsurface else {COMPOSITE_COMP_UNSCATTERED})
+	constants := ({} if pass_lets_through(p) else rhi.Shader_Constants{COMPOSITE_COMP_UNLAYERED}) + ({} if p.subsurface else {COMPOSITE_COMP_UNSCATTERED})
 	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Composite, constants, {COMPOSITE_COMP_UNLAYERED, COMPOSITE_COMP_UNSCATTERED})^)
 	Params :: struct {gathered, scattered, pad1, pad2: u32}
 	params := Params{gathered = u32(p.gathered), scattered = u32(p.scattered)}
@@ -1840,6 +1860,7 @@ pass_composite :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.subsurface[0] if p.subsurface else r.dummy_texture)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.motion)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.display)
+	rhi.cmd_bind_texture(cmd, SLOT_PASS9, t.contact_back if p.gathered && pass_lets_through(p) else r.dummy_texture)
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 	if p.subsurface {pass_subsurface(p)}
 	p.shown = t.display
@@ -1899,7 +1920,7 @@ side_run :: proc(p: ^Pass, stage: Frame_Stage, side: Glass_Side) {
 	p.glass = .All
 }
 
-// Temporal anti-aliasing and upscaling to the size the view is shown at.
+// Temporal anti-aliasing and upscaling to the resolved size of the view, a pixel per point.
 @(private)
 pass_taa :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
@@ -1923,7 +1944,7 @@ pass_taa :: proc(p: ^Pass) {
 	rhi.cmd_bind_texture(cmd, SLOT_PASS6, t.taa_frames[p.previous])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS7, t.taa_frames[p.current])
 	rhi.cmd_bind_texture(cmd, SLOT_PASS8, t.direct_marks if marks else r.dummy_texture)
-	rhi.cmd_dispatch(cmd, groups(t.output_width, 8), groups(t.output_height, 8))
+	rhi.cmd_dispatch(cmd, groups(t.resolved_width, 8), groups(t.resolved_height, 8))
 	p.shown = t.taa[p.current]
 	t.taa_valid = true
 }

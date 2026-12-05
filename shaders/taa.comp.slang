@@ -106,18 +106,35 @@ float3 clip_to_box(float3 history_value, float3 box_min, float3 box_max) {
     return largest > 1.0 ? center + offset / largest : history_value;
 }
 
+// The samples about the pixels of a group, read once for all of them: their
+// colors compressed and their depth. The output is never smaller than the
+// render grid, so the samples nearest the pixels of a group span at most as
+// many as the group has pixels across, and one more on each side.
+static const int TAA_HELD = int(MIRAI_GROUP_X) + 2;
+groupshared float4 held_samples[TAA_HELD * TAA_HELD];
+
+// Continuous position of an output pixel in the render grid. The jittered
+// projection moves content by +jitter, so sample i shows the unjittered point
+// i + 0.5 - jitter.
+float2 render_place(int2 p, int2 out_size) { return (float2(p) + 0.5) / float2(out_size) * frame.resolution - 0.5 + frame.jitter.xy; }
+
 [shader("compute")]
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
-void main(uint3 dispatch_id : SV_DispatchThreadID) {
+void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group : SV_GroupID, uint lane : SV_GroupIndex) {
     int2 p = int2(dispatch_id.xy);
     int2 out_size = texture_size(out_color);
+    int2 in_size = int2(frame.resolution);
+    int2 first = int2(floor(render_place(int2(group.xy) * int2(MIRAI_GROUP_X, MIRAI_GROUP_Y), out_size) + 0.5)) - 1;
+    for (int i = int(lane); i < TAA_HELD * TAA_HELD; i += int(MIRAI_GROUP_X * MIRAI_GROUP_Y)) {
+        int3 q = int3(clamp(first + int2(i % TAA_HELD, i / TAA_HELD), int2(0), in_size - 1), 0);
+        held_samples[i] = float4(compress(current_color.Load(q).rgb), g_depth.Load(q).r);
+    }
+    GroupMemoryBarrierWithGroupSync();
     if (any(((p) >= (out_size)))) return;
     float2 uv = (float2(p) + 0.5) / float2(out_size);
-    int2 in_size = int2(frame.resolution);
-    // Continuous position in the render grid. The jittered projection moves
-    // content by +jitter, so sample i shows the unjittered point i + 0.5 - jitter.
-    float2 ip = uv * frame.resolution - 0.5 + frame.jitter.xy;
+    float2 ip = render_place(p, out_size);
     int2 base = int2(floor(ip + 0.5));
+    int2 from = clamp(base - first, int2(1), int2(TAA_HELD - 2));
     float3 sum = float3(0.0);
     float weight_sum = 0.0;
     float peak = 0.0;
@@ -135,7 +152,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     for (int dy = -1; dy <= 1; dy++) {
         for (int dx = -1; dx <= 1; dx++) {
             int2 q = clamp(base + int2(dx, dy), int2(0), in_size - 1);
-            float3 c = compress(current_color.Load(int3(q, 0)).rgb);
+            float4 taken = held_samples[(from.y + dy) * TAA_HELD + from.x + dx];
+            float3 c = taken.rgb;
             float2 d = float2(q) - ip;
             float w = exp(-2.29 * dot(d, d));
             sum += c * w;
@@ -151,7 +169,7 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
                 y_min_cross = min(y_min_cross, y);
                 y_max_cross = max(y_max_cross, y);
             }
-            float depth = g_depth.Load(int3(q, 0)).r;
+            float depth = taken.a;
             float z = depth_empty(depth) ? 1e29 : depth_distance(depth);
             if (z < closest) { closest = z; closest_depth = depth; closest_pixel = q; }
             if (manhattan == 0) {

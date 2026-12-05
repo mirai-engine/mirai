@@ -100,7 +100,7 @@ Run :: struct {
 @(private)
 USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--hidden] [--no-gpu] [--frames <n>] [--capture <png>] [--validation]
      [--width <points>] [--height <points>] [--density <x>] [--engine <folder>] [--api-port <port>] [--no-api]
-     [--share [port]] [--join <invitation>] [--name <name>] [--preferences] [--store <folder>]
+     [--share [port]] [--join <invitation>] [--name <name>] [--preferences] [--store <folder>] [--native-resolution]
   --api-port    port of the agent API (JSON-RPC and MCP); 7940 if missing, or a free one when it is taken; 0: a free one, never 7940
   --no-api      without the agent API
   --share       shares the scene with other editors; port 7950 if missing. Prints the invitation code
@@ -112,6 +112,8 @@ USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] [--hidd
   --preferences with --headless: reads the editor preferences, like one with a window; only a window a person drives writes them
   --no-gpu      with --headless: without a renderer
   --density     with --headless: pixels per UI point (1.25, 1.5...), like on a scaled screen; 1 if missing
+  --native-resolution with --headless: the views draw the scene at the lines they span, whatever the
+                settings say; no settings file changes
   --frames      ends after n frames
   --capture     writes the last frame as a PNG at the end
   --validation  turns on the validation of the graphics API
@@ -131,6 +133,7 @@ Options :: struct {
     density:f32,     // headless: pixels per point; 0: 1
     headless,no_gpu,validation,hidden:bool,
     preferences:bool, // a headless editor keeps the preferences of the editor too
+    native_resolution:bool, // headless: the engine layer it keeps in memory draws at Native (settings_native_resolution)
     api_port:int,    // of the agent API; 0: the default one
     api_port_any:bool, // --api-port 0: a free one the system picks, never the default, which stays the user's editor's
     no_api:bool,
@@ -197,6 +200,7 @@ Session :: struct {
     settings_layer:project.Settings_Layer, // the one the settings dialog edits
     settings_engine:[]project.Setting,     // the settings dialog: the values of the code and of the file of the engine (settings.odin)
     settings_machine:string,               // the engine layer an editor no person drives keeps in place of its file (machine_kept); "": the file
+    native_resolution:bool,                // --native-resolution: headless views draw at Native over any settings layer; cleared by editor.show
     settings_plugins:Settings_Plugins,     // the settings dialog: the plugins the project can activate (settings.odin)
     settings_project:Settings_Project,     // the settings dialog: project.mirai as it edits it (project_settings.odin)
     plugins_git:Plugins_Git,               // plugins from git and the catalog: what git does for them (plugins_git.odin)
@@ -491,7 +495,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     }
     s.has_project=has_project
     if has_project {s.build.sources=code_fingerprint(root)}
-    s.headless,s.hidden=options.headless,options.hidden
+    s.headless,s.hidden,s.native_resolution=options.headless,options.hidden,options.native_resolution
+    if s.native_resolution {settings_apply_native(s,settings_all(s))}
     s.frames=options.frames
     s.capture=strings.clone(options.capture)
     s.gpu_lost_before=strings.clone(options.gpu_lost)
@@ -1325,6 +1330,7 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
         case "--headless":   o.headless=true
         case "--hidden":     o.hidden=true
         case "--preferences": o.preferences=true
+        case "--native-resolution": o.native_resolution=true
         case "--no-gpu":     o.no_gpu=true
         case "--validation": o.validation=true
         case "--api-port":
@@ -1349,7 +1355,7 @@ options_read :: proc(args:[]string) -> (o:Options,ok:bool) {
         case:                return o,false
         }
     }
-    if o.no_gpu && !o.headless || o.density>0 && !o.headless {return o,false}
+    if !o.headless && (o.no_gpu || o.density>0 || o.native_resolution) {return o,false}
     return o,true
 }
 
@@ -1360,7 +1366,7 @@ options_passed :: proc(args:[]string) -> []string {
     kept:=make([dynamic]string,context.temp_allocator)
     for i:=0;i<len(args);i+=1 {
         switch args[i] {
-        case "--validation","--no-api","--headless","--no-gpu","--hidden","--preferences": append(&kept,args[i])
+        case "--validation","--no-api","--headless","--no-gpu","--hidden","--preferences","--native-resolution": append(&kept,args[i])
         case "--engine","--width","--height","--density","--api-port","--name","--store":
             if i+1<len(args) {append(&kept,args[i],args[i+1])}
             i+=1

@@ -21,6 +21,11 @@
 // point of the cell (dynamic_lights_lighting): each an entry of
 // LIGHT_ENTRY_DYNAMIC and the light, which a point takes whole.
 //
+// A screen tile of a view holds two lists (light_lists.comp): of its points
+// nearer than the linear depth it splits at, and of the others; the blocks of
+// the far ones follow those of the near ones, and after both a row of texels a
+// row of tiles holds each split (FLT_MAX: the near list holds every point).
+//
 // A list keeps up to LIGHT_LIST_ROUGH nodes of the estimate and
 // LIGHT_LIST_FINE of the light, and only while each cell walk visits at most
 // LIGHT_WALK_MAX nodes (a tree with 64 leaves visits 127), so no cell lists a
@@ -43,6 +48,10 @@
 // The texels of a block, and the texel of a word of the list whose block starts at `block`.
 static const int2 LIGHT_LIST_BLOCK = int2(int(LIGHT_LIST_TILE), int(LIGHT_LIST_WORDS / LIGHT_LIST_TILE));
 int2 light_list_texel(int2 block, uint word) { return block + int2(int(word % LIGHT_LIST_TILE), int(word / LIGHT_LIST_TILE)); }
+// Of a screen tile of a view `rows` tiles down: the block of its near (0) or
+// far (1) list, and the texel of the depth it splits at.
+int2 light_list_half(int2 tile, uint far, uint rows) { return tile * LIGHT_LIST_BLOCK + int2(0, int(far * rows) * LIGHT_LIST_BLOCK.y); }
+int2 light_list_split_texel(int2 tile, uint rows) { return int2(tile.x, int(2u * rows) * LIGHT_LIST_BLOCK.y + tile.y); }
 // The blocks of the lists of the blended instances of a view
 // (translucent_draws.comp): where the n-th starts; the word of how many cells
 // split an instance along each side, and back; and the block of the cell of
@@ -60,8 +69,13 @@ uint translucent_cell_block(uint2 cells, float3 position, float3 low, float3 hig
 #ifndef LIGHT_LISTS_WRITTEN
 [[vk::binding(SLOT_LIGHT_LISTS, 0)]] Texture2D<uint> light_lists : register(MIRAI_REGISTER(t, SLOT_LIGHT_LISTS), space0);
 
-// The block of the list of the screen tile of pixel p.
-int2 light_list_of_pixel(int2 p) { return (p / int(LIGHT_LIST_TILE)) * LIGHT_LIST_BLOCK; }
+// The block of the list of the screen tile of pixel p, of linear depth `away`.
+int2 light_list_of_pixel(int2 p, float away) {
+    int2 tile = p / int(LIGHT_LIST_TILE);
+    uint rows = (uint(frame.resolution.y) + LIGHT_LIST_TILE - 1u) / LIGHT_LIST_TILE;
+    float split = asfloat(light_lists.Load(int3(light_list_split_texel(tile, rows), 0)));
+    return light_list_half(tile, away >= split ? 1u : 0u, rows);
+}
 
 // shadowless_lighting from the list at `block` of a cell that holds the
 // point and its normal: the same light, with no walk. The estimate takes

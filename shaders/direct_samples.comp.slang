@@ -1,6 +1,7 @@
 #include "native.slang"
 //! variant hw MIRAI_HW_RT=1
-// unlayered: while no instance with layers is in sight (gbuffer.slang).
+// unlayered: while no instance with layers or a thin diffuse transmission is in
+// sight (gbuffer.slang).
 //! constant unlayered MIRAI_GBUFFER_NO_LAYERS
 // The pass of the direct light of a view (direct_samples.slang) that takes
 // the samples of each point of the lights no map of the view holds there: of

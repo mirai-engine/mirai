@@ -1,5 +1,7 @@
 package mirai_render
 
+import "core:math"
+import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:render/abi"
@@ -115,4 +117,90 @@ points_scope_tracks_only_active_opaque_and_gi_programs :: proc(t: ^testing.T) {
 	testing.expect_value(t, points_needed(r, .Mask, &mask), true)
 	empty_mask := instance_opaque_program_mask(s, 0)
 	testing.expect_value(t, points_needed(r, .Mask, &empty_mask), false)
+}
+
+// A unit box centred on the origin: half a metre each way, 0.87 m from its centre to a corner.
+@(private = "file")
+probe_box :: proc(r: ^Renderer) -> Mesh_Handle {
+	vertices: [8]Mesh_Vertex
+	for &v, i in vertices {
+		v.position = {f32(i & 1) - 0.5, f32(i >> 1 & 1) - 0.5, f32(i >> 2 & 1) - 0.5}
+		v.normal = linalg.normalize(v.position)
+		v.color = {1, 1, 1}
+		v.tangent = {1, 0, 0, 1}
+	}
+	indices := [36]u32{0, 2, 1, 1, 2, 3, 4, 5, 6, 5, 7, 6, 0, 1, 4, 1, 5, 4, 2, 6, 3, 3, 6, 7, 0, 4, 2, 2, 4, 6, 1, 3, 5, 3, 7, 5}
+	handle, ok := mesh_add(r, vertices[:], indices[:])
+	assert(ok)
+	return handle
+}
+
+// A move of what the rays of the probes do not meet (a small instance) leaves
+// what they keep: no box of the light changes and no change for their rays,
+// while the shadows of the views still see it move. A move that crosses the
+// size of a small instance either way changes what the probes meet.
+@(test)
+moves_of_what_probes_do_not_meet_leave_them_and_still_move_shadows :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:     string,
+		from, to: f32, // the scale of the unit box before and after
+		probes:   bool, // what the probes keep changes
+	}
+	cases := [?]Case{
+		{"small moves", 1, 1, false},
+		{"large moves", 4, 4, true},
+		{"small grows past the reach of the small", 1, 4, true},
+		{"large shrinks to small", 4, 1, true},
+	}
+	for c in cases {
+		r := new(Renderer)
+		defer free(r)
+		r.allocator = context.allocator
+		scene_init(r)
+		defer scene_destroy(r)
+		mesh := probe_box(r)
+		place := linalg.matrix4_scale_f32(c.from)
+		testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = place, tint = 1}}, nil, {}, {}))
+		r.scene.changes, r.scene.occluders, r.probe_hits.listed_count = {}, {}, 0
+		moved := linalg.matrix4_translate_f32({3, 0, 0}) * linalg.matrix4_scale_f32(c.to)
+		testing.expect(t, scene_move(r, {0}, {moved}))
+		testing.expectf(t, (r.scene.changes.count > 0 || r.scene.changes.all) == c.probes, "%s: light changes %d", c.name, r.scene.changes.count)
+		testing.expectf(t, r.scene.occluders.count > 0, "%s: the shadows see it move", c.name)
+		seen, lit := probe_changes_list(r, &r.scene.changes, &r.scene.occluders, 1)
+		testing.expectf(t, seen && lit, "%s: the list takes them", c.name)
+		testing.expectf(t, (r.probe_hits.listed_count > 0) == c.probes, "%s: probe changes %d", c.name, r.probe_hits.listed_count)
+	}
+}
+
+// An instance stays of the class of rays of its size as it turns: the box in
+// the world of a box 0.87 m from centre to corner is 1.12 m at 45 degrees, but
+// the instance is no larger.
+@(test)
+turning_an_instance_never_changes_whether_it_is_small :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:  string,
+		scale: Vec3,
+		small: bool,
+	}
+	cases := [?]Case{
+		{"0.87 m", 1, true},
+		{"1.04 m", 1.2, false},
+		{"flat 0.97 m", {1.8, 0.2, 0.6}, true},
+	}
+	r := new(Renderer)
+	defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := probe_box(r)
+	for c in cases {
+		testing.expect(t, scene_given(r, {{object_id = 1, mesh = mesh, transform = linalg.matrix4_scale_f32(c.scale), tint = 1}}, nil, {}, {}))
+		for step in 0 ..< 16 {
+			angle := f32(step) * math.PI / 16
+			turned := linalg.matrix4_rotate_f32(angle, linalg.normalize(Vec3{0.3, 1, 0.2})) * linalg.matrix4_scale_f32(c.scale)
+			testing.expect(t, scene_move(r, {0}, {turned}))
+			small := r.scene.instances[0].meta.w & INSTANCE_FLAG_SMALL != 0
+			testing.expectf(t, small == c.small, "%s at %v rad: small %v", c.name, angle, small)
+		}
+	}
 }

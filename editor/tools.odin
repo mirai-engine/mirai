@@ -83,7 +83,7 @@ Graphics_Status :: struct {
     vsync:bool,
     frame_generation:bool `mirai:"label=Asked for: only a technique that offers it (FSR 3.1) generates frames"`,
     generated:bool `mirai:"label=The last frame drew an image shown before its own"`,
-    resolution:u32 `mirai:"label=Render resolution: the lines the views of the window draw the scene at together, never above one pixel per point; 0, Native: those they span"`,
+    resolution:u32 `mirai:"label=Render resolution: the lines the views of the window draw the scene at together, never above one pixel per point; 0, Auto: a step below those they span; 16384, Native: those they span"`,
     antialiasing:[24]u8 `mirai:"text,label=The technique of the setting: off or taa or one a plugin offers"`,
     rendered:[2]u32 `mirai:"label=Device pixels the views of the window draw the scene at now, width and height"`,
     shown:[2]u32 `mirai:"label=Device pixels the views of the window span together, the size their image is shown at"`,

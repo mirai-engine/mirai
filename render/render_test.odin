@@ -2604,10 +2604,16 @@ a_target_of_lines_scales_the_views_of_the_window_together :: proc(t:^testing.T) 
     renderer_resize(r,200,100,2,2)
     testing.expect(t,renderer_frame(r,{camera=camera}),r.error)
     testing.expect(t,r.targets.width==100 && r.targets.height==50)
-    // Native, 0 lines: those the views span, a pixel per point.
+    // Native: those the views span, a pixel per point. TAA resolves the image
+    // at a pixel per point too, and the tonemap takes it to the drawable.
     target(t,r,&settings,20)
     testing.expect(t,renderer_frame(r,{camera=camera}),r.error)
-    testing.expect(t,r.targets.height==20)
+    testing.expect(t,r.targets.height==20 && r.targets.resolved_height==50)
+    target(t,r,&settings,RESOLUTION_NATIVE)
+    testing.expect(t,renderer_frame(r,{camera=camera}),r.error)
+    testing.expect(t,r.targets.width==100 && r.targets.height==50)
+    testing.expect(t,r.targets.resolved_width==100 && r.targets.resolved_height==50 && r.targets.output_width==200)
+    // Automatic, 0 lines: the first step, which the points do not reach, draws them all.
     target(t,r,&settings,0)
     testing.expect(t,renderer_frame(r,{camera=camera}),r.error)
     testing.expect(t,r.targets.width==100 && r.targets.height==50)

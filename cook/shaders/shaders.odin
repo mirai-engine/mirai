@@ -32,7 +32,7 @@ import "mirai:std/serial"
 // Names what the generator produces from a given source and compiler. It is
 // part of every fingerprint: raise it when the outputs change for a reason the
 // fingerprints do not see (another flag is already seen, as are the tools).
-GENERATOR_CONTRACT :: "mirai-shaders/9"
+GENERATOR_CONTRACT :: "mirai-shaders/10"
 
 // The folders of the engine every stage includes, under its root: the shaders
 // of the renderer and those engine/render gives the plugins that extend it.
@@ -1296,12 +1296,9 @@ generate_staged :: proc(options:Options,scratch:runtime.Allocator) -> (result:Re
         return
     }
     result.reflection=time.duration_seconds(time.tick_since(reflection_started))
-    extensions,extensions_error:=extensions_generate(g.runner,g.root,g.project,staging,g.tools[.Slangc],options.sources,&g.sources,scratch)
-    if extensions_error!="" {fail(&result,allocator,"%s",extensions_error);return}
-    catalog.extensions=extensions
+    extensions:=catalog.extensions
     result.refused=strings.join(catalog.refused,"\n",allocator)
     g.features=extensions_features(extensions)
-    if !write_file(path_join(staging,abi.SHADER_CATALOG,allocator=scratch),catalog_text(catalog)) {fail(&result,allocator,"could not write %s",abi.SHADER_CATALOG);return}
     include:=path_join(staging,"include",allocator=scratch)
     includes:=active_include_dirs(&g.sources,g.root,g.project,include,options.sources,scratch)
     bases:=make([dynamic]Base,scratch)

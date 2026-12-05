@@ -13,7 +13,8 @@ depends on `physics`). Core algorithms live in
   `Navigation_Builds` (host, per-world) discards jobs for stale `uid`.
 - `navigation_build` (`fixed`, `react`, game+editor, `server`):
   - **Bounds & input**: upright prism of bounded `Nav_Bounds` `Volume` (missing/unbounded reports
-    `navigation.volume`), else static blocking collision AABB. Reads blocking
+    `navigation.volume`), else static blocking collision AABB, whose sides hold still while the
+    collision moves within `NAV_BOUNDS_HOLD` of them. Reads blocking
     `phys.static_triangles` only (includes terrain and foliage; excludes dynamic/kinematic/
     characters/sensors).
   - **Dirtying & residency**: marks tiles on `phys.static_changes`, `Nav_Area`, `Nav_Obstacle`,
@@ -22,7 +23,8 @@ depends on `physics`). Core algorithms live in
     Play, fully covered columns/zones drop (`dropped`) and reload from `Navigation_Bake` `.navmesh`
     in one read when back; editor keeps all tiles.
   - **Jobs & carving**: order-independent triangle hash skips unchanged tiles; empty tiles skip
-    jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src].
+    jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src],
+    `NAV_TICK_TRIANGLES` of input a tick.
   - **Navmesh reach** (Play only): with `Navigation_Settings.resident > 0` (around each simulation
     source) or any `Nav_Source` (its own `distance`, 0 takes `resident`), tiles no agent wants wait
     until a source comes within reach; built tiles stay. No reach, a `Nav_Source` reaching

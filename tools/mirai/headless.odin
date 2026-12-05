@@ -19,11 +19,25 @@ Headless_Editor :: struct {
     rendered:[2]int, // what its view draws the scene at, as headless_fit read it back
 }
 
+// The exit code of an editor that does not understand its arguments (editor.EDITOR_USAGE).
+HEADLESS_EDITOR_USAGE :: 2
+
+// The arguments of a headless editor of project of size with its API on port.
+// native draws its views at the lines they span, whatever the settings of the
+// machine say, in memory alone: an editor older than --native-resolution
+// draws at its default, Native, and refuses it (headless_open).
+headless_command :: proc(editor,project:string,port:int,size:[2]int,native:bool) -> [dynamic]string {
+    command:=make([dynamic]string,context.temp_allocator)
+    append(&command,editor,"--project",project,"--headless","--api-port",fmt.tprintf("%d",port),"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y))
+    if native {append(&command,"--native-resolution")}
+    return command
+}
+
 // Opens the editor of a project in a window of size with its API on the first free port
 // from port, which moves past it, and waits for the API. It holds the GPU turn
 // given (charged charge), or takes one. On failure the editor may still run:
 // headless_close ends it.
-headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0)) -> bool {
+headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:string,size:[2]int,port:^int,given:^workspace.Lock=nil,charge:=i64(0),native:=true) -> bool {
     for session_answers(port^) {port^+=1}
     turn:workspace.Lock
     charge:=charge
@@ -35,8 +49,7 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
         if !turned {return false}
     }
     defer workspace.lock_release(&turn)
-    command:=make([dynamic]string,context.temp_allocator)
-    append(&command,editor,"--project",project,"--headless","--api-port",fmt.tprintf("%d",port^),"--width",fmt.tprintf("%d",size.x),"--height",fmt.tprintf("%d",size.y))
+    command:=headless_command(editor,project,port^,size,native)
     append(&command,..gpu_turn_args(&turn))
     process,error:=detached_logged(command[:],log,checkout,gpu_turn_inherit(&turn))
     if error!=nil {fmt.eprintfln("mirai %s: could not open %s: %v",tool,editor,error);return false}
@@ -46,7 +59,15 @@ headless_open :: proc(e:^Headless_Editor,tool,label,editor,project,checkout,log:
     fmt.eprintfln("mirai %s: %s in a window of %dx%d (pid %d)",tool,label,size.x,size.y,process.pid)
     start:=time.tick_now()
     for !session_answers(e.port) {
-        if state,_:=subprocess.wait(&process,0);state.exited {fmt.eprintfln("mirai %s: the editor of %s exited before opening the API (exit code %d); see %s",tool,label,state.exit_code,log);return false}
+        if state,_:=subprocess.wait(&process,0);state.exited {
+            // Its turn ended with it: the next open takes one.
+            if native && state.exit_code==HEADLESS_EDITOR_USAGE {
+                fmt.eprintfln("mirai %s: the editor of %s is older than --native-resolution: it opens again at its default resolution",tool,label)
+                return headless_open(e,tool,label,editor,project,checkout,log,size,port,nil,charge,false)
+            }
+            fmt.eprintfln("mirai %s: the editor of %s exited before opening the API (exit code %d); see %s",tool,label,state.exit_code,log)
+            return false
+        }
         if time.duration_seconds(time.tick_since(start))>300 {fmt.eprintfln("mirai %s: the API of %s did not answer in 300 s; see %s",tool,label,log);return false}
         time.sleep(250*time.Millisecond)
     }

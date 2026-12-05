@@ -32,6 +32,8 @@ import phys "plugins:physics/runtime"
 // its collision: carving costs no gathering and no voxels.
 
 NAV_CHECKS_PER_TICK :: 64      // tiles gathered and hashed in a tick, built or not
+NAV_TICK_TRIANGLES :: 1<<14    // of the input of those tiles; past them the rest wait for the next tick
+NAV_BOUNDS_HOLD :: f32(2)      // m the box of the collision may be inside the bounds made from it
 NAV_CHANGES_PER_READ :: 256
 NAV_TRIANGLES_MAX :: 1<<20     // of the input of one tile
 NAV_COARSE_EXPANDED :: 256     // nodes the searches of the ways of a region of the coarse graph expand in a tick
@@ -53,6 +55,7 @@ Navigation_Builds :: struct {
     links:core.Entity_Map(Link_Seen), // each Nav_Link as it was put in the meshes
     obstacles:core.Entity_Map(Area_Seen), // each Nav_Obstacle as it was at the last look
     bounds:[dynamic]mm.Aabb,         // of the Nav_Bounds at the last look; empty: the static collision
+    bounds_held:bool,                // they are of the static collision
     air:[dynamic]mm.Aabb,            // of the Nav_Bounds of the air at the last look
     water:[dynamic]mm.Aabb,          // of the water of the Fluid rows at the last look, a plane within the bounds
     dry:[dynamic]mm.Aabb,            // of their dry boxes
@@ -634,8 +637,20 @@ bounds_update :: proc(n:^Navigation,b:^Navigation_Builds,bounds:^core.Table(Nav_
         if !ok {box=mm.AABB_EMPTY}
         for gone in unloaded.ground {box=mm.aabb_merge(box,gone)}
         if unloaded.sections!=nil {for gone in unloaded.sections.away {box=mm.aabb_merge(box,gone)}}
-        if !mm.aabb_is_empty(box) {surface[0]=box;count=1}
-    }
+        if !mm.aabb_is_empty(box) {
+            // What moves at its border, as something that floats, does not move the bounds with it.
+            if b.bounds_held && len(b.bounds)==1 {
+                held:=b.bounds[0]
+                for axis in 0..<3 {
+                    if box.min[axis]>=held.min[axis] && box.min[axis]<=held.min[axis]+NAV_BOUNDS_HOLD {box.min[axis]=held.min[axis]}
+                    if box.max[axis]<=held.max[axis] && box.max[axis]>=held.max[axis]-NAV_BOUNDS_HOLD {box.max[axis]=held.max[axis]}
+                }
+            }
+            surface[0]=box
+            count=1
+        }
+        b.bounds_held=true
+    } else {b.bounds_held=false}
     water,dry:[64]mm.Aabb
     count_water,count_dry:=0,0
     fluids:[64]phys.Fluid_Info
@@ -972,7 +987,7 @@ Build_Start :: struct {
     problems:^core.Problems,
     per_tick:int,
     due:u64,
-    checks,carved:int,
+    checks,triangles,carved:int,
     carve_ns:i64,
 }
 
@@ -983,7 +998,7 @@ Build_Start :: struct {
 build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
     n,b,limits,problems:=s.n,s.b,s.limits,s.problems
     c:=&n.classes[i]
-    if s.checks>=NAV_CHECKS_PER_TICK {return false}
+    if s.checks>=NAV_CHECKS_PER_TICK || s.triangles>=NAV_TICK_TRIANGLES {return false}
     free:=build_free(s)
     collision:=mark.collision
     instant:=mark.instant && !collision && !class_in_volume(n,i)
@@ -1000,6 +1015,7 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
             return true
         }
         complete,enough:=gather_zone(free,c,b,s.physics,zone)
+        s.triangles+=len(free.indices)/3
         if !enough {
             next.dirty=true
             mark_set(c,key,mark,next)
@@ -1034,7 +1050,10 @@ build_start :: proc(s:^Build_Start,i:int,key:u64,mark:^Tile_Mark) -> bool {
         mark_set(c,key,mark,next)
         return true
     }
-    if free!=&b.carve {complete,enough=gather(free,i,c,b,s.physics,coord,collision)}
+    if free!=&b.carve {
+        complete,enough=gather(free,i,c,b,s.physics,coord,collision)
+        s.triangles+=len(free.indices)/3
+    }
     if !enough {
         next.dirty,next.collision,next.instant=true,collision,instant
         mark_set(c,key,mark,next)
