@@ -304,8 +304,10 @@ Declared via directives in plugin/project `shaders/` (`cook/shaders/extensions.o
   - `mirai_probe_gate`: blends `sample_probes_around` across openings.
   - Vertex hook: two-part batch displacement (per-cluster at current/previous time, then
     per-vertex if nonzero); raster and [swaying maps](lights.md#what-sways-in-the-maps) only
-    (rays see rest). The resolve runs it at the 3 corners now and, for motion, twice at the
-    interpolated point (rest then and now): exact where it is linear, its bend cancels.
+    (rays see rest). The resolve runs it at the 3 corners now and, while the cluster moves
+    (`k.still` false), at the 3 corners in the frame before (`gbuffer_corner_world_previous`),
+    each with its own vertex color: a hook may read the color as discrete numbers (the corner of
+    a billboard, `mirai_billboard_screen`).
   - `mirai_extension_light_count` + `Extension_Light` (`lighting.slang`): hard-ray lights added
     in [direct filter](lights.md#direct-light-of-a-view) and `direct_lighting`.
 

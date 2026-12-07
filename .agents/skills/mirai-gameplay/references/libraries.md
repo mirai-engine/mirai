@@ -132,11 +132,20 @@ navmesh and foliage collision.
   `instances_clear`); `instances_draw` (`late`, `end`) sets the batch only when the list, the
   entity or its look changes, gives it `Drawn_Elsewhere`, and removes the batch while hidden or
   without `Instances`. `shadows` of the renderer and `Instances.rays` pick the batch flags; fade
-  and cull distances are per component. Lists are run-time data, never saved. `instances_set`
+  and cull distances are per component, as are `vertex`, `reach` and `sway` (`Batch_Desc`) for a
+  project vertex hook: the batch boxes grow by `reach`. An instance of scale 0 is hidden alone
+  ([batches](../../mirai-rendering/references/scene.md#instance-batches)). Lists are run-time
+  data, never saved. `instances_set`
   takes optional `custom` (`[4]f32` per instance: tint, phase, damage, height), read by Surface
   programs as `ctx.custom`. Slots that blend (`Blend`, `Additive`) draw forward, each instance
   sorted with the view's blends; glass (blend with transmission) is not drawn by a batch:
   `render.instances_glass` problem.
+- **Billboards and ribbons (`billboards.odin`):** sparks, flares, beams, sprites and trails a
+  game gives each frame from a frame step: `billboard_add(b, Billboard{center, size, color,
+  facing, axis, roll, uv, texture, emission, soft, additive})` and `ribbon_add(b, points, look)`
+  on the `Billboards` storage; unlit, blended in each view, no state of their own, so time stop
+  and rewind show what the game holds
+  ([billboards](../../mirai-rendering/references/ui.md#billboards-and-ribbons)).
 - **`Procedural` (`procedural.odin`, `host,by_world,shared`):** meshes, textures and materials
   game code makes at run time by name (`procedural_mesh` from a `geom.Mesh` of the `std/geom`
   builders, `procedural_texture` from RGBA8 pixels, `procedural_material` from

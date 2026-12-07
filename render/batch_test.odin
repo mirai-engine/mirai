@@ -72,7 +72,7 @@ a_batch_keeps_its_handle_and_reuses_its_words_and_a_wrong_one_changes_nothing ::
 	testing.expect_value(t, len(r.scene.indices), pool + 2 * BATCH_WORDS)
 	testing.expect_value(t, batch_instance_at(&r.scene, &r.scene.batch.records[0], 0), instances[0])
 	// Wrong input says what is wrong and leaves the batch as it was.
-	bad_scale := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, {0, 1, 0})}
+	bad_scale := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, {-1, 1, 1})}
 	infinite := math.inf_f32(1)
 	bad_position := [1]Batch_Instance{batch_instance({infinite, 0, 0}, 1, {1, 1, 1})}
 	_, refused := batch_set(r, handle, 0, {mesh = mesh}, bad_scale[:])
@@ -519,7 +519,7 @@ a_batch_says_what_it_is_and_its_revision_moves_when_it_is_set_again :: proc(t: ^
 	handle, _ := batch_set(r, 0, 0, {mesh = mesh, object_id = 42}, instances[:])
 	revision := batches_revision(r)
 	info, ok := batch_info(r, 0)
-	testing.expect(t, ok && info.handle == handle && info.object_id == 42 && info.count == 2)
+	testing.expect(t, ok && info.handle == handle && info.desc.object_id == 42 && info.count == 2)
 	batch_set(r, handle, 0, {mesh = mesh, object_id = 43}, instances[:])
 	testing.expect(t, batches_revision(r) > revision)
 	testing.expect(t, batch_remove(r, handle))
@@ -551,6 +551,57 @@ a_ray_finds_the_instance_of_a_batch_it_meets_first :: proc(t: ^testing.T) {
 	_, found = batch_ray(r, 5, {2, 10, 0}, {0, -1, 0}, 100)
 	testing.expect(t, !found, "between instances")
 	_ = other
+}
+
+// An instance a game scales to 0 to hide it, on one axis or all, hides alone:
+// its batch keeps every other one and its index, the pool keeps it as a
+// point and no ray meets it. A scale that is not finite or is negative still
+// refuses the batch, leaving what it had.
+@(test)
+an_instance_of_a_scale_of_zero_hides_alone :: proc(t: ^testing.T) {
+	r:=new(Renderer);defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	instances := [3]Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({4, 0, 0}, 1, {0, 0, 0}), batch_instance({8, 0, 0}, 1, {2, 1, 2})}
+	colors := [3]u32{BATCH_COLOR_PLAIN, BATCH_COLOR_PLAIN, batch_color({1, 0, 0}, 0)}
+	handle, error := batch_set(r, 0, 5, {mesh = mesh}, instances[:], colors[:])
+	testing.expect_value(t, error, "")
+	info, _ := batch_info(r, 0)
+	testing.expect_value(t, info.count, 3)
+	record := &r.scene.batch.records[0]
+	_, scale := batch_instance_unpack(batch_instance_at(&r.scene, record, 1))
+	testing.expect(t, scale == {} && batch_instance_hidden(batch_instance_at(&r.scene, record, 1)), "the pool keeps it as a point")
+	_, found := batch_ray(r, 5, {4, 10, 0}, {0, -1, 0}, 100)
+	testing.expect(t, !found, "no ray meets the hidden one")
+	hit, met := batch_ray(r, 5, {8, 10, 0}, {0, -1, 0}, 100)
+	testing.expect(t, met && hit.instance == 2, "the one after it keeps its index")
+	revision := batches_revision(r)
+	again, _ := batch_set(r, handle, 5, {mesh = mesh}, instances[:], colors[:])
+	testing.expect(t, again == handle && batches_revision(r) == revision, "given again it holds the same and changes nothing")
+
+	// One axis of 0 hides it whole, -0 too; the others are refused.
+	cases := [?]struct {scale: [3]u16, hidden, refused: bool}{
+		{{mm.half_pack(1), 0, mm.half_pack(1)}, true, false},
+		{{0x8000, mm.half_pack(1), mm.half_pack(1)}, true, false},
+		{{0x7e00, 0, mm.half_pack(1)}, false, true},  // NaN beside a 0
+		{{0x7c00, mm.half_pack(1), mm.half_pack(1)}, false, true}, // infinite
+		{{mm.half_pack(-1), mm.half_pack(1), mm.half_pack(1)}, false, true},
+	}
+	for c, i in cases {
+		given := instances
+		given[1].scale = {c.scale[0], c.scale[1], c.scale[2], 0}
+		revision = batches_revision(r)
+		_, problem := batch_set(r, handle, 5, {mesh = mesh}, given[:], colors[:])
+		testing.expectf(t, (problem != "") == c.refused, "case %d: %s", i, problem)
+		if c.refused {
+			testing.expectf(t, batches_revision(r) == revision && r.scene.batch.records[0].count == 3, "case %d leaves what it had", i)
+			continue
+		}
+		_, stored := batch_instance_unpack(batch_instance_at(&r.scene, &r.scene.batch.records[0], 1))
+		testing.expectf(t, stored == {} && r.scene.batch.records[0].count == 3, "case %d is kept as a point", i)
+	}
 }
 
 // A batch of Rays_Only is in no layer, so no view draws it, and the rays of

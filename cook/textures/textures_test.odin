@@ -278,3 +278,59 @@ color_and_data_with_alpha_are_bc7_opaque_data_is_bc1_and_hdr_is_bc6h :: proc(t:^
     testing.expect_value(t,stored(wide,.RGBA16,{keep_precision=true}),asset.Texture_Format.RGBA16)
     testing.expect_value(t,stored(wide,.RGBA16,{encoding=.Uncompressed}),asset.Texture_Format.RGBA16)
 }
+
+// The cells of an atlas stay apart at every level: the chain ends where a
+// cell is ATLAS_CELL_MIN texels on a side, no level takes a texel of
+// another cell, and each keeps the coverage of its own mask, a sparse one
+// beside a dense one. Cells that do not divide the image, or whose sides are
+// not a multiple of ATLAS_CELL_MIN, are refused.
+@(test)
+the_cells_of_an_atlas_keep_apart_and_keep_their_own_coverage :: proc(t:^testing.T) {
+    CELL :: 16
+    width,height:=2*CELL,CELL
+    pixels:=make([]u8,width*height*4);defer delete(pixels)
+    for y in 0..<height {
+        for x in 0..<width {
+            at:=(y*width+x)*4
+            left:=x<CELL
+            // Red and sparse on the left, blue and dense on the right.
+            if left {pixels[at]=255} else {pixels[at+2]=255}
+            d:=math.sqrt(math.pow(f32(x%CELL)-7.5,2)+math.pow(f32(y)-7.5,2))
+            reach:=f32(4) if left else 9
+            pixels[at+3]=u8(clamp((reach-d)*128+128,0,255))
+        }
+    }
+    cutoff:f32=0.5
+    options:=Build_Options{alpha_coverage=cutoff,encoding=.Uncompressed,cells={2,1}}
+    image:=rgba8(pixels,width,height)
+    wanted:=[2]f32{alpha_coverage_of(image,cutoff,1,{0,0,CELL,CELL}),alpha_coverage_of(image,cutoff,1,{CELL,0,CELL,CELL})}
+    testing.expect(t,wanted[0]<0.3 && wanted[1]>0.7)
+    built,error:=build(image,options)
+    defer built_destroy(&built)
+    testing.expect_value(t,error,Error.None)
+    testing.expect_value(t,len(built.mips),3)
+    for level,i in built.mips {
+        w,h:=width>>uint(i),height>>uint(i)
+        for at in 0..<w*h {
+            texel:=[4]u8{level[at*4],level[at*4+1],level[at*4+2],level[at*4+3]}
+            left:=at%w<w/2
+            testing.expectf(t,texel.g==0 && (left ? texel.b==0 : texel.r==0),"level %d texel %d keeps its cell: %v",i,at,texel)
+        }
+        for cell in 0..<2 {
+            covered:=alpha_coverage_of(rgba8(level,w,h),cutoff,1,{cell*w/2,0,w/2,h})
+            testing.expectf(t,abs(covered-wanted[cell])<=1.0/8,"level %d cell %d covers %v, its image %v",i,cell,covered,wanted[cell])
+        }
+    }
+    refused:=[?]struct{cells:[2]int,width,height:int}{
+        {{3,1},width,height},
+        {{2,0},width,height},
+        {{-2,1},width,height},
+        {{2,1},12,8}, // cells of 6 texels
+    }
+    for c,i in refused {
+        _,refusal:=build(rgba8(pixels[:c.width*c.height*4],c.width,c.height),{encoding=.Uncompressed,cells=c.cells})
+        testing.expectf(t,refusal==.Invalid,"case %d is refused",i)
+    }
+    testing.expect_value(t,atlas_levels(24,8,{2,1}),1)
+    testing.expect_value(t,atlas_levels(64,64,{}),asset.texture_mip_count(64,64))
+}

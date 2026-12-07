@@ -20,7 +20,7 @@ import mm "mirai:std/math"
 MAX_SOURCE_SIDE :: 1<<15
 MAX_SOURCE_PIXELS :: 1<<28
 // Changes when build would give other bytes for the same image and options.
-BUILD_VERSION :: 13
+BUILD_VERSION :: 14
 
 RDO_LAMBDA_DEFAULT :: 30
 RDO_LAMBDA_MAX :: 100
@@ -233,6 +233,36 @@ Build_Options :: struct {
     encoding:Encoding,
     rdo_lambda:int,      // of blocks, up to RDO_LAMBDA_MAX: how much error the rate-distortion optimization trades for blocks that compress smaller. 0: RDO_LAMBDA_DEFAULT; below 0: none, the least error
     channels:Channels,   // what each channel is made of, before anything else; the zero value keeps them
+    // Of an atlas: the columns and rows of its cells, each a picture of its
+    // own (sprites, the masks of the flowers of a meadow), whose sides are
+    // multiples of ATLAS_CELL_MIN texels; zero: not an atlas. No level nor
+    // block of 4x4 texels mixes two cells: the chain ends at the last level
+    // whose cells are a multiple of ATLAS_CELL_MIN on a side, and a masked one
+    // (alpha_coverage) keeps the coverage of each cell.
+    cells:[2]int,
+}
+
+// The side of a cell of an atlas, in texels, its last level keeps at least:
+// a block of the compressed formats, which no block then straddles.
+ATLAS_CELL_MIN :: 4
+
+// The levels of an atlas of `cells` (Build_Options.cells): halved while the
+// cells stay a multiple of ATLAS_CELL_MIN texels on a side.
+atlas_levels :: proc "contextless" (width,height:int,cells:[2]int) -> int {
+    if cells.x<=0 || cells.y<=0 {return asset.texture_mip_count(width,height)}
+    w,h,count:=width/cells.x,height/cells.y,1
+    for w>0 && h>0 && w%(2*ATLAS_CELL_MIN)==0 && h%(2*ATLAS_CELL_MIN)==0 {w,h,count=w/2,h/2,count+1}
+    return count
+}
+
+// A rect of texels of each layer of a level: x, y, width and height.
+Texel_Rect :: [4]int
+
+// The rect of cell i of a level of an atlas of `cells` columns and rows.
+@(private="file")
+atlas_cell :: proc "contextless" (level:Source,cells:[2]int,i:int) -> Texel_Rect {
+    w,h:=level.width/cells.x,level.height/cells.y
+    return {i%cells.x*w,i/cells.x*h,w,h}
 }
 
 // The lambda of the RDO of options, 0 for none.
@@ -270,6 +300,7 @@ settings_hash :: proc(options:Build_Options) -> u64 {
     if options.alpha_fill>0 {hash=base.hash_combine(hash,u64(transmute(u32)options.alpha_fill)|1<<32)}
     hash=base.hash_combine(hash,u64(rdo_lambda(options)))
     if options.encoding==.Blocks {hash=base.hash_combine(hash,base.name_hash("gpu-bcn"))}
+    if options.cells!={} {hash=base.hash_combine(hash,u64(options.cells.x)|u64(options.cells.y)<<32)}
     if options.channels!={} {
         c:=options.channels
         packed:=u64(c.from[0])|u64(c.from[1])<<8|u64(c.from[2])<<16|u64(c.from[3])<<24|u64(transmute(u8)c.invert)<<32|u64(c.decode_srgb)<<40
@@ -308,7 +339,7 @@ stored_format :: proc(source:Source,options:Build_Options) -> asset.Texture_Form
 // Every level down to 1x1 of each layer of a source, with the rules of its
 // kind: color is averaged in linear light, normal maps as vectors that are
 // renormalized, and a masked texture keeps the share of texels above its
-// cutoff. A level is reduced from the one above in the format of the source
+// cutoff (of each cell of an atlas). A level is reduced from the one above in the format of the source
 // and stored (stored_format) from it. Open block cooks use the supplied GPU
 // context or create one for this call.
 build :: proc(
@@ -321,12 +352,25 @@ build :: proc(
     if source.cube {flags+={.Cube}}
     if !asset.texture_layers_valid(layers,source.width,source.height,flags) || len(source.texels)<source_bytes(source) {return {},.Invalid}
     if source.width>asset.TEXTURE_MAX_SIZE || source.height>asset.TEXTURE_MAX_SIZE {return {},.Too_Large}
+    // The whole image is one cell, unless it is an atlas whose cells divide it.
+    grid:=options.cells
+    if grid=={} {grid={1,1}}
+    if grid.x<=0 || grid.y<=0 || source.width%grid.x!=0 || source.height%grid.y!=0 {return {},.Invalid}
+    if options.cells!={} && ((source.width/grid.x)%ATLAS_CELL_MIN!=0 || (source.height/grid.y)%ATLAS_CELL_MIN!=0) {return {},.Invalid}
     transfer:=transfer_make(options.srgb && !source_hdr(source.format))
     level:=source
     level.layers,level.allocator=layers,{}
     level.texels=source.texels[:source_bytes(level)]
-    coverage:=f32(0)
-    if options.alpha_coverage>0 {coverage=alpha_coverage_of(level,options.alpha_coverage,1)}
+    whole:[1]f32
+    coverage:=whole[:]
+    if options.alpha_coverage>0 && grid.x*grid.y>1 {
+        alloc_error:mem.Allocator_Error
+        if coverage,alloc_error=make([]f32,grid.x*grid.y,allocator);alloc_error!=nil {return {},.Out_Of_Memory}
+    }
+    defer if len(coverage)>1 {delete(coverage,allocator)}
+    if options.alpha_coverage>0 {
+        for &c,i in coverage {c=alpha_coverage_of(level,options.alpha_coverage,1,atlas_cell(level,grid,i))}
+    }
     owned:Source
     defer source_destroy(&owned)
     if options.channels!={} {
@@ -369,18 +413,20 @@ build :: proc(
         }
         level=owned
     }
-    next :: proc(level:Source,transfer:^Transfer,options:Build_Options,coverage:f32,allocator:mem.Allocator) -> (reduced:Source,ok:bool) {
+    next :: proc(level:Source,transfer:^Transfer,options:Build_Options,grid:[2]int,coverage:[]f32,allocator:mem.Allocator) -> (reduced:Source,ok:bool) {
         reduced={width=max(level.width/2,1),height=max(level.height/2,1),layers=level.layers,format=level.format,cube=level.cube,allocator=allocator}
         alloc_error:mem.Allocator_Error
         if reduced.texels,alloc_error=make([]u8,source_bytes(reduced),allocator);alloc_error!=nil {return {},false}
         reduce(level,reduced,transfer,options.normal_map)
-        if options.alpha_coverage>0 {alpha_coverage_keep(reduced,options.alpha_coverage,coverage)}
+        if options.alpha_coverage>0 {
+            for wanted,i in coverage {alpha_coverage_keep(reduced,options.alpha_coverage,wanted,atlas_cell(reduced,grid,i))}
+        }
         return reduced,true
     }
     built.width,built.height,built.layers=level.width,level.height,layers
     built.format=stored_format(source,options)
     use_gpu:=asset.texture_block_bytes(built.format)>0
-    count:=asset.texture_mip_count(level.width,level.height)
+    count:=atlas_levels(level.width,level.height,options.cells)
     mips,alloc_error:=make([][]u8,count,allocator)
     if alloc_error!=nil {return {},.Out_Of_Memory}
     committed:=false
@@ -404,7 +450,7 @@ build :: proc(
         }
         if i+1==count {break}
         mips_zone:=jobs.worker_zone_begin(worker,"texture.mips")
-        reduced,ok:=next(level,&transfer,options,coverage,allocator)
+        reduced,ok:=next(level,&transfer,options,grid,coverage,allocator)
         base.profile_end(mips_zone)
         if !ok {return {},.Out_Of_Memory}
         if !use_gpu {
@@ -589,18 +635,22 @@ alpha_fill :: proc(owned:^Source,level:Source,cutoff:f32,allocator:mem.Allocator
     return true
 }
 
-// Share of the texels of every layer whose alpha, scaled, reaches the cutoff.
-alpha_coverage_of :: proc(level:Source,cutoff,scale:f32) -> f32 {
-    count:=level.width*level.height*max(level.layers,1)
-    covered:=0
-    if level.format==.RGBA8 {
-        for i:=3;i<count*4;i+=4 {
-            if f32(level.texels[i])*scale>=cutoff*255 {covered+=1}
-        }
-    } else {
-        linear:=transfer_make(false)
-        for at in 0..<count {
-            if texel_read(level.texels,level.format,at,&linear).a*scale>=cutoff {covered+=1}
+// Share of the texels of a rect of every layer (all of each without one)
+// whose alpha, scaled, reaches the cutoff.
+alpha_coverage_of :: proc(level:Source,cutoff,scale:f32,rect:=Texel_Rect{}) -> f32 {
+    r:=rect if rect.z>0 else {0,0,level.width,level.height}
+    covered,count:=0,0
+    linear:=transfer_make(false)
+    for layer in 0..<max(level.layers,1) {
+        for y in r.y..<r.y+r.w {
+            row:=(layer*level.height+y)*level.width
+            for at in row+r.x..<row+r.x+r.z {
+                count+=1
+                if level.format==.RGBA8 {
+                    // As alpha_coverage_keep stores it.
+                    if f32(u8(min(f32(level.texels[at*4+3])*scale+0.5,255)))>=cutoff*255 {covered+=1}
+                } else if texel_read(level.texels,level.format,at,&linear).a*scale>=cutoff {covered+=1}
+            }
         }
     }
     return f32(covered)/f32(max(count,1))
@@ -610,23 +660,28 @@ alpha_coverage_of :: proc(level:Source,cutoff,scale:f32) -> f32 {
 // and foliage or a fence fades away with distance. Scaling the alpha of the
 // level brings its coverage back to the one of the image.
 @(private="file")
-alpha_coverage_keep :: proc(level:Source,cutoff,wanted:f32) {
+alpha_coverage_keep :: proc(level:Source,cutoff,wanted:f32,rect:Texel_Rect) {
     lo,hi:=f32(0),f32(8)
     for _ in 0..<12 {
         scale:=(lo+hi)*0.5
-        if alpha_coverage_of(level,cutoff,scale)<wanted {lo=scale} else {hi=scale}
+        if alpha_coverage_of(level,cutoff,scale,rect)<wanted {lo=scale} else {hi=scale}
     }
-    scale:=(lo+hi)*0.5
-    count:=level.width*level.height*max(level.layers,1)
-    if level.format==.RGBA8 {
-        for i:=3;i<count*4;i+=4 {level.texels[i]=u8(min(f32(level.texels[i])*scale+0.5,255))}
-        return
-    }
+    // The least scale found to reach it: one between may fall short by a texel.
+    scale:=hi
     linear:=transfer_make(false)
-    for at in 0..<count {
-        value:=texel_read(level.texels,level.format,at,&linear)
-        value.a=min(value.a*scale,1)
-        texel_write(level.texels,level.format,at,value,&linear)
+    for layer in 0..<max(level.layers,1) {
+        for y in rect.y..<rect.y+rect.w {
+            row:=(layer*level.height+y)*level.width
+            for at in row+rect.x..<row+rect.x+rect.z {
+                if level.format==.RGBA8 {
+                    level.texels[at*4+3]=u8(min(f32(level.texels[at*4+3])*scale+0.5,255))
+                    continue
+                }
+                value:=texel_read(level.texels,level.format,at,&linear)
+                value.a=min(value.a*scale,1)
+                texel_write(level.texels,level.format,at,value,&linear)
+            }
+        }
     }
 }
 

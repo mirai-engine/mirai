@@ -138,6 +138,10 @@ instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) 
         {"the entity moved",proc(f:^Sync_Fixture,e:core.Entity) {core.edit(&f.world.worlds,e).transform.position.x=200},2,{202,0}},
         {"what it shows",proc(f:^Sync_Fixture,e:core.Entity) {core.add(&f.world.values,e,Material_Values{color={0.5,0.5,0.5,1}})},2,{202,0}},
         {"its fade",proc(f:^Sync_Fixture,e:core.Entity) {core.edit(&f.world.instances,e).cull_distance=50},2,{202,0}},
+        {"its vertex hook",proc(f:^Sync_Fixture,e:core.Entity) {
+            given:=core.edit(&f.world.instances,e)
+            given.vertex,given.reach,given.sway={1,2,3,4},0.5,0.25
+        },2,{202,0}},
     }
     for c in cases {
         before:=batches_revision(&f.renderer)
@@ -146,6 +150,13 @@ instances_draw_sets_the_batch_only_when_something_changed :: proc(t:^testing.T) 
         batches,instances=count(f)
         testing.expectf(t,after!=before && batches==1 && instances==c.count && met(f,e,c.at.x,c.at.y),"%s sets the batch again",c.name)
         testing.expectf(t,frame(f,&drawn,&problems)==after,"after %s a frame sets nothing",c.name)
+    }
+
+    // The numbers of the hook, how far it moves a point and how far it sways
+    // one go to the batch, whose boxes the views cull by grow by its reach.
+    for i in 0..<gpu.batch_records(&f.renderer) {
+        info:=gpu.batch_info(&f.renderer,i) or_continue
+        testing.expect(t,info.desc.vertex=={1,2,3,4} && info.desc.reach==0.5 && info.desc.sway==0.25,"the batch has the vertex hook of its Instances")
     }
 
     core.add(&w.hidden,e,Hidden{})

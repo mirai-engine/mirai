@@ -180,6 +180,15 @@ PAGE_SLOT_WORDS         :: asset.MESH_PAGE_WORDS
 PAGE_REQUEST_FIRST      :: 4
 BATCH_GROUP             :: 64
 BATCH_WORDS             :: 6
+// The last word of a quad or a point of a ribbon engine/render draws
+// (billboards.slang): 1 + the index of its texture in the table in the low
+// BILLBOARD_TEXTURE_BITS (0: none), its facing (render.Billboard_Facing) from
+// BILLBOARD_FACING_SHIFT, whether it adds its light, and of a point of a
+// ribbon whether it is the last of its ribbon.
+BILLBOARD_TEXTURE_BITS  :: 24
+BILLBOARD_FACING_SHIFT  :: 24
+BILLBOARD_ADDITIVE      :: 1 << 26
+BILLBOARD_RIBBON_END    :: 1 << 31
 // Of a pose, from Gpu_Mesh.bounds_word, POSED_BOUNDS_WORDS for each cluster it
 // poses as the skin wrote them this frame: the low corner of its box and its
 // flags (POSED_BOUNDS_BOX, POSED_BOUNDS_CONE, and in bits 8-15 the cutoff of

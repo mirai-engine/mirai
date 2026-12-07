@@ -107,6 +107,37 @@ float eye_distance(float3 world) { return frame.eye.w > 0.5 ? length(frame.eye.x
 float4 view_clip(float3 world) { return mul(frame.view_proj, float4(world - frame.camera_position.xyz, 1.0)); }
 float4 view_clip_unjittered(float3 world) { return mul(frame.view_proj_unjittered, float4(world - frame.camera_position.xyz, 1.0)); }
 float4 view_clip_previous(float3 world) { return mul(frame.prev_view_proj, float4(world - frame.prev_eye.xyz, 1.0)); }
+
+// ---------------------------------------------------------------- billboards
+// A corner of a quad that turns to the view, for a Surface or vertex program
+// or a stage of an extension: `corner` -1 to 1 along its width and height (a
+// corner of the quad at +-1), `size` its width and height in metres, `center`
+// in the world of the frame. Finite wherever the eye is; corner x +1 is on
+// the right of the view and y +1 above, so what a texture shows is not
+// mirrored. Turned by the camera of this frame, also where a vertex hook
+// places it in the frame before: its motion is that of its center and of the
+// camera, without the turn of the quad between the frames (under a degree a
+// frame for a camera that turns slower than 60 degrees a second at 60 Hz).
+//
+// Facing the view: in the plane of the screen.
+float3 mirai_billboard_screen(float3 center, float2 corner, float2 size) {
+    float2 half_size = corner * size * 0.5;
+    return center + frame.view[0].xyz * half_size.x + frame.view[1].xyz * half_size.y;
+}
+
+// Standing along `axis` (a beam, a flame, a card of grass): its height
+// along it, turned about it towards the eye. Seen along the axis, its width
+// lies along the view. An axis of zero is the up of the view.
+float3 mirai_billboard_axial(float3 center, float3 axis, float2 corner, float2 size) {
+    float3 right = frame.view[0].xyz;
+    float3 along = dot(axis, axis) > 1e-12 ? normalize(axis) : frame.view[1].xyz;
+    float3 side = cross(along, to_eye(center));
+    if (dot(side, side) < 1e-6) side = right - along * dot(right, along);
+    side = dot(side, side) > 1e-12 ? normalize(side) : right;
+    if (dot(side, right) < 0.0) side = -side;
+    float2 half_size = corner * size * 0.5;
+    return center + side * half_size.x + along * half_size.y;
+}
 // How far a ray goes before it leaves the box of what rays meet
 // (frame.scene_box), a little past it: all a ray that looks for the scene
 // alone needs, as one towards the sun. 0 for one that does not cross it.

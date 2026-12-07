@@ -26,6 +26,14 @@ Instances :: struct {
     rays:bool, // reflections, the indirect light and the probes meet them; shadows follow Mesh_Renderer.shadows
     fade_distance:f32 `mirai:"min=0,unit=m"`, // from the eye, where they start to fade out
     cull_distance:f32 `mirai:"min=0,unit=m"`, // from the eye, where they are gone; 0: never
+    // What the vertex hook of the shaders of the project reads of them
+    // (Batch_Desc.vertex), how far it moves a point of an instance at most,
+    // which the boxes they are culled by grow by (Batch_Desc.reach), and how
+    // far in the space of the mesh it sways a point in the wind, which shadows
+    // follow (Batch_Desc.sway). Zero without a hook.
+    vertex:[4]f32,
+    reach:f32 `mirai:"min=0,unit=m"`,
+    sway:f32 `mirai:"min=0,unit=m"`,
 }
 
 INSTANCES_DEFAULT :: Instances{rays=true}
@@ -273,6 +281,7 @@ instances_update :: proc(drawn:^Instances_Drawn,t:Instances_Tables,commands:core
     if given.rays {desc.flags+={.Ray_Visible}}
     desc.layers,desc.object_id,desc.kind=key.layers,u64(e),.Static
     desc.fade_distance,desc.cull_distance=given.fade_distance,given.cull_distance
+    desc.vertex,desc.reach,desc.sway=given.vertex,given.reach,given.sway
     if !instances_place(world.transform,list.instances[:],&drawn.placed) {
         core.report(problems,e,"render.instances","these Instances are not drawn: there is no memory to place them")
         return

@@ -654,7 +654,7 @@ batches_revision :: proc(renderer:^Renderer) -> u64 {return renderer!=nil?gpu.ba
 // The records of the batches, to go through them with batch_info.
 batch_records :: proc(renderer:^Renderer) -> int {return renderer!=nil?gpu.batch_records(renderer):0}
 
-// The batch of a record: its handle, world, object id, mesh and
+// The batch of a record: its handle, world, description and count of
 // instances. False for a record that holds none.
 batch_info :: proc(renderer:^Renderer,index:int) -> (info:Batch_Info,ok:bool) {
     if renderer==nil {return}

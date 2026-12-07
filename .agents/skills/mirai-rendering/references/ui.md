@@ -91,6 +91,41 @@ a `Begin_Layer`/`End_Layer` that delimits an isolated group.
   indicators (those with `selected`, while their entity is), the game only those with `in_game`,
   both through `arrow_draw`.
 
+## Billboards and ribbons
+
+`engine/render/billboards.odin`: quads and ribbons a game gives each frame from a step of the
+frame (`billboard_add(b, Billboard{...})`, `ribbon_add(b, points, Ribbon_Look{...})` into the
+`Billboards` storage, `shared`, `copy=false`), lit by nothing and blended over the lit image of
+each view in its `Blend` stage, before TAA (unlike debug lines). What the game holds is all
+there is: time stop, rewind and replays show what it gives.
+
+- **Quad:** `center`, `size` (m), `color` (linear, alpha), `facing` (`Eye` in the screen plane
+  turned by `roll`; `Axis` standing along `axis`, turned about it to the eye; `Plane` lying in the
+  plane of normal `axis`), `uv` rect (zero: all), `texture` (`Texture_Handle`, 0: none),
+  `emission` (1: twice as bright), `soft` (m of fade before the scene behind and the near plane),
+  `additive`. Radiance is premultiplied and exposure-relative
+  (`emission_render_units(..., true)`): `color` shows as given whatever the exposure.
+- **Ribbon:** two or more `Ribbon_Point`s (`position`, `width`, `color`, `u` of the texture
+  along; v goes across); its width faces the eye, square to the line through the points before
+  and after each one, so the segments share corners; width, color and u are linear between.
+- **Cost:** `billboards_submit` (`render`, `end`) copies the lists into `Billboards_Drawn`
+  (`host,by_world`) and asks one `Blend` pass; the views draw one instanced draw of quads (6
+  corners an instance, `shaders/billboard.vert`) and one of segments (`shaders/ribbon.vert`),
+  both with `billboard.frag`, in the order given, uploaded once a frame. At most
+  `BILLBOARD_CAPACITY` quads and `RIBBON_POINT_CAPACITY` points a frame, reserved by the first
+  frame that gives them: no later frame allocates. What does not fit, or has a number that is not
+  finite or a negative length, is refused (`false`); overflow is a
+  `render.billboards_capacity` problem.
+- **Glass:** each draws on the side of the nearest glass its pass draws (`Glass_Depth`), as
+  particles do.
+- **Engine stages:** `stage_pipeline` finds a stage of the engine by name after those of the
+  extensions (`extension_shader`), which is how `engine/render` draws them with the extension API.
+- **Shader helpers:** `mirai_billboard_screen(center, corner, size)` and
+  `mirai_billboard_axial(center, axis, corner, size)` (`scene.slang`) place a corner (-1 to 1)
+  of a quad that turns to the view, finite at any eye, for a vertex hook, a program or a stage.
+  The turn of the quad between frames is not in its motion.
+- **Verification:** `mirai test engine/render billboards_test.odin --no-gpu`.
+
 ## Depth and composition
 
 - Panels and lines are drawn after TAA and the tonemap, at the drawable resolution and without

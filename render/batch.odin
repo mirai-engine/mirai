@@ -79,7 +79,8 @@ Batch_Desc :: struct {
 // rotation (quat_pack of std/math, 10 bits a component, under 0.3 degrees)
 // and its scale along its own x, y and z, half floats. A position of the
 // world in f32, as every transform of the renderer; the pool keeps it
-// relative to the anchor of its batch.
+// relative to the anchor of its batch. A scale of 0 along an axis hides it
+// (batch_instance_hidden).
 Batch_Instance :: struct {
 	position: Vec3,
 	rotation: u32,
@@ -89,6 +90,25 @@ Batch_Instance :: struct {
 
 batch_instance :: proc "contextless" (position: Vec3, rotation: mm.Quat, scale: Vec3) -> Batch_Instance {
 	return {position = position, rotation = u32(mm.quat_pack(rotation, 10)), scale = {mm.half_pack(scale.x), mm.half_pack(scale.y), mm.half_pack(scale.z), 0}}
+}
+
+// Whether an instance has a scale of 0 along an axis, which a game gives one
+// to hide it while the others of its batch stay: the pool keeps it as a
+// point, of a scale of 0 along every axis, which covers no pixel, meets no
+// ray and keeps its index (Batch_Hit.instance, its color and custom numbers).
+// A batch with a basis draws its instances with the basis, not their scale.
+batch_instance_hidden :: proc "contextless" (b: Batch_Instance) -> bool {
+	return b.scale[0] & 0x7fff == 0 || b.scale[1] & 0x7fff == 0 || b.scale[2] & 0x7fff == 0
+}
+
+// An instance as the pool of a batch keeps it: relative to the anchor, and
+// a hidden one as a point.
+@(private)
+batch_instance_stored :: proc "contextless" (given: Batch_Instance, anchor: Vec3) -> Batch_Instance {
+	instance := given
+	instance.position = origin_point(given.position, anchor)
+	if batch_instance_hidden(given) {instance.scale = {}}
+	return instance
 }
 
 // The rotation and the scale an instance holds, as the GPU reads them.
@@ -497,8 +517,9 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 		if !finite(instance.position.x) || !finite(instance.position.y) || !finite(instance.position.z) {
 			return handle, fmt.tprintf("batch_set: instance %d has a position that is not finite", i)
 		}
-		if !(scale.x > 0) || !(scale.y > 0) || !(scale.z > 0) || !finite(scale.x) || !finite(scale.y) || !finite(scale.z) {
-			return handle, fmt.tprintf("batch_set: instance %d has a scale of %v; give scales above 0 and below 65504", i, scale)
+		// -0 is 0; NaN and the infinities are not at or above it.
+		if !(scale.x >= 0) || !(scale.y >= 0) || !(scale.z >= 0) || !finite(scale.x) || !finite(scale.y) || !finite(scale.z) {
+			return handle, fmt.tprintf("batch_set: instance %d has a scale of %v; give scales above 0 and below 65504, or 0 to hide it", i, scale)
 		}
 	}
 	// The instances, their colors and, at most, their order for the tree; a
@@ -529,8 +550,7 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
 	first := u32(len(s.indices))
 	for given in instances {
-		instance := given
-		instance.position = origin_point(given.position, record.anchor)
+		instance := batch_instance_stored(given, record.anchor)
 		rows := batch_rows(&record.desc, instance)
 		a, z := rows_bounds(rows, mesh.bounds_min, mesh.bounds_max)
 		low, high = linalg.min(low, a), linalg.max(high, z)
@@ -581,8 +601,7 @@ batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Ba
 	anchor := batch_anchor(instances)
 	if anchor != record.anchor {return false}
 	for given, k in instances {
-		instance := given
-		instance.position = origin_point(given.position, anchor)
+		instance := batch_instance_stored(given, anchor)
 		if transmute([BATCH_WORDS]u32)instance != batch_words(s, record, u32(k)) {return false}
 	}
 	for color, k in colors {if s.indices[record.colors + u32(k)] != color {return false}}
@@ -1174,11 +1193,10 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 
 // What a batch is, as whoever goes through the batches reads it.
 Batch_Info :: struct {
-	handle:    Batch_Handle,
-	world:     u64,
-	object_id: u64,
-	mesh:      Mesh_Handle,
-	count:     int,
+	handle: Batch_Handle,
+	world:  u64,
+	desc:   Batch_Desc,
+	count:  int,
 }
 
 // The batch of a record, to go through every one from 0 to batch_records:
@@ -1187,7 +1205,7 @@ batch_info :: proc(r: ^Renderer, index: int) -> (info: Batch_Info, ok: bool) {
 	records := r.scene.batch.records[:]
 	if index < 0 || index >= len(records) || !records[index].used {return}
 	record := &records[index]
-	return {handle = Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), world = record.world, object_id = record.desc.object_id, mesh = record.desc.mesh, count = int(record.count)}, true
+	return {handle = Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), world = record.world, desc = record.desc, count = int(record.count)}, true
 }
 
 batch_records :: proc(r: ^Renderer) -> int {return len(r.scene.batch.records)}
@@ -1222,7 +1240,9 @@ batch_ray :: proc(r: ^Renderer, world: u64, origin, direction: Vec3, max_distanc
 		if t, crossed := mm.ray_aabb_fast(origin, inverse, {record.bounds_min, record.bounds_max}, nearest); !crossed || t > nearest {continue}
 		mesh := s.meshes[record.desc.mesh]
 		for k in 0 ..< record.count {
-			rows := batch_rows(&record.desc, batch_instance_at(s, &record, k))
+			instance := batch_instance_at(s, &record, k)
+			if record.desc.basis == {} && batch_instance_hidden(instance) {continue}
+			rows := batch_rows(&record.desc, instance)
 			low, high := rows_bounds(rows, mesh.bounds_min, mesh.bounds_max)
 			if t, crossed := mm.ray_aabb_fast(origin, inverse, {low, high}, nearest); !crossed || t > nearest {continue}
 			m := Mat4{rows[0].x, rows[0].y, rows[0].z, rows[0].w, rows[1].x, rows[1].y, rows[1].z, rows[1].w, rows[2].x, rows[2].y, rows[2].z, rows[2].w, 0, 0, 0, 1}
