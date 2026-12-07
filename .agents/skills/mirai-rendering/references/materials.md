@@ -413,12 +413,35 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   Timed sway without a reach, programs that read no time, skins and deformers are measured and
   traced each time they move. The rest target (`rest.comp`) covers batches alone: a pixel of a
   displaced pose sends its rays from where it is shown.
-- **Skins:** Displaced in-place after skinning (current and previous frames); deformables and
-  batches are not displaced. While the pipeline builds, vertices remain at rest/previous pose.
+- **Skins:** Displaced in-place after skinning (current and previous frames); deformables are
+  not displaced. While the pipeline builds, vertices remain at rest/previous pose.
+- **Batches (programmable raster):** no pose is written; the raster places each vertex of a
+  cluster by the program of its row, as the resolve does. A row whose program declares a
+  function vertex (`MATERIAL_PROGRAM_VERTEX`, `_TIMED` when it reads time) makes the instance
+  programmed (`batch_place`, not glass, drawn in a layer): `Gpu_Instance.prev_world[1].w` holds
+  `reach * largest scale` (the reach parameter of its row, read again when it changes) and
+  `world_inv[1].w` adds it to `Batch_Desc.reach`, which grows the boxes of `cull.comp`,
+  `cull_clusters.comp`, the resolve rects and the sun maps. `cull_bins` is unchanged:
+  `raster_vertices.comp` skips programmed clusters and `raster_vertices__<Program>.comp`
+  (`//! per vertex program`, variants `shadow`, `cost`, `shadow_cost`) places only those of its
+  program, one dispatch per program in `Batch_State.programs` per round, while
+  `FRAME_FLAG_VERTEX_PROGRAMS` is set (`batch_programs_moving`: all of their raster pipelines
+  made, else every batch draws at rest that frame); frames without them dispatch nothing more.
+  The resolve calls `vertex()` at the 3 corners now and, while the cluster moves (timed, or the
+  vertex hook), at prev_world with `frame.time.y` for motion vectors. `ctx` holds the world and
+  object positions, pivot and transform, `vertex_color`, `uv0`, `uv1`, `custom` (per-instance
+  `batch_custom`), time now and before, and `frame` (`mirai_billboard_screen`/`_axial`). A
+  non-finite result keeps rest (`vertex_finite`). The vertex hook of the project
+  (`//! mirai hook vertex`, wind and billboards of `foliage`) stays and moves the same cluster
+  first; a program then moves its point. Limits: blended and glass rows, light tiles of the
+  shadow atlas (`SHADOW_ENTRY_REST`), rays and the rest target see rest; a pixel sends its rays
+  from where it is shown. A single mesh has no view in `frame` (billboards only on batches).
+  Each program adds 2 pipelines at startup (view, shadow) and 2 cost variants on demand.
 
 ### Program pipelines
 
-- Startup builds all engine stages, points, and vertex pipelines for listed programs
+- Startup builds all engine stages, points, vertex and batch raster (view, shadow) pipelines
+  for listed programs
   (`programs_listed`, `create_pipelines`) so frame 1 and runtime spawns never fall back; those of
   features left for later (`Renderer_Desc.later`) come with the feature (`renderer_feature`).
 - With a window or `--surface` (`App_Desc.shown`), `pipeline_thread` (`pipeline_thread.odin`,
@@ -442,7 +465,10 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     `gpu_a_program_moves_a_skin_after_its_skin_now_and_before`,
     `gi_reference_gives_the_light_of_a_white_furnace`
   - CPU (`--no-gpu`): `an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own`,
-    `a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes`
+    `a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes`,
+    `a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_program`;
+    `mirai test cook/shaders --no-gpu`:
+    `stage_per_vertex_program_is_compiled_for_itself_and_for_each_program_that_moves_vertices`
 
 ## LOD
 

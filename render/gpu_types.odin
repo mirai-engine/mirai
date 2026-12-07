@@ -99,6 +99,7 @@ FRAME_FLAG_RESOLVE_COUNTED :: abi.FRAME_FLAG_RESOLVE_COUNTED
 FRAME_FLAG_REFLECTANCE  :: abi.FRAME_FLAG_REFLECTANCE
 FRAME_FLAG_SWAY         :: abi.FRAME_FLAG_SWAY
 FRAME_FLAG_NESTED       :: abi.FRAME_FLAG_NESTED
+FRAME_FLAG_VERTEX_PROGRAMS :: abi.FRAME_FLAG_VERTEX_PROGRAMS
 
 // A whole vertex, which thumbnails and previews upload for themselves; the
 // scene keeps its vertices in clusters (Gpu_Cluster).

@@ -694,6 +694,8 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
 			if program.reflectance {result.volume.flags |= abi.MATERIAL_PROGRAM_REFLECTANCE}
 			if program.gi {result.volume.flags |= abi.MATERIAL_PROGRAM_GI}
+			if program.vertex.declared {result.volume.flags |= abi.MATERIAL_PROGRAM_VERTEX}
+			if program.vertex.declared && .Time in program.vertex.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_VERTEX_TIMED}
 		}
 	}
 	result.layers = transmute(u32)layers
@@ -788,6 +790,7 @@ Material_Changes :: struct {
 	lit:       [MATERIAL_LIT_ROWS]u32, // rows whose light changed (material_lit)
 	lit_count: int,                    // past MATERIAL_LIT_ROWS the light changed everywhere
 	class:     bool, // how their instances are traced and drawn (material_class)
+	reached:   bool, // the parameters of a row with a function vertex, which may give its reach (batch_place)
 }
 
 MATERIAL_LIT_ROWS :: 16
@@ -824,6 +827,7 @@ material_store :: proc(s: ^Scene_State, row: u32, value: Gpu_Material_Row, chang
 		changes.lit_count += 1
 	}
 	changes.class ||= material_class(held^) != material_class(value)
+	changes.reached ||= value.volume.flags & abi.MATERIAL_PROGRAM_VERTEX != 0 && held.custom_params != value.custom_params
 	// What a masked row covers is in the maps of the shadows that hold its casters.
 	if held.alpha_mode != value.alpha_mode || value.alpha_mode == u32(asset.Alpha_Mode.Mask) {s.shadow_stale.covers = true}
 	if held.program_id != value.program_id || held.alpha_mode != value.alpha_mode {
@@ -965,8 +969,9 @@ materials_changed :: proc(s: ^Scene_State, changes: Material_Changes) {
 	// The alpha mode of a material decides how its instances are traced and drawn,
 	// and its program whether they move their vertices.
 	if changes.class {instances_classify(s);s.displaced_stale=true;s.tested_stale=true;s.geometry_dirty=true}
-	// The rows of the batches take the classes of their materials when they are built.
-	if changes.class {s.batch.built = false}
+	// The rows of the batches take the classes of their materials, and the
+	// reach of their functions vertex, when they are built.
+	if changes.class || changes.reached {s.batch.built = false}
 }
 
 // The texture of the table at `entry` goes: what rays meet changes around

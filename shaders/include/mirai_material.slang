@@ -100,7 +100,11 @@ float3 mirai_object_scale(Mirai_Surface_Context ctx) { return float3(length(ctx.
 // as its function vertex receives it: where the vertex is at rest, or as its
 // skin poses it, in the space of the object, with what the mesh gives it, and
 // the object in the world as Mirai_Surface_Context has it. A function that
-// reads the time moves the vertices again every frame.
+// reads the time moves the vertices again every frame. Of an instance of a
+// batch, the object is the instance, and the function runs where each view
+// and each map of the sun draws it, which may read `frame` and place what
+// faces the view (mirai_billboard_screen, mirai_billboard_axial of the world,
+// back in the space of the object with mirai_object_point).
 struct Mirai_Vertex_Context {
     float3 position;
     float3 normal;        // unit
@@ -116,6 +120,7 @@ struct Mirai_Vertex_Context {
     float3 object_z;
     float3 object_low;    // the corners of the bounds of its mesh in its own space
     float3 object_high;
+    float4 custom;        // the four numbers of its instance (Mirai_Surface_Context.custom)
     float time;
     float previous_time;
 };
@@ -262,6 +267,8 @@ float4 mirai_scene_color(Mirai_PostProcess_Context ctx, float2 uv) {return ctx.c
 float mirai_scene_depth(Mirai_PostProcess_Context ctx, float2 uv) {return ctx.depth;}
 float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv) {return ctx.normal;}
 Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx, float2 uv) {return (Mirai_Outline)0;}
+float3 mirai_billboard_screen(float3 center, float2 corner, float2 size) {return center;}
+float3 mirai_billboard_axial(float3 center, float3 axis, float2 corner, float2 size) {return center;}
 #else
 // The uv of the mesh at the point (of its first and its second set) and its
 // interpolated normal, facing as ctx.vertex_normal does, with how much each
@@ -307,6 +314,12 @@ float4 mirai_scene_color(Mirai_PostProcess_Context ctx, float2 uv);
 float mirai_scene_depth(Mirai_PostProcess_Context ctx, float2 uv);
 float3 mirai_scene_normal(Mirai_PostProcess_Context ctx, float2 uv);
 Mirai_Outline mirai_outline(Mirai_PostProcess_Context ctx, float2 uv);
+// A corner of a quad of `size` metres centred at a place of the world, which
+// faces the view of the frame (scene.slang): what the function vertex of an
+// instance of a batch places, then takes back to its object
+// (mirai_object_point). corner: -1 or +1 along x and y.
+float3 mirai_billboard_screen(float3 center, float2 corner, float2 size);
+float3 mirai_billboard_axial(float3 center, float3 axis, float2 corner, float2 size);
 #endif
 // What programs make of the place itself, so a look is a few lines of intent.
 // A value from 0 to 1 of a cell of a lattice.

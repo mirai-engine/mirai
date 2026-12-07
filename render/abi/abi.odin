@@ -113,6 +113,8 @@ FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.res
 FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
 FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
+// the function vertex of the programs of the batches drawn moves their vertices: their stages are made (batch_programmed of scene.slang)
+FRAME_FLAG_VERTEX_PROGRAMS :: 1024
 
 // Gpu_Instance.meta: the mesh and the cut rays trace in x, the flags in w.
 INSTANCE_MESH_MASK          :: u32(0xffffff)
@@ -507,6 +509,8 @@ MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
 MATERIAL_PROGRAM_REFLECTANCE :: 2 // it may give a reflectance its base color and metallic do not (Program.reflectance)
 MATERIAL_PROGRAM_GI          :: u32(1) << 8 // it may override diffuse albedo, emission or transmission for GI probe hits (Program.gi)
+MATERIAL_PROGRAM_VERTEX       :: u32(1) << 9  // it has a function vertex (Program.vertex), which moves the vertices of the instances of batches that show it
+MATERIAL_PROGRAM_VERTEX_TIMED :: u32(1) << 10 // that function reads the time
 // From this bit of those flags, what a decal row writes (asset.Decal_Writes),
 // and from MATERIAL_DECAL_ORDER_SHIFT its order (asset.Material_Decal.order, 16 bits).
 MATERIAL_DECAL_SHIFT       :: 2

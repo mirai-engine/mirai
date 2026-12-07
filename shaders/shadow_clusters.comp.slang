@@ -57,13 +57,16 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // Its box; of a pose not known yet, that of its instance.
     if (inst.pose_slot == INVALID || rest) {
         cluster_world_box(inst, mesh, c, low, high);
-        // What the vertex hook sways stays in its box grown by how far it sways now.
+        // What the vertex hook sways stays in its box grown by how far it sways
+        // now, and what the function vertex of its programs moves, by its
+        // reach, where the map draws it so (batch_programmed).
         if (instance_batched(instance)) {
-            float swayed = batch_swayed(batch_row(batch_of(instance)));
-            if (shadow_map_sways(m, swayed)) {
-                low -= swayed;
-                high += swayed;
-            }
+            Instance row = batch_row(batch_of(instance));
+            float swayed = batch_swayed(row);
+            float grown = shadow_map_sways(m, swayed) ? swayed : 0.0;
+            if (!rest && (frame.flags & FRAME_FLAG_VERTEX_PROGRAMS) != 0u) grown += batch_programmed_reach(row);
+            low -= grown;
+            high += grown;
         }
     } else {
         Posed_Bounds pose;

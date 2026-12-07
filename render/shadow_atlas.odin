@@ -525,7 +525,8 @@ Shadow_Params :: struct {
 	scene_groups, group_capacity, chunk_capacity, entry_capacity: u32,
 	round, last, vertex_capacity, triangle_capacity:             u32,
 	margin:                                                      f32,
-	pad:                                                         [3]u32,
+	program:                                                     u32, // of the stage of a program with a function vertex (raster_vertices.comp)
+	pad:                                                         [2]u32,
 	cull:                                                        Vec4,
 }
 

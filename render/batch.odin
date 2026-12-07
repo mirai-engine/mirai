@@ -59,7 +59,11 @@ Batch_Desc :: struct {
 	fade_distance:  f32,  // metres from the eye where its instances start to fade out
 	cull_distance:  f32,  // metres from the eye where they are gone; 0: never
 	vertex:         Vec4, // the four numbers the vertex hook of the shaders reads of it (wind)
-	reach:          f32,  // metres the vertex hook moves a point of an instance at most: the boxes the views cull its instances by grow by it
+	// Metres the vertex hook moves a point of an instance at most: the boxes
+	// the views cull its instances by grow by it, and by the reach of the
+	// function vertex of the programs of its rows (`//! vertex`) times the
+	// largest scale of its instances.
+	reach:          f32,
 	// Metres in the space of its mesh the vertex hook moves a point of an
 	// instance at most from where it is at rest: the levels of the sun whose
 	// texel is narrower than it sways now draw it as it sways while its wind
@@ -201,6 +205,7 @@ Batch_Record :: struct {
 	blended:                bool,
 	translucent:            Translucent,
 	hooked:                 bool, // while drawn: it gives the vertex hook values
+	programmed:             bool, // while drawn: the function vertex of the program of a row it shows moves its vertices
 	listed:                 [Batch_List]u32, // its entry in each list of Batch_State, plus one; 0: none
 	queued:                 bool, // in Batch_State.queue
 	filled:                 bool, // the GPU fills it (batch_reserve): count is its room, and the word before words its count
@@ -237,6 +242,10 @@ Batch_State :: struct {
 	winds:           [dynamic]f32,               // by wind, the share of their sway the batches that sway in it take now (batches_wind)
 	hooked:          bool,                       // a batch drawn gives the vertex hook values (Batch_Desc.vertex): the resolve leaves where its pixels rest
 	hooks:           int,                        // the batches drawn that give them
+	programmed:      int,                        // the batches drawn that the function vertex of a program moves (Batch_Record.programmed)
+	programs:        [POINTS_PROGRAM_WORDS]u64,  // those programs, whose stages place their vertices (raster_vertices__<program>)
+	programs_stale:  bool,                       // a batch drawn that they move came, went or changed: programs is made again
+	moving:          bool,                       // of the frame: the stages of those programs are made, and they move them (FRAME_FLAG_VERTEX_PROGRAMS)
 	counts:          [dynamic]u32,               // the words of the counts of the batches drawn the GPU fills, which each view zeroes
 	blended:         int,                        // the instances of the batches drawn that blend (Batch_Record.blended)
 	visible:         [dynamic]Translucent,       // scratch of a view: its blended instances of the scene and of the batches, sorted (glass_visible)
@@ -897,14 +906,23 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	flags := layers << INSTANCE_LAYERS_SHIFT | alpha_flags({tested = a.tested, glass = a.glass})
 	offset := batch_offset(r, record)
 	low, high := record.bounds_min + offset, record.bounds_max + offset
+	// The function vertex of the program of a row moves its vertices up to its
+	// reach in the space of the mesh, which its largest instance scales.
+	slots := desc.slot_materials
+	for &row in slots {if row > u32(len(s.materials)) {row = 0}}
+	moved := instance_vertex(r, mesh, material, slots[:], held)
+	programmed := moved.moves && layers != 0 && !a.glass
+	reach := moved.reach * record.scale if programmed else 0
+	basis := batch_basis_rows(desc)
+	basis[1].w = reach
 	b.rows[k] = Gpu_Instance{
 		world = {
 			{bits(record.words), bits(record.count), bits(record.slot), bits(record.tree)},
 			{bits(record.order), desc.fade_distance, desc.cull_distance, desc.sway},
 			{0, 0, 0, bits(classes)},
 		},
-		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
-		prev_world = batch_basis_rows(desc),
+		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
+		prev_world = basis,
 		// Rays meet the instances of a batch in the cut its mesh always has.
 		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},
 		bounds_min = low,
@@ -925,6 +943,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	record.translucent = a.translucent
 	record.translucent.glass, record.translucent.medium, record.translucent.layered, record.translucent.transmits = false, 0, false, false
 	batch_hooked(b, record, desc.vertex != {})
+	batch_programmed(b, record, programmed)
 	batch_lists(b, u32(index), r.hardware_rt)
 	batch_row_dirty(b, k)
 	b.changed = true
@@ -941,6 +960,7 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	batch_slots_release(b, record.slot / BATCH_GROUP, record.groups)
 	batch_bounds_leave(b, b.boxes[k])
 	batch_hooked(b, record, false)
+	batch_programmed(b, record, false)
 	record.drawn, record.groups, record.blended = -1, 0, false
 	batch_lists(b, index, false)
 	instance_material_values_release(s, &b.rows[k])
@@ -1003,6 +1023,63 @@ batch_hooked :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record, hook
 	if record.hooked == hooked {return}
 	record.hooked = hooked
 	b.hooks += 1 if hooked else -1
+}
+
+// Whether the function vertex of a program moves a batch drawn: the set of
+// those programs is made again before the next frame (batch_programs_update),
+// also when one that it moves is placed again, whose rows may have changed.
+@(private)
+batch_programmed :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record, programmed: bool) {
+	b.programs_stale ||= programmed || record.programmed
+	if record.programmed == programmed {return}
+	record.programmed = programmed
+	b.programmed += 1 if programmed else -1
+}
+
+// The Surface programs whose function vertex moves the batches drawn
+// (Batch_State.programs), made again only when one of those batches came,
+// went or changed.
+@(private)
+batch_programs_update :: proc(r: ^Renderer) {
+	s := &r.scene
+	b := &s.batch
+	if !b.programs_stale {return}
+	b.programs_stale, b.programs = false, {}
+	if b.programmed == 0 {return}
+	for index in b.drawn {
+		record := &b.records[index]
+		if !record.programmed {continue}
+		mesh := s.meshes[record.desc.mesh]
+		material := u32(record.desc.material) if record.desc.material != 0 && int(record.desc.material) < len(s.materials) else GPU_NONE
+		slots := record.desc.slot_materials
+		for &row in slots {if row > u32(len(s.materials)) {row = 0}}
+		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+			row := instance_row(packed, material, slots[:])
+			if int(row) >= len(s.materials) || s.materials[row].volume.flags & abi.MATERIAL_PROGRAM_VERTEX == 0 {continue}
+			program_bit_set(&b.programs, s.materials[row].program_id)
+		}
+	}
+}
+
+// Whether the function vertex of the programs of the batches drawn moves
+// them in the frame: their stages of the view and of the maps are made. Until
+// they are, the stages of the engine draw those batches at rest (asking for
+// the stages of every one of them each frame), never some at rest and some
+// not, nor none at all.
+@(private)
+batch_programs_moving :: proc(r: ^Renderer) -> bool {
+	b := &r.scene.batch
+	batch_programs_update(r)
+	if b.programmed == 0 {return false}
+	made := true
+	for program in renderer_programs(r) {
+		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
+		for stage in ([]Raster_Program{.View, .Shadow}) {
+			pipeline := raster_program(r, program, stage)
+			made = made && pipeline != 0
+		}
+	}
+	return made
 }
 
 // A box of a row that goes: on a side of the box of all of them, that is made again.

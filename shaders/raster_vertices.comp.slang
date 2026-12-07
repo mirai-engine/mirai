@@ -1,4 +1,5 @@
 #include "native.slang"
+//! per vertex program
 // shadow: of a round of the maps of the shadows, whose list holds the
 // clusters their cull hands each map (shadow_clusters.comp).
 //! variant shadow MIRAI_RASTER_SHADOW=1
@@ -26,6 +27,13 @@
 // round is the last of its cull, a cluster it leaves out is counted, and
 // what the round would hold is what the lists grow to
 // (Stats_Block.shadow_need).
+// The stage itself leaves out a cluster of an instance of a batch that the
+// function vertex of its program moves (batch_programmed): the stage of that
+// program (raster_vertices__<program>, params.program) places those of its
+// own alone, each vertex where that function puts it, and the rest of the
+// round as this one does; the maps of the lights, which draw a batch at
+// rest, leave it to this one. A frame without such a batch runs this one
+// alone.
 #define MIRAI_BATCHES
 #include "gbuffer_vertex.slang"
 #include "visibility.slang"
@@ -48,7 +56,7 @@
 #ifndef MIRAI_RASTER_SHADOW
 struct Params_Block {
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
-    float margin; uint pad0; uint pad1; uint pad2;
+    float margin; uint program; uint pad1; uint pad2;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 #endif
@@ -154,11 +162,19 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     uint record = e * RASTER_ENTRY_WORDS;
     if (!raster_round_pending(raster_entries[record + RASTER_ENTRY_ROUND])) return;
     Visible_Cluster entry = visible[e];
-    Cluster c = cluster_at(entry.cluster);
-    Instance inst = scene_instance(entry.instance);
 #ifdef MIRAI_RASTER_SHADOW
     bool rest = (entry.program & SHADOW_ENTRY_REST) != 0u;
+    bool programmed = !rest && batch_programmed(entry.instance, entry.material);
+#else
+    bool programmed = batch_programmed(entry.instance, entry.material);
 #endif
+#ifdef MIRAI_PROGRAM_VERTEX
+    if (!programmed || materials[entry.material].shared.program_id != params.program) return;
+#else
+    if (programmed) return;
+#endif
+    Cluster c = cluster_at(entry.cluster);
+    Instance inst = scene_instance(entry.instance);
     // A list is full for good once it is passed: no vertex is placed for a
     // cluster it has no room for, which a round after takes. The last finds
     // what the cluster would write, which it counts.
@@ -200,6 +216,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 #ifdef MIRAI_HOOK_VERTEX
     k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     k.moved = cluster_moved;
+#endif
+#ifdef GBUFFER_PROGRAMMED
+    k.material = entry.material;
+    gbuffer_cluster_program(k, entry.instance, inst);
 #endif
 #else
     float4 window = float4(0.0, 0.0, frame.resolution);

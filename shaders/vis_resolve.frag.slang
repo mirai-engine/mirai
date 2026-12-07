@@ -6,7 +6,9 @@
 // they run it. The triangle a pixel shows is built again with the function of
 // the raster (gbuffer_build.slang), its barycentrics at the pixel and at the
 // next pixels along x and y give the inputs and their exact screen gradients,
-// and the targets are those gbuffer_output.slang writes.
+// and the targets are those gbuffer_output.slang writes. The stage of a
+// program with a function vertex builds the corners of an instance of a batch
+// where that function puts them, now and in the frame before (batch_programmed).
 //
 // A pixel of the quad that is not of this program (a helper) is given the
 // triangle of a neighbor, at its own place, for the derivatives of the
@@ -112,7 +114,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
         normal_x += n * wx[c];
         normal_y += n * wy[c];
         color += p.v.color * w[c];
-        if (tangents) tangent += instance_tangent(inst, k.mirrored, block_tangent_at(mesh, cluster, block, p.local, k.posed, k.first_vertex)) * w[c];
+        if (tangents) tangent += instance_tangent(inst, k.mirrored, p.v.tangent) * w[c];
         uv += p.v.uv * w[c];
         uv_x += p.v.uv * wx[c];
         uv_y += p.v.uv * wy[c];

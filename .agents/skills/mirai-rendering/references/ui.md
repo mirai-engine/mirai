@@ -122,7 +122,8 @@ there is: time stop, rewind and replays show what it gives.
   extensions (`extension_shader`), which is how `engine/render` draws them with the extension API.
 - **Shader helpers:** `mirai_billboard_screen(center, corner, size)` and
   `mirai_billboard_axial(center, axis, corner, size)` (`scene.slang`) place a corner (-1 to 1)
-  of a quad that turns to the view, finite at any eye, for a vertex hook, a program or a stage.
+  of a quad that turns to the view, finite at any eye, for a vertex hook, a program (its
+  function vertex too, on a batch) or a stage.
   The turn of the quad between frames is not in its motion.
 - **Verification:** `mirai test engine/render billboards_test.odin --no-gpu`.
 

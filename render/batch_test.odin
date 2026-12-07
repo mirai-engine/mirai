@@ -694,3 +694,64 @@ test_batch_marks_active_programs_dirty :: proc(t: ^testing.T) {
 	batches_build(r)
 	testing.expect(t, r.scene.active_programs_dirty, "removing a batch must also mark active_programs_dirty")
 }
+
+// A batch whose rows have a Surface program with a function vertex (`//!
+// vertex`) grows the boxes its views cull it by with the reach of that
+// function times its largest scale, over its own reach, and keeps that reach
+// apart for the maps of the sun; a reach its program reads from a parameter
+// is read again when that parameter changes. Its program is among those whose
+// stages place the batches drawn, which move them only once those stages are
+// made: until then every stage of the engine draws them at rest. A row
+// without such a program, or a batch that rays alone meet, is moved by none.
+@(test)
+a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_program :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	defer program_catalog_destroy(&r.programs)
+	source, pieces, ready := moved_grid(t, r)
+	if !ready {return}
+	moving := DEFAULT_MATERIAL
+	moving.program_id = pieces.id
+	moving.custom_params = program_defaults(pieces)
+	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {0.5, 0, 0, 0}))
+	materials_set(r, {moving, DEFAULT_MATERIAL})
+	s := &r.scene
+	b := &s.batch
+	flags := s.materials[1].volume.flags
+	testing.expect(t, flags & abi.MATERIAL_PROGRAM_VERTEX != 0 && flags & abi.MATERIAL_PROGRAM_VERTEX_TIMED == 0, "the row says its program moves vertices, and that it reads no time")
+	testing.expect(t, s.materials[2].volume.flags & abi.MATERIAL_PROGRAM_VERTEX == 0)
+	instances := []Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({4, 0, 0}, 1, {2, 2, 2})}
+	handle, problem := batch_set(r, 0, 0, {mesh = source, material = 1, reach = 0.25}, instances)
+	testing.expect_value(t, problem, "")
+	batches_build(r)
+	if !testing.expect_value(t, len(b.rows), 1) {return}
+	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25 + 0.5 * 2))
+	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0.5 * 2))
+	testing.expect(t, b.programmed == 1 && b.programs_stale)
+	testing.expect(t, !batch_programs_moving(r), "without its stages made, the engine draws it at rest")
+	testing.expect(t, !b.programs_stale && program_bit_has(&b.programs, pieces.id))
+	// The reach its parameter gives is read again when the parameter changes.
+	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {1, 0, 0, 0}))
+	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
+	batches_build(r)
+	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25 + 1 * 2))
+	// A row of no program moves nothing: the batch keeps its own reach alone.
+	materials_update(r, {DEFAULT_MATERIAL, DEFAULT_MATERIAL}, {1})
+	batches_build(r)
+	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25))
+	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0))
+	batch_programs_update(r)
+	testing.expect(t, b.programmed == 0 && b.programs == {} && !batch_programs_moving(r))
+	// A batch that rays alone meet is drawn by no view, nor moved.
+	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
+	rays, rays_problem := batch_set(r, 0, 0, {mesh = source, material = 1, flags = {.Rays_Only, .Ray_Visible}}, instances)
+	testing.expect_value(t, rays_problem, "")
+	batches_build(r)
+	testing.expect_value(t, b.programmed, 1)
+	testing.expect(t, batch_remove(r, handle))
+	batches_build(r)
+	testing.expect_value(t, b.programmed, 0)
+	testing.expect(t, batch_remove(r, rays))
+}

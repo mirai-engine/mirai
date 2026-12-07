@@ -371,8 +371,20 @@ float batch_reach(Instance row) { return row.world_inv[1].w; }       // metres t
 uint batch_colors(Instance row) { return asuint(row.world_inv[2].x); } // 1 + the word of the color of its first instance in the pool; 0: none
 float batch_widest(Instance row) { return row.world_inv[2].w; }      // metres of the world the box of its largest instance spans from corner to corner
 float batch_swayed(Instance row) { return row.world_inv[2].y; }      // metres of the world its largest instance sways as its wind blows now (render.batch_swayed)
+float batch_programmed_reach(Instance row) { return row.prev_world[1].w; } // metres of the world the function vertex of its programs moves a point of its largest instance at most (in batch_reach too)
 // Its world_inv[2].z: of one the GPU fills, the first word of its instances, past its count; 0 otherwise.
-// Its prev_world: the basis its instances take (batch_basis_placement), zero without one.
+// Its prev_world: the basis its instances take (batch_basis_placement), zero without one; w of the second, batch_programmed_reach.
+
+// Whether the function vertex of the Surface program of row `row`
+// (`//! vertex`) moves the vertices of an instance an index names: of a batch,
+// in a frame where the stages of the programs of the batches drawn are made
+// (FRAME_FLAG_VERTEX_PROGRAMS). The stages of that program place them
+// (raster_vertices.comp, vis_resolve.frag with MIRAI_PROGRAM_VERTEX); those of
+// the engine leave them to it. A posed instance of the scene moves by its pose
+// (render/displace.odin).
+bool batch_programmed(uint index, uint row) {
+    return (frame.flags & FRAME_FLAG_VERTEX_PROGRAMS) != 0u && instance_batched(index) && (materials[row].volume.flags & MATERIAL_PROGRAM_VERTEX) != 0u;
+}
 
 // The transform of the instance of a batch whose words start at `words`,
 // moved by the anchor of its batch, and its inverse.
@@ -1136,10 +1148,46 @@ Mirai_Surface_Context material_context_instance(Mirai_Surface_Context ctx, Insta
     ctx.object_low = mesh.bounds_min.xyz; ctx.object_high = mesh.bounds_max.xyz;
     ctx.wet = saturate(inst.wet);
     ctx.material_values = inst.material_values;
-#ifndef MIRAI_NO_INSTANCES
-    if (inst.custom != 0u) ctx.custom = asfloat(uint4(indices[inst.custom - 1u], indices[inst.custom], indices[inst.custom + 1u], indices[inst.custom + 2u]));
-#endif
+    ctx.custom = instance_custom(inst);
     return ctx;
+}
+// The four numbers an instance gives its programs (render.batch_set custom, Instance.custom).
+float4 instance_custom(Instance inst) {
+#ifndef MIRAI_NO_INSTANCES
+    if (inst.custom != 0u) return asfloat(uint4(indices[inst.custom - 1u], indices[inst.custom], indices[inst.custom + 1u], indices[inst.custom + 2u]));
+#endif
+    return float4(0.0);
+}
+// The context of the function vertex of a Surface program (`//! vertex`) for
+// a vertex of a mesh `at` in the space of the mesh, at rest or where its pose
+// has it, of an instance at `world` at a time: what surface_vertices.comp gives
+// the vertices of a pose and gbuffer_build.slang those of an instance of a
+// batch, as each view draws it.
+Mirai_Vertex_Context vertex_context(Mesh mesh, Mesh_Point at, float4 world[3], float4 custom, int3 origin, float time, float previous_time) {
+    Mirai_Vertex_Context ctx;
+    ctx.position = at.position; ctx.normal = at.normal; ctx.tangent = at.tangent;
+    ctx.uv0 = at.uv; ctx.uv1 = at.uv1; ctx.vertex_color = at.color;
+    ctx.world_position = transform_point(world, at.position);
+    ctx.origin = origin;
+    ctx.object_position = float3(world[0].w, world[1].w, world[2].w);
+    ctx.object_x = float3(world[0].x, world[1].x, world[2].x);
+    ctx.object_y = float3(world[0].y, world[1].y, world[2].y);
+    ctx.object_z = float3(world[0].z, world[1].z, world[2].z);
+    ctx.object_low = mesh.bounds_min.xyz; ctx.object_high = mesh.bounds_max.xyz;
+    ctx.custom = custom;
+    ctx.time = time; ctx.previous_time = previous_time;
+    return ctx;
+}
+// Where the function vertex puts a vertex, kept where it was in any value
+// it gives that is not finite, with unit normal and tangent.
+Mirai_Vertex vertex_finite(Mirai_Vertex v, Mirai_Vertex_Context ctx) {
+    bool finite = all(isfinite(v.position)) && all(isfinite(v.normal)) && all(isfinite(v.tangent));
+    Mirai_Vertex kept;
+    kept.position = finite ? v.position : ctx.position;
+    kept.normal = finite && dot(v.normal, v.normal) > 1e-20 ? normalize(v.normal) : ctx.normal;
+    kept.tangent.xyz = finite && dot(v.tangent.xyz, v.tangent.xyz) > 1e-20 ? normalize(v.tangent.xyz) : ctx.tangent.xyz;
+    kept.tangent.w = (finite ? v.tangent.w : ctx.tangent.w) < 0.0 ? -1.0 : 1.0;
+    return kept;
 }
 // The same for an instance an index names; INVALID (a surface an extension
 // draws) has none.

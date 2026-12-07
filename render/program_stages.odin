@@ -154,12 +154,15 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {return false}
 		}
 		if program.id >= POINTS_PROGRAM_CAPACITY {continue}
-		computes := [2]^Program_Computes{&r.points.stages, &r.vertex_stages}
-		stems := [2]string{"surface_points", "surface_vertices"}
+		// The stages of a frame that counts the cost come when one asks for them.
+		computes := [4]^Program_Computes{&r.points.stages, &r.vertex_stages, &r.raster_stages[.View], &r.raster_stages[.Shadow]}
+		stems := [4]string{"surface_points", "surface_vertices", "raster_vertices", "raster_vertices"}
+		variants := RASTER_PROGRAM_VARIANTS
+		suffixes := [4]string{"", "", variants[.View], variants[.Shadow]}
 		for table, i in computes {
 			if table.asked[program.id] {continue}
 			name: [192]u8
-			code := program_shader(r, fmt.bprintf(name[:], "%s__%s.comp", stems[i], program.name))
+			code := program_shader(r, program_compute_name(name[:], stems[i], program.name, suffixes[i]))
 			if code == nil {continue}
 			table.asked[program.id], table.codes[program.id] = true, code
 			compute := rhi.Compute_Pipeline_Desc{shader = code, name = code.name}
@@ -233,6 +236,7 @@ program_stages_publish :: proc(r: ^Renderer, next: []rhi.Shader_Code, moved: []u
 	program_computes_publish(r, &r.points.stages, next, moved)
 	ground_stale(r)
 	program_computes_publish(r, &r.vertex_stages, next, moved)
+	for &table in r.raster_stages {program_computes_publish(r, &table, next, moved)}
 	sky_bakes_publish(r, next, moved)
 	for &entry in r.stage_pipelines {
 		if !entry.asked || entry.program == 0 {continue}

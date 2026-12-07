@@ -20,12 +20,13 @@
 // that draws them (raster_vertices.comp); cull: the eye the tiles of the
 // lights leave out the instances of a batch past its cull distance from,
 // and how much farther than it (render.shadow_cull_eye): a level of the sun
-// leaves them out from the eye of the frame.
+// leaves them out from the eye of the frame. program: of the stage of a
+// program with a function vertex, that program (raster_vertices.comp).
 struct Params_Block {
     uint rows; uint draws; uint draw_count; uint phase;
     uint scene_groups; uint group_capacity; uint chunk_capacity; uint entry_capacity;
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
-    float margin; uint pad0; uint pad1; uint pad2;
+    float margin; uint program; uint pad1; uint pad2;
     float4 cull;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);

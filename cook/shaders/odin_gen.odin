@@ -34,7 +34,7 @@ import "mirai:std/jobs"
 // Every struct has the offsets and the size Slang gives it in the layout the
 // stages are compiled with (scalar: a float3 takes 12 bytes and aligns to 4),
 // a pad_<offset> field where Slang leaves bytes, and an #assert of each.
-// A stage marked to be compiled only for programs (`//! per vertex program`,
+// A stage marked to be compiled only for programs (`//! per vertex program only`,
 // `//! per sky program`, `//! per surface program only`) has no bindings.
 BINDINGS_FILE :: "shaders_gen.odin"
 // The folder below the package of an owner that holds BINDINGS_FILE.
@@ -683,7 +683,7 @@ bindings_generate :: proc(options:Options,targets:[]Bindings_Target,allocator:=c
             if !is_stage {continue}
             per_surface_only:=false
             if _,only,_:=surface_stage_marked(source_text);only {per_surface_only=true}
-            if per_surface_only || strings.contains(source_text,"//! per vertex program") || strings.contains(source_text,"//! per sky program") {continue}
+            if per_surface_only || strings.contains(source_text,VERTEX_ONLY) || strings.contains(source_text,"//! per sky program") {continue}
             suffixes:=STAGE_SUFFIXES
             name:=stem if stems[stem]==1 else strings.concatenate({stem,"_",suffixes[stage][1:]},context.temp_allocator)
             append(&p.bindings.stages,Bound_Stage{stem=stem,name=name,source=path_name(path)})

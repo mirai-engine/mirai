@@ -5,11 +5,17 @@
 // all place it at the same bits. With MIRAI_BATCHES the vertex hook of the
 // project (extension_vertex.slang, included before) moves the instances of
 // batches: its part of a whole instance is computed once for the cluster,
-// its part of a vertex for each corner.
+// its part of a vertex for each corner. In a stage of a Surface program with
+// a function vertex (MIRAI_PROGRAM_VERTEX), that function moves each vertex
+// of an instance of a batch first (batch_programmed), in the space of its
+// mesh, now and, for the motion, in the frame before.
 #ifndef MIRAI_GBUFFER_BUILD_SLANG
 #define MIRAI_GBUFFER_BUILD_SLANG
 #include "gbuffer_vertex.slang"
 #include "cut.slang"
+#if defined(MIRAI_BATCHES) && defined(MIRAI_PROGRAM_VERTEX)
+#define GBUFFER_PROGRAMMED
+#endif
 
 // The corner the resolve takes for corner `corner` of a triangle: an instance
 // that mirrors its mesh would turn its winding around, so its triangles go
@@ -27,7 +33,8 @@ uint gbuffer_corner(bool mirrored, uint corner) {
 // whether it rests where it rested in the frame before (the vertex hook
 // aside) and whether it is where it was then, whether its instance
 // mirrors its mesh (instance_mirrored) and, of an instance of a batch, what
-// the vertex hook moves it by.
+// the vertex hook moves it by and what the function vertex of its program
+// reads.
 struct Gbuffer_Cluster {
     uint material;
     bool tinted;
@@ -42,7 +49,40 @@ struct Gbuffer_Cluster {
     float3 pivot;         // of the instance, in the world
     float4 moved, before; // mirai_batch_instance now and in the frame before; zero: at rest
 #endif
+#ifdef GBUFFER_PROGRAMMED
+    bool programmed;       // the function vertex of the program of the stage moves its vertices (batch_programmed)
+    float4 custom;         // the four numbers of its instance
+    float4 parameters[16]; // of its row, as its instance shows it
+#endif
 };
+
+#ifdef GBUFFER_PROGRAMMED
+// What the function vertex of the program reads of the cluster of an
+// instance `index`, whose material k has: a function that reads the time
+// moves its vertices since the frame before, wherever its instance stands.
+void gbuffer_cluster_program(inout Gbuffer_Cluster k, uint index, Instance inst) {
+    k.programmed = batch_programmed(index, k.material);
+    k.custom = float4(0.0);
+    for (uint i = 0u; i < 16u; i++) k.parameters[i] = float4(0.0);
+    if (!k.programmed) return;
+    k.custom = instance_custom(inst);
+    material_parameters(k.material, inst.material_values, k.parameters);
+    if ((materials[k.material].volume.flags & MATERIAL_PROGRAM_VERTEX_TIMED) != 0u) k.still = false;
+}
+
+// A vertex of a mesh where the function vertex puts it, in the space of the
+// mesh, for its instance at `world` at a time.
+Mesh_Point gbuffer_programmed(Gbuffer_Cluster k, Mesh mesh, Mesh_Point at, float4 world[3], float time) {
+    Mirai_Vertex_Context ctx = vertex_context(mesh, at, world, k.custom, frame.origin.xyz, time, frame.time.y);
+    Mirai_Vertex v = mirai_vertex_default(ctx);
+    mirai_vertex_program(0u, k.parameters, ctx, v);
+    v = vertex_finite(v, ctx);
+    at.position = v.position;
+    at.normal = v.normal;
+    at.tangent = v.tangent;
+    return at;
+}
+#endif
 
 // Of the cluster of an instance of a mesh, with its material row and how far
 // its islands are on their way to the next level.
@@ -78,6 +118,9 @@ Gbuffer_Cluster gbuffer_cluster_of(uint index, Instance inst, Mesh mesh, uint ma
     k.moved = float4(0.0);
     k.before = float4(0.0);
 #endif
+#ifdef GBUFFER_PROGRAMMED
+    gbuffer_cluster_program(k, index, inst);
+#endif
     return k;
 }
 
@@ -91,7 +134,7 @@ float4 gbuffer_moved(uint index, Instance inst, float time) {
 void gbuffer_cluster_moved(inout Gbuffer_Cluster k, float4 moved, float4 before) {
     k.moved = moved;
     k.before = before;
-    k.still = k.placed && all(moved == before);
+    k.still = k.still && all(moved == before);
 }
 #endif
 
@@ -112,15 +155,19 @@ float3 gbuffer_hooked(Gbuffer_Cluster k, float3 world, float4 color, bool now) {
 }
 
 // A corner of a cluster: its vertex in the space of its mesh with the colors
-// of the instance, its place in the cluster, how far its island has moved,
-// where it is in the world now and where it rests there, before the vertex
-// hook moves it.
+// of the instance (where the function vertex of its program puts it), its
+// place in the cluster, how far its island has moved, where it is in the
+// world now and where it rests there, before the vertex hook moves it.
 struct Gbuffer_Corner {
     Mesh_Point v;
     uint local;
     float3 offset;
     float3 world;
     float3 rest;
+#ifdef GBUFFER_PROGRAMMED
+    float3 normal;  // of the vertex before the function vertex moved it
+    float4 tangent;
+#endif
 };
 
 // The same of the vertex `local` of the cluster. b: where the streams of the
@@ -130,6 +177,11 @@ Gbuffer_Corner gbuffer_local_place(Instance inst, Mesh mesh, Cluster c, Cluster_
     p.local = local;
     p.v = block_point_at(mesh, c, b, p.local, k.posed, k.first_vertex);
     p.v.color = instance_vertex_color(inst, c.vertex_first + p.local, p.v.color);
+#ifdef GBUFFER_PROGRAMMED
+    p.normal = p.v.normal;
+    p.tangent = p.v.tangent;
+    if (k.programmed) p.v = gbuffer_programmed(k, mesh, p.v, inst.world, frame.time.x);
+#endif
     p.offset = k.along != 0.0 ? block_island_offset(mesh, c, b, p.local, k.along) : float3(0.0);
     p.rest = transform_point(inst.world, p.v.position + p.offset);
     p.world = gbuffer_hooked(k, p.rest, p.v.color, true);
@@ -141,8 +193,18 @@ Gbuffer_Corner gbuffer_corner_place(Instance inst, Mesh mesh, Cluster c, Cluster
 
 // Where a corner of an instance rested in the world in the frame before,
 // before the vertex hook moved it: where it rests now while the instance and
-// its pose are where they were (a swaying instance of a batch).
+// its pose are where they were (a swaying instance of a batch), and the
+// function vertex of its program at the time of the frame before.
 float3 gbuffer_corner_rest_previous(Instance inst, Mesh mesh, Cluster c, Cluster_Block b, Gbuffer_Cluster k, Gbuffer_Corner p) {
+#ifdef GBUFFER_PROGRAMMED
+    if (k.programmed) {
+        Mesh_Point then = p.v;
+        then.position = block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex);
+        then.normal = p.normal;
+        then.tangent = p.tangent;
+        return transform_point(inst.prev_world, gbuffer_programmed(k, mesh, then, inst.prev_world, frame.time.y).position + p.offset);
+    }
+#endif
     if (k.placed) return p.rest;
     return transform_point(inst.prev_world, block_position_previous(mesh, c, b, p.local, k.previous, k.first_vertex) + p.offset);
 }

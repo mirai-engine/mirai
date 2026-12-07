@@ -741,6 +741,7 @@ programs_that_move_vertices_declare_their_function_and_reach :: proc(t:^testing.
     fixture_write(t,f.project,"shaders/sway.slang",program("Sway","//! vertex reach 0.25","float strength;"))
     fixture_write(t,f.project,"shaders/spread.slang",program("Spread","//! vertex reach distance","float3 color;float distance;"))
     fixture_write(t,f.project,"shaders/still.slang","//! mirai surface Still\nnamespace Still {struct Parameters {float amount;}; Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n")
+    fixture_write(t,f.project,"shaders/face.slang","//! mirai surface Face\n//! vertex reach 1\nnamespace Face {struct Parameters {float size;}; Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {Mirai_Vertex v=mirai_vertex_default(ctx);v.position=mirai_object_point(ctx,mirai_billboard_screen(ctx.object_position,ctx.uv0*2.0-1.0,float2(p.size)));return v;} Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n")
     catalog,problem:=programs_of(&f)
     testing.expect_value(t,problem,"")
     sway,has_sway:=program_named(catalog,"Sway")
@@ -750,6 +751,8 @@ programs_that_move_vertices_declare_their_function_and_reach :: proc(t:^testing.
     testing.expect(t,sway.vertex.declared && sway.vertex.reads=={.Time} && sway.vertex.reach==0.25 && sway.vertex.reach_offset<0)
     testing.expect(t,spread.vertex.declared && spread.vertex.reach_offset==12)
     testing.expect(t,!still.vertex.declared,"a program without the line moves no vertices")
+    face,has_face:=program_named(catalog,"Face")
+    testing.expect(t,has_face && face.vertex.declared && .View in face.vertex.reads && .Time not_in face.vertex.reads,"what faces the view reads the view of the frame")
     listed :: proc(names:[]string,name:string) -> bool {
         for n in names {if n==name {return true}}
         return false
@@ -757,8 +760,10 @@ programs_that_move_vertices_declare_their_function_and_reach :: proc(t:^testing.
     testing.expect(t,listed(catalog.vertex,"Sway") && listed(catalog.vertex,"Spread") && !listed(catalog.vertex,"Still"))
     own,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,"Sway",SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
     testing.expect(t,strings.contains(string(own),"inout Mirai_Vertex value) {value=Sway::vertex(ctx,mirai_load_Sway(packed));return true;}"),string(own))
+    testing.expect(t,strings.contains(string(own),"#define MIRAI_PROGRAM_VERTEX 1\n"),"the stages of a program that moves vertices place the instances of batches by it")
     unmoved,_:=os.read_entire_file(path_join(f.output,"include",SURFACE_FOLDER,"Still",SURFACE_INCLUDE,allocator=context.temp_allocator),context.temp_allocator)
     testing.expect(t,strings.contains(string(unmoved),NO_VERTEX_PROGRAM),"a program that moves no vertices has the function that moves none")
+    testing.expect(t,!strings.contains(string(unmoved),"MIRAI_PROGRAM_VERTEX"),"and its stages place no vertex by it")
 
     Refused :: struct {line,fields,says:string}
     refused:=[]Refused{

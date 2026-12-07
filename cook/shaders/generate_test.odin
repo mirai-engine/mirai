@@ -533,7 +533,7 @@ SHADE_USES :: "//! per surface program opaque glow=preview\n//! variant glow MIR
 
 @(private="file")
 MOVE_EACH :: `#include "native.slang"
-//! per vertex program
+//! per vertex program only
 #include "scene.slang"
 [[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<float4> moved : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
 [shader("compute")]
@@ -546,6 +546,33 @@ void main(uint3 id : SV_DispatchThreadID) {
     moved[id.x] = float4(v.position, 1.0);
 }
 `
+
+// A stage of the engine that also places, in a stage of each program with a
+// function vertex, what that function moves (raster_vertices.comp).
+@(private="file")
+PLACE_EACH :: `#include "native.slang"
+//! per vertex program
+//! variant shadow MIRAI_PLACE_SHADOW=1
+#include "scene.slang"
+[[vk::binding(SLOT_PASS0, 0)]] RWStructuredBuffer<float4> placed : register(MIRAI_REGISTER(u, SLOT_PASS0), space0);
+[shader("compute")]
+[numthreads(64, 1, 1)]
+void main(uint3 id : SV_DispatchThreadID) {
+    Mirai_Vertex_Context ctx = (Mirai_Vertex_Context)0;
+    ctx.position = placed[id.x].xyz;
+#ifdef MIRAI_PROGRAM_VERTEX
+    Mirai_Vertex v = mirai_vertex_default(ctx);
+    mirai_vertex_program(1u, materials[0].custom_params, ctx, v);
+    placed[id.x] = float4(v.position, 1.0);
+#else
+    placed[id.x] = float4(ctx.position, 0.0);
+#endif
+}
+`
+
+// Each vertex of an instance of a batch at a corner of a quad that faces the view.
+@(private="file")
+FACE_PROGRAM :: "//! mirai surface Face\n//! vertex reach 1\nnamespace Face {struct Parameters {float size;}; Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {Mirai_Vertex v=mirai_vertex_default(ctx);float3 world=mirai_billboard_screen(ctx.object_position,ctx.uv0*2.0-1.0,float2(clamp(p.size,0.0,1.0)));v.position=mirai_object_point(ctx,world);return v;} Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n"
 
 @(private="file")
 SWAY_PROGRAM :: "//! mirai surface Sway\n//! vertex reach 0.5\nnamespace Sway {struct Parameters {float strength;}; Mirai_Vertex vertex(Mirai_Vertex_Context ctx,Parameters p) {Mirai_Vertex v=mirai_vertex_default(ctx);v.position.x+=sin(ctx.time)*clamp(p.strength,0.0,0.5);return v;} Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {return mirai_surface_default(ctx);}}\n"
@@ -614,6 +641,48 @@ stage_per_vertex_program_is_compiled_only_for_the_programs_that_move_vertices ::
     testing.expect_value(t,first.error,"")
     testing.expect_value(t,first.compiled,1)
     testing.expect(t,published(output,"move__Sway.comp",host) && !published(output,"move__Tint.comp",host),"of the programs of a project, only the one that moves vertices has the stage")
+}
+
+// A stage marked per vertex program without `only` is compiled for itself,
+// whose stages run no program, and once for each Surface program with a
+// function vertex, every variant: the stages of the programs that move no
+// vertices are none, so a project without such a program has no more stages.
+@(test)
+stage_per_vertex_program_is_compiled_for_itself_and_for_each_program_that_moves_vertices :: proc(t:^testing.T) {
+    mini:Mini
+    if !mini_make(t,&mini) {return}
+    fixture_write(t,mini.root,"shaders/place.comp.slang",PLACE_EACH)
+    engine:=mini_generate(t,&mini,mini.options)
+    testing.expect_value(t,engine.error,"")
+    if engine.error!="" {return}
+    host:=HOST_CODE
+    published :: proc(folder,stage,host:string) -> bool {return os.is_file(path_join(folder,strings.concatenate({stage,host},context.temp_allocator),allocator=context.temp_allocator))}
+    for stage in ([]string{"place.comp","place_shadow.comp","place__Pieces.comp","place__Pieces_shadow.comp"}) {
+        testing.expectf(t,published(mini.output,stage,host),"%s%s is published",stage,host)
+    }
+    for stage in ([]string{"place__Ocean.comp","place__Ocean_shadow.comp","place__Grid.comp"}) {
+        testing.expectf(t,!published(mini.output,stage,host),"%s%s is not compiled: its program moves no vertices",stage,host)
+    }
+    table:=mini_read(&mini,"render/shaders_gen.odin")
+    enum_end:=strings.index(table,"}")
+    testing.expect(t,enum_end>0 && strings.contains(table[:enum_end],"Place_Comp") && strings.contains(table[:enum_end],"Place_Shadow_Comp"),"the stage of the engine is in the table")
+    testing.expect(t,!strings.contains(table[:enum_end],"Pieces") && strings.contains(table,"name = \"place__Pieces_shadow.comp\""),"those of a program are found by the name of their program")
+
+    project:=path_join(mini.root,"game",allocator=context.temp_allocator)
+    output:=path_join(project,PROJECT_OUTPUT,allocator=context.temp_allocator)
+    fixture_write(t,project,"shaders/tint.slang",tint_program("1.0"))
+    options:=mini.options
+    options.odin=false
+    options.project=project
+    still:=mini_generate(t,&mini,options)
+    testing.expect_value(t,still.error,"")
+    testing.expect(t,!published(output,"place__Tint.comp",host) && !published(output,"place__Tint_shadow.comp",host),"a project whose programs move no vertices compiles no stage of this one")
+    fixture_write(t,project,"shaders/sway.slang",SWAY_PROGRAM)
+    fixture_write(t,project,"shaders/face.slang",FACE_PROGRAM)
+    moved:=mini_generate(t,&mini,options)
+    testing.expect_value(t,moved.error,"")
+    testing.expect(t,published(output,"place__Sway.comp",host) && published(output,"place__Sway_shadow.comp",host),"the program of a project that moves vertices has its stages")
+    testing.expect(t,published(output,"place__Face.comp",host),"a function vertex places what faces the view as the stages of the engine do")
 }
 
 // A stage marked per Surface program: the stage of the materials without one,
