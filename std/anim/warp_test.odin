@@ -187,6 +187,39 @@ pose_stride_warp_keeps_nearly_straight_knees_on_the_source_side_when_shortening_
     testing.expect(t,front,fmt.tprintf("near-straight knee sides=%v target errors=%v",sides,errors))
 }
 
+// A tucked swing leg during a sprint has spare knee bend and never pulls the pelvis down, and
+// sweeping stride continuously across the reach boundary never teleports the pelvis.
+@(test)
+pose_stride_warp_does_not_drop_or_jump_the_pelvis_on_bent_swing_legs :: proc(t:^testing.T) {
+    parents:=[7]i32{-1,0,1,2,0,4,5};names:=[7]u64{1,2,3,4,5,6,7}
+    rest:[7]math.Transform
+    for &bone in rest {bone=math.TRANSFORM_IDENTITY}
+    rest[0].position={0,.92,0}
+    // Stance leg reaching ahead, swing leg tucked behind with a deeply bent knee.
+    rest[1].position={.1,0,0};rest[2].position={0,-.42,-.12};rest[3].position={0,-.42,-.08}
+    rest[4].position={-.1,0,0};rest[5].position={0,-.38,.22};rest[6].position={0,.05,.40}
+    skeleton:=Skeleton{parents[:],names[:],rest[:]}
+    legs:=[2]Pose_Warp_Limb{{hip=1,knee=2,foot=3},{hip=4,knee=5,foot=6}}
+
+    // At a 1.25x sprint stride, the tucked swing leg opens slightly without plunging the pelvis.
+    local:=rest;world:[7]math.Transform
+    testing.expect(t,pose_warp(skeleton,local[:],world[:],{pelvis=0,legs=legs[:],up={0,1,0},direction={0,0,-1},stride=1.25,weight=1}))
+    testing.expectf(t,rest[0].position.y-world[0].position.y<.05,"pelvis dropped %.3f m on a 1.25x sprint stride",rest[0].position.y-world[0].position.y)
+
+    // Sweeping stride across and past horizontal reach must keep pelvis height continuous.
+    prev_y:f32
+    max_jump:f32
+    for step in 0..=80 {
+        s:=f32(1)+f32(step)*.025
+        local=rest
+        ok:=pose_warp(skeleton,local[:],world[:],{pelvis=0,legs=legs[:],up={0,1,0},direction={0,0,-1},stride=s,weight=1})
+        testing.expect(t,ok)
+        if step>0 {max_jump=max(max_jump,abs(world[0].position.y-prev_y))}
+        prev_y=world[0].position.y
+    }
+    testing.expectf(t,max_jump<.015,"pelvis jumped %.3f m between adjacent stride steps",max_jump)
+}
+
 @(test)
 hostile_warp_inputs_return_without_nonfinite_successes :: proc(t:^testing.T) {
     values:=[10]f32{0,1,-1,1e30,-1e30,1e-30,f32(0h7fc00000),f32(0h7f800000),f32(0hff800000),.25}

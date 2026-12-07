@@ -194,7 +194,9 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         target,ok:=spatial_target_sample(definition,&binding.target,playback,transforms,parents,inputs.worlds)
         if !ok {constraint_problem(problems,state.entity,.IK,at,.Target);modifier_request_rejected(runtime,state.entity,.Missing_Target);continue}
         held:=playing_pose(state,.Local)[end].rotation if end>=0 && end<len(playing_pose(state,.Local)) else 1
-        if !lib.skeleton_ik(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root,joint,end,target.position,config.pole,weight,parent_world,config.reach) {constraint_problem(problems,state.entity,.IK,at,.Solve);continue}
+        actor,has_actor:=constraint_world(transforms,parents,inputs.worlds,state.entity)
+        pole:=mm.transform_point(actor if has_actor else parent_world,config.pole)
+        if !lib.skeleton_ik(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root,joint,end,target.position,pole,weight,parent_world,config.reach) {constraint_problem(problems,state.entity,.IK,at,.Solve);continue}
         if config.hold!=.World {
             if config.hold==.Joint {playing_pose(state,.Local)[end].rotation=mm.quat_slerp(playing_pose(state,.Local)[end].rotation,held,weight)} else {
                 parent:=playing_topology(state).parents[end]

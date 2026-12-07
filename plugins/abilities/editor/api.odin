@@ -283,6 +283,7 @@ block_text :: proc(s:^editor.Session,block:ab.Ability_Block,index:int,a:^ab.Abil
             name,value:=attribute(s,user,local,c.attribute)
             return fmt.tprintf("condition %d: %s is %s and has to be %s",index,name,value,bounds)
         case .Speed: return fmt.tprintf("condition %d: the speed of its Character over the ground has to be %s m/s",index,bounds)
+        case .Forward_Speed: return fmt.tprintf("condition %d: the forward speed of its Character over the ground has to be %s m/s",index,bounds)
         }
     case .Cost:
         if index<0 || index>=len(a.costs) {break}

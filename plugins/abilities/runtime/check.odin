@@ -19,7 +19,7 @@ ability_check :: proc(a:^Ability,out:[]u8) -> string {
     if !finite(a.duration) || a.duration<=0 {return fmt.bprintf(out,"duration is %v: give the seconds the ability lasts, above 0",a.duration)}
     if !seconds_ok(a.cooldown) {return fmt.bprintf(out,"cooldown is %v: give the seconds before it starts again, 0 or more",a.cooldown)}
     for c,i in a.conditions {
-        if c.kind>max(Ability_Condition_Kind) {return fmt.bprintf(out,"conditions[%d].kind is %d: use attribute or speed",i,u8(c.kind))}
+        if c.kind>max(Ability_Condition_Kind) {return fmt.bprintf(out,"conditions[%d].kind is %d: use attribute, speed or forward_speed",i,u8(c.kind))}
         if !finite(c.at_least) || !finite(c.at_most) {return fmt.bprintf(out,"conditions[%d] has a bound that is not a number: give finite at_least and at_most",i)}
         if c.at_most>0 && c.at_most<c.at_least {return fmt.bprintf(out,"conditions[%d] asks for at least %v and at most %v: no value is both; raise at_most or set it to 0 for no limit",i,c.at_least,c.at_most)}
         switch c.kind {
@@ -28,6 +28,8 @@ ability_check :: proc(a:^Ability,out:[]u8) -> string {
         case .Speed:
             if c.attribute!=ATTRIBUTE_NONE {return fmt.bprintf(out,"conditions[%d] measures the speed of the Character and names an attribute: clear it",i)}
             if c.at_least<0 {return fmt.bprintf(out,"conditions[%d] asks for a speed of at least %v: give 0 or more metres per second",i,c.at_least)}
+        case .Forward_Speed:
+            if c.attribute!=ATTRIBUTE_NONE {return fmt.bprintf(out,"conditions[%d] measures the forward speed of the Character and names an attribute: clear it",i)}
         }
     }
     draining:=false

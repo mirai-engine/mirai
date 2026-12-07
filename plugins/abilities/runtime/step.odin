@@ -603,6 +603,11 @@ costs_pay :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability) -> bool {
         }
         if ending && t.tick-since>=ticks_of(a.end_grace,t.dt) {return false}
     }
+    if a.pause_modes==0 || !mode_in(t,u.driver,a.pause_modes) {
+        for c in a.conditions {
+            if c.maintain && !condition_holds(t.w,u.driver,u.user,u.local,c) {return false}
+        }
+    }
     each: for c in a.costs {
         if c.attribute==ATTRIBUTE_NONE || !(c.per_second>0) {continue}
         for entry,i in u.user.attributes {
@@ -770,7 +775,7 @@ condition_holds :: proc(w:^Ability_World,e:core.Entity,user:^Ability_User,local:
         if c.attribute==ATTRIBUTE_NONE {return true}
         value,found:=ability_value(user,local,c.attribute)
         return found && within(value,c)
-    case .Speed:
+    case .Speed,.Forward_Speed:
         if w.grounds==nil || w.motions==nil {return false}
         ground,_:=core.get(w.grounds,e)
         motion,_:=core.get(w.motions,e)
@@ -779,7 +784,20 @@ condition_holds :: proc(w:^Ability_World,e:core.Entity,user:^Ability_User,local:
         up:=mm.quat_rotate(capsule.up_frame,mm.Vec3{0,1,0})
         going:=motion.linear-ground.ground_velocity if ground.standing else motion.linear
         going-=up*linalg.dot(going,up)
-        return within(linalg.length(going),c)
+        if c.kind==.Speed {return within(linalg.length(going),c)}
+        forward:=mm.quat_rotate(capsule.up_frame,mm.FORWARD)
+        if w.locomotions!=nil {
+            if loco,has:=core.get(w.locomotions,e);has && loco.ready {
+                forward=mm.quat_forward(capsule.up_frame*mm.quat_axis_angle({0,1,0},loco.yaw))
+            }
+        } else if w.worlds!=nil {
+            if placed,has:=core.get(w.worlds,e);has {
+                forward=mm.quat_forward(placed.rotation)
+            }
+        }
+        forward=linalg.normalize0(forward-up*linalg.dot(forward,up))
+        if forward=={} {return false}
+        return within(linalg.dot(going,forward),c)
     }
     return false
 }

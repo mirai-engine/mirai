@@ -62,7 +62,7 @@ from `skeleton` + `library` without touching an entity):
 - `min_rate`, `max_rate`, `trajectory_direction`, per-clip `rates`, `landing_marker` and
   `landing_rates` override set defaults.
 - `want` enables capabilities: locomotion (`In_Place` with `animation_physics` when clips have root
-  motion; idle + walk is already `Ready` via stride warp), look-at, hands (fixed world IK poles),
+  motion; idle + walk is already `Ready` via stride warp), look-at, hands (rig-space IK poles),
   feet (grounding, needs physics), and gestures (upper-body/arm layers + actions). Sideways clips
   can be fixed with `animation.clip.edit` verb `Face_Rest`.
 - Stored skeleton body emits portable `@part`/`@region` names; transient detection writes raw bone

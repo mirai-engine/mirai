@@ -102,16 +102,19 @@ Ability_Input :: struct {
 // sight) is not a condition: a step of the game asks its query and uses the ability, or gives the
 // user a status the ability requires.
 Ability_Condition_Kind :: enum u8 {
-    Attribute, // the current value of attribute
-    Speed,     // m/s of the user's Character across its up, relative to the ground it stands on
+    Attribute,     // the current value of attribute
+    Speed,         // m/s of the user's Character across its up, relative to the ground it stands on
+    Forward_Speed, // m/s along the user's Character forward (-Z), across its up, relative to the ground
 }
 
 // It holds while what kind measures is within at_least..at_most.
+// With maintain, the running ability completes if the condition stops holding outside pause_modes.
 Ability_Condition :: struct {
     attribute:Ability_Attribute,
     at_least:f32,
     at_most:f32, // 0: no limit
     kind:Ability_Condition_Kind,
+    maintain:bool,
 }
 
 Ability_Cost :: struct {

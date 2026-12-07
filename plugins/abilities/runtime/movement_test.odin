@@ -347,3 +347,46 @@ a_tactical_sprint_runs_entirely_from_ability_data :: proc(t:^testing.T) {
     testing.expectf(t,energy(f)>e_after_end+30,"regen resumed at 52/s after regen_delay: %v from %v",energy(f),e_after_end)
     testing.expect_value(t,f.problems.count,0)
 }
+
+// Forward_Speed with maintain blocks sprinting sideways or backward, starts moving forward,
+// survives a brief jump in pause_modes, and completes automatically when stopping or reversing.
+@(test)
+forward_speed_maintain_condition_gates_and_ends_sprint_by_direction :: proc(t:^testing.T) {
+    f:Movement
+    if !movement_init(t,&f,{0,0.01,0}) {return}
+    defer movement_destroy(&f)
+    movement_box(&f,{60,1,60},{0,-1,0})
+
+    falling:=Ability_Modes(1<<u32(locomotion.MODE_FALLING))
+    sprint:=&f.sheets[SPRINT]
+    sprint.pause_modes=falling
+    sprint.end_modes=falling
+    sprint.end_grace=1.5
+    sprint.conditions[1]={kind=.Forward_Speed,at_least=1.5,maintain=true}
+
+    Case :: struct {name:string,move:[3]f32,should_start:bool}
+    for c in ([]Case{
+        {"backward",{0,0,1},false},
+        {"strafe right",{1,0,0},false},
+        {"forward",{0,0,-1},true},
+    }) {
+        movement_tick(&f,c.move,25)
+        ability_use(&f.ability_requests,f.e,{TABLE,core.Record_Id(SPRINT+1)})
+        movement_tick(&f,c.move,1)
+        testing.expectf(t,running(&f)==c.should_start,"%s: running=%v expected=%v",c.name,running(&f),c.should_start)
+    }
+
+    // Reversing direction ends the maintained sprint automatically on the ground.
+    movement_tick(&f,{0,0,1},30)
+    testing.expect(t,!running(&f),"reversing direction ended maintained forward sprint")
+
+    // Restart forward, jump into pause_modes: maintain pauses while airborne and sprint survives.
+    movement_tick(&f,{0,0,-1},30)
+    ability_use(&f.ability_requests,f.e,{TABLE,core.Record_Id(SPRINT+1)})
+    movement_tick(&f,{0,0,-1},2)
+    testing.expect(t,running(&f),"sprint restarted moving forward")
+    movement_tick(&f,{0,0,-1},1,JUMP)
+    movement_tick(&f,{},12) // airborne with no move input: pause_modes keeps sprint alive
+    testing.expect(t,running(&f),"maintain pauses during pause_modes while jumping")
+    testing.expect_value(t,f.problems.count,0)
+}

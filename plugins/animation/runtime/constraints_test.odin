@@ -115,7 +115,7 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     test_world_settle(&w)
     lib.skeleton_world(playing_skeleton(&state),playing_pose(&state,.Local),playing_pose(&state,.World),external)
     target:=playing_pose(&state,.World)[0].position+mm.Vec3{1,1,0}
-    config:=IK_CONSTRAINT_DEFAULT;config.root,config.joint,config.end=bone_ref("10"),bone_ref("11"),bone_ref("12");config.target=spatial_definition_point(target);config.pole=target+mm.Vec3{0,0,2}
+    config:=IK_CONSTRAINT_DEFAULT;config.root,config.joint,config.end=bone_ref("10"),bone_ref("11"),bone_ref("12");config.target=spatial_definition_point(target);config.pole={0,0,2}
     values:=[1]IK_Constraint{config}
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&w.modifiers,&characters,rig,{ik=values[:]})
@@ -146,5 +146,47 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     attachments_place(&state,inputs,&w.modifiers,&w.transforms,core.read(&w.parents),parent_world,0.1)
     context=stable_context
     testing.expect_value(t,problems.count,1)
+}
+
+@(test)
+ik_pole_rotates_and_translates_with_the_rig :: proc(t:^testing.T) {
+    w:Constraints_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    locals:=[3]mm.Transform{mm.TRANSFORM_IDENTITY,{{0,-.5,0},1,{1,1,1}},{{0,-.5,0},1,{1,1,1}}}
+
+    Case :: struct {name:string,pos:mm.Vec3,yaw:f32}
+    cases:=[]Case{
+        {"origin facing -Z",{0,0,0},0},
+        {"moved far and turned 180",{25,0,-40},mm.PI},
+        {"turned +90",{10,2,15},mm.PI*.5},
+    }
+    for c in cases {
+        rig:=core.create(&w.entities)
+        rot:=mm.quat_axis_angle({0,1,0},c.yaw)
+        actor:=mm.Transform{position=c.pos,rotation=rot,scale={1,1,1}}
+        core.add(&w.transforms,rig,core.from_math(actor))
+        test_world_settle(&w)
+        state:=constraint_fixture_state(rig,locals[:]);defer playing_free(&state)
+        state.bindings[1].entity=core.NONE;state.bindings[2].entity=core.NONE
+        playing_pose(&state,.Local)[0]=actor
+        config:=IK_CONSTRAINT_DEFAULT
+        config.root,config.joint,config.end=bone_ref("10"),bone_ref("11"),bone_ref("12")
+        // Reach forward in rig space, with the elbow pole behind the rig (+Z in rig space).
+        config.target=spatial_definition_point(mm.transform_point(actor,{0,-.6,-.3}))
+        config.pole={0,0,2}
+        values:=[1]IK_Constraint{config}
+        characters:Character_Assets;defer character_assets_free(&characters)
+        modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
+        test_modifier_profile(&modifiers,&characters,rig,{ik=values[:]})
+        playback:Playback;defer playback_free(&playback)
+        problems:core.Problems
+        constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
+        testing.expect_value(t,problems.count,0)
+        // Joint must bend toward the rig's +Z (behind the character), regardless of world pose.
+        back:=mm.quat_rotate(rot,{0,0,1})
+        joint_offset:=playing_pose(&state,.World)[1].position-playing_pose(&state,.World)[0].position
+        testing.expectf(t,linalg.dot(joint_offset,back)>0.1,"%s: elbow bent %v instead of behind %v",c.name,joint_offset,back)
+    }
 }
 

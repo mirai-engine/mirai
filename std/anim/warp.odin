@@ -93,17 +93,33 @@ pose_warp :: proc "contextless" (skeleton:Skeleton,local,world:[]math.Transform,
         }
     }
     if stride==1 {return true}
-    // The feet move along the stride; the pelvis drops by the least that keeps every leg no more
-    // extended than the clip has it, and a foot still beyond that is pulled back to it.
+    // The feet move along the stride; the pelvis drops smoothly when a leg would stretch past its
+    // reach (a bent swing leg opens naturally, while a nearly-straight stance leg keeps its bend),
+    // and any foot still beyond that is pulled back to it.
     targets,poles:[16]math.Vec3;rotations:[16]math.Quat;extents:[16]f32
     drop:f32
     for leg,i in settings.legs {
-        hip,foot:=world[leg.hip].position,world[leg.foot].position
+        hip,knee,foot:=world[leg.hip].position,world[leg.knee].position,world[leg.foot].position
         rotations[i]=world[leg.foot].rotation
-        extents[i]=linalg.length(foot-hip)
+        max_reach:=linalg.length(knee-hip)+linalg.length(foot-knee)
+        source_reach:=linalg.length(foot-hip)
+        extents[i]=min(max_reach,max(source_reach,max_reach*.98)) if max_reach>0 else source_reach
         targets[i]=foot+direction*linalg.dot(foot-hip,direction)*(stride-1)
         if !anim_vec3_valid(targets[i]) {return false}
-        if _,highest,reachable:=limb_height_range(hip,targets[i],up,extents[i]);reachable {drop=min(drop,highest)}
+        if d:=linalg.length(targets[i]-hip);d>extents[i] {
+            height:=linalg.dot(hip-targets[i],up)
+            if height>0 {
+                exact:=height
+                if _,highest,reachable:=limb_height_range(hip,targets[i],up,extents[i]);reachable {
+                    exact=max(-highest,0)
+                }
+                // Cap by scaled radial projection so lifted/horizontal legs never hit the infinite
+                // slope of sqrt(R^2 - h^2) as horizontal distance crosses reach.
+                bound:=(d-extents[i])*(height/d)*1.5
+                max_drop:=max_reach*.15 if max_reach>0 else extents[i]*.15
+                drop=min(drop,-min(min(exact,bound),max_drop))
+            }
+        }
     }
     if drop<0 {
         moved:=world[pelvis];moved.position+=up*drop

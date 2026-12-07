@@ -23,10 +23,11 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
     It leaves with that run: an interruption or a cancel drops it after the kit's buffer.
 - `requires` (all of them) and `blocked_by` (any) are status masks; `modes` are locomotion modes
   of the user's `Character` it starts in (none: any); `conditions` bound, by their `kind`, an
-  attribute or the `speed` of the `Character` across its up relative to its ground; `costs` take
-  `amount` from attribute bases when it starts (it cannot start with less) and `per_second` while
-  it runs after that, as the rate of the base, completing on the tick the attribute is spent;
-  `cooldown` is per ability row.
+  attribute, `speed` across up relative to ground, or signed `forward_speed` along facing `-Z`
+  (`maintain` re-checks each active tick outside `pause_modes` and completes the ability if false);
+  `costs` take `amount` from attribute bases when it starts (it cannot start with less) and
+  `per_second` while it runs after that, as the rate of the base, completing on the tick the
+  attribute is spent; `cooldown` is per ability row.
 - `pause_modes`: while the `Character` is in one of them its `per_second` costs take nothing (a
   sprint in the air). `end_modes` with `end_grace`: it completes once the `Character` has been
   `end_grace` seconds in a row in one of them (a sprint that runs off a cliff); leaving them starts
