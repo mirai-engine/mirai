@@ -410,7 +410,7 @@ instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,ent
     r.playing=m.result
     db,library:=m.db,m.library
     if db==nil {return}
-    modes:=locomotion_modes(world.info)
+    modes:=anim.locomotion_modes(world.info)
     r.ranges=make([]Instance_Match_Range,len(db.ranges),call.allocator)
     for &row,i in r.ranges {
         range:=&db.ranges[i]
@@ -423,7 +423,7 @@ instance_match :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,ent
     searched:=&m.searched
     if searched.search==0 {return}
     mode:=u16(intrinsics.count_trailing_zeros(searched.request.modes))
-    name,named:=locomotion_mode_name(modes,mode)
+    name,named:=anim.locomotion_mode_name(modes,mode)
     r.search={search=u32(searched.search),entry=searched.request.entry}
     base.text_set(r.search.mode[:],name if named else fmt.tprintf("%d",mode))
     if searched.request.event>0 {r.search.time_to_land=searched.request.event}
@@ -438,7 +438,7 @@ match_modes :: proc(call:^api.Call,modes:[]core.Name_Info,bits:u32) -> [][32]u8 
     names:=make([dynamic][32]u8,call.allocator)
     for bit in u16(0)..<32 {
         if bits&(u32(1)<<bit)==0 {continue}
-        name,named:=locomotion_mode_name(modes,bit)
+        name,named:=anim.locomotion_mode_name(modes,bit)
         text:[32]u8
         base.text_set(text[:],name if named else fmt.tprintf("%d",bit))
         append(&names,text)

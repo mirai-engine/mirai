@@ -126,7 +126,7 @@ preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity) -> 
         if content!=nil {if clip:=lib.clip_find(&content.lib,value.clip);clip!=0 {result.clip=anim.source_clip_label(content,clip)}}
         break
     }
-    name,named:=locomotion_mode_name(locomotion_modes(world.info),value.mode)
+    name,named:=anim.locomotion_mode_name(anim.locomotion_modes(world.info),value.mode)
     base.text_set(result.mode[:],name if named else fmt.tprintf("%d",value.mode))
     return result,true
 }

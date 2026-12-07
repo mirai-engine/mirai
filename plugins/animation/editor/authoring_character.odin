@@ -83,7 +83,7 @@ character_inspect :: proc(s:^editor.Session,call:^api.Call,p:^Asset_Inspect_Para
 // on built.
 @(private)
 character_match :: proc(s:^editor.Session,call:^api.Call,id:base.Asset_Id,profile:anim.Match_Profile,offset,limit:u32,r:^Asset_Inspect_Result) {
-    modes:=locomotion_modes(s.info)
+    modes:=anim.locomotion_modes(s.info)
     r.match=profile.info
     r.match_clips_total=u32(len(profile.clips))
     r.match_spans=profile.spans

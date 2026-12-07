@@ -187,6 +187,13 @@ broadcasts to collab peers, and replaces the sender's prior ping.
 Open stop runs before replacing worlds; scene replacement confirms (`confirm_resolve`) when agents
 work or collab is active (API skips confirm).
 
+Files written outside the editor (a content tool, `mirai import`, a copy) need no restart:
+`host/assets_watch.odin` walks the assets folder on each frame of a window (paced) and before each
+API call (`api_disk_sync`), so a new `.mesh`, `.tex`, `.mat`, `.character` or `.scene`, in a new
+folder too, is in the registry and the browser at the next call, and what named it before it
+existed (a Mesh_Renderer, a material, an `Animation`) loads it then
+(`host/assets_watch_test.odin`).
+
 ## Build and reload
 
 Explicit (`Ctrl+B`, `build.start`, `cook/build` `Editor` target); `target:"built"` loads external

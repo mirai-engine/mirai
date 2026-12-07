@@ -68,6 +68,12 @@ from `skeleton` + `library` without touching an entity):
 - Stored skeleton body emits portable `@part`/`@region` names; transient detection writes raw bone
   names. Existing `.character` requires `replace:true` (preserves id). Returns per-capability
   `Ready`/`Partial`/`Missing` + `fix`.
+- The body calibration (look, hand IK poles, `foot_up`/`sole_height`/`contact_offset`, gesture
+  layers, stride warp), the clip classes and the locomotion modes live in
+  `plugins/animation/runtime/calibrate.odin`, shared with code. Content tools and games call
+  `anim.character_calibrate(skeleton, clips, library, info, gestures)` and write the set with
+  `content.document_write(..., anim.character_document)`; it classifies by name only (no measured
+  speeds or unnamed loops) and takes gestures by name.
 
 ## Clips and timeline
 
@@ -166,6 +172,7 @@ mirai rpc --project . animation.capture '{"entity":"Player","time":0,"seconds":1
 ## Verification
 
 Tests in `plugins/animation/editor` (`-collection:plugins=<root>/plugins`):
+- `plugins/animation/runtime/calibrate_test.odin` (classes, pose, gestures, `character_calibrate`).
 - `body_api_test.odin`, `clip_edit_test.odin`, `setup_test.odin`, `request_test.odin`,
   `inspect_test.odin`, `program_api_test.odin`, `tracks_test.odin`, `authoring_actions_test.odin`,
   `authoring_constraints_test.odin`, `preview_trace_test.odin`, `pose_bake_test.odin`,

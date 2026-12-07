@@ -144,7 +144,8 @@ navmesh and foliage collision.
   `procedural_find`, `procedural_release`): the same content keeps the asset, other content
   remakes it in place with its id (`host.assets_*_regenerate`; a material keeps its row), and the
   world releases them when it goes. Pixels that change every frame use a writable texture and
-  `texture_write`.
+  `texture_write`. They are never files: what the editor shows, the cook ships or the history
+  keeps is written once by the content tool (`content.mesh`, `material_write`, `Scene_Doc`).
 - **Procedural cache:** `procedural_cache_set(p, folder)` (optional, none by default) lets
   `procedural_mesh_cached`/`procedural_texture_cached(name, inputs, build, data)` read back the
   `.mesh`/`.tex` a run wrote for the same name, input hash and format version, skipping the

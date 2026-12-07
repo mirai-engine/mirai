@@ -31,7 +31,10 @@ import "mirai:store"
 //   w:content.Writer
 //   if !content.open(&w,world.info()) {os.exit(1)}
 //   content.records_write(&w,"data/weapons.records",[]content.Row(game.Weapon){{"sword",{damage=12}}})
-//   content.scene_write(&w,"arena/crates.scene",`{"entities":[{"name":"Crate","prefab":"props/crate.scene"}]}`)
+//   d:content.Scene_Doc
+//   content.scene_begin(&w,&d,"arena/crates.scene")
+//   content.entity_prefab(content.entity_add(&d,"Crates"),"Crate","props/crate.scene")
+//   content.scene_save(&d)
 //   content.check(&w,"assets/hud/badge.tex",asset.texture_save("assets/hud/badge.tex",&w.types,desc))
 //   os.exit(content.close(&w))
 //

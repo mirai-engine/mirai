@@ -1,5 +1,6 @@
 package content
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:testing"
@@ -190,4 +191,131 @@ typed_patches_preserve_other_rows_and_discard_failed_edits :: proc(t:^testing.T)
         testing.expect(t,found)
         testing.expect_value(t,value.weight,i32(11 if entity==1 else 3))
     }
+}
+
+Build_Lamp :: struct {range:f32,on:bool}
+
+// A writer over a folder of assets with the stored component Build_Lamp.
+@(private="file")
+writer_assets :: proc(t:^testing.T,w:^Writer,name:string) -> bool {
+    root:=base.test_folder(t,name)
+    if root=="" {return false}
+    writer_test(w,"content_test")
+    w.root,w.assets_root=root,root
+    asset.registry_init(&w.registry,root)
+    tables:=new([1]core.Table_Info,context.temp_allocator)
+    tables[0]={name="Build_Lamp",type=Build_Lamp}
+    w.world.tables=tables[:]
+    return true
+}
+
+// A prefab and a scene that places it, built from typed values: written once, the same bytes
+// again on a second run (ids follow the paths of the entities), and read back with their
+// hierarchy, components, instance and override.
+@(test)
+typed_scenes_and_prefabs_round_trip_with_ids_from_their_paths :: proc(t:^testing.T) {
+    w:Writer
+    if !writer_assets(t,&w,"content-build-scene") {return}
+    defer asset.types_destroy(&w.types)
+    defer asset.registry_destroy(&w.registry)
+    build :: proc(w:^Writer,range:f32) -> bool {
+        p:Scene_Doc
+        scene_begin(w,&p,"assets/props/crate.scene")
+        crate:=entity_add(&p,"Crate")
+        entity_component(crate,Build_Lamp{range=0.5})
+        entity_component(entity_child(crate,"Lid"),Build_Lamp{range=1})
+        if !prefab_save(&p) {return false}
+        d:Scene_Doc
+        scene_begin(w,&d,"arena/room.scene")
+        room:=entity_add(&d,"Room")
+        entity_component(entity_child(room,"Lamp"),Build_Lamp{range=range,on=true})
+        placed:=entity_prefab(room,"Crate_1","props/crate.scene")
+        entity_component(placed,Build_Lamp{range=2})
+        return scene_save(&d)
+    }
+    testing.expect(t,build(&w,6))
+    testing.expect(t,!w.failed && w.written==2 && w.unchanged==0)
+    testing.expect(t,build(&w,6))
+    testing.expect_value(t,w.unchanged,2)
+
+    crate,listed:=asset.registry_find_path(&w.registry,"props/crate.scene")
+    testing.expect(t,listed && asset.registry_prefab(crate) && crate.id==asset.content_id("content_test","scene","props/crate.scene"))
+    scene:asset.Scene
+    if !testing.expect_value(t,asset.scene_load(&scene,&w.types,fmt.tprintf("%s/arena/room.scene",w.root),context.temp_allocator),asset.Error.None) {return}
+    testing.expect_value(t,asset.scene_entity_count(&scene),4)
+    names:=map[string]asset.Entity_Record{}
+    defer delete(names)
+    for row in 0..<asset.scene_entity_count(&scene) {record:=asset.scene_entity(&scene,row);names[record.name]=record}
+    room,lamp,placed,lid:=names["Room"],names["Lamp"],names["Crate_1"],names["Lid"]
+    testing.expect(t,room.id!=0 && lamp.parent==room.id && placed.parent==room.id && lid.parent==placed.id)
+    value,found:=scene_patch_get(&w,&scene,lamp.id,Build_Lamp)
+    testing.expect(t,found && value.range==6 && value.on)
+    instance,placed_found:=asset.scene_instance(&scene,placed.id)
+    testing.expect(t,placed_found && instance.prefab==crate.id)
+    value,found=scene_patch_get(&w,&scene,placed.id,Build_Lamp)
+    testing.expect(t,found && value.range==2 && asset.scene_overridden(&scene,placed.id,base.name_hash("Build_Lamp"),""))
+    value,found=scene_patch_get(&w,&scene,lid.id,Build_Lamp)
+    testing.expect(t,found && value.range==1,"a member keeps the values of its prefab")
+    asset.scene_destroy(&scene)
+
+    // A change rewrites the scene alone, with the same ids.
+    testing.expect(t,build(&w,8))
+    testing.expect_value(t,w.written,3)
+    if !testing.expect_value(t,asset.scene_load(&scene,&w.types,fmt.tprintf("%s/arena/room.scene",w.root),context.temp_allocator),asset.Error.None) {return}
+    _,kept:=asset.scene_entity_find(&scene,lamp.id)
+    testing.expect(t,kept)
+    asset.scene_destroy(&scene)
+
+    // Siblings of one name, a prefab of two roots, an unknown prefab or component: nothing is written.
+    written:=w.written
+    d:Scene_Doc
+    scene_begin(&w,&d,"arena/twins.scene")
+    entity_add(&d,"Twin");entity_add(&d,"Twin")
+    testing.expect(t,!scene_save(&d))
+    scene_begin(&w,&d,"props/pair.scene")
+    entity_add(&d,"A");entity_add(&d,"B")
+    testing.expect(t,!prefab_save(&d))
+    scene_begin(&w,&d,"arena/other.scene")
+    testing.expect(t,entity_prefab(entity_add(&d,"Root"),"X","props/none.scene").id==0)
+    testing.expect(t,!entity_component(entity_add(&d,"Odd"),core.Id{}))
+    testing.expect(t,!scene_save(&d))
+    testing.expect(t,w.failed && w.written==written && !os.exists(fmt.tprintf("%s/arena/twins.scene",w.root)) && !os.exists(fmt.tprintf("%s/props/pair.scene",w.root)))
+}
+
+// A material from its values and program, and the document of a kind the library does not know
+// made by its build procedure: each with the id of its path, unchanged on a second run.
+@(test)
+materials_and_documents_are_written_from_typed_values :: proc(t:^testing.T) {
+    w:Writer
+    if !writer_assets(t,&w,"content-build-material") {return}
+    defer asset.types_destroy(&w.types)
+    defer asset.registry_destroy(&w.registry)
+    info:=asset.MATERIAL_DEFAULTS
+    info.base_color,info.roughness={0.8,0.2,0.1},0.3
+    tint:asset.Material_Parameter
+    base.text_set(tint.name[:],"tint");tint.kind,tint.components=.Float,3;tint.value={1,0.5,0.25,0}
+    made:=material_write(&w,"assets/surfaces/rust.mat",info,{tint},"rust_surface")
+    testing.expect(t,!w.failed && made==asset.content_id("content_test","mat","surfaces/rust.mat"))
+    testing.expect(t,material_write(&w,"surfaces/rust.mat",info,{tint},"rust_surface")==made && w.unchanged==1)
+    data,_:=os.read_entire_file(fmt.tprintf("%s/surfaces/rust.mat",w.root),context.temp_allocator)
+    file:asset.Asset
+    if testing.expect_value(t,asset.asset_open(&file,data,context.temp_allocator),asset.Error.None) {
+        view,error:=asset.material_view(&file,&w.types)
+        testing.expect(t,error==.None && view.info.roughness==0.3 && base.text_get(view.info.program[:])=="rust_surface" && len(view.parameters)==1 && view.parameters[0].value[1]==0.5)
+        asset.asset_close(&file)
+    }
+    info.roughness=2
+    testing.expect(t,material_write(&w,"surfaces/bad.mat",info)=={} && w.failed)
+
+    w.failed=false
+    build :: proc(doc:^asset.Document,types:^asset.Types,id:base.Asset_Id,value:asset.Material_Info,allocator:runtime.Allocator) -> asset.Error {
+        return asset.material_document(doc,types,{id=id,info=value},allocator)
+    }
+    info.roughness=0.5
+    document:=document_write(&w,"surfaces/plain.mat",info,build)
+    testing.expect(t,!w.failed && document==asset.content_id("content_test","mat","surfaces/plain.mat"))
+    found,listed:=asset.registry_find_path(&w.registry,"surfaces/plain.mat")
+    testing.expect(t,listed && found.id==document && found.kind==asset.KIND_MATERIAL)
+    info.roughness=-1
+    testing.expect(t,document_write(&w,"surfaces/worse.mat",info,build)=={} && w.failed)
 }
