@@ -72,6 +72,14 @@ walking_sprints_and_slows_backward :: proc(t:^testing.T) {
         got:=walk_speed(walk,{move=c.move},c.sprinting)
         testing.expectf(t,near(got,c.speed,1e-5),"%v gives %v",c,got)
     }
+    // The share of the move toward the look, which sprint_forward and the Move_Forward condition of
+    // abilities read: it sprints within 60 degrees of the look (SPRINT_FORWARD).
+    Share :: struct {move:[3]f32,share:f32}
+    for c in ([]Share{{{0,0,-1},1},{{1,0,-1},0.7071},{{0.866,0,-0.5},0.5},{{0.9397,0,-0.342},0.342},{{1,0,0},0},{{0,0,1},-1},{{},0}}) {
+        got:=move_forward({move=c.move})
+        testing.expectf(t,near(got,c.share,1e-3),"%v: share %v",c,got)
+        testing.expectf(t,sprint_forward({move=c.move},true)==(got>=SPRINT_FORWARD),"%v: sprints %v at a share of %v",c,sprint_forward({move=c.move},true),got)
+    }
     f:Loco_Test
     if !loco_test_init(t,&f,{0,0,0}) {return}
     defer loco_test_destroy(&f)
@@ -855,4 +863,47 @@ a_launch_throws_a_walker_that_keeps_its_velocity_and_cannot_coyote_jump :: proc(
         testing.expectf(t,loco_velocity(&f).y<v.y,"%s: jumped in the air to %v",c.name,loco_velocity(&f).y)
         testing.expectf(t,f.problems.count==0,"%s: problems",c.name)
     }
+}
+
+// Every change of the mode of a Character is one Locomotion_Event from the mode it left, on the tick
+// it changes and only then: its first sight is none, and the room of the log, kept for the ticks of
+// a frame and the characters there are, does not grow in stable ticks.
+@(test)
+each_mode_change_is_one_locomotion_event_from_the_mode_it_left :: proc(t:^testing.T) {
+    f:=new(Loco_Test)
+    defer free(f)
+    if !loco_test_init(t,f,{0,0.5,0}) {return}
+    defer loco_test_destroy(f)
+    events:Locomotion_Events
+    defer delete(events.queue.items)
+    Phase :: struct {name:string,ticks:int,buttons:input.Action_Mask,changes:[][2]Locomotion_Mode}
+    room:=-1
+    for p in ([]Phase{
+        {"it lands",40,0,{{MODE_FALLING,MODE_WALKING}}},
+        {"it stands",30,0,{}},
+        {"crouch held",10,CROUCH,{{MODE_WALKING,MODE_CROUCHING}}},
+        {"crouch let go",10,0,{{MODE_CROUCHING,MODE_WALKING}}},
+        {"a jump held",90,JUMP,{{MODE_WALKING,MODE_FALLING},{MODE_FALLING,MODE_WALKING}}},
+    }) {
+        seen:[dynamic][2]Locomotion_Mode
+        defer delete(seen)
+        for _ in 0..<p.ticks {
+            loco_test_tick(f,{},1,p.buttons)
+            from:=len(events.queue.items)
+            locomotion_events(&f.loco_states,&events,nil,&f.problems)
+            for e in events.queue.items[from:] {
+                testing.expectf(t,e.entity==f.e,"%s: an event of %v",p.name,e.entity)
+                append(&seen,[2]Locomotion_Mode{e.from,e.to})
+            }
+            core.events_age(&events.queue)
+            if room<0 {room=cap(events.queue.items)}
+        }
+        testing.expectf(t,len(seen)==len(p.changes),"%s: %v, not %v",p.name,seen[:],p.changes)
+        for change,i in p.changes {
+            if i<len(seen) {testing.expectf(t,seen[i]==change,"%s: change %d is %v, not %v",p.name,i,seen[i],change)}
+        }
+    }
+    testing.expectf(t,room>0 && cap(events.queue.items)==room,"the log kept its room %d: %d",room,cap(events.queue.items))
+    testing.expect_value(t,events.queue.lost,0)
+    testing.expect_value(t,f.problems.count,0)
 }

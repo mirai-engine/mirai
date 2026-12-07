@@ -18,30 +18,34 @@ ability_check :: proc(a:^Ability,out:[]u8) -> string {
     if a.input.on==.None && (a.input.after!=0 || a.input.wait!=.Buffer) {return "input.after or input.wait is set but input.on is none, so no input fires: give the trigger, or clear them"}
     if !finite(a.duration) || a.duration<=0 {return fmt.bprintf(out,"duration is %v: give the seconds the ability lasts, above 0",a.duration)}
     if !seconds_ok(a.cooldown) {return fmt.bprintf(out,"cooldown is %v: give the seconds before it starts again, 0 or more",a.cooldown)}
+    pausing:=false // something pause_modes pauses: a per_second cost or a maintained condition on movement
     for c,i in a.conditions {
-        if c.kind>max(Ability_Condition_Kind) {return fmt.bprintf(out,"conditions[%d].kind is %d: use attribute, speed or forward_speed",i,u8(c.kind))}
+        if c.kind>max(Ability_Condition_Kind) {return fmt.bprintf(out,"conditions[%d].kind is %d: use attribute, speed, forward_speed or move_forward",i,u8(c.kind))}
         if !finite(c.at_least) || !finite(c.at_most) {return fmt.bprintf(out,"conditions[%d] has a bound that is not a number: give finite at_least and at_most",i)}
-        if c.at_most>0 && c.at_most<c.at_least {return fmt.bprintf(out,"conditions[%d] asks for at least %v and at most %v: no value is both; raise at_most or set it to 0 for no limit",i,c.at_least,c.at_most)}
+        if c.at_least!=0 && c.at_most!=0 && c.at_most<c.at_least {return fmt.bprintf(out,"conditions[%d] asks for at least %v and at most %v: no value is both; raise at_most, or set a bound to 0 for none",i,c.at_least,c.at_most)}
+        if c.kind!=.Attribute && c.attribute!=ATTRIBUTE_NONE {return fmt.bprintf(out,"conditions[%d] measures the %v of the Character and names an attribute: clear it",i,c.kind)}
+        if c.kind!=.Attribute && c.maintain {pausing=true}
         switch c.kind {
         case .Attribute:
-            if c.attribute==ATTRIBUTE_NONE && (c.at_least!=0 || c.at_most!=0) {return fmt.bprintf(out,"conditions[%d] has bounds and names no attribute: name the attribute it measures",i)}
+            if c.attribute==ATTRIBUTE_NONE && (c.at_least!=0 || c.at_most!=0 || c.maintain) {return fmt.bprintf(out,"conditions[%d] has bounds or maintain and names no attribute: name the attribute it measures",i)}
+            if c.at_most<0 {return fmt.bprintf(out,"conditions[%d] asks for at most %v and an attribute is never below 0: give at_most above 0, or 0 for none",i,c.at_most)}
         case .Speed:
-            if c.attribute!=ATTRIBUTE_NONE {return fmt.bprintf(out,"conditions[%d] measures the speed of the Character and names an attribute: clear it",i)}
-            if c.at_least<0 {return fmt.bprintf(out,"conditions[%d] asks for a speed of at least %v: give 0 or more metres per second",i,c.at_least)}
+            if c.at_least<0 || c.at_most<0 {return fmt.bprintf(out,"conditions[%d] bounds a speed by %v and %v: give 0 or more metres per second (forward_speed is signed)",i,c.at_least,c.at_most)}
         case .Forward_Speed:
-            if c.attribute!=ATTRIBUTE_NONE {return fmt.bprintf(out,"conditions[%d] measures the forward speed of the Character and names an attribute: clear it",i)}
+        case .Move_Forward:
+            if abs(c.at_least)>1 || abs(c.at_most)>1 {return fmt.bprintf(out,"conditions[%d] bounds the share of the move toward where it faces by %v and %v: give -1 to 1 (0.5: within 60 degrees)",i,c.at_least,c.at_most)}
         }
     }
-    draining:=false
     for c,i in a.costs {
         if !finite(c.amount) || c.amount<0 {return fmt.bprintf(out,"costs[%d].amount is %v: give what it takes, 0 or more",i,c.amount)}
         if !finite(c.per_second) || c.per_second<0 {return fmt.bprintf(out,"costs[%d].per_second is %v: give what it takes every second, 0 or more",i,c.per_second)}
         if c.attribute==ATTRIBUTE_NONE && (c.amount!=0 || c.per_second!=0) {return fmt.bprintf(out,"costs[%d] takes from no attribute: name the attribute it takes from",i)}
-        if c.per_second>0 {draining=true}
+        if c.per_second>0 {pausing=true}
     }
-    if a.pause_modes!=0 && !draining {return "pause_modes pauses the per_second costs and it has none: give a cost per_second, or clear pause_modes"}
+    if a.pause_modes!=0 && !pausing {return "pause_modes pauses the per_second costs and the maintained conditions on movement, and it has neither: give one, or clear pause_modes"}
     if !seconds_ok(a.end_grace) {return fmt.bprintf(out,"end_grace is %v: give the seconds in its end_modes after which it completes, 0 or more",a.end_grace)}
     if a.end_grace>0 && a.end_modes==0 {return "end_grace is set and end_modes names no mode: name the modes it ends in, or clear end_grace"}
+    if a.cancel_modes&(a.modes|a.pause_modes|a.end_modes)!=0 {return "cancel_modes shares a mode with modes, pause_modes or end_modes, where it would never start, pause or wait its end_grace: keep each mode in one of them"}
     for &w,i in a.windows {
         has_span:=w.span[0]!=0
         if !has_span && w.to==0 {

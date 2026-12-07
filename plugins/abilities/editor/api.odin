@@ -277,13 +277,20 @@ block_text :: proc(s:^editor.Session,block:ab.Ability_Block,index:int,a:^ab.Abil
     case .Condition:
         if index<0 || index>=len(a.conditions) {break}
         c:=a.conditions[index]
-        bounds:=fmt.tprintf("at least %g",c.at_least) if c.at_most<=0 else fmt.tprintf("from %g to %g",c.at_least,c.at_most)
+        // As condition_holds measures them: a bound at 0 is none.
+        bounds:string
+        switch {
+        case c.at_least!=0 && c.at_most!=0: bounds=fmt.tprintf("from %g to %g",c.at_least,c.at_most)
+        case c.at_most!=0: bounds=fmt.tprintf("at most %g",c.at_most)
+        case: bounds=fmt.tprintf("at least %g",c.at_least)
+        }
         switch c.kind {
         case .Attribute:
             name,value:=attribute(s,user,local,c.attribute)
             return fmt.tprintf("condition %d: %s is %s and has to be %s",index,name,value,bounds)
         case .Speed: return fmt.tprintf("condition %d: the speed of its Character over the ground has to be %s m/s",index,bounds)
-        case .Forward_Speed: return fmt.tprintf("condition %d: the forward speed of its Character over the ground has to be %s m/s",index,bounds)
+        case .Forward_Speed: return fmt.tprintf("condition %d: the speed of its Character over the ground along where it faces (negative going back) has to be %s m/s",index,bounds)
+        case .Move_Forward: return fmt.tprintf("condition %d: the share of its move toward where its Character faces (1 ahead, 0.5 at 60 degrees, -1 back) has to be %s",index,bounds)
         }
     case .Cost:
         if index<0 || index>=len(a.costs) {break}

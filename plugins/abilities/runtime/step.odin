@@ -24,6 +24,7 @@ Ability_World :: struct {
     locomotions:^core.Table(locomotion.Locomotion_State,.Read), // the modes the characters are in
     grounds:^core.Table(phys.Character_State,.Read), // what Speed conditions measure from
     motions:^core.Table(core.Motion,.Read),
+    inputs:^core.Table(inp.Move_Input,.Read), // what Move_Forward conditions measure
     worlds:^core.Table(core.World_Transform,.Read),
     remotes:^core.Table(core.Remote,.Read),
     paces:^core.Table(core.Own_Pace,.Read), // the windows on the Own clock count the user's own time
@@ -517,10 +518,18 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
             }
             ability_end(t,e,u,active,at,.Completed,nil)
             active=nil
-        } else if active.hold && active.input.on!=.None && !input_state(seat,active.input.action).down || !costs_pay(t,e,u,active) {
+        } else if active.hold && active.input.on!=.None && !input_state(seat,active.input.action).down || !modes_allow(t,u,active) || !costs_pay(t,u,active) {
             ability_end(t,e,u,active,at,.Completed,nil)
             active=nil
         }
+    }
+    // Its statuses and values with the windows of this tick, which its maintained conditions
+    // measure: one that stops holding completes it, and they are derived again without it.
+    derive(t,e,u,active,at)
+    if active!=nil && !maintained(t,u,active) {
+        ability_end(t,e,u,active,at,.Completed,nil)
+        active=nil
+        derive(t,e,u,active,at)
     }
     if cached!=nil && seat!=nil {
         if mask:=kit_inputs(cached,seat);mask!=0 {
@@ -534,7 +543,6 @@ user_tick :: proc(t:^Tick,e:core.Entity,u:^Actor) {
             }
         }
     }
-    derive(t,e,u,active,at)
     // The best valid candidate starts.
     best:=-1
     best_ref:=next
@@ -589,25 +597,37 @@ mode_in :: proc(t:^Tick,e:core.Entity,modes:Ability_Modes) -> bool {
     return found && u32(loco.mode)<32 && modes&Ability_Modes(u32(1)<<u32(loco.mode))!=0
 }
 
-// Whether the running ability goes on: false once an attribute its per_second costs drain is spent
-// (the rates of Ability_State take it, rates_update) or its Character has been end_grace in its
-// end_modes, which completes it.
+// Whether the mode of its Character lets the running ability go on: false in one of its
+// cancel_modes, or once it has been end_grace in its end_modes.
 @(private)
-costs_pay :: proc(t:^Tick,e:core.Entity,u:^Actor,a:^Ability) -> bool {
-    if a.end_modes!=0 {
-        ending:=mode_in(t,u.driver,a.end_modes)
-        since:=u.local.end_since
-        if ending!=(since!=0) {
-            since=t.tick if ending else 0
-            local_edit(t,u).end_since=since
-        }
-        if ending && t.tick-since>=ticks_of(a.end_grace,t.dt) {return false}
+modes_allow :: proc(t:^Tick,u:^Actor,a:^Ability) -> bool {
+    if mode_in(t,u.driver,a.cancel_modes) {return false}
+    if a.end_modes==0 {return true}
+    ending:=mode_in(t,u.driver,a.end_modes)
+    since:=u.local.end_since
+    if ending!=(since!=0) {
+        since=t.tick if ending else 0
+        local_edit(t,u).end_since=since
     }
-    if a.pause_modes==0 || !mode_in(t,u.driver,a.pause_modes) {
-        for c in a.conditions {
-            if c.maintain && !condition_holds(t.w,u.driver,u.user,u.local,c) {return false}
-        }
+    return !ending || t.tick-since<ticks_of(a.end_grace,t.dt)
+}
+
+// Whether its maintained conditions hold, on the values derived for this tick; in its pause_modes
+// those on movement are not measured.
+@(private)
+maintained :: proc(t:^Tick,u:^Actor,a:^Ability) -> bool {
+    paused:=mode_in(t,u.driver,a.pause_modes)
+    for c in a.conditions {
+        if !c.maintain || paused && c.kind!=.Attribute {continue}
+        if !condition_holds(t.w,u.driver,u.user,u.local,c) {return false}
     }
+    return true
+}
+
+// Whether the attributes its per_second costs drain can pay this tick: false once one is spent
+// (the rates of Ability_State take it, rates_update).
+@(private)
+costs_pay :: proc(t:^Tick,u:^Actor,a:^Ability) -> bool {
     each: for c in a.costs {
         if c.attribute==ATTRIBUTE_NONE || !(c.per_second>0) {continue}
         for entry,i in u.user.attributes {
@@ -769,37 +789,47 @@ start_block :: proc(w:^Ability_World,tick:u64,dt:f32,e:core.Entity,user:^Ability
 
 // Whether a condition of an ability holds for user e now.
 condition_holds :: proc(w:^Ability_World,e:core.Entity,user:^Ability_User,local:^Ability_Local,c:Ability_Condition) -> bool {
-    within :: proc "contextless" (value:f32,c:Ability_Condition) -> bool {return value>=c.at_least && (c.at_most<=0 || value<=c.at_most)}
-    switch c.kind {
-    case .Attribute:
+    within :: proc "contextless" (value:f32,c:Ability_Condition) -> bool {
+        return (c.at_least==0 || value>=c.at_least) && (c.at_most==0 || value<=c.at_most)
+    }
+    if c.kind==.Attribute {
         if c.attribute==ATTRIBUTE_NONE {return true}
         value,found:=ability_value(user,local,c.attribute)
         return found && within(value,c)
+    }
+    capsule,made:=phys.character_capsule(w.physics,e)
+    if !made {return false}
+    yaw,faces:=facing_yaw(w,e,capsule.up_frame)
+    switch c.kind {
+    case .Attribute:
+    case .Move_Forward:
+        if !faces || w.inputs==nil {return false}
+        asked,asking:=core.get(w.inputs,e)
+        return asking && within(locomotion.move_forward(locomotion.move_facing(asked,yaw,capsule.up_frame)),c)
     case .Speed,.Forward_Speed:
         if w.grounds==nil || w.motions==nil {return false}
         ground,_:=core.get(w.grounds,e)
         motion,_:=core.get(w.motions,e)
-        capsule,made:=phys.character_capsule(w.physics,e)
-        if !made {return false}
         up:=mm.quat_rotate(capsule.up_frame,mm.Vec3{0,1,0})
         going:=motion.linear-ground.ground_velocity if ground.standing else motion.linear
         going-=up*linalg.dot(going,up)
         if c.kind==.Speed {return within(linalg.length(going),c)}
-        forward:=mm.quat_rotate(capsule.up_frame,mm.FORWARD)
-        if w.locomotions!=nil {
-            if loco,has:=core.get(w.locomotions,e);has && loco.ready {
-                forward=mm.quat_forward(capsule.up_frame*mm.quat_axis_angle({0,1,0},loco.yaw))
-            }
-        } else if w.worlds!=nil {
-            if placed,has:=core.get(w.worlds,e);has {
-                forward=mm.quat_forward(placed.rotation)
-            }
-        }
-        forward=linalg.normalize0(forward-up*linalg.dot(forward,up))
-        if forward=={} {return false}
-        return within(linalg.dot(going,forward),c)
+        return faces && within(linalg.dot(going,mm.quat_forward(capsule.up_frame*mm.quat_axis_angle({0,1,0},yaw))),c)
     }
     return false
+}
+
+// The yaw e faces about the up of frame: that of its locomotion once taken, else that of its
+// World_Transform; false without either.
+@(private)
+facing_yaw :: proc(w:^Ability_World,e:core.Entity,frame:mm.Quat) -> (yaw:f32,ok:bool) {
+    if w.locomotions!=nil {
+        if loco,has:=core.get(w.locomotions,e);has && loco.ready {return loco.yaw,true}
+    }
+    if w.worlds!=nil {
+        if placed,has:=core.get(w.worlds,e);has {return phys.look_yaw_of(frame,placed.rotation),true}
+    }
+    return
 }
 
 @(private)

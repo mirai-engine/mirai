@@ -1307,16 +1307,19 @@ clip_span_bound_windows_open_and_close_on_animation_events :: proc(t:^testing.T)
 
 // A running ability's per_second costs take nothing while its user's Character is in one of its
 // pause_modes, and it completes once the Character has been end_grace seconds in a row in one of
-// its end_modes; leaving them before that starts the grace again.
+// its end_modes; leaving them before that starts the grace again. In one of its cancel_modes it
+// completes on the tick it enters it, grace or not (a sprint that a slide ends).
 @(test)
 costs_pause_and_abilities_end_by_the_mode_of_the_character :: proc(t:^testing.T) {
     Phase :: struct {mode:locomotion.Locomotion_Mode,ticks:int}
     Case :: struct {phases:[3]Phase,running:bool,spent:f32}
-    walking,falling:=locomotion.MODE_WALKING,locomotion.MODE_FALLING
+    walking,falling,sliding:=locomotion.MODE_WALKING,locomotion.MODE_FALLING,locomotion.MODE_SLIDING
     for c in ([]Case{
         {phases={{walking,60},{},{}},running=true,spent=10},
         {phases={{falling,24},{walking,30},{falling,24}},running=true,spent=5},
         {phases={{walking,30},{falling,45},{}},running=false,spent=5},
+        {phases={{walking,30},{sliding,1},{}},running=false,spent=5},
+        {phases={{falling,20},{sliding,1},{}},running=false,spent=0},
     }) {
         f:=new(Fixture);defer free(f)
         if !fixture_make(t,f) {return}
@@ -1324,7 +1327,7 @@ costs_pause_and_abilities_end_by_the_mode_of_the_character :: proc(t:^testing.T)
         core.edit(&f.users,f.player).attributes[0]={attribute=HEALTH,base=100,max=100}
         core.add(&f.locomotions,f.player,locomotion.Locomotion_State{mode=walking})
         run:=&f.sheets[SLASH_1]
-        run^={duration=100,pause_modes=Ability_Modes(1<<u32(falling)),end_modes=Ability_Modes(1<<u32(falling)),end_grace=0.5}
+        run^={duration=100,pause_modes=Ability_Modes(1<<u32(falling)),end_modes=Ability_Modes(1<<u32(falling)),end_grace=0.5,cancel_modes=Ability_Modes(1<<u32(sliding))}
         run.costs[0]={attribute=HEALTH,per_second=10}
         test_world_settle(&f.w)
         ability_use(&f.requests,f.player,ref(SLASH_1))
@@ -1337,6 +1340,7 @@ costs_pause_and_abilities_end_by_the_mode_of_the_character :: proc(t:^testing.T)
             step(f,p.ticks)
         }
         testing.expectf(t,(user(f,f.player).ability==ref(SLASH_1))==c.running,"%v: running %v",c,user(f,f.player).ability)
+        testing.expectf(t,logged(f,.Completed,f.player,SLASH_1)==(0 if c.running else 1),"%v: completed %d times",c,logged(f,.Completed,f.player,SLASH_1))
         spent:=100-user(f,f.player).now[0]
         testing.expectf(t,abs(spent-c.spent)<0.4,"%v: spent %v",c,spent)
         testing.expect_value(t,f.problems.count,0)

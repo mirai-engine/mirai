@@ -1,7 +1,9 @@
 package abilities
 
+import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:strings"
 import "core:testing"
 import "mirai:core"
 import inp "mirai:engine/input"
@@ -23,6 +25,9 @@ import phys "plugins:physics/runtime"
 @(private="file") LEDGE_JUMP :: 1
 @(private="file") TABLE :: base.Asset_Id{9,9}
 @(private="file") JUMP :: inp.Action_Mask(1) // Walk_Action.Jump with the actions from 0
+@(private="file") FALLING :: Ability_Modes(1<<u32(locomotion.MODE_FALLING))
+@(private="file") WALKING :: Ability_Modes(1<<u32(locomotion.MODE_WALKING))
+@(private="file") SLIDING :: Ability_Modes(1<<u32(locomotion.MODE_SLIDING))
 
 @(private)
 @(test_world)
@@ -116,7 +121,7 @@ movement_box :: proc(f:^Movement,half,position:[3]f32) {
 @(private="file")
 movement_world :: proc(f:^Movement) -> Ability_World {
     return {time=f.time,characters=core.read(&f.characters),locomotions=core.read(&f.loco_states),grounds=core.read(&f.character_states),
-        motions=core.read(&f.bodies),worlds=core.read(&f.worlds),remotes=core.read(&f.remotes),paces=core.read(&f.paces),clock=core.CLOCK_DEFAULT,
+        motions=core.read(&f.bodies),inputs=core.read(&f.inputs),worlds=core.read(&f.worlds),remotes=core.read(&f.remotes),paces=core.read(&f.paces),clock=core.CLOCK_DEFAULT,
         physics=core.ref(&f.state),moves=&f.loco_requests,animations=&f.animations,problems=&f.problems}
 }
 
@@ -348,45 +353,162 @@ a_tactical_sprint_runs_entirely_from_ability_data :: proc(t:^testing.T) {
     testing.expect_value(t,f.problems.count,0)
 }
 
-// Forward_Speed with maintain blocks sprinting sideways or backward, starts moving forward,
-// survives a brief jump in pause_modes, and completes automatically when stopping or reversing.
+// The share of the move toward where the runner faces (Move_Forward, the cone of a Walk's sprint at
+// 0.5) gates a sprint and, maintained, ends it on the tick the move leaves the cone or stops, as
+// Fortnite and UE's sprints check the input: Forward_Speed at 1.5 m/s would still hold 70 degrees
+// off at 5 m/s. In its pause_modes (the air) that condition on movement waits, with no per_second
+// cost to pause, while a maintained attribute is still measured: energy lost in the air ends it.
 @(test)
-forward_speed_maintain_condition_gates_and_ends_sprint_by_direction :: proc(t:^testing.T) {
-    f:Movement
-    if !movement_init(t,&f,{0,0.01,0}) {return}
-    defer movement_destroy(&f)
-    movement_box(&f,{60,1,60},{0,-1,0})
-
-    falling:=Ability_Modes(1<<u32(locomotion.MODE_FALLING))
+maintained_conditions_on_movement_pause_in_the_air_and_attributes_do_not :: proc(t:^testing.T) {
+    f:=new(Movement)
+    defer free(f)
+    if !movement_init(t,f,{0,0.01,0}) {return}
+    defer movement_destroy(f)
+    movement_box(f,{60,1,60},{0,-1,0})
     sprint:=&f.sheets[SPRINT]
-    sprint.pause_modes=falling
-    sprint.end_modes=falling
-    sprint.end_grace=1.5
-    sprint.conditions[1]={kind=.Forward_Speed,at_least=1.5,maintain=true}
-
-    Case :: struct {name:string,move:[3]f32,should_start:bool}
-    for c in ([]Case{
-        {"backward",{0,0,1},false},
-        {"strafe right",{1,0,0},false},
-        {"forward",{0,0,-1},true},
+    sprint.pause_modes=FALLING
+    sprint.costs={}
+    sprint.conditions[0]={attribute=ENERGY,at_least=10,maintain=true}
+    sprint.conditions[1]={kind=.Move_Forward,at_least=locomotion.SPRINT_FORWARD,maintain=true}
+    out:[256]u8
+    testing.expectf(t,ability_check(sprint,out[:])=="","pause_modes with only a maintained condition on movement is valid: %q",ability_check(sprint,out[:]))
+    ahead,at_45,off_70:=[3]f32{0,0,-1},[3]f32{0.7071,0,-0.7071},[3]f32{0.9397,0,-0.342}
+    Phase :: struct {name:string,move:[3]f32,buttons:inp.Action_Mask,ticks:int,use:bool,effect:f32,running:bool}
+    for p in ([]Phase{
+        {name="runs ahead",move=ahead,ticks=30},
+        {name="starts ahead",move=ahead,ticks=1,use=true,running=true},
+        {name="goes on 45 degrees off",move=at_45,ticks=20,running=true},
+        {name="ends 70 degrees off at 5 m/s",move=off_70,ticks=1},
+        {name="does not start 70 degrees off",move=off_70,ticks=20,use=true},
+        {name="does not start sideways",move={1,0,0},ticks=20,use=true},
+        {name="does not start back",move={0,0,1},ticks=20,use=true},
+        {name="starts ahead again",move=ahead,ticks=20,use=true,running=true},
+        {name="jumps",move=ahead,buttons=JUMP,ticks=1,running=true},
+        {name="lets the move go in the air",ticks=12,running=true},
+        {name="loses energy in the air",ticks=1,effect=-25},
+        {name="lands",ticks=60},
+        {name="gets energy back and starts ahead",move=ahead,ticks=20,use=true,effect=25,running=true},
+        {name="jumps again",move=ahead,buttons=JUMP,ticks=1,running=true},
+        {name="lands without a move",ticks=90},
     }) {
-        movement_tick(&f,c.move,25)
-        ability_use(&f.ability_requests,f.e,{TABLE,core.Record_Id(SPRINT+1)})
-        movement_tick(&f,c.move,1)
-        testing.expectf(t,running(&f)==c.should_start,"%s: running=%v expected=%v",c.name,running(&f),c.should_start)
+        if p.effect!=0 {ability_effect(&f.ability_requests,f.e,{attribute=ENERGY,amount=p.effect})}
+        if p.use {ability_use(&f.ability_requests,f.e,{TABLE,core.Record_Id(SPRINT+1)})}
+        movement_tick(f,p.move,p.ticks,p.buttons)
+        testing.expectf(t,running(f)==p.running,"%s: running %v",p.name,running(f))
     }
-
-    // Reversing direction ends the maintained sprint automatically on the ground.
-    movement_tick(&f,{0,0,1},30)
-    testing.expect(t,!running(&f),"reversing direction ended maintained forward sprint")
-
-    // Restart forward, jump into pause_modes: maintain pauses while airborne and sprint survives.
-    movement_tick(&f,{0,0,-1},30)
-    ability_use(&f.ability_requests,f.e,{TABLE,core.Record_Id(SPRINT+1)})
-    movement_tick(&f,{0,0,-1},2)
-    testing.expect(t,running(&f),"sprint restarted moving forward")
-    movement_tick(&f,{0,0,-1},1,JUMP)
-    movement_tick(&f,{},12) // airborne with no move input: pause_modes keeps sprint alive
-    testing.expect(t,running(&f),"maintain pauses during pause_modes while jumping")
     testing.expect_value(t,f.problems.count,0)
+}
+
+// Forward_Speed is signed along where the Character faces, and a bound at 0 is none: at_most -1
+// is going back at 1 m/s or more. Where it faces is the yaw of its locomotion once taken, else its
+// World_Transform; with neither it does not hold, while Speed needs no facing.
+@(test)
+forward_speed_is_signed_along_where_the_character_faces :: proc(t:^testing.T) {
+    conditions:=[4]Ability_Condition{
+        {kind=.Forward_Speed,at_least=1.5},
+        {kind=.Forward_Speed,at_most=-1},
+        {kind=.Forward_Speed,at_least=-2,at_most=2},
+        {kind=.Speed,at_least=4},
+    }
+    holds :: proc(f:^Movement,w:^Ability_World,conditions:[4]Ability_Condition) -> (h:[4]bool) {
+        user,_:=core.get(&f.users,f.e)
+        local,_:=core.get(&f.locals,f.e)
+        for c,i in conditions {h[i]=condition_holds(w,f.e,&user,&local,c)}
+        return
+    }
+    Move :: struct {name:string,move:[3]f32,holds:[4]bool}
+    for c in ([]Move{
+        {"ahead",{0,0,-1},{true,false,false,true}},
+        {"back",{0,0,1},{false,true,false,true}},
+        {"sideways",{1,0,0},{false,false,true,true}},
+    }) {
+        f:=new(Movement)
+        defer free(f)
+        if !movement_init(t,f,{0,0.01,0}) {return}
+        defer movement_destroy(f)
+        movement_box(f,{60,1,60},{0,-1,0})
+        movement_tick(f,c.move,40)
+        w:=movement_world(f)
+        testing.expectf(t,holds(f,&w,conditions)==c.holds,"%s: %v",c.name,holds(f,&w,conditions))
+        if c.name!="ahead" {continue}
+        // Running ahead (-Z), with its locomotion's yaw not taken and its World_Transform turned
+        // around, it faces +Z: it goes back; with neither, it faces nowhere.
+        core.edit(&f.loco_states,f.e).ready=false
+        around:=core.World_Transform{}
+        around.rotation=linalg.quaternion_angle_axis_f32(math.PI,{0,1,0})
+        testing.expect(t,!core.has(&f.worlds,f.e) && core.add(&f.worlds,f.e,around),"the runner gets a World_Transform of its own")
+        test_world_settle(&f.w)
+        w=movement_world(f)
+        testing.expectf(t,holds(f,&w,conditions)==[4]bool{false,true,false,true},"facing its World_Transform: %v",holds(f,&w,conditions))
+        w.locomotions,w.worlds=nil,nil
+        testing.expectf(t,holds(f,&w,conditions)==[4]bool{false,false,false,true},"facing nowhere: %v",holds(f,&w,conditions))
+    }
+}
+
+// A maintained condition measures the values of the tick it runs, with the windows of that tick: a
+// window that opens at 0.5 s and takes an attribute out of the bound ends the ability on that very
+// tick, and the values of that tick are then those without the ability.
+@(test)
+maintained_conditions_measure_the_windows_of_their_own_tick :: proc(t:^testing.T) {
+    Case :: struct {name:string,condition:Ability_Condition,more:f32}
+    for c in ([]Case{
+        {"raised over at_most",{attribute=SPEED,at_most=1.2,maintain=true},0.4},
+        {"lowered under at_least",{attribute=SPEED,at_least=0.8,maintain=true},-0.4},
+    }) {
+        f:=new(Movement)
+        defer free(f)
+        if !movement_init(t,f,{0,0.01,0}) {return}
+        defer movement_destroy(f)
+        movement_box(f,{60,1,60},{0,-1,0})
+        sprint:=&f.sheets[SPRINT]
+        sprint^={duration=100,modes=WALKING}
+        sprint.conditions[0]=c.condition
+        sprint.windows[0]={from=0.5,to=100,modify={attribute=SPEED,more=c.more}}
+        movement_tick(f,{},30)
+        ability_use(&f.ability_requests,f.e,{TABLE,core.Record_Id(SPRINT+1)})
+        movement_tick(f,{},1)
+        testing.expectf(t,running(f),"%s: it starts",c.name)
+        movement_tick(f,{},29)
+        testing.expectf(t,running(f),"%s: it runs until the window opens",c.name)
+        movement_tick(f,{},1)
+        testing.expectf(t,!running(f),"%s: it ends the tick the window opens",c.name)
+        local,_:=core.get(&f.locals,f.e)
+        testing.expectf(t,local.values[1]==1,"%s: the values of that tick are without it: %v",c.name,local.values[1])
+        testing.expect_value(t,f.problems.count,0)
+    }
+}
+
+// The bounds of a condition and the modes of a sheet are checked as the step measures them: a bound
+// at 0 is none, so only a signed measure takes a negative at_most; pause_modes needs something to
+// pause, a per_second cost or a maintained condition on movement; a mode of cancel_modes that is
+// also in modes, pause_modes or end_modes would never start, pause or wait there.
+@(test)
+conditions_and_modes_are_checked_as_the_step_measures_them :: proc(t:^testing.T) {
+    Case :: struct {name:string,condition:Ability_Condition,modes,pause,end,cancel:Ability_Modes,wanted:string}
+    for c in ([]Case{
+        {name="going back",condition={kind=.Forward_Speed,at_most=-1}},
+        {name="between back and ahead",condition={kind=.Forward_Speed,at_least=-2,at_most=2}},
+        {name="crossed bounds",condition={kind=.Forward_Speed,at_least=2,at_most=-1},wanted="no value is both"},
+        {name="an attribute under 0",condition={attribute=ENERGY,at_most=-1},wanted="never below 0"},
+        {name="a speed under 0",condition={kind=.Speed,at_most=-1},wanted="forward_speed is signed"},
+        {name="a share past 1",condition={kind=.Move_Forward,at_least=1.5},wanted="-1 to 1"},
+        {name="a share with an attribute",condition={kind=.Move_Forward,attribute=ENERGY,at_least=0.5},wanted="names an attribute"},
+        {name="maintain without an attribute",condition={maintain=true},wanted="names no attribute"},
+        {name="pauses a maintained move",condition={kind=.Move_Forward,at_least=0.5,maintain=true},pause=FALLING},
+        {name="pauses only a maintained attribute",condition={attribute=ENERGY,at_least=1,maintain=true},pause=FALLING,wanted="has neither"},
+        {name="pauses nothing",pause=FALLING,wanted="has neither"},
+        {name="cancels apart from where it ends",end=FALLING,cancel=SLIDING},
+        {name="cancels where it ends",end=FALLING,cancel=FALLING|SLIDING,wanted="cancel_modes shares"},
+        {name="cancels where it starts",modes=SLIDING,cancel=SLIDING,wanted="cancel_modes shares"},
+    }) {
+        a:=Ability{duration=1,modes=c.modes,pause_modes=c.pause,end_modes=c.end,cancel_modes=c.cancel}
+        a.conditions[0]=c.condition
+        out:[256]u8
+        text:=ability_check(&a,out[:])
+        if c.wanted=="" {
+            testing.expectf(t,text=="","%s: %q",c.name,text)
+        } else {
+            testing.expectf(t,strings.contains(text,c.wanted),"%s: %q does not say %q",c.name,text,c.wanted)
+        }
+    }
 }

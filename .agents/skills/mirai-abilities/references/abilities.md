@@ -22,16 +22,29 @@ writes its rows in tables of its own (`records.create` with `rows_of`).
     window of that one however far it is (a combo's next technique pressed before the branch).
     It leaves with that run: an interruption or a cancel drops it after the kit's buffer.
 - `requires` (all of them) and `blocked_by` (any) are status masks; `modes` are locomotion modes
-  of the user's `Character` it starts in (none: any); `conditions` bound, by their `kind`, an
-  attribute, `speed` across up relative to ground, or signed `forward_speed` along facing `-Z`
-  (`maintain` re-checks each active tick outside `pause_modes` and completes the ability if false);
-  `costs` take `amount` from attribute bases when it starts (it cannot start with less) and
-  `per_second` while it runs after that, as the rate of the base, completing on the tick the
-  attribute is spent; `cooldown` is per ability row.
-- `pause_modes`: while the `Character` is in one of them its `per_second` costs take nothing (a
-  sprint in the air). `end_modes` with `end_grace`: it completes once the `Character` has been
-  `end_grace` seconds in a row in one of them (a sprint that runs off a cliff); leaving them starts
-  the grace again.
+  of the user's `Character` it starts in (none: any); `costs` take `amount` from attribute bases
+  when it starts (it cannot start with less) and `per_second` while it runs after that, as the
+  rate of the base, completing on the tick the attribute is spent; `cooldown` is per ability row.
+- `conditions` hold while what their `kind` measures is within `at_least`..`at_most`, a bound at 0
+  being none: `attribute` (its current value), `speed` (m/s across up relative to the ground),
+  `forward_speed` (that speed along where the `Character` faces, negative going back: `at_most`
+  -1 is going back at 1 m/s or more) and `move_forward` (the share of the move input toward where
+  it faces: 1 ahead, `locomotion.SPRINT_FORWARD` 0.5 at the edge of the 60 degree cone a `Walk`
+  sprints in, 0 sideways or without a move, -1 back). Where it faces is the yaw of its
+  `Locomotion_State` once taken, else its `World_Transform`; with neither a condition on facing
+  does not hold. `move_forward` is the input gate of a sprint (as Fortnite and UE check the
+  input): `forward_speed` 1.5 at 5 m/s still holds 70 degrees off. `ability_check` refuses bounds
+  no value meets (crossed, an attribute or a speed under 0, a share past -1..1).
+- `maintain` re-measures a condition every tick the ability runs, on the statuses and values of
+  that tick (its windows included), and completes it on the tick it stops holding. In
+  `pause_modes` the conditions on movement (every kind but `attribute`) are not measured; an
+  `attribute` one is (energy lost in the air ends a sprint).
+- `pause_modes`: while the `Character` is in one of them its `per_second` costs take nothing and
+  its maintained conditions on movement wait (a sprint in the air); it needs one of them to pause.
+  `end_modes` with `end_grace`: it completes once the `Character` has been `end_grace` seconds in a
+  row in one of them (a sprint that runs off a cliff); leaving them starts the grace again.
+  `cancel_modes`: it completes the tick the `Character` is in one of them (a sprint that a slide
+  ends), with no grace; a mode in it and in `modes`, `pause_modes` or `end_modes` is refused.
 - What the game decides about the world (a ledge ahead, a target in sight) is not a condition: a
   step of the game asks its query (`locomotion.ledge_ahead`) and uses the ability
   (`ability_use`), or gives the user a status the ability `requires` with an effect.
@@ -106,13 +119,16 @@ Each tick, for a user its end decides:
 
 1. The running ability advances to `local = tick - start`: windows that open or close at `local`
    emit their events, a window with a move asks for it on opening; at the duration it completes
-   and `next` becomes a candidate; a `hold` ability whose input is up completes.
+   and `next` becomes a candidate; a `hold` ability whose input is up, one in its `cancel_modes`
+   or past its `end_grace`, and one whose `per_second` costs cannot pay complete. Then statuses and
+   values are derived (below) with its windows of this tick, and one whose maintained condition no
+   longer holds completes and they are derived again without it.
 2. Each kit ability whose input fires enters the buffer with its tick, unless another ability runs
    and is not yet `input.after` seconds in; requests enter it the same way (`ability_use` waits as
    the sheet's `input.wait` says; an effect's `use`, the kit's buffer). An entry leaves after the
    kit's buffer seconds (with `wait` `running`, once the
    run it came in is also over) or when its ability starts.
-3. Statuses and values are derived (below), and every candidate is checked: requirements, modes,
+3. Every candidate is checked, on the statuses and values of this tick: requirements, modes,
    conditions, costs, cooldown and, while another ability runs, an open window of that one whose
    `cancel_into` has one of its tags, or the kit's `interrupts`. Of the valid ones the highest
    `priority` starts; on a tie, the one buffered first.
@@ -140,11 +156,21 @@ reports for each ability of the kit.
   window whose additive `move` adds to the jump of the walk, which a step of the game uses when
   jump is pressed with `locomotion.ledge_ahead` true. The recipe is `templates/game`
   (`movement.records`, `game_ledge_jump`); `movement_test.odin` tests the same sheets.
-- What those sheets cannot say: a cost per jump or per slide while the sprint runs (one ability
-  runs per user), a sprint that holds only while moving forward, an exponential ramp (ramps are
-  linear), a grace that counts only the descent of a jump (`end_grace` counts the whole time in
-  the air), and, of the ledge jump, an upward push, a cap on the speed and a least time at speed
-  before it (the boost is a layered move of a few ticks that air control then brakes).
+- A sprint that holds only while moving forward is a maintained `move_forward` condition at least
+  `locomotion.SPRINT_FORWARD` (and `pause_modes` falling, so the air does not end it); one that a
+  slide ends names `MODE_SLIDING` in `cancel_modes`. A sprint ability owns the `sprint` action
+  while the `Walk`'s `sprint_speed` is at most its `max_speed` (`WALK_DEFAULT`: 0): the walk then
+  never sprints on it, and the speed attribute is the one scale.
+- A cost or a gate on a change of mode while the sprint runs (a jump or a slide that spends
+  energy) is a step of the game that reads `locomotion.Locomotion_Events` (`entity`, `from`,
+  `to`, one per change) and applies an `ability_effect` that takes it; a jump blocked by an
+  attribute is a `jump` attribute at 0, which `set_jump_scale` makes refuse the jump. Locomotion
+  stays below abilities and holds no economy.
+- What those sheets cannot say: an exponential ramp (ramps are linear), a grace that counts only
+  the descent of a jump (`end_grace` counts the whole time in the air), a slide refused by an
+  attribute (only the jump has a scale that stops it), and, of the ledge jump, an upward push, a
+  cap on the speed and a least time at speed before it (the boost is a layered move of a few ticks
+  that air control then brakes).
 
 - `Ability_User.attributes` are entries of an attribute, the base it starts at, its max (0: none),
   its regeneration per second and its `regen_delay` (seconds to wait after the last cost, negative
