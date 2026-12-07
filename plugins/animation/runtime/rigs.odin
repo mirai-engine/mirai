@@ -31,14 +31,15 @@ Multi_IK_Joint :: struct {
 }
 MULTI_IK_JOINT_DEFAULT :: Multi_IK_Joint{preferred=1,frame=1}
 // A bone that reaches the position of its target by position_weight and its rotation by
-// rotation_weight. With use_pole the chain above it bends toward pole, a point of the world; reach
-// softens its approach to full extension and how far the chain may stretch past it.
+// rotation_weight. With use_pole the chain above it bends toward pole, a point of the rig
+// (rig_pole); reach softens its approach to full extension and how far the chain may stretch past
+// it.
 Multi_IK_Effector :: struct {
     name:[64]u8 `mirai:"text"`,
     bone:Bone_Ref,
     target:Spatial_Definition `mirai:"optional"`,
     position_weight,rotation_weight:f32 `mirai:"optional,min=0,max=1"`,
-    pole:mm.Vec3 `mirai:"optional"`,
+    pole:mm.Vec3 `mirai:"optional,unit=m"`,
     use_pole:bool `mirai:"optional"`,
     reach:lib.Chain_Reach `mirai:"optional"`,
 }
@@ -159,9 +160,13 @@ rig_binding_publish :: proc(binding:^$T,state:^Playing,kind:Modifier_Kind) {
     binding.ready=true;binding.diagnostic={rig=state.entity,kind=kind}
 }
 
-rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,dt:f32,playback:^Playback=nil) -> bool {
+// Where the entity of a rig is, which its poles follow (rig_pole); placed is false when it or one of
+// its parents has no Transform.
+Rig_Frame :: struct {transform:mm.Transform,placed:bool}
+
+rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,frame:Rig_Frame,dt:f32,playback:^Playback=nil) -> bool {
     if state==nil || runtime==nil || !finite(dt) || dt<0 {return false}
-    valid:=rigs_chains_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,dt,playback)
+    valid:=rigs_chains_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,frame,dt,playback)
     dynamics:=dynamics_apply(state,runtime,rig,pose,inputs,root_transform,dt)
     shaped:=rig_shapes_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,playback)
     followed:=follow_apply(state,runtime,rig,pose,inputs,transforms,parents,root_transform,playback)
@@ -186,7 +191,7 @@ rig_problem :: proc(problems:^core.Problems,rig:core.Entity,kind:Modifier_Kind,v
 }
 
 @(private)
-rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,dt:f32,playback:^Playback) -> bool {
+rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier_Rig,pose:Pose_Profile,inputs:Constraint_Inputs,transforms:^core.Table(core.Transform),parents:^core.Table(core.Parent,.Read),root_transform:mm.Transform,frame:Rig_Frame,dt:f32,playback:^Playback) -> bool {
     if len(pose.multi_ik)+len(pose.twist)==0 {return true}
     skeleton:=playing_skeleton(state);valid:=true
     for &config,slot in pose.multi_ik {
@@ -209,11 +214,16 @@ rigs_chains_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,rig:^Modifier
             rig_binding_publish(binding,state,.Multi_IK)
         }
         if !enabled || weight<=0 {continue}
-        targets_valid:=true
+        targets_valid,poles_placed:=true,true
         for &effector,i in config.effectors {
             target,ok:=spatial_target_sample(modifier_target(rig,.Multi_IK,slot,&effector.target,i),&binding.targets[i],playback,transforms,parents,inputs.worlds);targets_valid &&=ok
+            poles_placed &&=frame.placed || !effector.use_pole
             bone:=binding.effectors[i].bone
-            binding.effectors[i]={bone=bone,position=target.position,rotation=target.rotation,position_weight=effector.position_weight,rotation_weight=effector.rotation_weight,pole=effector.pole,use_pole=effector.use_pole,reach=effector.reach}
+            binding.effectors[i]={bone=bone,position=target.position,rotation=target.rotation,position_weight=effector.position_weight,rotation_weight=effector.rotation_weight,pole=rig_pole(frame.transform,effector.pole),use_pole=effector.use_pole,reach=effector.reach}
+        }
+        if !poles_placed {
+            core.report(inputs.problems,state.entity,"animation.rig_parent","Multi IK '%s' of the .character of this rig cannot place its poles: it or one of its parents has no Transform; give them one",base.text_get(config.name[:]))
+            valid=false;continue
         }
         if !targets_valid {modifier_request_rejected(runtime,state.entity,.Missing_Target);rig_problem(inputs.problems,state.entity,.Multi_IK,&config,.Target);valid=false;continue}
         copy(binding.backup[:],playing_pose(state,.Local));settings:=config.settings;settings.root=binding.root

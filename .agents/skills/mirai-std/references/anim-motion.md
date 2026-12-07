@@ -140,9 +140,12 @@ rig; `fraction` is the part of the remaining time that this step consumes.
   - It turns the pelvis and distributes the inverse compensation over the spine.
   - The stride scales the projection of each foot with respect to its own hip over the direction of
     travel, keeping the separation that comes from the pelvis.
-  - No leg ends more extended than the clip has it: the pelvis drops along `up` by the least that
-    brings every warped foot within its source hip-to-foot distance, and a foot still beyond it
-    (a stride that no height reaches) is pulled back toward its hip.
+  - No leg ends more extended than the clip has it. Each leg asks the pelvis to drop along `up`
+    by what puts its warped foot on its source hip-to-foot distance (out of reach, by what brings
+    the hip closest), less the height of that foot over the lowest warped foot; the pelvis drops
+    by the largest ask, and a foot still beyond reach is pulled back toward its hip. A planted
+    foot lands exactly, a lifted one misses by at most its height, and the drop is continuous in
+    the stride (`pose_stride_warp_bounds_foot_error_and_keeps_the_pelvis_continuous`).
   - The pole of the knee comes from the source flexion plane ([common pole](anim.md)), without
     configuring another plane.
   - It keeps the lengths and the world rotation of each foot after the pelvis turn.

@@ -41,7 +41,7 @@ gallery_rigs :: proc(o:^Out) {
             // Every bone from the tip up to the root is a joint; near full extension a chain of nine
             // takes more turns than the default to settle.
             tip:=anim.MULTI_IK_EFFECTOR_DEFAULT;base.text_set(tip.name[:],"tip");tip.bone=anim.bone_ref("joint8");tip.target=anim.spatial_definition_point(origin+{0,2.5,0})
-            tip.pole,tip.use_pole,tip.reach=origin+{0,1,1},true,{soft_distance=.3,max_stretch=.4}
+            tip.pole,tip.use_pole,tip.reach={0,1,1},true,{soft_distance=.3,max_stretch=.4}
             effectors:=[1]anim.Multi_IK_Effector{tip}
             reach:=anim.MULTI_IK_CONSTRAINT_DEFAULT;base.text_set(reach.name[:],"reach");reach.root,reach.effectors=anim.bone_ref("joint0"),effectors[:];reach.settings.iterations=64
             gallery_set(o,"animation_gallery/rig_playground","playground_stretch",{},{pose={multi_ik={reach}}})

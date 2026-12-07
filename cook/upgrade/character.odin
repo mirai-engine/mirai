@@ -116,3 +116,14 @@ character_13 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
     }
     return .None
 }
+
+// The poles of IK and of the effectors of Multi IK were points of the world and are points of the
+// rig (meters along the axes of its entity, from where it stands): where the rig stood is in no
+// file, so they are kept, which is where they were for a rig at the origin facing -Z.
+@(private)
+character_14 :: proc(doc:^asset.Document,c:^Context) -> asset.Error {
+    for name in ([2]string{"ik","multi_ik_effectors"}) {
+        if table,found:=asset.document_table(doc,name);found && doc.tables[table].rows>0 {c.left+={.IK_Poles}}
+    }
+    return .None
+}

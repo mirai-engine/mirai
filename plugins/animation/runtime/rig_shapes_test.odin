@@ -179,7 +179,8 @@ follow_switches_spaces_without_a_jump_and_keeps_its_channel_masks :: proc(t:^tes
 @(test)
 ik_holds_the_rotation_it_is_asked_and_look_keeps_its_up_axis :: proc(t:^testing.T) {
     problems:core.Problems
-    rig:=core.entity_make(1,1)
+    entities:core.Entities;core.entities_init(&entities);defer core.entities_destroy(&entities)
+    rig:=core.create(&entities)
     state:=rig_test_state(rig,3,.5);defer playing_free(&state)
     turn:=mm.quat_axis_angle({0,1,0},.7)
     ik:=IK_CONSTRAINT_DEFAULT;ik.root,ik.joint,ik.end=bone_ref("joint1"),bone_ref("joint2"),bone_ref("joint3")
@@ -190,6 +191,7 @@ ik_holds_the_rotation_it_is_asked_and_look_keeps_its_up_axis :: proc(t:^testing.
     test_modifier_profile(&cache,&characters,rig,{ik=iks[:]})
     playback:Playback;defer playback_free(&playback)
     transforms:core.Table(core.Transform);defer core.table_destroy(&transforms)
+    core.add(&transforms,rig,core.from_math(mm.TRANSFORM_IDENTITY));core.table_settle(&transforms,&entities)
     constraints_apply(&state,&playback,{problems=&problems},&cache,&transforms,{},0,characters=&characters)
     testing.expect_value(t,problems.count,0)
     testing.expect(t,linalg.length(playing_pose(&state,.World)[3].position-ik.target.position)<1e-4 && mm.quat_angle(playing_pose(&state,.World)[3].rotation,turn)<1e-4)

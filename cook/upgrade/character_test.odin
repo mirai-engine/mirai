@@ -6,6 +6,7 @@ import "core:strings"
 import "core:testing"
 import "mirai:asset"
 import "mirai:std/base"
+import mm "mirai:std/math"
 
 // The spheres the springs of version 12 met were placed in the world: a collider of version 13
 // rides a bone, so they go, and whoever upgrades the file is told.
@@ -44,7 +45,7 @@ character_12_upgrades_path_settings_and_leaves_the_spheres_of_the_world :: proc(
     file:asset.Asset
     if !testing.expect_value(t,asset.asset_open(&file,migrated),asset.Error.None) {return}
     defer asset.asset_close(&file)
-    testing.expect_value(t,file.blob.header.kind_version,u16(14))
+    testing.expect_value(t,file.blob.header.kind_version,u16(15))
     testing.expect_value(t,file.blob.header.id,id)
     _,found:=asset.asset_table(&file,"springs")
     testing.expect(t,!found)
@@ -80,5 +81,44 @@ character_12_upgrades_path_settings_and_leaves_the_spheres_of_the_world :: proc(
     testing.expect_value(t,len(report.failures),0)
     if testing.expect_value(t,len(report.notes),1) {
         testing.expect(t,strings.contains(report.notes[0],"hero.character") && strings.contains(report.notes[0],"spheres"),report.notes[0])
+    }
+}
+
+// The poles of version 14 were points of the world: version 15 reads them as points of the rig, so
+// they are kept as they were and whoever upgrades a file with IK is told; a file without is not.
+@(test)
+character_14_keeps_the_poles_and_says_they_are_of_the_rig_now :: proc(t:^testing.T) {
+    IK_14 :: struct {pole:mm.Vec3,weight:f32}
+    Case :: struct {ik:[]IK_14,effectors:int,left:bit_set[Left]}
+    poles:=[2]IK_14{{{.9,.9,.6},1},{{0,1,-1},.5}}
+    for c in ([]Case{{poles[:],0,{.IK_Poles}},{nil,1,{.IK_Poles}},{nil,0,{}}}) {
+        types:asset.Types
+        asset.types_init(&types)
+        defer asset.types_destroy(&types)
+        doc:asset.Document
+        asset.document_init(&doc,asset.Fourcc(0x52414843),{14,15})
+        defer asset.document_destroy(&doc)
+        doc.kind_version=14
+        effectors:=make([]IK_14,c.effectors);defer delete(effectors)
+        _,put:=asset.document_put(&doc,&types,"ik",c.ik)
+        _,put_effectors:=asset.document_put(&doc,&types,"multi_ik_effectors",effectors)
+        original,encode:=asset.document_bytes(&doc)
+        defer delete(original)
+        if !testing.expect(t,put==.None && put_effectors==.None && encode==.None) {return}
+        upgrading:=Context{types=&types}
+        migrated,changed,error:=bytes(original,&upgrading,steps())
+        defer delete(migrated)
+        if !testing.expect(t,changed && error==.None) {return}
+        file:asset.Asset
+        if !testing.expect_value(t,asset.asset_open(&file,migrated),asset.Error.None) {return}
+        defer asset.asset_close(&file)
+        rows,read:=asset.asset_rows(&file,&types,"ik","",IK_14)
+        testing.expect(t,file.blob.header.kind_version==15 && read==.None && len(rows)==len(c.ik))
+        for row,i in rows {testing.expect_value(t,row,c.ik[i])}
+        testing.expect_value(t,upgrading.left,c.left)
+        for length in 0..<len(original) {
+            cut,cut_changed,_:=bytes(original[:length],&upgrading,steps())
+            testing.expect(t,!cut_changed && cut==nil)
+        }
     }
 }

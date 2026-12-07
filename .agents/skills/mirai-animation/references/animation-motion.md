@@ -17,14 +17,18 @@ by [motion matching](animation.md#locomotion-by-motion-matching), landed on time
   definition.
 - `Pose_Warp_Profile` warps the pelvis, spine and legs of the body of the skeleton:
   `orientation` turns the pelvis compensating the spine and `stride` scales the stride from each
-  hip. The IK carries the flexion
-  plane of the already-turned source pose to the new axis, without poles. A stride of one or an
-  angle of zero leave the pose exact. It is applied before grounding and the constraints, after
-  physics publishes the place of the actor. Below `MOTION_WARP_FADE_SPEED` of the body or of its
-  clip it fades out with that speed, so a body that slows to a stop keeps the pose of the clip
-  without the stride shrinking to its minimum on the way. The turn and the stride follow those
-  asked by a spring, so a body that starts or turns at once does not swing the legs round, nor
-  drop the pelvis that a long stride lowers, in a tick; a clip
+  hip. No leg extends past the clip: each asks the pelvis to drop by what puts its foot on that
+  reach (out of reach, by what brings the hip closest), less the height of the foot over the
+  lowest foot, and the pelvis drops by the largest ask; a planted foot lands exactly, a lifted one
+  misses by at most its height
+  (`pose_stride_warp_bounds_foot_error_and_keeps_the_pelvis_continuous`), and the drop is continuous
+  in the stride. The IK carries the flexion plane of the already-turned source pose to the new axis,
+  without poles. A stride of one or an angle of zero leave the pose exact. It is applied before
+  grounding and the constraints, after physics publishes the place of the actor. Below
+  `MOTION_WARP_FADE_SPEED` of the body or of its clip it fades out with that speed, so a body that
+  slows to a stop keeps the pose of the clip without the stride shrinking to its minimum on the way.
+  The turn and the stride follow those asked by a spring, so a body that starts or turns at once
+  does not swing the legs round, nor drop the pelvis that a long stride lowers, in a tick; a clip
   that stands travels nowhere, so a start turns from the walk's own direction, not the idle's.
 `Motion_Runtime` (of the world, copied for Play and rollback):
 

@@ -38,6 +38,6 @@ test_rigs_apply :: proc(state:^Playing,runtime:^Modifier_Runtime,characters:^Cha
     if pose==nil {pose=&empty}
     if len(pose.dynamics)>0 && !lib.pose_world(playing_topology(state).parents[:],
         playing_pose(state,.Local),playing_pose(state,.World),root) {return false}
-    return rigs_apply(state,runtime,rig,pose^,inputs,transforms,parents,root,dt,playback)
+    return rigs_apply(state,runtime,rig,pose^,inputs,transforms,parents,root,{root,true},dt,playback)
 }
 

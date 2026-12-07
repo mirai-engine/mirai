@@ -28,6 +28,17 @@ other way to name it.
   skeleton does not have) leaves the operation unapplied that tick and remains as `Missing_Target`
   in `modifier_request_error`.
 
+## Poles
+
+The `pole` of IK and of each effector of Multi IK is a point of the rig (`rig_pole`): meters along
+the axes of the entity of the rig from where it stands, turned and moved with it, also under a
+parent, but not scaled, so a rig imported in centimeters at `.01` keeps its poles where they were
+written. The IK default, `{0,1,-1}`, is a meter ahead and a meter up: knees and elbows of a rig
+of human size bend forward. A rig whose entity or a parent of it has no Transform places no pole:
+its IK, and each Multi IK with `use_pole`, does nothing that tick and reports
+`animation.rig_parent`. `.character` 14 held world points; its upgrade keeps them (the same point
+for a rig at the origin facing -Z) and says so.
+
 ## Operations
 
 - **Spline IK**: the chain over a cubic Bézier of four targets, with `up` as the axis it keeps and
@@ -69,9 +80,9 @@ other way to name it.
   as an index of a skeleton, and its translation is `Fixed` or `Translate`. Without joints every
   bone from each effector up to the root is one, of default settings. It diagnoses residual,
   angular error and convergence.
-  - Per effector, `use_pole` bends its chain toward `pole`, a point of the world: a straight chain
-    first turns its joints a little toward it, and each iteration turns the chain about the line
-    from its top joint to the effector, which keeps the effector in place, until its bend faces
+  - Per effector, `use_pole` bends its chain toward `pole`, a [point of the rig](#poles): a straight
+    chain first turns its joints a little toward it, and each iteration turns the chain about the
+    line from its top joint to the effector, which keeps the effector in place, until its bend faces
     the pole; a turn that the limits of the top joint clamp waits, so the pole never fights them.
   - `reach` (`soft_distance`, `max_stretch`) softens the approach to full extension and stretches
     the bones below the top joint past it, before the solve; the residual is measured from that

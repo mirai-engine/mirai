@@ -148,45 +148,76 @@ bone_constraints_solve_world_targets_under_rotated_uneven_parents_and_respect_so
     testing.expect_value(t,problems.count,1)
 }
 
+// The pole of an IK and of a Multi IK effector is a point of the rig: it turns and moves with its
+// entity, under a parent too, and is in meters whatever the scale of the rig, so an elbow bends
+// behind a rig turned anywhere or imported in centimeters at .01. A rig with no Transform places
+// no pole and says so.
 @(test)
-ik_pole_rotates_and_translates_with_the_rig :: proc(t:^testing.T) {
+ik_poles_are_points_of_the_rig_whatever_its_place_parent_and_scale :: proc(t:^testing.T) {
     w:Constraints_World
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
-    locals:=[3]mm.Transform{mm.TRANSFORM_IDENTITY,{{0,-.5,0},1,{1,1,1}},{{0,-.5,0},1,{1,1,1}}}
-
-    Case :: struct {name:string,pos:mm.Vec3,yaw:f32}
+    Case :: struct {name:string,local,parent:mm.Transform,parented:bool}
+    turned:=mm.quat_axis_angle({0,1,0},mm.PI*.5)
     cases:=[]Case{
-        {"origin facing -Z",{0,0,0},0},
-        {"moved far and turned 180",{25,0,-40},mm.PI},
-        {"turned +90",{10,2,15},mm.PI*.5},
+        {name="at the origin",local=mm.TRANSFORM_IDENTITY},
+        {name="moved and turned back",local={{25,0,-40},mm.quat_axis_angle({0,1,0},mm.PI),{1,1,1}}},
+        {name="under a turned parent",local={{3,0,1},turned,{1,1,1}},parent={{-8,1,6},turned,{1,1,1}},parented=true},
+        {name="in centimeters at .01",local={{10,2,15},turned,{.01,.01,.01}}},
     }
     for c in cases {
-        rig:=core.create(&w.entities)
-        rot:=mm.quat_axis_angle({0,1,0},c.yaw)
-        actor:=mm.Transform{position=c.pos,rotation=rot,scale={1,1,1}}
-        core.add(&w.transforms,rig,core.from_math(actor))
-        test_world_settle(&w)
-        state:=constraint_fixture_state(rig,locals[:]);defer playing_free(&state)
-        state.bindings[1].entity=core.NONE;state.bindings[2].entity=core.NONE
-        playing_pose(&state,.Local)[0]=actor
-        config:=IK_CONSTRAINT_DEFAULT
-        config.root,config.joint,config.end=bone_ref("10"),bone_ref("11"),bone_ref("12")
-        // Reach forward in rig space, with the elbow pole behind the rig (+Z in rig space).
-        config.target=spatial_definition_point(mm.transform_point(actor,{0,-.6,-.3}))
-        config.pole={0,0,2}
-        values:=[1]IK_Constraint{config}
-        characters:Character_Assets;defer character_assets_free(&characters)
-        modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
-        test_modifier_profile(&modifiers,&characters,rig,{ik=values[:]})
-        playback:Playback;defer playback_free(&playback)
-        problems:core.Problems
-        constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),0.1,characters=&characters)
-        testing.expect_value(t,problems.count,0)
-        // Joint must bend toward the rig's +Z (behind the character), regardless of world pose.
-        back:=mm.quat_rotate(rot,{0,0,1})
-        joint_offset:=playing_pose(&state,.World)[1].position-playing_pose(&state,.World)[0].position
-        testing.expectf(t,linalg.dot(joint_offset,back)>0.1,"%s: elbow bent %v instead of behind %v",c.name,joint_offset,back)
+        for multi in ([2]bool{false,true}) {
+            rig:=core.create(&w.entities)
+            core.add(&w.transforms,rig,core.from_math(c.local))
+            parent_world:=mm.TRANSFORM_IDENTITY
+            if c.parented {
+                parent:=core.create(&w.entities)
+                core.add(&w.transforms,parent,core.from_math(c.parent))
+                core.add(&w.parents,rig,{entity=parent})
+                parent_world=c.parent
+            }
+            test_world_settle(&w)
+            frame:=mm.transform_compose(parent_world,c.local)
+            // A shoulder 1.4 m up and two bones of .5 m, in the units of the rig.
+            unit:=1/c.local.scale.x
+            locals:=[4]mm.Transform{c.local,{{0,1.4*unit,0},1,{1,1,1}},{{0,-.5*unit,0},1,{1,1,1}},{{0,-.5*unit,0},1,{1,1,1}}}
+            state:=constraint_fixture_state(rig,locals[:]);defer playing_free(&state)
+            for &binding in state.bindings[1:] {binding.entity=core.NONE}
+            shoulder:=mm.transform_point(frame,locals[1].position)
+            // The hand reaches down and ahead; the pole is behind the rig at the height of the shoulder.
+            target:=spatial_definition_point(shoulder+mm.quat_rotate(frame.rotation,{0,-.6,-.3}))
+            pole:=mm.Vec3{0,1.4,2}
+            profile:Pose_Profile
+            ik:=[1]IK_Constraint{IK_CONSTRAINT_DEFAULT}
+            ik[0].root,ik[0].joint,ik[0].end,ik[0].target,ik[0].pole=bone_ref("11"),bone_ref("12"),bone_ref("13"),target,pole
+            effectors:=[1]Multi_IK_Effector{MULTI_IK_EFFECTOR_DEFAULT}
+            effectors[0].bone,effectors[0].target,effectors[0].pole,effectors[0].use_pole=bone_ref("13"),target,pole,true
+            chain:=[1]Multi_IK_Constraint{MULTI_IK_CONSTRAINT_DEFAULT}
+            base.text_set(chain[0].name[:],"arm");chain[0].root,chain[0].effectors=bone_ref("11"),effectors[:]
+            if multi {profile.multi_ik=chain[:]} else {profile.ik=ik[:]}
+            characters:Character_Assets;defer character_assets_free(&characters)
+            modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
+            test_modifier_profile(&modifiers,&characters,rig,profile)
+            playback:Playback;defer playback_free(&playback)
+            problems:core.Problems
+            constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),.1,characters=&characters)
+            back:=mm.quat_rotate(frame.rotation,{0,0,1})
+            elbow:=playing_pose(&state,.World)[2].position-playing_pose(&state,.World)[1].position
+            hand:=linalg.length(playing_pose(&state,.World)[3].position-target.position)
+            testing.expectf(t,problems.count==0 && hand<.01 && linalg.dot(elbow,back)>.1,"%s (multi %v): %d problems, the hand misses by %.4f m, the elbow is %v and behind is %v",c.name,multi,problems.count,hand,elbow,back)
+        }
     }
+    rig:=core.create(&w.entities)
+    locals:=[3]mm.Transform{mm.TRANSFORM_IDENTITY,{{0,-.5,0},1,{1,1,1}},{{0,-.5,0},1,{1,1,1}}}
+    state:=constraint_fixture_state(rig,locals[:]);defer playing_free(&state)
+    ik:=[1]IK_Constraint{IK_CONSTRAINT_DEFAULT}
+    ik[0].root,ik[0].joint,ik[0].end,ik[0].target=bone_ref("10"),bone_ref("11"),bone_ref("12"),spatial_definition_point({0,-.6,-.3})
+    characters:Character_Assets;defer character_assets_free(&characters)
+    modifiers:Modifier_Runtime;defer modifier_runtime_free(&modifiers)
+    test_modifier_profile(&modifiers,&characters,rig,{ik=ik[:]})
+    playback:Playback;defer playback_free(&playback)
+    problems:core.Problems
+    before:=playing_pose(&state,.Local)[1]
+    constraints_apply(&state,&playback,{problems=&problems},&modifiers,&w.transforms,core.read(&w.parents),.1,characters=&characters)
+    testing.expect(t,problems.count==1 && playing_pose(&state,.Local)[1]==before,"a rig with no Transform places no pole and says so")
 }
-
