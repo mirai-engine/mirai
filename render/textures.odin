@@ -113,7 +113,7 @@ texture_reduce :: proc(src: []u8, sw, sh: int, dst: []u8, dw, dh: int, decode: ^
 alpha_coverage :: proc(pixels: []u8, cutoff, scale: f32) -> f32 {
 	covered := 0
 	for i := 3; i < len(pixels); i += 4 {
-		if f32(pixels[i]) * scale >= cutoff * 255 {covered += 1}
+		if f32(u8(min(f32(pixels[i]) * scale + 0.5, 255))) >= cutoff * 255 {covered += 1}
 	}
 	return f32(covered) / f32(max(len(pixels) / 4, 1))
 }
@@ -128,7 +128,7 @@ alpha_coverage_keep :: proc(pixels: []u8, cutoff, wanted: f32) {
 		scale := (lo + hi) * 0.5
 		if alpha_coverage(pixels, cutoff, scale) < wanted {lo = scale} else {hi = scale}
 	}
-	scale := (lo + hi) * 0.5
+	scale := hi
 	for i := 3; i < len(pixels); i += 4 {pixels[i] = u8(min(f32(pixels[i]) * scale + 0.5, 255))}
 }
 
