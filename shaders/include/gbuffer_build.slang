@@ -50,23 +50,22 @@ struct Gbuffer_Cluster {
     float4 moved, before; // mirai_batch_instance now and in the frame before; zero: at rest
 #endif
 #ifdef GBUFFER_PROGRAMMED
-    bool programmed;       // the function vertex of the program of the stage moves its vertices (batch_programmed)
-    float4 custom;         // the four numbers of its instance
-    float4 parameters[16]; // of its row, as its instance shows it
+    bool programmed; // the function vertex of the program of the stage moves its vertices (batch_programmed), by the parameters it holds (program_parameters_hold)
+    float4 custom;   // the four numbers of its instance
 #endif
 };
 
 #ifdef GBUFFER_PROGRAMMED
 // What the function vertex of the program reads of the cluster of an
-// instance `index`, whose material k has: a function that reads the time
+// instance `index`, whose material k has, its parameters held once for the
+// cluster and for the surface of its pixels: a function that reads the time
 // moves its vertices since the frame before, wherever its instance stands.
 void gbuffer_cluster_program(inout Gbuffer_Cluster k, uint index, Instance inst) {
     k.programmed = batch_programmed(index, k.material);
     k.custom = float4(0.0);
-    for (uint i = 0u; i < 16u; i++) k.parameters[i] = float4(0.0);
     if (!k.programmed) return;
     k.custom = instance_custom(inst);
-    material_parameters(k.material, inst.material_values, k.parameters);
+    program_parameters_hold(k.material, inst.material_values);
     if ((materials[k.material].volume.flags & MATERIAL_PROGRAM_VERTEX_TIMED) != 0u) k.still = false;
 }
 
@@ -75,7 +74,7 @@ void gbuffer_cluster_program(inout Gbuffer_Cluster k, uint index, Instance inst)
 Mesh_Point gbuffer_programmed(Gbuffer_Cluster k, Mesh mesh, Mesh_Point at, float4 world[3], float time) {
     Mirai_Vertex_Context ctx = vertex_context(mesh, at, world, k.custom, frame.origin.xyz, time, frame.time.y);
     Mirai_Vertex v = mirai_vertex_default(ctx);
-    mirai_vertex_program(0u, k.parameters, ctx, v);
+    mirai_vertex_program(0u, program_parameters, ctx, v);
     v = vertex_finite(v, ctx);
     at.position = v.position;
     at.normal = v.normal;

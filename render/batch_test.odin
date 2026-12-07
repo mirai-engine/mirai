@@ -1,10 +1,12 @@
 package mirai_render
 
+import "base:intrinsics"
 import "core:math"
 import "mirai:render/abi"
 import "core:math/linalg"
 import "core:slice"
 import "core:testing"
+import "mirai:rhi"
 import mm "mirai:std/math"
 
 // A unit box centred on the origin.
@@ -730,7 +732,7 @@ a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_progr
 	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25 + 0.5 * 2))
 	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0.5 * 2))
 	testing.expect(t, b.programmed == 1 && b.programs_stale)
-	testing.expect(t, !batch_programs_moving(r), "without its stages made, the engine draws it at rest")
+	testing.expect(t, batch_programs_ready(r) == {} && b.ready_count == 0, "without its stages made, the engine draws it at rest")
 	testing.expect(t, !b.programs_stale && program_bit_has(&b.programs, pieces.id))
 	// The reach its parameter gives is read again when the parameter changes.
 	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {1, 0, 0, 0}))
@@ -743,7 +745,7 @@ a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_progr
 	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25))
 	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0))
 	batch_programs_update(r)
-	testing.expect(t, b.programmed == 0 && b.programs == {} && !batch_programs_moving(r))
+	testing.expect(t, b.programmed == 0 && b.programs == {} && batch_programs_ready(r) == {} && b.ready_count == 0)
 	// A batch that rays alone meet is drawn by no view, nor moved.
 	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
 	rays, rays_problem := batch_set(r, 0, 0, {mesh = source, material = 1, flags = {.Rays_Only, .Ray_Visible}}, instances)
@@ -754,4 +756,95 @@ a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_progr
 	batches_build(r)
 	testing.expect_value(t, b.programmed, 0)
 	testing.expect(t, batch_remove(r, rays))
+}
+
+// The slot of a program in the table of a frame, as vertex_program_slot of
+// scene.slang reads it: 1 + its rank by id among those ready, 0 for one not.
+@(private = "file")
+table_slot :: proc(table: [abi.VERTEX_PROGRAM_TABLE][4]u32, program: u32) -> u32 {
+	if program >= abi.VERTEX_PROGRAM_TABLE * 64 {return 0}
+	row := table[program / 64]
+	bit := program % 32
+	below := u32(1) << bit - 1
+	word := row.y if program & 32 != 0 else row.x
+	if (word >> bit) & 1 == 0 {return 0}
+	before := intrinsics.count_ones(row.x) + intrinsics.count_ones(row.y & below) if program & 32 != 0 else intrinsics.count_ones(row.x & below)
+	return 1 + row.z + before
+}
+
+// The table of the programs ready in a frame gives each its rank by id, plus
+// one, across the words and the rows of 64, and every other program 0: the
+// slot the cull writes in the word of the bin of an entry and the resolve reads.
+@(test)
+the_table_of_the_ready_programs_gives_each_its_rank_by_id :: proc(t: ^testing.T) {
+	cases := []struct {ready, not: []u32}{
+		{nil, {0, 1, 63, 64, 1023}},
+		{{5}, {4, 6, 37, 69}},
+		{{3, 31, 32, 40, 63, 64, 70, 1000, 1023}, {0, 33, 65, 999}},
+		{{100, 101, 900}, {1, 99, 102, 899, 901}},
+	}
+	for c in cases {
+		table := vertex_program_table(c.ready)
+		for id, i in c.ready {testing.expectf(t, table_slot(table, id) == u32(i + 1), "%v: program %d takes slot %d, not %d", c.ready, id, i + 1, table_slot(table, id))}
+		for id in c.not {testing.expectf(t, table_slot(table, id) == 0, "%v: program %d is not ready", c.ready, id)}
+	}
+	beyond := vertex_program_table({abi.VERTEX_PROGRAM_TABLE * 64})
+	testing.expect(t, beyond == {}, "an id past the table takes no slot")
+}
+
+// Each program whose function vertex moves the batches drawn takes its slot
+// once its stages of the view and of the maps are both made, apart from the
+// others: one being made, or made again, leaves only the batches it moves at
+// rest, in the raster and in the resolve, which read the same table.
+@(test)
+a_program_whose_stages_are_made_moves_its_batches_while_another_is_made :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	defer program_catalog_destroy(&r.programs)
+	source, pieces, ready := moved_grid(t, r)
+	if !ready {return}
+	grid := program_find(r, "Grid", .Surface)
+	if !testing.expect(t, grid != nil && grid.id != pieces.id, "the tests have the Grid program") {return}
+	moving := DEFAULT_MATERIAL
+	moving.program_id = pieces.id
+	moving.custom_params = program_defaults(pieces)
+	materials_set(r, {moving})
+	_, problem := batch_set(r, 0, 0, {mesh = source, material = 1}, {batch_instance({}, 1, 1)})
+	testing.expect_value(t, problem, "")
+	batches_build(r)
+	b := &r.scene.batch
+	batch_programs_update(r)
+	// A second program that moves a batch drawn, as a project with two would have.
+	program_bit_set(&b.programs, grid.id)
+	made :: proc(r: ^Renderer, id: u32, stages: bit_set[Raster_Program]) {
+		for stage in Raster_Program {
+			r.raster_stages[stage].asked[id] = true
+			r.raster_stages[stage].pipelines[id] = rhi.Pipeline(1) if stage in stages else 0
+		}
+	}
+	Case :: struct {pieces, grid: bit_set[Raster_Program], slots: []u32}
+	low, high := min(pieces.id, grid.id), max(pieces.id, grid.id)
+	cases := []Case{
+		{{}, {}, nil},
+		{{.View}, {.Shadow}, nil},
+		{{.View, .Shadow}, {}, {pieces.id}},
+		{{.View}, {.View, .Shadow, .Cost}, {grid.id}},
+		{{.View, .Shadow}, {.View, .Shadow}, {low, high}},
+	}
+	for c in cases {
+		made(r, pieces.id, c.pieces)
+		made(r, grid.id, c.grid)
+		table := batch_programs_ready(r)
+		testing.expectf(t, b.ready_count == len(c.slots), "%v %v: %d slots, not %d", c.pieces, c.grid, b.ready_count, len(c.slots))
+		for id, i in b.ready[:b.ready_count] {testing.expectf(t, i < len(c.slots) && id == c.slots[i], "%v %v: slot %d is program %d", c.pieces, c.grid, i + 1, id)}
+		for id in ([]u32{pieces.id, grid.id}) {
+			at := u32(0)
+			for kept, i in c.slots {if kept == id {at = u32(i + 1)}}
+			testing.expectf(t, table_slot(table, id) == at, "%v %v: program %d reads slot %d in the frame, not %d", c.pieces, c.grid, id, at, table_slot(table, id))
+		}
+	}
+	made(r, pieces.id, {})
+	made(r, grid.id, {})
 }

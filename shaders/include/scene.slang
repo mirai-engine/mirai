@@ -375,16 +375,32 @@ float batch_programmed_reach(Instance row) { return row.prev_world[1].w; } // me
 // Its world_inv[2].z: of one the GPU fills, the first word of its instances, past its count; 0 otherwise.
 // Its prev_world: the basis its instances take (batch_basis_placement), zero without one; w of the second, batch_programmed_reach.
 
-// Whether the function vertex of the Surface program of row `row`
-// (`//! vertex`) moves the vertices of an instance an index names: of a batch,
-// in a frame where the stages of the programs of the batches drawn are made
-// (FRAME_FLAG_VERTEX_PROGRAMS). The stages of that program place them
-// (raster_vertices.comp, vis_resolve.frag with MIRAI_PROGRAM_VERTEX); those of
-// the engine leave them to it. A posed instance of the scene moves by its pose
-// (render/displace.odin).
-bool batch_programmed(uint index, uint row) {
-    return (frame.flags & FRAME_FLAG_VERTEX_PROGRAMS) != 0u && instance_batched(index) && (materials[row].volume.flags & MATERIAL_PROGRAM_VERTEX) != 0u;
+// The slot of a Surface program among those whose function vertex moves the
+// batches drawn in the frame, their stages made (1 + its rank by id,
+// VERTEX_PROGRAM_SLOTS at most; render.vertex_program_table); 0: the stages of
+// the engine draw what it shows at rest.
+uint vertex_program_slot(uint program) {
+    if (program >= uint(VERTEX_PROGRAM_TABLE) * 64u) return 0u;
+    uint4 row = frame.vertex_programs[program >> 6u];
+    uint bit = program & 31u, below = (1u << bit) - 1u;
+    uint word = (program & 32u) != 0u ? row.y : row.x;
+    if (((word >> bit) & 1u) == 0u) return 0u;
+    uint before = (program & 32u) != 0u ? countbits(row.x) + countbits(row.y & below) : countbits(row.x & below);
+    return 1u + row.z + before;
 }
+
+// The slot (vertex_program_slot) of the program of row `row` (`//! vertex`)
+// that moves the vertices of an instance an index names: of a batch alone,
+// whose program is ready in the frame; 0: none. The stage of that program
+// places them (raster_vertices__<program>, which raster_programs.comp hands
+// its entries, and vis_resolve.frag with MIRAI_PROGRAM_VERTEX); those of the
+// engine leave them to it. A posed instance of the scene moves by its pose
+// (render/displace.odin).
+uint batch_program_slot(uint index, uint row) {
+    if (!instance_batched(index) || (materials[row].volume.flags & MATERIAL_PROGRAM_VERTEX) == 0u) return 0u;
+    return vertex_program_slot(materials[row].shared.program_id);
+}
+bool batch_programmed(uint index, uint row) { return batch_program_slot(index, row) != 0u; }
 
 // The transform of the instance of a batch whose words start at `words`,
 // moved by the anchor of its batch, and its inverse.
@@ -592,13 +608,34 @@ Material material_row(uint row, uint block) {
     if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
     return m;
 }
+#if defined(MIRAI_BATCHES) && defined(MIRAI_PROGRAM_VERTEX)
+// The parameters of a row as an instance block shows it that the function
+// vertex of the program of the stage read last (program_parameters_hold),
+// and that row and block: the surface of that row at a point of that
+// instance takes them again without a load (vis_resolve.frag).
+#define PROGRAM_PARAMETERS_HELD
+static float4 program_parameters[16];
+static uint2 program_parameters_of = uint2(INVALID, INVALID);
+#endif
 // The parameters the program of a row reads at a point of an instance: those
 // of the row, or the instance's own of it.
 void material_parameters(uint row, uint block, out float4 parameters[16]) {
+#ifdef PROGRAM_PARAMETERS_HELD
+    if (all(program_parameters_of == uint2(row, block))) {
+        parameters = program_parameters;
+        return;
+    }
+#endif
     uint at = material_given(block, row);
     if (at == 0u) parameters = materials[row].custom_params;
     else parameters = material_words<float4[16], PROGRAM_PARAMETER_BYTES / 4>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
 }
+#ifdef PROGRAM_PARAMETERS_HELD
+void program_parameters_hold(uint row, uint block) {
+    material_parameters(row, block, program_parameters);
+    program_parameters_of = uint2(row, block);
+}
+#endif
 #ifdef MIRAI_TEXTURE_FEEDBACK
 // The finest level a stage that shades surfaces samples of each texture, for
 // its residency (render/texture_residency.odin): the first word says how

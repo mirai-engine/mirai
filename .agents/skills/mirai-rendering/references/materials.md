@@ -421,22 +421,32 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   programmed (`batch_place`, not glass, drawn in a layer): `Gpu_Instance.prev_world[1].w` holds
   `reach * largest scale` (the reach parameter of its row, read again when it changes) and
   `world_inv[1].w` adds it to `Batch_Desc.reach`, which grows the boxes of `cull.comp`,
-  `cull_clusters.comp`, the resolve rects and the sun maps. `cull_bins` is unchanged:
-  `raster_vertices.comp` skips programmed clusters and `raster_vertices__<Program>.comp`
-  (`//! per vertex program`, variants `shadow`, `cost`, `shadow_cost`) places only those of its
-  program, one dispatch per program in `Batch_State.programs` per round, while
-  `FRAME_FLAG_VERTEX_PROGRAMS` is set (`batch_programs_moving`: all of their raster pipelines
-  made, else every batch draws at rest that frame); frames without them dispatch nothing more.
+  `cull_clusters.comp`, the resolve rects and the sun maps. Each program of
+  `Batch_State.programs` whose view and shadow stages are made takes a slot (`ready`, 1 + its
+  rank by id, `VERTEX_PROGRAM_SLOTS` = 64 at most; `batch_programs_ready`), and
+  `Gpu_Frame.vertex_programs` (16 `uint4`: 64 id bits and the ready count before them) tells
+  every stage the slot of a program (`vertex_program_slot`, `batch_program_slot`). A program not
+  made yet (or hot-edited) leaves only its own batches at rest, in raster and resolve alike.
+  `cull_bins.comp` and `shadow_clusters.comp` write the slot into bits 16+ of
+  `RASTER_ENTRY_BIN` (`raster_listed_word`); `raster_vertices.comp` skips entries with a slot by
+  that word alone. Per round, only while slots exist, `raster_programs.comp` lists the pending
+  entries of each slot (begin, count with a group histogram, offsets with per-slot indirect
+  args, scatter) into `program_entries`/`shadow_program_entries` (slot rows of
+  `RASTER_PROGRAM_ROW_WORDS`, then entry indices), and `raster_vertices__<Program>.comp`
+  (`//! per vertex program`, variants `shadow`, `cost`, `shadow_cost`) is dispatched indirectly
+  over its slot's entries alone. Frames without such programs run no extra pass.
   The resolve calls `vertex()` at the 3 corners now and, while the cluster moves (timed, or the
-  vertex hook), at prev_world with `frame.time.y` for motion vectors. `ctx` holds the world and
-  object positions, pivot and transform, `vertex_color`, `uv0`, `uv1`, `custom` (per-instance
+  vertex hook), at prev_world with `frame.time.y` for motion vectors; the parameters of the row
+  are loaded once for `vertex()` and `evaluate()` (`program_parameters_hold`). `ctx` holds the world
+  and object positions, pivot and transform, `vertex_color`, `uv0`, `uv1`, `custom` (per-instance
   `batch_custom`), time now and before, and `frame` (`mirai_billboard_screen`/`_axial`). A
   non-finite result keeps rest (`vertex_finite`). The vertex hook of the project
   (`//! mirai hook vertex`, wind and billboards of `foliage`) stays and moves the same cluster
-  first; a program then moves its point. Limits: blended and glass rows, light tiles of the
-  shadow atlas (`SHADOW_ENTRY_REST`), rays and the rest target see rest; a pixel sends its rays
-  from where it is shown. A single mesh has no view in `frame` (billboards only on batches).
-  Each program adds 2 pipelines at startup (view, shadow) and 2 cost variants on demand.
+  first; a program then moves its point. Limits: blended and glass rows, light tiles of the shadow
+  atlas (`SHADOW_ENTRY_REST`), sun levels whose half texel exceeds the reach (`shadow_map_moves`:
+  slot 0, box not grown), rays and the rest target see rest; a pixel sends its rays from where it is
+  shown. A single mesh has no view in `frame` (billboards only on batches). Each program adds 2
+  pipelines at startup (view, shadow) and 2 cost variants on demand.
 
 ### Program pipelines
 

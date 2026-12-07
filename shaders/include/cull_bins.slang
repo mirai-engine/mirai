@@ -18,8 +18,13 @@ uint cull_depth_word(uint phase, uint sided, uint bucket) { return (phase * 2u +
 // Past them, those of the triangles a round of the raster lists of each
 // bucket of both tested bins (raster_lists.slang): how many, then where they
 // start.
-// The bin and the depth bucket a listed cluster has, in one word.
+// The bin and the depth bucket a listed cluster has, in one word; the entry
+// the raster keeps of it adds the slot of the program whose stage places its
+// vertices (batch_program_slot, 0: the stage of the engine) from bit
+// RASTER_SLOT_SHIFT (abi.RASTER_ENTRY_BIN).
 uint cull_listed_word(uint bin, uint bucket) { return bin | (bucket << 8u); }
 uint cull_listed_bin(uint word) { return word & 0xffu; }
-uint cull_listed_bucket(uint word) { return word >> 8u; }
+uint cull_listed_bucket(uint word) { return (word >> 8u) & 0xffu; }
+uint raster_listed_word(uint listed, uint slot) { return listed | (slot << RASTER_SLOT_SHIFT); }
+uint raster_listed_slot(uint word) { return word >> RASTER_SLOT_SHIFT; }
 #endif

@@ -525,7 +525,7 @@ Shadow_Params :: struct {
 	scene_groups, group_capacity, chunk_capacity, entry_capacity: u32,
 	round, last, vertex_capacity, triangle_capacity:             u32,
 	margin:                                                      f32,
-	program:                                                     u32, // of the stage of a program with a function vertex (raster_vertices.comp)
+	slot:                                                        u32, // of the stage of a program with a function vertex, the slot of that program (raster_vertices.comp)
 	pad:                                                         [2]u32,
 	cull:                                                        Vec4,
 }
@@ -549,7 +549,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	good := target(r, cmd, &a.depth, abi.SHADOW_ATLAS, abi.SHADOW_ATLAS_HEIGHT, .D32_Float, {.Depth_Target, .Sampled}, "shadow atlas")
 	state_ok, _ := ensure_buffer(r, &d.state, size_of(Gpu_Cull_State), {.Storage, .Indirect, .Transfer_Dst}, "shadow map state")
 	table_ok, _ := ensure_buffer(r, &d.table, a.data.size, {.Storage, .Transfer_Dst}, "shadow maps")
-	if !good || !state_ok || !table_ok || s.shadow_groups == 0 || s.shadow_chunks == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {
+	if !good || !state_ok || !table_ok || s.shadow_groups == 0 || s.shadow_chunks == 0 || s.shadow_entries == 0 || s.shadow_raster_entries == 0 || s.shadow_program_entries == 0 || s.raster_vertices == 0 || s.raster_indices == 0 {
 		a.forget = true
 		return false
 	}
@@ -611,7 +611,7 @@ shadow_atlas_pass :: proc(p: ^Pass) -> bool {
 	rhi.cmd_dispatch_indirect(cmd, d.state, u64(offset_of(Gpu_Cull_State, chunk_dispatch)))
 	// What finds no room in the lists of the raster is left out and counted.
 	rhi.cmd_timestamp(cmd, "shadow lists")
-	lists := Raster_Round_Lists{state = d.state, visible = s.shadow_entries, entries = s.shadow_raster_entries, shadow = &params, maps = d.table}
+	lists := Raster_Round_Lists{state = d.state, visible = s.shadow_entries, entries = s.shadow_raster_entries, programs = s.shadow_program_entries, shadow = &params, maps = d.table}
 	raster_round_record(r, cmd, 0, true, r.stats_buffer, &lists, p.cost)
 	// The depth of the maps drawn: their squares of the atlas cleared, then a
 	// draw of each raster bin the cull lists into, both faces of every triangle.

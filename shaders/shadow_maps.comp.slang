@@ -47,8 +47,7 @@ void cull_batch(uint thread) {
     if ((batch_classes(row) & RAY_SHADOWS) == 0u || (row.meta.w & (INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_BLENDED)) != 0u) return;
     uint map;
     Shadow_Map m = shadow_draw_map(draw, map);
-    float sway = shadow_map_sways(m, batch_swayed(row)) ? batch_swayed(row) : 0.0;
-    if (shadow_map_sun(m) && (frame.flags & FRAME_FLAG_VERTEX_PROGRAMS) != 0u) sway += batch_programmed_reach(row);
+    float sway = shadow_map_grown(m, row);
     float3 low = row.bounds_min.xyz - sway, high = row.bounds_max.xyz + sway;
     // None of its instances is wide enough for a texel of the map.
     if (batch_widest(row) < SHADOW_CASTER_TEXELS * shadow_map_texel(m, max(detail_span(shadow_map_detail(m), low, high).x, m.near))) return;
@@ -92,9 +91,9 @@ void main(uint3 id : SV_DispatchThreadID, uint3 group_id : SV_GroupID, uint3 lan
         // The slots after the last instance of a batch fill its last group.
         if (instance - frame.instance_count - batch_first(row) >= batch_count(row)) return;
         cull = batch_cull(row);
-        if (shadow_map_sways(m, batch_swayed(row))) swayed = batch_swayed(row);
-        // A level of the sun draws it where the function vertex of its programs puts it (batch_programmed).
-        if (shadow_map_sun(m) && (frame.flags & FRAME_FLAG_VERTEX_PROGRAMS) != 0u) swayed += batch_programmed_reach(row);
+        // A level of the sun draws it as the vertex hook and the function
+        // vertex of its programs move it, where its texel shows that.
+        swayed = shadow_map_grown(m, row);
     }
     Instance inst = scene_instance(instance);
     if ((inst.meta.w & INSTANCE_FLAG_HIDDEN) != 0u || (inst.meta.x & INSTANCE_UNSHADOWED) != 0u) return;

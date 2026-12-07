@@ -1,9 +1,11 @@
 package mirai_render
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "mirai:asset"
 import "core:math/linalg"
+import "core:slice"
 import "mirai:rhi"
 import mm "mirai:std/math"
 import "mirai:render/abi"
@@ -245,7 +247,8 @@ Batch_State :: struct {
 	programmed:      int,                        // the batches drawn that the function vertex of a program moves (Batch_Record.programmed)
 	programs:        [POINTS_PROGRAM_WORDS]u64,  // those programs, whose stages place their vertices (raster_vertices__<program>)
 	programs_stale:  bool,                       // a batch drawn that they move came, went or changed: programs is made again
-	moving:          bool,                       // of the frame: the stages of those programs are made, and they move them (FRAME_FLAG_VERTEX_PROGRAMS)
+	ready:           [abi.VERTEX_PROGRAM_SLOTS]u32, // of the frame, those of programs whose stages are made, by id: ready[i] takes slot i + 1 (batch_programs_ready)
+	ready_count:     int,
 	counts:          [dynamic]u32,               // the words of the counts of the batches drawn the GPU fills, which each view zeroes
 	blended:         int,                        // the instances of the batches drawn that blend (Batch_Record.blended)
 	visible:         [dynamic]Translucent,       // scratch of a view: its blended instances of the scene and of the batches, sorted (glass_visible)
@@ -1061,25 +1064,46 @@ batch_programs_update :: proc(r: ^Renderer) {
 	}
 }
 
-// Whether the function vertex of the programs of the batches drawn moves
-// them in the frame: their stages of the view and of the maps are made. Until
-// they are, the stages of the engine draw those batches at rest (asking for
-// the stages of every one of them each frame), never some at rest and some
-// not, nor none at all.
+// The programs whose function vertex moves the batches drawn in the frame:
+// those of Batch_State.programs whose stages of the view and of the maps are
+// made take a slot each, by id (Batch_State.ready), and the table of the frame
+// says which (vertex_program_table). One whose stages are not made yet, or
+// past VERTEX_PROGRAM_SLOTS, leaves the batches it moves at rest in every
+// stage, raster and resolve alike, while the others move theirs; each asks
+// for its stages every frame until they are made.
 @(private)
-batch_programs_moving :: proc(r: ^Renderer) -> bool {
+batch_programs_ready :: proc(r: ^Renderer) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
 	b := &r.scene.batch
 	batch_programs_update(r)
-	if b.programmed == 0 {return false}
-	made := true
+	b.ready_count = 0
+	if b.programmed == 0 {return {}}
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
-		for stage in ([]Raster_Program{.View, .Shadow}) {
-			pipeline := raster_program(r, program, stage)
-			made = made && pipeline != 0
-		}
+		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
+		if view == 0 || shadow == 0 || b.ready_count == len(b.ready) {continue}
+		b.ready[b.ready_count] = program.id
+		b.ready_count += 1
 	}
-	return made
+	slice.sort(b.ready[:b.ready_count])
+	return vertex_program_table(b.ready[:b.ready_count])
+}
+
+// The table of the frame of the programs of `ready` (Gpu_Frame.vertex_programs):
+// of each 64 programs by id, a bit each in x and y, and in z how many of those
+// before them are ready. The slot of one (vertex_program_slot of scene.slang)
+// is 1 + its rank by id; ready holds VERTEX_PROGRAM_SLOTS at most.
+@(private)
+vertex_program_table :: proc "contextless" (ready: []u32) -> (table: [abi.VERTEX_PROGRAM_TABLE][4]u32) {
+	for id in ready {
+		if id >= abi.VERTEX_PROGRAM_TABLE * 64 {continue}
+		table[id / 64][id % 64 / 32] |= 1 << (id % 32)
+	}
+	before: u32
+	for &row in table {
+		row.z = before
+		before += u32(intrinsics.count_ones(row.x) + intrinsics.count_ones(row.y))
+	}
+	return
 }
 
 // A box of a row that goes: on a side of the box of all of them, that is made again.

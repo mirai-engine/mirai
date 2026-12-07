@@ -113,8 +113,6 @@ FRAME_FLAG_RESOLVE_COUNTED :: 32 // the resolve counts what it shades (Stats.res
 FRAME_FLAG_REFLECTANCE  :: 64  // the G-buffer keeps what each pixel reflects (surface_specular)
 FRAME_FLAG_SWAY         :: 256 // a batch drawn gives the vertex hook values: the resolve leaves where each pixel rests (SLOT_REST)
 FRAME_FLAG_NESTED       :: 512 // the view added nested views: the views target names the view of each pixel (pixel_view)
-// the function vertex of the programs of the batches drawn moves their vertices: their stages are made (batch_programmed of scene.slang)
-FRAME_FLAG_VERTEX_PROGRAMS :: 1024
 
 // Gpu_Instance.meta: the mesh and the cut rays trace in x, the flags in w.
 INSTANCE_MESH_MASK          :: u32(0xffffff)
@@ -454,8 +452,9 @@ CULL_PROBE_VISIBLE :: 8
 // its cluster it is; a triangle, three indices of those vertices and the word
 // the visibility target names it by. An entry of the visible list keeps
 // between the passes that list them RASTER_ENTRY_WORDS: where its vertices
-// start, how many of its triangles show, its raster bin and depth bucket
-// (cull_listed_word), the round that listed it, plus one, << 1 (0: none yet)
+// start, how many of its triangles show, its raster bin, depth bucket and
+// vertex program slot (cull_listed_word, raster_listed_word), the round that
+// listed it, plus one, << 1 (0: none yet)
 // | whether its instance mirrors it, then a bit a triangle that shows and a
 // bit a vertex one of them uses.
 RASTER_VERTEX_WORDS    :: 4
@@ -466,6 +465,26 @@ RASTER_ENTRY_BIN       :: 2
 RASTER_ENTRY_ROUND     :: 3
 RASTER_ENTRY_SHOWN     :: 4
 RASTER_ENTRY_USED      :: 8
+
+// The programs whose function vertex moves the batches drawn in a frame, their
+// stages made, take a slot each, 1 + their rank by id (Gpu_Frame.vertex_programs,
+// vertex_program_slot of scene.slang); past VERTEX_PROGRAM_SLOTS they stay at
+// rest. Slot 0 is the stage of the engine. A slot sits in the word of the raster
+// bin of an entry from bit RASTER_SLOT_SHIFT. Each round of the raster lists
+// the entries of each slot apart (raster_programs.comp): a row of
+// RASTER_PROGRAM_ROW_WORDS for each slot, the dispatch of its stage, how many
+// entries, where they start and the cursor and the tally of the round; the
+// row of slot 0 holds the dispatch of the passes over the entries of the round.
+VERTEX_PROGRAM_SLOTS      :: 64
+VERTEX_PROGRAM_TABLE      :: POINTS_PROGRAM_CAPACITY / 64
+RASTER_SLOT_SHIFT         :: 16
+RASTER_PROGRAM_ROW_WORDS  :: 8
+RASTER_PROGRAM_DISPATCH   :: 0
+RASTER_PROGRAM_COUNT      :: 3
+RASTER_PROGRAM_OFFSET     :: 4
+RASTER_PROGRAM_CURSOR     :: 5
+RASTER_PROGRAM_TALLY      :: 6
+RASTER_PROGRAM_WORDS      :: (VERTEX_PROGRAM_SLOTS + 1) * RASTER_PROGRAM_ROW_WORDS
 
 // The words of the count of a frame of a view by mesh and by material
 // (render/cost.odin, cost.slang): COST_FIRST_ROW words, the first the rows
