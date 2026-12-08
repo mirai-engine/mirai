@@ -160,6 +160,37 @@ namespace Fixture {
     testing.expect(t,catalog.fingerprint!=first,"a source a program includes changes the identity of the catalog")
 }
 
+// A generation whose output lies deep, as that of a copy of a project in a deep checkout: the
+// header a program includes is copied past the 260 characters of a Windows path, and the compiler
+// reads it there.
+@(test)
+programs_are_copied_and_compiled_under_a_path_past_260_characters :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    header:="fsr3/frameinterpolation/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h"
+    deep:=strings.repeat("session-copy-0401953508-",4,context.temp_allocator)
+    f.output=path_join(f.project,deep,deep,"out",allocator=context.temp_allocator)
+    fixture_write(t,f.project,path_join("shaders",header,allocator=context.temp_allocator),"float3 deep_color(float x) {return float3(x,x,x);}\n")
+    fixture_write(t,f.project,"shaders/deep.slang",fmt.tprintf(`//! mirai surface Deep
+//! parameter level {{"default":0.5,"min":0,"max":1}}
+#include "%s"
+namespace Deep {{
+ struct Parameters {{float level;}}
+ Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{
+  Mirai_Surface s=mirai_surface_default(ctx);s.base_color=deep_color(p.level);return s;
+ }}
+}}
+`,header))
+    copied:=path_join(f.output,"include/programs/project",header,allocator=context.temp_allocator)
+    if !testing.expect(t,len(copied)>260 && len(f.output)>248,copied) {return}
+    catalog,problem:=programs_of(&f)
+    testing.expect_value(t,problem,"")
+    _,found:=program_named(catalog,"Deep")
+    testing.expect(t,found,"the program that includes the header is in the catalog")
+    bytes,read_error:=os.read_entire_file(copied,context.temp_allocator)
+    testing.expect(t,read_error==nil && strings.contains(string(bytes),"deep_color"),copied)
+}
+
 @(test)
 programs_reject_a_default_of_another_type_or_out_of_range :: proc(t:^testing.T) {
     f:Programs_Fixture
