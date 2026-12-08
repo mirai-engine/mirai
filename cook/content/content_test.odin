@@ -282,6 +282,55 @@ typed_scenes_and_prefabs_round_trip_with_ids_from_their_paths :: proc(t:^testing
     testing.expect(t,w.failed && w.written==written && !os.exists(fmt.tprintf("%s/arena/twins.scene",w.root)) && !os.exists(fmt.tprintf("%s/props/pair.scene",w.root)))
 }
 
+// A prefab placed at the root of a scene, and a member of it found by its path under the placed
+// root, whose component entity_component overrides while the others keep the prefab's. A path no
+// member has is refused, and nothing is written.
+@(test)
+a_prefab_placed_at_the_root_has_its_members_found_and_overridden :: proc(t:^testing.T) {
+    w:Writer
+    if !writer_assets(t,&w,"content-build-root-prefab") {return}
+    defer asset.types_destroy(&w.types)
+    defer asset.registry_destroy(&w.registry)
+    p:Scene_Doc
+    scene_begin(&w,&p,"props/crate.scene")
+    crate:=entity_add(&p,"Crate")
+    lid:=entity_child(crate,"Lid")
+    entity_component(lid,Build_Lamp{range=1})
+    entity_component(entity_child(lid,"Hinge"),Build_Lamp{range=4})
+    testing.expect(t,prefab_save(&p))
+    d:Scene_Doc
+    scene_begin(&w,&d,"arena/yard.scene")
+    placed:=scene_prefab(&d,"Crate_0","props/crate.scene")
+    hinge:=entity_find(placed,"Lid/Hinge")
+    testing.expect(t,hinge.id!=0 && hinge.path=="Crate_0/Lid/Hinge")
+    testing.expect(t,entity_component(hinge,Build_Lamp{range=3,on=true}))
+    testing.expect(t,scene_save(&d))
+
+    scene:asset.Scene
+    if !testing.expect_value(t,asset.scene_load(&scene,&w.types,fmt.tprintf("%s/arena/yard.scene",w.root),context.temp_allocator),asset.Error.None) {return}
+    defer asset.scene_destroy(&scene)
+    names:=map[string]asset.Entity_Record{}
+    defer delete(names)
+    for row in 0..<asset.scene_entity_count(&scene) {record:=asset.scene_entity(&scene,row);names[record.name]=record}
+    root,inner,deepest:=names["Crate_0"],names["Lid"],names["Hinge"]
+    testing.expect(t,root.id!=0 && root.parent==0 && inner.parent==root.id && deepest.parent==inner.id && deepest.id==hinge.id)
+    instance,found:=asset.scene_instance(&scene,root.id)
+    prefab,_:=asset.registry_find_path(&w.registry,"props/crate.scene")
+    testing.expect(t,found && instance.prefab==prefab.id)
+    value,has:=scene_patch_get(&w,&scene,deepest.id,Build_Lamp)
+    testing.expect(t,has && value.range==3 && value.on && asset.scene_overridden(&scene,deepest.id,base.name_hash("Build_Lamp"),""))
+    value,has=scene_patch_get(&w,&scene,inner.id,Build_Lamp)
+    testing.expect(t,has && value.range==1 && !asset.scene_overridden(&scene,inner.id,base.name_hash("Build_Lamp"),""),"the others keep the prefab's")
+
+    written:=w.written
+    for path in ([]string{"Hinge","Lid/","","Lid//Hinge","Lid/Hinge/Pin"}) {
+        scene_begin(&w,&d,"arena/odd.scene")
+        testing.expectf(t,entity_find(scene_prefab(&d,"Crate_0","props/crate.scene"),path).id==0,"%q is refused",path)
+        testing.expect(t,!scene_save(&d))
+    }
+    testing.expect(t,w.written==written && !os.exists(fmt.tprintf("%s/arena/odd.scene",w.root)))
+}
+
 // A material from its values and program, and the document of a kind the library does not know
 // made by its build procedure: each with the id of its path, unchanged on a second run.
 @(test)

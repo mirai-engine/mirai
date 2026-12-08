@@ -115,3 +115,47 @@ billboards_keep_their_room_and_report_what_did_not_fit :: proc(t:^testing.T) {
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
     testing.expect(t,drawn.quad_count==0 && drawn.point_count==0,"a frame that gives none draws none")
 }
+
+// The cell of an atlas is the rect of Billboard.uv it covers, by column and
+// row or by an index that wraps around the cells; an atlas of no cells, or a
+// cell outside it, shows all of the texture.
+@(test)
+the_cells_of_an_atlas_are_rects_of_its_texture :: proc(t:^testing.T) {
+    all:=[4]f32{0,0,1,1}
+    cells:=[]struct{cells:[2]int,col,row:int,uv:[4]f32}{
+        {{1,1},0,0,all},
+        {{4,2},0,0,{0,0,0.25,0.5}},
+        {{4,2},3,1,{0.75,0.5,1,1}},
+        {{4,2},1,0,{0.25,0,0.5,0.5}},
+        {{4,2},4,0,all},
+        {{4,2},0,2,all},
+        {{4,2},-1,0,all},
+        {{4,2},0,-1,all},
+        {{0,2},0,0,all},
+        {{4,-2},0,0,all},
+        {{max(int),1},0,0,all},
+        {{ATLAS_CELLS_MAX+1,1},0,0,all},
+        {{min(int),min(int)},0,0,all},
+    }
+    for c in cells {
+        uv:=atlas_uv(c.cells,c.col,c.row)
+        testing.expectf(t,uv==c.uv,"%v at %d,%d: %v, not %v",c.cells,c.col,c.row,uv,c.uv)
+    }
+    indices:=[]struct{cells:[2]int,index:int,uv:[4]f32}{
+        {{4,2},0,{0,0,0.25,0.5}},
+        {{4,2},5,{0.25,0.5,0.5,1}},
+        {{4,2},7,{0.75,0.5,1,1}},
+        {{4,2},8,{0,0,0.25,0.5}},
+        {{4,2},-1,{0.75,0.5,1,1}},
+        {{4,2},-9,{0.75,0.5,1,1}},
+        {{4,2},max(int),{0.75,0.5,1,1}},
+        {{4,2},min(int),{0,0,0.25,0.5}},
+        {{0,0},3,all},
+        {{-4,-2},3,all},
+        {{max(int),max(int)},3,all},
+    }
+    for c in indices {
+        uv:=atlas_cell_uv(c.cells,c.index)
+        testing.expectf(t,uv==c.uv,"%v at %d: %v, not %v",c.cells,c.index,uv,c.uv)
+    }
+}

@@ -257,6 +257,18 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     r.candidates=candidates[:]
 }
 
+// The bounds of a condition, as condition_holds measures them: a bound at 0 is none, and one
+// without either holds any value.
+@(private)
+bounds_text :: proc(at_least,at_most:f32) -> string {
+    switch {
+    case at_least!=0 && at_most!=0: return fmt.tprintf("from %g to %g",at_least,at_most)
+    case at_most!=0: return fmt.tprintf("at most %g",at_most)
+    case at_least!=0: return fmt.tprintf("at least %g",at_least)
+    }
+    return "anything"
+}
+
 // What blocks a, as start_block found it with what fails at index: the status, the mode, the
 // condition or the cost with its value now against what it needs, or the cooldown left.
 @(private)
@@ -277,13 +289,7 @@ block_text :: proc(s:^editor.Session,block:ab.Ability_Block,index:int,a:^ab.Abil
     case .Condition:
         if index<0 || index>=len(a.conditions) {break}
         c:=a.conditions[index]
-        // As condition_holds measures them: a bound at 0 is none.
-        bounds:string
-        switch {
-        case c.at_least!=0 && c.at_most!=0: bounds=fmt.tprintf("from %g to %g",c.at_least,c.at_most)
-        case c.at_most!=0: bounds=fmt.tprintf("at most %g",c.at_most)
-        case: bounds=fmt.tprintf("at least %g",c.at_least)
-        }
+        bounds:=bounds_text(c.at_least,c.at_most)
         switch c.kind {
         case .Attribute:
             name,value:=attribute(s,user,local,c.attribute)

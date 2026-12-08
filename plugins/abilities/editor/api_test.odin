@@ -140,3 +140,20 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
 
 @(private="file")
 linalg_near :: proc(a,b:[3]f32) -> bool {return abs(a.x-b.x)<1e-4 && abs(a.y-b.y)<1e-4 && abs(a.z-b.z)<1e-4}
+
+// The bounds a condition is said to need are those it holds: a bound at 0 is none, and a
+// condition without either holds any value, a negative one too.
+@(test)
+the_bounds_of_a_condition_are_said_as_it_holds_them :: proc(t:^testing.T) {
+    cases:=[]struct{at_least,at_most:f32,text:string}{
+        {0,0,"anything"},
+        {0,-0.5,"at most -0.5"},
+        {2.5,0,"at least 2.5"},
+        {-1,0,"at least -1"},
+        {-1,3,"from -1 to 3"},
+    }
+    for c in cases {
+        text:=bounds_text(c.at_least,c.at_most)
+        testing.expectf(t,text==c.text,"%v..%v: %q, not %q",c.at_least,c.at_most,text,c.text)
+    }
+}

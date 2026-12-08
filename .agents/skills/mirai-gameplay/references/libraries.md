@@ -144,7 +144,8 @@ navmesh and foliage collision.
   game gives each frame from a frame step: `billboard_add(b, Billboard{center, size, color,
   facing, axis, roll, uv, texture, emission, soft, additive})` and `ribbon_add(b, points, look)`
   on the `Billboards` storage; unlit, blended in each view, no state of their own, so time stop
-  and rewind show what the game holds
+  and rewind show what the game holds; `atlas_uv(cells, col, row)` and `atlas_cell_uv(cells,
+  frame)` (wrapping) give the `uv` of a cell of an atlas or a flipbook frame
   ([billboards](../../mirai-rendering/references/ui.md#billboards-and-ribbons)).
 - **`Procedural` (`procedural.odin`, `host,by_world,shared`):** meshes, textures and materials
   game code makes at run time by name (`procedural_mesh` from a `geom.Mesh` of the `std/geom`

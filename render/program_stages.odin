@@ -82,7 +82,7 @@ Program_Graphics :: struct {
 
 // The entry of a stage and a program in the open table, or the free one
 // where it goes; nil when the table is full.
-@(private = "file")
+@(private)
 program_graphics_entry :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> (entry: ^Program_Graphics, found: bool) {
 	at := (u64(uintptr(target)) >> 3 ~ u64(program) * 0x9E3779B97F4A7C15) * 0xFF51AFD7ED558CCD >> 32
 	for _ in 0 ..< PROGRAM_GRAPHICS_CAPACITY {
@@ -117,6 +117,17 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 		if now {renderer_pipelines_wait(r, &entry.pipeline)}
 	}
 	return entry.pipeline if entry.pipeline != 0 else target^
+}
+
+// Whether the pipeline of a Surface program for the stage whose pipeline is
+// target^ is made, which it asks for as a draw does: the stage itself, which
+// a draw takes until then, is not that of the program.
+@(private)
+program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> bool {
+	if target == nil || program == 0 || program == GPU_NONE {return false}
+	program_graphics(r, target, program)
+	entry, found := program_graphics_entry(r, target, program)
+	return found && entry.pipeline != 0
 }
 
 // The pipeline of a Surface program for the stage of `spared`, a variant of

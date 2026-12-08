@@ -297,9 +297,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 	pass.depth = {texture = t.program_depth, load = .Load, store = .Dont_Care}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		variant := 2 if p.layered else 1 if p.reflectance else 0
-		ids := [2][3]Pipeline_Id{{.Resolve_Plain, .Resolve, .Resolve_Layers}, {.Resolve_Nested_Plain, .Resolve_Nested, .Resolve_Nested_Layers}}
-		id := ids[1 if nested else 0][variant]
+		id := resolve_id(p, nested)
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
@@ -335,6 +333,23 @@ rest_pass :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }
 
+// The stage of the resolve of a view or of a nested view, for the targets of p.
+@(private)
+resolve_id :: proc "contextless" (p: ^Pass, nested: bool) -> Pipeline_Id {
+	variant := 2 if p.layered else 1 if p.reflectance else 0
+	ids := [2][3]Pipeline_Id{{.Resolve_Plain, .Resolve, .Resolve_Layers}, {.Resolve_Nested_Plain, .Resolve_Nested, .Resolve_Nested_Layers}}
+	return ids[1 if nested else 0][variant]
+}
+
+// Where the pipeline of the resolve of stage id is kept, with what the decals
+// of the view left applied: the stage the resolve of each Surface program is
+// made from, which it falls back to.
+@(private)
+resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipeline {
+	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
+	return pipeline_of(r, id, applied, optional = applied)
+}
+
 // The resolve of the materials without a program, then that of each Surface
 // program of the scene, with the stage of the program, or with that of
 // `target` while the shaders in use have none. The draw of a program has an
@@ -346,7 +361,7 @@ rest_pass :: proc(p: ^Pass) {
 resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals: bool) {
 	s := &r.scene
 	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-	target := pipeline_of(r, id, applied, optional = applied)
+	target := resolve_target(r, id, decals)
 	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = applied + {VIS_RESOLVE_FRAG_QUIET})
 	pipeline :: proc(r: ^Renderer, target, quiet: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
 		return program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program)
@@ -1046,7 +1061,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if p.reflectance {f.flags |= FRAME_FLAG_REFLECTANCE}
 	if s.batch.hooked {f.flags |= FRAME_FLAG_SWAY}
 	// The function vertex of each program of the batches drawn moves them once its stages are made.
-	f.vertex_programs = batch_programs_ready(r)
+	f.vertex_programs = batch_programs_ready(r, resolve_target(r, resolve_id(p, false), p.decals))
 	if p.use_probes {ddgi_frame_constants(r, &f)}
 	frame_occluders(&f, &r.frame_occluders)
 	p.constants = rhi.frame_alloc(d, u64(r.frame_layout.size), 256)

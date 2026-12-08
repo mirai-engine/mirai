@@ -16,6 +16,8 @@ room:=content.entity_add(&d,"Room")
 content.entity_component(content.entity_child(room,"Lamp"),game.Lamp{range=6})
 placed:=content.entity_prefab(room,"Crate_1","props/crate.scene")
 content.entity_component(placed,core.Transform{position={2,0,4},rotation=1,scale=1})
+gate:=content.scene_prefab(&d,"Gate","props/gate.scene") // at the root
+content.entity_component(content.entity_find(gate,"Door/Hinge"),game.Hinge{limit=90})
 content.scene_save(&d)
 rust:=content.material_write(&w,"surfaces/rust.mat",info,{tint},"rust_surface")
 set,ok:=anim.character_calibrate(skeleton,clips,library,&w.world,{"Wave"})
@@ -24,7 +26,8 @@ if ok {content.document_write(&w,"characters/hero.character",set,anim.character_
 
 - An entity's id comes from the scene and its path (`Room/Lamp`), so a second run writes
   nothing; siblings need names of their own, and a file keeps its asset id. `entity_component`
-  takes a stored component, checked against its ranges; on a placed prefab it is an override.
+  takes a stored component, checked against its ranges; on a placed prefab it is an override,
+  and `entity_find` gives a member of one by its path under the placed root.
 - A refused call says where and nothing is written. `scene_save` replaces the file;
   `content.scene_patch` edits one in place; `content.scene_write` takes the text document of
   `mirai scene` ([text-sources](text-sources.md#a-scene)).

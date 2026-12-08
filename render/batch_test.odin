@@ -606,6 +606,41 @@ an_instance_of_a_scale_of_zero_hides_alone :: proc(t: ^testing.T) {
 	}
 }
 
+// A hidden instance neither moves the anchor of its batch nor stretches its
+// box, which hold those shown: a pooled batch whose hidden instances wait at
+// the origin keeps its box and its precision where it draws. A batch whose
+// every instance is hidden keeps one around their points; one with a basis
+// draws them all, the hidden scale aside.
+@(test)
+hidden_instances_leave_the_anchor_and_the_box_of_their_batch :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	hidden :: proc(position: Vec3) -> Batch_Instance {return batch_instance(position, 1, {})}
+	shown :: proc(position: Vec3) -> Batch_Instance {return batch_instance(position, 1, {1, 1, 1})}
+	turned := matrix[3, 3]f32{1, 0, 0, 0, 1, 0, 0, 0, 1}
+	cases := []struct {basis: matrix[3, 3]f32, instances: []Batch_Instance, low, high: Vec3}{
+		{{}, {hidden({}), shown({500, 0, 0}), shown({504, 0, 0})}, {499.5, -0.5, -0.5}, {504.5, 0.5, 0.5}},
+		{{}, {shown({500, 0, 0}), hidden({}), hidden({-40, 8, 0})}, {499.5, -0.5, -0.5}, {500.5, 0.5, 0.5}},
+		{{}, {hidden({}), hidden({500, 0, 0})}, {0, 0, 0}, {500, 0, 0}},
+		{turned, {hidden({}), shown({500, 0, 0})}, {-0.5, -0.5, -0.5}, {500.5, 0.5, 0.5}},
+	}
+	for c, i in cases {
+		handle, problem := batch_set(r, 0, 0, {mesh = mesh, basis = c.basis}, c.instances)
+		if !testing.expectf(t, problem == "", "case %d: %s", i, problem) {continue}
+		index, _ := batch_index(&r.scene, handle)
+		record := &r.scene.batch.records[index]
+		testing.expectf(t, record.anchor == origin_snap((c.low + c.high) * 0.5), "case %d: anchor %v", i, record.anchor)
+		low, high := record.bounds_min + record.anchor, record.bounds_max + record.anchor
+		testing.expectf(t, linalg.length(low - c.low) < 1e-3 && linalg.length(high - c.high) < 1e-3, "case %d: box %v..%v, not %v..%v", i, low, high, c.low, c.high)
+		again, _ := batch_set(r, handle, 0, {mesh = mesh, basis = c.basis}, c.instances)
+		testing.expectf(t, again == handle && !record.gone, "case %d: given again it holds the same", i)
+		testing.expect(t, batch_remove(r, handle))
+	}
+}
+
 // A batch of Rays_Only is in no layer, so no view draws it, and the rays of
 // its other flags meet it as any other: the far crown of foliage and the
 // pose its probes see.
@@ -732,7 +767,8 @@ a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_progr
 	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25 + 0.5 * 2))
 	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0.5 * 2))
 	testing.expect(t, b.programmed == 1 && b.programs_stale)
-	testing.expect(t, batch_programs_ready(r) == {} && b.ready_count == 0, "without its stages made, the engine draws it at rest")
+	resolve: rhi.Pipeline
+	testing.expect(t, batch_programs_ready(r, &resolve) == {} && b.ready_count == 0, "without its stages made, the engine draws it at rest")
 	testing.expect(t, !b.programs_stale && program_bit_has(&b.programs, pieces.id))
 	// The reach its parameter gives is read again when the parameter changes.
 	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {1, 0, 0, 0}))
@@ -745,7 +781,7 @@ a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_progr
 	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25))
 	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0))
 	batch_programs_update(r)
-	testing.expect(t, b.programmed == 0 && b.programs == {} && batch_programs_ready(r) == {} && b.ready_count == 0)
+	testing.expect(t, b.programmed == 0 && b.programs == {} && batch_programs_ready(r, &resolve) == {} && b.ready_count == 0)
 	// A batch that rays alone meet is drawn by no view, nor moved.
 	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
 	rays, rays_problem := batch_set(r, 0, 0, {mesh = source, material = 1, flags = {.Rays_Only, .Ray_Visible}}, instances)
@@ -793,9 +829,11 @@ the_table_of_the_ready_programs_gives_each_its_rank_by_id :: proc(t: ^testing.T)
 }
 
 // Each program whose function vertex moves the batches drawn takes its slot
-// once its stages of the view and of the maps are both made, apart from the
-// others: one being made, or made again, leaves only the batches it moves at
-// rest, in the raster and in the resolve, which read the same table.
+// once its stages of the view and of the maps and its resolve are all made,
+// apart from the others: one being made, or made again, leaves only the
+// batches it moves at rest, in the raster and in the resolve, which read the
+// same table. The resolve of the engine reads them at rest, so a program
+// whose own is not made yet keeps them so.
 @(test)
 a_program_whose_stages_are_made_moves_its_batches_while_another_is_made :: proc(t: ^testing.T) {
 	r := new(Renderer); defer free(r)
@@ -818,33 +856,46 @@ a_program_whose_stages_are_made_moves_its_batches_while_another_is_made :: proc(
 	batch_programs_update(r)
 	// A second program that moves a batch drawn, as a project with two would have.
 	program_bit_set(&b.programs, grid.id)
-	made :: proc(r: ^Renderer, id: u32, stages: bit_set[Raster_Program]) {
+	// The stage of the resolve of the engine, whose pipeline each program's
+	// own is made from; made for none of them, it is not that of any.
+	resolve := rhi.Pipeline(7)
+	made :: proc(r: ^Renderer, resolve: ^rhi.Pipeline, id: u32, stages: bit_set[Raster_Program], resolved: bool) {
 		for stage in Raster_Program {
 			r.raster_stages[stage].asked[id] = true
 			r.raster_stages[stage].pipelines[id] = rhi.Pipeline(1) if stage in stages else 0
 		}
+		if entry, _ := program_graphics_entry(r, resolve, id); entry != nil {
+			entry^ = {target = resolve, program = id, pipeline = rhi.Pipeline(2) if resolved else 0}
+		}
 	}
-	Case :: struct {pieces, grid: bit_set[Raster_Program], slots: []u32}
+	Case :: struct {pieces, grid: bit_set[Raster_Program], unresolved, slots: []u32}
 	low, high := min(pieces.id, grid.id), max(pieces.id, grid.id)
+	both := bit_set[Raster_Program]{.View, .Shadow}
 	cases := []Case{
-		{{}, {}, nil},
-		{{.View}, {.Shadow}, nil},
-		{{.View, .Shadow}, {}, {pieces.id}},
-		{{.View}, {.View, .Shadow, .Cost}, {grid.id}},
-		{{.View, .Shadow}, {.View, .Shadow}, {low, high}},
+		{{}, {}, nil, nil},
+		{{.View}, {.Shadow}, nil, nil},
+		{both, {}, nil, {pieces.id}},
+		{{.View}, {.View, .Shadow, .Cost}, nil, {grid.id}},
+		{both, both, nil, {low, high}},
+		{both, both, {pieces.id}, {grid.id}},
+		{both, {}, {pieces.id}, nil},
+		{both, both, {pieces.id, grid.id}, nil},
 	}
 	for c in cases {
-		made(r, pieces.id, c.pieces)
-		made(r, grid.id, c.grid)
-		table := batch_programs_ready(r)
-		testing.expectf(t, b.ready_count == len(c.slots), "%v %v: %d slots, not %d", c.pieces, c.grid, b.ready_count, len(c.slots))
-		for id, i in b.ready[:b.ready_count] {testing.expectf(t, i < len(c.slots) && id == c.slots[i], "%v %v: slot %d is program %d", c.pieces, c.grid, i + 1, id)}
+		made(r, &resolve, pieces.id, c.pieces, !slice.contains(c.unresolved, pieces.id))
+		made(r, &resolve, grid.id, c.grid, !slice.contains(c.unresolved, grid.id))
+		table := batch_programs_ready(r, &resolve)
+		testing.expectf(t, b.ready_count == len(c.slots), "%v %v %v: %d slots, not %d", c.pieces, c.grid, c.unresolved, b.ready_count, len(c.slots))
+		for id, i in b.ready[:b.ready_count] {testing.expectf(t, i < len(c.slots) && id == c.slots[i], "%v %v %v: slot %d is program %d", c.pieces, c.grid, c.unresolved, i + 1, id)}
 		for id in ([]u32{pieces.id, grid.id}) {
 			at := u32(0)
 			for kept, i in c.slots {if kept == id {at = u32(i + 1)}}
-			testing.expectf(t, table_slot(table, id) == at, "%v %v: program %d reads slot %d in the frame, not %d", c.pieces, c.grid, id, at, table_slot(table, id))
+			testing.expectf(t, table_slot(table, id) == at, "%v %v %v: program %d reads slot %d in the frame, not %d", c.pieces, c.grid, c.unresolved, id, at, table_slot(table, id))
 		}
 	}
-	made(r, pieces.id, {})
-	made(r, grid.id, {})
+	// Without the stage of a resolve, no program is ready.
+	testing.expect(t, batch_programs_ready(r, nil) == {} && b.ready_count == 0)
+	made(r, &resolve, pieces.id, {}, false)
+	made(r, &resolve, grid.id, {}, false)
+	r.program_graphics = {}
 }

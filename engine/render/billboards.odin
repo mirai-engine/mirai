@@ -107,6 +107,29 @@ BILLBOARD_PIPELINE :: Stage_Pipeline_Desc{stage=.Blend,shader="billboard",blend=
 @(private="file")
 RIBBON_PIPELINE :: Stage_Pipeline_Desc{stage=.Blend,shader="ribbon",fragment="billboard",blend=.Premultiplied,name="ribbons"}
 
+// The most columns or rows of cells atlas_uv takes.
+ATLAS_CELLS_MAX :: 65536
+
+// The rect of the cell at column col and row row (row 0 at v 0) of an atlas
+// of cells columns and rows, for Billboard.uv; all of the texture for an
+// atlas of no cells, past ATLAS_CELLS_MAX or a cell outside it.
+atlas_uv :: proc "contextless" (cells:[2]int,col,row:int) -> [4]f32 {
+    if cells.x<=0 || cells.y<=0 || cells.x>ATLAS_CELLS_MAX || cells.y>ATLAS_CELLS_MAX {return {0,0,1,1}}
+    if col<0 || row<0 || col>=cells.x || row>=cells.y {return {0,0,1,1}}
+    w,h:=f32(cells.x),f32(cells.y)
+    return {f32(col)/w,f32(row)/h,f32(col+1)/w,f32(row+1)/h}
+}
+
+// The rect of the cell of an atlas at index, row by row from the first
+// (a frame of a flipbook): an index past the last, or below 0, wraps around
+// the cells. All of the texture for an atlas atlas_uv takes none of.
+atlas_cell_uv :: proc "contextless" (cells:[2]int,index:int) -> [4]f32 {
+    if cells.x<=0 || cells.y<=0 || cells.x>ATLAS_CELLS_MAX || cells.y>ATLAS_CELLS_MAX {return {0,0,1,1}}
+    count:=cells.x*cells.y
+    at:=index%%count
+    return atlas_uv(cells,at%cells.x,at/cells.x)
+}
+
 // Gives a quad to the frame. False, drawing nothing, for a number that is not
 // finite, a negative size, emission or soft, and past BILLBOARD_CAPACITY.
 billboard_add :: proc(b:^Billboards,q:Billboard) -> bool {

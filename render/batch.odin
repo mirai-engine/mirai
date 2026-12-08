@@ -558,14 +558,20 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	record.used, record.gone, record.world, record.count = true, false, world, u32(len(instances))
 	record.colored, record.customized = len(colors) > 0, len(custom) > 0
 	record.bounds_min, record.bounds_max, record.reach, record.small, record.scale = {}, {}, 0, true, 0
-	record.anchor = batch_anchor(instances)
+	record.anchor = batch_anchor(instances, desc.basis)
+	// A hidden instance stretches the box only when every one is hidden.
 	low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
+	hidden_low, hidden_high := low, high
 	first := u32(len(s.indices))
 	for given in instances {
 		instance := batch_instance_stored(given, record.anchor)
 		rows := batch_rows(&record.desc, instance)
 		a, z := rows_bounds(rows, mesh.bounds_min, mesh.bounds_max)
-		low, high = linalg.min(low, a), linalg.max(high, z)
+		if desc.basis == {} && batch_instance_hidden(given) {
+			hidden_low, hidden_high = linalg.min(hidden_low, a), linalg.max(hidden_high, z)
+		} else {
+			low, high = linalg.min(low, a), linalg.max(high, z)
+		}
 		reach := linalg.length(z - a) * 0.5
 		record.reach = max(record.reach, reach)
 		scale := Vec3{linalg.length(Vec3{rows[0].x, rows[1].x, rows[2].x}), linalg.length(Vec3{rows[0].y, rows[1].y, rows[2].y}), linalg.length(Vec3{rows[0].z, rows[1].z, rows[2].z})}
@@ -576,6 +582,7 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	}
 	record.words = 0
 	if len(instances) > 0 {
+		if low.x > high.x {low, high = hidden_low, hidden_high}
 		record.bounds_min, record.bounds_max = low, high
 		record.words = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
 	}
@@ -597,12 +604,20 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	return Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), ""
 }
 
-// The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of their positions.
+// The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of
+// the positions of those shown, or of all of them when none is. basis: that
+// of their batch, with which a hidden one is drawn (batch_instance_hidden).
 @(private)
-batch_anchor :: proc "contextless" (instances: []Batch_Instance) -> Vec3 {
+batch_anchor :: proc "contextless" (instances: []Batch_Instance, basis: matrix[3, 3]f32) -> Vec3 {
 	if len(instances) == 0 {return {}}
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
-	for given in instances {low, high = linalg.min(low, given.position), linalg.max(high, given.position)}
+	for given in instances {
+		if basis == {} && batch_instance_hidden(given) {continue}
+		low, high = linalg.min(low, given.position), linalg.max(high, given.position)
+	}
+	if low.x > high.x {
+		for given in instances {low, high = linalg.min(low, given.position), linalg.max(high, given.position)}
+	}
 	return origin_snap(low * 0.5 + high * 0.5)
 }
 
@@ -610,7 +625,7 @@ batch_anchor :: proc "contextless" (instances: []Batch_Instance) -> Vec3 {
 @(private)
 batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, custom: [][4]f32) -> bool {
 	if record.gone || record.filled || record.world != world || record.desc != desc || int(record.count) != len(instances) || record.colored != (len(colors) > 0) || record.customized != (len(custom) > 0) {return false}
-	anchor := batch_anchor(instances)
+	anchor := batch_anchor(instances, desc.basis)
 	if anchor != record.anchor {return false}
 	for given, k in instances {
 		instance := batch_instance_stored(given, anchor)
@@ -1065,14 +1080,17 @@ batch_programs_update :: proc(r: ^Renderer) {
 }
 
 // The programs whose function vertex moves the batches drawn in the frame:
-// those of Batch_State.programs whose stages of the view and of the maps are
+// those of Batch_State.programs whose stages of the view and of the maps, and
+// whose resolve for the stage whose pipeline is resolve^ (resolve_target), are
 // made take a slot each, by id (Batch_State.ready), and the table of the frame
 // says which (vertex_program_table). One whose stages are not made yet, or
 // past VERTEX_PROGRAM_SLOTS, leaves the batches it moves at rest in every
-// stage, raster and resolve alike, while the others move theirs; each asks
-// for its stages every frame until they are made.
+// stage, raster and resolve alike, while the others move theirs: the resolve
+// of the engine, which a draw takes until that of the program is made, reads
+// the triangles at rest. Each asks for its stages every frame until they are
+// made.
 @(private)
-batch_programs_ready :: proc(r: ^Renderer) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
+batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
 	b := &r.scene.batch
 	batch_programs_update(r)
 	b.ready_count = 0
@@ -1080,7 +1098,8 @@ batch_programs_ready :: proc(r: ^Renderer) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
 	for program in renderer_programs(r) {
 		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
 		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
-		if view == 0 || shadow == 0 || b.ready_count == len(b.ready) {continue}
+		resolved := program_graphics_made(r, resolve, program.id)
+		if view == 0 || shadow == 0 || !resolved || b.ready_count == len(b.ready) {continue}
 		b.ready[b.ready_count] = program.id
 		b.ready_count += 1
 	}

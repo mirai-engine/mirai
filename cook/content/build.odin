@@ -58,25 +58,44 @@ entity_child :: proc(parent:Entity_Builder,name:string,loc:=#caller_location) ->
     return entity_make(parent.doc,parent.id,parent.path,name,loc)
 }
 
-// The prefab at prefab (a path under the assets folder) placed under parent, its root named name.
-// Its members follow the prefab; entity_component on one of them overrides it.
+// The prefab at prefab (a path under the assets folder) placed at the root of the scene, its root
+// named name. Its members follow the prefab; entity_component on one of them (entity_find)
+// overrides it.
+scene_prefab :: proc(d:^Scene_Doc,name,prefab:string,loc:=#caller_location) -> Entity_Builder {
+    return prefab_place(d,0,"",name,prefab,loc)
+}
+
+// The prefab at prefab placed under parent, its root named name, as scene_prefab places it.
 entity_prefab :: proc(parent:Entity_Builder,name,prefab:string,loc:=#caller_location) -> Entity_Builder {
+    if parent.doc==nil || parent.id==0 {return {}}
+    return prefab_place(parent.doc,parent.id,parent.path,name,prefab,loc)
+}
+
+// The entity at path (Lid, or Lid/Hinge: names of children, one under the other) under parent,
+// as the scene holds it now: a member of a prefab placed, whose components entity_component
+// overrides. A path no entity has is refused.
+entity_find :: proc(parent:Entity_Builder,path:string,loc:=#caller_location) -> Entity_Builder {
     d:=parent.doc
-    if d==nil {return {}}
-    w:=d.w
-    path:=author.asset_path(prefab)
-    found,listed:=asset.registry_find_path(&w.registry,path)
-    if !listed || !asset.registry_prefab(found) {doc_fail(d,loc,fmt.tprintf("%s is no prefab of the project: write it first (prefab_save)",path));return {}}
-    source:asset.Scene
-    if error:=asset.scene_load(&source,&w.types,asset.registry_file_path(&w.registry,path,context.temp_allocator),context.temp_allocator);error!=.None {
-        doc_fail(d,loc,fmt.tprintf("%s: %s",path,asset.error_text(error)))
-        return {}
+    if d==nil || parent.id==0 {return {}}
+    at,rest:=parent.id,path
+    for {
+        slash:=strings.index_byte(rest,'/')
+        name:=rest if slash<0 else rest[:slash]
+        next:=base.Entity_Id(0)
+        if name!="" {
+            for id,row in asset.scene_ids(&d.scene) {
+                if asset.scene_parents(&d.scene)[row]==at && asset.scene_entity(&d.scene,row).name==name {next=id;break}
+            }
+        }
+        if next==0 {
+            doc_fail(d,loc,fmt.tprintf("%s: no entity %q under it; give the names of its children, one under the other (Lid/Hinge)",parent.path,path))
+            return {}
+        }
+        at=next
+        if slash<0 {break}
+        rest=rest[slash+1:]
     }
-    defer asset.scene_destroy(&source)
-    root,error:=asset.scene_instantiate(&d.scene,&source,found.id,parent.id)
-    if error==.None {error=asset.scene_entity_rename(&d.scene,root,name)}
-    if error!=.None {doc_fail(d,loc,fmt.tprintf("%s placed as %s: %s",path,name,asset.error_text(error)));return {}}
-    return {d,root,entity_path(parent.path,name)}
+    return {d,at,entity_path(parent.path,path)}
 }
 
 // Sets a component of the game on the entity, a value of the Odin type its table stores: a
@@ -179,6 +198,25 @@ verified :: proc(w:^Writer,path:string,bytes:[]u8,loc:runtime.Source_Code_Locati
 @(private)
 entity_path :: proc(parent,name:string) -> string {
     return name if parent=="" else fmt.tprintf("%s/%s",parent,name)
+}
+
+@(private)
+prefab_place :: proc(d:^Scene_Doc,parent:base.Entity_Id,parent_path,name,prefab:string,loc:runtime.Source_Code_Location) -> Entity_Builder {
+    if len(d.scene.doc.tables)==0 {return {}} // scene_begin failed
+    w:=d.w
+    path:=author.asset_path(prefab)
+    found,listed:=asset.registry_find_path(&w.registry,path)
+    if !listed || !asset.registry_prefab(found) {doc_fail(d,loc,fmt.tprintf("%s is no prefab of the project: write it first (prefab_save)",path));return {}}
+    source:asset.Scene
+    if error:=asset.scene_load(&source,&w.types,asset.registry_file_path(&w.registry,path,context.temp_allocator),context.temp_allocator);error!=.None {
+        doc_fail(d,loc,fmt.tprintf("%s: %s",path,asset.error_text(error)))
+        return {}
+    }
+    defer asset.scene_destroy(&source)
+    root,error:=asset.scene_instantiate(&d.scene,&source,found.id,parent)
+    if error==.None {error=asset.scene_entity_rename(&d.scene,root,name)}
+    if error!=.None {doc_fail(d,loc,fmt.tprintf("%s placed as %s: %s",path,name,asset.error_text(error)));return {}}
+    return {d,root,entity_path(parent_path,name)}
 }
 
 @(private)
