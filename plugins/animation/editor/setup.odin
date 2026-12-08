@@ -20,11 +20,8 @@ Setup_Wants :: bit_set[Setup_Want]
 SETUP_ALL :: Setup_Wants{.Locomotion,.Look,.Foot_Ik,.Hand_Ik,.Gestures}
 Setup_Status :: enum u8 {Ready,Partial,Missing,Skipped}
 
-// Each gesture plays over the upper body and over each arm.
-SETUP_GESTURES :: anim.ACTION_CAPACITY/3
+SETUP_GESTURES :: anim.CALIBRATE_GESTURES
 SETUP_CLIPS :: anim.MATCH_CLIPS+SETUP_GESTURES
-// m/s: a body slower than this stands, with the clips that do not travel.
-SETUP_STATIONARY_SPEED :: 0.15
 Setup_Speed :: struct {clip:[64]u8 `mirai:"text"`,speed:f32 `mirai:"unit=m/s,label=Above 0"`}
 Setup_Rate :: struct {
     clip:[64]u8 `mirai:"text"`,
@@ -88,51 +85,10 @@ setup_register :: proc(s:^editor.Session) {
     editor.api_method_register(s,{params=type_info_of(Setup_Params),result=type_info_of(Setup_Result),name="animation.character.setup",summary="Makes a character move: writes the .character of each capability from its skeleton's body and its clips (the locomotion of its clips, which its Character of the physics plugin drives, its gestures, and the modifiers of the intents of animation.request), sets it as its Animation.asset, and says how ready each is. One step of undo.",defaults=&defaults,run=setup})
 }
 
-// What a clip of the library is by the words of its name. Landing enters walking and Jumping enters
-// falling; the rest are what a mode plays.
 @(private)
-Setup_Class :: enum u8 {None,Walking,Landing,Falling,Jumping,Swimming,Flying,Crouching,Sliding}
-@(private)
-SETUP_CLASS_MODES :: [Setup_Class]string{.None="",.Walking="walking",.Landing="walking",.Falling="falling",.Jumping="falling",.Swimming="swimming",.Flying="flying",.Crouching="crouching",.Sliding="sliding"}
-@(private)
-Setup_Clip :: struct {name:string,class:Setup_Class,mode:u16,loop:bool,speed,duration:f32,told:bool,rates:[2]f32}
+Setup_Clip :: struct {name:string,class:anim.Clip_Class,mode:u16,loop:bool,speed,duration:f32,told:bool,rates:[2]f32}
 @(private)
 Setup_Clips :: struct {all:[dynamic]Setup_Clip,locomotion:[dynamic]Setup_Clip,gestures:[dynamic]string}
-
-// The class of a clip by the words of its name (split at separators, case and digits, so a word
-// starts a token: Walk_Fwd, JogStart, MM_Land): land, a fall or air loop, jump or takeoff, swim,
-// fly, slide, crouch, and idle, stand, walk, jog, run or sprint. A start, stop, turn or pivot does
-// not loop; the start of a slide is the entry of its mode.
-@(private)
-setup_class :: proc(name:string) -> (class:Setup_Class,loop:bool) {
-    words:=make([dynamic]string,context.temp_allocator)
-    start:=-1
-    for i in 0..=len(name) {
-        c:=name[i] if i<len(name) else 0
-        letter:=c>='a' && c<='z' || c>='A' && c<='Z';digit:=c>='0' && c<='9'
-        if start>=0 && (!letter && !digit || i>start && c>='A' && c<='Z' && name[i-1]>='a' && name[i-1]<='z' || i>start && digit!=(name[i-1]>='0' && name[i-1]<='9')) {
-            append(&words,strings.to_lower(name[start:i],context.temp_allocator));start=-1
-        }
-        if start<0 && (letter || digit) {start=i}
-    }
-    has :: proc(words:[]string,prefixes:..string) -> bool {
-        for word in words {for prefix in prefixes {if strings.has_prefix(word,prefix) {return true}}}
-        return false
-    }
-    loop=!has(words[:],"start","stop","turn","pivot")
-    takeoff:=strings.contains(strings.concatenate(words[:],context.temp_allocator),"takeoff")
-    switch {
-    case has(words[:],"land"): return .Landing,false
-    case has(words[:],"fall","air") || has(words[:],"jump") && has(words[:],"loop"): return .Falling,true
-    case has(words[:],"jump") || takeoff: return .Jumping,false
-    case has(words[:],"swim"): return .Swimming,loop
-    case has(words[:],"fly","flight","hover"): return .Flying,loop
-    case has(words[:],"slid"): return .Sliding,loop
-    case has(words[:],"crouch"): return .Crouching,loop
-    case has(words[:],"idle","stand","breath","walk","jog","run","sprint"): return .Walking,loop
-    }
-    return .None,false
-}
 
 // The clips of the library, or those p names, by class and by how fast they travel (measured, or
 // told in p.speeds). Without a walking clip by name, loops that stand or travel walk; gestures are
@@ -191,7 +147,7 @@ setup_clips :: proc(call:^api.Call,animation:asset.Animation_View,skeleton:asset
             if named>0 {authoring_failure(call,"clips","Unmeasured","clips that compose on the skeleton",name,"The clip could not be measured",fix="Leave it out of clips");return}
             continue
         }
-        class,loop:=setup_class(name)
+        class,loop:=anim.clip_class(name)
         value:=Setup_Clip{name=name,class=class,loop=loop,speed=linalg.length(metrics.travel),duration=metrics.duration}
         for &speed in p.speeds[:told] {if base.text_get(speed.clip[:])==name {value.speed,value.told=speed.speed,true}}
         for &rate in p.rates[:rated] {if base.text_get(rate.clip[:])==name {value.rates={rate.min_rate,rate.max_rate}}}
@@ -295,13 +251,9 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     }
     skeleton_file,library_file:Authoring_File;defer asset.asset_close(&skeleton_file.file);defer asset.asset_close(&library_file.file)
     skeleton,opened:=authoring_skeleton_open(s,call,skeleton_id,&skeleton_file);if !opened {return}
-    body:=asset.skeleton_body_map(skeleton.bones,skeleton.body,skeleton.body_parts)
-    body_source:="stored"
-    if skeleton.body==nil {
-        detected,found:=asset.skeleton_body_detect(skeleton.bones,lib.body_map_empty(),call.allocator)
-        if !found {authoring_failure(call,"skeleton","Invalid_Skeleton","a rest pose that composes","detection failed","The body of the skeleton could not be found");return}
-        body,body_source=detected,"detected"
-    }
+    body,detected,found:=anim.calibrate_body(skeleton,call.allocator)
+    if !found {authoring_failure(call,"skeleton","Invalid_Skeleton","a rest pose that composes","detection failed","The body of the skeleton could not be found");return}
+    body_source:="detected" if detected else "stored"
     library:=p.library
     if library=={} {library=animation.library}
     if library=={} && animation.asset!={} {
@@ -311,99 +263,32 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     if library=={} {authoring_failure(call,"library","Required","the .anim with the clips of the character","none","The character has no clips",fix="Pass library: an .anim asset with idle, walk and gesture clips");return}
     clips_view,loaded:=authoring_clip_open(s,call,library,&library_file);if !loaded {return}
     clips,classified:=setup_clips(call,clips_view,skeleton,p);if !classified {return}
-    rest:=make([]mm.Transform,len(skeleton.bones),call.allocator)
-    parents:=body_parents(skeleton,call.allocator)
-    for &bone,i in skeleton.bones {rest[i]={bone.translation,bone.rotation,bone.scale}}
-    world:=make([]mm.Transform,len(rest),call.allocator)
-    lib.pose_world(parents,rest,world)
-    // By its label when the skeleton keeps its body, which the rig then follows.
-    bone :: proc(out:^anim.Bone_Ref,skeleton:asset.Skeleton_View,map_:lib.Body_Map,part:lib.Body_Part) {
-        out^={}
-        index:=map_.bones[part]
-        if index<0 {return}
-        if skeleton.body!=nil {
-            names:=lib.BODY_PART_NAMES
-            at:=copy(out.path[:],anim.BODY_LABEL)
-            copy(out.path[at:],names[part])
-            return
-        }
-        base.text_set(out.path[:],base.text_get(skeleton.bones[index].path[:]))
-    }
-    mapped :: proc(map_:lib.Body_Map,parts:..lib.Body_Part) -> bool {
-        for part in parts {if map_.bones[part]<0 {return false}}
-        return true
-    }
     Capability :: struct {status:Setup_Status,detail,fix:string}
     capabilities:[Setup_Want]Capability
     for &value,which in capabilities {value.status=.Skipped if which not_in want else .Missing}
     say :: proc(capability:^Capability,status:Setup_Status,detail,fix:string) {capability^={status,detail,fix}}
-    up,forward:=body.up,mm.FORWARD
-    if !lib.body_up_valid(up) {up={0,1,0}}
-
-    pose:anim.Pose_Profile
-    looks:=make([dynamic]anim.Look_Constraint,call.allocator)
-    hands:=make([dynamic]anim.IK_Constraint,call.allocator)
-    grounding:anim.Foot_Grounding
+    parts:anim.Calibrate_Parts
+    if .Look in want {parts+={.Look}}
+    if .Hand_Ik in want {parts+={.Hand_Ik}}
+    if .Foot_Ik in want {parts+={.Foot_Ik}}
+    calibrated,taken:=anim.calibrate_pose(skeleton,body,parts,call.allocator)
+    if taken!=nil {authoring_failure(call,"skeleton","Out_Of_Memory","memory for the modifiers of the body","allocation failed","The body could not be calibrated",api.SERVER_ERROR);return}
     if .Look in want {
-        if mapped(body,.Head) {
-            head:=world[body.bones[.Head]]
-            look:=anim.LOOK_CONSTRAINT_DEFAULT
-            bone(&look.bone,skeleton,body,.Head)
-            base.text_set(look.name[:],"@head")
-            look.forward=mm.quat_rotate(conj(head.rotation),forward)
-            look.up=mm.quat_rotate(conj(head.rotation),up)
-            look.world_up,look.use_up=up,true
-            look.max_angle=70*mm.RAD_PER_DEG
-            look.enabled=false
-            append(&looks,look)
-            say(&capabilities[.Look],.Ready,"the head turns toward a target, off until asked","")
+        if calibrated.look {say(&capabilities[.Look],.Ready,"the head turns toward a target, off until asked","")
         } else {say(&capabilities[.Look],.Missing,"the body has no head","Set it with skeleton.body.set")}
     }
     if .Hand_Ik in want {
-        count:=0
-        for side in 0..<2 {
-            parts:=[3]lib.Body_Part{.Shoulder_L,.Elbow_L,.Hand_L} if side==0 else {.Shoulder_R,.Elbow_R,.Hand_R}
-            if !mapped(body,..parts[:]) {continue}
-            ik:=anim.IK_CONSTRAINT_DEFAULT
-            bone(&ik.root,skeleton,body,parts[0])
-            bone(&ik.joint,skeleton,body,parts[1])
-            bone(&ik.end,skeleton,body,parts[2])
-            // Elbows bend back and down: a pole far behind and below the body.
-            ik.pole=-forward*20-up*10
-            ik.enabled=false
-            append(&hands,ik);count+=1
-        }
-        switch count {
+        switch calibrated.arms {
         case 2: say(&capabilities[.Hand_Ik],.Ready,"each hand reaches a target with its arm, off until asked","")
         case 1: say(&capabilities[.Hand_Ik],.Partial,"one arm of the body is incomplete","Set shoulder, elbow and hand of both arms with skeleton.body.set")
         case: say(&capabilities[.Hand_Ik],.Missing,"the body has no complete arm","Set shoulder, elbow and hand with skeleton.body.set")
         }
     }
     if .Foot_Ik in want {
-        // Its legs and body are those of the body of the skeleton: their bones stay empty.
-        feet:=anim.FOOT_GROUNDING_DEFAULT
-        feet.legs=make([]anim.Grounded_Leg,2,call.allocator)
-        count:=0
-        feet.up=up
-        feet.max_rise=.15;feet.trace_above=.55;feet.trace_below=.9;feet.blend_time=.08
-        for side in 0..<2 {
-            parts:=[4]lib.Body_Part{.Hip_L,.Knee_L,.Foot_L,.Toe_L} if side==0 else {.Hip_R,.Knee_R,.Foot_R,.Toe_R}
-            if !mapped(body,parts[0],parts[1],parts[2]) {continue}
-            leg:=anim.GROUNDED_LEG_DEFAULT
-            foot:=world[body.bones[parts[2]]]
-            leg.foot_up=mm.quat_rotate(conj(foot.rotation),up)
-            leg.sole_height=max(0,linalg.dot(foot.position,up))
-            if body.bones[parts[3]]>=0 {leg.contact_offset=max(0,linalg.dot(world[body.bones[parts[3]]].position,up))}
-            leg.pole_offset={};leg.max_distance=.55;leg.contact_height=.04
-            feet.legs[side]=leg;count+=1
-        }
-        if count==2 && body.bones[.Pelvis]>=0 {
-            grounding=feet
-            say(&capabilities[.Foot_Ik],.Ready,"the feet stand on the ground under them, with physics colliders","")
+        if calibrated.feet {say(&capabilities[.Foot_Ik],.Ready,"the feet stand on the ground under them, with physics colliders","")
         } else {say(&capabilities[.Foot_Ik],.Missing,"the body has no pelvis or not both legs","Set pelvis, and hip, knee and foot of both legs with skeleton.body.set")}
     }
-    pose.look,pose.ik=looks[:],hands[:]
-    pose.grounding=grounding
+    pose:=calibrated.pose
 
     // Locomotion: the clips by mode, which the Character of the body drives; the warping stretches
     // the stride of a walk to the speed of the body.
@@ -411,12 +296,12 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     blend_count:int;blend_members,blend_samples:[SETUP_BLENDS]int
     rates:=[2]f32{anim.MATCH_INFO_DEFAULT.min_rate,anim.MATCH_INFO_DEFAULT.max_rate}
     if .Locomotion in want {
-        modes:=locomotion_modes(s.info)
+        modes:=anim.locomotion_modes(s.info)
         if len(modes)==0 {locomotion_modes_failure(call,"want");return}
         modeless:=make([dynamic]string,context.temp_allocator)
         for value in clips.all {
             if value.class==.None {continue}
-            classes:=SETUP_CLASS_MODES;mode,known:=locomotion_mode_value(modes,classes[value.class])
+            classes:=anim.CLIP_CLASS_MODES;mode,known:=anim.locomotion_mode_value(modes,classes[value.class])
             if !known {append(&modeless,value.name);continue}
             clip:=value;clip.mode=mode;append(&clips.locomotion,clip)
         }
@@ -484,11 +369,11 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
             authoring_failure(call,"landing_rates","Invalid_Rate","0 < landing_rates[0] <= landing_rates[1]",fmt.tprintf("%v",p.landing_rates),"A clip reaches its landing marker between a positive least and a greater most rate",fix="Pass [least, most] with least above 0, as [0.5, 2]");return
         }
         still,moving:=false,false
-        for value in clips.locomotion {if value.class==.Walking && value.loop {if value.speed<.15 {still=true} else {moving=true}}}
+        for value in clips.locomotion {if value.class==.Walking && value.loop {if value.speed<anim.CALIBRATE_STATIONARY_SPEED {still=true} else {moving=true}}}
         detail:=setup_locomotion_detail(clips.locomotion[:],modes)
         if len(modeless)>0 {detail=fmt.tprintf("%s; left out, the project has no mode for them: %s",detail,setup_names(modeless[:]))}
         switch {
-        case !mapped(body,.Foot_L,.Foot_R,.Pelvis): say(&capabilities[.Locomotion],.Missing,"the body has no pelvis or feet to match","Set pelvis and feet with skeleton.body.set")
+        case !anim.calibrate_mapped(body,.Foot_L,.Foot_R,.Pelvis): say(&capabilities[.Locomotion],.Missing,"the body has no pelvis or feet to match","Set pelvis and feet with skeleton.body.set")
         case !still && !moving: say(&capabilities[.Locomotion],.Missing,"no looping clip stands or walks","Add looping idle and walk clips to the library, or make one loop with animation.clip.edit Make_Loop")
         case:
             locomotion=true
@@ -521,9 +406,7 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     set:=anim.character_set_make(library);set.pose=pose
     if locomotion {
         info:=&set.match.info
-        // A loop keeps its phase and a body that does not move stands: searching inside a loop
-        // every tick, or walking against a wall, would restart the same frames and freeze the legs.
-        info.keep_loop_phase,info.stationary_speed=true,SETUP_STATIONARY_SPEED
+        anim.calibrate_locomotion(info)
         info.min_rate,info.max_rate=rates[0],rates[1]
         if authoring_field_present(call,"trajectory_direction") {info.trajectory_direction=p.trajectory_direction}
         if authoring_field_present(call,"landing_marker") {info.landing_marker=p.landing_marker}
@@ -532,7 +415,7 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         samples:=make([dynamic]anim.Match_Sample,call.allocator)
         for clip in clips.locomotion {
             if setup_blended(p,blend_count,blend_members,clip.name) {continue}
-            entry:=clip.class==.Landing || clip.class==.Jumping || clip.class==.Sliding && !clip.loop
+            entry:=anim.clip_class_entry(clip.class,clip.loop)
             source:=anim.Match_Source{modes=u32(1)<<clip.mode,loop=clip.loop,entry=entry,speed=clip.speed if clip.told else 0,min_rate=clip.rates[0],max_rate=clip.rates[1]};base.text_set(source.clip[:],clip.name)
             append(&sources,source)
         }
@@ -568,53 +451,19 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
             if library.animation=={} {authoring_failure(call,fmt.tprintf("libraries[%d].animation",i),"Required","an .anim","none","A library names its .anim",fix="Pass the .anim a weapon's set swaps into Animation.library");return}
             for other in set.match.libraries[:i] {if other.animation==library.animation {authoring_failure(call,fmt.tprintf("libraries[%d].animation",i),"Duplicate","each .anim once","twice","The library is listed twice",fix="List each .anim once");return}}
         }
-        // The warping turns and stretches the legs of the body toward the velocity of the Character.
-        if mapped(body,.Pelvis,.Hip_L,.Knee_L,.Foot_L) || mapped(body,.Pelvis,.Hip_R,.Knee_R,.Foot_R) {
-            warp:=&set.motion.warp
-            warp.orientation,warp.stride=true,true;warp.max_angle=mm.PI*.4;warp.min_stride,warp.max_stride=.05,1.5
-        }
+        anim.calibrate_warp(body,&set.motion.warp)
     }
     if .Gestures in want {
         if len(clips.gestures)>SETUP_GESTURES {
             authoring_failure(call,"clips","Capacity",fmt.tprintf("at most %d gestures",SETUP_GESTURES),fmt.tprintf("%d: %s",len(clips.gestures),setup_names(clips.gestures[:])),"The library has more gestures than a .character takes",fix=fmt.tprintf("Pass clips with the locomotion and at most %d gestures the character uses, or leave Gestures out of want",SETUP_GESTURES))
             return
         }
-        spine:[16]i32
-        count,_:=lib.body_spine(parents,body,spine[:])
-        over:anim.Bone_Ref
-        if count>0 {over=anim.bone_ref(anim.BODY_LABEL+"upper_body") if skeleton.body!=nil else anim.bone_ref(base.text_get(skeleton.bones[spine[0]].path[:]))}
+        actions,spined,no_room:=anim.calibrate_gestures(skeleton,body,clips.gestures[:],call.allocator)
+        if no_room!=nil {authoring_failure(call,"clips","Out_Of_Memory","memory for the gestures","allocation failed","The gestures could not be laid out",api.SERVER_ERROR);return}
         if len(clips.gestures)==0 {say(&capabilities[.Gestures],.Missing,"no clip of the library is a gesture","Add gesture clips that stay in place (wave, point, nod)")
-        } else if over.path[0]==0 {say(&capabilities[.Gestures],.Missing,"the body has no spine to play gestures over","Set pelvis and neck with skeleton.body.set")
+        } else if !spined {say(&capabilities[.Gestures],.Missing,"the body has no spine to play gestures over","Set pelvis and neck with skeleton.body.set")
         } else {
-            definitions:=make([dynamic]anim.Action_Definition,call.allocator)
-            layers:=make([dynamic]anim.Stack_Layer,call.allocator)
-            // A layer of the set a gesture plays in: over the upper body, fading in along the spine
-            // to the bones it carries so the waist does not break, or over one arm.
-            layer :: proc(layers:^[dynamic]anim.Stack_Layer,name:string,over:anim.Bone_Ref,depth:int=0) {
-                value:=anim.STACK_LAYER_DEFAULT;value.over[0]={over,u8(clamp(depth,0,255))};base.text_set(value.name[:],name)
-                append(layers,value)
-            }
-            define :: proc(definitions:^[dynamic]anim.Action_Definition,name,clip,layer:string) {
-                value:=anim.ACTION_DEFINITION_DEFAULT;value.fade_in,value.fade_out=.2,.25
-                base.text_set(value.name[:],name);base.text_set(value.clip[:],clip);base.text_set(value.layer[:],layer)
-                append(definitions,value)
-            }
-            arm_l,arm_r:anim.Bone_Ref
-            bone(&arm_l,skeleton,body,.Clavicle_L if body.bones[.Clavicle_L]>=0 else .Shoulder_L)
-            bone(&arm_r,skeleton,body,.Clavicle_R if body.bones[.Clavicle_R]>=0 else .Shoulder_R)
-            if skeleton.body!=nil {
-                if arm_l.path[0]!=0 {arm_l=anim.bone_ref(anim.BODY_LABEL+"arm_l")}
-                if arm_r.path[0]!=0 {arm_r=anim.bone_ref(anim.BODY_LABEL+"arm_r")}
-            }
-            layer(&layers,"Upper_Body",over,count+1)
-            if arm_l.path[0]!=0 {layer(&layers,"Arm_L",arm_l)}
-            if arm_r.path[0]!=0 {layer(&layers,"Arm_R",arm_r)}
-            for clip in clips.gestures {
-                define(&definitions,clip,clip,"Upper_Body")
-                if arm_l.path[0]!=0 {define(&definitions,fmt.tprintf("%s Arm_L",clip),clip,"Arm_L")}
-                if arm_r.path[0]!=0 {define(&definitions,fmt.tprintf("%s Arm_R",clip),clip,"Arm_R")}
-            }
-            set.actions={layers=layers[:],actions=definitions[:]}
+            set.actions=actions
             say(&capabilities[.Gestures],.Ready,fmt.tprintf("%d gestures over the upper body or one arm",len(clips.gestures)),"")
         }
     }
@@ -659,12 +508,12 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         if value.status!=.Skipped {append(&shown,Setup_Capability_Result{which,value.status,strings.clone(value.detail,call.allocator),strings.clone(value.fix,call.allocator)})}
     }
     r.capabilities=shown[:]
-    modes:=locomotion_modes(s.info)
+    modes:=anim.locomotion_modes(s.info)
     matched:=make([dynamic]Setup_Match_Clip_Result,call.allocator)
     for clip in clips.locomotion {
         if setup_blended(p,blend_count,blend_members,clip.name) {continue}
-        mode,_:=locomotion_mode_name(modes,clip.mode)
-        append(&matched,Setup_Match_Clip_Result{clip=strings.clone(clip.name,call.allocator),mode=mode,entry=clip.class==.Landing || clip.class==.Jumping || clip.class==.Sliding && !clip.loop,loop=clip.loop,speed=clip.speed,told=clip.told,rates=clip.rates[0]>0?{clip.rates[0],clip.rates[1]}:{}})
+        mode,_:=anim.locomotion_mode_name(modes,clip.mode)
+        append(&matched,Setup_Match_Clip_Result{clip=strings.clone(clip.name,call.allocator),mode=mode,entry=anim.clip_class_entry(clip.class,clip.loop),loop=clip.loop,speed=clip.speed,told=clip.told,rates=clip.rates[0]>0?{clip.rates[0],clip.rates[1]}:{}})
     }
     r.clips.locomotion=matched[:]
     r.clips.blends=make([]Setup_Blend_Result,blend_count,call.allocator)
@@ -674,7 +523,7 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         for k in 0..<blend_members[b] {
             name:=strings.clone(base.text_get(blend.clips[k][:]),call.allocator)
             shown.clips[k]=name
-            for clip in clips.locomotion {if clip.name==name {shown.mode,_=locomotion_mode_name(modes,clip.mode)}}
+            for clip in clips.locomotion {if clip.name==name {shown.mode,_=anim.locomotion_mode_name(modes,clip.mode)}}
         }
         shown.samples=u32(blend_samples[b])
         if blend.min_rate>0 {shown.rates={blend.min_rate,blend.max_rate}}
@@ -685,29 +534,9 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
     }
 }
 
-// The locomotion modes of the project: the names of Locomotion_Mode, the type of the physics plugin,
-// found by its name in the World. Empty without that plugin.
-@(private)
-locomotion_modes :: proc(info:^core.World_Info) -> []core.Name_Info {
-    if info==nil {return nil}
-    for &entry in info.named_types {if entry.name=="Locomotion_Mode" {return core.names_of(info,entry.type)}}
-    return nil
-}
 @(private)
 locomotion_modes_failure :: proc(call:^api.Call,path:string) {
     authoring_failure(call,path,"Missing_Plugin","the Locomotion_Mode of the physics plugin","none","The project has no locomotion modes for motion matching",fix="Add the physics plugin to the project: its Character tells the .match the mode it moves in; or leave Locomotion out of want")
-}
-// The value of a mode named name, in any case.
-@(private)
-locomotion_mode_value :: proc(modes:[]core.Name_Info,name:string) -> (u16,bool) {
-    if name=="" {return 0,false}
-    for mode in modes {if strings.equal_fold(mode.name,name) && mode.value>=0 && mode.value<=31 {return u16(mode.value),true}}
-    return 0,false
-}
-@(private)
-locomotion_mode_name :: proc(modes:[]core.Name_Info,value:u16) -> (string,bool) {
-    for mode in modes {if mode.value==i64(value) {return mode.name,true}}
-    return "",false
 }
 @(private)
 locomotion_mode_names :: proc(modes:[]core.Name_Info) -> string {
@@ -728,7 +557,7 @@ setup_locomotion_detail :: proc(clips:[]Setup_Clip,modes:[]core.Name_Info,shown:
             count+=1
             if count>shown {continue}
             if count>1 {strings.write_string(&b,", ")}
-            fmt.sbprintf(&b,"%s%s",clip.name," (entry)" if clip.class==.Landing || clip.class==.Jumping || clip.class==.Sliding && !clip.loop else "")
+            fmt.sbprintf(&b,"%s%s",clip.name," (entry)" if anim.clip_class_entry(clip.class,clip.loop) else "")
         }
         if count>shown {fmt.sbprintf(&b," and %d more",count-shown)}
     }

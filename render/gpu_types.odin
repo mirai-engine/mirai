@@ -74,6 +74,7 @@ Gpu_Frame :: struct {
 	moved_lights:     [LIGHT_MOVES_MAX / 4][4]u32,
 	sun_shares:       Vec4, // x what of the light of the sun the probes gather, y what of it media scatter (Sun_Desc.indirect and scattering); zw 0
 	dynamic_lights:   [4]u32, // the lights an extension writes on the GPU (frame_dynamic_lights): x the index of their header in the buffer of the lights, 0: none; y the most of them; z the index of the first; w 0
+	vertex_programs:  [abi.VERTEX_PROGRAM_TABLE][4]u32, // of each 64 Surface programs by id, xy a bit each whose function vertex moves the batches drawn, its stages made; z how many programs before them do (vertex_program_table); w 0
 	sun_maps:         [4]u32, // x the levels of the sun the view drew this frame, the finest first (shadow_atlas_pass), 0: none; y where the rows of the maps start in their buffer; z 1 while the view drew maps, else 0; w 0
 	sun_map_rows:     [abi.SUN_MAP_ROWS][4]u32,
 }
@@ -535,6 +536,8 @@ Gpu_Cull_State :: struct {
 #assert(offset_of(Gpu_Cull_State, dropped) == abi.CULL_DROPPED * size_of(u32))
 RASTER_BINS :: abi.RASTER_BINS
 RASTER_DEPTH_BUCKETS :: abi.RASTER_DEPTH_BUCKETS
+#assert(abi.RASTER_BINS <= 256 && RASTER_DEPTH_BUCKETS <= 256 && abi.RASTER_SLOT_SHIFT == 16, "the bin, the depth bucket and the slot of a program share the word of an entry (raster_listed_word)")
+#assert(abi.VERTEX_PROGRAM_SLOTS < 1 << (32 - abi.RASTER_SLOT_SHIFT) && abi.VERTEX_PROGRAM_TABLE * 64 == POINTS_PROGRAM_CAPACITY)
 DEPTH_PYRAMID_BATCH :: abi.DEPTH_PYRAMID_BATCH
 RASTER_BIN_TWO_SIDED :: abi.RASTER_BIN_TWO_SIDED
 RASTER_BIN_TESTED :: abi.RASTER_BIN_TESTED

@@ -25,22 +25,6 @@ test_locomotion_modes :: proc(info:^core.World_Info) {
     test_info_index(info)
 }
 
-@(test)
-setup_classifies_clips_by_the_words_of_their_name :: proc(t:^testing.T) {
-    cases:=[?]struct {name:string,class:Setup_Class,loop:bool}{
-        {"Idle",.Walking,true},{"MM_Walk_Fwd",.Walking,true},{"JogStart",.Walking,false},{"Sprint_Turn_180",.Walking,false},{"running",.Walking,true},
-        {"Fall_Loop",.Falling,true},{"InAir",.Falling,true},{"Jump_Loop",.Falling,true},{"Jump_Start",.Jumping,false},{"TakeOff",.Jumping,false},
-        {"Jump",.Jumping,false},{"Land",.Landing,false},{"Jump_Land",.Landing,false},{"Swim_Idle",.Swimming,true},{"Fly",.Flying,true},
-        {"Crouch_Idle",.Crouching,true},{"Crouch_NE",.Crouching,true},{"CrouchWalk_Fwd",.Crouching,true},{"Slide_Start",.Sliding,false},
-        {"KneeSliding",.Sliding,true},{"Slide_Loop",.Sliding,true},
-        {"Chair_Sit",.None,false},{"Stairs_Up",.None,false},{"Wave",.None,false},
-    }
-    for c in cases {
-        class,loop:=setup_class(c.name)
-        testing.expectf(t,class==c.class && (class==.None || loop==c.loop),"%s: %v loop %v",c.name,class,loop)
-    }
-}
-
 // The figure with a skinned mesh and a library: idle sways in place, walk
 // travels at 1.2 m/s and loops, wave turns an arm without moving.
 setup_test_character :: proc(f:^Pose_Bake_Test,t:^testing.T) -> base.Asset_Id {

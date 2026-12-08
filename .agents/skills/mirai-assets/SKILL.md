@@ -53,10 +53,14 @@ instances, registry).
    its document (`mirai scene|ui read` and `write`), its only text: `dump`
    prints it ([CLI](references/cli.md)). From code: `asset.Document`, or `asset.Scene` for
    scenes. Scenes and prefabs are files of `assets/` written by `scene.write`, `mirai scene
-   write`, the editor or a project's content tool (`cook/content`, `content.scene_write`, the same
-   validation); tables of game data by `records.*`, `mirai records` or `content.records_write`.
-   Meshes from code go through `content.mesh` over the shapes of `std/geom`
-   ([content tool](../../../docs/game/assets/content-tool.md)).
+   write`, the editor or a project's content tool (`cook/content`: typed `Scene_Doc` builders with
+   ids from entity paths, or `content.scene_write` documents, the same validation); tables of game
+   data by `records.*`, `mirai records` or `content.records_write`. Meshes from code go through
+   `content.mesh` over the shapes of `std/geom`, materials `content.material_write`, a plugin's
+   kind `content.document_write` ([content tool](../../../docs/game/assets/content-tool.md)).
+   Assets made at run time, never saved, are `engine/render.procedural_*`
+   ([run time or content
+   tool](../../../docs/game/assets/typed-content.md#run-time-or-content-tool)).
 3. **Changing a serialized struct.** A component or a record of a game changes without a version
    or a converter: the reader migrates its rows by field name.
    - Renaming a field keeps its values only when it says the names it had:

@@ -323,7 +323,7 @@ Stats :: struct {
 Pipeline_Id :: enum {
 	Postprocess_Copy, Postprocess_Hdr, Postprocess_Ldr, Cull, Cull_Clusters, Cull_Bins,
 	Cull_Stats_Fold, Bc_Reassemble, Mesh_Draws, Tlas_Batches,
-	Raster_Round, Raster_Vertices, Raster_Vertices_Shadow, Raster_Starts, Raster_Triangles, // what the raster of the visibility target draws of the visible clusters, and the maps of the shadows of theirs, a round at a time (raster_lists.slang)
+	Raster_Round, Raster_Programs, Raster_Vertices, Raster_Vertices_Shadow, Raster_Starts, Raster_Triangles, // what the raster of the visibility target draws of the visible clusters, and the maps of the shadows of theirs, a round at a time (raster_lists.slang)
 	Cull_Cost, Raster_Vertices_Cost, Raster_Vertices_Shadow_Cost, Shadow_Clusters_Cost,
 	Cost_Pixels, Translucent_Cost, Glass_Overflow_Cost,
 	Light_Grid_Count, Light_Grid_Scan, Light_Grid_Fill, Light_Grid_Weights, // the passes of the grid of the lights (light_grid.comp)
@@ -721,6 +721,7 @@ Renderer :: struct {
 	ground:               Ground, // the color of the ground under what reads it (ground.odin)
 	points:               Material_Points, // where the passes of a frame need a material program evaluated (points.odin)
 	vertex_stages:        Program_Computes, // of surface_vertices__<program>.comp, which move the vertices of instances (displace.odin)
+	raster_stages:        [Raster_Program]Program_Computes, // of raster_vertices__<program>.comp, which place the vertices of the batches a program moves (raster_program)
 	sky_bakes:            Sky_Bakes, // the images of the skies Sky programs draw (sky_program.odin)
 	program_graphics:     [PROGRAM_GRAPHICS_CAPACITY]Program_Graphics, // the raster stages of Surface programs (program_stages.odin)
 	pipeline_thread:      ^Pipeline_Thread, // makes the variants of the stages, and the pipelines of programs with pipelines_async; nil: where they are asked for
@@ -1043,6 +1044,7 @@ pipelines_list :: proc(r: ^Renderer, list: ^Pipeline_List) {
 	compute(list, r, .Bc_Reassemble, .Bc_Reassemble_Comp)
 	compute(list, r, .Mesh_Draws, .Mesh_Draws_Comp)
 	compute(list, r, .Raster_Round, .Raster_Round_Comp)
+	compute(list, r, .Raster_Programs, .Raster_Programs_Comp)
 	compute(list, r, .Raster_Vertices, .Raster_Vertices_Comp)
 	compute(list, r, .Raster_Vertices_Shadow, .Raster_Vertices_Shadow_Comp)
 	compute(list, r, .Raster_Starts, .Raster_Starts_Comp)

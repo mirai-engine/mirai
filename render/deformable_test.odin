@@ -148,25 +148,6 @@ an_instance_whose_program_moves_vertices_shows_a_pose_of_its_own :: proc(t: ^tes
 	testing.expect(t, len(s.displaced) == 0 && !pose_valid(r, moved))
 }
 
-// A grid of 3 by 3 vertices, and the Pieces program of the tests, which moves vertices.
-@(private = "file")
-moved_grid :: proc(t: ^testing.T, r: ^Renderer) -> (source: Mesh_Handle, pieces: ^Program, ok: bool) {
-	vertices := make([]asset.Vertex, 9, context.temp_allocator)
-	for &v, i in vertices {
-		x, z := f32(i % 3), f32(i / 3)
-		v = {position = {x, 0, z}, normal = mm.normal_pack({0, 1, 0}), color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1), uv = {x / 2, z / 2}, uv1 = {f32(i), 0}}
-	}
-	indices := []u32{0, 3, 1, 1, 3, 4, 1, 4, 2, 2, 4, 5, 3, 6, 4, 4, 6, 7, 4, 7, 5, 5, 7, 8}
-	g: asset.Mesh_Geometry
-	if !testing.expect(t, asset.mesh_build({vertices = vertices}, indices, &g, context.temp_allocator)) {return}
-	added: bool
-	source, added = mesh_add_geometry(r, g, {0})
-	if !testing.expect(t, added) || !fixture_catalog(t, r) {return}
-	pieces = program_find(r, "Pieces", .Surface)
-	ok = testing.expect(t, pieces != nil && pieces.vertex.declared && pieces.vertex.reach_offset >= 0, "the tests have the Pieces program, whose reach is a parameter")
-	return
-}
-
 // What a frame that moved, traced and measured a pose leaves of it (poses_refit).
 @(private = "file")
 pose_settled :: proc(p: ^Pose_Slot) {

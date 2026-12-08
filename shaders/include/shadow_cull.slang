@@ -20,12 +20,13 @@
 // that draws them (raster_vertices.comp); cull: the eye the tiles of the
 // lights leave out the instances of a batch past its cull distance from,
 // and how much farther than it (render.shadow_cull_eye): a level of the sun
-// leaves them out from the eye of the frame.
+// leaves them out from the eye of the frame. slot: of the stage of a program
+// with a function vertex, the slot of that program (raster_vertices.comp).
 struct Params_Block {
     uint rows; uint draws; uint draw_count; uint phase;
     uint scene_groups; uint group_capacity; uint chunk_capacity; uint entry_capacity;
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
-    float margin; uint pad0; uint pad1; uint pad2;
+    float margin; uint slot; uint pad1; uint pad2;
     float4 cull;
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
@@ -128,11 +129,22 @@ bool shadow_culled(Shadow_Map m, float3 low, float3 high, float cull) {
     return cull > 0.0 && length(eye.xyz - clamp(eye.xyz, low, high)) > cull + eye.w;
 }
 
-// Whether a map draws what the vertex hook sways as it sways: a level of the
-// sun, drawn again every frame, where it sways `swayed` metres now, enough
-// for its texels to show; the tile of a light, which is kept, draws it at rest.
-bool shadow_map_sways(Shadow_Map m, float swayed) {
-    return shadow_map_sun(m) && swayed > 0.5 * shadow_map_texel(m, 0.0);
+// Whether a map draws what moves a batch as it moves it: a level of the sun,
+// drawn again every frame, where it moves `metres` at most, enough for its
+// texels to show (the vertex hook as it sways now, batch_swayed, or the
+// function vertex of its programs, batch_programmed_reach); the tile of a
+// light, which is kept, and a level whose texel hides that motion draw it at
+// rest.
+bool shadow_map_moves(Shadow_Map m, float metres) {
+    return shadow_map_sun(m) && metres > 0.5 * shadow_map_texel(m, 0.0);
+}
+
+// How far the box of an instance of a batch grows in a map: by what moves it
+// there (shadow_map_moves), the vertex hook and the function vertex of its
+// programs each.
+float shadow_map_grown(Shadow_Map m, Instance row) {
+    float swayed = batch_swayed(row), reach = batch_programmed_reach(row);
+    return (shadow_map_moves(m, swayed) ? swayed : 0.0) + (shadow_map_moves(m, reach) ? reach : 0.0);
 }
 
 // The row of the counts of a map (Stats_Block.shadow_rows): its level of the

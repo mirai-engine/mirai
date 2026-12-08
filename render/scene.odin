@@ -500,6 +500,8 @@ Scene_State :: struct {
 	shadow_chunks:        rhi.Buffer, // the chunks the instance pass of that cull hands its cluster pass
 	shadow_entries:       rhi.Buffer, // the clusters each map of the shadows draws (shadow_cull.slang)
 	shadow_raster_entries: rhi.Buffer, // what each keeps between the passes that list its triangles for the raster (abi.RASTER_ENTRY_WORDS)
+	program_entries:      rhi.Buffer, // of the visible clusters, the rows of the slots of the programs that place theirs, then the entries of a round of each (raster_programs.comp)
+	shadow_program_entries: rhi.Buffer, // and of the clusters the maps of the shadows draw
 	cull_capacity:        [Cull_List]u32, // of those lists, in entries
 	raster_share:         [2]u32, // of the vertices and the triangles of the raster, what a round of a view takes: the share of its own need, whatever a round of the maps grew them to
 	raster_shadow_wanted: [2]u32, // the most a round of the maps asked them for (Gpu_Cull_Stats.shadow_need)
@@ -694,6 +696,8 @@ gpu_material_values :: proc(r: ^Renderer, m: Material_Desc) -> Gpu_Material_Row 
 			if .Time in program.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_CHANGING}
 			if program.reflectance {result.volume.flags |= abi.MATERIAL_PROGRAM_REFLECTANCE}
 			if program.gi {result.volume.flags |= abi.MATERIAL_PROGRAM_GI}
+			if program.vertex.declared {result.volume.flags |= abi.MATERIAL_PROGRAM_VERTEX}
+			if program.vertex.declared && .Time in program.vertex.reads {result.volume.flags |= abi.MATERIAL_PROGRAM_VERTEX_TIMED}
 		}
 	}
 	result.layers = transmute(u32)layers
@@ -788,6 +792,7 @@ Material_Changes :: struct {
 	lit:       [MATERIAL_LIT_ROWS]u32, // rows whose light changed (material_lit)
 	lit_count: int,                    // past MATERIAL_LIT_ROWS the light changed everywhere
 	class:     bool, // how their instances are traced and drawn (material_class)
+	reached:   bool, // the parameters of a row with a function vertex, which may give its reach (batch_place)
 }
 
 MATERIAL_LIT_ROWS :: 16
@@ -824,6 +829,7 @@ material_store :: proc(s: ^Scene_State, row: u32, value: Gpu_Material_Row, chang
 		changes.lit_count += 1
 	}
 	changes.class ||= material_class(held^) != material_class(value)
+	changes.reached ||= value.volume.flags & abi.MATERIAL_PROGRAM_VERTEX != 0 && held.custom_params != value.custom_params
 	// What a masked row covers is in the maps of the shadows that hold its casters.
 	if held.alpha_mode != value.alpha_mode || value.alpha_mode == u32(asset.Alpha_Mode.Mask) {s.shadow_stale.covers = true}
 	if held.program_id != value.program_id || held.alpha_mode != value.alpha_mode {
@@ -965,8 +971,9 @@ materials_changed :: proc(s: ^Scene_State, changes: Material_Changes) {
 	// The alpha mode of a material decides how its instances are traced and drawn,
 	// and its program whether they move their vertices.
 	if changes.class {instances_classify(s);s.displaced_stale=true;s.tested_stale=true;s.geometry_dirty=true}
-	// The rows of the batches take the classes of their materials when they are built.
-	if changes.class {s.batch.built = false}
+	// The rows of the batches take the classes of their materials, and the
+	// reach of their functions vertex, when they are built.
+	if changes.class || changes.reached {s.batch.built = false}
 }
 
 // The texture of the table at `entry` goes: what rays meet changes around
@@ -2929,16 +2936,18 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		buffer^ = rhi.buffer_create(d, {size = u64(capacity) * entries[list], usage = {.Storage, .Index} if list == .Raster_Triangles else {.Storage}, name = names[list]})
 		made := buffer^ != 0
 		// What a list holds besides, an entry for each of its own.
-		also: [3]struct {buffer: ^rhi.Buffer, entry: u64, name: string}
+		// header: bytes before those entries.
+		also: [4]struct {buffer: ^rhi.Buffer, entry: u64, name: string, header: u64}
+		rows :: u64(abi.RASTER_PROGRAM_WORDS * size_of(u32))
 		#partial switch list {
-		case .Visible: also = {{&s.listed_buffer, size_of([4]u32), "visible clusters as listed"}, {&s.raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "visible clusters for the raster"}, {&s.visible_moved, size_of([2][4]f32), "visible clusters moved by the vertex hook"}}
-		case .Shadow_Entries: also[0] = {&s.shadow_raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "shadow map clusters for the raster"}
-		case .Raster_Triangles: also[0] = {&s.raster_ids, size_of(u32), "triangles of the visibility raster by name"}
+		case .Visible: also = {{&s.listed_buffer, size_of([4]u32), "visible clusters as listed", 0}, {&s.raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "visible clusters for the raster", 0}, {&s.visible_moved, size_of([2][4]f32), "visible clusters moved by the vertex hook", 0}, {&s.program_entries, size_of(u32), "visible clusters by vertex program", rows}}
+		case .Shadow_Entries: also[0], also[1] = {&s.shadow_raster_entries, abi.RASTER_ENTRY_WORDS * size_of(u32), "shadow map clusters for the raster", 0}, {&s.shadow_program_entries, size_of(u32), "shadow map clusters by vertex program", rows}
+		case .Raster_Triangles: also[0] = {&s.raster_ids, size_of(u32), "triangles of the visibility raster by name", 0}
 		}
 		for other in also {
 			if other.buffer == nil {continue}
 			if other.buffer^ != 0 {rhi.buffer_destroy(d, other.buffer^)}
-			other.buffer^ = rhi.buffer_create(d, {size = u64(capacity) * other.entry, usage = {.Storage}, name = other.name})
+			other.buffer^ = rhi.buffer_create(d, {size = other.header + u64(capacity) * other.entry, usage = {.Storage, .Indirect} if other.header != 0 else {.Storage}, name = other.name})
 			made &&= other.buffer^ != 0
 		}
 		s.cull_capacity[list] = capacity if made else 0
@@ -3033,7 +3042,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.instance_buffer != 0 && s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && (r.hardware_rt || s.tlas_node_buffer != 0 && s.tlas_ref_buffer != 0) && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.instance_buffer != 0 && s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && (r.hardware_rt || s.tlas_node_buffer != 0 && s.tlas_ref_buffer != 0) && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3256,7 +3265,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
 	for b in s.geometry_staging {if b != 0 {rhi.buffer_destroy(d, b)}}
 	for move in s.pool_moves {if move.from != 0 {rhi.buffer_destroy(d, move.from)}}
-	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.candidate_buffer, s.translucent_draws, s.translucent_cell_jobs, s.translucent_entries, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
+	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.translucent_draws, s.translucent_cell_jobs, s.translucent_entries, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
 	delete(s.vertices)

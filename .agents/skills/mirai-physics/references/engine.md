@@ -139,12 +139,19 @@ bounded/planetary `Center` fields update awake bodies in parallel via `sim.world
 Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`Fly` +
 `Locomotion_State`), in three tiers by nature, not by genre:
 - **Tier 1 (`locomotion.odin`):** `Walk` (ground/air drive, sprint: `sprint_default` / 60 deg
-  forward cone / `backward_slowdown`, coyote-time jump to the apex `jump_height` held, whose
+  forward cone of `move_forward`, the share an ability's `Move_Forward` condition reads /
+  `backward_slowdown`, coyote-time jump to the apex `jump_height` held, whose
   launch `walk_jump_speed` solves `h=v*r+v^2/(2g)` for the rise hold `jump_rise`, crouch), `Fly`,
   `Swim`, each with its `turn_speed` toward the look; speed/gravity scales, layered moves and the
   geometric queries `ledge_find` (a ledge to climb) and `ledge_ahead` (ground falling away ahead).
   `Locomotion_State` publishes what the mode heads to (`desired`, `acceleration`, `braking`,
   `facing`, `turn_speed`, world axes and time) for animation; nobody recomputes it.
+- **Mode changes:** `locomotion_events` (after `locomotion_step`) appends one
+  `Locomotion_Event` (`entity`, `from`, `to`) to the `Locomotion_Events` log for every change of a
+  `Character`'s mode since the tick before, on every end (a replica's from the modes the network
+  gives), in room kept for the ticks of a frame (`Locomotion_State.told` is the mode it saw; first
+  sight is none). A cost on a jump or a slide, a landing sound or an ability that ends reads it;
+  nobody keeps the modes it saw.
 - **Modes (`Locomotion_Mode` named ids):** `MODE_FALLING`, `MODE_WALKING`, `MODE_FLYING`,
   `MODE_SWIMMING`, `MODE_CROUCHING` (up to `MODE_ENGINE_LAST`), switched via `set_mode` in
   `Locomotion_Requests` (missing component -> `locomotion.mode_component`), + custom modes. A custom
@@ -164,8 +171,9 @@ Optional `locomotion` plugin (`Character` + capsule `Collider` + `Walk`/`Swim`/`
   `Mantle_State.to` is its warp target, with `from` for callers). Both are written only on the
   custom-mode extension point.
 - **Tier 3 (game rules):** stamina, sprints with an energy bar and ledge jumps are `abilities`
-  data (speed attribute -> `set_speed_scale`, `per_second` costs paused and ended by locomotion
-  mode, `Speed` conditions, window moves) plus a game step that asks `ledge_ahead`
+  data (speed attribute -> `set_speed_scale`, `per_second` costs paused, ended and canceled by
+  locomotion mode, maintained `Move_Forward` and `Speed` conditions, window moves) plus game steps
+  that ask `ledge_ahead` or read `Locomotion_Events` for a cost per jump or slide
   ([abilities](../../mirai-abilities/SKILL.md)); locomotion holds no economy.
 - **Fly & Swim:** 3D flight without gravity; swimming enters/exits at `Swim.depth` (`Float` at
   surface, 3D underwater with buoyancy/current, surface jump-out `Override`).

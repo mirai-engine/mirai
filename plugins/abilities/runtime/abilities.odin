@@ -71,8 +71,8 @@ Ability_Attribute :: distinct u8
 Ability_Cue :: distinct u16
 @(name="none") CUE_NONE :: Ability_Cue(0)
 
-// Locomotion modes of the Character of a user: those an ability may start in, pauses its costs in
-// or ends in.
+// Locomotion modes of the Character of a user: those an ability may start in, pauses its costs and
+// movement conditions in, or ends in.
 @(name_bits="locomotion.Locomotion_Mode")
 Ability_Modes :: distinct u32
 
@@ -102,16 +102,23 @@ Ability_Input :: struct {
 // sight) is not a condition: a step of the game asks its query and uses the ability, or gives the
 // user a status the ability requires.
 Ability_Condition_Kind :: enum u8 {
-    Attribute, // the current value of attribute
-    Speed,     // m/s of the user's Character across its up, relative to the ground it stands on
+    Attribute,     // the current value of attribute
+    Speed,         // m/s of the user's Character across its up, relative to the ground it stands on
+    Forward_Speed, // m/s of the same along where the Character faces: negative going back
+    Move_Forward,  // the share of its move input toward where it faces: 1 ahead, 0.5 at 60 degrees (locomotion.SPRINT_FORWARD, the cone a Walk sprints in), 0 sideways or without a move, -1 back
 }
 
-// It holds while what kind measures is within at_least..at_most.
+// It holds while what kind measures is within at_least..at_most, a bound at 0 being none (a
+// signed measure takes a negative at_most: at_most -1 of Forward_Speed is going back at 1 m/s or
+// more). With maintain, the running ability completes on the tick it stops holding, measured after
+// the windows of that tick; in pause_modes the conditions on movement (all kinds but Attribute)
+// are not measured.
 Ability_Condition :: struct {
     attribute:Ability_Attribute,
-    at_least:f32,
-    at_most:f32, // 0: no limit
+    at_least:f32, // 0: no limit
+    at_most:f32,  // 0: no limit
     kind:Ability_Condition_Kind,
+    maintain:bool,
 }
 
 Ability_Cost :: struct {

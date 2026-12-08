@@ -111,6 +111,7 @@ points_destroy :: proc(r: ^Renderer) {
 points_pipelines_destroy :: proc(r: ^Renderer) {
 	program_computes_destroy(r, &r.points.stages)
 	program_computes_destroy(r, &r.vertex_stages)
+	for &table in r.raster_stages {program_computes_destroy(r, &table)}
 }
 
 @(private)
@@ -140,24 +141,46 @@ program_computes_publish :: proc(r: ^Renderer, table: ^Program_Computes, next: [
 	table^ = kept^
 }
 
-// The stage <stem>__<program>.comp of a Surface program; 0 until it is made
-// (pipeline_thread.odin), or when the shaders have none. early: as
+// The stage <stem>__<program>[_<variant>].comp of a Surface program; 0 until
+// it is made (pipeline_thread.odin), or when the shaders have none. early: as
 // program_graphics.
 @(private)
-program_compute :: proc(r: ^Renderer, table: ^Program_Computes, program: Program, stem: string, early := false) -> rhi.Pipeline {
+program_compute :: proc(r: ^Renderer, table: ^Program_Computes, program: Program, stem: string, early := false, variant := "") -> rhi.Pipeline {
 	if !table.asked[program.id] {
 		table.asked[program.id] = true
 		name: [192]u8
-		if code := program_shader(r, fmt.bprintf(name[:], "%s__%s.comp", stem, program.name)); code != nil {
+		if code := program_shader(r, program_compute_name(name[:], stem, program.name, variant)); code != nil {
 			table.codes[program.id] = code
 			table.asked[program.id] = pipeline_make(r, &table.pipelines[program.id], compute = {shader = code, name = code.name}, early = early)
 		} else {
-			program_missing(r, fmt.bprintf(name[:], "%s.comp", stem), program.id)
+			program_missing(r, fmt.bprintf(name[:], "%s%s%s.comp", stem, "_" if variant != "" else "", variant), program.id)
 		}
 	} else if table.pipelines[program.id] == 0 && table.codes[program.id] != nil && !early {
 		pipeline_urgent(r, &table.pipelines[program.id])
 	}
 	return table.pipelines[program.id]
+}
+
+// The name of the stage <stem>__<program>[_<variant>].comp, in buffer.
+@(private)
+program_compute_name :: proc(buffer: []u8, stem, program, variant: string) -> string {
+	return fmt.bprintf(buffer, "%s__%s%s%s.comp", stem, program, "_" if variant != "" else "", variant)
+}
+
+// The stages of raster_vertices.comp of a Surface program with a function
+// vertex (raster_vertices__<program>[_<variant>].comp): of the view and of the
+// maps of the shadows, and those that count the cost of a frame.
+Raster_Program :: enum u8 {View, Shadow, Cost, Shadow_Cost}
+
+@(private)
+RASTER_PROGRAM_VARIANTS :: [Raster_Program]string{.View = "", .Shadow = "shadow", .Cost = "cost", .Shadow_Cost = "shadow_cost"}
+
+// The stage of a program that places the vertices of the batches its
+// function vertex moves (raster_vertices.comp); 0 until it is made.
+@(private)
+raster_program :: proc(r: ^Renderer, program: Program, stage: Raster_Program, early := false) -> rhi.Pipeline {
+	variants := RASTER_PROGRAM_VARIANTS
+	return program_compute(r, &r.raster_stages[stage], program, "raster_vertices", early, variants[stage])
 }
 
 // The stage of a Surface program over its points.

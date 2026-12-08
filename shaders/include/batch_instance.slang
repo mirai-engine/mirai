@@ -21,7 +21,9 @@ float4 batch_rotation(uint packed) {
 }
 
 // The transform of an instance as a Batch_Instance holds it: its place, its
-// packed rotation and its packed scales (x | y << 16, then z); and its inverse.
+// packed rotation and its packed scales (x | y << 16, then z); and its inverse,
+// 0 along an axis of a scale of 0: a hidden instance (render.batch_instance_hidden)
+// is a point of finite transforms that covers no pixel and meets no ray.
 void batch_instance_placement(float3 p, uint rotation, uint2 packed, out float4 world[3], out float4 inverse[3]) {
     float4 q = batch_rotation(rotation);
     // Positive half floats, without the 16-bit types a device may lack: the
@@ -33,9 +35,10 @@ void batch_instance_placement(float3 p, uint rotation, uint2 packed, out float4 
     world[0] = float4(x.x * scale.x, y.x * scale.y, z.x * scale.z, p.x);
     world[1] = float4(x.y * scale.x, y.y * scale.y, z.y * scale.z, p.y);
     world[2] = float4(x.z * scale.x, y.z * scale.y, z.z * scale.z, p.z);
-    inverse[0] = float4(x / scale.x, -dot(x, p) / scale.x);
-    inverse[1] = float4(y / scale.y, -dot(y, p) / scale.y);
-    inverse[2] = float4(z / scale.z, -dot(z, p) / scale.z);
+    float3 s = max(scale, float3(1e-30));
+    inverse[0] = scale.x > 0.0 ? float4(x / s.x, -dot(x, p) / s.x) : float4(0.0);
+    inverse[1] = scale.y > 0.0 ? float4(y / s.y, -dot(y, p) / s.y) : float4(0.0);
+    inverse[2] = scale.z > 0.0 ? float4(z / s.z, -dot(z, p) / s.z) : float4(0.0);
 }
 
 // The transform of an instance at p with a basis of its batch in place of

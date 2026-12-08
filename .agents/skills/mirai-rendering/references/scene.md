@@ -115,10 +115,15 @@ G-buffer and rays with scene instances.
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
-  optional `batch_color(tint, wet)`. Stored in u32 index pool relative to snapped `ORIGIN_STEP`
-  `batch_anchor`; one row after scene instances + `BATCH_GROUP` slots/group. Shaders read all
-  instances via `scene_instance` (`index < instance_count` = scene, else batch). Belongs to
-  `scene_world` (`batches_build`); `meshes_clear` forgets all (`batches_epoch`).
+  optional `batch_color(tint, wet)`. A scale of 0 on an axis (`-0` too) hides that instance
+  alone (`batch_instance_hidden`): the pool keeps it as a point of scale 0 (`batch_holds`
+  compares it so), it keeps its index, color and custom numbers, `batch_ray` skips it, and its
+  inverse transform is 0 on the GPU (`batch_instance.slang`), covering no pixel and meeting no
+  ray; a NaN, infinite or negative scale refuses the batch. `batch_info` gives the `Batch_Desc`.
+  Stored in u32 index pool relative to snapped `ORIGIN_STEP` `batch_anchor`; one row after scene
+  instances + `BATCH_GROUP` slots/group. Shaders read all instances via `scene_instance`
+  (`index < instance_count` = scene, else batch). Belongs to `scene_world` (`batches_build`);
+  `meshes_clear` forgets all (`batches_epoch`).
 - **Tables on change.** `batches_build` writes the row and group words of each batch queued
   (`batch_queue`: set, reserved, removed) alone; a batch keeps its slots while its groups do,
   the last row takes the place of one that goes, and only dirty row ranges upload

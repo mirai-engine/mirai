@@ -187,9 +187,65 @@ pose_stride_warp_keeps_nearly_straight_knees_on_the_source_side_when_shortening_
     testing.expect(t,front,fmt.tprintf("near-straight knee sides=%v target errors=%v",sides,errors))
 }
 
+// Across the strides the run clips use, a planted foot lands exactly where the stride puts it, a
+// lifted foot misses by no more than its height above the lowest foot (unless the stride carries
+// it out of reach of any pelvis), no leg extends past the clip, and the pelvis drops continuously
+// as the stride grows, without plunging for a tucked swing leg.
+@(test)
+pose_stride_warp_bounds_foot_error_and_keeps_the_pelvis_continuous :: proc(t:^testing.T) {
+    parents:=[7]i32{-1,0,1,2,0,4,5};names:=[7]u64{1,2,3,4,5,6,7}
+    Leg :: struct {knee,foot:math.Vec3,bound:f32} // bound < 0: no bound on the foot error
+    Pose :: struct {name:string,front,back:Leg,max_drop:f32}
+    Case :: struct {pose:Pose,stride:f32}
+    planted:=Leg{knee={0,-.44,.10},foot={0,-.42,.18},bound=1e-3}
+    trailing:=Leg{knee={0,-.43,-.12},foot={0,-.40,-.20},bound=.03}
+    tucked:=Leg{knee={0,-.38,-.22},foot={0,.05,-.40},bound=-1}
+    double:=Pose{"double support",planted,trailing,.2}
+    swing:=Pose{"swing",planted,tucked,.2}
+    cases:=[]Case{{double,1},{double,1.5},{double,2},{swing,1},{swing,1.5},{swing,2}}
+    for c in cases {
+        rest:[7]math.Transform
+        for &bone in rest {bone=math.TRANSFORM_IDENTITY}
+        rest[0].position={0,.92,0}
+        rest[1].position={.1,0,0};rest[2].position=c.pose.front.knee;rest[3].position=c.pose.front.foot
+        rest[4].position={-.1,0,0};rest[5].position=c.pose.back.knee;rest[6].position=c.pose.back.foot
+        skeleton:=Skeleton{parents[:],names[:],rest[:]}
+        legs:=[2]Pose_Warp_Limb{{hip=1,knee=2,foot=3},{hip=4,knee=5,foot=6}}
+        bounds:=[2]f32{c.pose.front.bound,c.pose.back.bound}
+        source:[7]math.Transform
+        testing.expect(t,pose_world(parents[:],rest[:],source[:]))
+        local:=rest;world:[7]math.Transform
+        settings:=Pose_Warp{pelvis=0,legs=legs[:],up={0,1,0},direction={0,0,1},stride=c.stride,weight=1}
+        valid:=pose_warp(skeleton,local[:],world[:],settings)
+        missed:=false;errors:[2]f32;extension:f32
+        for leg,i in legs {
+            hip,foot:=source[leg.hip].position,source[leg.foot].position
+            target:=foot+math.Vec3{0,0,1}*foot.z*(c.stride-1)
+            errors[i]=linalg.length(world[leg.foot].position-target)
+            missed ||=bounds[i]>=0 && errors[i]>bounds[i]
+            extension=max(extension,linalg.length(world[leg.foot].position-world[leg.hip].position)-linalg.length(foot-hip))
+        }
+        drop:=source[0].position.y-world[0].position.y
+        testing.expectf(t,valid && !missed && extension<1e-4 && drop>=0 && drop<c.pose.max_drop,"%s at stride %.1f: foot errors %v m, a leg extends %.5f m more, the pelvis drops %.3f m",c.pose.name,c.stride,errors,extension,drop)
+        previous,jump:f32
+        for step in 0..=100 {
+            local=rest;settings.stride=1+(c.stride-1)*f32(step)/100
+            testing.expect(t,pose_warp(skeleton,local[:],world[:],settings))
+            if step>0 {jump=max(jump,abs(world[0].position.y-previous))}
+            previous=world[0].position.y
+        }
+        testing.expectf(t,jump<.005,"%s up to stride %.1f: the pelvis jumps %.4f m in one hundredth of the stride",c.pose.name,c.stride,jump)
+    }
+}
+
 @(test)
 hostile_warp_inputs_return_without_nonfinite_successes :: proc(t:^testing.T) {
     values:=[10]f32{0,1,-1,1e30,-1e30,1e-30,f32(0h7fc00000),f32(0h7f800000),f32(0hff800000),.25}
+    parents:=[4]i32{-1,0,1,2};names:=[4]u64{1,2,3,4}
+    rest:=[4]math.Transform{math.TRANSFORM_IDENTITY,math.TRANSFORM_IDENTITY,math.TRANSFORM_IDENTITY,math.TRANSFORM_IDENTITY}
+    rest[0].position={0,1,0};rest[2].position={0,-.45,.1};rest[3].position={0,-.45,.2}
+    skeleton:=Skeleton{parents[:],names[:],rest[:]}
+    legs:=[1]Pose_Warp_Limb{{hip=1,knee=2,foot=3}}
     for iteration in 0..<#config(ANIM_WARP_HOSTILE_ROUNDS,400) {
         value:=values[iteration%len(values)]
         actor:=math.TRANSFORM_IDENTITY;target:=actor;target.position.x=value
@@ -199,5 +255,9 @@ hostile_warp_inputs_return_without_nonfinite_successes :: proc(t:^testing.T) {
         if angle_ok {testing.expect(t,anim_finite(angle))}
         scale,scale_ok:=stride_warp_scale(value,values[(iteration/11)%len(values)],.5,2)
         if scale_ok {testing.expect(t,anim_finite(scale) && scale>0)}
+        local:=rest;world:[4]math.Transform
+        local[(iteration/5)%3+1].position[iteration%3]=values[(iteration/13)%len(values)]
+        warped_ok:=pose_warp(skeleton,local[:],world[:],{pelvis=0,legs=legs[:],up={0,1,value},direction={0,values[(iteration/17)%len(values)],1},angle=value,stride=values[(iteration/19)%len(values)],weight=1})
+        if warped_ok {for bone in world {testing.expect(t,anim_transform_valid(bone))}}
     }
 }

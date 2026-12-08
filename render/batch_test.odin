@@ -1,10 +1,12 @@
 package mirai_render
 
+import "base:intrinsics"
 import "core:math"
 import "mirai:render/abi"
 import "core:math/linalg"
 import "core:slice"
 import "core:testing"
+import "mirai:rhi"
 import mm "mirai:std/math"
 
 // A unit box centred on the origin.
@@ -72,7 +74,7 @@ a_batch_keeps_its_handle_and_reuses_its_words_and_a_wrong_one_changes_nothing ::
 	testing.expect_value(t, len(r.scene.indices), pool + 2 * BATCH_WORDS)
 	testing.expect_value(t, batch_instance_at(&r.scene, &r.scene.batch.records[0], 0), instances[0])
 	// Wrong input says what is wrong and leaves the batch as it was.
-	bad_scale := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, {0, 1, 0})}
+	bad_scale := [1]Batch_Instance{batch_instance({0, 0, 0}, 1, {-1, 1, 1})}
 	infinite := math.inf_f32(1)
 	bad_position := [1]Batch_Instance{batch_instance({infinite, 0, 0}, 1, {1, 1, 1})}
 	_, refused := batch_set(r, handle, 0, {mesh = mesh}, bad_scale[:])
@@ -519,7 +521,7 @@ a_batch_says_what_it_is_and_its_revision_moves_when_it_is_set_again :: proc(t: ^
 	handle, _ := batch_set(r, 0, 0, {mesh = mesh, object_id = 42}, instances[:])
 	revision := batches_revision(r)
 	info, ok := batch_info(r, 0)
-	testing.expect(t, ok && info.handle == handle && info.object_id == 42 && info.count == 2)
+	testing.expect(t, ok && info.handle == handle && info.desc.object_id == 42 && info.count == 2)
 	batch_set(r, handle, 0, {mesh = mesh, object_id = 43}, instances[:])
 	testing.expect(t, batches_revision(r) > revision)
 	testing.expect(t, batch_remove(r, handle))
@@ -551,6 +553,92 @@ a_ray_finds_the_instance_of_a_batch_it_meets_first :: proc(t: ^testing.T) {
 	_, found = batch_ray(r, 5, {2, 10, 0}, {0, -1, 0}, 100)
 	testing.expect(t, !found, "between instances")
 	_ = other
+}
+
+// An instance a game scales to 0 to hide it, on one axis or all, hides alone:
+// its batch keeps every other one and its index, the pool keeps it as a
+// point and no ray meets it. A scale that is not finite or is negative still
+// refuses the batch, leaving what it had.
+@(test)
+an_instance_of_a_scale_of_zero_hides_alone :: proc(t: ^testing.T) {
+	r:=new(Renderer);defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	instances := [3]Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({4, 0, 0}, 1, {0, 0, 0}), batch_instance({8, 0, 0}, 1, {2, 1, 2})}
+	colors := [3]u32{BATCH_COLOR_PLAIN, BATCH_COLOR_PLAIN, batch_color({1, 0, 0}, 0)}
+	handle, error := batch_set(r, 0, 5, {mesh = mesh}, instances[:], colors[:])
+	testing.expect_value(t, error, "")
+	info, _ := batch_info(r, 0)
+	testing.expect_value(t, info.count, 3)
+	record := &r.scene.batch.records[0]
+	_, scale := batch_instance_unpack(batch_instance_at(&r.scene, record, 1))
+	testing.expect(t, scale == {} && batch_instance_hidden(batch_instance_at(&r.scene, record, 1)), "the pool keeps it as a point")
+	_, found := batch_ray(r, 5, {4, 10, 0}, {0, -1, 0}, 100)
+	testing.expect(t, !found, "no ray meets the hidden one")
+	hit, met := batch_ray(r, 5, {8, 10, 0}, {0, -1, 0}, 100)
+	testing.expect(t, met && hit.instance == 2, "the one after it keeps its index")
+	revision := batches_revision(r)
+	again, _ := batch_set(r, handle, 5, {mesh = mesh}, instances[:], colors[:])
+	testing.expect(t, again == handle && batches_revision(r) == revision, "given again it holds the same and changes nothing")
+
+	// One axis of 0 hides it whole, -0 too; the others are refused.
+	cases := [?]struct {scale: [3]u16, hidden, refused: bool}{
+		{{mm.half_pack(1), 0, mm.half_pack(1)}, true, false},
+		{{0x8000, mm.half_pack(1), mm.half_pack(1)}, true, false},
+		{{0x7e00, 0, mm.half_pack(1)}, false, true},  // NaN beside a 0
+		{{0x7c00, mm.half_pack(1), mm.half_pack(1)}, false, true}, // infinite
+		{{mm.half_pack(-1), mm.half_pack(1), mm.half_pack(1)}, false, true},
+	}
+	for c, i in cases {
+		given := instances
+		given[1].scale = {c.scale[0], c.scale[1], c.scale[2], 0}
+		revision = batches_revision(r)
+		_, problem := batch_set(r, handle, 5, {mesh = mesh}, given[:], colors[:])
+		testing.expectf(t, (problem != "") == c.refused, "case %d: %s", i, problem)
+		if c.refused {
+			testing.expectf(t, batches_revision(r) == revision && r.scene.batch.records[0].count == 3, "case %d leaves what it had", i)
+			continue
+		}
+		_, stored := batch_instance_unpack(batch_instance_at(&r.scene, &r.scene.batch.records[0], 1))
+		testing.expectf(t, stored == {} && r.scene.batch.records[0].count == 3, "case %d is kept as a point", i)
+	}
+}
+
+// A hidden instance neither moves the anchor of its batch nor stretches its
+// box, which hold those shown: a pooled batch whose hidden instances wait at
+// the origin keeps its box and its precision where it draws. A batch whose
+// every instance is hidden keeps one around their points; one with a basis
+// draws them all, the hidden scale aside.
+@(test)
+hidden_instances_leave_the_anchor_and_the_box_of_their_batch :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	mesh := batch_box(r)
+	hidden :: proc(position: Vec3) -> Batch_Instance {return batch_instance(position, 1, {})}
+	shown :: proc(position: Vec3) -> Batch_Instance {return batch_instance(position, 1, {1, 1, 1})}
+	turned := matrix[3, 3]f32{1, 0, 0, 0, 1, 0, 0, 0, 1}
+	cases := []struct {basis: matrix[3, 3]f32, instances: []Batch_Instance, low, high: Vec3}{
+		{{}, {hidden({}), shown({500, 0, 0}), shown({504, 0, 0})}, {499.5, -0.5, -0.5}, {504.5, 0.5, 0.5}},
+		{{}, {shown({500, 0, 0}), hidden({}), hidden({-40, 8, 0})}, {499.5, -0.5, -0.5}, {500.5, 0.5, 0.5}},
+		{{}, {hidden({}), hidden({500, 0, 0})}, {0, 0, 0}, {500, 0, 0}},
+		{turned, {hidden({}), shown({500, 0, 0})}, {-0.5, -0.5, -0.5}, {500.5, 0.5, 0.5}},
+	}
+	for c, i in cases {
+		handle, problem := batch_set(r, 0, 0, {mesh = mesh, basis = c.basis}, c.instances)
+		if !testing.expectf(t, problem == "", "case %d: %s", i, problem) {continue}
+		index, _ := batch_index(&r.scene, handle)
+		record := &r.scene.batch.records[index]
+		testing.expectf(t, record.anchor == origin_snap((c.low + c.high) * 0.5), "case %d: anchor %v", i, record.anchor)
+		low, high := record.bounds_min + record.anchor, record.bounds_max + record.anchor
+		testing.expectf(t, linalg.length(low - c.low) < 1e-3 && linalg.length(high - c.high) < 1e-3, "case %d: box %v..%v, not %v..%v", i, low, high, c.low, c.high)
+		again, _ := batch_set(r, handle, 0, {mesh = mesh, basis = c.basis}, c.instances)
+		testing.expectf(t, again == handle && !record.gone, "case %d: given again it holds the same", i)
+		testing.expect(t, batch_remove(r, handle))
+	}
 }
 
 // A batch of Rays_Only is in no layer, so no view draws it, and the rays of
@@ -642,4 +730,172 @@ test_batch_marks_active_programs_dirty :: proc(t: ^testing.T) {
 	testing.expect(t, batch_remove(r, handle))
 	batches_build(r)
 	testing.expect(t, r.scene.active_programs_dirty, "removing a batch must also mark active_programs_dirty")
+}
+
+// A batch whose rows have a Surface program with a function vertex (`//!
+// vertex`) grows the boxes its views cull it by with the reach of that
+// function times its largest scale, over its own reach, and keeps that reach
+// apart for the maps of the sun; a reach its program reads from a parameter
+// is read again when that parameter changes. Its program is among those whose
+// stages place the batches drawn, which move them only once those stages are
+// made: until then every stage of the engine draws them at rest. A row
+// without such a program, or a batch that rays alone meet, is moved by none.
+@(test)
+a_batch_whose_program_moves_vertices_grows_its_boxes_and_is_placed_by_that_program :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	defer program_catalog_destroy(&r.programs)
+	source, pieces, ready := moved_grid(t, r)
+	if !ready {return}
+	moving := DEFAULT_MATERIAL
+	moving.program_id = pieces.id
+	moving.custom_params = program_defaults(pieces)
+	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {0.5, 0, 0, 0}))
+	materials_set(r, {moving, DEFAULT_MATERIAL})
+	s := &r.scene
+	b := &s.batch
+	flags := s.materials[1].volume.flags
+	testing.expect(t, flags & abi.MATERIAL_PROGRAM_VERTEX != 0 && flags & abi.MATERIAL_PROGRAM_VERTEX_TIMED == 0, "the row says its program moves vertices, and that it reads no time")
+	testing.expect(t, s.materials[2].volume.flags & abi.MATERIAL_PROGRAM_VERTEX == 0)
+	instances := []Batch_Instance{batch_instance({0, 0, 0}, 1, {1, 1, 1}), batch_instance({4, 0, 0}, 1, {2, 2, 2})}
+	handle, problem := batch_set(r, 0, 0, {mesh = source, material = 1, reach = 0.25}, instances)
+	testing.expect_value(t, problem, "")
+	batches_build(r)
+	if !testing.expect_value(t, len(b.rows), 1) {return}
+	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25 + 0.5 * 2))
+	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0.5 * 2))
+	testing.expect(t, b.programmed == 1 && b.programs_stale)
+	resolve: rhi.Pipeline
+	testing.expect(t, batch_programs_ready(r, &resolve) == {} && b.ready_count == 0, "without its stages made, the engine draws it at rest")
+	testing.expect(t, !b.programs_stale && program_bit_has(&b.programs, pieces.id))
+	// The reach its parameter gives is read again when the parameter changes.
+	testing.expect(t, program_parameter_set(&moving.custom_params, program_parameter(pieces, "reach"), {1, 0, 0, 0}))
+	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
+	batches_build(r)
+	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25 + 1 * 2))
+	// A row of no program moves nothing: the batch keeps its own reach alone.
+	materials_update(r, {DEFAULT_MATERIAL, DEFAULT_MATERIAL}, {1})
+	batches_build(r)
+	testing.expect_value(t, b.rows[0].world_inv[1].w, f32(0.25))
+	testing.expect_value(t, b.rows[0].prev_world[1].w, f32(0))
+	batch_programs_update(r)
+	testing.expect(t, b.programmed == 0 && b.programs == {} && batch_programs_ready(r, &resolve) == {} && b.ready_count == 0)
+	// A batch that rays alone meet is drawn by no view, nor moved.
+	materials_update(r, {moving, DEFAULT_MATERIAL}, {1})
+	rays, rays_problem := batch_set(r, 0, 0, {mesh = source, material = 1, flags = {.Rays_Only, .Ray_Visible}}, instances)
+	testing.expect_value(t, rays_problem, "")
+	batches_build(r)
+	testing.expect_value(t, b.programmed, 1)
+	testing.expect(t, batch_remove(r, handle))
+	batches_build(r)
+	testing.expect_value(t, b.programmed, 0)
+	testing.expect(t, batch_remove(r, rays))
+}
+
+// The slot of a program in the table of a frame, as vertex_program_slot of
+// scene.slang reads it: 1 + its rank by id among those ready, 0 for one not.
+@(private = "file")
+table_slot :: proc(table: [abi.VERTEX_PROGRAM_TABLE][4]u32, program: u32) -> u32 {
+	if program >= abi.VERTEX_PROGRAM_TABLE * 64 {return 0}
+	row := table[program / 64]
+	bit := program % 32
+	below := u32(1) << bit - 1
+	word := row.y if program & 32 != 0 else row.x
+	if (word >> bit) & 1 == 0 {return 0}
+	before := intrinsics.count_ones(row.x) + intrinsics.count_ones(row.y & below) if program & 32 != 0 else intrinsics.count_ones(row.x & below)
+	return 1 + row.z + before
+}
+
+// The table of the programs ready in a frame gives each its rank by id, plus
+// one, across the words and the rows of 64, and every other program 0: the
+// slot the cull writes in the word of the bin of an entry and the resolve reads.
+@(test)
+the_table_of_the_ready_programs_gives_each_its_rank_by_id :: proc(t: ^testing.T) {
+	cases := []struct {ready, not: []u32}{
+		{nil, {0, 1, 63, 64, 1023}},
+		{{5}, {4, 6, 37, 69}},
+		{{3, 31, 32, 40, 63, 64, 70, 1000, 1023}, {0, 33, 65, 999}},
+		{{100, 101, 900}, {1, 99, 102, 899, 901}},
+	}
+	for c in cases {
+		table := vertex_program_table(c.ready)
+		for id, i in c.ready {testing.expectf(t, table_slot(table, id) == u32(i + 1), "%v: program %d takes slot %d, not %d", c.ready, id, i + 1, table_slot(table, id))}
+		for id in c.not {testing.expectf(t, table_slot(table, id) == 0, "%v: program %d is not ready", c.ready, id)}
+	}
+	beyond := vertex_program_table({abi.VERTEX_PROGRAM_TABLE * 64})
+	testing.expect(t, beyond == {}, "an id past the table takes no slot")
+}
+
+// Each program whose function vertex moves the batches drawn takes its slot
+// once its stages of the view and of the maps and its resolve are all made,
+// apart from the others: one being made, or made again, leaves only the
+// batches it moves at rest, in the raster and in the resolve, which read the
+// same table. The resolve of the engine reads them at rest, so a program
+// whose own is not made yet keeps them so.
+@(test)
+a_program_whose_stages_are_made_moves_its_batches_while_another_is_made :: proc(t: ^testing.T) {
+	r := new(Renderer); defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	defer program_catalog_destroy(&r.programs)
+	source, pieces, ready := moved_grid(t, r)
+	if !ready {return}
+	grid := program_find(r, "Grid", .Surface)
+	if !testing.expect(t, grid != nil && grid.id != pieces.id, "the tests have the Grid program") {return}
+	moving := DEFAULT_MATERIAL
+	moving.program_id = pieces.id
+	moving.custom_params = program_defaults(pieces)
+	materials_set(r, {moving})
+	_, problem := batch_set(r, 0, 0, {mesh = source, material = 1}, {batch_instance({}, 1, 1)})
+	testing.expect_value(t, problem, "")
+	batches_build(r)
+	b := &r.scene.batch
+	batch_programs_update(r)
+	// A second program that moves a batch drawn, as a project with two would have.
+	program_bit_set(&b.programs, grid.id)
+	// The stage of the resolve of the engine, whose pipeline each program's
+	// own is made from; made for none of them, it is not that of any.
+	resolve := rhi.Pipeline(7)
+	made :: proc(r: ^Renderer, resolve: ^rhi.Pipeline, id: u32, stages: bit_set[Raster_Program], resolved: bool) {
+		for stage in Raster_Program {
+			r.raster_stages[stage].asked[id] = true
+			r.raster_stages[stage].pipelines[id] = rhi.Pipeline(1) if stage in stages else 0
+		}
+		if entry, _ := program_graphics_entry(r, resolve, id); entry != nil {
+			entry^ = {target = resolve, program = id, pipeline = rhi.Pipeline(2) if resolved else 0}
+		}
+	}
+	Case :: struct {pieces, grid: bit_set[Raster_Program], unresolved, slots: []u32}
+	low, high := min(pieces.id, grid.id), max(pieces.id, grid.id)
+	both := bit_set[Raster_Program]{.View, .Shadow}
+	cases := []Case{
+		{{}, {}, nil, nil},
+		{{.View}, {.Shadow}, nil, nil},
+		{both, {}, nil, {pieces.id}},
+		{{.View}, {.View, .Shadow, .Cost}, nil, {grid.id}},
+		{both, both, nil, {low, high}},
+		{both, both, {pieces.id}, {grid.id}},
+		{both, {}, {pieces.id}, nil},
+		{both, both, {pieces.id, grid.id}, nil},
+	}
+	for c in cases {
+		made(r, &resolve, pieces.id, c.pieces, !slice.contains(c.unresolved, pieces.id))
+		made(r, &resolve, grid.id, c.grid, !slice.contains(c.unresolved, grid.id))
+		table := batch_programs_ready(r, &resolve)
+		testing.expectf(t, b.ready_count == len(c.slots), "%v %v %v: %d slots, not %d", c.pieces, c.grid, c.unresolved, b.ready_count, len(c.slots))
+		for id, i in b.ready[:b.ready_count] {testing.expectf(t, i < len(c.slots) && id == c.slots[i], "%v %v %v: slot %d is program %d", c.pieces, c.grid, c.unresolved, i + 1, id)}
+		for id in ([]u32{pieces.id, grid.id}) {
+			at := u32(0)
+			for kept, i in c.slots {if kept == id {at = u32(i + 1)}}
+			testing.expectf(t, table_slot(table, id) == at, "%v %v %v: program %d reads slot %d in the frame, not %d", c.pieces, c.grid, c.unresolved, id, at, table_slot(table, id))
+		}
+	}
+	// Without the stage of a resolve, no program is ready.
+	testing.expect(t, batch_programs_ready(r, nil) == {} && b.ready_count == 0)
+	made(r, &resolve, pieces.id, {}, false)
+	made(r, &resolve, grid.id, {}, false)
+	r.program_graphics = {}
 }

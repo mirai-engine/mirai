@@ -6,7 +6,8 @@
 // which each group finds from the counts of the buckets alone. Each entry
 // takes what its cluster gives every vertex and pixel of it
 // (Visible_Cluster), and the next round of the raster (raster_lists.slang)
-// takes the clusters of the phase, each with its bin and depth bucket. Of
+// takes the clusters of the phase, each with its bin and depth bucket, and
+// the slot of the program whose stage places it (batch_program_slot). Of
 // an instance of a batch, what the vertex hook moves it by now and in the
 // frame before goes beside it, once for all its pixels in the resolve.
 #define MIRAI_BATCHES
@@ -122,6 +123,6 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 lane : SV_GroupThreadID
         visible_moved[place * 2u + 1u] = gbuffer_moved(entry.x, inst, frame.time.y);
     }
 #endif
-    raster_entries[place * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = entry.z;
+    raster_entries[place * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(entry.z, batch_program_slot(entry.x, v.material));
     raster_entries[place * RASTER_ENTRY_WORDS + RASTER_ENTRY_ROUND] = 0u;
 }

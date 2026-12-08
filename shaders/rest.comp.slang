@@ -5,7 +5,9 @@
 // again with the function of the raster (gbuffer_build.slang), with what the
 // cull computed of the hook (cull_bins.comp) and without it, and taken at the
 // barycentrics of the pixel center. Every other pixel moved nothing, and is
-// not written: the depth the target keeps tells it apart (pixel_rest).
+// not written: the depth the target keeps tells it apart (pixel_rest); nor is
+// one the function vertex of its program moves (batch_programmed), which sends
+// its rays from where it is shown, as a displaced pose does.
 #define MIRAI_GROUP_X 8
 #define MIRAI_GROUP_Y 8
 #define MIRAI_GROUP_Z 1
@@ -33,7 +35,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     if (own == 0u) return;
     uint e = visibility_entry(own);
     Visible_Cluster entry = visible[e];
-    if (!instance_batched(entry.instance)) return;
+    if (!instance_batched(entry.instance) || batch_programmed(entry.instance, entry.material)) return;
     Instance inst = scene_instance(entry.instance);
     Mesh mesh = meshes[instance_mesh(inst)];
     Cluster cluster = cluster_at(entry.cluster);

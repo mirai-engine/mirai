@@ -297,9 +297,7 @@ resolve_pass :: proc(p: ^Pass, nested: bool) {
 	pass.depth = {texture = t.program_depth, load = .Load, store = .Dont_Care}
 	rhi.cmd_begin_render_pass(cmd, &pass)
 	if p.draw {
-		variant := 2 if p.layered else 1 if p.reflectance else 0
-		ids := [2][3]Pipeline_Id{{.Resolve_Plain, .Resolve, .Resolve_Layers}, {.Resolve_Nested_Plain, .Resolve_Nested, .Resolve_Nested_Layers}}
-		id := ids[1 if nested else 0][variant]
+		id := resolve_id(p, nested)
 		rhi.cmd_bind_pipeline(cmd, r.pipelines[id])
 		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, s.visible_buffer)
 		rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.visibility)
@@ -335,6 +333,23 @@ rest_pass :: proc(p: ^Pass) {
 	rhi.cmd_dispatch(cmd, groups(t.width, 8), groups(t.height, 8))
 }
 
+// The stage of the resolve of a view or of a nested view, for the targets of p.
+@(private)
+resolve_id :: proc "contextless" (p: ^Pass, nested: bool) -> Pipeline_Id {
+	variant := 2 if p.layered else 1 if p.reflectance else 0
+	ids := [2][3]Pipeline_Id{{.Resolve_Plain, .Resolve, .Resolve_Layers}, {.Resolve_Nested_Plain, .Resolve_Nested, .Resolve_Nested_Layers}}
+	return ids[1 if nested else 0][variant]
+}
+
+// Where the pipeline of the resolve of stage id is kept, with what the decals
+// of the view left applied: the stage the resolve of each Surface program is
+// made from, which it falls back to.
+@(private)
+resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipeline {
+	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
+	return pipeline_of(r, id, applied, optional = applied)
+}
+
 // The resolve of the materials without a program, then that of each Surface
 // program of the scene, with the stage of the program, or with that of
 // `target` while the shaders in use have none. The draw of a program has an
@@ -346,7 +361,7 @@ rest_pass :: proc(p: ^Pass) {
 resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline_Id, decals: bool) {
 	s := &r.scene
 	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-	target := pipeline_of(r, id, applied, optional = applied)
+	target := resolve_target(r, id, decals)
 	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = applied + {VIS_RESOLVE_FRAG_QUIET})
 	pipeline :: proc(r: ^Renderer, target, quiet: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
 		return program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program)
@@ -1045,6 +1060,8 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if s.batch.hooked && !ensure_rest_target(r, t) {return false}
 	if p.reflectance {f.flags |= FRAME_FLAG_REFLECTANCE}
 	if s.batch.hooked {f.flags |= FRAME_FLAG_SWAY}
+	// The function vertex of each program of the batches drawn moves them once its stages are made.
+	f.vertex_programs = batch_programs_ready(r, resolve_target(r, resolve_id(p, false), p.decals))
 	if p.use_probes {ddgi_frame_constants(r, &f)}
 	frame_occluders(&f, &r.frame_occluders)
 	p.constants = rhi.frame_alloc(d, u64(r.frame_layout.size), 256)
@@ -1164,8 +1181,27 @@ raster_margin :: proc "contextless" (subpixel_bits: u32) -> f32 {
 @(private)
 Raster_Round_Lists :: struct {
 	state, visible, entries: rhi.Buffer,
+	programs:                rhi.Buffer, // the entries of the round of each slot of a program (raster_programs.comp)
 	shadow:                  ^Shadow_Params,
 	maps:                    rhi.Buffer, // of the maps: the words of the lights and the maps
+}
+
+// The entries of a round that the stages of programs place, listed apart by
+// slot (raster_programs.comp): begin, count, offsets and scatter, over the
+// `slots` of the frame (batch_programs_ready).
+@(private)
+raster_programs_list :: proc(r: ^Renderer, cmd: ^rhi.Command_List, l: ^Raster_Round_Lists, slots: u32) {
+	Params :: struct {mode, slots, pad0, pad1: u32}
+	for mode in u32(0) ..< 4 {
+		params := Params{mode = mode, slots = slots}
+		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Programs])
+		set_params(cmd, &params)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS5, l.entries)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS9, l.programs)
+		// Begin and offsets are one group; count and scatter a thread an entry of the round.
+		if mode % 2 == 0 {rhi.cmd_dispatch(cmd, 1)} else {rhi.cmd_dispatch_indirect(cmd, l.programs, abi.RASTER_PROGRAM_DISPATCH * size_of(u32))}
+	}
 }
 
 // A round of the passes of raster_lists.slang: it takes the clusters of the
@@ -1181,7 +1217,7 @@ Raster_Round_Lists :: struct {
 raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, last: bool, stats: rhi.Buffer, lists: ^Raster_Round_Lists = nil, cost: rhi.Buffer = 0) {
 	render_zone(r, "raster round")
 	s := &r.scene
-	view := Raster_Round_Lists{state = s.cull_state_buffer, visible = s.visible_buffer, entries = s.raster_entries}
+	view := Raster_Round_Lists{state = s.cull_state_buffer, visible = s.visible_buffer, entries = s.raster_entries, programs = s.program_entries}
 	l := lists if lists != nil else &view
 	groups := u64(offset_of(Gpu_Cull_State, raster_dispatch))
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Round])
@@ -1189,33 +1225,60 @@ raster_round_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, round: u32, la
 	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
 	rhi.cmd_dispatch(cmd, 1)
 	margin := raster_margin(rhi.device_info(r.device).subpixel_bits)
-	if l.shadow != nil {
-		params := l.shadow^
-		params.round, params.last, params.margin = round, u32(last), margin
-		params.vertex_capacity, params.triangle_capacity = s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles]
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Vertices_Shadow_Cost if cost != 0 else .Raster_Vertices_Shadow])
-		set_params(cmd, &params)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS7, l.maps)
-	} else {
-		Vertices_Params :: struct {round, last, vertex_capacity, triangle_capacity: u32, margin: f32, pad: [3]u32}
-		// A round of a view takes its share of the lists, whatever a round of the
-		// maps grew them to: what finds no room is drawn by the round after, over
-		// the depth of those before.
-		vertices := Vertices_Params{round = round, last = u32(last), margin = margin}
-		vertices.vertex_capacity = min(s.raster_share[0], s.cull_capacity[.Raster_Vertices])
-		vertices.triangle_capacity = min(s.raster_share[1], s.cull_capacity[.Raster_Triangles])
-		rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Vertices_Cost if cost != 0 else .Raster_Vertices])
-		set_params(cmd, &vertices)
-		rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.visible_moved)
+	Vertices_Params :: struct {round, last, vertex_capacity, triangle_capacity: u32, margin: f32, slot: u32, pad: [2]u32}
+	// The stage of the engine, which leaves out the entries of the slots of
+	// programs, then, while the function vertex of programs moves batches,
+	// the stage of each of those programs over the entries of its slot that
+	// raster_programs.comp lists (raster_vertices.comp); of a frame that
+	// counts the cost, the stage that counts it once it is made.
+	vertices :: proc(r: ^Renderer, cmd: ^rhi.Command_List, l: ^Raster_Round_Lists, round: u32, last: bool, margin: f32, stats, cost: rhi.Buffer, pipeline: rhi.Pipeline, slot: u32) {
+		s := &r.scene
+		if l.shadow != nil {
+			params := l.shadow^
+			params.round, params.last, params.margin, params.slot = round, u32(last), margin, slot
+			params.vertex_capacity, params.triangle_capacity = s.cull_capacity[.Raster_Vertices], s.cull_capacity[.Raster_Triangles]
+			rhi.cmd_bind_pipeline(cmd, pipeline)
+			set_params(cmd, &params)
+			rhi.cmd_bind_buffer(cmd, SLOT_PASS7, l.maps)
+		} else {
+			// A round of a view takes its share of the lists, whatever a round of the
+			// maps grew them to: what finds no room is drawn by the round after, over
+			// the depth of those before.
+			params := Vertices_Params{round = round, last = u32(last), margin = margin, slot = slot}
+			params.vertex_capacity = min(s.raster_share[0], s.cull_capacity[.Raster_Vertices])
+			params.triangle_capacity = min(s.raster_share[1], s.cull_capacity[.Raster_Triangles])
+			rhi.cmd_bind_pipeline(cmd, pipeline)
+			set_params(cmd, &params)
+			rhi.cmd_bind_buffer(cmd, SLOT_PASS6, s.visible_moved)
+		}
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.raster_vertices)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
+		rhi.cmd_bind_buffer(cmd, SLOT_PASS5, l.entries)
+		if cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, cost)}
+		if slot == 0 {
+			rhi.cmd_dispatch_indirect(cmd, l.state, u64(offset_of(Gpu_Cull_State, raster_dispatch)))
+		} else {
+			rhi.cmd_bind_buffer(cmd, SLOT_PASS9, l.programs)
+			rhi.cmd_dispatch_indirect(cmd, l.programs, u64(slot * abi.RASTER_PROGRAM_ROW_WORDS + abi.RASTER_PROGRAM_DISPATCH) * size_of(u32))
+		}
 	}
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS0, l.state)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS1, stats)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS2, l.visible)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS3, s.raster_vertices)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS4, s.depth_buckets)
-	rhi.cmd_bind_buffer(cmd, SLOT_PASS5, l.entries)
-	if cost != 0 {rhi.cmd_bind_buffer(cmd, SLOT_PASS8, cost)}
-	rhi.cmd_dispatch_indirect(cmd, l.state, groups)
+	shadow := l.shadow != nil
+	slots := s.batch.ready[:s.batch.ready_count]
+	if len(slots) > 0 {raster_programs_list(r, cmd, l, u32(len(slots)))}
+	engine := r.pipelines[(.Raster_Vertices_Shadow_Cost if cost != 0 else .Raster_Vertices_Shadow) if shadow else (.Raster_Vertices_Cost if cost != 0 else .Raster_Vertices)]
+	vertices(r, cmd, l, round, last, margin, stats, cost, engine, 0)
+	for id, i in slots {
+		program := program_of_id(r, id)
+		if program == nil {continue}
+		pipeline := raster_program(r, program^, .Shadow if shadow else .View)
+		if cost != 0 {
+			if counted := raster_program(r, program^, .Shadow_Cost if shadow else .Cost); counted != 0 {pipeline = counted}
+		}
+		if pipeline != 0 {vertices(r, cmd, l, round, last, margin, stats, cost, pipeline, u32(i + 1))}
+	}
 	Params :: struct {round, ids, pad0, pad1: u32}
 	params := Params{round = round, ids = 0 if l.shadow != nil else 1}
 	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Raster_Starts])

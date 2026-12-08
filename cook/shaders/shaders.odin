@@ -772,14 +772,15 @@ jobs_collect :: proc(g:^Generation,jobs:^[dynamic]Job,source_dir,out,staging:str
         // The stage itself of one per Surface program evaluates none (the include of the
         // generation): it is that of the materials without a program, unless the source
         // says it has none (`//! per surface program only`). One per vertex program is compiled
-        // only for the Surface programs with a function vertex, with their include; one per
-        // sky program, only for each Sky program.
+        // for the Surface programs with a function vertex, with their include, besides itself
+        // unless the source says it has none (`//! per vertex program only`); one per sky
+        // program, only for each Sky program.
         // A stage of a Surface program is compiled for those built for one of the uses its variant serves.
         Of :: struct {name,folder:string,uses:abi.Program_Uses,vfx:Vfx_Uses}
         per_surface,surface_only,surface_problem:=surface_stage_marked(text)
         per_vertex:=strings.contains(text,"//! per vertex program")
         per_sky:=strings.contains(text,"//! per sky program")
-        only:=per_vertex || per_sky || surface_only
+        only:=strings.contains(text,VERTEX_ONLY) || per_sky || surface_only
         programs:=make([dynamic]Of,context.temp_allocator)
         if collected!=.Programs && !only {append(&programs,Of{})}
         if collected!=.Plain {

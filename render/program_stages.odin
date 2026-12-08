@@ -82,7 +82,7 @@ Program_Graphics :: struct {
 
 // The entry of a stage and a program in the open table, or the free one
 // where it goes; nil when the table is full.
-@(private = "file")
+@(private)
 program_graphics_entry :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> (entry: ^Program_Graphics, found: bool) {
 	at := (u64(uintptr(target)) >> 3 ~ u64(program) * 0x9E3779B97F4A7C15) * 0xFF51AFD7ED558CCD >> 32
 	for _ in 0 ..< PROGRAM_GRAPHICS_CAPACITY {
@@ -117,6 +117,17 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 		if now {renderer_pipelines_wait(r, &entry.pipeline)}
 	}
 	return entry.pipeline if entry.pipeline != 0 else target^
+}
+
+// Whether the pipeline of a Surface program for the stage whose pipeline is
+// target^ is made, which it asks for as a draw does: the stage itself, which
+// a draw takes until then, is not that of the program.
+@(private)
+program_graphics_made :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32) -> bool {
+	if target == nil || program == 0 || program == GPU_NONE {return false}
+	program_graphics(r, target, program)
+	entry, found := program_graphics_entry(r, target, program)
+	return found && entry.pipeline != 0
 }
 
 // The pipeline of a Surface program for the stage of `spared`, a variant of
@@ -154,12 +165,15 @@ programs_listed :: proc(r: ^Renderer, list: ^Pipeline_List, wanted: bit_set[Pipe
 			if _, error := append(builds, Pipeline_Build{target = &entry.pipeline, graphics = desc, cost = pipeline_cost(desc, {})}); error != nil {return false}
 		}
 		if program.id >= POINTS_PROGRAM_CAPACITY {continue}
-		computes := [2]^Program_Computes{&r.points.stages, &r.vertex_stages}
-		stems := [2]string{"surface_points", "surface_vertices"}
+		// The stages of a frame that counts the cost come when one asks for them.
+		computes := [4]^Program_Computes{&r.points.stages, &r.vertex_stages, &r.raster_stages[.View], &r.raster_stages[.Shadow]}
+		stems := [4]string{"surface_points", "surface_vertices", "raster_vertices", "raster_vertices"}
+		variants := RASTER_PROGRAM_VARIANTS
+		suffixes := [4]string{"", "", variants[.View], variants[.Shadow]}
 		for table, i in computes {
 			if table.asked[program.id] {continue}
 			name: [192]u8
-			code := program_shader(r, fmt.bprintf(name[:], "%s__%s.comp", stems[i], program.name))
+			code := program_shader(r, program_compute_name(name[:], stems[i], program.name, suffixes[i]))
 			if code == nil {continue}
 			table.asked[program.id], table.codes[program.id] = true, code
 			compute := rhi.Compute_Pipeline_Desc{shader = code, name = code.name}
@@ -233,6 +247,7 @@ program_stages_publish :: proc(r: ^Renderer, next: []rhi.Shader_Code, moved: []u
 	program_computes_publish(r, &r.points.stages, next, moved)
 	ground_stale(r)
 	program_computes_publish(r, &r.vertex_stages, next, moved)
+	for &table in r.raster_stages {program_computes_publish(r, &table, next, moved)}
 	sky_bakes_publish(r, next, moved)
 	for &entry in r.stage_pipelines {
 		if !entry.asked || entry.program == 0 {continue}

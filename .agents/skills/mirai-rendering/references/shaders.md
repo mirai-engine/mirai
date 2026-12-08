@@ -161,7 +161,9 @@ void render(
 - **Stage expansion:** `//! per surface program <uses>` (`abi.Program_Use`: `opaque`, `blend`,
   `overlay`, `mesh`, `particle_sprite`, `preview`, `impostor`, `decal`; `<variant>=<use>`,
   `only`) emits `<root>__<Program>[_<variant>]<suffix>` for matching programs;
-  `//! per vertex program` emits `surface_vertices.comp` for vertex-moving programs only;
+  `//! per vertex program` emits `<root>__<Program>[_<variant>].comp` for each program with a
+  function vertex beside the plain stage (`raster_vertices`), `//! per vertex program only`
+  without it (`surface_vertices`);
   `//! per sky program` emits `sky_bake__<Sky>.comp` per Sky program and nothing without one.
   `Options.unlayered` (no project material draws layers, `build.program_uses`, and no Surface
   program writes them) skips each program's `layers` variant; a draw that needs one reports it
@@ -314,7 +316,8 @@ Never hand-edit; never hand-mirror what it declares.
   `MATERIAL_VALUES_CAPACITY` (`abi.INSTANCE_VALUES_MAX`) fails the bindings.
 - `//! mirai frame <Struct> <name>`: the struct and `frame_write_<name>(pass,value)`.
   `//! mirai shared <Struct>` (not in a stage source): the struct as a buffer lays it out.
-- Each stage (plain variant; `//! per vertex|sky program` and `per surface program only` have
+- Each stage (plain variant; `//! per vertex program only`, `per sky program` and
+  `per surface program only` have
   none): `ConstantBuffer` at `SLOT_PARAMS` with `<stem>_params(pass,value)`; each binding at
   `SLOT_PASS0..9` as `SLOT_<STEM>_<BINDING>`, read-only `StructuredBuffer` with
   `<stem>_upload_<binding>(pass,rows)`, `ConstantBuffer` with `<stem>_constants_<binding>`.

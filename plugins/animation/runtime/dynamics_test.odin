@@ -45,7 +45,7 @@ bone_dynamics_applies_the_cone_to_the_playing_rig :: proc(t:^testing.T) {
 }
 
 @(test)
-character_v14_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.T) {
+character_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.T) {
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     root,found:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
     if !testing.expect(t,found) {return}
@@ -77,7 +77,7 @@ character_v14_reads_dynamics_with_and_without_the_cone_field :: proc(t:^testing.
     set.pose.dynamics={config}
     doc:asset.Document;defer asset.document_destroy(&doc)
     if !testing.expect_value(t,character_document(&doc,&types,{1,2},set),asset.Error.None) {return}
-    testing.expect_value(t,doc.kind_version,u16(14))
+    testing.expect_value(t,doc.kind_version,u16(CHARACTER_VERSION))
     for with_cone in ([2]bool{true,false}) {
         if !with_cone {
             table,has_table:=asset.document_table(&doc,"bone_dynamics")

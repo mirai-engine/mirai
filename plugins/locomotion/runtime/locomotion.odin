@@ -4,6 +4,7 @@ import cmath "core:math"
 import "core:math/linalg"
 import "mirai:core"
 import input "mirai:engine/input"
+import "mirai:host"
 import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
 
@@ -131,6 +132,7 @@ Locomotion_State :: struct {
     braking:f32 `mirai:"transient,readonly,hidden,unit=m/s2"`,      // at which it stops without a move
     facing:[3]f32 `mirai:"transient,readonly,hidden"`,              // where it turns to: the look of its input across its up
     turn_speed:f32 `mirai:"transient,readonly,hidden,angle,unit=deg/s"`, // at which it turns there; 0: at once
+    told:u32 `mirai:"transient,local,hidden"`, // 1 + the mode locomotion_events last saw it in; 0: not seen yet
 }
 
 Locomotion_Request_Kind :: enum u8 {
@@ -160,6 +162,20 @@ GRAVITY_SCALE_MAX :: f32(1000)
 SPEED_SCALE_MAX :: f32(1000)
 JUMP_SCALE_MAX :: f32(1000)
 ACCELERATION_SCALE_MAX :: f32(1000)
+
+// A Character that changed mode since the tick before: from where its last event, or its first
+// sight, left it.
+Locomotion_Event :: struct {
+    entity:core.Entity,
+    from,to:Locomotion_Mode,
+}
+
+// The mode changes of the characters (a landing, a jump, a slide that starts), appended by
+// locomotion_events on every end (a replica's from the modes the network gives) and aged by the
+// world: what reacts to them (a cost, a sound, an ability) reads them instead of keeping the
+// modes it saw.
+@(storage)
+Locomotion_Events :: struct {queue:core.Events(Locomotion_Event)}
 
 // Runtime controls are applied by locomotion_prepare before the characters move.
 @(storage,queue)
@@ -354,7 +370,7 @@ locomotion_step :: proc(
             frame:=capsule.up_frame if made else mm.QUAT_IDENTITY
             if placed.at_rest {
                 mode:=MODE_FALLING if core.has(walks,e) else c.mode
-                c^={mode=mode,speed_scale=c.speed_scale,jump_scale=c.jump_scale,acceleration_scale=c.acceleration_scale,suspended=c.suspended,gravity=c.gravity}
+                c^={mode=mode,speed_scale=c.speed_scale,jump_scale=c.jump_scale,acceleration_scale=c.acceleration_scale,suspended=c.suspended,gravity=c.gravity,told=c.told}
             }
             c.placed,c.placed_at_rest,c.ready=true,placed.at_rest || c.placed_at_rest,true
             c.yaw=phys.look_yaw_of(frame,rotation)
@@ -443,6 +459,29 @@ locomotion_step :: proc(
         c.braking*=pace*pace
         if c.launch.ticks>0 {launch_apply(c,&next.value,motion.linear,mm.quat_rotate(frame,{0,1,0}))}
         character_move_write(moves,e,next)
+    }
+}
+
+// The mode changes of this tick, once its modes are decided: within the room of the ticks of a frame
+// and the one before (what the log holds until it ages), which it keeps for the characters there
+// are, so a stable tick does not allocate. A Character seen for the first time has none.
+@(step="fixed",stage="simulate",after="locomotion_step",before="physics_prepare")
+locomotion_events :: proc(states:^core.Table(Locomotion_State),events:^Locomotion_Events,app:^host.App,problems:^core.Problems) {
+    if events==nil || core.count(states)==0 {return}
+    log:=&events.queue
+    room:=2*max(app.max_ticks if app!=nil else 1,1)*core.count(states)
+    if cap(log.items)<room && reserve(&log.items,room)!=nil {
+        core.report(problems,core.NONE,"locomotion.events","out of memory for room for %d locomotion events",room)
+    }
+    for row in 0..<core.count(states) {
+        c:=core.at(states,row)
+        if c.told==u32(c.mode)+1 {continue}
+        if c.told!=0 {
+            if len(log.items)<cap(log.items) {
+                core.events_push(log,Locomotion_Event{core.entity_at(states,row),Locomotion_Mode(c.told-1),c.mode})
+            } else {log.lost+=1}
+        }
+        core.edit_at(states,row).told=u32(c.mode)+1
     }
 }
 
@@ -546,8 +585,15 @@ walk_speed :: proc "contextless" (walk:Walk,move_input:input.Move_Input,sprintin
 // Whether an input sprints: the sprint action held with a move within 60° of
 // where it looks.
 sprint_forward :: proc "contextless" (move_input:input.Move_Input,sprinting:bool) -> bool {
+    return sprinting && move_forward(move_input)>=SPRINT_FORWARD
+}
+
+// The share of the move of an input in the axes of its yaw (move_facing) toward where it faces: 1
+// straight ahead, SPRINT_FORWARD at the edge of the cone a walk sprints in, 0 sideways or without
+// a move, -1 straight back. An ability conditions a sprint of its own on it (Move_Forward).
+move_forward :: proc "contextless" (move_input:input.Move_Input) -> f32 {
     l:=linalg.length(move_input.move.xz)
-    return sprinting && l>0 && -move_input.move.z/l>=SPRINT_FORWARD
+    return -move_input.move.z/l if l>0 else 0
 }
 
 // The Character_Move of one tick of a mode of the locomotion: from the input

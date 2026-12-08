@@ -390,7 +390,8 @@ multi_ik_modifiers_accept_named_goals_keep_effectors_independent_and_clone_solve
 @(test)
 look_and_ik_publish_their_residual_and_whether_they_reach_in_the_constraints_of_the_rig :: proc(t:^testing.T) {
     problems:core.Problems
-    rig:=core.entity_make(1,1)
+    entities:core.Entities;core.entities_init(&entities);defer core.entities_destroy(&entities)
+    rig:=core.create(&entities)
     state:=rig_test_state(rig,3,.5);defer playing_free(&state)
     near:=IK_CONSTRAINT_DEFAULT;near.root,near.joint,near.end=bone_ref("joint1"),bone_ref("joint2"),bone_ref("joint3");near.target=spatial_definition_point({.4,.6,0})
     far:=near;far.target=spatial_definition_point({0,3,0})
@@ -402,6 +403,7 @@ look_and_ik_publish_their_residual_and_whether_they_reach_in_the_constraints_of_
     transforms:core.Table(core.Transform);defer core.table_destroy(&transforms)
     characters:Character_Assets;defer character_assets_free(&characters)
     prepared:=test_modifier_profile(&cache,&characters,rig,{ik={near,far},look=looks[:]})
+    core.add(&transforms,rig,core.from_math(mm.TRANSFORM_IDENTITY));core.table_settle(&transforms,&entities)
     inputs:=Constraint_Inputs{problems=&problems}
     constraints_apply(&state,&playback,inputs,&cache,&transforms,{},0,characters=&characters)
     testing.expect_value(t,problems.count,0)

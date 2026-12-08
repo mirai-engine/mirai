@@ -180,6 +180,15 @@ PAGE_SLOT_WORDS         :: asset.MESH_PAGE_WORDS
 PAGE_REQUEST_FIRST      :: 4
 BATCH_GROUP             :: 64
 BATCH_WORDS             :: 6
+// The last word of a quad or a point of a ribbon engine/render draws
+// (billboards.slang): 1 + the index of its texture in the table in the low
+// BILLBOARD_TEXTURE_BITS (0: none), its facing (render.Billboard_Facing) from
+// BILLBOARD_FACING_SHIFT, whether it adds its light, and of a point of a
+// ribbon whether it is the last of its ribbon.
+BILLBOARD_TEXTURE_BITS  :: 24
+BILLBOARD_FACING_SHIFT  :: 24
+BILLBOARD_ADDITIVE      :: 1 << 26
+BILLBOARD_RIBBON_END    :: 1 << 31
 // Of a pose, from Gpu_Mesh.bounds_word, POSED_BOUNDS_WORDS for each cluster it
 // poses as the skin wrote them this frame: the low corner of its box and its
 // flags (POSED_BOUNDS_BOX, POSED_BOUNDS_CONE, and in bits 8-15 the cutoff of
@@ -443,8 +452,9 @@ CULL_PROBE_VISIBLE :: 8
 // its cluster it is; a triangle, three indices of those vertices and the word
 // the visibility target names it by. An entry of the visible list keeps
 // between the passes that list them RASTER_ENTRY_WORDS: where its vertices
-// start, how many of its triangles show, its raster bin and depth bucket
-// (cull_listed_word), the round that listed it, plus one, << 1 (0: none yet)
+// start, how many of its triangles show, its raster bin, depth bucket and
+// vertex program slot (cull_listed_word, raster_listed_word), the round that
+// listed it, plus one, << 1 (0: none yet)
 // | whether its instance mirrors it, then a bit a triangle that shows and a
 // bit a vertex one of them uses.
 RASTER_VERTEX_WORDS    :: 4
@@ -455,6 +465,26 @@ RASTER_ENTRY_BIN       :: 2
 RASTER_ENTRY_ROUND     :: 3
 RASTER_ENTRY_SHOWN     :: 4
 RASTER_ENTRY_USED      :: 8
+
+// The programs whose function vertex moves the batches drawn in a frame, their
+// stages made, take a slot each, 1 + their rank by id (Gpu_Frame.vertex_programs,
+// vertex_program_slot of scene.slang); past VERTEX_PROGRAM_SLOTS they stay at
+// rest. Slot 0 is the stage of the engine. A slot sits in the word of the raster
+// bin of an entry from bit RASTER_SLOT_SHIFT. Each round of the raster lists
+// the entries of each slot apart (raster_programs.comp): a row of
+// RASTER_PROGRAM_ROW_WORDS for each slot, the dispatch of its stage, how many
+// entries, where they start and the cursor and the tally of the round; the
+// row of slot 0 holds the dispatch of the passes over the entries of the round.
+VERTEX_PROGRAM_SLOTS      :: 64
+VERTEX_PROGRAM_TABLE      :: POINTS_PROGRAM_CAPACITY / 64
+RASTER_SLOT_SHIFT         :: 16
+RASTER_PROGRAM_ROW_WORDS  :: 8
+RASTER_PROGRAM_DISPATCH   :: 0
+RASTER_PROGRAM_COUNT      :: 3
+RASTER_PROGRAM_OFFSET     :: 4
+RASTER_PROGRAM_CURSOR     :: 5
+RASTER_PROGRAM_TALLY      :: 6
+RASTER_PROGRAM_WORDS      :: (VERTEX_PROGRAM_SLOTS + 1) * RASTER_PROGRAM_ROW_WORDS
 
 // The words of the count of a frame of a view by mesh and by material
 // (render/cost.odin, cost.slang): COST_FIRST_ROW words, the first the rows
@@ -498,6 +528,8 @@ MATERIAL_PARAMETERS_WORD :: MATERIAL_WORDS + MATERIAL_BLOCK_WORDS + 4 + 8 * len(
 MATERIAL_PROGRAM_CHANGING    :: 1 // what it gives a point changes with nothing that says so: it reads the time
 MATERIAL_PROGRAM_REFLECTANCE :: 2 // it may give a reflectance its base color and metallic do not (Program.reflectance)
 MATERIAL_PROGRAM_GI          :: u32(1) << 8 // it may override diffuse albedo, emission or transmission for GI probe hits (Program.gi)
+MATERIAL_PROGRAM_VERTEX       :: u32(1) << 9  // it has a function vertex (Program.vertex), which moves the vertices of the instances of batches that show it
+MATERIAL_PROGRAM_VERTEX_TIMED :: u32(1) << 10 // that function reads the time
 // From this bit of those flags, what a decal row writes (asset.Decal_Writes),
 // and from MATERIAL_DECAL_ORDER_SHIFT its order (asset.Material_Decal.order, 16 bits).
 MATERIAL_DECAL_SHIFT       :: 2

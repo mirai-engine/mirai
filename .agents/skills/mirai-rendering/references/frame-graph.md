@@ -16,7 +16,10 @@ omit or interleave stages.
    tested depth-bucketed nearest-first), enables Surface program resolves and glass dispatches;
    all-blend skips opaque cull.
 3. **visibility & resolve.** Per-round compute (`raster_lists.slang`, `Cull_List.Raster_*`, up to
-   `RASTER_ROUNDS`, `Device_Info.subpixel_bits` margin) emits vertices/triangles. `visibility.slang`
+   `RASTER_ROUNDS`, `Device_Info.subpixel_bits` margin) emits vertices/triangles; with ready
+   vertex programs, `raster_programs.comp` lists each program slot's entries and one
+   `raster_vertices__<Program>.comp` per slot places them, indirectly, in the same bins
+   ([vertex functions](materials.md#vertex-functions)). `visibility.slang`
    rasters 1 indexed indirect draw/bin (untested: no discard; tested: nearest-first via fade +
    [mask map](materials.md#alpha), no feedback; no blends). `vis_classify.frag` writes 16-bit
    program depth; early-Z equal resolve runs material once/pixel (`gbuffer_build.slang`,

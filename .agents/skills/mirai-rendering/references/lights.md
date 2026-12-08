@@ -278,8 +278,10 @@ frame before but the tiles of the lights.
 ## What sways in the maps
 
 - A batch that sways (`Batch_Desc.sway`, `batches_wind`) is drawn as it sways by the levels of
-  the sun whose texel is narrower than half of what it sways now (`shadow_map_sways`,
-  `batch_swayed`), its boxes grown by that: they are drawn again every frame anyway. The tiles
+  the sun whose texel is narrower than half of what it sways now (`shadow_map_moves`,
+  `batch_swayed`), its boxes grown by that: they are drawn again every frame anyway. The same
+  predicate gates the function vertex of its programs (`batch_programmed_reach`,
+  `shadow_map_grown`): below half a texel the level draws it at rest (program slot 0). The tiles
   of the lights, which are kept, draw the instances of a batch at rest (`SHADOW_ENTRY_REST`).
 - **Rest-space coherence:** Rays and probes see batches at rest. `rest.comp` writes sway offset
   of the pixels of batches only; the others keep a stale texel that the depth stored with it

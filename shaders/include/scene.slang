@@ -107,6 +107,37 @@ float eye_distance(float3 world) { return frame.eye.w > 0.5 ? length(frame.eye.x
 float4 view_clip(float3 world) { return mul(frame.view_proj, float4(world - frame.camera_position.xyz, 1.0)); }
 float4 view_clip_unjittered(float3 world) { return mul(frame.view_proj_unjittered, float4(world - frame.camera_position.xyz, 1.0)); }
 float4 view_clip_previous(float3 world) { return mul(frame.prev_view_proj, float4(world - frame.prev_eye.xyz, 1.0)); }
+
+// ---------------------------------------------------------------- billboards
+// A corner of a quad that turns to the view, for a Surface or vertex program
+// or a stage of an extension: `corner` -1 to 1 along its width and height (a
+// corner of the quad at +-1), `size` its width and height in metres, `center`
+// in the world of the frame. Finite wherever the eye is; corner x +1 is on
+// the right of the view and y +1 above, so what a texture shows is not
+// mirrored. Turned by the camera of this frame, also where a vertex hook
+// places it in the frame before: its motion is that of its center and of the
+// camera, without the turn of the quad between the frames (under a degree a
+// frame for a camera that turns slower than 60 degrees a second at 60 Hz).
+//
+// Facing the view: in the plane of the screen.
+float3 mirai_billboard_screen(float3 center, float2 corner, float2 size) {
+    float2 half_size = corner * size * 0.5;
+    return center + frame.view[0].xyz * half_size.x + frame.view[1].xyz * half_size.y;
+}
+
+// Standing along `axis` (a beam, a flame, a card of grass): its height
+// along it, turned about it towards the eye. Seen along the axis, its width
+// lies along the view. An axis of zero is the up of the view.
+float3 mirai_billboard_axial(float3 center, float3 axis, float2 corner, float2 size) {
+    float3 right = frame.view[0].xyz;
+    float3 along = dot(axis, axis) > 1e-12 ? normalize(axis) : frame.view[1].xyz;
+    float3 side = cross(along, to_eye(center));
+    if (dot(side, side) < 1e-6) side = right - along * dot(right, along);
+    side = dot(side, side) > 1e-12 ? normalize(side) : right;
+    if (dot(side, right) < 0.0) side = -side;
+    float2 half_size = corner * size * 0.5;
+    return center + side * half_size.x + along * half_size.y;
+}
 // How far a ray goes before it leaves the box of what rays meet
 // (frame.scene_box), a little past it: all a ray that looks for the scene
 // alone needs, as one towards the sun. 0 for one that does not cross it.
@@ -340,8 +371,36 @@ float batch_reach(Instance row) { return row.world_inv[1].w; }       // metres t
 uint batch_colors(Instance row) { return asuint(row.world_inv[2].x); } // 1 + the word of the color of its first instance in the pool; 0: none
 float batch_widest(Instance row) { return row.world_inv[2].w; }      // metres of the world the box of its largest instance spans from corner to corner
 float batch_swayed(Instance row) { return row.world_inv[2].y; }      // metres of the world its largest instance sways as its wind blows now (render.batch_swayed)
+float batch_programmed_reach(Instance row) { return row.prev_world[1].w; } // metres of the world the function vertex of its programs moves a point of its largest instance at most (in batch_reach too)
 // Its world_inv[2].z: of one the GPU fills, the first word of its instances, past its count; 0 otherwise.
-// Its prev_world: the basis its instances take (batch_basis_placement), zero without one.
+// Its prev_world: the basis its instances take (batch_basis_placement), zero without one; w of the second, batch_programmed_reach.
+
+// The slot of a Surface program among those whose function vertex moves the
+// batches drawn in the frame, their stages made (1 + its rank by id,
+// VERTEX_PROGRAM_SLOTS at most; render.vertex_program_table); 0: the stages of
+// the engine draw what it shows at rest.
+uint vertex_program_slot(uint program) {
+    if (program >= uint(VERTEX_PROGRAM_TABLE) * 64u) return 0u;
+    uint4 row = frame.vertex_programs[program >> 6u];
+    uint bit = program & 31u, below = (1u << bit) - 1u;
+    uint word = (program & 32u) != 0u ? row.y : row.x;
+    if (((word >> bit) & 1u) == 0u) return 0u;
+    uint before = (program & 32u) != 0u ? countbits(row.x) + countbits(row.y & below) : countbits(row.x & below);
+    return 1u + row.z + before;
+}
+
+// The slot (vertex_program_slot) of the program of row `row` (`//! vertex`)
+// that moves the vertices of an instance an index names: of a batch alone,
+// whose program is ready in the frame; 0: none. The stage of that program
+// places them (raster_vertices__<program>, which raster_programs.comp hands
+// its entries, and vis_resolve.frag with MIRAI_PROGRAM_VERTEX); those of the
+// engine leave them to it. A posed instance of the scene moves by its pose
+// (render/displace.odin).
+uint batch_program_slot(uint index, uint row) {
+    if (!instance_batched(index) || (materials[row].volume.flags & MATERIAL_PROGRAM_VERTEX) == 0u) return 0u;
+    return vertex_program_slot(materials[row].shared.program_id);
+}
+bool batch_programmed(uint index, uint row) { return batch_program_slot(index, row) != 0u; }
 
 // The transform of the instance of a batch whose words start at `words`,
 // moved by the anchor of its batch, and its inverse.
@@ -549,13 +608,34 @@ Material material_row(uint row, uint block) {
     if (material_apart(m)) m.opacity *= 1.0 - material_values_fade(block);
     return m;
 }
+#if defined(MIRAI_BATCHES) && defined(MIRAI_PROGRAM_VERTEX)
+// The parameters of a row as an instance block shows it that the function
+// vertex of the program of the stage read last (program_parameters_hold),
+// and that row and block: the surface of that row at a point of that
+// instance takes them again without a load (vis_resolve.frag).
+#define PROGRAM_PARAMETERS_HELD
+static float4 program_parameters[16];
+static uint2 program_parameters_of = uint2(INVALID, INVALID);
+#endif
 // The parameters the program of a row reads at a point of an instance: those
 // of the row, or the instance's own of it.
 void material_parameters(uint row, uint block, out float4 parameters[16]) {
+#ifdef PROGRAM_PARAMETERS_HELD
+    if (all(program_parameters_of == uint2(row, block))) {
+        parameters = program_parameters;
+        return;
+    }
+#endif
     uint at = material_given(block, row);
     if (at == 0u) parameters = materials[row].custom_params;
     else parameters = material_words<float4[16], PROGRAM_PARAMETER_BYTES / 4>(at + MATERIAL_WORDS + MATERIAL_BLOCK_WORDS);
 }
+#ifdef PROGRAM_PARAMETERS_HELD
+void program_parameters_hold(uint row, uint block) {
+    material_parameters(row, block, program_parameters);
+    program_parameters_of = uint2(row, block);
+}
+#endif
 #ifdef MIRAI_TEXTURE_FEEDBACK
 // The finest level a stage that shades surfaces samples of each texture, for
 // its residency (render/texture_residency.odin): the first word says how
@@ -1105,10 +1185,46 @@ Mirai_Surface_Context material_context_instance(Mirai_Surface_Context ctx, Insta
     ctx.object_low = mesh.bounds_min.xyz; ctx.object_high = mesh.bounds_max.xyz;
     ctx.wet = saturate(inst.wet);
     ctx.material_values = inst.material_values;
-#ifndef MIRAI_NO_INSTANCES
-    if (inst.custom != 0u) ctx.custom = asfloat(uint4(indices[inst.custom - 1u], indices[inst.custom], indices[inst.custom + 1u], indices[inst.custom + 2u]));
-#endif
+    ctx.custom = instance_custom(inst);
     return ctx;
+}
+// The four numbers an instance gives its programs (render.batch_set custom, Instance.custom).
+float4 instance_custom(Instance inst) {
+#ifndef MIRAI_NO_INSTANCES
+    if (inst.custom != 0u) return asfloat(uint4(indices[inst.custom - 1u], indices[inst.custom], indices[inst.custom + 1u], indices[inst.custom + 2u]));
+#endif
+    return float4(0.0);
+}
+// The context of the function vertex of a Surface program (`//! vertex`) for
+// a vertex of a mesh `at` in the space of the mesh, at rest or where its pose
+// has it, of an instance at `world` at a time: what surface_vertices.comp gives
+// the vertices of a pose and gbuffer_build.slang those of an instance of a
+// batch, as each view draws it.
+Mirai_Vertex_Context vertex_context(Mesh mesh, Mesh_Point at, float4 world[3], float4 custom, int3 origin, float time, float previous_time) {
+    Mirai_Vertex_Context ctx;
+    ctx.position = at.position; ctx.normal = at.normal; ctx.tangent = at.tangent;
+    ctx.uv0 = at.uv; ctx.uv1 = at.uv1; ctx.vertex_color = at.color;
+    ctx.world_position = transform_point(world, at.position);
+    ctx.origin = origin;
+    ctx.object_position = float3(world[0].w, world[1].w, world[2].w);
+    ctx.object_x = float3(world[0].x, world[1].x, world[2].x);
+    ctx.object_y = float3(world[0].y, world[1].y, world[2].y);
+    ctx.object_z = float3(world[0].z, world[1].z, world[2].z);
+    ctx.object_low = mesh.bounds_min.xyz; ctx.object_high = mesh.bounds_max.xyz;
+    ctx.custom = custom;
+    ctx.time = time; ctx.previous_time = previous_time;
+    return ctx;
+}
+// Where the function vertex puts a vertex, kept where it was in any value
+// it gives that is not finite, with unit normal and tangent.
+Mirai_Vertex vertex_finite(Mirai_Vertex v, Mirai_Vertex_Context ctx) {
+    bool finite = all(isfinite(v.position)) && all(isfinite(v.normal)) && all(isfinite(v.tangent));
+    Mirai_Vertex kept;
+    kept.position = finite ? v.position : ctx.position;
+    kept.normal = finite && dot(v.normal, v.normal) > 1e-20 ? normalize(v.normal) : ctx.normal;
+    kept.tangent.xyz = finite && dot(v.tangent.xyz, v.tangent.xyz) > 1e-20 ? normalize(v.tangent.xyz) : ctx.tangent.xyz;
+    kept.tangent.w = (finite ? v.tangent.w : ctx.tangent.w) < 0.0 ? -1.0 : 1.0;
+    return kept;
 }
 // The same for an instance an index names; INVALID (a surface an extension
 // draws) has none.

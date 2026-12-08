@@ -751,7 +751,7 @@ character_13_preserves_actions_and_defaults_suppression_under_mutation :: proc(t
         a:asset.Asset
         if !testing.expect_value(t,asset.asset_open(&a,out),asset.Error.None) {return}
         defer asset.asset_close(&a)
-        testing.expect(t,a.blob.header.kind_version==14 && asset.blob_verify_hash(&a.blob))
+        testing.expect(t,a.blob.header.kind_version==15 && asset.blob_verify_hash(&a.blob))
         rows,read:=asset.asset_rows(&a,c.types,"actions","",Character_Action_14)
         if want!=nil {
             testing.expect_value(t,a.blob.header.id,ID)

@@ -12,18 +12,26 @@ import mm "mirai:std/math"
 // rotation of the target.
 IK_Hold :: enum u8 {World,Joint,Target}
 
-// Two bones reach a target; the end bone keeps what hold says.
+// Two bones reach a target and the joint bends toward pole; the end bone keeps what hold says.
 IK_Constraint :: struct {
     name:[64]u8 `mirai:"text,optional"`,
         root,joint,end:Bone_Ref,
     target:Spatial_Definition `mirai:"optional"`,
-    pole:mm.Vec3,
+    pole:mm.Vec3 `mirai:"unit=m"`, // a point of the rig (rig_pole)
     hold:IK_Hold `mirai:"optional"`,
     reach:lib.Chain_Reach `mirai:"optional"`, // a softened approach to full extension and how far the bones may stretch past it
     weight:f32 `mirai:"min=0,max=1"`,
     enabled:bool,
 }
-IK_CONSTRAINT_DEFAULT :: IK_Constraint{target=SPATIAL_DEFINITION_DEFAULT,pole={0,0,-1},weight=1,enabled=true}
+// A meter up and a meter along mm.FORWARD: knees and elbows of a rig of human size bend forward.
+IK_CONSTRAINT_DEFAULT :: IK_Constraint{target=SPATIAL_DEFINITION_DEFAULT,pole={0,1,-1},weight=1,enabled=true}
+
+// Where a pole of the .character of a rig is in the world: meters along the axes of the entity of
+// the rig from where it stands, turned and moved with it but not scaled, so a rig scaled to its
+// units (an import in centimeters at .01) keeps its poles where they were written.
+rig_pole :: proc "contextless" (frame:mm.Transform,pole:mm.Vec3) -> mm.Vec3 {
+    return frame.position+mm.quat_rotate(frame.rotation,pole)
+}
 
 // A bone turns so that the ray from offset along its forward axis passes through a target, up to
 // max_angle; with use_up, its up axis turns toward world_up around it.
@@ -107,6 +115,8 @@ constraint_playing :: proc(playback:core.Ref(Playback),entity:core.Entity) -> ^P
 @(private)
 constraint_world :: proc(transforms:^core.Table(core.Transform,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,.Read),entity:core.Entity) -> (mm.Transform,bool) {
     if transforms!=nil && parents!=nil {return core.world_of(transforms,parents,entity)}
+    // Without a table of parents, nothing has one.
+    if transforms!=nil {if found,ok:=core.get(transforms,entity);ok {return core.to_math(found),true}}
     if worlds!=nil {if found,ok:=core.get(worlds,entity);ok {return found.transform,true}}
     return mm.TRANSFORM_IDENTITY,false
 }
@@ -161,13 +171,14 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
     curve_poses_apply(state,playback,runtime,rig,pose^,followed,problems)
     if !lib.pose_world(skeleton.parents,playing_pose(state,.Local),playing_pose(state,.World),parent_world) {pose_problem(problems,state.entity);return}
     placed=true
+    // Warping and the poles of IK are in the frame of the entity of the rig.
+    frame,framed:=constraint_world(transforms,parents,inputs.worlds,state.entity)
     if motion!=nil {
         if instance:=motion_instance(motion,state.entity);instance!=nil {
-            actor,ok:=constraint_world(transforms,parents,inputs.worlds,state.entity)
-            if !ok {
+            if !framed {
                 core.report(problems,state.entity,"animation.rig_parent","the warping of the .character of this rig cannot place it: it or one of its parents has no Transform; give them one")
             } else {
-                motion_apply_pose(motion,state,instance.profile,actor,parent_world,characters,problems,dt)
+                motion_apply_pose(motion,state,instance.profile,frame,parent_world,characters,problems,dt)
             }
         }
     }
@@ -180,7 +191,12 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         config:=modifier_grounding(core.ref(runtime),rig,pose.grounding)
         grounding_apply(state,&rig.grounding[0],&config,ground_inputs,dt)
     }
-    for &config,at in pose.ik {
+    iks:=pose.ik
+    if len(iks)>0 && !framed {
+        core.report(problems,state.entity,"animation.rig_parent","the IK of the .character of this rig cannot place its poles: it or one of its parents has no Transform; give them one")
+        iks=nil
+    }
+    for &config,at in iks {
         binding:=&rig.ik_states[at]
         diagnostic:=&binding.diagnostic;diagnostic.valid=false
         weight,enabled:=modifier_weight(&modifier_states(rig,.IK)[at],runtime.time)
@@ -194,7 +210,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         target,ok:=spatial_target_sample(definition,&binding.target,playback,transforms,parents,inputs.worlds)
         if !ok {constraint_problem(problems,state.entity,.IK,at,.Target);modifier_request_rejected(runtime,state.entity,.Missing_Target);continue}
         held:=playing_pose(state,.Local)[end].rotation if end>=0 && end<len(playing_pose(state,.Local)) else 1
-        if !lib.skeleton_ik(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root,joint,end,target.position,config.pole,weight,parent_world,config.reach) {constraint_problem(problems,state.entity,.IK,at,.Solve);continue}
+        if !lib.skeleton_ik(skeleton,playing_pose(state,.Local),playing_pose(state,.World),root,joint,end,target.position,rig_pole(frame,config.pole),weight,parent_world,config.reach) {constraint_problem(problems,state.entity,.IK,at,.Solve);continue}
         if config.hold!=.World {
             if config.hold==.Joint {playing_pose(state,.Local)[end].rotation=mm.quat_slerp(playing_pose(state,.Local)[end].rotation,held,weight)} else {
                 parent:=playing_topology(state).parents[end]
@@ -246,7 +262,7 @@ constraints_apply :: proc(state:^Playing,playback:^Playback,inputs:Constraint_In
         diagnostic.reached=diagnostic.angular_error<=.001
         diagnostic.valid=true
     }
-    rigs_apply(state,runtime,rig,pose^,inputs,transforms,parents,parent_world,dt,playback)
+    rigs_apply(state,runtime,rig,pose^,inputs,transforms,parents,parent_world,{frame,framed},dt,playback)
     limited:=false
     for &config,at in pose.limits {
         weight,enabled:=modifier_weight(&modifier_states(rig,.Limit)[at],runtime.time)

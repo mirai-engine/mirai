@@ -1,9 +1,11 @@
 package mirai_render
 
+import "base:intrinsics"
 import "core:fmt"
 import "core:mem"
 import "mirai:asset"
 import "core:math/linalg"
+import "core:slice"
 import "mirai:rhi"
 import mm "mirai:std/math"
 import "mirai:render/abi"
@@ -59,7 +61,11 @@ Batch_Desc :: struct {
 	fade_distance:  f32,  // metres from the eye where its instances start to fade out
 	cull_distance:  f32,  // metres from the eye where they are gone; 0: never
 	vertex:         Vec4, // the four numbers the vertex hook of the shaders reads of it (wind)
-	reach:          f32,  // metres the vertex hook moves a point of an instance at most: the boxes the views cull its instances by grow by it
+	// Metres the vertex hook moves a point of an instance at most: the boxes
+	// the views cull its instances by grow by it, and by the reach of the
+	// function vertex of the programs of its rows (`//! vertex`) times the
+	// largest scale of its instances.
+	reach:          f32,
 	// Metres in the space of its mesh the vertex hook moves a point of an
 	// instance at most from where it is at rest: the levels of the sun whose
 	// texel is narrower than it sways now draw it as it sways while its wind
@@ -79,7 +85,8 @@ Batch_Desc :: struct {
 // rotation (quat_pack of std/math, 10 bits a component, under 0.3 degrees)
 // and its scale along its own x, y and z, half floats. A position of the
 // world in f32, as every transform of the renderer; the pool keeps it
-// relative to the anchor of its batch.
+// relative to the anchor of its batch. A scale of 0 along an axis hides it
+// (batch_instance_hidden).
 Batch_Instance :: struct {
 	position: Vec3,
 	rotation: u32,
@@ -89,6 +96,25 @@ Batch_Instance :: struct {
 
 batch_instance :: proc "contextless" (position: Vec3, rotation: mm.Quat, scale: Vec3) -> Batch_Instance {
 	return {position = position, rotation = u32(mm.quat_pack(rotation, 10)), scale = {mm.half_pack(scale.x), mm.half_pack(scale.y), mm.half_pack(scale.z), 0}}
+}
+
+// Whether an instance has a scale of 0 along an axis, which a game gives one
+// to hide it while the others of its batch stay: the pool keeps it as a
+// point, of a scale of 0 along every axis, which covers no pixel, meets no
+// ray and keeps its index (Batch_Hit.instance, its color and custom numbers).
+// A batch with a basis draws its instances with the basis, not their scale.
+batch_instance_hidden :: proc "contextless" (b: Batch_Instance) -> bool {
+	return b.scale[0] & 0x7fff == 0 || b.scale[1] & 0x7fff == 0 || b.scale[2] & 0x7fff == 0
+}
+
+// An instance as the pool of a batch keeps it: relative to the anchor, and
+// a hidden one as a point.
+@(private)
+batch_instance_stored :: proc "contextless" (given: Batch_Instance, anchor: Vec3) -> Batch_Instance {
+	instance := given
+	instance.position = origin_point(given.position, anchor)
+	if batch_instance_hidden(given) {instance.scale = {}}
+	return instance
 }
 
 // The rotation and the scale an instance holds, as the GPU reads them.
@@ -181,6 +207,7 @@ Batch_Record :: struct {
 	blended:                bool,
 	translucent:            Translucent,
 	hooked:                 bool, // while drawn: it gives the vertex hook values
+	programmed:             bool, // while drawn: the function vertex of the program of a row it shows moves its vertices
 	listed:                 [Batch_List]u32, // its entry in each list of Batch_State, plus one; 0: none
 	queued:                 bool, // in Batch_State.queue
 	filled:                 bool, // the GPU fills it (batch_reserve): count is its room, and the word before words its count
@@ -217,6 +244,11 @@ Batch_State :: struct {
 	winds:           [dynamic]f32,               // by wind, the share of their sway the batches that sway in it take now (batches_wind)
 	hooked:          bool,                       // a batch drawn gives the vertex hook values (Batch_Desc.vertex): the resolve leaves where its pixels rest
 	hooks:           int,                        // the batches drawn that give them
+	programmed:      int,                        // the batches drawn that the function vertex of a program moves (Batch_Record.programmed)
+	programs:        [POINTS_PROGRAM_WORDS]u64,  // those programs, whose stages place their vertices (raster_vertices__<program>)
+	programs_stale:  bool,                       // a batch drawn that they move came, went or changed: programs is made again
+	ready:           [abi.VERTEX_PROGRAM_SLOTS]u32, // of the frame, those of programs whose stages are made, by id: ready[i] takes slot i + 1 (batch_programs_ready)
+	ready_count:     int,
 	counts:          [dynamic]u32,               // the words of the counts of the batches drawn the GPU fills, which each view zeroes
 	blended:         int,                        // the instances of the batches drawn that blend (Batch_Record.blended)
 	visible:         [dynamic]Translucent,       // scratch of a view: its blended instances of the scene and of the batches, sorted (glass_visible)
@@ -497,8 +529,9 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 		if !finite(instance.position.x) || !finite(instance.position.y) || !finite(instance.position.z) {
 			return handle, fmt.tprintf("batch_set: instance %d has a position that is not finite", i)
 		}
-		if !(scale.x > 0) || !(scale.y > 0) || !(scale.z > 0) || !finite(scale.x) || !finite(scale.y) || !finite(scale.z) {
-			return handle, fmt.tprintf("batch_set: instance %d has a scale of %v; give scales above 0 and below 65504", i, scale)
+		// -0 is 0; NaN and the infinities are not at or above it.
+		if !(scale.x >= 0) || !(scale.y >= 0) || !(scale.z >= 0) || !finite(scale.x) || !finite(scale.y) || !finite(scale.z) {
+			return handle, fmt.tprintf("batch_set: instance %d has a scale of %v; give scales above 0 and below 65504, or 0 to hide it", i, scale)
 		}
 	}
 	// The instances, their colors and, at most, their order for the tree; a
@@ -525,15 +558,20 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	record.used, record.gone, record.world, record.count = true, false, world, u32(len(instances))
 	record.colored, record.customized = len(colors) > 0, len(custom) > 0
 	record.bounds_min, record.bounds_max, record.reach, record.small, record.scale = {}, {}, 0, true, 0
-	record.anchor = batch_anchor(instances)
+	record.anchor = batch_anchor(instances, desc.basis)
+	// A hidden instance stretches the box only when every one is hidden.
 	low, high := Vec3{1e30, 1e30, 1e30}, Vec3{-1e30, -1e30, -1e30}
+	hidden_low, hidden_high := low, high
 	first := u32(len(s.indices))
 	for given in instances {
-		instance := given
-		instance.position = origin_point(given.position, record.anchor)
+		instance := batch_instance_stored(given, record.anchor)
 		rows := batch_rows(&record.desc, instance)
 		a, z := rows_bounds(rows, mesh.bounds_min, mesh.bounds_max)
-		low, high = linalg.min(low, a), linalg.max(high, z)
+		if desc.basis == {} && batch_instance_hidden(given) {
+			hidden_low, hidden_high = linalg.min(hidden_low, a), linalg.max(hidden_high, z)
+		} else {
+			low, high = linalg.min(low, a), linalg.max(high, z)
+		}
 		reach := linalg.length(z - a) * 0.5
 		record.reach = max(record.reach, reach)
 		scale := Vec3{linalg.length(Vec3{rows[0].x, rows[1].x, rows[2].x}), linalg.length(Vec3{rows[0].y, rows[1].y, rows[2].y}), linalg.length(Vec3{rows[0].z, rows[1].z, rows[2].z})}
@@ -544,6 +582,7 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	}
 	record.words = 0
 	if len(instances) > 0 {
+		if low.x > high.x {low, high = hidden_low, hidden_high}
 		record.bounds_min, record.bounds_max = low, high
 		record.words = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], first)
 	}
@@ -565,12 +604,20 @@ batch_set :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_De
 	return Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), ""
 }
 
-// The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of their positions.
+// The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of
+// the positions of those shown, or of all of them when none is. basis: that
+// of their batch, with which a hidden one is drawn (batch_instance_hidden).
 @(private)
-batch_anchor :: proc "contextless" (instances: []Batch_Instance) -> Vec3 {
+batch_anchor :: proc "contextless" (instances: []Batch_Instance, basis: matrix[3, 3]f32) -> Vec3 {
 	if len(instances) == 0 {return {}}
 	low, high := Vec3{max(f32), max(f32), max(f32)}, Vec3{min(f32), min(f32), min(f32)}
-	for given in instances {low, high = linalg.min(low, given.position), linalg.max(high, given.position)}
+	for given in instances {
+		if basis == {} && batch_instance_hidden(given) {continue}
+		low, high = linalg.min(low, given.position), linalg.max(high, given.position)
+	}
+	if low.x > high.x {
+		for given in instances {low, high = linalg.min(low, given.position), linalg.max(high, given.position)}
+	}
 	return origin_snap(low * 0.5 + high * 0.5)
 }
 
@@ -578,11 +625,10 @@ batch_anchor :: proc "contextless" (instances: []Batch_Instance) -> Vec3 {
 @(private)
 batch_holds :: proc(s: ^Scene_State, record: ^Batch_Record, world: u64, desc: Batch_Desc, instances: []Batch_Instance, colors: []u32, custom: [][4]f32) -> bool {
 	if record.gone || record.filled || record.world != world || record.desc != desc || int(record.count) != len(instances) || record.colored != (len(colors) > 0) || record.customized != (len(custom) > 0) {return false}
-	anchor := batch_anchor(instances)
+	anchor := batch_anchor(instances, desc.basis)
 	if anchor != record.anchor {return false}
 	for given, k in instances {
-		instance := given
-		instance.position = origin_point(given.position, anchor)
+		instance := batch_instance_stored(given, anchor)
 		if transmute([BATCH_WORDS]u32)instance != batch_words(s, record, u32(k)) {return false}
 	}
 	for color, k in colors {if s.indices[record.colors + u32(k)] != color {return false}}
@@ -878,14 +924,23 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	flags := layers << INSTANCE_LAYERS_SHIFT | alpha_flags({tested = a.tested, glass = a.glass})
 	offset := batch_offset(r, record)
 	low, high := record.bounds_min + offset, record.bounds_max + offset
+	// The function vertex of the program of a row moves its vertices up to its
+	// reach in the space of the mesh, which its largest instance scales.
+	slots := desc.slot_materials
+	for &row in slots {if row > u32(len(s.materials)) {row = 0}}
+	moved := instance_vertex(r, mesh, material, slots[:], held)
+	programmed := moved.moves && layers != 0 && !a.glass
+	reach := moved.reach * record.scale if programmed else 0
+	basis := batch_basis_rows(desc)
+	basis[1].w = reach
 	b.rows[k] = Gpu_Instance{
 		world = {
 			{bits(record.words), bits(record.count), bits(record.slot), bits(record.tree)},
 			{bits(record.order), desc.fade_distance, desc.cull_distance, desc.sway},
 			{0, 0, 0, bits(classes)},
 		},
-		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
-		prev_world = batch_basis_rows(desc),
+		world_inv = {desc.vertex, {offset.x, offset.y, offset.z, desc.reach + reach}, {bits(record.colors + 1 if record.colored else 0), batch_swayed(b, record), bits(record.words if record.filled else 0), linalg.length(mesh.bounds_max - mesh.bounds_min) * record.scale}},
+		prev_world = basis,
 		// Rays meet the instances of a batch in the cut its mesh always has.
 		meta = {u32(desc.mesh) | (u32(ray_cut_always(mesh)) << INSTANCE_RAY_SHIFT), material, u32(desc.object_id), flags},
 		bounds_min = low,
@@ -906,6 +961,7 @@ batch_place :: proc(r: ^Renderer, index: int) -> bool {
 	record.translucent = a.translucent
 	record.translucent.glass, record.translucent.medium, record.translucent.layered, record.translucent.transmits = false, 0, false, false
 	batch_hooked(b, record, desc.vertex != {})
+	batch_programmed(b, record, programmed)
 	batch_lists(b, u32(index), r.hardware_rt)
 	batch_row_dirty(b, k)
 	b.changed = true
@@ -922,6 +978,7 @@ batch_unplace :: proc(s: ^Scene_State, record: ^Batch_Record) {
 	batch_slots_release(b, record.slot / BATCH_GROUP, record.groups)
 	batch_bounds_leave(b, b.boxes[k])
 	batch_hooked(b, record, false)
+	batch_programmed(b, record, false)
 	record.drawn, record.groups, record.blended = -1, 0, false
 	batch_lists(b, index, false)
 	instance_material_values_release(s, &b.rows[k])
@@ -984,6 +1041,88 @@ batch_hooked :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record, hook
 	if record.hooked == hooked {return}
 	record.hooked = hooked
 	b.hooks += 1 if hooked else -1
+}
+
+// Whether the function vertex of a program moves a batch drawn: the set of
+// those programs is made again before the next frame (batch_programs_update),
+// also when one that it moves is placed again, whose rows may have changed.
+@(private)
+batch_programmed :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record, programmed: bool) {
+	b.programs_stale ||= programmed || record.programmed
+	if record.programmed == programmed {return}
+	record.programmed = programmed
+	b.programmed += 1 if programmed else -1
+}
+
+// The Surface programs whose function vertex moves the batches drawn
+// (Batch_State.programs), made again only when one of those batches came,
+// went or changed.
+@(private)
+batch_programs_update :: proc(r: ^Renderer) {
+	s := &r.scene
+	b := &s.batch
+	if !b.programs_stale {return}
+	b.programs_stale, b.programs = false, {}
+	if b.programmed == 0 {return}
+	for index in b.drawn {
+		record := &b.records[index]
+		if !record.programmed {continue}
+		mesh := s.meshes[record.desc.mesh]
+		material := u32(record.desc.material) if record.desc.material != 0 && int(record.desc.material) < len(s.materials) else GPU_NONE
+		slots := record.desc.slot_materials
+		for &row in slots {if row > u32(len(s.materials)) {row = 0}}
+		for packed in s.indices[mesh.slot_word:][:mesh.slot_count] {
+			row := instance_row(packed, material, slots[:])
+			if int(row) >= len(s.materials) || s.materials[row].volume.flags & abi.MATERIAL_PROGRAM_VERTEX == 0 {continue}
+			program_bit_set(&b.programs, s.materials[row].program_id)
+		}
+	}
+}
+
+// The programs whose function vertex moves the batches drawn in the frame:
+// those of Batch_State.programs whose stages of the view and of the maps, and
+// whose resolve for the stage whose pipeline is resolve^ (resolve_target), are
+// made take a slot each, by id (Batch_State.ready), and the table of the frame
+// says which (vertex_program_table). One whose stages are not made yet, or
+// past VERTEX_PROGRAM_SLOTS, leaves the batches it moves at rest in every
+// stage, raster and resolve alike, while the others move theirs: the resolve
+// of the engine, which a draw takes until that of the program is made, reads
+// the triangles at rest. Each asks for its stages every frame until they are
+// made.
+@(private)
+batch_programs_ready :: proc(r: ^Renderer, resolve: ^rhi.Pipeline) -> [abi.VERTEX_PROGRAM_TABLE][4]u32 {
+	b := &r.scene.batch
+	batch_programs_update(r)
+	b.ready_count = 0
+	if b.programmed == 0 {return {}}
+	for program in renderer_programs(r) {
+		if program.domain != .Surface || !program_bit_has(&b.programs, program.id) {continue}
+		view, shadow := raster_program(r, program, .View), raster_program(r, program, .Shadow)
+		resolved := program_graphics_made(r, resolve, program.id)
+		if view == 0 || shadow == 0 || !resolved || b.ready_count == len(b.ready) {continue}
+		b.ready[b.ready_count] = program.id
+		b.ready_count += 1
+	}
+	slice.sort(b.ready[:b.ready_count])
+	return vertex_program_table(b.ready[:b.ready_count])
+}
+
+// The table of the frame of the programs of `ready` (Gpu_Frame.vertex_programs):
+// of each 64 programs by id, a bit each in x and y, and in z how many of those
+// before them are ready. The slot of one (vertex_program_slot of scene.slang)
+// is 1 + its rank by id; ready holds VERTEX_PROGRAM_SLOTS at most.
+@(private)
+vertex_program_table :: proc "contextless" (ready: []u32) -> (table: [abi.VERTEX_PROGRAM_TABLE][4]u32) {
+	for id in ready {
+		if id >= abi.VERTEX_PROGRAM_TABLE * 64 {continue}
+		table[id / 64][id % 64 / 32] |= 1 << (id % 32)
+	}
+	before: u32
+	for &row in table {
+		row.z = before
+		before += u32(intrinsics.count_ones(row.x) + intrinsics.count_ones(row.y))
+	}
+	return
 }
 
 // A box of a row that goes: on a side of the box of all of them, that is made again.
@@ -1174,11 +1313,10 @@ tlas_instances_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) -> int {
 
 // What a batch is, as whoever goes through the batches reads it.
 Batch_Info :: struct {
-	handle:    Batch_Handle,
-	world:     u64,
-	object_id: u64,
-	mesh:      Mesh_Handle,
-	count:     int,
+	handle: Batch_Handle,
+	world:  u64,
+	desc:   Batch_Desc,
+	count:  int,
 }
 
 // The batch of a record, to go through every one from 0 to batch_records:
@@ -1187,7 +1325,7 @@ batch_info :: proc(r: ^Renderer, index: int) -> (info: Batch_Info, ok: bool) {
 	records := r.scene.batch.records[:]
 	if index < 0 || index >= len(records) || !records[index].used {return}
 	record := &records[index]
-	return {handle = Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), world = record.world, object_id = record.desc.object_id, mesh = record.desc.mesh, count = int(record.count)}, true
+	return {handle = Batch_Handle(u64(record.generation) << 32 | u64(index + 1)), world = record.world, desc = record.desc, count = int(record.count)}, true
 }
 
 batch_records :: proc(r: ^Renderer) -> int {return len(r.scene.batch.records)}
@@ -1222,7 +1360,9 @@ batch_ray :: proc(r: ^Renderer, world: u64, origin, direction: Vec3, max_distanc
 		if t, crossed := mm.ray_aabb_fast(origin, inverse, {record.bounds_min, record.bounds_max}, nearest); !crossed || t > nearest {continue}
 		mesh := s.meshes[record.desc.mesh]
 		for k in 0 ..< record.count {
-			rows := batch_rows(&record.desc, batch_instance_at(s, &record, k))
+			instance := batch_instance_at(s, &record, k)
+			if record.desc.basis == {} && batch_instance_hidden(instance) {continue}
+			rows := batch_rows(&record.desc, instance)
 			low, high := rows_bounds(rows, mesh.bounds_min, mesh.bounds_max)
 			if t, crossed := mm.ray_aabb_fast(origin, inverse, {low, high}, nearest); !crossed || t > nearest {continue}
 			m := Mat4{rows[0].x, rows[0].y, rows[0].z, rows[0].w, rows[1].x, rows[1].y, rows[1].z, rows[1].w, rows[2].x, rows[2].y, rows[2].z, rows[2].w, 0, 0, 0, 1}

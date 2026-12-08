@@ -1,4 +1,5 @@
 #include "native.slang"
+//! per vertex program
 // shadow: of a round of the maps of the shadows, whose list holds the
 // clusters their cull hands each map (shadow_clusters.comp).
 //! variant shadow MIRAI_RASTER_SHADOW=1
@@ -26,6 +27,13 @@
 // round is the last of its cull, a cluster it leaves out is counted, and
 // what the round would hold is what the lists grow to
 // (Stats_Block.shadow_need).
+// The stage itself leaves out a cluster whose entry names the slot of a
+// program (raster_listed_slot: of an instance of a batch that the function
+// vertex of that program moves, batch_program_slot): the stage of that
+// program (raster_vertices__<program>) takes only the entries
+// raster_programs.comp lists for its slot (params.slot), and places each
+// vertex where that function puts it. A frame without such a batch runs this
+// one alone.
 #define MIRAI_BATCHES
 #include "gbuffer_vertex.slang"
 #include "visibility.slang"
@@ -48,7 +56,7 @@
 #ifndef MIRAI_RASTER_SHADOW
 struct Params_Block {
     uint round; uint last; uint vertex_capacity; uint triangle_capacity;
-    float margin; uint pad0; uint pad1; uint pad2;
+    float margin; uint slot; uint pad1; uint pad2; // slot: of the stage of a program, that of the program
 };
 [[vk::binding(SLOT_PARAMS, 0)]] ConstantBuffer<Params_Block> params : register(MIRAI_REGISTER(b, SLOT_PARAMS), space0);
 #endif
@@ -59,6 +67,11 @@ struct Params_Block {
 // Of each tested bin, the triangles of each depth bucket (raster_depth_word).
 [[vk::binding(SLOT_PASS4, 0)]] RWStructuredBuffer<uint> depth_buckets : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 [[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint> raster_entries : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
+#ifdef MIRAI_PROGRAM_VERTEX
+// The rows of the slots (abi.RASTER_PROGRAM_ROW_WORDS), then the entries of
+// the round of each, from where its row says (raster_programs.comp).
+[[vk::binding(SLOT_PASS9, 0)]] StructuredBuffer<uint> program_entries : register(MIRAI_REGISTER(t, SLOT_PASS9), space0);
+#endif
 #if defined(MIRAI_HOOK_VERTEX) && !defined(MIRAI_RASTER_SHADOW)
 // Of the view, what the vertex hook moves the instance of each visible cluster by (cull_bins.comp).
 [[vk::binding(SLOT_PASS6, 0)]] StructuredBuffer<float4> visible_moved : register(MIRAI_REGISTER(t, SLOT_PASS6), space0);
@@ -149,16 +162,24 @@ void raster_cost(Visible_Cluster entry, uint mesh, bool listed, uint shown, uint
 [numthreads(MIRAI_GROUP_X, MIRAI_GROUP_Y, MIRAI_GROUP_Z)]
 void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     uint g = raster_group(group);
+#ifdef MIRAI_PROGRAM_VERTEX
+    uint slot_row = params.slot * RASTER_PROGRAM_ROW_WORDS;
+    if (g >= program_entries[slot_row + RASTER_PROGRAM_COUNT]) return;
+    uint e = program_entries[RASTER_PROGRAM_WORDS + program_entries[slot_row + RASTER_PROGRAM_OFFSET] + g];
+    uint record = e * RASTER_ENTRY_WORDS;
+#else
     if (g >= cull_state[CULL_RASTER_COUNT]) return;
     uint e = cull_state[CULL_RASTER_FIRST] + g;
     uint record = e * RASTER_ENTRY_WORDS;
     if (!raster_round_pending(raster_entries[record + RASTER_ENTRY_ROUND])) return;
+    if (raster_listed_slot(raster_entries[record + RASTER_ENTRY_BIN]) != 0u) return;
+#endif
     Visible_Cluster entry = visible[e];
-    Cluster c = cluster_at(entry.cluster);
-    Instance inst = scene_instance(entry.instance);
 #ifdef MIRAI_RASTER_SHADOW
     bool rest = (entry.program & SHADOW_ENTRY_REST) != 0u;
 #endif
+    Cluster c = cluster_at(entry.cluster);
+    Instance inst = scene_instance(entry.instance);
     // A list is full for good once it is passed: no vertex is placed for a
     // cluster it has no room for, which a round after takes. The last finds
     // what the cluster would write, which it counts.
@@ -167,9 +188,9 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         if (full != 0u) cluster_left(e, 0u, 0u);
 #if defined(MIRAI_HOOK_VERTEX) && defined(MIRAI_RASTER_SHADOW)
         // The maps leave the vertex hook of a batch out, but where they draw
-        // one that sways as it sways (shadow_map_sways).
+        // one that sways as it sways (shadow_map_moves).
         bool hooked = full == 0u && !rest && instance_batched(entry.instance) && batch_sway(batch_row(batch_of(entry.instance))) > 0.0
-            && shadow_map_sways(shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP), batch_swayed(batch_row(batch_of(entry.instance))));
+            && shadow_map_moves(shadow_map_at(shadow_data, params.rows, entry.program & SHADOW_ENTRY_MAP), batch_swayed(batch_row(batch_of(entry.instance))));
         cluster_moved = hooked ? gbuffer_moved(entry.instance, inst, frame.time.x) : float4(0.0);
 #endif
     }
@@ -200,6 +221,10 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
 #ifdef MIRAI_HOOK_VERTEX
     k.pivot = float3(inst.world[0].w, inst.world[1].w, inst.world[2].w);
     k.moved = cluster_moved;
+#endif
+#ifdef GBUFFER_PROGRAMMED
+    k.material = entry.material;
+    gbuffer_cluster_program(k, entry.instance, inst);
 #endif
 #else
     float4 window = float4(0.0, 0.0, frame.resolution);

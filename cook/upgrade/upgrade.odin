@@ -38,12 +38,13 @@ Context :: struct {
 }
 
 // What a step leaves out of a file: what the version it writes has no place for.
-Left :: enum u8 {Spring_Collisions,Pcg_Points}
+Left :: enum u8 {Spring_Collisions,Pcg_Points,IK_Poles}
 
 @(private,rodata)
 LEFT_TEXT:=[Left]string{
     .Spring_Collisions="the spheres its springs met were placed in the world, where no bone carries them, and are gone",
     .Pcg_Points="the points placed by hand in a layer it does not have, or that takes none, are gone",
+    .IK_Poles="its IK poles were points of the world and are points of the rig now: they are kept, where they were for a rig at the origin facing -Z, and move with any other",
 }
 
 // Every step, those of a kind in the order of their versions.
@@ -55,6 +56,7 @@ steps :: proc() -> []Step {
         {asset.KIND_MESH,14,mesh_14},
         {asset.Fourcc(0x52414843),12,character_12}, // CHAR
         {asset.Fourcc(0x52414843),13,character_13},
+        {asset.Fourcc(0x52414843),14,character_14},
         {asset.KIND_UI,12,ui_12},
         {asset.KIND_UI,13,ui_13},
         {PCG_KIND,2,pcg_2},

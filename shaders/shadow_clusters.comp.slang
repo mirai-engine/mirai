@@ -10,8 +10,10 @@
 // and, of a level of the sun, casts into the view) goes to the list the lists
 // of the raster draw into the atlas (raster_lists.slang): in the tested
 // raster bin those of masked materials, which their coverage decides, all of
-// them two-sided. One past the room of the list is left out and counted, and
-// the list grows for the frames after.
+// them two-sided, with the slot of the program whose stage places them
+// (batch_program_slot) where the map shows what it moves. One past the room
+// of the list is left out and counted, and the list grows for the frames
+// after.
 #include "trace.slang"
 #include "cut.slang"
 #include "shadow_maps.slang"
@@ -57,13 +59,13 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
     // Its box; of a pose not known yet, that of its instance.
     if (inst.pose_slot == INVALID || rest) {
         cluster_world_box(inst, mesh, c, low, high);
-        // What the vertex hook sways stays in its box grown by how far it sways now.
+        // What the vertex hook sways stays in its box grown by how far it sways
+        // now, and what the function vertex of its programs moves, by its
+        // reach, where the map draws it so (shadow_map_grown).
         if (instance_batched(instance)) {
-            float swayed = batch_swayed(batch_row(batch_of(instance)));
-            if (shadow_map_sways(m, swayed)) {
-                low -= swayed;
-                high += swayed;
-            }
+            float grown = shadow_map_grown(m, batch_row(batch_of(instance)));
+            low -= grown;
+            high += grown;
         }
     } else {
         Posed_Bounds pose;
@@ -90,8 +92,12 @@ void main(uint3 group : SV_GroupID, uint3 lane : SV_GroupThreadID) {
         return;
     }
     entries[slot] = entry;
-    // Both faces are drawn whatever the bin.
-    raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), 0u);
+    // Both faces are drawn whatever the bin. The function vertex of its program
+    // places it in a level of the sun whose texel shows what it moves; at rest
+    // elsewhere, where that motion is under half a texel.
+    float reach = instance_batched(instance) ? batch_programmed_reach(batch_row(batch_of(instance))) : 0.0;
+    uint programmed = !rest && shadow_map_moves(m, reach) ? batch_program_slot(instance, entry.material) : 0u;
+    raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_BIN] = raster_listed_word(cull_listed_word(RASTER_BIN_TWO_SIDED | (tested ? RASTER_BIN_TESTED : 0u), 0u), programmed);
     raster_entries[slot * RASTER_ENTRY_WORDS + RASTER_ENTRY_ROUND] = 0u;
     InterlockedMax(shadow_state[CULL_RASTER_PENDING + 1u], slot + 1u);
     InterlockedAdd(stats[0].shadow[tested ? SHADOW_STATS_MASKED : SHADOW_STATS_CLUSTERS], 1u);

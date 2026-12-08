@@ -254,7 +254,7 @@ skeleton_without_clips_evaluates_named_ik_and_pose_requests_without_bone_entitie
     placed:=core.TRANSFORM_IDENTITY;placed.position.x=7
     core.add(&w.transforms,rig,placed);core.add(&w.meshes,rig,{mesh=mesh_id})
     leg:=IK_CONSTRAINT_DEFAULT;leg.root=bone_ref("upper");leg.joint=bone_ref("lower");leg.end=bone_ref("foot")
-    leg.target=spatial_definition_point({7,0.2,0.2});leg.pole={7,1,2}
+    leg.target=spatial_definition_point({7,0.2,0.2});leg.pole={0,1,2}
     prepared:=test_modifier_profile(&w.modifiers,&w.characters,rig,{ik={leg}})
     rig_test_settle(&w)
     for iteration in 0..<3 {

@@ -28,7 +28,8 @@ Abilities_Editor_World :: struct {
 @(private="file") HITBOX_TABLE :: base.Asset_Id{3,3}
 
 // What blocks an ability names what fails: the status, the attribute with its value against what
-// the condition or the cost needs, or the cooldown left.
+// the condition or the cost needs (a bound at 0 being none, as the step measures it, so a signed
+// condition says at most a negative bound), or the cooldown left.
 @(test)
 a_blocked_ability_says_which_status_attribute_or_cooldown_and_by_how_much :: proc(t:^testing.T) {
     info,described:=test_info(t,Abilities_Editor_World)
@@ -44,6 +45,8 @@ a_blocked_ability_says_which_status_attribute_or_cooldown_and_by_how_much :: pro
     a:ab.Ability
     a.conditions[0]={attribute=2,at_least=1}
     a.conditions[1]={attribute=3,at_least=1,at_most=10}
+    a.conditions[2]={kind=.Forward_Speed,at_most=-1}
+    a.conditions[3]={kind=.Move_Forward,at_least=0.5}
     a.costs[1]={attribute=3,amount=5}
     Case :: struct {block:ab.Ability_Block,index:int,says:string}
     cases:=[]Case{
@@ -51,6 +54,8 @@ a_blocked_ability_says_which_status_attribute_or_cooldown_and_by_how_much :: pro
         {.Status_Blocked,5,"in the status 5, which blocks it"},
         {.Condition,0,"condition 0: 2 is 0 and has to be at least 1"},
         {.Condition,1,"condition 1: 3 is 2 and has to be from 1 to 10"},
+        {.Condition,2,"(negative going back) has to be at most -1 m/s"},
+        {.Condition,3,"toward where its Character faces (1 ahead, 0.5 at 60 degrees, -1 back) has to be at least 0.5"},
         {.Cost,1,"cost 1: 3 is 2, less than the 5 it costs"},
         {.Cooldown,1,"its cooldown runs for 0.5 s more"},
     }
@@ -135,3 +140,20 @@ an_open_hitbox_is_placed_in_the_world_with_what_it_hit_and_drawn_by_the_overlay 
 
 @(private="file")
 linalg_near :: proc(a,b:[3]f32) -> bool {return abs(a.x-b.x)<1e-4 && abs(a.y-b.y)<1e-4 && abs(a.z-b.z)<1e-4}
+
+// The bounds a condition is said to need are those it holds: a bound at 0 is none, and a
+// condition without either holds any value, a negative one too.
+@(test)
+the_bounds_of_a_condition_are_said_as_it_holds_them :: proc(t:^testing.T) {
+    cases:=[]struct{at_least,at_most:f32,text:string}{
+        {0,0,"anything"},
+        {0,-0.5,"at most -0.5"},
+        {2.5,0,"at least 2.5"},
+        {-1,0,"at least -1"},
+        {-1,3,"from -1 to 3"},
+    }
+    for c in cases {
+        text:=bounds_text(c.at_least,c.at_most)
+        testing.expectf(t,text==c.text,"%v..%v: %q, not %q",c.at_least,c.at_most,text,c.text)
+    }
+}

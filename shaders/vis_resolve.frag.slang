@@ -6,7 +6,9 @@
 // they run it. The triangle a pixel shows is built again with the function of
 // the raster (gbuffer_build.slang), its barycentrics at the pixel and at the
 // next pixels along x and y give the inputs and their exact screen gradients,
-// and the targets are those gbuffer_output.slang writes.
+// and the targets are those gbuffer_output.slang writes. The stage of a
+// program with a function vertex builds the corners of an instance of a batch
+// where that function puts them, now and in the frame before (batch_programmed).
 //
 // A pixel of the quad that is not of this program (a helper) is given the
 // triangle of a neighbor, at its own place, for the derivatives of the
@@ -101,7 +103,7 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
     s.world_dx = corners[0].world * wx.x + corners[1].world * wx.y + corners[2].world * wx.z - s.input.in_world;
     s.world_dy = corners[0].world * wy.x + corners[1].world * wy.y + corners[2].world * wy.z - s.input.in_world;
 
-    float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0), rest = float3(0.0), before = float3(0.0);
+    float3 normal = float3(0.0), normal_x = float3(0.0), normal_y = float3(0.0), before = float3(0.0);
     float4 color = float4(0.0), tangent = float4(0.0);
     float2 uv = float2(0.0), uv_x = float2(0.0), uv_y = float2(0.0);
     float2 uv1 = float2(0.0), uv1_x = float2(0.0), uv1_y = float2(0.0);
@@ -112,22 +114,19 @@ Resolve_Point resolve_point(uint id, float2 pixel, out Instance inst, out Materi
         normal_x += n * wx[c];
         normal_y += n * wy[c];
         color += p.v.color * w[c];
-        if (tangents) tangent += instance_tangent(inst, k.mirrored, block_tangent_at(mesh, cluster, block, p.local, k.posed, k.first_vertex)) * w[c];
+        if (tangents) tangent += instance_tangent(inst, k.mirrored, p.v.tangent) * w[c];
         uv += p.v.uv * w[c];
         uv_x += p.v.uv * wx[c];
         uv_y += p.v.uv * wy[c];
         uv1 += p.v.uv1 * w[c];
         uv1_x += p.v.uv1 * wx[c];
         uv1_y += p.v.uv1 * wy[c];
-        rest += p.rest * w[c];
-        if (!k.still) before += gbuffer_corner_rest_previous(inst, mesh, cluster, block, k, p) * w[c];
+        // The point in the frame before: where the hook put each corner then,
+        // with the color of that corner, which a hook may read as a number of
+        // its own (the corner of a billboard), not one blended across the
+        // triangle. Once a corner, and only while something moves.
+        if (!k.still) before += gbuffer_corner_world_previous(inst, mesh, cluster, block, k, p) * w[c];
     }
-    // The point in the frame before: where the triangle puts it now, moved by
-    // where the vertex hook put its rest then less where it puts its rest now.
-    // The hook runs twice at the point instead of once at each corner, with
-    // the same result where it is linear (or absent); where it bends, what the
-    // triangle cuts off its curve is nearly the same in both frames and cancels.
-    if (!k.still) before = s.input.in_world + gbuffer_hooked(k, before, color, false) - gbuffer_hooked(k, rest, color, true);
     uint2 surface = corners[0].v.surface;
     s.input.in_normal = normal;
     s.input.in_vertex_color = color;

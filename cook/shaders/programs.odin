@@ -808,12 +808,17 @@ surface_program_source :: proc(
     strings.write_string(b,"#endif\n")
 }
 
+// The mark of a stage compiled for each Surface program with a function vertex
+// and not for itself (shaders.odin jobs_collect).
+VERTEX_ONLY :: "//! per vertex program only"
+
 // The include of a Surface program alone (SURFACE_FOLDER/<name>/SURFACE_INCLUDE),
 // with which the stages marked `//! per surface program` are compiled for it:
 // they evaluate it for every material they are given, which are its own.
 // vertex: it has a function vertex, which mirai_vertex_program calls in the
-// stages marked `//! per vertex program`. derivatives: its evaluation takes
-// derivatives across the pixels of a quad (surface_probe).
+// stages marked `//! per vertex program` and in its stages marked `//! per
+// surface program`, which MIRAI_PROGRAM_VERTEX tells. derivatives: its
+// evaluation takes derivatives across the pixels of a quad (surface_probe).
 @(private)
 surface_program_include :: proc(
     name,namespace:string,included:string,parameters:Layout,vertex:=false,derivatives:=true,
@@ -827,6 +832,7 @@ surface_program_include :: proc(
         "Mirai_Surface_Context ctx,inout Mirai_Surface value) "+
         "{{value=%s::evaluate(ctx,mirai_load_%s(packed));return true;}}\n",namespace,namespace)
     if vertex {
+        strings.write_string(&own,"#define MIRAI_PROGRAM_VERTEX 1\n")
         fmt.sbprintf(&own,"bool mirai_vertex_program(uint id,float4 packed[16],"+
             "Mirai_Vertex_Context ctx,inout Mirai_Vertex value) "+
             "{{value=%s::vertex(ctx,mirai_load_%s(packed));return true;}}\n",namespace,namespace)
@@ -865,9 +871,14 @@ PROBE_BINDING :: 100 // past those of what a program includes
 // The constants of the frame of a probe, `frame` as scene.slang names them,
 // with what the extensions of the generation add (extensions.slang): a
 // program reads them as in its stages, each value one the probe does not know.
+// The function vertex of a program places what faces the view as the stages
+// do (mirai_billboard_screen and mirai_billboard_axial of scene.slang), by
+// what they read of the frame.
 @(private)
 probe_frame :: proc(b:^strings.Builder,binding:int) {
     fmt.sbprintf(b,"#include \"native.slang\"\n#include \"common.slang\"\n[[vk::binding(%d,0)]] ConstantBuffer<Frame_Data> frame;\n",binding)
+    strings.write_string(b,"float3 mirai_billboard_screen(float3 center,float2 corner,float2 size) {return center+(frame.view[0].xyz*corner.x*size.x+frame.view[1].xyz*corner.y*size.y)*0.5;}\n")
+    strings.write_string(b,"float3 mirai_billboard_axial(float3 center,float3 axis,float2 corner,float2 size) {return center+(cross(axis,frame.eye.xyz-center)*corner.x*size.x+axis*corner.y*size.y)*0.5;}\n")
 }
 
 // Whether a Surface program sets alpha, by its alpha alone compiled and

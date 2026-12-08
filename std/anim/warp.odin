@@ -93,17 +93,31 @@ pose_warp :: proc "contextless" (skeleton:Skeleton,local,world:[]math.Transform,
         }
     }
     if stride==1 {return true}
-    // The feet move along the stride; the pelvis drops by the least that keeps every leg no more
-    // extended than the clip has it, and a foot still beyond that is pulled back to it.
+    // The feet move along the stride and each leg keeps the extension the clip gives it. A leg
+    // asks the pelvis to drop by what puts its target on its reach sphere, or, out of reach, by
+    // what brings the hip closest to it (both meet at the edge of reach, so the drop is
+    // continuous); a foot raised above the lowest foot is in the air and asks that much less, so
+    // planted feet bind fully and lifted swing feet fade out with their height. The pelvis drops by
+    // the largest ask, and a foot still beyond reach is pulled back to it.
     targets,poles:[16]math.Vec3;rotations:[16]math.Quat;extents:[16]f32
-    drop:f32
+    lowest:=max(f32)
     for leg,i in settings.legs {
         hip,foot:=world[leg.hip].position,world[leg.foot].position
         rotations[i]=world[leg.foot].rotation
         extents[i]=linalg.length(foot-hip)
         targets[i]=foot+direction*linalg.dot(foot-hip,direction)*(stride-1)
-        if !anim_vec3_valid(targets[i]) {return false}
-        if _,highest,reachable:=limb_height_range(hip,targets[i],up,extents[i]);reachable {drop=min(drop,highest)}
+        if !anim_finite(extents[i]) || !anim_vec3_valid(targets[i]) {return false}
+        lowest=min(lowest,linalg.dot(targets[i],up))
+    }
+    drop:f32
+    for leg,i in settings.legs {
+        hip:=world[leg.hip].position
+        if !anim_finite(linalg.length(targets[i]-hip)) {return false}
+        ask:=linalg.dot(hip-targets[i],up)
+        if _,highest,reachable:=limb_height_range(hip,targets[i],up,extents[i]);reachable {ask=-highest}
+        ask-=linalg.dot(targets[i],up)-lowest
+        if !anim_finite(ask) {return false}
+        drop=min(drop,-ask)
     }
     if drop<0 {
         moved:=world[pelvis];moved.position+=up*drop

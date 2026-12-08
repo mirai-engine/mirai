@@ -122,12 +122,14 @@ frame_layout_of :: proc(assets:^Shader_Assets) -> Frame_Layout {
     return layout
 }
 
-// A stage an extension of the generation brings, to make a pipeline from; nil
-// when the shaders in use have none with that name. It lasts until the shaders
-// are loaded again.
+// A stage an extension of the generation brings, to make a pipeline from, or
+// else a stage of the engine of that name, which engine/render draws through
+// the same stages (billboards.odin); nil when the shaders in use have none. It
+// lasts until the shaders are loaded again.
 @(private)
 extension_shader :: proc(r:^Renderer,name:string) -> ^rhi.Shader_Code {
     for &code in r.shader_assets.extensions {if code.name==name {return &code}}
+    for &code in r.shader_codes {if code.name==name {return &code}}
     return nil
 }
 // A stage of the engine compiled for one material program (<stage>__<program>),
