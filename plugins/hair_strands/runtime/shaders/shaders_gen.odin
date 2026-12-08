@@ -170,20 +170,23 @@ Hair_Fiber_Parameters :: struct {
     secondary_weight:f32,
     backscatter:f32,
     root_darkening:f32,
+    strand_axis:i32,
 }
-HAIR_FIBER_DEFAULTS :: Hair_Fiber_Parameters{primary_roughness=0.25, secondary_roughness=0.42, lobe_shift=0.12, secondary_weight=0.45, backscatter=0.35, root_darkening=0.25}
+HAIR_FIBER_DEFAULTS :: Hair_Fiber_Parameters{primary_roughness=0.25, secondary_roughness=0.42, lobe_shift=0.12, secondary_weight=0.45, backscatter=0.35, root_darkening=0.25, strand_axis=0}
 HAIR_FIBER_PRIMARY_ROUGHNESS :: u64(0xc8c86e36768560e0) // name_hash("primary_roughness")
 HAIR_FIBER_SECONDARY_ROUGHNESS :: u64(0x25f2d67e18501e58) // name_hash("secondary_roughness")
 HAIR_FIBER_LOBE_SHIFT :: u64(0xd627bc27368d1cd6) // name_hash("lobe_shift")
 HAIR_FIBER_SECONDARY_WEIGHT :: u64(0x68cd229f95bd02f2) // name_hash("secondary_weight")
 HAIR_FIBER_BACKSCATTER :: u64(0x01ca5500ae1a82c0) // name_hash("backscatter")
 HAIR_FIBER_ROOT_DARKENING :: u64(0xeac3bdbcab9e35bf) // name_hash("root_darkening")
+HAIR_FIBER_STRAND_AXIS :: u64(0x22ceb8e100196dc7) // name_hash("strand_axis")
 hair_fiber_set_primary_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_PRIMARY_ROUGHNESS,{value,0,0,0},slot)}
 hair_fiber_set_secondary_roughness :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_SECONDARY_ROUGHNESS,{value,0,0,0},slot)}
 hair_fiber_set_lobe_shift :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_LOBE_SHIFT,{value,0,0,0},slot)}
 hair_fiber_set_secondary_weight :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_SECONDARY_WEIGHT,{value,0,0,0},slot)}
 hair_fiber_set_backscatter :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_BACKSCATTER,{value,0,0,0},slot)}
 hair_fiber_set_root_darkening :: proc "contextless" (values:^$T,value:f32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_ROOT_DARKENING,{value,0,0,0},slot)}
+hair_fiber_set_strand_axis :: proc "contextless" (values:^$T,value:i32,slot:=0) -> bool {return mirai_render.material_value_hashed(values,HAIR_FIBER_STRAND_AXIS,{f32(value),0,0,0},slot)}
 hair_fiber_set :: proc "contextless" (values:^$T,parameters:Hair_Fiber_Parameters,slot:=0) -> (ok:bool) {
     ok=true
     ok&&=hair_fiber_set_primary_roughness(values,parameters.primary_roughness,slot)
@@ -192,6 +195,7 @@ hair_fiber_set :: proc "contextless" (values:^$T,parameters:Hair_Fiber_Parameter
     ok&&=hair_fiber_set_secondary_weight(values,parameters.secondary_weight,slot)
     ok&&=hair_fiber_set_backscatter(values,parameters.backscatter,slot)
     ok&&=hair_fiber_set_root_darkening(values,parameters.root_darkening,slot)
+    ok&&=hair_fiber_set_strand_axis(values,parameters.strand_axis,slot)
     return
 }
 

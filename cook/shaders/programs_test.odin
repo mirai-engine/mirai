@@ -191,6 +191,37 @@ namespace Deep {{
     testing.expect(t,read_error==nil && strings.contains(string(bytes),"deep_color"),copied)
 }
 
+// Hair_Fiber of the hair_strands plugin, as a project that shows it on hair cards gets it: drawn
+// as opaque, which is how a masked material is drawn too, and setting no alpha, so the mask map of
+// such a material cuts its cards and the material is no Coverage error; with strand_axis among its
+// parameters, an int that starts at the axis of the ribbons.
+@(test)
+hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t:^testing.T) {
+    f:Programs_Fixture
+    if !programs_fixture(t,&f) {return}
+    source,read_error:=os.read_entire_file(path_join(ENGINE_ROOT,"plugins/hair_strands/shaders/hair_fiber.slang",allocator=context.temp_allocator),context.temp_allocator)
+    if !testing.expect(t,read_error==nil,"plugins/hair_strands/shaders/hair_fiber.slang") {return}
+    fixture_write(t,f.project,"shaders/hair_fiber.slang",string(source))
+    catalog,problem:=programs_of(&f)
+    testing.expect_value(t,problem,"")
+    fiber,found:=program_named(catalog,"Hair_Fiber")
+    if !testing.expect(t,found,"Hair_Fiber is in the catalog") {return}
+    testing.expect_value(t,fiber.uses,abi.Program_Uses{.Opaque})
+    testing.expect(t,!fiber.coverage,"it sets no alpha: a masked material may show it")
+    testing.expect(t,fiber.standard && fiber.reflectance,"it builds on the standard model of its material and sets its specular")
+    Parameter :: struct{name:string,kind:abi.Program_Kind,default,min,max:f64}
+    parameters:=[]Parameter{
+        {"primary_roughness",.Float,0.25,0.08,1},{"secondary_roughness",.Float,0.42,0.08,1},{"lobe_shift",.Float,0.12,0,0.4},
+        {"secondary_weight",.Float,0.45,0,1},{"backscatter",.Float,0.35,0,1},{"root_darkening",.Float,0.25,0,1},
+        {"strand_axis",.Int,0,0,2},
+    }
+    if !testing.expect_value(t,len(fiber.parameters),len(parameters)) {return}
+    for want,i in parameters {
+        got:=fiber.parameters[i]
+        testing.expectf(t,got.name==want.name && got.kind==want.kind && got.components==1 && got.defaults[0]==want.default && got.min==want.min && got.max==want.max,"%s: %v %v, default %v in %v to %v",want.name,got.name,got.kind,got.defaults[0],got.min,got.max)
+    }
+}
+
 @(test)
 programs_reject_a_default_of_another_type_or_out_of_range :: proc(t:^testing.T) {
     f:Programs_Fixture
