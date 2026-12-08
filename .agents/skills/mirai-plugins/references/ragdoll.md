@@ -16,6 +16,15 @@ The optional `ragdoll` plugin depends on `animation` and `physics`. Its Runtime
   the body itself, its `b` the body of its parent bone; the constraints stay active in free
   simulation and the root moves freely. Pairs that overlap at rest get an all-free filter joint on
   an entity under the body of the pair.
+- Per bone, from `RAGDOLL_BONE_DEFAULT`: `torque_scale` scales `Ragdoll.max_torque` in `Driven`,
+  `friction_torque` (N m) resists the joint in `Simulated`, `weight` (0 to 1, default 1) scales
+  `Ragdoll.weight` for the bone the body sets, and `kinematic` holds the body.
+- **Partial ragdoll and hit reactions.** A body with `kinematic` follows the clip as those of an
+  `Animated` rig do while its rig is `Simulated` or `Driven`: its motor is off, its bone keeps the
+  clip, and the bodies joined to it hang from it or are driven against it (a held pelvis and
+  spine with limp or driven arms). A game sets `kinematic` and `weight` in a fixed step, on the
+  bones it chooses and over the time it chooses; the plugin has no regions, timed blend or
+  get-up. A bone under a simulated one follows it even when its own body is held.
 - The definitions are stored as a scene or prefab. `ragdoll_bind` binds existing bodies as a
   transaction: it validates all entries before adding components.
 
@@ -63,9 +72,10 @@ is detected in memory for the call and the `.skeleton` does not change.
 
 - `Ragdoll_State` exposes the per-body error and a bone binding tied to the skeleton's revision;
   changing rig, path or revision invalidates it.
-- An invalid configuration, a missing bone, a removed body or removing `Ragdoll` release the
-  manipulation and the motors. On leaving `Animated`, the body keeps mass, properties and the
-  kinematic velocity of the last step.
+- An invalid configuration (a `weight` that is no number from 0 to 1 among them), a missing bone,
+  a removed body or removing `Ragdoll` release the manipulation and the motors. On leaving
+  `Animated`, or when `kinematic` is cleared, the body keeps mass, properties and the kinematic
+  velocity of the last step; held again, it takes the clip from the next tick.
 - A `Driven` child also validates the binding and offset of its parent: if its path does not
   resolve, it suspends its drives with `Missing_Bone`, without reusing the previous handle.
 - `set_joint_world_rotation` converts the world orientation with the frames that physics has just
@@ -84,8 +94,9 @@ is detected in memory for the call and the `.skeleton` does not change.
 - After physics, `ragdoll_pose` (`react` stage, `after="animation_constraints"
   before="animation_place"`) sets the bones of `Simulated` and `Driven` bodies in the finished
   pose of each rig with one `anim.rig_world_set` per rig (scratch `Ragdoll_Runtime.targets`), so
-  attachments, sockets and skinning take them in the same tick. It never writes the body
-  transforms.
+  attachments, sockets and skinning take them in the same tick, each by `Ragdoll.weight` times
+  its `Ragdoll_Bone.weight`; a held body and one whose weight is 0 set nothing. It never writes
+  the body transforms.
 - It resolves paths only when the binding changes. `Ragdoll_Runtime.pose` is reused between rigs
   up to `Ragdoll_Settings.max_bones`; the initial reservations are transactions and stable steps do
   not allocate.
@@ -93,7 +104,13 @@ is detected in memory for the call and the `.skeleton` does not change.
 ## Verification
 
 - `plugins/ragdoll/runtime` with `-collection:plugins=plugins`; `--release` only if a failure may
-  depend on optimization.
+  depend on optimization. Per bone:
+  `a_held_body_follows_the_clip_while_the_rest_of_its_rig_simulates_or_is_driven`,
+  `a_body_sets_its_bone_by_the_weight_of_its_rig_times_its_own`,
+  `a_body_is_held_and_let_go_while_its_rig_runs`,
+  `a_bone_weight_out_of_range_is_refused_and_its_body_let_go` and
+  `a_bone_stored_before_its_weight_and_hold_reads_with_their_defaults` (a scene stored before
+  these fields needs no upgrade step: they pair by name and start at their defaults).
 - `plugins/ragdoll/editor` (no GPU), for `ragdoll.setup`:
   `ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step_of_undo`,
   `ragdoll_setup_finds_a_body_the_skeleton_does_not_store_and_leaves_the_skeleton_as_it_is` and

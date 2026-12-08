@@ -219,7 +219,7 @@ ragdoll_setup_builds_a_body_and_limited_joint_per_part_of_a_humanoid_in_one_step
         rigid:=core.at(&w.rigids,core.row_of(&w.rigids,e));collider:=core.at(&w.colliders,core.row_of(&w.colliders,e))
         testing.expect(t,rigid.type==.Dynamic && rigid.mass>0 && collider.group==core.NONE && rag.ragdoll_bone_valid(binding))
         testing.expect(t,rigid.inertia.x>0 && rigid.inertia.y>0 && rigid.inertia.z>0)
-        testing.expect(t,binding.torque_scale>0)
+        testing.expect(t,binding.torque_scale>0 && binding.weight==1 && !binding.kinematic)
         mass+=rigid.mass
         for &bone,i in bones {
             if base.text_get(bone.path[:])!=base.text_get(binding.bone.path[:]) {continue}

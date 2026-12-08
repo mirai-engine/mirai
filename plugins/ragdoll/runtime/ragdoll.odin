@@ -22,15 +22,17 @@ Ragdoll :: struct {
 }
 RAGDOLL_DEFAULT :: Ragdoll{mode=.Simulated,weight=1,hertz=5,damping_ratio=1,max_torque=100}
 
-@(component,description="Binds a rigid body to a skeleton bone. The body offset is expressed in the bone frame; colliders use the normal physics components, and the Joint to the body of its parent bone is on the body.")
+@(component,description="Binds a rigid body to a skeleton bone. The body offset is expressed in the bone frame; colliders use the normal physics components, and the Joint to the body of its parent bone is on the body. weight scales how far the body moves its bone, and kinematic keeps the body on the clip while the rest of its rig is Simulated or Driven.")
 Ragdoll_Bone :: struct {
     rig:core.Entity,
     bone:anim.Bone_Ref,
     offset:mm.Transform,
     torque_scale:f32 `mirai:"min=0"`,            // scales Ragdoll.max_torque in Driven mode
     friction_torque:f32 `mirai:"min=0,unit=N m"`, // passive joint friction torque in Simulated mode; 0: none
+    weight:f32 `mirai:"min=0,max=1"`,            // scales Ragdoll.weight for the bone this body sets; 0: the bone keeps the clip
+    kinematic:bool,                              // the body follows the clip, as in Animated, while its rig is Simulated or Driven
 }
-RAGDOLL_BONE_DEFAULT :: Ragdoll_Bone{offset=mm.TRANSFORM_IDENTITY,torque_scale=1}
+RAGDOLL_BONE_DEFAULT :: Ragdoll_Bone{offset=mm.TRANSFORM_IDENTITY,torque_scale=1,weight=1}
 
 @(component,derived)
 Ragdoll_State :: struct {
@@ -68,6 +70,7 @@ ragdoll_bone_valid :: proc(bone:Ragdoll_Bone) -> bool {
     for p in bone.offset.position {if !(abs(p)<=max(f32)) {return false}}
     if !(bone.torque_scale>=0 && bone.torque_scale<=max(f32)) {return false}
     if !(bone.friction_torque>=0 && bone.friction_torque<=max(f32)) {return false}
+    if !(bone.weight>=0 && bone.weight<=1) {return false}
     return true
 }
 
@@ -184,13 +187,16 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
             if state.error==.None && (state.binding.index<0 || int(state.binding.index)>=count) {state.error=.Missing_Bone}
             if state.error!=.None {bone_problem(problems,entity,bone,state.error,capacity)}
             if state.error!=.None || config.mode==.Disabled {ragdoll_release(state,entity,bodies,joints,joint_rows);continue}
-            if state.active && state.mode!=config.mode {ragdoll_release(state,entity,bodies,joints,joint_rows)}
+            // A held body follows the clip whatever moves the rest of its rig: the bodies joined to it hang from it.
+            mode:=config.mode
+            if bone.kinematic {mode=.Animated}
+            if state.active && state.mode!=mode {ragdoll_release(state,entity,bodies,joints,joint_rows)}
             target:=mm.transform_compose(runtime.pose[state.binding.index],bone.offset)
-            if config.mode==.Animated {
+            if mode==.Animated {
                 phys.manipulation_target(bodies,entity,target.position,target.rotation,follow=true)
                 state.has_prev=false
             }
-            if config.mode==.Simulated {
+            if mode==.Simulated {
                 if joint_entity,_,exists:=bone_joint(joint_rows,entity);exists {
                     if bone.friction_torque>0 {
                         phys.set_joint_angular_friction(joints,joint_entity,bone.friction_torque)
@@ -200,12 +206,12 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
                 }
                 state.has_prev=false
             }
-            if config.mode==.Driven {
+            if mode==.Driven {
                 if joint_entity,joint,exists:=bone_joint(joint_rows,entity);exists {
                     effective_torque:=config.max_torque*bone.torque_scale
                     if config.hertz==0 || effective_torque==0 {
                         phys.set_joint_drive_enabled(joints,joint_entity,false)
-                        state.mode,state.active,state.has_prev=config.mode,true,false
+                        state.mode,state.active,state.has_prev=mode,true,false
                         continue
                     }
                     frame_b:=mm.TRANSFORM_IDENTITY
@@ -245,13 +251,14 @@ ragdoll_prepare :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Rag
                     phys.set_joint_world_rotation(joints,joint_entity,target.rotation,frame_b.rotation,config.hertz,config.damping_ratio,effective_torque,omega_rel,true)
                 }
             }
-            state.mode,state.active=config.mode,true
+            state.mode,state.active=mode,true
         }
     }
 }
 
 // Sets the bones of the bodies of Simulated and Driven ragdolls in the finished pose of their rig,
-// by Ragdoll.weight: after the modifiers of the rig, before what is attached to it is placed.
+// by Ragdoll.weight times Ragdoll_Bone.weight: after the modifiers of the rig, before what is
+// attached to it is placed. The bone of a held body (Ragdoll_Bone.kinematic) keeps the clip.
 @(step="fixed",loops="game editor",stage="react",after="animation_constraints",before="animation_place")
 ragdoll_pose :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdoll_Bone,.Read),states:^core.Table(Ragdoll_State,.Read),transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),playback:^anim.Playback,poses:^anim.Rig_Poses,runtime:^Ragdoll_Runtime,time:core.Time,problems:^core.Problems) {
     if time.dt<=0 || !time.playing {return}
@@ -266,7 +273,8 @@ ragdoll_pose :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdol
             bone:=core.at(bones,row)
             if bone.rig!=rig {continue}
             state,exists:=core.get(states,entity)
-            if !exists || !state.active || state.error!=.None {continue}
+            weight:=config.weight*bone.weight
+            if !exists || !state.active || state.error!=.None || state.mode==.Animated || weight<=0 {continue}
             body,ok:=core.world_of(transforms,parents,entity)
             if !ok {
                 core.report(problems,entity,"ragdoll.pose","the pose of this body was not given to animation: it or a parent of it has no Transform; give them one")
@@ -276,7 +284,7 @@ ragdoll_pose :: proc(configs:^core.Table(Ragdoll,.Read),bones:^core.Table(Ragdol
             world.rotation=body.rotation*mm.quat_inverse(bone.offset.rotation)
             world.position=body.position-mm.quat_rotate(world.rotation,body.scale*bone.offset.position)
             revision=state.binding.revision
-            append(&runtime.targets,anim.Bone_World_Target{state.binding.index,world,config.weight})
+            append(&runtime.targets,anim.Bone_World_Target{state.binding.index,world,weight})
         }
         if len(runtime.targets)>0 {anim.rig_world_set(playback,poses,rig,revision,runtime.targets[:],problems)}
     }
