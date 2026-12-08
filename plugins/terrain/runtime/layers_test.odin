@@ -170,6 +170,41 @@ terrain_layers_and_weights_round_trip_in_the_terrain_file_for_every_source :: pr
     }
 }
 
+// A terrain with every layer it may hold, each painted over a place of its own, is in its file as
+// it was made: the palette whole, and at each place its layer first.
+@(test)
+a_terrain_of_every_layer_it_may_hold_round_trips_in_the_terrain_file :: proc(t:^testing.T) {
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    original,loaded:Source
+    defer source_destroy(&original);defer source_destroy(&loaded)
+    if !testing.expect(t,source_make(&original,.Heightfield,{65,1,33},1,8)) {return}
+    place :: proc(i:int) -> [3]int {return {4+8*(i%8),0,4+8*(i/8)}}
+    for i in 0..<LAYERS_MAX {
+        layer:=LAYER_DEFAULT
+        layer.material,layer.tiling=base.Asset_Id{200,u64(i)},f32(1+i)
+        testing.expect(t,source_layer_set(&original,i,layer))
+    }
+    testing.expect(t,!source_layer_set(&original,LAYERS_MAX,LAYER_DEFAULT),"a layer past the last is refused")
+    testing.expect_value(t,original.layer_count,u32(LAYERS_MAX))
+    for i in 1..<LAYERS_MAX {
+        at:=place(i)
+        center:=source_origin(&original)+[3]f32{f32(at.x),0,f32(at.z)}
+        for _ in 0..<8 {testing.expect_value(t,source_edit(&original,{kind=.Paint,center=center,radius=2.5,amount=1,layer=u32(i)}).error,Edit_Error.None)}
+    }
+    path:=fmt.tprintf("%s/palette.terrain",base.test_folder(t,"terrain"))
+    id:=base.Asset_Id{56,1}
+    testing.expect_value(t,source_save(&original,path,id,&types),asset.Error.None)
+    got,ok:=source_load(&loaded,path,&types)
+    if !testing.expect(t,ok && got==id) {return}
+    testing.expect_value(t,loaded.info,original.info)
+    testing.expect(t,grid_equal(&loaded.weights,&original.weights))
+    for i in 0..<LAYERS_MAX {
+        testing.expect_value(t,loaded.layers[i].material,base.Asset_Id{200,u64(i)})
+        layer,value:=weights_slot(grid_value(&loaded.weights,place(i)),0)
+        testing.expectf(t,layer==i && value>=250,"layer %d: %d at %d",i,layer,value)
+    }
+}
+
 @(test)
 painting_marks_only_the_chunks_whose_vertices_read_the_weights :: proc(t:^testing.T) {
     height:Source

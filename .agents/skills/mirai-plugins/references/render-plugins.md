@@ -139,6 +139,23 @@ contributes only the area above it. Authored guides supply their own root positi
 material asset selected, the ribbon uses the two-sided `Hair_Fiber` Surface program. Its adjustable
 specular lobes have different shifts along the strand and its transmission gives backlit scatter.
 
+`Hair_Fiber` also shades authored hair cards: a material of the card mesh names the program. Its
+fibers run from root to tip down v (roots at the top of the image, root darkening reads `uv0.y`),
+as on the ribbons of `hair_strands` and most cards; `along_u` turns them along u (roots at the
+left, `uv0.x`) for cards laid out sideways.
+
+- The direction comes from the MikkTSpace frame: `-w * cross(vertex_normal, tangent)` down v, the
+  tangent along u. Ribbons write that frame (tangent across the ribbon, `w = -1`), so halves with
+  mirrored uvs, mirrored instances and ribbons shift their lobes towards the root alike. The far
+  side of a two-sided sheet turns its whole frame around, as for every program.
+- The program sets no alpha: a `mask` material cuts its cards by `maps.mask` or the alpha of its
+  base color ([alpha](../../mirai-rendering/references/materials.md#alpha)) and is drawn by the
+  `opaque` use the program declares. A material that names no program pays nothing for it.
+- Focal: `gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards`
+  (`mirai test plugins/hair_strands/runtime hair_gpu_test.odin`) and
+  `hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands`
+  (`mirai test cook/shaders --no-gpu`).
+
 `Hair_Colliders` are given as those of cloth: in the space of their bone of the scalp's mesh, or
 of the scalp. A scalp that moves past `teleport_distance` in a frame starts its strands again.
 A world has room for at most 8,192 guides, 65,536 guide points, 32,768 render strands and

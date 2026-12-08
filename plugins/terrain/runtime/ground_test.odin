@@ -124,6 +124,41 @@ the_ground_answers_each_line_as_its_terrain_has_it :: proc(t:^testing.T) {
     testing.expect_value(t,len(changed),0)
 }
 
+// Six layers of one terrain, each with a material of its own and painted over a place of its
+// own: the probe at each place names its layer first, wherever the layer is in the palette.
+@(test)
+the_ground_names_each_of_six_layers_painted_in_six_corners :: proc(t:^testing.T) {
+    w:Ground_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    resident:Terrain_Resident
+    defer terrain_resident_free(&resident)
+    land:Source
+    if !testing.expect(t,source_make(&land,.Heightfield,{65,1,65},1,16)) {return}
+    corners:=[6][3]f32{{-24,0,-24},{24,0,-24},{-24,0,24},{24,0,24},{0,0,-24},{0,0,24}}
+    for _,i in corners {
+        layer:=LAYER_DEFAULT
+        layer.material=base.Asset_Id{100,u64(i)}
+        testing.expect(t,source_layer_set(&land,i,layer))
+    }
+    for corner,i in corners {
+        for _ in 0..<8 {
+            change:=source_edit(&land,{kind=.Paint,center=corner,radius=4,amount=1,layer=u32(i)})
+            testing.expect(t,change.error==.None && change.displaced=={},fmt.tprint(i,change.error,change.displaced))
+        }
+    }
+    ground_entry(&w,{3,3},land,{})
+    q:=ground_step(&w,&resident)
+    for corner,i in corners {
+        hit,found:=q.probe(q.user,corner+{0,50,0},{0,-1,0})
+        if !testing.expectf(t,found==.Ground,"layer %d: %v",i,found) {continue}
+        testing.expectf(t,hit.layers[0]==base.Asset_Id{100,u64(i)} && hit.weights[0]>=250,"layer %d: %v of %v",i,hit.weights,hit.layers)
+    }
+    // Between two places both layers are there, and no other.
+    between,found:=q.probe(q.user,{24,50,-24+3.5},{0,-1,0})
+    testing.expect(t,found==.Ground && between.layers[0][0]==100 && between.layers[1][0]==100 && between.layers[0][1]+between.layers[1][1]==1 && between.weights[1]>0 && between.weights[2]==0,fmt.tprint(between))
+}
+
 // A Heightfield of 256 m read by pages, in chunks of 32 m: a page that
 // comes announces the columns over its samples, not over the chunks whose
 // build reads it (their halo is half a chunk), and the next call nothing.

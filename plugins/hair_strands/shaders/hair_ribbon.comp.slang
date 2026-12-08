@@ -109,6 +109,8 @@ void main(uint3 id : SV_DispatchThreadID) {
     Posed_Vertex out_v;
     out_v.position = p + W * (side * half_w);
     out_v.normal = packSnorm2x16(oct_encode(N));
-    out_v.tangent = pack_tangent(T, 1.0);
+    // MikkTSpace as the uvs run: u across along W, v from root to tip along T.
+    // cross(N, W) = 0.85 * T / |N|, so the sign -1 sends the bitangent up the image.
+    out_v.tangent = pack_tangent(W, -1.0);
     posed_store(params.written_word, id.x, out_v);
 }
