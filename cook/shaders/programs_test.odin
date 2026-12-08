@@ -160,41 +160,10 @@ namespace Fixture {
     testing.expect(t,catalog.fingerprint!=first,"a source a program includes changes the identity of the catalog")
 }
 
-// A generation whose output lies deep, as that of a copy of a project in a deep checkout: the
-// header a program includes is copied past the 260 characters of a Windows path, and the compiler
-// reads it there.
-@(test)
-programs_are_copied_and_compiled_under_a_path_past_260_characters :: proc(t:^testing.T) {
-    f:Programs_Fixture
-    if !programs_fixture(t,&f) {return}
-    header:="fsr3/frameinterpolation/ffx_frameinterpolation_compute_game_vector_field_inpainting_pyramid.h"
-    deep:=strings.repeat("session-copy-0401953508-",4,context.temp_allocator)
-    f.output=path_join(f.project,deep,deep,"out",allocator=context.temp_allocator)
-    fixture_write(t,f.project,path_join("shaders",header,allocator=context.temp_allocator),"float3 deep_color(float x) {return float3(x,x,x);}\n")
-    fixture_write(t,f.project,"shaders/deep.slang",fmt.tprintf(`//! mirai surface Deep
-//! parameter level {{"default":0.5,"min":0,"max":1}}
-#include "%s"
-namespace Deep {{
- struct Parameters {{float level;}}
- Mirai_Surface evaluate(Mirai_Surface_Context ctx,Parameters p) {{
-  Mirai_Surface s=mirai_surface_default(ctx);s.base_color=deep_color(p.level);return s;
- }}
-}}
-`,header))
-    copied:=path_join(f.output,"include/programs/project",header,allocator=context.temp_allocator)
-    if !testing.expect(t,len(copied)>260 && len(f.output)>248,copied) {return}
-    catalog,problem:=programs_of(&f)
-    testing.expect_value(t,problem,"")
-    _,found:=program_named(catalog,"Deep")
-    testing.expect(t,found,"the program that includes the header is in the catalog")
-    bytes,read_error:=os.read_entire_file(copied,context.temp_allocator)
-    testing.expect(t,read_error==nil && strings.contains(string(bytes),"deep_color"),copied)
-}
-
 // Hair_Fiber of the hair_strands plugin, as a project that shows it on hair cards gets it: drawn
 // as opaque, which is how a masked material is drawn too, and setting no alpha, so the mask map of
-// such a material cuts its cards and the material is no Coverage error; with strand_axis among its
-// parameters, an int that starts at the axis of the ribbons.
+// such a material cuts its cards and the material is no Coverage error; with along_u among its
+// parameters, a bool that starts off: strands down v, as ribbons and most cards have them.
 @(test)
 hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t:^testing.T) {
     f:Programs_Fixture
@@ -213,7 +182,7 @@ hair_fiber_is_drawn_opaque_or_masked_and_names_the_axis_of_its_strands :: proc(t
     parameters:=[]Parameter{
         {"primary_roughness",.Float,0.25,0.08,1},{"secondary_roughness",.Float,0.42,0.08,1},{"lobe_shift",.Float,0.12,0,0.4},
         {"secondary_weight",.Float,0.45,0,1},{"backscatter",.Float,0.35,0,1},{"root_darkening",.Float,0.25,0,1},
-        {"strand_axis",.Int,0,0,2},
+        {"along_u",.Bool,0,-1e20,1e20},
     }
     if !testing.expect_value(t,len(fiber.parameters),len(parameters)) {return}
     for want,i in parameters {

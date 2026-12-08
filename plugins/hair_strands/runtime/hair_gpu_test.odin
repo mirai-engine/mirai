@@ -219,6 +219,22 @@ gpu_dense_hair_tracks_skinned_scalp_and_wind_view_independently :: proc(t: ^test
 		}
 	}
 
+	// The MikkTSpace frame of the ribbon uvs: the tangent runs across it towards u = 1 and the
+	// bitangent up the image, so -w * cross(normal, tangent) runs down v, from root to tip.
+	for ribbon, strand in vertices {
+		for pair, k in ribbon {
+			across := linalg.normalize(pair[1].position - pair[0].position)
+			along := linalg.normalize(centers[strand][min(k + 1, POINTS - 1)] - centers[strand][max(k - 1, 0)])
+			for v in pair {
+				n := mm.normal_unpack(v.normal)
+				tg, w := mm.tangent_unpack(v.tangent)
+				down_v := linalg.normalize(-w * linalg.cross(n, tg))
+				testing.expectf(t, w == -1 && linalg.dot(tg, across) > 0.999 && linalg.dot(down_v, along) > 0.99,
+					"strand %d point %d: tangent %v w %v across %v, down v %v along %v", strand, k, tg, w, across, down_v, along)
+			}
+		}
+	}
+
 	root_center, tip_center := centers[0][0], centers[0][POINTS - 1]
 	testing.expect(t, linalg.length(root_center - base_root - final_shift) < 1e-3)
 	testing.expectf(t, tip_center.x > root_center.x + 0.15, "wind drape: %v", tip_center - root_center)
@@ -574,8 +590,8 @@ gpu_hair_respects_scalp_pose_gating_and_resets_on_wake :: proc(t: ^testing.T) {
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
-// Hair_Fiber on authored cards: the base lobe leans from root to tip along the axis strand_axis
-// names, on a card whose uvs are mirrored and on a mirrored instance as on a plain one, and a
+// Hair_Fiber on authored cards: the base lobe leans from root to tip down v, or along u with
+// along_u, on a card whose uvs are mirrored and on a mirrored instance as on a plain one, and a
 // masked material is shaded by the program as an opaque one is.
 @(test)
 gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) {
@@ -615,22 +631,21 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 
 	program := erender.program_find(&assets, HAIR_SURFACE_PROGRAM, .Surface)
 	if !testing.expect(t, program != nil) {return}
-	axis, shift := erender.program_parameter(program, "strand_axis"), erender.program_parameter(program, "lobe_shift")
+	axis, shift := erender.program_parameter(program, "along_u"), erender.program_parameter(program, "lobe_shift")
 	if !testing.expect(t, axis != nil && shift != nil) {return}
 	cases := []struct {
 		name:                                    string,
-		axis:                                    int,
-		mirrored_uvs, mirrored_instance, masked: bool,
-		along:                                   [3]f32, // from root to tip, in the world
+		along_u, mirrored_uvs, mirrored_instance, masked: bool,
+		along:                                            [3]f32, // from root to tip, in the world
 	}{
-		{"the tangent, as a ribbon", 0, false, false, false, {1, 0, 0}},
-		{"v", 1, false, false, false, {0, -1, 0}},
-		{"v with mirrored uvs", 1, true, false, false, {0, -1, 0}},
-		{"v on a mirrored instance", 1, false, true, false, {0, -1, 0}},
-		{"v of a masked material", 1, false, false, true, {0, -1, 0}},
-		{"u", 2, false, false, false, {1, 0, 0}},
-		{"u with mirrored uvs", 2, true, false, false, {-1, 0, 0}},
-		{"u on a mirrored instance", 2, false, true, false, {-1, 0, 0}},
+		{"v", false, false, false, false, {0, -1, 0}},
+		{"v with mirrored uvs", false, true, false, false, {0, -1, 0}},
+		{"v on a mirrored instance", false, false, true, false, {0, -1, 0}},
+		{"v of a masked material", false, false, false, true, {0, -1, 0}},
+		{"u", true, false, false, false, {1, 0, 0}},
+		{"u with mirrored uvs", true, true, false, false, {-1, 0, 0}},
+		{"u on a mirrored instance", true, false, true, false, {-1, 0, 0}},
+		{"u of a masked material", true, false, false, true, {1, 0, 0}},
 	}
 	camera := gpu.Camera{position = {0, 0, 2}, forward = {0, 0, -1}, up = {0, 1, 0}, fov_y = 30, near = 0.05, far = 100, exposure = gpu.UNIT_EXPOSURE}
 	texels := make([][4]f16, renderer.targets.width * renderer.targets.height, context.temp_allocator)
@@ -642,7 +657,7 @@ gpu_hair_fiber_leans_its_lobes_from_root_to_tip_on_cards :: proc(t: ^testing.T) 
 		desc.program_id = program.id
 		desc.custom_params = erender.program_defaults(program)
 		base.text_set(desc.program[:], HAIR_SURFACE_PROGRAM)
-		set := erender.program_parameter_set(&desc.custom_params, axis, {f64(c.axis), 0, 0, 0})
+		set := erender.program_parameter_set(&desc.custom_params, axis, {f64(u8(c.along_u)), 0, 0, 0})
 		set &&= erender.program_parameter_set(&desc.custom_params, shift, {0.4, 0, 0, 0})
 		row, derived := host.assets_material_derive(&assets, desc)
 		if !testing.expectf(t, set && derived, "%s: its material", c.name) {continue}

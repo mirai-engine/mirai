@@ -191,7 +191,10 @@ setup :: proc(s:^editor.Session,call:^api.Call) {
         // parent-child pairs are filtered by their joint and rest-overlapping pairs get filter joints below.
         core.add(rigids,e,rigid);core.add(colliders,e,body.collider)
         rule:=rules[part]
-        core.add(bindings,e,rag.Ragdoll_Bone{rig=rig,bone=bone_named(view.bones,int(body.bone)),offset=body.offset,torque_scale=rule.torque_scale,friction_torque=rule.friction_torque,weight=1})
+        binding:=rag.RAGDOLL_BONE_DEFAULT
+        binding.rig,binding.bone,binding.offset=rig,bone_named(view.bones,int(body.bone)),body.offset
+        binding.torque_scale,binding.friction_torque=rule.torque_scale,rule.friction_torque
+        core.add(bindings,e,binding)
         if part==.Pelvis {continue}
         joint:=body.joint
         joint.b,joint.a_anchor,joint.a_rotation=made[body.parent],body.joint_at.position,body.joint_at.rotation

@@ -6,17 +6,16 @@
 //! parameter secondary_weight {"default":0.45,"min":0,"max":1}
 //! parameter backscatter {"default":0.35,"min":0,"max":1}
 //! parameter root_darkening {"default":0.25,"min":0,"max":1}
-//! parameter strand_axis {"default":0,"min":0,"max":2}
+//! parameter along_u {"default":false}
 
-// The fibers of what shows this program run from root to tip, by strand_axis:
-// 0: along the tangent, with v from root to tip: the ribbons of hair_strands;
-// 1: down v, the roots at the top of the image: most hair cards;
-// 2: along u, the roots at the left of the image.
-// A card is a mesh with the MikkTSpace frame of its uvs: u runs along its
-// tangent and v against its bitangent, w * cross(vertex_normal, tangent),
-// which points up the image. w follows a mirrored half of the uvs and a
-// mirrored instance, so the lobes shift towards the root on both halves. The
-// far side of a sheet turns its whole frame around, ribbon or card.
+// The fibers of what shows this program run from root to tip down v, the roots
+// at the top of the image: the ribbons of hair_strands and most hair cards.
+// along_u: along u instead, the roots at the left of the image.
+// The mesh has the MikkTSpace frame of its uvs: u runs along its tangent and v
+// against its bitangent, w * cross(vertex_normal, tangent), which points up the
+// image. w follows a mirrored half of the uvs and a mirrored instance, so the
+// lobes shift towards the root on both halves. The far side of a sheet turns
+// its whole frame around.
 // A masked material cuts its cards by its mask map: the program sets no alpha.
 
 namespace Hair_Fiber {
@@ -27,15 +26,17 @@ struct Parameters {
     float secondary_weight;
     float backscatter;
     float root_darkening;
-    int strand_axis;
+    bool along_u;
 };
 
 Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
     Mirai_Surface s = mirai_surface_standard(ctx);
-    float3 t = ctx.tangent.xyz;
+    float3 t = -ctx.tangent.w * cross(ctx.vertex_normal, ctx.tangent.xyz);
     float along = ctx.uv0.y; // 0 at the root, 1 at the tip
-    if (p.strand_axis == 1) t = -ctx.tangent.w * cross(ctx.vertex_normal, ctx.tangent.xyz);
-    else if (p.strand_axis == 2) along = ctx.uv0.x;
+    if (p.along_u) {
+        t = ctx.tangent.xyz;
+        along = ctx.uv0.x;
+    }
     t -= s.normal * dot(t, s.normal);
     float t2 = dot(t, t);
     if (t2 < 1e-8) return s;

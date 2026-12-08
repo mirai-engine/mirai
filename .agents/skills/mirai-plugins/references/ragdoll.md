@@ -25,6 +25,9 @@ The optional `ragdoll` plugin depends on `animation` and `physics`. Its Runtime
   spine with limp or driven arms). A game sets `kinematic` and `weight` in a fixed step, on the
   bones it chooses and over the time it chooses; the plugin has no regions, timed blend or
   get-up. A bone under a simulated one follows it even when its own body is held.
+- Only `Ragdoll` replicates. `Ragdoll_Bone` stays local, as `Rigid_Body` does: every end reads it
+  from the scene or prefab (its 512-byte `Bone_Ref` would hold 128 state words per body), so a
+  game changes `kinematic` and `weight` at every end that simulates the rig.
 - The definitions are stored as a scene or prefab. `ragdoll_bind` binds existing bodies as a
   transaction: it validates all entries before adding components.
 
