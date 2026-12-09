@@ -106,12 +106,49 @@ Backing :: struct {
 load :: proc(b:Backing,name:string,kind:Doc_Kind,allocator:runtime.Allocator) -> (body:[]u8,version:Version,error:Error) {
     bytes:[]u8
     bytes,version=b.get(b.data,name,allocator) or_return
-    if len(bytes)>DOCUMENT_MAX {return nil,{},.Too_Large}
-    if len(bytes)<size_of(Doc_Head) {return nil,{},.Corrupt}
+    body=body_of(bytes,kind) or_return
+    return body,version,.None
+}
+
+// The body of a document of kind, of any origin.
+@(private)
+body_of :: proc(bytes:[]u8,kind:Doc_Kind) -> (body:[]u8,error:Error) {
+    if len(bytes)>DOCUMENT_MAX {return nil,.Too_Large}
+    if len(bytes)<size_of(Doc_Head) {return nil,.Corrupt}
     head:=(^Doc_Head)(raw_data(bytes))^
     versions:=DOC_VERSIONS
-    if head.magic!=DOC_MAGIC || head.kind!=kind || head.reserved!=0 || head.version!=versions[kind] {return nil,{},.Corrupt}
-    return bytes[size_of(Doc_Head):],version,.None
+    if head.magic!=DOC_MAGIC || head.kind!=kind || head.reserved!=0 || head.version!=versions[kind] {return nil,.Corrupt}
+    return bytes[size_of(Doc_Head):],.None
+}
+
+// A document as a server answers with it and a machine reads it: the bytes a
+// backing keeps. What a machine reads is the server's word, checked as any
+// document is; its texts stay in bytes.
+org_bytes :: proc(o:^Org,allocator:=context.temp_allocator) -> ([]u8,Error) {
+    w:=org_encode(o,allocator)
+    return w.data[:],w.failed?.Out_Of_Memory:.None
+}
+
+org_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (o:Org,error:Error) {
+    return org_decode(body_of(bytes,.Org) or_return,allocator)
+}
+
+refs_bytes :: proc(r:^Refs,allocator:=context.temp_allocator) -> ([]u8,Error) {
+    w:=refs_encode(r,allocator)
+    return w.data[:],w.failed?.Out_Of_Memory:.None
+}
+
+refs_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (r:Refs,error:Error) {
+    return refs_decode(body_of(bytes,.Refs) or_return,allocator)
+}
+
+locks_bytes :: proc(l:^Locks,allocator:=context.temp_allocator) -> ([]u8,Error) {
+    w:=locks_encode(l,allocator)
+    return w.data[:],w.failed?.Out_Of_Memory:.None
+}
+
+locks_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (l:Locks,error:Error) {
+    return locks_decode(body_of(bytes,.Locks) or_return,allocator)
 }
 
 // Writes what w holds as the document name, while it is at expect.

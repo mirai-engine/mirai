@@ -43,6 +43,92 @@ Msg :: enum u8 {
     Invite_Grant,  // Invite_Grant bytes: an admin registers a 1-use offline invite on its org's server
     Peers,         // count u16 × Gossip_Entry: where this end and the members it is connected to listen
     Share,         // kind u8, org, repo, id u64, code_len u8, code: a live session invitation between two members, or its decline (share.odin)
+    // A server's requests (kai/hub answers them, kai/remote asks them): after
+    // the kind, a u32 id its asker chose and the body; Ok or Fail answers that
+    // id, after the Chunks and Lack of a Graph or a Get, which carry it too.
+    Ok,            // id, then what the request answers
+    Fail,          // id, code u8 (Refusal), then why as text
+    Org_Create,    // org, name, person, device, operator secret [32]u8
+    Org_Read,      // org -> the org's document as its reader may see it
+    Member_Set,    // org, key, role u8, person, device
+    Member_Remove, // org, key
+    Repo_Set,      // org, repo, public u8, name
+    Repo_Remove,   // org, repo
+    Invite_Make,   // org, role u8, seconds u32, person -> secret [32]u8
+    Invite_Redeem, // org, secret, person, device -> role u8
+    Invite_Drop,   // org, hash
+    Token_Make,    // org, scopes u8, seconds u32, label -> secret [32]u8
+    Token_Use,     // org, secret -> scopes u8
+    Token_Drop,    // org, hash
+    Refs_Read,     // org, repo -> the repository's refs document
+    Graph,         // org, repo, want, count u16 x have -> Chunks of every change and folder want reaches that no have does
+    Missing,       // org, space u8, count u16 x address -> count u16 x address: those the server lacks
+    Put,           // org, space u8, then a Chunks body: no answer until Put_End
+    Put_End,       // -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
+    Get,           // org, space u8, count u16 x address -> Chunks in order, Lack for those not there
+    Head_Set,      // org, repo, target -> missing u32 (0: this device's head moved)
+    Bookmark_Move, // org, repo, expect, next, name -> missing u32, held: moved when missing is 0 and held is next
+    Lock_Take,     // org, repo, seconds u32, steal u8, path -> holder key
+    Lock_Release,  // org, repo, force u8, count u16 x path -> released u16
+    Locks_Read,    // org, repo -> the repository's locks document
+    Cache_Get,     // org, count u16 x key -> count x output address (zero: a miss)
+    Cache_Put,     // org, key, output -> the output that stands for key
+    Watch,         // org -> Ok, then an Event of this id whenever a ref or a lock of the org moves
+    Event,         // id, kind u8 (Event_Kind), repo
+}
+
+// Why a server refuses a request: what its asker may act on.
+Refusal :: enum u8 {
+    None,
+    Invalid,      // a body that does not parse or an argument out of its range
+    Unauthorized, // the role of the device does not allow it
+    Missing,      // no such org, repository, member, invite, token or lock
+    Exists,
+    Expired,
+    Moved,        // a bookmark is not where its mover saw it
+    Locked,       // another member holds the path
+    Busy,         // the server is at a bound or its state kept changing: try again
+    Full,         // the org's quota does not hold it
+    Failed,       // the server could not read or write its state
+}
+
+Event_Kind :: enum u8 {None,Refs,Locks,Org}
+
+// Where chunks live on a server: an org's repositories or its cache.
+Space :: enum u8 {Repos,Cache}
+
+// A server as a machine names it: host:port, then '#' and its key in hex.
+// ok false when the key is not there or not one.
+server_parse :: proc(text:string) -> (address:string,key:Key,ok:bool) {
+    cut:=-1
+    for c,i in transmute([]u8)text {
+        if c=='#' {cut=i}
+    }
+    if cut<=0 || len(text)-cut-1!=2*size_of(Key) {return}
+    for k in 0..<size_of(Key) {
+        value:u8
+        for c in transmute([]u8)text[cut+1+2*k:][:2] {
+            switch c {
+            case '0'..='9': value=value<<4|(c-'0')
+            case 'a'..='f': value=value<<4|(c-'a'+10)
+            case: return
+            }
+        }
+        key[k]=value
+    }
+    return text[:cut],key,true
+}
+
+// The text server_parse reads, in allocator; "" when memory ran out.
+server_text :: proc(address:string,key:Key,allocator:=context.temp_allocator) -> string {
+    k:=key
+    buffer:[64]u8
+    out,e:=make([]u8,len(address)+1+64,allocator)
+    if e!=nil {return ""}
+    copy(out,address)
+    out[len(address)]='#'
+    copy(out[len(address)+1:],hex_text(k[:],buffer[:]))
+    return string(out)
 }
 
 // A head one end holds: an org's record, a repository's shared bookmarks,
@@ -275,18 +361,27 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
     return raw_send(c.socket,c.out[:4+n+NOISE_TAG])
 }
 
-// Receives one message into buffer (FRAME_MAX+NOISE_TAG bytes): its kind and body.
-conn_receive :: proc(c:^Conn,buffer:[]u8) -> (kind:Msg,body:[]u8,ok:bool) {
+// Receives one message into buffer (FRAME_MAX+NOISE_TAG bytes): its kind and
+// body. On a socket with a receive timeout (conn_patience) the wait ends, with
+// ok false, once stop is set or wait passed with no message begun; a message
+// that began has SEND_SECONDS to come whole.
+conn_receive :: proc(c:^Conn,buffer:[]u8,stop:^bool=nil,wait:time.Duration=0) -> (kind:Msg,body:[]u8,ok:bool) {
     head:[4]u8
-    if !raw_receive(c.socket,head[:]) {return}
+    if !raw_receive(c.socket,head[:],stop,wait) {return}
     length:=int(u32(head[0])|u32(head[1])<<8|u32(head[2])<<16|u32(head[3])<<24)
     if length<1+NOISE_TAG || length>FRAME_MAX+NOISE_TAG || length>len(buffer) {return}
     sealed:=buffer[:length]
-    if !raw_receive(c.socket,sealed) {return}
+    if !raw_receive(c.socket,sealed,stop,SEND_SECONDS*time.Second) {return}
     plain:=buffer[:length-NOISE_TAG]
     if !cipher_open(&c.receive,sealed,plain) {return}
     if plain[0]==0 || plain[0]>u8(max(Msg)) {return}
     return Msg(plain[0]),plain[1:],true
+}
+
+// Makes a receive of c return every slice, so conn_receive sees its stop and
+// its wait: what a server gives every connection and a client one it waits on.
+conn_patience :: proc(c:^Conn,slice:time.Duration) {
+    net.set_option(c.socket,.Receive_Timeout,slice)
 }
 
 @(private)
@@ -301,10 +396,17 @@ raw_send :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
 }
 
 @(private)
-raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
+raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8,stop:^bool=nil,wait:time.Duration=0) -> bool {
     at:=0
+    started:=time.tick_now()
     for at<len(bytes) {
         n,e:=net.recv_tcp(socket,bytes[at:])
+        if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {
+            if stop!=nil && sync.atomic_load(stop) || wait>0 && time.tick_since(started)>wait {return false}
+            // With neither, a timeout is the handshake's: the other end went quiet.
+            if stop==nil && wait==0 {return false}
+            continue
+        }
         if e!=nil || n<=0 {return false}
         at+=n
     }

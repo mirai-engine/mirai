@@ -1,0 +1,874 @@
+package hub
+
+import "base:runtime"
+import "core:crypto"
+import "core:crypto/hash"
+import "core:fmt"
+import "core:mem"
+import "core:net"
+import "core:os"
+import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:store"
+
+// The Kai server: the one authority of its orgs. It keeps who is in each org
+// and where each repository's bookmarks are (kai/authority, over a folder of
+// documents), every chunk its members push, in a store per org, and the
+// outputs of the org's cache in another, so evicting the cache never touches
+// history. A machine connects, proves its device key in the handshake, asks
+// and is answered (kai.Msg): the server never calls a machine, and nothing it
+// is told is trusted until checked: a chunk against its address, a change
+// against its author's signature, a head against the objects it reaches, a
+// request against the role of the key that asks.
+
+SERVER_CONNECTIONS :: 256
+UNPROVED_MAX :: 64           // connections that proved no key yet, in all
+UNPROVED_PER_ADDRESS :: 8    // and from one address
+FIRST_REQUEST_SECONDS :: 10  // a connection that asks nothing for this long after its handshake ends
+RECEIVE_SLICE :: 200*time.Millisecond // how often a waiting connection looks at stopping
+ROLE_SECONDS :: 2            // a session reads its role in an org again after this long
+ORGS_DEFAULT :: 64
+TOKENS_PER_SESSION :: 4
+CACHE_NAMESPACE :: "cache"
+OPERATOR_FILE :: "operator"
+
+Server_Options :: struct {
+    root:string,
+    host:string,  // IPv4 to bind; "" for every interface
+    port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
+    open:bool,    // anyone may make an org, else only who holds the operator's secret
+    max_orgs:int, // 0: ORGS_DEFAULT
+    quota:i64,    // bytes the repositories of one org may hold; 0: no bound
+    first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
+}
+
+Server :: struct {
+    options:Server_Options,
+    root:string,
+    s:store.Store,          // <root>/server: where the server's key is kept
+    identity:kai.Identity,
+    operator:[32]u8,        // the secret that lets its holder make an org
+    folder:Folder,
+    backing:authority.Backing,
+    listener:net.TCP_Socket,
+    port:int,
+    lock:sync.Mutex,        // of what follows
+    slots:[SERVER_CONNECTIONS]Slot,
+    orgs:map[kai.Org_Id]^Org_Stores,
+    ended:sync.Cond,        // a slot was freed
+    stopping:bool,          // atomic
+    accept:^thread.Thread,
+    allocator:runtime.Allocator,
+}
+
+@(private)
+Slot :: struct {
+    open,proved:bool,
+    address:net.Address,
+    socket:net.TCP_Socket,
+    c:^kai.Conn,       // once proved
+    watching:bool,
+    watch_org:kai.Org_Id,
+    watch_id:u32,
+}
+
+@(private)
+Org_Stores :: struct {
+    stores:[kai.Space]store.Store,
+    open:[kai.Space]bool,
+    used:i64,        // bytes of the repositories' packs, as last measured
+    measured:time.Tick,
+}
+
+// Opens the server's state under options.root and starts listening.
+server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
+    sv^={options=options,allocator=allocator}
+    if sv.options.max_orgs<=0 {sv.options.max_orgs=ORGS_DEFAULT}
+    if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
+    me:runtime.Allocator_Error
+    if sv.root,me=strings.clone(options.root,allocator);me!=nil {return "memory ran out",false}
+    e:store.Error
+    if sv.s,e=store.open(strings.concatenate({sv.root,"/server"},context.temp_allocator),allocator);e!=.None {
+        delete(sv.root,allocator)
+        return fmt.tprintf("the server's store does not open: %s",store.error_text(e)),false
+    }
+    fail :: proc(sv:^Server,why:string) -> (string,bool) {
+        server_free(sv)
+        return why,false
+    }
+    ie:kai.Error
+    if sv.identity,ie=kai.machine_identity(&sv.s);ie!=.None {return fail(sv,"the server's key does not read: give this user access to its folder")}
+    if kai.machine_secret(&sv.s,OPERATOR_FILE,sv.operator[:])!=.None {return fail(sv,"the operator's secret does not read: give this user access to the server's folder")}
+    if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
+    sv.backing=folder_backing(&sv.folder)
+    sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
+    address:=net.IP4_Any
+    if options.host!="" {
+        parsed,valid:=net.parse_ip4_address(options.host)
+        if !valid {return fail(sv,"--host takes an IPv4 address")}
+        address=parsed
+    }
+    port:=options.port==0?kai.KAI_PORT:max(options.port,0)
+    listener,le:=net.listen_tcp({address,port})
+    if le!=nil {return fail(sv,fmt.tprintf("TCP port %d is taken: choose another --port",port))}
+    sv.listener,sv.port=listener,port
+    if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
+    sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
+    if sv.accept==nil {
+        net.close(listener)
+        return fail(sv,"the server's thread does not start: memory ran out")
+    }
+    return "",true
+}
+
+// Ends every connection, waits for its thread and closes the stores.
+server_stop :: proc(sv:^Server) {
+    sync.mutex_lock(&sv.lock)
+    sync.atomic_store(&sv.stopping,true)
+    sync.mutex_unlock(&sv.lock)
+    if s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port);e==nil {net.close(s)}
+    thread.join(sv.accept)
+    thread.destroy(sv.accept)
+    sync.mutex_lock(&sv.lock)
+    for {
+        open:=false
+        for slot in sv.slots {open||=slot.open}
+        if !open {break}
+        sync.cond_wait(&sv.ended,&sv.lock)
+    }
+    sync.mutex_unlock(&sv.lock)
+    net.close(sv.listener)
+    server_free(sv)
+}
+
+@(private)
+server_free :: proc(sv:^Server) {
+    for _,o in sv.orgs {
+        for space in kai.Space {
+            if o.open[space] {store.close(&o.stores[space])}
+        }
+        free(o,sv.allocator)
+    }
+    delete(sv.orgs)
+    folder_destroy(&sv.folder)
+    crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
+    crypto.zero_explicit(&sv.operator,32)
+    store.close(&sv.s)
+    delete(sv.root,sv.allocator)
+}
+
+// What a machine names this server by: address, then its key.
+server_name :: proc(sv:^Server,address:string,allocator:=context.temp_allocator) -> string {
+    return kai.server_text(address,sv.identity.key,allocator)
+}
+
+@(private)
+server_context :: proc(sv:^Server) -> runtime.Context {
+    c:=runtime.default_context()
+    c.allocator=sv.allocator
+    c.logger=context.logger
+    return c
+}
+
+@(private)
+server_accept_run :: proc(sv:^Server) {
+    defer kai.thread_end()
+    for {
+        socket,remote,e:=net.accept_tcp(sv.listener)
+        slot:=-1
+        sync.mutex_lock(&sv.lock)
+        stopping:=sync.atomic_load(&sv.stopping)
+        if !stopping && e==nil {
+            // Before a key is proved a connection costs a thread and a
+            // handshake: one address holds few of them, and all of them a part.
+            unproved,same:=0,0
+            for x in sv.slots {
+                if !x.open || x.proved {continue}
+                unproved+=1
+                if x.address==remote.address {same+=1}
+            }
+            if unproved<UNPROVED_MAX && same<UNPROVED_PER_ADDRESS {
+                for x,k in sv.slots {
+                    if x.open {continue}
+                    sv.slots[k]={open=true,address=remote.address,socket=socket}
+                    slot=k
+                    break
+                }
+            }
+        }
+        sync.mutex_unlock(&sv.lock)
+        if stopping {
+            if e==nil {net.close(socket)}
+            return
+        }
+        if e!=nil {continue}
+        if slot<0 {
+            net.close(socket)
+            continue
+        }
+        Job :: struct {sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.Endpoint}
+        job,je:=new(Job)
+        started:^thread.Thread
+        if je==nil {
+            job^={sv,slot,socket,remote}
+            started=thread.create_and_start_with_poly_data(job,proc(job:^Job) {
+                defer kai.thread_end()
+                server_connection(job.sv,job.slot,job.socket,job.remote)
+                free(job)
+            },server_context(sv),self_cleanup=true)
+        }
+        if started==nil {
+            slot_end(sv,slot,nil)
+            free(job)
+        }
+    }
+}
+
+// Frees a slot and what its connection held: the socket, or the connection
+// that took it.
+@(private)
+slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
+    sync.mutex_lock(&sv.lock)
+    socket:=sv.slots[slot].socket
+    sv.slots[slot]={}
+    sync.cond_broadcast(&sv.ended)
+    sync.mutex_unlock(&sv.lock)
+    if c!=nil {
+        kai.conn_free(c)
+    } else {
+        net.close(socket)
+    }
+}
+
+// What one connection is to the server once its key is proved.
+@(private)
+Caller :: struct {
+    sv:^Server,
+    slot:int,
+    c:^kai.Conn,
+    key:kai.Key,
+    tokens:[TOKENS_PER_SESSION]Session_Token,
+    role_org:kai.Org_Id, // the org whose role was read last
+    role:kai.Role,
+    member:bool,
+    public:bool,         // that org has a public repository
+    role_read:time.Tick,
+    put_chunks:u32,      // kept since the last Put_End
+    put_bytes:u64,
+    put_refusal:kai.Refusal, // the first refusal since the last Put_End
+    raw:[]u8,            // store.CHUNK_MAX bytes
+    out:kai.Chunk_Out,
+}
+
+@(private)
+Session_Token :: struct {org:kai.Org_Id,scopes:authority.Scopes}
+
+@(private)
+server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.Endpoint) {
+    c,e:=kai.conn_accept(socket,remote,sv.identity)
+    if e!=.None {
+        slot_end(sv,slot,nil)
+        return
+    }
+    defer slot_end(sv,slot,c)
+    sync.mutex_lock(&sv.lock)
+    sv.slots[slot].proved,sv.slots[slot].c=true,c
+    sync.mutex_unlock(&sv.lock)
+    kai.conn_patience(c,RECEIVE_SLICE)
+    buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
+    raw,re:=make([]u8,store.CHUNK_MAX)
+    defer delete(buffer)
+    defer delete(raw)
+    if be!=nil || re!=nil {return}
+    se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,raw=raw}
+    oe:kai.Error
+    if se.out,oe=kai.chunk_out_make(c,.Chunks,nil);oe!=.None {return}
+    defer kai.chunk_out_destroy(&se.out)
+    first:=true
+    for {
+        free_all(context.temp_allocator)
+        kind,body,ok:=kai.conn_receive(c,buffer,&sv.stopping,first?(sv.options.first_request>0?sv.options.first_request:FIRST_REQUEST_SECONDS*time.Second):0)
+        if !ok || len(body)<4 {return}
+        first=false
+        id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
+        r:=kai.Reader{data=body[4:]}
+        if !request(&se,kind,id,&r) {return}
+    }
+}
+
+// --- Answers ---
+
+@(private)
+answer :: proc(se:^Caller,id:u32,a:[]u8=nil,b:[]u8=nil) -> bool {
+    head:=transmute([4]u8)u32le(id)
+    return kai.conn_send(se.c,.Ok,head[:],a,b)
+}
+
+@(private)
+refuse :: proc(se:^Caller,id:u32,refusal:kai.Refusal,why:string) -> bool {
+    head:[5]u8
+    id_bytes:=transmute([4]u8)u32le(id)
+    copy(head[:],id_bytes[:])
+    head[4]=u8(refusal)
+    return kai.conn_send(se.c,.Fail,head[:],transmute([]u8)why)
+}
+
+// Answers what the authority said: ok with body, or its refusal.
+@(private)
+settle :: proc(se:^Caller,id:u32,e:authority.Error,body:[]u8=nil) -> bool {
+    if e==.None {return answer(se,id,body)}
+    return refuse(se,id,refusal_of(e),authority.error_text(e))
+}
+
+@(private)
+refusal_of :: proc(e:authority.Error) -> kai.Refusal {
+    switch e {
+    case .None: return .None
+    case .Invalid_Argument,.Too_Large: return .Invalid
+    case .Unauthorized,.Last_Admin: return .Unauthorized
+    case .Missing: return .Missing
+    case .Exists: return .Exists
+    case .Expired: return .Expired
+    case .Moved: return .Moved
+    case .Locked: return .Locked
+    case .Busy,.Conflict: return .Busy
+    case .Corrupt,.Out_Of_Memory,.Io: return .Failed
+    }
+    return .Failed
+}
+
+// --- Roles and stores ---
+
+// The role of the session's device in org, read again every ROLE_SECONDS.
+@(private)
+session_role :: proc(se:^Caller,org:kai.Org_Id) -> (role:kai.Role,member:bool,public:bool,found:bool) {
+    if se.role_org==org && se.role_read!={} && time.tick_since(se.role_read)<ROLE_SECONDS*time.Second {return se.role,se.member,se.public,true}
+    o,e:=authority.org_read(se.sv.backing,org)
+    if e!=.None {return}
+    se.role_org,se.role_read=org,time.tick_now()
+    se.role,se.member=authority.org_role(&o,se.key)
+    se.public=false
+    for x in o.repos {se.public||=x.public}
+    return se.role,se.member,se.public,true
+}
+
+@(private)
+session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
+    for t in se.tokens {
+        if t.org==org && scope in t.scopes {return true}
+    }
+    return false
+}
+
+// Whether the session may read, or write, the chunks of a space of org.
+@(private)
+session_may :: proc(se:^Caller,org:kai.Org_Id,space:kai.Space,write:bool) -> bool {
+    role,member,public,found:=session_role(se,org)
+    if !found {return false}
+    switch space {
+    case .Repos:
+        if write {return member && role>=.Writer}
+        return member || public || session_scope(se,org,.Read)
+    case .Cache:
+        if write {return member && role>=.Writer || session_scope(se,org,.Cache_Write)}
+        return member || session_scope(se,org,.Cache_Read) || session_scope(se,org,.Cache_Write)
+    }
+    return false
+}
+
+// The store of a space of an org the server keeps, opened the first time.
+@(private)
+server_store :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space) -> ^store.Store {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    o,held:=sv.orgs[org]
+    if !held {
+        made,e:=new(Org_Stores,sv.allocator)
+        if e!=nil {return nil}
+        o=made
+        sv.orgs[org]=o
+    }
+    if !o.open[space] {
+        id:=org
+        name:[32]u8
+        root:=strings.concatenate({sv.root,"/orgs/",kai.hex_text(id[:],name[:]),space==.Repos?"/repos":"/cache"},context.temp_allocator)
+        opened,e:=store.open(root,sv.allocator)
+        if e!=.None {return nil}
+        o.stores[space],o.open[space]=opened,true
+    }
+    return &o.stores[space]
+}
+
+// Whether the repositories of org hold less than the server's quota, measured
+// again once a minute.
+@(private)
+server_room :: proc(sv:^Server,org:kai.Org_Id,s:^store.Store) -> bool {
+    if sv.options.quota<=0 {return true}
+    sync.mutex_lock(&sv.lock)
+    o:=sv.orgs[org]
+    stale:=o.measured=={} || time.tick_since(o.measured)>time.Minute
+    used:=o.used
+    sync.mutex_unlock(&sv.lock)
+    if stale {
+        usage,e:=store.usage(s)
+        if e!=.None {return true}
+        used=i64(usage.bytes)
+        sync.mutex_lock(&sv.lock)
+        o.used,o.measured=used,time.tick_now()
+        sync.mutex_unlock(&sv.lock)
+    }
+    return used<sv.options.quota
+}
+
+// Tells every connection that watches org that something of it moved. A send
+// holds the server's lock: an event is a few bytes into a connection's send
+// buffer, which a watcher that reads nothing fills only after thousands.
+@(private)
+server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    for x in sv.slots {
+        if !x.open || !x.watching || x.watch_org!=org || x.c==nil {continue}
+        body:[4+1+size_of(kai.Repo_Id)]u8
+        id:=transmute([4]u8)u32le(x.watch_id)
+        r:=repo
+        copy(body[:],id[:])
+        body[4]=u8(kind)
+        copy(body[5:],r[:])
+        kai.conn_send(x.c,.Event,body[:])
+    }
+}
+
+// --- Requests ---
+
+// Serves one request; false ends the connection: a body that does not parse,
+// a chunk that is not its address, a send that failed.
+@(private)
+request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    b:=sv.backing
+    now:=time.now()._nsec
+    org:=kai.read_value(r,kai.Org_Id)
+    whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
+    #partial switch kind {
+    case .Org_Create:
+        name:=kai.read_sized(r)
+        person:=kai.read_sized(r)
+        device:=kai.read_sized(r)
+        secret:=kai.read_value(r,[32]u8)
+        if !whole(r) {return false}
+        if !sv.options.open && crypto.compare_constant_time(secret[:],sv.operator[:])!=1 {
+            return refuse(se,id,.Unauthorized,"this server makes an org only for who holds its operator's secret: ask who runs it")
+        }
+        if folder_count(&sv.folder,"org")>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
+        return settle(se,id,authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device}))
+    case .Org_Read:
+        if !whole(r) {return false}
+        o,e:=authority.org_read(b,org)
+        if e!=.None {return settle(se,id,e)}
+        role,member:=authority.org_role(&o,se.key)
+        if !member {
+            // Who is in no org of this server learns of one only what it made public.
+            public:=make([dynamic]authority.Repo,context.temp_allocator)
+            for x in o.repos {
+                if x.public {append(&public,x)}
+            }
+            if len(public)==0 {return settle(se,id,.Missing)}
+            o.members,o.repos=nil,public
+        }
+        if !member || role<.Admin {o.invites,o.tokens=nil,nil}
+        bytes,be:=authority.org_bytes(&o)
+        return settle(se,id,be,bytes)
+    case .Member_Set:
+        m:authority.Member
+        m.key=kai.read_value(r,kai.Key)
+        m.role=kai.Role(kai.read_value(r,u8))
+        m.name=kai.read_sized(r)
+        m.device=kai.read_sized(r)
+        if !whole(r) {return false}
+        e:=authority.member_set(b,org,se.key,m)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
+    case .Member_Remove:
+        key:=kai.read_value(r,kai.Key)
+        if !whole(r) {return false}
+        e:=authority.member_remove(b,org,se.key,key)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
+    case .Repo_Set:
+        x:authority.Repo
+        x.id=kai.read_value(r,kai.Repo_Id)
+        x.public=kai.read_value(r,u8)!=0
+        x.name=kai.read_sized(r)
+        if !whole(r) {return false}
+        e:=authority.repo_set(b,org,se.key,x)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
+    case .Repo_Remove:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        if !whole(r) {return false}
+        e:=authority.repo_remove(b,org,se.key,repo)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
+    case .Invite_Make:
+        role:=kai.Role(kai.read_value(r,u8))
+        seconds:=i64(kai.read_value(r,u32le))
+        person:=kai.read_sized(r)
+        if !whole(r) {return false}
+        secret:[32]u8
+        crypto.rand_bytes(secret[:])
+        return settle(se,id,authority.invite_make(b,org,se.key,secret,role,person,now,seconds),secret[:])
+    case .Invite_Redeem:
+        secret:=kai.read_value(r,[32]u8)
+        person:=kai.read_sized(r)
+        device:=kai.read_sized(r)
+        if !whole(r) {return false}
+        role,e:=authority.invite_redeem(b,org,secret,{key=se.key,name=person,device=device},now)
+        if e==.None {
+            se.role_read={}
+            server_event(sv,org,.Org,{})
+        }
+        return settle(se,id,e,{u8(role)})
+    case .Invite_Drop,.Token_Drop:
+        hashed:=kai.read_value(r,[32]u8)
+        if !whole(r) {return false}
+        if kind==.Invite_Drop {return settle(se,id,authority.invite_drop(b,org,se.key,hashed))}
+        return settle(se,id,authority.token_drop(b,org,se.key,hashed))
+    case .Token_Make:
+        scopes:=transmute(authority.Scopes)kai.read_value(r,u8)
+        seconds:=i64(kai.read_value(r,u32le))
+        label:=kai.read_sized(r)
+        if !whole(r) {return false}
+        secret:[32]u8
+        crypto.rand_bytes(secret[:])
+        return settle(se,id,authority.token_make(b,org,se.key,secret,scopes,label,now,seconds),secret[:])
+    case .Token_Use:
+        secret:=kai.read_value(r,[32]u8)
+        if !whole(r) {return false}
+        scopes:authority.Scopes
+        for scope in authority.Scope {
+            if authority.token_allows(b,org,secret,scope,now) {scopes+={scope}}
+        }
+        if scopes=={} {return refuse(se,id,.Expired,"the server knows no such token of that org, or it is past its time: ask an admin for a new one")}
+        placed:=false
+        for &t in se.tokens {
+            if t.org!=org && t.scopes!={} {continue}
+            t={org,scopes+(t.org==org?t.scopes:{})}
+            placed=true
+            break
+        }
+        if !placed {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
+        return answer(se,id,{transmute(u8)scopes})
+    case .Refs_Read:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        if !whole(r) {return false}
+        refs,e:=authority.refs_read(b,org,repo,se.key,session_scope(se,org,.Read))
+        if e!=.None {return settle(se,id,e)}
+        bytes,be:=authority.refs_bytes(&refs)
+        return settle(se,id,be,bytes)
+    case .Locks_Read:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        if !whole(r) {return false}
+        locks,e:=authority.locks_read(b,org,repo,se.key,now)
+        if e!=.None {return settle(se,id,e)}
+        bytes,be:=authority.locks_bytes(&locks)
+        return settle(se,id,be,bytes)
+    case .Lock_Take:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        seconds:=i64(kai.read_value(r,u32le))
+        steal:=kai.read_value(r,u8)!=0
+        path:=kai.read_sized(r)
+        if !whole(r) {return false}
+        held,e:=authority.lock_take(b,org,repo,se.key,path,now,seconds,steal)
+        if e==.None {server_event(sv,org,.Locks,repo)}
+        if e==.Locked {
+            // Who holds it goes with the refusal: its key, after the code.
+            head:[5+size_of(kai.Key)]u8
+            id_bytes:=transmute([4]u8)u32le(id)
+            copy(head[:],id_bytes[:])
+            head[4]=u8(kai.Refusal.Locked)
+            copy(head[5:],held[:])
+            return kai.conn_send(se.c,.Fail,head[:])
+        }
+        return settle(se,id,e,held[:])
+    case .Lock_Release:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        force:=kai.read_value(r,u8)!=0
+        count:=int(kai.read_value(r,u16le))
+        if r.short || count>authority.LOCKS_MAX {return false}
+        paths:=make([]string,count,context.temp_allocator)
+        for &p in paths {p=kai.read_sized(r)}
+        if !whole(r) {return false}
+        released,e:=authority.lock_release(b,org,repo,se.key,paths,now,force)
+        if e==.None && released>0 {server_event(sv,org,.Locks,repo)}
+        n:=u16le(released)
+        return settle(se,id,e,mem.ptr_to_bytes(&n))
+    case .Missing:
+        space:=kai.read_value(r,u8)
+        addresses:=kai.addresses_read(r)
+        if !whole(r) || space>u8(max(kai.Space)) {return false}
+        if !session_may(se,org,kai.Space(space),false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org: ask an admin of the org for an invite")}
+        s:=server_store(sv,org,kai.Space(space))
+        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        lacking:=make([dynamic]store.Hash,0,len(addresses),context.temp_allocator)
+        for a in addresses {
+            if !store.chunk_here(s,a) {append(&lacking,a)}
+        }
+        w:=kai.writer_make(context.temp_allocator)
+        kai.addresses_write(&w,lacking[:])
+        return answer(se,id,w.data[:])
+    case .Put:
+        // Answered by the Put_End that follows: a push sends without waiting.
+        space:=kai.read_value(r,u8)
+        if r.short || space>u8(max(kai.Space)) {return false}
+        if se.put_refusal!=.None {return true}
+        if !session_may(se,org,kai.Space(space),true) {
+            se.put_refusal=.Unauthorized
+            return true
+        }
+        s:=server_store(sv,org,kai.Space(space))
+        if s==nil {
+            se.put_refusal=.Failed
+            return true
+        }
+        if kai.Space(space)==.Repos && !server_room(sv,org,s) {
+            se.put_refusal=.Full
+            return true
+        }
+        chunks,bytes,e:=kai.chunks_take(s,r,se.raw)
+        se.put_chunks+=u32(chunks)
+        se.put_bytes+=u64(bytes)
+        if e==.Corrupt {return false}
+        if e!=.None {se.put_refusal=e==.No_Space?.Full:.Failed}
+        return true
+    case .Put_End:
+        // org: the one the chunks went to, whose stores are made durable.
+        if !whole(r) {return false}
+        refusal:=se.put_refusal
+        body:struct #packed {chunks:u32le,bytes:u64le}
+        body.chunks,body.bytes=u32le(se.put_chunks),u64le(se.put_bytes)
+        se.put_chunks,se.put_bytes,se.put_refusal=0,0,.None
+        sync.mutex_lock(&sv.lock)
+        o:=sv.orgs[org]
+        sync.mutex_unlock(&sv.lock)
+        if o!=nil && refusal==.None {
+            for space in kai.Space {
+                if o.open[space] && store.commit(&o.stores[space])!=.None {refusal=.Failed}
+            }
+        }
+        switch refusal {
+        case .None: return answer(se,id,mem.ptr_to_bytes(&body))
+        case .Unauthorized: return refuse(se,id,refusal,"this device writes nothing in that org: ask an admin of the org for the writer role")
+        case .Full: return refuse(se,id,refusal,"the org's space on the server is full: ask who runs it for more, or remove repositories")
+        case .Invalid,.Missing,.Exists,.Expired,.Moved,.Locked,.Busy,.Failed:
+        }
+        return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")
+    case .Get:
+        space:=kai.read_value(r,u8)
+        addresses:=kai.addresses_read(r)
+        if !whole(r) || space>u8(max(kai.Space)) {return false}
+        if !session_may(se,org,kai.Space(space),false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org: ask an admin of the org for an invite")}
+        s:=server_store(sv,org,kai.Space(space))
+        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        return serve_chunks(se,id,s,addresses)
+    case .Graph:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        want:=kai.read_value(r,kai.Revision)
+        have:=kai.addresses_read(r)
+        if !whole(r) {return false}
+        if _,e:=authority.refs_read(b,org,repo,se.key,session_scope(se,org,.Read));e!=.None {return settle(se,id,e)}
+        s:=server_store(sv,org,.Repos)
+        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        span:=kai.span_make()
+        kai.span_skip(s,&span,have)
+        kai.span_history(s,&span,{want})
+        if len(span.missing)>0 {return refuse(se,id,.Missing,"the server does not hold that change whole: push it again from the machine that made it")}
+        chunks:=make([dynamic]store.Hash,context.temp_allocator)
+        sent:=make(map[store.Hash]struct{},allocator=context.temp_allocator)
+        for list in ([2][]store.Hash{span.changes[:],span.folders[:]}) {
+            for a in list {
+                if kai.object_chunks(s,a,se.raw,&sent,&chunks)!=.None {return refuse(se,id,.Failed,"an object of the repository does not read on the server")}
+            }
+        }
+        return serve_chunks(se,id,s,chunks[:])
+    case .Head_Set,.Bookmark_Move:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        expect,target:kai.Revision
+        name:string
+        if kind==.Bookmark_Move {expect=kai.read_value(r,kai.Revision)}
+        target=kai.read_value(r,kai.Revision)
+        if kind==.Bookmark_Move {name=kai.read_sized(r)}
+        if !whole(r) || target=={} {return false}
+        refs,e:=authority.refs_read(b,org,repo,se.key)
+        if e!=.None {return settle(se,id,e)}
+        if role,member,_,_:=session_role(se,org);!member || role<.Writer {return settle(se,id,.Unauthorized)}
+        s:=server_store(sv,org,.Repos)
+        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        // No ref names a history with a hole: what target reaches beyond the
+        // refs that stand is checked whole first, and made durable.
+        known:=make([dynamic]kai.Revision,context.temp_allocator)
+        for x in refs.bookmarks {append(&known,x.target)}
+        for x in refs.heads {append(&known,x.target)}
+        lacking,le:=kai.history_lacking(s,known[:],target)
+        if le==.Unauthorized {return refuse(se,id,.Unauthorized,"a change of that history is not signed by its author: the server keeps none")}
+        if store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")}
+        out:struct #packed {lacking:u32le,held:kai.Revision}
+        out.lacking=u32le(lacking)
+        if lacking==0 {
+            if kind==.Head_Set {
+                e=authority.head_set(b,org,repo,se.key,target,now)
+                out.held=target
+            } else {
+                out.held,e=authority.bookmark_move(b,org,repo,se.key,name,expect,target)
+                // Where it is goes back: its mover updates onto it.
+                if e==.Moved {e=.None}
+            }
+            if e!=.None {return settle(se,id,e)}
+            if out.held==target {server_event(sv,org,.Refs,repo)}
+        }
+        return answer(se,id,mem.ptr_to_bytes(&out))
+    case .Cache_Get:
+        keys:=kai.addresses_read(r)
+        if !whole(r) {return false}
+        if !session_may(se,org,.Cache,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org's cache: ask an admin of the org for an invite or a token")}
+        s:=server_store(sv,org,.Cache)
+        if s==nil {return refuse(se,id,.Failed,"the org's cache does not open on the server")}
+        outputs:=make([]store.Hash,len(keys),context.temp_allocator)
+        name:[64]u8
+        for key,i in keys {outputs[i],_=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name))}
+        return answer(se,id,mem.slice_data_cast([]u8,outputs))
+    case .Cache_Put:
+        key:=kai.read_value(r,store.Hash)
+        output:=kai.read_value(r,store.Hash)
+        if !whole(r) || output=={} {return false}
+        if !session_may(se,org,.Cache,true) {return refuse(se,id,.Unauthorized,"this device writes nothing in that org's cache: ask an admin of the org for the writer role or a token")}
+        s:=server_store(sv,org,.Cache)
+        if s==nil {return refuse(se,id,.Failed,"the org's cache does not open on the server")}
+        // The first output of a key stands: a second writer learns of it.
+        name:[64]u8
+        if held,e:=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name));e==.None {return answer(se,id,held[:])}
+        if !kai.object_whole(s,output,se.raw) {return refuse(se,id,.Missing,"the server does not hold that output whole: put its chunks first")}
+        if store.ref_set(s,CACHE_NAMESPACE,store.hex(key,&name),output)!=.None || store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the output: check its disk")}
+        return answer(se,id,output[:])
+    case .Watch:
+        if !whole(r) {return false}
+        if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
+        sync.mutex_lock(&sv.lock)
+        x:=&sv.slots[se.slot]
+        x.watching,x.watch_org,x.watch_id=true,org,id
+        sync.mutex_unlock(&sv.lock)
+        return answer(se,id)
+    }
+    return false
+}
+
+// Sends the chunks of addresses that s holds, in order, then those it lacks,
+// then the answer: how many of each.
+@(private)
+serve_chunks :: proc(se:^Caller,id:u32,s:^store.Store,addresses:[]store.Hash) -> bool {
+    head:=transmute([4]u8)u32le(id)
+    se.out.prefix=head[:]
+    defer se.out.prefix=nil
+    lacking:=make([dynamic]store.Hash,context.temp_allocator)
+    sent:=0
+    for a in addresses {
+        #partial switch kai.chunk_out_add(&se.out,s,a) {
+        case .None: sent+=1
+        case .Unreachable: return false
+        case: append(&lacking,a)
+        }
+    }
+    if kai.chunk_out_flush(&se.out)!=.None {return false}
+    for k:=0;k<len(lacking);k+=kai.WANT_MAX {
+        w:=kai.writer_make(context.temp_allocator)
+        kai.addresses_write(&w,lacking[k:min(len(lacking),k+kai.WANT_MAX)])
+        if !kai.conn_send(se.c,.Lack,head[:],w.data[:]) {return false}
+    }
+    out:struct #packed {sent,lacking:u32le}
+    out.sent,out.lacking=u32le(sent),u32le(len(lacking))
+    return answer(se,id,mem.ptr_to_bytes(&out))
+}
+
+// --- The folder of documents ---
+
+// A folder that keeps the authority's documents, one file each: its version
+// is the SHA-256 of its bytes, and a write lands by a rename, under one lock.
+// One process writes a folder; servers that share their state share a bucket.
+Folder :: struct {
+    root:string,
+    lock:sync.Mutex,
+    allocator:runtime.Allocator,
+}
+
+@(private)
+folder_init :: proc(f:^Folder,root:string,allocator:runtime.Allocator) -> bool {
+    f^={allocator=allocator}
+    e:runtime.Allocator_Error
+    f.root,e=strings.clone(root,allocator)
+    return e==nil
+}
+
+@(private)
+folder_destroy :: proc(f:^Folder) {
+    delete(f.root,f.allocator)
+    f^={}
+}
+
+folder_backing :: proc(f:^Folder) -> authority.Backing {
+    return {data=f,get=folder_get,put=folder_put}
+}
+
+// How many documents the folder keeps under prefix.
+@(private)
+folder_count :: proc(f:^Folder,prefix:string) -> int {
+    entries,e:=os.read_all_directory_by_path(strings.concatenate({f.root,"/",prefix},context.temp_allocator),context.temp_allocator)
+    if e!=nil {return 0}
+    return len(entries)
+}
+
+@(private)
+folder_read :: proc(f:^Folder,name:string,allocator:runtime.Allocator) -> (bytes:[]u8,version:authority.Version,error:authority.Error) {
+    read,e:=os.read_entire_file(strings.concatenate({f.root,"/",name},context.temp_allocator),allocator)
+    if e!=nil {
+        if general,is_general:=e.(os.General_Error);is_general && general==.Not_Exist {return nil,{},.Missing}
+        return nil,{},.Io
+    }
+    hash.hash_bytes_to_buffer(.SHA256,read,version[:])
+    return read,version,.None
+}
+
+@(private)
+folder_get :: proc(data:rawptr,name:string,allocator:runtime.Allocator) -> (bytes:[]u8,version:authority.Version,error:authority.Error) {
+    f:=(^Folder)(data)
+    sync.mutex_lock(&f.lock)
+    defer sync.mutex_unlock(&f.lock)
+    return folder_read(f,name,allocator)
+}
+
+@(private)
+folder_put :: proc(data:rawptr,name:string,bytes:[]u8,expect:authority.Version) -> (version:authority.Version,error:authority.Error) {
+    f:=(^Folder)(data)
+    sync.mutex_lock(&f.lock)
+    defer sync.mutex_unlock(&f.lock)
+    _,held,e:=folder_read(f,name,context.temp_allocator)
+    if e!=.None && e!=.Missing {return {},e}
+    if held!=expect {return {},.Conflict}
+    path:=strings.concatenate({f.root,"/",name},context.temp_allocator)
+    if cut:=strings.last_index_byte(path,'/');cut>0 {os.make_directory_all(path[:cut])}
+    temp:=strings.concatenate({path,".new"},context.temp_allocator)
+    file,oe:=os.open(temp,{.Write,.Create,.Trunc},{.Read_User,.Write_User})
+    if oe!=nil {return {},.Io}
+    n,we:=os.write(file,bytes)
+    se:=os.sync(file)
+    os.close(file)
+    if we!=nil || se!=nil || n!=len(bytes) || os.rename(temp,path)!=nil {
+        os.remove(temp)
+        return {},.Io
+    }
+    hash.hash_bytes_to_buffer(.SHA256,bytes,version[:])
+    return version,.None
+}

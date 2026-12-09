@@ -1,0 +1,390 @@
+package hub
+
+import "core:crypto"
+import "core:fmt"
+import "core:net"
+import "core:slice"
+import "core:strings"
+import "core:testing"
+import "core:time"
+import "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:kai/remote"
+import "mirai:std/base"
+import "mirai:store"
+
+// A machine of these tests: a store, a device key and a connection to the server.
+@(private="file")
+Device :: struct {
+    s:store.Store,
+    identity:kai.Identity,
+    l:remote.Link,
+}
+
+@(private="file")
+device_open :: proc(t:^testing.T,d:^Device,sv:^Server,folder,name:string,loc:=#caller_location) -> bool {
+    e:store.Error
+    d.s,e=store.open(strings.concatenate({folder,"/",name},context.temp_allocator))
+    if !testing.expect_value(t,e,store.Error.None,loc) {return false}
+    d.identity=kai.identity_make()
+    return testing.expect_value(t,remote.link_open(&d.l,test_server(sv),d.identity),kai.Error.None,loc)
+}
+
+@(private="file")
+device_close :: proc(d:^Device) {
+    remote.link_close(&d.l)
+    store.close(&d.s)
+}
+
+@(private="file")
+test_server :: proc(sv:^Server) -> string {
+    return server_name(sv,fmt.tprintf("127.0.0.1:%d",sv.port))
+}
+
+@(private="file")
+test_start :: proc(t:^testing.T,sv:^Server,folder:string,options:=Server_Options{}) -> bool {
+    o:=options
+    o.root,o.host,o.port=strings.concatenate({folder,"/server"},context.temp_allocator),"127.0.0.1",-1
+    why,ok:=server_start(sv,o)
+    return testing.expectf(t,ok,"the server starts: %s",why)
+}
+
+// A change of files (path, text) on parents in s, signed by identity.
+@(private="file")
+change_of :: proc(t:^testing.T,s:^store.Store,identity:^kai.Identity,files:[][2]string,parents:[]kai.Revision={},loc:=#caller_location) -> kai.Revision {
+    list:=make([dynamic]kai.File,context.temp_allocator)
+    for f in files {
+        address,e:=store.put(s,transmute([]u8)f[1])
+        testing.expect_value(t,e,store.Error.None,loc)
+        append(&list,kai.File{path=f[0],kind=.File,address=address,size=u64(len(f[1]))})
+    }
+    slice.sort_by(list[:],proc(a,b:kai.File) -> bool {return a.path<b.path})
+    tree,te:=kai.tree_build(s,list[:])
+    testing.expect_value(t,te,kai.Error.None,loc)
+    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=identity.key,created=1,written=1,description="work",parents=parents}
+    revision,ce:=kai.change_put(s,&c,identity)
+    testing.expect_value(t,ce,kai.Error.None,loc)
+    testing.expect_value(t,store.commit(s),store.Error.None,loc)
+    return revision
+}
+
+// A text of size bytes no chunk of which repeats.
+@(private="file")
+noise_text :: proc(size:int,seed:u8) -> string {
+    bytes:=make([]u8,size,context.temp_allocator)
+    crypto.rand_bytes(bytes)
+    bytes[0]=seed
+    return string(bytes)
+}
+
+// An org exists only by who may make one, and what each device does in it is
+// its role's: the operator's secret makes it, an invite admits one device
+// once, a reader pushes nothing, and a device of no org learns nothing of it.
+@(test)
+an_org_on_a_server_is_made_and_joined_by_who_may :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-org")
+    sv:Server
+    if !test_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    admin,writer,reader,stranger:Device
+    if !device_open(t,&admin,&sv,folder,"admin") || !device_open(t,&writer,&sv,folder,"writer") ||
+       !device_open(t,&reader,&sv,folder,"reader") || !device_open(t,&stranger,&sv,folder,"stranger") {return}
+    defer device_close(&admin)
+    defer device_close(&writer)
+    defer device_close(&reader)
+    defer device_close(&stranger)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&stranger.l,org,"studio","eve","laptop",{}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.org_create(&admin.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&admin.l,org,"studio","ana","desk",sv.operator),kai.Error.Invalid_Argument)
+    testing.expect_value(t,admin.l.refusal,kai.Refusal.Exists)
+    testing.expect_value(t,remote.repo_set(&admin.l,org,{id=repo,name="game"}),kai.Error.None)
+    _,_,se:=remote.org_read(&stranger.l,org)
+    testing.expect_value(t,se,kai.Error.Missing)
+    _,ie:=remote.invite_make(&writer.l,org,.Writer,"bo",3600)
+    testing.expect_value(t,ie,kai.Error.Unauthorized)
+    secret,me:=remote.invite_make(&admin.l,org,.Writer,"bo",3600)
+    testing.expect_value(t,me,kai.Error.None)
+    role,re:=remote.invite_redeem(&writer.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    testing.expect_value(t,role,kai.Role.Writer)
+    _,re=remote.invite_redeem(&stranger.l,org,secret,"eve","laptop")
+    testing.expect_value(t,re,kai.Error.Missing)
+    secret,_=remote.invite_make(&admin.l,org,.Reader,"cy",3600)
+    _,re=remote.invite_redeem(&reader.l,org,secret,"cy","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    o,_,oe:=remote.org_read(&writer.l,org)
+    testing.expect_value(t,oe,kai.Error.None)
+    testing.expect_value(t,len(o.members),3)
+    testing.expect_value(t,len(o.invites),0)
+    // A reader's push is refused where it starts, and its head never moves.
+    revision:=change_of(t,&reader.s,&reader.identity,{{"a.txt","one"}})
+    testing.expect_value(t,remote.push_head(&reader.l,&reader.s,org,repo,revision,nil),kai.Error.Unauthorized)
+    refs,_,fe:=remote.refs_read(&reader.l,org,repo)
+    testing.expect_value(t,fe,kai.Error.None)
+    testing.expect_value(t,len(refs.heads),0)
+    _,_,fe=remote.refs_read(&stranger.l,org,repo)
+    testing.expect_value(t,fe,kai.Error.Unauthorized)
+    // A public repository reads for anyone; the org's members stay its own.
+    testing.expect_value(t,remote.repo_set(&admin.l,org,{id=repo,name="game",public=true}),kai.Error.None)
+    _,_,fe=remote.refs_read(&stranger.l,org,repo)
+    testing.expect_value(t,fe,kai.Error.None)
+    o,_,oe=remote.org_read(&stranger.l,org)
+    testing.expect_value(t,oe,kai.Error.None)
+    testing.expect_value(t,len(o.members),0)
+    testing.expect_value(t,len(o.repos),1)
+}
+
+// What a machine publishes another takes: every change and folder at once,
+// the files of what it checks out when it asks, and of two machines that move
+// main from the same place one does and the other is told where it is.
+@(test)
+a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-sync")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+
+    big:=noise_text(3<<20,1)
+    first:=change_of(t,&a.s,&a.identity,{{"big.bin",big},{"docs/readme.txt","hello"}})
+    second:=change_of(t,&a.s,&a.identity,{{"big.bin",big},{"docs/readme.txt","hello again"},{"src/main.odin","package main"}},{first})
+    // A bookmark never moves to what the server does not hold.
+    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},second)
+    testing.expect_value(t,me,kai.Error.None)
+    testing.expect(t,m.lacking>0 && m.held=={},"a bookmark to a change not pushed does not move")
+    progress:remote.Progress
+    a.l.progress=&progress
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,second,nil),kai.Error.None)
+    sent:=progress.chunks
+    testing.expect(t,sent>0 && progress.bytes>3<<20,"the push counts what it sent")
+    m,me=remote.bookmark_move(&a.l,org,repo,"main",{},second)
+    testing.expect_value(t,me,kai.Error.None)
+    testing.expect(t,m.lacking==0 && m.held==second,"main moves once its change is whole on the server")
+    // What is there is not sent again.
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,second,{second}),kai.Error.None)
+    testing.expect_value(t,progress.chunks,sent)
+
+    refs,_,fe:=remote.refs_read(&b.l,org,repo)
+    testing.expect_value(t,fe,kai.Error.None)
+    if !testing.expect_value(t,len(refs.bookmarks),1) {return}
+    main:=refs.bookmarks[0].target
+    testing.expect_value(t,main,second)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,org,repo,main,nil),kai.Error.None)
+    // The history is whole without a file of it: both changes read, and the checkout lists what it lacks.
+    for revision in ([]kai.Revision{first,second}) {
+        _,ce:=kai.change_get(&b.s,revision,context.temp_allocator)
+        testing.expect_value(t,ce,kai.Error.None)
+    }
+    lacking,le:=remote.files_lacking(&b.s,main)
+    testing.expect_value(t,le,kai.Error.None)
+    testing.expect_value(t,len(lacking),3)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,org,main),kai.Error.None)
+    lacking,_=remote.files_lacking(&b.s,main)
+    testing.expect_value(t,len(lacking),0)
+    // The file only the first change holds stays on the server until something reads it.
+    missing:=make([dynamic]store.Hash,context.temp_allocator)
+    kai.closure_walk(&b.s,{main},nil,&missing)
+    testing.expect_value(t,len(missing),1)
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,org,first,{main}),kai.Error.None)
+    clear(&missing)
+    kai.closure_walk(&b.s,{main},nil,&missing)
+    testing.expect_value(t,len(missing),0)
+
+    // Both move main from second: the first to arrive does, the other is told where main is.
+    mine:=change_of(t,&a.s,&a.identity,{{"a.txt","mine"}},{second})
+    theirs:=change_of(t,&b.s,&b.identity,{{"b.txt","theirs"}},{second})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,mine,{second}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,org,repo,theirs,{second}),kai.Error.None)
+    m,me=remote.bookmark_move(&a.l,org,repo,"main",second,mine)
+    testing.expect(t,me==.None && m.held==mine,"the first publish moves main")
+    m,me=remote.bookmark_move(&b.l,org,repo,"main",second,theirs)
+    testing.expect(t,me==.None && m.lacking==0 && m.held==mine,"the second is told where main is")
+    // It takes what won, merges and publishes from there.
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,org,repo,mine,{second,theirs}),kai.Error.None)
+    merged:=change_of(t,&b.s,&b.identity,{{"a.txt","mine"},{"b.txt","theirs"}},{mine,theirs})
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,org,repo,merged,{mine,theirs}),kai.Error.None)
+    m,me=remote.bookmark_move(&b.l,org,repo,"main",mine,merged)
+    testing.expect(t,me==.None && m.held==merged,"the publish after the update moves main")
+}
+
+// A change nobody signed never becomes a head, and a head never names a
+// history the server holds part of.
+@(test)
+a_server_keeps_no_head_it_cannot_stand_behind :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-whole")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    revision:=change_of(t,&a.s,&a.identity,{{"big.bin",noise_text(1<<20,2)},{"a.txt","one"}})
+    // The change and its folders alone: the file's chunks stay behind.
+    span:=kai.span_make()
+    kai.span_history(&a.s,&span,{revision})
+    chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    scratch:=kai.scratch_make()
+    for list in ([2][]store.Hash{span.folders[:],span.changes[:]}) {
+        for address in list {testing.expect_value(t,kai.object_chunks(&a.s,address,scratch,nil,&chunks),kai.Error.None)}
+    }
+    testing.expect_value(t,remote.put(&a.l,&a.s,org,.Repos,chunks[:]),kai.Error.None)
+    m,me:=remote.head_set(&a.l,org,repo,revision)
+    testing.expect_value(t,me,kai.Error.None)
+    testing.expect_value(t,m.lacking,2)
+    refs,_,_:=remote.refs_read(&a.l,org,repo)
+    testing.expect_value(t,len(refs.heads),0)
+    // The push that follows finds what is missing though the roots are there.
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,revision,nil),kai.Error.None)
+    refs,_,_=remote.refs_read(&a.l,org,repo)
+    testing.expect_value(t,len(refs.heads),1)
+    // A change signed by another key than its author's.
+    other:=kai.identity_make()
+    forged:=kai.Change{id=kai.random_id(kai.Change_Id),tree=span.folders[0],author=other.key,created=1,written=1,parents={revision}}
+    bytes,ee:=kai.change_encode(&forged,&other,context.temp_allocator)
+    testing.expect_value(t,ee,kai.Error.None)
+    bytes[len(bytes)-1]~=1
+    address,pe:=kai.object_put(&a.s,.Change,bytes)
+    testing.expect_value(t,pe,kai.Error.None)
+    store.commit(&a.s)
+    clear(&chunks)
+    testing.expect_value(t,kai.object_chunks(&a.s,address,scratch,nil,&chunks),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,org,.Repos,chunks[:]),kai.Error.None)
+    _,me=remote.head_set(&a.l,org,repo,address)
+    testing.expect_value(t,me,kai.Error.Unauthorized)
+}
+
+// A machine talks only to the server it names, and a connection that proves
+// no key or asks nothing gives its place back.
+@(test)
+a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-limits")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true,first_request=300*time.Millisecond}) {return}
+    defer server_stop(&sv)
+    identity:=kai.identity_make()
+    other:=kai.identity_make()
+    l:remote.Link
+    wrong:=kai.server_text(fmt.tprintf("127.0.0.1:%d",sv.port),other.key)
+    testing.expect_value(t,remote.link_open(&l,wrong,identity),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.link_open(&l,fmt.tprintf("127.0.0.1:%d",sv.port),identity),kai.Error.Invalid_Argument)
+    // One address holds only so many connections that prove nothing.
+    idle:[UNPROVED_PER_ADDRESS+2]net.TCP_Socket
+    for &socket in idle {
+        s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port)
+        testing.expect(t,e==nil,"an idle socket connects")
+        socket=s
+    }
+    defer for socket in idle {net.close(socket)}
+    time.sleep(100*time.Millisecond)
+    open:=0
+    for x in sv.slots {open+=int(x.open)}
+    testing.expect_value(t,open,UNPROVED_PER_ADDRESS)
+    // A proved connection that asks nothing ends at its deadline.
+    for socket in idle {net.shutdown(socket,.Both)}
+    quiet:remote.Link
+    for _ in 0..<50 {
+        if remote.link_open(&quiet,test_server(&sv),identity)==.None {break}
+        time.sleep(20*time.Millisecond)
+    }
+    if !testing.expect(t,quiet.c!=nil,"a machine connects once the idle sockets left") {return}
+    defer remote.link_close(&quiet)
+    time.sleep(700*time.Millisecond)
+    _,_,e:=remote.org_read(&quiet,kai.random_id(kai.Org_Id))
+    testing.expect_value(t,e,kai.Error.Unreachable)
+    // A request that does not parse ends the connection.
+    hostile:remote.Link
+    testing.expect_value(t,remote.link_open(&hostile,test_server(&sv),identity),kai.Error.None)
+    defer remote.link_close(&hostile)
+    testing.expect(t,kai.conn_send(hostile.c,.Missing,{1,0,0,0,9,9}),"the hostile request is sent")
+    _,_,e=remote.org_read(&hostile,kai.random_id(kai.Org_Id))
+    testing.expect_value(t,e,kai.Error.Unreachable)
+}
+
+// The cache keeps the first output of a key, only once it holds it, and only
+// from who may write: a token gives a machine of no org what its scopes say.
+@(test)
+a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-cache")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    key:=store.address_of_bytes(transmute([]u8)string("key"))
+    output,_:=store.put(&a.s,transmute([]u8)noise_text(600<<10,3))
+    store.commit(&a.s)
+    _,e:=remote.cache_put(&a.l,org,key,output)
+    testing.expect_value(t,e,kai.Error.Missing)
+    chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,org,.Cache,chunks[:]),kai.Error.None)
+    stands,pe:=remote.cache_put(&a.l,org,key,output)
+    testing.expect(t,pe==.None && stands==output,"the first output of a key stands")
+    second,_:=store.put(&a.s,transmute([]u8)noise_text(64<<10,4))
+    store.commit(&a.s)
+    clear(&chunks)
+    kai.object_chunks(&a.s,second,kai.scratch_make(),nil,&chunks)
+    testing.expect_value(t,remote.put(&a.l,&a.s,org,.Cache,chunks[:]),kai.Error.None)
+    stands,pe=remote.cache_put(&a.l,org,key,second)
+    testing.expect(t,pe==.None && stands==output,"a second output of the key does not replace it")
+    // b is in no org: nothing without a token, a read with Cache_Read, no put without Cache_Write.
+    outputs:[1]store.Hash
+    testing.expect_value(t,remote.cache_get(&b.l,org,{key},outputs[:]),kai.Error.Unauthorized)
+    secret,te:=remote.token_make(&a.l,org,{.Cache_Read},"build machine",3600)
+    testing.expect_value(t,te,kai.Error.None)
+    scopes,ue:=remote.token_use(&b.l,org,secret)
+    testing.expect(t,ue==.None && scopes==authority.Scopes{.Cache_Read},"the token gives its scopes")
+    testing.expect_value(t,remote.cache_get(&b.l,org,{key},outputs[:]),kai.Error.None)
+    testing.expect_value(t,outputs[0],output)
+    testing.expect_value(t,remote.fetch_objects(&b.l,&b.s,org,.Cache,{output}),kai.Error.None)
+    testing.expect(t,kai.object_whole(&b.s,output,kai.scratch_make()),"the output came whole")
+    _,pe=remote.cache_put(&b.l,org,store.address_of_bytes(transmute([]u8)string("other")),output)
+    testing.expect_value(t,pe,kai.Error.Unauthorized)
+}
+
+// A lock is one member's until released, and who asks next learns who holds it.
+@(test)
+a_lock_on_a_server_says_who_holds_it :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-locks")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,remote.lock_take(&b.l,org,repo,"art/hero.mesh",3600),kai.Error.None)
+    testing.expect_value(t,remote.lock_take(&a.l,org,repo,"art/hero.mesh",3600),kai.Error.Locked)
+    testing.expect_value(t,a.l.holder,b.identity.key)
+    locks,le:=remote.locks_read(&a.l,org,repo)
+    testing.expect(t,le==.None && len(locks.locks)==1,"the lock is listed")
+    testing.expect_value(t,remote.lock_take(&a.l,org,repo,"art/hero.mesh",3600,true),kai.Error.None)
+    released,re:=remote.lock_release(&a.l,org,repo,{"art/hero.mesh"})
+    testing.expect(t,re==.None && released==1,"its holder releases it")
+}

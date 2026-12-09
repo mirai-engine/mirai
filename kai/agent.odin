@@ -1001,7 +1001,7 @@ peer_read_run :: proc(p:^Peer) {
         }
         first=.None
         r:=Reader{data=body}
-        switch kind {
+        #partial switch kind {
         case .None:
         case .Hello:
             if greeted {return}

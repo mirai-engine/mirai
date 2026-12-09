@@ -330,7 +330,7 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
         if r.short || found || at!=len(o.tokens) || t.scopes=={} || t.scopes-SCOPES_ALL!={} || t.label!="" && !kai.name_valid(t.label) {return {},.Corrupt}
         if _,e:=append(&o.tokens,t);e!=nil {return {},.Out_Of_Memory}
     }
-    if !done(&r) || admins(&o)==0 {return {},.Corrupt}
+    if !done(&r) {return {},.Corrupt}
     return o,.None
 }
 
@@ -339,7 +339,8 @@ org_load :: proc(b:Backing,org:kai.Org_Id,allocator:runtime.Allocator) -> (o:Org
     body:[]u8
     body,version=load(b,org_doc(org,allocator),.Org,allocator) or_return
     o=org_decode(body,allocator) or_return
-    if o.id!=org {return {},{},.Corrupt}
+    // What a server shows of an org may list no member; what it keeps has an admin.
+    if o.id!=org || admins(&o)==0 {return {},{},.Corrupt}
     return
 }
 

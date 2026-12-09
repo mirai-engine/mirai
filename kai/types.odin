@@ -43,7 +43,7 @@ Identity :: struct {
 // 8 named a kind no longer made: never given again, so no object of it reads as another.
 Object_Kind :: enum u8 {
     None,Folder,Conflict,Change,View,Operation,Stat_Index,DDC_Set,Org=9,Repo_Refs,Note,Invite,
-    Invite_Grant,Admission,
+    Invite_Grant,Admission,Told,
 }
 
 // The format of each kind of object, which the meta of its root carries:
@@ -51,7 +51,7 @@ Object_Kind :: enum u8 {
 VERSIONS :: #sparse[Object_Kind]u16{
     .None=0,.Folder=1,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
     .DDC_Set=4,.Org=2,.Repo_Refs=1,.Note=1,.Invite=1,
-    .Invite_Grant=1,.Admission=1,
+    .Invite_Grant=1,.Admission=1,.Told=1,
 }
 
 Error :: enum u8 {
@@ -262,41 +262,44 @@ signature_valid :: proc(key:Key,message:[]u8,signature:Signature) -> bool {
 }
 
 // Writes records: appends to a buffer of the caller's allocator.
-@(private)
 Writer :: struct {
     data:[dynamic]u8,
     failed:bool,
 }
 
-@(private)
 writer_make :: proc(allocator:runtime.Allocator) -> Writer {
     return {data=make([dynamic]u8,allocator)}
 }
 
-@(private)
 write_bytes :: proc(w:^Writer,bytes:[]u8) {
     if w.failed {return}
     if _,e:=append(&w.data,..bytes);e!=nil {w.failed=true}
 }
 
-@(private)
 write_value :: proc(w:^Writer,value:$T) {
     v:=value
     write_bytes(w,mem.ptr_to_bytes(&v))
 }
 
-@(private)
 write_string :: proc(w:^Writer,text:string) {write_bytes(w,transmute([]u8)text)}
 
+// A text of at most 65535 bytes, its length first.
+write_sized :: proc(w:^Writer,text:string) {
+    if len(text)>int(max(u16)) {
+        w.failed=true
+        return
+    }
+    write_value(w,u16le(len(text)))
+    write_string(w,text)
+}
+
 // Reads records: a read past the end marks the reader short and gives zeros.
-@(private)
 Reader :: struct {
     data:[]u8,
     at:int,
     short:bool,
 }
 
-@(private)
 read_bytes :: proc "contextless" (r:^Reader,count:int) -> []u8 {
     if r.short || count<0 || count>len(r.data)-r.at {
         r.short=true
@@ -307,15 +310,18 @@ read_bytes :: proc "contextless" (r:^Reader,count:int) -> []u8 {
     return bytes
 }
 
-@(private)
 read_value :: proc "contextless" (r:^Reader,$T:typeid) -> (value:T) {
     bytes:=read_bytes(r,size_of(T))
     if bytes!=nil {mem.copy_non_overlapping(&value,raw_data(bytes),size_of(T))}
     return
 }
 
+// What write_sized wrote: a slice of the reader's bytes.
+read_sized :: proc "contextless" (r:^Reader) -> string {
+    return string(read_bytes(r,int(read_value(r,u16le))))
+}
+
 // A count of items of size bytes each that the bytes left can hold.
-@(private)
 count_fits :: proc "contextless" (r:^Reader,count:u64,size:int) -> bool {
     return !r.short && count<=u64(len(r.data)-r.at)/u64(max(size,1))
 }

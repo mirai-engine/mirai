@@ -1,0 +1,424 @@
+// What a machine asks of a Kai server (kai/hub): one connection, opened by
+// whoever needs it and closed when it is done, on which it asks and is
+// answered. Nothing here listens, and nothing runs between two calls: with
+// the server away every call fails at once with Unreachable, and whatever
+// needs no server (kai) goes on.
+package remote
+
+import "base:runtime"
+import "core:mem"
+import "core:sync"
+import "core:time"
+import "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:store"
+
+REQUEST_SECONDS :: 60 // a server silent for this long after a request is unreachable
+RECEIVE_SLICE :: 200*time.Millisecond
+
+// One connection to a server.
+Link :: struct {
+    c:^kai.Conn,
+    buffer:[]u8,          // one message
+    raw:[]u8,             // store.CHUNK_MAX bytes: a chunk being checked
+    next:u32,             // the id of the next request
+    cancel:^bool,         // set by another thread: every wait ends
+    refusal:kai.Refusal,  // why the server refused the last call that failed
+    why:string,           // and what it said to do, "" when the failure is not its refusal
+    why_bytes:[512]u8,
+    holder:kai.Key,       // who holds the path a Lock_Take was refused for
+    progress:^Progress,   // counts what a push or a pull moves, when given
+    allocator:runtime.Allocator,
+}
+
+// What a push or a pull moved so far, read by another thread (atomics).
+Progress :: struct {
+    chunks:i64,  // moved
+    bytes:i64,   // of them, as files hold them
+    total:i64,   // chunks to move in all, as known so far
+    began:time.Tick,
+}
+
+// Connects to server (host:port#key) as identity and refuses any other key
+// there. Invalid_Argument when server names no key; Unreachable when nothing
+// answers; Unauthorized when what answers is not that server.
+link_open :: proc(l:^Link,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator) -> kai.Error {
+    l^={cancel=cancel,allocator=allocator}
+    address,key,ok:=kai.server_parse(server)
+    if !ok {return .Invalid_Argument}
+    c,e:=kai.conn_dial(address,identity,key,{},cancel)
+    if e!=.None {return e}
+    buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,allocator)
+    raw,re:=make([]u8,store.CHUNK_MAX,allocator)
+    if be!=nil || re!=nil {
+        delete(buffer,allocator)
+        delete(raw,allocator)
+        kai.conn_free(c)
+        return .Out_Of_Memory
+    }
+    kai.conn_patience(c,RECEIVE_SLICE)
+    l.c,l.buffer,l.raw=c,buffer,raw
+    return .None
+}
+
+link_close :: proc(l:^Link) {
+    if l.c==nil {return}
+    kai.conn_free(l.c)
+    delete(l.buffer,l.allocator)
+    delete(l.raw,l.allocator)
+    l^={}
+}
+
+// What goes wrong beyond a refusal ends the link: every call after it is Unreachable.
+@(private)
+link_fail :: proc(l:^Link,e:kai.Error) -> kai.Error {
+    if l.c!=nil {kai.conn_close(l.c)}
+    l.refusal,l.why=.None,""
+    return e
+}
+
+// Sends a request; its id.
+@(private)
+ask :: proc(l:^Link,kind:kai.Msg,body:[]u8,more:[]u8=nil) -> (id:u32,error:kai.Error) {
+    if l.c==nil {return 0,.Unreachable}
+    l.next+=1
+    id=l.next
+    head:=transmute([4]u8)u32le(id)
+    if !kai.conn_send(l.c,kind,head[:],body,more) {return 0,link_fail(l,.Unreachable)}
+    return id,.None
+}
+
+// What the chunks a request is answered with go to.
+@(private)
+Sink :: struct {
+    s:^store.Store,
+    lacking:^[dynamic]store.Hash,
+}
+
+// Waits for the answer to id: its body, in the link's buffer until the next
+// call. The chunks that come before it are kept in sink's store.
+@(private)
+answer_wait :: proc(l:^Link,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Error) {
+    for {
+        kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,REQUEST_SECONDS*time.Second)
+        if !ok || len(bytes)<4 {return nil,link_fail(l,.Unreachable)}
+        got:=u32(bytes[0])|u32(bytes[1])<<8|u32(bytes[2])<<16|u32(bytes[3])<<24
+        rest:=bytes[4:]
+        #partial switch kind {
+        case .Event: continue
+        case .Ok:
+            if got!=id {return nil,link_fail(l,.Corrupt)}
+            l.refusal,l.why=.None,""
+            return rest,.None
+        case .Fail:
+            if got!=id || len(rest)<1 || rest[0]==0 || rest[0]>u8(max(kai.Refusal)) {return nil,link_fail(l,.Corrupt)}
+            l.refusal=kai.Refusal(rest[0])
+            if l.refusal==.Locked && len(rest)==1+size_of(kai.Key) {
+                mem.copy(&l.holder,&rest[1],size_of(kai.Key))
+                l.why=""
+            } else {
+                l.why=string(l.why_bytes[:copy(l.why_bytes[:],rest[1:])])
+            }
+            return nil,refusal_error(l.refusal)
+        case .Chunks:
+            if got!=id || sink.s==nil {return nil,link_fail(l,.Corrupt)}
+            r:=kai.Reader{data=rest}
+            chunks,size,e:=kai.chunks_take(sink.s,&r,l.raw)
+            if l.progress!=nil {
+                sync.atomic_add(&l.progress.chunks,i64(chunks))
+                sync.atomic_add(&l.progress.bytes,size)
+            }
+            if e!=.None {return nil,link_fail(l,e)}
+        case .Lack:
+            if got!=id || sink.lacking==nil {return nil,link_fail(l,.Corrupt)}
+            r:=kai.Reader{data=rest}
+            lacking:=kai.addresses_read(&r)
+            if r.short || r.at!=len(r.data) {return nil,link_fail(l,.Corrupt)}
+            append(sink.lacking,..lacking)
+        case: return nil,link_fail(l,.Corrupt)
+        }
+    }
+}
+
+// Asks and waits for the answer.
+@(private)
+call :: proc(l:^Link,kind:kai.Msg,body:[]u8) -> (answer:[]u8,error:kai.Error) {
+    id:=ask(l,kind,body) or_return
+    return answer_wait(l,id)
+}
+
+@(private)
+refusal_error :: proc(r:kai.Refusal) -> kai.Error {
+    switch r {
+    case .None: return .None
+    case .Invalid,.Exists: return .Invalid_Argument
+    case .Unauthorized: return .Unauthorized
+    case .Missing: return .Missing
+    case .Expired: return .Expired
+    case .Moved: return .Stale
+    case .Locked: return .Locked
+    case .Busy: return .Unreachable
+    case .Full: return .No_Space
+    case .Failed: return .Io
+    }
+    return .Io
+}
+
+// What to tell whoever asked, in the temp allocator: the server's words when
+// it refused, else what the error means here.
+link_why :: proc(l:^Link,e:kai.Error) -> string {
+    if l.why!="" {return l.why}
+    #partial switch e {
+    case .Unreachable: return "the org's server does not answer: check the network; what needs no server (commit, undo, update onto what was pulled) goes on"
+    case .Unauthorized: return "the server at that address is not the one this machine knows, or this device has no right there: check the server's name (host:port#key)"
+    }
+    return kai.error_text(e)
+}
+
+@(private)
+body_make :: proc(org:kai.Org_Id) -> kai.Writer {
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_value(&w,org)
+    return w
+}
+
+@(private)
+send :: proc(l:^Link,kind:kai.Msg,w:^kai.Writer) -> (answer:[]u8,error:kai.Error) {
+    if w.failed {return nil,.Out_Of_Memory}
+    return call(l,kind,w.data[:])
+}
+
+// --- The org ---
+
+// Makes an org on the server with this device its first admin. operator: the
+// secret of who runs the server, zero on a server open to anyone.
+org_create :: proc(l:^Link,org:kai.Org_Id,name,person,device:string,operator:[32]u8) -> kai.Error {
+    w:=body_make(org)
+    kai.write_sized(&w,name)
+    kai.write_sized(&w,person)
+    kai.write_sized(&w,device)
+    kai.write_value(&w,operator)
+    _,e:=send(l,.Org_Create,&w)
+    return e
+}
+
+// The org as this device may see it, in allocator; doc: the bytes it was read
+// from, which the org's texts point into.
+org_read :: proc(l:^Link,org:kai.Org_Id,allocator:=context.temp_allocator) -> (o:authority.Org,doc:[]u8,error:kai.Error) {
+    w:=body_make(org)
+    answer:=send(l,.Org_Read,&w) or_return
+    me:runtime.Allocator_Error
+    if doc,me=make([]u8,len(answer),allocator);me!=nil {return {},nil,.Out_Of_Memory}
+    copy(doc,answer)
+    ae:authority.Error
+    if o,ae=authority.org_of_bytes(doc,allocator);ae!=.None {return {},nil,link_fail(l,.Corrupt)}
+    return o,doc,.None
+}
+
+member_set :: proc(l:^Link,org:kai.Org_Id,member:authority.Member) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,member.key)
+    kai.write_value(&w,u8(member.role))
+    kai.write_sized(&w,member.name)
+    kai.write_sized(&w,member.device)
+    _,e:=send(l,.Member_Set,&w)
+    return e
+}
+
+member_remove :: proc(l:^Link,org:kai.Org_Id,key:kai.Key) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,key)
+    _,e:=send(l,.Member_Remove,&w)
+    return e
+}
+
+repo_set :: proc(l:^Link,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,repo.id)
+    kai.write_value(&w,u8(repo.public))
+    kai.write_sized(&w,repo.name)
+    _,e:=send(l,.Repo_Set,&w)
+    return e
+}
+
+repo_remove :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    _,e:=send(l,.Repo_Remove,&w)
+    return e
+}
+
+// Makes an invite of role for person, good for seconds: its secret, which the
+// server keeps only the hash of and says once.
+invite_make :: proc(l:^Link,org:kai.Org_Id,role:kai.Role,person:string,seconds:u32) -> (secret:[32]u8,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,u8(role))
+    kai.write_value(&w,u32le(seconds))
+    kai.write_sized(&w,person)
+    return secret_of(l,send(l,.Invite_Make,&w))
+}
+
+// Joins org with an invite's secret: the role it gives this device.
+invite_redeem :: proc(l:^Link,org:kai.Org_Id,secret:[32]u8,person,device:string) -> (role:kai.Role,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,secret)
+    kai.write_sized(&w,person)
+    kai.write_sized(&w,device)
+    answer:=send(l,.Invite_Redeem,&w) or_return
+    if len(answer)!=1 || answer[0]>u8(max(kai.Role)) {return {},link_fail(l,.Corrupt)}
+    return kai.Role(answer[0]),.None
+}
+
+invite_drop :: proc(l:^Link,org:kai.Org_Id,hash:[32]u8) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,hash)
+    _,e:=send(l,.Invite_Drop,&w)
+    return e
+}
+
+// Makes a token of scopes, good for seconds: its secret, said once.
+token_make :: proc(l:^Link,org:kai.Org_Id,scopes:authority.Scopes,label:string,seconds:u32) -> (secret:[32]u8,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,transmute(u8)scopes)
+    kai.write_value(&w,u32le(seconds))
+    kai.write_sized(&w,label)
+    return secret_of(l,send(l,.Token_Make,&w))
+}
+
+// Gives this connection what a token allows in org.
+token_use :: proc(l:^Link,org:kai.Org_Id,secret:[32]u8) -> (scopes:authority.Scopes,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,secret)
+    answer:=send(l,.Token_Use,&w) or_return
+    if len(answer)!=1 {return {},link_fail(l,.Corrupt)}
+    return transmute(authority.Scopes)answer[0],.None
+}
+
+token_drop :: proc(l:^Link,org:kai.Org_Id,hash:[32]u8) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,hash)
+    _,e:=send(l,.Token_Drop,&w)
+    return e
+}
+
+@(private)
+secret_of :: proc(l:^Link,answer:[]u8,e:kai.Error) -> (secret:[32]u8,error:kai.Error) {
+    if e!=.None {return {},e}
+    if len(answer)!=32 {return {},link_fail(l,.Corrupt)}
+    copy(secret[:],answer)
+    return secret,.None
+}
+
+// --- Refs and locks ---
+
+// The bookmarks of a repository and the head each device pushed, in
+// allocator; doc: the bytes they were read from.
+refs_read :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:authority.Refs,doc:[]u8,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    answer:=send(l,.Refs_Read,&w) or_return
+    me:runtime.Allocator_Error
+    if doc,me=make([]u8,len(answer),allocator);me!=nil {return {},nil,.Out_Of_Memory}
+    copy(doc,answer)
+    ae:authority.Error
+    if refs,ae=authority.refs_of_bytes(doc,allocator);ae!=.None {return {},nil,link_fail(l,.Corrupt)}
+    return refs,doc,.None
+}
+
+// What a server answers a move of a ref with.
+Moved :: struct {
+    lacking:int,       // objects the target reaches that the server does not hold: nothing moved
+    held:kai.Revision, // where the ref is now: the target when it moved
+}
+
+@(private)
+moved_of :: proc(l:^Link,answer:[]u8,e:kai.Error) -> (m:Moved,error:kai.Error) {
+    if e!=.None {return {},e}
+    if len(answer)!=4+size_of(kai.Revision) {return {},link_fail(l,.Corrupt)}
+    m.lacking=int(u32(answer[0])|u32(answer[1])<<8|u32(answer[2])<<16|u32(answer[3])<<24)
+    copy(m.held[:],answer[4:])
+    return m,.None
+}
+
+// Moves this device's head of a repository to target, which the server holds whole.
+head_set :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.Revision) -> (m:Moved,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    kai.write_value(&w,target)
+    return moved_of(l,send(l,.Head_Set,&w))
+}
+
+// Moves the bookmark name of a repository from expect, where this machine
+// saw it last (zero: nowhere), to next: held is next when it moved, else
+// where another machine moved it meanwhile.
+bookmark_move :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id,name:string,expect,next:kai.Revision) -> (m:Moved,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    kai.write_value(&w,expect)
+    kai.write_value(&w,next)
+    kai.write_sized(&w,name)
+    return moved_of(l,send(l,.Bookmark_Move,&w))
+}
+
+// Takes the lock of path for seconds; steal: an admin's, over who holds it.
+// Locked says who holds it in l.holder.
+lock_take :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id,path:string,seconds:u32,steal:=false) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    kai.write_value(&w,u32le(seconds))
+    kai.write_value(&w,u8(steal))
+    kai.write_sized(&w,path)
+    _,e:=send(l,.Lock_Take,&w)
+    return e
+}
+
+// Releases the locks this device holds on paths (force: an admin's, whoever holds them).
+lock_release :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id,paths:[]string,force:=false) -> (released:int,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    kai.write_value(&w,u8(force))
+    kai.write_value(&w,u16le(len(paths)))
+    for p in paths {kai.write_sized(&w,p)}
+    answer:=send(l,.Lock_Release,&w) or_return
+    if len(answer)!=2 {return 0,link_fail(l,.Corrupt)}
+    return int(answer[0])|int(answer[1])<<8,.None
+}
+
+locks_read :: proc(l:^Link,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (locks:authority.Locks,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    answer:=send(l,.Locks_Read,&w) or_return
+    doc,me:=make([]u8,len(answer),allocator)
+    if me!=nil {return {},.Out_Of_Memory}
+    copy(doc,answer)
+    ae:authority.Error
+    if locks,ae=authority.locks_of_bytes(doc,allocator);ae!=.None {return {},link_fail(l,.Corrupt)}
+    return locks,.None
+}
+
+// --- The cache ---
+
+// The output the org's cache keeps for each key, zero for a miss, into outputs.
+cache_get :: proc(l:^Link,org:kai.Org_Id,keys:[]store.Hash,outputs:[]store.Hash) -> kai.Error {
+    for at:=0;at<len(keys);at+=kai.WANT_MAX {
+        part:=keys[at:min(len(keys),at+kai.WANT_MAX)]
+        w:=body_make(org)
+        kai.addresses_write(&w,part)
+        answer:=send(l,.Cache_Get,&w) or_return
+        if len(answer)!=len(part)*size_of(store.Hash) {return link_fail(l,.Corrupt)}
+        copy(outputs[at:],mem.slice_data_cast([]store.Hash,answer))
+    }
+    return .None
+}
+
+// Names output as what key builds, once the server holds its chunks: the
+// output that stands, which is another when a machine named one first.
+cache_put :: proc(l:^Link,org:kai.Org_Id,key,output:store.Hash) -> (stands:store.Hash,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,key)
+    kai.write_value(&w,output)
+    answer:=send(l,.Cache_Put,&w) or_return
+    if len(answer)!=size_of(store.Hash) {return {},link_fail(l,.Corrupt)}
+    copy(stands[:],answer)
+    return stands,.None
+}

@@ -15,6 +15,7 @@ import "mirai:store"
 Walk_Kind :: enum u8 {
     Change,Folder,Conflict,File, // a project's history: a file is bytes with no Kai kind
     Org,Repo_Refs,DDC_Set,       // what the refs of an org, a repository and derived data name
+    Told,                        // what a server said of a repository
 }
 
 @(private)
@@ -45,6 +46,7 @@ ref_item :: proc(s:^store.Store,address:store.Hash) -> Walk_Item {
     case .Org: return {address,.Org}
     case .Repo_Refs: return {address,.Repo_Refs}
     case .DDC_Set: return {address,.DDC_Set}
+    case .Told: return {address,.Told}
     }
     return {address,.File}
 }
@@ -92,6 +94,10 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
         for bytes in records {
             if d,de:=ddc_record_decode(bytes);de==.None {append(stack,Walk_Item{d.output,.File})}
         }
+    case .Told:
+        revisions,_,e:=told_read(s,item.address,context.temp_allocator)
+        if e!=.None {return}
+        for r in revisions {append(stack,Walk_Item{r,.Change})}
     case .File:
     }
 }
@@ -188,4 +194,199 @@ node_whole :: proc(s:^store.Store,address:store.Hash,buffer:[]u8,depth:int) -> b
         }
     }
     return true
+}
+
+// What a push, a pull and a server's check of a head walk of a project's
+// history: the objects some revisions reach that others do not, each once,
+// by what they are. A change and a folder are read to find what they name, so
+// one that is not here ends in missing and nothing under it is walked; a file
+// names nothing and is listed whether it is here or not.
+Span :: struct {
+    seen:map[store.Hash]struct{},
+    changes:[dynamic]Revision,   // a change before its parents
+    folders:[dynamic]store.Hash, // folders and conflicts, each before what it names
+    files:[dynamic]store.Hash,   // files and attachments
+    missing:[dynamic]store.Hash, // changes, folders and conflicts that are not here
+    stack:[dynamic]Walk_Item,
+    tree:[dynamic]Tree_Entry,
+    terms:Terms(Term),
+}
+
+span_make :: proc(allocator:=context.temp_allocator) -> Span {
+    return {
+        seen=make(map[store.Hash]struct{},allocator=allocator),
+        changes=make([dynamic]Revision,allocator),folders=make([dynamic]store.Hash,allocator),
+        files=make([dynamic]store.Hash,allocator),missing=make([dynamic]store.Hash,allocator),
+        stack=make([dynamic]Walk_Item,allocator),tree=make([dynamic]Tree_Entry,allocator),terms=terms_make(Term,allocator),
+    }
+}
+
+// Leaves out of the walks that follow every change revisions reach, and the
+// trees of revisions themselves: what the other end of a push or a pull is
+// known to hold.
+span_skip :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
+    for revision in revisions {
+        if c,e:=change_get(s,revision,context.temp_allocator);e==.None {span_tree(s,r,c.tree,false)}
+    }
+    changes:=make([dynamic]Revision,context.temp_allocator)
+    append(&changes,..revisions)
+    for len(changes)>0 {
+        revision:=pop(&changes)
+        if revision in r.seen {continue}
+        r.seen[revision]={}
+        if c,e:=change_get(s,revision,context.temp_allocator);e==.None {append(&changes,..c.parents)}
+    }
+}
+
+// Walks what revisions reach that the walks before did not.
+span_history :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
+    changes:=make([dynamic]Revision,context.temp_allocator)
+    append(&changes,..revisions)
+    for len(changes)>0 {
+        revision:=pop(&changes)
+        if revision=={} || revision in r.seen {continue}
+        r.seen[revision]={}
+        c,e:=change_get(s,revision,context.temp_allocator)
+        if e!=.None {
+            append(&r.missing,revision)
+            continue
+        }
+        append(&r.changes,revision)
+        span_tree(s,r,c.tree,true)
+        for a in c.attachments {
+            if a.object in r.seen {continue}
+            r.seen[a.object]={}
+            append(&r.files,a.object)
+        }
+        append(&changes,..c.parents)
+    }
+}
+
+// Walks the tree of one revision alone: what a checkout of it reads.
+span_checkout :: proc(s:^store.Store,r:^Span,revision:Revision) -> Error {
+    c:=change_get(s,revision,context.temp_allocator) or_return
+    span_tree(s,r,c.tree,true)
+    return .None
+}
+
+@(private)
+span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
+    empty:=empty_address()
+    clear(&r.stack)
+    append(&r.stack,Walk_Item{root,.Folder})
+    for len(r.stack)>0 {
+        item:=pop(&r.stack)
+        if item.address=={} || item.address in r.seen {continue}
+        r.seen[item.address]={}
+        #partial switch item.kind {
+        case .File:
+            if collect && item.address!=empty {append(&r.files,item.address)}
+        case .Folder:
+            clear(&r.tree)
+            if _,e:=folder_get(s,item.address,&r.tree,nil,context.temp_allocator);e!=.None {
+                if collect {append(&r.missing,item.address)}
+                continue
+            }
+            if collect {append(&r.folders,item.address)}
+            for entry in r.tree {
+                kind:Walk_Kind
+                switch entry.kind {
+                case .File,.Executable: kind=.File
+                case .Folder: kind=.Folder
+                case .Conflict: kind=.Conflict
+                }
+                append(&r.stack,Walk_Item{entry.address,kind})
+            }
+        case .Conflict:
+            clear(&r.terms.adds)
+            clear(&r.terms.removes)
+            if conflict_get(s,item.address,&r.terms)!=.None {
+                if collect {append(&r.missing,item.address)}
+                continue
+            }
+            if collect {append(&r.folders,item.address)}
+            for list in ([2][]Term{r.terms.adds[:],r.terms.removes[:]}) {
+                for t in list {append(&r.stack,Walk_Item{t.address,t.kind==.Folder?.Folder:.File})}
+            }
+        }
+    }
+}
+
+// Appends the chunks of the object at address that skip does not hold, each
+// node after what it names, so whoever receives them in order never holds a
+// node without what is under it. Missing when a node of it is not here.
+// scratch: store.CHUNK_MAX bytes.
+object_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[store.Hash]struct{},out:^[dynamic]store.Hash) -> Error {
+    return node_chunks(s,address,scratch,skip,out,0)
+}
+
+@(private)
+node_chunks :: proc(s:^store.Store,address:store.Hash,scratch:[]u8,skip:^map[store.Hash]struct{},out:^[dynamic]store.Hash,depth:int) -> Error {
+    if depth>store.NODE_LEVEL_MAX {return .Corrupt}
+    if skip!=nil {
+        if address in skip {return .None}
+        skip[address]={}
+    }
+    bytes,e:=store.chunk_read(s,address,scratch)
+    if e!=.None {return store_error(e)}
+    n,parse_error:=store.node_parse(bytes)
+    if parse_error!=.None {return .Corrupt}
+    entries,clone_error:=slice.clone(n.entries,context.temp_allocator)
+    if clone_error!=nil {return .Out_Of_Memory}
+    defer delete(entries,context.temp_allocator)
+    for entry in entries {
+        if n.level>0 {
+            node_chunks(s,entry.address,scratch,skip,out,depth+1) or_return
+            continue
+        }
+        if skip!=nil {
+            if entry.address in skip {continue}
+            skip[entry.address]={}
+        }
+        append(out,entry.address)
+    }
+    append(out,address)
+    return .None
+}
+
+// The children of the node whose bytes these are that s lacks, for a fetch
+// that goes down an object level by level: nodes to read next, then leaves.
+node_lacking :: proc(s:^store.Store,bytes:[]u8,nodes,leaves:^[dynamic]store.Hash) -> Error {
+    n,e:=store.node_parse(bytes)
+    if e!=.None {return .Corrupt}
+    for entry in n.entries {
+        if store.chunk_here(s,entry.address) {
+            // A node here may lack what is under it: it is read again.
+            if n.level>0 {append(nodes,entry.address)}
+            continue
+        }
+        append(n.level>0?nodes:leaves,entry.address)
+    }
+    return .None
+}
+
+// How many objects target reaches, beyond what known reach, are not whole in
+// s: what a server asks before a ref moves to target, so no ref ever names a
+// history with a hole. Unauthorized when a change among them is not signed by
+// its author.
+history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision) -> (lacking:int,error:Error) {
+    r:=span_make()
+    span_skip(s,&r,known)
+    span_history(s,&r,{target})
+    lacking=len(r.missing)
+    for revision in r.changes {
+        bytes,e:=object_get(s,revision,.Change,context.temp_allocator)
+        if e!=.None {
+            lacking+=1
+            continue
+        }
+        verified:=change_verify(bytes)
+        delete(bytes,context.temp_allocator)
+        if !verified {return 0,.Unauthorized}
+    }
+    scratch:=scratch_make()
+    for address in r.files {
+        if !object_whole(s,address,scratch) {lacking+=1}
+    }
+    return lacking,.None
 }

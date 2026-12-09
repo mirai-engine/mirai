@@ -582,7 +582,6 @@ machine_identity :: proc(s:^store.Store) -> (identity:Identity,error:Error) {
 // file is made exclusively, so of two processes that make it at once one
 // writes it and the other reads it, once whole: a file short for longer than
 // SECRET_WRITE_SECONDS is corrupt.
-@(private)
 machine_secret :: proc(s:^store.Store,name:string,out:[]u8) -> Error {
     file:=strings.concatenate({s.root,"/",name},context.temp_allocator)
     started:=time.tick_now()

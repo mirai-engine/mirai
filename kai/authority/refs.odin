@@ -223,12 +223,13 @@ repo_role :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,need:k
 // --- What a server calls, in allocator, which the caller frees at once.
 
 // The bookmarks and heads of a repository: a member's, or anyone's when the
-// repository is public (who is zero for a reader with no key).
-refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
+// repository is public (who is zero for a reader with no key) or when the
+// caller vouches for a token that reads the org (scoped).
+refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
     listed,ok:=org_repo(&o,repo)
     if !ok {return {},.Missing}
-    if _,member:=org_role(&o,who);!member && !listed.public {return {},.Unauthorized}
+    if _,member:=org_role(&o,who);!member && !listed.public && !scoped {return {},.Unauthorized}
     refs,_=refs_load(b,org,repo,allocator) or_return
     return
 }
