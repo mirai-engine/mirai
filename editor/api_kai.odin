@@ -30,7 +30,7 @@ Api_Kai_Status :: struct {
     job:Api_Kai_Job `mirai:"label=The job with the org's server that runs or ended last"`,
     backup:string `mirai:"label=Whether the newest commit is on the org's server, where every commit goes by itself: none (it is, or there is none to send), running or waiting (the server did not take it yet)"`,
     backup_why:string `mirai:"optional,label=Why the backup waits"`,
-    members_met:i64 `mirai:"optional,label=Members of the org this editor met to give them files of main since it opened the project"`,
+    members_met:i64 `mirai:"optional,label=Members of the org this editor met to give them files of main since the editor started"`,
     members_sent:i64 `mirai:"optional,label=Chunks of files it sent them"`,
     locks:[]Api_Kai_Lock `mirai:"label=The locks of the project's files in its org"`,
     locks_stale:bool `mirai:"optional,label=The server did not answer since the locks were read: they may be out of date"`,
@@ -279,7 +279,7 @@ api_kai_status_team :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
     backups:=BACKUPS
     backup,_,why:=kai_watch_backup(&k.watch)
     r.backup,r.backup_why=backups[backup],strings.clone(why,call.allocator)
-    r.members_met,r.members_sent=sync.atomic_load(&k.watch.peers.met),sync.atomic_load(&k.watch.peers.sent)
+    r.members_met,r.members_sent=sync.atomic_load(&k.watch.members.met),sync.atomic_load(&k.watch.members.sent)
     state:=ka.project_sync_state(&s.store,&k.team,s.project_root)
     r.sync=syncs[state.sync]
     #partial switch state.sync {

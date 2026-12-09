@@ -558,6 +558,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     clone:=Api_Kai_Clone_Params{org="studio",repository=repository,folder=folder}
     call,job=kai_call(b,api_kai_clone,&clone,Api_Kai_Job)
     if !kai_ok(t,call,"clone") || !testing.expect_value(t,job.kind,"clone") {return}
+    testing.expectf(t,job.source==fmt.tprintf("server %s",host),"a job names its server from its start: %v",job^)
     job=kai_job_wait(b)
     testing.expectf(t,job.state=="done" && job.chunks>0 && job.bytes>0 && job.folder==folder && job.source==fmt.tprintf("server %s",host),"the clone is done and says how much came from where: %v",job^)
     text,_:=os.read_entire_file(fmt.tprintf("%s/a.txt",folder),context.temp_allocator)

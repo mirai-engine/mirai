@@ -17,6 +17,8 @@ import "mirai:store"
 
 REQUEST_SECONDS :: 60 // a server silent for this long after a request is unreachable
 RECEIVE_SLICE :: 200*time.Millisecond
+EVENTS_HELD :: 16 // events a watching session keeps while a request waits for its answer
+EVENT_BYTES :: 1+size_of(kai.Key)+kai.NOTE_MAX // the largest event after its id: a Note
 
 // One connection to a server.
 Session :: struct {
@@ -32,9 +34,21 @@ Session :: struct {
     progress:^Progress,   // counts what a push or a pull moves, when given
     server:string,        // host:port#key, in allocator: a large download opens more connections to it
     identity:kai.Identity,
+    token_org:kai.Org_Id, // the org of the token this session bears (token_use), zero for none
+    token:[32]u8,         // its secret, which the connections a download adds bear too
     patience:time.Duration, // the other end silent for this long after a request is gone; 0: REQUEST_SECONDS
-    skipped:int,          // events that came while a request waited for its answer, read by nobody
+    held:^Held,           // from a watch on: the events that came while a request waited, in allocator
     allocator:runtime.Allocator,
+}
+
+// The events a watching session received while a request waited for its
+// answer, which event_wait gives first, oldest first.
+@(private)
+Held :: struct {
+    events:[EVENTS_HELD][EVENT_BYTES]u8,
+    lengths:[EVENTS_HELD]int,
+    first,count:int,
+    lost:bool, // one came while EVENTS_HELD were kept, and was let go
 }
 
 // What a push or a pull moved so far, read by another thread (atomics).
@@ -87,7 +101,9 @@ session_close :: proc(l:^Session) {
     delete(l.buffer,l.allocator)
     delete(l.raw,l.allocator)
     delete(l.server,l.allocator)
+    free(l.held,l.allocator)
     crypto.zero_explicit(&l.identity,size_of(kai.Identity))
+    crypto.zero_explicit(&l.token,size_of(l.token))
     l^={}
 }
 
@@ -130,8 +146,7 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
         rest:=bytes[4:]
         #partial switch kind {
         case .Event:
-            l.skipped+=1
-            continue
+            if !event_keep(l,rest) {return nil,session_fail(l,.Corrupt)}
         case .Ok:
             if got!=id {return nil,session_fail(l,.Corrupt)}
             l.refusal,l.why=.None,""
@@ -319,6 +334,7 @@ token_use :: proc(l:^Session,org:kai.Org_Id,secret:[32]u8) -> (scopes:authority.
     kai.write_value(&w,secret)
     answer:=send(l,.Token_Use,&w) or_return
     if len(answer)!=1 {return {},session_fail(l,.Corrupt)}
+    l.token_org,l.token=org,secret
     return transmute(authority.Scopes)answer[0],.None
 }
 
@@ -471,6 +487,7 @@ Event :: struct {
     from:kai.Key,     // of a Note
     note:[]u8,        // in the session's buffer until the next call
     meet:Meeting,     // of a Meet
+    lost:bool,        // with kind None: events came while the session kept EVENTS_HELD, and were let go
 }
 
 // A member the server introduces to this machine, to fetch from it the files
@@ -484,27 +501,61 @@ Meeting :: struct #packed {
 }
 
 // Asks the server to tell this connection whenever a ref, a lock or the
-// members of org move, and what its members send this device (note).
+// members of org move, and what its members send this device (note). The
+// session keeps up to EVENTS_HELD events that come while a later request
+// waits for its answer, so it asks and watches on one connection.
 watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
+    if l.held==nil {
+        me:runtime.Allocator_Error
+        if l.held,me=new(Held,l.allocator);me!=nil {return .Out_Of_Memory}
+    }
     w:=body_make(org)
     _,e:=send(l,.Watch,&w)
     return e
 }
 
-// Waits up to wait for the next event of a watching connection: none when
-// nothing came, Unreachable once the connection ended.
+// Keeps an event that came while a request waited: false when the session
+// does not watch or the event is longer than any.
+@(private)
+event_keep :: proc(l:^Session,bytes:[]u8) -> bool {
+    h:=l.held
+    if h==nil || len(bytes)>EVENT_BYTES {return false}
+    if h.count==EVENTS_HELD {
+        h.lost=true
+        return true
+    }
+    at:=(h.first+h.count)%EVENTS_HELD
+    h.lengths[at]=copy(h.events[at][:],bytes)
+    h.count+=1
+    return true
+}
+
+// Waits up to wait for the next event of a watching connection, those it
+// kept first: none when nothing came, Unreachable once the connection ended.
 event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Error) {
     if l.c==nil {return {},.Unreachable}
-    started:=time.tick_now()
-    kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,wait)
-    if !ok {
-        // A wait that ran out is no failure; anything sooner is the connection's end.
-        if time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
-        return {},session_fail(l,.Unreachable)
+    bytes:[]u8
+    if h:=l.held;h!=nil && h.count>0 {
+        bytes=l.buffer[:copy(l.buffer,h.events[h.first][:h.lengths[h.first]])]
+        h.first=(h.first+1)%EVENTS_HELD
+        h.count-=1
+    } else if h!=nil && h.lost {
+        h.lost=false
+        return {lost=true},.None
+    } else {
+        started:=time.tick_now()
+        kind,body,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,wait)
+        if !ok {
+            // A wait that ran out is no failure; anything sooner is the connection's end.
+            if time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
+            return {},session_fail(l,.Unreachable)
+        }
+        if kind!=.Event || len(body)<4 {return {},session_fail(l,.Corrupt)}
+        bytes=body[4:]
     }
-    if kind!=.Event || len(bytes)<5 || bytes[4]==0 || bytes[4]>u8(max(kai.Event_Kind)) {return {},session_fail(l,.Corrupt)}
-    event.kind=kai.Event_Kind(bytes[4])
-    rest:=bytes[5:]
+    if len(bytes)<1 || bytes[0]==0 || bytes[0]>u8(max(kai.Event_Kind)) {return {},session_fail(l,.Corrupt)}
+    event.kind=kai.Event_Kind(bytes[0])
+    rest:=bytes[1:]
     #partial switch event.kind {
     case .Refs,.Locks:
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
