@@ -117,3 +117,8 @@ addresses_write :: proc(w:^Writer,addresses:[]store.Hash) {
     write_value(w,u16le(len(addresses)))
     write_bytes(w,mem.slice_data_cast([]u8,addresses))
 }
+
+@(private)
+put_u32 :: proc(out:[]u8,v:u32) {
+    for k in 0..<4 {out[k]=u8(v>>(8*uint(k)))}
+}

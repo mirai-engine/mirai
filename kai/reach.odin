@@ -1,6 +1,7 @@
 package kai
 
 import "core:slice"
+import "core:strings"
 import "mirai:store"
 
 // What a ref of a Kai namespace reaches, said once. The store's sweep follows
@@ -14,8 +15,7 @@ import "mirai:store"
 @(private)
 Walk_Kind :: enum u8 {
     Change,Folder,Conflict,File, // a project's history: a file is bytes with no Kai kind
-    Org,Repo_Refs,DDC_Set,       // what the refs of an org, a repository and derived data name
-    Told,                        // what a server said of a repository
+    Told,                        // what a server said of an org or of a repository
 }
 
 @(private)
@@ -43,9 +43,6 @@ walk_make :: proc(s:^store.Store,whole:bool) -> Walk {
 ref_item :: proc(s:^store.Store,address:store.Hash) -> Walk_Item {
     #partial switch object_kind(s,address) {
     case .Change: return {address,.Change}
-    case .Org: return {address,.Org}
-    case .Repo_Refs: return {address,.Repo_Refs}
-    case .DDC_Set: return {address,.DDC_Set}
     case .Told: return {address,.Told}
     }
     return {address,.File}
@@ -80,19 +77,6 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
         if conflict_get(s,item.address,&w.terms)!=.None {return}
         for list in ([2][]Term{w.terms.adds[:],w.terms.removes[:]}) {
             for t in list {append(stack,Walk_Item{t.address,t.kind==.Folder?.Folder:.File})}
-        }
-    case .Org:
-        o,e:=org_get(s,item.address,false,context.temp_allocator)
-        if e==.None && o.prev!={} {append(stack,Walk_Item{o.prev,.Org})}
-    case .Repo_Refs:
-        r,e:=repo_refs_get(s,item.address,false,context.temp_allocator)
-        if e!=.None {return}
-        for b in r.bookmarks {append(stack,Walk_Item{b.target,.Change})}
-    case .DDC_Set:
-        records:=make([dynamic][]u8,context.temp_allocator)
-        if ddc_set_read(s,item.address,&records)!=.None {return}
-        for bytes in records {
-            if d,de:=ddc_record_decode(bytes);de==.None {append(stack,Walk_Item{d.output,.File})}
         }
     case .Told:
         revisions,_,e:=told_read(s,item.address,context.temp_allocator)
@@ -389,4 +373,72 @@ history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision) -> (lac
         if !object_whole(s,address,scratch) {lacking+=1}
     }
     return lacking,.None
+}
+
+// Writes a prune (repo_prune) at now (ns) into the operation log of every
+// repository of s: a sweep that names what store_live names then reclaims
+// what only the operations past the retention reached.
+store_prune :: proc(s:^store.Store,now:i64) -> Error {
+    namespaces,e:=store.ref_namespaces(s,context.temp_allocator)
+    if e!=.None {return store_error(e)}
+    for namespace in namespaces {
+        if !strings.has_prefix(namespace,LOCAL_PREFIX) || len(namespace)!=len(LOCAL_PREFIX)+2*size_of(Repo_Id) {continue}
+        id:Repo_Id
+        if !hex_parse(namespace[len(LOCAL_PREFIX):],id[:]) {continue}
+        r:Repo
+        if oe:=repo_open(&r,s,id,{},{},allocator=context.temp_allocator);oe!=.None {
+            if oe==.Missing {continue}
+            return oe
+        }
+        pe:=repo_prune(&r,now)
+        repo_close(&r)
+        if pe!=.None {return pe}
+    }
+    return store_error(store.commit(s))
+}
+
+// What a sweep of s keeps that no ref names directly, since the sweep follows
+// refs and the chunks of objects, not the links inside Kai records: the
+// operations each repository's log reaches (op_retained) and their views, and
+// everything the refs of every other namespace reach (reach.odin): the
+// versions of each org, the closures of the changes the views and the shared
+// bookmarks name, and every object of the outputs of the derived data kept.
+store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash) -> Error {
+    namespaces,e:=store.ref_namespaces(s,context.temp_allocator)
+    if e!=.None {return store_error(e)}
+    roots:=make([dynamic]Walk_Item,context.temp_allocator)
+    for namespace in namespaces {
+        refs,le:=store.ref_list(s,namespace,context.temp_allocator)
+        if le!=.None {continue}
+        if !strings.has_prefix(namespace,LOCAL_PREFIX) || len(namespace)!=len(LOCAL_PREFIX)+2*size_of(Repo_Id) {
+            for ref in refs {append(&roots,ref_item(s,ref.hash))}
+            continue
+        }
+        heads:=make([dynamic]store.Hash,context.temp_allocator)
+        for ref in refs {
+            if strings.has_prefix(ref.name,"ws-") {append(&heads,ref.hash)}
+        }
+        ops:=make([dynamic]store.Hash,context.temp_allocator)
+        op_retained(s,heads[:],&ops) or_return
+        for address in ops {
+            append(live,address)
+            o:=op_get_kept(s,address) or_continue
+            append(live,o.view)
+            v:View
+            view_init(&v,context.temp_allocator)
+            if view_get(s,o.view,&v)!=.None {continue}
+            for h in v.heads {append(&roots,Walk_Item{h,.Change})}
+            for x in v.workspaces {append(&roots,Walk_Item{x.revision,.Change})}
+            for b in v.bookmarks {
+                for r in b.terms.adds {append(&roots,Walk_Item{r,.Change})}
+                for r in b.terms.removes {append(&roots,Walk_Item{r,.Change})}
+            }
+        }
+    }
+    w:=walk_make(s,false)
+    present:=make([dynamic]Walk_Item,context.temp_allocator)
+    missing:=make([dynamic]Walk_Item,context.temp_allocator)
+    walk_all(&w,roots[:],&present,&missing)
+    for x in present {append(live,x.address)}
+    return .None
 }

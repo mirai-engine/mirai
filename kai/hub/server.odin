@@ -754,6 +754,29 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if !kai.object_whole(s,output,se.raw) {return refuse(se,id,.Missing,"the server does not hold that output whole: put its chunks first")}
         if store.ref_set(s,CACHE_NAMESPACE,store.hex(key,&name),output)!=.None || store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the output: check its disk")}
         return answer(se,id,output[:])
+    case .Note:
+        to:=kai.read_value(r,kai.Key)
+        if r.short || len(r.data)-r.at>kai.NOTE_MAX {return false}
+        bytes:=r.data[r.at:]
+        o,e:=authority.org_read(b,org)
+        if e!=.None {return settle(se,id,e)}
+        _,from_member:=authority.org_role(&o,se.key)
+        _,to_member:=authority.org_role(&o,to)
+        if !from_member || !to_member {return settle(se,id,.Unauthorized)}
+        head:[4+1+size_of(kai.Key)]u8
+        from:=se.key
+        copy(head[5:],from[:])
+        head[4]=u8(kai.Event_Kind.Note)
+        delivered:u8
+        sync.mutex_lock(&sv.lock)
+        for x in sv.slots {
+            if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.c.peer!=to {continue}
+            watch_id:=transmute([4]u8)u32le(x.watch_id)
+            copy(head[:],watch_id[:])
+            if kai.conn_send(x.c,.Event,head[:],bytes) && delivered<255 {delivered+=1}
+        }
+        sync.mutex_unlock(&sv.lock)
+        return answer(se,id,{delivered})
     case .Watch:
         if !whole(r) {return false}
         if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}

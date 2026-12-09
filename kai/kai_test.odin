@@ -357,7 +357,7 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
     if !opened {return}
     defer store.close(&f.s)
     // A kind's version is in the meta of its object's root, from VERSIONS: one of another is refused there.
-    for kind in ([]Object_Kind{.Change,.Operation,.Org,.Repo_Refs,.DDC_Set}) {
+    for kind in ([]Object_Kind{.Change,.Operation,.Told}) {
         p,_:=store.put_begin(&f.s)
         store.put_write(&p,change_bytes)
         meta:=object_meta(kind)
@@ -589,22 +589,8 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
         testing.expect_value(t,e,store.Error.None)
         return address
     }
-    // The other kinds of Kai object, which only the links inside Kai records
-    // reach: two versions of an org, a repository's shared bookmarks and
-    // derived data.
-    members:=[1]Member{{key=identity.key,role=.Admin,name="Ana",device="Mac"}}
-    org:=Org{id={0=7},version=1,name="studio",members=members[:]}
-    first_org,oe:=org_write(&f.s,&org,&identity,1)
-    testing.expect_value(t,oe,Error.None)
-    repos:=[1]Org_Repo{{id={0=8},name="game"}}
-    org.version,org.prev,org.repos=2,first_org,repos[:]
-    _,oe=org_write(&f.s,&org,&identity,2)
-    testing.expect_value(t,oe,Error.None)
-    _,pe:=repo_refs_publish(&f.s,&org,{0=8},&identity,{{"main",published}},3)
-    testing.expect_value(t,pe,Error.None)
-    built:=sealed(t,&f.s,"a cook's output")
-    _,e:=ddc_publish(&f.s,org.id,&identity,{0=9},built,1)
-    testing.expect_value(t,e,Error.None)
+    // What a server said of a repository names a revision no view does.
+    testing.expect_value(t,told_set(&f.s,"refs-test",{published},{1,2,3}),Error.None)
     loose:=sealed(t,&f.s,"what nothing names")
     before:=r.op
     old:=make([dynamic]store.Hash,context.temp_allocator)
@@ -627,10 +613,8 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     for op in old {testing.expectf(t,object_present(&f.s,op)==(op==before),"%v: only the operation the workspace's ref names stays",op)}
     testing.expect(t,!object_present(&f.s,first),"a revision only old operations reached is reclaimed")
     testing.expect(t,!object_present(&f.s,loose),"an object nothing reaches is reclaimed")
-    records:=make([dynamic]DDC_Record,context.temp_allocator)
-    testing.expect_value(t,ddc_lookup(&f.s,org.id,{0=9},&records),Error.None)
-    testing.expect(t,len(records)==1 && records[0].output==built && object_present(&f.s,built),"derived data kept stays whole")
-    testing.expect(t,object_present(&f.s,first_org),"every version of an org stays: a peer walks them back")
+    told,doc,te:=told_get(&f.s,"refs-test")
+    testing.expect(t,te==.None && len(told)==1 && told[0]==published && len(doc)==3,"what a server said stays as it was kept")
     testing.expect(t,object_present(&f.s,attached) && object_present(&f.s,attached_kept),"what a kept change attaches survives the sweep")
     for revision in ([]Revision{kept,published,repo_working(&r)}) {
         files:=make([dynamic]File,context.temp_allocator)
@@ -642,7 +626,7 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     testing.expect_value(t,op_undo(&r,r.op),Error.Pruned)
     testing.expect_value(t,op_undo(&r,before),Error.Pruned)
     view:=r.view_address
-    _,e=change_describe(&r,repo_working(&r),"after the prune")
+    _,e:=change_describe(&r,repo_working(&r),"after the prune")
     testing.expect_value(t,e,Error.None)
     after:=r.view_address
     testing.expect_value(t,op_undo(&r,r.op),Error.None)

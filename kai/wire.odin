@@ -9,9 +9,8 @@ import "core:time"
 import wire "mirai:net"
 import "mirai:store"
 
-// One Kai connection: a TCP stream between two machines, the same between two
-// peers on a LAN and between a machine and a server, that the kernel's own
-// congestion control runs at the link's speed. The three handshake messages
+// One Kai connection: a TCP stream between a machine and a server, that the
+// kernel's own congestion control runs at the link's speed. The three handshake messages
 // (noise.odin) have fixed sizes, so neither end reads a length it did not
 // authenticate; every frame after them is a u32 length, little endian, and
 // that many bytes: ChaChaPoly of one message of at most FRAME_MAX bytes, its
@@ -19,30 +18,16 @@ import "mirai:store"
 // bound, a frame that does not open or a message that does not parse ends the
 // connection.
 
-KAI_PORT :: 7350 // TCP of the agent, UDP of its beacon
+KAI_PORT :: 7350 // TCP of a server
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
-WANT_MAX :: 4096 // addresses one want names
-GOSSIP_MAX :: 1024 // entries one Peers message names
+WANT_MAX :: 4096 // addresses one request names
 
-// The kinds of messages, each a byte and its body (agent.odin reads them).
+// The kinds of messages, each a byte and its body.
 Msg :: enum u8 {
     None,
-    Hello,         // name, device, port u16, agent instance u64, then a Tell's body: who this end is and what it holds; each end's first
-    Tell,          // count u16 × Tell_Entry: heads this end holds now
-    Want,          // org, kind u8, repo, count u16 × address: send these chunks, counted in the asker's Transfer_Kind (repo zero unless Project)
-    Chunks,        // count u16 × (address, codec u8, raw u32, stored u32, bytes): the chunks asked, in order
-    Lack,          // count u16 × address: chunks asked that this end does not have
-    Ddc_Ask,       // org, key: the derived data set of key, answered by a Tell
-    Join,          // org, name, device, public, claim_len u16, claim_bytes: joining by invite
-    Welcome,       // org, address, admission: the org's record (and optional admission) listing the joining device
-    Bye,           // why, as text
-    Web_Login,     // name, password: a server's web view signs in as this device; a connection's first and only message
-    Server_Info,   // empty request; answered by Server_Info(name, device, public) or Bye
-    Org_Register,  // org, count u16 × (u32 len, org record) oldest-to-newest: an admin attaches a server to its org
-    Invite_Grant,  // Invite_Grant bytes: an admin registers a 1-use offline invite on its org's server
-    Peers,         // count u16 × Gossip_Entry: where this end and the members it is connected to listen
-    Share,         // kind u8, org, repo, id u64, code_len u8, code: a live session invitation between two members, or its decline (share.odin)
+    Chunks,        // id, count u16 x (address, codec u8, raw u32, stored u32, bytes): chunks.odin
+    Lack,          // id, count u16 x address: chunks asked that the server does not hold
     // A server's requests (kai/hub answers them, kai/remote asks them): after
     // the kind, a u32 id its asker chose and the body; Ok or Fail answers that
     // id, after the Chunks and Lack of a Graph or a Get, which carry it too.
@@ -74,8 +59,11 @@ Msg :: enum u8 {
     Cache_Get,     // org, count u16 x key -> count x output address (zero: a miss)
     Cache_Put,     // org, key, output -> the output that stands for key
     Watch,         // org -> Ok, then an Event of this id whenever a ref or a lock of the org moves
-    Event,         // id, kind u8 (Event_Kind), repo
+    Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
+    Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs, Locks), nothing (Org) or who sent it and its bytes (Note)
 }
+
+NOTE_MAX :: 1024 // bytes one member sends another through the server
 
 // Why a server refuses a request: what its asker may act on.
 Refusal :: enum u8 {
@@ -92,7 +80,7 @@ Refusal :: enum u8 {
     Failed,       // the server could not read or write its state
 }
 
-Event_Kind :: enum u8 {None,Refs,Locks,Org}
+Event_Kind :: enum u8 {None,Refs,Locks,Org,Note}
 
 // Where chunks live on a server: an org's repositories or its cache.
 Space :: enum u8 {Repos,Cache}
@@ -129,46 +117,6 @@ server_text :: proc(address:string,key:Key,allocator:=context.temp_allocator) ->
     out[len(address)]='#'
     copy(out[len(address)+1:],hex_text(k[:],buffer[:]))
     return string(out)
-}
-
-// A head one end holds: an org's record, a repository's shared bookmarks,
-// a writer's newest commit of a repository (commit_tell_id), the derived
-// data set of a key (address zero: none, the answer to an ask),
-// or a verified offline admission.
-Tell_Kind :: enum u8 {Org,Repo,Ddc,Admit,Commit}
-
-Tell_Entry :: struct #packed {
-    kind:Tell_Kind,
-    org:Org_Id,
-    id:store.Hash,      // a repository's id in its first 16 bytes, a commit_tell_id, a derived data key, or an admission's secret_hash
-    address:store.Hash,
-}
-
-// Where a machine listens: an IPv4 address and a TCP port.
-Peer_At :: struct #packed {
-    ip:[4]u8,
-    port:u16le,
-}
-
-// A member of an org both ends share, and one address it listens at: what it
-// says of itself, or where the sending end sees it. The handshake proves the
-// key at that address, so an entry proves nothing.
-Gossip_Entry :: struct #packed {
-    key:Key,
-    at:Peer_At,
-}
-
-// The entries of a Peers message: ok false when its count passes GOSSIP_MAX,
-// its length is not that of count entries or an entry names port zero.
-gossip_parse :: proc(body:[]u8) -> (entries:[]Gossip_Entry,ok:bool) {
-    if len(body)<2 {return}
-    count:=int(body[0])|int(body[1])<<8
-    if count>GOSSIP_MAX || len(body)!=2+count*size_of(Gossip_Entry) {return}
-    entries=slice.reinterpret([]Gossip_Entry,body[2:])
-    for e in entries {
-        if e.at.port==0 {return nil,false}
-    }
-    return entries,true
 }
 
 Conn :: struct {

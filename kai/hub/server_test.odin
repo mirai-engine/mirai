@@ -18,7 +18,7 @@ import "mirai:store"
 Device :: struct {
     s:store.Store,
     identity:kai.Identity,
-    l:remote.Link,
+    l:remote.Session,
 }
 
 @(private="file")
@@ -27,12 +27,12 @@ device_open :: proc(t:^testing.T,d:^Device,sv:^Server,folder,name:string,loc:=#c
     d.s,e=store.open(strings.concatenate({folder,"/",name},context.temp_allocator))
     if !testing.expect_value(t,e,store.Error.None,loc) {return false}
     d.identity=kai.identity_make()
-    return testing.expect_value(t,remote.link_open(&d.l,test_server(sv),d.identity),kai.Error.None,loc)
+    return testing.expect_value(t,remote.session_open(&d.l,test_server(sv),d.identity),kai.Error.None,loc)
 }
 
 @(private="file")
 device_close :: proc(d:^Device) {
-    remote.link_close(&d.l)
+    remote.session_close(&d.l)
     store.close(&d.s)
 }
 
@@ -279,10 +279,10 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
     defer server_stop(&sv)
     identity:=kai.identity_make()
     other:=kai.identity_make()
-    l:remote.Link
+    l:remote.Session
     wrong:=kai.server_text(fmt.tprintf("127.0.0.1:%d",sv.port),other.key)
-    testing.expect_value(t,remote.link_open(&l,wrong,identity),kai.Error.Unauthorized)
-    testing.expect_value(t,remote.link_open(&l,fmt.tprintf("127.0.0.1:%d",sv.port),identity),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.session_open(&l,wrong,identity),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.session_open(&l,fmt.tprintf("127.0.0.1:%d",sv.port),identity),kai.Error.Invalid_Argument)
     // One address holds only so many connections that prove nothing.
     idle:[UNPROVED_PER_ADDRESS+2]net.TCP_Socket
     for &socket in idle {
@@ -297,20 +297,20 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
     testing.expect_value(t,open,UNPROVED_PER_ADDRESS)
     // A proved connection that asks nothing ends at its deadline.
     for socket in idle {net.shutdown(socket,.Both)}
-    quiet:remote.Link
+    quiet:remote.Session
     for _ in 0..<50 {
-        if remote.link_open(&quiet,test_server(&sv),identity)==.None {break}
+        if remote.session_open(&quiet,test_server(&sv),identity)==.None {break}
         time.sleep(20*time.Millisecond)
     }
     if !testing.expect(t,quiet.c!=nil,"a machine connects once the idle sockets left") {return}
-    defer remote.link_close(&quiet)
+    defer remote.session_close(&quiet)
     time.sleep(700*time.Millisecond)
     _,_,e:=remote.org_read(&quiet,kai.random_id(kai.Org_Id))
     testing.expect_value(t,e,kai.Error.Unreachable)
     // A request that does not parse ends the connection.
-    hostile:remote.Link
-    testing.expect_value(t,remote.link_open(&hostile,test_server(&sv),identity),kai.Error.None)
-    defer remote.link_close(&hostile)
+    hostile:remote.Session
+    testing.expect_value(t,remote.session_open(&hostile,test_server(&sv),identity),kai.Error.None)
+    defer remote.session_close(&hostile)
     testing.expect(t,kai.conn_send(hostile.c,.Missing,{1,0,0,0,9,9}),"the hostile request is sent")
     _,_,e=remote.org_read(&hostile,kai.random_id(kai.Org_Id))
     testing.expect_value(t,e,kai.Error.Unreachable)

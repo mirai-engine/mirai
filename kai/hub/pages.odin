@@ -1,3 +1,4 @@
+#+build ignore
 package hub
 
 import "core:fmt"

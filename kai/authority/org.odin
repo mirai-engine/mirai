@@ -5,8 +5,8 @@ import "core:strings"
 import "mirai:kai"
 
 // An org as its server holds it: one document. A member is a device key with
-// a role and the names of its person and its machine; the server is no member
-// (kai.Role.Node is refused). An invite and a token are kept as the hash of
+// a role and the names of its person and its machine; the server is no
+// member. An invite and a token are kept as the hash of
 // their secret, so the document opens no door; both end with the member that
 // made them.
 
@@ -73,7 +73,7 @@ token_id :: proc(t:^Token) -> [32]u8 {return t.hash}
 
 @(private)
 role_valid :: proc(role:kai.Role) -> bool {
-    return role<=max(kai.Role) && role!=.Node
+    return role<=max(kai.Role)
 }
 
 // The role of key in o; ok false when it is no member.

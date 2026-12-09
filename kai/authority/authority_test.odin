@@ -193,7 +193,7 @@ an_org_keeps_its_shape :: proc(t:^testing.T) {
     testing.expect_value(t,member_set(b,ORG,admin,{key=key(WRITER),role=.Admin,name="bo",device="mac"}),Error.None)
     testing.expect_value(t,member_set(b,ORG,key(WRITER),{key=admin,role=.Reader,name="ana",device="pc"}),Error.None)
     admin=key(WRITER)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=.Node,name="srv",device="vm"}),Error.Invalid_Argument)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=kai.Role(9),name="srv",device="vm"}),Error.Invalid_Argument)
     testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=.Reader,name="",device="vm"}),Error.Invalid_Argument)
     testing.expect_value(t,member_set(b,ORG,admin,{role=.Reader,name="zed",device="vm"}),Error.Invalid_Argument)
     testing.expect_value(t,member_remove(b,ORG,admin,key(40)),Error.Missing)
@@ -220,7 +220,7 @@ an_invite_admits_one_device_once_within_its_time :: proc(t:^testing.T) {
     b,ok:=studio(t,&m)
     if !ok {return}
     admin:=key(ADMIN)
-    testing.expect_value(t,invite_make(b,ORG,admin,secret(1),.Node,"",NOW,3600),Error.Invalid_Argument)
+    testing.expect_value(t,invite_make(b,ORG,admin,secret(1),kai.Role(9),"",NOW,3600),Error.Invalid_Argument)
     testing.expect_value(t,invite_make(b,ORG,admin,secret(1),.Writer,"",NOW,0),Error.Invalid_Argument)
     testing.expect_value(t,invite_make(b,ORG,admin,secret(1),.Writer,"",NOW,INVITE_SECONDS_MAX+1),Error.Invalid_Argument)
     testing.expect_value(t,invite_make(b,ORG,admin,secret(1),.Writer,"dee",NOW,3600),Error.None)
@@ -514,7 +514,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
     }
 
     // An org document, written field by field: what its rules refuse.
-    Fault :: enum {None,No_Admin,Server_Member,Unsorted,Twice,Other_Org}
+    Fault :: enum {None,No_Admin,No_Role,Unsorted,Twice,Other_Org}
     for fault in Fault {
         w:=writer_make(.Org,context.temp_allocator)
         put(&w,fault==.Other_Org?kai.Org_Id{0=8}:ORG)
@@ -531,7 +531,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
         put_text(&w,"ana")
         put_text(&w,"pc")
         put(&w,second)
-        put(&w,fault==.Server_Member?kai.Role.Node:kai.Role.Reader)
+        put(&w,fault==.No_Role?kai.Role(9):kai.Role.Reader)
         put_text(&w,"bo")
         put_text(&w,"mac")
         e:=decode(org_doc(ORG,context.temp_allocator),w.data[:])
