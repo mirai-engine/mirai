@@ -269,8 +269,8 @@ holds every chunk and stays the authority; members only add links.
 - `cook/kai/shared.odin` is what a project's imports and cooks take (`cook/cache.Source`): the key
   of a result is the hash of its cache ref (`cache_key`), a miss of `cook/cache` asks the org's
   cache, and what an import or a cook keeps is given to it. `shared_source` serves a caller that
-  keeps its team open (the editor); `peers_open` (`cache.Peers_Open`) serves a program that runs
-  one job, as `mirai import` does. A folder that is no workspace of an org shares through the
+  keeps its team open (the editor); `org_cache_open` (`cache.Org_Cache_Open`) serves a program that
+  runs one job, as `mirai import` does. A folder that is no workspace of an org shares through the
   token `MIRAI_KAI_TOKEN` gives (`TOKEN_ENV`), or not at all
   (`a_build_machine_bears_a_token_of_the_orgs_cache`).
 - With the server away the first request fails once and the client asks nothing more of it

@@ -65,13 +65,13 @@ shared_close :: proc(c:^Shared_Cache) -> (taken,given:int) {
 }
 
 // What the imports and cooks of the project at root take from and give to
-// its org (cache.Peers_Open), for a program that runs one job: when root is a
-// workspace of an org's repository on the machine of the store s, which it
-// borrows until close. Otherwise no source, and close is nil.
-peers_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cache.Peers_Close) {
+// its org (cache.Org_Cache_Open), for a program that runs one job: when root
+// is a workspace of an org's repository on the machine of the store s, which
+// it borrows until close. Otherwise no source, and close is nil.
+org_cache_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cache.Org_Cache_Close) {
     allocator:=context.allocator
     if s==nil || root=="" {return}
-    p,pe:=new(Peers,allocator)
+    p,pe:=new(Org_Cache,allocator)
     if pe!=nil {return}
     p.allocator=allocator
     if remote.team_open(&p.team,s,allocator)!=.None {
@@ -84,21 +84,21 @@ peers_open :: proc(s:^store.Store,root:string) -> (source:cache.Source,close:cac
         return {},nil
     }
     source.user=p
-    return source,peers_close
+    return source,org_cache_close
 }
 
 // cache is first: a source's user is one or the other.
 @(private="file")
-Peers :: struct {
+Org_Cache :: struct {
     cache:Shared_Cache,
     team:remote.Team,
     allocator:runtime.Allocator,
 }
 
 @(private="file")
-peers_close :: proc(source:cache.Source) -> (taken,published:int) {
-    p:=(^Peers)(source.user)
-    taken,published=shared_close(&p.cache)
+org_cache_close :: proc(source:cache.Source) -> (taken,given:int) {
+    p:=(^Org_Cache)(source.user)
+    taken,given=shared_close(&p.cache)
     remote.team_close(&p.team)
     free(p,p.allocator)
     return

@@ -113,7 +113,7 @@ Build_Run :: struct {
     opened:bool,               // the project opened
     open_error:string,         // why project.open failed, if !opened
     shaders:^build.Shaders_Job,
-    peers:cache.Peers_Open,    // what gives a game's cook what the machines of the project's org built (cook/kai.peers_open); nil: none
+    org_cache:cache.Org_Cache_Open, // what gives a game's cook what the machines of the project's org built (cook/kai.org_cache_open); nil: none
     job:^build.Job,
     stage:Build_Stage,         // atomic
     done,cancel:bool,          // atomic
@@ -132,7 +132,7 @@ build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_pac
     r.names=make([]string,len(names),a)
     for name,i in names {r.names[i]=strings.clone(name,a)}
     r.action,r.target,r.seconds,r.started=action,target,seconds,time.tick_now()
-    if kai {r.peers=ka.peers_open}
+    if kai {r.org_cache=ka.org_cache_open}
     r.thread=thread.create_and_start_with_poly_data(r,build_run)
     if r.thread==nil {
         build_run_destroy(r)
@@ -228,7 +228,7 @@ build_run :: proc(r:^Build_Run) {
     // The shaders of the project read neither its library nor those of its
     // plugins: they generate while those compile.
     shaders_wanted:=r.action==.Build && r.target==.Editor
-    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,peers=r.peers})
+    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,org_cache=r.org_cache})
     if shaders_wanted && r.job.result.status!=.Failed {r.shaders=build.shaders_start(&p)}
     shaders_stop :: proc(r:^Build_Run) {
         if r.shaders==nil {return}

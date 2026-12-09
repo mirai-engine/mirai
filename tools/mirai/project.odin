@@ -480,7 +480,7 @@ build_project_run :: proc(root:string,p:^project.Project,target:build.Target,out
     }
     {
         job:=build.job_start({project=p,target=target,output=out,server=server,dev=mode==.Dev,
-            engine=engine.mode,store_root=store_root,asset_skip=library_only,peers=kai_assets.peers_open,parsed=parsed})
+            engine=engine.mode,store_root=store_root,asset_skip=library_only,org_cache=kai_assets.org_cache_open,parsed=parsed})
         workspace.lock_release(&engine_writes)
         defer build.job_destroy(job)
         if shaders_wanted && job.result.status!=.Failed {generation=build.shaders_start(p,launch=launch!=nil)}
