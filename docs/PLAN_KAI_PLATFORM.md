@@ -505,9 +505,9 @@ loopback only.
   read them all again. Not done: snapshot on workers, since the first snapshot is bounded by
   reading the files and the later ones take under a second.
 - **Cache eviction.** By last use since the server started, held in memory, by halves when the
-  cache is over `--cache-quota`, rather than a persisted last-use time; a key nobody asked for
-  since the start counts as oldest. The sweep covers the stores the server opened since it
-  started. Losing the order costs only which half goes first, and the cache is derived data.
+  cache is at `--cache-quota`, rather than a persisted last-use time; a key nobody asked for
+  since the start counts as oldest. Losing the order costs only which half goes first, and the
+  cache is derived data.
 - **The bookmark's expected value.** A publish reads the repository's refs in the same session
   just before it pushes, refuses a working copy that does not hold main as read
   (`publish_descends`), and moves the bookmark from that value, not from where the workspace last
@@ -516,18 +516,27 @@ loopback only.
 - **Locks after a publish.** The client releases every lock its device holds in the repository
   with one `Lock_Release`, rather than the server releasing the paths the change touched. The
   server never reads a change's trees to move a ref, and a lock refuses nothing.
-- **Quota.** Measured at most once a minute from the size of the org's packs and checked at each
-  `Put`, refused `Full` at `Put_End`, rather than at the first `Missing`: no request says ahead how
-  many bytes a push will send, and measuring per request would list the packs each time.
+- **Quota.** Measured at most once a minute from the size of each space's packs, with what each
+  `Put` writes counted as it comes, and checked at each `Put`, refused `Full` at `Put_End`, rather
+  than at the first `Missing`: no request says ahead how many bytes a push will send, and
+  measuring per request would list the packs each time. The cache's quota is checked the same
+  way, and its sweep makes room.
+- **One store per org, bounded by reach.** The repositories of an org share one store, so a
+  reader that is no member is served of it (`Get`, `Missing`, `Graph`) only the chunks the refs of
+  the repositories it may read reach, walked once per session and again when those refs move.
+  A store per repository would also bound it, but `Put`, `Get` and `Missing` would name a
+  repository, the chunks two repositories share would be kept twice, and quota and sweep would go
+  per repository; the walk costs only the readers of public repositories.
 - **What a pull brings.** The files of main, and of each merge base of main and the working copy
   the files neither side holds, rather than only the files a driver will read: which files a
   driver reads is known only while merging, and an update after a pull then needs no server.
 - **The session is not written without I/O (A10, increment 2).** It runs over the socket of a
   `kai.Conn`, and its tests run a server and its clients in one process over loopback. TCP is the
   one transport, so a second carrier has no user yet.
-- **Role per session.** Read again after `ROLE_SECONDS` (2 s) rather than when the org's document
-  version moves: the folder backing returns a document's version only with its bytes, so watching
-  the version costs the same read, and the time bounds how long a removed member keeps access.
+- **Role per session.** Read again after `ROLE_SECONDS` (2 s), with the scopes of the session's
+  tokens, rather than when the org's document version moves: the folder backing returns a
+  document's version only with its bytes, so watching the version costs the same read, and the
+  time bounds how long a removed member or a dropped token keeps access.
 - **`Missing` answers addresses, not bits.** The list is what the client then puts, bounded by
   `WANT_MAX`, and short when the server holds most of what is asked.
 - **`Cache_Get` and `Cache_Put` take no namespace.** The client derives the key from the

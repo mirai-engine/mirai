@@ -73,8 +73,11 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 - The server reads the role of the device a connection proved from the org's document again at
   most every `ROLE_SECONDS`, so a removed member loses its rights within seconds.
 - A public repository shows its refs, its history and its files to anyone: a device of no org
-  over the wire and a browser on the server's [web view](server.md#the-web-view). Members read
-  every repository either way.
+  over the wire and a browser on the server's [web view](server.md#the-web-view). The
+  repositories of an org share one store, so such a reader is served only the chunks the refs of
+  the repositories it may read reach
+  (`a_reader_of_one_repository_is_served_only_what_its_refs_reach`). Members, and bearers of a token
+  that reads the org, read every repository either way.
 
 ## Shared bookmarks and device heads
 
@@ -170,7 +173,8 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   an invite's.
 - A connection gives its device the token's scopes in that org with `Token_Use`
   (`remote.token_use`), for at most `TOKENS_PER_SESSION` tokens; a token past its end or dropped
-  opens nothing (`a_token_gives_its_scopes_until_it_ends`).
+  opens nothing (`a_token_gives_its_scopes_until_it_ends`), and an open connection loses its
+  scopes within `ROLE_SECONDS`, when its role is read again.
 - A build machine in no org of the project it builds takes its `kait` text from
   `MIRAI_KAI_TOKEN` (`cook/kai.TOKEN_ENV`): its imports and cooks then take from and give to that
   org's cache as the token's scopes allow ([the cache](sync.md#the-cache)). A token is the cache's

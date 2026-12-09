@@ -1,5 +1,6 @@
 package hub
 
+import "core:os"
 import "core:slice"
 import "core:sync"
 import "core:time"
@@ -17,28 +18,32 @@ Swept :: struct {
     outputs:int, // of the caches, forgotten
 }
 
-// Reclaims what nothing names any more in the stores the server has open:
-// in an org's repositories, what no bookmark and no device's head of a
-// repository the org lists reaches, after ending the heads of devices that
-// left or went quiet for HEAD_DAYS; in its cache, over the cache's quota, the
-// half of the outputs asked for longest ago. A chunk written within
+// Reclaims what nothing names any more in the stores of every org on the
+// server's disk: in an org's repositories, what no bookmark and no device's
+// head of a repository the org lists reaches, after ending the heads of
+// devices that left or went quiet for HEAD_DAYS; in its cache, at the cache's
+// quota, the half of the outputs asked for longest ago. A chunk written within
 // store.GRACE stays, so a push under way loses nothing, and the pack the
 // server still writes is left as it is: its dead chunks go once it is sealed
 // (store.PACK_MAX) or the server starts again.
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
-    ids:=make([dynamic]kai.Org_Id,context.temp_allocator)
-    sync.mutex_lock(&sv.lock)
-    for id in sv.orgs {append(&ids,id)}
-    sync.mutex_unlock(&sv.lock)
-    for id in ids {
-        if sync.atomic_load(&sv.stopping) {return}
-        sync.mutex_lock(&sv.lock)
-        o:=sv.orgs[id]
-        repos,cache:=o.open[.Repos],o.open[.Cache]
-        sync.mutex_unlock(&sv.lock)
-        if repos {sweep_repos(sv,id,&o.stores[.Repos],at,&swept)}
-        if cache {sweep_cache(sv,o,&o.stores[.Cache],at,&swept)}
+    for id in folder_orgs(&sv.folder) {
+        for space in kai.Space {
+            if sync.atomic_load(&sv.stopping) {return}
+            // A store nothing was ever written to is not made.
+            if !os.is_dir(org_store_root(sv,id,space)) {continue}
+            s:=server_store(sv,id,space)
+            if s==nil {continue}
+            switch space {
+            case .Repos: sweep_repos(sv,id,s,at,&swept)
+            case .Cache: sweep_cache(sv,server_org(sv,id),s,at,&swept)
+            }
+            // What it freed is measured again at the next Put.
+            sync.mutex_lock(&sv.lock)
+            if o:=sv.orgs[id];o!=nil {o.measured[space]={}}
+            sync.mutex_unlock(&sv.lock)
+        }
     }
     return
 }
@@ -72,7 +77,7 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,s:^store.Store,at:time.Time,swept:^
     over:=false
     if sv.options.cache_quota>0 {
         usage,e:=store.usage(s)
-        over=e==.None && usage.bytes>sv.options.cache_quota
+        over=e==.None && usage.bytes>=sv.options.cache_quota
     }
     if over {
         refs,e:=store.ref_list(s,CACHE_NAMESPACE,context.temp_allocator)
@@ -89,7 +94,13 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,s:^store.Store,at:time.Time,swept:^
         sync.mutex_unlock(&sv.lock)
         slice.sort_by(used,proc(a,b:Used) -> bool {return a.at<b.at})
         for u in used[:(len(used)+1)/2] {
-            if store.ref_remove(s,CACHE_NAMESPACE,u.name)==.None {swept.outputs+=1}
+            if store.ref_remove(s,CACHE_NAMESPACE,u.name)!=.None {continue}
+            swept.outputs+=1
+            key:store.Hash
+            kai.hex_parse(u.name,key[:])
+            sync.mutex_lock(&sv.lock)
+            delete_key(&o.cache_used,key)
+            sync.mutex_unlock(&sv.lock)
         }
         store.commit(s)
     }

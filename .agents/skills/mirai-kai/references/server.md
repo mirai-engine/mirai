@@ -53,24 +53,32 @@ deployed. Its options are `hub.SERVE_USAGE`.
   `UNPROVED_PER_ADDRESS` (8) from one address; past those a connection is closed at once. A
   handshake has `HANDSHAKE_SECONDS` (10), and a connection that asks nothing for
   `FIRST_REQUEST_SECONDS` (10) after it is closed.
-- A session reads its role in an org again after `ROLE_SECONDS` (2), so a member removed or a
-  role changed holds for at most that long. A connection uses at most `TOKENS_PER_SESSION` (4)
-  tokens ([tokens](org.md#tokens)).
-- `--quota <bytes>` bounds the repositories of each org: their packs are measured at most once a
-  minute, and a `Put` while they hold as much is refused `Full` at its `Put_End`, with the text to
-  ask who runs the server for more or to remove repositories. Nothing already kept is dropped.
-- `--cache-quota <bytes>` bounds each org's cache, at the sweep ([sweep and
-  retention](#sweep-and-retention)).
+- Once proved, one device key holds at most `CONNECTIONS_PER_KEY` (16) connections; one more is
+  closed after its handshake. A connection that watches nothing and asks nothing for
+  `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`).
+- A watcher's events wait in an outbox of `OUTBOX_BYTES` (64 KiB) that a thread of its own sends,
+  so a watcher that reads nothing holds up no other connection; once its socket and its outbox
+  are full it is let go (`a_watcher_that_reads_nothing_holds_up_nobody`).
+- A session reads its role in an org again after `ROLE_SECONDS` (2), with the scopes of the
+  tokens it uses there, so a member removed, a role changed or a token dropped or past its end
+  holds for at most that long. A connection uses at most `TOKENS_PER_SESSION` (4) tokens
+  ([tokens](org.md#tokens)).
+- `--quota <bytes>` bounds the repositories of each org and `--cache-quota <bytes>` its cache:
+  each space's packs are measured at most once a minute and what a `Put` writes is counted as it
+  comes, and a `Put` while the space holds as much is refused `Full` at its `Put_End`, with the
+  text to ask who runs the server for more or to remove repositories. Nothing already kept is
+  dropped; the sweep makes room in a full cache ([sweep and retention](#sweep-and-retention),
+  `a_quota_refuses_what_passes_it`).
 
 ## Sweep and retention
 
-- Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores it has open
-  (`server_sweep`), each org apart:
+- Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores of every org on its disk
+  (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart:
   - in its repositories, it first ends the heads of devices that left the org or did not move
     theirs for `HEAD_DAYS` (90; `authority.heads_retire`), then keeps what a bookmark or a head of
     a repository the org lists reaches, and reclaims the rest. A document that does not read keeps
     everything;
-  - in its cache, when it holds more than `--cache-quota`, it forgets the half of the keys asked
+  - in its cache, when it holds `--cache-quota` or more, it forgets the half of the keys asked
     for or given longest ago (what nobody asked for since the server started counts as oldest),
     then reclaims what no key names.
 - A chunk written within `store.GRACE` stays, so an upload under way loses nothing, and the pack the

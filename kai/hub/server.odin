@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:mem"
 import "core:net"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:thread"
@@ -29,8 +30,11 @@ SERVER_CONNECTIONS :: 256
 UNPROVED_MAX :: 64           // connections that proved no key yet, in all
 UNPROVED_PER_ADDRESS :: 8    // and from one address
 FIRST_REQUEST_SECONDS :: 10  // a connection that asks nothing for this long after its handshake ends
+CONNECTIONS_PER_KEY :: 16    // connections one device key holds once proved
+IDLE_SECONDS :: 300          // a proved connection that watches nothing and asks nothing for this long ends
 RECEIVE_SLICE :: 200*time.Millisecond // how often a waiting connection looks at stopping
-ROLE_SECONDS :: 2            // a session reads its role in an org again after this long
+ROLE_SECONDS :: 2            // a session reads its role and its tokens in an org again after this long
+OUTBOX_BYTES :: 64<<10       // events that wait for a watcher beyond what its socket holds, past which it is let go
 ORGS_DEFAULT :: 64
 TOKENS_PER_SESSION :: 4
 CACHE_NAMESPACE :: "cache"
@@ -43,8 +47,9 @@ Server_Options :: struct {
     open:bool,    // anyone may make an org, else only who holds the operator's secret
     max_orgs:int, // 0: ORGS_DEFAULT
     quota:i64,    // bytes the repositories of one org may hold; 0: no bound
-    cache_quota:i64, // bytes past which a sweep forgets the outputs of an org's cache asked for longest ago; 0: no bound
+    cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago; 0: no bound
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
+    idle:time.Duration, // 0: IDLE_SECONDS
     http:string,  // IPv4 host:port of the web view, plain HTTP for a TLS proxy before it; "": none
 }
 
@@ -77,19 +82,35 @@ Slot :: struct {
     watching:bool,
     watch_org:kai.Org_Id,
     watch_id:u32,
+    outbox:^Outbox,    // a watcher's events, which its own thread sends
     holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
     holds:kai.Revision,
     meet_ip:[4]u8,          // where it says a member of its own network meets it
     meet_port:u16,          // zero once a meeting took it, until the watcher names another
 }
 
+// The events that wait for one watcher, sent by a thread of its own, so a
+// watcher that reads nothing holds up nobody: past OUTBOX_BYTES it is let go.
+@(private)
+Outbox :: struct {
+    sv:^Server,
+    c:^kai.Conn,
+    pending:[OUTBOX_BYTES]u8, // each event as its size u16 and its body; under the server's lock
+    used:int,                 // under the server's lock
+    ended:bool,               // under the server's lock
+    ready:sync.Cond,
+    sending:[OUTBOX_BYTES]u8, // what the thread took, its own
+    thread:^thread.Thread,
+}
+
 @(private)
 Org_Stores :: struct {
     stores:[kai.Space]store.Store,
     open:[kai.Space]bool,
-    used:i64,        // bytes of the repositories' packs, as last measured
+    used:[kai.Space]i64,   // bytes of each space, as last measured and written since; under the server's lock
+    measured:[kai.Space]time.Tick,
     cache_used:map[store.Hash]i64, // key: when it was last asked for or put, ns; under the server's lock
-    measured:time.Tick,
+    cache_lock:sync.Mutex, // a key of the cache is read and set under it
 }
 
 // Opens the server's state under options.root and starts listening.
@@ -275,15 +296,30 @@ Caller :: struct {
     member:bool,
     public:bool,         // that org has a public repository
     role_read:time.Tick,
+    put_org:kai.Org_Id,  // the org of the Puts since the last Put_End
+    put_spaces:bit_set[kai.Space], // and their spaces
     put_chunks:u32,      // kept since the last Put_End
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
+    reach:Reach,
+    outbox:^Outbox,      // once it watches
     raw:[]u8,            // store.CHUNK_MAX bytes
     out:kai.Chunk_Out,
 }
 
+// A token the session uses: its scopes, read again with the session's role.
 @(private)
-Session_Token :: struct {org:kai.Org_Id,scopes:authority.Scopes}
+Session_Token :: struct {org:kai.Org_Id,secret:[32]u8,scopes:authority.Scopes}
+
+// What a reader who is no member of an org may be served of its
+// repositories: every chunk the refs of those it may read reach.
+@(private)
+Reach :: struct {
+    org:kai.Org_Id,
+    read:time.Tick,
+    roots:[dynamic]kai.Revision,    // the refs it was walked from, sorted
+    chunks:map[store.Hash]struct{},
+}
 
 @(private)
 server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.Endpoint) {
@@ -293,9 +329,15 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
         return
     }
     defer slot_end(sv,slot,c)
+    // Once proved, the limits are the key's: one key holds few connections.
     sync.mutex_lock(&sv.lock)
-    sv.slots[slot].proved,sv.slots[slot].c=true,c
+    same:=0
+    for x in sv.slots {
+        if x.open && x.c!=nil && x.c.peer==c.peer {same+=1}
+    }
+    if same<CONNECTIONS_PER_KEY {sv.slots[slot].proved,sv.slots[slot].c=true,c}
     sync.mutex_unlock(&sv.lock)
+    if same>=CONNECTIONS_PER_KEY {return}
     kai.conn_patience(c,RECEIVE_SLICE)
     buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
     raw,re:=make([]u8,store.CHUNK_MAX)
@@ -303,13 +345,22 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     defer delete(raw)
     if be!=nil || re!=nil {return}
     se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,raw=raw}
+    defer crypto.zero_explicit(&se.tokens,size_of(se.tokens))
+    defer {
+        delete(se.reach.roots)
+        delete(se.reach.chunks)
+    }
+    defer watch_end(&se)
     oe:kai.Error
     if se.out,oe=kai.chunk_out_make(c,.Chunks,nil);oe!=.None {return}
     defer kai.chunk_out_destroy(&se.out)
     first:=true
     for {
         free_all(context.temp_allocator)
-        kind,body,ok:=kai.conn_receive(c,buffer,&sv.stopping,first?(sv.options.first_request>0?sv.options.first_request:FIRST_REQUEST_SECONDS*time.Second):0)
+        wait:=sv.options.idle>0?sv.options.idle:IDLE_SECONDS*time.Second
+        if first {wait=sv.options.first_request>0?sv.options.first_request:FIRST_REQUEST_SECONDS*time.Second}
+        if se.outbox!=nil {wait=0}
+        kind,body,ok:=kai.conn_receive(c,buffer,&sv.stopping,wait)
         if !ok || len(body)<4 {return}
         first=false
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
@@ -361,7 +412,16 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
 
 // --- Roles and stores ---
 
-// The role of the session's device in org, read again every ROLE_SECONDS.
+// What session_reach bounds of a space of org: only the repositories are.
+@(private)
+reads :: proc(se:^Caller,org:kai.Org_Id,space:kai.Space) -> (only:^map[store.Hash]struct{},ok:bool) {
+    if space!=.Repos {return nil,true}
+    return session_reach(se,org)
+}
+
+// The role of the session's device in org, read again every ROLE_SECONDS
+// with the scopes of the tokens it uses there: a member removed, a role
+// changed or a token dropped or past its time holds no longer than that.
 @(private)
 session_role :: proc(se:^Caller,org:kai.Org_Id) -> (role:kai.Role,member:bool,public:bool,found:bool) {
     if se.role_org==org && se.role_read!={} && time.tick_since(se.role_read)<ROLE_SECONDS*time.Second {return se.role,se.member,se.public,true}
@@ -371,22 +431,36 @@ session_role :: proc(se:^Caller,org:kai.Org_Id) -> (role:kai.Role,member:bool,pu
     se.role,se.member=authority.org_role(&o,se.key)
     se.public=false
     for x in o.repos {se.public||=x.public}
+    now:=time.now()._nsec
+    for &t in se.tokens {
+        if t.org!=org || t.scopes=={} {continue}
+        t.scopes=token_scopes(&o,t.secret,now)
+        if t.scopes=={} {crypto.zero_explicit(&t,size_of(t))}
+    }
     return se.role,se.member,se.public,true
+}
+
+// The scopes the token of secret gives in o now.
+@(private)
+token_scopes :: proc(o:^authority.Org,secret:[32]u8,now:i64) -> (scopes:authority.Scopes) {
+    for scope in authority.Scope {
+        if authority.org_token_allows(o,secret,scope,now) {scopes+={scope}}
+    }
+    return
 }
 
 @(private)
 session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
+    if _,_,_,found:=session_role(se,org);!found {return false}
     for t in se.tokens {
         if t.org==org && scope in t.scopes {return true}
     }
     return false
 }
 
-// Whether the session may read, or write, the chunks of a space of org. The
-// repositories of an org share one store, so who reads a public one may ask
-// for any chunk of the org by its address; the refs that name addresses are
-// read by repository (authority.refs_read), and those of a private one stay
-// its members'.
+// Whether the session may read, or write, the chunks of a space of org. Who
+// reads a public repository and is no member is served of the org's
+// repositories only what session_reach bounds.
 @(private)
 session_may :: proc(se:^Caller,org:kai.Org_Id,space:kai.Space,write:bool) -> bool {
     role,member,public,found:=session_role(se,org)
@@ -402,6 +476,60 @@ session_may :: proc(se:^Caller,org:kai.Org_Id,space:kai.Space,write:bool) -> boo
     return false
 }
 
+// All a session may be served of the repositories of org: nil for a member
+// or a bearer of a token that reads the org, who read every repository, else
+// the chunks the refs of the repositories it may read reach. The repositories
+// of an org share one store, so a reader of a public one is served nothing of
+// a private one. Walked again when those refs moved, at most every
+// ROLE_SECONDS. ok false when the org does not read.
+@(private)
+session_reach :: proc(se:^Caller,org:kai.Org_Id) -> (only:^map[store.Hash]struct{},ok:bool) {
+    _,member,_,found:=session_role(se,org)
+    if !found {return nil,false}
+    if member || session_scope(se,org,.Read) {return nil,true}
+    x:=&se.reach
+    if x.org==org && x.read!={} && time.tick_since(x.read)<ROLE_SECONDS*time.Second {return &x.chunks,true}
+    o,e:=authority.org_read(se.sv.backing,org)
+    if e!=.None {return nil,false}
+    roots:=make([dynamic]kai.Revision,context.temp_allocator)
+    for repo in o.repos {
+        refs,re:=authority.refs_read(se.sv.backing,org,repo.id,se.key)
+        if re!=.None {continue}
+        for b in refs.bookmarks {append(&roots,b.target)}
+        for h in refs.heads {append(&roots,h.target)}
+    }
+    slice.sort_by(roots[:],proc(a,b:kai.Revision) -> bool {
+        a,b:=a,b
+        return mem.compare(a[:],b[:])<0
+    })
+    walked:=slice.unique(roots[:])
+    if x.org==org && x.chunks!=nil && slice.equal(x.roots[:],walked) {
+        x.read=time.tick_now()
+        return &x.chunks,true
+    }
+    s:=server_store(se.sv,org,.Repos)
+    if s==nil {return nil,false}
+    if x.chunks==nil {x.chunks=make(map[store.Hash]struct{})}
+    clear(&x.chunks)
+    clear(&x.roots)
+    if _,ae:=append(&x.roots,..walked);ae!=nil {return nil,false}
+    x.org,x.read=org,time.tick_now()
+    span:=kai.span_make()
+    kai.span_history(s,&span,walked)
+    listed:=make([dynamic]store.Hash,context.temp_allocator)
+    for list in ([3][]store.Hash{span.changes[:],span.folders[:],span.files[:]}) {
+        for a in list {kai.object_chunks(s,a,se.raw,&x.chunks,&listed)}
+    }
+    return &x.chunks,true
+}
+
+@(private)
+org_store_root :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space) -> string {
+    id:=org
+    name:[32]u8
+    return strings.concatenate({sv.root,"/orgs/",kai.hex_text(id[:],name[:]),space==.Repos?"/repos":"/cache"},context.temp_allocator)
+}
+
 // The store of a space of an org the server keeps, opened the first time.
 @(private)
 server_store :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space) -> ^store.Store {
@@ -415,14 +543,19 @@ server_store :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space) -> ^store.Store 
         sv.orgs[org]=o
     }
     if !o.open[space] {
-        id:=org
-        name:[32]u8
-        root:=strings.concatenate({sv.root,"/orgs/",kai.hex_text(id[:],name[:]),space==.Repos?"/repos":"/cache"},context.temp_allocator)
-        opened,e:=store.open(root,sv.allocator)
+        opened,e:=store.open(org_store_root(sv,org,space),sv.allocator)
         if e!=.None {return nil}
         o.stores[space],o.open[space]=opened,true
     }
     return &o.stores[space]
+}
+
+// The stores of an org once server_store opened one of them.
+@(private)
+server_org :: proc(sv:^Server,org:kai.Org_Id) -> ^Org_Stores {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    return sv.orgs[org]
 }
 
 // Notes that the keys with an output were asked for now: what a sweep of a
@@ -439,43 +572,120 @@ cache_touch :: proc(sv:^Server,org:kai.Org_Id,keys,outputs:[]store.Hash,now:i64)
     }
 }
 
-// Whether the repositories of org hold less than the server's quota, measured
-// again once a minute.
+// Whether a space of org holds less than its quota (--quota for the
+// repositories, --cache-quota for the cache): its packs measured at most once
+// a minute, with what was written since counted as it came.
 @(private)
-server_room :: proc(sv:^Server,org:kai.Org_Id,s:^store.Store) -> bool {
-    if sv.options.quota<=0 {return true}
+server_room :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space,s:^store.Store) -> bool {
+    quota:=space==.Repos?sv.options.quota:sv.options.cache_quota
+    if quota<=0 {return true}
     sync.mutex_lock(&sv.lock)
     o:=sv.orgs[org]
-    stale:=o.measured=={} || time.tick_since(o.measured)>time.Minute
-    used:=o.used
+    stale:=o.measured[space]=={} || time.tick_since(o.measured[space])>time.Minute
+    used:=o.used[space]
     sync.mutex_unlock(&sv.lock)
     if stale {
         usage,e:=store.usage(s)
         if e!=.None {return true}
         used=i64(usage.bytes)
         sync.mutex_lock(&sv.lock)
-        o.used,o.measured=used,time.tick_now()
+        o.used[space],o.measured[space]=used,time.tick_now()
         sync.mutex_unlock(&sv.lock)
     }
-    return used<sv.options.quota
+    return used<quota
 }
 
-// Tells every connection that watches org that something of it moved. A send
-// holds the server's lock: an event is a few bytes into a connection's send
-// buffer, which a watcher that reads nothing fills only after thousands.
+// Counts bytes written to a space of org until its next measure.
+@(private)
+server_wrote :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space,bytes:i64) {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    if o:=sv.orgs[org];o!=nil {o.used[space]+=bytes}
+}
+
+// --- Events ---
+
+// Puts an event for the watcher of slot x in its outbox: the event's kind,
+// then parts. Under the server's lock. A watcher whose outbox is full reads
+// none of what it was sent and is let go. False when it took nothing.
+@(private)
+event_put :: proc(x:^Slot,kind:kai.Event_Kind,parts:..[]u8) -> bool {
+    ob:=x.outbox
+    if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
+    n:=4+1
+    for p in parts {n+=len(p)}
+    if ob.used+2+n>OUTBOX_BYTES {
+        x.watching=false
+        kai.conn_close(x.c)
+        return false
+    }
+    b:=ob.pending[ob.used:]
+    b[0],b[1]=u8(n),u8(n>>8)
+    id:=transmute([4]u8)u32le(x.watch_id)
+    copy(b[2:],id[:])
+    b[6]=u8(kind)
+    at:=7
+    for p in parts {
+        copy(b[at:],p)
+        at+=len(p)
+    }
+    ob.used+=2+n
+    sync.cond_signal(&ob.ready)
+    return true
+}
+
+// Sends what waits in a watcher's outbox, on a thread of its own, until it ends.
+@(private)
+outbox_run :: proc(ob:^Outbox) {
+    defer kai.thread_end()
+    sv:=ob.sv
+    for {
+        sync.mutex_lock(&sv.lock)
+        for ob.used==0 && !ob.ended {sync.cond_wait(&ob.ready,&sv.lock)}
+        n,ended:=ob.used,ob.ended
+        copy(ob.sending[:n],ob.pending[:n])
+        ob.used=0
+        sync.mutex_unlock(&sv.lock)
+        for at:=0;at<n; {
+            size:=int(ob.sending[at])|int(ob.sending[at+1])<<8
+            if !kai.conn_send(ob.c,.Event,ob.sending[at+2:][:size]) {
+                kai.conn_close(ob.c)
+                return
+            }
+            at+=2+size
+        }
+        if ended {return}
+    }
+}
+
+// Ends a session's watch: its outbox takes nothing more and its thread ends.
+@(private)
+watch_end :: proc(se:^Caller) {
+    ob:=se.outbox
+    if ob==nil {return}
+    sv:=se.sv
+    sync.mutex_lock(&sv.lock)
+    x:=&sv.slots[se.slot]
+    x.watching,x.outbox=false,nil
+    ob.ended=true
+    sync.cond_signal(&ob.ready)
+    sync.mutex_unlock(&sv.lock)
+    // A send to a watcher that reads nothing waits no longer.
+    kai.conn_close(se.c)
+    thread.join(ob.thread)
+    thread.destroy(ob.thread)
+    free(ob)
+    se.outbox=nil
+}
+
+// Tells every connection that watches org that something of it moved.
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
-    for x in sv.slots {
-        if !x.open || !x.watching || x.watch_org!=org || x.c==nil {continue}
-        body:[4+1+size_of(kai.Repo_Id)]u8
-        id:=transmute([4]u8)u32le(x.watch_id)
-        r:=repo
-        copy(body[:],id[:])
-        body[4]=u8(kind)
-        copy(body[5:],r[:])
-        kai.conn_send(x.c,.Event,body[:])
+    r:=repo
+    for &x in sv.slots {
+        if x.watch_org==org {event_put(&x,kind,r[:])}
     }
 }
 
@@ -616,18 +826,15 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         secret:=kai.read_value(r,[32]u8)
         if !whole(r) {return false}
         scopes:authority.Scopes
-        for scope in authority.Scope {
-            if authority.token_allows(b,org,secret,scope,now) {scopes+={scope}}
-        }
+        if o,e:=authority.org_read(b,org);e==.None {scopes=token_scopes(&o,secret,now)}
         if scopes=={} {return refuse(se,id,.Expired,"the server knows no such token of that org, or it is past its time: ask an admin for a new one")}
-        placed:=false
-        for &t in se.tokens {
-            if t.org!=org && t.scopes!={} {continue}
-            t={org,scopes+(t.org==org?t.scopes:{})}
-            placed=true
-            break
+        place:=-1
+        for t,k in se.tokens {
+            if t.org==org && t.secret==secret {place=k}
+            if place<0 && t.scopes=={} {place=k}
         }
-        if !placed {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
+        if place<0 {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
+        se.tokens[place]={org,secret,scopes}
         return answer(se,id,{transmute(u8)scopes})
     case .Refs_Read:
         repo:=kai.read_value(r,kai.Repo_Id)
@@ -678,11 +885,12 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         addresses:=kai.addresses_read(r)
         if !whole(r) || space>u8(max(kai.Space)) {return false}
         if !session_may(se,org,kai.Space(space),false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org: ask an admin of the org for an invite")}
+        only,read:=reads(se,org,kai.Space(space))
         s:=server_store(sv,org,kai.Space(space))
-        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        if s==nil || !read {return refuse(se,id,.Failed,"the org's store does not open on the server")}
         lacking:=make([dynamic]store.Hash,0,len(addresses),context.temp_allocator)
         for a in addresses {
-            if !store.chunk_here(s,a) {append(&lacking,a)}
+            if !store.chunk_here(s,a) || only!=nil && a not_in only^ {append(&lacking,a)}
         }
         w:=kai.writer_make(context.temp_allocator)
         kai.addresses_write(&w,lacking[:])
@@ -691,6 +899,10 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         // Answered by the Put_End that follows: a push sends without waiting.
         space:=kai.read_value(r,u8)
         if r.short || space>u8(max(kai.Space)) {return false}
+        // The Puts that one Put_End answers are of the org it names.
+        if se.put_spaces!={} && org!=se.put_org {return false}
+        se.put_org=org
+        se.put_spaces+={kai.Space(space)}
         if se.put_refusal!=.None {return true}
         if !session_may(se,org,kai.Space(space),true) {
             se.put_refusal=.Unauthorized
@@ -701,29 +913,28 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
             se.put_refusal=.Failed
             return true
         }
-        if kai.Space(space)==.Repos && !server_room(sv,org,s) {
+        if !server_room(sv,org,kai.Space(space),s) {
             se.put_refusal=.Full
             return true
         }
         chunks,bytes,e:=kai.chunks_take(s,r,se.raw)
         se.put_chunks+=u32(chunks)
         se.put_bytes+=u64(bytes)
+        server_wrote(sv,org,kai.Space(space),bytes)
         if e==.Corrupt {return false}
         if e!=.None {se.put_refusal=e==.No_Space?.Full:.Failed}
         return true
     case .Put_End:
-        // org: the one the chunks went to, whose stores are made durable.
-        if !whole(r) {return false}
-        refusal:=se.put_refusal
+        // org: the one the Puts before it wrote, whose stores they wrote are
+        // made durable; with no Put before it, nothing is.
+        if !whole(r) || se.put_spaces!={} && org!=se.put_org {return false}
+        refusal,spaces:=se.put_refusal,se.put_spaces
         body:struct #packed {chunks:u32le,bytes:u64le}
         body.chunks,body.bytes=u32le(se.put_chunks),u64le(se.put_bytes)
-        se.put_chunks,se.put_bytes,se.put_refusal=0,0,.None
-        sync.mutex_lock(&sv.lock)
-        o:=sv.orgs[org]
-        sync.mutex_unlock(&sv.lock)
-        if o!=nil && refusal==.None {
-            for space in kai.Space {
-                if o.open[space] && store.commit(&o.stores[space])!=.None {refusal=.Failed}
+        se.put_chunks,se.put_bytes,se.put_refusal,se.put_spaces=0,0,.None,{}
+        if refusal==.None {
+            for space in spaces {
+                if s:=server_store(sv,org,space);s==nil || store.commit(s)!=.None {refusal=.Failed}
             }
         }
         switch refusal {
@@ -738,17 +949,20 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         addresses:=kai.addresses_read(r)
         if !whole(r) || space>u8(max(kai.Space)) {return false}
         if !session_may(se,org,kai.Space(space),false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org: ask an admin of the org for an invite")}
+        only,read:=reads(se,org,kai.Space(space))
         s:=server_store(sv,org,kai.Space(space))
-        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
-        return kai.chunks_serve(&se.out,id,s,addresses)
+        if s==nil || !read {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        return kai.chunks_serve(&se.out,id,s,addresses,only)
     case .Graph:
         repo:=kai.read_value(r,kai.Repo_Id)
         want:=kai.read_value(r,kai.Revision)
         have:=kai.addresses_read(r)
         if !whole(r) {return false}
         if _,e:=authority.refs_read(b,org,repo,se.key,session_scope(se,org,.Read));e!=.None {return settle(se,id,e)}
+        only,read:=reads(se,org,.Repos)
         s:=server_store(sv,org,.Repos)
-        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        if s==nil || !read {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        if only!=nil && want not_in only^ {return refuse(se,id,.Missing,"no ref of a repository this device reads reaches that change: read the refs again")}
         span:=kai.span_make()
         kai.span_skip(s,&span,have)
         kai.span_history(s,&span,{want})
@@ -814,8 +1028,11 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if !whole(r) || output=={} {return false}
         if !session_may(se,org,.Cache,true) {return refuse(se,id,.Unauthorized,"this device writes nothing in that org's cache: ask an admin of the org for the writer role or a token")}
         s:=server_store(sv,org,.Cache)
-        if s==nil {return refuse(se,id,.Failed,"the org's cache does not open on the server")}
+        o:=server_org(sv,org)
+        if s==nil || o==nil {return refuse(se,id,.Failed,"the org's cache does not open on the server")}
         // The first output of a key stands: a second writer learns of it.
+        sync.mutex_lock(&o.cache_lock)
+        defer sync.mutex_unlock(&o.cache_lock)
         name:[64]u8
         if held,e:=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name));e==.None {return answer(se,id,held[:])}
         if !kai.object_whole(s,output,se.raw) {return refuse(se,id,.Missing,"the server does not hold that output whole: put its chunks first")}
@@ -831,17 +1048,12 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         _,from_member:=authority.org_role(&o,se.key)
         _,to_member:=authority.org_role(&o,to)
         if !from_member || !to_member {return settle(se,id,.Unauthorized)}
-        head:[4+1+size_of(kai.Key)]u8
         from:=se.key
-        copy(head[5:],from[:])
-        head[4]=u8(kai.Event_Kind.Note)
         delivered:u8
         sync.mutex_lock(&sv.lock)
-        for x in sv.slots {
-            if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.c.peer!=to {continue}
-            watch_id:=transmute([4]u8)u32le(x.watch_id)
-            copy(head[:],watch_id[:])
-            if kai.conn_send(x.c,.Event,head[:],bytes) && delivered<255 {delivered+=1}
+        for &x in sv.slots {
+            if x.watch_org!=org || x.c==nil || x.c.peer!=to {continue}
+            if event_put(&x,.Note,from[:],bytes) && delivered<255 {delivered+=1}
         }
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{delivered})
@@ -875,7 +1087,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if _,member:=authority.org_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
         if _,listed:=authority.org_repo(&o,repo);!listed {return settle(se,id,.Missing)}
         Source :: struct #packed {key:kai.Key,ip:[4]u8,port:u16le}
-        Meet :: struct #packed {id:u32le,kind:u8,source:Source,repo:kai.Repo_Id,revision:kai.Revision}
+        Meet :: struct #packed {source:Source,repo:kai.Repo_Id,revision:kai.Revision}
         sources:[kai.SOURCES_MAX]Source
         found:=0
         sync.mutex_lock(&sv.lock)
@@ -883,8 +1095,8 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
             if found==count {break}
             if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.meet_port==0 || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
             if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
-            meet:=Meet{u32le(x.watch_id),u8(kai.Event_Kind.Meet),{se.key,meet_address(se.c,ip,x.c),u16le(ports[found])},repo,revision}
-            if !kai.conn_send(x.c,.Event,mem.ptr_to_bytes(&meet)) {continue}
+            meet:=Meet{{se.key,meet_address(se.c,ip,x.c),u16le(ports[found])},repo,revision}
+            if !event_put(&x,.Meet,mem.ptr_to_bytes(&meet)) {continue}
             sources[found]={x.c.peer,meet_address(x.c,x.meet_ip,se.c),u16le(x.meet_port)}
             // One meeting takes the port: the watcher names another for the next.
             x.meet_port=0
@@ -895,9 +1107,22 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     case .Watch:
         if !whole(r) {return false}
         if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
+        if se.outbox==nil {
+            ob,oe:=new(Outbox)
+            if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
+            ob.sv,ob.c=sv,se.c
+            ob.thread=thread.create_and_start_with_poly_data(ob,outbox_run,server_context(sv))
+            if ob.thread==nil {
+                free(ob)
+                return refuse(se,id,.Failed,"the server ran out of threads: try again later")
+            }
+            se.outbox=ob
+        }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        x.watching,x.watch_org,x.watch_id=true,org,id
+        x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
+        // What it held of the org it watched before is not said of this one.
+        x.holds_repo,x.holds,x.meet_ip,x.meet_port={},{},{},0
         sync.mutex_unlock(&sv.lock)
         return answer(se,id)
     }

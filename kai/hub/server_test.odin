@@ -79,6 +79,42 @@ noise_text :: proc(size:int,seed:u8) -> string {
     return string(bytes)
 }
 
+// The connections the server holds of key once proved.
+@(private="file")
+connections_of :: proc(sv:^Server,key:kai.Key) -> (n:int) {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    for x in sv.slots {
+        if x.open && x.c!=nil && x.c.peer==key {n+=1}
+    }
+    return
+}
+
+// Waits up to five seconds for the server to hold n connections of key.
+@(private="file")
+connections_wait :: proc(t:^testing.T,sv:^Server,key:kai.Key,n:int,loc:=#caller_location) -> bool {
+    started:=time.tick_now()
+    for connections_of(sv,key)!=n {
+        if time.tick_since(started)>5*time.Second {return testing.expectf(t,false,"the server holds %d connections of the key, not %d",connections_of(sv,key),n,loc=loc)}
+        time.sleep(5*time.Millisecond)
+    }
+    return true
+}
+
+// The chunks of every object revision reaches in s, in the order a push sends them.
+@(private="file")
+chunks_of :: proc(t:^testing.T,s:^store.Store,revision:kai.Revision,loc:=#caller_location) -> []store.Hash {
+    span:=kai.span_make()
+    kai.span_history(s,&span,{revision})
+    chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    listed:=make(map[store.Hash]struct{},allocator=context.temp_allocator)
+    scratch:=kai.scratch_make()
+    for list in ([3][]store.Hash{span.files[:],span.folders[:],span.changes[:]}) {
+        for a in list {testing.expect_value(t,kai.object_chunks(s,a,scratch,&listed,&chunks),kai.Error.None,loc)}
+    }
+    return chunks[:]
+}
+
 // An org exists only by who may make one, and what each device does in it is
 // its role's: the operator's secret makes it, an invite admits one device
 // once, a reader pushes nothing, and a device of no org learns nothing of it.
@@ -309,13 +345,149 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
     time.sleep(700*time.Millisecond)
     _,_,e:=remote.org_read(&quiet,kai.random_id(kai.Org_Id))
     testing.expect_value(t,e,kai.Error.Unreachable)
-    // A request that does not parse ends the connection.
-    hostile:remote.Session
-    testing.expect_value(t,remote.session_open(&hostile,test_server(&sv),identity),kai.Error.None)
-    defer remote.session_close(&hostile)
-    testing.expect(t,kai.conn_send(hostile.c,.Missing,{1,0,0,0,9,9}),"the hostile request is sent")
-    _,_,e=remote.org_read(&hostile,kai.random_id(kai.Org_Id))
+}
+
+// After its handshake a connection is its key's: one key holds at most
+// CONNECTIONS_PER_KEY of them, and one that watches nothing and asks nothing
+// for the idle time ends, while a watcher stays.
+@(test)
+a_key_holds_few_connections_and_an_idle_one_ends :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-key")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true,idle=300*time.Millisecond}) {return}
+    defer server_stop(&sv)
+    identity:=kai.identity_make()
+    sessions:[CONNECTIONS_PER_KEY]remote.Session
+    defer for &l in sessions {remote.session_close(&l)}
+    for &l in sessions {
+        if !testing.expect_value(t,remote.session_open(&l,test_server(&sv),identity),kai.Error.None) {return}
+    }
+    if !connections_wait(t,&sv,identity.key,CONNECTIONS_PER_KEY) {return}
+    over:remote.Session
+    testing.expect_value(t,remote.session_open(&over,test_server(&sv),identity),kai.Error.None)
+    _,_,e:=remote.org_read(&over,kai.random_id(kai.Org_Id))
     testing.expect_value(t,e,kai.Error.Unreachable)
+    remote.session_close(&over)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&sessions[0],org,"studio","ana","desk",{}),kai.Error.None)
+    for &l in sessions[1:] {
+        _,_,e=remote.org_read(&l,org)
+        testing.expect_value(t,e,kai.Error.None)
+    }
+    testing.expect_value(t,remote.watch(&sessions[1],org),kai.Error.None)
+    // The idle ones end; the watcher stays and is answered.
+    if !connections_wait(t,&sv,identity.key,1) {return}
+    _,_,e=remote.org_read(&sessions[1],org)
+    testing.expect_value(t,e,kai.Error.None)
+    _,_,e=remote.org_read(&sessions[0],org)
+    testing.expect_value(t,e,kai.Error.Unreachable)
+}
+
+// A frame that does not parse, a length that is not the body's, a chunk that
+// is not its address and a Put_End of another org than its Puts end the
+// connection, keep nothing of it and leave the server serving the rest.
+@(test)
+a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-hostile")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    other:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&a.l,other,"lab","ana","desk",{}),kai.Error.None)
+    bytes:=transmute([]u8)string("a chunk of the hostile frames")
+    address:=store.address_of_bytes(bytes)
+    lying:=store.address_of_bytes(transmute([]u8)string("other bytes"))
+    // A request: its id, then its org and body.
+    frame :: proc(org:kai.Org_Id,parts:..[]u8) -> []u8 {
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u32le(1))
+        kai.write_value(&w,org)
+        for p in parts {kai.write_bytes(&w,p)}
+        return w.data[:]
+    }
+    // A Put of one chunk: space, count, address, codec, size, frame size, frame.
+    put :: proc(org:kai.Org_Id,address:store.Hash,bytes:[]u8,frame_size:int) -> []u8 {
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u32le(1))
+        kai.write_value(&w,org)
+        kai.write_value(&w,u8(kai.Space.Repos))
+        kai.write_value(&w,u16le(1))
+        kai.write_value(&w,address)
+        kai.write_value(&w,u8(store.CODEC_NONE))
+        kai.write_value(&w,u32le(len(bytes)))
+        kai.write_value(&w,u32le(frame_size))
+        kai.write_bytes(&w,bytes)
+        return w.data[:]
+    }
+    Frame :: struct {kind:kai.Msg,body:[]u8}
+    cases:=[]struct {name:string,frames:[]Frame} {
+        {"a truncated body",{{.Missing,{1,0,0,0,9,9}}}},
+        {"a count past the addresses",{{.Get,frame(org,{u8(kai.Space.Repos),3,0},address[:])}}},
+        {"a graph with no revision",{{.Graph,frame(org,make([]u8,size_of(kai.Repo_Id),context.temp_allocator))}}},
+        {"a frame size past the body",{{.Put,put(org,address,bytes,len(bytes)+9)}}},
+        {"a chunk that is not its address",{{.Put,put(org,lying,bytes,len(bytes))}}},
+        {"the Puts of two orgs",{{.Put,put(org,address,bytes,len(bytes))},{.Put,put(other,address,bytes,len(bytes))}}},
+        {"a Put_End of another org",{{.Put,put(org,address,bytes,len(bytes))},{.Put_End,frame(other)}}},
+    }
+    for c in cases {
+        l:remote.Session
+        if !testing.expect_value(t,remote.session_open(&l,test_server(&sv),a.identity),kai.Error.None) {return}
+        for f in c.frames {testing.expectf(t,kai.conn_send(l.c,f.kind,f.body),"%s is sent",c.name)}
+        _,_,e:=remote.org_read(&l,org)
+        testing.expectf(t,e==.Unreachable,"%s ends the connection: %v",c.name,e)
+        remote.session_close(&l)
+    }
+    s:=server_store(&sv,org,.Repos)
+    testing.expect(t,!store.chunk_here(s,lying),"a chunk that is not its address is not kept")
+    _,_,e:=remote.org_read(&a.l,org)
+    testing.expect_value(t,e,kai.Error.None)
+}
+
+// A push cut anywhere starts again at what the server lacks and repeats no
+// chunk, and its round trips do not grow with the depth of the tree.
+@(test)
+a_push_resumes_where_it_was_cut :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-resume")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    progress:remote.Progress
+    a.l.progress=&progress
+    for cut,k in ([]f64{0,0.3,0.7,1}) {
+        revision:=change_of(t,&a.s,&a.identity,{{"big.bin",noise_text(2<<20,u8(k))},{"docs/a.txt",fmt.tprint(k)}})
+        chunks:=chunks_of(t,&a.s,revision)
+        sent:=int(f64(len(chunks))*cut)
+        testing.expect_value(t,remote.put(&a.l,&a.s,org,.Repos,chunks[:sent]),kai.Error.None)
+        before:=progress.chunks
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,revision,nil),kai.Error.None)
+        testing.expectf(t,progress.chunks-before==i64(len(chunks)-sent),"a push cut at %v sends only what was not sent: %d of %d",cut,progress.chunks-before,len(chunks)-sent)
+    }
+    // The same files, one folder deep and twelve deep: the same requests.
+    asked:[2]u32
+    for depth,k in ([2]int{1,12}) {
+        files:=make([dynamic][2]string,context.temp_allocator)
+        for f in 0..<8 {
+            path:=strings.repeat("d/",depth,context.temp_allocator)
+            append(&files,[2]string{fmt.tprintf("%s%d-%d.txt",path,k,f),fmt.tprintf("%d %d",k,f)})
+        }
+        revision:=change_of(t,&a.s,&a.identity,files[:])
+        before:=a.l.next
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,revision,nil),kai.Error.None)
+        asked[k]=a.l.next-before
+    }
+    testing.expectf(t,asked[0]==asked[1],"a push of a deep tree asks as often as of a flat one: %v",asked)
 }
 
 // The cache keeps the first output of a key, only once it holds it, and only
@@ -362,6 +534,46 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     testing.expect(t,kai.object_whole(&b.s,output,kai.scratch_make()),"the output came whole")
     _,pe=remote.cache_put(&b.l,org,store.address_of_bytes(transmute([]u8)string("other")),output)
     testing.expect_value(t,pe,kai.Error.Unauthorized)
+    // A token dropped stops serving an open session within ROLE_SECONDS.
+    testing.expect_value(t,remote.token_drop(&a.l,org,authority.secret_hash(secret)),kai.Error.None)
+    started:=time.tick_now()
+    for remote.cache_get(&b.l,org,{key},outputs[:])==.None {
+        if !testing.expect(t,time.tick_since(started)<(ROLE_SECONDS+3)*time.Second,"a dropped token ends") {return}
+        time.sleep(50*time.Millisecond)
+    }
+    testing.expect_value(t,b.l.refusal,kai.Refusal.Unauthorized)
+
+    // Writers of one key at once: one output stands, and every writer is told it.
+    Writer :: struct {l:remote.Session,output,stands:store.Hash,e:kai.Error,start:^sync.Barrier,key:store.Hash,org:kai.Org_Id}
+    writers:[4]Writer
+    start:sync.Barrier
+    sync.barrier_init(&start,len(writers))
+    raced:=store.address_of_bytes(transmute([]u8)string("raced"))
+    for &w,i in writers {
+        w.output,_=store.put(&a.s,transmute([]u8)noise_text(600<<10,u8(20+i)))
+        store.commit(&a.s)
+        clear(&chunks)
+        kai.object_chunks(&a.s,w.output,kai.scratch_make(),nil,&chunks)
+        testing.expect_value(t,remote.put(&a.l,&a.s,org,.Cache,chunks[:]),kai.Error.None)
+        testing.expect_value(t,remote.session_open(&w.l,test_server(&sv),a.identity),kai.Error.None)
+        w.start,w.key,w.org=&start,raced,org
+    }
+    threads:[len(writers)]^thread.Thread
+    for &w,i in writers {
+        threads[i]=thread.create_and_start_with_poly_data(&w,proc(w:^Writer) {
+            defer kai.thread_end()
+            sync.barrier_wait(w.start)
+            w.stands,w.e=remote.cache_put(&w.l,w.org,w.key,w.output)
+        })
+    }
+    for th in threads {
+        thread.join(th)
+        thread.destroy(th)
+    }
+    for &w in writers {
+        testing.expect(t,w.e==.None && w.stands==writers[0].stands,"every writer of a key is told the one output that stands")
+        remote.session_close(&w.l)
+    }
 }
 
 // A lock is one member's until released, and who asks next learns who holds it.
@@ -394,13 +606,13 @@ a_lock_on_a_server_says_who_holds_it :: proc(t:^testing.T) {
 // A sweep keeps what a bookmark or a device's head of a listed repository
 // reaches, and a push made within the grace of the store; a head that did not
 // move for HEAD_DAYS ends, and what only it reached leaves the disk once its
-// pack is sealed. A cache
-// over its quota forgets the outputs asked for longest ago.
+// pack is sealed. A cache at its quota forgets the outputs asked for longest
+// ago, and the server forgets when they were asked for.
 @(test)
 a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-sweep")
     sv:Server
-    if !test_start(t,&sv,folder,{open=true,cache_quota=1<<20}) {return}
+    if !test_start(t,&sv,folder,{open=true,cache_quota=7<<18}) {return}
     defer server_stop(&sv)
     a:Device
     if !device_open(t,&a,&sv,folder,"a") {return}
@@ -443,6 +655,34 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expect_value(t,swept.outputs,2)
     testing.expect_value(t,remote.cache_get(&a.l,org,keys[:],outputs[:]),kai.Error.None)
     testing.expectf(t,outputs[0]!={} && outputs[1]=={} && outputs[2]=={} && outputs[3]!={},"the outputs asked for longest ago are forgotten: %v",outputs)
+    used:=server_org(&sv,org).cache_used
+    testing.expect(t,len(used)==2 && keys[1] not_in used && keys[2] not_in used,"what was forgotten leaves the order of use")
+}
+
+// A sweep covers every org on the server's disk, also those no request
+// opened since the server started.
+@(test)
+a_sweep_covers_every_org_on_disk :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-sweep-all")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {
+        server_stop(&sv)
+        return
+    }
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    loose:=change_of(t,&a.s,&a.identity,{{"loose.bin",noise_text(1<<20,2)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,loose,nil),kai.Error.None)
+    device_close(&a)
+    server_stop(&sv)
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    swept:=server_sweep(&sv,time.time_add(time.now(),(HEAD_DAYS+1)*24*time.Hour))
+    testing.expectf(t,swept.heads==1 && swept.bytes>0,"an org no request opened is swept: %v",swept)
 }
 
 // A machine of these tests that serves what it holds of a revision to the
@@ -601,4 +841,159 @@ members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) 
     testing.expect(t,le==.None && len(lacking)==0,"the download is whole with a member that serves")
     testing.expect_value(t,alone.chunks,counted.chunks)
     testing.expect(t,counted.chunks>graph+i64(len(chunks))-1,"the download counts every chunk it took")
+}
+
+// A watcher that reads nothing holds up no other connection: what waits for
+// it fills its outbox, and then it is let go.
+@(test)
+a_watcher_that_reads_nothing_holds_up_nobody :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-stall")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    stalled:remote.Session
+    if !testing.expect_value(t,remote.session_open(&stalled,test_server(&sv),b.identity),kai.Error.None) {return}
+    defer remote.session_close(&stalled)
+    testing.expect_value(t,remote.watch(&stalled,org),kai.Error.None)
+    // Its end on the server sends nothing while the test holds its send:
+    // a peer whose window stays full, on any OS.
+    c:^kai.Conn
+    sync.mutex_lock(&sv.lock)
+    for x in sv.slots {
+        if x.watching && x.c!=nil && x.c.peer==b.identity.key {c=x.c}
+    }
+    sync.mutex_unlock(&sv.lock)
+    if !testing.expect(t,c!=nil,"the server holds the watcher") {return}
+    sync.mutex_lock(&c.send_lock)
+    let_go:=false
+    note:=transmute([]u8)noise_text(kai.NOTE_MAX,1)
+    for _ in 0..<2*OUTBOX_BYTES/kai.NOTE_MAX {
+        delivered,e:=remote.note(&a.l,org,b.identity.key,note)
+        if !testing.expect_value(t,e,kai.Error.None) {break}
+        if delivered==0 {
+            let_go=true
+            break
+        }
+    }
+    _,_,e:=remote.org_read(&b.l,org)
+    sync.mutex_unlock(&c.send_lock)
+    testing.expect(t,let_go,"the watcher that reads nothing is let go")
+    testing.expect_value(t,e,kai.Error.None)
+}
+
+// A reader of a public repository is served what its refs reach and nothing
+// of the org's private ones, though they share one store; a member reads all.
+@(test)
+a_reader_of_one_repository_is_served_only_what_its_refs_reach :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-reach")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,x:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&x,&sv,folder,"x") {return}
+    defer device_close(&a)
+    defer device_close(&x)
+    org:=kai.random_id(kai.Org_Id)
+    private:=kai.random_id(kai.Repo_Id)
+    public:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=private,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=public,name="kit",public=true}),kai.Error.None)
+    hidden:=change_of(t,&a.s,&a.identity,{{"secret.bin",noise_text(600<<10,1)}})
+    shown:=change_of(t,&a.s,&a.identity,{{"kit.bin",noise_text(600<<10,2)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,private,hidden,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,public,shown,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,public,"main",{},shown)
+    testing.expect(t,me==.None && m.held==shown,"the public repository is published")
+    // What the public repository's refs reach reads whole.
+    testing.expect_value(t,remote.pull_graph(&x.l,&x.s,org,public,shown,nil),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&x.l,&x.s,org,shown),kai.Error.None)
+    lacking,le:=remote.files_lacking(&x.s,shown)
+    testing.expect(t,le==.None && len(lacking)==0,"a reader takes the public repository whole")
+    // Nothing of the private one, by its revision or by its chunks.
+    testing.expect_value(t,remote.pull_graph(&x.l,&x.s,org,public,hidden,nil),kai.Error.Missing)
+    chunks:=chunks_of(t,&a.s,hidden)
+    none:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,remote.get(&x.l,&x.s,org,.Repos,chunks,&none),kai.Error.None)
+    testing.expect_value(t,len(none),len(chunks))
+    for c in chunks {testing.expect(t,!store.chunk_here(&x.s,c),"no chunk of a private repository is sent")}
+    said,se:=remote.missing(&x.l,org,.Repos,chunks)
+    testing.expect(t,se==.None && len(said)==len(chunks),"nor is it said to be on the server")
+    // A member reads the whole space.
+    clear(&none)
+    testing.expect_value(t,remote.get(&a.l,&x.s,org,.Repos,chunks,&none),kai.Error.None)
+    testing.expect_value(t,len(none),0)
+}
+
+// A space of an org holds what its quota lets it: what is written is counted
+// as it comes, and a Put past the quota is refused Full.
+@(test)
+a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-quota")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true,quota=1<<20,cache_quota=1<<20}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    for space in kai.Space {
+        for size,k in ([2]int{256<<10,3<<20}) {
+            output,_:=store.put(&a.s,transmute([]u8)noise_text(size,u8(10*int(space)+k)))
+            store.commit(&a.s)
+            chunks:=make([dynamic]store.Hash,context.temp_allocator)
+            testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
+            e:=remote.put(&a.l,&a.s,org,space,chunks[:])
+            if k==0 {
+                testing.expectf(t,e==.None,"%v under its quota takes a put: %v",space,e)
+            } else {
+                testing.expectf(t,e!=.None && a.l.refusal==.Full,"%v past its quota is full: %v %v",space,e,a.l.refusal)
+            }
+        }
+    }
+}
+
+// What a watcher held of the org it watched is not said of the next one.
+@(test)
+a_watch_of_another_org_says_nothing_of_the_last :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-rewatch")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    orgs:=[2]kai.Org_Id{kai.random_id(kai.Org_Id),kai.random_id(kai.Org_Id)}
+    repo:=kai.random_id(kai.Repo_Id)
+    for org in orgs {
+        testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+        testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+        secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+        _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+        testing.expect_value(t,re,kai.Error.None)
+    }
+    revision:=change_of(t,&a.s,&a.identity,{{"a.txt","one"}})
+    w:remote.Session
+    if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),a.identity),kai.Error.None) {return}
+    defer remote.session_close(&w)
+    testing.expect_value(t,remote.watch(&w,orgs[0]),kai.Error.None)
+    testing.expect_value(t,remote.holds(&w,orgs[0],repo,revision,4000),kai.Error.None)
+    testing.expect_value(t,remote.watch(&w,orgs[1]),kai.Error.None)
+    port:=[1]int{4001}
+    found:[kai.SOURCES_MAX]remote.Source
+    n,e:=remote.sources(&b.l,orgs[1],repo,revision,port[:],&found)
+    testing.expect(t,e==.None && n==0,"the watcher holds nothing of the org it watches now")
 }

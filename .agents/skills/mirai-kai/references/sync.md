@@ -244,8 +244,10 @@ holds every chunk and stays the authority; members only add links.
   repository), its locks move (`Locks`), the org's members or repositories change (`Org`), or a
   member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
   introduced to it (`Meet`, [members as sources](#members-as-sources)). `event_wait` waits for the
-  next one up to a time; nothing comes on a connection that does not watch. The editor watches its
-  orgs this way (`editor/kai_watch.odin`) and reads again what an event names.
+  next one up to a time; nothing comes on a connection that does not watch. A `Watch` of another
+  org on the same connection replaces the one before and what it said it holds (`Holds`). A
+  watcher that reads none of its events is let go ([limits](server.md#limits-and-quotas)). The
+  editor watches its orgs this way (`editor/kai_watch.odin`) and reads again what an event names.
 - `remote.note` sends up to `NOTE_MAX` (1024) bytes from one member of an org to another: the
   server passes them to every connection of that member that watches the org and answers how many
   took them. Both must be members. The editor's invitations to a live session ride on notes
