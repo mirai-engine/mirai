@@ -9,7 +9,8 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   version in the meta of its root, then a `#packed` little-endian head, count-prefixed flat arrays
   and a string pool. A stored struct has no pointers and its reserved bytes are zero, so one
   content has one address and a record can be copied in blocks. The kinds (`Object_Kind`) are a
-  project's history (`Folder`, `Conflict`, `Change`), a repository's log (`View`, `Operation`),
+  project's history (`Folder`, `Conflict`, `Change`, `Mount`), a repository's log (`View`,
+  `Operation`),
   a workspace's `Stat_Index`, and what a machine keeps for itself (`Note`, the texts of its
   profile; `Told`, what a server said last: [machine](org.md#the-machine)).
 - What a decode reads is checked in full. Hostile bytes are `Corrupt`; a record of another
@@ -32,6 +33,11 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 
 ## Trees
 
+- An entry of a folder is a file, a folder, a conflict or a mount. A mount (`kai/mount.odin`,
+  `Mount_Pin`) stands for another repository of the org at one revision of it, or for its one
+  file (`MOUNT_FILE`). Only its format is built: every walk carries the record with the folders of
+  its tree, and whatever lists or compares the files of a tree refuses one that holds a mount, so
+  no snapshot, checkout or merge takes one for a file (`hostile_kai_records_are_refused`).
 - A file is an object of its bytes, cut on content by the store, so an edited file shares every
   chunk the edit did not touch. A folder is an object whose entries are sorted by name; its meta
   carries the files, bytes and conflicts under it. The same files give the same tree, two trees

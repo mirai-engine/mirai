@@ -36,9 +36,16 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 ## The org
 
 - An org is one document on its server (`authority.Org`, `org/<org hex>`): its id (random, 16
-  bytes), name, members sorted by key, repositories sorted by id, and the open invites and tokens
-  as hashes. A member is a device key, a role and the names of its person and its machine; the
-  server is no member. A repository is an id, a name and whether it is public.
+  bytes), name, who writes its cache (`Cache_Policy`), members sorted by key, the keys that left
+  (`departed`), repositories sorted by id, and the open invites and tokens as hashes. A member is
+  a device key, a role (`kai.Role`: `None`, `Reader`, `Writer`, `Admin`) and the names of its
+  person and its machine; the server is no member. A repository is an id, a name, who reads it
+  (`Repo_Access`: `Org`, `Public` or `Listed`), the least role of the org that has its own role
+  in it (`min_role`), the repository it belongs to (`owner_repo`) and the roles it gives members
+  one by one (`roles`, sorted by key, each a member's).
+- Built today: `access` `Org` and `Public`. A repository of `Listed` access, a least role, an
+  owner, roles of its own, the cache policy and the list of who left are kept by the format and
+  read by `org_repo_role`, and no request sets them yet ([requests](sync.md#requests-and-refusals)).
 - A name is 1 to 64 bytes of UTF-8 without control characters (`name_valid`); a repository's is
   also a folder's on every system, where a pull puts it: no separator, colon or wildcard, not `.`
   or `..`, no dot or space last and no Windows device name (`repo_name_valid`,
@@ -50,9 +57,10 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   the org on that server with this device its first admin, named by the profile. A server not
   `--open` makes one only for who holds its operator's secret, and keeps at most `--max-orgs`
   ([server](server.md#the-server)).
-- Who is in no org of the server learns of an org only its public repositories (`Org_Read` gives
-  no member, invite or token then, and `Missing` when none is public); a member that is no admin
-  reads the members and repositories, never the invites and tokens.
+- `Org_Read` gives an admin the whole document. Anyone else learns of the repositories they read
+  alone, with their own role in each, and never the invites and tokens; who has no role in the
+  org (`None`, or no member) learns of no other member, and who is in no org of the server gets
+  `Missing` when none of its repositories is public.
 - `mirai kai org list` and `org show <org>` show the orgs as the servers said last (`org show`
   reads the org and its refs again first), `org role <org> <member> reader|writer|admin` and `org
   kick <org> <member>` are an admin's (a member is named by `person@device`, its name, its device
@@ -66,24 +74,36 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 
 | Role | Reads | Writes |
 | --- | --- | --- |
-| `Reader` | every repository, the locks | nothing |
-| `Writer` | every repository, the locks | uploads, shared bookmarks, locks, the cache, new repositories |
+| `None` | public repositories, those that give it a role | what a role given in a repository lets it |
+| `Reader` | the org's repositories, their holds | nothing |
+| `Writer` | the org's repositories, their holds | uploads, shared bookmarks, locks, the cache, new repositories |
 | `Admin` | every repository, the invites and tokens | members, roles, renames, removals, invites, tokens, locks of others |
 
 - The server reads the role of the device a connection proved from the org's document again at
   most every `ROLE_SECONDS`, so a removed member loses its rights within seconds.
+- The role of a key in a repository is one rule (`authority.org_repo_role`,
+  `a_role_in_a_repository_is_what_the_org_and_the_repository_say`): an admin of the org is an
+  admin of each; a role the repository gives the member stands; else the member's role in the
+  org, when it is a role and at least the repository's least one and the repository is not for
+  its listed members alone; else what a public repository gives anyone, `Reader`, or nothing.
+  So a member of role `None` reads no repository it was not given
+  (`a_member_of_no_role_reads_nothing_it_was_not_given`): it reads, writes, holds and hears of
+  nothing but what is public, and uses neither the cache nor other members as sources.
 - A public repository shows its refs, its history and its files to anyone: a device of no org
-  over the wire and a browser on the server's [web view](server.md#the-web-view). The
-  repositories of an org share one store, so such a reader is served only the chunks the refs of
-  the repositories it may read reach
-  (`a_reader_of_one_repository_is_served_only_what_its_refs_reach`). Members, and bearers of a token
-  that reads the org, read every repository either way.
+  over the wire and a browser on the server's [web view](server.md#the-web-view). Each
+  repository has its own store on the server, so whoever reads one is served nothing of another
+  (`a_chunk_of_one_repository_is_not_served_through_another`). A bearer of a token that reads the
+  org reads every repository it lists.
 
 ## Shared bookmarks and device heads
 
 - Beside its objects, a repository has a refs document on the server (`authority.Refs`,
   `refs/<org hex>/<repo hex>`): its shared bookmarks sorted by name (`main` and any other a
-  publish names) and the head each device backed up, sorted by key, with when it moved.
+  publish names, each with who moved it and when), the head each device backed up, sorted by key,
+  with when it moved, and its holds sorted by path ([locks](sync.md#locks)). The format also
+  keeps a journal of the last moves of its bookmarks (`moves`) and what was removed from it for
+  good (`obliterated`), which nothing writes yet, as nothing writes a hold of kind `Rule` or the
+  repository's `authority.Uploads` document.
 - A bookmark moves only from where its mover saw it (`Bookmark_Move` with `expect` and `next`):
   of two publishes at once one holds and the other is told where the bookmark went
   (`a_bookmark_moves_only_from_where_its_mover_saw_it`). A device's head is moved only by that
@@ -151,7 +171,7 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   [--name person]`, writer by default): the server draws a random 32-byte secret, keeps its hash
   with the role, the person's name when one is given (else whoever joins names itself), the admin
   that made it and its end (`INVITE_SECONDS`, 72 hours; at most `INVITE_SECONDS_MAX`, 30 days),
-  and says the secret once. The text is `kai7` and the base32 of the org, the secret and the
+  and says the secret once. The text is `kai8` and the base32 of the org, the secret and the
   server's name (`host:port#key`): all a machine needs to join (`invite_text`, `invite_parse`).
 - The joining machine (`team_join`; `mirai kai join <text>`, the editor's Team, Join) connects to
   that server expecting its key, so nothing else can pose as it, and redeems the secret inside the

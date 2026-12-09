@@ -2,7 +2,7 @@
 name: mirai-kai
 description: Kai, the native version control of Mirai and the org server that is its authority -
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers, the Noise connection and the `kai/7` wire), `kai/authority` (orgs,
+  undo, workspaces, drivers, the Noise connection and the `kai/8` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
   `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, its sweep and web
@@ -31,8 +31,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   profile, what a server said last (`Told`), the Noise connection, the wire (`Msg`, `Refusal`),
   chunk messages and the walks of a history (`Span`, `history_lacking`). It imports `std/*`,
   `store`, `net` (its non-blocking connect alone) and `core:` alone.
-- `kai/authority` (layer 5): the server's documents (org, refs, locks) over a `Backing` of two
-  procedures, with no I/O, clock or randomness of its own. It imports `kai` and `core:` alone.
+- `kai/authority` (layer 5): the server's documents (org, refs with their holds, uploads) over a
+  `Backing` of three procedures (get, put, list), with no I/O, clock or randomness of its own.
+  It imports `kai` and `core:` alone.
 - `kai/remote` (layer 6): what a machine asks of a server: one `Session` per connection, the
   upload, the history and the files it brings, the members that bring files (`Peers`), and `Team`,
   what the machine keeps of its orgs. It imports `kai`,
@@ -132,7 +133,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 ### Bring in another device
 
 1. An admin runs `mirai kai org invite <org> [--role reader|writer|admin] [--name person]`: one
-   `kai7...` text that admits one device, once, within 72 hours.
+   `kai8...` text that admits one device, once, within 72 hours.
 2. The other machine names itself (`mirai kai org me`), runs `mirai kai join <text>` (the
    editor: Team, Join), then `mirai kai pull <org> <repository> [folder]` (the launcher's All
    projects: Pull) for main's history and files.
@@ -184,7 +185,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - The editor, `mirai kai` and the `kai.*` methods run the same procedures; a refusal says what
   failed and how to fix it.
 - The server is the one authority of an org: members, roles, repositories, invites, tokens,
-  bookmarks, device heads and locks are its documents. A machine keeps what it said last and
+  bookmarks, device heads and holds (locks) are its documents. A machine keeps what it said last
+  and
   shows it, but every change is asked of the server and read back.
 - A document is written only while it is at the version its writer read, then tried again
   (`UPDATE_TRIES`): two writers never lose each other's change.
@@ -212,7 +214,13 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   another's objects, and evicting the cache never touches history.
 - The first output of a cache key stands, and a key names an output only once the server holds it
   whole.
-- A lock is advice: it refuses no commit and no publish.
+- A lock is advice: it refuses no commit and no publish. It is a hold of its repository's refs
+  with one holder and no time of its own: it stands until its holder drops it or publishes.
+- Each repository of an org has its own store on the server, and a member's role in it is what
+  the org and the repository say (`authority.org_repo_role`): a member of role `None` reads no
+  repository it was not given.
+- A request a server does not serve yet is read whole and refused (`Invalid`, "this server does
+  not ... yet"), never dropped or taken for done.
 - What clients and browsers send is bounded and refused with a reason, never trusted. The server is
   trusted as a Git host is: it holds the repositories in the clear and its web view decides what
   each account sees by the role of its device.
@@ -244,19 +252,24 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - Connection: `noise_pq_handshake_proves_both_keys_and_refuses_tampering`,
   `noise_handshake_refuses_steps_out_of_order`,
   `a_failed_handshake_leaves_the_accepted_socket_to_its_caller`,
+  `an_end_of_another_wire_is_a_version_mismatch_at_once`,
   `a_closure_is_whole_only_when_every_chunk_is_here` and `a_machine_key_made_twice_at_once_is_one`
   in `kai`.
 - Authority: `only_who_may_changes_an_org`, `an_org_keeps_its_shape`,
   `an_invite_admits_one_device_once_within_its_time`, `a_token_gives_its_scopes_until_it_ends`,
   `a_bookmark_moves_only_from_where_its_mover_saw_it`,
   `a_write_that_lost_a_race_is_made_again_on_what_won`,
-  `a_lock_holds_until_released_expired_or_stolen` and `hostile_documents_are_refused` in
+  `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
+  `a_lock_holds_until_dropped_or_taken_over` and `hostile_documents_are_refused` in
   `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
   `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,
+  `a_chunk_of_one_repository_is_not_served_through_another`,
+  `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
+  `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
   `a_sweep_frees_what_no_ref_names`, `a_web_view_shows_each_one_what_it_may_see`,
   `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
   `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,

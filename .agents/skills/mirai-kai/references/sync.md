@@ -10,8 +10,11 @@ answered and closes.
 ## The connection
 
 - Noise NNhfs (the KEM extension for hybrid forward secrecy) with X25519 and ML-KEM-768,
-  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/7` (`NOISE_PROLOGUE`, raised with each
-  change of the messages, so ends of two versions refuse each other at the handshake):
+  ChaChaPoly and SHA-256 (`NOISE_PROTOCOL`), prologue `kai/8` (`NOISE_PROLOGUE`, raised with each
+  change of the messages). Before the handshake each end sends the eight bytes of its wire
+  (`WIRE_BANNER`), the dialing end with its first message behind them: an end of another wire is
+  told so at once (`Error.Version`, "update Mirai"), and nothing waits on a handshake that cannot
+  end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). Then:
   `-> e, e1`; `<- e, ee, ekem1` with the server's key and its signature of the handshake hash;
   `->` the machine's key and its signature.
 - The session keys come from both the X25519 and the ML-KEM secret, so a recording of the stream
@@ -49,10 +52,10 @@ answered and closes.
 
 ## Requests and refusals
 
-- A request is its kind, a u32 id its asker chose and its body; every one but `Web_Login` names
-  its org first. The server answers `Ok` (the id, then what it answers) or `Fail` (the id, a
-  `Refusal` and a text that says what to do), after the `Chunks` and `Lack` of a `Graph` or a
-  `Get`, which carry the id too. A `Put` is not answered: the `Put_End` after it is.
+- A request is its kind, a u32 id its asker chose and its body; every one but `Web_Login` and
+  `Orgs_List` names its org first. The server answers `Ok` (the id, then what it answers) or `Fail`
+  (the id, a `Refusal` and a text that says what to do), after the `Chunks` and `Lack` of a `Graph`
+  or a `Get`, which carry the id too. A `Put` is not answered: the `Put_End` after it is.
 - The server serves one request of a connection at a time, in order; a body that does not parse
   whole, or a chunk that is not its address, ends the connection. Its limits before a key is
   proved are in [limits](server.md#limits-and-quotas).
@@ -62,36 +65,50 @@ answered and closes.
 | `Org_Create` | org, name, person, device, operator's secret | ok |
 | `Org_Read` | org | the org's document as its reader may see it |
 | `Member_Set`, `Member_Remove` | org, key (role, person, device) | ok |
-| `Repo_Set`, `Repo_Remove` | org, repository (public, name) | ok |
+| `Repo_Set` | org, repository, access, least role, owner repository, name, roles[] | ok |
+| `Repo_Remove` | org, repository | ok; its store and its documents leave the server |
 | `Invite_Make` | org, role, seconds, person | the invite's secret, once |
 | `Invite_Redeem` | org, secret, person, device | the role given |
 | `Invite_Drop`, `Token_Drop` | org, hash | ok |
 | `Token_Make` | org, scopes, seconds, label | the token's secret, once |
 | `Token_Use` | org, secret | the scopes this connection gained |
-| `Refs_Read`, `Locks_Read` | org, repository | the repository's refs or locks document |
+| `Refs_Read` | org, repository | the repository's refs document, its holds in it |
 | `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does |
-| `Missing` | org, space, addresses[] | those the server lacks |
-| `Put`, `Put_End` | org, space, chunks | after `Put_End`: chunks and bytes kept, or the first refusal |
-| `Get` | org, space, addresses[] | `Chunks` in order, `Lack` for those not there |
+| `Missing` | org, repository, addresses[] | those the server lacks |
+| `Put` | org, repository, chunks | none: the `Put_End` after it answers |
+| `Put_End` | org, repository | chunks and bytes kept, or the first refusal |
+| `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
 | `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
 | `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is |
-| `Lock_Take` | org, repository, seconds, steal, path | the holder; `Locked` with who holds it |
-| `Lock_Release` | org, repository, force, paths[] | how many it released |
+| `Hold_Set` | org, repository, kind, least role, force, path, holders[] | ok; `Locked` with who holds it |
+| `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands for the key |
-| `Watch` | org | ok, then an `Event` whenever a ref, a lock or the org moves |
+| `Watch` | org | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
 | `Web_Login` | name, password | ok |
 
-- `space` (`Space`) is the org's repositories or its cache: two stores apart on the server.
+- `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
+  repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.
   Address lists go `WANT_MAX` (4096) at a time.
+- `Repo_Set` carries what a repository's entry of the org holds; a server keeps today `access`
+  `Org` or `Public` with no least role, owner or roles. `Hold_Set` of kind `Lock` names its taker
+  as its one holder and no role.
 - `Refusal`: `Invalid` (a body or an argument out of its range), `Unauthorized` (the role does
-  not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, or the
-  document kept changing: try again), `Full` (the org's quota) and `Failed` (the server could not
-  read or write its state). The client takes them as `kai.Error` (`Moved` is `Stale`, `Full` is
-  `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
+  not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
+  kept changing or a repository that is being removed: try again), `Full` (the org's quota),
+  `Failed` (the server could not read or write its state), and `Diverged`, `Stale`, `Gone` and
+  `Read_Only`, which later work answers with. The client takes them as `kai.Error` (`Moved` is
+  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's
+  text.
+- Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
+  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Audit_Read` (org, limit),
+  `Orgs_List`, a `Hold_Set` of kind `Rule`, a `Repo_Set` with `Listed` access, a least role, an
+  owner or roles, and a `Token_Make` of scope `Replica`. A server reads each whole (a body that
+  does not parse ends the connection, as any) and refuses it `Invalid` with "this server does not
+  ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
@@ -216,7 +233,8 @@ holds every chunk and stays the authority; members only add links.
   of that revision's checkout, read once when it holds it (at most `PEER_CHUNKS_MAX`, 1<<20; it
   holds none of a larger one) and shared by its meetings. It says it again when main or what it
   holds changes and when the watching connection is another.
-- A download (`fetch_objects` with an `Origin`, as `fetch_files` gives it) of at least
+- A download (`fetch_objects` of a repository with the revision it is of, as `fetch_files` gives
+  it) of at least
   `SHARE_MIN` leaf chunks is cut in batches of `SHARE_BATCH`. Its own connection, `STREAMS-1`
   more connections to the server and up to `SOURCES_MAX` members the server names (`Sources`)
   take a batch as they finish the last, so each brings what its link carries; each chunk is
@@ -240,7 +258,7 @@ holds every chunk and stays the authority; members only add links.
   the window a connection offers is agreed as it opens; numbers and booleans of a socket go
   through `base.socket_option`, not `net.set_option`
   ([workarounds](../../../../docs/ODIN_WORKAROUNDS.md)).
-- A member serves only `Get` of the repositories' space of that org, only chunks in the closure
+- A member serves only `Get` of the repository it was introduced for, only chunks in the closure
   of the introduced revision's checkout (`chunks_serve` with `only`), to at most `PEER_SERVES`
   members at a time; anything else ends the meeting. It serves no ref, no cache and nothing else
   of its store.
@@ -257,28 +275,30 @@ holds every chunk and stays the authority; members only add links.
 
 ## Locks
 
-- A repository's locks are a document of its own on the server (`authority.Locks`,
-  `locks/<org hex>/<repo hex>`): a path relative to the project with `/`, its holder and its end.
-  A lock is advice the editor and the CLI show before two people edit what cannot merge: it
-  refuses no commit and no publish.
+- A lock is a hold in its repository's refs (`authority.Hold` of kind `Lock`): a path relative
+  to the project with `/`, its one holder and when it was set. It has no end of its own: it
+  stands until its holder drops it or publishes, or an admin takes it over. A lock is advice the
+  editor and the CLI show before two people edit what cannot merge: it refuses no commit and no
+  publish.
 - `cook/kai` `lock` (`mirai kai lock <path...> [--steal]`, `kai.lock` with `files`) takes a path
-  for `LOCK_SECONDS` (8 hours; the server allows up to `LOCK_SECONDS_MAX`, 30 days), or renews it:
-  a writer's. One another device holds is `Locked` with its holder, named `person@device`
-  (`member_text`; the org is read again when it does not list the holder yet), and `--steal`
-  takes it over, an admin's.
+  (`remote.lock_set`, a `Hold_Set`): a writer's. One another device holds is `Locked` with its
+  holder, named `person@device` (`member_text`; the org is read again when it does not list the
+  holder yet), and `--steal` takes it over, an admin's.
 - A release (`mirai kai lock --release [path...] [--force]`, `kai.lock` with `release`) gives up
-  this device's locks of those paths, or all of them in the repository with none; `--force`
-  releases another's, an admin's. A publish releases every lock its device holds in the
-  repository. A lock past its end is gone on the next read or write
-  (`a_lock_holds_until_released_expired_or_stolen`, `a_lock_on_a_server_says_who_holds_it`).
-- With no path (`mirai kai lock`, `kai.lock`) it lists the locks that hold now, a member's. With
-  the server away nothing can be asked: `Unreachable`, and the work goes on.
+  this device's locks of those paths, or all of them in the repository with none
+  (`remote.lock_drop`, a `Hold_Drop`); `--force` releases another's, an admin's. A publish
+  releases every lock its device holds in the repository
+  (`a_lock_holds_until_dropped_or_taken_over`, `a_lock_on_a_server_says_who_holds_it`).
+- With no path (`mirai kai lock`, `kai.lock`) it lists the locks that hold now, read with the
+  repository's refs: a reader's. With the server away nothing can be asked: `Unreachable`, and the
+  work goes on.
 
 ## Watch and notes
 
 - `remote.watch` makes a connection watch one org (a member's): the server then sends it an
-  `Event`, with the id of the `Watch`, whenever the refs of a repository move (`Refs` and the
-  repository), its locks move (`Locks`), the org's members or repositories change (`Org`), or a
+  `Event`, with the id of the `Watch`, whenever the refs of a repository it reads move, its
+  bookmarks, heads or holds (`Refs` and the repository), the org's members or repositories change
+  (`Org`), or a
   member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
   introduced to it (`Meet`, [members as sources](#members-as-sources)). `event_wait` waits for the
   next one up to a time, those that came during a request first; nothing comes on a connection
