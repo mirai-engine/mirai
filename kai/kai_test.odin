@@ -548,6 +548,116 @@ every_operation_undoes :: proc(t:^testing.T) {
     testing.expect(t,view_bookmark(&r.view,"ours")==nil && view_bookmark(&r.view,"theirs")!=nil,"what the other workspace did stays")
 }
 
+// A row of undos walks back one operation each and a row of redos walks
+// forward again, to any depth: each gives the view the repository had there.
+// A redo with no undo under it is Missing, an undo past the first operation
+// is refused, new work after an undo leaves nothing to redo, and the log of
+// operations marks those a redo would bring again.
+@(test)
+undo_walks_back_and_redo_walks_forward :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-undo-deep");if !ok {return}
+    defer store.close(&f.s)
+    r:Repo
+    testing.expect_value(t,repo_create(&r,&f.s,identity_make(),random_id(Workspace_Id)),Error.None)
+    defer repo_close(&r)
+    STEPS :: 5
+    views:[STEPS+1]store.Hash
+    views[0]=r.view_address
+    for k in 1..=STEPS {
+        _,e:=change_describe(&r,repo_working(&r),fmt.tprintf("step %d",k))
+        testing.expect_value(t,e,Error.None)
+        views[k]=r.view_address
+    }
+    step :: proc(r:^Repo,redo:bool) -> Error {
+        target:store.Hash
+        if redo {target=op_redo_target(r) or_return} else {target=op_undo_target(r) or_return}
+        return op_undo(r,target)
+    }
+    // back and forward: how many of each, and the step the repository is on after them.
+    Walk :: struct {back,forward,at:int}
+    walks:=[?]Walk{{1,1,STEPS},{3,3,STEPS},{STEPS,STEPS,STEPS},{3,1,STEPS-2},{2,0,STEPS-4},{0,4,STEPS},{STEPS,2,2},{0,3,STEPS}}
+    at:=STEPS
+    for w,i in walks {
+        for _ in 0..<w.back {
+            testing.expectf(t,step(&r,false)==.None,"walk %d: undo from step %d",i,at)
+            at-=1
+            testing.expectf(t,r.view_address==views[at],"walk %d: an undo gives the view of step %d",i,at)
+        }
+        for _ in 0..<w.forward {
+            testing.expectf(t,step(&r,true)==.None,"walk %d: redo from step %d",i,at)
+            at+=1
+            testing.expectf(t,r.view_address==views[at],"walk %d: a redo gives the view of step %d",i,at)
+        }
+        testing.expectf(t,at==w.at,"walk %d ends on step %d, not %d",i,w.at,at)
+    }
+    testing.expect_value(t,step(&r,true),Error.Missing)
+    testing.expect(t,r.view_address==views[STEPS],"a refused redo changes nothing")
+
+    for _ in 0..<2 {testing.expect_value(t,step(&r,false),Error.None)}
+    rows:=make([dynamic]Op_Row,context.temp_allocator)
+    testing.expect_value(t,op_log(&r,0,&rows,context.temp_allocator),Error.None)
+    undone:=0
+    for row in rows {undone+=int(row.undone)}
+    testing.expectf(t,undone==2 && rows[0].address==r.op && strings.has_prefix(rows[0].op.description,"undo: "),"the log marks what two undos took back: %d of %d rows",undone,len(rows))
+    for row,i in rows[1:] {testing.expectf(t,row.op.time<=rows[i].op.time,"the log is newest first at row %d",i+1)}
+    short:=make([dynamic]Op_Row,context.temp_allocator)
+    testing.expect_value(t,op_log(&r,3,&short,context.temp_allocator),Error.None)
+    testing.expect_value(t,len(short),3)
+
+    // New work on top of two undos: what they took back is no longer redone, and an undo takes the new work back first.
+    testing.expect_value(t,bookmark_set(&r,"kept",repo_working(&r)),Error.None)
+    testing.expect_value(t,step(&r,true),Error.Missing)
+    testing.expect_value(t,step(&r,false),Error.None)
+    testing.expect(t,r.view_address==views[STEPS-2] && view_bookmark(&r.view,"kept")==nil,"the undo takes back the new work")
+    testing.expect_value(t,step(&r,false),Error.None)
+    testing.expect(t,r.view_address==views[STEPS-3],"then goes on back from where the undos had left it")
+    for _ in 0..<STEPS-3 {testing.expect_value(t,step(&r,false),Error.None)}
+    testing.expect(t,r.view_address==views[0],"down to the view the repository began with")
+    testing.expect_value(t,step(&r,false),Error.Invalid_Argument)
+}
+
+// A working change a new one leaves behind goes from the view when it holds
+// nothing: no file of its own, no description, no bookmark, and the new change
+// is not on it. Anything else stays visible.
+@(test)
+a_working_change_left_empty_goes_from_the_view :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-left-empty");if !ok {return}
+    defer store.close(&f.s)
+    file,_:=store.put(&f.s,transmute([]u8)string("hello\n"))
+    tree,_:=tree_build(&f.s,{File{path="hello.txt",kind=.File,address=file,size=6}})
+    Left :: enum {Empty,Described,With_A_File,Bookmarked,Under_The_New_One}
+    stays:=[Left]bool{.Empty=false,.Described=true,.With_A_File=true,.Bookmarked=true,.Under_The_New_One=true}
+    for left in Left {
+        r:Repo
+        testing.expect_value(t,repo_create(&r,&f.s,identity_make(),random_id(Workspace_Id)),Error.None)
+        defer repo_close(&r)
+        root:=repo_working(&r)
+        _,se:=change_snapshot(&r,tree)
+        testing.expect_value(t,se,Error.None)
+        base:=repo_working(&r)
+        testing.expect(t,base!=root)
+        working,ne:=change_new(&r,{base})
+        testing.expect_value(t,ne,Error.None)
+        on:=base
+        switch left {
+        case .Empty:
+        case .Described: working,_=change_describe(&r,working,"kept")
+        case .With_A_File:
+            empty,_:=tree_empty(&f.s)
+            working,_=change_snapshot(&r,empty)
+        case .Bookmarked: testing.expect_value(t,bookmark_set(&r,"here",working),Error.None)
+        case .Under_The_New_One: on=working
+        }
+        next,e:=change_new(&r,{on})
+        testing.expectf(t,e==.None,"%v: %v",left,e)
+        testing.expectf(t,slice.contains(r.view.heads[:],working)==(stays[left] && left!=.Under_The_New_One),"%v: whether the change left is a head",left)
+        testing.expectf(t,len(r.view.heads)==(stays[left] && left!=.Under_The_New_One?2:1) && slice.contains(r.view.heads[:],next),"%v: the heads are %d",left,len(r.view.heads))
+        if !stays[left] {
+            testing.expectf(t,op_undo(&r,r.op)==.None && slice.contains(r.view.heads[:],working),"%v: an undo brings the change back",left)
+        }
+    }
+}
+
 // A prune keeps what the workspaces' refs name and the operations of the
 // last OP_RETENTION: the sweep after it reclaims the operations past it and
 // the revisions only they reached, keeps what a view or a device's ref
