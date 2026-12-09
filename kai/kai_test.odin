@@ -1,5 +1,6 @@
 package kai
 
+import "core:fmt"
 import "core:math/rand"
 import "core:os"
 import "core:slice"
@@ -357,7 +358,7 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
     if !opened {return}
     defer store.close(&f.s)
     // A kind's version is in the meta of its object's root, from VERSIONS: one of another is refused there.
-    for kind in ([]Object_Kind{.Change,.Operation,.Org,.Repo_Refs,.DDC_Set}) {
+    for kind in ([]Object_Kind{.Change,.Operation,.Told}) {
         p,_:=store.put_begin(&f.s)
         store.put_write(&p,change_bytes)
         meta:=object_meta(kind)
@@ -589,22 +590,8 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
         testing.expect_value(t,e,store.Error.None)
         return address
     }
-    // The other kinds of Kai object, which only the links inside Kai records
-    // reach: two versions of an org, a repository's shared bookmarks and
-    // derived data.
-    members:=[1]Member{{key=identity.key,role=.Admin,name="Ana",device="Mac"}}
-    org:=Org{id={0=7},version=1,name="studio",members=members[:]}
-    first_org,oe:=org_write(&f.s,&org,&identity,1)
-    testing.expect_value(t,oe,Error.None)
-    repos:=[1]Org_Repo{{id={0=8},name="game"}}
-    org.version,org.prev,org.repos=2,first_org,repos[:]
-    _,oe=org_write(&f.s,&org,&identity,2)
-    testing.expect_value(t,oe,Error.None)
-    _,pe:=repo_refs_publish(&f.s,&org,{0=8},&identity,{{"main",published}},3)
-    testing.expect_value(t,pe,Error.None)
-    built:=sealed(t,&f.s,"a cook's output")
-    _,e:=ddc_publish(&f.s,org.id,&identity,{0=9},built,1)
-    testing.expect_value(t,e,Error.None)
+    // What a server said of a repository names a revision no view does.
+    testing.expect_value(t,told_set(&f.s,"refs-test",{published},{1,2,3}),Error.None)
     loose:=sealed(t,&f.s,"what nothing names")
     before:=r.op
     old:=make([dynamic]store.Hash,context.temp_allocator)
@@ -627,10 +614,8 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     for op in old {testing.expectf(t,object_present(&f.s,op)==(op==before),"%v: only the operation the workspace's ref names stays",op)}
     testing.expect(t,!object_present(&f.s,first),"a revision only old operations reached is reclaimed")
     testing.expect(t,!object_present(&f.s,loose),"an object nothing reaches is reclaimed")
-    records:=make([dynamic]DDC_Record,context.temp_allocator)
-    testing.expect_value(t,ddc_lookup(&f.s,org.id,{0=9},&records),Error.None)
-    testing.expect(t,len(records)==1 && records[0].output==built && object_present(&f.s,built),"derived data kept stays whole")
-    testing.expect(t,object_present(&f.s,first_org),"every version of an org stays: a peer walks them back")
+    told,doc,te:=told_get(&f.s,"refs-test")
+    testing.expect(t,te==.None && len(told)==1 && told[0]==published && len(doc)==3,"what a server said stays as it was kept")
     testing.expect(t,object_present(&f.s,attached) && object_present(&f.s,attached_kept),"what a kept change attaches survives the sweep")
     for revision in ([]Revision{kept,published,repo_working(&r)}) {
         files:=make([dynamic]File,context.temp_allocator)
@@ -642,7 +627,7 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
     testing.expect_value(t,op_undo(&r,r.op),Error.Pruned)
     testing.expect_value(t,op_undo(&r,before),Error.Pruned)
     view:=r.view_address
-    _,e=change_describe(&r,repo_working(&r),"after the prune")
+    _,e:=change_describe(&r,repo_working(&r),"after the prune")
     testing.expect_value(t,e,Error.None)
     after:=r.view_address
     testing.expect_value(t,op_undo(&r,r.op),Error.None)
@@ -1096,4 +1081,63 @@ a_workspace_added_beside_another_is_forgotten_and_pruned :: proc(t:^testing.T) {
         testing.expect_value(t,repo_refresh(&a.repo),Error.None)
         testing.expect(t,view_workspace(&a.repo.view,a.repo.workspace)!={},"the workspace that stays is whole after the prune")
     }
+}
+
+@(test)
+a_checkout_settles_the_files_it_wrote_long_ago :: proc(t:^testing.T) {
+    now:=i64(100)*SETTLED_NANOSECONDS
+    updates:=[?]Index_Update{
+        {path="old",row={mtime_ns=now-SETTLED_NANOSECONDS-1,flags=STAT_RACY|STAT_EXECUTABLE}},
+        {path="edge",row={mtime_ns=now-SETTLED_NANOSECONDS,flags=STAT_RACY}},
+        {path="new",row={mtime_ns=now,flags=STAT_RACY}},
+        {path="ahead",row={mtime_ns=now+SETTLED_NANOSECONDS*4,flags=STAT_RACY}},
+    }
+    updates_settle(updates[:],now)
+    testing.expect_value(t,updates[0].row.flags,STAT_EXECUTABLE)
+    for u in updates[1:] {testing.expect_value(t,u.row.flags,STAT_RACY)}
+}
+
+// A checkout of many files writes them at once: each holds its bytes, what
+// was at its path goes whatever it was, and its row says what a stat of the
+// file says.
+@(test)
+a_checkout_of_many_files_writes_each_whole :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-checkout-many")
+    if !ok {return}
+    defer store.close(&f.s)
+    root:=strings.concatenate({f.folder,"/work"},context.temp_allocator)
+    os.make_directory_all(root)
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    Entry :: struct {path,text:string}
+    trees:[2][dynamic]Entry
+    for &list in trees {list=make([dynamic]Entry,context.temp_allocator)}
+    for k in 0..<PARALLEL_MIN {
+        append(&trees[0],Entry{fmt.tprintf("keep/f%03d.txt",k),fmt.tprintf("before %d",k)})
+        append(&trees[1],Entry{fmt.tprintf("keep/f%03d.txt",k),fmt.tprintf("after %d, longer",k)})
+        append(&trees[1],Entry{fmt.tprintf("new/deep/n%03d.txt",k),fmt.tprintf("new %d",k)})
+    }
+    // A folder becomes a file, a file a folder, a file goes and one stays.
+    append(&trees[0],Entry{"turns/a.txt","in a folder"},Entry{"turned","a file"},Entry{"gone/x.txt","x"},Entry{"same.txt","same"})
+    append(&trees[1],Entry{"turns","a file now"},Entry{"turned/b.txt","in a folder now"},Entry{"same.txt","same"})
+    for list in trees {
+        files:=make([dynamic]File,context.temp_allocator)
+        for e in list {
+            address,pe:=store.put(&f.s,transmute([]u8)e.text)
+            testing.expect_value(t,pe,store.Error.None)
+            append(&files,File{path=e.path,kind=.File,address=address,size=u64(len(e.text))})
+        }
+        slice.sort_by(files[:],proc(a,b:File) -> bool {return a.path<b.path})
+        target,te:=tree_build(&f.s,files[:])
+        if !testing.expect_value(t,te,Error.None) {return}
+        if !testing.expect_value(t,checkout(&w,target),Error.None) {return}
+        for e in list {
+            testing.expect_value(t,read(root,e.path),e.text)
+            row,found:=stat_find(&w.index,e.path)
+            info,se:=os.lstat(strings.concatenate({root,"/",e.path},context.temp_allocator),context.temp_allocator)
+            testing.expectf(t,found && se==nil && row.size==u64(info.size) && row.mtime_ns==time.to_unix_nanoseconds(info.modification_time),"the row of %s is its stat",e.path)
+        }
+    }
+    testing.expect(t,!os.exists(strings.concatenate({root,"/gone"},context.temp_allocator)),"the folder a removal empties goes")
 }

@@ -105,7 +105,7 @@ Api_Collab_Status :: struct {
     offers:int `mirai:"label=The host: new snapshots of its project offered during the session, each once its files changed and were quiet"`,
     updates:int `mirai:"label=A guest: updates of its folder to a new snapshot of the host done in the session; join says the last"`,
     sent_edits,received_edits,sent_ops,received_ops:u64,
-    members:[COLLAB_MEMBERS]Api_Collab_Member `mirai:"label=Members of the project's Kai org connected to this machine who read its repository; the first member_count"`,
+    members:[COLLAB_MEMBERS]Api_Collab_Member `mirai:"label=Members of the project's Kai org but this machine; the first member_count. An invitation reaches those whose editor is connected to the org's server"`,
     member_count:int,
     invites:[COLLAB_INVITES]Api_Collab_Invite `mirai:"label=Invitations to sessions waiting for an answer, oldest first; the first invite_count. The Session button shows a dot while there is one"`,
     invite_count:int,
@@ -121,7 +121,7 @@ collab_api_register :: proc(s:^Session,st:^Api_State) {
     })
     api_register(s,st,{name="collab.join",summary="Enters the session of another editor: first a folder is brought to the host's project (its files), then the scene is replaced by its scene. Returns at once: poll collab.status until phase is Joined; its join says how far the folder is.",params=type_info_of(Api_Collab_Join_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_join})
     api_register(s,st,{name="collab.leave",summary="Ends the session; the scene stays as it is.",result=type_info_of(Api_Collab_Status),flags={.Idempotent},run=api_collab_leave})
-    api_register(s,st,{name="collab.invite",summary="Offers the code of the session this editor hosts to a member online of the project's Kai org (members of collab.status), over the members' Kai connection.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
+    api_register(s,st,{name="collab.invite",summary="Offers the code of the session this editor hosts to a member of the project's Kai org (members of collab.status), as a note through the org's server to the member's connected editors.",params=type_info_of(Api_Collab_Invite_Params),result=type_info_of(Api_Collab_Status),run=api_collab_invite})
     api_register(s,st,{name="collab.answer",summary="Answers an invitation of invites of collab.status: Accept joins its session as collab.join does, Decline tells its sender, Ignore drops it.",params=type_info_of(Api_Collab_Answer_Params),result=type_info_of(Api_Collab_Status),flags={.Destructive},run=api_collab_answer})
     api_register(s,st,{name="collab.status",summary="The session this editor shares or joined: who is in it and how others join it.",result=type_info_of(Api_Collab_Status),flags={.Read_Only},run=api_collab_status})
 }
@@ -259,6 +259,10 @@ api_collab_key :: proc(text:string,keys:[]vcs.Key,names:[][vcs.NAME_MAX]u8,lengt
 @(private)
 api_collab_invite :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Collab_Invite_Params)
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_collab_result(s,call)}
+        return
+    }
     c:=collab_of(s)
     if c==nil {
         api.call_fail(call,api.SERVER_ERROR,"the editor has no session state")
@@ -271,14 +275,15 @@ api_collab_invite :: proc(s:^Session,call:^api.Call) {
     for &m,i in inv.members[:inv.member_count] {keys[i],names[i],lengths[i]=m.key,m.name,m.name_len}
     key,found:=api_collab_key(base.text_get(params.member[:]),keys[:inv.member_count],names[:inv.member_count],lengths[:inv.member_count])
     if !found {
-        api.call_fail(call,api.INVALID_PARAMS,"no member online is named that alone: give a name or more hex digits of a key of members")
+        api.call_fail(call,api.INVALID_PARAMS,"no member is named that alone: give a name or more hex digits of a key of members")
         return
     }
-    if why:=collab_invite_send(s,key);why!="" {
+    invite,why:=collab_invite_params(s,key)
+    if why!="" {
         api.call_fail(call,api.SERVER_ERROR,why)
         return
     }
-    api_collab_result(s,call)
+    api_kai_ask(s,call,invite)
 }
 
 @(private)

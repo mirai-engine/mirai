@@ -534,10 +534,12 @@ api_trampoline :: proc(call:^api.Call) {
     if edits!=nil && st.person {edits.author=history.EDIT_AUTHOR_USER}
     if edits!=nil && !api_call_as_user(call) {edits.author=turn!=nil?history.Edit_Author(turn.id):history.EDIT_AUTHOR_API}
     api_refusal_begin(entry.session)
-    event(entry.session,st.person?"command":"api",call.method.name)
+    // A handler called again for the work it waits for is the same step: no event, and nothing of the disk is read again for it.
+    continues:=call.retry && call.kept!=0
+    if !continues {event(entry.session,st.person?"command":"api",call.method.name)}
     if !api_measured_wait(entry.session,st,call) {
         // It failed saying for whom it waited.
-    } else if st.in_call>1 || st.person || api_disk_sync(entry.session,call) {
+    } else if st.in_call>1 || st.person || continues || api_disk_sync(entry.session,call) {
         entry.run(entry.session,call)
     }
     api_refusal_end(entry.session,call)

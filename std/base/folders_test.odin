@@ -29,3 +29,35 @@ a_folder_is_made_and_filled_by_a_copy_also_when_it_is_already_there :: proc(t:^t
         testing.expectf(t,!os.exists(at(target,"source")),"%s holds what is in the source, not the source",target)
     }
 }
+
+@(test)
+a_folder_lists_its_files_and_folders_with_their_size_and_time :: proc(t:^testing.T) {
+    root:=test_folder(t,"folder_list")
+    if root=="" {return}
+    testing.expect(t,make_directory_all(fmt.tprintf("%s/inner",root))==nil)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/seven.bin",root),[]u8{1,2,3,4,5,6,7})==nil)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/inner/below.txt",root),[]u8{1})==nil)
+    stated,_:=os.stat(fmt.tprintf("%s/seven.bin",root),context.temp_allocator)
+    // A trailing separator names the same folder.
+    for path in ([]string{root,fmt.tprintf("%s/",root)}) {
+        entries,error:=folder_list(path,context.temp_allocator)
+        testing.expect_value(t,error,nil)
+        if !testing.expect_value(t,len(entries),2) {return}
+        for e in entries {
+            switch e.name {
+            case "inner":
+                testing.expect_value(t,e.kind,Folder_Entry_Kind.Folder)
+            case "seven.bin":
+                testing.expect_value(t,e.kind,Folder_Entry_Kind.File)
+                testing.expect_value(t,e.size,7)
+                testing.expect_value(t,e.modified,stated.modification_time._nsec)
+            case:
+                testing.expectf(t,false,"%q is not in the folder",e.name)
+            }
+        }
+    }
+    empty,error:=folder_list(fmt.tprintf("%s/inner/none",root),context.temp_allocator)
+    testing.expect(t,error!=nil && len(empty)==0,"a missing folder is an error")
+    _,error=folder_list(fmt.tprintf("%s/seven.bin",root),context.temp_allocator)
+    testing.expect(t,error!=nil,"a file is not a folder")
+}

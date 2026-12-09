@@ -437,7 +437,9 @@ scratch_error :: proc(s:^Server) -> Error {
 }
 
 // Reads the params of the method, runs its handler and writes its result to out.
-method_execute :: proc(s:^Server,method:^Method,params:string,out:^serial.Writer) -> (err:Error,ok:bool) {
+// can_wait: a handler that sets Call.waits is called again by the server with
+// what it kept, and nothing is written until then.
+method_execute :: proc(s:^Server,method:^Method,params:string,out:^serial.Writer,can_wait:=false) -> (err:Error,ok:bool) {
     s.stats.calls+=1
     allocator:=base.arena_allocator(&s.scratch)
     failed:=s.scratch.failed
@@ -448,7 +450,7 @@ method_execute :: proc(s:^Server,method:^Method,params:string,out:^serial.Writer
         if why:=method.can(method.user,raw_data(params_bytes));why!="" {return {NOT_NOW,clone_text(allocator,why),""},false}
     }
     clamped:=s.clamped
-    call:=Call{server=s,method=method,user=method.user,raw=shaped,client_tag=s.client_tag,client_name=s.client_name,measure=s.client_measure,allocator=allocator,retry=s.wait.retry}
+    call:=Call{server=s,method=method,user=method.user,raw=shaped,client_tag=s.client_tag,client_name=s.client_name,measure=s.client_measure,allocator=allocator,retry=s.wait.retry,can_wait=can_wait,kept=can_wait?s.running.kept:0}
     if params_bytes!=nil {call.params=raw_data(params_bytes)}
     typed:=method.result!=serial.TYPE_NONE && !method.writes_result
     if typed {
@@ -462,6 +464,11 @@ method_execute :: proc(s:^Server,method:^Method,params:string,out:^serial.Writer
     s.image=""
     method.handler(&call)
     if call.failed {return call.error,false}
+    if call.waits && can_wait {
+        s.running.kept=call.kept
+        s.wait.parked,s.wait.work=true,true
+        return {},false
+    }
     s.image=call.image
     if s.scratch.failed!=failed {return scratch_error(s),false}
     if typed {

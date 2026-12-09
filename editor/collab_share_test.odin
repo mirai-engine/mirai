@@ -641,7 +641,7 @@ a_guest_proves_its_key_before_it_is_a_coauthor :: proc(t:^testing.T) {
     testing.expect(t,!collab_key_sign(s,challenge,signature[:]))
 }
 
-// An invitation a member's agent passed lights the Session button, and Accept
+// An invitation a member sent through the org's server lights the Session button, and Accept
 // joins the host's session with the code it carries, as collab.join does; the
 // invitation and the dot go.
 @(test)
@@ -655,7 +655,7 @@ accepting_an_invitation_joins_the_hosts_session :: proc(t:^testing.T) {
     if _,made:=share_host_project(t,n);!made || !share_start_host(t,n,0) {return}
     context.temp_allocator=mem.arena_allocator(&n.frame)
     code:=wire.invite_encode(wire.invite_make(collab_state(&n.host.s).invite,COLLAB_PORT),context.temp_allocator)
-    note:=vcs.Share_Note{kind=.Offer,id=7}
+    note:=Collab_Note{kind=.Offer,id=7}
     note.from[0]=1
     note.code_len=copy(note.code[:],code)
     note.name_len=copy(note.name[:],"Ana")

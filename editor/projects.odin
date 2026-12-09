@@ -20,6 +20,7 @@ import "mirai:cook/install"
 import ka "mirai:cook/kai"
 import "mirai:cook/textures"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:platform"
 import "mirai:project"
@@ -356,7 +357,7 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
     }
     base.text_set(row.name[:],name)
     if !row.missing {
-        team:^vcs.Team
+        team:^remote.Team
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {team=&s.kai.team.team}
         state:=ka.project_sync_state(&s.store,team,folder)
         base.text_set(row.kai[:],state.kai)
@@ -798,15 +799,10 @@ projects_start :: proc(s:^Session) -> bool {
     }
     turn:=gpu_turn_pass(s,&command)
     preferences_save(s)
-    // Release the Kai agent's :7350 listener before spawning the project editor so
-    // the new process binds :7350 cleanly on both macOS and Windows; when it
-    // does not start, this editor keeps the team.
-    kai_team_close(s)
     started,error:=subprocess.start({command=command[:],stdin=os.stdin,stdout=os.stdout,stderr=os.stderr},inherit=turn)
     if error!=nil {
         log.errorf("%s could not be started: %v",exe,error)
         notify(s,"The editor could not be started on the project")
-        kai_team_open(s)
         return false
     }
     p.started=started
@@ -1338,9 +1334,6 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
             ui.label(ctx,name,ui.metric(ctx,"font"),row.missing?ui.tone(ctx,"text_muted"):ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ka.sync_behind(row.sync) && !row.missing {
-                    ui.label(ctx,row.main_here?"Update available":"Update on its way",ui.metric(ctx,"font_small"),ui.tone(ctx,"accent"),font=ui.FONT_SEMIBOLD)
-                }
                 ui.label(ctx,projects_path_shown(s.projects,folder),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0,fade=true)
             }
         }
@@ -1348,35 +1341,43 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
             pulse_dot(ctx,MARK_ARM,true)
             ui.label(ctx,projects_doing(s.projects),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
             if ui.button(ctx,ui.id(ctx,"project_cancel"),{label="Cancel",variant="field",height=28,size=ui.metric(ctx,"font_small"),disabled=p.cancelling}).clicked {projects_cancel_request(s)}
+        } else if kai_job_on_folder(s,folder) {
+            kai_progress_build(ctx,&s.kai.team.job,ui.fixed(240))
+            if ui.button(ctx,ui.id(ctx,"project_job_cancel"),{label="Cancel",variant="field",height=28,size=ui.metric(ctx,"font_small"),tip="Stops it: what moved stays, and the next one goes on from there"}).clicked {kai_ask(s,"kai.cancel","{{}}")}
         } else {
             if row.missing {
                 if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),gap=5,padding={8,0,8,0},align_y=.Center,fill=ui.tone(ctx,"danger_surface"),stroke=ui.tone(ctx,"danger_stroke"),stroke_width=1,radius=11}) {
                     ui.label(ctx,"Folder not found",ui.metric(ctx,"font_small"),ui.tone(ctx,"danger"))
                 }
             } else if on:=base.text_get(row.kai[:]);on!="" {
-                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),gap=5,padding={8,0,8,0},align_y=.Center,fill=ui.tone(ctx,"card"),radius=11}) {
+                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),gap=5,padding={8,0,9,0},align_y=.Center,fill=ui.tone(ctx,"card"),radius=11}) {
                     ui.icon(ctx,ui.icon_user(u8(User_Icon.Branch)),ui.tone(ctx,"text_muted"),12)
                     ui.label(ctx,on,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
                 }
+                chip:=ui.id(ctx,"project_sync",index)
                 switch row.sync {
                 case .Unlinked:
                 case .Behind,.Diverged:
-                    if row.main_here && ui.button(ctx,ui.id(ctx,"project_update",index),{label="Update",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
+                    text,tone,tip:=kai_sync_text(row.sync,row.main_here)
+                    kai_chip(ctx,chip,text,tone,tip=tip)
+                    if ui.button(ctx,ui.id(ctx,"project_update",index),{label="Update",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
                         projects_update(s,folder)
                     }
                 case .Unpublished,.Ahead:
                     if row.conflicts>0 {
                         // A publish with conflicts is refused: they are resolved in the editor first.
-                        projects_badge(ctx,"Conflicts",.Split,"danger")
+                        kai_chip(ctx,chip,"Conflicts","danger",tip="A publish waits until the files in conflict are resolved in the editor")
                     } else if row.can_publish {
+                        text,tone,tip:=kai_sync_text(row.sync,row.main_here)
+                        kai_chip(ctx,chip,text,tone,tip=tip)
                         if ui.button(ctx,ui.id(ctx,"project_publish",index),{label="Publish",variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy}).clicked {
                             kai_launcher_publish(s,folder)
                         }
                     } else {
                         // A reader keeps its changes here: nothing it may publish.
-                        projects_badge(ctx,"Local changes",.Edit,"text_muted")
+                        kai_chip(ctx,chip,"Local changes","text_muted",tip="A reader keeps its changes on this machine")
                     }
-                case .Synced: projects_badge(ctx,"Synced",.Check,"success")
+                case .Synced: kai_chip(ctx,chip,"Synced","success",tip="The working copy is main")
                 }
             }
             if row.missing && ui.button(ctx,ui.id(ctx,"project_remove",index),{label="Remove",variant="ghost",height=24,size=ui.metric(ctx,"font_small"),disabled=busy}).clicked {remove=true}
@@ -1391,15 +1392,6 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
         }
     }
     return
-}
-
-// A pill beside a row's branch that says where its workspace is.
-@(private)
-projects_badge :: proc(ctx:^ui.Context,text:string,icon:ui.Icon,tone:string) {
-    if ui.box(ctx,{width=ui.FIT,height=ui.fixed(22),gap=4,padding={8,0,8,0},align_y=.Center,fill=ui.tone(ctx,"card"),radius=11}) {
-        ui.icon(ctx,icon,ui.tone(ctx,tone),11)
-        ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-    }
 }
 
 // A template to start a project from: a row of the list, or a tall card of the new project.

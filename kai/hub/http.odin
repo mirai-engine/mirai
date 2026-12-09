@@ -1,21 +1,248 @@
 package hub
 
+import "core:fmt"
+import "core:net"
 import "core:strconv"
 import "core:strings"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "mirai:kai"
+import "mirai:std/base"
 
-// HTTP/1.1 without I/O: a connection is handed the bytes it received and
-// gives a request once the head and its body are whole. Everything is bounded:
-// the head (request line and headers), the number of headers, the target and
-// the body. What is ambiguous between two readers of one stream is refused
-// rather than guessed: a Transfer-Encoding of any kind (no request of the API
-// sends a chunked body), more than one Content-Length, a body on a GET, folded
-// header lines and bare line breaks. A refused request ends its connection.
+// The web view's HTTP/1.1, plain, for a TLS reverse proxy before it: a thread
+// per connection, at most WEB_CONNECTIONS, each with a deadline to receive a
+// request whole and one to send. The parser has no I/O: a connection is
+// handed the bytes it received and gives a request once the head and its body
+// are whole. Everything is bounded: the head (request line and headers), the
+// number of headers, the target and the body. What is ambiguous between two
+// readers of one stream is refused rather than guessed: a Transfer-Encoding
+// of any kind (no page takes a chunked body), more than one Content-Length, a
+// body on a GET, folded header lines and bare line breaks. A refused request
+// ends its connection.
 
 HEAD_MAX :: 8<<10      // the request line and the headers
 BODY_MAX :: 8<<10      // the body of a request: a form
 HEADERS_MAX :: 32
 TARGET_MAX :: 2048
 REQUESTS_PER_CONNECTION :: 1000
+WEB_CONNECTIONS :: 256
+REQUEST_SECONDS :: 30  // to receive one request whole, the wait before it included
+SEND_SECONDS :: 30     // of one send to a client
+WAKE_SLICE :: 50*time.Millisecond // how often a receiving client looks at stopping: shutdown alone does not wake a receive on Winsock
+
+// The web view of a server, under its own lock.
+Web :: struct {
+    listener:net.TCP_Socket,
+    address:net.IP4_Address,
+    port:int,
+    lock:sync.Mutex,   // of what follows
+    sessions:map[[32]u8]Web_Session,
+    clients:[WEB_CONNECTIONS]Client,
+    derivations:int,   // Argon2id derivations running
+    ended:sync.Cond,   // a client's slot was freed
+    stopping:bool,     // atomic, set once under lock
+    accept:^thread.Thread,
+}
+
+// A connection of the web view; its slot is free when !open.
+@(private)
+Client :: struct {
+    socket:net.TCP_Socket,
+    open:bool,
+}
+
+// Listens at http (IPv4 host:port) and starts the web view's thread.
+@(private)
+web_start :: proc(sv:^Server,http:string) -> (why:string,ok:bool) {
+    w:=&sv.web
+    host,port,split:=net.split_port(http)
+    address,parsed:=net.parse_ip4_address(host)
+    if !split || !parsed {return "--http takes an IPv4 host:port, as 127.0.0.1:7351",false}
+    listener,le:=net.listen_tcp({address,port})
+    if le!=nil {return fmt.tprintf("%s is taken: choose another --http",http),false}
+    w.listener,w.address,w.port=listener,address,port
+    if bound,be:=net.bound_endpoint(listener);be==nil {w.port=bound.port}
+    w.accept=thread.create_and_start_with_poly_data(sv,web_accept_run,server_context(sv))
+    if w.accept==nil {
+        net.close(listener)
+        return "the web view's thread does not start: memory ran out",false
+    }
+    return "",true
+}
+
+// Ends every client of the web view and waits for its threads.
+@(private)
+web_stop :: proc(sv:^Server) {
+    w:=&sv.web
+    if w.accept==nil {return}
+    // A client's thread frees its slot under the lock before it closes its
+    // socket, so no socket shut here is another's.
+    sync.mutex_lock(&w.lock)
+    sync.atomic_store(&w.stopping,true)
+    for c in w.clients {
+        if c.open {net.shutdown(c.socket,.Both)}
+    }
+    sync.mutex_unlock(&w.lock)
+    wake:=w.address==net.IP4_Any?net.IP4_Loopback:w.address
+    if s,e:=net.dial_tcp_from_address_and_port(wake,w.port);e==nil {net.close(s)}
+    thread.join(w.accept)
+    thread.destroy(w.accept)
+    w.accept=nil
+    sync.mutex_lock(&w.lock)
+    for {
+        open:=false
+        for c in w.clients {open||=c.open}
+        if !open {break}
+        sync.cond_wait(&w.ended,&w.lock)
+    }
+    sync.mutex_unlock(&w.lock)
+    net.close(w.listener)
+}
+
+@(private)
+web_accept_run :: proc(sv:^Server) {
+    defer kai.thread_end()
+    w:=&sv.web
+    for {
+        socket,_,e:=net.accept_tcp(w.listener)
+        slot:=-1
+        sync.mutex_lock(&w.lock)
+        stopping:=sync.atomic_load(&w.stopping)
+        if !stopping && e==nil {
+            for c,k in w.clients {
+                if c.open {continue}
+                w.clients[k]={socket,true}
+                slot=k
+                break
+            }
+        }
+        sync.mutex_unlock(&w.lock)
+        if stopping {
+            if e==nil {net.close(socket)}
+            return
+        }
+        if e!=nil {continue}
+        if slot<0 {
+            net.close(socket)
+            continue
+        }
+        Job :: struct {sv:^Server,slot:int,socket:net.TCP_Socket}
+        job,je:=new(Job)
+        started:^thread.Thread
+        if je==nil {
+            job^={sv,slot,socket}
+            started=thread.create_and_start_with_poly_data(job,proc(job:^Job) {
+                defer kai.thread_end()
+                web_connection(job.sv,job.socket)
+                client_end(job.sv,job.slot)
+                free(job)
+            },server_context(sv),self_cleanup=true)
+        }
+        if started==nil {
+            client_end(sv,slot)
+            free(job)
+        }
+    }
+}
+
+// Frees a client's slot and closes its socket, in that order (see web_stop).
+@(private)
+client_end :: proc(sv:^Server,slot:int) {
+    w:=&sv.web
+    sync.mutex_lock(&w.lock)
+    socket:=w.clients[slot].socket
+    w.clients[slot]={}
+    sync.cond_broadcast(&w.ended)
+    sync.mutex_unlock(&w.lock)
+    net.close(socket)
+}
+
+// Serves the requests of one connection until it closes or one is refused.
+@(private)
+web_connection :: proc(sv:^Server,socket:net.TCP_Socket) {
+    net.set_option(socket,.Send_Timeout,SEND_SECONDS*time.Second)
+    when ODIN_OS==.Darwin {base.socket_option(socket,.No_SIGPIPE_From_EPIPE,1)}
+    // The head's bound holds its blank line, so a whole request fits.
+    input:[HEAD_MAX+BODY_MAX]u8
+    have:=0
+    for served:=0;served<REQUESTS_PER_CONNECTION;served+=1 {
+        free_all(context.temp_allocator)
+        p:Parse
+        started:=time.tick_now()
+        continued:=false
+        for {
+            p=request_parse(input[:have])
+            if p.state==.Ready || p.state==.Refused {break}
+            if have==len(input) {
+                parse_overflow(&p)
+                break
+            }
+            if p.state==.Body && p.request.expect_continue && !continued {
+                continued=true
+                if !send_all(socket,transmute([]u8)string("HTTP/1.1 100 Continue\r\n\r\n")) {return}
+            }
+            if sync.atomic_load(&sv.web.stopping) {return}
+            // One deadline for the whole request, not one per receive, so a
+            // client sending a byte now and then does not hold the thread.
+            left:=REQUEST_SECONDS*time.Second-time.tick_since(started)
+            if left<time.Millisecond {return} // a zero timeout would wait forever
+            net.set_option(socket,.Receive_Timeout,min(left,WAKE_SLICE))
+            n,e:=net.recv_tcp(socket,input[have:])
+            if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {continue}
+            if e!=nil || n<=0 {return}
+            have+=n
+        }
+        out:=Out{body=make([dynamic]u8,context.temp_allocator),headers=make([dynamic]u8,context.temp_allocator)}
+        if p.state!=.Ready {
+            out.status=p.status
+            respond(socket,&out,false)
+            return
+        }
+        r:=&p.request
+        page(sv,r,&out)
+        keep:=r.keep_alive && out.status<400
+        if !respond(socket,&out,keep,r.method==.HEAD) || !keep {return}
+        copy(input[:],input[r.size:have])
+        have-=r.size
+    }
+}
+
+// What a page answers.
+Out :: struct {
+    status:int,
+    type:string,          // Content-Type
+    body:[dynamic]u8,     // in the temp allocator
+    headers:[dynamic]u8,  // extra header lines, each ending in CRLF
+}
+
+@(private)
+respond :: proc(socket:net.TCP_Socket,out:^Out,keep:bool,head_only:=false) -> bool {
+    b:=strings.builder_make(context.temp_allocator)
+    if out.status==0 {out.status=200}
+    fmt.sbprintf(&b,"HTTP/1.1 %d %s\r\n",out.status,reason(out.status))
+    strings.write_string(&b,SECURITY_HEADERS)
+    if out.type=="" && len(out.body)==0 && out.status>=400 {
+        out.type="text/plain; charset=utf-8"
+        append(&out.body,..transmute([]u8)reason(out.status))
+    }
+    if out.type!="" {fmt.sbprintf(&b,"Content-Type: %s\r\n",out.type)}
+    fmt.sbprintf(&b,"Content-Length: %d\r\nCache-Control: no-store\r\n",len(out.body))
+    strings.write_string(&b,string(out.headers[:]))
+    strings.write_string(&b,keep?"\r\n":"Connection: close\r\n\r\n")
+    if !head_only {strings.write_bytes(&b,out.body[:])}
+    return send_all(socket,b.buf[:])
+}
+
+@(private)
+send_all :: proc(socket:net.TCP_Socket,bytes:[]u8) -> bool {
+    for at:=0;at<len(bytes); {
+        n,e:=net.send_tcp(socket,bytes[at:])
+        if e!=nil || n<=0 {return false}
+        at+=n
+    }
+    return true
+}
 
 Method :: enum u8 {None,GET,HEAD,POST}
 

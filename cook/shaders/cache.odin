@@ -13,6 +13,7 @@ import "core:time"
 import "core:unicode/utf8"
 import "mirai:cook/workspace"
 import "mirai:render/abi"
+import "mirai:std/base"
 import "mirai:std/serial"
 
 // What a generation read of the file system, each path once: the bytes of a
@@ -500,12 +501,6 @@ CACHE_PEAKS :: "peaks.txt"
 @(private)
 CACHE_LEDGER :: "compiling"
 
-@(private)
-Cache_Entry_Info :: struct {
-    name:              string,
-    modification_time: time.Time,
-}
-
 // What the compilations held at their peak, by key (job_key): what the index
 // of the shared cache (CACHE_PEAKS) said when a generation began, and what its
 // compilations held since, written back to it once when it ends (peaks_write).
@@ -699,16 +694,18 @@ cache_prune :: proc(shared:string,now:time.Time,budget:=CACHE_PRUNE_BUDGET) -> (
         defer virtual.arena_destroy(&arena)
         a:=virtual.arena_allocator(&arena)
         dir:=path_join(shared,folder,allocator=a)
-        files:=cache_dir_entries(dir,a)
+        files,_:=base.folder_list(dir,a)
         if len(files)==0 {continue}
         newest:=make(map[string]time.Time,len(files),a)
         for file in files {
+            if file.kind==.Folder {continue}
             key:=digest(file.name)
-            if last,seen:=newest[key];!seen || time.diff(last,file.modification_time)>0 {newest[key]=file.modification_time}
+            modified:=time.unix(0,file.modified)
+            if last,seen:=newest[key];!seen || time.diff(last,modified)>0 {newest[key]=modified}
         }
         removed:=0
         for file in files {
-            if time.diff(newest[digest(file.name)],oldest)<=0 {continue}
+            if file.kind==.Folder || time.diff(newest[digest(file.name)],oldest)<=0 {continue}
             if budget>0 && removed>0 && removed%64==0 && time.tick_since(started)>=budget {completed=false;break folders}
             _=os.remove(path_join(dir,file.name,allocator=a))
             removed+=1

@@ -26,7 +26,7 @@ Fetch_Status :: enum u8 {
 // Asked on a miss before building: for each of names, makes the object of the
 // ref (namespace, name) whole in into and sets the ref there; status (as long
 // as names, all Missing when asked) says what it did with each. Names known
-// together are asked together, so a source that asks peers waits for them once.
+// together are asked together, so a source that asks a server waits for it once.
 Fetch :: #type proc(user:rawptr,into:^store.Store,namespace:string,names:[]string,status:[]Fetch_Status)
 
 // Told after a result was kept under the ref (namespace, name): a source that
@@ -117,13 +117,14 @@ put :: proc(c:Cache,name:string,key,version:u64,bytes:[]u8) -> bool {
     return true
 }
 
-// What gives the imports and cooks of the project at root what the peers of
-// its org built and takes what they build, kept in s, the caller's handle of
-// the machine's store, which it borrows until close (cook/kai.peers_open,
-// which the programs that import and cook pass down). close says how many
-// results went each way; nil when the project shares with no peers.
-Peers_Open :: #type proc(s:^store.Store,root:string) -> (source:Source,close:Peers_Close)
-Peers_Close :: #type proc(source:Source) -> (taken,published:int)
+// What gives the imports and cooks of the project at root what the machines
+// of its org built, through the org's cache, and takes what they build, kept
+// in s, the caller's handle of the machine's store, which it borrows until
+// close (cook/kai.org_cache_open, which the programs that import and cook
+// pass down). close says how many results went each way; nil when the
+// project shares with no org.
+Org_Cache_Open :: #type proc(s:^store.Store,root:string) -> (source:Source,close:Org_Cache_Close)
+Org_Cache_Close :: #type proc(source:Source) -> (taken,given:int)
 
 @(private)
 REF_BYTES :: 33 // <key>-<version>, each 16 hex digits

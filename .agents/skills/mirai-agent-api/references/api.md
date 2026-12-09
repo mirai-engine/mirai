@@ -158,6 +158,14 @@ Server reserved params (sent by `--select` and `--wait-until`):
   `notifications/cancelled` (`-32094`); survives `-32096` restarts; timeout returns `-32097` with
   `data:{field,value}`.
 
+A handler whose work runs off the frames (a thread that asks a server) never waits for it: when
+`Call.can_wait` (the request is alone in its body) it starts the work, keeps a ticket in
+`Call.kept` and sets `Call.waits`. The server writes nothing, keeps the request on its connection
+and calls the handler again every `api.WAIT_WORK_PAUSE` with `retry` and what it kept, until it
+answers or fails; other clients are answered meanwhile. `api.kept_waits` says whether the request
+of a ticket still waits. Without `can_wait` (a batch, a scenario step) the handler fails the call
+(`a_handler_that_waits_for_work_is_called_again_with_what_it_kept`, `editor/api/fields_test.odin`).
+
 ### `mirai rpc describe`
 
 Calls `engine.describe`: no args -> core index + plugin list; plugin/`editor`/prefix -> area

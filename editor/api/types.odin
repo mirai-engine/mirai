@@ -153,7 +153,10 @@ Call :: struct {
     error:Error,
     failed:bool,
     image:string,                 // a PNG file the result shows: MCP gives it as image content after the text
-    retry:bool,                   // a later call of a request whose _wait_until waits: its first call was its step
+    retry:bool,                   // a later call of a request that waits: its first call was its step
+    can_wait:bool,                // the request is alone in its body: its handler may wait for work off the frames
+    waits:bool,                   // the handler's: that work is not done, so the server calls it again with kept
+    kept:u64,                     // what the handler kept at an earlier call of the request; 0 at its first
 }
 
 Register_Error :: enum u8 {
@@ -229,6 +232,7 @@ Conn :: struct {
 Wait :: struct {
     allowed:bool,      // the request is alone in its body: it can wait on its connection
     retry:bool,        // it is a later call of a request that waits
+    work:bool,         // its handler waits for work off the frames: it is called again at once
     started:time.Tick, // its first call
     parked:bool,       // its condition does not hold yet: it waits on its connection
 }

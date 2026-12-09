@@ -8,13 +8,15 @@ import "core:time"
 import "mirai:kai"
 import "mirai:store"
 
-// The web accounts of a server: a name a member chose from its device, the
-// Argon2id of its password and that device's key, under ACCOUNT_NAMESPACE
-// refs of the server's own store. A name belongs to the device that set it
-// first; setting it again from that device changes the password and ends the
-// device's sessions. A session is a random token in a cookie, kept in memory:
-// a restart signs everyone out. At most DERIVATIONS_MAX passwords derive at
-// once, so a crowd of sign-ins does not take the server's memory.
+// The web accounts of a server: a name a member set from its device
+// (kai.Msg.Web_Login), the Argon2id of its password and that device's key,
+// under ACCOUNT_NAMESPACE refs of the server's own store. A name belongs to
+// the device that set it first; setting it again from that device changes the
+// password and ends the device's sessions. An account sees what its device's
+// role in each org lets it see, read again on every page. A session is a
+// random token in a cookie, kept in memory: a restart signs everyone out. At
+// most DERIVATIONS_MAX passwords derive at once, so a crowd of sign-ins does
+// not take the server's memory.
 
 ACCOUNT_NAMESPACE :: "kai-web"
 ACCOUNT_MAGIC :: "kai-web-1"
@@ -23,8 +25,11 @@ PASSWORD_MAX :: 256
 SALT_BYTES :: 16
 HASH_BYTES :: 32
 ARGON2ID :: argon2id.Parameters{memory_size=19*1024,passes=2,parallelism=1} // OWASP
+SESSION_HOURS :: 24*14
+SESSIONS_MAX :: 4096
+DERIVATIONS_MAX :: 4   // Argon2id derivations at once, each of ARGON2ID's memory
 
-Session :: struct {
+Web_Session :: struct {
     key:kai.Key,  // the device it signs in as
     name:[kai.NAME_MAX]u8,
     name_len:int,
@@ -51,55 +56,63 @@ account_name_valid :: proc(name:string) -> bool {
     return true
 }
 
-// Sets the web sign-in of the device key (kai.Agent_Options.web_login): a
-// member of an org of this server; false when the name is another device's or
-// the server is deriving as many passwords as it may. The device's sessions end.
-account_set :: proc(data:rawptr,key:kai.Key,name,password:string) -> bool {
-    h:=(^Hub)(data)
-    if !account_name_valid(name) || len(password)<PASSWORD_MIN || len(password)>PASSWORD_MAX {return false}
-    sync.mutex_lock(&h.lock)
-    held,found:=account_get(h,name)
-    sync.mutex_unlock(&h.lock)
-    if found && held.key!=key {return false}
+// Sets the web sign-in of the device key, which its caller found a member of
+// an org of the server, and ends the device's sessions; why says what to do
+// when it is refused.
+account_set :: proc(sv:^Server,key:kai.Key,name,password:string) -> (refusal:kai.Refusal,why:string) {
+    w:=&sv.web
+    if !account_name_valid(name) || len(password)<PASSWORD_MIN || len(password)>PASSWORD_MAX {
+        return .Invalid,"a name has 1 to 64 of a-z, 0-9, '.', '_' and '-', and a password 8 to 256 bytes"
+    }
+    taken :: "that name is another device's: choose another"
+    sync.mutex_lock(&w.lock)
+    held,found:=account_get(sv,name)
+    sync.mutex_unlock(&w.lock)
+    if found && held.key!=key {return .Exists,taken}
     a:Account
     copy(a.magic[:],ACCOUNT_MAGIC)
     crypto.rand_bytes(a.salt[:])
     a.key=key
-    if derived,_:=derive(h,password,a.salt[:],a.hash[:]);!derived {return false}
-    sync.mutex_lock(&h.lock)
-    defer sync.mutex_unlock(&h.lock)
+    derived,busy:=derive(sv,password,a.salt[:],a.hash[:])
+    if busy {return .Busy,"the server derives as many passwords as it may: try again in a moment"}
+    failed :: "the server could not keep the sign-in: check its disk and memory"
+    if !derived {return .Failed,failed}
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
     // Another device may have taken the name while this one derived.
-    if held,found=account_get(h,name);found && held.key!=key {return false}
+    if held,found=account_get(sv,name);found && held.key!=key {return .Exists,taken}
     bytes:=transmute([size_of(Account)]u8)a
-    address,e:=store.put(&h.s,bytes[:])
-    if e!=.None || store.ref_set(&h.s,ACCOUNT_NAMESPACE,name,address)!=.None || store.commit(&h.s)!=.None {return false}
-    for t,session in h.sessions {
-        if session.key==key {delete_key(&h.sessions,t)}
+    address,e:=store.put(&sv.s,bytes[:])
+    if e!=.None || store.ref_set(&sv.s,ACCOUNT_NAMESPACE,name,address)!=.None || store.commit(&sv.s)!=.None {return .Failed,failed}
+    for t,session in w.sessions {
+        if session.key==key {delete_key(&w.sessions,t)}
     }
-    return true
+    return .None,""
 }
 
 // Argon2id of password into hash; busy when DERIVATIONS_MAX already run.
 @(private)
-derive :: proc(h:^Hub,password:string,salt,hash:[]u8) -> (ok,busy:bool) {
-    sync.mutex_lock(&h.lock)
-    busy=h.derivations>=DERIVATIONS_MAX
-    if !busy {h.derivations+=1}
-    sync.mutex_unlock(&h.lock)
+derive :: proc(sv:^Server,password:string,salt,hash:[]u8) -> (ok,busy:bool) {
+    w:=&sv.web
+    sync.mutex_lock(&w.lock)
+    busy=w.derivations>=DERIVATIONS_MAX
+    if !busy {w.derivations+=1}
+    sync.mutex_unlock(&w.lock)
     if busy {return}
     parameters:=ARGON2ID
     ok=argon2id.derive(&parameters,transmute([]u8)password,salt,hash)==nil
-    sync.mutex_lock(&h.lock)
-    h.derivations-=1
-    sync.mutex_unlock(&h.lock)
+    sync.mutex_lock(&w.lock)
+    w.derivations-=1
+    sync.mutex_unlock(&w.lock)
     return
 }
 
+// Under the web view's lock.
 @(private)
-account_get :: proc(h:^Hub,name:string) -> (a:Account,ok:bool) {
-    address,e:=store.ref_get(&h.s,ACCOUNT_NAMESPACE,name)
+account_get :: proc(sv:^Server,name:string) -> (a:Account,ok:bool) {
+    address,e:=store.ref_get(&sv.s,ACCOUNT_NAMESPACE,name)
     if e!=.None {return}
-    o,oe:=store.object_open(&h.s,address)
+    o,oe:=store.object_open(&sv.s,address)
     if oe!=.None {return}
     defer store.object_close(&o)
     if store.object_size(&o)!=size_of(Account) {return}
@@ -117,79 +130,60 @@ Sign_In :: enum u8 {
 
 // Signs name in: a new session's token when the password holds. Past
 // SESSIONS_MAX sessions the oldest ends.
-session_open :: proc(h:^Hub,name,password:string) -> (token:[32]u8,result:Sign_In) {
+sign_in :: proc(sv:^Server,name,password:string) -> (token:[32]u8,result:Sign_In) {
+    w:=&sv.web
     if !account_name_valid(name) || len(password)>PASSWORD_MAX {return}
-    sync.mutex_lock(&h.lock)
-    a,found:=account_get(h,name)
-    sync.mutex_unlock(&h.lock)
+    sync.mutex_lock(&w.lock)
+    a,found:=account_get(sv,name)
+    sync.mutex_unlock(&w.lock)
     if !found {
         // As slow as a wrong password, so a name does not tell whether it is taken.
         a.salt={}
     }
     hash:[HASH_BYTES]u8
-    derived,busy:=derive(h,password,a.salt[:],hash[:])
+    derived,busy:=derive(sv,password,a.salt[:],hash[:])
     if busy {return {},.Busy}
     if !derived || !found || crypto.compare_constant_time(hash[:],a.hash[:])!=1 {return}
     crypto.rand_bytes(token[:])
-    session:=Session{key=a.key,expires=time.now()._nsec+i64(SESSION_HOURS)*i64(time.Hour)}
+    session:=Web_Session{key=a.key,expires=time.now()._nsec+i64(SESSION_HOURS)*i64(time.Hour)}
     session.name_len=copy(session.name[:],name)
-    sync.mutex_lock(&h.lock)
-    defer sync.mutex_unlock(&h.lock)
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    if w.sessions==nil {w.sessions=make(map[[32]u8]Web_Session,sv.allocator)}
     now:=time.now()._nsec
-    for t,s in h.sessions {
-        if s.expires<now {delete_key(&h.sessions,t)}
+    for t,s in w.sessions {
+        if s.expires<now {delete_key(&w.sessions,t)}
     }
-    if len(h.sessions)>=SESSIONS_MAX {
+    if len(w.sessions)>=SESSIONS_MAX {
         oldest:[32]u8
         expires:=max(i64)
-        for t,s in h.sessions {
+        for t,s in w.sessions {
             if s.expires<expires {oldest,expires=t,s.expires}
         }
-        delete_key(&h.sessions,oldest)
+        delete_key(&w.sessions,oldest)
     }
-    if _,e:=map_insert(&h.sessions,token,session);e!=nil {return {},.Refused}
+    if _,e:=map_insert(&w.sessions,token,session);e!=nil {return {},.Refused}
     return token,.Signed
 }
 
-session_close :: proc(h:^Hub,token:[32]u8) {
-    sync.mutex_lock(&h.lock)
-    defer sync.mutex_unlock(&h.lock)
-    delete_key(&h.sessions,token)
+sign_out :: proc(sv:^Server,token:[32]u8) {
+    sync.mutex_lock(&sv.web.lock)
+    defer sync.mutex_unlock(&sv.web.lock)
+    delete_key(&sv.web.sessions,token)
 }
 
 // The session of the request's cookie; ok false when it signed in as nobody.
-session_of :: proc(h:^Hub,r:^Request) -> (s:Session,token:[32]u8,ok:bool) {
+signed_in :: proc(sv:^Server,r:^Request) -> (s:Web_Session,token:[32]u8,ok:bool) {
     cookies,found:=request_header(r,"cookie")
     if !found {return}
     for part in strings.split_iterator(&cookies,";") {
         c:=strings.trim_space(part)
-        if !strings.has_prefix(c,"kai=") || len(c)!=4+64 {continue}
-        if !hex_parse(c[4:],token[:]) {return}
-        sync.mutex_lock(&h.lock)
-        defer sync.mutex_unlock(&h.lock)
-        held,known:=h.sessions[token]
+        if !strings.has_prefix(c,"kai=") || !kai.hex_parse(c[4:],token[:]) {continue}
+        sync.mutex_lock(&sv.web.lock)
+        defer sync.mutex_unlock(&sv.web.lock)
+        held,known:=sv.web.sessions[token]
         if !known || held.expires<time.now()._nsec {return}
         return held,token,true
     }
     return
-}
-
-@(private)
-hex_parse :: proc(text:string,out:[]u8) -> bool {
-    if len(text)!=2*len(out) {return false}
-    for &b,k in out {
-        hi,lo:=hex_digit(text[2*k]),hex_digit(text[2*k+1])
-        if hi<0 || lo<0 {return false}
-        b=u8(hi<<4|lo)
-    }
-    return true
-}
-
-@(private)
-hex_digit :: proc(c:u8) -> int {
-    switch c {
-    case '0'..='9': return int(c-'0')
-    case 'a'..='f': return int(c-'a'+10)
-    }
-    return -1
 }

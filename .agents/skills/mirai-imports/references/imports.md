@@ -153,7 +153,7 @@ written in, come from `Library_Imports` (`editor.import_library` in the import p
   It prints one asset per line (id, kind, bytes, path) with what it holds indented, then warnings;
   progress and failures (`mirai import: <file>: <reason>`) go to stderr. Exit 0 done, 1 failed,
   2 misuse. Several files of one command share its options and its process (the import program,
-  the editor library and the peers of the project start once), each with its report; one that
+  the editor library and the org's cache of the project open once), each with its report; one that
   fails is said, the others go on, and the exit code is the worst. Group a bulk import by options
   (color images, `--normal` images, models), not one command per file.
 
@@ -177,8 +177,9 @@ releases it before another model is queued.
 `cook/textures/cache.odin` caches encoded textures in store `cache-textures` (`cook/cache`) keyed
 by `textures.cache_key_build` (the hash of the source bytes/texels + `settings_hash`) or
 `cache_key_blocks` (for RGBA8 cooking). Shared across projects/worktrees; `cache.lookup` batches
-remote `cache.Source` fetches before jobs run (in a project of a Kai org, `cook/kai.peers_open`
-fetches from the org's machines and publishes keyed results). `--rebuild` bypasses reads.
+remote `cache.Source` fetches before jobs run (in a project of a Kai org, `cook/kai.org_cache_open`
+takes keyed results from the org's cache on its server and gives it what it built). `--rebuild`
+bypasses reads.
 
 ### Mesh cache
 

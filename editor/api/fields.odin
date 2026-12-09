@@ -320,6 +320,7 @@ PARAM_WAIT_UNTIL :: "_wait_until"
 PARAM_WAIT_SECONDS :: "_wait_seconds"
 WAIT_UNTIL_SECONDS :: 300 // how long _wait_until waits without _wait_seconds, under the timeouts of the clients of MCP
 WAIT_UNTIL_PAUSE :: 0.1   // seconds between its calls
+WAIT_WORK_PAUSE :: 0.005  // seconds between the calls of a handler that waits for work off the frames
 
 @(private) SELECT_SCHEMA :: `"_select":{"type":"string"}`
 @(private) WAIT_SCHEMA :: `"_wait_until":{"type":"string"},"_wait_seconds":{"type":"number"}`
@@ -434,7 +435,7 @@ method_call :: proc(s:^Server,method:^Method,params:string,out:^serial.Writer) -
         return {CANCELLED,"the client cancelled the call while it waited for its condition",""},false,"",""
     }
     start:=out.count
-    err,ok=method_execute(s,method,rest,out)
+    err,ok=method_execute(s,method,rest,out,s.wait.allowed)
     if ok && options.waits && out.overflow==0 {
         result:=string(out.data[start:out.count])
         value,missing:=json_at(result,options.until.path)

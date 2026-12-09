@@ -24,13 +24,13 @@ get :: proc(root,path:string) -> string {
 }
 
 @(private="file")
-machine :: proc(t:^testing.T,name:string) -> (folder:string,s:store.Store,team:vcs.Team,ok:bool) {
+machine :: proc(t:^testing.T,name:string) -> (folder:string,s:store.Store,ok:bool) {
     folder=base.test_folder(t,name)
     if folder=="" {return}
     e:store.Error
     s,e=store.open(strings.concatenate({folder,"/store"},context.temp_allocator))
     if !testing.expect_value(t,e,store.Error.None) {return}
-    return folder,s,team,true
+    return folder,s,true
 }
 
 // A sandbox takes the project back where it began, in place: the files an
@@ -39,7 +39,7 @@ machine :: proc(t:^testing.T,name:string) -> (folder:string,s:store.Store,team:v
 // while an editor holds the workspace are refused with why.
 @(test)
 a_sandbox_takes_the_project_back_where_it_began :: proc(t:^testing.T) {
-    folder,s,_,ok:=machine(t,"kai-sandbox")
+    folder,s,ok:=machine(t,"kai-sandbox")
     if !ok {return}
     defer store.close(&s)
     root:=strings.concatenate({folder,"/game"},context.temp_allocator)
@@ -94,7 +94,7 @@ a_sandbox_takes_the_project_back_where_it_began :: proc(t:^testing.T) {
 // repository is not.
 @(test)
 a_sibling_workspace_is_added_and_removed :: proc(t:^testing.T) {
-    folder,s,_,ok:=machine(t,"kai-sibling")
+    folder,s,ok:=machine(t,"kai-sibling")
     if !ok {return}
     defer store.close(&s)
     root:=strings.concatenate({folder,"/game"},context.temp_allocator)
@@ -121,85 +121,4 @@ a_sibling_workspace_is_added_and_removed :: proc(t:^testing.T) {
     testing.expect_value(t,re,vcs.Error.Invalid_Argument)
     testing.expect(t,strings.contains(why,"only workspace"),why)
     testing.expect_value(t,project_open(&p,root,&s),vcs.Error.None)
-}
-
-// A project in no org says which repository it is and the command that links
-// it: no org on the machine, an org that lists the repository without a link
-// here, one that has another repository of its name, or orgs to add it to.
-@(test)
-a_project_in_no_org_says_how_to_link_it :: proc(t:^testing.T) {
-    folder,s,team,ok:=machine(t,"kai-link-why")
-    if !ok {return}
-    defer store.close(&s)
-    if !testing.expect_value(t,vcs.team_open(&team,&s),vcs.Error.None) {return}
-    defer vcs.team_close(&team)
-    testing.expect_value(t,vcs.team_profile_set(&team,"Ana","laptop"),vcs.Error.None)
-    root:=strings.concatenate({folder,"/game"},context.temp_allocator)
-    put(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
-    p:Project
-    if !testing.expect_value(t,project_create(&p,root,&s),vcs.Error.None) {return}
-    defer project_close(&p)
-    id:=p.workspace.repo.id
-    repo:=hex(id[:])
-    Case :: struct {setup:proc(t:^testing.T,team:^vcs.Team,id:vcs.Repo_Id),says:[]string}
-    cases:=[]Case{
-        {nil,{repo,"this machine is in none","mirai kai org new"}},
-        {proc(t:^testing.T,team:^vcs.Team,id:vcs.Repo_Id) {vcs.team_org_create(team,"studio")},{repo,"mirai kai org add org --org studio "}},
-        {proc(t:^testing.T,team:^vcs.Team,id:vcs.Repo_Id) {
-            org:=vcs.team_org_ids(team)[0]
-            testing.expect_value(t,vcs.team_repo_set(team,org,{id=vcs.Repo_Id{1=1},name="Lighthouse"}),vcs.Error.None)
-        },{repo,"another one","mirai kai pull studio"}},
-        {proc(t:^testing.T,team:^vcs.Team,id:vcs.Repo_Id) {
-            org:=vcs.team_org_ids(team)[0]
-            testing.expect_value(t,vcs.team_repo_set(team,org,{id=id,name="Lighthouse",public=true}),vcs.Error.None)
-        },{repo,"org studio lists it","mirai kai org add public --org studio"}},
-    }
-    for c in cases {
-        if c.setup!=nil {c.setup(t,&team,id)}
-        _,_,e:=publish(&p,&team,BOOKMARK_DEFAULT,"",nil)
-        testing.expect_value(t,e,vcs.Error.Missing)
-        for text in c.says {testing.expectf(t,strings.contains(team.why,text),"%q says %q",team.why,text)}
-    }
-}
-
-// A publish from a working copy that does not hold where main is now, which
-// another workspace moved, is refused before anything closes, and goes once
-// an update takes main.
-@(test)
-a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
-    folder,s,team,ok:=machine(t,"kai-publish-behind")
-    if !ok {return}
-    defer store.close(&s)
-    if !testing.expect_value(t,vcs.team_open(&team,&s),vcs.Error.None) {return}
-    defer vcs.team_close(&team)
-    testing.expect_value(t,vcs.team_profile_set(&team,"Ana","laptop"),vcs.Error.None)
-    a_root:=strings.concatenate({folder,"/a"},context.temp_allocator)
-    b_root:=strings.concatenate({folder,"/b"},context.temp_allocator)
-    put(t,a_root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
-    put(t,a_root,"assets/a.txt","one\n")
-    a,b:Project
-    if !testing.expect_value(t,project_create(&a,a_root,&s),vcs.Error.None) {return}
-    defer project_close(&a)
-    org,_:=vcs.team_org_create(&team,"studio")
-    link,je:=project_join(&a,&team,org,false)
-    testing.expect_value(t,je,vcs.Error.None)
-    if _,_,pe:=publish(&a,&team,BOOKMARK_DEFAULT,"first",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
-    if !testing.expectf(t,project_clone(&b,&team,b_root,&s,org,link.repo)==.None,"clone: %s",team.why) {return}
-    defer project_close(&b)
-    _,ce:=clone_checkout(&b,&team)
-    testing.expect_value(t,ce,vcs.Error.None)
-    put(t,a_root,"assets/a.txt","two, from a\n")
-    if _,_,pe:=publish(&a,&team,BOOKMARK_DEFAULT,"second",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
-
-    put(t,b_root,"assets/b.txt","b's own\n")
-    _,_,pe:=publish(&b,&team,BOOKMARK_DEFAULT,"from b",nil)
-    testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
-    testing.expectf(t,strings.contains(team.why,"mirai kai update"),"the refusal says how to fix it: %s",team.why)
-    c,_:=vcs.change_get(&s,vcs.repo_working(&b.workspace.repo),context.temp_allocator)
-    testing.expect_value(t,c.description,"")
-    _,ue:=update_from_main(&b,&team,nil)
-    testing.expectf(t,ue==.None,"update: %s",team.why)
-    _,_,pe=publish(&b,&team,BOOKMARK_DEFAULT,"from b",nil)
-    testing.expectf(t,pe==.None,"once main is taken, the publish goes: %s",team.why)
-    testing.expect_value(t,get(b_root,"assets/a.txt"),"two, from a\n")
 }

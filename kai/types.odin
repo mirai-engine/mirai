@@ -40,18 +40,15 @@ Identity :: struct {
     seed:[32]u8,
 }
 
-// 8 named a kind no longer made: never given again, so no object of it reads as another.
 Object_Kind :: enum u8 {
-    None,Folder,Conflict,Change,View,Operation,Stat_Index,DDC_Set,Org=9,Repo_Refs,Note,Invite,
-    Invite_Grant,Admission,
+    None,Folder,Conflict,Change,View,Operation,Stat_Index,Note,Told,
 }
 
 // The format of each kind of object, which the meta of its root carries:
 // meta_check refuses any other, so changing a kind's format is one line here.
-VERSIONS :: #sparse[Object_Kind]u16{
+VERSIONS :: [Object_Kind]u16{
     .None=0,.Folder=1,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
-    .DDC_Set=4,.Org=2,.Repo_Refs=1,.Note=1,.Invite=1,
-    .Invite_Grant=1,.Admission=1,
+    .Note=1,.Told=1,
 }
 
 Error :: enum u8 {
@@ -67,9 +64,8 @@ Error :: enum u8 {
     Stale,            // the workspace's change is no longer in the view
     Unsupported,      // the system cannot do it here (a reflink across volumes)
     Unauthorized,     // a signature, or the right of its author, does not hold
-    Rollback,         // a signed record not newer than the one held
     Expired,          // past the time a signed record allows
-    Unreachable,      // no peer answered at the address
+    Unreachable,      // no server answered at the address
     Other_Store,      // the repository of a workspace is not in the store it is opened with
     Pruned,           // an operation behind a prune of the operation log, which undo does not cross
     Merged,           // an operation that only merged what workspaces wrote apart, which has nothing of its own to undo
@@ -78,8 +74,8 @@ Error :: enum u8 {
 error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
-    case .Corrupt: return "a Kai record does not read: fetch it again from a peer"
-    case .Missing: return "an object of the repository is not in the store: fetch it from a peer"
+    case .Corrupt: return "a Kai record does not read: fetch it again from the org's server"
+    case .Missing: return "an object of the repository is not in the store: mirai kai fetch takes it from the org's server"
     case .Too_Large: return "past a bound of Kai (files, folder entries, depth, path, parents, sides of a conflict or entries of a log): split it"
     case .Invalid_Argument: return "an argument out of its range"
     case .Out_Of_Memory: return "memory ran out"
@@ -90,9 +86,8 @@ error_text :: proc(error:Error) -> string {
     case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or delete its .mirai/kai folder to start a new history here"
     case .Unsupported: return "the file system cannot do it here"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the org for the role"
-    case .Rollback: return "a record older than the one held: a peer offered stale refs, fetch from another"
     case .Expired: return "the invite is used or past its time: ask for a new one"
-    case .Unreachable: return "no Kai peer answered at that address: check that its editor or mirai kai serve runs and that the port is open"
+    case .Unreachable: return "no Kai server answered at that address: check that mirai kai serve runs there and that the port is open"
     case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older change with mirai kai restore instead"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
@@ -262,41 +257,44 @@ signature_valid :: proc(key:Key,message:[]u8,signature:Signature) -> bool {
 }
 
 // Writes records: appends to a buffer of the caller's allocator.
-@(private)
 Writer :: struct {
     data:[dynamic]u8,
     failed:bool,
 }
 
-@(private)
 writer_make :: proc(allocator:runtime.Allocator) -> Writer {
     return {data=make([dynamic]u8,allocator)}
 }
 
-@(private)
 write_bytes :: proc(w:^Writer,bytes:[]u8) {
     if w.failed {return}
     if _,e:=append(&w.data,..bytes);e!=nil {w.failed=true}
 }
 
-@(private)
 write_value :: proc(w:^Writer,value:$T) {
     v:=value
     write_bytes(w,mem.ptr_to_bytes(&v))
 }
 
-@(private)
 write_string :: proc(w:^Writer,text:string) {write_bytes(w,transmute([]u8)text)}
 
+// A text of at most 65535 bytes, its length first.
+write_sized :: proc(w:^Writer,text:string) {
+    if len(text)>int(max(u16)) {
+        w.failed=true
+        return
+    }
+    write_value(w,u16le(len(text)))
+    write_string(w,text)
+}
+
 // Reads records: a read past the end marks the reader short and gives zeros.
-@(private)
 Reader :: struct {
     data:[]u8,
     at:int,
     short:bool,
 }
 
-@(private)
 read_bytes :: proc "contextless" (r:^Reader,count:int) -> []u8 {
     if r.short || count<0 || count>len(r.data)-r.at {
         r.short=true
@@ -307,15 +305,18 @@ read_bytes :: proc "contextless" (r:^Reader,count:int) -> []u8 {
     return bytes
 }
 
-@(private)
 read_value :: proc "contextless" (r:^Reader,$T:typeid) -> (value:T) {
     bytes:=read_bytes(r,size_of(T))
     if bytes!=nil {mem.copy_non_overlapping(&value,raw_data(bytes),size_of(T))}
     return
 }
 
+// What write_sized wrote: a slice of the reader's bytes.
+read_sized :: proc "contextless" (r:^Reader) -> string {
+    return string(read_bytes(r,int(read_value(r,u16le))))
+}
+
 // A count of items of size bytes each that the bytes left can hold.
-@(private)
 count_fits :: proc "contextless" (r:^Reader,count:u64,size:int) -> bool {
     return !r.short && count<=u64(len(r.data)-r.at)/u64(max(size,1))
 }
@@ -346,7 +347,6 @@ hex_text :: proc(bytes:[]u8,buffer:[]u8) -> string {
 }
 
 // The bytes of hex text into out, which it must fill exactly.
-@(private)
 hex_parse :: proc(text:string,out:[]u8) -> bool {
     if len(text)!=2*len(out) {return false}
     for &b,k in out {

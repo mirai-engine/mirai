@@ -146,8 +146,8 @@ udp_open :: proc(u:^Udp,bind:Address) -> bool {
     }
     // A bulk transfer outruns the system's default buffers between two polls; less than asked,
     // or a refusal, keeps what the system gives.
-    cnet.set_option(socket,.Receive_Buffer_Size,UDP_BUFFER_BYTES)
-    cnet.set_option(socket,.Send_Buffer_Size,UDP_BUFFER_BYTES)
+    base.socket_option(socket,.Receive_Buffer_Size,UDP_BUFFER_BYTES)
+    base.socket_option(socket,.Send_Buffer_Size,UDP_BUFFER_BYTES)
     u.socket,u.waker,u.open,u.dual,u.address=socket,waker,true,dual,bind
     if bound,bound_error:=cnet.bound_endpoint(socket);bound_error==nil {u.address.port=u16(bound.port)}
     if bound,bound_error:=cnet.bound_endpoint(waker);bound_error==nil {u.waker_endpoint=bound}

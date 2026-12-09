@@ -5,43 +5,112 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 ## The server
 
-- An always-on [agent](sync.md#the-agent) that is a `Node` of each org it hosts: either joined by
-  `--join <invite>` (repeatable, from a `--role node` invite) or self-registered over Noise by any
-  org admin (`agent_server_attach` via `Server_Info` + `Org_Register`, zero SSH required). The
-  server checks the admin's signature chain and that its own key is listed as `Node`, creates
-  `orgs/<org hex>` and immediately syncs all repositories and derived data of the org.
-  `--max-orgs` (default `MAX_ORGS_DEFAULT` = 64; `0` disables self-registration) bounds how many
-  orgs admins may register. `--public host:port` is the address the org lists for the server.
-- Offline invites: admins of a hosted org can register 1-use `Invite_Grant` vouchers on the server
-  (`Invite_Grant`), which invitees redeem while the admin is offline into verified
-  `(Invite_Grant, Invite_Claim)` admissions ([invites](org.md#invites)). The server still signs
-  no org record and cannot forge membership.
-- Under `--root` (`kai-server` by default; `mirai kai serve --store S` uses that store's folder):
-  `server/` is its own store (its device key and web accounts) and each org lives in a store of
-  its own, `orgs/<org hex>` (`kai.Tenants`), so a server that keeps the orgs of several customers
-  never mixes their objects, refs or quota.
-- `--ddc-quota <bytes>` bounds the derived data of each org: every `DDC_SWEEP_SECONDS` the oldest
-  records past it go (`ddc_quota`) and the org's store is swept with what `store_live` names.
+- The one authority of its orgs: it keeps who is in each org and where each repository's
+  bookmarks and device heads are (`kai/authority` over a folder of documents), every chunk the
+  members upload, and the outputs of each org's cache. A machine connects, proves its device key
+  in the handshake, asks and is answered ([the connection](sync.md#the-connection)); nothing it
+  is told is trusted until checked: a chunk against its address, a change against its author's
+  signature, a head against the objects it reaches, a request against the role of the key that
+  asks ([roles](org.md#roles)).
+- It starts with what it needs to be dialed: `server: host:port#key` (the address is `--public`
+  when given, else `--host` and the port; `--public` changes only what is printed) and, unless
+  `--open`, `operator: <hex>`. An org is made only by who holds that secret (`mirai kai org new
+  <name> --server <server> --operator <operator>`); with `--open` anyone who reaches the server
+  may make one. `--max-orgs` (`ORGS_DEFAULT`, 64) bounds how many it keeps: past it `Org_Create`
+  is `Full`. The org's maker is its first admin; from then on the org's admins run it, and who
+  runs the server only keeps it up.
+- `--host` is the IPv4 address it binds (every interface when empty), `--port` its TCP port
+  (`KAI_PORT`, 7350), `--http` the web view's ([the web view](#the-web-view)).
 - The server is trusted as a Git host is: it holds the repositories in the clear and its web view
-  decides what each account sees. As a `Node` it signs no record of an org.
+  decides what each account sees. It signs no change: every change is signed by its author's
+  device and checked by the server before a ref names it.
 - It does not ask a router for a port: a server has a public address, or a port forwarded to it.
-  Idle HTTP client threads slice their receive timeout (`50 ms`) so `hub_stop` wakes and stops
-  promptly on every OS, including Windows Winsock.
+- It introduces members to each other so that the ones that hold a revision's files bring part
+  of a large download (`Holds`, `Sources`, a `Meet` event): it relays no chunk between them, and
+  it names only members of the org that watch it, never the asker
+  ([members as sources](sync.md#members-as-sources)).
+
+## State on disk
+
+- Under `--root` (`kai-server` by default; `mirai kai serve --store S` uses that store's folder):
+  - `server/`: its own store, which keeps its device key (`kai-identity`), the operator's secret
+    (`operator`) and the web accounts (`kai-web`);
+  - `state/`: the documents of `kai/authority`, one file each: `org/<org hex>`, `refs/<org
+    hex>/<repo hex>` and `locks/<org hex>/<repo hex>`. A document's version is the SHA-256 of its
+    bytes and a write lands by a rename, only from the version it read (`Folder`,
+    `folder_backing`): two requests that change one document at once both land, one after the
+    other, or the second is told to try again (`Busy`, after `authority.UPDATE_TRIES`);
+  - `orgs/<org hex>/repos` and `orgs/<org hex>/cache`: the two stores of each org, opened the
+    first time a request needs them, so a server that keeps the orgs of several customers never
+    mixes their objects, refs or quota, and evicting a cache never touches history.
+- The [store](../../mirai-store/SKILL.md) maps its packs and holds file locks; one process
+  serves a root.
+
+## Limits and quotas
+
+- At most `SERVER_CONNECTIONS` (256) connections, a thread each. Before a key is proved a
+  connection costs a thread and a handshake, so at most `UNPROVED_MAX` (64) of them are open, and
+  `UNPROVED_PER_ADDRESS` (8) from one address; past those a connection is closed at once. A
+  handshake has `HANDSHAKE_SECONDS` (10), and a connection that asks nothing for
+  `FIRST_REQUEST_SECONDS` (10) after it is closed.
+- Once proved, one device key holds at most `CONNECTIONS_PER_KEY` (16) connections; one more is
+  closed after its handshake. A connection that watches nothing and asks nothing for
+  `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`). The org's
+  cache client (`kai/cache`) dials once more when the session it held was closed under it; a
+  server that does not answer a new session is not asked again by that client.
+- A watcher's events wait in an outbox of `OUTBOX_BYTES` (64 KiB) that a thread of its own sends,
+  so a watcher that reads nothing holds up no other connection; once its socket and its outbox
+  are full it is let go (`a_watcher_that_reads_nothing_holds_up_nobody`).
+- A session reads its role in an org again after `ROLE_SECONDS` (2), with the scopes of the
+  tokens it uses there, so a member removed, a role changed or a token dropped or past its end
+  holds for at most that long. A connection uses at most `TOKENS_PER_SESSION` (4) tokens
+  ([tokens](org.md#tokens)).
+- `--quota <bytes>` bounds the repositories of each org and `--cache-quota <bytes>` its cache:
+  each space's packs are measured at most once a minute and what a `Put` writes is counted as it
+  comes, and a `Put` while the space holds as much is refused `Full` at its `Put_End`, with the
+  text to ask who runs the server for more or to remove repositories. Nothing already kept is
+  dropped; the sweep makes room in a full cache ([sweep and retention](#sweep-and-retention),
+  `a_quota_refuses_what_passes_it`).
+
+## Sweep and retention
+
+- Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores of every org on its disk
+  (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart:
+  - in its repositories, it first ends the heads of devices that left the org or did not move
+    theirs for `HEAD_DAYS` (90; `authority.heads_retire`), then keeps what a bookmark or a head of
+    a repository the org lists reaches, and reclaims the rest. A document that does not read keeps
+    everything;
+  - in its cache, when it holds `--cache-quota` or more, it forgets the half of the keys asked
+    for or given longest ago (what nobody asked for since the server started counts as oldest),
+    then reclaims what no key names.
+- A chunk written within `store.GRACE` stays, so an upload under way loses nothing, and the pack the
+  server still writes is left as it is: its dead chunks go once it is sealed (`store.PACK_MAX`) or
+  the server starts again (`a_sweep_frees_what_no_ref_names`).
+- A commit a device keeps only on its own (a reader's, or one not backed up yet) is not on the
+  server; a repository removed from the org stops naming its history, and the next sweep reclaims
+  it.
 
 ## The web view
 
-- Plain HTTP/1.1 on `127.0.0.1:7351` (`--http`), meant to sit behind a reverse proxy that gives it
-  TLS (Caddy, Cloudflare, nginx); a session cookie is `Secure` when the proxy says
-  `X-Forwarded-Proto: https`.
+- Off unless `--http host:port` (`Server_Options.http`) is given: plain HTTP/1.1 meant to sit on
+  loopback behind a reverse proxy that gives it TLS (Caddy, Cloudflare, nginx); a session cookie
+  is `Secure` when the proxy says `X-Forwarded-Proto: https`. A thread per connection, at most
+  `WEB_CONNECTIONS`, each with `REQUEST_SECONDS` to send a request whole and `SEND_SECONDS` per
+  send; a receiving client looks at stopping every `WAKE_SLICE` (50 ms), so `server_stop` ends
+  idle and slow clients at once on every OS, Winsock included.
 - Pages are made on the server as HTML with no script; every answer carries a policy of no script,
   no third party and no framing (`SECURITY_HEADERS`). The routes: `/` (the account's orgs and
   every public repository), `/login` and `/logout`, `/<org>` (its repositories and, for members,
   who is in it), `/<org>/<repo>` (shared bookmarks and the history of main),
-  `/<org>/<repo>/c/<rev>` (a change and the files it changed) and `/<org>/<repo>/t/<rev>/<path>` (a
-  folder or a text file of a change).
+  `/<org>/<repo>/c/<rev>` (a change and the files it changed), `/<org>/<repo>/t/<rev>/<path>` (a
+  folder or a text file of a change), `/style.css` and `/healthz`.
+- What a page shows is read from the org's documents (`authority.org_read`, `refs_read`) and the
+  org's repository store on the server, which holds whole every history a bookmark names; `/`
+  lists the orgs under the server's `state/org` folder. An org id nobody made opens no store.
 - A public repository shows to anyone; a private one and the org's members only to a member. A
   page shows only a revision a shared bookmark of that repository reaches (`reaches`), so an
-  address of another repository or org gets nothing.
+  address of another repository or org gets nothing. A browser's POST from another site is
+  refused (`same_origin`).
 - The request parser (`kai/hub/http.odin`) has no I/O and bounds the head, the headers, the target
   and the body; it refuses rather than guesses what two readers of one stream could read apart:
   any `Transfer-Encoding`, more than one `Content-Length`, a body on a GET, folded headers and bare
@@ -49,16 +118,17 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 ## Web accounts
 
-- A member sets its sign-in from its device: `mirai kai web-login <server host:port> <name>`
-  (`kai.web_login` in the editor, `agent_web_login`), over the agent's authenticated connection.
-  The dial expects the key of the org's server (the `Node` whose address is that, else the one
-  server its orgs list), so the password reaches no other machine, and gives up after
-  `WEB_LOGIN_SECONDS`.
-  The server keeps the name, the Argon2id of the password (OWASP parameters) and that device's key
+- A member sets its sign-in from its device: `mirai kai web-login <server host:port#key | org
+  name> <name>` (password from `KAI_PASSWORD` or stdin), which sends `Msg.Web_Login`
+  (`remote.web_login`) over the device's Noise connection to that server, so the password reaches
+  no other machine. The server takes it only from a device that is a member of one of its orgs.
+- The server keeps the name, the Argon2id of the password (OWASP parameters) and that device's key
   under `kai-web` refs of its own store; a name belongs to the device that set it first, and
-  setting it again from that device changes the password.
-- A signed-in account sees what its device's role in each org lets it see. A session is a random
-  token in a cookie kept in memory for `SESSION_HOURS`: a restart signs everyone out.
+  setting it again from that device changes the password and ends its sessions. At most
+  `DERIVATIONS_MAX` passwords derive at once; a sign-in past it gets 503 with `Retry-After`.
+- A signed-in account sees what its device's role in each org lets it see, read again on every
+  page: a member removed sees what anyone sees. A session is a random token in a cookie kept in
+  memory for `SESSION_HOURS`, at most `SESSIONS_MAX`: a restart signs everyone out.
 - Why no passkeys and no signing in the browser: the server is trusted with the repositories
   anyway, so a password set from an authenticated device gives the same guarantee with no script
   on the page.
@@ -71,11 +141,11 @@ deployed. Its options are `hub.SERVE_USAGE`.
   lld`, `apt install lld`): Odin's objects for the target linked statically against a pinned,
   prebuilt musl and the compiler's builtins, which `mirai` downloads and checks by hash. The result
   has no dynamic loader and needs nothing installed. A release attaches the same executable.
-- The [store](../../mirai-store/SKILL.md) maps its packs and holds file locks, which need a local
-  ext4 or xfs volume, not overlayfs or a network filesystem.
-- Ports: TCP 7350 (`--port`) open to the internet for the org's machines; the web view stays on
-  loopback behind the proxy, which listens on 443.
-- A unit, as an unprivileged user, and a Caddy site in front of it:
+- The store needs a local ext4 or xfs volume, not overlayfs or a network filesystem.
+- Ports: TCP 7350 (`--port`) open to the internet for the org's machines, which reach it with
+  their own Noise connection and need no TLS; the web view stays on loopback behind the proxy,
+  which listens on 443.
+- A unit, as an unprivileged user, and a Caddy site in front of the web view:
 
 ```ini
 [Unit]
@@ -86,7 +156,8 @@ Wants=network-online.target
 [Service]
 User=kai
 ExecStart=/opt/kai/mirai-kai-linux-arm64 serve --root /var/lib/kai \
-  --public kai.example.com:7350 --ddc-quota 50000000000
+  --public kai.example.com:7350 --http 127.0.0.1:7351 \
+  --quota 200000000000 --cache-quota 50000000000
 Restart=on-failure
 
 [Install]
@@ -99,7 +170,6 @@ kai.example.com {
 }
 ```
 
-- Org admins attach straight from the editor (new orgs auto-attach to the default server; existing
-  orgs offer Sync to server) or `kai.org` with `attach`. Manual joining is still available by
-  running the `ExecStart` line once with `--join <invite>` added, stopping it once it prints
-  `joined org`, and starting the unit.
+- The first start prints the server's name and the operator's secret (the unit's log): who
+  makes the first org passes both to `mirai kai org new`, and from then on invites bring every
+  other person and device ([invites and joins](org.md#invites-and-joins)).

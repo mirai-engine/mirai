@@ -5,13 +5,32 @@ import vcs "mirai:kai"
 import "mirai:ui"
 
 @(private="file")
-invite_note :: proc(kind:vcs.Share_Kind,from:u8,id:u64,code:string="CODE",name:string="Ana") -> (n:vcs.Share_Note) {
+invite_note :: proc(kind:Collab_Kind,from:u8,id:u64,code:string="CODE",name:string="Ana") -> (n:Collab_Note) {
     n.kind,n.id=kind,id
     n.from[0]=from
     n.code_len=copy(n.code[:],code)
     n.name_len=copy(n.name[:],name)
     n.repo_name_len=copy(n.repo_name[:],"game")
     return
+}
+
+// A note's bytes read back as they were written; bytes that are no note are
+// refused.
+@(test)
+collab_notes_read_back_and_refuse_what_is_none :: proc(t:^testing.T) {
+    buffer:[COLLAB_NOTE_HEAD+COLLAB_CODE_MAX]u8
+    repo:=vcs.Repo_Id{0=7,15=9}
+    org:=vcs.Org_Id{0=3}
+    from:=vcs.Key{0=5}
+    n:Collab_Note
+    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Offer,repo,0x0102030405060708,"CODE"),org,from,&n),"an offer reads")
+    testing.expect(t,n.kind==.Offer && n.repo==repo && n.org==org && n.from==from && n.id==0x0102030405060708 && string(n.code[:n.code_len])=="CODE","it is what was written")
+    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Decline,repo,9,""),org,from,&n) && n.kind==.Decline && n.id==9,"a decline carries no code")
+    hostile:=[][]u8{{},{1},{9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},collab_note_bytes(buffer[:],.Offer,repo,1,"")}
+    for bytes,i in hostile {testing.expectf(t,!collab_note_read(bytes,org,from,&n),"bytes %d are no note",i)}
+    long:=make([]u8,COLLAB_NOTE_HEAD+COLLAB_CODE_MAX+1,context.temp_allocator)
+    long[0]=u8(Collab_Kind.Offer)
+    testing.expect(t,!collab_note_read(long,org,from,&n),"a code longer than an invitation carries is refused")
 }
 
 // One invitation per sender, the newest; past COLLAB_INVITES the oldest goes.
@@ -41,7 +60,7 @@ collab_invites_keep_one_offer_per_sender_and_mark_declines :: proc(t:^testing.T)
 
 // Ignore and Decline drop the invitation, so the dot goes once none waits;
 // Accept hands its code to the join and keeps it when the join refuses. With
-// no agent no member is online and no offer outlives the host's session.
+// no Kai team no member is listed and no offer outlives the host's session.
 @(test)
 collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
     f:=new(Prefab_Fixture);defer free(f)
@@ -66,7 +85,7 @@ collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
     inv.invited[0]={key=from[1],id=9}
     inv.invited_count=1
     collab_invites_poll(s)
-    testing.expect(t,inv.member_count==0 && inv.invited_count==0,"no agent lists nobody, and no session keeps no offer")
+    testing.expect(t,inv.member_count==0 && inv.invited_count==0,"no team lists nobody, and no session keeps no offer")
     testing.expect(t,collab_invite_send(s,from[1])!="","no host session sends nothing")
 }
 

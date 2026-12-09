@@ -5,27 +5,31 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
-import "core:time"
+import "core:sync"
 import "mirai:asset"
 import "mirai:cook/install"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:kai/remote"
 
 // What a team does with a project of an org, for the operations that need
-// its workspace: publishing it into an org, linking a workspace to an org's
-// repository, pulling one into a new folder, the shared bookmarks and the
-// views the editor and the CLI show. What needs no workspace is in kai
-// (team.odin there); t.why says what failed and how to fix it.
+// its workspace: adding it to an org, linking a workspace to an org's
+// repository, pulling one into a new folder, publishing and updating, and the
+// views the editor and the CLI show. The org lives on its server (kai/hub);
+// what needs no workspace is in kai/remote. A commit, an undo, a merge and an
+// update onto what was pulled ask the server nothing; a backup, a publish and
+// a pull say in t.why what to do when it does not answer.
 
 // What a project publishes to and is pulled from by default.
 BOOKMARK_DEFAULT :: "main"
 
 // The org repository the workspace is.
-project_of :: proc(p:^Project,t:^vcs.Team) -> (l:vcs.Link,error:vcs.Error) {
+project_of :: proc(p:^Project,t:^remote.Team) -> (l:remote.Link,error:vcs.Error) {
     ok:bool
-    if l,ok=vcs.team_link_of(t,p.workspace.repo.id);!ok {
+    if l,ok=remote.team_link_of(t,p.workspace.repo.id);!ok {
         t.why=link_missing_why(t,p.workspace.repo.id,p.workspace.root)
         return {},.Missing
     }
@@ -36,14 +40,14 @@ project_of :: proc(p:^Project,t:^vcs.Team) -> (l:vcs.Link,error:vcs.Error) {
 // that links it: an org of this machine that lists the repository already, one
 // that lists another repository of the project's name (another machine's), or
 // one of the machine's orgs. In the temp allocator.
-link_missing_why :: proc(t:^vcs.Team,id:vcs.Repo_Id,root:string) -> string {
+link_missing_why :: proc(t:^remote.Team,id:vcs.Repo_Id,root:string) -> string {
     id:=id
     repo:=hex(id[:])
     title:=project_title(root)
     names:=make([dynamic]string,context.temp_allocator)
     named:=""
-    for org in vcs.team_org_ids(t) {
-        o,_,e:=vcs.team_org(t,org)
+    for org in remote.team_org_ids(t) {
+        o,_,e:=remote.team_org(t,org)
         if e!=.None {continue}
         append(&names,o.name)
         for r in o.repos {
@@ -58,7 +62,7 @@ link_missing_why :: proc(t:^vcs.Team,id:vcs.Repo_Id,root:string) -> string {
     }
     switch {
     case named!="": return fmt.tprintf("this project (repository %s) is in no org yet; %s",repo,named)
-    case len(names)==0: return fmt.tprintf("this project (repository %s) is in no org yet and this machine is in none: mirai kai org new <name>, then mirai kai org add org --project %s (or Publish to main in the editor)",repo,root)
+    case len(names)==0: return fmt.tprintf("this project (repository %s) is in no org yet and this machine is in none: mirai kai org new <name> --server <host:port#key>, then mirai kai org add org --project %s (or Publish to main in the editor)",repo,root)
     }
     org:=len(names)==1?names[0]:fmt.tprintf("<%s>",strings.join(names[:],"|",context.temp_allocator))
     return fmt.tprintf("this project (repository %s) is in no org yet: mirai kai org add org --org %s --project %s shares it (or Publish to main in the editor)",repo,org,root)
@@ -74,76 +78,74 @@ project_title :: proc(root:string) -> string {
 }
 
 // Makes the workspace's repository a repository of org, public or the org's
-// alone, named as the project: one record of the org, so no reader sees a
-// repository without its setting.
-project_join :: proc(p:^Project,t:^vcs.Team,org:vcs.Org_Id,public:bool) -> (l:vcs.Link,error:vcs.Error) {
-    if held,ok:=vcs.team_link_of(t,p.workspace.repo.id);ok {
-        if held.org!=org {
-            t.why="this project is already in another org"
-            return held,.Invalid_Argument
-        }
-        o,_:=vcs.team_org(t,org) or_return
-        i:=vcs.org_repo(&o,held.repo)
-        if i>=0 && o.repos[i].public==public {return held,.None}
-        x:=i>=0?o.repos[i]:vcs.Org_Repo{id=held.repo,name=project_title(p.workspace.root)}
-        x.public=public
-        vcs.team_repo_set(t,org,x) or_return
-        return held,.None
+// alone, named as the project: the org's server lists it, then this machine
+// links the workspace to it.
+project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,public:bool) -> (l:remote.Link,error:vcs.Error) {
+    held,linked:=remote.team_link_of(t,p.workspace.repo.id)
+    if linked && held.org!=org {
+        t.why="this project is already in another org"
+        return held,.Invalid_Argument
     }
-    l={local=p.workspace.repo.id,org=org,repo=p.workspace.repo.id}
-    vcs.team_repo_set(t,org,{id=l.repo,name=project_title(p.workspace.root),public=public}) or_return
-    vcs.team_link(t,l) or_return
+    l=linked?held:remote.Link{local=p.workspace.repo.id,org=org,repo=p.workspace.repo.id}
+    o,_:=remote.team_org(t,org) or_return
+    x:=authority.Repo{id=l.repo,name=project_title(p.workspace.root)}
+    if listed,ok:=authority.org_repo(&o,l.repo);ok {
+        if linked && listed.public==public {return l,.None}
+        x.name=listed.name
+    }
+    x.public=public
+    remote.team_repo_set(t,org,x) or_return
+    if !linked {remote.team_link(t,l) or_return}
     return l,.None
 }
 
 // Makes the workspace's repository the repository of an org another machine
 // published, so this workspace works on it.
-project_link :: proc(p:^Project,t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id) -> vcs.Error {
-    return vcs.team_link(t,{local=p.workspace.repo.id,org=org,repo=repo})
+project_link :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,repo:vcs.Repo_Id) -> vcs.Error {
+    return remote.team_link(t,{local=p.workspace.repo.id,org=org,repo=repo})
 }
 
 // A shared bookmark of a repository, or the newest commit another machine of
-// the org shared of it: whether every object it reaches is here.
+// the org backed up of it.
 Shared_Bookmark :: struct {
     name:string,     // a commit's: person@device, as the org names that machine
     target:vcs.Revision,
-    here:bool,
-    by:vcs.Key,      // the machine that committed it; zero for a shared bookmark
+    here:bool,       // its history is in the store: a log and a diff of names read it
+    by:vcs.Key,      // the machine that backed it up; zero for a shared bookmark
 }
 
 // The shared bookmarks of a repository of org, then the newest commit each
-// other machine of the org shared of it, in allocator.
-// With known, a target is here as closure_here has it.
-repo_bookmarks :: proc(t:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
-    s:=vcs.team_store(t,org) or_return
-    add :: proc(s:^store.Store,org:vcs.Org_Id,out:^[dynamic]Shared_Bookmark,name:string,target:vcs.Revision,by:vcs.Key,allocator:runtime.Allocator,known:^Closures) -> vcs.Error {
+// other machine of the org backed up of it, as the server said last, in allocator.
+repo_bookmarks :: proc(t:^remote.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator) -> vcs.Error {
+    refs,e:=remote.team_refs(t,org,repo)
+    if e==.Missing {return .None}
+    if e!=.None {return e}
+    add :: proc(s:^store.Store,out:^[dynamic]Shared_Bookmark,name:string,target:vcs.Revision,by:vcs.Key,allocator:runtime.Allocator) -> vcs.Error {
         text:=clone(name,allocator) or_return
-        if _,ae:=append(out,Shared_Bookmark{text,target,closure_here(s,org,target,known),by});ae!=nil {return .Out_Of_Memory}
+        if _,ae:=append(out,Shared_Bookmark{text,target,store.chunk_has(s,target),by});ae!=nil {return .Out_Of_Memory}
         return .None
     }
-    refs,_,e:=vcs.repo_refs_head(s,org,repo,context.temp_allocator)
-    if e!=.None && e!=.Missing {return e}
-    for b in refs.bookmarks {add(s,org,out,b.name,b.target,{},allocator,known) or_return}
-    commits:=make([dynamic]vcs.Commit_Head,context.temp_allocator)
-    vcs.commits_list(s,org,repo,&commits) or_return
-    o,_,oe:=vcs.org_effective_head(s,org,context.temp_allocator)
-    for c in commits {
-        if c.key==t.identity.key {continue}
+    for b in refs.bookmarks {add(t.store,out,b.name,b.target,{},allocator) or_return}
+    o,_,oe:=remote.team_org(t,org)
+    for h in refs.heads {
+        if h.key==t.identity.key {continue}
         // A machine the org no longer lists goes by its key.
-        key:=c.key
-        name:=vcs.hex_text(key[:4],make([]u8,8,context.temp_allocator))
+        key:=h.key
+        name:=hex(key[:4])
         if oe==.None {
-            if i:=vcs.org_member(&o,c.key);i>=0 {name=fmt.tprintf("%s@%s",o.members[i].name,o.members[i].device)}
+            for m in o.members {
+                if m.key==h.key {name=fmt.tprintf("%s@%s",m.name,m.device)}
+            }
         }
-        add(s,org,out,name,c.target,c.key,allocator,known) or_return
+        add(t.store,out,name,h.target,h.key,allocator) or_return
     }
     return .None
 }
 
 // The shared bookmarks of the workspace's repository.
-bookmarks_shared :: proc(p:^Project,t:^vcs.Team,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
+bookmarks_shared :: proc(p:^Project,t:^remote.Team,out:^[dynamic]Shared_Bookmark,allocator:=context.temp_allocator) -> vcs.Error {
     l:=project_of(p,t) or_return
-    return repo_bookmarks(t,l.org,l.repo,out,allocator,known)
+    return repo_bookmarks(t,l.org,l.repo,out,allocator)
 }
 
 // The bookmark a repository is pulled from: main, else the first shared one;
@@ -160,11 +162,11 @@ bookmark_default :: proc(list:[]Shared_Bookmark) -> int {
 
 // Makes root a workspace of a repository of an org: a folder that is not
 // there yet or is empty, or the workspace a pull of the same repository left
-// there. The files come with clone_checkout once the agent pulled them.
-project_clone :: proc(p:^Project,t:^vcs.Team,root:string,s:^store.Store,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,allocator:=context.allocator) -> vcs.Error {
+// there. The files come with pull, then clone_checkout.
+project_clone :: proc(p:^Project,t:^remote.Team,root:string,s:^store.Store,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,allocator:=context.allocator) -> vcs.Error {
     if project_exists(root) {
         project_open(p,root,s,types,allocator) or_return
-        if l,ok:=vcs.team_link_of(t,p.workspace.repo.id);ok && (l.org!=org || l.repo!=repo) {
+        if l,ok:=remote.team_link_of(t,p.workspace.repo.id);ok && (l.org!=org || l.repo!=repo) {
             project_close(p)
             t.why="that folder is a workspace of another repository: choose another location"
             return .Invalid_Argument
@@ -190,12 +192,76 @@ project_clone :: proc(p:^Project,t:^vcs.Team,root:string,s:^store.Store,org:vcs.
     return .None
 }
 
+// What a pull brought, for whoever says it.
+Pulled :: struct {
+    main:vcs.Revision, // where the server's main is; zero when nobody published
+    chunks:i64,        // that came
+    bytes:i64,
+}
+
+// Brings from the server what an update of the workspace reads: the refs of
+// its repository, the history of what they name, the files of main and, where
+// main and the working copy both moved, the files of what they started from.
+// A file of another change stays on the server until something asks for it
+// (fetch). Unreachable, with t.why, when the server does not answer: an
+// update onto what an earlier pull brought still works.
+pull :: proc(p:^Project,t:^remote.Team,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
+    l:=project_of(p,t) or_return
+    se:remote.Session
+    remote.team_connect(t,l.org,&se,cancel) or_return
+    defer remote.session_close(&se)
+    counted:remote.Progress
+    se.progress=progress!=nil?progress:&counted
+    pulled.main,error=pull_main(p,t,&se,l)
+    pulled.chunks,pulled.bytes=sync.atomic_load(&se.progress.chunks),sync.atomic_load(&se.progress.bytes)
+    return
+}
+
+@(private)
+pull_main :: proc(p:^Project,t:^remote.Team,se:^remote.Session,l:remote.Link) -> (main:vcs.Revision,error:vcs.Error) {
+    refs:=remote.team_refs_sync(t,se,l.org,l.repo) or_return
+    main=authority.refs_bookmark(&refs,BOOKMARK_DEFAULT)
+    if main=={} {return}
+    w:=&p.workspace
+    working:=vcs.repo_working(&w.repo)
+    files_bring(t,se,w,l,main,{working}) or_return
+    if vcs.graph_extend(&w.repo.graph,w.repo.s,{working,main})!=.None {return}
+    bases:=make([dynamic]vcs.Revision,context.temp_allocator)
+    if vcs.graph_merge_bases(&w.repo.graph,working,main,&bases)!=.None {return}
+    for base in bases {
+        if base==working || base==main {continue}
+        files_bring(t,se,w,l,base,{working,main}) or_return
+    }
+    return
+}
+
+@(private)
+files_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision) -> vcs.Error {
+    e:=remote.fetch_files(se,w.repo.s,l.org,revision,held,l.repo)
+    if e!=.None {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
+    return e
+}
+
+// Brings the files of revision from the server, so a checkout, a restore or
+// a diff of its contents reads them: what a change this machine never
+// checked out needs first.
+fetch :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> vcs.Error {
+    lacking:=remote.files_lacking(p.workspace.repo.s,revision,nil) or_return
+    if len(lacking)==0 {return .None}
+    l:=project_of(p,t) or_return
+    se:remote.Session
+    remote.team_connect(t,l.org,&se,cancel) or_return
+    defer remote.session_close(&se)
+    se.progress=progress
+    return files_bring(t,&se,&p.workspace,l,revision,nil)
+}
+
 // Writes the files of the repository's default bookmark in the workspace, as
 // a new working change on it; a workspace whose working copy has files
 // already (a pull that wrote them, or the project it was made of) keeps them.
-// Missing, with t.why, while nobody published a bookmark or its objects are
-// not all here yet. bookmark: the one written, in the temp allocator.
-clone_checkout :: proc(p:^Project,t:^vcs.Team) -> (bookmark:string,error:vcs.Error) {
+// Missing, with t.why, while nobody published a bookmark or its files are
+// not here yet (pull). bookmark: the one written, in the temp allocator.
+clone_checkout :: proc(p:^Project,t:^remote.Team) -> (bookmark:string,error:vcs.Error) {
     empty:=vcs.tree_empty(p.workspace.repo.s) or_return
     if p.workspace.state.tree!=empty {return "",.None}
     list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
@@ -206,8 +272,8 @@ clone_checkout :: proc(p:^Project,t:^vcs.Team) -> (bookmark:string,error:vcs.Err
         return "",.Missing
     }
     b:=list[i]
-    if !b.here {
-        t.why=fmt.tprintf("%s is not all here yet: the agent pulls it from the org's machines",b.name)
+    if lacking,e:=remote.files_lacking(p.workspace.repo.s,b.target,nil);e!=.None || len(lacking)>0 {
+        t.why=fmt.tprintf("the files of %s are not here yet: mirai kai pull (Update in the Kai tab) brings them from the org's server",b.name)
         return b.name,.Missing
     }
     on:=[1]vcs.Revision{b.target}
@@ -217,32 +283,123 @@ clone_checkout :: proc(p:^Project,t:^vcs.Team) -> (bookmark:string,error:vcs.Err
     return b.name,.None
 }
 
-// Publishes the working copy to the repository's shared bookmark name for
-// the whole org: publish_prepare closes it, and publish_move moves the
-// bookmark there through agent (one of this call when nil), uploading it to
-// the org's nodes first.
-publish :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,published:vcs.Published,error:vcs.Error) {
-    revision=publish_prepare(p,t,name,closing,changed,agent) or_return
-    published=publish_move(p,t,agent,name,revision) or_return
-    return
+// What a publish or a backup sent.
+Published :: struct {
+    chunks:i64,
+    bytes:i64,     // as files hold them
+    server:string, // host:port, in the temp allocator
 }
 
-// What a publish moves name to: the working change, closed first and shared
-// as a commit (commit_share) when it changed a file or has a description
-// (closing describes it), or the working copy's parent when there was
-// nothing to close. A change with a file in conflict is refused.
-publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,changed:^[dynamic]string,agent:^vcs.Agent=nil) -> (revision:vcs.Revision,error:vcs.Error) {
+// Publishes the working copy to the repository's shared bookmark name for
+// the whole org: closes it (publish_prepare), sends what the server lacks
+// and moves the bookmark there from where this machine saw it. Stale, with
+// t.why, when another machine published meanwhile: nothing of theirs is
+// dropped, the change stays on the server as this device's head, and an
+// update then a publish lands it.
+publish :: proc(p:^Project,t:^remote.Team,name:string,closing:string,changed:^[dynamic]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (revision:vcs.Revision,published:Published,error:vcs.Error) {
     l:=project_of(p,t) or_return
     if !vcs.bookmark_name_valid(name) {
         t.why=fmt.tprintf("%q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX)
-        return {},.Invalid_Argument
+        return {},{},.Invalid_Argument
     }
+    se:remote.Session
+    remote.team_connect(t,l.org,&se,cancel) or_return
+    defer remote.session_close(&se)
+    counted:remote.Progress
+    se.progress=progress!=nil?progress:&counted
+    refs:=remote.team_refs_sync(t,&se,l.org,l.repo) or_return
+    revision=publish_prepare(p,t,&refs,name,closing,changed) or_return
+    push_to(p.workspace.repo.s,t,&se,l,&refs,revision) or_return
+    m,e:=remote.bookmark_move(&se,l.org,l.repo,name,authority.refs_bookmark(&refs,name),revision)
+    if e!=.None {
+        t.why=strings.clone(remote.session_why(&se,e),context.temp_allocator)
+        return revision,{},e
+    }
+    remote.team_refs_sync(t,&se,l.org,l.repo)
+    if m.lacking>0 {
+        t.why="the server does not hold the change whole after the upload: publish again"
+        return revision,{},.Missing
+    }
+    if m.held!=revision {
+        t.why=fmt.tprintf("someone published %s meanwhile: mirai kai update (Update in the Kai tab) takes it, then publish again",name)
+        return revision,{},.Stale
+    }
+    locks_release_own(t,&se,l)
+    published=published_of(t,&se,l.org)
+    return
+}
+
+@(private)
+published_of :: proc(t:^remote.Team,se:^remote.Session,org:vcs.Org_Id) -> Published {
+    _,server,_:=remote.team_org(t,org)
+    return {sync.atomic_load(&se.progress.chunks),sync.atomic_load(&se.progress.bytes),strings.clone(remote.server_host(server),context.temp_allocator)}
+}
+
+// Sends revision and what it reaches to the server and moves this device's
+// head of the repository to it.
+@(private)
+push_to :: proc(s:^store.Store,t:^remote.Team,se:^remote.Session,l:remote.Link,refs:^authority.Refs,revision:vcs.Revision) -> vcs.Error {
+    if role,member:=remote.team_role(t,l.org);!member || role<.Writer {
+        t.why="only a writer of the org backs up and publishes: ask an admin of the org for the role"
+        return .Unauthorized
+    }
+    known:=make([dynamic]vcs.Revision,context.temp_allocator)
+    for b in refs.bookmarks {append(&known,b.target)}
+    for h in refs.heads {append(&known,h.target)}
+    if e:=remote.push_head(se,s,l.org,l.repo,revision,known[:]);e!=.None {
+        t.why=e==.Missing?"a file of the change is neither on this machine nor on the server: mirai kai fetch brings what this machine lacks, then commit or publish again":strings.clone(remote.session_why(se,e),context.temp_allocator)
+        return e
+    }
+    return .None
+}
+
+// The newest commit of the workspace at root that its org's server, as it
+// said last, does not hold: what a backup sends. ok false when there is
+// none, the project is in no org or this device does not write in it. It
+// reads the store alone, never the workspace's lock.
+backup_pending :: proc(s:^store.Store,t:^remote.Team,root:string) -> (l:remote.Link,revision:vcs.Revision,ok:bool) {
+    repo,working,_,_,found:=vcs.workspace_working_info(s,root)
+    if !found {return}
+    c,e:=vcs.change_get(s,working,context.temp_allocator)
+    if e!=.None || len(c.parents)==0 {return}
+    revision=c.parents[0]
+    if l,ok=remote.team_link_of(t,repo);!ok {return}
+    if role,member:=remote.team_role(t,l.org);!member || role<.Writer {return l,revision,false}
+    refs,re:=remote.team_refs(t,l.org,l.repo)
+    if re!=.None {return l,revision,true}
+    held:=make([dynamic]vcs.Revision,context.temp_allocator)
+    for b in refs.bookmarks {append(&held,b.target)}
+    for h in refs.heads {append(&held,h.target)}
+    return l,revision,!reaches(s,held[:],revision)
+}
+
+// Backs up revision, a commit of the repository of l, on the org's server as
+// this device's head of it: the org's machines see it, and main does not
+// move. Every commit goes up so by itself when the server answers (the
+// editor after each, mirai kai commit before it returns); one made with the
+// server away goes with the next. It reads the store alone, so it runs
+// beside whatever works on the project.
+backup :: proc(s:^store.Store,t:^remote.Team,l:remote.Link,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> (published:Published,error:vcs.Error) {
+    se:remote.Session
+    remote.team_connect(t,l.org,&se,cancel) or_return
+    defer remote.session_close(&se)
+    counted:remote.Progress
+    se.progress=progress!=nil?progress:&counted
+    refs:=remote.team_refs_sync(t,&se,l.org,l.repo) or_return
+    push_to(s,t,&se,l,&refs,revision) or_return
+    remote.team_refs_sync(t,&se,l.org,l.repo)
+    return published_of(t,&se,l.org),.None
+}
+
+// What a publish moves name to: the working change, closed first when it
+// changed a file or has a description (closing describes it), or the working
+// copy's parent when there was nothing to close. A change with a file in
+// conflict, or that does not hold where refs say name is, is refused.
+publish_prepare :: proc(p:^Project,t:^remote.Team,refs:^authority.Refs,name:string,closing:string,changed:^[dynamic]string) -> (revision:vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
     snapshot(w) or_return
     working:=vcs.repo_working(&w.repo)
-    // What the org's connected machines hold of the bookmarks is here first.
-    if agent!=nil {vcs.agent_refs_settle(agent,l.org,l.repo,PEERS_WAIT)}
-    publish_descends(p,t,l,name,working) or_return
+    publish_descends(p,t,refs,name,working) or_return
     if why:=install.pin_unpushed(w.root);why!="" {
         t.why=why
         return {},.Invalid_Argument
@@ -255,7 +412,6 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
         if closing!="" {text=closing}
         new_change(w,nil,"",changed,closing=text) or_return
         revision=revision_find(w,"@-") or_return
-        commit_share(p,t,agent,revision)
     } else {
         if len(c.parents)==0 {
             t.why="the project has no change to publish yet: change a file first"
@@ -273,89 +429,41 @@ publish_prepare :: proc(p:^Project,t:^vcs.Team,name:string,closing:string,change
     return revision,.None
 }
 
-// Whether working holds where the shared bookmark name of l is now, so a
-// publish from it moves the bookmark forward: a publish that would drop what
-// another machine published is refused until an update takes it.
+// Whether working holds where the shared bookmark name is now, so a publish
+// from it moves the bookmark forward: a publish that would drop what another
+// machine published is refused until an update takes it.
 @(private)
-publish_descends :: proc(p:^Project,t:^vcs.Team,l:vcs.Link,name:string,working:vcs.Revision) -> vcs.Error {
-    s:=vcs.team_store(t,l.org) or_return
-    refs,_,re:=vcs.repo_refs_head(s,l.org,l.repo,context.temp_allocator)
-    if re==.Missing {return .None}
-    if re!=.None {return re}
-    for b in refs.bookmarks {
-        if b.name!=name {continue}
-        g:=&p.workspace.repo.graph
-        if vcs.graph_extend(g,p.workspace.repo.s,{working,b.target})!=.None {
-            t.why=fmt.tprintf("%s moved to a change that is not all here yet: wait for the agent to pull it, then mirai kai update (Update in the Kai tab) and publish",name)
-            return .Missing
-        }
-        if !vcs.graph_is_ancestor(g,b.target,working) {
-            c,_:=vcs.change_get(s,b.target,context.temp_allocator)
-            t.why=fmt.tprintf("%s is at %s, which this working copy does not hold, so a publish would drop it: mirai kai update (Update in the Kai tab) takes it, then publish",name,change_text(c.id))
-            return .Invalid_Argument
-        }
+publish_descends :: proc(p:^Project,t:^remote.Team,refs:^authority.Refs,name:string,working:vcs.Revision) -> vcs.Error {
+    target:=authority.refs_bookmark(refs,name)
+    if target=={} {return .None}
+    g:=&p.workspace.repo.graph
+    vcs.graph_extend(g,p.workspace.repo.s,{working,target}) or_return
+    if !vcs.graph_is_ancestor(g,target,working) {
+        c,_:=vcs.change_get(p.workspace.repo.s,target,context.temp_allocator)
+        t.why=fmt.tprintf("%s is at %s, which this working copy does not hold, so a publish would drop it: mirai kai update (Update in the Kai tab) takes it, then publish",name,change_text(c.id))
+        return .Stale
     }
     return .None
 }
 
-// Moves the repository's shared bookmark name to revision for the whole org
-// through agent (vcs.agent_publish): with nodes in the org, once each holds it
-// whole, and never when one fails. With agent nil, an agent of this call
-// does it, then publish_settle: no command needs one running.
-publish_move :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,name:string,revision:vcs.Revision) -> (published:vcs.Published,error:vcs.Error) {
-    l:=project_of(p,t) or_return
-    if s:=vcs.team_store(t,l.org) or_return;s!=p.workspace.repo.s {
-        t.why="this project's store is not the org's"
-        return {},.Other_Store
-    }
-    a:=agent
-    own:vcs.Agent
-    if a==nil {
-        vcs.agent_start(&own,t,{port=-1}) or_return
-        a=&own
-    }
-    defer if a==&own {vcs.agent_stop(&own)}
-    why:string
-    if published,error=vcs.agent_publish(a,l.org,l.repo,name,revision,&why);error!=.None {
-        t.why=why
-        return
-    }
-    if a==&own {publish_settle(t,&own,l.org,published)}
-    return
-}
-
-// What an agent a publish started for itself does once the bookmark moved in
-// an org with no node: the machine's running agent, when one runs, serves the
-// members, told at once; else this one gives the members it reaches within
-// PEERS_WAIT what they ask before it stops.
-publish_settle :: proc(t:^vcs.Team,a:^vcs.Agent,org:vcs.Org_Id,published:vcs.Published) {
-    if published.nodes>0 {return}
-    if _,running:=vcs.agent_local_changed(t.store.root,org);running {return}
-    if vcs.agent_org_wait(a,org,PEERS_WAIT) {vcs.agent_drain(a,DRAIN_IDLE,DRAIN_MAX)}
-}
-
 // What a publish says it did, in the temp allocator.
-publish_text :: proc(change,name:string,published:vcs.Published) -> string {
-    if published.nodes==0 {return fmt.tprintf("Published %s to %s. The org has no server to upload to: its machines take it from this one.",change,name)}
-    return fmt.tprintf("Published %s to %s and uploaded %s to %s.",change,name,base.bytes_text(published.bytes),published.server!=""?published.server:"the org's server")
+publish_text :: proc(change,name:string,published:Published) -> string {
+    if published.chunks==0 {return fmt.tprintf("Published %s to %s on %s: the server had it all.",change,name,published.server)}
+    return fmt.tprintf("Published %s to %s and uploaded %s to %s.",change,name,base.bytes_text(published.bytes),published.server)
 }
 
-// How far a commit went: the org's machines see it unless the project is in
-// no org or this machine only reads there.
-Commit_Sharing :: enum u8 {No_Org,Reader,Failed,Shared}
-
-Commit_Shared :: struct {
-    sharing:Commit_Sharing,
-    machines:int, // other machines of the org connected now, which take it at once
+// What a backup says it did, in the temp allocator.
+backup_text :: proc(published:Published) -> string {
+    if published.chunks==0 {return fmt.tprintf("It is on %s already.",published.server)}
+    return fmt.tprintf("Backed up on %s: uploaded %s.",published.server,base.bytes_text(published.bytes))
 }
 
-// Closes the working change, described by closing when given, and shares it
-// with the org's machines (commit_share); main does not move. With paths,
-// only the files under them close and the rest stay in the new working
+// Closes the working change, described by closing when given, on this
+// machine: it asks the server nothing (backup sends it after). With
+// paths, only the files under them close and the rest stay in the new working
 // change (split). A working change with one parent, no file and no
-// description, with none given, has nothing to close. agent: the running
-// one; nil when none runs, and the commit goes out when one does.
-commit :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,closing:string,paths:[]string,changed:^[dynamic]string) -> (revision:vcs.Revision,shared:Commit_Shared,error:vcs.Error) {
+// description, with none given, has nothing to close.
+commit :: proc(p:^Project,t:^remote.Team,closing:string,paths:[]string,changed:^[dynamic]string) -> (revision:vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
     snapshot(w) or_return
     text:Maybe(string)
@@ -364,61 +472,32 @@ commit :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,closing:string,paths:[]st
         refused:string
         if revision,_,error=split(w,"@",paths,text,&refused);error!=.None {
             if refused!="" {t.why=refused}
-            return
         }
-    } else {
-        working:=vcs.repo_working(&w.repo)
-        c:=vcs.change_get(w.repo.s,working,context.temp_allocator) or_return
-        diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
-        diff(w,working,&diffs) or_return
-        if len(diffs)==0 && c.description=="" && closing=="" && len(c.parents)<=1 {
-            t.why="the working change is empty: change a file or describe it, then commit"
-            return {},{},.Invalid_Argument
-        }
-        new_change(w,nil,"",changed,closing=text) or_return
-        revision=revision_find(w,"@-") or_return
+        return
     }
-    return revision,commit_share(p,t,agent,revision),.None
+    working:=vcs.repo_working(&w.repo)
+    c:=vcs.change_get(w.repo.s,working,context.temp_allocator) or_return
+    diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
+    diff(w,working,&diffs) or_return
+    if len(diffs)==0 && c.description=="" && closing=="" && len(c.parents)<=1 {
+        t.why="the working change is empty: change a file or describe it, then commit"
+        return {},.Invalid_Argument
+    }
+    new_change(w,nil,"",changed,closing=text) or_return
+    return revision_find(w,"@-")
 }
 
-// Shares revision as this machine's newest commit of the workspace's
-// repository with the org's machines (vcs.commit_share), when the project is
-// in an org and this machine writes there; it never fails a commit.
-commit_share :: proc(p:^Project,t:^vcs.Team,agent:^vcs.Agent,revision:vcs.Revision) -> (shared:Commit_Shared) {
-    l,linked:=vcs.team_link_of(t,p.workspace.repo.id)
-    if !linked {return}
-    s,se:=vcs.team_store(t,l.org)
-    if se!=.None {return {sharing=.Failed}}
-    o,_,oe:=vcs.org_effective_head(s,l.org,context.temp_allocator)
-    if oe!=.None {return {sharing=.Failed}}
-    if role,ok:=vcs.org_role(&o,t.identity.key);!ok || role<.Writer {return {sharing=.Reader}}
-    if _,e:=vcs.commit_share(s,&o,l.repo,&t.identity,revision,time.now()._nsec);e!=.None || store.commit(s)!=.None {return {sharing=.Failed}}
-    shared.sharing=.Shared
-    if agent!=nil {
-        vcs.agent_changed(agent)
-        shared.machines=vcs.agent_org_peers(agent,l.org)
-    } else if machines,running:=vcs.agent_local_changed(t.store.root,l.org);running {
-        // The machine's running agent (the editor's, mirai kai agent) tells its peers now.
-        shared.machines=machines
-    }
-    return
-}
-
-// What a commit says it did, in the temp allocator.
-commit_text :: proc(change:string,shared:Commit_Shared) -> string {
-    switch shared.sharing {
-    case .No_Org: return fmt.tprintf("Committed %s on this machine: the project is in no org yet.",change)
-    case .Reader: return fmt.tprintf("Committed %s on this machine: a reader of the org shares no commits.",change)
-    case .Failed: return fmt.tprintf("Committed %s on this machine; the store refused to share it: give this user access to the store.",change)
-    case .Shared:
-    }
-    if shared.machines==0 {return fmt.tprintf("Committed %s; waiting for a machine of the org to share it with.",change)}
-    return fmt.tprintf("Committed %s and shared it with %d %s of the org.",change,shared.machines,shared.machines==1?"machine":"machines")
+// What a commit says of where it is, in the temp allocator.
+commit_text :: proc(p:^Project,t:^remote.Team,change:string) -> string {
+    l,linked:=remote.team_link_of(t,p.workspace.repo.id)
+    if !linked {return fmt.tprintf("Committed %s on this machine: the project is in no org yet.",change)}
+    if role,member:=remote.team_role(t,l.org);!member || role<.Writer {return fmt.tprintf("Committed %s on this machine: a reader of the org keeps its commits here.",change)}
+    return fmt.tprintf("Committed %s.",change)
 }
 
 // The change text names: a shared bookmark of the workspace's repository,
 // else what revision_find names in the workspace.
-revision_resolve :: proc(p:^Project,t:^vcs.Team,text:string) -> (revision:vcs.Revision,error:vcs.Error) {
+revision_resolve :: proc(p:^Project,t:^remote.Team,text:string) -> (revision:vcs.Revision,error:vcs.Error) {
     list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
     if bookmarks_shared(p,t,&list)==.None {
         for b in list {
@@ -456,7 +535,6 @@ secret_paths :: proc(p:^Project,revision:vcs.Revision) -> []string {
 role_of :: proc(text:string) -> (role:vcs.Role,ok:bool) {
     switch text {
     case "reader": return .Reader,true
-    case "node": return .Node,true
     case "writer": return .Writer,true
     case "admin": return .Admin,true
     }
@@ -466,7 +544,6 @@ role_of :: proc(text:string) -> (role:vcs.Role,ok:bool) {
 role_text :: proc(role:vcs.Role) -> string {
     switch role {
     case .Reader: return "reader"
-    case .Node: return "node"
     case .Writer: return "writer"
     case .Admin: return "admin"
     }
@@ -482,9 +559,9 @@ Member_View :: struct {
 
 // Where a repository's shared main is, as this machine holds it.
 Repo_Main_State :: enum u8 {
-    Unpublished, // nobody published main
-    Coming,      // published: not every object it reaches is here yet
-    Here,        // every object main reaches is here
+    Unpublished, // nobody published main, as the server said last
+    Coming,      // published: its history is not here yet (a pull brings it)
+    Here,        // its history is here; its files come when a workspace pulls it
 }
 
 Repo_View :: struct {
@@ -494,114 +571,98 @@ Repo_View :: struct {
     main_state:Repo_Main_State,
     main:string,      // the change id main names, "" while its change is not here
     linked:bool,      // a workspace of this machine is one of it
-    size:Maybe(i64),  // total file bytes of main's tree, once its root folder meta is here
+    size:Maybe(i64),  // total file bytes of main's tree, once its history is here
+}
+
+// An invite an org's admin made that nobody used yet.
+Invite_View :: struct {
+    hash:[32]u8,
+    name:string,  // who it is for, "" when its maker did not say
+    role:vcs.Role,
+    expires:i64,  // ns
+}
+
+Token_View :: struct {
+    hash:[32]u8,
+    label:string,
+    scopes:authority.Scopes,
+    expires:i64,  // ns
 }
 
 Org_View :: struct {
     id:vcs.Org_Id,
     name:string,
-    version:u64,
     role:string,   // this machine's
-    server:string, // attached server host:port, "" when none
+    server:string, // host:port of the org's server
     members:[]Member_View,
     repos:[]Repo_View,
+    invites:[]Invite_View, // an admin's view
+    tokens:[]Token_View,
 }
 
-// What a view knows of the closures of mains: one a walk found whole stays so
-// (a sweep keeps what a bookmark reaches), and one it found lacking stays so
-// until the agent's generation moves on. A main it does not know is Coming in
-// the view and asked, for a walk off the thread that shows it (whole_walk).
-Closures :: struct {
-    whole:map[vcs.Revision]struct{},
-    lacking:map[vcs.Revision]u64, // the generation a walk found each lacking at
-    generation:u64,               // the agent's, as the view reads it
-    asked:[dynamic]Closure_Ask,
-}
-
-Closure_Ask :: struct {org:vcs.Org_Id,target:vcs.Revision}
-
-closures_destroy :: proc(c:^Closures) {
-    delete(c.whole)
-    delete(c.lacking)
-    delete(c.asked)
-    c^={}
-}
-
-// Takes what a walk of ask, asked at generation, found.
-closures_walked :: proc(c:^Closures,ask:Closure_Ask,whole:bool,generation:u64) {
-    if whole {
-        c.whole[ask.target]={}
-        delete_key(&c.lacking,ask.target)
-    } else {
-        c.lacking[ask.target]=generation
-    }
-    for a,i in c.asked {
-        if a==ask {
-            ordered_remove(&c.asked,i)
-            break
-        }
-    }
-}
-
-// Whether every object target reaches is in s, as known has it: a main it
-// does not know, or found lacking at an older generation, is asked for a walk
-// and not here until then. Without known, the walk is here.
-closure_here :: proc(s:^store.Store,org:vcs.Org_Id,target:vcs.Revision,known:^Closures) -> bool {
-    if known==nil {return whole_walk(s,target)}
-    if target in known.whole {return true}
-    if at,lacked:=known.lacking[target];lacked && at==known.generation {return false}
-    for a in known.asked {
-        if a=={org,target} {return false}
-    }
-    append(&known.asked,Closure_Ask{org,target})
-    return false
-}
-
-// Whether every object target reaches is in the store s: a walk of them all.
-whole_walk :: proc(s:^store.Store,target:vcs.Revision) -> bool {
-    missing:=make([dynamic]store.Hash,context.temp_allocator)
-    vcs.closure_walk(s,{target},nil,&missing)
-    return len(missing)==0
-}
-
-// What an org shows; its strings in allocator. With known, a main is Here
-// only once a walk found it whole; without it, the walk is here.
-org_view :: proc(t:^vcs.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator,known:^Closures=nil) -> vcs.Error {
-    o,_:=vcs.team_org(t,id) or_return
-    s:=vcs.team_store(t,id) or_return
-    v^={id=id,version=o.version}
+// What an org shows, as its server said last; its strings in allocator.
+org_view :: proc(t:^remote.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.temp_allocator) -> vcs.Error {
+    o,server:=remote.team_org(t,id) or_return
+    s:=t.store
+    v^={id=id}
     v.name=clone(o.name,allocator) or_return
-    if role,ok:=vcs.org_role(&o,t.identity.key);ok {v.role=role_text(role)}
-    if _,addr,has:=vcs.org_server(&o);has {v.server=clone(addr,allocator) or_return}
+    if role,ok:=authority.org_role(&o,t.identity.key);ok {v.role=role_text(role)}
+    v.server=clone(remote.server_host(server),allocator) or_return
     members,me:=make([]Member_View,len(o.members),allocator)
     repos,re:=make([]Repo_View,len(o.repos),allocator)
-    if me!=nil || re!=nil {return .Out_Of_Memory}
-    v.members,v.repos=members,repos
+    invites,ie:=make([]Invite_View,len(o.invites),allocator)
+    tokens,te:=make([]Token_View,len(o.tokens),allocator)
+    if me!=nil || re!=nil || ie!=nil || te!=nil {return .Out_Of_Memory}
+    v.members,v.repos,v.invites,v.tokens=members,repos,invites,tokens
     for m,i in o.members {
         x:=&v.members[i]
         x.key,x.role,x.you=m.key,m.role,m.key==t.identity.key
         x.name=clone(m.name,allocator) or_return
         x.device=clone(m.device,allocator) or_return
     }
-    links:=vcs.team_links(t)
+    for i,k in o.invites {
+        v.invites[k]={hash=i.hash,role=i.role,expires=i.expires}
+        v.invites[k].name=clone(i.name,allocator) or_return
+    }
+    for x,k in o.tokens {
+        v.tokens[k]={hash=x.hash,scopes=x.scopes,expires=x.expires}
+        v.tokens[k].label=clone(x.label,allocator) or_return
+    }
+    links:=remote.team_links(t)
     for r,i in o.repos {
         x:=&v.repos[i]
         x.id,x.public=r.id,r.public
         x.name=clone(r.name,allocator) or_return
-        if refs,_,e:=vcs.repo_refs_head(s,id,r.id,context.temp_allocator);e==.None {
-            for b in refs.bookmarks {
-                if b.name!=BOOKMARK_DEFAULT {continue}
-                x.main_state=.Coming
-                c,ce:=vcs.change_get(s,b.target,context.temp_allocator)
-                if ce!=.None {continue}
+        if target,published:=remote.team_bookmark(t,id,r.id,BOOKMARK_DEFAULT);published {
+            x.main_state=.Coming
+            if c,ce:=vcs.change_get(s,target,context.temp_allocator);ce==.None {
+                x.main_state=.Here
                 x.main=change_text(c.id,allocator)
                 if totals,te:=vcs.tree_totals(s,c.tree);te==.None {x.size=i64(totals.size)}
-                if closure_here(s,id,b.target,known) {x.main_state=.Here}
             }
         }
         for l in links {x.linked||=l.org==id && l.repo==r.id}
     }
     return .None
+}
+
+// Reads from their servers every org of this machine and the refs of each of
+// its repositories: what the views show after it is what the servers hold
+// now. reached: how many orgs answered.
+orgs_sync :: proc(t:^remote.Team,cancel:^bool=nil) -> (reached:int) {
+    for id in remote.team_org_ids(t) {
+        _,server,e:=remote.team_org(t,id)
+        if e!=.None {continue}
+        se:remote.Session
+        if remote.team_connect(t,id,&se,cancel)!=.None {continue}
+        o,oe:=remote.team_org_refresh(t,&se,id,server)
+        if oe==.None {
+            reached+=1
+            for r in o.repos {remote.team_refs_sync(t,&se,id,r.id)}
+        }
+        remote.session_close(&se)
+    }
+    return
 }
 
 // Where a workspace's working copy is against its repository's shared main.
@@ -626,7 +687,7 @@ Project_Sync_State :: struct {
     kai:string,         // what the workspace is on: a bookmark or the working change
     sync:Workspace_Sync,
     can_publish:bool,   // this machine writes in the linked org
-    main_here:bool,     // when behind: every object main reaches is here, so an update can start
+    main_here:bool,     // when behind: the files of main are here, so an update needs no server
     size:Maybe(i64),    // total file bytes of the working copy
     conflicts:u32,      // files in conflict in the working copy: a publish is refused until they are resolved
 }
@@ -636,7 +697,7 @@ Project_Sync_State :: struct {
 // which an update or a publish then finds is not so.
 SYNC_WALK_MAX :: 1024
 
-project_sync_state :: proc(s:^store.Store,t:^vcs.Team,root:string,allocator:=context.temp_allocator) -> (state:Project_Sync_State) {
+project_sync_state :: proc(s:^store.Store,t:^remote.Team,root:string,allocator:=context.temp_allocator) -> (state:Project_Sync_State) {
     if s==nil || s.root=="" {return}
     repo,working,change_id,bookmark,ok:=vcs.workspace_working_info(s,root)
     if !ok {return}
@@ -646,27 +707,13 @@ project_sync_state :: proc(s:^store.Store,t:^vcs.Team,root:string,allocator:=con
         if totals,te:=vcs.tree_totals(s,c.tree);te==.None {state.size,state.conflicts=i64(totals.size),totals.conflicts}
     }
     if t==nil {return}
-    l,linked:=vcs.team_link_of(t,repo)
+    l,linked:=remote.team_link_of(t,repo)
     if !linked {return}
-    if o,_,oe:=vcs.team_org(t,l.org);oe==.None {
-        if role,member:=vcs.org_role(&o,t.identity.key);member && role>=.Writer {state.can_publish=true}
-    }
+    if role,member:=remote.team_role(t,l.org);member && role>=.Writer {state.can_publish=true}
     // A working change that does not read is published by nobody this machine can tell.
     state.sync=.Unpublished
     if ce!=.None {return}
-    main_target:vcs.Revision
-    has_main:=false
-    org_s,se:=vcs.team_store(t,l.org)
-    if se==.None {
-        if refs,_,re:=vcs.repo_refs_head(org_s,l.org,l.repo,context.temp_allocator);re==.None {
-            for b in refs.bookmarks {
-                if b.name==BOOKMARK_DEFAULT {
-                    main_target,has_main=b.target,true
-                    break
-                }
-            }
-        }
-    }
+    main_target,has_main:=remote.team_bookmark(t,l.org,l.repo,BOOKMARK_DEFAULT)
     if !has_main {return}
     ours:=working_ours(s,working,&c)
     ahead:=false
@@ -682,9 +729,8 @@ project_sync_state :: proc(s:^store.Store,t:^vcs.Team,root:string,allocator:=con
     }
     for o in ours {ahead||=!reaches(s,{main_target},o)}
     state.sync=ahead?.Diverged:.Behind
-    missing:=make([dynamic]store.Hash,context.temp_allocator)
-    vcs.closure_walk(org_s,{main_target},nil,&missing)
-    state.main_here=len(missing)==0
+    lacking,le:=remote.files_lacking(s,main_target,{working})
+    state.main_here=le==.None && len(lacking)==0
     return
 }
 
@@ -726,29 +772,20 @@ Update_Result :: struct {
     up_to_date:bool,       // main was in the working copy already: nothing changed
 }
 
-// Takes the repository's shared main into the working copy: a new working
-// change on main and on what of the working copy main lacks (working_ours,
-// with the merge of its parents' trees standing for one parent), whose trees
-// merge. Every local change and edit stays: the edits of the working copy
-// close as they are, and a file both sides changed apart is a conflict value.
-// A merge whose tree is main's, of changes none of which is described, is on
-// main alone: the working copy is then main, with nothing to publish.
-// Missing, with t.why, while nobody published main or its objects are not all
-// here yet.
-update_from_main :: proc(p:^Project,t:^vcs.Team,changed:^[dynamic]string) -> (result:Update_Result,error:vcs.Error) {
-    list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
-    bookmarks_shared(p,t,&list) or_return
-    main:=-1
-    for b,i in list {
-        if b.name==BOOKMARK_DEFAULT {main=i}
-    }
-    if main<0 {
-        t.why="nobody published main yet: Publish to main from a machine that has the project"
-        return {},.Missing
-    }
-    target:=list[main].target
-    if !list[main].here {
-        t.why=fmt.tprintf("%s is not all here yet: the agent pulls it from the org's machines",BOOKMARK_DEFAULT)
+// Takes the repository's shared main, as the last pull brought it, into the
+// working copy: a new working change on main and on what of the working copy
+// main lacks (working_ours, with the merge of its parents' trees standing
+// for one parent), whose trees merge. Every local change and edit stays: the
+// edits of the working copy close as they are, and a file both sides changed
+// apart is a conflict value. A merge whose tree is main's, of changes none of
+// which is described, is on main alone: the working copy is then main, with
+// nothing to publish. It asks the server nothing: Missing, with t.why, while
+// nobody published main or a pull did not bring its files yet.
+update_from_main :: proc(p:^Project,t:^remote.Team,changed:^[dynamic]string) -> (result:Update_Result,error:vcs.Error) {
+    l:=project_of(p,t) or_return
+    target,published:=remote.team_bookmark(t,l.org,l.repo,BOOKMARK_DEFAULT)
+    if !published {
+        t.why="nobody published main yet, as the org's server said last: Publish to main from a machine that has the project"
         return {},.Missing
     }
     w:=&p.workspace
@@ -756,8 +793,15 @@ update_from_main :: proc(p:^Project,t:^vcs.Team,changed:^[dynamic]string) -> (re
     snapshot(w) or_return
     working:=vcs.repo_working(r)
     c:=vcs.change_get(r.s,working,context.temp_allocator) or_return
-    vcs.graph_extend(&r.graph,r.s,{working,target}) or_return
+    if vcs.graph_extend(&r.graph,r.s,{working,target})!=.None {
+        t.why="the history of main is not here yet: mirai kai pull (Update in the Kai tab) brings it from the org's server"
+        return {},.Missing
+    }
     if vcs.graph_is_ancestor(&r.graph,target,working) {return {revision=working,up_to_date=true},.None}
+    if lacking,le:=remote.files_lacking(r.s,target,{working});le!=.None || len(lacking)>0 {
+        t.why="the files of main are not here yet: mirai kai pull (Update in the Kai tab) brings them from the org's server"
+        return {},.Missing
+    }
     ours:=[]vcs.Revision{working}
     if c.description=="" && len(c.parents)>0 {
         if tree,e:=vcs.parents_tree(r,c.parents);e==.None && tree==c.tree {ours=c.parents}
@@ -792,9 +836,22 @@ update_from_main :: proc(p:^Project,t:^vcs.Team,changed:^[dynamic]string) -> (re
     return
 }
 
-// Opens the workspace at root, takes main into it and closes it: an update
-// from the Launcher, without opening the 3D editor.
-project_update_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asset.Types=nil) -> (result:Update_Result,error:vcs.Error) {
+// Pulls from the server, then takes main into the working copy
+// (update_from_main). With the server away it updates onto what an earlier
+// pull brought, and says so in offline.
+update :: proc(p:^Project,t:^remote.Team,changed:^[dynamic]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (result:Update_Result,offline:bool,error:vcs.Error) {
+    if _,e:=pull(p,t,progress,cancel);e!=.None {
+        if e!=.Unreachable {return {},false,e}
+        offline=true
+    }
+    result,error=update_from_main(p,t,changed)
+    if error!=.None && offline {t.why=fmt.tprintf("the org's server does not answer, and %s",t.why)}
+    return
+}
+
+// Opens the workspace at root, pulls, takes main into it and closes it: an
+// update from the Launcher, without opening the 3D editor.
+project_update_folder :: proc(s:^store.Store,t:^remote.Team,root:string,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil) -> (result:Update_Result,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
     if p==nil {return {},.Out_Of_Memory}
     if e:=project_open(p,root,s,types);e!=.None {
@@ -803,7 +860,8 @@ project_update_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asse
     }
     defer project_close(p)
     if _,e:=project_of(p,t);e!=.None {return {},e}
-    return update_from_main(p,t,nil)
+    result,_,error=update(p,t,nil,progress,cancel)
+    return
 }
 
 // What a workspace leaving its folder keeps: its working copy snapshotted
@@ -818,7 +876,7 @@ Set_Aside :: struct {
 
 // Snapshots the workspace at root and says what of it no org has, before its
 // folder goes. Locked, with t.why, while an editor holds it.
-project_set_aside :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asset.Types=nil) -> (aside:Set_Aside,error:vcs.Error) {
+project_set_aside :: proc(s:^store.Store,t:^remote.Team,root:string,types:^asset.Types=nil) -> (aside:Set_Aside,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
     if p==nil {return {},.Out_Of_Memory}
     if e:=project_open(p,root,s,types);e!=.None {
@@ -837,23 +895,33 @@ project_set_aside :: proc(s:^store.Store,t:^vcs.Team,root:string,types:^asset.Ty
     return aside,.None
 }
 
-// Opens the workspace at root, snapshots and closes what publishing it to
-// main moves main to (publish_prepare), then closes the workspace: used from
-// the Launcher so a project can be published without opening the 3D editor,
-// which then moves main with publish_move's procedure (vcs.agent_publish) for
-// link. agent: the running one, which hears of the commit.
-project_publish_folder :: proc(s:^store.Store,t:^vcs.Team,root:string,agent:^vcs.Agent,types:^asset.Types=nil,allocator:=context.temp_allocator) -> (change:string,revision:vcs.Revision,link:vcs.Link,error:vcs.Error) {
+// Opens the workspace at root, publishes it to main and closes it: a publish
+// from the Launcher, without opening the 3D editor. change: the id of what
+// main names now, in allocator.
+project_publish_folder :: proc(s:^store.Store,t:^remote.Team,root:string,types:^asset.Types=nil,allocator:=context.temp_allocator,progress:^remote.Progress=nil,cancel:^bool=nil) -> (change:string,published:Published,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
-    if p==nil {return "",{},{},.Out_Of_Memory}
+    if p==nil {return "",{},.Out_Of_Memory}
     if e:=project_open(p,root,s,types);e!=.None {
         if e==.Locked {t.why="another editor holds this project: publish from that editor"}
-        return "",{},{},e
+        return "",{},e
     }
     defer project_close(p)
-    link=project_of(p,t) or_return
-    revision=publish_prepare(p,t,BOOKMARK_DEFAULT,"",nil,agent) or_return
-    c:=vcs.change_get(s,revision,context.temp_allocator) or_return
-    return change_text(c.id,allocator),revision,link,.None
+    revision:vcs.Revision
+    revision,published,error=publish(p,t,BOOKMARK_DEFAULT,"",nil,progress,cancel)
+    if c,ce:=vcs.change_get(s,revision,context.temp_allocator);ce==.None {change=change_text(c.id,allocator)}
+    return
+}
+
+// Pulls a repository of an org into root, a new or empty folder: makes the
+// workspace, brings main and writes its files. The workspace is closed again.
+project_pull_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
+    p:=new(Project,context.temp_allocator)
+    if p==nil {return {},.Out_Of_Memory}
+    project_clone(p,t,root,s,org,repo,types) or_return
+    defer project_close(p)
+    pulled=pull(p,t,progress,cancel) or_return
+    _,error=clone_checkout(p,t)
+    return
 }
 
 @(private)

@@ -44,8 +44,9 @@ the derived data cache that use it decide what a ref means and what is live.
   [verification](references/exchange.md#verification).
 - Sharing a whole project over the exchange (`mirai share`, `mirai join`):
   [sharing](../mirai-projects/references/projects.md#sharing-a-project).
-- The records and derived data of Kai (version control and the sync of an org), which keep
-  their state as objects and refs of this store in namespaces of their own:
+- Kai (version control, an org's server and its build cache), which keeps its records, what a
+  machine was told and, on a server, each org's repositories and cache as objects and refs of
+  stores like this one:
   [Kai](../mirai-kai/SKILL.md).
 
 ## Workflow
@@ -72,8 +73,10 @@ the derived data cache that use it decide what a ref means and what is live.
   of another layout, or one of the store before packs, is refused. A project-local
   `.mirai/store` is a rebuildable cache. Opening it with an incompatible layout moves the old
   store to a sibling `store.incompatible-*` directory, prints its path and initializes a new one.
-- A frame a caller offers (`chunk_put_frame`) is decoded and checked against its address before
-  it is kept. Invalid frames are refused, and a scrub tombstones damaged chunks it finds.
+- A frame a caller offers (`chunk_put_frame`, or many with `receive_begin`, `receive_chunk` and
+  `receive_end`, which gather them into few writes of the pack) is decoded and checked against its
+  address before it is kept. Invalid frames are refused, and a scrub tombstones damaged chunks it
+  finds.
 - Every chunk lives in a pack, appended only by the writer that made it, which holds an OS lock on
   the file (`flock`, `LockFileEx` on a byte past the end) until it seals it, so a sweep knows the
   pack of a writer that ended, however it ended. A put reserves its range of the pack under the
@@ -138,7 +141,7 @@ the derived data cache that use it decide what a ref means and what is live.
   freed, and a value closes the gone packs it never lent when it reads a new generation. What
   other processes map is invisible to it and stays on disk until they close it.
 - The store never decides what is live: refs, leases and what its caller names are, and what was
-  written or touched within `GRACE`. A sweep with `reclaim` (a ddc node over its quota) takes the
+  written or touched within `GRACE`. A sweep with `reclaim` takes the
   bytes of the dead off the disk at once: it compacts every sealed pack holding a dead chunk and
   keeps what its own value wrote only when a root reaches it, so its caller names all it needs;
   other writers keep their `GRACE`. A lease is `leases/<id>`, its addresses, which its holder keeps

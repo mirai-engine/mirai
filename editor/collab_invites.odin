@@ -1,29 +1,59 @@
 package editor
 
 import "core:crypto"
+import "core:encoding/endian"
 import "core:fmt"
 import "core:mem"
-import "core:time"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:ui"
 
 // Invitations to a session between the members of the project's Kai org. A
-// host offers its code to a member its agent is connected to who reads the
-// project's repository (vcs.agent_share_peers), with one click; the member's
-// agent keeps the offer, which this editor takes each frame into its own list
-// and shows in the Share popup, with a dot on the button while one waits.
-// Accept joins with the code; Decline tells the host and drops it; Ignore drops
-// it and tells nobody. Who may offer and be offered is the org record's, and
-// the agent checks it at both ends: this file only shows and asks.
+// host offers its code to a member of the org with one click: a note through
+// the org's server (remote.note), which reaches the member's editors that
+// watch the org (kai_watch.odin) and which this editor takes each frame into
+// its own list, shown in the Share popup with a dot on the button while one
+// waits. Accept joins with the code; Decline tells the host and drops it;
+// Ignore drops it and tells nobody. The server passes notes between members
+// of the org alone, and says how many editors of the member took one.
 
 COLLAB_INVITES :: 8  // invitations kept; a newer one past it replaces the oldest
-COLLAB_MEMBERS :: 32 // members online the Share popup lists
-COLLAB_MEMBERS_EVERY :: 2*time.Second // between two reads of who is online while the agent moves
+COLLAB_MEMBERS :: 32 // members the Share popup lists
+COLLAB_CODE_MAX :: 255 // bytes of a session's code an invitation carries
 
-#assert(wire.INVITE_TEXT_BYTES<=vcs.SHARE_CODE_MAX)
+#assert(wire.INVITE_TEXT_BYTES<=COLLAB_CODE_MAX)
 
 Collab_Answer :: enum u8 {Accept,Decline,Ignore}
+
+// What one editor tells another of a session: an offer of its code, or the
+// decline of an offer.
+Collab_Kind :: enum u8 {Offer=1,Decline=2}
+
+// A note between members, as it came: from and org as the server said them,
+// the names as the org names them.
+Collab_Note :: struct {
+    kind:Collab_Kind,
+    from:vcs.Key,
+    org:vcs.Org_Id,
+    repo:vcs.Repo_Id,
+    id:u64,    // the sender's id of the offer; a decline names the offer's
+    name:[vcs.NAME_MAX]u8, // of the sender
+    name_len:int,
+    repo_name:[vcs.NAME_MAX]u8,
+    repo_name_len:int,
+    code:[COLLAB_CODE_MAX]u8, // an offer's; empty for a decline
+    code_len:int,
+}
+
+// A member of the project's org who may be offered a session.
+Collab_Member :: struct {
+    key:vcs.Key,
+    name:[vcs.NAME_MAX]u8,
+    name_len:int,
+    device:[vcs.NAME_MAX]u8,
+    device_len:int,
+}
 
 // An offer the host made in its session, and whether it was declined.
 Collab_Invited :: struct {
@@ -33,21 +63,46 @@ Collab_Invited :: struct {
 }
 
 Collab_Invites :: struct {
-    incoming:[COLLAB_INVITES]vcs.Share_Note, // offers to this editor, oldest first, one per sender
+    incoming:[COLLAB_INVITES]Collab_Note, // offers to this editor, oldest first, one per sender
     incoming_count:int,
-    members:[COLLAB_MEMBERS]vcs.Share_Peer,  // connected members of the project's repository
+    members:[COLLAB_MEMBERS]Collab_Member, // of the project's org, but this machine
     member_count:int,
-    invited:[COLLAB_MEMBERS]Collab_Invited,     // made in the host's session open now
+    invited:[COLLAB_MEMBERS]Collab_Invited, // made in the host's session open now
     invited_count:int,
-    generation:u64,    // of the agent when members were read
-    read_at:time.Tick, // when they were
-    link:vcs.Link,     // of the project when they were
+    moved:u64,       // of the team's view when members were read
+    link:remote.Link, // of the project when they were
+    read:bool,        // they were
 }
 
-// What the agent passed of the members: an offer replaces the one its sender
-// made before, the oldest going when the list is full; a decline marks the
-// offer it names.
-collab_invites_receive :: proc(inv:^Collab_Invites,notes:[]vcs.Share_Note) {
+// The bytes of a note: kind, repository, the offer's id (little endian) and the code.
+COLLAB_NOTE_HEAD :: 1+size_of(vcs.Repo_Id)+8
+
+// Writes a note into buffer: its bytes.
+collab_note_bytes :: proc(buffer:[]u8,kind:Collab_Kind,repo:vcs.Repo_Id,id:u64,code:string) -> []u8 {
+    assert(len(buffer)>=COLLAB_NOTE_HEAD+len(code) && len(code)<=COLLAB_CODE_MAX)
+    repo:=repo
+    buffer[0]=u8(kind)
+    copy(buffer[1:],repo[:])
+    endian.put_u64(buffer[1+size_of(vcs.Repo_Id):],.Little,id)
+    n:=copy(buffer[COLLAB_NOTE_HEAD:],code)
+    return buffer[:COLLAB_NOTE_HEAD+n]
+}
+
+// Reads the bytes of a note from a member of org: false for bytes that are
+// none. The names are the caller's.
+collab_note_read :: proc(bytes:[]u8,org:vcs.Org_Id,from:vcs.Key,out:^Collab_Note) -> bool {
+    if len(bytes)<COLLAB_NOTE_HEAD || len(bytes)>COLLAB_NOTE_HEAD+COLLAB_CODE_MAX {return false}
+    if bytes[0]!=u8(Collab_Kind.Offer) && bytes[0]!=u8(Collab_Kind.Decline) {return false}
+    out^={kind=Collab_Kind(bytes[0]),from=from,org=org}
+    copy(out.repo[:],bytes[1:])
+    out.id,_=endian.get_u64(bytes[1+size_of(vcs.Repo_Id):],.Little)
+    out.code_len=copy(out.code[:],bytes[COLLAB_NOTE_HEAD:])
+    return out.kind==.Decline || out.code_len>0
+}
+
+// What members sent: an offer replaces the one its sender made before, the
+// oldest going when the list is full; a decline marks the offer it names.
+collab_invites_receive :: proc(inv:^Collab_Invites,notes:[]Collab_Note) {
     for &n in notes {
         switch n.kind {
         case .Offer:
@@ -89,81 +144,121 @@ collab_invited_of :: proc(inv:^Collab_Invites,key:vcs.Key) -> ^Collab_Invited {
     return nil
 }
 
-// The agent of the machine when it runs, else nil.
-@(private)
-collab_agent :: proc(s:^Session) -> ^vcs.Agent {
-    if s.kai==nil || s.kai.team==nil || s.kai.team.status!=.Running {return nil}
-    return &s.kai.team.agent
-}
-
 // The org and repository of the open project, when its workspace is one of an org.
 @(private)
-collab_link :: proc(s:^Session) -> (link:vcs.Link,ok:bool) {
+collab_link :: proc(s:^Session) -> (link:remote.Link,ok:bool) {
     if s.kai==nil || s.kai.team==nil || s.kai.team.view.org<0 || s.kai.state==nil {return}
     return s.kai.team.view.link,true
 }
 
-// Each frame: the notes the agent kept, and who is online once the agent moved,
-// at most every COLLAB_MEMBERS_EVERY. Offers last as long as the host's session.
+// Each frame: the notes the watch of the team took, and the members of the
+// project's org once the team's view moved.
 collab_invites_poll :: proc(s:^Session) {
     c:=collab_of(s)
     if c==nil {return}
     inv:=&c.invites
     if st:=c.state;st==nil || st.role!=.Host || st.phase!=.Joined {inv.invited_count=0}
-    a:=collab_agent(s)
-    if a==nil {
-        inv.member_count=0
+    t:=s.kai!=nil?s.kai.team:nil
+    if t==nil || t.status==.Closed {
+        inv.member_count,inv.read=0,false
         return
     }
-    notes:[vcs.SHARE_NOTES_MAX]vcs.Share_Note
-    if n:=vcs.agent_share_take(a,notes[:]);n>0 {collab_invites_receive(inv,notes[:n])}
+    taken:[KAI_NOTES]Kai_Note
+    if n:=kai_watch_notes_take(&t.watch,taken[:]);n>0 {
+        notes:=make([dynamic]Collab_Note,0,n,context.temp_allocator)
+        for &x in taken[:n] {
+            note:Collab_Note
+            if !collab_note_read(x.bytes[:x.length],x.org,x.from,&note) {continue}
+            // A note names its sender and repository as the org lists them, or it is dropped.
+            o,_,e:=remote.team_org(&t.team,x.org)
+            if e!=.None {continue}
+            listed:=false
+            for m in o.members {
+                if m.key!=x.from {continue}
+                listed=true
+                note.name_len=copy(note.name[:],m.name)
+            }
+            if !listed {continue}
+            for r in o.repos {
+                if r.id==note.repo {note.repo_name_len=copy(note.repo_name[:],r.name)}
+            }
+            append(&notes,note)
+        }
+        collab_invites_receive(inv,notes[:])
+    }
     link,linked:=collab_link(s)
     if !linked {
-        inv.member_count=0
+        inv.member_count,inv.read=0,false
         return
     }
-    generation:=vcs.agent_generation(a)
-    if link==inv.link && generation==inv.generation && inv.read_at!={} {return}
-    if link==inv.link && inv.read_at!={} && time.tick_since(inv.read_at)<COLLAB_MEMBERS_EVERY {return}
-    inv.generation,inv.read_at,inv.link=generation,time.tick_now(),link
-    inv.member_count=vcs.agent_share_peers(a,link.org,link.repo,inv.members[:])
+    if link==inv.link && t.moved==inv.moved && inv.read {return}
+    inv.moved,inv.link,inv.member_count,inv.read=t.moved,link,0,true
+    o,_,e:=remote.team_org(&t.team,link.org)
+    if e!=.None {return}
+    for m in o.members {
+        if m.key==t.team.identity.key || inv.member_count==COLLAB_MEMBERS {continue}
+        x:=&inv.members[inv.member_count]
+        inv.member_count+=1
+        x^={key=m.key}
+        x.name_len=copy(x.name[:],m.name)
+        x.device_len=copy(x.device[:],m.device)
+    }
 }
 
-// Offers the host's code to the member key: "" or why not.
+// The request that sends a note to the member key through the server of
+// link's org, off the frames (kai_requests.odin); its bytes are temporary.
+@(private)
+collab_note_params :: proc(key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64,code:string) -> Kai_Request_Params {
+    buffer:=make([]u8,COLLAB_NOTE_HEAD+COLLAB_CODE_MAX,context.temp_allocator)
+    return {kind=.Note,org=link.org,key=key,note=collab_note_bytes(buffer,kind,link.repo,id,code),offer=kind==.Offer?id:0}
+}
+
+// Offers the host's code to the member key: "" once the org's server is
+// asked to carry it, or why not. The member shows as invited once an editor
+// of theirs got it, and a notice says when none did.
 collab_invite_send :: proc(s:^Session,key:vcs.Key) -> string {
+    params,why:=collab_invite_params(s,key)
+    if why!="" {return why}
+    return kai_request_start(s,params,0)
+}
+
+// The request that offers the host's code to the member key, or why there is none.
+collab_invite_params :: proc(s:^Session,key:vcs.Key) -> (params:Kai_Request_Params,why:string) {
     c:=collab_of(s)
     st:=collab_state(s)
-    if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined || st.code_length==0 {return "Host a session first: its code is what the invitation carries"}
-    a:=collab_agent(s)
+    if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined || st.code_length==0 {return {},"Host a session first: its code is what the invitation carries"}
     link,linked:=collab_link(s)
-    if a==nil || !linked {return "The project is in no Kai org this machine's agent syncs"}
+    if !linked {return {},"The project is in no Kai org"}
     inv:=&c.invites
-    offer:=collab_invited_of(inv,key)
-    if offer==nil && inv.invited_count==COLLAB_MEMBERS {return "This session invited as many members as it keeps"}
+    if collab_invited_of(inv,key)==nil && inv.invited_count==COLLAB_MEMBERS {return {},"This session invited as many members as it keeps"}
+    if st.code_length>COLLAB_CODE_MAX {return {},"The session's code is longer than an invitation carries"}
     id:u64
     when crypto.HAS_RAND_BYTES {
         for id==0 {crypto.rand_bytes(mem.ptr_to_bytes(&id))}
     } else {
-        return collab_error_text(.No_Random)
+        return {},collab_error_text(.No_Random)
     }
-    #partial switch vcs.agent_share_send(a,key,.Offer,link.org,link.repo,id,string(st.code[:st.code_length])) {
-    case .None:
-    case .Unreachable:  return "That member is no longer connected"
-    case .Unauthorized: return "That member does not read this repository"
-    case:               return "The invitation could not be sent"
-    }
+    return collab_note_params(key,link,.Offer,id,string(st.code[:st.code_length])),""
+}
+
+// An editor of the member key got the invitation id: its row says so.
+collab_invite_sent :: proc(s:^Session,key:vcs.Key,id:u64) {
+    c:=collab_of(s)
+    if c==nil {return}
+    inv:=&c.invites
+    offer:=collab_invited_of(inv,key)
     if offer==nil {
+        if inv.invited_count==COLLAB_MEMBERS {return}
         offer=&inv.invited[inv.invited_count]
         inv.invited_count+=1
     }
     offer^={key=key,id=id}
-    return ""
 }
 
 // Answers the invitation from key: "" or why not. Accept joins the session
 // with its code into the open project and keeps the invitation when the join
 // is refused; at and transport go to collab_join. Decline tells the sender
-// when its agent is connected, and drops it; Ignore drops it alone.
+// when one of its editors is connected, and drops it; Ignore drops it alone.
 collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wire.Address{},transport:=wire.Transport{}) -> string {
     c:=collab_of(s)
     if c==nil {return "The editor has no session state"}
@@ -176,7 +271,9 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
         if c.name_length==0 {collab_name_set(c,"Editor")}
         if error:=collab_join(s,string(n.code[:n.code_len]),string(c.name[:c.name_length]),at=at,transport=transport);error!=.None {return collab_error_text(error)}
     case .Decline:
-        if a:=collab_agent(s);a!=nil {vcs.agent_share_send(a,n.from,.Decline,n.org,n.repo,n.id,"")}
+        if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
+            kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id,""),0)
+        }
     case .Ignore:
     }
     collab_invite_remove(inv,i)
@@ -221,17 +318,18 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
     ui.spacer(ctx,-1,2)
 }
 
-// The members of the project's org online who read its repository, each with
-// Invite, once the host's code is there.
+// The members of the project's org, each with Invite, once the host's code is
+// there: the invitation reaches those whose editor is connected to the org's
+// server, and one that reaches none says so.
 @(private)
 share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
-    if _,linked:=collab_link(s);!linked || collab_agent(s)==nil {return}
+    if _,linked:=collab_link(s);!linked {return}
     g:=s.gui
     ctx:=g.ctx
     inv:=&c.invites
-    share_caption(ctx,"ONLINE MEMBERS")
+    share_caption(ctx,"MEMBERS")
     if inv.member_count==0 {
-        ui.text(ctx,"No other member of this project's org is online.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
+        ui.text(ctx,"This project's org has no other member.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
         return
     }
     for i:=0;i<inv.member_count;i+=1 {

@@ -109,8 +109,7 @@ Build_Run :: struct {
     opened:bool,               // the project opened
     open_error:string,         // why project.open failed, if !opened
     shaders:^build.Shaders_Job,
-    mesh:ka.Mesh_Cache,        // what the peers of the project's org give its cook, through the editor's agent
-    cache_source:cache.Source, // of mesh; none without the agent
+    org_cache:cache.Org_Cache_Open, // what gives a game's cook what the machines of the project's org built (cook/kai.org_cache_open); nil: none
     job:^build.Job,
     stage:Build_Stage,         // atomic
     done,cancel:bool,          // atomic
@@ -119,9 +118,8 @@ Build_Run :: struct {
 // Starts a build, check or test run on its own thread and returns at once;
 // nil when the thread could not be started.
 @(private)
-// kai: the editor's team, whose running agent gives a game's cook what the
-// org's peers built; session_destroy stops it only after build_cancel.
-build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_package:string,names:[]string,action:build.Action,target:build.Target,seconds:f64,kai:^Kai_Team=nil) -> ^Build_Run {
+// kai: the project is a Kai workspace, whose org's cache a game's cook asks.
+build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_package:string,names:[]string,action:build.Action,target:build.Target,seconds:f64,kai:=false) -> ^Build_Run {
     a:=runtime.heap_allocator()
     r:=new(Build_Run,a)
     r.project_root,r.engine_root,r.runs=strings.clone(project_root,a),strings.clone(engine_root,a),strings.clone(runs,a)
@@ -130,7 +128,7 @@ build_run_spawn :: proc(project_root,engine_root,runs,store_root,folder,test_pac
     r.names=make([]string,len(names),a)
     for name,i in names {r.names[i]=strings.clone(name,a)}
     r.action,r.target,r.seconds,r.started=action,target,seconds,time.tick_now()
-    if kai!=nil && kai.status==.Running {r.cache_source=ka.agent_source(&r.mesh,&kai.team,&kai.agent,r.project_root)}
+    if kai {r.org_cache=ka.org_cache_open}
     r.thread=thread.create_and_start_with_poly_data(r,build_run)
     if r.thread==nil {
         build_run_destroy(r)
@@ -193,7 +191,7 @@ build_run_start :: proc(s:^Session,action:build.Action,target:build.Target,folde
         if _,message:=install.sync(s.project_root,context.temp_allocator);message!="" {notify(s,message)}
     }
     build_run_free(b)
-    r:=build_run_spawn(s.project_root,s.engine_root,engine_folder_here(s),s.store.root,folder,test_package,names,action,target,seconds,s.kai!=nil?s.kai.team:nil)
+    r:=build_run_spawn(s.project_root,s.engine_root,engine_folder_here(s),s.store.root,folder,test_package,names,action,target,seconds,s.kai!=nil && s.kai.state!=nil)
     if r==nil {return "No thread could be started for it"}
     b.run=r
     if action==.Build {
@@ -226,7 +224,7 @@ build_run :: proc(r:^Build_Run) {
     // The shaders of the project read neither its library nor those of its
     // plugins: they generate while those compile.
     shaders_wanted:=r.action==.Build && r.target==.Editor
-    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,cache_source=r.cache_source})
+    r.job=build.job_start({project=&p,target=r.target,action=r.action,output=r.folder,package_folder=r.test_package,test={names=r.names,quiet=true},dev=r.target==.Editor && build.ENGINE_MODE_HERE==.Dev,engine=build.ENGINE_MODE_HERE,runs=r.runs,store_root=r.store_root,org_cache=r.org_cache})
     if shaders_wanted && r.job.result.status!=.Failed {r.shaders=build.shaders_start(&p)}
     shaders_stop :: proc(r:^Build_Run) {
         if r.shaders==nil {return}

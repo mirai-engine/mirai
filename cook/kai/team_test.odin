@@ -10,13 +10,16 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
 import vcs "mirai:kai"
+import kcache "mirai:kai/cache"
+import "mirai:kai/authority"
+import "mirai:kai/hub"
+import "mirai:kai/remote"
 
+// A machine of these tests: its store and what it holds of its orgs.
 @(private="file")
 Team_Machine :: struct {
     s:store.Store,
-    team:vcs.Team,
-    agent:vcs.Agent,
-    running:bool,
+    team:remote.Team,
     folder:string,
 }
 
@@ -26,25 +29,26 @@ team_open :: proc(t:^testing.T,x:^Team_Machine,folder,name:string) -> bool {
     e:store.Error
     x.s,e=store.open(strings.concatenate({x.folder,"/store"},context.temp_allocator))
     if !testing.expect_value(t,e,store.Error.None) {return false}
-    if !testing.expect_value(t,vcs.team_open(&x.team,&x.s),vcs.Error.None) {return false}
-    return testing.expect_value(t,vcs.team_profile_set(&x.team,name,"laptop"),vcs.Error.None)
+    if !testing.expect_value(t,remote.team_open(&x.team,&x.s),vcs.Error.None) {return false}
+    return testing.expect_value(t,remote.team_profile_set(&x.team,name,"laptop"),vcs.Error.None)
 }
 
 @(private="file")
 team_close :: proc(x:^Team_Machine) {
-    if x.running {vcs.agent_stop(&x.agent)}
-    vcs.team_close(&x.team)
+    remote.team_close(&x.team)
     store.close(&x.s)
 }
 
+// The org server of a test, on a port of the system's choice.
 @(private="file")
-until :: proc(seconds:f64,data:rawptr,done:proc(data:rawptr) -> bool) -> bool {
-    start:=time.tick_now()
-    for time.duration_seconds(time.tick_since(start))<seconds {
-        if done(data) {return true}
-        time.sleep(20*time.Millisecond)
-    }
-    return done(data)
+server_open :: proc(t:^testing.T,sv:^hub.Server,folder:string,idle:time.Duration=0) -> bool {
+    why,ok:=hub.server_start(sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=true,idle=idle})
+    return testing.expectf(t,ok,"the server starts: %s",why)
+}
+
+@(private="file")
+test_server :: proc(sv:^hub.Server) -> string {
+    return hub.server_name(sv,fmt.tprintf("127.0.0.1:%d",sv.port))
 }
 
 @(private="file")
@@ -62,18 +66,30 @@ read :: proc(root,path:string) -> (text:string,ok:bool) {
     return string(bytes),e==nil
 }
 
+@(private="file")
+read_text :: proc(root,path:string) -> string {
+    text,ok:=read(root,path)
+    return ok?text:"<missing>"
+}
+
 // What the editor and the launcher do with a team, without a terminal: a
-// project is published to main in an org with no server (one record names
-// the repository and whether it is public), a second machine joins by an
-// invite, pulls the repository into an empty folder and writes the files of
-// main. Its commit reaches the first, which sees it as person@device and
-// takes it while main stays where it was on both; then its edit published
-// to main reaches the first, which writes it with a new change. A file named
-// like a secret is what a public publish warns of.
+// project is published to main of an org on a server (the org names the
+// repository and whether it is public), a second machine joins by an invite,
+// pulls the repository into an empty folder and has the files of main. Its
+// commit is not on the server until its backup sends it; the first then sees it as
+// person@device and takes it once it fetched its files, while main stays
+// where it was. Then its edit published to main reaches the first with an
+// update. A publish from where main no longer is moves nothing, and with the
+// server down a commit and an update onto what was pulled still work. A file
+// named like a secret is what a public publish warns of.
 @(test)
-a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) {
+a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-flow")
     if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    stopped:=false
+    defer if !stopped {hub.server_stop(&sv)}
     mac,pc:Team_Machine
     if !team_open(t,&mac,folder,"Ana") || !team_open(t,&pc,folder,"Ben") {return}
     defer team_close(&mac)
@@ -81,205 +97,224 @@ a_project_publishes_to_main_and_a_paired_machine_pulls_it :: proc(t:^testing.T) 
     root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
     write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
     write(t,root,"assets/readme.txt","the first version\n")
+    write(t,root,"assets/other.txt","never touched\n")
     write(t,root,".env","TOKEN=1\n")
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    org,oe:=vcs.team_org_create(&mac.team,"studio")
-    testing.expect_value(t,oe,vcs.Error.None)
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
     link,je:=project_join(&p,&mac.team,org,true)
-    testing.expect_value(t,je,vcs.Error.None)
-    published,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first version",nil)
+    testing.expectf(t,je==.None,"the project joins the org: %s",mac.team.why)
+    first,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first version",nil)
     if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
-    testing.expectf(t,moved.nodes==0 && strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"no server to upload to"),"an org with no node has no server to upload to: %v",moved)
+    testing.expectf(t,moved.chunks>0 && moved.bytes>0 && strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"uploaded"),"the publish says what it uploaded: %v",moved)
     v:Org_View
     testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
     testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
     testing.expect_value(t,v.repos[0].main_state,Repo_Main_State.Here)
-    // A view that knows nothing of main asks for a walk and shows it coming;
-    // once a walk found it whole, it is here without another.
-    known:Closures
-    defer closures_destroy(&known)
-    testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
-    if !testing.expect(t,v.repos[0].main_state==.Coming && len(known.asked)==1) {return}
-    org_store,store_error:=vcs.team_store(&mac.team,org)
-    testing.expect_value(t,store_error,vcs.Error.None)
-    testing.expect(t,whole_walk(org_store,known.asked[0].target))
-    known.whole[known.asked[0].target]={}
-    testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
-    testing.expect(t,v.repos[0].main_state==.Here && len(known.asked)==1,"nothing more is asked")
-    // One a walk found lacking is not asked again until the agent's generation moves on.
-    lacked:=known.asked[0]
-    delete_key(&known.whole,lacked.target)
-    closures_walked(&known,lacked,false,known.generation)
-    for _ in 0..<3 {
-        testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
-        testing.expect(t,v.repos[0].main_state==.Coming && len(known.asked)==0,"a main found lacking is not walked again")
-    }
-    known.generation+=1
-    testing.expect_value(t,org_view(&mac.team,org,&v,known=&known),vcs.Error.None)
-    testing.expect(t,v.repos[0].main_state==.Coming && len(known.asked)==1,"a new generation walks it again")
-    closures_walked(&known,lacked,true,known.generation)
-    testing.expect(t,len(known.asked)==0 && lacked.target not_in known.lacking,"a whole walk forgets it lacked")
-    secrets:=secret_paths(&p,published)
+    testing.expectf(t,v.role=="admin" && len(v.members)==1 && v.members[0].you,"its maker is its admin: %v",v)
+    secrets:=secret_paths(&p,first)
     testing.expect(t,len(secrets)==1 && secrets[0]==".env","a file named like a secret is told before a public publish")
 
-    testing.expect_value(t,vcs.agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1"}),vcs.Error.None)
-    mac.running=true
-    testing.expect_value(t,vcs.agent_start(&pc.agent,&pc.team,{port=-1}),vcs.Error.None)
-    pc.running=true
-    text,ie:=vcs.team_invite(&mac.team,org,.Writer,"",{fmt.tprintf("127.0.0.1:%d",vcs.agent_port(&mac.agent))},context.temp_allocator)
-    testing.expect_value(t,ie,vcs.Error.None)
-    why:string
-    if _,e:=vcs.agent_join(&pc.agent,text,&why);!testing.expectf(t,e==.None,"join: %v %s",e,why) {return}
+    text,ie:=remote.team_invite(&mac.team,org,.Writer,"")
+    testing.expectf(t,ie==.None,"the admin invites: %s",mac.team.why)
+    testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
+    testing.expect_value(t,len(v.invites),1)
+    joined,ne:=remote.team_join(&pc.team,text)
+    if !testing.expectf(t,ne==.None && joined==org,"join: %v %s",ne,pc.team.why) {return}
+    _,again:=remote.team_join(&pc.team,text)
+    testing.expect(t,again!=.None,"an invite admits one device once")
+    testing.expect_value(t,org_view(&pc.team,org,&v),vcs.Error.None)
+    testing.expectf(t,v.repos[0].main_state==.Unpublished && !v.repos[0].linked,"what the org lists shows before anything is pulled: %v",v.repos)
+    testing.expect_value(t,orgs_sync(&pc.team),1)
+    testing.expect_value(t,org_view(&pc.team,org,&v),vcs.Error.None)
+    testing.expectf(t,v.repos[0].main_state==.Here && v.repos[0].size!=nil,"once read from the server, main's history is here: %v",v.repos)
 
-    // Pull into an empty folder: the files come once the agent has every object of main.
+    // Pull into an empty folder: the workspace, main and its files.
     clone_root:=strings.concatenate({pc.folder,"/Lighthouse"},context.temp_allocator)
+    progress:remote.Progress
+    pulled,ce:=project_pull_folder(&pc.s,&pc.team,clone_root,org,link.repo,nil,&progress)
+    if !testing.expectf(t,ce==.None,"pull: %v %s",ce,pc.team.why) {return}
+    testing.expectf(t,pulled.main==first && pulled.bytes>0,"the pull brought main: %v",pulled)
+    testing.expect_value(t,read_text(clone_root,"assets/readme.txt"),"the first version\n")
     q:Project
-    if !testing.expectf(t,project_clone(&q,&pc.team,clone_root,&pc.s,org,link.repo)==.None,"clone: %s",pc.team.why) {return}
+    if !testing.expect_value(t,project_open(&q,clone_root,&pc.s),vcs.Error.None) {return}
     defer project_close(&q)
-    vcs.agent_changed(&pc.agent)
-    Pulling :: struct {q:^Project,team:^vcs.Team}
-    pulling:=Pulling{&q,&pc.team}
-    checked:=until(20,&pulling,proc(data:rawptr) -> bool {
-        x:=(^Pulling)(data)
-        _,e:=clone_checkout(x.q,x.team)
-        return e==.None
-    })
-    testing.expectf(t,checked,"the files of main are written: %s",pc.team.why)
-    text_here,ok:=read(clone_root,"assets/readme.txt")
-    testing.expect(t,ok && text_here=="the first version\n","the pulled project has main's files")
 
-    // The second machine commits: the first sees it by who and where, and
-    // takes it, while main stays on both.
+    // The second machine commits: the commit asks the server nothing, and is
+    // what its backup then sends. Backed up, the first sees it by who and
+    // where, fetches its files and takes it; main stays.
     write(t,clone_root,"assets/readme.txt","committed on the PC\n")
-    committed,shared,ce:=commit(&q,&pc.team,&pc.agent,"a commit",nil,nil)
-    if !testing.expectf(t,ce==.None && shared=={.Shared,1},"the commit is shared with the connected machine: %v %v %s",ce,shared,pc.team.why) {return}
-    testing.expect(t,strings.contains(commit_text("abc",shared),"shared it with 1 machine of the org"),"the commit says whom it reached")
-    Seen :: struct {team:^vcs.Team,org:vcs.Org_Id,repo:vcs.Repo_Id,target:vcs.Revision}
-    seen:=Seen{&mac.team,org,link.repo,committed}
-    taken:=until(20,&seen,proc(data:rawptr) -> bool {
-        x:=(^Seen)(data)
-        list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
-        repo_bookmarks(x.team,x.org,x.repo,&list)
-        for b in list {
-            if b.name=="Ben@laptop" && b.by!={} && b.target==x.target && b.here {return true}
-        }
-        return false
-    })
-    if !testing.expect(t,taken,"the first machine sees the commit as Ben@laptop, whole") {return}
-    for machine in ([2]^Team_Machine{&mac,&pc}) {
-        refs,_,re:=vcs.repo_refs_head(&machine.s,org,link.repo,context.temp_allocator)
-        testing.expect(t,re==.None && len(refs.bookmarks)==1 && refs.bookmarks[0].target==published,"a commit moves main on no machine")
-    }
+    committed,me:=commit(&q,&pc.team,"a commit",nil,nil)
+    if !testing.expectf(t,me==.None,"commit: %s",pc.team.why) {return}
+    testing.expect_value(t,orgs_sync(&mac.team),1)
+    list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
+    repo_bookmarks(&mac.team,org,link.repo,&list)
+    testing.expectf(t,len(list)==1,"a commit not backed up shows on no other machine: %v",list)
+    to,pending,any:=backup_pending(&pc.s,&pc.team,clone_root)
+    if !testing.expect(t,any && pending==committed && to.org==link.org && to.repo==link.repo,"the commit is what a backup sends") {return}
+    sent,se:=backup(&pc.s,&pc.team,to,pending)
+    if !testing.expectf(t,se==.None && sent.chunks>0,"backup: %v %s",se,pc.team.why) {return}
+    _,_,any=backup_pending(&pc.s,&pc.team,clone_root)
+    testing.expect(t,!any,"what the server holds is backed up once")
+    testing.expect_value(t,orgs_sync(&mac.team),1)
+    clear(&list)
+    repo_bookmarks(&mac.team,org,link.repo,&list)
+    seen:=false
+    for b in list {seen||=b.name=="Ben@laptop" && b.by==pc.team.identity.key && b.target==committed && b.here}
+    if !testing.expectf(t,seen,"the first machine sees the commit as Ben@laptop: %v",list) {return}
+    main_target,_:=remote.team_bookmark(&mac.team,org,link.repo,BOOKMARK_DEFAULT)
+    testing.expect(t,main_target==first,"a backup moves main on no machine")
     on,we:=revision_resolve(&p,&mac.team,"Ben@laptop")
     testing.expect(t,we==.None && on==committed,"the commit resolves by who and where")
+    lacking,_:=remote.files_lacking(&mac.s,on,nil)
+    testing.expectf(t,len(lacking)==1,"only its history came, the file it changed is on the server: %d",len(lacking))
+    testing.expectf(t,fetch(&p,&mac.team,on)==.None,"fetch: %s",mac.team.why)
     new_change(&p.workspace,{on},"",nil)
-    took,_:=read(root,"assets/readme.txt")
-    testing.expect_value(t,took,"committed on the PC\n")
+    testing.expect_value(t,read_text(root,"assets/readme.txt"),"committed on the PC\n")
 
-    // The second machine publishes an edit; the first takes it as a new change.
+    // A lock says who holds a file before two edit it apart; its holder's
+    // publish releases it.
+    _,ke:=lock(&q,&pc.team,"assets/readme.txt")
+    testing.expectf(t,ke==.None,"the writer locks a file: %s",pc.team.why)
+    holder,he:=lock(&p,&mac.team,"assets/readme.txt")
+    testing.expectf(t,he==.Locked && holder=="Ben@laptop" && strings.contains(mac.team.why,"Ben@laptop"),"the lock says who holds it: %v %q",he,mac.team.why)
+    held:=make([dynamic]Lock_View,context.temp_allocator)
+    testing.expect_value(t,locks(&p,&mac.team,&held),vcs.Error.None)
+    testing.expectf(t,len(held)==1 && held[0].path=="assets/readme.txt" && !held[0].mine && held[0].holder=="Ben@laptop","the locks of the repository: %v",held)
+
+    // The second machine publishes an edit; the first takes it with an update.
     write(t,clone_root,"assets/readme.txt","edited on the PC\n")
-    second,_,se:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil,&pc.agent)
-    testing.expectf(t,se==.None,"the writer publishes: %s",pc.team.why)
-    vcs.agent_changed(&pc.agent)
-    Arrived :: struct {s:^store.Store,org:vcs.Org_Id,repo:vcs.Repo_Id,target:vcs.Revision}
-    arrived:=Arrived{&mac.s,org,link.repo,second}
-    came:=until(20,&arrived,proc(data:rawptr) -> bool {
-        x:=(^Arrived)(data)
-        refs,_,e:=vcs.repo_refs_head(x.s,x.org,x.repo,context.temp_allocator)
-        if e!=.None || len(refs.bookmarks)==0 || refs.bookmarks[0].target!=x.target {return false}
-        missing:=make([dynamic]store.Hash,context.temp_allocator)
-        vcs.closure_walk(x.s,{x.target},nil,&missing)
-        return len(missing)==0
-    })
-    testing.expect(t,came,"the first machine has the edit")
-    target,re:=revision_resolve(&p,&mac.team,BOOKMARK_DEFAULT)
-    testing.expect(t,re==.None,"main resolves")
-    _,ne:=new_change(&p.workspace,{target},"",nil)
-    testing.expect_value(t,ne,vcs.Error.None)
-    edited,_:=read(root,"assets/readme.txt")
-    testing.expect_value(t,edited,"edited on the PC\n")
+    second,_,pe2:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil)
+    if !testing.expectf(t,pe2==.None,"the writer publishes: %s",pc.team.why) {return}
+    clear(&held)
+    testing.expect_value(t,locks(&p,&mac.team,&held),vcs.Error.None)
+    testing.expect_value(t,len(held),0)
+    state:=project_sync_state(&mac.s,&mac.team,root)
+    testing.expectf(t,state.sync==.Synced || state.sync==.Ahead,"the first machine knows of no new main until it asks: %v",state)
+    // A publish from where main no longer is moves nothing.
+    write(t,root,"assets/mine.txt","the first machine's own\n")
+    _,_,stale:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"mine",nil)
+    testing.expectf(t,stale==.Stale && strings.contains(mac.team.why,"mirai kai update"),"a publish behind main is refused, with what to do: %v %s",stale,mac.team.why)
+    main_target,_=remote.team_bookmark(&mac.team,org,link.repo,BOOKMARK_DEFAULT)
+    testing.expect(t,main_target==second,"main is where the second machine put it")
+    state=project_sync_state(&mac.s,&mac.team,root)
+    testing.expectf(t,sync_behind(state.sync) && !state.main_here,"main moved and its files are not here yet: %v",state)
+    result,offline,ue:=update(&p,&mac.team,nil)
+    testing.expectf(t,ue==.None && !offline && !result.up_to_date && result.conflicts==0,"update: %v %v %s",ue,result,mac.team.why)
+    testing.expect_value(t,read_text(root,"assets/readme.txt"),"edited on the PC\n")
+    testing.expect_value(t,read_text(root,"assets/mine.txt"),"the first machine's own\n")
+    third,_,pe3:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"mine",nil)
+    testing.expectf(t,pe3==.None,"once main is taken, the publish goes: %s",mac.team.why)
+
+    // With the server down the work goes on: a commit, and an update onto
+    // what an earlier pull brought; its backup says why it waits.
+    _,pl:=pull(&q,&pc.team)
+    testing.expectf(t,pl==.None,"pull: %s",pc.team.why)
+    hub.server_stop(&sv)
+    stopped=true
+    write(t,clone_root,"assets/offline.txt","made with no server\n")
+    _,me=commit(&q,&pc.team,"offline",nil,nil)
+    testing.expectf(t,me==.None,"a commit needs no server: %s",pc.team.why)
+    result,offline,ue=update(&q,&pc.team,nil)
+    testing.expectf(t,ue==.None && offline && !result.up_to_date,"an update onto what was pulled needs no server: %v %v %s",ue,result,pc.team.why)
+    testing.expect_value(t,read_text(clone_root,"assets/mine.txt"),"the first machine's own\n")
+    c,_:=vcs.change_get(&pc.s,result.revision,context.temp_allocator)
+    testing.expect(t,slice.contains(c.parents,third),"the update is on main as pulled")
+    to,pending,any=backup_pending(&pc.s,&pc.team,clone_root)
+    testing.expect(t,any,"a commit made with no server waits for its backup")
+    _,se=backup(&pc.s,&pc.team,to,pending)
+    testing.expectf(t,se==.Unreachable && pc.team.why!="","a backup says the server does not answer: %v %s",se,pc.team.why)
 }
 
-// Publishing a project returns once the org's node holds main whole, and what its imports and
-// cooks keep (mesh_kept) is one record of the org's derived data, which the node then holds whole.
-// Both agents count what moved, by peer and kind, and sharing the same result again adds no record.
+// A project in no org says which repository it is and the command that links
+// it: no org on the machine, an org that lists the repository without a link
+// here, one that has another repository of its name, or orgs to add it to.
 @(test)
-a_publish_and_the_derived_data_reach_the_node :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-team-ddc")
+a_project_in_no_org_says_how_to_link_it :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-link-why")
     if folder=="" {return}
-    mac,server:Team_Machine
-    if !team_open(t,&mac,folder,"Ana") || !team_open(t,&server,folder,"cloud") {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    mac:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") {return}
     defer team_close(&mac)
-    defer team_close(&server)
+    s,team:=&mac.s,&mac.team
     root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
-    write(t,root,"project.mirai","{\"name\": \"Dreamscape\"}\n")
-    // A result of the mesh cache this machine kept.
-    NAMESPACE,NAME :: "cache-mesh","0000000000000001-0000000000000002"
-    blob,be:=store.put(&mac.s,make([]u8,200_000,context.temp_allocator))
-    if !testing.expect_value(t,be,store.Error.None) {return}
-    testing.expect_value(t,store.ref_set(&mac.s,NAMESPACE,NAME,blob),store.Error.None)
-
+    write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
     p:Project
-    if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
+    if !testing.expect_value(t,project_create(&p,root,s),vcs.Error.None) {return}
     defer project_close(&p)
-    org,_:=vcs.team_org_create(&mac.team,"studio")
-    _,je:=project_join(&p,&mac.team,org,false)
-    testing.expect_value(t,je,vcs.Error.None)
-    testing.expect_value(t,vcs.agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1"}),vcs.Error.None)
-    mac.running=true
-    testing.expect_value(t,vcs.agent_start(&server.agent,&server.team,{port=-1,node=true}),vcs.Error.None)
-    server.running=true
-    text,_:=vcs.team_invite(&mac.team,org,.Node,"",{fmt.tprintf("127.0.0.1:%d",vcs.agent_port(&mac.agent))},context.temp_allocator)
-    why:string
-    if _,e:=vcs.agent_join(&server.agent,text,&why);!testing.expectf(t,e==.None,"the node joins: %s",why) {return}
-
-    first,moved,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"first",nil,&mac.agent)
-    if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
-    // A publish returns once the node holds main whole.
-    testing.expectf(t,moved.nodes==1 && moved.bytes>0,"the node took main from this machine: %v",moved)
-    testing.expect(t,strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"and uploaded"),"the publish says what it uploaded")
-    held,_,he:=vcs.repo_refs_head(&server.s,org,p.workspace.repo.id,context.temp_allocator)
-    missing:=make([dynamic]store.Hash,context.temp_allocator)
-    vcs.closure_walk(&server.s,{first},nil,&missing)
-    testing.expectf(t,he==.None && len(held.bookmarks)==1 && held.bookmarks[0].target==first && len(missing)==0,"the node holds main whole when the publish returns: %v %d missing",he,len(missing))
-    c:=Mesh_Cache{team=&mac.team,agent=&mac.agent,org=org}
-    mesh_kept(&c,NAMESPACE,NAME,blob)
-    mesh_kept(&c,NAMESPACE,NAME,blob)
-    testing.expect_value(t,c.published,1)
-    key:=ddc_key(NAMESPACE,NAME)
-    records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
-    testing.expect_value(t,vcs.ddc_lookup(&mac.s,org,key,&records),vcs.Error.None)
-    testing.expectf(t,len(records)==1,"one record of the key: %d",len(records))
-    Kept :: struct {s:^store.Store,org:vcs.Org_Id,key:store.Hash}
-    kept:=Kept{&server.s,org,key}
-    whole:=until(20,&kept,proc(data:rawptr) -> bool {
-        x:=(^Kept)(data)
-        records:=make([dynamic]vcs.DDC_Record,context.temp_allocator)
-        if vcs.ddc_lookup(x.s,x.org,x.key,&records)!=.None || len(records)==0 {return false}
-        return vcs.object_whole(x.s,records[0].output,vcs.scratch_make())
-    })
-    if !testing.expect(t,whole,"the node holds the result whole") {return}
-    counted :: proc(a:^vcs.Agent,direction:vcs.Transfer_Direction,peer:string) -> (bytes:i64) {
-        list:=make([dynamic]vcs.Transfer,context.temp_allocator)
-        vcs.agent_transfers(a,&list,context.temp_allocator)
-        for x in list {
-            if x.direction==direction && x.kind==.Ddc && x.label=="DDC" && x.peer_name==peer {bytes+=x.bytes}
-        }
-        return
+    id:=p.workspace.repo.id
+    repo:=hex(id[:])
+    Case :: struct {setup:proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id),says:[]string}
+    cases:=[]Case{
+        {nil,{repo,"this machine is in none","mirai kai org new"}},
+        {proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id) {remote.team_org_create(team,test_server(sv),"studio",sv.operator)},{repo,"mirai kai org add org --org studio "}},
+        {proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id) {
+            org:=remote.team_org_ids(team)[0]
+            testing.expect_value(t,remote.team_repo_set(team,org,{id=vcs.Repo_Id{1=1},name="Lighthouse"}),vcs.Error.None)
+        },{repo,"another one","mirai kai pull studio"}},
+        {proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id) {
+            org:=remote.team_org_ids(team)[0]
+            testing.expect_value(t,remote.team_repo_remove(team,org,vcs.Repo_Id{1=1}),vcs.Error.None)
+            testing.expect_value(t,remote.team_repo_set(team,org,{id=id,name="Lighthouse",public=true}),vcs.Error.None)
+        },{repo,"org studio lists it","mirai kai org add public --org studio"}},
     }
-    testing.expectf(t,counted(&mac.agent,.Upload,"cloud (laptop)")>=200_000,"the publisher counts what it sent the node")
-    testing.expectf(t,counted(&server.agent,.Download,"Ana (laptop)")>=200_000,"the node counts what it took")
+    for c in cases {
+        if c.setup!=nil {c.setup(t,team,&sv,id)}
+        _,_,e:=publish(&p,team,BOOKMARK_DEFAULT,"",nil)
+        testing.expect_value(t,e,vcs.Error.Missing)
+        for text in c.says {testing.expectf(t,strings.contains(team.why,text),"%q says %q",team.why,text)}
+    }
+}
 
-    // With the node stopped a publish says why and main does not move.
-    vcs.agent_stop(&server.agent)
-    server.running=false
-    write(t,root,"assets/readme.txt","after the server stopped\n")
-    _,_,fe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"second",nil,&mac.agent)
-    testing.expectf(t,fe==.Unreachable && strings.contains(mac.team.why,"main did not move"),"refused: %v %s",fe,mac.team.why)
-    refs,_,_:=vcs.repo_refs_head(&mac.s,org,p.workspace.repo.id,context.temp_allocator)
-    testing.expect(t,len(refs.bookmarks)==1 && refs.bookmarks[0].target==first,"main stays where the node holds it")
+// A publish from a working copy that does not hold where main is now, which
+// another workspace moved, is refused before anything closes, and goes once
+// an update takes main.
+@(test)
+a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-publish-behind")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    mac:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") {return}
+    defer team_close(&mac)
+    s,team:=&mac.s,&mac.team
+    a_root:=strings.concatenate({mac.folder,"/a"},context.temp_allocator)
+    b_root:=strings.concatenate({mac.folder,"/b"},context.temp_allocator)
+    write(t,a_root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    write(t,a_root,"assets/a.txt","one\n")
+    a,b:Project
+    if !testing.expect_value(t,project_create(&a,a_root,s),vcs.Error.None) {return}
+    defer project_close(&a)
+    org,oe:=remote.team_org_create(team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
+    link,je:=project_join(&a,team,org,false)
+    testing.expect_value(t,je,vcs.Error.None)
+    if _,_,pe:=publish(&a,team,BOOKMARK_DEFAULT,"first",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
+    if !testing.expectf(t,project_clone(&b,team,b_root,s,org,link.repo)==.None,"clone: %s",team.why) {return}
+    defer project_close(&b)
+    _,ce:=clone_checkout(&b,team)
+    testing.expect_value(t,ce,vcs.Error.None)
+    write(t,a_root,"assets/a.txt","two, from a\n")
+    if _,_,pe:=publish(&a,team,BOOKMARK_DEFAULT,"second",nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
+
+    write(t,b_root,"assets/b.txt","b's own\n")
+    _,_,pe:=publish(&b,team,BOOKMARK_DEFAULT,"from b",nil)
+    testing.expect_value(t,pe,vcs.Error.Stale)
+    testing.expectf(t,strings.contains(team.why,"mirai kai update"),"the refusal says how to fix it: %s",team.why)
+    c,_:=vcs.change_get(s,vcs.repo_working(&b.workspace.repo),context.temp_allocator)
+    testing.expect_value(t,c.description,"")
+    _,ue:=update_from_main(&b,team,nil)
+    testing.expectf(t,ue==.None,"update: %s",team.why)
+    _,_,pe=publish(&b,team,BOOKMARK_DEFAULT,"from b",nil)
+    testing.expectf(t,pe==.None,"once main is taken, the publish goes: %s",team.why)
+    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"two, from a\n")
 }
 
 // A change with a file in conflict is not published: the org's machines take
@@ -288,6 +323,9 @@ a_publish_and_the_derived_data_reach_the_node :: proc(t:^testing.T) {
 a_change_in_conflict_is_not_published :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-conflict")
     if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
     mac:Team_Machine
     if !team_open(t,&mac,folder,"Ana") {return}
     defer team_close(&mac)
@@ -297,7 +335,8 @@ a_change_in_conflict_is_not_published :: proc(t:^testing.T) {
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
-    org,_:=vcs.team_org_create(&mac.team,"studio")
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
     project_join(&p,&mac.team,org,false)
     w:=&p.workspace
     base_change,_:=new_change(w,nil,"base",nil)
@@ -312,8 +351,8 @@ a_change_in_conflict_is_not_published :: proc(t:^testing.T) {
     testing.expect_value(t,me,vcs.Error.None)
     _,_,pe:=publish(&p,&mac.team,BOOKMARK_DEFAULT,"merge",nil)
     testing.expectf(t,pe==.Invalid_Argument && strings.contains(mac.team.why,"conflict"),"refused: %v %s",pe,mac.team.why)
-    _,_,re:=vcs.repo_refs_head(&mac.s,org,p.workspace.repo.id,context.temp_allocator)
-    testing.expect_value(t,re,vcs.Error.Missing)
+    _,published:=remote.team_bookmark(&mac.team,org,p.workspace.repo.id,BOOKMARK_DEFAULT)
+    testing.expect(t,!published,"main names nothing")
 }
 
 // The checkout of a plugin from git the manifest names is git's, as the
@@ -360,6 +399,9 @@ a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
 a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-update")
     if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
     mac:Team_Machine
     if !team_open(t,&mac,folder,"Ana") {return}
     defer team_close(&mac)
@@ -370,7 +412,8 @@ a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
     a:Project
     if !testing.expect_value(t,project_create(&a,a_root,&mac.s),vcs.Error.None) {return}
     defer project_close(&a)
-    org,_:=vcs.team_org_create(&mac.team,"studio")
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
     link,je:=project_join(&a,&mac.team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
     _,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
@@ -453,6 +496,9 @@ a_workspace_behind_main_updates_and_keeps_its_work :: proc(t:^testing.T) {
 an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-update-same")
     if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
     mac:Team_Machine
     if !team_open(t,&mac,folder,"Ana") {return}
     defer team_close(&mac)
@@ -462,7 +508,8 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     a:Project
     if !testing.expect_value(t,project_create(&a,a_root,&mac.s),vcs.Error.None) {return}
     defer project_close(&a)
-    org,_:=vcs.team_org_create(&mac.team,"studio")
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
     link,_:=project_join(&a,&mac.team,org,false)
     _,_,pe:=publish(&a,&mac.team,BOOKMARK_DEFAULT,"first",nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
@@ -501,4 +548,50 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     project_close(&q)
     state=project_sync_state(&mac.s,&mac.team,roots[1])
     testing.expectf(t,state.sync==.Synced,"a merge holding main's files alone is synced: %v",state)
+}
+
+// A build machine that is in no org takes from an org's cache with a token
+// of it, and gives to it only when the token says so.
+@(test)
+a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-token")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder,400*time.Millisecond) {return}
+    defer hub.server_stop(&sv)
+    mac,ci:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") || !team_open(t,&ci,folder,"CI") {return}
+    defer team_close(&mac)
+    defer team_close(&ci)
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
+    key:=store.address_of_bytes(transmute([]u8)string("a key"))
+    output,_:=store.put(&mac.s,transmute([]u8)string("what the key builds"))
+    store.commit(&mac.s)
+    member:kcache.Client
+    kcache.client_open(&member,&mac.team,org)
+    defer kcache.client_close(&member)
+    testing.expect(t,kcache.give(&member,&mac.s,key,output),"a member gives the output")
+    Case :: struct {scopes:authority.Scopes,takes,gives:bool}
+    for c in ([]Case{{{.Cache_Read},true,false},{{.Cache_Write},true,true}}) {
+        se:remote.Session
+        if !testing.expect_value(t,remote.team_connect(&mac.team,org,&se),vcs.Error.None) {return}
+        secret,te:=remote.token_make(&se,org,c.scopes,"ci",3600)
+        remote.session_close(&se)
+        testing.expect_value(t,te,vcs.Error.None)
+        _,server,_:=remote.team_org(&mac.team,org)
+        bearer:kcache.Client
+        if !testing.expect(t,kcache.client_open_token(&bearer,&ci.team,remote.invite_text(server,org,secret,remote.TOKEN_MARK)),"the token reads") {return}
+        outputs:[1]store.Hash
+        took:=kcache.fetch(&bearer,&ci.s,{key},outputs[:])
+        testing.expectf(t,took==c.takes && (outputs[0]==output)==c.takes,"%v takes: %v %v",c.scopes,took,outputs[0]==output)
+        other:=store.address_of_bytes(transmute([]u8)string("another key"))
+        testing.expectf(t,kcache.give(&bearer,&ci.s,other,output)==c.gives,"%v gives",c.scopes)
+        kcache.client_close(&bearer)
+    }
+    // The server let the member's idle session go: its next request dials again.
+    time.sleep(1200*time.Millisecond)
+    again:[1]store.Hash
+    testing.expect(t,kcache.fetch(&member,&mac.s,{key},again[:]) && again[0]==output,"a client asks again after its session idled out")
+    testing.expect(t,!kcache.client_open_token(&member,&ci.team,"kai7notatoken"),"an invite is no token")
 }

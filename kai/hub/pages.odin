@@ -6,6 +6,7 @@ import "core:strings"
 import "core:time"
 import "core:unicode/utf8"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:std/base"
 import "mirai:store"
 
@@ -17,17 +18,20 @@ import "mirai:store"
 //   /<org>/<repo>/c/<rev>   a change: what it says and the files it changed
 //   /<org>/<repo>/t/<rev>/<path>  the files of a change: a folder or a text file
 // A repository shows to anyone when public, else only to the org's members.
+// What a page shows comes from the org's documents and its store on this
+// server, which holds whole every history a bookmark names.
 
 LOG_MAX :: 200        // changes the history of a bookmark shows
 FILE_SHOWN_MAX :: 1<<20 // bytes of a file a page shows
+REACH_MAX :: 1<<16    // changes a page walks to find whether a bookmark reaches one
 
 @(private)
-page :: proc(h:^Hub,r:^Request,out:^Out) {
+page :: proc(sv:^Server,r:^Request,out:^Out) {
     if r.method==.POST && !same_origin(r) {
         out.status=403
         return
     }
-    session,token,signed:=session_of(h,r)
+    session,token,signed:=signed_in(sv,r)
     path:=r.path
     switch {
     case path=="/style.css":
@@ -40,26 +44,25 @@ page :: proc(h:^Hub,r:^Request,out:^Out) {
         return
     case path=="/login" && r.method==.POST:
         name,password:=form_value(r.body,"name"),form_value(r.body,"password")
-        t,result:=session_open(h,name,password)
+        t,result:=sign_in(sv,name,password)
         if result==.Busy {
             out.status=503
             header_add(out,"Retry-After: 1\r\n")
             return
         }
         if result!=.Signed {
-            login_page(h,out,"that name and password do not sign in: set them from a member's machine (mirai kai web-login)")
+            login_page(out,"that name and password do not sign in: set them from a member's machine (mirai kai web-login)")
             out.status=401
             return
         }
-        hex:[64]u8
-        header_add(out,fmt.tprintf("Set-Cookie: kai=%s; Path=/; HttpOnly; SameSite=Strict%s\r\n",hex_text(t[:],hex[:]),secure(r)))
+        header_add(out,fmt.tprintf("Set-Cookie: kai=%s; Path=/; HttpOnly; SameSite=Strict%s\r\n",bytes_hex(t[:]),secure(r)))
         redirect(out,"/")
         return
     case path=="/login":
-        login_page(h,out,"")
+        login_page(out,"")
         return
     case path=="/logout" && r.method==.POST:
-        if signed {session_close(h,token)}
+        if signed {sign_out(sv,token)}
         header_add(out,fmt.tprintf("Set-Cookie: kai=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0%s\r\n",secure(r)))
         redirect(out,"/")
         return
@@ -68,43 +71,55 @@ page :: proc(h:^Hub,r:^Request,out:^Out) {
         out.status=405
         return
     }
-    who:^Session=signed?&session:nil
-    parts:=strings.split(strings.trim(path,"/"),"/",context.temp_allocator)
+    who:^Web_Session=signed?&session:nil
     if path=="/" {
-        home_page(h,who,out)
+        home_page(sv,who,out)
         return
     }
+    parts:=strings.split(strings.trim(path,"/"),"/",context.temp_allocator)
     org:kai.Org_Id
-    if !id_parse(parts[0],org[:]) {
+    if !kai.hex_parse(parts[0],org[:]) {
         out.status=404
         return
     }
-    v,ok:=org_access(h,org,who)
+    v,ok:=org_access(sv,org,who)
     if !ok {
         out.status=404
         return
     }
     if len(parts)==1 {
-        org_page(h,&v,who,out)
+        org_page(&v,who,out)
         return
     }
-    repo:kai.Repo_Id
-    i:=-1
-    if id_parse(parts[1],repo[:]) {i=kai.org_repo(&v.org,repo)}
-    if i<0 || !(v.org.repos[i].public || v.member) {
+    id:kai.Repo_Id
+    repo:authority.Repo
+    listed:=kai.hex_parse(parts[1],id[:])
+    if listed {repo,listed=authority.org_repo(&v.org,id)}
+    if !listed || !(repo.public || v.member) {
         out.status=404
         return
     }
+    refs,e:=authority.refs_read(sv.backing,org,repo.id,v.key)
+    if e!=.None {
+        out.status=404
+        return
+    }
+    // Only an org that exists opens a store, and only for a page of one of its repositories.
+    v.s=server_store(sv,org,.Repos)
+    if v.s==nil {
+        out.status=500
+        return
+    }
     switch {
-    case len(parts)==2: repo_page(h,&v,i,who,out)
-    case len(parts)>=4 && parts[2]=="c": change_page(h,&v,i,parts[3],who,out)
+    case len(parts)==2: repo_page(&v,repo,&refs,who,out)
+    case len(parts)>=4 && parts[2]=="c": change_page(&v,repo,&refs,parts[3],who,out)
     case len(parts)>=4 && parts[2]=="t":
         file,decoded:=tree_path(parts[4:])
         if !decoded {
             out.status=404
             return
         }
-        tree_page(h,&v,i,parts[3],file,who,out)
+        tree_page(&v,repo,&refs,parts[3],file,who,out)
     case: out.status=404
     }
 }
@@ -144,30 +159,32 @@ same_origin :: proc(r:^Request) -> bool {
 // What an org shows to who.
 @(private)
 Org_Access :: struct {
-    org:kai.Org,
-    s:^store.Store,
+    org:authority.Org,
+    key:kai.Key,      // of who looks; zero for nobody
     member:bool,
+    s:^store.Store,   // the org's repositories, once a page of one opens
 }
 
 @(private)
-org_access :: proc(h:^Hub,id:kai.Org_Id,who:^Session) -> (v:Org_Access,ok:bool) {
-    s,e:=kai.team_store(&h.team,id)
+org_access :: proc(sv:^Server,id:kai.Org_Id,who:^Web_Session) -> (v:Org_Access,ok:bool) {
+    o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
-    o,_,oe:=kai.org_effective_head(s,id,context.temp_allocator)
-    if oe!=.None {return}
-    v={org=o,s=s}
-    if who!=nil {_,v.member=kai.org_role(&o,who.key)}
+    v.org=o
+    if who!=nil {
+        v.key=who.key
+        _,v.member=authority.org_role(&v.org,who.key)
+    }
     public:=false
     for r in o.repos {public||=r.public}
     return v,v.member || public
 }
 
 @(private)
-home_page :: proc(h:^Hub,who:^Session,out:^Out) {
+home_page :: proc(sv:^Server,who:^Web_Session,out:^Out) {
     b:=page_begin(out,"Kai",who)
     mine,public:=0,0
-    for id in kai.team_org_ids(&h.team) {
-        v,ok:=org_access(h,id,who)
+    for id in folder_orgs(&sv.folder) {
+        v,ok:=org_access(sv,id,who)
         if !ok {continue}
         if v.member {
             if mine==0 {strings.write_string(b,"<h2>Your orgs</h2><ul class=\"list\">")}
@@ -183,12 +200,12 @@ home_page :: proc(h:^Hub,who:^Session,out:^Out) {
         }
     }
     if mine>0 || public>0 {strings.write_string(b,"</ul>")}
-    if mine==0 && public==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member joins this server to an org with <code>mirai kai serve --join &lt;invite&gt;</code>, and sets a web sign-in from its machine.</p>")}
+    if mine==0 && public==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server sets a web sign-in from its machine: <code>mirai kai web-login &lt;server&gt; &lt;name&gt;</code>.</p>")}
     page_end(b,out)
 }
 
 @(private)
-org_page :: proc(h:^Hub,v:^Org_Access,who:^Session,out:^Out) {
+org_page :: proc(v:^Org_Access,who:^Web_Session,out:^Out) {
     b:=page_begin(out,v.org.name,who)
     fmt.sbprintf(b,"<h1>%s</h1><h2>Repositories</h2><ul class=\"list\">",html(v.org.name))
     org:=v.org.id
@@ -209,14 +226,12 @@ org_page :: proc(h:^Hub,v:^Org_Access,who:^Session,out:^Out) {
 }
 
 @(private)
-repo_page :: proc(h:^Hub,v:^Org_Access,i:int,who:^Session,out:^Out) {
-    r:=v.org.repos[i]
+repo_page :: proc(v:^Org_Access,r:authority.Repo,refs:^authority.Refs,who:^Web_Session,out:^Out) {
     b:=page_begin(out,r.name,who)
     org:=v.org.id
     here:=fmt.tprintf("/%s/%s",id_text(org),id_text(r.id))
     fmt.sbprintf(b,"<p class=\"crumbs\"><a href=\"/%s\">%s</a> /</p><h1>%s</h1>",id_text(org),html(v.org.name),html(r.name))
-    refs,_,e:=kai.repo_refs_head(v.s,org,r.id,context.temp_allocator)
-    if e!=.None || len(refs.bookmarks)==0 {
+    if len(refs.bookmarks)==0 {
         strings.write_string(b,"<p class=\"muted\">Nobody published this repository yet: Publish to main from the editor's Kai tab.</p>")
         page_end(b,out)
         return
@@ -225,8 +240,7 @@ repo_page :: proc(h:^Hub,v:^Org_Access,i:int,who:^Session,out:^Out) {
     shown:=0
     for x,k in refs.bookmarks {
         if x.name=="main" {shown=k}
-        target:=x.target
-        fmt.sbprintf(b,"<tr><td>%s</td><td><a href=\"%s/c/%s\">%s</a></td><td><a href=\"%s/t/%s\">files</a></td></tr>",html(x.name),here,id_text(target),change_text(v.s,target),here,id_text(target))
+        fmt.sbprintf(b,"<tr><td>%s</td><td><a href=\"%s/c/%s\">%s</a></td><td><a href=\"%s/t/%s\">files</a></td></tr>",html(x.name),here,id_text(x.target),change_text(v.s,x.target),here,id_text(x.target))
     }
     strings.write_string(b,"</table>")
     fmt.sbprintf(b,"<h2>History of %s</h2><table>",html(refs.bookmarks[shown].name))
@@ -244,10 +258,9 @@ repo_page :: proc(h:^Hub,v:^Org_Access,i:int,who:^Session,out:^Out) {
 }
 
 @(private)
-change_page :: proc(h:^Hub,v:^Org_Access,i:int,text:string,who:^Session,out:^Out) {
-    r:=v.org.repos[i]
+change_page :: proc(v:^Org_Access,r:authority.Repo,refs:^authority.Refs,text:string,who:^Web_Session,out:^Out) {
     revision:kai.Revision
-    if !id_parse(text,revision[:]) || !reaches(v,r.id,revision) {
+    if !kai.hex_parse(text,revision[:]) || !reaches(v.s,refs,revision) {
         out.status=404
         return
     }
@@ -267,7 +280,6 @@ change_page :: proc(h:^Hub,v:^Org_Access,i:int,text:string,who:^Session,out:^Out
         if p,pe:=kai.change_get(v.s,c.parents[0],context.temp_allocator);pe==.None {before=p.tree}
         strings.write_string(b,"<p>Parents: ")
         for p,k in c.parents {
-            p:=p
             fmt.sbprintf(b,"%s<a href=\"%s/c/%s\">%s</a>",k>0?", ":"",here,id_text(p),change_text(v.s,p))
         }
         strings.write_string(b,"</p>")
@@ -283,10 +295,9 @@ change_page :: proc(h:^Hub,v:^Org_Access,i:int,text:string,who:^Session,out:^Out
 }
 
 @(private)
-tree_page :: proc(h:^Hub,v:^Org_Access,i:int,text,path:string,who:^Session,out:^Out) {
-    r:=v.org.repos[i]
+tree_page :: proc(v:^Org_Access,r:authority.Repo,refs:^authority.Refs,text,path:string,who:^Web_Session,out:^Out) {
     revision:kai.Revision
-    if !id_parse(text,revision[:]) || !reaches(v,r.id,revision) || !(path=="" || kai.path_valid(path)) {
+    if !kai.hex_parse(text,revision[:]) || !reaches(v.s,refs,revision) || !(path=="" || kai.path_valid(path)) {
         out.status=404
         return
     }
@@ -347,7 +358,7 @@ tree_page :: proc(h:^Hub,v:^Org_Access,i:int,text,path:string,who:^Session,out:^
         if fe==.Too_Large {
             fmt.sbprintf(b,"<p class=\"muted\">Past %s: too large to show here.</p>",base.bytes_text(FILE_SHOWN_MAX))
         } else if fe!=.None {
-            strings.write_string(b,"<p class=\"muted\">This server does not hold the file yet.</p>")
+            strings.write_string(b,"<p class=\"muted\">This file does not read on the server.</p>")
         } else if !utf8.valid_string(string(bytes)) || strings.index_byte(string(bytes),0)>=0 {
             fmt.sbprintf(b,"<p class=\"muted\">A binary file of %s: an asset opens in the editor.</p>",base.bytes_text(i64(len(bytes))))
         } else {
@@ -362,18 +373,16 @@ tree_page :: proc(h:^Hub,v:^Org_Access,i:int,text,path:string,who:^Session,out:^
 // Whether a shared bookmark of the repository reaches revision: a page shows
 // only a repository's own history, never an address of another.
 @(private)
-reaches :: proc(v:^Org_Access,repo:kai.Repo_Id,revision:kai.Revision) -> bool {
-    refs,_,e:=kai.repo_refs_head(v.s,v.org.id,repo,context.temp_allocator)
-    if e!=.None {return false}
+reaches :: proc(s:^store.Store,refs:^authority.Refs,revision:kai.Revision) -> bool {
     seen:=make(map[kai.Revision]bool,context.temp_allocator)
     stack:=make([dynamic]kai.Revision,context.temp_allocator)
     for b in refs.bookmarks {append(&stack,b.target)}
-    for len(stack)>0 && len(seen)<1<<16 {
+    for len(stack)>0 && len(seen)<REACH_MAX {
         x:=pop(&stack)
         if x==revision {return true}
         if seen[x] {continue}
         seen[x]=true
-        c,ce:=kai.change_get(v.s,x,context.temp_allocator)
+        c,ce:=kai.change_get(s,x,context.temp_allocator)
         if ce!=.None {continue}
         append(&stack,..c.parents)
     }
@@ -381,17 +390,17 @@ reaches :: proc(v:^Org_Access,repo:kai.Repo_Id,revision:kai.Revision) -> bool {
 }
 
 @(private)
-login_page :: proc(h:^Hub,out:^Out,why:string) {
+login_page :: proc(out:^Out,why:string) {
     b:=page_begin(out,"Sign in",nil)
     strings.write_string(b,"<h1>Sign in</h1>")
     if why!="" {fmt.sbprintf(b,"<p class=\"error\">%s</p>",html(why))}
     strings.write_string(b,`<form method="post" action="/login" class="form"><label>Name <input name="name" autocomplete="username" required></label><label>Password <input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button></form>`)
-    strings.write_string(b,`<p class="muted">A member sets a name and password from its machine: <code>mirai kai web-login &lt;server host:port&gt; &lt;name&gt;</code>. It sees what that machine's role in each org lets it see.</p>`)
+    strings.write_string(b,`<p class="muted">A member sets a name and password from its machine: <code>mirai kai web-login &lt;server&gt; &lt;name&gt;</code>. It sees what that machine's role in each org lets it see.</p>`)
     page_end(b,out)
 }
 
 @(private)
-page_begin :: proc(out:^Out,title:string,who:^Session) -> ^strings.Builder {
+page_begin :: proc(out:^Out,title:string,who:^Web_Session) -> ^strings.Builder {
     out.type="text/html; charset=utf-8"
     b:=new(strings.Builder,context.temp_allocator)
     b^=strings.builder_make(context.temp_allocator)
@@ -431,7 +440,9 @@ secure :: proc(r:^Request) -> string {
 
 @(private)
 author :: proc(v:^Org_Access,key:kai.Key) -> string {
-    if i:=kai.org_member(&v.org,key);i>=0 {return html(fmt.tprintf("%s (%s)",v.org.members[i].name,v.org.members[i].device))}
+    for m in v.org.members {
+        if m.key==key {return html(fmt.tprintf("%s (%s)",m.name,m.device))}
+    }
     k:=key
     return bytes_hex(k[:4])
 }
@@ -465,7 +476,6 @@ when_text :: proc(ns:i64) -> string {
 role_text :: proc(role:kai.Role) -> string {
     switch role {
     case .Reader: return "reader"
-    case .Node: return "server"
     case .Writer: return "writer"
     case .Admin: return "admin"
     }
@@ -511,23 +521,8 @@ id_text :: proc(x:$T) -> string {
 
 @(private)
 bytes_hex :: proc(bytes:[]u8) -> string {
-    buffer:=make([]u8,2*len(bytes),context.temp_allocator)
-    return hex_text(bytes,buffer)
+    return kai.hex_text(bytes,make([]u8,2*len(bytes),context.temp_allocator))
 }
-
-@(private)
-hex_text :: proc(bytes:[]u8,buffer:[]u8) -> string {
-    DIGITS :: [16]u8{'0','1','2','3','4','5','6','7','8','9','a','b','c','d','e','f'}
-    digits:=DIGITS
-    for x,k in bytes {
-        buffer[2*k]=digits[x>>4]
-        buffer[2*k+1]=digits[x&15]
-    }
-    return string(buffer[:2*len(bytes)])
-}
-
-@(private)
-id_parse :: proc(text:string,out:[]u8) -> bool {return hex_parse(text,out)}
 
 // The value of name in an application/x-www-form-urlencoded body, decoded,
 // in the temp allocator; "" when absent or malformed.
@@ -543,8 +538,8 @@ form_value :: proc(body:[]u8,name:string) -> string {
     return ""
 }
 
-// text with each %XX as its byte, and each '+' as a space when plus, in the
-// temp allocator; false on a '%' not followed by two hex digits.
+// text with each %XX (either case) as its byte, and each '+' as a space when
+// plus, in the temp allocator; false on a '%' not followed by two hex digits.
 @(private)
 percent_decode :: proc(text:string,plus:bool) -> (decoded:string,ok:bool) {
     b:=strings.builder_make(context.temp_allocator)
@@ -554,9 +549,10 @@ percent_decode :: proc(text:string,plus:bool) -> (decoded:string,ok:bool) {
         case c=='+' && plus: strings.write_byte(&b,' ')
         case c=='%':
             if k+2>=len(text) {return}
-            hi,lo:=hex_digit(lower(text[k+1])),hex_digit(lower(text[k+2]))
-            if hi<0 || lo<0 {return}
-            strings.write_byte(&b,u8(hi<<4|lo))
+            escape:=[2]u8{lower(text[k+1]),lower(text[k+2])}
+            value:[1]u8
+            if !kai.hex_parse(string(escape[:]),value[:]) {return}
+            strings.write_byte(&b,value[0])
             k+=2
         case: strings.write_byte(&b,c)
         }

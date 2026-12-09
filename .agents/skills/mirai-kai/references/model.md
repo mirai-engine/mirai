@@ -8,13 +8,16 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - Every Kai object is one object of the [store](../../mirai-store/SKILL.md): its kind and
   version in the meta of its root, then a `#packed` little-endian head, count-prefixed flat arrays
   and a string pool. A stored struct has no pointers and its reserved bytes are zero, so one
-  content has one address and a record can be copied in blocks.
+  content has one address and a record can be copied in blocks. The kinds (`Object_Kind`) are a
+  project's history (`Folder`, `Conflict`, `Change`), a repository's log (`View`, `Operation`),
+  a workspace's `Stat_Index`, and what a machine keeps for itself (`Note`, the texts of its
+  profile; `Told`, what a server said last: [machine](org.md#the-machine)).
 - What a decode reads is checked in full. Hostile bytes are `Corrupt`; a record of another
   version is refused and never migrated: an incompatible change updates all its consumers in the
   same task.
-- A signature covers every byte before it. It is verified when a record comes from a peer
-  (`change_verify`, `org_accept`, `repo_refs_accept`, `ddc_accept`), never on a local read: the
-  store already holds only what was accepted.
+- A change's signature covers every byte before it. The server verifies it (`change_verify`,
+  through `history_lacking`) before a ref names the change, so a change nobody signed never
+  stands on a server; a local read never verifies it.
 - A change keeps its `Change_Id` across rewrites; its revision is the address of its object. The
   operation that rewrote it records the predecessor, never the change, so a revision is
   content-addressed and never depends on the history of rewrites.
@@ -22,9 +25,10 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   author is accountable, coauthors only record.
 - A change carries a short, bounded list of attachments: objects of the store its writer
   names with a type that writer owns (the editor attaches the record of an agent's turn). Kai
-  never reads them; it serves, keeps and walks them as it does the change's tree, in what a pull
-  fetches and in what a sweep keeps. The list is ascending and
-  without repeats, so one change has one form; any other list is `Corrupt`.
+  never reads them: a push sends them with the change, a server keeps them as it keeps the
+  change's tree, and a sweep keeps them while the change stands. A pull brings the change without
+  them (`fetch_files` reads a tree). The list is ascending and without repeats, so one change has
+  one form; any other list is `Corrupt`.
 
 ## Trees
 
@@ -97,7 +101,7 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - A view is the visible heads (no visible change descends from another), each workspace's working
   copy and the bookmarks; a bookmark two operations moved apart holds the terms of a conflict,
   with the same algebra as files.
-- Each workspace writes only its own ref, in `kai-local-<repo>`, which no peer is served: its
+- Each workspace writes only its own ref, in `kai-local-<repo>`, which nothing sends: its
   operation heads, stat index and private state are local. Operations two workspaces wrote apart
   are merged by the next one that reads both (`op_heads_merge`): each view merged against their
   common operation, so working in two folders of one repository needs no coordination.
@@ -109,19 +113,25 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   takes the working copy, whose files do not change.
 - The graph index is derived: dense arrays extended as changes become visible, a topological order
   by construction, generations to stop a walk, and merge bases found from both sides.
-- A shared bookmark is not an operation of a repository: it is in the repository's `Repo_Refs`
-  record ([shared bookmarks](org.md#shared-bookmarks)), moved for the whole org.
+- A shared bookmark is not an operation of a repository: it is in the repository's refs document
+  on the org's server ([bookmarks and heads](org.md#shared-bookmarks-and-device-heads)), moved
+  for the whole org.
 - Retention: a prune is an operation whose parents are the one it follows and every operation a
   workspace's ref names. The log keeps what the workspaces' refs name and the operations not older
-  than the newest prune's time less `OP_RETENTION`; undo does not cross a prune. The store's sweep
-  follows refs and not the links inside Kai records, so whoever sweeps names as live what
-  `store_live` names: the operations kept and their views, and everything any other ref reaches,
-  walked by the kind of the object it names (`kai/reach.odin`): every version of each org
-  record, the closures of the changes the views and the shared bookmarks name, and every object
-  of the outputs of the derived data kept. That walker is the one place that says what a Kai
-  object names: the sweep and every pull read it, so a new kind is added there once. A server
-  sweeps when it drops derived data past its quota; on a machine `mirai kai prune` and
-  `kai.prune` run `cook/kai`'s `prune`, which also names what the asset library holds.
+  than the newest prune's time less `OP_RETENTION` (30 days); undo does not cross a prune. The
+  store's sweep follows refs and not the links inside Kai records, so whoever sweeps names as live
+  what `store_live` names: the operations kept and their views, and everything any other ref
+  reaches, walked by the kind of the object it names (`walk_children`, `kai/reach.odin`): the
+  closures of the changes the views name, and the history of the revisions each `Told` record
+  names (what a server said last of a repository's bookmarks and heads). That walker is the one
+  place that says what a Kai object names, so a new kind is added there once. On a machine `mirai
+  kai prune` and `kai.prune` run `cook/kai`'s `prune`, which also names what the asset library
+  holds; a server sweeps its own stores ([sweep](server.md#sweep-and-retention)).
+- `Span` (`kai/reach.odin`) is the other walk: what some revisions reach that others do not,
+  each object once, by what it is (changes, folders and conflicts, files and attachments, and the
+  changes and folders that are not here). A push, a pull, a server's check of a ref
+  (`history_lacking`) and its sweep walk with it, so their cost follows what is new and not the
+  size of the history.
 
 ## Workspaces
 
@@ -137,8 +147,12 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - An editor pushes the paths it changed (`workspace_touched`), so a snapshot stats only those and
   never scans the folder; a watch that overflows makes the next snapshot read it whole
   (`Touch_Mode.Full_Scan`, which no later report undoes until that snapshot).
-- A switch (checkout) writes only the files that differ, through a temporary file and a rename,
-  and records its target first, so one cut midway is finished by the next status or snapshot
+- A switch (checkout) writes only the files that differ, and records its target first: removals
+  and conflicts in order, then the folders of the files, then the files at once on the jobs of the
+  workspace's worker or, from `PARALLEL_MIN` files, of a system of its own (`files_parallel`, as
+  a snapshot hashes). A file goes in place where nothing is and through a temporary file and a
+  rename over what is there, and its row comes from one listing of its folder. Recording the
+  target first means one cut midway is finished by the next status or snapshot
   (`a_switch_cut_midway_recovers_on_status`); the conflicts it writes become the state's only
   once the state is saved, so one cut leaves the state in memory as on disk. A file a sibling
   workspace's saved stat index says it holds, settled and still of the row's size, time and
@@ -167,20 +181,21 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   snapshots and records the operation it stands on in `.mirai/kai/sandbox`; reset and stop give
   the workspace that operation's view (`vcs.workspace_reset`, one `Restore` operation an undo takes
   back) and write the files that differ, nothing copied; stop also removes the file. The other
-  workspaces keep their working copies, and a commit the sandbox shared stays this machine's
-  record. Refused in a sandbox already, outside one and while another process holds the
+  workspaces keep their working copies, and a commit the sandbox backed up stays this device's head
+  on the server. Refused in a sandbox already, outside one and while another process holds the
   workspace. `a_sandbox_takes_the_project_back_where_it_began`.
 
 ## Surfaces
 
-- `kai` has procedures for what needs no workspace (the machine, its orgs, invites, the agent)
-  and `cook/kai` for what does (opening a workspace over a project, snapshots with authors,
-  splitting, conflicts, publishing, pulling a repository into a folder).
-  `mirai kai`, the editor and the `kai.*` methods call those alike; a procedure that one of them
-  needs and the other does not have moves into one of the two packages.
-- Whatever a procedure writes to an org's heads tells the process's agent (`agent_changed`) so
-  peers hear of it at once. A failure fills `t.why` with what failed and how to fix it, and that
-  text is the one a person or an agent reads.
+- `kai` has the procedures of a repository and its workspaces with no server; `kai/remote` those
+  that ask a server and need no workspace (the machine's orgs, members, invites, refs, push and
+  pull of a history); `cook/kai` those that need a workspace (opening one over a project,
+  snapshots with authors, splitting, conflicts, commit, backup, publish, pull, update, fetch, locks,
+  pulling a repository into a folder). `mirai kai`, the editor and the `kai.*` methods call those
+  alike; a procedure that one of them needs and the other does not have moves into one of them.
+- Nothing of Kai runs between two calls: a call that needs the server opens a connection, asks and
+  closes it. A failure fills `t.why` with what failed and how to fix it, and that text is the one
+  a person or an agent reads.
 - The commands are in [common commands](../../mirai-projects/references/projects.md#common-commands)
   and `mirai kai` without arguments; the tab, the methods and what the editor pushes are in the
   [editor](../../mirai-editor/references/kai.md).

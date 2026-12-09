@@ -4,7 +4,9 @@ import "base:runtime"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:time"
+import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:store"
 
@@ -195,7 +197,7 @@ Filter :: struct {
 Workspace_Options :: struct {
     filter:Filter,
     drivers:[]Driver,
-    worker:jobs.Worker_Ref, // hashes changed files in parallel when given
+    worker:jobs.Worker_Ref, // runs the files of a snapshot or a checkout when given (files_parallel)
     sibling:string,         // a workspace of the same repository whose clean files a switch clones
 }
 
@@ -568,21 +570,22 @@ own_path :: proc(w:^Workspace,relative:string) -> bool {
 @(private)
 folder_scan :: proc(w:^Workspace,folder:string,depth:int,out:^[dynamic]Found,report:^Snapshot_Report) -> Error {
     if depth>DEPTH_MAX {return .Too_Large}
-    listed,e:=os.read_all_directory_by_path(folder=="" ? w.root : path_join(w.root,folder),context.temp_allocator)
+    listed,e:=base.folder_list(folder=="" ? w.root : path_join(w.root,folder),context.temp_allocator)
     if e!=nil {return .Io}
-    for info in listed {
-        relative:=folder=="" ? info.name : strings.concatenate({folder,"/",info.name},context.temp_allocator)
+    for entry in listed {
+        relative:=folder=="" ? entry.name : strings.concatenate({folder,"/",entry.name},context.temp_allocator)
         if !own_path(w,relative) {continue}
-        #partial switch info.type {
-        case .Directory:
+        switch entry.kind {
+        case .Folder:
             folder_scan(w,relative,depth+1,out,report) or_return
-        case .Regular:
+        case .File:
             if !path_valid(relative) {
                 report.skipped+=1
                 continue
             }
-            if _,f:=append(out,found_of(relative,info));f!=nil {return .Out_Of_Memory}
-        case:
+            f:=Found{path=relative,size=entry.size,mtime_ns=entry.modified,inode=entry.inode,executable=entry.executable}
+            if _,g:=append(out,f);g!=nil {return .Out_Of_Memory}
+        case .Other:
             report.skipped+=1
         }
     }
@@ -638,8 +641,7 @@ Hash_Job :: struct {
     files:[]^Found,
 }
 
-// Reads and puts each file, in parallel over the jobs of the workspace's
-// worker when it has one.
+// Reads and puts each file, at once (files_parallel).
 @(private)
 hash_files :: proc(w:^Workspace,files:[]^Found) {
     job:=Hash_Job{w,files}
@@ -656,11 +658,30 @@ hash_files :: proc(w:^Workspace,files:[]^Found) {
             if info,e:=os.lstat(path,context.temp_allocator);e!=nil || u64(info.size)!=size || time.to_unix_nanoseconds(info.modification_time)!=f.mtime_ns {f.racy=true}
         }
     }
-    if w.options.worker.system!=nil && len(files)>1 {
-        jobs.parallel_for(w.options.worker.system,w.options.worker.worker,len(files),1,run,&job)
-    } else {
-        run(&job,0,len(files),0)
+    files_parallel(w,len(files),run,&job)
+}
+
+// Files below which a workspace with no worker runs them on the calling
+// thread: starting the threads would cost more than they save.
+@(private) PARALLEL_MIN :: 64
+
+// Calls procedure over [0,count) one file at a time: on the jobs of the
+// workspace's worker when it has one, else of a system of its own from
+// PARALLEL_MIN files, else on the calling thread.
+@(private)
+files_parallel :: proc(w:^Workspace,count:int,procedure:proc(data:^$T,first,last:int,worker:int),data:^T) {
+    if count<=0 {return}
+    on:=w.options.worker
+    own:jobs.Job_System
+    if on.system==nil && count>=PARALLEL_MIN && jobs.system_init(&own,{threads=jobs.THREADS_AUTO,allocator=runtime.heap_allocator()}) {
+        on={system=&own,worker=jobs.OWNER}
     }
+    defer if on.system==&own {jobs.system_destroy(&own)}
+    if on.system==nil {
+        procedure(data,0,count,0)
+        return
+    }
+    jobs.parallel_for(on.system,on.worker,count,1,procedure,data)
 }
 
 @(private) READ_BYTES :: 1<<20
@@ -717,13 +738,12 @@ temp_path :: proc(path:string) -> string {
     return strings.concatenate({path,".",hex_text(id[:],buffer[:]),".kai-tmp"},context.temp_allocator)
 }
 
-// Writes the object at address to path through a temporary file and a rename,
-// cloning the file of a sibling workspace when its index says it holds the same bytes.
+// Writes the object at address to path: in place when nothing is there, else
+// whole through a temporary file and a rename; a folder there goes first. A
+// sibling workspace's file is cloned when its index says it holds the same
+// bytes. path's folder is there. buffer: READ_BYTES.
 @(private)
-file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,path:string,relative:string,executable:bool) -> Error {
-    if dir,_:=os.split_path(path);dir!="" {
-        if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Io}
-    }
+file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,path:string,relative:string,executable:bool,buffer:[]u8) -> Error {
     temp:=temp_path(path)
     if sibling_clone(w,sibling,relative,address,executable,temp) {
         if os.rename(temp,path)==nil {return .None}
@@ -741,13 +761,18 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
     defer if address!=empty_address() {store.object_close(&o)}
     perm:=os.Permissions_Read_All+{.Write_User}
     if executable {perm+=os.Permissions_Execute_All}
-    file,e:=os.open(temp,{.Write,.Create,.Trunc},perm)
-    if e!=nil {return .Io}
-    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
-    if made!=nil {
-        os.close(file)
-        os.remove(temp)
-        return .Out_Of_Memory
+    file,e:=os.open(path,{.Write,.Create,.Excl},perm)
+    if e==nil {
+        temp=path
+    } else {
+        info,f:=os.lstat(path,context.temp_allocator)
+        if f!=nil {return .Io}
+        if info.type==.Directory {
+            if os.remove_all(path)!=nil {return .Io}
+            temp=path
+        }
+        file,e=os.open(temp,{.Write,.Create,.Trunc},perm)
+        if e!=nil {return .Io}
     }
     failed:Error
     for at:=u64(0);at<total; {
@@ -757,7 +782,7 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
         at+=n
     }
     os.close(file)
-    if failed==.None && os.rename(temp,path)!=nil {failed=.Io}
+    if failed==.None && temp!=path && os.rename(temp,path)!=nil {failed=.Io}
     if failed!=.None {os.remove(temp)}
     return failed
 }
@@ -797,7 +822,9 @@ recover :: proc(w:^Workspace) -> (recovered:bool,error:Error) {
 // Writes the files that differ from the tree on disk to target: the target is
 // saved first, so a cut midway is finished by recover. The conflicts it
 // writes are staged and become the state's only once it is saved: one cut
-// midway leaves the state in memory as on disk.
+// midway leaves the state in memory as on disk. Removals and conflicts go
+// first, in order, then the folders of the files written, then the files at
+// once.
 @(private)
 checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
     w.state.target=target
@@ -812,70 +839,81 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
         for p in made {delete(p,w.allocator)}
     }
     content:=make([dynamic]u8,context.temp_allocator)
-    updates:=make([dynamic]Index_Update,context.temp_allocator)
     sibling:Stat_Index
     sibling_index(w,&sibling)
-    written:=0
-    for d in changes {
-        when ODIN_TEST {
-            if w.cut_after[0]>0 && written>=w.cut_after[0] {return .Io}
-        }
+    job:=Checkout_Job{w=w,sibling=&sibling,changes=changes[:]}
+    // One per change, in the order of the paths; a change that leaves no row keeps its path empty.
+    updates,ue:=make([]Index_Update,len(changes),context.temp_allocator)
+    writes:=make([dynamic]int,context.temp_allocator)
+    if ue!=nil {return .Out_Of_Memory}
+    job.updates=updates
+    for d,k in changes {
         path:=path_join(w.root,d.path)
         // A conflict this path held is replaced.
-        for m,k in staged.conflicts {
+        for m,i in staged.conflicts {
             if m.path!=d.path {continue}
-            ordered_remove(&staged.conflicts,k)
+            ordered_remove(&staged.conflicts,i)
             break
         }
         address:=d.after.address
-        executable:=d.after.kind==.Executable
         if !own_path(w,d.path) {continue}
+        if address!={} && d.after.kind!=.Conflict {
+            if _,e:=append(&writes,k);e!=nil {return .Out_Of_Memory}
+            continue
+        }
+        checkout_cut(&job) or_return
         found,here:=checkout_safe(w,d.path) or_return
-        switch {
-        case address=={}:
+        updates[k]={path=d.path,remove=true}
+        if address=={} {
             if e:=os.remove(path);e!=nil && os.exists(path) {return .Io}
             folders_prune(w,d.path)
-        case d.after.kind==.Conflict:
-            kind,has,e:=conflict_materialize(&w.repo.merger,address,d.path,&content)
-            if e!=.None {return e}
-            m:=Materialized{conflict=address}
-            if has {
-                if dir,_:=os.split_path(path);dir!="" {
-                    if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Io}
-                }
-                file_replace(path,content[:],kind==.Executable) or_return
-                put,f:=store.put(w.repo.s,content[:])
-                if f!=.None {return store_error(f)}
-                m.written=put
-            } else if here && found!=.Directory {
-                os.remove(path)
-            }
-            cloned,f:=strings.clone(d.path,w.allocator)
-            if f!=nil {return .Out_Of_Memory}
-            if _,g:=append(&made,cloned);g!=nil {
-                delete(cloned,w.allocator)
-                return .Out_Of_Memory
-            }
-            m.path=cloned
-            if _,g:=append(&staged.conflicts,m);g!=nil {return .Out_Of_Memory}
-        case:
-            if here && found==.Directory {
-                if os.remove_all(path)!=nil {return .Io}
-            }
-            file_write_object(w,&sibling,address,path,d.path,executable) or_return
+            continue
         }
-        written+=1
-        u:=Index_Update{path=d.path,remove=address=={} || d.after.kind==.Conflict}
-        if !u.remove {
-            info,e:=os.lstat(path,context.temp_allocator)
-            if e!=nil {return .Io}
-            // Racy: it was written now.
-            u.row=Stat_Row{size=u64(max(info.size,0)),mtime_ns=time.to_unix_nanoseconds(info.modification_time),inode=file_inode(info),address=address,flags=STAT_RACY}
-            if executable {u.row.flags|=STAT_EXECUTABLE}
+        kind,has,e:=conflict_materialize(&w.repo.merger,address,d.path,&content)
+        if e!=.None {return e}
+        m:=Materialized{conflict=address}
+        if has {
+            folder_make(w,d.path) or_return
+            file_replace(path,content[:],kind==.Executable) or_return
+            put,f:=store.put(w.repo.s,content[:])
+            if f!=.None {return store_error(f)}
+            m.written=put
+        } else if here && found!=.Directory {
+            os.remove(path)
         }
-        if _,e:=append(&updates,u);e!=nil {return .Out_Of_Memory}
+        cloned,f:=strings.clone(d.path,w.allocator)
+        if f!=nil {return .Out_Of_Memory}
+        if _,g:=append(&made,cloned);g!=nil {
+            delete(cloned,w.allocator)
+            return .Out_Of_Memory
+        }
+        m.path=cloned
+        if _,g:=append(&staged.conflicts,m);g!=nil {return .Out_Of_Memory}
     }
-    index_merge(&w.index,updates[:]) or_return
+    // Files of one folder follow each other: each folder is checked and made once.
+    folder:=""
+    for k,n in writes {
+        relative:=changes[k].path
+        at:=strings.last_index_byte(relative,'/')
+        if n>0 && at>=0 && relative[:at]==folder {continue}
+        folder_make(w,relative) or_return
+        folder=at>=0?relative[:at]:""
+    }
+    job.writes=writes[:]
+    errors,ee:=make([]Error,len(writes),context.temp_allocator)
+    if ee!=nil {return .Out_Of_Memory}
+    job.errors=errors
+    files_parallel(w,len(writes),checkout_run,&job)
+    for e in errors {e or_return}
+    rows_listed(w,changes[:],writes[:],updates) or_return
+    rows:=0
+    for u in updates {
+        if u.path=="" {continue}
+        updates[rows]=u
+        rows+=1
+    }
+    updates_settle(updates[:rows],time.now()._nsec)
+    index_merge(&w.index,updates[:rows]) or_return
     staged.tree,staged.target,staged.op=target,{},w.repo.op
     index_save(w,&w.index) or_return
     state_save(w,&staged) or_return
@@ -883,21 +921,118 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
     return .None
 }
 
-// What a checkout finds at relative before it writes there, when here: a
-// link there is replaced as a file is, never followed. A folder on the way
-// that is a link is refused, so nothing a checkout writes or removes lands
-// outside the root.
+// The files of a checkout that it writes at once.
+@(private)
+Checkout_Job :: struct {
+    w:^Workspace,
+    sibling:^Stat_Index,
+    changes:[]Diff,
+    writes:[]int,           // the changes that write a file
+    errors:[]Error,         // of each write
+    updates:[]Index_Update, // of each change
+    count:int,              // atomic: files begun, for cut_after
+    failed:bool,            // atomic: a write failed, those not begun are left
+}
+
+@(private)
+checkout_run :: proc(job:^Checkout_Job,first,last:int,worker:int) {
+    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
+    for n in first..<last {
+        if sync.atomic_load(&job.failed) {return}
+        job.errors[n]=made!=nil?.Out_Of_Memory:checkout_write(job,job.writes[n],buffer)
+        if job.errors[n]!=.None {sync.atomic_store(&job.failed,true)}
+    }
+}
+
+@(private)
+checkout_write :: proc(job:^Checkout_Job,k:int,buffer:[]u8) -> Error {
+    checkout_cut(job) or_return
+    w,d:=job.w,job.changes[k]
+    path:=path_join(w.root,d.path)
+    return file_write_object(w,job.sibling,d.after.address,path,d.path,d.after.kind==.Executable,buffer)
+}
+
+// The rows of the files a checkout wrote, from one listing of each of their
+// folders rather than a call per file.
+@(private)
+rows_listed :: proc(w:^Workspace,changes:[]Diff,writes:[]int,updates:[]Index_Update) -> Error {
+    listed:=make(map[string]base.Folder_Entry,allocator=context.temp_allocator)
+    folder:=""
+    for k,n in writes {
+        d:=changes[k]
+        at:=strings.last_index_byte(d.path,'/')
+        here:=at>=0?d.path[:at]:""
+        if n==0 || here!=folder {
+            folder=here
+            clear(&listed)
+            entries,e:=base.folder_list(folder==""?w.root:path_join(w.root,folder),context.temp_allocator)
+            if e!=nil {return .Io}
+            for entry in entries {
+                if _,f:=map_insert(&listed,entry.name,entry);f!=nil {return .Out_Of_Memory}
+            }
+        }
+        entry,found:=listed[d.path[at+1:]]
+        if !found {
+            // A name the listing spells otherwise, as a volume that folds case does.
+            info,e:=os.lstat(path_join(w.root,d.path),context.temp_allocator)
+            if e!=nil {return .Io}
+            entry=base.Folder_Entry{kind=info.type==.Regular?.File:.Other,size=u64(max(info.size,0)),modified=time.to_unix_nanoseconds(info.modification_time),inode=file_inode(info)}
+        }
+        if entry.kind!=.File {return .Io}
+        row:=Stat_Row{size=entry.size,mtime_ns=entry.modified,inode=entry.inode,address=d.after.address,flags=STAT_RACY}
+        if d.after.kind==.Executable {row.flags|=STAT_EXECUTABLE}
+        updates[k]={path=d.path,row=row}
+    }
+    return .None
+}
+
+// Io once a checkout began as many files as a test cuts it after.
+@(private)
+checkout_cut :: proc(job:^Checkout_Job) -> Error {
+    when ODIN_TEST {
+        cut:=job.w.cut_after[0]
+        if cut>0 && sync.atomic_add(&job.count,1)>=cut {return .Io}
+    }
+    return .None
+}
+
+// Makes the folder relative is in, unless it is there. A folder on the way
+// that is a link is refused, so nothing a checkout writes lands outside the
+// root.
+@(private)
+folder_make :: proc(w:^Workspace,relative:string) -> Error {
+    at:=strings.last_index_byte(relative,'/')
+    if at<0 {return .None}
+    if folders_safe(w,relative[:at]) or_return {return .None}
+    dir:=path_join(w.root,relative[:at])
+    if os.make_directory_all(dir)!=nil && !os.is_dir(dir) {return .Io}
+    return .None
+}
+
+// Whether every folder on the way to and including folder is one: false when
+// one is not there or is a file, Unsupported when one is a link.
+@(private)
+folders_safe :: proc(w:^Workspace,folder:string) -> (whole:bool,error:Error) {
+    for i in 1..=len(folder) {
+        if i<len(folder) && folder[i]!='/' {continue}
+        info,e:=os.lstat(path_join(w.root,folder[:i]),context.temp_allocator)
+        if e!=nil {return false,.None}
+        if info.type==.Symlink {return false,.Unsupported}
+        if info.type!=.Directory {return false,.None}
+    }
+    return true,.None
+}
+
+// What a checkout finds at relative before it removes or replaces it, when
+// here: a link there is replaced as a file is, never followed. A folder on
+// the way that is a link is refused.
 @(private)
 checkout_safe :: proc(w:^Workspace,relative:string) -> (found:os.File_Type,here:bool,error:Error) {
-    for i in 0..=len(relative) {
-        if i<len(relative) && relative[i]!='/' {continue}
-        info,e:=os.lstat(path_join(w.root,relative[:i]),context.temp_allocator)
-        if e!=nil {return}
-        if i==len(relative) {return info.type,true,.None}
-        if info.type==.Symlink {return {},false,.Unsupported}
-        if info.type!=.Directory {return}
-    }
-    return
+    at:=strings.last_index_byte(relative,'/')
+    if at>=0 && !(folders_safe(w,relative[:at]) or_return) {return}
+    info,e:=os.lstat(path_join(w.root,relative),context.temp_allocator)
+    if e!=nil {return}
+    return info.type,true,.None
 }
 
 // Removes the folders a deleted file leaves empty.
@@ -920,6 +1055,16 @@ Index_Update :: struct {
     path:string,
     row:Stat_Row,
     remove:bool,
+}
+
+// Rows of files a checkout wrote more than SETTLED_NANOSECONDS before now are no
+// longer racy: a later change cannot repeat their time, so a long checkout
+// leaves its files settled and the next snapshot does not read them all again.
+@(private)
+updates_settle :: proc(updates:[]Index_Update,now:i64) {
+    for &u in updates {
+        if !u.remove && now-u.row.mtime_ns>SETTLED_NANOSECONDS {u.row.flags&=~STAT_RACY}
+    }
 }
 
 // Puts updates, sorted by path, into the index in one pass. The paths of the

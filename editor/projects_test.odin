@@ -15,6 +15,8 @@ import img "mirai:cook/image"
 import "mirai:cook/install"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:kai/hub"
+import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -369,6 +371,9 @@ the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window :: proc(t:^testi
 projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"projects-publish")
     if folder=="" {return}
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"projects-publish-server") {return}
+    defer hub.server_stop(&sv)
     root:=project.path_absolute(folder,context.temp_allocator)
     proj:=project.path(root,"game",allocator=context.temp_allocator)
     testing.expect(t,base.make_directory_all(proj)==nil)
@@ -383,16 +388,15 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
     p.shown=true
     project.recent_add(&p.recent,proj,100)
     k:Kai
-    k.mesh_loopback=true
     s:=Session{projects=p,store=opened,kai=&k}
     defer projects_cancel(&s)
     defer kai_team_close(&s)
     kai_team_open(&s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     team:=&s.kai.team.team
-    testing.expect_value(t,vcs.team_profile_set(team,"ana","mac"),vcs.Error.None)
-    org,oe:=vcs.team_org_create(team,"studio")
-    if !testing.expect_value(t,oe,vcs.Error.None) {return}
+    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
+    org,oe:=remote.team_org_create(team,kai_server_text(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
 
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
@@ -406,7 +410,8 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
     testing.expectf(t,p.rows[0].bytes>0 && base.text_get(p.rows[0].size[:])!="","local Kai project reports its size: %d (%q)",p.rows[0].bytes,base.text_get(p.rows[0].size[:]))
 
     kai_launcher_publish(&s,proj)
-    testing.expect(t,p.rows[0].sync==.Synced,"after direct publish the workspace shows Synced")
+    job:=kai_job_wait(&s)
+    testing.expectf(t,job.state=="done" && p.rows[0].sync==.Synced,"after direct publish the workspace shows Synced: %v",job^)
 
     // Edit and snapshot the workspace externally; explicit Refresh picks up Publish again.
     testing.expect(t,os.write_entire_file(project.path(proj,"notes.txt",allocator=context.temp_allocator),transmute([]u8)string("updated\n"))==nil)
@@ -458,17 +463,19 @@ the_launcher_team_view_scrolls_with_the_wheel :: proc(t:^testing.T) {
     if !testing.expect_value(t,se,store.Error.None) {return}
     defer store.close(&opened)
     s.store=opened
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"projects-team-scroll-server") {return}
+    defer hub.server_stop(&sv)
     k:Kai
-    k.mesh_loopback=true
     s.kai=&k
     defer kai_team_close(s)
     kai_team_open(s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     team:=&s.kai.team.team
-    testing.expect_value(t,vcs.team_profile_set(team,"ana","mac"),vcs.Error.None)
+    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
     for i in 0..<10 {
-        _,oe:=vcs.team_org_create(team,fmt.tprintf("org-%d",i))
-        if !testing.expect_value(t,oe,vcs.Error.None) {return}
+        _,oe:=remote.team_org_create(team,kai_server_text(&sv),fmt.tprintf("org-%d",i),sv.operator)
+        if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
     }
     kai_team_wrote(s)
 
@@ -554,6 +561,9 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     plain:=join(root,"plain")
     testing.expect(t,base.make_directory_all(plain)==nil)
 
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"projects-remove-server") {return}
+    defer hub.server_stop(&sv)
     opened,se:=store.open(join(root,"store"))
     if !testing.expect_value(t,se,store.Error.None) {return}
     defer store.close(&opened)
@@ -561,16 +571,15 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     p.shown,p.launcher=true,true
     project.recent_add(&p.recent,proj,100)
     k:Kai
-    k.mesh_loopback=true
     s:=Session{projects=p,store=opened,kai=&k,engine_root=engine}
     defer projects_cancel(&s)
     defer kai_team_close(&s)
     kai_team_open(&s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     team:=&s.kai.team.team
-    testing.expect_value(t,vcs.team_profile_set(team,"ana","mac"),vcs.Error.None)
-    org,oe:=vcs.team_org_create(team,"studio")
-    if !testing.expect_value(t,oe,vcs.Error.None) {return}
+    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
+    org,oe:=remote.team_org_create(team,kai_server_text(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
     _,je:=ka.project_join(&kp,team,org,false)
@@ -623,7 +632,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     testing.expect(t,strings.contains(projects_remove_refusal(&s,proj),"not a folder"),"a folder removed is not removed twice")
 }
 
-// A linked project the org's main moved past shows Update available and an Update button that
+// A linked project the org's main moved past shows Behind and an Update button that
 // takes main into it; an opening that failed offers to update the git plugin its error names and
 // to clean its build cache; a right click on a row opens its menu, whose Remove local copy asks to
 // confirm.
@@ -637,15 +646,18 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     if !testing.expect_value(t,se,store.Error.None) {return}
     defer store.close(&opened)
     s.store=opened
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"projects-update-server") {return}
+    defer hub.server_stop(&sv)
     k:Kai
-    k.mesh_loopback=true
     s.kai=&k
     defer kai_team_close(s)
     kai_team_open(s)
     if !testing.expect(t,s.kai.team!=nil && s.kai.team.status!=.Closed) {return}
     team:=&s.kai.team.team
-    testing.expect_value(t,vcs.team_profile_set(team,"ana","mac"),vcs.Error.None)
-    org,_:=vcs.team_org_create(team,"studio")
+    testing.expect_value(t,remote.team_profile_set(team,"ana","mac"),vcs.Error.None)
+    org,oe:=remote.team_org_create(team,kai_server_text(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
 
     first:=project.path(f.root,"first",allocator=context.temp_allocator)
     second:=project.path(f.root,"second",allocator=context.temp_allocator)
@@ -693,6 +705,7 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     if !testing.expect(t,has_update && update.w>0,"the row shows Update") {return}
     frame(t,&ctx,s,{size=size,pointer=ui.rect_center(update),down={.Left},pressed={.Left}})
     frame(t,&ctx,s,{size=size,pointer=ui.rect_center(update),released={.Left}})
+    if job:=kai_job_wait(s);!testing.expectf(t,job.kind=="update" && job.state=="done","the update is done: %v",job^) {return}
     text,read_error:=os.read_entire_file(project.path(second,"notes.txt",allocator=context.temp_allocator),context.temp_allocator)
     testing.expect(t,read_error==nil && string(text)=="from main\n","Update wrote main's files")
     testing.expect(t,p.rows[0].sync==.Synced,"the row is synced after Update")

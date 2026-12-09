@@ -11,6 +11,7 @@ import "mirai:core"
 import "mirai:editor/history"
 import "mirai:host"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:store"
@@ -74,6 +75,8 @@ Kai_File :: struct {
     path:string,
     mark:u8,      // A added, D removed, M changed, C in conflict
     changed:bool, // by the working change: a conflict of its parents is listed but not
+    locked_by:string, // person@device of another device that holds its lock in the org; "" none
+    locked:bool,  // this device holds its lock
 }
 
 Kai_Row :: struct {
@@ -84,6 +87,7 @@ Kai_Row :: struct {
     conflicts:u32,
     authors,turns:int,
     revision:vcs.Revision,
+    here:bool,    // its files are on this machine; else they stay on the server until a fetch
 }
 
 // What the tab shows, in the arena.
@@ -100,6 +104,8 @@ Kai_View :: struct {
     redo:bool,            // the newest operation is an undo
     fields:[]ka.Field_Conflict, // of the conflict unfolded
     whole:bool,           // the conflict unfolded resolves whole: not an asset
+    sync:ka.Workspace_Sync, // against the org's main, as its server said last
+    main_here:bool,       // behind main: its files are on this machine, so an update needs no server
 }
 
 Kai_State :: struct {
@@ -128,6 +134,7 @@ Kai_State :: struct {
     picked:vcs.Revision,   // the change of the log whose files show
     detail:Kai_Detail,     // a file of a change, open in the tab
     tab:Kai_Tab,
+    here:map[vcs.Revision]bool, // whether the files of a change of the log are on this machine, by change
 }
 
 // Whether the project's workspace is open.
@@ -140,17 +147,17 @@ Kai_Workspace_Status :: enum u8 {
 @(storage)
 Kai :: struct {
     state:^Kai_State,
-    team:^Kai_Team,   // the machine of the store and its agent: with the workspace, or alone in a launcher
+    team:^Kai_Team,   // the machine of the store, its orgs and their servers: with the workspace, or alone in a launcher
     status:Kai_Workspace_Status,
     error:vcs.Error,  // Closed: why
     key:vcs.Key,      // this editor's identity in every session and change
-    mesh_loopback:bool, // the agent the editor starts listens on 127.0.0.1 alone, with no beacon: tests
-    server:string,      // optional central server host:port override (tests)
+    asked:u64,        // the requests calls of the API asked so far: the ticket of the last
 }
 
-// The workspace of the project; nil when it has none open.
+// The workspace of the project; nil when it has none open, or while a job
+// with the org's server works on it (kai_jobs.odin).
 kai_workspace :: proc(s:^Session) -> ^vcs.Workspace {
-    if s.kai==nil || s.kai.state==nil {return nil}
+    if s.kai==nil || s.kai.state==nil || kai_job_holds_project(s) {return nil}
     return &s.kai.state.project.workspace
 }
 
@@ -257,6 +264,7 @@ kai_close :: proc(s:^Session) {
     delete(st.picks)
     kai_checks_reset(st,false)
     delete(st.toggled)
+    delete(st.here)
     free(st)
     k.state=nil
 }
@@ -373,6 +381,10 @@ kai_missing :: proc(s:^Session) -> string {
     if !s.has_project {return "The editor has no project"}
     if s.store.root=="" {return "The editor has no store, where Kai keeps the changes: start it with --store <folder>"}
     if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended {return "A guest of a session keeps no changes: its host records them"}
+    if kai_job_holds_project(s) {
+        doing:=KAI_JOB_DOING
+        return fmt.tprintf("%s with the org's server: the workspace is the job's until it ends (kai.job says how far it is, kai.cancel stops it)",doing[s.kai.team.job.kind])
+    }
     if k:=s.kai;k!=nil && k.status==.Closed {
         if k.error==.Missing {return "The project does not use version control: kai.init, or Enable Kai in the Kai tab, makes it a Kai workspace"}
         return fmt.tprintf("The Kai workspace of the project does not open: %s",vcs.error_text(k.error))
@@ -421,6 +433,8 @@ kai_prepare :: proc(s:^Session) -> (w:^vcs.Workspace,message:string) {
 kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     kai_wrote(s,changed)
     kai_read(s)
+    // A commit it made goes up to the org's server by itself.
+    if t:=s.kai.team;t!=nil && e==.None {kai_watch_backup_ask(&t.watch)}
     if e!=.None {return vcs.error_text(e)}
     return ""
 }
@@ -485,27 +499,40 @@ kai_commit_checked :: proc(s:^Session,description:string) -> (message:string,ok:
     return
 }
 
-// Commits the working change (ka.commit), described with description when
-// given and with only the files under paths when given, and shares it with
-// the org's machines: main does not move. What it says, the change it closed
-// and whether it committed.
+// Commits the working change (ka.commit) on this machine, described with
+// description when given and with only the files under paths when given: it
+// asks the server nothing, and the watch backs it up there after. What it
+// says, the change it closed and whether it committed.
 kai_commit :: proc(s:^Session,description:string,paths:[]string) -> (message:string,revision:vcs.Revision,ok:bool) {
     w:^vcs.Workspace
     if w,message=kai_prepare(s);w==nil {return}
-    t:^vcs.Team
+    t:^remote.Team
     if t,message=kai_team_of(s);t==nil {return}
-    k:=s.kai.team
-    agent:^vcs.Agent=k.status==.Running?&k.agent:nil
     changed:=make([dynamic]string,context.temp_allocator)
-    shared:ka.Commit_Shared
     e:vcs.Error
-    revision,shared,e=ka.commit(&s.kai.state.project,t,agent,description,paths,&changed)
+    revision,e=ka.commit(&s.kai.state.project,t,description,paths,&changed)
     why:=t.why
     if message=kai_finish(s,e,changed[:]);e!=.None {return why!=""?why:message,{},false}
-    kai_team_wrote(s)
     c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
     id:=ka.change_text(c.id)
-    return ka.commit_text(id[:min(len(id),8)],shared),revision,true
+    return ka.commit_text(&s.kai.state.project,t,id[:min(len(id),8)]),revision,true
+}
+
+// Forgets which changes of the log have their files here: a pull or a fetch
+// brought some.
+kai_here_forget :: proc(st:^Kai_State) {clear(&st.here)}
+
+// Whether the files of revision are on this machine, asked once per change
+// against those of the working copy, which are.
+@(private)
+kai_here :: proc(st:^Kai_State,w:^vcs.Workspace,revision,working:vcs.Revision) -> bool {
+    if revision==working {return true}
+    if here,known:=st.here[revision];known {return here}
+    held:=[1]vcs.Revision{working}
+    lacking,e:=remote.files_lacking(w.repo.s,revision,held[:])
+    here:=e==.None && len(lacking)==0
+    st.here[revision]=here
+    return here
 }
 
 // Splits the change text names by paths: the first keeps the change with the
@@ -591,7 +618,7 @@ kai_changed_read :: proc(st:^Kai_State,w:^vcs.Workspace,working:vcs.Revision) {
     if ka.diff(w,working,&diffs,a)!=.None {return}
     changed,e:=make([]Kai_File,len(diffs),a)
     if e!=nil {return}
-    for d,i in diffs {changed[i]={d.path,vcs.diff_mark(d),true}}
+    for d,i in diffs {changed[i]={path=d.path,mark=vcs.diff_mark(d),changed=true}}
     st.changed,st.changed_of=changed,working
 }
 
@@ -617,7 +644,7 @@ kai_read :: proc(s:^Session) {
     files:=make([dynamic]Kai_File,0,len(st.changed)+len(w.state.conflicts),a)
     unfolded:=false // the conflict unfolded is one still
     for m in w.state.conflicts {
-        append(&files,Kai_File{strings.clone(m.path,a),'C',false})
+        append(&files,Kai_File{path=strings.clone(m.path,a),mark='C'})
         unfolded||=m.path==st.unfolded
     }
     // A conflict an edit or another operation resolved folds.
@@ -633,6 +660,15 @@ kai_read :: proc(s:^Session) {
             if f.path==d.path {f.changed,listed=true,true;break}
         }
         if !listed {append(&files,d)}
+    }
+    for &f in files {
+        holder,mine:=kai_lock_of(s,f.path)
+        f.locked=mine
+        if !mine {f.locked_by=strings.clone(holder,a)}
+    }
+    if t:=s.kai.team;t!=nil && t.status!=.Closed {
+        state:=ka.project_sync_state(&s.store,&t.team,s.project_root)
+        v.sync,v.main_here=state.sync,state.main_here
     }
     v.files=files[:]
     // A check of a file no longer listed goes.
@@ -654,13 +690,14 @@ kai_read :: proc(s:^Session) {
             change=ka.change_text(row.change.id,a),description=row.change.description,
             bookmarks=strings.join(names[:],", ",a),working=row.working,conflicts=row.conflicts,
             authors=len(row.change.coauthors),turns=kai_turns(row.change.attachments),revision=row.revision,
+            here=kai_here(st,w,row.revision,working),
         }
     }
     if st.picked!={} {
         changed:=make([dynamic]vcs.Diff,context.temp_allocator)
         if ka.diff(w,st.picked,&changed,a)==.None {
             v.picked=make([]Kai_File,len(changed),a)
-            for d,k in changed {v.picked[k]={d.path,vcs.diff_mark(d),true}}
+            for d,k in changed {v.picked[k]={path=d.path,mark=vcs.diff_mark(d),changed=true}}
         } else {
             st.picked={}
         }

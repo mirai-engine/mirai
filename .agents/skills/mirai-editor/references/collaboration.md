@@ -38,26 +38,28 @@ the members of the project's Kai org).
 
 ## Invitations between members
 
-- `collab_invites.odin`. When the open project is a workspace of a repository of a Kai org and
-  the machine's agent runs, a host's Session popup lists under ONLINE MEMBERS the members its
-  agent is connected to who read the repository (`vcs.agent_share_peers`, read again once the
-  agent moved, at most every `COLLAB_MEMBERS_EVERY`), each with Invite: one click sends the
-  session's code to that member over Kai
-  ([session invitations](../../mirai-kai/references/sync.md#session-invitations)).
-  It reads Invited until the member declines (Declined, and Invite again); offers last as long as
-  the host's session.
-- Each frame the editor takes what its agent kept into `Collab.invites`: one invitation per
-  sender, the newest, up to `COLLAB_INVITES`. While one waits the Session button shows an accent
-  dot in place of the green one, and the popup lists INVITATIONS (who invites, to which
-  repository) with Accept (joins as Session > Join into the open project; a refused join keeps
-  the invitation), Decline (tells the sender and drops it) and Ignore (drops it, telling nobody,
-  blocking nothing).
+- `collab_invites.odin`. When the open project is a workspace of a repository of a Kai org, a
+  host's Session popup lists under MEMBERS the other members of the org (read again once the
+  team's view moved), each with Invite: one click sends the session's code to that member as a
+  note through the org's server (`remote.note`), which reaches the editors of that member
+  connected to the server; one that reaches none says so. It reads Invited until the member
+  declines (Declined, and Invite again); offers last as long as the host's session.
+- Each frame the editor takes the notes the team's watch received
+  ([Kai in the editor](kai.md#team)) into `Collab.invites`, dropping those whose sender is no
+  member of the org: one invitation per sender, the newest, up to `COLLAB_INVITES`. While one
+  waits the Session button shows an accent dot in place of the green one, and the popup lists
+  INVITATIONS (who invites, to which repository) with Accept (joins as Session > Join into the
+  open project; a refused join keeps the invitation), Decline (tells the sender by note and drops
+  it) and Ignore (drops it, telling nobody, blocking nothing).
 - `collab.status` gives `members` and `invites`; `collab.invite` offers to a member and
   `collab.answer` answers an invitation, each by a name or at least 4 hex digits of a key.
 - Tests: `collab_invites_keep_one_offer_per_sender_and_mark_declines`,
   `collab_invite_answers_move_the_invitation` and
   `the_share_popup_lists_invitations_with_their_answers` (`collab_invites_test.odin`);
-  `accepting_an_invitation_joins_the_hosts_session` (`collab_share_test.odin`).
+  `accepting_an_invitation_joins_the_hosts_session` (`collab_share_test.odin`);
+  `collab_notes_read_back_and_refuse_what_is_none` (the note's bytes) and a note delivered
+  through a server in `editor_kai_publishes_through_the_server_and_a_launcher_clones_it`
+  (`kai_test.odin`).
 
 ## The project
 
