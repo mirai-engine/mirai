@@ -92,7 +92,8 @@ answered and closes.
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
-  kept plain is kept plain, not encoded again (`chunks_take`).
+  kept plain is kept plain, not encoded again, and the chunks of a message go into the store in
+  few writes rather than one each (`chunks_take`, `store.receive_chunk`).
 
 ## Push
 
