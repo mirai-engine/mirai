@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:time"
+import "mirai:std/base"
 import "mirai:std/jobs"
 import "mirai:store"
 
@@ -568,21 +569,22 @@ own_path :: proc(w:^Workspace,relative:string) -> bool {
 @(private)
 folder_scan :: proc(w:^Workspace,folder:string,depth:int,out:^[dynamic]Found,report:^Snapshot_Report) -> Error {
     if depth>DEPTH_MAX {return .Too_Large}
-    listed,e:=os.read_all_directory_by_path(folder=="" ? w.root : path_join(w.root,folder),context.temp_allocator)
+    listed,e:=base.folder_list(folder=="" ? w.root : path_join(w.root,folder),context.temp_allocator)
     if e!=nil {return .Io}
-    for info in listed {
-        relative:=folder=="" ? info.name : strings.concatenate({folder,"/",info.name},context.temp_allocator)
+    for entry in listed {
+        relative:=folder=="" ? entry.name : strings.concatenate({folder,"/",entry.name},context.temp_allocator)
         if !own_path(w,relative) {continue}
-        #partial switch info.type {
-        case .Directory:
+        switch entry.kind {
+        case .Folder:
             folder_scan(w,relative,depth+1,out,report) or_return
-        case .Regular:
+        case .File:
             if !path_valid(relative) {
                 report.skipped+=1
                 continue
             }
-            if _,f:=append(out,found_of(relative,info));f!=nil {return .Out_Of_Memory}
-        case:
+            f:=Found{path=relative,size=entry.size,mtime_ns=entry.modified,inode=entry.inode,executable=entry.executable}
+            if _,g:=append(out,f);g!=nil {return .Out_Of_Memory}
+        case .Other:
             report.skipped+=1
         }
     }
@@ -869,12 +871,12 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
         if !u.remove {
             info,e:=os.lstat(path,context.temp_allocator)
             if e!=nil {return .Io}
-            // Racy: it was written now.
             u.row=Stat_Row{size=u64(max(info.size,0)),mtime_ns=time.to_unix_nanoseconds(info.modification_time),inode=file_inode(info),address=address,flags=STAT_RACY}
             if executable {u.row.flags|=STAT_EXECUTABLE}
         }
         if _,e:=append(&updates,u);e!=nil {return .Out_Of_Memory}
     }
+    updates_settle(updates[:],time.now()._nsec)
     index_merge(&w.index,updates[:]) or_return
     staged.tree,staged.target,staged.op=target,{},w.repo.op
     index_save(w,&w.index) or_return
@@ -920,6 +922,16 @@ Index_Update :: struct {
     path:string,
     row:Stat_Row,
     remove:bool,
+}
+
+// Rows of files a checkout wrote more than SETTLED_NANOSECONDS before now are no
+// longer racy: a later change cannot repeat their time, so a long checkout
+// leaves its files settled and the next snapshot does not read them all again.
+@(private)
+updates_settle :: proc(updates:[]Index_Update,now:i64) {
+    for &u in updates {
+        if !u.remove && now-u.row.mtime_ns>SETTLED_NANOSECONDS {u.row.flags&=~STAT_RACY}
+    }
 }
 
 // Puts updates, sorted by path, into the index in one pass. The paths of the

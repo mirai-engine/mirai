@@ -27,3 +27,19 @@ copy_directory_all :: proc(dst,src:string) -> os.Error {
     }
     return nil
 }
+
+Folder_Entry_Kind :: enum u8 {
+    File,
+    Folder,
+    Other, // a link, a device: neither read nor entered
+}
+
+// An entry of a folder, as folder_list states it.
+Folder_Entry :: struct {
+    name:string,
+    kind:Folder_Entry_Kind,
+    size:u64,        // bytes, of a file
+    modified:i64,    // ns since the Unix epoch
+    inode:u64,       // 0 where a listing gives none (Windows)
+    executable:bool, // false where the system keeps no such bit (Windows)
+}

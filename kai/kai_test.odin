@@ -1081,3 +1081,17 @@ a_workspace_added_beside_another_is_forgotten_and_pruned :: proc(t:^testing.T) {
         testing.expect(t,view_workspace(&a.repo.view,a.repo.workspace)!={},"the workspace that stays is whole after the prune")
     }
 }
+
+@(test)
+a_checkout_settles_the_files_it_wrote_long_ago :: proc(t:^testing.T) {
+    now:=i64(100)*SETTLED_NANOSECONDS
+    updates:=[?]Index_Update{
+        {path="old",row={mtime_ns=now-SETTLED_NANOSECONDS-1,flags=STAT_RACY|STAT_EXECUTABLE}},
+        {path="edge",row={mtime_ns=now-SETTLED_NANOSECONDS,flags=STAT_RACY}},
+        {path="new",row={mtime_ns=now,flags=STAT_RACY}},
+        {path="ahead",row={mtime_ns=now+SETTLED_NANOSECONDS*4,flags=STAT_RACY}},
+    }
+    updates_settle(updates[:],now)
+    testing.expect_value(t,updates[0].row.flags,STAT_EXECUTABLE)
+    for u in updates[1:] {testing.expect_value(t,u.row.flags,STAT_RACY)}
+}
