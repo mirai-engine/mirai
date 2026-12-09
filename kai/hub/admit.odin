@@ -1,0 +1,252 @@
+package hub
+
+import "core:crypto"
+import "core:net"
+import "core:sync"
+import "core:thread"
+import "core:time"
+import "mirai:kai"
+import "mirai:kai/authority"
+
+// Who a connection is to the server and what it is told: the slot each holds,
+// the role and the tokens of its device in an org, and the events a watcher
+// is sent.
+
+@(private)
+Slot :: struct {
+    open,proved:bool,
+    address:net.Address,
+    socket:net.TCP_Socket,
+    c:^kai.Conn,       // once proved
+    watching:bool,
+    watch_org:kai.Org_Id,
+    watch_id:u32,
+    outbox:^Outbox,    // a watcher's events, which its own thread sends
+    holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
+    holds:kai.Revision,
+    meet_ip:[4]u8,          // where it says a member of its own network meets it
+    meet_port:u16,          // the port its connection to the server leaves from; zero: it serves none
+}
+
+// The events that wait for one watcher, sent by a thread of its own, so a
+// watcher that reads nothing holds up nobody: past OUTBOX_BYTES it is let go.
+@(private)
+Outbox :: struct {
+    sv:^Server,
+    c:^kai.Conn,
+    pending:[OUTBOX_BYTES]u8, // each event as its size u16 and its body; under the server's lock
+    used:int,                 // under the server's lock
+    ended:bool,               // under the server's lock
+    ready:sync.Cond,
+    sending:[OUTBOX_BYTES]u8, // what the thread took, its own
+    thread:^thread.Thread,
+}
+
+// The role of the session's device in org, read again every ROLE_SECONDS
+// with the scopes of the tokens it uses there: a member removed, a role
+// changed or a token dropped or past its time holds no longer than that.
+@(private)
+session_role :: proc(se:^Caller,org:kai.Org_Id) -> (role:kai.Role,member:bool,public:bool,found:bool) {
+    if se.role_org==org && se.role_read!={} && time.tick_since(se.role_read)<ROLE_SECONDS*time.Second {return se.role,se.member,se.public,true}
+    o,e:=authority.org_read(se.sv.backing,org)
+    if e!=.None {return}
+    se.role_org,se.role_read=org,time.tick_now()
+    se.role,se.member=authority.org_role(&o,se.key)
+    se.public=false
+    for x in o.repos {se.public||=x.public}
+    now:=time.now()._nsec
+    for &t in se.tokens {
+        if t.org!=org || t.scopes=={} {continue}
+        t.scopes=token_scopes(&o,t.secret,now)
+        if t.scopes=={} {crypto.zero_explicit(&t,size_of(t))}
+    }
+    return se.role,se.member,se.public,true
+}
+
+// The scopes the token of secret gives in o now.
+@(private)
+token_scopes :: proc(o:^authority.Org,secret:[32]u8,now:i64) -> (scopes:authority.Scopes) {
+    for scope in authority.Scope {
+        if authority.org_token_allows(o,secret,scope,now) {scopes+={scope}}
+    }
+    return
+}
+
+@(private)
+session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
+    if _,_,_,found:=session_role(se,org);!found {return false}
+    for t in se.tokens {
+        if t.org==org && scope in t.scopes {return true}
+    }
+    return false
+}
+
+// --- Events ---
+
+// Puts an event for the watcher of slot x in its outbox: the event's kind,
+// then parts. Under the server's lock. A watcher whose outbox is full reads
+// none of what it was sent and is let go. False when it took nothing.
+@(private)
+event_put :: proc(x:^Slot,kind:kai.Event_Kind,parts:..[]u8) -> bool {
+    ob:=x.outbox
+    if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
+    n:=4+1
+    for p in parts {n+=len(p)}
+    if ob.used+2+n>OUTBOX_BYTES {
+        x.watching=false
+        kai.conn_close(x.c)
+        return false
+    }
+    b:=ob.pending[ob.used:]
+    b[0],b[1]=u8(n),u8(n>>8)
+    id:=transmute([4]u8)u32le(x.watch_id)
+    copy(b[2:],id[:])
+    b[6]=u8(kind)
+    at:=7
+    for p in parts {
+        copy(b[at:],p)
+        at+=len(p)
+    }
+    ob.used+=2+n
+    sync.cond_signal(&ob.ready)
+    return true
+}
+
+// Sends what waits in a watcher's outbox, on a thread of its own, until it ends.
+@(private)
+outbox_run :: proc(ob:^Outbox) {
+    defer kai.thread_end()
+    sv:=ob.sv
+    for {
+        sync.mutex_lock(&sv.lock)
+        for ob.used==0 && !ob.ended {sync.cond_wait(&ob.ready,&sv.lock)}
+        n,ended:=ob.used,ob.ended
+        copy(ob.sending[:n],ob.pending[:n])
+        ob.used=0
+        sync.mutex_unlock(&sv.lock)
+        for at:=0;at<n; {
+            size:=int(ob.sending[at])|int(ob.sending[at+1])<<8
+            if !kai.conn_send(ob.c,.Event,ob.sending[at+2:][:size]) {
+                kai.conn_close(ob.c)
+                return
+            }
+            at+=2+size
+        }
+        if ended {return}
+    }
+}
+
+// Ends a session's watch: its outbox takes nothing more and its thread ends.
+@(private)
+watch_end :: proc(se:^Caller) {
+    ob:=se.outbox
+    if ob==nil {return}
+    sv:=se.sv
+    sync.mutex_lock(&sv.lock)
+    x:=&sv.slots[se.slot]
+    x.watching,x.outbox=false,nil
+    ob.ended=true
+    sync.cond_signal(&ob.ready)
+    sync.mutex_unlock(&sv.lock)
+    // A send to a watcher that reads nothing waits no longer.
+    kai.conn_close(se.c)
+    thread.join(ob.thread)
+    thread.destroy(ob.thread)
+    free(ob)
+    se.outbox=nil
+}
+
+// Tells every connection that watches org that something of it moved.
+@(private)
+server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    r:=repo
+    for &x in sv.slots {
+        if x.watch_org==org {event_put(&x,kind,r[:])}
+    }
+}
+
+// Sets the name and password the device signs in with on the web view.
+@(private)
+request_web_login :: proc(se:^Caller,id:u32,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    b:=sv.backing
+    name:=kai.read_sized(r)
+    password:=kai.read_sized(r)
+    if !whole(r) {return false}
+    member:=false
+    for org in folder_orgs(&sv.folder) {
+        o,e:=authority.org_read(b,org)
+        if e==.None {_,member=authority.org_role(&o,se.key)}
+        if member {break}
+    }
+    if !member {return refuse(se,id,.Unauthorized,"this device is in no org of this server: join one first")}
+    if refusal,why:=account_set(sv,se.key,name,password);refusal!=.None {return refuse(se,id,refusal,why)}
+    return answer(se,id)
+}
+
+// Serves a request of a session about itself: a token it bears, what it
+// watches and what it sends another member.
+@(private)
+request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    b:=sv.backing
+    now:=time.now()._nsec
+    #partial switch kind {
+    case .Token_Use:
+        secret:=kai.read_value(r,[32]u8)
+        if !whole(r) {return false}
+        scopes:authority.Scopes
+        if o,e:=authority.org_read(b,org);e==.None {scopes=token_scopes(&o,secret,now)}
+        if scopes=={} {return refuse(se,id,.Expired,"the server knows no such token of that org, or it is past its time: ask an admin for a new one")}
+        place:=-1
+        for t,k in se.tokens {
+            if t.org==org && t.secret==secret {place=k}
+            if place<0 && t.scopes=={} {place=k}
+        }
+        if place<0 {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
+        se.tokens[place]={org,secret,scopes}
+        return answer(se,id,{transmute(u8)scopes})
+    case .Note:
+        to:=kai.read_value(r,kai.Key)
+        if r.short || len(r.data)-r.at>kai.NOTE_MAX {return false}
+        bytes:=r.data[r.at:]
+        o,e:=authority.org_read(b,org)
+        if e!=.None {return settle(se,id,e)}
+        _,from_member:=authority.org_role(&o,se.key)
+        _,to_member:=authority.org_role(&o,to)
+        if !from_member || !to_member {return settle(se,id,.Unauthorized)}
+        from:=se.key
+        delivered:u8
+        sync.mutex_lock(&sv.lock)
+        for &x in sv.slots {
+            if x.watch_org!=org || x.c==nil || x.c.peer!=to {continue}
+            if event_put(&x,.Note,from[:],bytes) && delivered<255 {delivered+=1}
+        }
+        sync.mutex_unlock(&sv.lock)
+        return answer(se,id,{delivered})
+    case .Watch:
+        if !whole(r) {return false}
+        if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
+        if se.outbox==nil {
+            ob,oe:=new(Outbox)
+            if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
+            ob.sv,ob.c=sv,se.c
+            ob.thread=thread.create_and_start_with_poly_data(ob,outbox_run,server_context(sv))
+            if ob.thread==nil {
+                free(ob)
+                return refuse(se,id,.Failed,"the server ran out of threads: try again later")
+            }
+            se.outbox=ob
+        }
+        sync.mutex_lock(&sv.lock)
+        x:=&sv.slots[se.slot]
+        x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
+        // What it held of the org it watched before is not said of this one.
+        x.holds_repo,x.holds,x.meet_ip,x.meet_port={},{},{},0
+        sync.mutex_unlock(&sv.lock)
+        return answer(se,id)
+    }
+    return false
+}
