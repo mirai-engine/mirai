@@ -60,8 +60,10 @@ Msg :: enum u8 {
     Cache_Put,     // org, key, output -> the output that stands for key
     Watch,         // org -> Ok, then an Event of this id whenever a ref or a lock of the org moves
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
-    Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs, Locks), nothing (Org) or who sent it and its bytes (Note)
+    Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs, Locks), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
     Web_Login,     // name, password (no org) -> Ok: the name and password this device signs in with on the server's web view
+    Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
+    Sources,       // org, repo, revision, ip [4]u8, count u8 x port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at its next port
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
@@ -81,7 +83,9 @@ Refusal :: enum u8 {
     Failed,       // the server could not read or write its state
 }
 
-Event_Kind :: enum u8 {None,Refs,Locks,Org,Note}
+Event_Kind :: enum u8 {None,Refs,Locks,Org,Note,Meet}
+
+SOURCES_MAX :: 4 // members one download is introduced to
 
 // Where chunks live on a server: an org's repositories or its cache.
 Space :: enum u8 {Repos,Cache}
@@ -209,51 +213,96 @@ socket_dial :: proc(address:string,cancel:^bool) -> (socket:net.TCP_Socket,ok:bo
 }
 
 // Dials address (host:port) and runs the handshake as initiator: expect, when
-// not zero, is the key the other end must prove. The
-// handshake's keys live on this stack and are zeroed before it returns.
+// not zero, is the key the other end must prove.
 conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil) -> (c:^Conn,error:Error) {
     socket,dialed:=socket_dial(address,cancel)
     if !dialed {return nil,.Unreachable}
-    socket_tune(socket)
-    me:runtime.Allocator_Error
-    if c,me=new(Conn);me!=nil {
-        net.close(socket)
-        return nil,.Out_Of_Memory
-    }
-    c.socket=socket
-    c.remote,_=net.peer_endpoint(socket)
-    if !conn_buffers(c) {
-        conn_free(c)
-        return nil,.Out_Of_Memory
-    }
-    net.set_option(socket,.Receive_Timeout,HANDSHAKE_SECONDS*time.Second)
-    hs:Handshake
-    handshake_init(&hs,true,identity)
-    defer handshake_destroy(&hs)
-    m1:[NOISE_MSG1]u8
-    m2:[NOISE_MSG2]u8
-    m3:[NOISE_MSG3]u8
-    ok:=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:]) &&
-        raw_receive(socket,m2[:]) && handshake_read_2(&hs,m2[:],m3[:],expect) && raw_send(socket,m3[:])
-    if !ok {
-        conn_free(c)
-        return nil,.Unauthorized
-    }
-    split:bool
-    c.send,c.receive,split=handshake_split(&hs)
-    if !split {
-        conn_free(c)
-        return nil,.Unauthorized
-    }
-    c.peer=hs.peer
-    net.set_option(socket,.Receive_Timeout,time.Duration(0))
-    return c,.None
+    remote,_:=net.peer_endpoint(socket)
+    if c,error=conn_open(socket,remote,identity,expect,true);error!=.None {net.close(socket)}
+    return
 }
 
 // Runs the handshake as responder on an accepted socket, which stays its
-// caller's when it fails. The handshake's keys live on this stack and are
-// zeroed before it returns.
+// caller's when it fails.
 conn_accept :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity) -> (c:^Conn,error:Error) {
+    return conn_open(socket,remote,identity,{},false)
+}
+
+MEET_SECONDS :: 3 // two machines that do not connect within this long do not meet
+@(private) MEET_ATTEMPT :: 400*time.Millisecond
+
+// Connects to a machine that connects to this one at the same time: each
+// binds the port the other was told and dials the other's, so neither
+// listens and a firewall sees only a connection its own machine began (a TCP
+// simultaneous open). An attempt that is refused, as when it arrives before
+// the other end began, is made again until MEET_SECONDS pass. initiator: which
+// end begins the handshake, as both agreed; expect: the key the other end
+// must prove. Unreachable when they do not meet, Unauthorized when what
+// answers proves another key.
+conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,cancel:^bool=nil) -> (c:^Conn,error:Error) {
+    socket,met:=socket_meet(port,remote,cancel)
+    if !met {return nil,.Unreachable}
+    if c,error=conn_open(socket,remote,identity,expect,initiator);error!=.None {net.close(socket)}
+    return
+}
+
+@(private)
+socket_meet :: proc(port:int,remote:net.Endpoint,cancel:^bool) -> (socket:net.TCP_Socket,ok:bool) {
+    started:=time.tick_now()
+    for time.tick_since(started)<MEET_SECONDS*time.Second && !(cancel!=nil && sync.atomic_load(cancel)) {
+        any,ce:=net.create_socket(.IP4,.TCP)
+        if ce!=nil {return}
+        socket=any.(net.TCP_Socket)
+        net.set_option(socket,.Reuse_Address,true)
+        if net.bind(socket,{net.IP4_Any,port})==nil && net.set_blocking(socket,false)==nil &&
+           wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
+            tried:=time.tick_now()
+            for time.tick_since(tried)<MEET_ATTEMPT {
+                ready,connected:=wire.socket_connected(net.Socket(socket))
+                if ready && connected && net.set_blocking(socket,true)==nil {return socket,true}
+                if ready {break}
+                time.sleep(2*time.Millisecond)
+            }
+        }
+        net.close(socket)
+        time.sleep(20*time.Millisecond)
+    }
+    return {},false
+}
+
+// TCP ports of this machine that nothing holds now, one per meeting, into
+// ports: how many it found.
+ports_pick :: proc(ports:[]int) -> (n:int) {
+    sockets:=make([]net.TCP_Socket,len(ports),context.temp_allocator)
+    for n<len(ports) {
+        any,ce:=net.create_socket(.IP4,.TCP)
+        if ce!=nil {break}
+        sockets[n]=any.(net.TCP_Socket)
+        bound:net.Endpoint
+        if net.bind(sockets[n],{net.IP4_Any,0})==nil {bound,_=net.bound_endpoint(sockets[n])}
+        if bound.port<=0 {
+            net.close(sockets[n])
+            break
+        }
+        ports[n]=bound.port
+        n+=1
+    }
+    for socket in sockets[:n] {net.close(socket)}
+    return
+}
+
+// The IPv4 address this machine reaches the other end of c from; zero when it has none.
+conn_local :: proc(c:^Conn) -> (ip:[4]u8) {
+    bound,_:=net.bound_endpoint(c.socket)
+    if a,is4:=bound.address.(net.IP4_Address);is4 {ip=([4]u8)(a)}
+    return
+}
+
+// Runs the handshake on a connected socket, which stays its caller's when it
+// fails. expect, when not zero, is the key the other end must prove. The
+// handshake's keys live on this stack and are zeroed before it returns.
+@(private)
+conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool) -> (c:^Conn,error:Error) {
     socket_tune(socket)
     me:runtime.Allocator_Error
     if c,me=new(Conn);me!=nil {return nil,.Out_Of_Memory}
@@ -264,19 +313,21 @@ conn_accept :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity)
     }
     net.set_option(socket,.Receive_Timeout,HANDSHAKE_SECONDS*time.Second)
     hs:Handshake
-    handshake_init(&hs,false,identity)
+    handshake_init(&hs,initiator,identity)
     defer handshake_destroy(&hs)
     m1:[NOISE_MSG1]u8
     m2:[NOISE_MSG2]u8
     m3:[NOISE_MSG3]u8
-    ok:=raw_receive(socket,m1[:]) && handshake_read_1(&hs,m1[:],m2[:]) && raw_send(socket,m2[:]) &&
-        raw_receive(socket,m3[:]) && handshake_read_3(&hs,m3[:])
-    if !ok {
-        conn_release(c)
-        return nil,.Unauthorized
+    ok:bool
+    if initiator {
+        ok=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:]) &&
+           raw_receive(socket,m2[:]) && handshake_read_2(&hs,m2[:],m3[:],expect) && raw_send(socket,m3[:])
+    } else {
+        ok=raw_receive(socket,m1[:]) && handshake_read_1(&hs,m1[:],m2[:]) && raw_send(socket,m2[:]) &&
+           raw_receive(socket,m3[:]) && handshake_read_3(&hs,m3[:]) && (expect=={} || hs.peer==expect)
     }
     split:bool
-    c.send,c.receive,split=handshake_split(&hs)
+    if ok {c.send,c.receive,split=handshake_split(&hs)}
     if !split {
         conn_release(c)
         return nil,.Unauthorized

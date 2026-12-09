@@ -76,7 +76,7 @@ read_text :: proc(root,path:string) -> string {
 // project is published to main of an org on a server (the org names the
 // repository and whether it is public), a second machine joins by an invite,
 // pulls the repository into an empty folder and has the files of main. Its
-// commit stays its own until it pushes it; the first then sees it as
+// commit is not on the server until its backup sends it; the first then sees it as
 // person@device and takes it once it fetched its files, while main stays
 // where it was. Then its edit published to main reaches the first with an
 // update. A publish from where main no longer is moves nothing, and with the
@@ -142,18 +142,22 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     if !testing.expect_value(t,project_open(&q,clone_root,&pc.s),vcs.Error.None) {return}
     defer project_close(&q)
 
-    // The second machine commits: nothing leaves it. Pushed, the first sees
-    // it by who and where, fetches its files and takes it; main stays.
+    // The second machine commits: the commit asks the server nothing, and is
+    // what its backup then sends. Backed up, the first sees it by who and
+    // where, fetches its files and takes it; main stays.
     write(t,clone_root,"assets/readme.txt","committed on the PC\n")
     committed,me:=commit(&q,&pc.team,"a commit",nil,nil)
     if !testing.expectf(t,me==.None,"commit: %s",pc.team.why) {return}
-    testing.expect(t,strings.contains(commit_text(&q,&pc.team,"abc"),"mirai kai push"),"the commit says how it is backed up")
     testing.expect_value(t,orgs_sync(&mac.team),1)
     list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
     repo_bookmarks(&mac.team,org,link.repo,&list)
-    testing.expectf(t,len(list)==1,"a commit not pushed shows on no other machine: %v",list)
-    pushed,sent,se:=push(&q,&pc.team)
-    if !testing.expectf(t,se==.None && pushed==committed && sent.chunks>0,"push: %v %s",se,pc.team.why) {return}
+    testing.expectf(t,len(list)==1,"a commit not backed up shows on no other machine: %v",list)
+    to,pending,any:=backup_pending(&pc.s,&pc.team,clone_root)
+    if !testing.expect(t,any && pending==committed && to.org==link.org && to.repo==link.repo,"the commit is what a backup sends") {return}
+    sent,se:=backup(&pc.s,&pc.team,to,pending)
+    if !testing.expectf(t,se==.None && sent.chunks>0,"backup: %v %s",se,pc.team.why) {return}
+    _,_,any=backup_pending(&pc.s,&pc.team,clone_root)
+    testing.expect(t,!any,"what the server holds is backed up once")
     testing.expect_value(t,orgs_sync(&mac.team),1)
     clear(&list)
     repo_bookmarks(&mac.team,org,link.repo,&list)
@@ -161,7 +165,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     for b in list {seen||=b.name=="Ben@laptop" && b.by==pc.team.identity.key && b.target==committed && b.here}
     if !testing.expectf(t,seen,"the first machine sees the commit as Ben@laptop: %v",list) {return}
     main_target,_:=remote.team_bookmark(&mac.team,org,link.repo,BOOKMARK_DEFAULT)
-    testing.expect(t,main_target==first,"a push moves main on no machine")
+    testing.expect(t,main_target==first,"a backup moves main on no machine")
     on,we:=revision_resolve(&p,&mac.team,"Ben@laptop")
     testing.expect(t,we==.None && on==committed,"the commit resolves by who and where")
     lacking,_:=remote.files_lacking(&mac.s,on,nil)
@@ -205,7 +209,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expectf(t,pe3==.None,"once main is taken, the publish goes: %s",mac.team.why)
 
     // With the server down the work goes on: a commit, and an update onto
-    // what an earlier pull brought; a push and a publish say why they wait.
+    // what an earlier pull brought; its backup says why it waits.
     _,pl:=pull(&q,&pc.team)
     testing.expectf(t,pl==.None,"pull: %s",pc.team.why)
     hub.server_stop(&sv)
@@ -218,8 +222,10 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expect_value(t,read_text(clone_root,"assets/mine.txt"),"the first machine's own\n")
     c,_:=vcs.change_get(&pc.s,result.revision,context.temp_allocator)
     testing.expect(t,slice.contains(c.parents,third),"the update is on main as pulled")
-    _,_,se=push(&q,&pc.team)
-    testing.expectf(t,se==.Unreachable && pc.team.why!="","a push says the server does not answer: %v %s",se,pc.team.why)
+    to,pending,any=backup_pending(&pc.s,&pc.team,clone_root)
+    testing.expect(t,any,"a commit made with no server waits for its backup")
+    _,se=backup(&pc.s,&pc.team,to,pending)
+    testing.expectf(t,se==.Unreachable && pc.team.why!="","a backup says the server does not answer: %v %s",se,pc.team.why)
 }
 
 // A project in no org says which repository it is and the command that links

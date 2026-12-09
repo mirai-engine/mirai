@@ -15,7 +15,7 @@ import "mirai:project"
 import "mirai:store"
 
 KAI_USAGE :: "kai init|status|snapshot|log [-n N]|diff [change]|undo|conflicts | kai prune | kai commit [-m text] [path...] | kai new <change...> [-m text] | kai describe [change] -m text | kai split [-r change] [-m text] <path...> | kai restore <change> | kai bookmarks | kai sandbox start|reset|stop | kai workspace add|remove <folder> [--project P] [--store S]"
-KAI_TEAM_USAGE :: "kai profile <name> <device> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org add public|org [--org O] | kai org remove <org> <repository> | kai org role <org> <member> reader|writer|admin | kai org kick <org> <member> | kai invite <org> [--role R] [--name person] | kai join <invite> | kai token <org> new [--scope read,cache-read,cache-write] [--label text] [--days N] | kai token <org> list | kai token <org> drop <hash> | kai push | kai publish [bookmark] [-m text] | kai pull [<org> <repository> <folder>] | kai update | kai fetch <change> | kai lock <path> [--steal] | kai unlock [path...] [--force] | kai locks | kai web-login <server|org> <name> | kai serve [options] [--store S]"
+KAI_TEAM_USAGE :: "kai profile <name> <device> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org add public|org [--org O] | kai org remove <org> <repository> | kai org role <org> <member> reader|writer|admin | kai org kick <org> <member> | kai invite <org> [--role R] [--name person] | kai join <invite> | kai token <org> new [--scope read,cache-read,cache-write] [--label text] [--days N] | kai token <org> list | kai token <org> drop <hash> | kai publish [bookmark] [-m text] | kai pull [<org> <repository> <folder>] | kai update | kai fetch <change> | kai lock <path> [--steal] | kai unlock [path...] [--force] | kai locks | kai web-login <server|org> <name> | kai serve [options] [--store S]"
 
 // What the verbs of mirai kai take, besides --store and their positionals.
 @(private="file")
@@ -33,7 +33,7 @@ KAI_OPTIONS :: [?][2]string{
     {"undo","--project"},{"conflicts","--project"},{"commit","--project -m"},{"new","--project -m"},{"describe","--project -m"},
     {"split","--project -r -m"},{"restore","--project"},{"bookmarks","--project"},
     {"prune",""},{"profile",""},{"org","--project --org --server --operator"},{"invite","--role --name"},{"join",""},
-    {"token","--scope --label --days"},{"push","--project"},{"publish","--project -m"},{"pull","--project"},
+    {"token","--scope --label --days"},{"publish","--project -m"},{"pull","--project"},
     {"update","--project"},{"fetch","--project"},{"lock","--project --steal"},{"unlock","--project --force"},{"locks","--project"},
     {"sandbox","--project"},{"workspace","--project"},
 }
@@ -111,7 +111,7 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
     sub:=n>0?a.positionals[0]:""
     fits:bool
     switch verb {
-    case "status","snapshot","log","undo","conflicts","prune","update","push","locks","bookmarks": fits=n==0
+    case "status","snapshot","log","undo","conflicts","prune","update","locks","bookmarks": fits=n==0
     case "sandbox": fits=n==1 && (sub=="start" || sub=="reset" || sub=="stop")
     case "workspace": fits=n==2 && (sub=="add" || sub=="remove")
     case "init","diff","describe","publish": fits=n<=1
@@ -201,7 +201,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
     }
     defer ka.project_close(p)
     switch verb {
-    case "push","publish","pull","update","fetch","lock","unlock","locks": return kai_server(verb,p,&t,&a)
+    case "publish","pull","update","fetch","lock","unlock","locks": return kai_server(verb,p,&t,&a)
     }
     w:=&p.workspace
     positionals:=a.positionals[:]
@@ -234,6 +234,18 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         if e!=.None {return kai_why(verb,&t)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         fmt.println(ka.commit_text(p,&t,ka.change_text(c.id)))
+        // The commit stands whatever the server does: it goes up now when it answers.
+        if l,pending,any:=ka.backup_pending(w.repo.s,&t,w.root);any {
+            x:Transfer
+            transfer_start(&x,"backing up")
+            published,be:=ka.backup(w.repo.s,&t,l,pending,&x.progress)
+            transfer_stop(&x)
+            if be==.None {
+                fmt.println(ka.backup_text(published))
+            } else {
+                fmt.printfln("Not backed up yet: %s. It goes up with the next commit or publish.",t.why)
+            }
+        }
     case "split":
         if len(positionals)==0 {fmt.eprintln("mirai kai split: name the files or folders the first change takes");return 2}
         return kai_split(w,a.change,a.message,positionals)
@@ -295,7 +307,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         for b in list {
             id:="(not here yet: mirai kai pull brings it)"
             if c,e:=vcs.change_get(w.repo.s,b.target,context.temp_allocator);e==.None && b.here {id=ka.change_text(c.id)}
-            fmt.printfln("%s %s (%s)",b.name,id,b.by=={}?"shared":"pushed")
+            fmt.printfln("%s %s (%s)",b.name,id,b.by=={}?"shared":"backed up")
         }
     }
     return 0
@@ -312,7 +324,7 @@ change_find :: proc(p:^ka.Project,t:^remote.Team,verb,text:string) -> (revision:
     return revision,true
 }
 
-// mirai kai push, publish, pull, update, fetch, lock, unlock and locks: what
+// mirai kai publish, pull, update, fetch, lock, unlock and locks: what
 // a workspace asks of its org's server.
 @(private="file")
 kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
@@ -320,13 +332,6 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
     positionals:=a.positionals[:]
     x:Transfer
     switch verb {
-    case "push":
-        transfer_start(&x,"pushing")
-        revision,published,e:=ka.push(p,t,&x.progress)
-        transfer_stop(&x)
-        if e!=.None {return kai_why(verb,t)}
-        c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
-        fmt.println(ka.push_text(ka.change_text(c.id),published))
     case "publish":
         name:=len(positionals)==1?positionals[0]:ka.BOOKMARK_DEFAULT
         transfer_start(&x,"publishing")

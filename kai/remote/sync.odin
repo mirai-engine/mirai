@@ -126,15 +126,16 @@ get :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[
         kai.addresses_write(&w,addresses[at:min(len(addresses),at+kai.WANT_MAX)])
         if w.failed {return .Out_Of_Memory}
         id:=ask(l,.Get,w.data[:]) or_return
-        answer_wait(l,id,{s,lacking}) or_return
+        answer_wait(l,id,{s,lacking,min(len(addresses)-at,kai.WANT_MAX)}) or_return
     }
     return .None
 }
 
 // Brings the objects at roots whole into s, going down each level by level
 // and asking only the chunks s lacks: an edited file costs what changed of
-// it. Missing when the server lacks a chunk of them.
-fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,roots:[]store.Hash) -> kai.Error {
+// it. Missing when the server lacks a chunk of them. from, when given, is the
+// revision the objects are files of: members that hold it bring part.
+fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,roots:[]store.Hash,from:Origin={}) -> kai.Error {
     lacking:=make([dynamic]store.Hash,context.temp_allocator)
     nodes:=make([dynamic]store.Hash,context.temp_allocator)
     next:=make([dynamic]store.Hash,context.temp_allocator)
@@ -180,18 +181,20 @@ fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,r
     })
     unique:=slice.unique(leaves[:])
     progress_start(l,len(unique))
-    get(l,s,org,space,unique,&lacking) or_return
+    get_shared(l,s,org,space,unique,&lacking,from) or_return
     if len(lacking)>0 {return .Missing}
     return .None
 }
 
 // Brings the files of revision's tree that s lacks: what a checkout of it, a
 // merge with it or a diff of its contents reads. held: revisions whose files
-// are here already, whose trees are not looked at again.
-fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,revision:kai.Revision,held:[]kai.Revision={}) -> kai.Error {
+// are here already, whose trees are not looked at again. repo, when given,
+// is the repository revision is of: the members of the org that hold its
+// files bring part of them.
+fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,revision:kai.Revision,held:[]kai.Revision={},repo:kai.Repo_Id={}) -> kai.Error {
     lacking:=files_lacking(s,revision,held) or_return
     if len(lacking)==0 {return .None}
-    return fetch_objects(l,s,org,.Repos,lacking)
+    return fetch_objects(l,s,org,.Repos,lacking,repo!={}?Origin{repo,revision}:{})
 }
 
 // The files of revision's tree that are not whole in s, in the temp

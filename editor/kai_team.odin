@@ -331,9 +331,11 @@ kai_team_read :: proc(s:^Session) {
     // first org, where what members send this device arrives.
     st:=s.kai.state
     link:remote.Link
+    root:=""
     if len(orgs)>0 {link.org=orgs[0].id}
-    defer kai_watch_target(&t.watch,link)
+    defer kai_watch_target(&t.watch,link,root)
     if st==nil {return}
+    root=st.project.workspace.root
     l,linked:=remote.team_link_of(&t.team,st.project.workspace.repo.id)
     if !linked {return}
     link,v.link=l,l

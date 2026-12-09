@@ -70,6 +70,38 @@ chunk_out_flush :: proc(out:^Chunk_Out) -> Error {
     return sent?.None:.Unreachable
 }
 
+// Answers a request for chunks: sends those of addresses that s holds, in
+// order, then a Lack of those it does not, then the Ok of id with how many of
+// each (u32, u32). only, when given, is all its asker may have of s: an
+// address out of it is lacked. False when a send failed.
+chunks_serve :: proc(out:^Chunk_Out,id:u32,s:^store.Store,addresses:[]store.Hash,only:^map[store.Hash]struct{}=nil) -> bool {
+    head:=transmute([4]u8)u32le(id)
+    out.prefix=head[:]
+    defer out.prefix=nil
+    lacking:=make([dynamic]store.Hash,context.temp_allocator)
+    sent:=0
+    for a in addresses {
+        if only!=nil && a not_in only^ {
+            append(&lacking,a)
+            continue
+        }
+        #partial switch chunk_out_add(out,s,a) {
+        case .None: sent+=1
+        case .Unreachable: return false
+        case: append(&lacking,a)
+        }
+    }
+    if chunk_out_flush(out)!=.None {return false}
+    for k:=0;k<len(lacking);k+=WANT_MAX {
+        w:=writer_make(context.temp_allocator)
+        addresses_write(&w,lacking[k:min(len(lacking),k+WANT_MAX)])
+        if !conn_send(out.c,.Lack,head[:],w.data[:]) {return false}
+    }
+    counts:struct #packed {sent,lacking:u32le}
+    counts.sent,counts.lacking=u32le(sent),u32le(len(lacking))
+    return conn_send(out.c,.Ok,head[:],mem.ptr_to_bytes(&counts))
+}
+
 // Keeps the chunks of one message in s, each checked against its address;
 // those s holds already are read past. raw: store.CHUNK_MAX bytes. Corrupt
 // for a body that does not parse or a chunk that is not what its address

@@ -12,7 +12,7 @@ import "mirai:kai/remote"
 
 // The kai.* methods of the team: this machine's profile, its orgs on their
 // servers (members, repositories, invites and tokens), joining one, the jobs
-// that move changes with the org's server (push, publish, pull, update,
+// that move changes with the org's server (publish, pull, update,
 // fetch, clone) and the locks of the project's files, through the procedures
 // of cook/kai and kai/remote that `mirai kai` runs. A change of an org is
 // asked of its server while the call waits and given back whole; a job runs
@@ -105,12 +105,12 @@ Api_Kai_Joined :: struct {
     name:string,
 }
 Api_Kai_Job :: struct {
-    kind:string `mirai:"label=none, push, publish, pull, update, fetch or clone"`,
+    kind:string `mirai:"label=none, publish, pull, update, fetch or clone"`,
     state:string `mirai:"label=none, running, done, failed or cancelled"`,
     reason:string `mirai:"optional,label=Of a failure: stale (someone published meanwhile: kai.publish with retry), offline, unauthorized, conflicts, locked or other"`,
     why:string `mirai:"optional,label=Of a failure: what failed and how to fix it"`,
     said:string `mirai:"optional,label=What it did"`,
-    change:string `mirai:"optional,label=The change it published, pushed or fetched"`,
+    change:string `mirai:"optional,label=The change it published or fetched"`,
     folder:string `mirai:"optional,label=Of a clone, or of the launcher's publish and update"`,
     chunks:i64 `mirai:"label=Chunks moved"`,
     bytes:i64 `mirai:"label=Of them, as files hold them"`,
@@ -165,8 +165,7 @@ kai_team_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.invite",summary="The invites of an org nobody used yet; makes one of a role for one machine, once, shown this once, or drops one, first when asked. An admin's.",params=type_info_of(Api_Kai_Invite_Params),result=type_info_of(Api_Kai_Invite),run=api_kai_invite})
     api_register(s,st,{name="kai.token",summary="The tokens of an org: what a build machine or a tool gives its server with no device key; makes one with its scopes, shown this once, or drops one, first when asked. An admin's.",params=type_info_of(Api_Kai_Token_Params),result=type_info_of(Api_Kai_Token),run=api_kai_token})
     api_register(s,st,{name="kai.join",summary="Joins the org of an invite on its server: this machine becomes the member the invite names.",params=type_info_of(Api_Kai_Join_Params),result=type_info_of(Api_Kai_Joined),run=api_kai_join})
-    api_register(s,st,{name="kai.push",summary="Starts backing up the newest commit on the org's server as this device's head: the org's machines see it, and main does not move. kai.job says how far it is.",result=type_info_of(Api_Kai_Job),run=api_kai_push})
-    api_register(s,st,{name="kai.publish",summary="Starts publishing the working copy to main for the whole org: commits the working change, pushes what the server lacks and moves main from where this machine saw it; a project in no org goes into one first. Refused as stale (error data reason) while main moved past it: retry updates from main first. kai.job says how far it is.",params=type_info_of(Api_Kai_Publish_Params),result=type_info_of(Api_Kai_Job),run=api_kai_publish})
+    api_register(s,st,{name="kai.publish",summary="Starts publishing the working copy to main for the whole org: commits the working change, sends what the server lacks and moves main from where this machine saw it; a project in no org goes into one first. Refused as stale (error data reason) while main moved past it: retry updates from main first. kai.job says how far it is.",params=type_info_of(Api_Kai_Publish_Params),result=type_info_of(Api_Kai_Job),run=api_kai_publish})
     api_register(s,st,{name="kai.pull",summary="Starts bringing main from the org's server: its refs, history and files; the working copy does not change. kai.job says how far it is.",result=type_info_of(Api_Kai_Job),run=api_kai_pull})
     api_register(s,st,{name="kai.update",summary="Starts a pull, then takes main into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it updates onto what the last pull brought, and says so. kai.job says how far it is.",result=type_info_of(Api_Kai_Job),run=api_kai_update})
     api_register(s,st,{name="kai.fetch",summary="Starts bringing the files of a change from the org's server, so a checkout or a diff of it reads them. kai.job says how far it is.",params=type_info_of(Api_Kai_Fetch_Params),result=type_info_of(Api_Kai_Job),run=api_kai_fetch})
@@ -699,12 +698,6 @@ api_kai_linked :: proc(s:^Session,call:^api.Call) -> (t:^remote.Team,l:remote.Li
         return
     }
     return t,l,true
-}
-
-@(private)
-api_kai_push :: proc(s:^Session,call:^api.Call) {
-    if _,_,ok:=api_kai_linked(s,call);!ok {return}
-    api_kai_job_start(s,call,{kind=.Push})
 }
 
 @(private)

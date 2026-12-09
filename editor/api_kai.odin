@@ -27,6 +27,8 @@ Api_Kai_Status :: struct {
     main:string `mirai:"optional,label=Where the files of main are: unpublished, here or on_server (an update brings them)"`,
     server:Api_Kai_Server `mirai:"optional,label=The server of the project's org"`,
     job:Api_Kai_Job `mirai:"label=The job with the org's server that runs or ended last"`,
+    backup:string `mirai:"label=Whether the newest commit is on the org's server, where every commit goes by itself: none (it is, or there is none to send), running or waiting (the server did not take it yet)"`,
+    backup_why:string `mirai:"optional,label=Why the backup waits"`,
     locks:[]Api_Kai_Lock `mirai:"label=The locks of the project's files in its org"`,
     locks_stale:bool `mirai:"optional,label=The server did not answer since the locks were read: they may be out of date"`,
     recorded:bool `mirai:"label=The files were recorded for this answer; false while a job works on the workspace, which shows them as last recorded"`,
@@ -49,7 +51,7 @@ Api_Kai_Commit_Params :: struct {
 }
 Api_Kai_Committed :: struct {
     change:string `mirai:"label=The change it closed; main does not move"`,
-    said:string `mirai:"label=What happened, as the Kai tab says it: the commit stays on this machine until kai.push or kai.publish"`,
+    said:string `mirai:"label=What happened, as the Kai tab says it; kai.status says in backup when the commit is on the org's server"`,
 }
 
 Api_Kai_Split_Params :: struct {
@@ -168,7 +170,7 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.init",summary="Makes the open project, which uses no version control, a Kai workspace whose first change holds its files, and opens it as the Kai tab's Enable Kai does.",params=type_info_of(Api_Kai_Init_Params),result=type_info_of(Api_Kai_Init),run=api_kai_init})
     api_register(s,st,{name="kai.status",summary="The working copy as the Kai tab shows it, snapshot first: its change, what it changed, the files in conflict and the newest operation; where it is against the org's main, the org's server, the job with it and the locks of the project's files.",result=type_info_of(Api_Kai_Status),run=api_kai_status})
     api_register(s,st,{name="kai.snapshot",summary="Records the files of the project as they are now as the working copy, with the editors and agent turns that changed them since.",result=type_info_of(Api_Kai_Snapshot),run=api_kai_snapshot})
-    api_register(s,st,{name="kai.commit",summary="Commits the working change, all of it or the files given, on this machine: it asks the server nothing, and kai.push backs it up there. The rest of the files stay in the new working change.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
+    api_register(s,st,{name="kai.commit",summary="Commits the working change, all of it or the files given, on this machine: it asks the server nothing, and the editor then backs the commit up on the org's server by itself (kai.status, backup). The rest of the files stay in the new working change.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
     api_register(s,st,{name="kai.new",summary="Starts a new working copy on given changes, whose trees merge; what does not merge is a conflict in its files that never blocks.",params=type_info_of(Api_Kai_New_Params),result=type_info_of(Api_Kai_Change),run=api_kai_new})
     api_register(s,st,{name="kai.split",summary="Splits a change by files: the first keeps its id, parents and description with only the files picked; the second, a new change on it, holds the rest, and what pointed at the change moves onto it. The files on disk stay as they are.",params=type_info_of(Api_Kai_Split_Params),result=type_info_of(Api_Kai_Split),run=api_kai_split})
     api_register(s,st,{name="kai.describe",summary="Gives a change its description.",params=type_info_of(Api_Kai_Describe_Params),result=type_info_of(Api_Kai_Change),run=api_kai_describe})
@@ -178,7 +180,7 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.restore",summary="Gives the working copy the files of another change and writes them.",params=type_info_of(Api_Kai_Restore_Params),result=type_info_of(Api_Kai_Done),flags={.Destructive},run=api_kai_restore})
     api_register(s,st,{name="kai.conflicts",summary="The files of the working copy in conflict; an asset with its fields both sides changed apart, ours and theirs.",result=type_info_of(Api_Kai_Conflicts),flags={.Read_Only},run=api_kai_conflicts})
     api_register(s,st,{name="kai.resolve",summary="Resolves a file in conflict: field by field with the conflicts that take theirs, or one side whole. The file is written and recorded.",params=type_info_of(Api_Kai_Resolve_Params),result=type_info_of(Api_Kai_Done),run=api_kai_resolve})
-    api_register(s,st,{name="kai.bookmarks",summary="The bookmarks of the workspace, then those the project's org shares and the newest commit each other machine pushed; sets or removes one of the workspace first when asked (kai.publish moves a shared one).",params=type_info_of(Api_Kai_Bookmarks_Params),result=type_info_of(Api_Kai_Bookmarks),run=api_kai_bookmarks})
+    api_register(s,st,{name="kai.bookmarks",summary="The bookmarks of the workspace, then those the project's org shares and the newest commit each other machine backed up; sets or removes one of the workspace first when asked (kai.publish moves a shared one).",params=type_info_of(Api_Kai_Bookmarks_Params),result=type_info_of(Api_Kai_Bookmarks),run=api_kai_bookmarks})
     kai_team_api_register(s,st)
 }
 
@@ -266,9 +268,14 @@ api_kai_status_team :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
     syncs:=SYNCS
     r.sync=syncs[.Unlinked]
     r.job.kind,r.job.state="none","none"
+    r.backup="none"
     k:=s.kai.team
     if k==nil || k.status==.Closed {return}
     api_kai_job_of(&k.job,&r.job,call)
+    BACKUPS :: [Kai_Backup_State]string{.None="none",.Running="running",.Waiting="waiting"}
+    backups:=BACKUPS
+    backup,_,why:=kai_watch_backup(&k.watch)
+    r.backup,r.backup_why=backups[backup],strings.clone(why,call.allocator)
     state:=ka.project_sync_state(&s.store,&k.team,s.project_root)
     r.sync=syncs[state.sync]
     #partial switch state.sync {

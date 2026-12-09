@@ -5,7 +5,9 @@ import "core:fmt"
 import "core:net"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -441,4 +443,162 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expect_value(t,swept.outputs,2)
     testing.expect_value(t,remote.cache_get(&a.l,org,keys[:],outputs[:]),kai.Error.None)
     testing.expectf(t,outputs[0]!={} && outputs[1]=={} && outputs[2]=={} && outputs[3]!={},"the outputs asked for longest ago are forgotten: %v",outputs)
+}
+
+// A machine of these tests that serves what it holds of a revision to the
+// members its server introduces, as an open editor does.
+@(private="file")
+Seeder :: struct {
+    w:remote.Session,
+    peers:remote.Peers,
+    org:kai.Org_Id,
+    repo:kai.Repo_Id,
+    revision:kai.Revision,
+    stop:bool,
+    thread:^thread.Thread,
+}
+
+@(private="file")
+seeder_start :: proc(t:^testing.T,sd:^Seeder,sv:^Server,d:^Device,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,loc:=#caller_location) -> bool {
+    sd.org,sd.repo,sd.revision=org,repo,revision
+    if !testing.expect_value(t,remote.session_open(&sd.w,test_server(sv),d.identity),kai.Error.None,loc) {return false}
+    testing.expect_value(t,remote.watch(&sd.w,org),kai.Error.None,loc)
+    remote.peers_init(&sd.peers,&d.s,d.identity)
+    testing.expect_value(t,remote.peers_hold(&sd.peers,&sd.w,org,repo,revision),kai.Error.None,loc)
+    sd.thread=thread.create_and_start_with_poly_data(sd,proc(sd:^Seeder) {
+        defer kai.thread_end()
+        for !sync.atomic_load(&sd.stop) {
+            event,e:=remote.event_wait(&sd.w,20*time.Millisecond)
+            if e!=.None {return}
+            if event.kind==.Meet {
+                remote.peers_meet(&sd.peers,sd.org,event.meet)
+                remote.peers_hold(&sd.peers,&sd.w,sd.org,sd.repo,sd.revision)
+            }
+        }
+    })
+    return testing.expect(t,sd.thread!=nil,"the seeder's thread starts",loc=loc)
+}
+
+@(private="file")
+seeder_stop :: proc(sd:^Seeder) {
+    sync.atomic_store(&sd.stop,true)
+    if sd.thread!=nil {
+        thread.join(sd.thread)
+        thread.destroy(sd.thread)
+    }
+    remote.peers_stop(&sd.peers)
+    remote.session_close(&sd.w)
+}
+
+// The members the server names to a download, once it names one: a seeder
+// names its next port a moment after each meeting.
+@(private="file")
+sources_wait :: proc(t:^testing.T,d:^Device,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,port:^[1]int,loc:=#caller_location) -> (source:remote.Source,ok:bool) {
+    found:[kai.SOURCES_MAX]remote.Source
+    for _ in 0..<200 {
+        if !testing.expect_value(t,kai.ports_pick(port[:]),1,loc) {return}
+        n,e:=remote.sources(&d.l,org,repo,revision,port[:],&found)
+        if !testing.expect_value(t,e,kai.Error.None,loc) {return}
+        if n==1 {return found[0],true}
+        time.sleep(10*time.Millisecond)
+    }
+    testing.expect(t,false,"the server names the member that holds the revision",loc=loc)
+    return
+}
+
+// A download takes the files of a revision from the members that hold it and
+// from the server at once, each chunk once, and is whole whatever the members
+// bring: one that holds nothing of what it said costs nothing but the asking.
+// A member serves the chunks of the revision it was introduced for and no
+// other of its store, to the device the server named and to no other key.
+@(test)
+members_bring_the_files_they_hold_and_the_server_the_rest :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-peers")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b,c,d,e:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") || !device_open(t,&c,&sv,folder,"c") ||
+       !device_open(t,&d,&sv,folder,"d") || !device_open(t,&e,&sv,folder,"e") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    defer device_close(&c)
+    defer device_close(&d)
+    defer device_close(&e)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    for x in ([]^Device{&b,&c,&d,&e}) {
+        secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+        _,re:=remote.invite_redeem(&x.l,org,secret,"bo","laptop")
+        testing.expect_value(t,re,kai.Error.None)
+    }
+    big:=noise_text(40<<20,1)
+    main:=change_of(t,&a.s,&a.identity,{{"big.bin",big},{"docs/readme.txt","hello"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,main,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},main)
+    testing.expect(t,me==.None && m.held==main,"main is published")
+    file,_:=store.put(&a.s,transmute([]u8)big)
+    chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,kai.object_chunks(&a.s,file,kai.scratch_make(),nil,&chunks),kai.Error.None)
+    if !testing.expect(t,len(chunks)>remote.SHARE_MIN+1,"the file is large enough to share") {return}
+
+    // A member that says it holds the files and holds none: the server brings them all.
+    testing.expect_value(t,remote.pull_graph(&c.l,&c.s,org,repo,main,nil),kai.Error.None)
+    liar:Seeder
+    if !seeder_start(t,&liar,&sv,&c,org,repo,main) {return}
+    counted:remote.Progress
+    b.l.progress=&counted
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,org,repo,main,nil),kai.Error.None)
+    graph:=counted.chunks
+    testing.expect_value(t,remote.fetch_files(&b.l,&b.s,org,main,nil,repo),kai.Error.None)
+    lacking,le:=remote.files_lacking(&b.s,main)
+    testing.expect(t,le==.None && len(lacking)==0,"the download is whole with a member that brings nothing")
+    testing.expect_value(t,sync.atomic_load(&liar.peers.sent),0)
+    seeder_stop(&liar)
+
+    // A member that holds them serves what it is asked of that revision, and nothing else.
+    seeder:Seeder
+    if !seeder_start(t,&seeder,&sv,&a,org,repo,main) {return}
+    defer seeder_stop(&seeder)
+    testing.expect_value(t,remote.pull_graph(&d.l,&d.s,org,repo,main,nil),kai.Error.None)
+    port:[1]int
+    source,named:=sources_wait(t,&d,org,repo,main,&port)
+    if !named {return}
+    testing.expect_value(t,source.key,a.identity.key)
+    x:remote.Session
+    if !testing.expect_value(t,remote.source_open(&x,&d.l,source,port[0]),kai.Error.None) {return}
+    asked:=chunks[:100]
+    none:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,remote.get(&x,&d.s,org,.Repos,asked,&none),kai.Error.None)
+    testing.expect_value(t,len(none),0)
+    here:=0
+    for address in asked {here+=int(store.chunk_here(&d.s,address))}
+    testing.expect_value(t,here,len(asked))
+    testing.expect_value(t,sync.atomic_load(&seeder.peers.sent),i64(len(asked)))
+    other,_:=store.put(&a.s,transmute([]u8)noise_text(1000,9))
+    store.commit(&a.s)
+    testing.expect_value(t,remote.get(&x,&d.s,org,.Repos,{other,chunks[100]},&none),kai.Error.None)
+    testing.expect(t,len(none)==1 && none[0]==other,"a chunk of another thing in the member's store is lacked")
+    testing.expect(t,!store.chunk_here(&d.s,other) && store.chunk_here(&d.s,chunks[100]),"and never sent")
+    // Asked of another org, the member ends the meeting.
+    testing.expect_value(t,remote.get(&x,&d.s,kai.random_id(kai.Org_Id),.Repos,chunks[101:102],&none),kai.Error.Unreachable)
+    remote.session_close(&x)
+
+    // Who meets the member proves the key the server named, or meets nobody.
+    source,named=sources_wait(t,&d,org,repo,main,&port)
+    if !named {return}
+    source.key[0]~=1
+    testing.expect_value(t,remote.source_open(&x,&d.l,source,port[0]),kai.Error.Unauthorized)
+
+    // A whole download with the member serving: every chunk comes, each once.
+    alone:remote.Progress
+    e.l.progress=&alone
+    testing.expect_value(t,remote.pull_graph(&e.l,&e.s,org,repo,main,nil),kai.Error.None)
+    testing.expect_value(t,remote.fetch_files(&e.l,&e.s,org,main,nil,repo),kai.Error.None)
+    lacking,le=remote.files_lacking(&e.s,main)
+    testing.expect(t,le==.None && len(lacking)==0,"the download is whole with a member that serves")
+    testing.expect_value(t,alone.chunks,counted.chunks)
+    testing.expect(t,counted.chunks>graph+i64(len(chunks))-1,"the download counts every chunk it took")
 }

@@ -19,7 +19,14 @@ import "mirai:store"
 // session to the org of the open project (with none, the machine's first
 // org): a moved ref, lock or member list is
 // read again as it moves, and what a member sends this device (a note) goes
-// to the frames. A server that does not answer is offline, and the thread
+// to the frames. It also tells that server when this machine holds the files
+// of the open project's main whole, and serves them to the members the
+// server then introduces while they download it (remote.Peers): their
+// downloads take from this machine what its link carries and the rest from
+// the server. And it backs up the newest commit of the open project on that
+// server, on a thread of its own, whenever the server lacks it: after a
+// commit, when the server answers again, when a job with the server ended.
+// A server that does not answer is offline, and the thread
 // asks it again after KAI_RETRY_MIN, doubling up to KAI_RETRY_MAX. What it
 // reads of orgs and refs goes to the store, where the views read it; the
 // status of each server, the locks of the open project's repository and the
@@ -31,6 +38,29 @@ KAI_RETRY_MAX :: 60*time.Second
 KAI_ORGS :: 32  // orgs whose server status is kept
 KAI_NOTES :: 16 // notes kept until a frame takes them; past it the oldest goes
 KAI_HOST :: 128 // bytes of a server's host:port
+KAI_ROOT :: 1024 // bytes of the open project's folder
+
+// Whether the newest commit of the open project is on its org's server.
+Kai_Backup_State :: enum u8 {
+    None,    // it is, or there is nothing to back up
+    Running, // it goes up now
+    Waiting, // the server did not take it: it goes up when the server answers
+}
+
+// One backup, on a thread of its own.
+Kai_Backup :: struct {
+    thread:^thread.Thread,
+    s:^store.Store,
+    link:remote.Link,
+    revision:vcs.Revision,
+    cancel:bool,    // atomic
+    ended:bool,     // atomic: its thread returned, setting it last
+    progress:remote.Progress,
+    failed:bool,
+    why:[KAI_TEXT]u8,
+    why_length:int,
+    wake:^sync.Sema,
+}
 
 Kai_Server_State :: enum u8 {
     Unknown,   // not asked since the editor started
@@ -64,9 +94,17 @@ Kai_Watch :: struct {
     stop:bool,          // atomic: every wait of the thread ends
     wake:sync.Sema,
     moved:u64,          // atomic: moves whenever what the views read changed
+    busy:bool,          // atomic: a job moves with the server, so no backup starts and the one that runs ends
+    backup:Kai_Backup,  // the thread's
     lock:sync.Mutex,    // of what follows
     asked:bool,         // a read of every org, asked by a frame
     target:remote.Link, // the org and repository of the open project; zero: none
+    root:[KAI_ROOT]u8,  // the open project's folder
+    root_length:int,
+    backup_asked:bool,  // a look at whether the newest commit is on the server, asked by a frame
+    backup_state:Kai_Backup_State,
+    backup_why:[KAI_TEXT]u8,
+    backup_why_length:int,
     servers:[KAI_ORGS]Kai_Server,
     server_count:int,
     locks_arena:vmem.Arena,
@@ -112,14 +150,40 @@ kai_watch_ask :: proc(w:^Kai_Watch) {
 }
 
 // Names what the thread watches: the org and repository of the open project,
-// zero for none.
-kai_watch_target :: proc(w:^Kai_Watch,link:remote.Link) {
+// zero for none, and the project's folder.
+kai_watch_target :: proc(w:^Kai_Watch,link:remote.Link,root:string) {
     if w.thread==nil {return}
     sync.mutex_lock(&w.lock)
     changed:=w.target!=link
     w.target=link
+    w.root_length=len(root)<=KAI_ROOT?copy(w.root[:],root):0
     sync.mutex_unlock(&w.lock)
     if changed {sync.sema_post(&w.wake)}
+}
+
+// Asks the thread to back up the newest commit of the open project when its
+// org's server lacks it: what follows every operation of the workspace.
+kai_watch_backup_ask :: proc(w:^Kai_Watch) {
+    if w.thread==nil {return}
+    sync.mutex_lock(&w.lock)
+    w.backup_asked=true
+    sync.mutex_unlock(&w.lock)
+    sync.sema_post(&w.wake)
+}
+
+// Says a job moves with the server, or ended: a publish sends what a backup
+// would, so the backup that runs ends and none starts meanwhile.
+kai_watch_busy :: proc(w:^Kai_Watch,busy:bool) {
+    sync.atomic_store(&w.busy,busy)
+    if busy {sync.atomic_store(&w.backup.cancel,true)}
+}
+
+// Whether the newest commit of the open project is on its org's server, how
+// many bytes of it went up so far and why it waits, in the temp allocator.
+kai_watch_backup :: proc(w:^Kai_Watch) -> (state:Kai_Backup_State,bytes:i64,why:string) {
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    return w.backup_state,sync.atomic_load(&w.backup.progress.bytes),strings.clone(string(w.backup_why[:w.backup_why_length]),context.temp_allocator)
 }
 
 // The server of org as the thread found it last; ok false when it was never asked.
@@ -183,15 +247,34 @@ kai_watch_run :: proc(w:^Kai_Watch) {
     defer remote.team_close(&team)
     watching:remote.Session
     defer remote.session_close(&watching)
+    peers:remote.Peers
+    remote.peers_init(&peers,w.s,team.identity,runtime.heap_allocator())
+    defer remote.peers_stop(&peers)
+    told:Kai_Held
+    defer if b:=&w.backup;b.thread!=nil {
+        sync.atomic_store(&b.cancel,true)
+        thread.join(b.thread)
+        thread.destroy(b.thread)
+        b.thread=nil
+    }
     target:remote.Link
     backoff:=KAI_RETRY_MIN
     scheduled,at:=true,time.tick_now() // the next read of every org, when scheduled
     for !sync.atomic_load(&w.stop) {
         defer free_all(context.temp_allocator)
         sync.mutex_lock(&w.lock)
-        asked,next:=w.asked,w.target
-        w.asked=false
+        asked,next,backup_asked:=w.asked,w.target,w.backup_asked
+        w.asked,w.backup_asked=false,false
+        root:=strings.clone(string(w.root[:w.root_length]),context.temp_allocator)
         sync.mutex_unlock(&w.lock)
+        if b:=&w.backup;b.thread!=nil && sync.atomic_load(&b.ended) {
+            thread.join(b.thread)
+            thread.destroy(b.thread)
+            b.thread=nil
+            kai_watch_backup_said(w,b.failed?.Waiting:.None,string(b.why[:b.why_length]))
+            // A commit made while it ran is looked at now.
+            backup_asked=true
+        }
         if next!=target {
             remote.session_close(&watching)
             kai_watch_watching(w,target.org,false)
@@ -207,8 +290,11 @@ kai_watch_run :: proc(w:^Kai_Watch) {
             } else {
                 backoff=KAI_RETRY_MIN
             }
+            kai_watch_hold(&team,target,&watching,&peers,&told,false)
+            backup_asked=true
             sync.atomic_add(&w.moved,1)
         }
+        if backup_asked && w.backup.thread==nil {kai_watch_backup_start(w,&team,root)}
         if watching.c!=nil {
             event,e:=remote.event_wait(&watching,KAI_WATCH_SLICE)
             if sync.atomic_load(&w.stop) {break}
@@ -218,9 +304,19 @@ kai_watch_run :: proc(w:^Kai_Watch) {
                 scheduled,at=true,time.tick_add(time.tick_now(),backoff)
                 backoff=min(2*backoff,KAI_RETRY_MAX)
                 sync.atomic_add(&w.moved,1)
+            } else if event.kind==.Meet {
+                // The meeting took the port the server knew: the next is named.
+                if event.meet.repo==target.repo && event.meet.revision==told.revision {remote.peers_meet(&peers,target.org,event.meet)}
+                kai_watch_hold(&team,target,&watching,&peers,&told,true)
             } else if event.kind!=.None {
                 kai_watch_event(w,&team,target,&event)
+                if event.kind==.Refs {kai_watch_hold(&team,target,&watching,&peers,&told,false)}
                 sync.atomic_add(&w.moved,1)
+            }
+            // An event that came while the server answered a request was read by nobody: all is read again.
+            if watching.skipped>0 {
+                watching.skipped=0
+                scheduled,at=true,time.tick_now()
             }
             continue
         }
@@ -228,6 +324,89 @@ kai_watch_run :: proc(w:^Kai_Watch) {
         if scheduled {wait=max(time.tick_diff(time.tick_now(),at),0)}
         sync.sema_wait_with_timeout(&w.wake,wait)
     }
+}
+
+// Starts the backup of the newest commit of the project at root when its
+// org's server, as it said last, lacks it.
+@(private="file")
+kai_watch_backup_start :: proc(w:^Kai_Watch,team:^remote.Team,root:string) {
+    if root=="" || sync.atomic_load(&w.busy) {return}
+    l,revision,any:=ka.backup_pending(w.s,team,root)
+    if !any {
+        kai_watch_backup_said(w,.None,"")
+        return
+    }
+    if server,known:=kai_watch_server(w,l.org);known && server.state==.Offline {
+        kai_watch_backup_said(w,.Waiting,"the org's server does not answer: the commit goes up when it does")
+        return
+    }
+    b:=&w.backup
+    b^={s=w.s,link=l,revision=revision,wake=&w.wake}
+    c:=runtime.default_context()
+    c.allocator,c.logger=runtime.heap_allocator(),context.logger
+    b.thread=thread.create_and_start_with_poly_data(b,kai_backup_run,c)
+    if b.thread==nil {
+        kai_watch_backup_said(w,.Waiting,"no thread could start: memory ran out")
+        return
+    }
+    // A job that began as it started sends the same: it ends.
+    if sync.atomic_load(&w.busy) {sync.atomic_store(&b.cancel,true)}
+    kai_watch_backup_said(w,.Running,"")
+}
+
+@(private="file")
+kai_backup_run :: proc(b:^Kai_Backup) {
+    defer vcs.thread_end()
+    team:remote.Team
+    e:=remote.team_open(&team,b.s)
+    if e==.None {
+        _,e=ka.backup(b.s,&team,b.link,b.revision,&b.progress,&b.cancel)
+    }
+    if e!=.None {
+        b.failed=true
+        b.why_length=copy(b.why[:],team.why!=""?team.why:vcs.error_text(e))
+    }
+    if team.store!=nil {remote.team_close(&team)}
+    sync.atomic_store(&b.ended,true)
+    sync.sema_post(b.wake)
+}
+
+@(private="file")
+kai_watch_backup_said :: proc(w:^Kai_Watch,state:Kai_Backup_State,why:string) {
+    sync.mutex_lock(&w.lock)
+    changed:=w.backup_state!=state
+    w.backup_state=state
+    w.backup_why_length=copy(w.backup_why[:],why)
+    sync.mutex_unlock(&w.lock)
+    if changed {sync.atomic_add(&w.moved,1)}
+}
+
+// What the server of the open project's org was told this machine holds.
+@(private="file")
+Kai_Held :: struct {
+    on:^vcs.Conn,          // the watching connection it was told on
+    revision:vcs.Revision, // zero: nothing
+}
+
+// Tells the server of target's org, on the watching session, whether this
+// machine holds the files of target's main whole, when that changed since it
+// was told, the watching session is another, or again asks: a meeting took
+// the port the server knew.
+@(private="file")
+kai_watch_hold :: proc(team:^remote.Team,target:remote.Link,watching:^remote.Session,peers:^remote.Peers,told:^Kai_Held,again:bool) {
+    if watching.c==nil || target.repo=={} {
+        told^={}
+        return
+    }
+    main,published:=remote.team_bookmark(team,target.org,target.repo,ka.BOOKMARK_DEFAULT)
+    same:=told.on==watching.c && !again
+    if same && main==told.revision {return}
+    holds:vcs.Revision
+    if published {
+        if lacking,e:=remote.files_lacking(team.store,main,nil);e==.None && len(lacking)==0 {holds=main}
+    }
+    if same && holds==told.revision {return}
+    if remote.peers_hold(peers,watching,target.org,target.repo,holds)==.None {told^={watching.c,holds}}
 }
 
 // Reads every org of the machine and the refs of its repositories from its

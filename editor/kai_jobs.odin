@@ -15,7 +15,7 @@ import "mirai:std/base"
 import "mirai:store"
 
 // What Kai does with the org's server, on a thread of its own so the frames
-// go on: a push, a publish, a pull, an update, a fetch of a change's files, a
+// go on: a publish, a pull, an update, a fetch of a change's files, a
 // pull of a repository into a new folder (clone) and the launcher's publish
 // and update of a project no editor holds. One runs at a time in an editor
 // (Kai_Team.job); each opens a remote.Team of its own on the editor's store
@@ -27,8 +27,7 @@ import "mirai:store"
 
 Kai_Job_Kind :: enum u8 {
     None,
-    Push,           // the newest commit, as this device's head of the repository
-    Publish,        // commit, push and move main (or bookmark) from where this machine saw it
+    Publish,        // commit, send what the server lacks and move main (or bookmark) from where this machine saw it
     Pull,           // the refs, history and files of main
     Update,         // pull, then main into the working copy
     Fetch,          // the files of one change, so a checkout or a diff reads them
@@ -57,8 +56,8 @@ Kai_Job_Reason :: enum u8 {
     Other,
 }
 
-KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Push="push",.Publish="publish",.Pull="pull",.Update="update",.Fetch="fetch",.Clone="clone",.Publish_Folder="publish",.Update_Folder="update"}
-KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Push="Pushing",.Publish="Publishing",.Pull="Pulling",.Update="Updating",.Fetch="Fetching",.Clone="Pulling",.Publish_Folder="Publishing",.Update_Folder="Updating"}
+KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Publish="publish",.Pull="pull",.Update="update",.Fetch="fetch",.Clone="clone",.Publish_Folder="publish",.Update_Folder="update"}
+KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing",.Pull="Pulling",.Update="Updating",.Fetch="Fetching",.Clone="Pulling",.Publish_Folder="Publishing",.Update_Folder="Updating"}
 KAI_JOB_STATES :: [Kai_Job_State]string{.Idle="none",.Running="running",.Ended="running",.Done="done",.Failed="failed",.Cancelled="cancelled"}
 KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offline",.Unauthorized="unauthorized",.Conflicts="conflicts",.Locked="locked",.Other="other"}
 
@@ -108,7 +107,7 @@ Kai_Job :: struct {
     why_length:int,
     said:[2*KAI_TEXT]u8, // what it did
     said_length:int,
-    change:[64]u8,       // the change it published, pushed or updated to
+    change:[64]u8,       // the change it published or updated to
     change_length:int,
     secrets:bool,        // a public publish shows files named like secrets (ka.secret_paths)
     conflicts:u32,       // of an update
@@ -153,7 +152,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     project:^ka.Project
     switch params.kind {
     case .None: return "No job"
-    case .Push,.Publish,.Pull,.Update,.Fetch:
+    case .Publish,.Pull,.Update,.Fetch:
         if _,message:=kai_prepare(s);message!="" {return message}
         project=&s.kai.state.project
     case .Clone,.Publish_Folder,.Update_Folder:
@@ -167,10 +166,12 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:ka.BOOKMARK_DEFAULT)
     j.description_length=copy(j.description[:],params.description)
     kai_job_source(s,j,params)
+    kai_watch_busy(&t.watch,true)
     c:=runtime.default_context()
     c.allocator,c.logger=runtime.heap_allocator(),context.logger
     j.thread=thread.create_and_start_with_poly_data(j,kai_job_run,c)
     if j.thread==nil {
+        kai_watch_busy(&t.watch,false)
         j.state,j.reason=.Failed,.Other
         j.why_length=copy(j.why[:],"Kai could not start a thread: memory ran out")
         return string(j.why[:j.why_length])
@@ -304,10 +305,6 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     defer if _,server,e:=remote.team_org(team,j.org);e==.None && !j.host_known {j.host_length=copy(j.host[:],remote.server_host(server))}
     switch j.kind {
     case .None:
-    case .Push:
-        revision,published:=ka.push(p,team,progress,cancel) or_return
-        change:=kai_job_change(j,revision)
-        j.said_length=copy(j.said[:],ka.push_text(change[:min(len(change),8)],published))
     case .Publish:
         bookmark:=string(j.bookmark[:j.bookmark_length])
         if j.join {ka.project_join(p,team,j.org,j.public) or_return}
@@ -417,6 +414,7 @@ kai_job_poll :: proc(s:^Session) {
             kai_here_forget(st)
         }
     }
+    kai_watch_busy(&t.watch,false)
     kai_watch_ask(&t.watch)
     kai_team_read(s)
     kai_read(s)

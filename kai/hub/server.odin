@@ -77,6 +77,10 @@ Slot :: struct {
     watching:bool,
     watch_org:kai.Org_Id,
     watch_id:u32,
+    holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
+    holds:kai.Revision,
+    meet_ip:[4]u8,          // where it says a member of its own network meets it
+    meet_port:u16,          // zero once a meeting took it, until the watcher names another
 }
 
 @(private)
@@ -475,6 +479,22 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
     }
 }
 
+// Where one member meets another, of: as the server sees it, or, when the
+// server sees both at one address (two machines behind one router, two
+// processes of one machine), the address of its own network it named; a
+// member on the server's machine is met where the other reaches the server.
+@(private)
+meet_address :: proc(of:^kai.Conn,named:[4]u8,to:^kai.Conn) -> [4]u8 {
+    seen,_:=of.remote.address.(net.IP4_Address)
+    other,_:=to.remote.address.(net.IP4_Address)
+    own:=named[0]==10 || named[0]==127 || named[0]==192 && named[1]==168 || named[0]==172 && named[1]&0xf0==16 || named[0]==169 && named[1]==254
+    switch {
+    case seen==other: return own?named:([4]u8)(seen)
+    case seen[0]==127: return kai.conn_local(to)
+    }
+    return ([4]u8)(seen)
+}
+
 // --- Requests ---
 
 // Serves one request; false ends the connection: a body that does not parse,
@@ -720,7 +740,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if !session_may(se,org,kai.Space(space),false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org: ask an admin of the org for an invite")}
         s:=server_store(sv,org,kai.Space(space))
         if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
-        return serve_chunks(se,id,s,addresses)
+        return kai.chunks_serve(&se.out,id,s,addresses)
     case .Graph:
         repo:=kai.read_value(r,kai.Repo_Id)
         want:=kai.read_value(r,kai.Revision)
@@ -740,7 +760,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
                 if kai.object_chunks(s,a,se.raw,&sent,&chunks)!=.None {return refuse(se,id,.Failed,"an object of the repository does not read on the server")}
             }
         }
-        return serve_chunks(se,id,s,chunks[:])
+        return kai.chunks_serve(&se.out,id,s,chunks[:])
     case .Head_Set,.Bookmark_Move:
         repo:=kai.read_value(r,kai.Repo_Id)
         expect,target:kai.Revision
@@ -825,6 +845,53 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         }
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{delivered})
+    case .Holds:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        revision:=kai.read_value(r,kai.Revision)
+        ip:=kai.read_value(r,[4]u8)
+        port:=u16(kai.read_value(r,u16le))
+        if !whole(r) {return false}
+        if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
+        sync.mutex_lock(&sv.lock)
+        x:=&sv.slots[se.slot]
+        watching:=x.watching && x.watch_org==org
+        if watching {x.holds_repo,x.holds,x.meet_ip,x.meet_port=repo,revision,ip,port}
+        sync.mutex_unlock(&sv.lock)
+        if !watching {return refuse(se,id,.Invalid,"a connection says what it holds of an org it watches: watch the org first")}
+        return answer(se,id)
+    case .Sources:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        revision:=kai.read_value(r,kai.Revision)
+        ip:=kai.read_value(r,[4]u8)
+        count:=int(kai.read_value(r,u8))
+        if r.short || count>kai.SOURCES_MAX {return false}
+        ports:[kai.SOURCES_MAX]u16
+        for k in 0..<count {ports[k]=u16(kai.read_value(r,u16le))}
+        if !whole(r) {return false}
+        // The server introduces members alone, and to members alone: who left
+        // the org meets nobody of it.
+        o,e:=authority.org_read(b,org)
+        if e!=.None {return settle(se,id,e)}
+        if _,member:=authority.org_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
+        if _,listed:=authority.org_repo(&o,repo);!listed {return settle(se,id,.Missing)}
+        Source :: struct #packed {key:kai.Key,ip:[4]u8,port:u16le}
+        Meet :: struct #packed {id:u32le,kind:u8,source:Source,repo:kai.Repo_Id,revision:kai.Revision}
+        sources:[kai.SOURCES_MAX]Source
+        found:=0
+        sync.mutex_lock(&sv.lock)
+        for &x in sv.slots {
+            if found==count {break}
+            if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.meet_port==0 || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
+            if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
+            meet:=Meet{u32le(x.watch_id),u8(kai.Event_Kind.Meet),{se.key,meet_address(se.c,ip,x.c),u16le(ports[found])},repo,revision}
+            if !kai.conn_send(x.c,.Event,mem.ptr_to_bytes(&meet)) {continue}
+            sources[found]={x.c.peer,meet_address(x.c,x.meet_ip,se.c),u16le(x.meet_port)}
+            // One meeting takes the port: the watcher names another for the next.
+            x.meet_port=0
+            found+=1
+        }
+        sync.mutex_unlock(&sv.lock)
+        return answer(se,id,{u8(found)},mem.slice_to_bytes(sources[:found]))
     case .Watch:
         if !whole(r) {return false}
         if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
@@ -835,33 +902,6 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         return answer(se,id)
     }
     return false
-}
-
-// Sends the chunks of addresses that s holds, in order, then those it lacks,
-// then the answer: how many of each.
-@(private)
-serve_chunks :: proc(se:^Caller,id:u32,s:^store.Store,addresses:[]store.Hash) -> bool {
-    head:=transmute([4]u8)u32le(id)
-    se.out.prefix=head[:]
-    defer se.out.prefix=nil
-    lacking:=make([dynamic]store.Hash,context.temp_allocator)
-    sent:=0
-    for a in addresses {
-        #partial switch kai.chunk_out_add(&se.out,s,a) {
-        case .None: sent+=1
-        case .Unreachable: return false
-        case: append(&lacking,a)
-        }
-    }
-    if kai.chunk_out_flush(&se.out)!=.None {return false}
-    for k:=0;k<len(lacking);k+=kai.WANT_MAX {
-        w:=kai.writer_make(context.temp_allocator)
-        kai.addresses_write(&w,lacking[k:min(len(lacking),k+kai.WANT_MAX)])
-        if !kai.conn_send(se.c,.Lack,head[:],w.data[:]) {return false}
-    }
-    out:struct #packed {sent,lacking:u32le}
-    out.sent,out.lacking=u32le(sent),u32le(len(lacking))
-    return answer(se,id,mem.ptr_to_bytes(&out))
 }
 
 // --- The folder of documents ---

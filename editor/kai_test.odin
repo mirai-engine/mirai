@@ -631,22 +631,39 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     n:=&inv.incoming[0]
     testing.expectf(t,n.kind==.Offer && n.id==7 && string(n.code[:n.code_len])=="CODE" && string(n.name[:n.name_len])=="ana" && string(n.repo_name[:n.repo_name_len])==repository,"the invitation names who sent it and the repository: %v",n^)
 
-    // The server stops: a commit goes on, a push fails as offline, kai.status
+    // A commit goes up to the server by itself, as this device's head: no
+    // one asks for it, and main does not move.
+    kai_write(t,a,fmt.tprintf("%s/d.txt",ka_.root),transmute([]u8)string("d\n"))
+    said,committed:=kai_commit_checked(a,"backed up by itself")
+    testing.expectf(t,committed,"commit: %s",said)
+    main_before,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,ka.BOOKMARK_DEFAULT)
+    started=time.tick_now()
+    for {
+        _,revision,pending:=ka.backup_pending(&a.store,&a.kai.team.team,ka_.root)
+        head:vcs.Revision
+        if refs,re:=remote.team_refs(&a.kai.team.team,link.org,link.repo);re==.None {
+            for h in refs.heads {
+                if h.key==a.kai.team.team.identity.key {head=h.target}
+            }
+        }
+        if !pending && head==revision && revision!={} {break}
+        if !testing.expect(t,kai_tick(a,nil,started),"the commit goes up as this device's head") {return}
+    }
+    main_after,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,ka.BOOKMARK_DEFAULT)
+    testing.expect(t,main_after==main_before,"a backup moves main nowhere")
+
+    // The server stops: a commit goes on and waits for its backup, kai.status
     // says the server is offline and the locks stay, marked stale.
     hub.server_stop(&sv)
     stopped=true
     kai_write(t,a,fmt.tprintf("%s/c.txt",ka_.root),transmute([]u8)string("c\n"))
-    said,committed:=kai_commit_checked(a,"offline")
+    said,committed=kai_commit_checked(a,"offline")
     testing.expectf(t,committed,"a commit needs no server: %s",said)
-    call,_=kai_call(a,api_kai_push,&Kai_None{},Api_Kai_Job)
-    if !kai_ok(t,call,"push") {return}
-    job=kai_job_wait(a)
-    testing.expectf(t,job.state=="failed" && job.reason=="offline" && job.why!="","a push says the server does not answer: %v",job^)
     started=time.tick_now()
     for {
         kai_poll(a)
         _,status=kai_call(a,api_kai_status,&Kai_None{},Api_Kai_Status)
-        if status.server.state=="offline" && status.locks_stale {break}
+        if status.server.state=="offline" && status.locks_stale && status.backup=="waiting" && status.backup_why!="" {break}
         if !testing.expectf(t,kai_tick(a,nil,started),"the server shows offline: %v",status.server) {return}
     }
     testing.expectf(t,len(status.locks)==1 && status.locks[0].holder=="bo@laptop" && status.server.why!="","the locks stay as the server said last: %v",status^)
@@ -1173,6 +1190,5 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     // In no org: kai.status says so and no job ran; what needs an org says why.
     call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
     testing.expectf(t,!call.failed && status.sync=="unlinked" && status.job.state=="none" && len(status.locks)==0,"%v",status^)
-    call,_=kai_call(s,api_kai_push,&none,Api_Kai_Job)
-    testing.expectf(t,call.failed && call.error.message!="","a project in no org pushes nothing: %s",call.error.message)
+    testing.expect_value(t,status.backup,"none")
 }

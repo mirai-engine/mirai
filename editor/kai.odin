@@ -432,6 +432,8 @@ kai_prepare :: proc(s:^Session) -> (w:^vcs.Workspace,message:string) {
 kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     kai_wrote(s,changed)
     kai_read(s)
+    // A commit it made goes up to the org's server by itself.
+    if t:=s.kai.team;t!=nil && e==.None {kai_watch_backup_ask(&t.watch)}
     if e!=.None {return vcs.error_text(e)}
     return ""
 }
@@ -498,8 +500,8 @@ kai_commit_checked :: proc(s:^Session,description:string) -> (message:string,ok:
 
 // Commits the working change (ka.commit) on this machine, described with
 // description when given and with only the files under paths when given: it
-// asks the server nothing, and a push backs it up there. What it says, the
-// change it closed and whether it committed.
+// asks the server nothing, and the watch backs it up there after. What it
+// says, the change it closed and whether it committed.
 kai_commit :: proc(s:^Session,description:string,paths:[]string) -> (message:string,revision:vcs.Revision,ok:bool) {
     w:^vcs.Workspace
     if w,message=kai_prepare(s);w==nil {return}

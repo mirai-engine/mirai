@@ -4,12 +4,14 @@ import "core:fmt"
 import "core:strings"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:std/base"
 import "mirai:ui"
 
 // The Kai tab of the left panel, in two views. Changes: how the org's server
 // and the working copy stand against main, the working change with its
 // description, the actions in the order of the flow (Commit on this machine,
-// Push to back it up on the server, Publish to main, Update from main), the
+// which the editor then backs up on the server by itself, Publish to main,
+// Update from main), the
 // job with the server, what the change changed with each file's check of
 // whether Commit takes it and its lock in the org, a file in conflict
 // unfolded into its fields with the side each takes, the bookmarks (the
@@ -155,11 +157,17 @@ kai_status_build :: proc(s:^Session) {
             kai_chip(ctx,ui.id(ctx,"kai_server"),"Local only: in no org yet","text_faint",tip="Commits stay on this machine until a publish puts the project in an org",grow=true,bare=true)
         }
         if text,tone,tip:=kai_sync_text(v.sync,v.main_here);text!="" {kai_chip(ctx,ui.id(ctx,"kai_sync"),text,tone,tip=tip)}
+        if t!=nil && t.view.org>=0 {
+            #partial switch state,bytes,why:=kai_watch_backup(&t.watch);state {
+            case .Running: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Backing up","accent",tip=fmt.tprintf("The newest commit goes up to the org's server: %s so far",base.bytes_text(bytes)))
+            case .Waiting: kai_chip(ctx,ui.id(ctx,"kai_backup"),"Not backed up","danger",tip=fmt.tprintf("The newest commit is on this machine alone: %s",why))
+            }
+        }
     }
 }
 
-// The actions in the order of the flow: Commit and Push, then Publish to main
-// and Update; each disabled one says why on hover. A publish refused because
+// The actions in the order of the flow: Commit, then Publish to main and
+// Update; each disabled one says why on hover. A publish refused because
 // main moved meanwhile offers to update and publish again. A project in no org
 // yet publishes into one of this machine's orgs, Public or Org only.
 @(private)
@@ -199,11 +207,10 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     update_why:=server_why
     if !busy && ka.sync_behind(v.sync) && v.main_here {update_why=""}
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-        if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Closes the working change on this machine; it needs no server") {kai_commit_click(s,typed)}
-        if kai_action(ctx,"kai_push","Push","field",server_why,"Backs the newest commit up on the org's server; main does not move") {kai_ask(s,"kai.push","{{}}")}
+        if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Closes the working change on this machine and backs it up on the org's server when it answers; main does not move") {kai_commit_click(s,typed)}
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
-        if kai_action(ctx,"kai_publish",up_to_date?"Up to date":"Publish to main","accent",publish_why,"Commits, pushes and moves main for the whole org") {
+        if kai_action(ctx,"kai_publish",up_to_date?"Up to date":"Publish to main","accent",publish_why,"Commits and moves main for the whole org") {
             kai_ask(s,"kai.publish",`{{"description":%s}}`,kai_quote(typed))
         }
         if kai_action(ctx,"kai_update","Update","field",update_why,"Takes main into this copy: local edits and commits stay") {kai_ask(s,"kai.update","{{}}")}

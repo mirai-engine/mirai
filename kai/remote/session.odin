@@ -6,7 +6,9 @@
 package remote
 
 import "base:runtime"
+import "core:crypto"
 import "core:mem"
+import "core:strings"
 import "core:sync"
 import "core:time"
 import "mirai:kai"
@@ -28,6 +30,10 @@ Session :: struct {
     why_bytes:[512]u8,
     holder:kai.Key,       // who holds the path a Lock_Take was refused for
     progress:^Progress,   // counts what a push or a pull moves, when given
+    server:string,        // host:port#key, in allocator: a large download opens more connections to it
+    identity:kai.Identity,
+    patience:time.Duration, // the other end silent for this long after a request is gone; 0: REQUEST_SECONDS
+    skipped:int,          // events that came while a request waited for its answer, read by nobody
     allocator:runtime.Allocator,
 }
 
@@ -48,6 +54,20 @@ session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool
     if !ok {return .Invalid_Argument}
     c,e:=kai.conn_dial(address,identity,key,cancel)
     if e!=.None {return e}
+    session_of(l,c,cancel,allocator) or_return
+    se:runtime.Allocator_Error
+    if l.server,se=strings.clone(server,allocator);se!=nil {
+        session_close(l)
+        return .Out_Of_Memory
+    }
+    l.identity=identity
+    return .None
+}
+
+// Makes l the session of a connection, which is freed when memory runs out.
+@(private)
+session_of :: proc(l:^Session,c:^kai.Conn,cancel:^bool,allocator:runtime.Allocator) -> kai.Error {
+    l^={cancel=cancel,allocator=allocator}
     buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,allocator)
     raw,re:=make([]u8,store.CHUNK_MAX,allocator)
     if be!=nil || re!=nil {
@@ -66,6 +86,8 @@ session_close :: proc(l:^Session) {
     kai.conn_free(l.c)
     delete(l.buffer,l.allocator)
     delete(l.raw,l.allocator)
+    delete(l.server,l.allocator)
+    crypto.zero_explicit(&l.identity,size_of(kai.Identity))
     l^={}
 }
 
@@ -93,19 +115,23 @@ ask :: proc(l:^Session,kind:kai.Msg,body:[]u8,more:[]u8=nil) -> (id:u32,error:ka
 Sink :: struct {
     s:^store.Store,
     lacking:^[dynamic]store.Hash,
+    most:int, // chunks the request asked for, which its answer never passes; 0: any
 }
 
 // Waits for the answer to id: its body, in the session's buffer until the next
 // call. The chunks that come before it are kept in sink's store.
 @(private)
 answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Error) {
+    came:=0
     for {
-        kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,REQUEST_SECONDS*time.Second)
+        kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,l.patience>0?l.patience:REQUEST_SECONDS*time.Second)
         if !ok || len(bytes)<4 {return nil,session_fail(l,.Unreachable)}
         got:=u32(bytes[0])|u32(bytes[1])<<8|u32(bytes[2])<<16|u32(bytes[3])<<24
         rest:=bytes[4:]
         #partial switch kind {
-        case .Event: continue
+        case .Event:
+            l.skipped+=1
+            continue
         case .Ok:
             if got!=id {return nil,session_fail(l,.Corrupt)}
             l.refusal,l.why=.None,""
@@ -121,7 +147,9 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
             }
             return nil,refusal_error(l.refusal)
         case .Chunks:
-            if got!=id || sink.s==nil {return nil,session_fail(l,.Corrupt)}
+            if got!=id || sink.s==nil || len(rest)<2 {return nil,session_fail(l,.Corrupt)}
+            came+=int(rest[0])|int(rest[1])<<8
+            if sink.most>0 && came>sink.most {return nil,session_fail(l,.Corrupt)}
             r:=kai.Reader{data=rest}
             chunks,size,e:=kai.chunks_take(sink.s,&r,l.raw)
             if l.progress!=nil {
@@ -442,6 +470,17 @@ Event :: struct {
     repo:kai.Repo_Id, // of Refs and Locks
     from:kai.Key,     // of a Note
     note:[]u8,        // in the session's buffer until the next call
+    meet:Meeting,     // of a Meet
+}
+
+// A member the server introduces to this machine, to fetch from it the files
+// of a revision this machine said it holds.
+Meeting :: struct #packed {
+    key:kai.Key,
+    ip:[4]u8,
+    port:u16le,
+    repo:kai.Repo_Id,
+    revision:kai.Revision,
 }
 
 // Asks the server to tell this connection whenever a ref, a lock or the
@@ -474,6 +513,9 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
         if len(rest)<size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)
         event.note=rest[size_of(kai.Key):]
+    case .Meet:
+        if len(rest)!=size_of(Meeting) {return {},session_fail(l,.Corrupt)}
+        mem.copy(&event.meet,raw_data(rest),size_of(Meeting))
     }
     return event,.None
 }
