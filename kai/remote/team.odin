@@ -33,6 +33,7 @@ Team :: struct {
     device:string,     // of this machine
     why:string,        // what the last failure was and how to fix it, in the temp allocator
     generation:u64,    // atomic: moves whenever what a server said changes here
+    cancel:^bool,      // set by another thread: ends the waits of the sessions the team opens with no cancel of their own
     allocator:runtime.Allocator,
 }
 
@@ -182,7 +183,7 @@ team_connect :: proc(t:^Team,org:kai.Org_Id,l:^Session,cancel:^bool=nil) -> kai.
 }
 
 team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil) -> kai.Error {
-    #partial switch e:=session_open(l,server,t.identity,cancel,t.allocator);e {
+    #partial switch e:=session_open(l,server,t.identity,cancel!=nil?cancel:t.cancel,t.allocator);e {
     case .None: return .None
     case .Invalid_Argument: return team_fail(t,e,"a server is named host:port#key, as mirai kai serve prints it")
     case .Unauthorized: return team_fail(t,e,fmt.tprintf("what answers at %s is not that server: check its name (host:port#key) with who runs it",server_host(server)))

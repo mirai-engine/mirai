@@ -126,3 +126,57 @@ a_wait_until_waits_on_its_connection_while_the_server_answers_the_others :: proc
     once:=rpc(t,f,`{"jsonrpc":"2.0","id":8,"method":"change","params":{"_select":"value"}}`)
     testing.expectf(t,changes==1 && integer(at(once,"result","value"))==1,"a method that changes things runs once and still takes _select: %v",once)
 }
+
+// What a handler that waits for work off the frames saw of its calls.
+@(private="file")
+Work :: struct {
+    calls:int,  // of the handler
+    waited:int, // of them, later calls of a request that waited
+    wrong:int,  // calls that did not get back what the handler kept
+}
+
+@(private="file")
+work_handler :: proc(call:^Call) {
+    w:=(^Work)(call.user)
+    if !call.can_wait {
+        call_fail(call,INVALID_REQUEST,"work waits: send it in a request of its own")
+        return
+    }
+    w.calls+=1
+    if call.kept==0 {
+        if call.retry {w.wrong+=1}
+        call.kept,call.waits=77,true
+        return
+    }
+    if call.kept!=77 || !call.retry || !kept_waits(call.server,77) {w.wrong+=1}
+    w.waited+=1
+    if w.waited%2==1 {
+        call.waits=true
+        return
+    }
+    call_result(call,Count_Result).value=w.calls
+}
+
+// A handler that waits for work done off the frames (Call.waits) is called
+// again with what it kept until it answers, once, and its next request
+// starts with nothing kept; in a batch it cannot wait.
+@(test)
+a_handler_that_waits_for_work_is_called_again_with_what_it_kept :: proc(t:^testing.T) {
+    f:=new(Fixture);defer free(f)
+    if !fixture_start(f,t,{timeout_ms=5000}) {return}
+    defer fixture_finish(f)
+    work:Work
+    testing.expect_value(t,method_register(&f.server,{name="work",result=type_info_of(Count_Result),handler=work_handler,user=&work}),Register_Error.None)
+    for calls in ([]int{3,6}) {
+        answered:=rpc(t,f,`{"jsonrpc":"2.0","id":1,"method":"work"}`)
+        testing.expect_value(t,integer(at(answered,"result","value")),i64(calls))
+        testing.expect_value(t,work.calls,calls)
+    }
+    testing.expect_value(t,work.wrong,0)
+    testing.expect(t,!kept_waits(&f.server,77),"nothing waits once it answered")
+    _,batched:=post(f,"/rpc",`[{"jsonrpc":"2.0","id":2,"method":"work"},{"jsonrpc":"2.0","id":3,"method":"test.add","params":{"a":1,"b":1}}]`)
+    in_batch:=parse_json(t,batched)
+    testing.expect_value(t,integer(at(in_batch,0,"error","code")),INVALID_REQUEST)
+    testing.expect_value(t,integer(at(in_batch,1,"result","sum")),2)
+    testing.expect_value(t,work.calls,6)
+}

@@ -429,12 +429,8 @@ kai_team_launcher_build :: proc(s:^Session) {
             invite:=kai_typed(f.invite[:],f.invite_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
-                    if org,message:=kai_join(s,invite);message!="" {
-                        notify(s,fmt.tprintf("Kai: %s",message))
-                    } else {
-                        f.invite_length=0
-                        kai_team_screen_set(s,Kai_Team_Org{org=org})
-                    }
+                    // Joined, the view opens its org (kai_request_poll).
+                    if message:=kai_request_start(s,{kind=.Join,text=invite},0);message!="" {notify(s,fmt.tprintf("Kai: %s",message))}
                 }
                 if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {
                     f.invite_length=0
@@ -640,12 +636,11 @@ kai_invite_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines) {
     person:=kai_typed(f.person[:],f.person_length)
     role:=roles[active]
     if kai_buttons(s,"kai_invite",{"Make invite"},accent=0)==0 {
-        // Made here, not through kai.invite: only the invite this button asked goes to the clipboard.
-        if _,message,_:=kai_invite_make(s,o.id,role,person,0);message!="" {
-            notify(s,fmt.tprintf("Kai: %s",message))
-        } else if kai_invite_copy(s) {
-            notify(s,fmt.tprintf("%s invite copied to clipboard",role==.Admin?"Admin":role==.Reader?"Reader":"Writer"))
-        }
+        // Asked here, not through kai.invite: only the invite this button asked goes to the clipboard.
+        params,message:=kai_invite_params(o.id,role,person,0)
+        params.copy=true
+        if message=="" {message=kai_request_start(s,params,0)}
+        if message!="" {notify(s,fmt.tprintf("Kai: %s",message))}
     }
     kai_secret_build(s,o,false)
 }

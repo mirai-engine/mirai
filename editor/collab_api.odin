@@ -259,6 +259,10 @@ api_collab_key :: proc(text:string,keys:[]vcs.Key,names:[][vcs.NAME_MAX]u8,lengt
 @(private)
 api_collab_invite :: proc(s:^Session,call:^api.Call) {
     params:=api.call_params(call,Api_Collab_Invite_Params)
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_collab_result(s,call)}
+        return
+    }
     c:=collab_of(s)
     if c==nil {
         api.call_fail(call,api.SERVER_ERROR,"the editor has no session state")
@@ -274,11 +278,12 @@ api_collab_invite :: proc(s:^Session,call:^api.Call) {
         api.call_fail(call,api.INVALID_PARAMS,"no member is named that alone: give a name or more hex digits of a key of members")
         return
     }
-    if why:=collab_invite_send(s,key);why!="" {
+    invite,why:=collab_invite_params(s,key)
+    if why!="" {
         api.call_fail(call,api.SERVER_ERROR,why)
         return
     }
-    api_collab_result(s,call)
+    api_kai_ask(s,call,invite)
 }
 
 @(private)

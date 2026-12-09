@@ -341,6 +341,14 @@ head_parse :: proc(s:^Server,conn:^Conn,head:string) -> (status:int,message:stri
     return 0,""
 }
 
+// Whether the request whose handler kept this (Call.kept) waits on its connection still.
+kept_waits :: proc(s:^Server,kept:u64) -> bool {
+    for &conn in s.conns {
+        if conn.state==.Waiting && conn.running.kept==kept {return true}
+    }
+    return false
+}
+
 // Runs the request of the connection into s.response and starts sending it.
 @(private)
 conn_answer :: proc(s:^Server,conn:^Conn,index:int) {
@@ -365,7 +373,7 @@ conn_answer :: proc(s:^Server,conn:^Conn,index:int) {
             conn.state=.Waiting
             conn.waited=wait.started
             conn.running=running
-            conn.next=time.tick_add(time.tick_now(),time.Duration(WAIT_UNTIL_PAUSE*f64(time.Second)))
+            conn.next=time.tick_add(time.tick_now(),time.Duration((wait.work?WAIT_WORK_PAUSE:WAIT_UNTIL_PAUSE)*f64(time.Second)))
             return
         }
         conn.state=.Ready

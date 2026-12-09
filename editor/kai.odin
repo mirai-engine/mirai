@@ -151,6 +151,7 @@ Kai :: struct {
     status:Kai_Workspace_Status,
     error:vcs.Error,  // Closed: why
     key:vcs.Key,      // this editor's identity in every session and change
+    asked:u64,        // the requests calls of the API asked so far: the ticket of the last
 }
 
 // The workspace of the project; nil when it has none open, or while a job

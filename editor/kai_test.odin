@@ -213,12 +213,31 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
 
 @(private="file")
 kai_call :: proc(s:^Session,run:proc(s:^Session,call:^api.Call),params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
+    call,result=kai_call_new(params,R)
+    // A method that asks the org's server waits for its request, and is called again as the server does.
+    for {
+        run(s,&call)
+        if !call.waits {return}
+        call.waits,call.retry=false,true
+        kai_request_wait(s)
+    }
+}
+
+// A call of a request alone in its body, before its handler runs.
+@(private="file")
+kai_call_new :: proc(params:^$P,$R:typeid) -> (call:api.Call,result:^R) {
     method:=new(api.Method,context.temp_allocator)
     method^={params_id=P,result_id=R}
     result=new(R,context.temp_allocator)
-    call={method=method,params=params,result=result,allocator=context.temp_allocator}
-    run(s,&call)
-    return
+    return {method=method,params=params,result=result,allocator=context.temp_allocator,can_wait=true},result
+}
+
+// Waits for the request that runs and takes it, as the frames do.
+@(private)
+kai_request_wait :: proc(s:^Session) {
+    if s.kai==nil || s.kai.team==nil {return}
+    kai_request_end(&s.kai.team.request)
+    kai_team_poll(s)
 }
 
 // kai_call with the call's allocator given, and a temporary one of its own
@@ -623,7 +642,8 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if known && server.watching {break}
         if !testing.expect(t,kai_tick(a,b,started),"the second editor watches the org") {return}
     }
-    testing.expect_value(t,collab_note_send(a,b.kai.team.team.identity.key,link,.Offer,7,"CODE"),"")
+    testing.expect_value(t,kai_request_start(a,collab_note_params(b.kai.team.team.identity.key,link,.Offer,7,"CODE"),0),"")
+    kai_request_wait(a)
     inv:=&collab_of(b).invites
     for collab_invites_pending(inv)==0 {
         if !testing.expect(t,kai_tick(a,b,started),"the invitation arrives") {return}
@@ -725,8 +745,10 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.team_open(&other,&other_store),vcs.Error.None) {return}
     defer remote.team_close(&other)
     testing.expect_value(t,remote.team_profile_set(&other,"bob","pc"),vcs.Error.None)
-    text,_,ie:=kai_invite_make(s,team.view.orgs[0].id,.Writer,"",0)
-    if !testing.expect_value(t,ie,vcs.Error.None) {return}
+    invited,_:=kai_invite_params(team.view.orgs[0].id,.Writer,"",0)
+    if !testing.expect_value(t,kai_request_start(s,invited,0),"") {return}
+    kai_request_wait(s)
+    text:=strings.clone(string(team.secret[:team.secret_length]),context.temp_allocator)
     if _,je:=remote.team_join(&other,text);!testing.expectf(t,je==.None,"the second machine joins: %s",other.why) {return}
     kai_team_refresh(s)
     started:=time.tick_now()
@@ -808,6 +830,7 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     // another caller never goes to the clipboard in its place.
     api_state(s).commands.asked_count=0
     if !kai_panel_click(t,s,make_invite) {return}
+    kai_request_wait(s)
     testing.expect_value(t,api_state(s).commands.asked_count,0)
     testing.expect(t,team.secret_length>0 && !team.secret_token && strings.contains(string(team.secret_meta[:team.secret_meta_length]),"Writer invite"),"Make invite makes the invite")
     x:=Api_Kai_Invite_Params{org="studio",role="reader"}
@@ -862,6 +885,53 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     for b in s.kai.state.view.bookmarks {has_exp||=strings.has_prefix(b,"exp ")}
     testing.expect(t,!s.kai.state.branch_adding && has_exp,"New branch creates a bookmark on the current change")
     kai_panel_stable(t,s,"Changes after branch")
+}
+
+// A method that asks the org's server asks it off the frames: its first call
+// returns while the request runs, a call that arrives meanwhile waits its
+// turn, one in a batch is refused, and each reads its own answer when it is
+// called again.
+@(test)
+editor_kai_team_methods_ask_the_server_off_the_frames :: proc(t:^testing.T) {
+    sv:hub.Server
+    if !kai_server_open(t,&sv,"kai-team-asks-server") {return}
+    defer hub.server_stop(&sv)
+    k:=new(Kai_Fixture);defer free(k)
+    if !kai_fixture_init(t,k,"kai-team-asks") {return}
+    defer kai_fixture_destroy(k)
+    s:=&k.s
+    testing.expect_value(t,kai_enable(s),"")
+    if !kai_test_profile(t,s,"ana","mac") {return}
+    if _,made:=kai_test_org(t,s,&sv);!made {return}
+    team:=s.kai.team
+    x:=Api_Kai_Invite_Params{org="studio",role="reader"}
+    y:=Api_Kai_Token_Params{org="studio",scopes={"read"}}
+    first,invited:=kai_call_new(&x,Api_Kai_Invite)
+    second,token:=kai_call_new(&y,Api_Kai_Token)
+    api_kai_invite(s,&first)
+    testing.expectf(t,first.waits && first.kept!=0 && !first.failed && invited.invite=="" && team.secret_length==0,"kai.invite asks and returns before the server answered: %v %s",first.waits,first.error.message)
+    api_kai_token(s,&second)
+    testing.expectf(t,second.waits && second.kept==0 && !second.failed,"a call that arrives while a request runs waits its turn: %s",second.error.message)
+    batched,_:=kai_call_new(&x,Api_Kai_Invite)
+    batched.can_wait=false
+    api_kai_invite(s,&batched)
+    testing.expectf(t,batched.failed && strings.contains(batched.error.message,"request of its own"),"a call in a batch cannot wait for the server: %s",batched.error.message)
+    kai_request_wait(s)
+    first.waits,first.retry=false,true
+    api_kai_invite(s,&first)
+    testing.expectf(t,!first.waits && !first.failed && strings.has_prefix(invited.invite,remote.INVITE_MARK) && len(invited.invites)==1,"called again, kai.invite gives the invite its request made: %v %s",invited^,first.error.message)
+    second.waits,second.retry=false,true
+    api_kai_token(s,&second)
+    testing.expectf(t,second.waits && second.kept!=0 && second.kept!=first.kept,"its turn come, the other call asks: %s",second.error.message)
+    kai_request_wait(s)
+    second.waits=false
+    api_kai_token(s,&second)
+    testing.expectf(t,!second.waits && !second.failed && strings.has_prefix(token.token,remote.TOKEN_MARK) && len(token.tokens)==1,"and reads the token its own request made: %v %s",token^,second.error.message)
+    // The request of a call whose team closed meanwhile is gone, and the call says so.
+    gone,_:=kai_call_new(&x,Api_Kai_Invite)
+    gone.kept,gone.retry=first.kept,true
+    api_kai_invite(s,&gone)
+    testing.expectf(t,gone.failed && !gone.waits,"a call whose request is gone fails: %s",gone.error.message)
 }
 
 // The team methods refuse what does not fit and say why; kai.token makes a

@@ -125,6 +125,17 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   it started; once it ends, what it said
   or why it failed with Dismiss. While a job holds the open project's workspace, Changes shows
   only the strip and Team stays usable.
+- Requests to the server (`editor/kai_requests.odin`, `Kai_Team.request`): what moves no files
+  (`kai.org` new, add, member and repository; `kai.invite`, `kai.token`, `kai.join`, `kai.lock`,
+  `kai.unlock`, a collab note) runs one at a time on a thread with a `remote.Team` of its own, so
+  no frame waits for a server; closing the team cancels it. `kai_request_poll` takes what it did
+  between frames: the views are read again, an invite or token is offered once, the locks it
+  read replace the watch's. A gesture of the person starts it and returns, and a failure is a
+  notice. A call of the API asks it with `api_kai_ask` and waits on its connection
+  ([handlers that wait](../../mirai-agent-api/references/api.md#fields-and-waits)): the handler
+  runs again, `api_kai_asked` gives it the request that ended (or fails the call with why), and
+  a call that arrives while another request runs waits its turn. In a batch these methods are
+  refused (`-32600`), since a batch cannot wait.
 - THIS MACHINE shows the profile (person and device) with Edit (`kai.profile`); with none yet,
   its fields alone.
 - The Launcher's Team view (`kai_team_build(s, true)`) shows THIS MACHINE and the job strip,
@@ -232,6 +243,9 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   commit goes up by itself as this device's head and main stays; with the server stopped a
   commit works, `kai.status` says `backup` waiting with `backup_why`, the server offline and the
   locks stale.
+- `editor_kai_team_methods_ask_the_server_off_the_frames` (`editor/kai_test.odin`): the first
+  call of `kai.invite` returns before the server answered, a second call waits its turn, one in a
+  batch is refused, and each reads its own answer when it is called again.
 - `editor_kai_team_view_shows_the_org_and_its_controls`,
   `editor_kai_team_methods_refuse_hostile_params` and `editor_kai_jobs_and_team_leave_nothing_held`
   (`editor/kai_test.odin`): a still frame allocates nothing, in-project Team shows only this

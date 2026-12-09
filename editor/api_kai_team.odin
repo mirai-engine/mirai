@@ -326,11 +326,68 @@ api_kai_profile :: proc(s:^Session,call:^api.Call) {
     api_kai_orgs_fill(s,call,t)
 }
 
+// The request a call asked at an earlier call of it; first: it asked none
+// yet. q is that request once it ended well, and nil while it runs (the call
+// waits on) or when it failed (the call fails with why).
+@(private)
+api_kai_asked :: proc(s:^Session,call:^api.Call) -> (q:^Kai_Request,first:bool) {
+    if call.kept==0 {return nil,true}
+    if s.kai!=nil && s.kai.team!=nil {q=&s.kai.team.request}
+    state:=q!=nil?sync.atomic_load(&q.state):.Idle
+    if state==.Idle || q.ticket!=call.kept {
+        api.call_fail(call,api.SERVER_ERROR,"Kai closed while it asked the org's server: kai.org says what the org is now")
+        return nil,false
+    }
+    if state!=.Kept {
+        call.waits=true
+        return nil,false
+    }
+    q.state=.Idle
+    if q.error!=.None {
+        api.call_fail(call,q.error==.Invalid_Argument?api.INVALID_PARAMS:api.SERVER_ERROR,string(q.why[:q.why_length]))
+        return nil,false
+    }
+    return q,false
+}
+
+// Asks the org's server off the frames (kai_requests.odin). A call of the API
+// waits for it on its connection and is called again once it ended, when
+// api_kai_asked gives it; a gesture of the person returns, and the views say
+// how it ended.
+@(private)
+api_kai_ask :: proc(s:^Session,call:^api.Call,params:Kai_Request_Params) {
+    st:=api_state(s)
+    person:=st!=nil && st.person
+    ticket:u64
+    if !person {
+        if !call.can_wait {
+            api.call_failf(call,api.INVALID_REQUEST,"%s asks the org's server and waits for its answer: send it in a request of its own, not in a batch",call.method.name)
+            return
+        }
+        // Another request runs: this one is asked when the call is called again.
+        if kai_request_busy(s) {
+            call.waits=true
+            return
+        }
+        s.kai.asked+=1
+        ticket=s.kai.asked
+    }
+    if why:=kai_request_start(s,params,ticket);why!="" {
+        api.call_fail(call,api.SERVER_ERROR,why)
+        return
+    }
+    call.kept,call.waits=ticket,!person
+}
+
 @(private)
 api_kai_org :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Org_Params)
     t:=api_kai_team(s,call)
     if t==nil {return}
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_kai_orgs_fill(s,call,t,q.org)}
+        return
+    }
     verbs:=int(p.new!="")+int(p.add!="")+int(p.member!="")+int(p.repository!="")+int(p.forget)
     if verbs>1 {
         api.call_fail(call,api.INVALID_PARAMS,"new, add, member, repository and forget are given together: give one per call")
@@ -364,13 +421,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.INVALID_PARAMS,"operator is the 64 hex digits mirai kai serve printed as the operator secret")
             return
         }
-        id,e:=remote.team_org_create(t,server,strings.trim_space(p.new),operator)
-        if e!=.None {
-            api_kai_why(call,t,e)
-            return
-        }
-        kai_team_wrote(s)
-        api_kai_orgs_fill(s,call,t,id)
+        api_kai_ask(s,call,{kind=.Org_New,server=server,text=strings.trim_space(p.new),operator=operator})
         return
     }
     if p.org=="" {
@@ -383,10 +434,14 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
     }
     org,ok:=api_kai_org_find(s,call,t,p.org)
     if !ok {return}
-    e:vcs.Error
     switch {
     case p.forget:
-        e=remote.team_org_forget(t,org)
+        if e:=remote.team_org_forget(t,org);e!=.None {
+            api_kai_why(call,t,e)
+            return
+        }
+        kai_team_wrote(s)
+        api_kai_orgs_fill(s,call,t)
     case p.add!="":
         if p.add!="public" && p.add!="org" {
             api.call_fail(call,api.INVALID_PARAMS,"add is public or org: how the repository shows")
@@ -396,7 +451,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.SERVER_ERROR,kai_missing(s))
             return
         }
-        _,e=ka.project_join(&s.kai.state.project,t,org,p.add=="public")
+        api_kai_ask(s,call,{kind=.Org_Add,org=org,flag=p.add=="public"})
     case p.repository!="":
         if !p.remove {
             api.call_fail(call,api.INVALID_PARAMS,"repository goes with remove; kai.clone pulls one")
@@ -411,7 +466,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
         }
         if found<0 {found=api_kai_hex_find(call,p.repository,"repository",ids)}
         if found<0 {return}
-        e=remote.team_repo_remove(t,org,o.repos[found].id)
+        api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=o.repos[found].id})
     case p.member!="":
         o,_,_:=remote.team_org(t,org)
         keys:=make([]string,len(o.members),context.temp_allocator)
@@ -429,41 +484,17 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
         if found<0 {found=api_kai_hex_find(call,p.member,"member",keys)}
         if found<0 {return}
         if p.remove {
-            e=remote.team_member_remove(t,org,o.members[found].key)
-        } else {
-            role,known:=ka.role_of(p.role)
-            if !known {
-                api.call_fail(call,api.INVALID_PARAMS,"role is reader, writer or admin")
-                return
-            }
-            m:=o.members[found]
-            m.role=role
-            e=remote.team_member_set(t,org,m)
+            api_kai_ask(s,call,{kind=.Member_Remove,org=org,key=o.members[found].key})
+            return
         }
+        role,known:=ka.role_of(p.role)
+        if !known {
+            api.call_fail(call,api.INVALID_PARAMS,"role is reader, writer or admin")
+            return
+        }
+        api_kai_ask(s,call,{kind=.Member_Set,org=org,key=o.members[found].key,role=role})
+    case: api_kai_orgs_fill(s,call,t,org)
     }
-    if e!=.None {
-        api_kai_why(call,t,e)
-        return
-    }
-    if verbs>0 {kai_team_wrote(s)}
-    if p.forget {
-        api_kai_orgs_fill(s,call,t)
-        return
-    }
-    api_kai_orgs_fill(s,call,t,org)
-}
-
-// A session to the server of org for a change of it the team has no
-// procedure for; the call failed when ok is false.
-@(private)
-api_kai_session :: proc(call:^api.Call,t:^remote.Team,org:vcs.Org_Id,se:^remote.Session) -> (server:string,ok:bool) {
-    _,server_name,e:=remote.team_org(t,org)
-    if e==.None {e=remote.team_connect(t,org,se)}
-    if e!=.None {
-        api_kai_why(call,t,e)
-        return "",false
-    }
-    return server_name,true
 }
 
 @(private)
@@ -471,70 +502,58 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Invite_Params)
     t:=api_kai_team(s,call)
     if t==nil {return}
-    org,ok:=api_kai_org_find(s,call,t,p.org)
-    if !ok {return}
-    if p.drop!="" && p.role!="" {
-        api.call_fail(call,api.INVALID_PARAMS,"role makes an invite and drop drops one: give one per call")
-        return
-    }
-    if p.role=="" && (p.person!="" || p.hours!=0) {
-        api.call_fail(call,api.INVALID_PARAMS,"person and hours go with role")
-        return
-    }
     r:=api.call_result(call,Api_Kai_Invite)
-    switch {
-    case p.role!="":
-        role,known:=ka.role_of(p.role)
-        if !known {
-            api.call_fail(call,api.INVALID_PARAMS,"role is reader, writer or admin")
+    org:vcs.Org_Id
+    if q,first:=api_kai_asked(s,call);!first {
+        if q==nil {return}
+        org=q.org
+        if q.asked.kind==.Invite {r.invite=strings.clone(string(q.secret[:q.secret_length]),call.allocator)}
+    } else {
+        ok:bool
+        if org,ok=api_kai_org_find(s,call,t,p.org);!ok {return}
+        if p.drop!="" && p.role!="" {
+            api.call_fail(call,api.INVALID_PARAMS,"role makes an invite and drop drops one: give one per call")
             return
         }
-        text,message,e:=kai_invite_make(s,org,role,strings.trim_space(p.person),p.hours)
-        if message!="" {
-            api.call_fail(call,e==.Invalid_Argument?api.INVALID_PARAMS:api.SERVER_ERROR,message)
+        if p.role=="" && (p.person!="" || p.hours!=0) {
+            api.call_fail(call,api.INVALID_PARAMS,"person and hours go with role")
             return
         }
-        r.invite=strings.clone(text,call.allocator)
-        kai_team_wrote(s)
-    case p.drop!="":
-        o,_,_:=remote.team_org(t,org)
-        hashes:=make([]string,len(o.invites),context.temp_allocator)
-        for &x,i in o.invites {hashes[i]=ka.hex(x.hash[:])}
-        found:=api_kai_hex_find(call,p.drop,"invite",hashes)
-        if found<0 {return}
-        se:remote.Session
-        server,connected:=api_kai_session(call,t,org,&se)
-        if !connected {return}
-        defer remote.session_close(&se)
-        if e:=remote.invite_drop(&se,org,o.invites[found].hash);e!=.None {
-            api_kai_why(call,t,remote.team_said(t,&se,e))
+        switch {
+        case p.role!="":
+            role,known:=ka.role_of(p.role)
+            if !known {
+                api.call_fail(call,api.INVALID_PARAMS,"role is reader, writer or admin")
+                return
+            }
+            params,message:=kai_invite_params(org,role,strings.trim_space(p.person),p.hours)
+            if message!="" {
+                api.call_fail(call,api.INVALID_PARAMS,message)
+                return
+            }
+            api_kai_ask(s,call,params)
+            return
+        case p.drop!="":
+            o,_,_:=remote.team_org(t,org)
+            hashes:=make([]string,len(o.invites),context.temp_allocator)
+            for &x,i in o.invites {hashes[i]=ka.hex(x.hash[:])}
+            found:=api_kai_hex_find(call,p.drop,"invite",hashes)
+            if found<0 {return}
+            api_kai_ask(s,call,{kind=.Invite_Drop,org=org,hash=o.invites[found].hash})
             return
         }
-        remote.team_org_refresh(t,&se,org,server)
-        kai_team_wrote(s)
     }
     v:ka.Org_View
     if ka.org_view(t,org,&v,call.allocator)==.None {r.invites=api_kai_pending_invites(v.invites,call)}
 }
 
-// Makes an invite of role to org for person (none: whoever joins names
-// itself), good for hours (0: 72), and offers it once in the Team view: what
-// kai.invite and Make invite give. message is why it failed, e what failed.
-// The view is read again between frames: Make invite runs inside one.
-kai_invite_make :: proc(s:^Session,org:vcs.Org_Id,role:vcs.Role,person:string,hours:int) -> (text,message:string,e:vcs.Error) {
-    t,why:=kai_team_of(s)
-    if t==nil {return "",why,.Missing}
-    if hours<0 || hours>authority.INVITE_SECONDS_MAX/3600 {return "",fmt.tprintf("an invite holds 1 to %d hours",authority.INVITE_SECONDS_MAX/3600),.Invalid_Argument}
-    if person!="" && !vcs.name_valid(person) {return "","a person's name has 1 to 64 bytes of UTF-8 without control characters",.Invalid_Argument}
-    seconds:=u32(remote.INVITE_SECONDS)
-    if hours>0 {seconds=u32(hours*3600)}
-    if text,e=remote.team_invite(t,org,role,person,seconds);e!=.None {return "",t.why!=""?t.why:vcs.error_text(e),e}
-    k:=s.kai.team
-    title:=role==.Admin?"Admin":role==.Reader?"Reader":"Writer"
-    kai_secret_offer(k,org,text,false,fmt.tprintf("%s invite%s · one machine, once, within %d hours · shown this once",title,person!=""?fmt.tprintf(" for %s",person):"",seconds/3600))
-    kai_watch_ask(&k.watch)
-    k.reread=true
-    return
+// What Make invite and kai.invite ask: an invite of role to org for person
+// (none: whoever joins names itself), good for hours (0: 72); message is why
+// it is none. Made, it shows once in the Team view.
+kai_invite_params :: proc(org:vcs.Org_Id,role:vcs.Role,person:string,hours:int) -> (params:Kai_Request_Params,message:string) {
+    if hours<0 || hours>authority.INVITE_SECONDS_MAX/3600 {return {},fmt.tprintf("an invite holds 1 to %d hours",authority.INVITE_SECONDS_MAX/3600)}
+    if person!="" && !vcs.name_valid(person) {return {},"a person's name has 1 to 64 bytes of UTF-8 without control characters"}
+    return {kind=.Invite,org=org,role=role,text=person,seconds=hours>0?u32(hours*3600):remote.INVITE_SECONDS},""
 }
 
 // Keeps text, an invite or a token just made, for the Team view to show and copy.
@@ -550,65 +569,57 @@ api_kai_token :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Token_Params)
     t:=api_kai_team(s,call)
     if t==nil {return}
-    org,ok:=api_kai_org_find(s,call,t,p.org)
-    if !ok {return}
-    if p.drop!="" && len(p.scopes)>0 {
-        api.call_fail(call,api.INVALID_PARAMS,"scopes make a token and drop drops one: give one per call")
-        return
-    }
-    if len(p.scopes)==0 && (p.label!="" || p.days!=0) {
-        api.call_fail(call,api.INVALID_PARAMS,"label and days go with scopes")
-        return
-    }
     r:=api.call_result(call,Api_Kai_Token)
-    if len(p.scopes)>0 || p.drop!="" {
-        se:remote.Session
-        server,connected:=api_kai_session(call,t,org,&se)
-        if !connected {return}
-        defer remote.session_close(&se)
-        if len(p.scopes)>0 {
-            scopes:authority.Scopes
-            for word in p.scopes {
-                switch word {
-                case "read": scopes+={.Read}
-                case "cache-read": scopes+={.Cache_Read}
-                case "cache-write": scopes+={.Cache_Write}
-                case:
-                    api.call_failf(call,api.INVALID_PARAMS,"%q is no scope: read, cache-read or cache-write",word)
-                    return
-                }
-            }
-            label:=strings.trim_space(p.label)
-            if len(label)>vcs.NAME_MAX {
-                api.call_failf(call,api.INVALID_PARAMS,"a label has at most %d bytes",vcs.NAME_MAX)
+    org:vcs.Org_Id
+    if q,first:=api_kai_asked(s,call);!first {
+        if q==nil {return}
+        org=q.org
+        if q.asked.kind==.Token {r.token=strings.clone(string(q.secret[:q.secret_length]),call.allocator)}
+    } else {
+        ok:bool
+        if org,ok=api_kai_org_find(s,call,t,p.org);!ok {return}
+        if p.drop!="" && len(p.scopes)>0 {
+            api.call_fail(call,api.INVALID_PARAMS,"scopes make a token and drop drops one: give one per call")
+            return
+        }
+        if len(p.scopes)==0 && (p.label!="" || p.days!=0) {
+            api.call_fail(call,api.INVALID_PARAMS,"label and days go with scopes")
+            return
+        }
+        switch {
+        case len(p.scopes)>0:
+        scopes:authority.Scopes
+        for word in p.scopes {
+            switch word {
+            case "read": scopes+={.Read}
+            case "cache-read": scopes+={.Cache_Read}
+            case "cache-write": scopes+={.Cache_Write}
+            case:
+                api.call_failf(call,api.INVALID_PARAMS,"%q is no scope: read, cache-read or cache-write",word)
                 return
             }
-            days:=p.days>0?p.days:30
-            if days>authority.TOKEN_SECONDS_MAX/(24*3600) {
-                api.call_failf(call,api.INVALID_PARAMS,"a token holds 1 to %d days",authority.TOKEN_SECONDS_MAX/(24*3600))
-                return
-            }
-            secret,e:=remote.token_make(&se,org,scopes,label,u32(days*24*3600))
-            if e!=.None {
-                api_kai_why(call,t,remote.team_said(t,&se,e))
-                return
-            }
-            text:=remote.invite_text(server,org,secret,remote.TOKEN_MARK)
-            r.token=strings.clone(text,call.allocator)
-            kai_secret_offer(s.kai.team,org,text,true,fmt.tprintf("Token %s · %d days · shown this once",label,days))
-        } else {
+        }
+        label:=strings.trim_space(p.label)
+        if len(label)>vcs.NAME_MAX {
+            api.call_failf(call,api.INVALID_PARAMS,"a label has at most %d bytes",vcs.NAME_MAX)
+            return
+        }
+        days:=p.days>0?p.days:30
+        if days>authority.TOKEN_SECONDS_MAX/(24*3600) {
+            api.call_failf(call,api.INVALID_PARAMS,"a token holds 1 to %d days",authority.TOKEN_SECONDS_MAX/(24*3600))
+            return
+        }
+            api_kai_ask(s,call,{kind=.Token,org=org,scopes=scopes,text=label,seconds=u32(days*24*3600)})
+            return
+        case p.drop!="":
             o,_,_:=remote.team_org(t,org)
             hashes:=make([]string,len(o.tokens),context.temp_allocator)
             for &x,i in o.tokens {hashes[i]=ka.hex(x.hash[:])}
             found:=api_kai_hex_find(call,p.drop,"token",hashes)
             if found<0 {return}
-            if e:=remote.token_drop(&se,org,o.tokens[found].hash);e!=.None {
-                api_kai_why(call,t,remote.team_said(t,&se,e))
-                return
-            }
+            api_kai_ask(s,call,{kind=.Token_Drop,org=org,hash=o.tokens[found].hash})
+            return
         }
-        remote.team_org_refresh(t,&se,org,server)
-        kai_team_wrote(s)
     }
     v:ka.Org_View
     if ka.org_view(t,org,&v,call.allocator)==.None {r.tokens=api_kai_pending_tokens(v.tokens,call)}
@@ -619,30 +630,21 @@ api_kai_join :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Join_Params)
     t:=api_kai_team(s,call)
     if t==nil {return}
-    org,message:=kai_join(s,p.invite)
-    if message!="" {
-        api.call_fail(call,api.INVALID_PARAMS,message)
+    q,first:=api_kai_asked(s,call)
+    if first {
+        text:=strings.trim_space(p.invite)
+        if text=="" {
+            api.call_fail(call,api.INVALID_PARAMS,"paste an invite: it begins with " + remote.INVITE_MARK)
+            return
+        }
+        api_kai_ask(s,call,{kind=.Join,text=text})
         return
     }
-    kai_team_wrote(s)
-    o,_,_:=remote.team_org(t,org)
+    if q==nil {return}
+    o,_,_:=remote.team_org(t,q.org)
     r:=api.call_result(call,Api_Kai_Joined)
-    r.org=strings.clone(org_hex(org),call.allocator)
+    r.org=strings.clone(org_hex(q.org),call.allocator)
     r.name=strings.clone(o.name,call.allocator)
-}
-
-// Joins the org of an invite: the org, or why not. The view is read again
-// between frames: Join runs inside one.
-kai_join :: proc(s:^Session,invite:string) -> (org:vcs.Org_Id,message:string) {
-    t:^remote.Team
-    if t,message=kai_team_of(s);t==nil {return}
-    text:=strings.trim_space(invite)
-    if text=="" {return {},"paste an invite: it begins with " + remote.INVITE_MARK}
-    e:vcs.Error
-    if org,e=remote.team_join(t,text);e!=.None {return {},t.why!=""?t.why:vcs.error_text(e)}
-    kai_watch_ask(&s.kai.team.watch)
-    s.kai.team.reread=true
-    return org,""
 }
 
 // Fills the result of a job method with the job.
@@ -848,54 +850,31 @@ api_kai_paths :: proc(call:^api.Call,files:[]string) -> (paths:[]string,ok:bool)
 @(private)
 api_kai_lock :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Lock_Params)
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_kai_locks_fill(s,call)}
+        return
+    }
     if len(p.files)==0 {
         api.call_fail(call,api.INVALID_PARAMS,"files names what to lock")
         return
     }
     paths,valid:=api_kai_paths(call,p.files)
     if !valid {return}
-    t,_,ok:=api_kai_linked(s,call)
-    if !ok {return}
-    for path in paths {
-        if _,e:=ka.lock(&s.kai.state.project,t,path,p.steal);e!=.None {
-            // Who holds it shows in the views from now on.
-            api_kai_why(call,t,e)
-            kai_locks_moved(s)
-            return
-        }
-    }
-    kai_locks_moved(s)
-    api_kai_locks_fill(s,call)
+    if _,_,ok:=api_kai_linked(s,call);!ok {return}
+    api_kai_ask(s,call,{kind=.Lock,paths=paths,flag=p.steal})
 }
 
 @(private)
 api_kai_unlock :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Unlock_Params)
-    paths,valid:=api_kai_paths(call,p.files)
-    if !valid {return}
-    t,_,ok:=api_kai_linked(s,call)
-    if !ok {return}
-    released,e:=ka.unlock(&s.kai.state.project,t,paths,p.force)
-    if e!=.None {
-        api_kai_why(call,t,e)
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_kai_locks_fill(s,call,q.released)}
         return
     }
-    kai_locks_moved(s)
-    api_kai_locks_fill(s,call,released)
-}
-
-// After a lock moved here: the locks are read again before the views show them.
-@(private)
-kai_locks_moved :: proc(s:^Session) {
-    t:=s.kai.team
-    if t==nil {return}
-    st:=s.kai.state
-    l,e:=ka.project_of(&st.project,&t.team)
-    if e!=.None {return}
-    list:=make([dynamic]ka.Lock_View,context.temp_allocator)
-    if ka.locks(&st.project,&t.team,&list)==.None {kai_watch_locks_set(&t.watch,l,list[:])}
-    kai_team_read(s)
-    kai_read(s)
+    paths,valid:=api_kai_paths(call,p.files)
+    if !valid {return}
+    if _,_,ok:=api_kai_linked(s,call);!ok {return}
+    api_kai_ask(s,call,{kind=.Unlock,paths=paths,flag=p.force})
 }
 
 // The names of the shared bookmarks that point at revision, apart by commas, in allocator.

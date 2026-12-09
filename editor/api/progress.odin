@@ -33,6 +33,7 @@ Running :: struct {
     polled:bool,         // other connections were read meanwhile
     stopped:bool,        // the client cancelled it and the handler is told
     lost:bool,           // the stream of its client broke
+    kept:u64,            // what its handler kept for its next call (Call.kept)
 }
 
 // Starts the call of a tools/call: its id, and its token when it streams.

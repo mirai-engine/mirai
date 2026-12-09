@@ -147,6 +147,7 @@ Kai_Team :: struct {
     width:f32,
     watch:Kai_Watch,
     job:Kai_Job,
+    request:Kai_Request,
 }
 
 // Opens the team of the editor's store and starts its watch. A team whose
@@ -191,6 +192,9 @@ kai_team_close :: proc(s:^Session) {
     sync.atomic_store(&t.job.cancel,true)
     kai_job_end(&t.job)
     kai_job_clear(&t.job)
+    sync.atomic_store(&t.request.cancel,true)
+    kai_request_end(&t.request)
+    vmem.arena_destroy(&t.request.arena)
     kai_watch_stop(&t.watch)
     if t.status!=.Closed {remote.team_close(&t.team)}
     vmem.arena_destroy(&t.arena)
@@ -198,13 +202,14 @@ kai_team_close :: proc(s:^Session) {
     k.team=nil
 }
 
-// Between frames: a job that ended, what the watch read since and the notes
-// members sent this device.
+// Between frames: a job or a request that ended, what the watch read since
+// and the notes members sent this device.
 kai_team_poll :: proc(s:^Session) {
     if s.kai==nil {return}
     t:=s.kai.team
     if t==nil || t.status==.Closed {return}
     kai_job_poll(s)
+    kai_request_poll(s)
     moved:=sync.atomic_load(&t.watch.moved)
     if moved==t.moved && !t.reread {return}
     kai_team_read(s)

@@ -205,47 +205,54 @@ collab_invites_poll :: proc(s:^Session) {
     }
 }
 
-// Sends a note to the member key through the server of the project's org:
-// "" or why it did not reach an editor of that member.
+// The request that sends a note to the member key through the server of
+// link's org, off the frames (kai_requests.odin); its bytes are temporary.
 @(private)
-collab_note_send :: proc(s:^Session,key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64,code:string) -> string {
-    t:=s.kai.team
-    buffer:[COLLAB_NOTE_HEAD+COLLAB_CODE_MAX]u8
-    bytes:=collab_note_bytes(buffer[:],kind,link.repo,id,code)
-    se:remote.Session
-    t.team.why=""
-    if remote.team_connect(&t.team,link.org,&se)!=.None {return fmt.tprintf("Kai: %s",t.team.why)}
-    defer remote.session_close(&se)
-    delivered,e:=remote.note(&se,link.org,key,bytes)
-    if e!=.None {return fmt.tprintf("Kai: %s",remote.session_why(&se,e))}
-    if delivered==0 {return "That member has no editor connected to the org's server now"}
-    return ""
+collab_note_params :: proc(key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64,code:string) -> Kai_Request_Params {
+    buffer:=make([]u8,COLLAB_NOTE_HEAD+COLLAB_CODE_MAX,context.temp_allocator)
+    return {kind=.Note,org=link.org,key=key,note=collab_note_bytes(buffer,kind,link.repo,id,code),offer=kind==.Offer?id:0}
 }
 
-// Offers the host's code to the member key: "" or why not.
+// Offers the host's code to the member key: "" once the org's server is
+// asked to carry it, or why not. The member shows as invited once an editor
+// of theirs got it, and a notice says when none did.
 collab_invite_send :: proc(s:^Session,key:vcs.Key) -> string {
+    params,why:=collab_invite_params(s,key)
+    if why!="" {return why}
+    return kai_request_start(s,params,0)
+}
+
+// The request that offers the host's code to the member key, or why there is none.
+collab_invite_params :: proc(s:^Session,key:vcs.Key) -> (params:Kai_Request_Params,why:string) {
     c:=collab_of(s)
     st:=collab_state(s)
-    if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined || st.code_length==0 {return "Host a session first: its code is what the invitation carries"}
+    if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined || st.code_length==0 {return {},"Host a session first: its code is what the invitation carries"}
     link,linked:=collab_link(s)
-    if !linked {return "The project is in no Kai org"}
+    if !linked {return {},"The project is in no Kai org"}
     inv:=&c.invites
-    offer:=collab_invited_of(inv,key)
-    if offer==nil && inv.invited_count==COLLAB_MEMBERS {return "This session invited as many members as it keeps"}
-    if st.code_length>COLLAB_CODE_MAX {return "The session's code is longer than an invitation carries"}
+    if collab_invited_of(inv,key)==nil && inv.invited_count==COLLAB_MEMBERS {return {},"This session invited as many members as it keeps"}
+    if st.code_length>COLLAB_CODE_MAX {return {},"The session's code is longer than an invitation carries"}
     id:u64
     when crypto.HAS_RAND_BYTES {
         for id==0 {crypto.rand_bytes(mem.ptr_to_bytes(&id))}
     } else {
-        return collab_error_text(.No_Random)
+        return {},collab_error_text(.No_Random)
     }
-    if why:=collab_note_send(s,key,link,.Offer,id,string(st.code[:st.code_length]));why!="" {return why}
+    return collab_note_params(key,link,.Offer,id,string(st.code[:st.code_length])),""
+}
+
+// An editor of the member key got the invitation id: its row says so.
+collab_invite_sent :: proc(s:^Session,key:vcs.Key,id:u64) {
+    c:=collab_of(s)
+    if c==nil {return}
+    inv:=&c.invites
+    offer:=collab_invited_of(inv,key)
     if offer==nil {
+        if inv.invited_count==COLLAB_MEMBERS {return}
         offer=&inv.invited[inv.invited_count]
         inv.invited_count+=1
     }
     offer^={key=key,id=id}
-    return ""
 }
 
 // Answers the invitation from key: "" or why not. Accept joins the session
@@ -265,7 +272,7 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
         if error:=collab_join(s,string(n.code[:n.code_len]),string(c.name[:c.name_length]),at=at,transport=transport);error!=.None {return collab_error_text(error)}
     case .Decline:
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
-            collab_note_send(s,n.from,{org=n.org,repo=n.repo},.Decline,n.id,"")
+            kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id,""),0)
         }
     case .Ignore:
     }
