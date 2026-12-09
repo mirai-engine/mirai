@@ -244,3 +244,85 @@ a_sway_moves_with_the_time_where_the_wind_reaches_and_keeps_its_rays_and_boxes :
 	}
 	testing.expect(t, pose_remove(r, deformed))
 }
+
+// The rows a skin pool has to upload, and whether each is a row it holds.
+@(private = "file")
+skin_pool_dirty_rows :: proc(p: ^Skin_Pool($T)) -> (rows: int, held: bool) {
+	held = true
+	for range in p.dirty {
+		rows += int(range.count)
+		held &&= int(range.first) + int(range.count) <= len(p.data)
+	}
+	return
+}
+
+// A skin pool uploads only rows a skin holds, and keeps no free range past
+// its rows: the joints and the morph weights of a pose that goes leave with
+// it, changed since the last upload or not, from the end of the pool or from
+// before the rows of others, whether others stay, none does, or others come
+// before a frame is drawn, as when a game stops and is played again. Nor does
+// a scene that drops its meshes leave the rows of their skins free.
+@(test)
+the_rows_of_a_skin_that_goes_are_not_uploaded :: proc(t: ^testing.T) {
+	r := new(Renderer);defer free(r)
+	r.allocator = context.allocator
+	scene_init(r)
+	defer scene_destroy(r)
+	vertices: [4]asset.Vertex
+	for &v, i in vertices {
+		x, z := f32(i % 2), f32(i / 2)
+		v = {position = {x, 0, z}, normal = mm.normal_pack({0, 1, 0}), color = 0xffffffff, tangent = mm.tangent_pack({1, 0, 0}, 1), uv = {x, z}}
+	}
+	g: asset.Mesh_Geometry
+	if !testing.expect(t, asset.mesh_build_dag({vertices = vertices[:]}, {0, 2, 1, 1, 2, 3}, &g, context.temp_allocator)) {return}
+	source, added := mesh_add_geometry(r, g, {0})
+	if !testing.expect(t, added) {return}
+	s := &r.scene
+	JOINTS :: 2
+	MORPHS :: 3
+	influences := make([]Skin_Influence, s.meshes[source].vertex_count, context.temp_allocator)
+	for &influence in influences {influence = test_two_joints(0.5)}
+	morph := Morph_Data{ranges = make([]Morph_Range, len(influences), context.temp_allocator), count = MORPHS}
+	palette := [JOINTS]Mat4{Mat4(1), Mat4(1)}
+	palette[1][1, 3] = 1.5
+	weights := [MORPHS]f32{0.25, 0.5, 1}
+	poses := make([dynamic]Pose_Handle, context.temp_allocator)
+	Case :: struct {
+		name:              string,
+		posed, gone, come: int, // skins posed, those of them that go, and those that come after
+		first:             bool, // they go from the first posed, whose rows the pool keeps, and not from the last
+		rows:              int, // skins whose rows the pool is left with
+	}
+	go :: proc(t: ^testing.T, r: ^Renderer, poses: ^[dynamic]Pose_Handle, c: Case) {
+		for _ in 0 ..< c.gone {
+			pose := poses[0] if c.first else poses[len(poses) - 1]
+			ordered_remove(poses, 0 if c.first else len(poses) - 1)
+			testing.expect(t, pose_remove(r, pose), c.name)
+		}
+	}
+	for c in ([]Case {
+			{"the last goes", 3, 1, 0, false, 2},
+			{"the first goes", 3, 1, 0, true, 3},
+			{"all go", 3, 3, 0, false, 0},
+			{"all go and fewer come", 3, 3, 1, false, 1},
+			{"all go and as many come", 2, 2, 2, false, 2},
+		}) {
+		for i in 0 ..< c.posed + c.come {
+			if i == c.posed {go(t, r, &poses, c)}
+			pose, made := skin_create(r, source, influences, JOINTS, morph)
+			if !testing.expect(t, made, c.name) {return}
+			append(&poses, pose)
+			testing.expect(t, skin_update(r, pose, palette[:], morph_weights = weights[:]), c.name)
+		}
+		if c.come == 0 {go(t, r, &poses, c)}
+		joints, joints_held := skin_pool_dirty_rows(&s.skin_joints)
+		testing.expectf(t, joints_held && joints == len(poses) * JOINTS && len(s.skin_joints.data) == c.rows * JOINTS, "%s: %d joints of %d go, of %d poses", c.name, joints, len(s.skin_joints.data), len(poses))
+		morphed, morphed_held := skin_pool_dirty_rows(&s.morph_weights)
+		testing.expectf(t, morphed_held && morphed == len(poses) * MORPHS && len(s.morph_weights.data) == c.rows * MORPHS, "%s: %d morph weights of %d go, of %d poses", c.name, morphed, len(s.morph_weights.data), len(poses))
+		for len(poses) > 0 {testing.expect(t, pose_remove(r, pop(&poses)), c.name)}
+	}
+	_, made := skin_create(r, source, influences, JOINTS, morph)
+	if !testing.expect(t, made) {return}
+	meshes_clear(r)
+	testing.expect_value(t, len(s.skin_joints.free) + len(s.skin_influences.free) + len(s.morph_ranges.free) + len(s.morph_deltas.free) + len(s.morph_weights.free), 0)
+}

@@ -1288,16 +1288,16 @@ meshes_clear :: proc(r: ^Renderer) {
 		append(&s.free_poses, u32(i))
 	}
 	clear(&s.pose_active)
+	for &m in s.meshes {
+		skin_binding_release(r, m.skin_binding)
+		for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}}
+	}
 	skin_pool_clear(&s.skin_joints)
 	skin_pool_clear(&s.skin_influences)
 	skin_pool_clear(&s.morph_ranges)
 	skin_pool_clear(&s.morph_deltas)
 	skin_pool_clear(&s.morph_weights)
 	skin_pool_clear(&s.tangent_welds)
-	for &m in s.meshes {
-		skin_binding_release(r, m.skin_binding)
-		for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}}
-	}
 	clear(&s.vertices)
 	clear(&s.indices)
 	clear(&s.meshes)
