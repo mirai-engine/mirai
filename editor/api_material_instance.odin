@@ -191,7 +191,27 @@ api_material_instance_set :: proc(s:^Session,call:^api.Call) {
         }
     }
 
-    if !material_given_read(s,call,a.program,a.material,slot,parameters,textures,p.overlays,&next,"An entity changes") {return}
+    given:Material_Given
+    if !material_given_read(s,call,a.program,a.material,parameters,textures,p.overlays,&given) {return}
+    for g in given.values {
+        name:=base.name_hash(g.name)
+        if g.parameter!=nil && g.parameter.kind!=.Texture {
+            if g.dropped {
+                erender.material_value_drop(&next,name,slot)
+            } else if !erender.material_value(&next,name,g.value,slot) {
+                api.call_failf(call,api.INVALID_PARAMS,"An entity changes up to %d values of its material",erender.MATERIAL_VALUES_CAPACITY)
+                return
+            }
+        } else if g.dropped {
+            erender.material_texture_drop(&next,name,slot)
+        } else if !erender.material_texture(&next,name,slot,g.texture) {
+            api.call_failf(call,api.INVALID_PARAMS,"An entity changes up to %d textures of its material",erender.MATERIAL_VALUES_TEXTURES)
+            return
+        }
+    }
+    if given.overlays_given {
+        next.own_overlays,next.overlay_count,next.overlays=given.own_overlays,u32(given.overlay_count),given.overlays
+    }
 
     if !api_edit_begin(s,call,"Material") {return}
     w=edited_world(s)
@@ -206,14 +226,32 @@ api_material_instance_set :: proc(s:^Session,call:^api.Call) {
     material_instance_write(s,call,edited_world(s),e,slot)
 }
 
-// What a call gives a material by name, into next for a slot: numbers of its
-// Surface program (parameters), its maps and the textures of its program
-// (textures), and the layers drawn over it (overlays; null in the params
-// gives back those below). material: the one they are given to, which no
-// layer names. who: whose limits the errors name
-// ("An entity changes", "material.set takes"). False when the call failed.
+// What a call gives a material by name (material_given_read).
 @(private)
-material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,material:base.Asset_Id,slot:int,parameters,textures:string,overlays:[]Api_Material_Overlay_Param,next:^erender.Material_Values,who:string) -> bool {
+Material_Given :: struct {
+    values:[dynamic]Material_Given_Value,
+    overlays:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay,
+    overlay_count:int,
+    overlays_given:bool,
+    own_overlays:bool, // overlays was a list; null gives back those below
+}
+@(private)
+Material_Given_Value :: struct {
+    name:string,                      // of the program, or a map (maps.base_color...)
+    parameter:^gpu.Program_Parameter, // nil for a map
+    value:[4]f32,                     // of a number
+    texture:base.Asset_Id,            // of a texture or a map; 0: none
+    dropped:bool,                     // given null: the one it had goes
+}
+
+// What a call gives a material by name: numbers of its Surface program
+// (parameters), its maps and the textures of its program (textures), and the
+// layers drawn over it (overlays). material: the one they are given to, which
+// no layer names. Only what the program declares and a material holds bounds
+// them. False when the call failed.
+@(private)
+material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,material:base.Asset_Id,parameters,textures:string,overlays:[]Api_Material_Overlay_Param,given:^Material_Given) -> bool {
+    given.values=make([dynamic]Material_Given_Value,context.temp_allocator)
     if parameters!="" {
         r:Rpc_Args
         rpc_init(&r,call,parameters)
@@ -228,25 +266,19 @@ material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,mater
                 rpc_fail(&r,"parameters: %s is not a number of the program of the material",key)
                 break
             }
-            name:=base.name_hash(parameter.name)
-            if serial.text_keyword(&r.r,"null") {
-                erender.material_value_drop(next,name,slot)
-                continue
-            }
-            value:[4]f32
+            entry:=Material_Given_Value{name=parameter.name,parameter=parameter}
             count:=clamp(int(parameter.components),1,4)
-            if serial.text_peek(&r.r)=='[' {
-                if !rpc_vector(&r,fmt.tprintf("parameters.%s",key),value[:count]) {break}
+            if serial.text_keyword(&r.r,"null") {
+                entry.dropped=true
+            } else if serial.text_peek(&r.r)=='[' {
+                if !rpc_vector(&r,fmt.tprintf("parameters.%s",key),entry.value[:count]) {break}
             } else if count==1 {
-                value.x=rpc_number(&r,fmt.tprintf("parameters.%s",key)) or_break
+                entry.value.x=rpc_number(&r,fmt.tprintf("parameters.%s",key)) or_break
             } else {
                 rpc_fail(&r,"parameters.%s must be an array of %d numbers",key,count)
                 break
             }
-            if !erender.material_value(next,name,value,slot) {
-                rpc_fail(&r,"%s up to %d values of a material",who,erender.MATERIAL_VALUES_CAPACITY)
-                break
-            }
+            append(&given.values,entry)
         }
         if r.failed {return false}
     }
@@ -257,31 +289,28 @@ material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,mater
         if !rpc_object_begin(&r,"textures") {return false}
         object:Rpc_Object
         for key in rpc_next(&r,&object) {
-            name:=base.name_hash(key)
-            known:=false
-            for map_name in erender.MATERIAL_MAP_NAMES {known|=map_name==key}
+            entry:Material_Given_Value
+            for map_name in erender.MATERIAL_MAP_NAMES {if map_name==key {entry.name=map_name}}
             if program!=nil {
-                for &parameter in program.parameters {known|=parameter.kind==.Texture && parameter.name==key}
+                for &parameter in program.parameters {
+                    if parameter.kind==.Texture && parameter.name==key {entry.name,entry.parameter=parameter.name,&parameter}
+                }
             }
-            if !known {
+            if entry.name=="" {
                 rpc_fail(&r,"textures: %s is not a map (maps.base_color, maps.normal...) or a texture of the program of the material",key)
                 break
             }
             if serial.text_keyword(&r.r,"null") {
-                erender.material_texture_drop(next,name,slot)
-                continue
+                entry.dropped=true
+            } else {
+                buffer:[API_PATH_BYTES]u8
+                text:=rpc_text(&r,fmt.tprintf("textures.%s",key),buffer[:]) or_break
+                if text!="" {
+                    named:bool
+                    if entry.texture,named=asset_named(s,call,text,asset.KIND_TEXTURE,".tex","a texture");!named {return false}
+                }
             }
-            buffer:[API_PATH_BYTES]u8
-            text:=rpc_text(&r,fmt.tprintf("textures.%s",key),buffer[:]) or_break
-            texture:base.Asset_Id
-            if text!="" {
-                named:bool
-                if texture,named=asset_named(s,call,text,asset.KIND_TEXTURE,".tex","a texture");!named {return false}
-            }
-            if !erender.material_texture(next,name,slot,texture) {
-                rpc_fail(&r,"%s up to %d textures of a material",who,erender.MATERIAL_VALUES_TEXTURES)
-                break
-            }
+            append(&given.values,entry)
         }
         if r.failed {return false}
     }
@@ -289,31 +318,26 @@ material_given_read :: proc(s:^Session,call:^api.Call,program:^gpu.Program,mater
     switch text:=api.json_member(call.raw,"overlays");text {
     case "":
     case "null":
-        next.own_overlays=false
-        next.overlay_count=0
-        next.overlays={}
+        given.overlays_given=true
     case:
         elements,_:=api.json_elements(text)
         if len(overlays)>asset.MATERIAL_MAX_OVERLAYS {
-            api.call_failf(call,api.INVALID_PARAMS,"%s up to %d overlays",who,asset.MATERIAL_MAX_OVERLAYS)
+            api.call_failf(call,api.INVALID_PARAMS,"overlays: %d layers; a material takes up to %d",len(overlays),asset.MATERIAL_MAX_OVERLAYS)
             return false
         }
-        list:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay
-        for &given,i in overlays {
+        for &layer_given,i in overlays {
             // A layer that does not say so is enabled.
-            enabled:=given.enabled || i<len(elements) && api.json_member(elements[i],"enabled")==""
-            layer:=asset.Material_Overlay{id=u32(i+1),blend=given.blend,enabled=enabled}
+            enabled:=layer_given.enabled || i<len(elements) && api.json_member(elements[i],"enabled")==""
+            layer:=asset.Material_Overlay{id=u32(i+1),blend=layer_given.blend,enabled=enabled}
             named:bool
-            if layer.material,named=asset_named(s,call,given.material,asset.KIND_MATERIAL,".mat","a material");!named {return false}
+            if layer.material,named=asset_named(s,call,layer_given.material,asset.KIND_MATERIAL,".mat","a material");!named {return false}
             if layer.material==material {
                 api.call_failf(call,api.INVALID_PARAMS,"overlays[%d]: each one names a material other than the one it is drawn over",i)
                 return false
             }
-            list[i]=layer
+            given.overlays[i]=layer
         }
-        next.own_overlays=true
-        next.overlay_count=u32(len(overlays))
-        next.overlays=list
+        given.overlays_given,given.own_overlays,given.overlay_count=true,true,len(overlays)
     }
     return true
 }
