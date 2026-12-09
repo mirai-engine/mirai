@@ -4,14 +4,13 @@ description: Kai, the native version control of Mirai and the org server that is
   `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
   undo, workspaces, drivers, the Noise connection and the `kai/7` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
-  heads, file locks), `kai/remote` (push, pull with files on demand, what a machine keeps of its
-  orgs), `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, its sweep
-  and web view), `cook/kai` (asset driver, commit, push, publish, pull, update, locks),
-  `mirai kai` and the `kai.*` methods. Use when
-  versioning or sharing a project, merging or resolving a conflict, undoing, making an org,
-  inviting or joining a device, pushing, publishing to main or pulling, locking a file, sharing
-  derived data through the org's cache, running or deploying a Kai server, or diagnosing why a
-  publish, a pull or an invite is refused or slow.
+  heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
+  `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, its sweep and web
+  view), `cook/kai` (asset driver, commit and backup, publish, pull, update, locks), `mirai kai`
+  and the `kai.*` methods. Use when versioning or sharing a project, merging or resolving a
+  conflict, undoing, making an org, inviting or joining a device, publishing to main or pulling,
+  locking a file, sharing derived data through the org's cache, running or deploying a Kai
+  server, or diagnosing why a backup, a publish, a pull or an invite is refused or slow.
 ---
 
 # Mirai Kai
@@ -20,8 +19,8 @@ Kai is the version control of a Mirai project and how an org shares it: changes 
 in the machine's [store](../mirai-store/SKILL.md), and an org on its server (`mirai kai serve`),
 which is the one authority of who is in it, where each repository's shared bookmarks are and who
 holds which file. A commit, an undo, a merge and an update onto what was pulled ask no server; a
-push, a publish, a pull and every change of the org do. There is no account and no Git. Kai is
-optional per project: a project without `.mirai/kai` has no history until it is
+commit's backup, a publish, a pull and every change of the org do. There is no account and no Git.
+Kai is optional per project: a project without `.mirai/kai` has no history until it is
 [enabled](#start-a-project-on-kai). It is used from the Kai tab and the org repositories of the
 launcher's All projects in the [editor](../mirai-editor/references/kai.md#working-copy), from
 `mirai kai`, from the `kai.*` methods and, to read a server's repositories, from a browser.
@@ -34,7 +33,8 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
 - `kai/authority` (layer 5): the server's documents (org, refs, locks) over a `Backing` of two
   procedures, with no I/O, clock or randomness of its own. It imports `kai` and `core:` alone.
 - `kai/remote` (layer 6): what a machine asks of a server: one `Session` per connection, push,
-  pull and fetch, and `Team`, what the machine keeps of its orgs. It imports `kai`,
+  pull and fetch, the members that bring files (`Peers`), and `Team`, what the machine keeps of
+  its orgs. It imports `kai`,
   `kai/authority` and `store`.
 - `kai/hub` (layer 6): the server, its sweep, its web accounts and its HTTP pages. It imports
   `kai`, `kai/authority`, `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
@@ -42,9 +42,9 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
 - `kai/cache` (layer 7, package `kai_cache`): the client of an org's build cache, over
   `kai/remote`.
 - `cook/kai` (layer 7, package `kai_assets`): what Kai knows of Mirai, the asset driver and the
-  project filter, and the operations that need a workspace (commit, push, publish, pull, update,
-  fetch, locks, the shared cache of imports and cooks). `editor` and `tools/mirai` call it and
-  `kai/remote` alike.
+  project filter, and the operations that need a workspace (commit, backup, publish, pull,
+  update, fetch, locks, the shared cache of imports and cooks). `editor` and `tools/mirai` call it
+  and `kai/remote` alike.
 
 ## Map
 
@@ -63,16 +63,18 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
 - The org's document, its members and repositories, roles:
   [org](references/org.md#the-org) and [roles](references/org.md#roles).
 - Shared bookmarks, device heads and `person@device`:
-  [bookmarks and heads](references/org.md#shared-bookmarks-and-device-heads); what commit, push
-  and publish mean: [commit, push and publish](references/org.md#commit-push-and-publish).
+  [bookmarks and heads](references/org.md#shared-bookmarks-and-device-heads); what commit, its
+  backup and publish mean: [commit and publish](references/org.md#commit-and-publish).
 - Inviting and joining a device, tokens: [invites](references/org.md#invites-and-joins) and
   [tokens](references/org.md#tokens).
 - The connection, the frames, the requests and refusals:
   [connection](references/sync.md#the-connection) and
   [requests](references/sync.md#requests-and-refusals).
-- Push, publish (compare-and-swap, the stale case), pull, clone, fetch and update:
-  [push](references/sync.md#push), [publish](references/sync.md#publish),
+- The upload of a backup or a publish, publish (compare-and-swap, the stale case), pull, clone,
+  fetch and update: [push](references/sync.md#push), [publish](references/sync.md#publish),
   [pull](references/sync.md#pull-clone-and-fetch) and [update](references/sync.md#update).
+- Members that bring the files of a large download beside the server (`Holds`, `Sources`, `Meet`):
+  [members as sources](references/sync.md#members-as-sources).
 - Locks, watching an org and notes between members: [locks](references/sync.md#locks) and
   [watch](references/sync.md#watch-and-notes).
 - The org's build cache (derived data of imports and cooks): [cache](references/sync.md#the-cache).
@@ -101,7 +103,7 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
    `split`, `undo` and `conflicts` act on the working change `@`, and `new <change>` starts a
    working copy on another change. Agents use Kai by default (`mirai session start --sandbox` or
    `mirai kai sandbox start`, which `reset` or `stop` takes back in place; `mirai kai workspace
-   add <folder>` for a sibling folder) and never run `push` or `publish` unless the owner asks.
+   add <folder>` for a sibling folder) and never run `publish` unless the owner asks.
 
 ### Share it with an org
 
@@ -111,9 +113,10 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
    operator's secret is what that server printed, unless it runs `--open`.
 3. `mirai kai org add public|org [--org O] [--project P]` lists the project's repository in the
    org and links the workspace to it.
-4. `mirai kai commit [-m text] [path...]` closes the working change on this machine; `mirai kai
-   push` backs the newest commit up as this device's head (others see it as `person@device`);
-   `mirai kai publish [bookmark]` pushes and moves main by compare-and-swap. A publish behind main
+4. `mirai kai commit [-m text] [path...]` closes the working change on this machine, then backs
+   it up on the org's server as this device's head when the server answers (others see it as
+   `person@device`; one made offline goes up with the next commit or publish);
+   `mirai kai publish [bookmark]` uploads and moves main by compare-and-swap. A publish behind main
    is refused (`Stale`, with what to do): `mirai kai update`, then publish again. The editor's
    Publish to main (`kai.publish` with `org` and `visibility`) adds the project to an org and
    publishes in one call.
@@ -180,6 +183,10 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
   each new change is signed by its author (`history_lacking`).
 - A bookmark moves only from where its mover saw it (compare-and-swap); a device's head moves
   only by that device.
+- A member that brings files is a source, never an authority: it serves only chunks of the
+  checkout of the revision the server introduced it for, to the key the server named, each
+  checked against its address; what no member brings the server does, so a download is whole
+  with no member at all.
 - A commit, an undo, a merge and an update onto what was pulled never need the server; a call that
   does need it fails at once with `Unreachable` and a `t.why`.
 - Every connection is TCP under Noise NNhfs with X25519 and ML-KEM-768; each end signs the
@@ -232,6 +239,7 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
   `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
+  `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
   `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,
   `a_sweep_frees_what_no_ref_names`, `a_web_view_shows_each_one_what_it_may_see`,
@@ -239,8 +247,8 @@ launcher's All projects in the [editor](../mirai-editor/references/kai.md#workin
   `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,
   `the_web_view_answers_100_continue_and_stops_with_idle_clients` and
   `hub_http_refuses_hostile_requests` in `kai/hub`.
-- Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, push, fetch, locks,
-  a stale publish, an update, and with the server stopped a commit and an update),
+- Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, fetch,
+  locks, a stale publish, an update, and with the server stopped a commit and an update),
   `a_publish_that_would_drop_main_is_refused`, `a_change_in_conflict_is_not_published`,
   `a_workspace_behind_main_updates_and_keeps_its_work`, `an_update_to_what_main_holds_is_main`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,

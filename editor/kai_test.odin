@@ -1091,7 +1091,7 @@ editor_kai_is_optional_until_enabled :: proc(t:^testing.T) {
 }
 
 // kai.status, kai.snapshot, kai.describe, kai.undo, kai.restore,
-// kai.conflicts, kai.resolve, kai.prune and kai.push through the API; kai.log
+// kai.conflicts, kai.resolve, kai.prune and the backup through the API; kai.log
 // reads and records nothing.
 @(test)
 editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T) {

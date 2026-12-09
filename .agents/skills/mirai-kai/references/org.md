@@ -67,7 +67,7 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 | Role | Reads | Writes |
 | --- | --- | --- |
 | `Reader` | every repository, the locks | nothing |
-| `Writer` | every repository, the locks | pushes, shared bookmarks, locks, the cache, new repositories |
+| `Writer` | every repository, the locks | uploads, shared bookmarks, locks, the cache, new repositories |
 | `Admin` | every repository, the invites and tokens | members, roles, renames, removals, invites, tokens, locks of others |
 
 - The server reads the role of the device a connection proved from the org's document again at
@@ -80,36 +80,42 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 
 - Beside its objects, a repository has a refs document on the server (`authority.Refs`,
   `refs/<org hex>/<repo hex>`): its shared bookmarks sorted by name (`main` and any other a
-  publish names) and the head each device pushed, sorted by key, with when it moved.
+  publish names) and the head each device backed up, sorted by key, with when it moved.
 - A bookmark moves only from where its mover saw it (`Bookmark_Move` with `expect` and `next`):
   of two publishes at once one holds and the other is told where the bookmark went
   (`a_bookmark_moves_only_from_where_its_mover_saw_it`). A device's head is moved only by that
-  device (`Head_Set`), so a push never races.
+  device (`Head_Set`), so a backup never races.
 - `repo_bookmarks` (`cook/kai`) lists the shared bookmarks, then the head of every other device
   of the org as `person@device` (`Shared_Bookmark.by`; a device the org no longer lists goes by
   the start of its key), as the server said last. `revision_resolve` takes those names, so
-  another machine starts a change on what a device pushed (`mirai kai new Ben@laptop`, after
+  another machine starts a change on what a device backed up (`mirai kai new Ben@laptop`, after
   `mirai kai fetch Ben@laptop` brought its files). `mirai kai bookmarks` prints both lists.
 - A device's head ends when the device leaves the org or does not move it for `HEAD_DAYS` (90):
   what only it reached leaves the server at a later sweep. What a bookmark reaches stays.
 
-## Commit, push and publish
+## Commit and publish
 
-The three actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one meaning.
+The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one meaning.
 
 - **Commit** (`cook/kai` `commit`; `mirai kai commit [-m text] [path...]`, `kai.commit`, the
   tab's Commit) closes the working change, or only the files given (a split, the rest staying in
   the new working change), on this machine. It asks no server and moves no bookmark; `commit_text`
-  says whether a push can back it up (a reader's commit and one of a project in no org stay on the
-  machine).
-- **Push** (`push`; `mirai kai push`, `kai.push`) backs up the newest closed change of the
-  working copy as this device's head of the repository: the org's machines see it as
-  `person@device`, and main does not move. A writer's ([push](sync.md#push)).
+  says when the commit stays on the machine (a reader's commit and one of a project in no org
+  have nothing to back up).
+- **Backup**: every commit then goes up by itself to the org's server as this device's head of
+  the repository, when the server answers: the org's machines see it as `person@device`, and
+  main does not move. `backup_pending` names the newest commit the server, as it said last, does
+  not hold (none for a reader or a project in no org); `backup` sends it
+  ([push](sync.md#push)) and `backup_text` says what went up. `mirai kai commit` backs up right
+  after it commits and prints what went up, or "Not backed up yet: ... It goes up with the next
+  commit or publish."; the editor's watch thread backs up on its own after a workspace operation,
+  a sync or a job's end ([editor](../../mirai-editor/references/kai.md#team)). A commit made with
+  the server away goes up with the next.
 - **Publish** (`publish`; `mirai kai publish [bookmark] [-m text]`, `kai.publish`, Publish to
-  main and the launcher's Publish) reads the repository's refs, runs `publish_prepare`, pushes,
-  and moves the bookmark (main by default) from where it read it to the change
-  ([publish](sync.md#publish)). Then it releases every lock this device holds in the repository.
-  `publish_text` says what went up and where.
+  main and the launcher's Publish) reads the repository's refs, runs `publish_prepare`, uploads
+  the change as this device's head, and moves the bookmark (main by default) from where it read
+  it to the change ([publish](sync.md#publish)). Then it releases every lock this device holds in
+  the repository. `publish_text` says what went up and where.
 - `publish_prepare` snapshots, refuses a working copy that does not hold where the bookmark is now
   (`publish_descends`: another machine published since, so the publish would drop it; `Stale`,
   and `mirai kai update` or the tab's Update takes it), refuses a plugin from git pinned at a

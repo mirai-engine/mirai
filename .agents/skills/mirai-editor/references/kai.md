@@ -22,7 +22,7 @@ session opens no workspace, and neither does a run that ends by itself after a c
 check of a build, a capture): only an editor someone drives records history, and a host records
 what its guests do.
 
-The tab has two views: Changes (the working copy, Commit, Push, Publish to main, Update, the
+The tab has two views: Changes (the working copy, Commit, Publish to main, Update, the
 locks, the bookmarks and the log) and Team. Each button asks for its `kai.*` method, which runs
 between frames as a call of an agent does; typing only changes what the person sees. A row of
 buttons that would cut a label side by side at the tab's width stacks them, and a row of fields
@@ -43,8 +43,10 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
 - Changes heads with a status row: the server's chip (Connected to host, Offline: local work only,
   or Local only while the project is in no org) and the sync chip of the working copy against
   shared main (`kai_sync_text`: Synced, Ahead, Behind, Diverged, Unpublished; "on server" when
-  main's files are not on this machine yet). Then the change's id with Describe and Undo, the
-  description, and the actions: Commit and Push, then Publish to main and Update.
+  main's files are not on this machine yet), and in an org the backup chip of the newest commit
+  (Backing up, with the bytes sent on hover, or Not backed up, with why on hover; none when the
+  server holds it). Then the change's id with Describe and Undo, the description, and the
+  actions: Commit, then Publish to main and Update.
 - What the editor writes (history files, the registry's flush, a scene) and what the watch of the
   project folder sees are pushed as touched paths (`kai_touched`): a snapshot then stats only
   those. The working copy snapshots once the files are quiet (`KAI_QUIET`) and nothing is held in
@@ -59,9 +61,9 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   [Kai defines it](../../mirai-kai/references/model.md#operations-and-undo); it is not the undo of
   the document.
 - Commit (`kai_commit`, `kai.commit`, `ka.commit`, the File menu's Commit) closes the working
-  change and starts an empty one on it, on this machine alone: it needs no server, and
-  `kai.push` backs it up on the org's server as this device's head without moving main
-  ([commit and publish](../../mirai-kai/references/org.md#commit-push-and-publish)); the text typed
+  change and starts an empty one on it, on this machine alone: it needs no server, and the watch
+  thread then backs it up on the org's server as this device's head without moving main
+  ([commit and publish](../../mirai-kai/references/org.md#commit-and-publish)); the text typed
   names the change that closes, never the one that starts, in the same operation. With no file
   changed, no description and none typed there is nothing to close and it says so. It toasts what
   it did (`ka.commit_text`). `kai.new` and `mirai kai new <change...> -m` start a working copy on
@@ -93,7 +95,20 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   marked stale. What the views show is read into the team's arena (`kai_team_read`,
   `Kai_Team_View`) only when `watch.moved` moved: a frame that changes nothing reads and allocates
   nothing.
-- Jobs with the server (`editor/kai_jobs.odin`, `Kai_Team.job`): push, publish, pull, update,
+- The watch thread backs up the newest commit of the open project on its org's server, on a
+  thread of its own (`Kai_Backup`, `ka.backup_pending` then `ka.backup`), whenever the server
+  lacks it: after a workspace operation (`kai_finish` asks `kai_watch_backup_ask`), after a sync
+  and after a job's end. A job with the server (`kai_watch_busy`) ends the backup that runs and
+  starts none, since a publish uploads the same. `kai.status` says it in `backup` (`none`: on the
+  server, or nothing to back up, as for a reader or a project in no org; `running`; `waiting`:
+  the server did not take it, with `backup_why`), and one made with the server away goes up
+  when it answers.
+- The watch thread also tells the org's server when this machine holds the files of the open
+  project's main whole (`kai_watch_hold`, `remote.peers_hold`) and serves them to the members the
+  server introduces while they download (a `Meet` event, `remote.peers_meet`):
+  [members as sources](../../mirai-kai/references/sync.md#members-as-sources). `kai.status`
+  reports `members_met` and `members_sent` (chunks this editor sent to members).
+- Jobs with the server (`editor/kai_jobs.odin`, `Kai_Team.job`): publish, pull, update,
   fetch, clone, and the launcher's publish and update of a closed project, one at a time, each on
   a thread with a `remote.Team` of its own. A job on the open project holds its workspace until a
   frame takes it back (`kai_job_poll`): the tab shows what was last recorded and `kai.status`
@@ -130,7 +145,7 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   green checkmark for `KAI_COPIED_SHOW` when copied.
 - Join (`kai_join`) and New organization ask the server while the call waits.
 - Publish to main (Changes) starts a publish job (`kai.publish`): it commits the working change
-  whole, pushes what the server lacks and moves main. When clean and `@-` matches shared `main`,
+  whole, uploads what the server lacks and moves main. When clean and `@-` matches shared `main`,
   the button reads `Up to date` (disabled). A project in no org yet goes into one in the same
   call, Public or Org only, after whatever may refuse, keeping the typed description on failure.
   A publish refused as stale (main moved past this copy; `kai.publish` fails with error data
@@ -143,7 +158,7 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   every lock of the repository with its holder, this device's with release. While the server does
   not answer, a danger strip says the locks are as it said last.
 - BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, the
-  repository's shared ones and the newest pushed commit of each other machine of the org, as
+  repository's shared ones and the newest backed-up commit of each other machine of the org, as
   person@device (each clickable to start a change on it, with no move arrow).
 - The projects screen header includes a Refresh icon button (`kai_team_refresh`). Linked local
   project rows show the sync chip of their working copy and an Update button when shared main has
@@ -208,9 +223,10 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   two editors with their stores and a `hub.Server` on 127.0.0.1; the first makes an org with the
   operator's secret and publishes through `kai.publish`; the second, a launcher, joins and clones
   through `kai.clone` with its progress and server; a stale publish says so and `retry` goes;
-  locks through the API with the holder on a changed file; a collab invite delivered by note;
-  with the server stopped a commit works, a push fails as offline and `kai.status` shows the
-  server offline and the locks stale.
+  locks through the API with the holder on a changed file; a collab invite delivered by note; a
+  commit goes up by itself as this device's head and main stays; with the server stopped a
+  commit works, `kai.status` says `backup` waiting with `backup_why`, the server offline and the
+  locks stale.
 - `editor_kai_team_view_shows_the_org_and_its_controls`,
   `editor_kai_team_methods_refuse_hostile_params` and `editor_kai_jobs_and_team_leave_nothing_held`
   (`editor/kai_test.odin`): a still frame allocates nothing, in-project Team shows only this

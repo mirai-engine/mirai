@@ -79,6 +79,14 @@ symmetric and carrier-grade NATs fail both. Consequences:
 - The increment starts with that measurement on the owner's real machines. If it fails there,
   the increment stops and the plan loses nothing else.
 
+Measured on 2026-12-09: a simultaneous open between the Windows PC and the Mac, each binding a
+port and connecting to the other's, met on the first attempt with both system firewalls on and
+unsigned binaries (each side makes an outbound connection, so no inbound rule is asked), and
+two processes of one Windows machine meet the same way. So the increment was built
+([Peers](#5-flows)), for machines that reach each other's address: the meeting binds a port of
+its own rather than the one the server connection uses (`core:net` cannot share a port), so it
+does not cross a NAT that maps ports per destination, and the server alone serves then.
+
 **A4. A peer cannot check a member key by itself any more.** With membership as server state, "a
 member key in the handshake" proves a key, not a membership. The server introduces the two ends
 instead: over the connection each already holds to it, it gives each the other's device key and
@@ -92,15 +100,16 @@ else its machine-wide store holds, and serves chunks alone, never refs or cache 
 making an org on a server takes a credential of its operator (or an open server, the operator's
 choice); each org has a quota counted when it writes, not swept later.
 
-**A6. Compare and swap with offline commits: publish is push, then one swap.** Commits are local
-and never wait. `push` moves this device's own head, which only this device moves, so it never
+**A6. Compare and swap with offline commits: publish is an upload, then one swap.** Commits are
+local and never wait. Each is then uploaded by itself as this device's own head (the backup; no
+command asks for it), which only this device moves, so it never
 races and it makes the objects reachable (retention cannot collect a publish midway, and no
-lease is needed). `publish` is a push and then `bookmark_move(expect = where this workspace last
-took main, next = the head)`. `Moved` means another publish landed: `update` merges locally
-(conflicts are values), then publish again; the first upload is not repeated. The server moves a
-ref only when everything it reaches is there, checked from the new head back to changes already
-marked whole, so the cost is the new changes and not the history. Each change new to the server
-has its signature checked on arrival.
+lease is needed). `publish` is that upload and then
+`bookmark_move(expect = where this workspace last took main, next = the head)`. `Moved` means
+another publish landed: `update` merges locally (conflicts are values), then publish again; the
+first upload is not repeated. The server moves a ref only when everything it reaches is there,
+checked from the new head back to changes already marked whole, so the cost is the new changes and
+not the history. Each change new to the server has its signature checked on arrival.
 
 **A7. Partial clone holds if "whole" splits in two.** Merge bases need only changes and tree
 merges only folders, and both are always fetched. File contents are needed only where both sides
@@ -127,9 +136,9 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
   passes to the member's open editor.
 - **Notifications.** A moved bookmark, a lock taken and a note reach an open editor over its one
   connection; without one, a client asks.
-- **Who holds what.** The server knows only that a member took a revision's checkout whole (it
-  is told after a pull). That picks candidate peers; a chunk a peer lacks is answered `Lack` and
-  comes from the server.
+- **Who holds what.** The server knows only that a member's open editor holds the files of a
+  revision of main whole (`Holds`, kept while that connection lives). That picks candidate
+  peers; a chunk a peer lacks is answered `Lack` and comes from the server.
 - **An org needs a server.** Two machines with no server run `mirai kai serve` on one of them.
   Orgs between machines with no server at all, and derived data shared that way, are lost
   function, accepted.
@@ -178,7 +187,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
   sweeps, `clone_checkout`). It goes in with the pull that needs it, behind its own tests.
 - **The server is trusted with refs** as a Git host is. Device-signed heads stay, so a client
   can tell whose head a bookmark was moved to; that is evidence, not prevention.
-- **Peer-to-peer may not pay.** See A3; it is last and optional.
+- **Peer-to-peer may not pay.** See A3; it is last and never on the path of correctness.
 
 ---
 
@@ -331,7 +340,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Watch` | org | ok, then an `Event` as things happen: refs of a repository moved, locks moved, the org changed, a note |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
 | `Web_Login` | name, password | ok |
-| `Sources`, `Meet` | (increment 7, not built) | members online that hold a revision; each end gets the other's key and addresses |
+| `Holds` | org, repository, revision, this end's address, a port | ok: a member's open editor holds that revision's files whole and meets one member at that port |
+| `Sources` | org, repository, revision, this end's address, up to `SOURCES_MAX` ports | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
 
 `space` is the org's repositories or its cache (`kai.Space`). Every refusal is a `Refusal`
 (`Invalid`, `Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`,
@@ -368,22 +378,26 @@ and why.
 - **Cache.** `fetch`: `Cache_Get` in batch, then `Get` of what is missing. `kept`: an outbox;
   its flush is `Missing`, `Put`, `Cache_Put`. A server that does not answer within a second makes
   the rest of that process build locally.
-- **Peers (increment 7).** An open editor tells the server which revisions it holds whole.
-  Before a large `Get` the client asks `Sources`; the server introduces it to those online (A4);
-  chunks are claimed per source as `claims` does today, the server being one source that has
-  everything; a peer that does not connect within seconds is dropped and the download goes on.
+- **Peers.** An open editor tells the server the revision of main it holds whole (`Holds`).
+  A `Get` of `SHARE_MIN` leaf chunks or more is cut in batches of `SHARE_BATCH`, taken by the
+  download's own connection, `STREAMS`-1 more connections to the server and the members
+  `Sources` names (A4). Each pair meets by a simultaneous open within `MEET_SECONDS`, each
+  handshake expecting the introduced key; a member serves `Get` alone, of the chunks the
+  introduced revision's checkout reaches. What a source does not bring goes back to the
+  download's own connection, so a member that lies, lacks or never connects costs seconds and
+  no correctness.
 
 ---
 
 ## 6. Commands
 
-`commit` (local) · `push` (back up this device's head) · `publish [bookmark]` (push, then move
-main) · `pull [<org> <repository> <folder>]` (refs, history and the files of main; with a folder,
-a clone) · `update` · `fetch <change>` (the files of one change) · `lock <path> [--steal]`,
-`unlock [path...] [--force]`, `locks` · `profile` · `org new|list|show|add|remove|role|kick`,
-`invite`, `join`, `token <org> new|list|drop` · `web-login` (a request over the device's
-connection) · `serve`. The full forms are `KAI_TEAM_USAGE` (`tools/mirai/kai.odin`) and
-`hub.SERVE_USAGE`.
+`commit` (local; it then goes up by itself as this device's head) · `publish [bookmark]`
+(upload, then move main) · `pull [<org> <repository> <folder>]` (refs, history and the files of
+main; with a folder, a clone) · `update` · `fetch <change>` (the files of one change) ·
+`lock <path> [--steal]`, `unlock [path...] [--force]`, `locks` · `profile` ·
+`org new|list|show|add|remove|role|kick`, `invite`, `join`, `token <org> new|list|drop` ·
+`web-login` (a request over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
+(`tools/mirai/kai.odin`) and `hub.SERVE_USAGE`.
 
 ---
 
@@ -401,7 +415,7 @@ Each ends green on `mirai check` and the focal tests of what it touched.
 | 5 | The split and the cache | **Partly built**: the cache, its server side and the `cook/kai` source, with tokens for build machines; no `kai/vcs` | `kai/vcs`, `kai/cache`; `Cache_Get`, `Cache_Put` with a store per org, eviction by last use; `cook/kai` source over it | the derived data of `kai`, the node's quota, `DDC_Set`, the agent of `cook/kai` |
 | 6 | Locks and retention in the product | **Built** | `lock` commands, the editor's lock marks, device heads that end, sweep on a schedule | nothing |
 | 5b | State on a bucket | **Not built** | `Blob_Store` (folder, S3-compatible), packs named by content, packs of changes and folders apart, index rebuilt from trailers, a `Backing` over conditional writes; first, two short trials: concurrent conditional writes on the real bucket, and throughput between the machine and the bucket | the server's dependence on its disk for anything durable |
-| 7 | Peers through the server | **Not built** | first the measurement (A3); then `Sources`, `Meet`, claims across sources | nothing |
+| 7 | Peers through the server | **Built**, for machines that reach each other's address | the measurement (A3); `Holds`, `Sources`, `Meet`, a download in batches across sources (`kai/remote/peer.odin`) | the `push` command, method and button: a commit backs itself up |
 | 8 | Performance | **Partly built**: chunks a sender kept plain are not encoded again; no snapshot on workers | snapshot on workers, chunks stored without a second compression try, the rest of the audits' list that survives | nothing |
 
 Increments 2 and 3 may merge into `main` while unwired; 4 is where the old path leaves. Nothing
@@ -474,9 +488,16 @@ loopback only.
 - **Increment 5b (`Blob_Store`, state on a bucket) is not built.** It needs a bucket and the two
   trials on real infrastructure (conditional writes, throughput), and there are no credentials.
   The folder `Backing` and the per-org stores on the server's disk are the only backing.
-- **Increment 7 (peers through the server) is not built.** Its first step is a measurement, and
-  the measured throughput of the server path ([Benchmarks](#benchmarks)) is bounded by the link,
-  not the server. So the server is never told which revisions a member holds (A9).
+- **Peers do not cross every NAT (7).** A meeting binds its own port, not the one the server
+  connection uses, so two members behind different routers that map ports per destination do
+  not meet; the server serves them alone. Sharing that port needs socket options `core:net`
+  does not give.
+- **Batches, not `claims` (7).** A download is cut in batches each source takes whole and
+  gives back what it lacked, rather than the per-chunk claims of `exchange`: the server is a
+  source that has everything, so nothing needs a second claimant.
+- **No `push` command.** The owner's decision of 2026-12-09: a commit is uploaded by itself
+  (`cook/kai` `backup`; the editor's watch thread; `mirai kai commit`), so the verbs are
+  `commit` and `publish`.
 - **Increment 8 is partly built.** Done: a received chunk its sender kept plain is not encoded
   again (`chunks_take`; the receive path is 2.6x faster); a working copy is listed without opening
   its files (`base.folder_list`; on Windows the listing of 17,000 files after a checkout took 35 s)
@@ -541,7 +562,7 @@ end holds nothing. Warm: it holds everything. CPU is process time, client / serv
 | `publish`, cold | 2.2 s, 457 MB/s, CPU 1.4 / 1.5 | 18.4 s, 383 MB/s, CPU 9.7 / 12.9 | 13.9 s, 403 MB/s, CPU 6.8 / 9.9 |
 | `publish`, warm | 0.38 s | 0.80 s | 0.74 s |
 | `commit` of an edit | 0.20 s | 0.61 s | 0.61 s |
-| `push` of that commit | 0.35 s | 0.67 s | 0.66 s |
+| the upload of that commit (its backup) | 0.35 s | 0.67 s | 0.66 s |
 | `publish` of that commit | 0.42 s | 0.77 s | 0.70 s |
 | `pull` into a new folder, cold (clone and checkout) | 3.6 s, 274 MB/s, CPU 3.0 / 1.0 | 49.1 s, 140 MB/s, CPU 40.5 / 6.9 | 44.5 s, 124 MB/s, CPU 35.0 / 5.2 |
 | `pull`, warm | 0.26 s | 0.49 s | 0.53 s |
@@ -552,6 +573,31 @@ end holds nothing. Warm: it holds everything. CPU is process time, client / serv
 The cold pull of bo3 and Origins is bounded by the client's processor (one core decoding each
 chunk to check it and again to write the file), not by the server or the wire; hotel-corridor is
 mostly plain chunks and is not.
+
+### A download across sources (loopback)
+
+Measured on 2026-12-09 at `90b87d1e8`, dev build, the same machine and projects: the cold `pull`
+into a new folder, whose leaf chunks now come in batches over the download's own connection and
+`STREAMS`-1 more to the server.
+
+| Project | One connection (`ec86d66dd`) | Across sources |
+| --- | --- | --- |
+| hotel-corridor | 3.6 s, 274 MB/s | 2.9 s, 357 MB/s, client CPU 5.2 s |
+| bo3 | 49.1 s, 140 MB/s | 51.5 s, 135 MB/s, client CPU 51.6 s |
+| Origins | 44.5 s, 124 MB/s | 40.4 s, 138 MB/s, client CPU 44.0 s |
+| one 800 MB file of noise in an empty project | | 2.2 s, 415 MB/s |
+| the same with an editor of the machine holding it | | 2.2 s and 2.0 s, 408 and 479 MB/s |
+
+The project of few large files gains a third. bo3 and Origins do not move: their client still
+spends about one core for the whole pull, and since each connection now checks its chunks on
+its own thread, that core is not the checking; what it is was not isolated. Both stay above
+what a gigabit link carries. In the last row an open editor of the same machine (`mirai session
+start` on a clone of the project, its own store) was introduced to both downloads as a member:
+`kai.status` showed `members_met` 2 and `members_sent` 3,648 of the 19,374 leaf chunks the two
+downloads asked, the rest came from the server, and each clone's `status` was clean.
+
+Across the two machines only the meeting itself was run (A3). The downloads were not measured
+again on the LAN at this commit: the Mac's VPN kept it from reaching the PC's address.
 
 ### LAN (PC client, server on the Mac)
 
@@ -565,7 +611,7 @@ hotel-corridor was run across machines: the Mac had 6.7 GB free.
 | --- | --- | --- |
 | `publish`, cold (PC to Mac, 985 MB) | 9.2 s, 107 MB/s, client CPU 1.3 s | 94 to 98% |
 | `publish`, warm | 0.37 s | |
-| `commit`, `push`, `publish` of an edit | 0.22 s, 0.36 s, 0.38 s | |
+| `commit`, its upload, `publish` of an edit | 0.22 s, 0.36 s, 0.38 s | |
 | `pull` into a new folder, cold (Mac to PC, 1018 MB), five runs | 14.6 to 16.2 s, 61 to 70 MB/s, client CPU 3.4 to 3.8 s | 66 to 91% |
 | the same without its checkout (1.3 s) | 72 to 77 MB/s | 72 to 100% |
 | two cold pulls at once | 43 + 45 MB/s | |
@@ -580,16 +626,16 @@ and the cause is not isolated: in every download measured the relay sat on the s
 
 An earlier round with the roles swapped (server on the PC behind the relay, the Mac as client,
 at `40d41a41e`, before the receive path was made faster) gave a cold pull of 902 MB at 86 MB/s
-against 115 MB/s raw, a fetch on demand of 19 MB at 76 MB/s and a push of 64 MB at 64 MB/s
+against 115 MB/s raw, a fetch on demand of 19 MB at 76 MB/s and an upload of 64 MB at 64 MB/s
 against 73 MB/s raw.
 
 ### Function across the two machines
 
 Run at `40d41a41e` with the server on the PC and clients on both: making an org, invite and
-join, commit, push, publish, pull into a new folder with files on demand (`fetch` moved 19.1 MB
-once and nothing the second time), locks seen from the other machine, and the server down (nine
-commits made offline, the push refused with the server named, all of them pushed once it
-returned). The publish race: each machine published 25 changes in a loop against the other; the
-PC was refused twice as stale and published again after an update, the Mac never; main ended with
-the 50 changes, no conflict and nothing lost. The cache service and the web view ran in the
-packages' tests and the one-machine smoke run, not across machines.
+join, commit, its upload, publish, pull into a new folder with files on demand (`fetch` moved 19.1
+MB once and nothing the second time), locks seen from the other machine, and the server down (nine
+commits made offline, the upload refused with the server named, all of them uploaded once it
+returned). The publish race: each machine published 25 changes in a loop against the other; the PC
+was refused twice as stale and published again after an update, the Mac never; main ended with the
+50 changes, no conflict and nothing lost. The cache service and the web view ran in the packages'
+tests and the one-machine smoke run, not across machines.

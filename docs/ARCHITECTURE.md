@@ -355,8 +355,9 @@ Numbered layers; a package only imports lower layers.
   by compare and swap, device heads, advisory file locks), over a `Backing` of two procedures. It
   has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
 - **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
-  pull and fetch of history and files, bookmark moves, locks, watch and notes, and the orgs and
-  links a machine keeps. It imports `kai`, `kai/authority`, `store` and `core:`.
+  pull and fetch of history and files (with members that hold them as more sources, introduced
+  by the server), bookmark moves, locks, watch and notes, and the orgs and links a machine
+  keeps. It imports `kai`, `kai/authority`, `store` and `core:`.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
   over a folder of documents, each org's repositories and cache in stores of its own, the sweep,
   and a web view of plain HTTP on loopback behind a TLS reverse proxy, server-rendered with no
@@ -386,9 +387,9 @@ Numbered layers; a package only imports lower layers.
   formats and `project_import`, which writes native files into a project's assets, on top of
   `cook/prefab`). `cook/kai` is what Kai knows of Mirai on top of `kai`, `kai/authority`,
   `kai/remote`, `kai/cache`, `asset`, `project`, `cook/cache` and `cook/install`: the asset merge
-  driver, the project filter, the operations that need a workspace (commit, push, publish, pull,
-  update, locks) and the source of derived data over the org's cache; the editor and `mirai kai`
-  call it alike.
+  driver, the project filter, the operations that need a workspace (commit, backup, publish,
+  pull, update, locks) and the source of derived data over the org's cache; the editor and
+  `mirai kai` call it alike.
   `cook/share` shares a project peer to peer: its snapshot from `exchange` peers.
   `cook/author` is what an interface or a
   scene is authored with as a nested document, between its text and the file of the asset, on top of

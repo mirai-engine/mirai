@@ -1,10 +1,11 @@
-# Sync: the connection, push, publish and pull
+# Sync: the connection, backup, publish and pull
 
 How a machine and its org's server move history, refs, locks and the cache (`kai/noise.odin`,
 `kai/wire.odin`, `kai/chunks.odin`, `kai/reach.odin`, `kai/remote`, `kai/cache/cache.odin`,
-`kai/hub/server.odin`, `cook/kai/team.odin`, `cook/kai/locks.odin`, `cook/kai/shared.odin`), and
-why. Everything is Odin on `core:crypto` and `core:net`: no C library, no HTTP and no UDP. The
-server never calls a machine: a machine connects, asks, is answered and closes.
+`kai/remote/peer.odin`, `kai/hub/server.odin`, `cook/kai/team.odin`, `cook/kai/locks.odin`,
+`cook/kai/shared.odin`), and why. Everything is Odin on `core:crypto` and `core:net`: no C
+library, no HTTP and no UDP. The server never calls a machine: a machine connects, asks, is
+answered and closes.
 
 ## The connection
 
@@ -40,7 +41,7 @@ server never calls a machine: a machine connects, asks, is answered and closes.
   closed when it is done: nothing listens on a machine and nothing runs between two calls. A call
   waits for its answer up to `REQUEST_SECONDS` (60) of silence, and `cancel` ends every wait.
   What goes wrong beyond a refusal ends the session (`session_fail`), and every call after it is
-  `Unreachable`. `progress` counts the chunks, bytes and total of a push or a pull, atomically,
+  `Unreachable`. `progress` counts the chunks, bytes and total of an upload or a pull, atomically,
   for another thread to show.
 
 ## Requests and refusals
@@ -77,6 +78,8 @@ server never calls a machine: a machine connects, asks, is answered and closes.
 | `Cache_Put` | org, key, output | the output that stands for the key |
 | `Watch` | org | ok, then an `Event` whenever a ref, a lock or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
+| `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
+| `Sources` | org, repository, revision, ip, ports[] | the members that meet the asker: key, ip, port |
 | `Web_Login` | name, password | ok |
 
 - `space` (`Space`) is the org's repositories or its cache: two stores apart on the server.
@@ -93,6 +96,10 @@ server never calls a machine: a machine connects, asks, is answered and closes.
 
 ## Push
 
+The upload under a commit's backup and a publish; no command runs it alone. It runs by itself
+after every commit (`cook/kai` `backup`, [commit and publish](org.md#commit-and-publish)) and
+inside a publish, before the bookmark moves.
+
 - `remote.push` sends what a revision reaches that the server lacks, found without walking a tree
   once per level: the machine holds its own history, so `Span` lists what is new against what the
   server's refs name (`known`), and `Missing` asks which of those objects the server lacks (files
@@ -102,23 +109,27 @@ server never calls a machine: a machine connects, asks, is answered and closes.
   object the target reaches beyond its refs is whole and every new change signed by its author
   (`history_lacking`), commits its store, and only then moves the head: a change nobody signed is
   `Unauthorized` and never stands (`a_server_keeps_no_head_it_cannot_stand_behind`). When objects
-  still lack (a push another machine left midway seemed to hold them), the push runs again asking
-  every chunk (`deep`), then gives up with `Missing`.
+  still lack (an upload another machine left midway seemed to hold them), the push runs again
+  asking every chunk (`deep`), then gives up with `Missing`.
 - A file this machine never fetched and the server lacks cannot go from here: `t.why` says to
   fetch it first.
-- `cook/kai` `push` backs up the working copy's newest closed change; it is a writer's, and with
-  the progress of `remote.Progress`, `push_text` says what it uploaded or that the server had it.
+- `cook/kai` `backup` sends the commit `backup_pending` names (the newest one the server, as it
+  said last, does not hold; none for a reader or a project in no org) as this device's head; it
+  is a writer's, reads the store alone so it runs beside whatever works on the project, and with
+  the progress of `remote.Progress`, `backup_text` says what it uploaded or that the server had
+  it.
 
 ## Publish
 
 - `cook/kai` `publish` opens one session and, in order: reads the repository's refs and the
   history they name (`team_refs_sync`); runs `publish_prepare`, which refuses a working copy that
-  does not hold where the bookmark is now ([commit, push and
-  publish](org.md#commit-push-and-publish)); pushes the change as this device's head; and moves
+  does not hold where the bookmark is now ([commit and publish](org.md#commit-and-publish));
+  uploads the change as this device's head ([push](#push)); and moves
   the bookmark from where it read it to the change (`Bookmark_Move`, a compare-and-swap). The
   server moves it only from `expect` and only to a history it holds whole, as for a head.
 - When another machine published between the read and the move, the server answers where the
-  bookmark is; nothing moves, the change stays pushed as this device's head, and the publish is
+  bookmark is; nothing moves, the change stays on the server as this device's head, and the
+  publish is
   `Stale` with `t.why` "someone published main meanwhile: mirai kai update (Update in the Kai tab)
   takes it, then publish again". The update merges main locally and the next publish lands without
   uploading again (`a_push_a_publish_and_a_pull_go_through_the_server`).
@@ -144,6 +155,8 @@ server never calls a machine: a machine connects, asks, is answered and closes.
 - `fetch_objects` goes down each object level by level, asking only the chunks the store lacks, so
   an edited large file costs what changed of it; what two objects share is asked once; a chunk
   the server lacks is `Missing`.
+- `fetch_files` given the repository passes the revision on (`Origin`), so the members that hold
+  its files bring part of a large download ([members as sources](#members-as-sources)).
 - `cook/kai` `fetch` (`mirai kai fetch <change>`, `kai.fetch`) brings the files of one change,
   so a checkout, a restore or a diff of its contents reads them; `files_lacking` says what a
   checkout would read from a server, none when it reads nothing.
@@ -166,6 +179,44 @@ server never calls a machine: a machine connects, asks, is answered and closes.
 - `project_sync_state` tells a project row, with no lock and no hash, where the working copy is
   against main as the server said last: `Unlinked`, `Unpublished`, `Synced`, `Ahead`, `Behind` or
   `Diverged`, and `main_here` when an update would need no server.
+
+## Members as sources
+
+The files of a large download come from the server and, at once, from the members of the org
+that hold them whole (`kai/remote/peer.odin`, `kai/wire.odin`, `kai/hub/server.odin`). The server
+holds every chunk and stays the authority; members only add links.
+
+- An open editor tells its org's server, on its watching connection (`Holds`, a member's), the
+  revision of main whose files it holds whole (zero: none), its address as it reaches the server
+  (`conn_local`) and one meeting port (`ports_pick`); `remote.Peers` keeps what it serves. It
+  says it again when main or what it holds changes, when the watching connection is another, and
+  after each meeting.
+- A download (`fetch_objects` with an `Origin`, as `fetch_files` gives it) of at least
+  `SHARE_MIN` leaf chunks is cut in batches of `SHARE_BATCH`. Its own connection, `STREAMS-1`
+  more connections to the server and up to `SOURCES_MAX` members the server names (`Sources`)
+  take a batch as they finish the last, so each brings what its link carries; each chunk is
+  checked against its address like anything the server sends.
+- For `Sources` the server names members that watch the org, hold that revision of that
+  repository and are still members, not the asker. It sends each an `Event` of kind `Meet` and
+  gives each end the other's device key, address and port (`meet_address`: the address the
+  server sees, or the one the member named when both come from one address); a holder's port
+  serves one meeting, and it names the next.
+- Both ends connect to each other at once (a TCP simultaneous open, `conn_meet`), each binding
+  its own port and dialing the other's until they meet or `MEET_SECONDS` pass, so nothing
+  listens on a member's machine. Each handshake expects the key the server introduced; another is
+  `Unauthorized`.
+- A member serves only `Get` of the repositories' space of that org, only chunks in the closure
+  of the introduced revision's checkout (`chunks_serve` with `only`), to at most `PEER_SERVES`
+  members at a time; anything else ends the meeting. It serves no ref, no cache and nothing else
+  of its store.
+- What a source does not bring (it lacks it, it went silent for `PEER_STALL`, it never met) goes
+  back to the download's own connection, which asks the server: a download is whole with no
+  member at all (`members_bring_the_files_they_hold_and_the_server_the_rest`).
+- It works when the two machines reach each other's address directly: one LAN, one router, or
+  public addresses. The meeting does not share the port of the connection to the server, so it
+  does not cross an arbitrary NAT; then the server alone serves.
+- The editor's `kai.status` reports `members_met` (members it met since it opened the project)
+  and `members_sent` (chunks it sent them).
 
 ## Locks
 
@@ -191,9 +242,10 @@ server never calls a machine: a machine connects, asks, is answered and closes.
 - `remote.watch` makes a connection watch one org (a member's): the server then sends it an
   `Event`, with the id of the `Watch`, whenever the refs of a repository move (`Refs` and the
   repository), its locks move (`Locks`), the org's members or repositories change (`Org`), or a
-  member sends it a note (`Note`, who sent it and the bytes). `event_wait` waits for the next one
-  up to a time; nothing comes on a connection that does not watch. The editor watches its orgs
-  this way (`editor/kai_watch.odin`) and reads again what an event names.
+  member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
+  introduced to it (`Meet`, [members as sources](#members-as-sources)). `event_wait` waits for the
+  next one up to a time; nothing comes on a connection that does not watch. The editor watches its
+  orgs this way (`editor/kai_watch.odin`) and reads again what an event names.
 - `remote.note` sends up to `NOTE_MAX` (1024) bytes from one member of an org to another: the
   server passes them to every connection of that member that watches the org and answers how many
   took them. Both must be members. The editor's invitations to a live session ride on notes
@@ -233,6 +285,7 @@ server never calls a machine: a machine connects, asks, is answered and closes.
   conflicts, sandboxes, sibling workspaces, prune, an update onto what the last pull brought, the
   views of the orgs and repositories as their servers said last, and builds (a miss of the cache
   builds here).
-- Only with the server: push, publish, pull, clone, fetch, the org's members, repositories,
+- Only with the server: a commit's backup, publish, pull, clone, fetch, the members that bring
+  files, the org's members, repositories,
   invites, joins and tokens, locks, and the cache's hits. A change whose files this machine never
   fetched cannot be checked out until a fetch brings them.

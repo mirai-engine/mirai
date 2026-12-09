@@ -7,7 +7,7 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 - The one authority of its orgs: it keeps who is in each org and where each repository's
   bookmarks and device heads are (`kai/authority` over a folder of documents), every chunk the
-  members push, and the outputs of each org's cache. A machine connects, proves its device key
+  members upload, and the outputs of each org's cache. A machine connects, proves its device key
   in the handshake, asks and is answered ([the connection](sync.md#the-connection)); nothing it
   is told is trusted until checked: a chunk against its address, a change against its author's
   signature, a head against the objects it reaches, a request against the role of the key that
@@ -25,6 +25,10 @@ deployed. Its options are `hub.SERVE_USAGE`.
   decides what each account sees. It signs no change: every change is signed by its author's
   device and checked by the server before a ref names it.
 - It does not ask a router for a port: a server has a public address, or a port forwarded to it.
+- It introduces members to each other so that the ones that hold a revision's files bring part
+  of a large download (`Holds`, `Sources`, a `Meet` event): it relays no chunk between them, and
+  it names only members of the org that watch it, never the asker
+  ([members as sources](sync.md#members-as-sources)).
 
 ## State on disk
 
@@ -69,11 +73,12 @@ deployed. Its options are `hub.SERVE_USAGE`.
   - in its cache, when it holds more than `--cache-quota`, it forgets the half of the keys asked
     for or given longest ago (what nobody asked for since the server started counts as oldest),
     then reclaims what no key names.
-- A chunk written within `store.GRACE` stays, so a push under way loses nothing, and the pack the
+- A chunk written within `store.GRACE` stays, so an upload under way loses nothing, and the pack the
   server still writes is left as it is: its dead chunks go once it is sealed (`store.PACK_MAX`) or
   the server starts again (`a_sweep_frees_what_no_ref_names`).
-- A change a device keeps only on its own (committed, never pushed) is not on the server; a
-  repository removed from the org stops naming its history, and the next sweep reclaims it.
+- A commit a device keeps only on its own (a reader's, or one not backed up yet) is not on the
+  server; a repository removed from the org stops naming its history, and the next sweep reclaims
+  it.
 
 ## The web view
 

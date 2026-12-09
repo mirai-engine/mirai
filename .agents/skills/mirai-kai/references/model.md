@@ -177,7 +177,7 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   snapshots and records the operation it stands on in `.mirai/kai/sandbox`; reset and stop give
   the workspace that operation's view (`vcs.workspace_reset`, one `Restore` operation an undo takes
   back) and write the files that differ, nothing copied; stop also removes the file. The other
-  workspaces keep their working copies, and a change the sandbox pushed stays this device's head
+  workspaces keep their working copies, and a commit the sandbox backed up stays this device's head
   on the server. Refused in a sandbox already, outside one and while another process holds the
   workspace. `a_sandbox_takes_the_project_back_where_it_began`.
 
@@ -186,7 +186,7 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - `kai` has the procedures of a repository and its workspaces with no server; `kai/remote` those
   that ask a server and need no workspace (the machine's orgs, members, invites, refs, push and
   pull of a history); `cook/kai` those that need a workspace (opening one over a project,
-  snapshots with authors, splitting, conflicts, commit, push, publish, pull, update, fetch, locks,
+  snapshots with authors, splitting, conflicts, commit, backup, publish, pull, update, fetch, locks,
   pulling a repository into a folder). `mirai kai`, the editor and the `kai.*` methods call those
   alike; a procedure that one of them needs and the other does not have moves into one of them.
 - Nothing of Kai runs between two calls: a call that needs the server opens a connection, asks and

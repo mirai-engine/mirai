@@ -101,6 +101,7 @@ Kai_Watch :: struct {
     target:remote.Link, // the org and repository of the open project; zero: none
     root:[KAI_ROOT]u8,  // the open project's folder
     root_length:int,
+    peers:remote.Peers, // met and sent are read by any thread
     backup_asked:bool,  // a look at whether the newest commit is on the server, asked by a frame
     backup_state:Kai_Backup_State,
     backup_why:[KAI_TEXT]u8,
@@ -247,9 +248,9 @@ kai_watch_run :: proc(w:^Kai_Watch) {
     defer remote.team_close(&team)
     watching:remote.Session
     defer remote.session_close(&watching)
-    peers:remote.Peers
-    remote.peers_init(&peers,w.s,team.identity,runtime.heap_allocator())
-    defer remote.peers_stop(&peers)
+    peers:=&w.peers
+    remote.peers_init(peers,w.s,team.identity,runtime.heap_allocator())
+    defer remote.peers_stop(peers)
     told:Kai_Held
     defer if b:=&w.backup;b.thread!=nil {
         sync.atomic_store(&b.cancel,true)
@@ -290,7 +291,7 @@ kai_watch_run :: proc(w:^Kai_Watch) {
             } else {
                 backoff=KAI_RETRY_MIN
             }
-            kai_watch_hold(&team,target,&watching,&peers,&told,false)
+            kai_watch_hold(&team,target,&watching,peers,&told,false)
             backup_asked=true
             sync.atomic_add(&w.moved,1)
         }
@@ -306,11 +307,11 @@ kai_watch_run :: proc(w:^Kai_Watch) {
                 sync.atomic_add(&w.moved,1)
             } else if event.kind==.Meet {
                 // The meeting took the port the server knew: the next is named.
-                if event.meet.repo==target.repo && event.meet.revision==told.revision {remote.peers_meet(&peers,target.org,event.meet)}
-                kai_watch_hold(&team,target,&watching,&peers,&told,true)
+                if event.meet.repo==target.repo && event.meet.revision==told.revision {remote.peers_meet(peers,target.org,event.meet)}
+                kai_watch_hold(&team,target,&watching,peers,&told,true)
             } else if event.kind!=.None {
                 kai_watch_event(w,&team,target,&event)
-                if event.kind==.Refs {kai_watch_hold(&team,target,&watching,&peers,&told,false)}
+                if event.kind==.Refs {kai_watch_hold(&team,target,&watching,peers,&told,false)}
                 sync.atomic_add(&w.moved,1)
             }
             // An event that came while the server answered a request was read by nobody: all is read again.
