@@ -160,19 +160,28 @@ save :: proc(b:Backing,name:string,w:^Writer,expect:Version) -> Error {
     return e
 }
 
+// The bytes the longest name of a document takes.
 @(private)
-org_doc :: proc(org:kai.Org_Id,allocator:runtime.Allocator) -> string {
+DOC_NAME :: 5+1+32+1+32
+
+// The name of the document of an org, in buffer (DOC_NAME bytes).
+@(private)
+org_doc :: proc(org:kai.Org_Id,buffer:[]u8) -> string {
     id:=org
-    buffer:[32]u8
-    return strings.concatenate({"org/",kai.hex_text(id[:],buffer[:])},allocator)
+    n:=copy(buffer,"org/")
+    return string(buffer[:n+len(kai.hex_text(id[:],buffer[n:]))])
 }
 
-// The document of kind ("refs" or "locks") of a repository of an org.
+// The name of the document of kind ("refs" or "locks") of a repository of an
+// org, in buffer (DOC_NAME bytes).
 @(private)
-repo_doc :: proc(kind:string,org:kai.Org_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> string {
+repo_doc :: proc(kind:string,org:kai.Org_Id,repo:kai.Repo_Id,buffer:[]u8) -> string {
     o,r:=org,repo
-    a,b:[32]u8
-    return strings.concatenate({kind,"/",kai.hex_text(o[:],a[:]),"/",kai.hex_text(r[:],b[:])},allocator)
+    n:=copy(buffer,kind)
+    n+=copy(buffer[n:],"/")
+    n+=len(kai.hex_text(o[:],buffer[n:]))
+    n+=copy(buffer[n:],"/")
+    return string(buffer[:n+len(kai.hex_text(r[:],buffer[n:]))])
 }
 
 // The SHA-256 of a secret: what a document keeps of an invite or a token, so

@@ -190,7 +190,8 @@ locks_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (locks:Locks,erro
 // A repository with no document yet has no bookmark, head or lock.
 @(private)
 refs_load :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (refs:Refs,version:Version,error:Error) {
-    body,held,e:=load(b,repo_doc("refs",org,repo,allocator),.Refs,allocator)
+    name:[DOC_NAME]u8
+    body,held,e:=load(b,repo_doc("refs",org,repo,name[:]),.Refs,allocator)
     if e==.Missing {
         return {bookmarks=make([dynamic]Bookmark,allocator),heads=make([dynamic]Head,allocator)},{},.None
     }
@@ -201,7 +202,8 @@ refs_load :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:runtime.Al
 
 @(private)
 locks_load :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (locks:Locks,version:Version,error:Error) {
-    body,held,e:=load(b,repo_doc("locks",org,repo,allocator),.Locks,allocator)
+    name:[DOC_NAME]u8
+    body,held,e:=load(b,repo_doc("locks",org,repo,name[:]),.Locks,allocator)
     if e==.Missing {return {locks=make([dynamic]Lock,allocator)},{},.None}
     if e!=.None {return {},{},e}
     locks=locks_decode(body,allocator) or_return
@@ -244,7 +246,8 @@ bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,na
         moved:Error
         if held,moved=refs_bookmark_move(&refs,name,expect,next);moved!=.None {return held,moved}
         w:=refs_encode(&refs,allocator)
-        if e:=save(b,repo_doc("refs",org,repo,allocator),&w,version);e!=.Conflict {return held,e}
+        name:[DOC_NAME]u8
+        if e:=save(b,repo_doc("refs",org,repo,name[:]),&w,version);e!=.Conflict {return held,e}
     }
     return {},.Busy
 }
@@ -256,7 +259,8 @@ head_set :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,target:
         refs,version:=refs_load(b,org,repo,allocator) or_return
         refs_head_set(&refs,actor,target,now) or_return
         w:=refs_encode(&refs,allocator)
-        if e:=save(b,repo_doc("refs",org,repo,allocator),&w,version);e!=.Conflict {return e}
+        name:[DOC_NAME]u8
+        if e:=save(b,repo_doc("refs",org,repo,name[:]),&w,version);e!=.Conflict {return e}
     }
     return .Busy
 }
@@ -280,7 +284,8 @@ lock_take :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,path:s
         taken:Error
         if held,taken=locks_take(&locks,actor,path,now,now+seconds*1e9,steal);taken!=.None {return held,taken}
         w:=locks_encode(&locks,allocator)
-        if e:=save(b,repo_doc("locks",org,repo,allocator),&w,version);e!=.Conflict {return held,e}
+        name:[DOC_NAME]u8
+        if e:=save(b,repo_doc("locks",org,repo,name[:]),&w,version);e!=.Conflict {return held,e}
     }
     return {},.Busy
 }
@@ -295,7 +300,8 @@ lock_release :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,pat
         released=locks_release(&locks,actor,paths,now,force)
         if released==0 {return 0,.None}
         w:=locks_encode(&locks,allocator)
-        if e:=save(b,repo_doc("locks",org,repo,allocator),&w,version);e!=.Conflict {return released,e}
+        name:[DOC_NAME]u8
+        if e:=save(b,repo_doc("locks",org,repo,name[:]),&w,version);e!=.Conflict {return released,e}
     }
     return 0,.Busy
 }
@@ -315,7 +321,8 @@ heads_retire :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,before:i64,alloca
         }
         if retired==0 {return 0,.None}
         w:=refs_encode(&refs,allocator)
-        if e:=save(b,repo_doc("refs",org,repo,allocator),&w,version);e!=.Conflict {return retired,e}
+        name:[DOC_NAME]u8
+        if e:=save(b,repo_doc("refs",org,repo,name[:]),&w,version);e!=.Conflict {return retired,e}
     }
     return 0,.Busy
 }

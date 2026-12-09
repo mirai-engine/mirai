@@ -534,7 +534,8 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
         put(&w,fault==.No_Role?kai.Role(9):kai.Role.Reader)
         put_text(&w,"bo")
         put_text(&w,"mac")
-        e:=decode(org_doc(ORG,context.temp_allocator),w.data[:])
+        name:[DOC_NAME]u8
+        e:=decode(org_doc(ORG,name[:]),w.data[:])
         testing.expectf(t,e==(fault==.None?.None:.Corrupt),"%v: %v",fault,e)
     }
 }

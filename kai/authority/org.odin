@@ -337,7 +337,8 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
 @(private)
 org_load :: proc(b:Backing,org:kai.Org_Id,allocator:runtime.Allocator) -> (o:Org,version:Version,error:Error) {
     body:[]u8
-    body,version=load(b,org_doc(org,allocator),.Org,allocator) or_return
+    name:[DOC_NAME]u8
+    body,version=load(b,org_doc(org,name[:]),.Org,allocator) or_return
     o=org_decode(body,allocator) or_return
     // What a server shows of an org may list no member; what it keeps has an admin.
     if o.id!=org || admins(&o)==0 {return {},{},.Corrupt}
@@ -347,7 +348,8 @@ org_load :: proc(b:Backing,org:kai.Org_Id,allocator:runtime.Allocator) -> (o:Org
 @(private)
 org_save :: proc(b:Backing,o:^Org,expect:Version,allocator:runtime.Allocator) -> Error {
     w:=org_encode(o,allocator)
-    return save(b,org_doc(o.id,allocator),&w,expect)
+    name:[DOC_NAME]u8
+    return save(b,org_doc(o.id,name[:]),&w,expect)
 }
 
 // --- What a server calls: each reads the org, changes it and writes it back
