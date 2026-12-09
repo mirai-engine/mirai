@@ -308,7 +308,7 @@ kai_watch_run :: proc(w:^Kai_Watch) {
             } else {
                 backoff=KAI_RETRY_MIN
             }
-            kai_watch_hold(&team,target,&watching,&peers,&told,false)
+            kai_watch_hold(&team,target,&watching,&peers,&told)
             backup_wanted=true
             sync.atomic_add(&w.moved,1)
         }
@@ -331,12 +331,10 @@ kai_watch_run :: proc(w:^Kai_Watch) {
                 scheduled,at=true,time.tick_now()
                 told={}
             case event.kind==.Meet:
-                // The meeting took what the server was told: it is told again.
                 if event.meet.repo==target.repo {remote.peers_meet(&peers,&watching,target.org,event.meet)}
-                kai_watch_hold(&team,target,&watching,&peers,&told,true)
             case event.kind!=.None:
                 kai_watch_event(w,&team,target,&watching,&event)
-                if event.kind==.Refs {kai_watch_hold(&team,target,&watching,&peers,&told,false)}
+                if event.kind==.Refs {kai_watch_hold(&team,target,&watching,&peers,&told)}
                 sync.atomic_add(&w.moved,1)
             }
             continue
@@ -416,16 +414,15 @@ Kai_Held :: struct {
 
 // Tells the server of target's org, on the watching session, whether this
 // machine holds the files of target's main whole, when that changed since it
-// was told, the watching session is another, or again asks: a meeting took
-// the port the server knew.
+// was told or the watching session is another.
 @(private="file")
-kai_watch_hold :: proc(team:^remote.Team,target:remote.Link,watching:^remote.Session,peers:^remote.Peers,told:^Kai_Held,again:bool) {
+kai_watch_hold :: proc(team:^remote.Team,target:remote.Link,watching:^remote.Session,peers:^remote.Peers,told:^Kai_Held) {
     if watching.c==nil || target.repo=={} {
         told^={}
         return
     }
     main,published:=remote.team_bookmark(team,target.org,target.repo,ka.BOOKMARK_DEFAULT)
-    same:=told.on==watching.c && !again
+    same:=told.on==watching.c
     if same && main==told.revision {return}
     holds:vcs.Revision
     if published {

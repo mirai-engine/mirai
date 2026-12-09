@@ -329,9 +329,16 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
         socket=s
     }
     defer for socket in idle {net.close(socket)}
-    time.sleep(100*time.Millisecond)
-    open:=0
-    for x in sv.slots {open+=int(x.open)}
+    // The server takes them in its own time; once it holds the most, it holds no more.
+    open,steady:=0,0
+    for started:=time.tick_now();steady<5 && time.tick_since(started)<5*time.Second; {
+        time.sleep(20*time.Millisecond)
+        open=0
+        sync.mutex_lock(&sv.lock)
+        for x in sv.slots {open+=int(x.open)}
+        sync.mutex_unlock(&sv.lock)
+        steady=open==UNPROVED_PER_ADDRESS?steady+1:0
+    }
     testing.expect_value(t,open,UNPROVED_PER_ADDRESS)
     // A proved connection that asks nothing ends at its deadline.
     for socket in idle {net.shutdown(socket,.Both)}
@@ -713,7 +720,6 @@ seeder_start :: proc(t:^testing.T,sd:^Seeder,sv:^Server,d:^Device,org:kai.Org_Id
             if e!=.None {return}
             if event.kind==.Meet {
                 remote.peers_meet(&sd.peers,&sd.w,sd.org,event.meet)
-                remote.peers_hold(&sd.peers,&sd.w,sd.org,sd.repo,sd.revision)
             }
         }
     })
@@ -999,10 +1005,9 @@ a_watch_of_another_org_says_nothing_of_the_last :: proc(t:^testing.T) {
     if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),a.identity),kai.Error.None) {return}
     defer remote.session_close(&w)
     testing.expect_value(t,remote.watch(&w,orgs[0]),kai.Error.None)
-    testing.expect_value(t,remote.holds(&w,orgs[0],repo,revision,4000),kai.Error.None)
+    testing.expect_value(t,remote.holds(&w,orgs[0],repo,revision),kai.Error.None)
     testing.expect_value(t,remote.watch(&w,orgs[1]),kai.Error.None)
-    port:=[1]int{4001}
     found:[kai.SOURCES_MAX]remote.Source
-    n,e:=remote.sources(&b.l,orgs[1],repo,revision,port[:],&found)
+    n,e:=remote.sources(&b.l,orgs[1],repo,revision,&found)
     testing.expect(t,e==.None && n==0,"the watcher holds nothing of the org it watches now")
 }

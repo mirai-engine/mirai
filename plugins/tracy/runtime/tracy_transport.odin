@@ -18,6 +18,7 @@ import "core:hash"
 import "core:net"
 import "core:os"
 import "core:time"
+import "mirai:std/base"
 
 TRACY_THREAD_ID :: u32(1) // the main thread and the GPU zones
 TRACY_MAX_SOURCES :: 256
@@ -154,7 +155,7 @@ tracy_client_init :: proc(client: ^Tracy_Client, port: int = SERVER_PORT, progra
 
 	// UDP discovery for the GUI. Without it the profiler connects by address.
 	if broadcast_socket, broadcast_err := net.make_unbound_udp_socket(.IP4); broadcast_err == .None {
-		if net.set_option(broadcast_socket, .Broadcast, true) == .None {
+		if base.socket_option(broadcast_socket, .Broadcast, 1) {
 			client.broadcast_socket, client.broadcast_valid = broadcast_socket, true
 			client.broadcast_endpoint = net.Endpoint{address = net.Address(net.IP4_Address{255, 255, 255, 255}), port = BROADCAST_PORT}
 		} else {

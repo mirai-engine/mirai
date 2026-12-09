@@ -83,9 +83,9 @@ Measured on 2026-12-09: a simultaneous open between the Windows PC and the Mac, 
 port and connecting to the other's, met on the first attempt with both system firewalls on and
 unsigned binaries (each side makes an outbound connection, so no inbound rule is asked), and
 two processes of one Windows machine meet the same way. So the increment was built
-([Peers](#5-flows)), for machines that reach each other's address: the meeting binds a port of
-its own rather than the one the server connection uses (`core:net` cannot share a port), so it
-does not cross a NAT that maps ports per destination, and the server alone serves then.
+([Peers](#5-flows)): each end meets from the port its connection to the server leaves from
+(`socket_share`), the one a NAT already maps, so it crosses the NATs that keep a port's number;
+one that maps ports per destination does not let them meet, and the server alone serves then.
 
 **A4. A peer cannot check a member key by itself any more.** With membership as server state, "a
 member key in the handshake" proves a key, not a membership. The server introduces the two ends
@@ -340,8 +340,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Watch` | org | ok, then an `Event` as things happen: refs of a repository moved, locks moved, the org changed, a note |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
 | `Web_Login` | name, password | ok |
-| `Holds` | org, repository, revision, this end's address, a port | ok: a member's open editor holds that revision's files whole and meets one member at that port |
-| `Sources` | org, repository, revision, this end's address, up to `SOURCES_MAX` ports | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
+| `Holds` | org, repository, revision, this end's address and port | ok: a member's open editor holds that revision's files whole and meets members from that port |
+| `Sources` | org, repository, revision, this end's address and port | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
 
 `space` is the org's repositories or its cache (`kai.Space`). Every refusal is a `Refusal`
 (`Invalid`, `Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`,
@@ -488,10 +488,10 @@ loopback only.
 - **Increment 5b (`Blob_Store`, state on a bucket) is not built.** It needs a bucket and the two
   trials on real infrastructure (conditional writes, throughput), and there are no credentials.
   The folder `Backing` and the per-org stores on the server's disk are the only backing.
-- **Peers do not cross every NAT (7).** A meeting binds its own port, not the one the server
-  connection uses, so two members behind different routers that map ports per destination do
-  not meet; the server serves them alone. Sharing that port needs socket options `core:net`
-  does not give.
+- **Peers do not cross every NAT (7).** A meeting leaves from the port the server connection
+  uses, so it crosses a NAT that keeps that port's number; two members behind routers that map
+  ports per destination do not meet, and the server serves them alone. No relay carries their
+  chunks.
 - **Batches, not `claims` (7).** A download is cut in batches each source takes whole and
   gives back what it lacked, rather than the per-chunk claims of `exchange`: the server is a
   source that has everything, so nothing needs a second claimant.

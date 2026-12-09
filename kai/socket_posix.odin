@@ -3,6 +3,7 @@ package kai
 
 import "core:net"
 import "core:sys/posix"
+import "mirai:std/base"
 
 when ODIN_OS==.Linux {
     @(private) SO_REUSEPORT :: 15
@@ -16,6 +17,6 @@ when ODIN_OS==.Linux {
 @(private)
 socket_share :: proc(socket:net.TCP_Socket) -> bool {
     one:i32=1
-    return net.set_option(socket,.Reuse_Address,true)==nil &&
+    return base.socket_option(socket,.Reuse_Address,1) &&
            posix.setsockopt(posix.FD(socket),posix.SOL_SOCKET,posix.Sock_Option(SO_REUSEPORT),&one,size_of(one))==.OK
 }

@@ -325,3 +325,71 @@ repository_names_are_folder_names_everywhere :: proc(t:^testing.T) {
     for c in cases {testing.expectf(t,repo_name_valid(c.name)==c.valid,"%q: valid %v",c.name,c.valid)}
     testing.expect(t,!name_valid("bell\x07"),"a member's name has no control character")
 }
+
+@(private="file")
+Meeting_End :: struct {
+    port,other:int,
+    identity:Identity,
+    expect:Key,
+    sent:[]u8,
+    asked:int,
+}
+
+@(private="file")
+test_free_port :: proc() -> int {
+    any,_:=net.create_socket(.IP4,.TCP)
+    socket:=any.(net.TCP_Socket)
+    defer net.close(socket)
+    net.bind(socket,{net.IP4_Loopback,0})
+    bound,_:=net.bound_endpoint(socket)
+    return bound.port
+}
+
+// Two machines that connect to each other at once hold one connection with
+// the buffers they asked for, so a message larger than a system's default
+// window crosses it at once.
+@(test)
+a_meeting_carries_a_message_larger_than_a_default_window :: proc(t:^testing.T) {
+    a,b:=identity_make(),identity_make()
+    sent:=make([]u8,900<<10)
+    defer delete(sent)
+    for &v,i in sent {v=u8(i*31)}
+    end:=Meeting_End{port=test_free_port(),other=test_free_port(),identity=b,expect=a.key,sent=sent}
+    serving:=thread.create_and_start_with_poly_data(&end,proc(end:^Meeting_End) {
+        c,e:=conn_meet(end.port,{net.IP4_Loopback,end.other},end.identity,end.expect,false)
+        if e!=.None {return}
+        defer conn_free(c)
+        buffer:=make([]u8,FRAME_MAX+NOISE_TAG)
+        defer delete(buffer)
+        conn_patience(c,200*time.Millisecond)
+        if _,body,ok:=conn_receive(c,buffer,nil,5*time.Second);ok {
+            end.asked=len(body)
+            conn_send(c,.Chunks,end.sent)
+            conn_receive(c,buffer,nil,5*time.Second)
+        }
+    })
+    defer {
+        thread.join(serving)
+        thread.destroy(serving)
+    }
+    c,e:=conn_meet(end.other,{net.IP4_Loopback,end.port},a,b.key,true)
+    if !testing.expect_value(t,e,Error.None) {return}
+    defer conn_free(c)
+    any,_:=net.create_socket(.IP4,.TCP)
+    plain:=any.(net.TCP_Socket)
+    defer net.close(plain)
+    for option in ([]net.Socket_Option{.Receive_Buffer_Size,.Send_Buffer_Size}) {
+        held,_:=base.socket_option_read(c.socket,option)
+        usual,_:=base.socket_option_read(plain,option)
+        testing.expectf(t,held>usual && held<=2*(4<<20),"%v of a connection is what it asked, or the system's most: %d, plain %d",option,held,usual)
+    }
+    buffer:=make([]u8,FRAME_MAX+NOISE_TAG)
+    defer delete(buffer)
+    conn_patience(c,200*time.Millisecond)
+    testing.expect(t,conn_send(c,.Get,sent[:3000]))
+    started:=time.tick_now()
+    kind,body,ok:=conn_receive(c,buffer,nil,5*time.Second)
+    testing.expect(t,ok && kind==.Chunks && slice.equal(body,sent),"the message arrives whole")
+    testing.expectf(t,time.tick_since(started)<2*time.Second,"and at once: %v",time.tick_since(started))
+    testing.expect_value(t,end.asked,3000)
+}

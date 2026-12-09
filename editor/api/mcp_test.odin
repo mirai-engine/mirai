@@ -48,7 +48,7 @@ large_mcp_images_keep_the_complete_content_with_small_socket_buffers :: proc(t:^
     receiver,listen_error:=net.listen_tcp({address=net.IP4_Loopback,port=0},1)
     if !testing.expect(t,listen_error==nil) {return}
     defer net.close(receiver)
-    testing.expect(t,net.set_option(receiver,.Receive_Buffer_Size,8192)==nil)
+    testing.expect(t,base.socket_option(receiver,.Receive_Buffer_Size,8192))
     endpoint,endpoint_error:=net.bound_endpoint(receiver)
     if !testing.expect(t,endpoint_error==nil) {return}
     for _ in 0..<2 {
@@ -57,7 +57,7 @@ large_mcp_images_keep_the_complete_content_with_small_socket_buffers :: proc(t:^
         socket,_,accept_error:=net.accept_tcp(receiver)
         if !testing.expect(t,accept_error==nil) {net.close(writer);return}
         defer net.close(socket)
-        testing.expect(t,net.set_option(writer,.Send_Buffer_Size,8192)==nil)
+        testing.expect(t,base.socket_option(writer,.Send_Buffer_Size,8192))
         testing.expect(t,net.set_blocking(writer,false)==nil)
         conn:=&server.conns[0]
         conn^={socket=writer,state=.Reading,buffer=conn.buffer,started=time.tick_now()}

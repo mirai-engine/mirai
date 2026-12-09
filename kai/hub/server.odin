@@ -86,7 +86,7 @@ Slot :: struct {
     holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
     holds:kai.Revision,
     meet_ip:[4]u8,          // where it says a member of its own network meets it
-    meet_port:u16,          // zero once a meeting took it, until the watcher names another
+    meet_port:u16,          // the port its connection to the server leaves from; zero: it serves none
 }
 
 // The events that wait for one watcher, sent by a thread of its own, so a
@@ -144,6 +144,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     port:=options.port==0?kai.KAI_PORT:max(options.port,0)
     listener,le:=net.listen_tcp({address,port})
     if le!=nil {return fail(sv,fmt.tprintf("TCP port %d is taken: choose another --port",port))}
+    kai.socket_size(listener)
     sv.listener,sv.port=listener,port
     if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
     if options.http!="" {
@@ -689,20 +690,22 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
     }
 }
 
-// Where one member meets another, of: as the server sees it, or, when the
-// server sees both at one address (two machines behind one router, two
-// processes of one machine), the address of its own network it named; a
-// member on the server's machine is met where the other reaches the server.
+// Where one member meets another, of: the address and port the server sees
+// its connection come from, which is the one its router gave the port it
+// meets from; or, when the server sees both at one address (two machines
+// behind one router, two processes of one machine), the address and port of
+// its own network it named; a member on the server's machine is met where the
+// other reaches the server, at the port it named.
 @(private)
-meet_address :: proc(of:^kai.Conn,named:[4]u8,to:^kai.Conn) -> [4]u8 {
+meet_place :: proc(of:^kai.Conn,named:[4]u8,port:u16,to:^kai.Conn) -> (ip:[4]u8,at:u16le) {
     seen,_:=of.remote.address.(net.IP4_Address)
     other,_:=to.remote.address.(net.IP4_Address)
     own:=named[0]==10 || named[0]==127 || named[0]==192 && named[1]==168 || named[0]==172 && named[1]&0xf0==16 || named[0]==169 && named[1]==254
     switch {
-    case seen==other: return own?named:([4]u8)(seen)
-    case seen[0]==127: return kai.conn_local(to)
+    case seen==other: return own?named:([4]u8)(seen),u16le(port)
+    case seen[0]==127: return kai.conn_local(to),u16le(port)
     }
-    return ([4]u8)(seen)
+    return ([4]u8)(seen),u16le(of.remote.port)
 }
 
 // --- Requests ---
@@ -1075,10 +1078,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         repo:=kai.read_value(r,kai.Repo_Id)
         revision:=kai.read_value(r,kai.Revision)
         ip:=kai.read_value(r,[4]u8)
-        count:=int(kai.read_value(r,u8))
-        if r.short || count>kai.SOURCES_MAX {return false}
-        ports:[kai.SOURCES_MAX]u16
-        for k in 0..<count {ports[k]=u16(kai.read_value(r,u16le))}
+        port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
         // The server introduces members alone, and to members alone: who left
         // the org meets nobody of it.
@@ -1092,14 +1092,15 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         found:=0
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
-            if found==count {break}
+            if found==kai.SOURCES_MAX {break}
             if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.meet_port==0 || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
             if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
-            meet:=Meet{{se.key,meet_address(se.c,ip,x.c),u16le(ports[found])},repo,revision}
+            meet:=Meet{repo=repo,revision=revision}
+            meet.source.key=se.key
+            meet.source.ip,meet.source.port=meet_place(se.c,ip,port,x.c)
             if !event_put(&x,.Meet,mem.ptr_to_bytes(&meet)) {continue}
-            sources[found]={x.c.peer,meet_address(x.c,x.meet_ip,se.c),u16le(x.meet_port)}
-            // One meeting takes the port: the watcher names another for the next.
-            x.meet_port=0
+            sources[found].key=x.c.peer
+            sources[found].ip,sources[found].port=meet_place(x.c,x.meet_ip,x.meet_port,se.c)
             found+=1
         }
         sync.mutex_unlock(&sv.lock)

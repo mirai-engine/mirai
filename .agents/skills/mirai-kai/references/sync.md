@@ -82,7 +82,7 @@ answered and closes.
 | `Watch` | org | ok, then an `Event` whenever a ref, a lock or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
-| `Sources` | org, repository, revision, ip, ports[] | the members that meet the asker: key, ip, port |
+| `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
 | `Web_Login` | name, password | ok |
 
 - `space` (`Space`) is the org's repositories or its cache: two stores apart on the server.
@@ -194,7 +194,7 @@ holds every chunk and stays the authority; members only add links.
   reaches the server (`conn_local`, `conn_port`). `remote.Peers` keeps what it serves: the chunks
   of that revision's checkout, read once when it holds it (at most `PEER_CHUNKS_MAX`, 1<<20; it
   holds none of a larger one) and shared by its meetings. It says it again when main or what it
-  holds changes, when the watching connection is another, and after each meeting.
+  holds changes and when the watching connection is another.
 - A download (`fetch_objects` with an `Origin`, as `fetch_files` gives it) of at least
   `SHARE_MIN` leaf chunks is cut in batches of `SHARE_BATCH`. Its own connection, `STREAMS-1`
   more connections to the server and up to `SOURCES_MAX` members the server names (`Sources`)
@@ -204,16 +204,21 @@ holds every chunk and stays the authority; members only add links.
   the download within `RECEIVE_SLICE`.
 - For `Sources` the server names members that watch the org, hold that revision of that
   repository and are still members, not the asker. It sends each an `Event` of kind `Meet` and
-  gives each end the other's device key, address and port (`meet_address`: the address the
-  server sees, or the one the member named when both come from one address); a `Holds` serves
-  one meeting, and the holder says it again after it.
+  gives each end the other's device key, address and port (`meet_place`: the address and port
+  the server sees, or the private address and the port the member named when both come from
+  one address); a `Holds` serves every meeting while its connection watches.
 - Both ends connect to each other at once (a TCP simultaneous open, `conn_meet`), each binding
   the port its connection to the server leaves from and dialing the other's until they meet or
   `MEET_SECONDS` pass, so nothing listens on a member's machine. Every Kai connection binds its
   port before it dials so that another socket may bind it too (`socket_share`: `SO_REUSEADDR`,
   and `SO_REUSEPORT` on Linux and macOS, which need it on both sockets); a meeting's socket
   closes with a reset, so the next meeting of the same two ports goes at once. Each handshake
-  expects the key the server introduced; another is `Unauthorized`.
+  expects the key the server introduced; another is `Unauthorized`, and an end that gave the
+  attempt up as the other connected is met again within the same `MEET_SECONDS`.
+- Every Kai socket asks for 4 MiB buffers before it connects or listens (`socket_size`), since
+  the window a connection offers is agreed as it opens; numbers and booleans of a socket go
+  through `base.socket_option`, not `net.set_option`
+  ([workarounds](../../../../docs/ODIN_WORKAROUNDS.md)).
 - A member serves only `Get` of the repositories' space of that org, only chunks in the closure
   of the introduced revision's checkout (`chunks_serve` with `only`), to at most `PEER_SERVES`
   members at a time; anything else ends the meeting. It serves no ref, no cache and nothing else

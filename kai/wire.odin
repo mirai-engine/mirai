@@ -7,6 +7,7 @@ import "core:slice"
 import "core:sync"
 import "core:time"
 import wire "mirai:net"
+import "mirai:std/base"
 import "mirai:store"
 
 // One Kai connection: a TCP stream between a machine and a server, that the
@@ -172,14 +173,20 @@ conn_close :: proc(c:^Conn) {
     net.shutdown(c.socket,.Both)
 }
 
+// The buffers of a socket, set before it connects or listens: the window a
+// connection offers is agreed as it opens, and a buffer grown afterwards is
+// one the other end was never told of.
+socket_size :: proc(socket:net.Any_Socket) {
+    base.socket_option(socket,.Send_Buffer_Size,4<<20)
+    base.socket_option(socket,.Receive_Buffer_Size,4<<20)
+}
+
 @(private)
 socket_tune :: proc(socket:net.TCP_Socket) {
-    net.set_option(socket,.TCP_Nodelay,true)
-    net.set_option(socket,.Keep_Alive,true)
-    net.set_option(socket,.Send_Buffer_Size,4<<20)
-    net.set_option(socket,.Receive_Buffer_Size,4<<20)
+    base.socket_option(socket,.TCP_Nodelay,1)
+    base.socket_option(socket,.Keep_Alive,1)
     net.set_option(socket,.Send_Timeout,SEND_SECONDS*time.Second)
-    when ODIN_OS==.Darwin {net.set_option(socket,.No_SIGPIPE_From_EPIPE,true)}
+    when ODIN_OS==.Darwin {base.socket_option(socket,.No_SIGPIPE_From_EPIPE,1)}
 }
 
 // Connects to address (host:port) within DIAL_SECONDS, sooner given up once
@@ -191,6 +198,7 @@ socket_dial :: proc(address:string,cancel:^bool) -> (socket:net.TCP_Socket,ok:bo
     any,ce:=net.create_socket(.IP4,.TCP)
     if ce!=nil {return}
     socket=any.(net.TCP_Socket)
+    socket_size(socket)
     // Bound before it connects, sharing its port: a meeting arranged on it binds the same (conn_meet).
     if !socket_share(socket) || net.bind(socket,{net.IP4_Any,0})!=nil || net.set_blocking(socket,false)!=nil ||
        !wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(endpoint)) {
@@ -244,21 +252,26 @@ MEET_SECONDS :: 3 // two machines that do not connect within this long do not me
 // Unreachable when they do not meet, Unauthorized when what answers proves
 // another key.
 conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,cancel:^bool=nil) -> (c:^Conn,error:Error) {
-    socket,met:=socket_meet(port,remote,cancel)
-    if !met {return nil,.Unreachable}
-    if c,error=conn_open(socket,remote,identity,expect,initiator);error!=.None {net.close(socket)}
-    return
+    started:=time.tick_now()
+    for {
+        socket,met:=socket_meet(port,remote,started,cancel)
+        if !met {return nil,.Unreachable}
+        if c,error=conn_open(socket,remote,identity,expect,initiator);error==.None {return}
+        net.close(socket)
+        // The other end may have given this attempt up as it connected: only the handshake says both hold one connection.
+        if error!=.Unreachable {return}
+    }
 }
 
 @(private)
-socket_meet :: proc(port:int,remote:net.Endpoint,cancel:^bool) -> (socket:net.TCP_Socket,ok:bool) {
-    started:=time.tick_now()
+socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool) -> (socket:net.TCP_Socket,ok:bool) {
     for time.tick_since(started)<MEET_SECONDS*time.Second && !(cancel!=nil && sync.atomic_load(cancel)) {
         any,ce:=net.create_socket(.IP4,.TCP)
         if ce!=nil {return}
         socket=any.(net.TCP_Socket)
         // Closed with a reset, it leaves no wait behind on its four addresses: the next meeting of the same two ports goes at once.
         net.set_option(socket,.Linger,time.Duration(0))
+        socket_size(socket)
         if socket_share(socket) && net.bind(socket,{net.IP4_Any,port})==nil && net.set_blocking(socket,false)==nil &&
            wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
             tried:=time.tick_now()
@@ -308,19 +321,28 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
     m1:[NOISE_MSG1]u8
     m2:[NOISE_MSG2]u8
     m3:[NOISE_MSG3]u8
-    ok:bool
+    // carried: every message so far went and came; a handshake that stops for the line, not for a key, is Unreachable.
+    ok,carried:=false,false
     if initiator {
-        ok=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:]) &&
-           raw_receive(socket,m2[:]) && handshake_read_2(&hs,m2[:],m3[:],expect) && raw_send(socket,m3[:])
+        carried=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:]) && raw_receive(socket,m2[:])
+        ok=carried && handshake_read_2(&hs,m2[:],m3[:],expect)
+        if ok {
+            carried=raw_send(socket,m3[:])
+            ok=carried
+        }
     } else {
-        ok=raw_receive(socket,m1[:]) && handshake_read_1(&hs,m1[:],m2[:]) && raw_send(socket,m2[:]) &&
-           raw_receive(socket,m3[:]) && handshake_read_3(&hs,m3[:]) && (expect=={} || hs.peer==expect)
+        carried=raw_receive(socket,m1[:])
+        ok=carried && handshake_read_1(&hs,m1[:],m2[:])
+        if ok {
+            carried=raw_send(socket,m2[:]) && raw_receive(socket,m3[:])
+            ok=carried && handshake_read_3(&hs,m3[:]) && (expect=={} || hs.peer==expect)
+        }
     }
     split:bool
     if ok {c.send,c.receive,split=handshake_split(&hs)}
     if !split {
         conn_release(c)
-        return nil,.Unauthorized
+        return nil,carried?.Unauthorized:.Unreachable
     }
     c.peer=hs.peer
     net.set_option(socket,.Receive_Timeout,time.Duration(0))

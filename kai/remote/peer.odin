@@ -71,8 +71,7 @@ sources :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision
     kai.write_value(&w,repo)
     kai.write_value(&w,revision)
     kai.write_value(&w,kai.conn_local(l.c))
-    kai.write_value(&w,u8(kai.SOURCES_MAX))
-    for _ in 0..<kai.SOURCES_MAX {kai.write_value(&w,u16le(kai.conn_port(l.c)))}
+    kai.write_value(&w,u16le(kai.conn_port(l.c)))
     answer:=send(l,.Sources,&w) or_return
     if len(answer)<1 || int(answer[0])>kai.SOURCES_MAX || len(answer)!=1+int(answer[0])*size_of(Source) {return 0,session_fail(l,.Corrupt)}
     n=int(answer[0])

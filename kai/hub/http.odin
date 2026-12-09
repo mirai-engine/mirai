@@ -8,6 +8,7 @@ import "core:sync"
 import "core:thread"
 import "core:time"
 import "mirai:kai"
+import "mirai:std/base"
 
 // The web view's HTTP/1.1, plain, for a TLS reverse proxy before it: a thread
 // per connection, at most WEB_CONNECTIONS, each with a deadline to receive a
@@ -161,7 +162,7 @@ client_end :: proc(sv:^Server,slot:int) {
 @(private)
 web_connection :: proc(sv:^Server,socket:net.TCP_Socket) {
     net.set_option(socket,.Send_Timeout,SEND_SECONDS*time.Second)
-    when ODIN_OS==.Darwin {net.set_option(socket,.No_SIGPIPE_From_EPIPE,true)}
+    when ODIN_OS==.Darwin {base.socket_option(socket,.No_SIGPIPE_From_EPIPE,1)}
     // The head's bound holds its blank line, so a whole request fits.
     input:[HEAD_MAX+BODY_MAX]u8
     have:=0
