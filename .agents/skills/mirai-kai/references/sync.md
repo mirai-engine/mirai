@@ -41,8 +41,11 @@ answered and closes.
   closed when it is done: nothing listens on a machine and nothing runs between two calls. A call
   waits for its answer up to `REQUEST_SECONDS` (60) of silence, and `cancel` ends every wait.
   What goes wrong beyond a refusal ends the session (`session_fail`), and every call after it is
-  `Unreachable`. `progress` counts the chunks, bytes and total of an upload or a pull, atomically,
-  for another thread to show.
+  `Unreachable`. A session that watches ([watch](#watch-and-notes)) asks on the same connection:
+  the events that come while a request waits for its answer are kept, up to `EVENTS_HELD` (16),
+  and `event_wait` gives them first; one past those is let go and `event_wait` then says so once
+  (`lost`), so whoever watches reads again what events name. `progress` counts the chunks, bytes and
+  total of an upload or a pull, atomically, for another thread to show.
 
 ## Requests and refusals
 
@@ -187,24 +190,30 @@ that hold them whole (`kai/remote/peer.odin`, `kai/wire.odin`, `kai/hub/server.o
 holds every chunk and stays the authority; members only add links.
 
 - An open editor tells its org's server, on its watching connection (`Holds`, a member's), the
-  revision of main whose files it holds whole (zero: none), its address as it reaches the server
-  (`conn_local`) and one meeting port (`ports_pick`); `remote.Peers` keeps what it serves. It
-  says it again when main or what it holds changes, when the watching connection is another, and
-  after each meeting.
+  revision of main whose files it holds whole (zero: none), and its address and port as it
+  reaches the server (`conn_local`, `conn_port`). `remote.Peers` keeps what it serves: the chunks
+  of that revision's checkout, read once when it holds it (at most `PEER_CHUNKS_MAX`, 1<<20; it
+  holds none of a larger one) and shared by its meetings. It says it again when main or what it
+  holds changes, when the watching connection is another, and after each meeting.
 - A download (`fetch_objects` with an `Origin`, as `fetch_files` gives it) of at least
   `SHARE_MIN` leaf chunks is cut in batches of `SHARE_BATCH`. Its own connection, `STREAMS-1`
   more connections to the server and up to `SOURCES_MAX` members the server names (`Sources`)
   take a batch as they finish the last, so each brings what its link carries; each chunk is
-  checked against its address like anything the server sends.
+  checked against its address like anything the server sends. The connections it adds to the
+  server bear the token of a download's session that bears one (`token_use`), and a cancel ends
+  the download within `RECEIVE_SLICE`.
 - For `Sources` the server names members that watch the org, hold that revision of that
   repository and are still members, not the asker. It sends each an `Event` of kind `Meet` and
   gives each end the other's device key, address and port (`meet_address`: the address the
-  server sees, or the one the member named when both come from one address); a holder's port
-  serves one meeting, and it names the next.
+  server sees, or the one the member named when both come from one address); a `Holds` serves
+  one meeting, and the holder says it again after it.
 - Both ends connect to each other at once (a TCP simultaneous open, `conn_meet`), each binding
-  its own port and dialing the other's until they meet or `MEET_SECONDS` pass, so nothing
-  listens on a member's machine. Each handshake expects the key the server introduced; another is
-  `Unauthorized`.
+  the port its connection to the server leaves from and dialing the other's until they meet or
+  `MEET_SECONDS` pass, so nothing listens on a member's machine. Every Kai connection binds its
+  port before it dials so that another socket may bind it too (`socket_share`: `SO_REUSEADDR`,
+  and `SO_REUSEPORT` on Linux and macOS, which need it on both sockets); a meeting's socket
+  closes with a reset, so the next meeting of the same two ports goes at once. Each handshake
+  expects the key the server introduced; another is `Unauthorized`.
 - A member serves only `Get` of the repositories' space of that org, only chunks in the closure
   of the introduced revision's checkout (`chunks_serve` with `only`), to at most `PEER_SERVES`
   members at a time; anything else ends the meeting. It serves no ref, no cache and nothing else
@@ -212,11 +221,13 @@ holds every chunk and stays the authority; members only add links.
 - What a source does not bring (it lacks it, it went silent for `PEER_STALL`, it never met) goes
   back to the download's own connection, which asks the server: a download is whole with no
   member at all (`members_bring_the_files_they_hold_and_the_server_the_rest`).
-- It works when the two machines reach each other's address directly: one LAN, one router, or
-  public addresses. The meeting does not share the port of the connection to the server, so it
-  does not cross an arbitrary NAT; then the server alone serves.
-- The editor's `kai.status` reports `members_met` (members it met since it opened the project)
-  and `members_sent` (chunks it sent them).
+- It works when the two machines reach each other's address directly (one LAN, one router,
+  public addresses) and across NATs that keep a port's number for the mapping they hold, since
+  each end dials from the port its NAT already maps toward the server. A NAT that gives each
+  destination a port of its own (symmetric), or one that changes the number, does not let them
+  meet: then the server alone serves.
+- The editor's `kai.status` reports `members_met` (members it met since it started) and
+  `members_sent` (chunks it sent them).
 
 ## Locks
 
@@ -244,8 +255,9 @@ holds every chunk and stays the authority; members only add links.
   repository), its locks move (`Locks`), the org's members or repositories change (`Org`), or a
   member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
   introduced to it (`Meet`, [members as sources](#members-as-sources)). `event_wait` waits for the
-  next one up to a time; nothing comes on a connection that does not watch. The editor watches its
-  orgs this way (`editor/kai_watch.odin`) and reads again what an event names.
+  next one up to a time, those that came during a request first; nothing comes on a connection
+  that does not watch. The editor watches its orgs this way (`editor/kai_watch.odin`) and reads
+  again what an event names on the same connection.
 - `remote.note` sends up to `NOTE_MAX` (1024) bytes from one member of an org to another: the
   server passes them to every connection of that member that watches the org and answers how many
   took them. Both must be members. The editor's invitations to a live session ride on notes

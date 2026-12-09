@@ -191,7 +191,9 @@ socket_dial :: proc(address:string,cancel:^bool) -> (socket:net.TCP_Socket,ok:bo
     any,ce:=net.create_socket(.IP4,.TCP)
     if ce!=nil {return}
     socket=any.(net.TCP_Socket)
-    if net.set_blocking(socket,false)!=nil || !wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(endpoint)) {
+    // Bound before it connects, sharing its port: a meeting arranged on it binds the same (conn_meet).
+    if !socket_share(socket) || net.bind(socket,{net.IP4_Any,0})!=nil || net.set_blocking(socket,false)!=nil ||
+       !wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(endpoint)) {
         net.close(socket)
         return {},false
     }
@@ -232,13 +234,15 @@ MEET_SECONDS :: 3 // two machines that do not connect within this long do not me
 @(private) MEET_ATTEMPT :: 400*time.Millisecond
 
 // Connects to a machine that connects to this one at the same time: each
-// binds the port the other was told and dials the other's, so neither
-// listens and a firewall sees only a connection its own machine began (a TCP
-// simultaneous open). An attempt that is refused, as when it arrives before
-// the other end began, is made again until MEET_SECONDS pass. initiator: which
-// end begins the handshake, as both agreed; expect: the key the other end
-// must prove. Unreachable when they do not meet, Unauthorized when what
-// answers proves another key.
+// binds the port its connection to the server leaves from (conn_port), which
+// the server told the other, and dials the other's, so neither listens and
+// a firewall or a NAT that keeps a port's number sees only a connection its
+// own machine began, from a port it already maps (a TCP simultaneous open).
+// An attempt that is refused, as when it arrives before the other end began,
+// is made again until MEET_SECONDS pass. initiator: which end begins the
+// handshake, as both agreed; expect: the key the other end must prove.
+// Unreachable when they do not meet, Unauthorized when what answers proves
+// another key.
 conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,cancel:^bool=nil) -> (c:^Conn,error:Error) {
     socket,met:=socket_meet(port,remote,cancel)
     if !met {return nil,.Unreachable}
@@ -253,8 +257,9 @@ socket_meet :: proc(port:int,remote:net.Endpoint,cancel:^bool) -> (socket:net.TC
         any,ce:=net.create_socket(.IP4,.TCP)
         if ce!=nil {return}
         socket=any.(net.TCP_Socket)
-        net.set_option(socket,.Reuse_Address,true)
-        if net.bind(socket,{net.IP4_Any,port})==nil && net.set_blocking(socket,false)==nil &&
+        // Closed with a reset, it leaves no wait behind on its four addresses: the next meeting of the same two ports goes at once.
+        net.set_option(socket,.Linger,time.Duration(0))
+        if socket_share(socket) && net.bind(socket,{net.IP4_Any,port})==nil && net.set_blocking(socket,false)==nil &&
            wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
             tried:=time.tick_now()
             for time.tick_since(tried)<MEET_ATTEMPT {
@@ -270,25 +275,10 @@ socket_meet :: proc(port:int,remote:net.Endpoint,cancel:^bool) -> (socket:net.TC
     return {},false
 }
 
-// TCP ports of this machine that nothing holds now, one per meeting, into
-// ports: how many it found.
-ports_pick :: proc(ports:[]int) -> (n:int) {
-    sockets:=make([]net.TCP_Socket,len(ports),context.temp_allocator)
-    for n<len(ports) {
-        any,ce:=net.create_socket(.IP4,.TCP)
-        if ce!=nil {break}
-        sockets[n]=any.(net.TCP_Socket)
-        bound:net.Endpoint
-        if net.bind(sockets[n],{net.IP4_Any,0})==nil {bound,_=net.bound_endpoint(sockets[n])}
-        if bound.port<=0 {
-            net.close(sockets[n])
-            break
-        }
-        ports[n]=bound.port
-        n+=1
-    }
-    for socket in sockets[:n] {net.close(socket)}
-    return
+// The TCP port of this machine that c leaves from: what a meeting arranged on c binds.
+conn_port :: proc(c:^Conn) -> int {
+    bound,_:=net.bound_endpoint(c.socket)
+    return bound.port
 }
 
 // The IPv4 address this machine reaches the other end of c from; zero when it has none.
