@@ -22,7 +22,7 @@ import "mirai:store"
 LINK_PREFIX :: "repo-" // + a local repository's hex: names the org (16 bytes) and repository (16 bytes) it is a workspace of
 ORG_PREFIX :: "org-"   // + an org's hex: its server and its document, as last read
 REFS_PREFIX :: "refs-" // + an org's hex, '-', a repository's hex: its refs document, as last read
-INVITE_MARK :: "kai7"  // what an invite's text begins with
+INVITE_MARK :: "kai8"  // what an invite's text begins with
 TOKEN_MARK :: "kait"   // and a token's
 INVITE_SECONDS :: 72*3600
 
@@ -187,6 +187,7 @@ team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil) -> kai.Erro
     case .None: return .None
     case .Invalid_Argument: return team_fail(t,e,"a server is named host:port#key, as mirai kai serve prints it")
     case .Unauthorized: return team_fail(t,e,fmt.tprintf("what answers at %s is not that server: check its name (host:port#key) with who runs it",server_host(server)))
+    case .Version: return team_fail(t,e,fmt.tprintf("the server at %s runs another version of Kai than this machine: update Mirai on one of them, so both run the same",server_host(server)))
     case: return team_fail(t,.Unreachable,fmt.tprintf("the server at %s does not answer: check the network; what needs no server (commit, undo, a pull of what an earlier one brought) goes on",server_host(server)))
     }
 }
@@ -263,7 +264,7 @@ team_invite :: proc(t:^Team,org:kai.Org_Id,role:kai.Role,person:string,seconds:u
 team_join :: proc(t:^Team,text:string) -> (org:kai.Org_Id,error:kai.Error) {
     team_named(t) or_return
     server,id,secret,ok:=invite_parse(text)
-    if !ok {return {},team_fail(t,.Invalid_Argument,"that is no Kai invite: copy all of it, it begins with kai7")}
+    if !ok {return {},team_fail(t,.Invalid_Argument,"that is no Kai invite: copy all of it, it begins with " + INVITE_MARK)}
     l:Session
     team_dial(t,server,&l) or_return
     defer session_close(&l)

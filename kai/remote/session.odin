@@ -61,7 +61,8 @@ Progress :: struct {
 
 // Connects to server (host:port#key) as identity and refuses any other key
 // there. Invalid_Argument when server names no key; Unreachable when nothing
-// answers; Unauthorized when what answers is not that server.
+// answers; Unauthorized when what answers is not that server; Version when
+// it speaks another wire.
 session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator) -> kai.Error {
     l^={cancel=cancel,allocator=allocator}
     address,key,ok:=kai.server_parse(server)
@@ -203,6 +204,9 @@ refusal_error :: proc(r:kai.Refusal) -> kai.Error {
     case .Busy: return .Unreachable
     case .Full: return .No_Space
     case .Failed: return .Io
+    case .Diverged,.Stale: return .Stale
+    case .Gone: return .Missing
+    case .Read_Only: return .Unauthorized
     }
     return .Io
 }

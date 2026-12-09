@@ -244,7 +244,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         case .None: return answer(se,id,mem.ptr_to_bytes(&body))
         case .Unauthorized: return refuse(se,id,refusal,"this device writes nothing in that org: ask an admin of the org for the writer role")
         case .Full: return refuse(se,id,refusal,"the org's space on the server is full: ask who runs it for more, or remove repositories")
-        case .Invalid,.Missing,.Exists,.Expired,.Moved,.Locked,.Busy,.Failed:
+        case .Invalid,.Missing,.Exists,.Expired,.Moved,.Locked,.Busy,.Failed,.Diverged,.Stale,.Gone,.Read_Only:
         }
         return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")
     case .Get:

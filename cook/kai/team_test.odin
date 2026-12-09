@@ -883,5 +883,5 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
     time.sleep(1200*time.Millisecond)
     again:[1]store.Hash
     testing.expect(t,kcache.fetch(&member,&mac.s,{key},again[:]) && again[0]==output,"a client asks again after its session idled out")
-    testing.expect(t,!kcache.client_open_token(&member,&ci.team,"kai7notatoken"),"an invite is no token")
+    testing.expect(t,!kcache.client_open_token(&member,&ci.team,"kai8notatoken"),"an invite is no token")
 }

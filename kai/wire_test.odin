@@ -265,12 +265,50 @@ a_failed_handshake_leaves_the_accepted_socket_to_its_caller :: proc(t:^testing.T
     socket,remote,ae:=net.accept_tcp(listener)
     if !testing.expect(t,ae==nil,"accepts") {return}
     garbage:[NOISE_MSG1]u8
+    net.send_tcp(client,transmute([]u8)string(WIRE_BANNER))
     net.send_tcp(client,garbage[:])
     net.shutdown(client,.Send)
     c,e:=conn_accept(socket,remote,identity_make())
     testing.expect(t,c==nil && e==.Unauthorized,"the handshake fails")
     testing.expect(t,net.set_option(socket,.TCP_Nodelay,true)==nil,"the socket is still open")
     net.close(socket)
+}
+
+// An end that speaks another wire is told so at once, whichever end began:
+// what it sends first is not this wire's banner, and nothing waits on a
+// handshake that cannot end.
+@(test)
+an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
+    Case :: struct {name:string,initiator:bool,first:string,want:Error}
+    // The older wire sent its first handshake message with nothing before it.
+    old:[NOISE_MSG1]u8
+    for &b,k in old {b=u8(k*7+1)}
+    cases:=[]Case{
+        {"an older end that dials",false,string(old[:]),.Version},
+        {"an older end that answers",true,string(old[:]),.Version},
+        {"an end of the wire before",true,"KAI0007\n",.Version},
+        {"an end of a wire to come",false,"KAI0009\n",.Version},
+        {"an end that says half a banner and leaves",true,"KAI0",.Unreachable},
+        {"an end that says nothing and leaves",false,"",.Unreachable},
+    }
+    for cs in cases {
+        listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+        if !testing.expect(t,le==nil,"listens") {return}
+        bound,_:=net.bound_endpoint(listener)
+        client,ce:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,bound.port)
+        if !testing.expect(t,ce==nil,"dials") {return}
+        socket,remote,ae:=net.accept_tcp(listener)
+        if !testing.expect(t,ae==nil,"accepts") {return}
+        net.send_tcp(client,transmute([]u8)cs.first)
+        net.shutdown(client,.Send)
+        began:=time.tick_now()
+        c,e:=conn_open(socket,remote,identity_make(),{},cs.initiator)
+        testing.expectf(t,c==nil && e==cs.want,"%s: %v",cs.name,e)
+        testing.expectf(t,time.tick_since(began)<HANDSHAKE_SECONDS*time.Second/2,"%s: it is told at once",cs.name)
+        net.close(socket)
+        net.close(client)
+        net.close(listener)
+    }
 }
 
 // Two processes that make a machine's key at once end with the same one.

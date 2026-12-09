@@ -11,7 +11,10 @@ import "mirai:std/base"
 import "mirai:store"
 
 // One Kai connection: a TCP stream between a machine and a server, that the
-// kernel's own congestion control runs at the link's speed. The three handshake messages
+// kernel's own congestion control runs at the link's speed. Each end sends
+// WIRE_BANNER first and ends the connection when it reads another, so two
+// builds that speak different wires say so and neither waits on a handshake
+// that cannot end. The three handshake messages
 // (noise.odin) have fixed sizes, so neither end reads a length it did not
 // authenticate; every frame after them is a u32 length, little endian, and
 // that many bytes: ChaChaPoly of one message of at most FRAME_MAX bytes, its
@@ -20,6 +23,7 @@ import "mirai:store"
 // connection.
 
 KAI_PORT :: 7350 // TCP of a server
+WIRE_BANNER :: "KAI0008\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
 WANT_MAX :: 4096 // addresses one request names
@@ -82,6 +86,10 @@ Refusal :: enum u8 {
     Busy,         // the server is at a bound or its state kept changing: try again
     Full,         // the org's quota does not hold it
     Failed,       // the server could not read or write its state
+    Diverged,     // a bookmark's new place does not come from where it is
+    Stale,        // what the request stands on is behind what the server holds
+    Gone,         // the content was removed from the repository for good
+    Read_Only,    // this server follows another, which takes the writes
 }
 
 Event_Kind :: enum u8 {None,Refs,Locks,Org,Note,Meet}
@@ -304,6 +312,7 @@ conn_local :: proc(c:^Conn) -> (ip:[4]u8) {
 // Runs the handshake on a connected socket, which stays its caller's when it
 // fails. expect, when not zero, is the key the other end must prove. The
 // handshake's keys live on this stack and are zeroed before it returns.
+// Version when the other end's first bytes are not this wire's banner.
 @(private)
 conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool) -> (c:^Conn,error:Error) {
     socket_tune(socket)
@@ -322,16 +331,25 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
     m2:[NOISE_MSG2]u8
     m3:[NOISE_MSG3]u8
     // carried: every message so far went and came; a handshake that stops for the line, not for a key, is Unreachable.
-    ok,carried:=false,false
+    // The initiator sends its first message behind its banner, so an end of another wire answers, or ends, at once.
+    ok:=false
+    theirs:[len(WIRE_BANNER)]u8
+    carried:=raw_send(socket,transmute([]u8)string(WIRE_BANNER))
+    if initiator {carried&&=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:])}
+    carried&&=raw_receive(socket,theirs[:])
+    if carried && string(theirs[:])!=WIRE_BANNER {
+        conn_release(c)
+        return nil,.Version
+    }
     if initiator {
-        carried=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:]) && raw_receive(socket,m2[:])
+        carried&&=raw_receive(socket,m2[:])
         ok=carried && handshake_read_2(&hs,m2[:],m3[:],expect)
         if ok {
             carried=raw_send(socket,m3[:])
             ok=carried
         }
     } else {
-        carried=raw_receive(socket,m1[:])
+        carried&&=raw_receive(socket,m1[:])
         ok=carried && handshake_read_1(&hs,m1[:],m2[:])
         if ok {
             carried=raw_send(socket,m2[:]) && raw_receive(socket,m3[:])

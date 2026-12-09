@@ -998,7 +998,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
     drop:=Api_Kai_Token_Params{org="studio",drop=strings.clone(token.tokens[0].id,context.temp_allocator)}
     call,token=kai_call(s,api_kai_token,&drop,Api_Kai_Token)
     testing.expectf(t,!call.failed && len(token.tokens)==0,"a dropped token is gone: %s",call.error.message)
-    joins:=[]Api_Kai_Join_Params{{invite="kai7!!!"},{invite="kai7aaaa"},{invite=""}}
+    joins:=[]Api_Kai_Join_Params{{invite="kai8!!!"},{invite="kai8aaaa"},{invite=""}}
     for &x in joins {
         call,_=kai_call(s,api_kai_join,&x,Api_Kai_Joined)
         testing.expectf(t,call.failed,"%q",x.invite)
