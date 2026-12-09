@@ -126,8 +126,10 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   machines that pull the project could not bring it); a reader's role; a working copy that does
   not hold where the bookmark is now (`publish_descends`: another machine published since, so the
   publish would drop it; `Stale`, and `mirai kai pull` or the tab's Pull takes it). Then
-  `publish_close` closes the working change when it changed a file, has a description or merges,
-  or takes its parent when there is nothing to close. There is no `--force`.
+  `publish_closed` gives what the bookmark moves to: the working change as the publish closes it
+  when it changed a file, has a description or merges, or its parent when there is nothing to
+  close. The operation log changes only after the server moved the bookmark. There is no
+  `--force`.
   `a_publish_that_would_drop_main_is_refused`,
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`.
 - A publish to a public repository lists first the paths named like secrets (`secret_paths`:
@@ -140,7 +142,8 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   org repo <org> add public|org`, which only lists and links) asks the server to list the
   workspace's repository in the org, named as the project, then links the workspace to it;
   `project_clone` makes a folder (empty, not there yet, or one a pull of the same repository
-  left) a workspace of an org's repository, and the pull that follows writes the files of main.
+  left) a workspace of an org's repository, and the pull that follows writes the files of main;
+  a workspace of any other history is refused.
 
 ## Invites and joins
 

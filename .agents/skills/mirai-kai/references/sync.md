@@ -131,20 +131,28 @@ inside a publish, before the bookmark moves.
   one session, reads the repository's refs and the history they name (`refs_sync`) and refuses a
   working copy that does not hold where the bookmark is now (`publish_descends`: `Stale`,
   [commit and publish](org.md#commit-and-publish)).
-- Only then it closes the working change (`publish_close`), uploads it as this device's head
-  ([push](#push)) and moves the bookmark from where it read it to the change (`Bookmark_Move`, a
-  compare-and-swap). The server moves it only from `expect` and only to a history it holds whole,
-  as for a head.
-- When that fails after the close (the upload, the server's refusal, or another machine that
-  published between the read and the move: `Stale` with `t.why` "someone published main
-  meanwhile: mirai kai pull (Pull in the Kai tab) takes it, then publish again"), the close is
-  taken back (`op_undo` of its operation) and the files written as they were: the working change
-  is open again with its edits and its description, no empty change stands on it, and `t.why`
-  ends saying so. What went up stays on the server as this device's head, so the next publish
-  uploads nothing again. `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
+- Only then it writes the working change as the publish closes it to the store alone
+  (`publish_closed`, `vcs.change_close`: an object no view names yet), uploads it as this
+  device's head ([push](#push)) and moves the bookmark from where it read it to the change
+  (`Bookmark_Move`, a compare-and-swap). The server moves it only from `expect` and only to a
+  history it holds whole, as for a head.
+- Until the server moved the bookmark, the operation log and the working copy are exactly as
+  they were. Whatever fails before that (the upload, the server's refusal, or another machine
+  that published between the read and the move: `Stale` with `t.why` "someone published main
+  meanwhile: mirai kai pull (Pull in the Kai tab) takes it, then publish again") leaves no
+  operation behind, so a redo has nothing to do again and the working change is open with its
+  edits. What went up stays on the server as this device's head, so the next publish uploads
+  nothing again.
+- Once the server moved it, one operation closes the working change as the revision the server
+  holds (`close_as`: `vcs.change_new` with `closed`) and checks nothing out; an undo takes that
+  one operation back. A process that dies between the server's move and that operation leaves the
+  bookmark on the closed change and the working change open under the same id: the next pull
+  closes it there (`integrate`) with no merge and no conflict, and what the files hold beyond it
+  is the new working change's. `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `a_push_a_publish_and_a_pull_go_through_the_server`.
-- `Publish_Options.retry` (`mirai kai publish --retry`, the tab's Pull and publish again) pulls
-  main into the working copy first, and stops there when the pull left a file in conflict.
+- `Publish_Options.retry` (`mirai kai publish [bookmark] --retry`, the tab's Pull and publish
+  again) pulls the bookmark it publishes into the working copy first, and stops there when the
+  pull left a file in conflict. `a_publish_that_would_drop_main_is_refused`.
 - After the move it reads the refs again, releases every lock this device holds in the repository
   ([locks](#locks)) and says what went up (`publish_text`). `mirai kai publish` and the other
   transfers of `mirai kai` redraw a line of MB, chunks and MB/s while they run on a terminal, and
@@ -181,11 +189,16 @@ inside a publish, before the bookmark moves.
   its files bring part of a large download ([members as sources](#members-as-sources)).
 - No verb brings the files of a change by themselves: `files_ensure` brings what a change lacks
   on this machine when a switch, a restore or a diff of its contents is about to read it
-  (`switch_to`, `kai.switch`, `kai.restore`), and asks the server nothing when they are here
-  (`remote.files_lacking`).
+  (`switch_to`, `kai.switch`, `kai.restore`), with its history first when only the server's refs
+  name it, and asks the server nothing when they are here (`remote.files_lacking`). A switch
+  onto several changes brings the files of each and of their merge bases (`merge_bases`, as a
+  pull's merge does), which the merge of their trees reads.
+  `a_switch_onto_two_changes_brings_the_files_of_what_both_come_from`.
 - `project_clone_folder` (`mirai kai pull <org> <repository> [folder]`, `kai.pull` with `org` and
   `repository`, the launcher's Pull) makes a new or empty folder a workspace of the repository
-  (`project_clone`), pulls main and writes its files; `project_pull_folder` pulls main into a
+  (`project_clone`), pulls main and writes its files; a folder that is a workspace already is
+  taken only when it is one of that same repository, and any other is refused with nothing
+  linked or merged into it; `project_pull_folder` pulls main into a
   closed project's folder (the launcher's Pull of a row behind main).
 - `project_sync_state` tells a project row, with no lock and no hash, where the working copy is
   against main as the server said last: `Unlinked`, `Unpublished`, `Synced`, `Ahead`, `Behind` or

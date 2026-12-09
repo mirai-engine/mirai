@@ -222,11 +222,13 @@ server.
   sides of the conflict. Resolve writes it with theirs for the fields picked; Take ours and Take
   theirs write one side whole, which is how text and binary files resolve. The conflict then goes
   and a snapshot records the file (`ka.conflict_settle`); any other edit of the file resolves it
-  too. `kai.resolve` is the same for an agent, as `mirai kai resolve` is in a terminal: with
-  nothing it lists the files in conflict and the fields of each asset (`ka.conflicts`), with
-  `file` it takes `whole` (ours or theirs), `theirs` (the fields that take theirs) or `mark` (the
-  file as edited by hand), and `all` with `whole` settles every file. `kai.status` lists the
-  files in conflict among the changed ones. [What a conflict
+  too. `kai.resolve` is the same for an agent as `mirai kai resolve` is in a terminal, through
+  one procedure (`ka.resolve`), which snapshots first: with nothing it lists the files in
+  conflict and the fields of each asset, with `file` alone it lists that file and changes
+  nothing, with `file` and one way it takes `whole` (ours or theirs), `theirs` (the fields that
+  take theirs) or `mark` (the file as edited by hand), and `all` with `whole` settles every
+  file. A field that is none of the file's conflicts is refused with the fields that are.
+  `kai.status` lists the files in conflict among the changed ones. [What a conflict
   is](../../mirai-kai/references/model.md#conflicts) and how the asset driver merges are Kai's.
 
 ## Authors

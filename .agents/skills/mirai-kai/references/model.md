@@ -112,8 +112,10 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   undo that stands (`op_redo_target`), so it is itself an undo of an undo and the stored kinds
   need no other. Any other operation after an undo leaves nothing to redo (`Missing`). `cook/kai`
   `undo` and `redo` take the steps (fewer when the log ends first), write the files that differ
-  and say what the last step did; `undo` with `to` gives the workspace the view of an operation
-  `op_find` names by a prefix of its address, everything since in one operation. An undo that
+  and say what the last step did; `undo` with `to` takes back every operation since the one
+  `op_find` names by a prefix of its address, each as an undo of its own would, in one undo
+  (`op_undo_to`): one redo does them all again, the log marks each as undone, and it does not
+  cross a prune (`Pruned`). An undo that
   takes from the view a change a shared bookmark of the org names says so (`Undone.published`):
   the org keeps it and a pull brings it again. `undo_walks_back_and_redo_walks_forward`.
 - The log is readable: `op_log` gives the operations a repository stands on, newest first, each
@@ -196,10 +198,10 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   [--project P]`) is a working copy an agent changes at will that goes back in place: start
   snapshots and records the operation it stands on in `.mirai/kai/sandbox`; reset and stop give
   the workspace that operation's view (`vcs.workspace_reset`, one `Restore` operation an undo takes
-  back) and write the files that differ, nothing copied; stop also removes the file. The other
-  workspaces keep their working copies, and a commit the sandbox backed up stays this device's head
-  on the server. Refused in a sandbox already, outside one and while another process holds the
-  workspace. `a_sandbox_takes_the_project_back_where_it_began`.
+  back; only the sandbox uses it) and write the files that differ, nothing copied; stop also removes
+  the file. The other workspaces keep their working copies, and a commit the sandbox backed up stays
+  this device's head on the server. Refused in a sandbox already, outside one and while another
+  process holds the workspace. `a_sandbox_takes_the_project_back_where_it_began`.
 
 ## Surfaces
 
@@ -231,9 +233,9 @@ buttons ask for the methods.
 | `log` | The changes, newest first, with id, author, local time, description and the shape of the graph; `--ops` the operations instead. | `kai.log` |
 | `commit` | Closes the working change with its description and backs it up; with paths only those files. `--amend` describes a change again; `--split` splits one by whole files. | `kai.commit` |
 | `switch` | Stands the working copy on a new change over the one named; over several, their merge. | `kai.switch` |
-| `restore` | Writes the files of a change into the working copy, whole or by path. | `kai.restore` |
-| `undo`, `redo` | Take back the newest operations, or everything since one (`--to`), and do them again. | `kai.undo`, `kai.redo` |
-| `resolve` | Lists the files in conflict and the fields of an asset's; takes a side, takes theirs for the fields named, or marks a file edited by hand as resolved. | `kai.resolve` |
+| `restore` | Writes the files of a change into the working copy, whole or by path; a path that names no file of either change is refused. | `kai.restore` |
+| `undo`, `redo` | Take back the newest operations, or every one since an operation in one undo (`--to`), and do them again. | `kai.undo`, `kai.redo` |
+| `resolve` | With nothing, or a file alone, lists what is in conflict and the fields of an asset's, and changes nothing; a file with one way takes a side, takes theirs for the fields named, or marks it resolved as edited by hand. One procedure (`cook/kai` `resolve`) for both surfaces. | `kai.resolve` |
 | `bookmark` | Lists the workspace's bookmarks, the org's shared ones and each machine's backed-up head; sets or deletes a local one. | `kai.bookmark` |
 | `sandbox` | A working copy that goes back in place ([workspaces](#workspaces)). | none: `mirai session start --sandbox` |
 | `workspace` | Adds or removes a sibling folder; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
@@ -265,5 +267,5 @@ does, leaving the project as it was (`each_verb_acts_or_says_why_in_each_state`)
 | The server does not answer | `lock`, `publish` (`Unreachable`) | wait for it; `commit`, `undo`, `switch` and a `pull` of what an earlier one brought go on |
 
 `status`, `diff`, `log`, `commit` (with something to close), `switch`, `restore`, `undo`, `redo`
-and `resolve` act in every state of an open workspace, and an `undo --to` where a verb began
-takes back what it did.
+and `resolve` act in every state of an open workspace, an `undo --to` where a verb began
+takes back what it did, and one `redo` does it again.
