@@ -43,6 +43,7 @@ Server_Options :: struct {
     open:bool,    // anyone may make an org, else only who holds the operator's secret
     max_orgs:int, // 0: ORGS_DEFAULT
     quota:i64,    // bytes the repositories of one org may hold; 0: no bound
+    cache_quota:i64, // bytes past which a sweep forgets the outputs of an org's cache asked for longest ago; 0: no bound
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
 }
 
@@ -81,6 +82,7 @@ Org_Stores :: struct {
     stores:[kai.Space]store.Store,
     open:[kai.Space]bool,
     used:i64,        // bytes of the repositories' packs, as last measured
+    cache_used:map[store.Hash]i64, // key: when it was last asked for or put, ns; under the server's lock
     measured:time.Tick,
 }
 
@@ -151,6 +153,7 @@ server_free :: proc(sv:^Server) {
         for space in kai.Space {
             if o.open[space] {store.close(&o.stores[space])}
         }
+        delete(o.cache_used)
         free(o,sv.allocator)
     }
     delete(sv.orgs)
@@ -401,6 +404,20 @@ server_store :: proc(sv:^Server,org:kai.Org_Id,space:kai.Space) -> ^store.Store 
         o.stores[space],o.open[space]=opened,true
     }
     return &o.stores[space]
+}
+
+// Notes that the keys with an output were asked for now: what a sweep of a
+// cache over its quota keeps longest.
+@(private)
+cache_touch :: proc(sv:^Server,org:kai.Org_Id,keys,outputs:[]store.Hash,now:i64) {
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    o:=sv.orgs[org]
+    if o==nil {return}
+    if o.cache_used==nil {o.cache_used=make(map[store.Hash]i64,sv.allocator)}
+    for key,i in keys {
+        if outputs[i]!={} {o.cache_used[key]=now}
+    }
 }
 
 // Whether the repositories of org hold less than the server's quota, measured
@@ -740,6 +757,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         outputs:=make([]store.Hash,len(keys),context.temp_allocator)
         name:[64]u8
         for key,i in keys {outputs[i],_=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name))}
+        cache_touch(sv,org,keys,outputs,now)
         return answer(se,id,mem.slice_data_cast([]u8,outputs))
     case .Cache_Put:
         key:=kai.read_value(r,store.Hash)
@@ -753,6 +771,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if held,e:=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name));e==.None {return answer(se,id,held[:])}
         if !kai.object_whole(s,output,se.raw) {return refuse(se,id,.Missing,"the server does not hold that output whole: put its chunks first")}
         if store.ref_set(s,CACHE_NAMESPACE,store.hex(key,&name),output)!=.None || store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the output: check its disk")}
+        cache_touch(sv,org,{key},{output},now)
         return answer(se,id,output[:])
     case .Note:
         to:=kai.read_value(r,kai.Key)

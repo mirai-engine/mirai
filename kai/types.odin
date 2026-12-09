@@ -350,7 +350,6 @@ hex_text :: proc(bytes:[]u8,buffer:[]u8) -> string {
 }
 
 // The bytes of hex text into out, which it must fill exactly.
-@(private)
 hex_parse :: proc(text:string,out:[]u8) -> bool {
     if len(text)!=2*len(out) {return false}
     for &b,k in out {

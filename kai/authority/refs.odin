@@ -299,3 +299,23 @@ lock_release :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,pat
     }
     return 0,.Busy
 }
+
+// Ends the heads of the devices the org no longer lists and of those that
+// pushed nothing since before (ns): what only they reached leaves the server
+// at a later sweep. What a bookmark reaches stays whoever pushed it.
+heads_retire :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,before:i64,allocator:=context.temp_allocator) -> (retired:int,error:Error) {
+    o,_:=org_load(b,org,allocator) or_return
+    for _ in 0..<UPDATE_TRIES {
+        refs,version:=refs_load(b,org,repo,allocator) or_return
+        retired=0
+        #reverse for h,i in refs.heads {
+            if _,member:=org_role(&o,h.key);member && h.moved>=before {continue}
+            ordered_remove(&refs.heads,i)
+            retired+=1
+        }
+        if retired==0 {return 0,.None}
+        w:=refs_encode(&refs,allocator)
+        if e:=save(b,repo_doc("refs",org,repo,allocator),&w,version);e!=.Conflict {return retired,e}
+    }
+    return 0,.Busy
+}

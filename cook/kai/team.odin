@@ -324,6 +324,7 @@ publish :: proc(p:^Project,t:^remote.Team,name:string,closing:string,changed:^[d
         t.why=fmt.tprintf("someone published %s meanwhile: mirai kai update (Update in the Kai tab) takes it, then publish again",name)
         return revision,{},.Stale
     }
+    locks_release_own(t,&se,l)
     published=published_of(t,&se,l.org)
     return
 }

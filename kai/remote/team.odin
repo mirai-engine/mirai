@@ -80,7 +80,6 @@ team_fail :: proc(t:^Team,e:kai.Error,why:string) -> kai.Error {
 }
 
 // What a call of a session failed with, as the team says it.
-@(private)
 team_said :: proc(t:^Team,l:^Session,e:kai.Error) -> kai.Error {
     if e!=.None {t.why=strings.clone(session_why(l,e),context.temp_allocator)}
     return e
@@ -121,7 +120,7 @@ team_org_ids :: proc(t:^Team) -> []kai.Org_Id {
     for ref in refs {
         if !strings.has_prefix(ref.name,ORG_PREFIX) {continue}
         id:kai.Org_Id
-        if hex_parse(ref.name[len(ORG_PREFIX):],id[:]) {append(&out,id)}
+        if kai.hex_parse(ref.name[len(ORG_PREFIX):],id[:]) {append(&out,id)}
     }
     return out[:]
 }
@@ -403,7 +402,7 @@ team_links :: proc(t:^Team) -> []Link {
     for ref in refs {
         if !strings.has_prefix(ref.name,LINK_PREFIX) {continue}
         l:Link
-        if !hex_parse(ref.name[len(LINK_PREFIX):],l.local[:]) {continue}
+        if !kai.hex_parse(ref.name[len(LINK_PREFIX):],l.local[:]) {continue}
         value:=ref.hash
         copy(l.org[:],value[:16])
         copy(l.repo[:],value[16:])
@@ -418,21 +417,4 @@ link_name :: proc(local:kai.Repo_Id,buffer:^[len(LINK_PREFIX)+32]u8) -> string {
     r:=local
     kai.hex_text(r[:],buffer[len(LINK_PREFIX):])
     return string(buffer[:])
-}
-
-@(private)
-hex_parse :: proc(text:string,out:[]u8) -> bool {
-    if len(text)!=2*len(out) {return false}
-    for &b,k in out {
-        value:u8
-        for c in transmute([]u8)text[2*k:][:2] {
-            switch c {
-            case '0'..='9': value=value<<4|(c-'0')
-            case 'a'..='f': value=value<<4|(c-'a'+10)
-            case: return false
-            }
-        }
-        b=value
-    }
-    return true
 }

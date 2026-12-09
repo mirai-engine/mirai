@@ -388,3 +388,57 @@ a_lock_on_a_server_says_who_holds_it :: proc(t:^testing.T) {
     released,re:=remote.lock_release(&a.l,org,repo,{"art/hero.mesh"})
     testing.expect(t,re==.None && released==1,"its holder releases it")
 }
+
+// A sweep keeps what a bookmark or a device's head of a listed repository
+// reaches, and a push made within the grace of the store; a head that did not
+// move for HEAD_DAYS ends, and what only it reached leaves the disk once its
+// pack is sealed. A cache
+// over its quota forgets the outputs asked for longest ago.
+@(test)
+a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-sweep")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true,cache_quota=1<<20}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    kept:=change_of(t,&a.s,&a.identity,{{"kept.bin",noise_text(1<<20,1)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,kept,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},kept)
+    testing.expect(t,me==.None && m.held==kept,"main is published")
+    loose:=change_of(t,&a.s,&a.identity,{{"loose.bin",noise_text(2<<20,2)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,loose,{kept}),kai.Error.None)
+    swept:=server_sweep(&sv)
+    testing.expectf(t,swept.heads==0 && swept.bytes==0,"a fresh head and a fresh push stay: %v",swept)
+    swept=server_sweep(&sv,time.time_add(time.now(),(HEAD_DAYS+1)*24*time.Hour))
+    testing.expectf(t,swept.heads==1,"a head gone quiet ends: %v",swept)
+    refs,_,_:=remote.refs_read(&a.l,org,repo)
+    testing.expect(t,len(refs.heads)==0 && len(refs.bookmarks)==1,"main stays")
+    lacking,le:=kai.history_lacking(server_store(&sv,org,.Repos),nil,kept)
+    testing.expect(t,le==.None && lacking==0,"what main reaches is whole on the server")
+
+    keys:[4]store.Hash
+    chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    for &key,i in keys {
+        key=store.address_of_bytes({u8(i)})
+        output,_:=store.put(&a.s,transmute([]u8)noise_text(512<<10,u8(10+i)))
+        store.commit(&a.s)
+        clear(&chunks)
+        kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
+        testing.expect_value(t,remote.put(&a.l,&a.s,org,.Cache,chunks[:]),kai.Error.None)
+        _,pe:=remote.cache_put(&a.l,org,key,output)
+        testing.expect_value(t,pe,kai.Error.None)
+        time.sleep(2*time.Millisecond)
+    }
+    outputs:[4]store.Hash
+    testing.expect_value(t,remote.cache_get(&a.l,org,keys[:1],outputs[:1]),kai.Error.None)
+    swept=server_sweep(&sv)
+    testing.expect_value(t,swept.outputs,2)
+    testing.expect_value(t,remote.cache_get(&a.l,org,keys[:],outputs[:]),kai.Error.None)
+    testing.expectf(t,outputs[0]!={} && outputs[1]=={} && outputs[2]=={} && outputs[3]!={},"the outputs asked for longest ago are forgotten: %v",outputs)
+}

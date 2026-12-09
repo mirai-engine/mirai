@@ -168,10 +168,23 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     new_change(&p.workspace,{on},"",nil)
     testing.expect_value(t,read_text(root,"assets/readme.txt"),"committed on the PC\n")
 
+    // A lock says who holds a file before two edit it apart; its holder's
+    // publish releases it.
+    _,ke:=lock(&q,&pc.team,"assets/readme.txt")
+    testing.expectf(t,ke==.None,"the writer locks a file: %s",pc.team.why)
+    holder,he:=lock(&p,&mac.team,"assets/readme.txt")
+    testing.expectf(t,he==.Locked && holder=="Ben@laptop" && strings.contains(mac.team.why,"Ben@laptop"),"the lock says who holds it: %v %q",he,mac.team.why)
+    held:=make([dynamic]Lock_View,context.temp_allocator)
+    testing.expect_value(t,locks(&p,&mac.team,&held),vcs.Error.None)
+    testing.expectf(t,len(held)==1 && held[0].path=="assets/readme.txt" && !held[0].mine && held[0].holder=="Ben@laptop","the locks of the repository: %v",held)
+
     // The second machine publishes an edit; the first takes it with an update.
     write(t,clone_root,"assets/readme.txt","edited on the PC\n")
     second,_,pe2:=publish(&q,&pc.team,BOOKMARK_DEFAULT,"edit",nil)
     if !testing.expectf(t,pe2==.None,"the writer publishes: %s",pc.team.why) {return}
+    clear(&held)
+    testing.expect_value(t,locks(&p,&mac.team,&held),vcs.Error.None)
+    testing.expect_value(t,len(held),0)
     state:=project_sync_state(&mac.s,&mac.team,root)
     testing.expectf(t,state.sync==.Synced || state.sync==.Ahead,"the first machine knows of no new main until it asks: %v",state)
     // A publish from where main no longer is moves nothing.
