@@ -433,27 +433,19 @@ declared_structs :: proc(text,path:string,allocator:=context.allocator) -> (foun
     return list[:],""
 }
 
-// The textures render.Material_Values holds of an entity (its MATERIAL_VALUES_TEXTURES): the tool
-// cannot import engine/render, and the editor asserts the two equal.
-MATERIAL_VALUES_TEXTURES :: 8
-
 // Why the setters of a Surface program could not give all its values to one entity: they go
 // into render.Material_Values and Material_Live, which hold MATERIAL_VALUES_CAPACITY
-// (abi.INSTANCE_VALUES_MAX) parameters that are not textures and MATERIAL_VALUES_TEXTURES
-// textures. "" when they fit. The values of the other domains are those of their material.
+// (abi.INSTANCE_VALUES_MAX) parameters that are not textures. "" when they fit. The values of
+// the other domains are those of their material.
 @(private)
 program_capacity :: proc(program:abi.Program) -> string {
     if program.domain!=.Surface {return ""}
-    values,textures:=0,0
+    values:=0
     for parameter in program.parameters {
-        if parameter.kind==.Texture {textures+=1} else {values+=1}
+        if parameter.kind!=.Texture {values+=1}
     }
-    lower:=strings.to_lower(program.name,context.temp_allocator)
     if values>abi.INSTANCE_VALUES_MAX {
-        return fmt.tprintf("the Surface program %s declares %d values and render.Material_Values holds %d of an entity, so %s_set could not give them all; join parameters into vectors or split the program",program.name,values,abi.INSTANCE_VALUES_MAX,lower)
-    }
-    if textures>MATERIAL_VALUES_TEXTURES {
-        return fmt.tprintf("the Surface program %s declares %d textures and render.Material_Values holds %d of an entity, so %s_set_* could not give them all; pack maps into channels of fewer textures or split the program",program.name,textures,MATERIAL_VALUES_TEXTURES,lower)
+        return fmt.tprintf("the Surface program %s declares %d values and render.Material_Values holds %d of an entity, so %s_set could not give them all; join parameters into vectors or split the program",program.name,values,abi.INSTANCE_VALUES_MAX,strings.to_lower(program.name,context.temp_allocator))
     }
     return ""
 }

@@ -832,7 +832,8 @@ Material_Change :: struct {
     parameter:asset.Parameter_Kind,
     components:u8,
     paths:[]string,        // Revert: the fields that take what the source gave (asset.material_revert); none: all
-    override:^erender.Material_Values, // Override: what an entity changes of the material; Set: what a call gives it by name, over info
+    override:^erender.Material_Values, // Override: what an entity changes of the material
+    given:^Material_Given, // Set: what a call gives it by name, over info
 }
 
 // The entities of the scene that show a material in some slot: theirs, or the one their mesh came with.
@@ -893,14 +894,33 @@ material_write :: proc(s:^Session,owner:base.Asset_Id,change:Material_Change) ->
     case .Overlays:
         overlays=change.overlays
         overlay_parameters_keep(&parameters,overlays)
-    case .Override,.Set:
+    case .Set:
+        info=change.info
+        given: for g in change.given.values {
+            if g.parameter==nil {
+                for map_name,kind in erender.MATERIAL_MAP_NAMES {
+                    if map_name==g.name {asset.material_maps(&info.maps)[kind].texture=g.texture}
+                }
+            } else if g.dropped {
+                for &parameter,at in parameters {
+                    if parameter.overlay==0 && base.text_get(parameter.name[:])==g.name {
+                        ordered_remove(&parameters,at)
+                        continue given
+                    }
+                }
+            } else if g.parameter.kind==.Texture {
+                parameter_texture_set(&parameters,g.name,g.texture)
+            } else {
+                parameter_value_set(&parameters,g.name,asset.Parameter_Kind(g.parameter.kind),g.parameter.components,{f64(g.value.x),f64(g.value.y),f64(g.value.z),f64(g.value.w)})
+            }
+        }
+        if change.given.overlays_given {
+            overlays=change.given.overlays[:change.given.overlay_count]
+            overlay_parameters_keep(&parameters,overlays)
+        }
+    case .Override:
         o:=change.override
         program:=erender.surface_program(a,host.assets_material_values(a,host.assets_material_row(a,owner)).program_id)
-        // The parameters are of the program the values of the call name.
-        if change.kind==.Set {
-            info=change.info
-            program=erender.program_named(a,base.text_get(info.program[:]))
-        }
         values: for name,i in o.names[:min(int(o.count),len(o.names))] {
             if program!=nil {
                 for &parameter in program.parameters {

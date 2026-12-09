@@ -12,6 +12,7 @@ import "mirai:editor/history"
 import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:project"
+import gpu "mirai:render"
 import "mirai:std/base"
 import "mirai:std/serial"
 
@@ -307,5 +308,59 @@ material_set_gives_a_material_its_values_textures_and_overlays_in_one_step :: pr
     for c in refused {
         _,failure,ok=call(t,state,"material.set",fmt.tprintf(`{{"material":"wall.mat","values":%s}}`,c.values))
         testing.expectf(t,!ok && strings.contains(failure.message,c.problem),"%s: %s",c.values,failure.message)
+    }
+
+    // One call writes every number and texture its program declares, past
+    // what an entity changes at once; only what a material holds bounds it.
+    COUNT :: 17
+    #assert(COUNT>erender.MATERIAL_VALUES_TEXTURES && COUNT>erender.MATERIAL_VALUES_CAPACITY)
+    declared:[2*COUNT]gpu.Program_Parameter
+    for i in 0..<COUNT {
+        declared[i]={name=fmt.tprintf("map%d",i),kind=.Texture,components=1,offset=u16(4*i)}
+        declared[COUNT+i]={name=fmt.tprintf("weight%d",i),kind=.Float,components=1,offset=u16(4*(COUNT+i))}
+    }
+    programs:=[?]gpu.Program{{id=1,name="Layers",domain=.Surface,size=8*COUNT,parameters=declared[:]}}
+    renderer:=new(gpu.Renderer);defer free(renderer)
+    renderer.programs={programs=programs[:],loaded=true}
+    assets.renderer=renderer
+    defer assets.renderer=nil
+    params:strings.Builder
+    strings.builder_init(&params,context.temp_allocator)
+    strings.write_string(&params,`{"material":"wall.mat","values":{"program":"Layers"},"textures":{`)
+    for i in 0..<COUNT {fmt.sbprintf(&params,`%s"map%d":"grain.tex"`,i>0?",":"",i)}
+    strings.write_string(&params,`},"parameters":{`)
+    for i in 0..<COUNT {fmt.sbprintf(&params,`%s"weight%d":%d`,i>0?",":"",i,i)}
+    strings.write_string(&params,`}}`)
+    Case :: struct {params,problem:string}
+    cases:=[?]Case{
+        {strings.to_string(params),""},
+        {`{"material":"wall.mat","overlays":[{"material":"moss.mat"},{"material":"moss.mat"},{"material":"moss.mat"},{"material":"moss.mat"},{"material":"moss.mat"}]}`,"overlays: 5 layers; a material takes up to 4"},
+    }
+    for c in cases {
+        _,failure,ok=call(t,state,"material.set",c.params)
+        files_test_commit(&f)
+        if c.problem!="" {
+            testing.expectf(t,!ok && strings.contains(failure.message,c.problem),"%s: %s",c.problem,failure.message)
+            continue
+        }
+        if !testing.expectf(t,ok,"%s %s",failure.message,failure.data) {continue}
+        if !testing.expect(t,asset_read(s,"wall.mat",&file)) {continue}
+        view,view_error=asset.material_view(&file,&assets.types)
+        if testing.expect_value(t,view_error,asset.Error.None) {
+            textures,values:=0,0
+            for &parameter in view.parameters {
+                name:=base.text_get(parameter.name[:])
+                if parameter.kind==.Texture {
+                    textures+=1
+                    testing.expectf(t,parameter.texture==grain,"%s takes grain.tex",name)
+                } else {
+                    values+=1
+                    testing.expectf(t,name==fmt.tprintf("weight%v",parameter.value.x),"%s takes its number: %v",name,parameter.value.x)
+                }
+            }
+            testing.expect_value(t,textures,COUNT)
+            testing.expect_value(t,values,COUNT)
+        }
+        asset.asset_close(&file)
     }
 }

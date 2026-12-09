@@ -35,9 +35,9 @@ Api_Material_Params :: struct {
     material:string `mirai:"optional,label=A material: its path under the assets folder, or its id"`,
     path:string `mirai:"optional,label=material.set: in place of material, a new material at this path under the assets folder, made over the defaults; it fails when that file exists"`,
     values:serial.Json `mirai:"optional,label=Fields of the material to change, as material.inspect shows them"`,
-    parameters:serial.Json `mirai:"optional,label=material.set: numbers of the Surface program of the material by name, each a number or an array of its components"`,
-    textures:serial.Json `mirai:"optional,label=material.set: textures of the Surface program of the material by name, each the path or the id of a texture; an empty text shows none"`,
-    overlays:[]Api_Material_Overlay_Param `mirai:"optional,label=material.set: the layers drawn over the material, bottom first, in place of those it has"`,
+    parameters:serial.Json `mirai:"optional,label=material.set: numbers of the Surface program of the material by name, each a number or an array of its components; null takes one away"`,
+    textures:serial.Json `mirai:"optional,label=material.set: textures of the Surface program of the material by name, each the path or the id of a texture; an empty text shows none, null takes one away"`,
+    overlays:[]Api_Material_Overlay_Param `mirai:"optional,label=material.set: the layers drawn over the material, bottom first, in place of those it has; null takes them all away"`,
 }
 
 @(private)
@@ -151,18 +151,18 @@ api_material_set :: proc(s:^Session,call:^api.Call) {
     }
     if !material_values_read(call,string(p.values),&info) {return}
     // What it is given by name, of the program its values name now.
-    given:=erender.MATERIAL_VALUES_DEFAULT
+    given:Material_Given
     program:=erender.program_named(s.app.assets,base.text_get(info.program[:]))
-    if !material_given_read(s,call,program,t.id,0,string(p.parameters),string(p.textures),p.overlays,&given,"material.set takes") {return}
+    if !material_given_read(s,call,program,t.id,string(p.parameters),string(p.textures),p.overlays,&given) {return}
     label:=t.created?"Create material":"Material"
     if !api_edit_begin(s,call,label) {return}
     written:bool
     if t.created {
         bytes,error:=asset.material_bytes(&s.app.assets.types,{id=t.id,info=info},context.temp_allocator)
         written=error==.None && file_write(s,t.file,bytes,label)
-        if written && !erender.material_values_plain(&given) {written=material_write(s,t.id,{kind=.Set,info=info,override=&given})}
+        if written && (len(given.values)>0 || given.overlays_given) {written=material_write(s,t.id,{kind=.Set,info=info,given=&given})}
     } else {
-        written=material_write(s,t.id,{kind=.Set,info=info,override=&given})
+        written=material_write(s,t.id,{kind=.Set,info=info,given=&given})
     }
     if !written {api.call_fail(call,api.SERVER_ERROR,api_asset_write_problem(s,t.file))}
     if !api_edit_end(s,call,written) {return}
