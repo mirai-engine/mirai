@@ -260,9 +260,9 @@ if render.mesh_upload_room(r) {
   ([previews](../../mirai-plugins/references/previews.md));
   [deformables](views.md#deformable-meshes) share the refit.
 - **Joint and morph weight pools** (`Skin_Pool`) upload only the rows written since the last
-  upload, and a moved pose goes once more a frame later (previous = current). The rows of a pose
-  that goes leave the dirty ranges with it (`skin_pool_free`): the pool may end shorter, or be
-  taken again by other poses, before a frame is drawn.
+  upload, and a moved pose goes once more a frame later (previous = current). Free rows are never
+  dirty (`skin_pool_free`): the pool may end shorter, or be taken again by other poses, before a
+  frame is drawn.
 - **Recompute tangents (`recompute_tangents`).** Opt in per `Pose_Slot` via
   `pose_recompute_tangents_set` (or `erender.posed_set_recompute_tangents` /
   `posed_acquire_deform(..., recompute_tangents = true)`). `mesh_tangent_welds_ensure` classifies

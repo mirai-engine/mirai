@@ -256,10 +256,12 @@ skin_pool_dirty_rows :: proc(p: ^Skin_Pool($T)) -> (rows: int, held: bool) {
 	return
 }
 
-// A skin pool uploads only rows it holds: the joints and the morph weights of
-// a pose that goes leave with it, changed since the last upload or not,
-// whether others stay, none does, or others come before a frame is drawn, as
-// when a game stops and is played again.
+// A skin pool uploads only rows a skin holds, and keeps no free range past
+// its rows: the joints and the morph weights of a pose that goes leave with
+// it, changed since the last upload or not, from the end of the pool or from
+// before the rows of others, whether others stay, none does, or others come
+// before a frame is drawn, as when a game stops and is played again. Nor does
+// a scene that drops its meshes leave the rows of their skins free.
 @(test)
 the_rows_of_a_skin_that_goes_are_not_uploaded :: proc(t: ^testing.T) {
 	r := new(Renderer);defer free(r)
@@ -287,25 +289,40 @@ the_rows_of_a_skin_that_goes_are_not_uploaded :: proc(t: ^testing.T) {
 	poses := make([dynamic]Pose_Handle, context.temp_allocator)
 	Case :: struct {
 		name:              string,
-		posed, gone, come: int, // skins posed, those of them that go from the last, and those that come after
+		posed, gone, come: int, // skins posed, those of them that go, and those that come after
+		first:             bool, // they go from the first posed, whose rows the pool keeps, and not from the last
+		rows:              int, // skins whose rows the pool is left with
 	}
-	for c in ([]Case{{"the last goes", 3, 1, 0}, {"all go", 3, 3, 0}, {"all go and fewer come", 3, 3, 1}, {"all go and as many come", 2, 2, 2}}) {
+	go :: proc(t: ^testing.T, r: ^Renderer, poses: ^[dynamic]Pose_Handle, c: Case) {
+		for _ in 0 ..< c.gone {
+			pose := poses[0] if c.first else poses[len(poses) - 1]
+			ordered_remove(poses, 0 if c.first else len(poses) - 1)
+			testing.expect(t, pose_remove(r, pose), c.name)
+		}
+	}
+	for c in ([]Case {
+			{"the last goes", 3, 1, 0, false, 2},
+			{"the first goes", 3, 1, 0, true, 3},
+			{"all go", 3, 3, 0, false, 0},
+			{"all go and fewer come", 3, 3, 1, false, 1},
+			{"all go and as many come", 2, 2, 2, false, 2},
+		}) {
 		for i in 0 ..< c.posed + c.come {
-			if i == c.posed {
-				for _ in 0 ..< c.gone {testing.expect(t, pose_remove(r, pop(&poses)), c.name)}
-			}
+			if i == c.posed {go(t, r, &poses, c)}
 			pose, made := skin_create(r, source, influences, JOINTS, morph)
 			if !testing.expect(t, made, c.name) {return}
 			append(&poses, pose)
 			testing.expect(t, skin_update(r, pose, palette[:], morph_weights = weights[:]), c.name)
 		}
-		if c.come == 0 {
-			for _ in 0 ..< c.gone {testing.expect(t, pose_remove(r, pop(&poses)), c.name)}
-		}
+		if c.come == 0 {go(t, r, &poses, c)}
 		joints, joints_held := skin_pool_dirty_rows(&s.skin_joints)
-		testing.expectf(t, joints_held && joints == len(poses) * JOINTS && len(s.skin_joints.data) == joints, "%s: %d joints of %d go, of %d poses", c.name, joints, len(s.skin_joints.data), len(poses))
+		testing.expectf(t, joints_held && joints == len(poses) * JOINTS && len(s.skin_joints.data) == c.rows * JOINTS, "%s: %d joints of %d go, of %d poses", c.name, joints, len(s.skin_joints.data), len(poses))
 		morphed, morphed_held := skin_pool_dirty_rows(&s.morph_weights)
-		testing.expectf(t, morphed_held && morphed == len(poses) * MORPHS && len(s.morph_weights.data) == morphed, "%s: %d morph weights of %d go, of %d poses", c.name, morphed, len(s.morph_weights.data), len(poses))
+		testing.expectf(t, morphed_held && morphed == len(poses) * MORPHS && len(s.morph_weights.data) == c.rows * MORPHS, "%s: %d morph weights of %d go, of %d poses", c.name, morphed, len(s.morph_weights.data), len(poses))
 		for len(poses) > 0 {testing.expect(t, pose_remove(r, pop(&poses)), c.name)}
 	}
+	_, made := skin_create(r, source, influences, JOINTS, morph)
+	if !testing.expect(t, made) {return}
+	meshes_clear(r)
+	testing.expect_value(t, len(s.skin_joints.free) + len(s.skin_influences.free) + len(s.morph_ranges.free) + len(s.morph_deltas.free) + len(s.morph_weights.free), 0)
 }
