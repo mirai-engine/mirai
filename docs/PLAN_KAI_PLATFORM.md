@@ -82,11 +82,12 @@ symmetric and carrier-grade NATs fail both. Consequences:
   the increment stops and the plan loses nothing else.
 
 **A4. A peer cannot check a member key by itself any more.** With membership as server state, "a
-member key in the handshake" proves a key, not a membership. The server signs a short ticket
-(org, device key, role, expiry, about an hour) with its own device key, which every member
-already pins; a peer checks the ticket offline. Removal takes effect on peers within the ticket's
-life and on the server at once. A serving peer answers only for addresses in the closure of what
-it checked out of that org's repositories, never for anything else its machine-wide store holds.
+member key in the handshake" proves a key, not a membership. The server introduces the two ends
+instead: over the connection each already holds to it, it gives each the other's device key and
+addresses for this one meeting, and each end's handshake expects that key. No ticket, no clock
+and nothing to revoke: a removed member is introduced to nobody. A serving peer answers only for
+addresses in the closure of what it checked out of that org's repositories, never for anything
+else its machine-wide store holds, and serves chunks alone, never refs or cache keys.
 
 **A5. The first contact with a server needs its key and a gate.** A client names a server as
 `host:port` plus the server's key, so the handshake is authenticated from the first connection;
@@ -143,14 +144,33 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
   second mover of chunks; folding it onto the core's chunk messages is a candidate for the split,
   not planned here.
 
-**A10. What needs a process that stays up.** Every operation on state is one conditional write of
-a small document, and every data operation is has/get/put of chunks, so both can sit on a bucket
-(section 3). Two things need a long-lived process: the notification connection of open editors,
-and brokering a punch between two members that are online at once. The Noise transport over TCP
-itself needs a listener, so this plan's server is one small always-on process whose state and
-chunks may live elsewhere. The message bodies are kept independent of the framing so they can
-ride another transport later. The study of serverless hosting was not available when this was
-written; section 9 lists what it may change.
+**A10. Hosting: one small process, durable state in a bucket.** The hosting study
+(read after the first draft) reaches the same shape and fixes its
+details. One `kai serve` on a small disposable machine ends Noise over raw TCP, since the engine
+has no HTTP or TLS client and functions-as-a-service take no raw TCP; everything durable lives in
+object storage, so a machine that disappears is replaced by one pointed at the same bucket. What
+this plan takes from it:
+- **Two seams under the server** (section 3): small mutable records with a conditional write on
+  one key (`authority.Backing`, the study's `Meta_Store`), and immutable blobs (`Blob_Store`).
+  The arbiter of a compare and swap is the bucket's conditional write, never the process's
+  memory, so two servers over one bucket lose nothing
+  (`a_write_that_lost_a_race_is_made_again_on_what_won`).
+- **Never one remote object per chunk.** The remote object is a sealed pack of 32 to 64 MiB named
+  by its content and read by range; changes and folders go in packs of their own so a clone
+  without file contents touches few objects. Today's `<writer>-<seq>.pack` name cannot be the
+  remote key.
+- **What needs the process to stay up**: the notification connection of open editors and the
+  meeting of two members that are online at once. Nothing else: every other request is served by
+  any instance.
+- **The session is written without I/O** (bytes in, messages and effects out) over a transport
+  that is an ordered stream, so it is tested with no socket and could ride another stream later.
+
+Where this plan differs from the study, on purpose: one document per org rather than a record
+per member, invite and token, because the rules that span records (an org keeps an admin, an
+invite and its member change together, no two repositories share a name) cannot hold under a
+conditional write of one key otherwise, and one read answers a whole question; the first output
+of a cache key stands rather than the last (A8); peers are introduced, not given signed grants
+(A4); and whether the peer leg is TCP or UDP is what A3's measurement decides.
 
 ### 1.3 Risks
 
@@ -169,7 +189,7 @@ written; section 9 lists what it may change.
 
 | Package | Layer | Holds |
 | --- | --- | --- |
-| `kai` | 4 | The core: device identity, Noise handshake, frames, the session (requests and answers), chunk messages, tickets. |
+| `kai` | 4 | The core: device identity, Noise handshake, frames, the session (requests and answers), chunk messages. |
 | `kai/vcs` | 4 | Changes, trees, conflicts, operations, workspaces, drivers; push, pull, clone, update over the core. |
 | `kai/cache` | 4 | The generic cache client: keys, lookups in batch, an outbox, a `cook/cache.Source`. |
 | `kai/authority` | 5 | The server's control plane as documents with conditional writes (built). |
@@ -222,15 +242,42 @@ within its time, and ends with the admin that made it; a bookmark moves only fro
 saw it; a device's head is moved by that device; a lock holds until released, expired or taken
 over by an admin, and refuses nothing but another lock.
 
-### 3.2 Chunks
+Why one document per org and per repository rather than a record per item: section 1.2, A10. A
+bucket bounds writes per key (about one a second on R2), which bookmarks, heads and locks of one
+repository stay far under; a backing answers a throttled write by waiting, not with `Conflict`.
+If a repository's refs ever contend, its bookmarks split into a key each with no change above
+`refs.odin`.
 
-The data plane needs three operations per org: which of these addresses are missing, put these
-chunks, get these chunks. The server's first implementation is the `store` it has today, one per
-org (`kai.Tenants`), plus one per org for the cache so that eviction and sweep of the cache never
-touch a repository. `store` maps packs and takes file locks, so it needs a local disk; a second
-implementation over a bucket is a different algorithm for the same job behind the same three
-operations, chosen by configuration, and is added only with its numbers (cost and speed against
-the local store).
+### 3.2 Chunks and packs
+
+The wire moves chunks (which of these addresses are missing, put these, get these); packs are the
+server's business. The server checks every chunk against its address as it arrives, as today, and
+keeps it through `Blob_Store`, the second seam:
+
+| Procedure | Does |
+| --- | --- |
+| `put(key, bytes)` | creates the blob only if it is not there (idempotent: the key is the content's hash) |
+| `get(key, offset, length)` | a range |
+| `head(key)`, `list(prefix, cursor)`, `delete(keys)` | what a sweep and a rebuilt index need |
+
+- Its first implementation is a folder on a local disk (self-hosted, and where the server runs
+  today); the second is an S3-compatible bucket. Two algorithms for one job, chosen by the
+  operator: the folder is faster and free, the bucket makes the machine disposable.
+- A blob is a sealed pack of 32 to 64 MiB named by its BLAKE3. Changes and folders go in packs
+  apart from file chunks. A pack's trailer is its index, so the server's map from chunk to pack
+  is derived: rebuilt from trailers, never the truth.
+- A `Put` is acknowledged when its chunks are checked; `Head_Set`, `Bookmark_Move` and
+  `Cache_Put` answer only once every pack they depend on is durable in the blob store.
+- Each org has its own packs, and its cache has packs apart from its repositories', so no org
+  learns what another holds and the cache's eviction never touches history.
+- Sweep is by pack: none of it live, delete; less than half live, rewrite; else leave. What no
+  ref reaches is kept seven days, which covers a push cut midway and a machine that was offline.
+- The cache's map from key to output is derived state on the server's disk with a periodic
+  snapshot to the blob store: losing it empties the cache and breaks nothing.
+
+How the `store` package grows a remote pack layout, or whether the server's packs are a layer of
+`kai/hub` over `Blob_Store`, is decided in increment 5b with its numbers; clients keep `store` as
+it is.
 
 ### 3.3 Wholeness marks
 
@@ -276,9 +323,9 @@ costs what is new.
 | `Lock_Take`, `Lock_Release`, `Locks_Read` | org, repository, paths, seconds, steal or force | the holder, or `Locked` with who holds it |
 | `Cache_Get` | org, namespace, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, namespace, key, output | ok, the output that already stands, or missing objects |
-| `Watch` | org | events as they happen: bookmark moved, lock changed, note, punch |
+| `Watch` | org | events as they happen: bookmark moved, lock changed, note, meeting |
 | `Note` | org, member, bytes (bounded) | ok or not connected |
-| `Sources`, `Ticket`, `Punch` | (increment 7) | peers that took a revision, a signed ticket, a rendezvous |
+| `Sources`, `Meet` | (increment 7) | members online that hold a revision; each end gets the other's key and addresses |
 
 `space` is a repository's store or the org's cache. Every refusal is an error code and a text
 that says what to do, as today.
@@ -292,8 +339,10 @@ that says what to do, as today.
 - **Push.** `Refs_Read`; the client, which holds its whole graph, lists the changes of its head
   that no ref of the server reaches, then the roots of their records, folders, files and
   attachments; `Missing` on the roots; for the missing ones, `Missing` on their chunks in batches
-  of `WANT_MAX`; `Put` what is missing; `Head_Set`. Round trips do not grow with the depth of the
-  tree. A push cut midway starts again at `Missing` and repeats nothing.
+  of `WANT_MAX`; `Put` what is missing; `Head_Set`. The first `Missing` says how many bytes the push
+  will send, and the server refuses it there when the org's quota does not hold them. Round trips
+  do not grow with the depth of the tree. A push cut midway starts again at `Missing` and repeats
+  nothing.
 - **Publish.** `publish_prepare` as today (closes the working change, refuses a conflict), push,
   then `Bookmark_Move` from where this workspace last took the bookmark. `Moved`: update, then
   publish. On ok the server releases the locks its member holds on the paths the change touched.
@@ -310,9 +359,10 @@ that says what to do, as today.
 - **Cache.** `fetch`: `Cache_Get` in batch, then `Get` of what is missing. `kept`: an outbox;
   its flush is `Missing`, `Put`, `Cache_Put`. A server that does not answer within a second makes
   the rest of that process build locally.
-- **Peers (increment 7).** Before a large `Get` the client asks `Sources`; the server arranges a
-  punch with those online; chunks are claimed per source as `claims` does today, the server being
-  one source that has everything; a peer shows a ticket and is read-only.
+- **Peers (increment 7).** An open editor tells the server which revisions it holds whole.
+  Before a large `Get` the client asks `Sources`; the server introduces it to those online (A4);
+  chunks are claimed per source as `claims` does today, the server being one source that has
+  everything; a peer that does not connect within seconds is dropped and the download goes on.
 
 ---
 
@@ -333,12 +383,13 @@ Each ends green on `mirai check` and the focal tests of what it touched.
 | --- | --- | --- | --- |
 | 0 | This document and the authority (**built**) | `kai/authority` (`authority.odin`, `org.odin`, `refs.odin`), 8 tests | nothing |
 | 1 | Discovery goes | nothing | `agent_beacon_run`, `broadcast4_add`, `agent_gossip`, `agent_heard`, `Heard`, `Gossip_Entry`, `gossip_parse`, `Msg.Peers`, port mapping in the agent (`portmap`, `gateway`, `agent_reach`, `agent_reach_wait`), their options, tests and docs |
-| 2 | The session and the server of the control plane | in `kai`: request/answer framing, deadline for the first request; in `kai/hub`: accept loop with limits before identity, a folder `Backing`, every request of section 4 up to `Refs_Read`, server key in addresses, the operator's gate; loopback tests | nothing (unwired) |
+| 2 | The session and the server of the control plane | in `kai`: the session with no I/O over an ordered stream, request/answer framing, deadline for the first request; in `kai/hub`: accept loop with limits before identity, a folder `Backing`, every request of section 4 up to `Refs_Read`, server key in addresses, the operator's gate; loopback tests | nothing (unwired) |
 | 3 | Push and pull | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish`, `pull`, `clone`, `update` with the two kinds of whole (A7) | nothing (unwired) |
 | 4 | The switch | `mirai kai` and the editor on the client; quota at write; `Watch` and `Note` | `kai/agent.odin`, `kai/publish.odin`, `kai/control.odin`, the agent's transfer table, the record chain, grants and admissions of `kai/org.odin` and `kai/team.odin`, `Repo_Refs`, `Role.Node`, `Tell`/`Want` messages, `agent_server_attach`, the agent parts of `editor/kai_team*.odin`, `editor/api_kai_team.odin`, `tools/mirai/kai.odin`, their tests; skills rewritten |
 | 5 | The split and the cache | `kai/vcs`, `kai/cache`; `Cache_Get`, `Cache_Put` with a store per org, eviction by last use; `cook/kai` source over it | `kai/ddc.odin`, `kai/node.odin`'s quota, `DDC_Set`, `cook/kai/mesh.odin`'s agent |
 | 6 | Locks and retention in the product | `lock` commands, the editor's lock marks, device heads that end, sweep on a schedule | nothing |
-| 7 | Peers through the server | first the measurement (A3); then tickets, `Sources`, `Punch`, claims across sources | nothing |
+| 5b | State on a bucket | `Blob_Store` (folder, S3-compatible), packs named by content, packs of changes and folders apart, index rebuilt from trailers, a `Backing` over conditional writes; first, two short trials: concurrent conditional writes on the real bucket, and throughput between the machine and the bucket | the server's dependence on its disk for anything durable |
+| 7 | Peers through the server | first the measurement (A3); then `Sources`, `Meet`, claims across sources | nothing |
 | 8 | Performance | snapshot on workers, chunks stored without a second compression try, the rest of the audits' list that survives | nothing |
 
 Increments 2 and 3 may merge into `main` while unwired; 4 is where the old path leaves. Nothing
@@ -373,8 +424,12 @@ loopback only.
 - **Cache (5):** a cook takes what another machine built; a key's first output stands; a put
   whose output is not on the server is refused; a token without `Cache_Write` cannot put; a
   server that does not answer costs one timeout per process.
-- **Peers (7):** a peer without a ticket, with an expired one or of another org is refused; a
-  chunk comes once from several sources and what one lacks the server brings.
+- **Bucket (5b):** a server started over the bucket of one that was stopped serves every ref and
+  object with an empty disk; a `Head_Set` is not answered before its packs are in the blob store;
+  two servers over one bucket lose no write; a pack is put once however many times it is sent.
+- **Peers (7):** a peer the server did not introduce, or of another key, is refused; a peer
+  serves no address outside what it checked out of the org; a chunk comes once from several
+  sources and what one lacks the server brings.
 
 ---
 
@@ -384,9 +439,9 @@ loopback only.
    `MIRAI_KAI_SERVER=host:port#key` to override? *Default: yes.*
 2. **Who may make an org on a server.** *Default: an operator credential; `--open` for a server
    that takes anyone, with `--max-orgs`.*
-3. **Ticket life (A4).** *Default: one hour.*
-4. **Device head retention.** *Default: 90 days unmoved.*
-5. **History retention.** *Default: none; nothing a bookmark reaches is dropped.*
-6. **Serverless hosting.** When its study lands: whether the chunk store over a bucket is worth
-   its numbers, and whether requests should also ride HTTP so that the stateless part can run as
-   functions. Neither changes increments 1 to 4.
+3. **Device head retention.** *Default: 90 days unmoved.*
+4. **History retention.** *Default: none; nothing a bookmark reaches is dropped.*
+5. **Where the hosted server runs.** The study recommends a free or near-free VM with R2 for
+   state. *Default: as recommended; nothing before increment 5b depends on it.*
+6. **Retention of old versions of binaries.** The study names it the one lever on the storage
+   bill at scale. *Default: none (decision 4) until the bill asks for it.*
