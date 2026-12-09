@@ -86,7 +86,8 @@ chunks_take :: proc(s:^store.Store,r:^Reader,raw:[]u8) -> (chunks:int,bytes:i64,
         e:store.Error
         if codec==store.CODEC_NONE {
             if len(stored)!=size || store.address_of_bytes(stored)!=address {return chunks,bytes,.Corrupt}
-            e=store.chunk_put(s,address,stored)
+            // Its sender's store kept it so after trying to encode it.
+            e=store.chunk_put(s,address,stored,plain=true)
         } else {
             e=store.chunk_put_frame(s,address,codec,stored,raw[:size])
         }

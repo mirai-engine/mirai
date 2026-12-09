@@ -24,6 +24,7 @@ Put :: struct {
     batches:^Put_Batches,
     codec:u8,    // of stored, the frame of the chunk chunk_put_frame is given
     stored:[]u8,
+    plain:bool,  // the chunk is kept as its bytes, with no try to encode it
 }
 
 // Two runs of cut chunks: one the jobs work on while the caller cuts the other.
@@ -285,6 +286,8 @@ put_chunk :: proc(p:^Put,address:Hash,bytes:[]u8) -> Error {
         } else {
             stage_frame(p.stage,.Chunk,address,bytes) or_return
         }
+    } else if p.plain {
+        stage_frame(p.stage,.Chunk,address,bytes) or_return
     } else {
         if p.stage.coder==nil {p.stage.coder=coder_new(s) or_return}
         codec,stored:=frame_encode(p.stage.coder,bytes)
@@ -330,15 +333,17 @@ chunk_here :: proc(s:^Store,address:Hash) -> bool {
 }
 
 // Appends a chunk whose bytes its caller checked against address, unless it
-// is stored, into the batch; commit makes it visible to other values.
-chunk_put :: proc(s:^Store,address:Hash,bytes:[]u8,now:Maybe(time.Time)=nil) -> Error {
+// is stored, into the batch; commit makes it visible to other values. plain:
+// the bytes are kept as they are, as the store they came from kept them
+// after trying to encode them, so the try is not made twice.
+chunk_put :: proc(s:^Store,address:Hash,bytes:[]u8,now:Maybe(time.Time)=nil,plain:=false) -> Error {
     if s==nil || s.state==nil || len(bytes)==0 || len(bytes)>CHUNK_MAX {return .Invalid_Argument}
     at:=(now.? or_else time.now())._nsec
     batch_enter(s) or_return
     defer batch_leave(s)
     st:=stage_take(s) or_return
     defer stage_give(s,st)
-    p:=Put{s=s,stage=st,now=at}
+    p:=Put{s=s,stage=st,now=at,plain=plain}
     put_chunk(&p,address,bytes) or_return
     stage_write(s,st,at) or_return
     return batch_check(s,at)

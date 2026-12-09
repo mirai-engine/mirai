@@ -144,3 +144,20 @@ hostile_chunk_frames_are_refused :: proc(t:^testing.T) {
     testing.expect_value(t,chunk_decode(&s,CODEC_MDC2,bad,decoded),Error.Corrupt)
     testing.expect_value(t,chunk_decode(&s,3,bad,decoded),Error.Corrupt)
 }
+
+// A chunk put plain is kept as its bytes, whatever an encoder would make of
+// them: what a receiver does with a chunk its sender's store left as it was.
+@(test)
+a_plain_put_keeps_the_bytes_as_they_are :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-codec-plain");if folder=="" {return}
+    chunk:=test_compressible(CHUNK_MAX/2,7)
+    address:=address_of_bytes(chunk)
+    s,ok:=test_store(t,folder);if !ok {return}
+    testing.expect_value(t,chunk_put(&s,address,chunk,plain=true),Error.None)
+    testing.expect_value(t,commit(&s),Error.None)
+    buffer:=make([]u8,CHUNK_MAX,context.temp_allocator)
+    back,e:=chunk_read(&s,address,buffer)
+    testing.expect(t,e==.None && string(back)==string(chunk),"it reads as its bytes")
+    close(&s)
+    testing.expect(t,packs_bytes(folder)>=i64(len(chunk)),"its frame holds the bytes as they are")
+}
