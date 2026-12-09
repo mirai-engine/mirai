@@ -32,9 +32,11 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
     case .Cache_Get:
         keys:=kai.addresses_read(r)
         if !whole(r) {return false}
-        if !session_may(se,org,.Cache,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org's cache: ask an admin of the org for an invite or a token")}
-        s:=server_store(sv,org,.Cache)
-        if s==nil {return refuse(se,id,.Failed,"the org's cache does not open on the server")}
+        if !session_may(se,org,kai.CACHE,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that org's cache: ask an admin of the org for a role in it or a token")}
+        k,refusal:=store_take(sv,org,kai.CACHE)
+        if k==nil {return refuse_store(se,id,refusal)}
+        defer store_done(sv,k)
+        s:=&k.s
         outputs:=make([]store.Hash,len(keys),context.temp_allocator)
         name:[64]u8
         for key,i in keys {outputs[i],_=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name))}
@@ -44,10 +46,12 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         key:=kai.read_value(r,store.Hash)
         output:=kai.read_value(r,store.Hash)
         if !whole(r) || output=={} {return false}
-        if !session_may(se,org,.Cache,true) {return refuse(se,id,.Unauthorized,"this device writes nothing in that org's cache: ask an admin of the org for the writer role or a token")}
-        s:=server_store(sv,org,.Cache)
+        if !session_may(se,org,kai.CACHE,true) {return refuse(se,id,.Unauthorized,"this device writes nothing in that org's cache: ask an admin of the org for the writer role or a token")}
+        k,refusal:=store_take(sv,org,kai.CACHE)
+        if k==nil {return refuse_store(se,id,refusal)}
+        defer store_done(sv,k)
+        s:=&k.s
         o:=server_org(sv,org)
-        if s==nil || o==nil {return refuse(se,id,.Failed,"the org's cache does not open on the server")}
         // The first output of a key stands: a second writer learns of it.
         sync.mutex_lock(&o.cache_lock)
         defer sync.mutex_unlock(&o.cache_lock)

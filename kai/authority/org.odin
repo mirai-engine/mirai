@@ -1,14 +1,18 @@
 package authority
 
 import "base:runtime"
+import "core:mem"
+import "core:slice"
 import "core:strings"
 import "mirai:kai"
 
 // An org as its server holds it: one document. A member is a device key with
 // a role and the names of its person and its machine; the server is no
-// member. An invite and a token are kept as the hash of
-// their secret, so the document opens no door; both end with the member that
-// made them.
+// member. A member's role in the org is its role in each repository, unless
+// the repository says otherwise (org_repo_role): a member of role None reads
+// only the repositories that list it. An invite and a token are kept as the
+// hash of their secret, so the document opens no door; both end with the
+// member that made them.
 
 Member :: struct {
     key:kai.Key,
@@ -17,10 +21,38 @@ Member :: struct {
     device:string, // of the machine
 }
 
+// A device that left the org, and when.
+Departed :: struct {
+    key:kai.Key,
+    left_at:i64, // ns
+}
+
+// Who a repository is for, beside the members it lists with a role.
+Repo_Access :: enum u8 {
+    Org,    // the org's members, each by its role in the org
+    Public, // those, and its bookmarks and their history show to anyone
+    Listed, // the members it lists alone, and those of its min_role when it has one
+}
+
+// The role of one member in one repository, whatever its role in the org.
+Repo_Role :: struct {
+    key:kai.Key,
+    role:kai.Role,
+}
+
 Repo :: struct {
     id:kai.Repo_Id,
-    public:bool, // its bookmarks and their history show to anyone
-    name:string, // a folder's name on every system, one per org whatever its case
+    access:Repo_Access,
+    min_role:kai.Role,        // the least role in the org that gives a member its role here; None: any but None
+    owner_repo:kai.Repo_Id,   // the repository this one keeps a private part of; zero: it stands alone
+    name:string,              // a folder's name on every system, one per org whatever its case
+    roles:[dynamic]Repo_Role, // sorted by key, each once, members all
+}
+
+// Who writes the org's cache of derived data.
+Cache_Policy :: enum u8 {
+    Writers,     // the org's writers, and the tokens that say so
+    Tokens_Only, // those tokens alone
 }
 
 // One device, one time, until expires.
@@ -38,9 +70,10 @@ Scope :: enum u8 {
     Read,        // read every repository of the org
     Cache_Read,
     Cache_Write,
+    Replica,     // follow the server: read all it keeps of its orgs
 }
 Scopes :: bit_set[Scope;u8]
-SCOPES_ALL :: Scopes{.Read,.Cache_Read,.Cache_Write}
+SCOPES_ALL :: Scopes{.Read,.Cache_Read,.Cache_Write,.Replica}
 
 Token :: struct {
     hash:[32]u8,   // secret_hash of its secret
@@ -54,16 +87,24 @@ Token :: struct {
 Org :: struct {
     id:kai.Org_Id,
     name:string,
+    cache_policy:Cache_Policy,
     members:[dynamic]Member, // sorted by key, each once, at least one admin
+    departed:[dynamic]Departed, // sorted by key, each once, no member among them
     repos:[dynamic]Repo,     // sorted by id, each once
     invites:[dynamic]Invite, // sorted by hash
     tokens:[dynamic]Token,   // sorted by hash
 }
 
 @(private)
-id_of :: proc{member_id,repo_id,invite_id,token_id,head_id}
+id_of :: proc{member_id,departed_id,repo_id,repo_role_key,invite_id,token_id,head_id,key_id,obliterated_id,upload_id}
 @(private)
 member_id :: proc(m:^Member) -> kai.Key {return m.key}
+@(private)
+departed_id :: proc(d:^Departed) -> kai.Key {return d.key}
+@(private)
+repo_role_key :: proc(r:^Repo_Role) -> kai.Key {return r.key}
+@(private)
+key_id :: proc(k:^kai.Key) -> kai.Key {return k^}
 @(private)
 repo_id :: proc(r:^Repo) -> kai.Repo_Id {return r.id}
 @(private)
@@ -81,6 +122,26 @@ org_role :: proc(o:^Org,key:kai.Key) -> (role:kai.Role,ok:bool) {
     at,found:=place(o.members[:],key)
     if !found {return}
     return o.members[at].role,true
+}
+
+// The role key has in the repository repo of o, which is what it may do
+// there: Reader reads it, Writer moves its refs and holds its files, Admin
+// takes them over. An admin of the org is one of each repository; a member the
+// repository lists has the role it lists; another member has its role in the
+// org when that is not None, reaches the repository's min_role and the
+// repository is not for those it lists alone; and anyone reads a public one.
+// None when nothing gives key a role: a device that is no member, a member of
+// role None, a repository the org does not list.
+org_repo_role :: proc(o:^Org,repo:kai.Repo_Id,key:kai.Key) -> kai.Role {
+    listed,ok:=org_repo(o,repo)
+    if !ok {return .None}
+    least:=listed.access==.Public?kai.Role.Reader:kai.Role.None
+    role,member:=org_role(o,key)
+    if !member {return least}
+    if role==.Admin {return .Admin}
+    if at,found:=place(listed.roles[:],key);found {return max(listed.roles[at].role,least)}
+    if role==.None || role<listed.min_role || listed.access==.Listed && listed.min_role==.None {return least}
+    return role
 }
 
 @(private)
@@ -102,6 +163,7 @@ org_make :: proc(id:kai.Org_Id,name:string,admin:Member,allocator:runtime.Alloca
     if id=={} || admin.key=={} || !kai.name_valid(name) || !kai.name_valid(admin.name) || !kai.name_valid(admin.device) {return {},.Invalid_Argument}
     o={id=id,name=name}
     o.members=make([dynamic]Member,allocator)
+    o.departed=make([dynamic]Departed,allocator)
     o.repos=make([dynamic]Repo,allocator)
     o.invites=make([dynamic]Invite,allocator)
     o.tokens=make([dynamic]Token,allocator)
@@ -122,8 +184,8 @@ org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
     return .None
 }
 
-// Removes the member key, with the invites and the tokens it made: an
-// admin's, or key's own leaving.
+// Removes the member key, with the invites and the tokens it made and the
+// roles repositories list for it: an admin's, or key's own leaving.
 org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key) -> Error {
     if actor!=key && !is_admin(o,actor) {return .Unauthorized}
     at,found:=place(o.members[:],key)
@@ -136,18 +198,40 @@ org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key) -> Error {
     #reverse for token,i in o.tokens {
         if token.by==key {ordered_remove(&o.tokens,i)}
     }
+    for &repo in o.repos {
+        if listed,held:=place(repo.roles[:],key);held {ordered_remove(&repo.roles,listed)}
+    }
     return .None
 }
 
-// Adds a repository, a writer's; or renames one or changes whether it is
-// public, an admin's. No two of an org share a name, whatever its case: a
-// pull puts each in a folder of its name.
+// Whether a repository is one an org may list: its id, name, access and
+// min_role in their ranges, not its own owner, and the roles it lists sorted
+// by key, each of a member of o, once.
+@(private)
+repo_valid :: proc(o:^Org,repo:^Repo) -> bool {
+    if repo.id=={} || !kai.repo_name_valid(repo.name) || repo.access>max(Repo_Access) || !role_valid(repo.min_role) || repo.owner_repo==repo.id || len(repo.roles)>REPO_ROLES_MAX {return false}
+    for x,i in repo.roles {
+        if x.key=={} || !role_valid(x.role) || i>0 && mem.compare(mem.ptr_to_bytes(&repo.roles[i-1].key),mem.ptr_to_bytes(&repo.roles[i].key))>=0 {return false}
+        if _,member:=org_role(o,x.key);!member {return false}
+    }
+    return true
+}
+
+@(private)
+repo_same :: proc(a,b:^Repo) -> bool {
+    return a.id==b.id && a.access==b.access && a.min_role==b.min_role && a.owner_repo==b.owner_repo && a.name==b.name && slice.equal(a.roles[:],b.roles[:])
+}
+
+// Adds a repository, a writer's; or renames one or changes who it is for, an
+// admin's. No two of an org share a name, whatever its case: a pull puts each
+// in a folder of its name.
 org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> Error {
+    repo:=repo
     role,member:=org_role(o,actor)
     if !member || role<.Writer {return .Unauthorized}
-    if repo.id=={} || !kai.repo_name_valid(repo.name) {return .Invalid_Argument}
+    if !repo_valid(o,&repo) {return .Invalid_Argument}
     at,found:=place(o.repos[:],repo.id)
-    if found && o.repos[at]==repo {return .None}
+    if found && repo_same(&o.repos[at],&repo) {return .None}
     if found && role!=.Admin {return .Unauthorized}
     for other,i in o.repos {
         if !(found && i==at) && strings.equal_fold(other.name,repo.name) {return .Exists}
@@ -157,8 +241,7 @@ org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> Error {
     return .None
 }
 
-// Takes a repository out of the org: an admin's. Its bookmarks and locks stay
-// in their documents until the server's retention drops them.
+// Takes a repository out of the org: an admin's.
 org_repo_remove :: proc(o:^Org,actor:kai.Key,repo:kai.Repo_Id) -> Error {
     if !is_admin(o,actor) {return .Unauthorized}
     at,found:=place(o.repos[:],repo)
@@ -256,7 +339,9 @@ org_token_allows :: proc(o:^Org,secret:[32]u8,scope:Scope,now:i64) -> bool {
 org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
     w=doc_writer(.Org,allocator)
     kai.write_value(&w,o.id)
+    kai.write_value(&w,o.cache_policy)
     kai.write_value(&w,u16le(len(o.members)))
+    kai.write_value(&w,u16le(len(o.departed)))
     kai.write_value(&w,u16le(len(o.repos)))
     kai.write_value(&w,u16le(len(o.invites)))
     kai.write_value(&w,u16le(len(o.tokens)))
@@ -267,10 +352,21 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
         kai.write_sized(&w,m.name)
         kai.write_sized(&w,m.device)
     }
+    for d in o.departed {
+        kai.write_value(&w,d.key)
+        kai.write_value(&w,i64le(d.left_at))
+    }
     for r in o.repos {
         kai.write_value(&w,r.id)
-        kai.write_value(&w,u8(r.public))
+        kai.write_value(&w,r.access)
+        kai.write_value(&w,r.min_role)
+        kai.write_value(&w,r.owner_repo)
+        kai.write_value(&w,u16le(len(r.roles)))
         kai.write_sized(&w,r.name)
+        for x in r.roles {
+            kai.write_value(&w,x.key)
+            kai.write_value(&w,x.role)
+        }
     }
     for i in o.invites {
         kai.write_value(&w,i.hash)
@@ -294,13 +390,16 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
 org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error) {
     r:=kai.Reader{data=body}
     o.id=kai.read_value(&r,kai.Org_Id)
+    o.cache_policy=kai.read_value(&r,Cache_Policy)
     members:=int(kai.read_value(&r,u16le))
+    departed:=int(kai.read_value(&r,u16le))
     repos:=int(kai.read_value(&r,u16le))
     invites:=int(kai.read_value(&r,u16le))
     tokens:=int(kai.read_value(&r,u16le))
     o.name=kai.read_sized(&r)
-    if r.short || o.id=={} || members>MEMBERS_MAX || repos>REPOS_MAX || invites>INVITES_MAX || tokens>TOKENS_MAX || !kai.name_valid(o.name) {return {},.Corrupt}
+    if r.short || o.id=={} || o.cache_policy>max(Cache_Policy) || members>MEMBERS_MAX || departed>DEPARTED_MAX || repos>REPOS_MAX || invites>INVITES_MAX || tokens>TOKENS_MAX || !kai.name_valid(o.name) {return {},.Corrupt}
     o.members=make([dynamic]Member,allocator)
+    o.departed=make([dynamic]Departed,allocator)
     o.repos=make([dynamic]Repo,allocator)
     o.invites=make([dynamic]Invite,allocator)
     o.tokens=make([dynamic]Token,allocator)
@@ -310,12 +409,24 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
         if r.short || found || at!=len(o.members) || m.key=={} || !role_valid(m.role) || !kai.name_valid(m.name) || !kai.name_valid(m.device) {return {},.Corrupt}
         if _,e:=append(&o.members,m);e!=nil {return {},.Out_Of_Memory}
     }
+    for _ in 0..<departed {
+        d:=Departed{key=kai.read_value(&r,kai.Key),left_at=i64(kai.read_value(&r,i64le))}
+        at,found:=place(o.departed[:],d.key)
+        _,member:=org_role(&o,d.key)
+        if r.short || found || at!=len(o.departed) || d.key=={} || member {return {},.Corrupt}
+        if _,e:=append(&o.departed,d);e!=nil {return {},.Out_Of_Memory}
+    }
     for _ in 0..<repos {
-        id:=kai.read_value(&r,kai.Repo_Id)
-        public:=kai.read_value(&r,u8)
-        repo:=Repo{id=id,public=public==1,name=kai.read_sized(&r)}
+        repo:=Repo{id=kai.read_value(&r,kai.Repo_Id),access=kai.read_value(&r,Repo_Access),min_role=kai.read_value(&r,kai.Role),owner_repo=kai.read_value(&r,kai.Repo_Id)}
+        roles:=int(kai.read_value(&r,u16le))
+        repo.name=kai.read_sized(&r)
+        if r.short || roles>REPO_ROLES_MAX {return {},.Corrupt}
+        repo.roles=make([dynamic]Repo_Role,allocator)
+        for _ in 0..<roles {
+            if _,e:=append(&repo.roles,Repo_Role{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role)});e!=nil {return {},.Out_Of_Memory}
+        }
         at,found:=place(o.repos[:],repo.id)
-        if r.short || found || at!=len(o.repos) || id=={} || public>1 || !kai.repo_name_valid(repo.name) {return {},.Corrupt}
+        if r.short || found || at!=len(o.repos) || !repo_valid(&o,&repo) {return {},.Corrupt}
         if _,e:=append(&o.repos,repo);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<invites {
@@ -395,6 +506,7 @@ repo_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:Repo,allocator:=con
     return .Busy
 }
 
+// Takes a repository out of the org. Its documents stay until repo_forget.
 repo_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
@@ -402,6 +514,27 @@ repo_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:kai.Repo_Id,allo
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
     }
     return .Busy
+}
+
+// Removes the documents of a repository the org no longer lists, so one of
+// its id listed again begins with no bookmark, head or hold. Exists while the
+// org lists it. The caller lets nothing else write them meanwhile.
+repo_forget :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> Error {
+    o,_:=org_load(b,org,allocator) or_return
+    if _,listed:=org_repo(&o,repo);listed {return .Exists}
+    for kind in REPO_DOCS {
+        name:[DOC_NAME]u8
+        doc:=repo_doc(kind,org,repo,name[:])
+        for tries:=0;;tries+=1 {
+            _,version,e:=b.get(b.data,doc,allocator)
+            if e==.Missing {break}
+            if e!=.None {return e}
+            if _,e=b.put(b.data,doc,nil,version);e==.None {break}
+            if e!=.Conflict {return e}
+            if tries==UPDATE_TRIES {return .Busy}
+        }
+    }
+    return .None
 }
 
 // Keeps an invite of secret, which the caller drew and hands to the admin:

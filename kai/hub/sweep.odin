@@ -1,6 +1,5 @@
 package hub
 
-import "core:os"
 import "core:slice"
 import "core:sync"
 import "core:time"
@@ -19,57 +18,66 @@ Swept :: struct {
 }
 
 // Reclaims what nothing names any more in the stores of every org on the
-// server's disk: in an org's repositories, what no bookmark and no device's
-// head of a repository the org lists reaches, after ending the heads of
-// devices that left or went quiet for HEAD_DAYS; in its cache, at the cache's
-// quota, the half of the outputs asked for longest ago. A chunk written within
-// store.GRACE stays, so a push under way loses nothing, and the pack the
-// server still writes is left as it is: its dead chunks go once it is sealed
-// (store.PACK_MAX) or the server starts again.
+// server's disk: in each repository an org lists, what no bookmark and no
+// device's head of it reaches, after ending the heads of devices that left or
+// went quiet for HEAD_DAYS; what is left of a repository it lists no more
+// while the authority keeps a document of it; in
+// its cache, at the cache's quota, the half of the outputs asked for longest
+// ago. A chunk written within store.GRACE stays, so a push under way loses
+// nothing, and the pack the server still writes is left as it is: its dead
+// chunks go once it is sealed (store.PACK_MAX) or the server starts again.
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
-    for id in folder_orgs(&sv.folder) {
-        for space in kai.Space {
-            if sync.atomic_load(&sv.stopping) {return}
-            // A store nothing was ever written to is not made.
-            if !os.is_dir(org_store_root(sv,id,space)) {continue}
-            s:=server_store(sv,id,space)
-            if s==nil {continue}
-            switch space {
-            case .Repos: sweep_repos(sv,id,s,at,&swept)
-            case .Cache: sweep_cache(sv,server_org(sv,id),s,at,&swept)
+    orgs,_:=authority.orgs_list(sv.backing)
+    for id in orgs {
+        if sync.atomic_load(&sv.stopping) {return}
+        sweep_repos(sv,id,at,&swept)
+        if store_exists(sv,id,kai.CACHE) {
+            if k,_:=store_take(sv,id,kai.CACHE);k!=nil {
+                sweep_cache(sv,server_org(sv,id),&k.s,at,&swept)
+                store_done(sv,k)
             }
-            // What it freed is measured again at the next Put.
-            sync.mutex_lock(&sv.lock)
-            if o:=sv.orgs[id];o!=nil {o.measured[space]={}}
-            sync.mutex_unlock(&sv.lock)
         }
+        // What it freed is measured again at the next Put.
+        sync.mutex_lock(&sv.lock)
+        if o:=sv.orgs[id];o!=nil {o.measured={}}
+        sync.mutex_unlock(&sv.lock)
     }
     return
 }
 
 @(private)
-sweep_repos :: proc(sv:^Server,id:kai.Org_Id,s:^store.Store,at:time.Time,swept:^Swept) {
+sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
     o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
-    span:=kai.span_make()
     before:=time.to_unix_nanoseconds(at)-HEAD_DAYS*24*i64(time.Hour)
-    for r in o.repos {
-        retired,_:=authority.heads_retire(sv.backing,id,r.id,before)
+    kept,_:=authority.repos_kept(sv.backing,id)
+    for repo in kept {
+        if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
+    }
+    for x in o.repos {
+        if sync.atomic_load(&sv.stopping) {return}
+        repo:=x.id
+        if !store_exists(sv,id,repo) {continue}
+        k,_:=store_take(sv,id,repo)
+        if k==nil {continue}
+        defer store_done(sv,k)
+        retired,_:=authority.heads_retire(sv.backing,id,repo,before)
         swept.heads+=retired
         // A document that does not read keeps everything: nothing is swept.
-        refs,re:=authority.refs_read(sv.backing,id,r.id,{},true)
-        if re!=.None {return}
+        refs,re:=authority.refs_read(sv.backing,id,repo,{},true)
+        if re!=.None {continue}
         roots:=make([dynamic]kai.Revision,context.temp_allocator)
         for b in refs.bookmarks {append(&roots,b.target)}
         for h in refs.heads {append(&roots,h.target)}
-        kai.span_history(s,&span,roots[:])
+        span:=kai.span_make()
+        kai.span_history(&k.s,&span,roots[:])
+        live:=make([dynamic]store.Hash,0,len(span.changes)+len(span.folders)+len(span.files),context.temp_allocator)
+        append(&live,..span.changes[:])
+        append(&live,..span.folders[:])
+        append(&live,..span.files[:])
+        if result,se:=store.sweep(&k.s,live[:],{now=at});se==.None {swept.bytes+=result.bytes}
     }
-    live:=make([dynamic]store.Hash,0,len(span.changes)+len(span.folders)+len(span.files),context.temp_allocator)
-    append(&live,..span.changes[:])
-    append(&live,..span.folders[:])
-    append(&live,..span.files[:])
-    if result,se:=store.sweep(s,live[:],{now=at});se==.None {swept.bytes+=result.bytes}
 }
 
 @(private)

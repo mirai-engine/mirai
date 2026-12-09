@@ -68,14 +68,17 @@ machine_identity :: proc(s:^store.Store) -> (identity:Identity,error:Error) {
     return identity,.None
 }
 
-// The secret bytes of the file name at the root of the store, as many as out
-// holds, random and owner-only the first time: only a file that is not there
-// is made, never one that does not read now (no right, no handle left). The
-// file is made exclusively, so of two processes that make it at once one
-// writes it and the other reads it, once whole: a file short for longer than
-// SECRET_WRITE_SECONDS is corrupt.
+// The secret bytes of the file name at the root of the store: secret_file.
 machine_secret :: proc(s:^store.Store,name:string,out:[]u8) -> Error {
-    file:=strings.concatenate({s.root,"/",name},context.temp_allocator)
+    return secret_file(strings.concatenate({s.root,"/",name},context.temp_allocator),out)
+}
+
+// The secret bytes of file, as many as out holds, random and owner-only the
+// first time: only a file that is not there is made, never one that does not
+// read now (no right, no handle left). The file is made exclusively, so of
+// two processes that make it at once one writes it and the other reads it,
+// once whole: a file short for longer than SECRET_WRITE_SECONDS is corrupt.
+secret_file :: proc(file:string,out:[]u8) -> Error {
     started:=time.tick_now()
     for {
         e:=secret_read(file,out)

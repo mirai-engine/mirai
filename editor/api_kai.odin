@@ -313,10 +313,9 @@ api_kai_status_team :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
     case: r.main="here"
     }
     if server,o,ok:=kai_team_server(k);ok {r.server=api_kai_server_fill(k,server.org,o.server,call)}
-    now:=time.now()._nsec
     r.locks_stale=k.view.locks_stale
     r.locks=make([]Api_Kai_Lock,len(k.view.locks),call.allocator)
-    for x,i in k.view.locks {r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine,max(x.expires-now,0)/i64(time.Second)}}
+    for x,i in k.view.locks {r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine}}
 }
 
 @(private)

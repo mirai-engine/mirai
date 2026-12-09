@@ -36,12 +36,6 @@ PEER_IDLE :: 20*time.Second  // a member that asks nothing for this long is let 
 PEER_STALL :: 5*time.Second  // a member silent for this long after a request brings nothing more
 PEER_CHUNKS_MAX :: 1<<20     // chunks of a checkout a machine serves to members; it serves none of a larger one
 
-// The revision the files of a download are of, for the server to name who holds it.
-Origin :: struct {
-    repo:kai.Repo_Id,
-    revision:kai.Revision,
-}
-
 // A member the server said holds a revision, and where it meets this machine.
 Source :: struct #packed {
     key:kai.Key,
@@ -99,7 +93,7 @@ Share :: struct {
     l:^Session,
     s:^store.Store,
     org:kai.Org_Id,
-    space:kai.Space,
+    repo:kai.Repo_Id,
     addresses:[]store.Hash,
     stop:bool,                // atomic: the download ended, every source lets go
     done:sync.Wait_Group,     // the sources beyond the download's own connection
@@ -120,18 +114,18 @@ Share_Job :: struct {
 // Brings the chunks at addresses, as get does, a large count of them from
 // several sources at once.
 @(private)
-get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,from:Origin) -> kai.Error {
-    if len(addresses)<SHARE_MIN || l.server=="" {return get(l,s,org,space,addresses,lacking)}
-    sh:=Share{l=l,s=s,org=org,space=space,addresses=addresses}
+get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,from:kai.Revision) -> kai.Error {
+    if len(addresses)<SHARE_MIN || l.server=="" {return get(l,s,org,repo,addresses,lacking)}
+    sh:=Share{l=l,s=s,org=org,repo=repo,addresses=addresses}
     sh.back=make([dynamic]store.Hash,l.allocator)
     defer delete(sh.back)
     jobs:[STREAMS-1+kai.SOURCES_MAX]Share_Job
     count:=STREAMS-1
     for &job in jobs[:count] {job={share=&sh}}
-    if space==.Repos && from.revision!={} {
+    if repo!=kai.CACHE && from!={} {
         found:[kai.SOURCES_MAX]Source
         // A server that names nobody, or refuses to, leaves the download to itself.
-        n,_:=sources(l,org,from.repo,from.revision,&found)
+        n,_:=sources(l,org,repo,from,&found)
         if l.c==nil {return .Unreachable}
         for k in 0..<n {
             jobs[count]={share=&sh,peer=true,source=found[k]}
@@ -148,7 +142,7 @@ get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addr
     for {
         batch,any:=share_take(&sh,true)
         if !any {break}
-        if error=get(l,s,org,space,batch,lacking);error!=.None {break}
+        if error=get(l,s,org,repo,batch,lacking);error!=.None {break}
     }
     // Cancelled, the download ends as a get that its cancel ends does.
     if error==.None && l.cancel!=nil && sync.atomic_load(l.cancel) {error=.Unreachable}
@@ -222,7 +216,7 @@ share_run :: proc(job:^Share_Job) {
         batch,any:=share_take(sh,false)
         if !any {return}
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
-        e:=get(&x,sh.s,sh.org,sh.space,batch,&lacking)
+        e:=get(&x,sh.s,sh.org,sh.repo,batch,&lacking)
         share_return(sh,batch,lacking[:],e)
         if e!=.None {return}
     }
@@ -378,9 +372,9 @@ peer_run :: proc(job:^Peer_Job) {
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
         r:=kai.Reader{data=body[4:]}
         asked:=kai.read_value(&r,kai.Org_Id)
-        space:=kai.read_value(&r,u8)
+        repo:=kai.read_value(&r,kai.Repo_Id)
         addresses:=kai.addresses_read(&r)
-        if r.short || r.at!=len(r.data) || asked!=org || space!=u8(kai.Space.Repos) {return}
+        if r.short || r.at!=len(r.data) || asked!=org || repo!=meeting.repo {return}
         before:=out.chunks
         // All the member may have of this store: the chunks of the checkout it was introduced for.
         served:=kai.chunks_serve(&out,id,p.s,addresses,&held.chunks)

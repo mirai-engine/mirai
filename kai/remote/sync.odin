@@ -24,13 +24,13 @@ progress_start :: proc(l:^Session,total:int) {
     sync.atomic_compare_exchange_strong(&l.progress.began._nsec,0,time.tick_now()._nsec)
 }
 
-// Which of addresses the server lacks in a space of org, in their order, in
-// the temp allocator.
-missing :: proc(l:^Session,org:kai.Org_Id,space:kai.Space,addresses:[]store.Hash) -> (lacking:[]store.Hash,error:kai.Error) {
+// Which of addresses the server lacks in the store of a repository of org, or
+// of its cache (kai.CACHE), in their order, in the temp allocator.
+missing :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> (lacking:[]store.Hash,error:kai.Error) {
     out:=make([dynamic]store.Hash,context.temp_allocator)
     for at:=0;at<len(addresses);at+=kai.WANT_MAX {
         w:=body_make(org)
-        kai.write_value(&w,u8(space))
+        kai.write_value(&w,repo)
         kai.addresses_write(&w,addresses[at:min(len(addresses),at+kai.WANT_MAX)])
         answer:=send(l,.Missing,&w) or_return
         r:=kai.Reader{data=answer}
@@ -41,14 +41,15 @@ missing :: proc(l:^Session,org:kai.Org_Id,space:kai.Space,addresses:[]store.Hash
     return out[:],.None
 }
 
-// Sends the chunks at addresses of s to a space of org, in order, and waits
-// until the server kept them durably.
-put :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[]store.Hash) -> kai.Error {
+// Sends the chunks at addresses of s to the store of a repository of org, or
+// of its cache (kai.CACHE), in order, and waits until the server kept them
+// durably.
+put :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> kai.Error {
     if l.c==nil {return .Unreachable}
     progress_start(l,len(addresses))
     l.next+=1
-    prefix:struct #packed {id:u32le,org:kai.Org_Id,space:u8}
-    prefix={u32le(l.next),org,u8(space)}
+    prefix:struct #packed {id:u32le,org:kai.Org_Id,repo:kai.Repo_Id}
+    prefix={u32le(l.next),org,repo}
     out:=kai.chunk_out_make(l.c,.Put,mem.ptr_to_bytes(&prefix),l.allocator) or_return
     defer kai.chunk_out_destroy(&out,l.allocator)
     for a in addresses {
@@ -62,6 +63,7 @@ put :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[
     }
     if e:=kai.chunk_out_flush(&out);e!=.None {return session_fail(l,e)}
     w:=body_make(org)
+    kai.write_value(&w,repo)
     _,e:=send(l,.Put_End,&w)
     return e
 }
@@ -70,7 +72,7 @@ put :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[
 // what the server's refs name, as last read. deep: trust nothing the server
 // seems to hold and ask for every chunk, as after a head it refused for
 // missing objects (a push another machine left midway).
-push :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,target:kai.Revision,known:[]kai.Revision,deep:=false) -> kai.Error {
+push :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.Revision,known:[]kai.Revision,deep:=false) -> kai.Error {
     span:=kai.span_make()
     kai.span_skip(s,&span,known)
     kai.span_history(s,&span,{target})
@@ -82,22 +84,22 @@ push :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,target:kai.Revision,known:
     #reverse for a in span.folders {append(&roots,a)}
     #reverse for a in span.changes {append(&roots,a)}
     lacking:=roots[:]
-    if !deep {lacking=missing(l,org,.Repos,roots[:]) or_return}
+    if !deep {lacking=missing(l,org,repo,roots[:]) or_return}
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     listed:=make(map[store.Hash]struct{},allocator=context.temp_allocator)
     for a in lacking {
         // A file this machine never fetched and the server lacks cannot go from here.
         kai.object_chunks(s,a,l.raw,&listed,&chunks) or_return
     }
-    send_chunks:=missing(l,org,.Repos,chunks[:]) or_return
+    send_chunks:=missing(l,org,repo,chunks[:]) or_return
     if len(send_chunks)==0 {return .None}
-    return put(l,s,org,.Repos,send_chunks)
+    return put(l,s,org,repo,send_chunks)
 }
 
 // Pushes target and moves this device's head of the repository to it.
 push_head :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.Revision,known:[]kai.Revision) -> kai.Error {
     for deep in ([2]bool{false,true}) {
-        push(l,s,org,target,known,deep) or_return
+        push(l,s,org,repo,target,known,deep) or_return
         m:=head_set(l,org,repo,target) or_return
         if m.lacking==0 {return .None}
     }
@@ -118,12 +120,12 @@ pull_graph :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,wan
     return e
 }
 
-// Brings the chunks at addresses of a space of org into s; lacking: those the
-// server does not hold.
-get :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[]store.Hash,lacking:^[dynamic]store.Hash) -> kai.Error {
+// Brings the chunks at addresses of a repository of org, or of its cache
+// (kai.CACHE), into s; lacking: those the server does not hold.
+get :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash) -> kai.Error {
     for at:=0;at<len(addresses);at+=kai.WANT_MAX {
         w:=body_make(org)
-        kai.write_value(&w,u8(space))
+        kai.write_value(&w,repo)
         kai.addresses_write(&w,addresses[at:min(len(addresses),at+kai.WANT_MAX)])
         if w.failed {return .Out_Of_Memory}
         id:=ask(l,.Get,w.data[:]) or_return
@@ -132,11 +134,12 @@ get :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[
     return .None
 }
 
-// Brings the objects at roots whole into s, going down each level by level
-// and asking only the chunks s lacks: an edited file costs what changed of
-// it. Missing when the server lacks a chunk of them. from, when given, is the
-// revision the objects are files of: members that hold it bring part.
-fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,roots:[]store.Hash,from:Origin={}) -> kai.Error {
+// Brings the objects at roots of a repository of org, or of its cache
+// (kai.CACHE), whole into s, going down each level by level and asking only
+// the chunks s lacks: an edited file costs what changed of it. Missing when
+// the server lacks a chunk of them. from, when given, is the revision of the
+// repository the objects are files of: members that hold it bring part.
+fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,roots:[]store.Hash,from:kai.Revision={}) -> kai.Error {
     lacking:=make([dynamic]store.Hash,context.temp_allocator)
     nodes:=make([dynamic]store.Hash,context.temp_allocator)
     next:=make([dynamic]store.Hash,context.temp_allocator)
@@ -156,7 +159,7 @@ fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,r
             if !store.chunk_here(s,a) {append(&want,a)}
         }
         progress_start(l,len(want))
-        get(l,s,org,space,want[:],&lacking) or_return
+        get(l,s,org,repo,want[:],&lacking) or_return
         if len(lacking)>0 {return .Missing}
         clear(&next)
         for a in nodes {
@@ -182,20 +185,19 @@ fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,r
     })
     unique:=slice.unique(leaves[:])
     progress_start(l,len(unique))
-    get_shared(l,s,org,space,unique,&lacking,from) or_return
+    get_shared(l,s,org,repo,unique,&lacking,from) or_return
     if len(lacking)>0 {return .Missing}
     return .None
 }
 
-// Brings the files of revision's tree that s lacks: what a checkout of it, a
-// merge with it or a diff of its contents reads. held: revisions whose files
-// are here already, whose trees are not looked at again. repo, when given,
-// is the repository revision is of: the members of the org that hold its
-// files bring part of them.
-fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,revision:kai.Revision,held:[]kai.Revision={},repo:kai.Repo_Id={}) -> kai.Error {
+// Brings the files of the tree of revision, of a repository of org, that s
+// lacks: what a checkout of it, a merge with it or a diff of its contents
+// reads; the members of the org that hold its files bring part of them. held:
+// revisions whose files are here already, whose trees are not looked at again.
+fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,held:[]kai.Revision={}) -> kai.Error {
     lacking:=files_lacking(s,revision,held) or_return
     if len(lacking)==0 {return .None}
-    return fetch_objects(l,s,org,.Repos,lacking,repo!={}?Origin{repo,revision}:{})
+    return fetch_objects(l,s,org,repo,lacking,revision)
 }
 
 // The files of revision's tree that are not whole in s, in the temp

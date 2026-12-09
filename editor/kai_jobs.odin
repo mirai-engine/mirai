@@ -319,7 +319,7 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
         j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],bookmark,published))
         if l,linked:=remote.team_link_of(team,p.workspace.repo.id);linked {
             if o,_,oe:=remote.team_org(team,l.org);oe==.None {
-                if x,listed:=authority.org_repo(&o,l.repo);listed && x.public {j.secrets=len(ka.secret_paths(p,revision))>0}
+                if x,listed:=authority.org_repo(&o,l.repo);listed && x.access==.Public {j.secrets=len(ka.secret_paths(p,revision))>0}
             }
         }
     case .Pull:

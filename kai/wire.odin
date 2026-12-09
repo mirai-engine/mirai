@@ -42,7 +42,7 @@ Msg :: enum u8 {
     Org_Read,      // org -> the org's document as its reader may see it
     Member_Set,    // org, key, role u8, person, device
     Member_Remove, // org, key
-    Repo_Set,      // org, repo, public u8, name
+    Repo_Set,      // org, repo, access u8, min_role u8, owner repo, name, count u16 x (key, role u8): the repository as authority.Repo says it
     Repo_Remove,   // org, repo
     Invite_Make,   // org, role u8, seconds u32, person -> secret [32]u8
     Invite_Redeem, // org, secret, person, device -> role u8
@@ -50,25 +50,31 @@ Msg :: enum u8 {
     Token_Make,    // org, scopes u8, seconds u32, label -> secret [32]u8
     Token_Use,     // org, secret -> scopes u8
     Token_Drop,    // org, hash
-    Refs_Read,     // org, repo -> the repository's refs document
+    Refs_Read,     // org, repo -> the repository's refs document: its bookmarks, heads and holds
     Graph,         // org, repo, want, count u16 x have -> Chunks of every change and folder want reaches that no have does
-    Missing,       // org, space u8, count u16 x address -> count u16 x address: those the server lacks
-    Put,           // org, space u8, then a Chunks body: no answer until Put_End
-    Put_End,       // -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
-    Get,           // org, space u8, count u16 x address -> Chunks in order, Lack for those not there
+    Missing,       // org, repo, count u16 x address -> count u16 x address: those the repository's store lacks; a zero repo (CACHE) names the org's cache, here and in Put, Put_End and Get
+    Put,           // org, repo, then a Chunks body: no answer until Put_End
+    Put_End,       // org, repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
+    Get,           // org, repo, count u16 x address -> Chunks in order, Lack for those not there
     Head_Set,      // org, repo, target -> missing u32 (0: this device's head moved)
     Bookmark_Move, // org, repo, expect, next, name -> missing u32, held: moved when missing is 0 and held is next
-    Lock_Take,     // org, repo, seconds u32, steal u8, path -> holder key
-    Lock_Release,  // org, repo, force u8, count u16 x path -> released u16
-    Locks_Read,    // org, repo -> the repository's locks document
+    Hold_Set,      // org, repo, kind u8 (authority.Hold_Kind), min_role u8, force u8, path, count u16 x key -> Ok; a lock names its taker alone, and Fail(Locked) says who holds the path: its key, after the code
+    Hold_Drop,     // org, repo, force u8, count u16 x path -> dropped u16
     Cache_Get,     // org, count u16 x key -> count x output address (zero: a miss)
     Cache_Put,     // org, key, output -> the output that stands for key
-    Watch,         // org -> Ok, then an Event of this id whenever a ref or a lock of the org moves
+    Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
-    Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs, Locks), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
+    Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
     Web_Login,     // name, password (no org) -> Ok: the name and password this device signs in with on the server's web view
     Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
     Sources,       // org, repo, revision, ip [4]u8, count u8 x port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at its next port
+    // What follows is read whole and refused: no server does it yet.
+    Obliterate,    // org, repo, count u16 x object
+    Org_Policy,    // org, cache policy u8 (authority.Cache_Policy)
+    Cache_Purge,   // org, by key, since i64
+    Cache_Stats,   // org
+    Audit_Read,    // org, limit u16
+    Orgs_List,     // (no org)
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
@@ -78,7 +84,7 @@ Refusal :: enum u8 {
     None,
     Invalid,      // a body that does not parse or an argument out of its range
     Unauthorized, // the role of the device does not allow it
-    Missing,      // no such org, repository, member, invite, token or lock
+    Missing,      // no such org, repository, member, invite, token or hold
     Exists,
     Expired,
     Moved,        // a bookmark is not where its mover saw it
@@ -92,12 +98,13 @@ Refusal :: enum u8 {
     Read_Only,    // this server follows another, which takes the writes
 }
 
-Event_Kind :: enum u8 {None,Refs,Locks,Org,Note,Meet}
+Event_Kind :: enum u8 {None,Refs,Org,Note,Meet}
 
 SOURCES_MAX :: 4 // members one download is introduced to
 
-// Where chunks live on a server: an org's repositories or its cache.
-Space :: enum u8 {Repos,Cache}
+// A server keeps a store for each repository of an org and one for the org's
+// cache: where a Missing, a Put or a Get names a repository, zero is the cache.
+CACHE :: Repo_Id{}
 
 // A server as a machine names it: host:port, then '#' and its key in hex.
 // ok false when the key is not there or not one.

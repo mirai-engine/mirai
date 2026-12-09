@@ -138,7 +138,6 @@ Api_Kai_Lock :: struct {
     path:string,
     holder:string `mirai:"label=person@device, as the org names that machine"`,
     mine:bool,
-    expires_seconds:i64 `mirai:"label=Seconds from now until it ends by itself"`,
 }
 Api_Kai_Locks :: struct {
     locks:[]Api_Kai_Lock,
@@ -162,7 +161,7 @@ kai_team_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.pull",summary="Starts bringing main, or target, from the org's server and taking it into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it takes what the last pull brought, and says so. With org and repository it pulls that repository into a new folder instead: a workspace of it with the files of main. kai.job says how far it is.",params=type_info_of(Api_Kai_Pull_Params),result=type_info_of(Api_Kai_Job),run=api_kai_pull})
     api_register(s,st,{name="kai.job",summary="The job with the org's server that runs or ended last: what it is, chunks and bytes moved, its speed and time left, its server, and what it did or why it failed.",result=type_info_of(Api_Kai_Job),flags={.Read_Only},run=api_kai_job})
     api_register(s,st,{name="kai.cancel",summary="Stops the job that runs, keeping what it moved for the next one, or dismisses one that ended.",result=type_info_of(Api_Kai_Job),run=api_kai_cancel})
-    api_register(s,st,{name="kai.lock",summary="The locks of the project's files in its org, as its server said last: who holds each and until when. With files it takes their locks on the org's server for 8 hours first, or renews them: the org sees who edits what cannot merge, and a publish releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
+    api_register(s,st,{name="kai.lock",summary="The locks of the project's files in its org, as its server said last: who holds each. With files it takes their locks on the org's server first: the org sees who edits what cannot merge, and a publish releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
 }
 
 @(private)
@@ -711,11 +710,10 @@ api_kai_locks_fill :: proc(s:^Session,call:^api.Call,released:=0) {
     r.released=released
     t:=s.kai.team
     if t==nil {return}
-    now:=time.now()._nsec
     r.stale=t.view.locks_stale
     r.locks=make([]Api_Kai_Lock,len(t.view.locks),call.allocator)
     for x,i in t.view.locks {
-        r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine,max(x.expires-now,0)/i64(time.Second)}
+        r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine}
     }
 }
 

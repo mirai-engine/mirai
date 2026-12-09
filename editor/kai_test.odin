@@ -633,7 +633,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     locks:^Api_Kai_Locks
     call,locks=kai_call(a,api_kai_lock,&lock,Api_Kai_Locks)
     if !kai_ok(t,call,"lock") {return}
-    testing.expectf(t,len(locks.locks)==1 && locks.locks[0].path=="a.txt" && locks.locks[0].mine && locks.locks[0].holder=="ana@studio-pc" && locks.locks[0].expires_seconds>0 && !locks.stale,"%v",locks^)
+    testing.expectf(t,len(locks.locks)==1 && locks.locks[0].path=="a.txt" && locks.locks[0].mine && locks.locks[0].holder=="ana@studio-pc" && !locks.stale,"%v",locks^)
     _,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{},Api_Kai_Locks)
     testing.expect_value(t,len(locks.locks),1)
     q:ka.Project

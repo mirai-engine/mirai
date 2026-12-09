@@ -31,6 +31,18 @@ meet_place :: proc(of:^kai.Conn,named:[4]u8,port:u16,to:^kai.Conn) -> (ip:[4]u8,
     return ([4]u8)(seen),u16le(of.remote.port)
 }
 
+// Holds a repository the org lists while a request changes its documents, so
+// it is not removed meanwhile; given back with store_done. With no hold, what
+// it answered the request with.
+@(private)
+repo_hold :: proc(se:^Caller,id:u32,org:kai.Org_Id,repo:kai.Repo_Id) -> (k:^Kept,refused:bool) {
+    x,_:=session_standing(se,org,repo)
+    if !x.listed {return nil,settle(se,id,x.member?.Missing:.Unauthorized)}
+    refusal:kai.Refusal
+    if k,refusal=store_take(se.sv,org,repo,false);k==nil {return nil,refuse_store(se,id,refusal)}
+    return k,false
+}
+
 // Serves a request the authority answers.
 @(private)
 request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
@@ -47,23 +59,41 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !sv.options.open && crypto.compare_constant_time(secret[:],sv.operator[:])!=1 {
             return refuse(se,id,.Unauthorized,"this server makes an org only for who holds its operator's secret: ask who runs it")
         }
-        if len(folder_orgs(&sv.folder))>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
+        // An org is made only while the server can count those it keeps.
+        orgs,le:=authority.orgs_list(b)
+        if le!=.None {return settle(se,id,le)}
+        if len(orgs)>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
         return settle(se,id,authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device}))
     case .Org_Read:
         if !whole(r) {return false}
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
         role,member:=authority.org_role(&o,se.key)
-        if !member {
-            // Who is in no org of this server learns of one only what it made public.
-            public:=make([dynamic]authority.Repo,context.temp_allocator)
+        if role<.Admin {
+            // Who is no admin learns of the org the repositories it reads,
+            // with its own role in each, and no invite or token; who has no
+            // role in the org learns of no other member, and who is in no org
+            // of this server only of one that made something public.
+            seen:=make([dynamic]authority.Repo,context.temp_allocator)
             for x in o.repos {
-                if x.public {append(&public,x)}
+                if authority.org_repo_role(&o,x.id,se.key)<.Reader {continue}
+                shown:=x
+                shown.roles=make([dynamic]authority.Repo_Role,context.temp_allocator)
+                for own in x.roles {
+                    if own.key==se.key {append(&shown.roles,own)}
+                }
+                append(&seen,shown)
             }
-            if len(public)==0 {return settle(se,id,.Missing)}
-            o.members,o.repos=nil,public
+            if !member && len(seen)==0 {return settle(se,id,.Missing)}
+            if role<.Reader {
+                own:=make([dynamic]authority.Member,context.temp_allocator)
+                for m in o.members {
+                    if m.key==se.key {append(&own,m)}
+                }
+                o.members=own
+            }
+            o.repos,o.invites,o.tokens,o.departed=seen,nil,nil,nil
         }
-        if !member || role<.Admin {o.invites,o.tokens=nil,nil}
         bytes,be:=authority.org_bytes(&o)
         return settle(se,id,be,bytes)
     case .Member_Set:
@@ -85,17 +115,46 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
     case .Repo_Set:
         x:authority.Repo
         x.id=kai.read_value(r,kai.Repo_Id)
-        x.public=kai.read_value(r,u8)!=0
+        access:=kai.read_value(r,u8)
+        min_role:=kai.read_value(r,u8)
+        x.owner_repo=kai.read_value(r,kai.Repo_Id)
         x.name=kai.read_sized(r)
+        count:=int(kai.read_value(r,u16le))
+        if r.short || access>u8(max(authority.Repo_Access)) || min_role>u8(max(kai.Role)) || count>authority.REPO_ROLES_MAX {return false}
+        x.access,x.min_role=authority.Repo_Access(access),kai.Role(min_role)
+        x.roles=make([dynamic]authority.Repo_Role,0,count,context.temp_allocator)
+        for _ in 0..<count {
+            key:=kai.read_value(r,kai.Key)
+            role:=kai.read_value(r,u8)
+            if r.short || role>u8(max(kai.Role)) {return false}
+            append(&x.roles,authority.Repo_Role{key,kai.Role(role)})
+        }
         if !whole(r) {return false}
+        if x.id==kai.CACHE {return settle(se,id,.Invalid_Argument)}
+        if x.access==.Listed || x.min_role!=.None || x.owner_repo!={} || count>0 {return pending(se,id,"keep a repository for some of an org's members")}
+        // An admin's, held while it is listed: a repository that is being
+        // removed is not listed again meanwhile.
+        o,oe:=authority.org_read(b,org)
+        if oe!=.None {return settle(se,id,oe)}
+        if role,_:=authority.org_role(&o,se.key);role!=.Admin {return settle(se,id,.Unauthorized)}
+        k,refusal:=store_take(sv,org,x.id,false)
+        if k==nil {return refuse_store(se,id,refusal)}
         e:=authority.repo_set(b,org,se.key,x)
-        if e==.None {server_event(sv,org,.Org,{})}
+        store_done(sv,k)
+        if e==.None {
+            se.standing={}
+            server_event(sv,org,.Org,{})
+        }
         return settle(se,id,e)
     case .Repo_Remove:
         repo:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
         e:=authority.repo_remove(b,org,se.key,repo)
-        if e==.None {server_event(sv,org,.Org,{})}
+        if e==.None {
+            se.standing={}
+            repo_drop(sv,org,repo)
+            server_event(sv,org,.Org,{})
+        }
         return settle(se,id,e)
     case .Invite_Make:
         role:=kai.Role(kai.read_value(r,u8))
@@ -112,7 +171,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) {return false}
         role,e:=authority.invite_redeem(b,org,secret,{key=se.key,name=person,device=device},now)
         if e==.None {
-            se.role_read={}
+            se.standing={}
             server_event(sv,org,.Org,{})
         }
         return settle(se,id,e,{u8(role)})
@@ -126,6 +185,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         seconds:=i64(kai.read_value(r,u32le))
         label:=kai.read_sized(r)
         if !whole(r) {return false}
+        if .Replica in scopes {return pending(se,id,"have another server follow it")}
         secret:[32]u8
         crypto.rand_bytes(secret[:])
         return settle(se,id,authority.token_make(b,org,se.key,secret,scopes,label,now,seconds),secret[:])
@@ -136,21 +196,24 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if e!=.None {return settle(se,id,e)}
         bytes,be:=authority.refs_bytes(&refs)
         return settle(se,id,be,bytes)
-    case .Locks_Read:
+    case .Hold_Set:
         repo:=kai.read_value(r,kai.Repo_Id)
-        if !whole(r) {return false}
-        locks,e:=authority.locks_read(b,org,repo,se.key,now)
-        if e!=.None {return settle(se,id,e)}
-        bytes,be:=authority.locks_bytes(&locks)
-        return settle(se,id,be,bytes)
-    case .Lock_Take:
-        repo:=kai.read_value(r,kai.Repo_Id)
-        seconds:=i64(kai.read_value(r,u32le))
-        steal:=kai.read_value(r,u8)!=0
+        hold_kind:=kai.read_value(r,u8)
+        min_role:=kai.read_value(r,u8)
+        force:=kai.read_value(r,u8)
         path:=kai.read_sized(r)
+        count:=int(kai.read_value(r,u16le))
+        if r.short || hold_kind>u8(max(authority.Hold_Kind)) || min_role>u8(max(kai.Role)) || force>1 || count>authority.HOLDERS_MAX {return false}
+        holders:=make([]kai.Key,count,context.temp_allocator)
+        for &k in holders {k=kai.read_value(r,kai.Key)}
         if !whole(r) {return false}
-        held,e:=authority.lock_take(b,org,repo,se.key,path,now,seconds,steal)
-        if e==.None {server_event(sv,org,.Locks,repo)}
+        if authority.Hold_Kind(hold_kind)==.Rule {return pending(se,id,"keep rules of who changes a path")}
+        if min_role!=u8(kai.Role.None) || count!=1 || holders[0]!=se.key {return refuse(se,id,.Invalid,"a lock is its taker's alone: it names this device and no role")}
+        k,refused:=repo_hold(se,id,org,repo)
+        if k==nil {return refused}
+        defer store_done(sv,k)
+        held,e:=authority.lock_set(b,org,repo,se.key,path,now,force==1)
+        if e==.None {server_event(sv,org,.Refs,repo)}
         if e==.Locked {
             // Who holds it goes with the refusal: its key, after the code.
             head:[5+size_of(kai.Key)]u8
@@ -160,18 +223,21 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
             copy(head[5:],held[:])
             return kai.conn_send(se.c,.Fail,head[:])
         }
-        return settle(se,id,e,held[:])
-    case .Lock_Release:
+        return settle(se,id,e)
+    case .Hold_Drop:
         repo:=kai.read_value(r,kai.Repo_Id)
-        force:=kai.read_value(r,u8)!=0
+        force:=kai.read_value(r,u8)
         count:=int(kai.read_value(r,u16le))
-        if r.short || count>authority.LOCKS_MAX {return false}
+        if r.short || force>1 || count>authority.HOLDS_MAX {return false}
         paths:=make([]string,count,context.temp_allocator)
         for &p in paths {p=kai.read_sized(r)}
         if !whole(r) {return false}
-        released,e:=authority.lock_release(b,org,repo,se.key,paths,now,force)
-        if e==.None && released>0 {server_event(sv,org,.Locks,repo)}
-        n:=u16le(released)
+        k,refused:=repo_hold(se,id,org,repo)
+        if k==nil {return refused}
+        defer store_done(sv,k)
+        dropped,e:=authority.lock_drop(b,org,repo,se.key,paths,force==1)
+        if e==.None && dropped>0 {server_event(sv,org,.Refs,repo)}
+        n:=u16le(dropped)
         return settle(se,id,e,mem.ptr_to_bytes(&n))
     case .Head_Set,.Bookmark_Move:
         repo:=kai.read_value(r,kai.Repo_Id)
@@ -183,9 +249,11 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) || target=={} {return false}
         refs,e:=authority.refs_read(b,org,repo,se.key)
         if e!=.None {return settle(se,id,e)}
-        if role,member,_,_:=session_role(se,org);!member || role<.Writer {return settle(se,id,.Unauthorized)}
-        s:=server_store(sv,org,.Repos)
-        if s==nil {return refuse(se,id,.Failed,"the org's store does not open on the server")}
+        if x,_:=session_standing(se,org,repo);x.repo_role<.Writer {return settle(se,id,.Unauthorized)}
+        k,refusal:=store_take(sv,org,repo)
+        if k==nil {return refuse_store(se,id,refusal)}
+        defer store_done(sv,k)
+        s:=&k.s
         // No ref names a history with a hole: what target reaches beyond the
         // refs that stand is checked whole first, and made durable.
         known:=make([dynamic]kai.Revision,context.temp_allocator)
@@ -201,7 +269,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
                 e=authority.head_set(b,org,repo,se.key,target,now)
                 out.held=target
             } else {
-                out.held,e=authority.bookmark_move(b,org,repo,se.key,name,expect,target)
+                out.held,e=authority.bookmark_move(b,org,repo,se.key,name,expect,target,now)
                 // Where it is goes back: its mover pulls it.
                 if e==.Moved {e=.None}
             }
@@ -215,7 +283,8 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         ip:=kai.read_value(r,[4]u8)
         port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
-        if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
+        // A machine says it holds only what it reads, of none when repo is zero.
+        if standing,_:=session_standing(se,org,repo);!standing.member || repo!={} && standing.repo_role<.Reader {return settle(se,id,.Unauthorized)}
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         watching:=x.watching && x.watch_org==org
@@ -229,12 +298,14 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         ip:=kai.read_value(r,[4]u8)
         port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
-        // The server introduces members alone, and to members alone: who left
-        // the org meets nobody of it.
+        // The server introduces the members that read the repository alone,
+        // and to them alone: who left the org, or has no role in the
+        // repository, meets nobody for it.
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
         if _,member:=authority.org_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
         if _,listed:=authority.org_repo(&o,repo);!listed {return settle(se,id,.Missing)}
+        if authority.org_repo_role(&o,repo,se.key)<.Reader {return settle(se,id,.Unauthorized)}
         Source :: struct #packed {key:kai.Key,ip:[4]u8,port:u16le}
         Meet :: struct #packed {source:Source,repo:kai.Repo_Id,revision:kai.Revision}
         sources:[kai.SOURCES_MAX]Source
@@ -243,7 +314,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         for &x in sv.slots {
             if found==kai.SOURCES_MAX {break}
             if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.meet_port==0 || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
-            if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
+            if _,member:=authority.org_role(&o,x.c.peer);!member || authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
             meet:=Meet{repo=repo,revision=revision}
             meet.source.key=se.key
             meet.source.ip,meet.source.port=meet_place(se.c,ip,port,x.c)

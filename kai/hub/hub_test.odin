@@ -8,6 +8,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
@@ -134,7 +135,7 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     public,private:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
     testing.expect_value(t,remote.org_create(&ana.l,other,"hidden studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=public,name="lighthouse",public=true}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=public,name="lighthouse",access=.Public}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&ana.l,org,{id=private,name="vault"}),kai.Error.None)
     revision:=change_of(t,&ana.s,&ana.identity,{{"readme.txt","<script>alert(1)</script>\n"},{"assets/a.bin","\x00\x01\x02"}})
     hidden:=change_of(t,&ana.s,&ana.identity,{{"plan.txt","the hidden plan\n"}})
@@ -276,7 +277,7 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
     defer device_close(&ana)
     org,repo:=kai.random_id(kai.Org_Id),kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=repo,name="lighthouse",public=true}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=repo,name="lighthouse",access=.Public}),kai.Error.None)
     big:=strings.repeat("x",FILE_SHOWN_MAX+1,context.temp_allocator)
     revision:=change_of(t,&ana.s,&ana.identity,{{"a b/é.txt","spaced and accented\n"},{"big.txt",big}},size=1)
     publish(t,&ana,org,repo,revision)
@@ -388,8 +389,8 @@ an_unknown_org_makes_nothing_on_a_server :: proc(t:^testing.T) {
         e:=remote.org_create(&ana.l,org,fmt.tprintf("studio %d",k),"ana","desk",{})
         testing.expect_value(t,e,k<2?kai.Error.None:kai.Error.No_Space)
     }
-    listed:=folder_orgs(&sv.folder)
-    testing.expect(t,len(listed)==2 && slice.contains(listed,made[0]) && slice.contains(listed,made[1]),"the server lists the orgs it keeps")
+    listed,le:=authority.orgs_list(sv.backing)
+    testing.expect(t,le==.None && len(listed)==2 && slice.contains(listed,made[0]) && slice.contains(listed,made[1]),"the server lists the orgs it keeps")
 }
 
 // A client that expects 100 Continue gets it before it sends its body; a

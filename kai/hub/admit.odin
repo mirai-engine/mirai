@@ -42,25 +42,42 @@ Outbox :: struct {
     thread:^thread.Thread,
 }
 
-// The role of the session's device in org, read again every ROLE_SECONDS
-// with the scopes of the tokens it uses there: a member removed, a role
-// changed or a token dropped or past its time holds no longer than that.
+// What the session's device is in an org, and in one repository of it.
 @(private)
-session_role :: proc(se:^Caller,org:kai.Org_Id) -> (role:kai.Role,member:bool,public:bool,found:bool) {
-    if se.role_org==org && se.role_read!={} && time.tick_since(se.role_read)<ROLE_SECONDS*time.Second {return se.role,se.member,se.public,true}
+Standing :: struct {
+    org:kai.Org_Id,
+    repo:kai.Repo_Id,   // the repository it was asked of; zero: none
+    read:time.Tick,
+    member:bool,
+    role:kai.Role,      // in the org; None for who is no member
+    listed:bool,        // the org lists repo
+    repo_role:kai.Role, // in repo: authority.org_repo_role
+}
+
+// The standing of the session's device in org, and in repo when it names
+// one, read again every ROLE_SECONDS with the scopes of the tokens it uses
+// there: a member removed, a role changed or a token dropped or past its time
+// holds no longer than that. found false when the org does not read.
+@(private)
+session_standing :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id={}) -> (x:Standing,found:bool) {
+    x=se.standing
+    if x.org==org && x.read!={} && time.tick_since(x.read)<ROLE_SECONDS*time.Second && (repo=={} || repo==x.repo) {return x,true}
     o,e:=authority.org_read(se.sv.backing,org)
-    if e!=.None {return}
-    se.role_org,se.role_read=org,time.tick_now()
-    se.role,se.member=authority.org_role(&o,se.key)
-    se.public=false
-    for x in o.repos {se.public||=x.public}
+    if e!=.None {return {},false}
+    x={org=org,repo=repo,read=time.tick_now()}
+    x.role,x.member=authority.org_role(&o,se.key)
+    if repo!={} {
+        _,x.listed=authority.org_repo(&o,repo)
+        x.repo_role=authority.org_repo_role(&o,repo,se.key)
+    }
+    se.standing=x
     now:=time.now()._nsec
     for &t in se.tokens {
         if t.org!=org || t.scopes=={} {continue}
         t.scopes=token_scopes(&o,t.secret,now)
         if t.scopes=={} {crypto.zero_explicit(&t,size_of(t))}
     }
-    return se.role,se.member,se.public,true
+    return x,true
 }
 
 // The scopes the token of secret gives in o now.
@@ -74,7 +91,7 @@ token_scopes :: proc(o:^authority.Org,secret:[32]u8,now:i64) -> (scopes:authorit
 
 @(private)
 session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
-    if _,_,_,found:=session_role(se,org);!found {return false}
+    if _,found:=session_standing(se,org);!found {return false}
     for t in se.tokens {
         if t.org==org && scope in t.scopes {return true}
     }
@@ -156,14 +173,22 @@ watch_end :: proc(se:^Caller) {
     se.outbox=nil
 }
 
-// Tells every connection that watches org that something of it moved.
+// Tells the connections that watch org that something of it moved: all of
+// them that the org did, and those that read repo that its refs did.
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
+    o:authority.Org
+    if kind==.Refs {
+        e:authority.Error
+        if o,e=authority.org_read(sv.backing,org);e!=.None {return}
+    }
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     r:=repo
     for &x in sv.slots {
-        if x.watch_org==org {event_put(&x,kind,r[:])}
+        if x.watch_org!=org || x.c==nil {continue}
+        if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
+        event_put(&x,kind,r[:])
     }
 }
 
@@ -176,7 +201,8 @@ request_web_login :: proc(se:^Caller,id:u32,r:^kai.Reader) -> bool {
     password:=kai.read_sized(r)
     if !whole(r) {return false}
     member:=false
-    for org in folder_orgs(&sv.folder) {
+    orgs,_:=authority.orgs_list(b)
+    for org in orgs {
         o,e:=authority.org_read(b,org)
         if e==.None {_,member=authority.org_role(&o,se.key)}
         if member {break}
@@ -228,7 +254,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         return answer(se,id,{delivered})
     case .Watch:
         if !whole(r) {return false}
-        if _,member,_,_:=session_role(se,org);!member {return settle(se,id,.Unauthorized)}
+        if x,_:=session_standing(se,org);!x.member {return settle(se,id,.Unauthorized)}
         if se.outbox==nil {
             ob,oe:=new(Outbox)
             if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}

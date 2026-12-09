@@ -273,7 +273,7 @@ a_project_in_no_org_says_how_to_link_it :: proc(t:^testing.T) {
         {proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id) {
             org:=remote.team_org_ids(team)[0]
             testing.expect_value(t,remote.team_repo_remove(team,org,vcs.Repo_Id{1=1}),vcs.Error.None)
-            testing.expect_value(t,remote.team_repo_set(team,org,{id=id,name="Lighthouse",public=true}),vcs.Error.None)
+            testing.expect_value(t,remote.team_repo_set(team,org,{id=id,name="Lighthouse",access=.Public}),vcs.Error.None)
         },{repo,"org studio lists it","mirai kai publish --org studio --public"}},
     }
     for c in cases {

@@ -53,7 +53,7 @@ link_missing_why :: proc(t:^remote.Team,id:vcs.Repo_Id,root:string) -> string {
         append(&names,o.name)
         for r in o.repos {
             if r.id==id {
-                return fmt.tprintf("this project (repository %s) is in no org of this machine yet, though org %s lists it: mirai kai publish --org %s%s --project %s links it",repo,o.name,o.name,r.public?" --public":"",root)
+                return fmt.tprintf("this project (repository %s) is in no org of this machine yet, though org %s lists it: mirai kai publish --org %s%s --project %s links it",repo,o.name,o.name,r.access==.Public?" --public":"",root)
             }
             if r.name==title && named=="" {
                 other:=r.id
@@ -91,10 +91,10 @@ project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,public:bool) -> (l
     o,_:=remote.team_org(t,org) or_return
     x:=authority.Repo{id=l.repo,name=project_title(p.workspace.root)}
     if listed,ok:=authority.org_repo(&o,l.repo);ok {
-        if linked && listed.public==public {return l,.None}
-        x.name=listed.name
+        if linked && (listed.access==.Public)==public {return l,.None}
+        x=listed
     }
-    x.public=public
+    x.access=public?.Public:.Org
     remote.team_repo_set(t,org,x) or_return
     if !linked {remote.team_link(t,l) or_return}
     return l,.None
@@ -295,7 +295,7 @@ merge_bases :: proc(r:^vcs.Repo,parents:[]vcs.Revision) -> []vcs.Revision {
 
 @(private)
 files_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision) -> vcs.Error {
-    e:=remote.fetch_files(se,w.repo.s,l.org,revision,held,l.repo)
+    e:=remote.fetch_files(se,w.repo.s,l.org,l.repo,revision,held)
     if e!=.None {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
     return e
 }
@@ -759,7 +759,7 @@ pending_find :: proc(t:^remote.Team,org:vcs.Org_Id,text:string,token:bool) -> (h
 }
 
 @(private)
-SCOPE_WORDS :: [authority.Scope]string{.Read="read",.Cache_Read="cache-read",.Cache_Write="cache-write"}
+SCOPE_WORDS :: #partial [authority.Scope]string{.Read="read",.Cache_Read="cache-read",.Cache_Write="cache-write"}
 
 // The scopes of a token words name, read, cache-read and cache-write: ok
 // false for none, or for a word that is none of them.
@@ -767,7 +767,7 @@ scopes_of :: proc(words:[]string) -> (scopes:authority.Scopes,ok:bool) {
     names:=SCOPE_WORDS
     next: for word in words {
         for name,scope in names {
-            if strings.trim_space(word)==name {
+            if name!="" && strings.trim_space(word)==name {
                 scopes+={scope}
                 continue next
             }
@@ -782,7 +782,7 @@ scopes_words :: proc(scopes:authority.Scopes,allocator:=context.temp_allocator) 
     names:=SCOPE_WORDS
     words:=make([dynamic]string,0,len(names),allocator)
     for name,scope in names {
-        if scope in scopes {append(&words,name)}
+        if name!="" && scope in scopes {append(&words,name)}
     }
     return words[:]
 }
@@ -889,7 +889,7 @@ org_view :: proc(t:^remote.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.tem
     links:=remote.team_links(t)
     for r,i in o.repos {
         x:=&v.repos[i]
-        x.id,x.public=r.id,r.public
+        x.id,x.public=r.id,r.access==.Public
         x.name=clone(r.name,allocator) or_return
         if target,published:=remote.team_bookmark(t,id,r.id,BOOKMARK_DEFAULT);published {
             x.main_state=.Coming

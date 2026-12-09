@@ -2,19 +2,23 @@ package authority
 
 import "base:runtime"
 import "mirai:kai"
+import "mirai:store"
 
-// What a repository's server holds beside its objects, in two documents.
-// Refs: where each shared bookmark is, moved only from where its mover saw it
-// (compare and swap, so of two publishes at once one holds and the other is
-// told where the bookmark went), and the head each device pushed, which only
-// that device moves and so never races. Locks: which member holds which file,
-// until it releases it, publishes it or the time it asked for passes. A lock
-// is advice a client shows before two people edit what cannot merge: nothing
-// here refuses a publish because of one.
+// What a repository's server holds beside its objects, in one document. Where
+// each shared bookmark is, moved only from where its mover saw it (compare and
+// swap, so of two publishes at once one holds and the other is told where the
+// bookmark went), with who moved it there and when. The head each device
+// pushed, which only that device moves and so never races. The paths that are
+// held: a lock is one member's, until it drops it, publishes it or an admin
+// takes it over, and is advice a client shows before two people edit what
+// cannot merge: nothing here refuses a publish because of one. The last moves
+// of its bookmarks, and the objects removed from it for good.
 
 Bookmark :: struct {
     name:string,
     target:kai.Revision,
+    by:kai.Key, // who moved it there
+    at:i64,     // ns
 }
 
 // The newest change a device backed up: what keeps its objects on the server
@@ -25,29 +29,67 @@ Head :: struct {
     moved:i64, // ns
 }
 
-Refs :: struct {
-    bookmarks:[dynamic]Bookmark, // sorted by name, each once
-    heads:[dynamic]Head,         // sorted by key, each once
+Move_Why :: enum u8 {Publish,Create,Revert,Obliterate}
+
+// One move of a bookmark: zero from made it, zero to removed it.
+Move :: struct {
+    name:string,
+    from,to:kai.Revision,
+    by:kai.Key,
+    at:i64, // ns
+    why:Move_Why,
 }
 
-Lock :: struct {
+Hold_Kind :: enum u8 {
+    Lock, // one member edits the path
+    Rule, // the path is its holders' and of who has min_role
+}
+
+Hold :: struct {
     path:string,
-    holder:kai.Key,
-    expires:i64, // ns
+    kind:Hold_Kind,
+    min_role:kai.Role, // of a Rule; None in a Lock
+    by:kai.Key,        // who set it
+    at:i64,            // ns
+    holders:[]kai.Key, // sorted, each once; a Lock has the one that holds it
 }
 
-Locks :: struct {
-    locks:[dynamic]Lock, // sorted by path, each once
+// An object removed from the repository for good.
+Obliterated :: struct {
+    object:store.Hash,
+    by:kai.Key,
+    at:i64, // ns
+}
+
+Refs :: struct {
+    bookmarks:[dynamic]Bookmark,      // sorted by name, each once
+    heads:[dynamic]Head,              // sorted by key, each once
+    holds:[dynamic]Hold,              // sorted by path, each once
+    moves:[dynamic]Move,              // the last MOVES_MAX, oldest first
+    obliterated:[dynamic]Obliterated, // sorted by object, each once
 }
 
 @(private)
 head_id :: proc(h:^Head) -> kai.Key {return h.key}
 @(private)
-text_of :: proc{bookmark_text,lock_text}
+obliterated_id :: proc(o:^Obliterated) -> store.Hash {return o.object}
+@(private)
+text_of :: proc{bookmark_text,hold_text}
 @(private)
 bookmark_text :: proc(b:^Bookmark) -> string {return b.name}
 @(private)
-lock_text :: proc(l:^Lock) -> string {return l.path}
+hold_text :: proc(h:^Hold) -> string {return h.path}
+
+@(private)
+refs_make :: proc(allocator:runtime.Allocator) -> Refs {
+    return {
+        bookmarks=make([dynamic]Bookmark,allocator),
+        heads=make([dynamic]Head,allocator),
+        holds=make([dynamic]Hold,allocator),
+        moves=make([dynamic]Move,allocator),
+        obliterated=make([dynamic]Obliterated,allocator),
+    }
+}
 
 // Where the bookmark name is; zero when there is none.
 refs_bookmark :: proc(r:^Refs,name:string) -> kai.Revision {
@@ -55,17 +97,19 @@ refs_bookmark :: proc(r:^Refs,name:string) -> kai.Revision {
     return found?r.bookmarks[at].target:{}
 }
 
-// Moves the bookmark name from expect to next: zero expect makes it, zero
-// next removes it. Moved, with where it is, when it is not at expect.
-refs_bookmark_move :: proc(r:^Refs,name:string,expect,next:kai.Revision) -> (held:kai.Revision,error:Error) {
-    if !bookmark_valid(name) {return {},.Invalid_Argument}
+// Moves the bookmark name from expect to next, as by at now: zero expect
+// makes it, zero next removes it. Moved, with where it is, when it is not at
+// expect.
+refs_bookmark_move :: proc(r:^Refs,name:string,expect,next:kai.Revision,by:kai.Key,now:i64) -> (held:kai.Revision,error:Error) {
+    if !bookmark_valid(name) || by=={} {return {},.Invalid_Argument}
     at,found:=place_text(r.bookmarks[:],name)
     if found {held=r.bookmarks[at].target}
     if held!=expect {return held,.Moved}
     switch {
-    case next=={}: if found {ordered_remove(&r.bookmarks,at)}
-    case found: r.bookmarks[at].target=next
-    case: insert(&r.bookmarks,at,Bookmark{name,next},BOOKMARKS_MAX) or_return
+    case next==held:
+    case next=={}: ordered_remove(&r.bookmarks,at)
+    case found: r.bookmarks[at]={r.bookmarks[at].name,next,by,now}
+    case: insert(&r.bookmarks,at,Bookmark{name,next,by,now},BOOKMARKS_MAX) or_return
     }
     return next,.None
 }
@@ -81,37 +125,44 @@ refs_head_set :: proc(r:^Refs,key:kai.Key,target:kai.Revision,now:i64) -> Error 
     return .None
 }
 
+// Who holds the path of a hold another may not take: a lock's holder, or who
+// set the rule.
 @(private)
-locks_expire :: proc(l:^Locks,now:i64) {
-    #reverse for lock,i in l.locks {
-        if lock.expires<=now {ordered_remove(&l.locks,i)}
-    }
+hold_holder :: proc(h:^Hold) -> kai.Key {
+    return h.kind==.Lock?h.holders[0]:h.by
 }
 
-// Gives holder the path until expires, or renews it. Locked, with who holds
-// it, when another does and steal is not set.
-locks_take :: proc(l:^Locks,holder:kai.Key,path:string,now,expires:i64,steal:bool) -> (held:kai.Key,error:Error) {
-    if !path_valid(path) || !time_valid(expires,now,LOCK_SECONDS_MAX) {return {},.Invalid_Argument}
-    locks_expire(l,now)
-    at,found:=place_text(l.locks[:],path)
-    if found && l.locks[at].holder!=holder && !steal {return l.locks[at].holder,.Locked}
+// Gives holder the lock of path, set at now, or leaves it the one it has;
+// changed says whether r did. Locked, with who holds the path, when another
+// does and force is not set. The lock's one key is made in allocator.
+refs_lock_set :: proc(r:^Refs,holder:kai.Key,path:string,now:i64,force:bool,allocator:runtime.Allocator) -> (held:kai.Key,changed:bool,error:Error) {
+    if !path_valid(path) || holder=={} {return {},false,.Invalid_Argument}
+    at,found:=place_text(r.holds[:],path)
     if found {
-        l.locks[at]={path,holder,expires}
-    } else {
-        insert(&l.locks,at,Lock{path,holder,expires},LOCKS_MAX) or_return
+        held=hold_holder(&r.holds[at])
+        if r.holds[at].kind==.Lock && held==holder {return holder,false,.None}
+        if !force {return held,false,.Locked}
     }
-    return holder,.None
+    holders,e:=make([]kai.Key,1,allocator)
+    if e!=nil {return {},false,.Out_Of_Memory}
+    holders[0]=holder
+    lock:=Hold{path=path,kind=.Lock,by=holder,at=now,holders=holders}
+    if found {
+        r.holds[at]=lock
+    } else {
+        insert(&r.holds,at,lock,HOLDS_MAX) or_return
+    }
+    return holder,true,.None
 }
 
-// Releases the paths holder holds among paths; with force, whoever holds
-// them. How many it released.
-locks_release :: proc(l:^Locks,holder:kai.Key,paths:[]string,now:i64,force:bool) -> (released:int) {
-    locks_expire(l,now)
+// Drops the locks holder holds among paths; with force, whoever holds them.
+// How many it dropped.
+refs_lock_drop :: proc(r:^Refs,holder:kai.Key,paths:[]string,force:bool) -> (dropped:int) {
     for path in paths {
-        at,found:=place_text(l.locks[:],path)
-        if !found || l.locks[at].holder!=holder && !force {continue}
-        ordered_remove(&l.locks,at)
-        released+=1
+        at,found:=place_text(r.holds[:],path)
+        if !found || r.holds[at].kind!=.Lock || r.holds[at].holders[0]!=holder && !force {continue}
+        ordered_remove(&r.holds,at)
+        dropped+=1
     }
     return
 }
@@ -121,14 +172,41 @@ refs_encode :: proc(r:^Refs,allocator:runtime.Allocator) -> (w:kai.Writer) {
     w=doc_writer(.Refs,allocator)
     kai.write_value(&w,u16le(len(r.bookmarks)))
     kai.write_value(&w,u16le(len(r.heads)))
+    kai.write_value(&w,u16le(len(r.holds)))
+    kai.write_value(&w,u16le(len(r.moves)))
+    kai.write_value(&w,u16le(len(r.obliterated)))
     for b in r.bookmarks {
         kai.write_sized(&w,b.name)
         kai.write_value(&w,b.target)
+        kai.write_value(&w,b.by)
+        kai.write_value(&w,i64le(b.at))
     }
     for h in r.heads {
         kai.write_value(&w,h.key)
         kai.write_value(&w,h.target)
         kai.write_value(&w,i64le(h.moved))
+    }
+    for h in r.holds {
+        kai.write_sized(&w,h.path)
+        kai.write_value(&w,h.kind)
+        kai.write_value(&w,h.min_role)
+        kai.write_value(&w,h.by)
+        kai.write_value(&w,i64le(h.at))
+        kai.write_value(&w,u16le(len(h.holders)))
+        for k in h.holders {kai.write_value(&w,k)}
+    }
+    for m in r.moves {
+        kai.write_sized(&w,m.name)
+        kai.write_value(&w,m.from)
+        kai.write_value(&w,m.to)
+        kai.write_value(&w,m.by)
+        kai.write_value(&w,i64le(m.at))
+        kai.write_value(&w,m.why)
+    }
+    for o in r.obliterated {
+        kai.write_value(&w,o.object)
+        kai.write_value(&w,o.by)
+        kai.write_value(&w,i64le(o.at))
     }
     return
 }
@@ -139,13 +217,15 @@ refs_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (refs:Refs,error:E
     r:=kai.Reader{data=body}
     bookmarks:=int(kai.read_value(&r,u16le))
     heads:=int(kai.read_value(&r,u16le))
-    if r.short || bookmarks>BOOKMARKS_MAX || heads>HEADS_MAX {return {},.Corrupt}
-    refs.bookmarks=make([dynamic]Bookmark,allocator)
-    refs.heads=make([dynamic]Head,allocator)
+    holds:=int(kai.read_value(&r,u16le))
+    moves:=int(kai.read_value(&r,u16le))
+    obliterated:=int(kai.read_value(&r,u16le))
+    if r.short || bookmarks>BOOKMARKS_MAX || heads>HEADS_MAX || holds>HOLDS_MAX || moves>MOVES_MAX || obliterated>OBLITERATED_MAX {return {},.Corrupt}
+    refs=refs_make(allocator)
     for _ in 0..<bookmarks {
-        b:=Bookmark{name=kai.read_sized(&r),target=kai.read_value(&r,kai.Revision)}
+        b:=Bookmark{name=kai.read_sized(&r),target=kai.read_value(&r,kai.Revision),by=kai.read_value(&r,kai.Key),at=i64(kai.read_value(&r,i64le))}
         at,found:=place_text(refs.bookmarks[:],b.name)
-        if r.short || found || at!=len(refs.bookmarks) || b.target=={} || !bookmark_valid(b.name) {return {},.Corrupt}
+        if r.short || found || at!=len(refs.bookmarks) || b.target=={} || b.by=={} || !bookmark_valid(b.name) {return {},.Corrupt}
         if _,e:=append(&refs.bookmarks,b);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<heads {
@@ -154,84 +234,81 @@ refs_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (refs:Refs,error:E
         if r.short || found || at!=len(refs.heads) || h.key=={} || h.target=={} {return {},.Corrupt}
         if _,e:=append(&refs.heads,h);e!=nil {return {},.Out_Of_Memory}
     }
+    for _ in 0..<holds {
+        h:=Hold{path=kai.read_sized(&r),kind=kai.read_value(&r,Hold_Kind),min_role=kai.read_value(&r,kai.Role),by=kai.read_value(&r,kai.Key),at=i64(kai.read_value(&r,i64le))}
+        count:=int(kai.read_value(&r,u16le))
+        if r.short || count>HOLDERS_MAX || h.kind>max(Hold_Kind) || !role_valid(h.min_role) || h.by=={} || !path_valid(h.path) {return {},.Corrupt}
+        if h.kind==.Lock && (count!=1 || h.min_role!=.None) {return {},.Corrupt}
+        holders,e:=make([dynamic]kai.Key,0,count,allocator)
+        if e!=nil {return {},.Out_Of_Memory}
+        for _ in 0..<count {
+            k:=kai.read_value(&r,kai.Key)
+            to,held:=place(holders[:],k)
+            if r.short || held || to!=len(holders) || k=={} {return {},.Corrupt}
+            append(&holders,k)
+        }
+        h.holders=holders[:]
+        at,found:=place_text(refs.holds[:],h.path)
+        if found || at!=len(refs.holds) {return {},.Corrupt}
+        if _,ae:=append(&refs.holds,h);ae!=nil {return {},.Out_Of_Memory}
+    }
+    for _ in 0..<moves {
+        m:=Move{name=kai.read_sized(&r),from=kai.read_value(&r,kai.Revision),to=kai.read_value(&r,kai.Revision),by=kai.read_value(&r,kai.Key),at=i64(kai.read_value(&r,i64le)),why=kai.read_value(&r,Move_Why)}
+        if r.short || m.from==m.to || m.by=={} || m.why>max(Move_Why) || !bookmark_valid(m.name) {return {},.Corrupt}
+        if _,e:=append(&refs.moves,m);e!=nil {return {},.Out_Of_Memory}
+    }
+    for _ in 0..<obliterated {
+        o:=Obliterated{object=kai.read_value(&r,store.Hash),by=kai.read_value(&r,kai.Key),at=i64(kai.read_value(&r,i64le))}
+        at,found:=place(refs.obliterated[:],o.object)
+        if r.short || found || at!=len(refs.obliterated) || o.object=={} || o.by=={} {return {},.Corrupt}
+        if _,e:=append(&refs.obliterated,o);e!=nil {return {},.Out_Of_Memory}
+    }
     if r.short || r.at!=len(r.data) {return {},.Corrupt}
     return refs,.None
 }
 
-@(private)
-locks_encode :: proc(l:^Locks,allocator:runtime.Allocator) -> (w:kai.Writer) {
-    w=doc_writer(.Locks,allocator)
-    kai.write_value(&w,u16le(len(l.locks)))
-    for lock in l.locks {
-        kai.write_sized(&w,lock.path)
-        kai.write_value(&w,lock.holder)
-        kai.write_value(&w,i64le(lock.expires))
-    }
-    return
-}
-
-// The locks of a document's body, whose texts stay in body.
-@(private)
-locks_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (locks:Locks,error:Error) {
-    r:=kai.Reader{data=body}
-    count:=int(kai.read_value(&r,u16le))
-    if r.short || count>LOCKS_MAX {return {},.Corrupt}
-    locks.locks=make([dynamic]Lock,allocator)
-    for _ in 0..<count {
-        l:=Lock{path=kai.read_sized(&r),holder=kai.read_value(&r,kai.Key),expires=i64(kai.read_value(&r,i64le))}
-        at,found:=place_text(locks.locks[:],l.path)
-        if r.short || found || at!=len(locks.locks) || l.holder=={} || !path_valid(l.path) {return {},.Corrupt}
-        if _,e:=append(&locks.locks,l);e!=nil {return {},.Out_Of_Memory}
-    }
-    if r.short || r.at!=len(r.data) {return {},.Corrupt}
-    return locks,.None
-}
-
-// A repository with no document yet has no bookmark, head or lock.
+// A repository with no document yet has no bookmark, head or hold.
 @(private)
 refs_load :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (refs:Refs,version:Version,error:Error) {
     name:[DOC_NAME]u8
     body,held,e:=load(b,repo_doc("refs",org,repo,name[:]),.Refs,allocator)
-    if e==.Missing {
-        return {bookmarks=make([dynamic]Bookmark,allocator),heads=make([dynamic]Head,allocator)},{},.None
-    }
+    if e==.Missing {return refs_make(allocator),{},.None}
     if e!=.None {return {},{},e}
     refs=refs_decode(body,allocator) or_return
     return refs,held,.None
 }
 
 @(private)
-locks_load :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:runtime.Allocator) -> (locks:Locks,version:Version,error:Error) {
+refs_save :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,refs:^Refs,expect:Version,allocator:runtime.Allocator) -> Error {
+    w:=refs_encode(refs,allocator)
     name:[DOC_NAME]u8
-    body,held,e:=load(b,repo_doc("locks",org,repo,name[:]),.Locks,allocator)
-    if e==.Missing {return {locks=make([dynamic]Lock,allocator)},{},.None}
-    if e!=.None {return {},{},e}
-    locks=locks_decode(body,allocator) or_return
-    return locks,held,.None
+    return save(b,repo_doc("refs",org,repo,name[:]),&w,expect)
 }
 
-// The role of actor in a repository the org lists: Unauthorized below need,
-// Missing when the org does not list the repository.
+// The role of actor in a repository the org lists (org_repo_role):
+// Unauthorized below need, Missing to a member when the org does not list
+// the repository.
 @(private)
 repo_role :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,need:kai.Role,allocator:runtime.Allocator) -> (role:kai.Role,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
-    member:bool
-    role,member=org_role(&o,actor)
-    if !member || role<need {return {},.Unauthorized}
-    if _,listed:=org_repo(&o,repo);!listed {return {},.Missing}
+    if _,listed:=org_repo(&o,repo);!listed {
+        _,member:=org_role(&o,actor)
+        return {},member?.Missing:.Unauthorized
+    }
+    role=org_repo_role(&o,repo,actor)
+    if role<need {return {},.Unauthorized}
     return role,.None
 }
 
 // --- What a server calls, in allocator, which the caller frees at once.
 
-// The bookmarks and heads of a repository: a member's, or anyone's when the
-// repository is public (who is zero for a reader with no key) or when the
-// caller vouches for a token that reads the org (scoped).
+// The bookmarks, heads and holds of a repository: of who reads it
+// (org_repo_role; who is zero for a reader with no key), or of a caller that
+// vouches for a token that reads the org (scoped).
 refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
-    listed,ok:=org_repo(&o,repo)
-    if !ok {return {},.Missing}
-    if _,member:=org_role(&o,who);!member && !listed.public && !scoped {return {},.Unauthorized}
+    if _,listed:=org_repo(&o,repo);!listed {return {},.Missing}
+    if !scoped && org_repo_role(&o,repo,who)<.Reader {return {},.Unauthorized}
     refs,_=refs_load(b,org,repo,allocator) or_return
     return
 }
@@ -239,15 +316,13 @@ refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=
 // Moves a bookmark of a repository from expect to next: a writer's. The
 // caller checked that every object next reaches is on the server, so a
 // bookmark never names what the server lacks. Moved gives where it is.
-bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
+bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
     _=repo_role(b,org,repo,actor,.Writer,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
         moved:Error
-        if held,moved=refs_bookmark_move(&refs,name,expect,next);moved!=.None {return held,moved}
-        w:=refs_encode(&refs,allocator)
-        name:[DOC_NAME]u8
-        if e:=save(b,repo_doc("refs",org,repo,name[:]),&w,version);e!=.Conflict {return held,e}
+        if held,moved=refs_bookmark_move(&refs,name,expect,next,actor,now);moved!=.None {return held,moved}
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return held,e}
     }
     return {},.Busy
 }
@@ -258,50 +333,36 @@ head_set :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,target:
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
         refs_head_set(&refs,actor,target,now) or_return
-        w:=refs_encode(&refs,allocator)
-        name:[DOC_NAME]u8
-        if e:=save(b,repo_doc("refs",org,repo,name[:]),&w,version);e!=.Conflict {return e}
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return e}
     }
     return .Busy
 }
 
-// The locks of a repository that hold now: a member's.
-locks_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,now:i64,allocator:=context.temp_allocator) -> (locks:Locks,error:Error) {
-    _=repo_role(b,org,repo,who,.Reader,allocator) or_return
-    locks,_=locks_load(b,org,repo,allocator) or_return
-    locks_expire(&locks,now)
-    return
-}
-
-// Gives actor the path for seconds from now, or renews it: a writer's; an
-// admin takes it over from another with steal. Locked gives who holds it.
-lock_take :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,path:string,now,seconds:i64,steal:=false,allocator:=context.temp_allocator) -> (held:kai.Key,error:Error) {
-    if seconds<=0 || seconds>LOCK_SECONDS_MAX {return {},.Invalid_Argument}
+// Gives actor the lock of path, or leaves it the one it has: a writer's; an
+// admin takes it over from another with force. Locked gives who holds it.
+lock_set :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,path:string,now:i64,force:=false,allocator:=context.temp_allocator) -> (held:kai.Key,error:Error) {
     role:=repo_role(b,org,repo,actor,.Writer,allocator) or_return
-    if steal && role!=.Admin {return {},.Unauthorized}
+    if force && role!=.Admin {return {},.Unauthorized}
     for _ in 0..<UPDATE_TRIES {
-        locks,version:=locks_load(b,org,repo,allocator) or_return
-        taken:Error
-        if held,taken=locks_take(&locks,actor,path,now,now+seconds*1e9,steal);taken!=.None {return held,taken}
-        w:=locks_encode(&locks,allocator)
-        name:[DOC_NAME]u8
-        if e:=save(b,repo_doc("locks",org,repo,name[:]),&w,version);e!=.Conflict {return held,e}
+        refs,version:=refs_load(b,org,repo,allocator) or_return
+        changed:bool
+        set:Error
+        if held,changed,set=refs_lock_set(&refs,actor,path,now,force,allocator);set!=.None || !changed {return held,set}
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return held,e}
     }
     return {},.Busy
 }
 
-// Releases the paths actor holds among paths, what a publish of them does
-// too; an admin releases whoever holds them with force. How many it released.
-lock_release :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:[]string,now:i64,force:=false,allocator:=context.temp_allocator) -> (released:int,error:Error) {
+// Drops the locks actor holds among paths, what a publish of them does too;
+// an admin drops whoever holds them with force. How many it dropped.
+lock_drop :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:[]string,force:=false,allocator:=context.temp_allocator) -> (dropped:int,error:Error) {
     role:=repo_role(b,org,repo,actor,.Writer,allocator) or_return
     if force && role!=.Admin {return 0,.Unauthorized}
     for _ in 0..<UPDATE_TRIES {
-        locks,version:=locks_load(b,org,repo,allocator) or_return
-        released=locks_release(&locks,actor,paths,now,force)
-        if released==0 {return 0,.None}
-        w:=locks_encode(&locks,allocator)
-        name:[DOC_NAME]u8
-        if e:=save(b,repo_doc("locks",org,repo,name[:]),&w,version);e!=.Conflict {return released,e}
+        refs,version:=refs_load(b,org,repo,allocator) or_return
+        dropped=refs_lock_drop(&refs,actor,paths,force)
+        if dropped==0 {return 0,.None}
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return dropped,e}
     }
     return 0,.Busy
 }
@@ -320,9 +381,7 @@ heads_retire :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,before:i64,alloca
             retired+=1
         }
         if retired==0 {return 0,.None}
-        w:=refs_encode(&refs,allocator)
-        name:[DOC_NAME]u8
-        if e:=save(b,repo_doc("refs",org,repo,name[:]),&w,version);e!=.Conflict {return retired,e}
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return retired,e}
     }
     return 0,.Busy
 }

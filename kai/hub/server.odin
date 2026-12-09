@@ -15,9 +15,10 @@ import "mirai:store"
 
 // The Kai server: the one authority of its orgs. It keeps who is in each org
 // and where each repository's bookmarks are (kai/authority, over a folder of
-// documents), every chunk its members push, in a store per org, and the
-// outputs of the org's cache in another, so evicting the cache never touches
-// history. A machine connects, proves its device key in the handshake, asks
+// documents), every chunk its members push, in a store per repository, and
+// the outputs of each org's cache in another, so evicting the cache never
+// touches history and a reader of one repository is served nothing of
+// another. A machine connects, proves its device key in the handshake, asks
 // and is answered (kai.Msg): the server never calls a machine, and nothing it
 // is told is trusted until checked: a chunk against its address, a change
 // against its author's signature, a head against the objects it reaches, a
@@ -35,10 +36,11 @@ OUTBOX_BYTES :: 64<<10       // events that wait for a watcher beyond what its s
 ORGS_DEFAULT :: 64
 TOKENS_PER_SESSION :: 4
 CACHE_NAMESPACE :: "cache"
-OPERATOR_FILE :: "operator"
+KEY_FILE :: "key" // under the root, where the server's secrets are while options.key names no file
 
 Server_Options :: struct {
     root:string,
+    key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
     host:string,  // IPv4 to bind; "" for every interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
     open:bool,    // anyone may make an org, else only who holds the operator's secret
@@ -53,7 +55,7 @@ Server_Options :: struct {
 Server :: struct {
     options:Server_Options,
     root:string,
-    s:store.Store,          // <root>/server: where the server's key is kept
+    s:store.Store,          // <root>/server: where the web view's accounts are kept
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make an org
     folder:Folder,
@@ -64,6 +66,7 @@ Server :: struct {
     slots:[SERVER_CONNECTIONS]Slot,
     orgs:map[kai.Org_Id]^Org_Stores,
     ended:sync.Cond,        // a slot was freed
+    drained:sync.Cond,      // a request gave back a store that is being removed
     stopping:bool,          // atomic
     accept:^thread.Thread,
     web:Web,
@@ -86,9 +89,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
-    ie:kai.Error
-    if sv.identity,ie=kai.machine_identity(&sv.s);ie!=.None {return fail(sv,"the server's key does not read: give this user access to its folder")}
-    if kai.machine_secret(&sv.s,OPERATOR_FILE,sv.operator[:])!=.None {return fail(sv,"the operator's secret does not read: give this user access to the server's folder")}
+    if !server_secrets(sv) {return fail(sv,"the server's key does not read: give this user access to its file (--key)")}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
@@ -119,6 +120,21 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     return "",true
 }
 
+// Reads the server's secrets, the one place that does: the seed of its key,
+// then the operator's secret, 32 bytes each, in the file options.key names,
+// made random and owner-only the first time (kai.secret_file).
+@(private)
+server_secrets :: proc(sv:^Server) -> bool {
+    file:=sv.options.key
+    if file=="" {file=strings.concatenate({sv.root,"/",KEY_FILE},context.temp_allocator)}
+    secrets:[64]u8
+    defer crypto.zero_explicit(&secrets,size_of(secrets))
+    if kai.secret_file(file,secrets[:])!=.None {return false}
+    copy(sv.identity.seed[:],secrets[:32])
+    copy(sv.operator[:],secrets[32:])
+    return kai.identity_derive(&sv.identity)
+}
+
 // Ends every connection, waits for its thread and closes the stores.
 server_stop :: proc(sv:^Server) {
     web_stop(sv)
@@ -143,9 +159,12 @@ server_stop :: proc(sv:^Server) {
 @(private)
 server_free :: proc(sv:^Server) {
     for _,o in sv.orgs {
-        for space in kai.Space {
-            if o.open[space] {store.close(&o.stores[space])}
+        for _,k in o.repos {
+            if k.open {store.close(&k.s)}
+            free(k,sv.allocator)
         }
+        delete(o.repos)
+        if o.cache.open {store.close(&o.cache.s)}
         delete(o.cache_used)
         free(o,sv.allocator)
     }
@@ -249,17 +268,13 @@ Caller :: struct {
     c:^kai.Conn,
     key:kai.Key,
     tokens:[TOKENS_PER_SESSION]Session_Token,
-    role_org:kai.Org_Id, // the org whose role was read last
-    role:kai.Role,
-    member:bool,
-    public:bool,         // that org has a public repository
-    role_read:time.Tick,
-    put_org:kai.Org_Id,  // the org of the Puts since the last Put_End
-    put_spaces:bit_set[kai.Space], // and their spaces
+    standing:Standing,   // what it is in the org and the repository it asked of last
+    put_open:bool,       // a Put came since the last Put_End
+    put_org:kai.Org_Id,  // the org of those Puts
+    put_repo:kai.Repo_Id, // and their repository, or the org's cache
     put_chunks:u32,      // kept since the last Put_End
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
-    reach:Reach,
     outbox:^Outbox,      // once it watches
     raw:[]u8,            // store.CHUNK_MAX bytes
     out:kai.Chunk_Out,
@@ -294,10 +309,6 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     if be!=nil || re!=nil {return}
     se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,raw=raw}
     defer crypto.zero_explicit(&se.tokens,size_of(se.tokens))
-    defer {
-        delete(se.reach.roots)
-        delete(se.reach.chunks)
-    }
     defer watch_end(&se)
     oe:kai.Error
     if se.out,oe=kai.chunk_out_make(c,.Chunks,nil);oe!=.None {return}
@@ -351,9 +362,12 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
     case .Exists: return .Exists
     case .Expired: return .Expired
     case .Moved: return .Moved
-    case .Locked: return .Locked
+    case .Locked,.Mounted: return .Locked
     case .Busy,.Conflict: return .Busy
     case .Corrupt,.Out_Of_Memory,.Io: return .Failed
+    case .Diverged: return .Diverged
+    case .Stale: return .Stale
+    case .Gone: return .Gone
     }
     return .Failed
 }
@@ -364,19 +378,55 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
 @(private)
 whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
 
+// Refuses what no server does yet, once its request was read whole.
+@(private)
+pending :: proc(se:^Caller,id:u32,what:string) -> bool {
+    return refuse(se,id,.Invalid,fmt.tprintf("this server does not %s yet",what))
+}
+
+// Reads whole a request no server serves yet and refuses it.
+@(private)
+request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    what:string
+    #partial switch kind {
+    case .Obliterate:
+        kai.read_value(r,kai.Repo_Id)
+        count:=int(kai.read_value(r,u16le))
+        if r.short || count>authority.OBLITERATED_MAX {return false}
+        for _ in 0..<count {kai.read_value(r,store.Hash)}
+        what="remove content from a repository for good"
+    case .Org_Policy:
+        if kai.read_value(r,u8)>u8(max(authority.Cache_Policy)) {return false}
+        what="set who writes an org's cache"
+    case .Cache_Purge:
+        kai.read_value(r,kai.Key)
+        kai.read_value(r,i64le)
+        what="purge an org's cache"
+    case .Cache_Stats: what="count an org's cache"
+    case .Audit_Read:
+        kai.read_value(r,u16le)
+        what="keep a log of what changes an org"
+    case .Orgs_List: what="list its orgs"
+    }
+    if !whole(r) {return false}
+    return pending(se,id,what)
+}
+
 // Serves one request; false ends the connection: a body that does not parse,
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     if kind==.Web_Login {return request_web_login(se,id,r)}
+    if kind==.Orgs_List {return request_pending(se,kind,id,r)}
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
-         .Refs_Read,.Head_Set,.Bookmark_Move,.Locks_Read,.Lock_Take,.Lock_Release,.Holds,.Sources:
+         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources:
         return request_refs(se,kind,id,org,r)
     case .Missing,.Put,.Put_End,.Get,.Graph: return request_storage(se,kind,id,org,r)
     case .Cache_Get,.Cache_Put: return request_cache(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
+    case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats,.Audit_Read: return request_pending(se,kind,id,r)
     }
     return false
 }

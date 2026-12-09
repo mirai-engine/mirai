@@ -95,7 +95,7 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
     repo:authority.Repo
     listed:=kai.hex_parse(parts[1],id[:])
     if listed {repo,listed=authority.org_repo(&v.org,id)}
-    if !listed || !(repo.public || v.member) {
+    if !listed || authority.org_repo_role(&v.org,repo.id,v.key)<.Reader {
         out.status=404
         return
     }
@@ -104,12 +104,14 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
         out.status=404
         return
     }
-    // Only an org that exists opens a store, and only for a page of one of its repositories.
-    v.s=server_store(sv,org,.Repos)
-    if v.s==nil {
+    // Only a repository an org lists opens a store, and only for a page of it.
+    k,_:=store_take(sv,org,repo.id)
+    if k==nil {
         out.status=500
         return
     }
+    defer store_done(sv,k)
+    v.s=&k.s
     switch {
     case len(parts)==2: repo_page(&v,repo,&refs,who,out)
     case len(parts)>=4 && parts[2]=="c": change_page(&v,repo,&refs,parts[3],who,out)
@@ -161,8 +163,8 @@ same_origin :: proc(r:^Request) -> bool {
 Org_Access :: struct {
     org:authority.Org,
     key:kai.Key,      // of who looks; zero for nobody
-    member:bool,
-    s:^store.Store,   // the org's repositories, once a page of one opens
+    member:bool,      // with a role in the org: it sees who else is in it
+    s:^store.Store,   // of the repository a page shows
 }
 
 @(private)
@@ -172,18 +174,24 @@ org_access :: proc(sv:^Server,id:kai.Org_Id,who:^Web_Session) -> (v:Org_Access,o
     v.org=o
     if who!=nil {
         v.key=who.key
-        _,v.member=authority.org_role(&v.org,who.key)
+        role,_:=authority.org_role(&v.org,who.key)
+        v.member=role>=.Reader
     }
-    public:=false
-    for r in o.repos {public||=r.public}
-    return v,v.member || public
+    // An org shows to who reads a repository of it, and of it those alone.
+    seen:=make([dynamic]authority.Repo,context.temp_allocator)
+    for r in o.repos {
+        if authority.org_repo_role(&v.org,r.id,v.key)>=.Reader {append(&seen,r)}
+    }
+    v.org.repos=seen
+    return v,v.member || len(seen)>0
 }
 
 @(private)
 home_page :: proc(sv:^Server,who:^Web_Session,out:^Out) {
     b:=page_begin(out,"Kai",who)
     mine,public:=0,0
-    for id in folder_orgs(&sv.folder) {
+    orgs,_:=authority.orgs_list(sv.backing)
+    for id in orgs {
         v,ok:=org_access(sv,id,who)
         if !ok {continue}
         if v.member {
@@ -193,7 +201,6 @@ home_page :: proc(sv:^Server,who:^Web_Session,out:^Out) {
             continue
         }
         for r in v.org.repos {
-            if !r.public {continue}
             if public==0 {strings.write_string(b,"<h2>Public repositories</h2><ul class=\"list\">")}
             public+=1
             fmt.sbprintf(b,"<li><a href=\"/%s/%s\">%s</a> <span class=\"muted\">of %s</span></li>",id_text(id),id_text(r.id),html(r.name),html(v.org.name))
@@ -210,8 +217,7 @@ org_page :: proc(v:^Org_Access,who:^Web_Session,out:^Out) {
     fmt.sbprintf(b,"<h1>%s</h1><h2>Repositories</h2><ul class=\"list\">",html(v.org.name))
     org:=v.org.id
     for r in v.org.repos {
-        if !r.public && !v.member {continue}
-        fmt.sbprintf(b,"<li><a href=\"/%s/%s\">%s</a>%s</li>",id_text(org),id_text(r.id),html(r.name),r.public?" <span class=\"tag\">public</span>":"")
+        fmt.sbprintf(b,"<li><a href=\"/%s/%s\">%s</a>%s</li>",id_text(org),id_text(r.id),html(r.name),r.access==.Public?" <span class=\"tag\">public</span>":"")
     }
     strings.write_string(b,"</ul>")
     if v.member {

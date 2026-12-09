@@ -519,15 +519,12 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
         }
         for path in paths {
             if _,e:=ka.lock(p,t,path,.Steal in a.flags);e!=.None {return kai_why(verb,t)}
-            fmt.printfln("You hold %s for %d hours: your next publish releases it, or mirai kai lock --release.",path,ka.LOCK_SECONDS/3600)
+            fmt.printfln("You hold %s: your next publish releases it, or mirai kai lock --release.",path)
         }
         if len(paths)>0 {return 0}
         list:=make([dynamic]ka.Lock_View,context.temp_allocator)
         if ka.locks(p,t,&list)!=.None {return kai_why(verb,t)}
-        for l in list {
-            left:=time.Duration(l.expires-time.now()._nsec)
-            fmt.printfln("%s %s%s, %.1f hours left",l.path,l.holder,l.mine?" (you)":"",max(time.duration_hours(left),0))
-        }
+        for l in list {fmt.printfln("%s %s%s",l.path,l.holder,l.mine?" (you)":"")}
         if len(list)==0 {fmt.println("no locks")}
     }
     return 0

@@ -6,10 +6,11 @@ import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
 
 // Runs the server until the process ends: what `mirai kai serve` and the
-// headless mirai-kai run. It prints the name clients reach it by
+// headless mirai-kai run. Its key and its operator's secret are in the file
+// --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial), the web view's
 // address with --http and the operator's secret, which `mirai kai org new
 // --operator` takes while the server is not --open.
@@ -31,6 +32,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         ok:=true
         switch args[k-1] {
         case "--root": options.root=value
+        case "--key": options.key=value
         case "--host": options.host=value
         case "--public": public=value
         case "--http": options.http=value

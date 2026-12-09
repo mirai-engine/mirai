@@ -112,7 +112,7 @@ take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash)
         if o!={} {append(&held,o)}
     }
     if len(held)==0 {return .None}
-    e:=remote.fetch_objects(&c.l,into,c.org,.Cache,held[:])
+    e:=remote.fetch_objects(&c.l,into,c.org,kai.CACHE,held[:])
     if e!=.None {
         for &o in outputs {o={}}
         // An output the server names and does not hold whole is one it has none of.
@@ -132,8 +132,8 @@ give :: proc(c:^Client,s:^store.Store,key,output:store.Hash) -> bool {
     for {
         held:=c.connected
         if !reach(c) {return false}
-        lacking,e:=remote.missing(&c.l,c.org,.Cache,chunks[:])
-        if e==.None && len(lacking)>0 {e=remote.put(&c.l,s,c.org,.Cache,lacking)}
+        lacking,e:=remote.missing(&c.l,c.org,kai.CACHE,chunks[:])
+        if e==.None && len(lacking)>0 {e=remote.put(&c.l,s,c.org,kai.CACHE,lacking)}
         if e==.None {_,e=remote.cache_put(&c.l,c.org,key,output)}
         if e==.None {break}
         if !lost(c,e,held) {return false}

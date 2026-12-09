@@ -30,7 +30,7 @@ Session :: struct {
     refusal:kai.Refusal,  // why the server refused the last call that failed
     why:string,           // and what it said to do, "" when the failure is not its refusal
     why_bytes:[512]u8,
-    holder:kai.Key,       // who holds the path a Lock_Take was refused for
+    holder:kai.Key,       // who holds the path a lock_set was refused for
     progress:^Progress,   // counts what a push or a pull moves, when given
     server:string,        // host:port#key, in allocator: a large download opens more connections to it
     identity:kai.Identity,
@@ -282,8 +282,15 @@ member_remove :: proc(l:^Session,org:kai.Org_Id,key:kai.Key) -> kai.Error {
 repo_set :: proc(l:^Session,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
     w:=body_make(org)
     kai.write_value(&w,repo.id)
-    kai.write_value(&w,u8(repo.public))
+    kai.write_value(&w,repo.access)
+    kai.write_value(&w,repo.min_role)
+    kai.write_value(&w,repo.owner_repo)
     kai.write_sized(&w,repo.name)
+    kai.write_value(&w,u16le(len(repo.roles)))
+    for x in repo.roles {
+        kai.write_value(&w,x.key)
+        kai.write_value(&w,x.role)
+    }
     _,e:=send(l,.Repo_Set,&w)
     return e
 }
@@ -368,10 +375,10 @@ web_login :: proc(l:^Session,name,password:string) -> kai.Error {
     return e
 }
 
-// --- Refs and locks ---
+// --- Refs and holds ---
 
-// The bookmarks of a repository and the head each device pushed, in
-// allocator; doc: the bytes they were read from.
+// The bookmarks of a repository, the head each device pushed and the paths
+// that are held, in allocator; doc: the bytes they were read from.
 refs_read :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:authority.Refs,doc:[]u8,error:kai.Error) {
     w:=body_make(org)
     kai.write_value(&w,repo)
@@ -419,40 +426,31 @@ bookmark_move :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,name:string,exp
     return moved_of(l,send(l,.Bookmark_Move,&w))
 }
 
-// Takes the lock of path for seconds; steal: an admin's, over who holds it.
-// Locked says who holds it in l.holder.
-lock_take :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,path:string,seconds:u32,steal:=false) -> kai.Error {
+// Takes the lock of path for this device; force: an admin's, over who holds
+// it. Locked says who holds it in l.holder.
+lock_set :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,path:string,force:=false) -> kai.Error {
     w:=body_make(org)
     kai.write_value(&w,repo)
-    kai.write_value(&w,u32le(seconds))
-    kai.write_value(&w,u8(steal))
+    kai.write_value(&w,authority.Hold_Kind.Lock)
+    kai.write_value(&w,kai.Role.None)
+    kai.write_value(&w,u8(force))
     kai.write_sized(&w,path)
-    _,e:=send(l,.Lock_Take,&w)
+    kai.write_value(&w,u16le(1))
+    kai.write_value(&w,l.identity.key)
+    _,e:=send(l,.Hold_Set,&w)
     return e
 }
 
-// Releases the locks this device holds on paths (force: an admin's, whoever holds them).
-lock_release :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,paths:[]string,force:=false) -> (released:int,error:kai.Error) {
+// Drops the locks this device holds on paths (force: an admin's, whoever holds them).
+lock_drop :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,paths:[]string,force:=false) -> (dropped:int,error:kai.Error) {
     w:=body_make(org)
     kai.write_value(&w,repo)
     kai.write_value(&w,u8(force))
     kai.write_value(&w,u16le(len(paths)))
     for p in paths {kai.write_sized(&w,p)}
-    answer:=send(l,.Lock_Release,&w) or_return
+    answer:=send(l,.Hold_Drop,&w) or_return
     if len(answer)!=2 {return 0,session_fail(l,.Corrupt)}
     return int(answer[0])|int(answer[1])<<8,.None
-}
-
-locks_read :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (locks:authority.Locks,error:kai.Error) {
-    w:=body_make(org)
-    kai.write_value(&w,repo)
-    answer:=send(l,.Locks_Read,&w) or_return
-    doc,me:=make([]u8,len(answer),allocator)
-    if me!=nil {return {},.Out_Of_Memory}
-    copy(doc,answer)
-    ae:authority.Error
-    if locks,ae=authority.locks_of_bytes(doc,allocator);ae!=.None {return {},session_fail(l,.Corrupt)}
-    return locks,.None
 }
 
 // --- The cache ---
@@ -487,7 +485,7 @@ cache_put :: proc(l:^Session,org:kai.Org_Id,key,output:store.Hash) -> (stands:st
 // What a server tells a connection that watches an org.
 Event :: struct {
     kind:kai.Event_Kind,
-    repo:kai.Repo_Id, // of Refs and Locks
+    repo:kai.Repo_Id, // of Refs
     from:kai.Key,     // of a Note
     note:[]u8,        // in the session's buffer until the next call
     meet:Meeting,     // of a Meet
@@ -504,8 +502,8 @@ Meeting :: struct #packed {
     revision:kai.Revision,
 }
 
-// Asks the server to tell this connection whenever a ref, a lock or the
-// members of org move, and what its members send this device (note). The
+// Asks the server to tell this connection whenever the refs of a repository
+// it reads or the members of org move, and what its members send this device (note). The
 // session keeps up to EVENTS_HELD events that come while a later request
 // waits for its answer, so it asks and watches on one connection.
 watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
@@ -561,7 +559,7 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     event.kind=kai.Event_Kind(bytes[0])
     rest:=bytes[1:]
     #partial switch event.kind {
-    case .Refs,.Locks:
+    case .Refs:
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
         copy(event.repo[:],rest)
     case .Note:

@@ -7,6 +7,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "mirai:kai"
+import "mirai:store"
 
 // A backing in memory, with one fault: before_put runs once before the next
 // put compares, as another server writing meanwhile would.
@@ -41,6 +42,12 @@ memory_backing :: proc(m:^Memory) -> Backing {
         m.writes+=1
         if old,found:=m.docs[name];found {
             delete(old)
+            if len(doc)==0 {
+                key,_:=delete_key(&m.docs,name)
+                delete_key(&m.versions,name)
+                delete(key)
+                return {},.None
+            }
             m.docs[name]=slice.clone(doc)
             m.versions[name]=m.writes
         } else {
@@ -50,7 +57,15 @@ memory_backing :: proc(m:^Memory) -> Backing {
         }
         return memory_version(m.writes),.None
     }
-    return {data=m,get=get,put=put}
+    list :: proc(data:rawptr,prefix:string,allocator:runtime.Allocator) -> (names:[]string,error:Error) {
+        m:=(^Memory)(data)
+        found:=make([dynamic]string,allocator)
+        for name in m.docs {
+            if strings.has_prefix(name,prefix) {append(&found,strings.clone(name,allocator))}
+        }
+        return found[:],.None
+    }
+    return {data=m,get=get,put=put,list=list}
 }
 
 @(private="file")
@@ -125,7 +140,7 @@ studio :: proc(t:^testing.T,m:^Memory) -> (b:Backing,ok:bool) {
 // Each change of an org is its role's: a table of who tries what.
 @(test)
 only_who_may_changes_an_org :: proc(t:^testing.T) {
-    Act :: enum {Member_Add,Member_Remove,Leave,Repo_Add,Repo_Rename,Repo_Remove,Invite,Token,Bookmark,Head,Lock,Steal,Locks_Read}
+    Act :: enum {Member_Add,Member_Remove,Leave,Repo_Add,Repo_Rename,Repo_Remove,Invite,Token,Bookmark,Head,Lock,Take_Over,Refs_Read}
     try :: proc(b:Backing,actor:u8,act:Act) -> Error {
         who:=key(actor)
         switch act {
@@ -138,17 +153,17 @@ only_who_may_changes_an_org :: proc(t:^testing.T) {
         case .Invite: return invite_make(b,ORG,who,secret(1),.Writer,"",NOW,3600)
         case .Token: return token_make(b,ORG,who,secret(2),{.Cache_Read},"ci",NOW,3600)
         case .Bookmark:
-            _,e:=bookmark_move(b,ORG,repo(GAME),who,"main",{},rev(1))
+            _,e:=bookmark_move(b,ORG,repo(GAME),who,"main",{},rev(1),NOW)
             return e
         case .Head: return head_set(b,ORG,repo(GAME),who,rev(1),NOW)
         case .Lock:
-            _,e:=lock_take(b,ORG,repo(GAME),who,"a.scene",NOW,60)
+            _,e:=lock_set(b,ORG,repo(GAME),who,"a.scene",NOW)
             return e
-        case .Steal:
-            _,e:=lock_take(b,ORG,repo(GAME),who,"a.scene",NOW,60,true)
+        case .Take_Over:
+            _,e:=lock_set(b,ORG,repo(GAME),who,"a.scene",NOW,true)
             return e
-        case .Locks_Read:
-            _,e:=locks_read(b,ORG,repo(GAME),who,NOW)
+        case .Refs_Read:
+            _,e:=refs_read(b,ORG,repo(GAME),who)
             return e
         }
         return .None
@@ -165,8 +180,8 @@ only_who_may_changes_an_org :: proc(t:^testing.T) {
         {ADMIN,.Token,.None},{WRITER,.Token,.Unauthorized},
         {ADMIN,.Bookmark,.None},{WRITER,.Bookmark,.None},{READER,.Bookmark,.Unauthorized},{STRANGER,.Bookmark,.Unauthorized},
         {WRITER,.Head,.None},{READER,.Head,.Unauthorized},
-        {WRITER,.Lock,.None},{READER,.Lock,.Unauthorized},{ADMIN,.Steal,.None},{WRITER,.Steal,.Unauthorized},
-        {READER,.Locks_Read,.None},{STRANGER,.Locks_Read,.Unauthorized},
+        {WRITER,.Lock,.None},{READER,.Lock,.Unauthorized},{ADMIN,.Take_Over,.None},{WRITER,.Take_Over,.Unauthorized},
+        {READER,.Refs_Read,.None},{STRANGER,.Refs_Read,.Unauthorized},
     }
     for c in cases {
         m:Memory
@@ -200,14 +215,103 @@ an_org_keeps_its_shape :: proc(t:^testing.T) {
     testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(2),name="GAME"}),Error.Exists)
     testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(2),name="con"}),Error.Invalid_Argument)
     testing.expect_value(t,repo_set(b,ORG,admin,{name="tools"}),Error.Invalid_Argument)
-    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(GAME),name="Game",public=true}),Error.None)
+    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(GAME),name="Game",access=.Public}),Error.None)
     testing.expect_value(t,repo_remove(b,ORG,admin,repo(8)),Error.Missing)
     testing.expect_value(t,member_set(b,kai.Org_Id{0=8},admin,{key=key(30),role=.Reader,name="zed",device="vm"}),Error.Missing)
     o,e:=org_read(b,ORG)
     testing.expect_value(t,e,Error.None)
     testing.expect_value(t,len(o.members),3)
     testing.expect_value(t,len(o.repos),1)
-    testing.expect(t,o.repos[0].public && o.repos[0].name=="Game")
+    testing.expect(t,o.repos[0].access==.Public && o.repos[0].name=="Game")
+}
+
+// The role of a device in a repository is what the org and the repository
+// say together, and nothing gives one by default: a member of role None, and
+// a device that is no member, read only what says so.
+@(test)
+a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing.T) {
+    NOBODY :: 4
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    admin:=key(ADMIN)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"}),Error.None)
+    Case :: struct {access:Repo_Access,min_role:kai.Role,listed:u8,listed_role:kai.Role,who:u8,expect:kai.Role}
+    cases:=[]Case{
+        // By the role in the org.
+        {.Org,.None,0,{},ADMIN,.Admin},{.Org,.None,0,{},WRITER,.Writer},{.Org,.None,0,{},READER,.Reader},
+        {.Org,.None,0,{},NOBODY,.None},{.Org,.None,0,{},STRANGER,.None},
+        // Anyone reads a public one, and no more than reads it.
+        {.Public,.None,0,{},NOBODY,.Reader},{.Public,.None,0,{},STRANGER,.Reader},{.Public,.None,0,{},WRITER,.Writer},
+        // Below its least role in the org, a member has none here.
+        {.Org,.Writer,0,{},READER,.None},{.Org,.Writer,0,{},WRITER,.Writer},{.Org,.Admin,0,{},WRITER,.None},{.Org,.Admin,0,{},ADMIN,.Admin},
+        {.Public,.Writer,0,{},READER,.Reader},
+        // Listed: only whom it lists, the admins, and those of its least role.
+        {.Listed,.None,0,{},WRITER,.None},{.Listed,.None,0,{},READER,.None},{.Listed,.None,0,{},ADMIN,.Admin},{.Listed,.None,0,{},STRANGER,.None},
+        {.Listed,.Writer,0,{},WRITER,.Writer},{.Listed,.Writer,0,{},READER,.None},
+        // The role a repository lists for a member stands over its role in the org.
+        {.Listed,.None,NOBODY,.Writer,NOBODY,.Writer},{.Org,.None,NOBODY,.Reader,NOBODY,.Reader},{.Org,.None,WRITER,.Reader,WRITER,.Reader},
+        {.Org,.None,READER,.None,READER,.None},{.Public,.None,READER,.None,READER,.Reader},{.Org,.None,NOBODY,.Admin,NOBODY,.Admin},
+        {.Org,.None,NOBODY,.Writer,READER,.Reader},
+    }
+    for c in cases {
+        x:=Repo{id=repo(GAME),access=c.access,min_role=c.min_role,name="game",roles=make([dynamic]Repo_Role,context.temp_allocator)}
+        if c.listed!=0 {append(&x.roles,Repo_Role{key(c.listed),c.listed_role})}
+        if !testing.expect_value(t,repo_set(b,ORG,admin,x),Error.None) {return}
+        o,_:=org_read(b,ORG)
+        role:=org_repo_role(&o,repo(GAME),key(c.who))
+        testing.expectf(t,role==c.expect,"%v: %v",c,role)
+        // What the server's calls allow follows it: a reader reads, a writer moves refs and holds files.
+        _,read:=refs_read(b,ORG,repo(GAME),key(c.who))
+        testing.expectf(t,(read==.None)==(c.expect>=.Reader),"%v reads: %v",c,read)
+        wrote:=head_set(b,ORG,repo(GAME),key(c.who),rev(1),NOW)
+        testing.expectf(t,(wrote==.None)==(c.expect>=.Writer),"%v writes: %v",c,wrote)
+    }
+    o,_:=org_read(b,ORG)
+    testing.expect_value(t,org_repo_role(&o,repo(8),admin),kai.Role.None)
+    testing.expect_value(t,org_repo_role(&o,repo(GAME),{}),kai.Role.None)
+
+    // What a repository may not say, and what leaves with a member.
+    listed :: proc(access:Repo_Access,roles:..Repo_Role) -> Repo {
+        x:=Repo{id=repo(GAME),access=access,name="game",roles=make([dynamic]Repo_Role,context.temp_allocator)}
+        append(&x.roles,..roles)
+        return x
+    }
+    own:=listed(.Org)
+    own.owner_repo=own.id
+    least:=listed(.Org)
+    least.min_role=kai.Role(9)
+    for x in ([]Repo{listed(Repo_Access(9)),own,least,listed(.Listed,Repo_Role{key(STRANGER),.Reader}),listed(.Listed,Repo_Role{key(READER),kai.Role(9)}),
+        listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(WRITER),.Reader}),listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(READER),.Writer}),listed(.Listed,Repo_Role{{},.Reader})}) {
+        testing.expectf(t,repo_set(b,ORG,admin,x)==.Invalid_Argument,"%v is kept",x)
+    }
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Listed,Repo_Role{key(WRITER),.Reader},Repo_Role{key(NOBODY),.Writer})),Error.None)
+    testing.expect_value(t,member_remove(b,ORG,admin,key(NOBODY)),Error.None)
+    o,_=org_read(b,ORG)
+    testing.expect(t,len(o.repos[0].roles)==1 && o.repos[0].roles[0].key==key(WRITER),"a role outlives its member")
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"}),Error.None)
+    o,_=org_read(b,ORG)
+    testing.expect_value(t,org_repo_role(&o,repo(GAME),key(NOBODY)),kai.Role.None)
+
+    // A repository taken out leaves no document: one of its id listed again begins empty.
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org)),Error.None)
+    testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(1),NOW),Error.None)
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.Exists)
+    testing.expect_value(t,repo_remove(b,ORG,admin,repo(GAME)),Error.None)
+    // The backing says which orgs there are and which repositories have documents.
+    orgs,oe:=orgs_list(b)
+    testing.expect(t,oe==.None && len(orgs)==1 && orgs[0]==ORG)
+    kept,ke:=repos_kept(b,ORG)
+    testing.expect(t,ke==.None && len(kept)==1 && kept[0]==repo(GAME),"a repository taken out keeps its documents until forgotten")
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
+    testing.expect_value(t,len(m.docs),1)
+    kept,ke=repos_kept(b,ORG)
+    testing.expect(t,ke==.None && len(kept)==0)
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org)),Error.None)
+    refs,re:=refs_read(b,ORG,repo(GAME),admin)
+    testing.expect(t,re==.None && len(refs.heads)==0)
 }
 
 // An invite admits one device, one time, within its time, with the role and
@@ -315,11 +419,14 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
         {"a\nb",0,1,0,.Invalid_Argument},
     }
     for c in cases {
-        held,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),c.name,rev(c.expect),rev(c.next))
+        held,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),c.name,rev(c.expect),rev(c.next),NOW+SECOND)
         testing.expectf(t,e==c.error && held==rev(c.held),"%v: %v at %v",c,e,held[0])
     }
-    _,e:=bookmark_move(b,ORG,repo(8),key(WRITER),"main",{},rev(1))
+    _,e:=bookmark_move(b,ORG,repo(8),key(WRITER),"main",{},rev(1),NOW)
     testing.expect_value(t,e,Error.Missing)
+    // Who moved it where it is, and when: a move that changes nothing is nobody's.
+    _,e=bookmark_move(b,ORG,repo(GAME),key(ADMIN),"main",rev(2),rev(2),NOW+9*SECOND)
+    testing.expect_value(t,e,Error.None)
 
     testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(7),NOW),Error.None)
     testing.expect_value(t,head_set(b,ORG,repo(GAME),key(ADMIN),rev(8),NOW),Error.None)
@@ -327,6 +434,7 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     refs,re:=refs_read(b,ORG,repo(GAME),key(READER))
     testing.expect_value(t,re,Error.None)
     testing.expect_value(t,len(refs.bookmarks),1)
+    testing.expect(t,refs.bookmarks[0]==Bookmark{"main",rev(2),key(WRITER),NOW+SECOND})
     testing.expect_value(t,refs_bookmark(&refs,"main"),rev(2))
     testing.expect_value(t,refs_bookmark(&refs,"dev"),kai.Revision{})
     testing.expect(t,len(refs.heads)==2 && refs.heads[0]==Head{key(ADMIN),rev(8),NOW} && refs.heads[1]==Head{key(WRITER),rev(9),NOW+SECOND})
@@ -338,7 +446,7 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     testing.expect_value(t,re,Error.Unauthorized)
     _,re=refs_read(b,ORG,repo(8),key(READER))
     testing.expect_value(t,re,Error.Missing)
-    testing.expect_value(t,repo_set(b,ORG,key(ADMIN),{id=repo(GAME),name="game",public=true}),Error.None)
+    testing.expect_value(t,repo_set(b,ORG,key(ADMIN),{id=repo(GAME),name="game",access=.Public}),Error.None)
     refs,re=refs_read(b,ORG,repo(GAME),{})
     testing.expect(t,re==.None && len(refs.bookmarks)==1)
 }
@@ -373,22 +481,22 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     _,second:=org_role(&o,key(32))
     testing.expect(t,first && !second)
 
-    _,e=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1))
+    _,e=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1),NOW)
     testing.expect_value(t,e,Error.None)
     m.before_put=proc(m:^Memory) {
-        _,e:=bookmark_move(memory_backing(m),ORG,repo(GAME),key(ADMIN),"main",rev(1),rev(3))
+        _,e:=bookmark_move(memory_backing(m),ORG,repo(GAME),key(ADMIN),"main",rev(1),rev(3),NOW)
         testing.expect_value(m.t,e,Error.None)
     }
     held:kai.Revision
-    held,e=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",rev(1),rev(2))
+    held,e=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",rev(1),rev(2),NOW)
     testing.expect(t,e==.Moved && held==rev(3))
 
     m.before_put=proc(m:^Memory) {
-        _,e:=lock_take(memory_backing(m),ORG,repo(GAME),key(ADMIN),"a.scene",NOW,60)
+        _,e:=lock_set(memory_backing(m),ORG,repo(GAME),key(ADMIN),"a.scene",NOW)
         testing.expect_value(m.t,e,Error.None)
     }
     holder:kai.Key
-    holder,e=lock_take(b,ORG,repo(GAME),key(WRITER),"a.scene",NOW,60)
+    holder,e=lock_set(b,ORG,repo(GAME),key(WRITER),"a.scene",NOW)
     testing.expect(t,e==.Locked && holder==key(ADMIN))
 
     // A document that never stops changing is given up, not waited on.
@@ -402,140 +510,248 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     m.before_put=nil
 }
 
-// A lock holds until its holder releases it, its time passes or an admin
-// takes it over; a publish releases the paths it names that its member holds.
+// A lock holds until its holder drops it or an admin takes it over, with no
+// time of its own; a publish drops the paths it names that its member holds.
 @(test)
-a_lock_holds_until_released_expired_or_stolen :: proc(t:^testing.T) {
+a_lock_holds_until_dropped_or_taken_over :: proc(t:^testing.T) {
     m:Memory
     defer memory_destroy(&m)
     b,ok:=studio(t,&m)
     if !ok {return}
     writer,admin:=key(WRITER),key(ADMIN)
-    held,e:=lock_take(b,ORG,repo(GAME),writer,"levels/a.scene",NOW,60)
+    held,e:=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW)
     testing.expect(t,e==.None && held==writer)
-    held,e=lock_take(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+SECOND,60)
+    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+SECOND)
     testing.expect(t,e==.Locked && held==writer)
-    held,e=lock_take(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+30*SECOND,60)
-    testing.expect(t,e==.None && held==writer,"its holder renews it")
-    held,e=lock_take(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+80*SECOND,60)
-    testing.expect(t,e==.Locked,"renewed, it holds past its first time")
-    held,e=lock_take(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+90*SECOND,60)
-    testing.expect(t,e==.None && held==admin,"past its time it is free")
-    held,e=lock_take(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+90*SECOND,60)
+    writes:=m.writes
+    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+400*24*3600*SECOND)
+    testing.expect(t,e==.None && held==writer && m.writes==writes,"its holder has it still, and nothing is written")
+    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+800*24*3600*SECOND)
+    testing.expect(t,e==.Locked && held==writer,"no time frees it")
+    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+2*SECOND)
     testing.expect_value(t,e,Error.None)
-    locks,le:=locks_read(b,ORG,repo(GAME),key(READER),NOW+91*SECOND)
-    testing.expect(t,le==.None && len(locks.locks)==2 && locks.locks[0].path=="levels/a.scene" && locks.locks[0].holder==admin)
+    refs,re:=refs_read(b,ORG,repo(GAME),key(READER))
+    testing.expect(t,re==.None && len(refs.holds)==2 && refs.holds[0].path=="levels/a.scene" && refs.holds[0].kind==.Lock && refs.holds[0].at==NOW)
+    testing.expect(t,len(refs.holds[0].holders)==1 && refs.holds[0].holders[0]==writer && refs.holds[0].by==writer && refs.holds[1].at==NOW+2*SECOND)
 
-    released,re:=lock_release(b,ORG,repo(GAME),writer,{"levels/a.scene","levels/b.scene","levels/none"},NOW+91*SECOND)
-    testing.expect(t,re==.None && released==1,"a member releases its own alone")
-    released,re=lock_release(b,ORG,repo(GAME),writer,{"levels/a.scene"},NOW+91*SECOND,true)
-    testing.expect_value(t,re,Error.Unauthorized)
-    released,re=lock_release(b,ORG,repo(GAME),key(READER),{"levels/a.scene"},NOW+91*SECOND)
-    testing.expect_value(t,re,Error.Unauthorized)
-    held,e=lock_take(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+92*SECOND,60)
-    held,e=lock_take(b,ORG,repo(GAME),admin,"levels/b.scene",NOW+92*SECOND,60,true)
+    dropped,de:=lock_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene","levels/none"})
+    testing.expect(t,de==.None && dropped==0,"a member drops its own alone")
+    dropped,de=lock_drop(b,ORG,repo(GAME),writer,{"levels/a.scene"},true)
+    testing.expect_value(t,de,Error.Unauthorized)
+    dropped,de=lock_drop(b,ORG,repo(GAME),key(READER),{"levels/a.scene"})
+    testing.expect_value(t,de,Error.Unauthorized)
+    dropped,de=lock_drop(b,ORG,repo(GAME),writer,{"levels/a.scene","levels/none"})
+    testing.expect(t,de==.None && dropped==1)
+    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/b.scene",NOW+3*SECOND,true)
     testing.expect(t,e==.None && held==admin,"an admin takes it over")
-    released,re=lock_release(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene"},NOW+93*SECOND,true)
-    testing.expect(t,re==.None && released==2)
-    locks,le=locks_read(b,ORG,repo(GAME),writer,NOW+93*SECOND)
-    testing.expect(t,le==.None && len(locks.locks)==0)
+    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+3*SECOND)
+    dropped,de=lock_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene"},true)
+    testing.expect(t,de==.None && dropped==2)
+    refs,re=refs_read(b,ORG,repo(GAME),writer)
+    testing.expect(t,re==.None && len(refs.holds)==0)
 
     for path in ([]string{"","/a","a/","a//b","a/../b","./a","a\\b","a\x01b"}) {
-        _,e=lock_take(b,ORG,repo(GAME),writer,path,NOW,60)
+        _,e=lock_set(b,ORG,repo(GAME),writer,path,NOW)
         testing.expectf(t,e==.Invalid_Argument,"%q: %v",path,e)
     }
-    _,e=lock_take(b,ORG,repo(GAME),writer,"a",NOW,0)
-    testing.expect_value(t,e,Error.Invalid_Argument)
-    _,e=lock_take(b,ORG,repo(GAME),writer,"a",NOW,LOCK_SECONDS_MAX+1)
-    testing.expect_value(t,e,Error.Invalid_Argument)
-    _,e=lock_take(b,ORG,repo(8),writer,"a",NOW,60)
+    _,e=lock_set(b,ORG,repo(8),writer,"a",NOW)
     testing.expect_value(t,e,Error.Missing)
+}
+
+// One way a document that reads stops reading.
+@(private="file")
+Fault :: struct($T:typeid) {
+    name:string,
+    break_it:proc(x:^T),
+}
+
+// A document of each kind that says all its kind may.
+@(private="file")
+sample_org :: proc() -> (o:Org) {
+    a:=context.temp_allocator
+    o,_=org_make(ORG,"studio",{key=key(1),name="ana",device="pc"},a)
+    o.cache_policy=.Tokens_Only
+    append(&o.members,Member{key(2),.None,"bo","mac"},Member{key(3),.Reader,"cy","pc"})
+    append(&o.departed,Departed{key(7),NOW},Departed{key(8),NOW})
+    roles:=make([dynamic]Repo_Role,a)
+    append(&roles,Repo_Role{key(2),.Writer},Repo_Role{key(3),.None})
+    append(&o.repos,Repo{id=repo(1),access=.Listed,min_role=.Writer,name="game",roles=roles},Repo{id=repo(2),access=.Public,owner_repo=repo(1),name="tools"})
+    append(&o.invites,Invite{secret_hash(secret(1)),.None,key(1),NOW,"dee"})
+    append(&o.tokens,Token{secret_hash(secret(2)),{.Read,.Replica},key(1),NOW,"ci"})
+    return
+}
+
+@(private="file")
+sample_refs :: proc() -> (r:Refs) {
+    a:=context.temp_allocator
+    r=refs_make(a)
+    append(&r.bookmarks,Bookmark{"dev",rev(1),key(1),NOW},Bookmark{"main",rev(2),key(2),NOW})
+    append(&r.heads,Head{key(1),rev(3),NOW},Head{key(2),rev(4),NOW})
+    append(&r.holds,Hold{"a.scene",.Lock,.None,key(1),NOW,slice.clone([]kai.Key{key(1)},a)},Hold{"b",.Rule,.Writer,key(1),NOW,slice.clone([]kai.Key{key(2),key(3)},a)},Hold{"c",.Rule,.Admin,key(1),NOW,nil})
+    append(&r.moves,Move{"main",{},rev(1),key(1),NOW,.Create},Move{"main",rev(1),rev(2),key(2),NOW,.Publish},Move{"dev",rev(1),{},key(2),NOW,.Obliterate})
+    append(&r.obliterated,Obliterated{store.Hash{0=1},key(1),NOW},Obliterated{store.Hash{0=2},key(1),NOW})
+    return
+}
+
+@(private="file")
+sample_uploads :: proc() -> (u:Uploads) {
+    u.uploads=make([dynamic]Upload,context.temp_allocator)
+    append(&u.uploads,Upload{key(1),NOW,NOW},Upload{key(2),NOW,NOW+SECOND})
+    return
+}
+
+// An org's document read as a server reads it, with its rules: its id, an admin.
+@(private="file")
+org_reads :: proc(doc:[]u8) -> Error {
+    hostile:Memory
+    defer {
+        delete(hostile.docs)
+        delete(hostile.versions)
+    }
+    name:[DOC_NAME]u8
+    hostile.docs[org_doc(ORG,name[:])]=doc
+    hostile.versions[org_doc(ORG,name[:])]=1
+    _,e:=org_read(memory_backing(&hostile),ORG)
+    return e
+}
+
+@(private="file")
+refs_reads :: proc(doc:[]u8) -> Error {
+    _,e:=refs_of_bytes(doc)
+    return e
+}
+
+@(private="file")
+uploads_reads :: proc(doc:[]u8) -> Error {
+    _,e:=uploads_of_bytes(doc)
+    return e
+}
+
+// The sample of a kind reads, as it is and written again from what it read;
+// cut, lengthened, with its head changed, with one of its counts past its
+// bound or with one fault of its rules, it is Corrupt; changed anywhere it is
+// refused or reads as some valid document, never past its end.
+@(private="file")
+hostile :: proc(t:^testing.T,what:string,sample:proc() -> $T,encode:proc(x:^T,allocator:runtime.Allocator) -> kai.Writer,reads:proc(doc:[]u8) -> Error,counts_at,counts:int,faults:[]Fault(T)) {
+    x:=sample()
+    w:=encode(&x,context.temp_allocator)
+    doc:=w.data[:]
+    if !testing.expectf(t,reads(doc)==.None,"the %s does not read",what) {return}
+    for cut in 0..<len(doc) {
+        testing.expectf(t,reads(doc[:cut])==.Corrupt,"the %s cut at %d reads",what,cut)
+    }
+    testing.expectf(t,reads(slice.concatenate([][]u8{doc,{0}},context.temp_allocator))==.Corrupt,"the %s with a byte after it reads",what)
+    // The head: another magic, kind, reserved byte or version.
+    for at in 0..<size_of(Doc_Head) {
+        changed:=slice.clone(doc,context.temp_allocator)
+        changed[at]~=1
+        testing.expectf(t,reads(changed)==.Corrupt,"the %s with byte %d of its head changed reads",what,at)
+    }
+    for k in 0..<counts {
+        changed:=slice.clone(doc,context.temp_allocator)
+        changed[counts_at+2*k],changed[counts_at+2*k+1]=0xff,0xff
+        testing.expectf(t,reads(changed)==.Corrupt,"the %s with its count %d past its bound reads",what,k)
+    }
+    for _ in 0..<2000 {
+        changed:=slice.clone(doc,context.temp_allocator)
+        changed[int(rand.uint32())%len(changed)]=u8(rand.uint32())
+        e:=reads(changed)
+        testing.expectf(t,e==.None || e==.Corrupt,"the %s changed: %v",what,e)
+    }
+    for f in faults {
+        broken:=sample()
+        f.break_it(&broken)
+        bw:=encode(&broken,context.temp_allocator)
+        testing.expectf(t,reads(bw.data[:])==.Corrupt,"the %s with %s reads",what,f.name)
+    }
+    free_all(context.temp_allocator)
 }
 
 // Bytes that are not a document of its kind and version are Corrupt, cut or
 // changed anywhere; none reads past its end or becomes an org with no admin,
-// with the server as a member, or out of order.
+// with the server as a member, a role for who is no member, a lock of two, or
+// a list out of order.
 @(test)
 hostile_documents_are_refused :: proc(t:^testing.T) {
-    m:Memory
-    defer memory_destroy(&m)
-    b,ok:=studio(t,&m)
-    if !ok {return}
-    testing.expect_value(t,invite_make(b,ORG,key(ADMIN),secret(1),.Reader,"dee",NOW,3600),Error.None)
-    testing.expect_value(t,token_make(b,ORG,key(ADMIN),secret(2),{.Read},"ci",NOW,3600),Error.None)
-    _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1))
-    testing.expect_value(t,e,Error.None)
-    testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(2),NOW),Error.None)
-    _,e=lock_take(b,ORG,repo(GAME),key(WRITER),"a/b.scene",NOW,60)
-    testing.expect_value(t,e,Error.None)
-    testing.expect_value(t,len(m.docs),3)
+    hostile(t,"org",sample_org,org_encode,org_reads,size_of(Doc_Head)+size_of(kai.Org_Id)+1,5,[]Fault(Org){
+        {"another org's id",proc(o:^Org) {o.id=kai.Org_Id{0=8}}},
+        {"no admin",proc(o:^Org) {o.members[0].role=.Writer}},
+        {"a cache policy it does not know",proc(o:^Org) {o.cache_policy=Cache_Policy(9)}},
+        {"a member of no key",proc(o:^Org) {o.members[0].key={}}},
+        {"a member's role it does not know",proc(o:^Org) {o.members[1].role=kai.Role(9)}},
+        {"a member with no name",proc(o:^Org) {o.members[1].name=""}},
+        {"its members out of order",proc(o:^Org) {slice.swap(o.members[:],1,2)}},
+        {"a member twice",proc(o:^Org) {o.members[2].key=o.members[1].key}},
+        {"a member among who left",proc(o:^Org) {o.departed[0].key=key(3)}},
+        {"who left out of order",proc(o:^Org) {slice.swap(o.departed[:],0,1)}},
+        {"who left twice",proc(o:^Org) {o.departed[1].key=o.departed[0].key}},
+        {"who left with no key",proc(o:^Org) {o.departed[0].key={}}},
+        {"a repository of no id",proc(o:^Org) {o.repos[0].id={}}},
+        {"its repositories out of order",proc(o:^Org) {slice.swap(o.repos[:],0,1)}},
+        {"a repository twice",proc(o:^Org) {o.repos[1].id=o.repos[0].id}},
+        {"a repository's name no folder has",proc(o:^Org) {o.repos[0].name="con"}},
+        {"an access it does not know",proc(o:^Org) {o.repos[0].access=Repo_Access(3)}},
+        {"a least role it does not know",proc(o:^Org) {o.repos[0].min_role=kai.Role(4)}},
+        {"a repository that owns itself",proc(o:^Org) {o.repos[0].owner_repo=o.repos[0].id}},
+        {"a role for who is no member",proc(o:^Org) {o.repos[0].roles[1].key=key(7)}},
+        {"a role for no key",proc(o:^Org) {o.repos[0].roles[0].key={}}},
+        {"a role it does not know",proc(o:^Org) {o.repos[0].roles[0].role=kai.Role(4)}},
+        {"a repository's roles out of order",proc(o:^Org) {slice.swap(o.repos[0].roles[:],0,1)}},
+        {"a member's role in a repository twice",proc(o:^Org) {o.repos[0].roles[1].key=o.repos[0].roles[0].key}},
+        {"an invite's role it does not know",proc(o:^Org) {o.invites[0].role=kai.Role(4)}},
+        {"a token of no scope",proc(o:^Org) {o.tokens[0].scopes={}}},
+        {"a token's scope it does not know",proc(o:^Org) {o.tokens[0].scopes=transmute(Scopes)u8(0x80)}},
+    })
+    hostile(t,"refs",sample_refs,refs_encode,refs_reads,size_of(Doc_Head),5,[]Fault(Refs){
+        {"a bookmark nobody moved",proc(r:^Refs) {r.bookmarks[0].by={}}},
+        {"a bookmark nowhere",proc(r:^Refs) {r.bookmarks[0].target={}}},
+        {"a bookmark's name with a line end",proc(r:^Refs) {r.bookmarks[0].name="a\nb"}},
+        {"its bookmarks out of order",proc(r:^Refs) {slice.swap(r.bookmarks[:],0,1)}},
+        {"a bookmark twice",proc(r:^Refs) {r.bookmarks[1].name=r.bookmarks[0].name}},
+        {"a head of no key",proc(r:^Refs) {r.heads[0].key={}}},
+        {"a head nowhere",proc(r:^Refs) {r.heads[0].target={}}},
+        {"its heads out of order",proc(r:^Refs) {slice.swap(r.heads[:],0,1)}},
+        {"a device's head twice",proc(r:^Refs) {r.heads[1].key=r.heads[0].key}},
+        {"a lock of two holders",proc(r:^Refs) {r.holds[0].holders=r.holds[1].holders}},
+        {"a lock of no holder",proc(r:^Refs) {r.holds[0].holders=nil}},
+        {"a lock with a least role",proc(r:^Refs) {r.holds[0].min_role=.Writer}},
+        {"a hold of a kind it does not know",proc(r:^Refs) {r.holds[1].kind=Hold_Kind(2)}},
+        {"a hold's least role it does not know",proc(r:^Refs) {r.holds[1].min_role=kai.Role(4)}},
+        {"a hold nobody set",proc(r:^Refs) {r.holds[1].by={}}},
+        {"a hold of a path that names no file",proc(r:^Refs) {r.holds[1].path="b//c"}},
+        {"a hold's holders out of order",proc(r:^Refs) {slice.swap(r.holds[1].holders,0,1)}},
+        {"a holder twice",proc(r:^Refs) {r.holds[1].holders[1]=r.holds[1].holders[0]}},
+        {"a holder of no key",proc(r:^Refs) {r.holds[1].holders[0]={}}},
+        {"its holds out of order",proc(r:^Refs) {slice.swap(r.holds[:],1,2)}},
+        {"a path held twice",proc(r:^Refs) {r.holds[2].path=r.holds[1].path}},
+        {"a move from where it goes",proc(r:^Refs) {r.moves[1].to=r.moves[1].from}},
+        {"a move nobody made",proc(r:^Refs) {r.moves[0].by={}}},
+        {"a move of a reason it does not know",proc(r:^Refs) {r.moves[0].why=Move_Why(4)}},
+        {"a move of no bookmark",proc(r:^Refs) {r.moves[0].name=""}},
+        {"what was removed out of order",proc(r:^Refs) {slice.swap(r.obliterated[:],0,1)}},
+        {"an object removed twice",proc(r:^Refs) {r.obliterated[1].object=r.obliterated[0].object}},
+        {"no object removed",proc(r:^Refs) {r.obliterated[0].object={}}},
+        {"an object nobody removed",proc(r:^Refs) {r.obliterated[0].by={}}},
+    })
+    hostile(t,"uploads",sample_uploads,uploads_encode,uploads_reads,size_of(Doc_Head),1,[]Fault(Uploads){
+        {"an upload of no key",proc(u:^Uploads) {u.uploads[0].key={}}},
+        {"its uploads out of order",proc(u:^Uploads) {slice.swap(u.uploads[:],0,1)}},
+        {"a device's upload twice",proc(u:^Uploads) {u.uploads[1].key=u.uploads[0].key}},
+        {"an upload renewed before it began",proc(u:^Uploads) {u.uploads[1].renewed=u.uploads[1].since-1}},
+    })
 
-    decode :: proc(name:string,doc:[]u8) -> Error {
-        hostile:Memory
-        hostile.docs[name]=doc
-        hostile.versions[name]=1
-        defer {
-            delete(hostile.docs)
-            delete(hostile.versions)
-        }
-        b:=memory_backing(&hostile)
-        switch {
-        case strings.has_prefix(name,"org/"):
-            _,e:=org_read(b,ORG)
-            return e
-        case strings.has_prefix(name,"refs/"):
-            _,_,e:=refs_load(b,ORG,repo(GAME),context.temp_allocator)
-            return e
-        }
-        _,_,e:=locks_load(b,ORG,repo(GAME),context.temp_allocator)
-        return e
-    }
-    for name,doc in m.docs {
-        testing.expect_value(t,decode(name,doc),Error.None)
-        for cut in 0..<len(doc) {
-            testing.expectf(t,decode(name,doc[:cut])==.Corrupt,"%s cut at %d reads",name,cut)
-        }
-        longer:=slice.concatenate([][]u8{doc,{0}},context.temp_allocator)
-        testing.expect_value(t,decode(name,longer),Error.Corrupt)
-        // The head: another magic, kind, reserved byte or version.
-        for at in 0..<size_of(Doc_Head) {
-            changed:=slice.clone(doc,context.temp_allocator)
-            changed[at]~=1
-            testing.expectf(t,decode(name,changed)==.Corrupt,"%s with byte %d of its head changed reads",name,at)
-        }
-        // Anywhere: it is refused or reads as some valid document, never past its end.
-        for _ in 0..<2000 {
-            changed:=slice.clone(doc,context.temp_allocator)
-            changed[int(rand.uint32())%len(changed)]=u8(rand.uint32())
-            e:=decode(name,changed)
-            testing.expectf(t,e==.None || e==.Corrupt,"%s changed: %v",name,e)
-        }
-        free_all(context.temp_allocator)
-    }
-
-    // An org document, written field by field: what its rules refuse.
-    Fault :: enum {None,No_Admin,No_Role,Unsorted,Twice,Other_Org}
-    for fault in Fault {
-        w:=doc_writer(.Org,context.temp_allocator)
-        kai.write_value(&w,fault==.Other_Org?kai.Org_Id{0=8}:ORG)
-        kai.write_value(&w,u16le(2))
-        kai.write_value(&w,u16le(0))
-        kai.write_value(&w,u16le(0))
-        kai.write_value(&w,u16le(0))
-        kai.write_sized(&w,"studio")
-        first,second:=key(1),key(2)
-        if fault==.Unsorted {first,second=second,first}
-        if fault==.Twice {second=first}
-        kai.write_value(&w,first)
-        kai.write_value(&w,fault==.No_Admin?kai.Role.Writer:kai.Role.Admin)
-        kai.write_sized(&w,"ana")
-        kai.write_sized(&w,"pc")
-        kai.write_value(&w,second)
-        kai.write_value(&w,fault==.No_Role?kai.Role(9):kai.Role.Reader)
-        kai.write_sized(&w,"bo")
-        kai.write_sized(&w,"mac")
-        name:[DOC_NAME]u8
-        e:=decode(org_doc(ORG,name[:]),w.data[:])
-        testing.expectf(t,e==(fault==.None?.None:.Corrupt),"%v: %v",fault,e)
-    }
+    // What the samples say is what reads back.
+    o:=sample_org()
+    w:=org_encode(&o,context.temp_allocator)
+    back,e:=org_of_bytes(w.data[:])
+    testing.expect(t,e==.None && back.cache_policy==.Tokens_Only && len(back.departed)==2 && back.repos[0].access==.Listed && back.repos[0].min_role==.Writer && len(back.repos[0].roles)==2 && back.repos[1].owner_repo==repo(1))
+    r:=sample_refs()
+    rw:=refs_encode(&r,context.temp_allocator)
+    refs,re:=refs_of_bytes(rw.data[:])
+    testing.expect(t,re==.None && len(refs.holds)==3 && refs.holds[1].kind==.Rule && len(refs.holds[1].holders)==2 && len(refs.moves)==3 && refs.moves[1]==r.moves[1] && refs.obliterated[1]==r.obliterated[1])
+    u:=sample_uploads()
+    uw:=uploads_encode(&u,context.temp_allocator)
+    ub,ue:=uploads_bytes(&u)
+    uploads,de:=uploads_of_bytes(uw.data[:])
+    testing.expect(t,ue==.None && de==.None && slice.equal(ub,uw.data[:]) && slice.equal(uploads.uploads[:],u.uploads[:]))
 }
