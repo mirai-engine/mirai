@@ -572,7 +572,7 @@ Token_View :: struct {
     hash:[32]u8,
     label:string,
     scopes:authority.Scopes,
-    expires:i64,  // ns; 0 never
+    expires:i64,  // ns
 }
 
 Org_View :: struct {

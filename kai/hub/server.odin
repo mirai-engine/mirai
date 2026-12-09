@@ -378,7 +378,11 @@ session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
     return false
 }
 
-// Whether the session may read, or write, the chunks of a space of org.
+// Whether the session may read, or write, the chunks of a space of org. The
+// repositories of an org share one store, so who reads a public one may ask
+// for any chunk of the org by its address; the refs that name addresses are
+// read by repository (authority.refs_read), and those of a private one stay
+// its members'.
 @(private)
 session_may :: proc(se:^Caller,org:kai.Org_Id,space:kai.Space,write:bool) -> bool {
     role,member,public,found:=session_role(se,org)

@@ -49,13 +49,11 @@ change_of :: proc(t:^testing.T,s:^store.Store,identity:^Identity,files:[][2]stri
 // The handshake proves each end's device key over the transcript both see,
 // with X25519 and ML-KEM-768 both in its keys: a byte changed in any message,
 // a responder that is not the key expected, or a man in the middle that runs
-// a handshake with each end, ends it; an invite's proof holds only under its
-// secret. Sealed frames open only in order and only unchanged.
+// a handshake with each end, ends it. Sealed frames open only in order and only
+// unchanged.
 @(test)
 noise_pq_handshake_proves_both_keys_and_refuses_tampering :: proc(t:^testing.T) {
     alice,bob,mallory:=identity_make(),identity_make(),identity_make()
-    secret:[32]u8
-    crypto.rand_bytes(secret[:])
     Case :: struct {name:string,message:int,at:int,expect:Key,ok:bool}
     cases:=[]Case{
         {"clean",0,0,{},true},
@@ -72,7 +70,6 @@ noise_pq_handshake_proves_both_keys_and_refuses_tampering :: proc(t:^testing.T) 
         i,r:Handshake
         handshake_init(&i,true,alice)
         handshake_init(&r,false,bob)
-        i.secret=secret
         m1:[NOISE_MSG1]u8
         m2:[NOISE_MSG2]u8
         m3:[NOISE_MSG3]u8
@@ -86,10 +83,6 @@ noise_pq_handshake_proves_both_keys_and_refuses_tampering :: proc(t:^testing.T) 
         testing.expectf(t,ok==c.ok,"%s: the handshake %v",c.name,ok?"held":"failed")
         if ok && c.ok {
             testing.expect(t,i.peer==bob.key && r.peer==alice.key,"each end knows the other's key")
-            testing.expect(t,handshake_invited(r.proof,r.proved,secret),"the invite's proof holds under its secret")
-            other:=secret
-            other[0]~=1
-            testing.expect(t,!handshake_invited(r.proof,r.proved,other),"and under no other")
             is,ir,_:=handshake_split(&i)
             rs,rr,_:=handshake_split(&r)
             plain:=[]u8{1,2,3,4,5}

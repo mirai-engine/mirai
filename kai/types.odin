@@ -67,7 +67,7 @@ Error :: enum u8 {
     Unauthorized,     // a signature, or the right of its author, does not hold
     Rollback,         // a signed record not newer than the one held
     Expired,          // past the time a signed record allows
-    Unreachable,      // no peer answered at the address
+    Unreachable,      // no server answered at the address
     Other_Store,      // the repository of a workspace is not in the store it is opened with
     Pruned,           // an operation behind a prune of the operation log, which undo does not cross
     Merged,           // an operation that only merged what workspaces wrote apart, which has nothing of its own to undo
@@ -76,8 +76,8 @@ Error :: enum u8 {
 error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
-    case .Corrupt: return "a Kai record does not read: fetch it again from a peer"
-    case .Missing: return "an object of the repository is not in the store: fetch it from a peer"
+    case .Corrupt: return "a Kai record does not read: fetch it again from the org's server"
+    case .Missing: return "an object of the repository is not in the store: mirai kai fetch takes it from the org's server"
     case .Too_Large: return "past a bound of Kai (files, folder entries, depth, path, parents, sides of a conflict or entries of a log): split it"
     case .Invalid_Argument: return "an argument out of its range"
     case .Out_Of_Memory: return "memory ran out"
@@ -88,9 +88,9 @@ error_text :: proc(error:Error) -> string {
     case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or delete its .mirai/kai folder to start a new history here"
     case .Unsupported: return "the file system cannot do it here"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the org for the role"
-    case .Rollback: return "a record older than the one held: a peer offered stale refs, fetch from another"
+    case .Rollback: return "a record older than the one held: the server offered stale refs"
     case .Expired: return "the invite is used or past its time: ask for a new one"
-    case .Unreachable: return "no Kai peer answered at that address: check that its editor or mirai kai serve runs and that the port is open"
+    case .Unreachable: return "no Kai server answered at that address: check that mirai kai serve runs there and that the port is open"
     case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older change with mirai kai restore instead"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }

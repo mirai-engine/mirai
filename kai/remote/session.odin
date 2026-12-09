@@ -46,7 +46,7 @@ session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool
     l^={cancel=cancel,allocator=allocator}
     address,key,ok:=kai.server_parse(server)
     if !ok {return .Invalid_Argument}
-    c,e:=kai.conn_dial(address,identity,key,{},cancel)
+    c,e:=kai.conn_dial(address,identity,key,cancel)
     if e!=.None {return e}
     buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG,allocator)
     raw,re:=make([]u8,store.CHUNK_MAX,allocator)

@@ -6,8 +6,8 @@ import "core:strings"
 import "mirai:cook/shaders"
 import "mirai:kai/hub"
 
-// mirai kai serve: the server KaiHub runs, as the headless mirai-kai does.
-kai_node :: proc(store_root:string,args:[]string) -> int {
+// mirai kai serve: the org's server, as the headless mirai-kai runs it.
+kai_serve :: proc(store_root:string,args:[]string) -> int {
     return hub.serve_command("mirai",args,store_root)
 }
 

@@ -82,7 +82,7 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Base,"third_party/stb_vorbis","system"},{.Base,"audio","system"},{.Base,"platform","system"},{.Base,"rhi","system"},
     {.Base,"project","system"},{.Base,"store","system"},{.Base,"core",""},
 
-    {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"exchange",""},{.Engine,"kai",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
+    {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"exchange",""},{.Engine,"kai",""},{.Engine,"kai/authority",""},{.Engine,"kai/remote",""},{.Engine,"kai/cache",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
     {.Engine,"ui","ui"},{.Engine,"host",""},{.Engine,"engine/input","engine"},{.Engine,"engine/scene","engine"},{.Engine,"engine/volume","engine"},
     {.Engine,"engine/render","engine"},{.Engine,"engine/audio","engine"},{.Engine,"engine/gui","engine"},{.Engine,"engine/camera","engine"},{.Engine,"engine/save","engine"},
 

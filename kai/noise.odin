@@ -15,13 +15,12 @@ import "core:crypto/x25519"
 //
 //   -> e, e1
 //   <- e, ee, ekem1    payload: responder key, signature of h
-//   ->                 payload: initiator key, signature of h, invite proof
+//   ->                 payload: initiator key, signature of h
 //
 // The session keys come from both the X25519 and the ML-KEM secret, so a
 // recording of the stream stays closed unless both break. A man in the middle
-// holds two handshake hashes and no signature of either side over its own; an
-// invite's proof is an HMAC of h under its secret, which never travels. No I/O
-// here: wire.odin frames the three messages over TCP.
+// holds two handshake hashes and no signature of either side over its own. No
+// I/O here: wire.odin frames the three messages over TCP.
 
 NOISE_PROTOCOL :: "Noise_NNhfs_25519+MLKEM768_ChaChaPoly_SHA256"
 NOISE_PROLOGUE :: "kai/7"
@@ -30,7 +29,7 @@ KEM_PUBLIC :: 1184
 KEM_CIPHERTEXT :: 1088
 NOISE_MSG1 :: 32+KEM_PUBLIC
 NOISE_MSG2 :: 32+KEM_CIPHERTEXT+NOISE_TAG+size_of(Key)+size_of(Signature)+NOISE_TAG
-NOISE_MSG3 :: size_of(Key)+size_of(Signature)+32+NOISE_TAG
+NOISE_MSG3 :: size_of(Key)+size_of(Signature)+NOISE_TAG
 
 @(private="file")
 SIGN_LABEL :: "kai/7 handshake "
@@ -60,9 +59,6 @@ Handshake :: struct {
     re:[32]u8, // the peer's ephemeral public key
     kem:mlkem.Decapsulation_Key,
     peer:Key,  // the peer's device key, once proven
-    secret:[32]u8, // the invite's, when the initiator joins by one
-    proof:[32]u8,  // what the initiator proved, for the responder to check
-    proved:[32]u8, // the handshake hash its proof covers
 }
 
 // One direction of a session: ChaChaPoly under key with a counter nonce.
@@ -100,8 +96,7 @@ handshake_read_2 :: proc(hs:^Handshake,message,out:[]u8,expect:Key) -> bool {
     return handshake_step(hs,hs.initiator && len(message)==NOISE_MSG2 && len(out)==NOISE_MSG3,.Wrote_1) && handshake_end(hs,read_2(hs,message,out,expect),.Done)
 }
 
-// Reads message 3: the initiator's key into hs.peer, its invite proof into
-// hs.proof (zero when it joins by none).
+// Reads message 3: the initiator's key into hs.peer.
 handshake_read_3 :: proc(hs:^Handshake,message:[]u8) -> bool {
     return handshake_step(hs,!hs.initiator && len(message)==NOISE_MSG3,.Wrote_2) && handshake_end(hs,read_3(hs,message),.Done)
 }
@@ -180,9 +175,8 @@ read_2 :: proc(hs:^Handshake,message,out:[]u8,expect:Key) -> bool {
     payload:[size_of(Key)+size_of(Signature)]u8
     if !decrypt_and_hash(&hs.sym,message[at:],payload[:]) {return false}
     if !proof_check(hs,payload[:],signed) || (expect!={} && hs.peer!=expect) {return false}
-    p:[size_of(Key)+size_of(Signature)+32]u8
-    if hs.secret!={} {hmac.sum(.SHA256,p[len(p)-32:],hs.sym.h[:],hs.secret[:])}
-    proof_sign(hs,p[:size_of(Key)+size_of(Signature)])
+    p:[size_of(Key)+size_of(Signature)]u8
+    proof_sign(hs,p[:])
     encrypt_and_hash(&hs.sym,p[:],out)
     return true
 }
@@ -190,19 +184,8 @@ read_2 :: proc(hs:^Handshake,message,out:[]u8,expect:Key) -> bool {
 @(private="file")
 read_3 :: proc(hs:^Handshake,message:[]u8) -> bool {
     signed:=hs.sym.h
-    p:[size_of(Key)+size_of(Signature)+32]u8
-    if !decrypt_and_hash(&hs.sym,message,p[:]) {return false}
-    if !proof_check(hs,p[:size_of(Key)+size_of(Signature)],signed) {return false}
-    copy(hs.proof[:],p[len(p)-32:])
-    hs.proved=signed
-    return true
-}
-
-// Whether proof is the HMAC of the handshake hash proved (what the initiator
-// sent in message 3 and the responder kept) under secret.
-handshake_invited :: proc(proof,proved,secret:[32]u8) -> bool {
-    p,h,k:=proof,proved,secret
-    return hmac.verify(.SHA256,p[:],h[:],k[:])
+    p:[size_of(Key)+size_of(Signature)]u8
+    return decrypt_and_hash(&hs.sym,message,p[:]) && proof_check(hs,p[:],signed)
 }
 
 // The two directions of the session, once the handshake is Done.

@@ -164,7 +164,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
     verb:=args[0]
     store_root,rest,store_ok:=store_take(args[1:])
     if !store_ok {fmt.eprintln("mirai kai: --store needs the folder of a store");return 2}
-    if verb=="serve" {return kai_node(store_root,rest)}
+    if verb=="serve" {return kai_serve(store_root,rest)}
     if verb=="web-login" {return kai_web_login(store_root,rest)}
     a:Kai_Args
     if code:=kai_args(verb,rest,&a);code!=0 {return code}
