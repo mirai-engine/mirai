@@ -241,22 +241,55 @@ a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit :: proc(t:^tes
         list:=make([dynamic]Conflict_View,context.temp_allocator)
         testing.expect_value(t,conflicts(w,&types,&list),vcs.Error.None)
         if !testing.expectf(t,in_conflict(w) && len(list)==1 && list[0].path==FILE && list[0].asset && len(list[0].fields)==1 && list[0].fields[0].kind==.Value && strings.contains(list[0].fields[0].path,"Transform"),"%s: the status lists the file in conflict, and a resolve the field: %v",c.name,list[:]) {return}
-        re:vcs.Error
-        if c.edited {
-            put(t,root,scene_file(t,&types))
-            re=conflict_settle(w,FILE)
-        } else {
-            picked:=[1]string{list[0].fields[0].path}
-            re=conflict_resolve(w,&types,FILE,c.whole,c.theirs?picked[:]:nil)
-        }
+        picked:=[1]string{list[0].fields[0].path}
+        ask:=Resolve{file=FILE,whole=c.whole,mark=c.edited,fields=c.whole==.Fields && !c.edited}
+        if c.theirs {ask.theirs=picked[:]}
+        if c.edited {put(t,root,scene_file(t,&types))}
+        left:=make([dynamic]Conflict_View,context.temp_allocator)
+        why:string
+        resolved,re:=resolve(w,&types,ask,&left,&why)
         position,intensity:=lamp(t,&types,root)
         totals,_:=vcs.tree_totals(w.repo.s,w.state.tree)
-        testing.expectf(t,re==.None && position==c.position && intensity==c.intensity,"%s: %v, the lamp at %v with %v",c.name,re,position,intensity)
+        testing.expectf(t,re==.None && resolved==1 && len(left)==0 && position==c.position && intensity==c.intensity,"%s: %v %q, the lamp at %v with %v",c.name,re,why,position,intensity)
         testing.expectf(t,len(w.state.conflicts)==0 && totals.conflicts==0 && !in_conflict(w),"%s: no conflict is left",c.name)
         _,ue:=undo(w,nil,1,"",nil)
         testing.expectf(t,ue==.None && len(w.state.conflicts)==1,"%s: an undo opens the conflict again: %v",c.name,ue)
     }
-    testing.expect_value(t,conflict_resolve(w,&types,"assets/nowhere.scene",.Ours,nil),vcs.Error.Invalid_Argument)
-    resolved,ae:=conflicts_take(w,&types,.Theirs)
-    testing.expect(t,ae==.None && resolved==1 && len(w.state.conflicts)==0,"every file in conflict takes one side")
+
+    // What a resolve is asked wrong changes nothing and says what to give: the
+    // fields in conflict for one that is none of them. A file alone, or
+    // nothing, lists and changes nothing either.
+    listed:=make([dynamic]Conflict_View,context.temp_allocator)
+    testing.expect_value(t,conflicts(w,&types,&listed),vcs.Error.None)
+    field:=listed[0].fields[0].path
+    Refusal :: struct {name:string,ask:Resolve,says:string}
+    refusals:=[]Refusal{
+        {"a field that is no conflict of the file",{file=FILE,theirs={"entities[0].nope"}},field},
+        {"a file that is not in conflict",{file="assets/nowhere.scene",whole=.Ours},"not in conflict"},
+        {"a side and mark",{file=FILE,whole=.Ours,mark=true},"one way"},
+        {"a side and fields",{file=FILE,whole=.Theirs,theirs={field}},"one way"},
+        {"a side with no file",{whole=.Theirs},"one way"},
+        {"all with no side",{all=true},"one way"},
+        {"all with a file",{file=FILE,whole=.Ours,all=true},"one way"},
+        {"a file alone",{file=FILE},""},
+        {"nothing",{},""},
+    }
+    for x in refusals {
+        op:=w.repo.op
+        before,_:=os.read_entire_file(strings.concatenate({root,"/",FILE},context.temp_allocator),context.temp_allocator)
+        left:=make([dynamic]Conflict_View,context.temp_allocator)
+        why:string
+        resolved,re:=resolve(w,&types,x.ask,&left,&why)
+        after,_:=os.read_entire_file(strings.concatenate({root,"/",FILE},context.temp_allocator),context.temp_allocator)
+        if x.says=="" {
+            testing.expectf(t,re==.None && len(left)==1 && left[0].path==FILE && len(left[0].fields)==1,"%s lists the file and its fields: %v %q %v",x.name,re,why,left[:])
+        } else {
+            testing.expectf(t,re==.Invalid_Argument && strings.contains(why,x.says),"%s is refused, saying %q: %v %q",x.name,x.says,re,why)
+        }
+        testing.expectf(t,resolved==0 && w.repo.op==op && len(w.state.conflicts)==1 && string(before)==string(after),"%s changes nothing",x.name)
+    }
+    left:=make([dynamic]Conflict_View,context.temp_allocator)
+    why:string
+    resolved,ae:=resolve(w,&types,{whole=.Theirs,all=true},&left,&why)
+    testing.expect(t,ae==.None && resolved==1 && len(left)==0 && len(w.state.conflicts)==0,"every file in conflict takes one side")
 }

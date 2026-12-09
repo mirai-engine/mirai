@@ -329,8 +329,8 @@ diff :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]vcs.Diff,alloc
 // The files a change touched, by path: what it did to the files of its
 // parents, a file that left one path for another with the same bytes as one
 // move, and every file its tree holds in conflict, which a merge leaves there
-// though the change itself wrote none of them.
-changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,allocator:=context.temp_allocator) -> vcs.Error {
+// though the change itself wrote none of them (held false leaves those out).
+changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,allocator:=context.temp_allocator,held:=true) -> vcs.Error {
     r:=&w.repo
     diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
     diff(w,revision,&diffs,allocator) or_return
@@ -350,6 +350,7 @@ changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,all
     #reverse for x,k in out[first:] {
         if x.mark==0 {ordered_remove(out,first+k)}
     }
+    if !held {return .None}
     c:=vcs.change_get(r.s,revision,context.temp_allocator) or_return
     totals:=vcs.tree_totals(r.s,c.tree) or_return
     if totals.conflicts==0 {return .None}
@@ -375,10 +376,11 @@ Undone :: struct {
 }
 
 // Takes back the newest steps operations of the repository after a snapshot,
-// one each (vcs.op_undo_target), or, with to, everything since the operation
-// that names (op_find) in one operation; then writes the working copy as the
-// view has it: what files that changed, in allocator. Fewer steps than asked
-// are taken when the log ends first; Invalid_Argument when there is none.
+// one each (vcs.op_undo_target), or, with to, every one since the operation
+// that names (op_find) in one undo (vcs.op_undo_to), which one redo does
+// again; then writes the working copy as the view has it:
+// what files that changed, in allocator. Fewer steps than asked are taken
+// when the log ends first; Invalid_Argument when there is none.
 // published says a change this took out is what the org's server holds as a
 // shared bookmark, as it said last (t nil: not looked at): a pull brings it again.
 undo :: proc(w:^vcs.Workspace,t:^remote.Team,steps:int,to:string,changed:^[dynamic]string,allocator:=context.temp_allocator) -> (undone:Undone,error:vcs.Error) {
@@ -395,15 +397,9 @@ undo :: proc(w:^vcs.Workspace,t:^remote.Team,steps:int,to:string,changed:^[dynam
         }
     }
     before:=w.state.tree
-    if to!="" {
-        op:=op_find(r,to) or_return
-        if op==r.op {return {},.Invalid_Argument}
-        o:=vcs.op_get(r.s,op,context.temp_allocator) or_return
-        vcs.workspace_reset(w,op) or_return
-        undone={steps=1,last=fmt.aprintf("everything after: %s",o.description,allocator=allocator)}
-    } else {
-        undone=op_walk(w,steps,false,allocator) or_return
-    }
+    target:store.Hash
+    if to!="" {target=op_find(r,to) or_return}
+    undone=op_walk(w,steps,false,allocator,target) or_return
     for target in shared {undone.published||=!reaches(r.s,r.view.heads[:],target)}
     return undone,files_changed(w,before,changed,allocator)
 }
@@ -418,10 +414,12 @@ redo :: proc(w:^vcs.Workspace,steps:int,changed:^[dynamic]string,allocator:=cont
     return redone,files_changed(w,before,changed,allocator)
 }
 
+// Undoes or redoes steps operations, one each, or undoes down to the operation to.
 @(private)
-op_walk :: proc(w:^vcs.Workspace,steps:int,redo:bool,allocator:runtime.Allocator) -> (walked:Undone,error:vcs.Error) {
+op_walk :: proc(w:^vcs.Workspace,steps:int,redo:bool,allocator:runtime.Allocator,to:=store.Hash{}) -> (walked:Undone,error:vcs.Error) {
     r:=&w.repo
-    for walked.steps<max(steps,1) {
+    if to!={} {walked.steps=vcs.op_undo_to(r,to) or_return}
+    for to=={} && walked.steps<max(steps,1) {
         target:store.Hash
         e:vcs.Error
         if redo {target,e=vcs.op_redo_target(r)} else {target,e=vcs.op_undo_target(r)}
@@ -478,12 +476,14 @@ prune :: proc(s:^store.Store,now:i64) -> (result:store.Sweep_Result,error:vcs.Er
 }
 
 // Gives the working copy the files of another change, or with paths only
-// those at and under them, and writes them: what files changed.
-restore :: proc(w:^vcs.Workspace,from:vcs.Revision,paths:[]string,changed:^[dynamic]string,allocator:=context.temp_allocator) -> vcs.Error {
+// those at and under them, and writes them: what files changed. A path that
+// names no file of either change is an Invalid_Argument that says why in
+// refused, in the temp allocator.
+restore :: proc(w:^vcs.Workspace,from:vcs.Revision,paths:[]string,changed:^[dynamic]string,refused:^string=nil,allocator:=context.temp_allocator) -> vcs.Error {
     r:=&w.repo
     snapshot(w) or_return
     before,working:=w.state.tree,vcs.repo_working(r)
-    vcs.change_restore(r,working,from,paths) or_return
+    vcs.change_restore(r,working,from,paths,refused) or_return
     vcs.workspace_update(w) or_return
     return files_changed(w,before,changed,allocator)
 }

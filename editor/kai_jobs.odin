@@ -335,8 +335,9 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
         j.said_length=copy(j.said[:],fmt.tprintf("The working copy is %s, a new change on what was picked.",change[:min(len(change),8)]))
     case .Restore:
         ka.files_ensure(p,team,j.revision,progress,cancel) or_return
-        if e:=ka.restore(&p.workspace,j.revision,j.paths[:],&changed);e!=.None {
-            team.why=vcs.error_text(e)
+        refused:string
+        if e:=ka.restore(&p.workspace,j.revision,j.paths[:],&changed,&refused);e!=.None {
+            team.why=refused!=""?refused:vcs.error_text(e)
             return e
         }
         change:=kai_job_change(j,j.revision)

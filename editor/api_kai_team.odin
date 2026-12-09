@@ -179,47 +179,12 @@ api_kai_why :: proc(call:^api.Call,t:^remote.Team,e:vcs.Error) {
     api.call_fail(call,e==.Invalid_Argument?api.INVALID_PARAMS:api.SERVER_ERROR,why)
 }
 
-// The org text names: its name, or a prefix of its id; the call fails otherwise.
+// The org text names (ka.org_find); the call fails otherwise.
 @(private)
-api_kai_org_find :: proc(s:^Session,call:^api.Call,t:^remote.Team,text:string) -> (org:vcs.Org_Id,ok:bool) {
-    if text=="" {
-        api.call_fail(call,api.INVALID_PARAMS,"name the org: its name or a prefix of its id, as kai.org lists it")
-        return
-    }
-    found:=0
-    for id in remote.team_org_ids(t) {
-        o,_,e:=remote.team_org(t,id)
-        if e!=.None {continue}
-        if o.name==text || (len(text)>=4 && strings.has_prefix(org_hex(id),strings.to_lower(text,context.temp_allocator))) {
-            org=id
-            found+=1
-        }
-    }
-    if found!=1 {
-        api.call_failf(call,api.INVALID_PARAMS,"%q names %s org of this machine: kai.org lists them",text,found==0?"no":"more than one")
-        return {},false
-    }
-    return org,true
-}
-
-// The index of what a text names in a list of ids in hex: a prefix of at
-// least 4 hex digits of one alone; -1, the call failed.
-@(private)
-api_kai_hex_find :: proc(call:^api.Call,text,what:string,hexes:[]string) -> int {
-    needle:=strings.to_lower(strings.trim_space(text),context.temp_allocator)
-    found:=-1
-    if len(needle)>=4 {
-        for h,i in hexes {
-            if !strings.has_prefix(h,needle) {continue}
-            if found>=0 {
-                api.call_failf(call,api.INVALID_PARAMS,"%q names several %ss: give more of its id",text,what)
-                return -1
-            }
-            found=i
-        }
-    }
-    if found<0 {api.call_failf(call,api.INVALID_PARAMS,"%q names no %s of the org: give at least 4 hex digits of an id the list gives",text,what)}
-    return found
+api_kai_org_find :: proc(call:^api.Call,t:^remote.Team,text:string) -> (org:vcs.Org_Id,ok:bool) {
+    e:vcs.Error
+    if org,e=ka.org_find(t,text);e!=.None {api_kai_why(call,t,e)}
+    return org,e==.None
 }
 
 @(private)
@@ -253,18 +218,9 @@ api_kai_pending_tokens :: proc(list:[]ka.Token_View,call:^api.Call) -> []Api_Kai
     for &x,i in list {
         out[i]={id=ka.hex(x.hash[:4],call.allocator),name=x.label}
         if x.expires>0 {out[i].expires_seconds=max(x.expires-now,1)/i64(time.Second)}
-        out[i].scopes=kai_scopes_text(x.scopes,call.allocator)
+        out[i].scopes=ka.scopes_words(x.scopes,call.allocator)
     }
     return out
-}
-
-// The words of a token's scopes, as kai.token takes them.
-kai_scopes_text :: proc(scopes:authority.Scopes,allocator:=context.temp_allocator) -> []string {
-    words:=make([dynamic]string,0,3,allocator)
-    if .Read in scopes {append(&words,"read")}
-    if .Cache_Read in scopes {append(&words,"cache-read")}
-    if .Cache_Write in scopes {append(&words,"cache-write")}
-    return words[:]
 }
 
 @(private)
@@ -421,7 +377,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
         api_kai_orgs_fill(s,call,t)
         return
     }
-    org,ok:=api_kai_org_find(s,call,t,p.org)
+    org,ok:=api_kai_org_find(call,t,p.org)
     if !ok {return}
     switch {
     case p.forget:
@@ -446,34 +402,20 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.INVALID_PARAMS,"repository goes with remove; kai.pull with org and repository pulls one")
             return
         }
-        o,_,_:=remote.team_org(t,org)
-        ids:=make([]string,len(o.repos),context.temp_allocator)
-        found:=-1
-        for &r,i in o.repos {
-            ids[i]=ka.hex(r.id[:])
-            if r.name==p.repository {found=i}
+        repo,e:=ka.repo_find(t,org,p.repository)
+        if e!=.None {
+            api_kai_why(call,t,e)
+            return
         }
-        if found<0 {found=api_kai_hex_find(call,p.repository,"repository",ids)}
-        if found<0 {return}
-        api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=o.repos[found].id})
+        api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=repo.id})
     case p.member!="":
-        o,_,_:=remote.team_org(t,org)
-        keys:=make([]string,len(o.members),context.temp_allocator)
-        found:=-1
-        for &m,i in o.members {
-            keys[i]=ka.hex(m.key[:])
-            if m.device==p.member {
-                if found>=0 {
-                    api.call_failf(call,api.INVALID_PARAMS,"%q names several members: give a prefix of a key",p.member)
-                    return
-                }
-                found=i
-            }
+        m,e:=ka.member_find(t,org,p.member)
+        if e!=.None {
+            api_kai_why(call,t,e)
+            return
         }
-        if found<0 {found=api_kai_hex_find(call,p.member,"member",keys)}
-        if found<0 {return}
         if p.remove {
-            api_kai_ask(s,call,{kind=.Member_Remove,org=org,key=o.members[found].key})
+            api_kai_ask(s,call,{kind=.Member_Remove,org=org,key=m.key})
             return
         }
         role,known:=ka.role_of(p.role)
@@ -481,7 +423,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
             api.call_fail(call,api.INVALID_PARAMS,"role is reader, writer or admin")
             return
         }
-        api_kai_ask(s,call,{kind=.Member_Set,org=org,key=o.members[found].key,role=role})
+        api_kai_ask(s,call,{kind=.Member_Set,org=org,key=m.key,role=role})
     case: api_kai_orgs_fill(s,call,t,org)
     }
 }
@@ -499,7 +441,7 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
         if q.asked.kind==.Invite {r.invite=strings.clone(string(q.secret[:q.secret_length]),call.allocator)}
     } else {
         ok:bool
-        if org,ok=api_kai_org_find(s,call,t,p.org);!ok {return}
+        if org,ok=api_kai_org_find(call,t,p.org);!ok {return}
         if p.drop!="" && p.role!="" {
             api.call_fail(call,api.INVALID_PARAMS,"role makes an invite and drop drops one: give one per call")
             return
@@ -523,12 +465,12 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
             api_kai_ask(s,call,params)
             return
         case p.drop!="":
-            o,_,_:=remote.team_org(t,org)
-            hashes:=make([]string,len(o.invites),context.temp_allocator)
-            for &x,i in o.invites {hashes[i]=ka.hex(x.hash[:])}
-            found:=api_kai_hex_find(call,p.drop,"invite",hashes)
-            if found<0 {return}
-            api_kai_ask(s,call,{kind=.Invite_Drop,org=org,hash=o.invites[found].hash})
+            hash,e:=ka.pending_find(t,org,p.drop,false)
+            if e!=.None {
+                api_kai_why(call,t,e)
+                return
+            }
+            api_kai_ask(s,call,{kind=.Invite_Drop,org=org,hash=hash})
             return
         }
     }
@@ -566,7 +508,7 @@ api_kai_token :: proc(s:^Session,call:^api.Call) {
         if q.asked.kind==.Token {r.token=strings.clone(string(q.secret[:q.secret_length]),call.allocator)}
     } else {
         ok:bool
-        if org,ok=api_kai_org_find(s,call,t,p.org);!ok {return}
+        if org,ok=api_kai_org_find(call,t,p.org);!ok {return}
         if p.drop!="" && len(p.scopes)>0 {
             api.call_fail(call,api.INVALID_PARAMS,"scopes make a token and drop drops one: give one per call")
             return
@@ -577,36 +519,30 @@ api_kai_token :: proc(s:^Session,call:^api.Call) {
         }
         switch {
         case len(p.scopes)>0:
-        scopes:authority.Scopes
-        for word in p.scopes {
-            switch word {
-            case "read": scopes+={.Read}
-            case "cache-read": scopes+={.Cache_Read}
-            case "cache-write": scopes+={.Cache_Write}
-            case:
-                api.call_failf(call,api.INVALID_PARAMS,"%q is no scope: read, cache-read or cache-write",word)
+            scopes,known:=ka.scopes_of(p.scopes)
+            if !known {
+                api.call_fail(call,api.INVALID_PARAMS,"scopes are read, cache-read and cache-write: give those the token bears")
                 return
             }
-        }
-        label:=strings.trim_space(p.label)
-        if len(label)>vcs.NAME_MAX {
-            api.call_failf(call,api.INVALID_PARAMS,"a label has at most %d bytes",vcs.NAME_MAX)
-            return
-        }
-        days:=p.days>0?p.days:30
-        if days>authority.TOKEN_SECONDS_MAX/(24*3600) {
-            api.call_failf(call,api.INVALID_PARAMS,"a token holds 1 to %d days",authority.TOKEN_SECONDS_MAX/(24*3600))
-            return
-        }
+            label:=strings.trim_space(p.label)
+            if len(label)>vcs.NAME_MAX {
+                api.call_failf(call,api.INVALID_PARAMS,"a label has at most %d bytes",vcs.NAME_MAX)
+                return
+            }
+            days:=p.days>0?p.days:30
+            if days>authority.TOKEN_SECONDS_MAX/(24*3600) {
+                api.call_failf(call,api.INVALID_PARAMS,"a token holds 1 to %d days",authority.TOKEN_SECONDS_MAX/(24*3600))
+                return
+            }
             api_kai_ask(s,call,{kind=.Token,org=org,scopes=scopes,text=label,seconds=u32(days*24*3600)})
             return
         case p.drop!="":
-            o,_,_:=remote.team_org(t,org)
-            hashes:=make([]string,len(o.tokens),context.temp_allocator)
-            for &x,i in o.tokens {hashes[i]=ka.hex(x.hash[:])}
-            found:=api_kai_hex_find(call,p.drop,"token",hashes)
-            if found<0 {return}
-            api_kai_ask(s,call,{kind=.Token_Drop,org=org,hash=o.tokens[found].hash})
+            hash,e:=ka.pending_find(t,org,p.drop,true)
+            if e!=.None {
+                api_kai_why(call,t,e)
+                return
+            }
+            api_kai_ask(s,call,{kind=.Token_Drop,org=org,hash=hash})
             return
         }
     }
@@ -705,18 +641,13 @@ api_kai_pull :: proc(s:^Session,call:^api.Call) {
     }
     t:=api_kai_team(s,call)
     if t==nil {return}
-    org,ok:=api_kai_org_find(s,call,t,p.org)
+    org,ok:=api_kai_org_find(call,t,p.org)
     if !ok {return}
-    o,_,_:=remote.team_org(t,org)
-    ids:=make([]string,len(o.repos),context.temp_allocator)
-    found:=-1
-    for &x,i in o.repos {
-        ids[i]=ka.hex(x.id[:])
-        if x.name==p.repository {found=i}
+    x,e:=ka.repo_find(t,org,p.repository)
+    if e!=.None {
+        api_kai_why(call,t,e)
+        return
     }
-    if found<0 {found=api_kai_hex_find(call,p.repository,"repository",ids)}
-    if found<0 {return}
-    x:=o.repos[found]
     folder:=strings.trim_space(p.folder)
     if folder=="" {folder=kai_clone_folder(s,org,x.id,x.name)}
     if folder=="" {
@@ -759,7 +690,7 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
     params:=Kai_Job_Params{kind=.Publish,bookmark=p.bookmark,description=strings.trim_space(p.description),retry=p.retry}
     if p.org!="" {
         ok:bool
-        if params.org,ok=api_kai_org_find(s,call,t,p.org);!ok {return}
+        if params.org,ok=api_kai_org_find(call,t,p.org);!ok {return}
         params.join,params.public=true,p.visibility=="public"
     }
     api_kai_job_start(s,call,params)
@@ -794,8 +725,8 @@ api_kai_paths :: proc(call:^api.Call,files:[]string) -> (paths:[]string,ok:bool)
     out:=make([dynamic]string,0,len(files),context.temp_allocator)
     for f in files {
         path:=strings.trim_space(f)
-        if path=="" || len(path)>vcs.PATH_MAX || strings.contains(path,"\\") || strings.has_prefix(path,"/") || strings.contains(path,"..") {
-            api.call_failf(call,api.INVALID_PARAMS,"%q is no project path: a path from the project's folder with /, as kai.status lists it",f)
+        if !vcs.path_valid(path) {
+            api.call_failf(call,api.INVALID_PARAMS,"%q is no project path: a path from the project's folder with /, no empty, . or .. part, as kai.status lists it",f)
             return
         }
         append(&out,path)

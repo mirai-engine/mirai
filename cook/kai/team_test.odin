@@ -141,6 +141,16 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
         testing.expectf(t,len(made.parents)==1 && made.parents[0]==first,"the new workspace stands on main alone: %v",made.parents)
     }
     testing.expect_value(t,read_text(clone_root,"assets/readme.txt"),"the first version\n")
+    // A folder that is a workspace of its own takes no repository: nothing is linked to it or merged into it.
+    stray_root:=strings.concatenate({pc.folder,"/stray"},context.temp_allocator)
+    write(t,stray_root,"project.mirai","{\"name\": \"Stray\"}\n")
+    stray:Project
+    testing.expect_value(t,project_create(&stray,stray_root,&pc.s),vcs.Error.None)
+    stray_repo:=stray.workspace.repo.id
+    project_close(&stray)
+    _,xe:=project_clone_folder(&pc.s,&pc.team,stray_root,org,link.repo)
+    _,stray_linked:=remote.team_link_of(&pc.team,stray_repo)
+    testing.expectf(t,xe==.Invalid_Argument && strings.contains(pc.team.why,"a workspace already") && !stray_linked && read_text(stray_root,"assets/readme.txt")=="<missing>","a pull into a workspace of another history is refused: %v %s",xe,pc.team.why)
     q:Project
     if !testing.expect_value(t,project_open(&q,clone_root,&pc.s),vcs.Error.None) {return}
     defer project_close(&q)
@@ -320,12 +330,29 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     _,_,pe=publish(&b,team,{closing="from b"},nil)
     testing.expectf(t,pe==.None,"once main is taken, the publish goes: %s",team.why)
     testing.expect_value(t,read_text(b_root,"assets/a.txt"),"two, from a\n")
+
+    // Another bookmark the same way, and its retry pulls that bookmark: main stays where it was.
+    main,_:=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    write(t,a_root,"assets/side.txt","a's side\n")
+    _,_,pe=publish(&a,team,{name="side",closing="side from a"},nil)
+    testing.expectf(t,pe==.None,"a publishes side: %s",team.why)
+    write(t,b_root,"assets/b2.txt","b again\n")
+    _,_,pe=publish(&b,team,{name="side",closing="side from b"},nil)
+    testing.expectf(t,pe==.Stale && strings.contains(team.why,"side is at"),"a publish behind side is refused: %v %s",pe,team.why)
+    published,_,re:=publish(&b,team,{name="side",closing="side from b",retry=true},nil)
+    side,_:=remote.team_bookmark(team,org,link.repo,"side")
+    still,_:=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    testing.expectf(t,re==.None && side==published && still==main,"the retry takes side and publishes it: %v %s",re,team.why)
+    testing.expect_value(t,read_text(b_root,"assets/side.txt"),"a's side\n")
 }
 
-// A publish that is refused leaves the working change as it was, whatever
-// refuses it: main moved past the working copy, a file in conflict, or the
-// server, which answers after the change closed. Nothing stays closed, no
-// empty change is stacked, main stays where it was, and the refusal says so.
+// A publish that is refused leaves the repository as it was, whatever refuses
+// it: main moved past the working copy, a file in conflict, or the server.
+// No operation is written, so a redo has nothing to do again, the working
+// change stays open and main stays where it was. One cut after the server
+// moved main and before this machine's operation is closed by the next pull,
+// with no conflict and no file lost. The publish that goes is one operation,
+// which an undo takes back and a redo does again.
 @(test)
 a_publish_that_is_refused_leaves_the_working_change_as_it_was :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-publish-refused")
@@ -375,30 +402,107 @@ a_publish_that_is_refused_leaves_the_working_change_as_it_was :: proc(t:^testing
             testing.expect(t,re==.None && resolved==1)
             ben:=authority.Member{key=x.pc.team.identity.key,role=.Reader,name="Ben",device="laptop"}
             testing.expectf(t,remote.team_member_set(&x.mac.team,x.org,ben)==.None,"the admin makes the writer a reader: %s",x.mac.team.why)
-        },.Unauthorized,"The working change is open again as it was"},
+        },.Unauthorized,"writer role"},
     }
     w:=&q.workspace
     for c in cases {
         c.prepare(t,&x)
         _,se:=snapshot(w)
         testing.expect_value(t,se,vcs.Error.None)
-        view,working:=w.repo.view_address,vcs.repo_working(&w.repo)
-        main,_:=remote.team_bookmark(&mac.team,x.org,w.repo.id,BOOKMARK_DEFAULT)
+        view,op,working:=w.repo.view_address,w.repo.op,vcs.repo_working(&w.repo)
+        main,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,BOOKMARK_DEFAULT)
         _,_,pe:=publish(&q,&pc.team,{closing="from ben"},nil)
         testing.expectf(t,pe==c.refused && strings.contains(pc.team.why,c.says),"%s: refused as %v, saying %q: %v %s",c.name,c.refused,c.says,pe,pc.team.why)
         held,_:=vcs.change_get(&pc.s,vcs.repo_working(&w.repo),context.temp_allocator)
-        testing.expectf(t,w.repo.view_address==view && vcs.repo_working(&w.repo)==working && held.description=="","%s: the working change is as it was, and nothing was stacked on it",c.name)
+        testing.expectf(t,w.repo.op==op && w.repo.view_address==view && vcs.repo_working(&w.repo)==working && held.description=="","%s: no operation is written and the working change is as it was",c.name)
+        _,re:=redo(w,1,nil)
+        testing.expectf(t,re==.Missing && w.repo.op==op,"%s: a redo has nothing to do again: %v",c.name,re)
         testing.expect_value(t,orgs_sync(&mac.team),1)
-        after,_:=remote.team_bookmark(&mac.team,x.org,w.repo.id,BOOKMARK_DEFAULT)
-        testing.expectf(t,after==main,"%s: main stays where it was",c.name)
+        after,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,BOOKMARK_DEFAULT)
+        testing.expectf(t,main!={} && after==main,"%s: main stays where it was",c.name)
     }
-    // An undo of the reopened change does not close it again, and a writer's publish goes.
     ben:=authority.Member{key=pc.team.identity.key,role=.Writer,name="Ben",device="laptop"}
     testing.expect_value(t,remote.team_member_set(&mac.team,x.org,ben),vcs.Error.None)
     testing.expect_value(t,orgs_sync(&pc.team),1)
+
+    // The server moves main and this machine's operation is cut: the log is as it was and the
+    // working change open. Files written since stay its own when the next pull closes it.
+    op,working:=w.repo.op,vcs.repo_working(&w.repo)
+    w.repo.cut_commit=true
     _,_,pe:=publish(&q,&pc.team,{closing="from ben"},nil)
-    testing.expectf(t,pe==.None,"once nothing refuses it, the publish goes: %s",pc.team.why)
+    testing.expectf(t,pe==.Io && strings.contains(pc.team.why,"mirai kai pull") && w.repo.op==op && vcs.repo_working(&w.repo)==working,"a publish cut after the server took it says a pull closes it: %v %s",pe,pc.team.why)
+    testing.expect_value(t,orgs_sync(&mac.team),1)
+    main,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,BOOKMARK_DEFAULT)
+    closed,_:=vcs.change_get(&pc.s,main,context.temp_allocator)
+    open,_:=vcs.change_get(&pc.s,working,context.temp_allocator)
+    testing.expect(t,main!={} && closed.id==open.id && closed.description=="from ben","main is the working change as the publish closed it")
+    write(t,x.clone_root,"since.txt","written since\n")
+    pulled,ue:=pull(&q,&pc.team,"",nil)
+    testing.expectf(t,ue==.None && pulled.conflicts==0 && len(w.state.conflicts)==0,"the pull closes it with no conflict: %v %v %s",ue,pulled,pc.team.why)
+    now,_:=vcs.change_get(&pc.s,vcs.repo_working(&w.repo),context.temp_allocator)
+    rows:=make([dynamic]Changed,context.temp_allocator)
+    testing.expect_value(t,changes(w,vcs.repo_working(&w.repo),&rows),vcs.Error.None)
+    testing.expectf(t,len(now.parents)==1 && now.parents[0]==main && len(rows)==1 && rows[0].path=="since.txt","the working copy stands on main with what was written since: %v",rows[:])
     testing.expect_value(t,read_text(x.clone_root,"a.txt"),"ben\n")
+    testing.expect_value(t,read_text(x.clone_root,"since.txt"),"written since\n")
+
+    // The publish that goes is one operation: an undo takes it back, saying it is published, and a redo does it again.
+    op=w.repo.op
+    _,_,pe=publish(&q,&pc.team,{closing="since"},nil)
+    testing.expectf(t,pe==.None,"once nothing refuses it, the publish goes: %s",pc.team.why)
+    newest,_:=vcs.op_get(&pc.s,w.repo.op,context.temp_allocator)
+    testing.expect(t,len(newest.parents)==1 && newest.parents[0]==op,"a publish is one operation")
+    view:=w.repo.view_address
+    done,de:=undo(w,&pc.team,1,"",nil)
+    testing.expectf(t,de==.None && done.steps==1 && done.published,"an undo takes the publish back and says it is published: %v %v",de,done)
+    _,re:=redo(w,1,nil)
+    testing.expectf(t,re==.None && w.repo.view_address==view,"a redo closes it again: %v",re)
+    testing.expect_value(t,read_text(x.clone_root,"since.txt"),"written since\n")
+}
+
+// A switch onto two changes brings from the org's server the files of each
+// and of the change both come from, which their merge reads: a line each
+// changed apart from it merges, with nothing missing.
+@(test)
+a_switch_onto_two_changes_brings_the_files_of_what_both_come_from :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-switch-base")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    mac,pc:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") || !team_open(t,&pc,folder,"Ben") {return}
+    defer team_close(&mac)
+    defer team_close(&pc)
+    root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
+    write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    write(t,root,"notes.txt","one\ntwo\nthree\n")
+    p,q:Project
+    if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
+    defer project_close(&p)
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
+    origin,_,pe:=publish(&p,&mac.team,{closing="origin",join=true,org=org},nil)
+    if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
+    // Two changes on the origin, each with a line of its own: main and side.
+    write(t,root,"notes.txt","ONE, on main\ntwo\nthree\n")
+    main,_,me:=publish(&p,&mac.team,{closing="main's line"},nil)
+    _,se:=switch_to(&p,&mac.team,{origin},"",nil)
+    write(t,root,"notes.txt","one\ntwo\nTHREE, on side\n")
+    side,_,de:=publish(&p,&mac.team,{name="side",closing="side's line"},nil)
+    if !testing.expectf(t,me==.None && se==.None && de==.None,"main and side are published: %v %v %v %s",me,se,de,mac.team.why) {return}
+
+    // Another machine has their history and none of their files.
+    invite,_:=remote.team_invite(&mac.team,org,.Writer,"")
+    if _,je:=remote.team_join(&pc.team,invite);!testing.expectf(t,je==.None,"join: %s",pc.team.why) {return}
+    clone_root:=strings.concatenate({pc.folder,"/game"},context.temp_allocator)
+    if !testing.expectf(t,project_clone(&q,&pc.team,clone_root,&pc.s,org,p.workspace.repo.id)==.None,"a workspace of the repository: %s",pc.team.why) {return}
+    defer project_close(&q)
+    testing.expect_value(t,orgs_sync(&pc.team),1)
+    both:=[2]vcs.Revision{main,side}
+    _,we:=switch_to(&q,&pc.team,both[:],"both",nil)
+    testing.expectf(t,we==.None && len(q.workspace.state.conflicts)==0,"the switch merges the two: %v %s",we,pc.team.why)
+    testing.expect_value(t,read_text(clone_root,"notes.txt"),"ONE, on main\ntwo\nTHREE, on side\n")
 }
 
 // What each verb does in each state of a project: it acts, or refuses and
@@ -524,10 +628,15 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
             want:=table[state][verb]
             testing.expectf(t,e==want.refused && (want.says=="" || strings.contains(x.team.why,want.says)),"%v, %v: %v saying %q, not %v %q",state,verb,want.refused,want.says,e,x.team.why)
             if e!=.None {
-                testing.expectf(t,w.repo.view_address==view,"%v, %v: a verb that refuses leaves the project as it was",state,verb)
+                testing.expectf(t,w.repo.view_address==view && w.repo.op==op,"%v, %v: a verb that refuses leaves the project as it was, with no operation",state,verb)
             } else if w.repo.op!=op && verb!=.Undo && verb!=.Redo {
+                did:=w.repo.view_address
                 _,ue:=undo(w,x.team,0,hex(op[:]),nil)
                 testing.expectf(t,ue==.None && w.repo.view_address==view,"%v, %v: an undo to where it began takes it back: %v",state,verb,ue)
+                _,re:=redo(w,1,nil)
+                testing.expectf(t,re==.None && w.repo.view_address==did,"%v, %v: one redo does it all again: %v",state,verb,re)
+                _,ue=undo(w,x.team,0,hex(op[:]),nil)
+                testing.expectf(t,ue==.None && w.repo.view_address==view,"%v, %v: and the undo to where it began takes it back again: %v",state,verb,ue)
             }
         }
         if x.b.workspace.root!="" {project_close(&x.b)}

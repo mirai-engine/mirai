@@ -1,7 +1,9 @@
 package main
 
 import "core:os"
+import "core:strings"
 import "core:testing"
+import "mirai:std/base"
 
 // --help prints the usage and does nothing else; an argument that starts with
 // '-' and is no option of the command is misuse, never a name or a path.
@@ -98,6 +100,16 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
         {{"kai","org","token","studio","drop"},2},
         {{"kai","org","token","studio","new","--scope","write"},2},
         {{"kai","org","token","studio","new","--days","0"},2},
+        {{"kai","org","token","studio","--scope","read"},2},
+        {{"kai","org","token","studio","drop","abcd","--days","3"},2},
+        {{"kai","org","new","x","--role","admin"},2},
+        {{"kai","org","list","--server","host:1#k"},2},
+        {{"kai","org","show","studio","--drop","abcd"},2},
+        {{"kai","org","member","studio","bob","--role","admin","--name","x"},2},
+        {{"kai","org","--role","admin","member","studio","bob"},2},
+        {{"kai","diff","--stat=1"},2},
+        {{"kai","resolve","a","--ours=yes"},2},
+        {{"kai","lock","--release=a.txt"},2},
     }
     // The tool lets a command's allocations go with its process.
     context.allocator=context.temp_allocator
@@ -109,4 +121,55 @@ every_command_refuses_unknown_options_and_answers_help :: proc(t:^testing.T) {
         testing.expectf(t,!os.exists(name),"a refused or help command left %s behind",name)
         os.remove_all(name)
     }
+}
+
+// mirai kai on a workspace of a store of its own: what names no change, no
+// file and no conflict is an error that changes nothing, and a resolve of a
+// file alone lists it and leaves it in conflict.
+@(test)
+mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-cli")
+    if folder=="" {return}
+    context.allocator=context.temp_allocator
+    defer free_all(context.temp_allocator)
+    root:=strings.concatenate({folder,"/game"})
+    store_root:=strings.concatenate({folder,"/store"})
+    file:=strings.concatenate({root,"/a.txt"})
+    os.make_directory_all(root)
+    testing.expect(t,os.write_entire_file(strings.concatenate({root,"/project.mirai"}),transmute([]u8)string("{\"name\": \"Cli\"}\n"))==nil)
+    // text: what a.txt holds before the command; code: what the command exits with.
+    Step :: struct {text:string,args:[]string,code:int}
+    steps:=[]Step{
+        {"base\n",{"init"},0},
+        {"",{"commit","-m","base"},0},
+        {"",{"bookmark","base","@-"},0},
+        {"",{"diff","nope"},1},
+        {"",{"diff","@-","nope.txt"},1},
+        {"",{"diff","a.txt","--stat"},0},
+        {"",{"undo","--to","zzzz"},1},
+        {"ours, edited\n",{"restore","@-","nope.txt"},1},
+        {"",{"restore","@-","../a.txt"},1},
+        {"",{"commit","-m","ours"},0},
+        {"",{"bookmark","ours","@-"},0},
+        {"",{"switch","base"},0},
+        {"theirs\n",{"commit","-m","theirs"},0},
+        {"",{"bookmark","theirs","@-"},0},
+        {"",{"switch","ours","theirs"},0},
+        {"",{"resolve"},0},
+        {"",{"resolve","a.txt"},0},
+        {"",{"resolve","a.txt","--pick","line"},1},
+        {"",{"resolve","b.txt","--ours"},1},
+        {"",{"resolve","a.txt","--ours"},0},
+        {"",{"resolve","a.txt","--ours"},1},
+    }
+    for step,i in steps {
+        if step.text!="" {testing.expect(t,os.write_entire_file(file,transmute([]u8)step.text)==nil)}
+        args:=make([dynamic]string)
+        append(&args,"kai")
+        append(&args,..step.args)
+        append(&args,"--project",root,"--store",store_root)
+        testing.expectf(t,command_run("",args[:])==step.code,"step %d, mirai kai %v: exit code other than %d",i,step.args,step.code)
+    }
+    bytes,_:=os.read_entire_file(file,context.temp_allocator)
+    testing.expect_value(t,string(bytes),"ours, edited\n")
 }

@@ -4,6 +4,7 @@ import "core:bufio"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import ka "mirai:cook/kai"
 import "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:store"
@@ -47,16 +48,9 @@ kai_web_login :: proc(store_root:string,args:[]string) -> int {
             return 1
         }
     } else {
-        org:kai.Org_Id
-        matches:=0
-        for id in remote.team_org_ids(&t) {
-            if o,_,e:=remote.team_org(&t,id);e==.None && o.name==args[0] {
-                org=id
-                matches+=1
-            }
-        }
-        if matches!=1 {
-            fmt.eprintfln("mirai kai org web-login: %s org of this machine is named %s: name the server as host:port#key",matches==0?"no":"more than one",args[0])
+        org,e:=ka.org_find(&t,args[0])
+        if e!=.None {
+            fmt.eprintfln("mirai kai org web-login: %s, or name the server as host:port#key",t.why)
             return 1
         }
         if remote.team_connect(&t,org,&l)!=.None {

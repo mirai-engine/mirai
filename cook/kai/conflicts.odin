@@ -48,6 +48,69 @@ conflicts :: proc(w:^vcs.Workspace,types:^asset.Types,out:^[dynamic]Conflict_Vie
     return .None
 }
 
+// What a resolve is asked. Nothing lists every file in conflict and a file
+// alone lists that one; a file with one way settles it, and all with a side
+// settles every one.
+Resolve :: struct {
+    file:string,         // a file in conflict, from the project's folder
+    whole:Resolve_Whole, // one side whole
+    theirs:[]string,     // field by field: the paths of the fields that take theirs, the others keep ours
+    fields:bool,         // field by field though no field takes theirs
+    mark:bool,           // the file is resolved as it is now, edited by hand
+    all:bool,            // every file in conflict takes the side of whole
+}
+
+// Snapshots, settles what ask says and lists into out the files in conflict
+// after it, or the one file a listing names: what mirai kai resolve and
+// kai.resolve both run. resolved: the files it settled. What is asked wrong
+// (ways that do not go together, a file not in conflict, a field that is none
+// of its conflicts) is an Invalid_Argument that changes nothing and says in
+// why what to give, in the temp allocator.
+resolve :: proc(w:^vcs.Workspace,types:^asset.Types,ask:Resolve,out:^[dynamic]Conflict_View,why:^string,allocator:=context.temp_allocator) -> (resolved:int,error:vcs.Error) {
+    held:=false
+    for m in w.state.conflicts {held||=m.path==ask.file}
+    snapshot(w) or_return
+    ways:=int(ask.whole!=.Fields)+int(ask.fields || len(ask.theirs)>0)+int(ask.mark)
+    if ways>1 || (ask.all && (ask.file!="" || ask.whole==.Fields || ways!=1)) || (ask.file=="" && !ask.all && ways>0) {
+        why^="give a file with one way to settle it (a side whole, the fields that take theirs, or mark), all with a side whole, or a file alone or nothing to list what is in conflict"
+        return 0,.Invalid_Argument
+    }
+    if ask.all {
+        if resolved,error=conflicts_take(w,types,ask.whole);error!=.None {why^=resolve_why(error,"a file in conflict")}
+    } else if ask.file!="" {
+        listed:=make([dynamic]Conflict_View,context.temp_allocator)
+        conflicts(w,types,&listed,allocator) or_return
+        at:=-1
+        for c,i in listed {
+            if c.path==ask.file {at=i}
+        }
+        switch {
+        case at<0 && ask.mark && held: // the snapshot recorded the edit that resolved it
+        case at<0:
+            why^=fmt.tprintf("%s is not in conflict: a resolve of no file lists the files that are",ask.file)
+            return 0,.Invalid_Argument
+        case ways==0:
+            _,e:=append(out,listed[at])
+            return 0,e!=nil?.Out_Of_Memory:.None
+        case ask.mark: error=conflict_settle(w,ask.file)
+        case ask.whole==.Fields && !listed[at].asset:
+            why^=fmt.tprintf("%s is no asset whose fields resolve one by one: take a side whole, or edit it and mark it",ask.file)
+            return 0,.Invalid_Argument
+        case: error=conflict_resolve(w,types,ask.file,ask.whole,ask.theirs,why)
+        }
+        if error!=.None && why^=="" {why^=resolve_why(error,ask.file)}
+        resolved=int(error==.None)
+    }
+    if error!=.None {return}
+    return resolved,conflicts(w,types,out,allocator)
+}
+
+@(private)
+resolve_why :: proc(e:vcs.Error,file:string) -> string {
+    if e==.Io {return fmt.tprintf("%s could not be written or removed: give this user access to it",file)}
+    return vcs.error_text(e)
+}
+
 // Resolves every conflict of the working copy with one side whole: how many.
 conflicts_take :: proc(w:^vcs.Workspace,types:^asset.Types,whole:Resolve_Whole) -> (resolved:int,error:vcs.Error) {
     for len(w.state.conflicts)>0 {
@@ -112,7 +175,9 @@ entity_name :: proc(ours,theirs:^asset.Document,key:u64,allocator:runtime.Alloca
 
 // The bytes of the file at path resolved: one side whole, or the merge with
 // ours where they disagree but for the conflicts whose paths are in theirs.
-conflict_resolved :: proc(w:^vcs.Workspace,types:^asset.Types,path:string,whole:Resolve_Whole,theirs:[]string,allocator:=context.temp_allocator) -> (bytes:[]u8,removed:bool,error:vcs.Error) {
+// A path in theirs that is none of the file's conflicts is an
+// Invalid_Argument, which names them in why when given, in the temp allocator.
+conflict_resolved :: proc(w:^vcs.Workspace,types:^asset.Types,path:string,whole:Resolve_Whole,theirs:[]string,why:^string=nil,allocator:=context.temp_allocator) -> (bytes:[]u8,removed:bool,error:vcs.Error) {
     ours_bytes,origin_bytes,theirs_bytes,has_base,ok:=conflict_sides(w,path,allocator)
     if !ok {return nil,false,.Invalid_Argument}
     switch whole {
@@ -126,6 +191,13 @@ conflict_resolved :: proc(w:^vcs.Workspace,types:^asset.Types,path:string,whole:
     m:asset.Merge
     m.conflicts=make([dynamic]asset.Merge_Conflict,allocator)
     if asset.scene_merge(&m,types,&ours,has_base?&origin:nil,&other)!=.None {return nil,false,.Invalid_Argument}
+    for pick in theirs {
+        names:=make([dynamic]string,context.temp_allocator)
+        for c in m.conflicts {append(&names,c.path)}
+        if slice.contains(names[:],pick) {continue}
+        if why!=nil {why^=fmt.tprintf("%s has no field %q in conflict: its fields in conflict are %s",path,pick,strings.join(names[:],", ",context.temp_allocator))}
+        return nil,false,.Invalid_Argument
+    }
     is_scene:=ours.kind==asset.KIND_SCENE
     scene:asset.Scene
     if is_scene {
@@ -206,8 +278,8 @@ conflict_settle :: proc(w:^vcs.Workspace,path:string) -> vcs.Error {
 
 // Resolves the conflict at path: the file written as conflict_resolved says,
 // or removed, and settled. Io when the file could not be written or removed.
-conflict_resolve :: proc(w:^vcs.Workspace,types:^asset.Types,path:string,whole:Resolve_Whole,theirs:[]string) -> vcs.Error {
-    bytes,removed,e:=conflict_resolved(w,types,path,whole,theirs)
+conflict_resolve :: proc(w:^vcs.Workspace,types:^asset.Types,path:string,whole:Resolve_Whole,theirs:[]string,why:^string=nil) -> vcs.Error {
+    bytes,removed,e:=conflict_resolved(w,types,path,whole,theirs,why)
     if e!=.None {return e}
     file:=project.path(w.root,path,allocator=context.temp_allocator)
     if removed {

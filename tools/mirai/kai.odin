@@ -44,10 +44,12 @@ KAI_OPTIONS :: [?][2]string{
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"bookmark","--project --delete"},{"sandbox","--project"},{"workspace","--project"},
     {"publish","--project -m --org --public --retry"},{"pull","--project"},{"lock","--project --steal --release --force"},{"join",""},
-    {"org","--project --server --operator --role --name --remove --drop --scope --label --days"},
+    {"org me",""},{"org new","--server --operator"},{"org list",""},{"org show",""},{"org member","--role --remove"},
+    {"org repo","--project"},{"org invite","--role --name --drop"},{"org token","--scope --label --days"},
 }
 
-// Days a token holds when --days does not say.
+// What a token holds when --scope and --days do not say.
+TOKEN_SCOPE :: "read,cache-read"
 TOKEN_DAYS :: 30
 
 @(private="file")
@@ -58,15 +60,17 @@ kai_usage :: proc() -> int {
 
 @(private="file")
 kai_args :: proc(verb:string,args:[]string,a:^Kai_Args) -> int {
-    a^={folder=".",limit=20,scope="read,cache-read",days=TOKEN_DAYS}
+    a^={folder=".",limit=20}
     a.positionals=make([dynamic]string,context.temp_allocator)
     a.picks=make([dynamic]string,context.temp_allocator)
+    // An org's sub-verb comes first: each takes options of its own.
+    command:=strings.concatenate({"kai ",verb},context.temp_allocator)
+    if verb=="org" && len(args)>0 && positional(args[0]) {command=strings.concatenate({command," ",args[0]},context.temp_allocator)}
     allowed:=""
     known:=false
     for o in KAI_OPTIONS {
-        if o[0]==verb {allowed,known=o[1],true}
+        if o[0]==command[len("kai "):] {allowed,known=o[1],true}
     }
-    command:=strings.concatenate({"kai ",verb},context.temp_allocator)
     if !known {return kai_usage()}
     flags:=KAI_FLAGS
     next: for i:=0;i<len(args);i+=1 {
@@ -81,10 +85,13 @@ kai_args :: proc(verb:string,args:[]string,a:^Kai_Args) -> int {
         for word in strings.fields(allowed,context.temp_allocator) {takes||=word==name}
         if !takes {return argument_unknown(command,arg)}
         for text,flag in flags {
-            if arg==text {
-                a.flags+={flag}
-                continue next
+            if name!=text {continue}
+            if arg!=name {
+                fmt.eprintfln("mirai %s: %s takes no value: give it alone",command,name)
+                return 2
             }
+            a.flags+={flag}
+            continue next
         }
         value,_,ok:=option_value(args,&i,name)
         if !ok || value=="" {
@@ -168,8 +175,8 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
             _,known:=ka.role_of(a.role!=""?a.role:"writer")
             fits=n==2 && known && (a.drop=="" || (a.role=="" && a.name==""))
         case "token":
-            _,known:=token_scopes(a.scope)
-            fits=n==2 || (n==3 && action=="new" && known) || (n==4 && action=="drop")
+            _,known:=ka.scopes_of(strings.split(a.scope!=""?a.scope:TOKEN_SCOPE,",",context.temp_allocator))
+            fits=(n==3 && action=="new" && known) || ((n==2 || (n==4 && action=="drop")) && a.scope=="" && a.label=="" && a.days==0)
         }
     }
     if !fits {return kai_usage()}
@@ -411,45 +418,22 @@ kai_log :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
 // it was edited.
 @(private="file")
 kai_resolve :: proc(p:^ka.Project,a:^Kai_Args) -> int {
-    w:=&p.workspace
-    types:=p.driver.types
-    if _,e:=ka.snapshot(w);e!=.None {return kai_failed("resolve",e)}
-    whole:=ka.Resolve_Whole.Fields
-    if .Ours in a.flags {whole=.Ours}
-    if .Theirs in a.flags {whole=.Theirs}
-    if .All in a.flags {
-        resolved,e:=ka.conflicts_take(w,types,whole)
-        if e!=.None {return kai_failed("resolve",e)}
-        fmt.printfln("%d files resolved as %s.",resolved,whole==.Ours?"ours":"theirs")
-        return 0
-    }
+    ask:=ka.Resolve{theirs=a.picks[:],mark=.Mark in a.flags,all=.All in a.flags}
+    if .Ours in a.flags {ask.whole=.Ours}
+    if .Theirs in a.flags {ask.whole=.Theirs}
+    if len(a.positionals)==1 {ask.file=lock_path(p,a.positionals[0])}
     list:=make([dynamic]ka.Conflict_View,context.temp_allocator)
-    if e:=ka.conflicts(w,types,&list);e!=.None {return kai_failed("resolve",e)}
-    file:=len(a.positionals)==1?lock_path(p,a.positionals[0]):""
-    acts:=whole!=.Fields || len(a.picks)>0 || .Mark in a.flags
-    shown:=0
+    why:string
+    resolved,e:=ka.resolve(&p.workspace,p.driver.types,ask,&list,&why)
+    left:=len(list)==0?"no file is in conflict now":conflicts_text(len(list))
+    switch {
+    case e!=.None: return kai_said("kai resolve",e,why)
+    case ask.all: fmt.printfln("%d files resolved as %s; %s.",resolved,ask.whole==.Ours?"ours":"theirs",left)
+    case resolved>0: fmt.printfln("%s is resolved; %s.",ask.file,left)
+    case len(list)==0: fmt.println("No conflicts in the working copy.")
+    }
+    if resolved>0 || ask.all {return 0}
     for c in list {
-        if file!="" && c.path!=file {continue}
-        shown+=1
-        if acts {
-            e:vcs.Error
-            switch {
-            case .Mark in a.flags: e=ka.conflict_settle(w,c.path)
-            case whole==.Fields && !c.asset:
-                fmt.eprintfln("mirai kai resolve: %s is no asset whose fields resolve one by one: take a side with --ours or --theirs, or edit it and run --mark",c.path)
-                return 1
-            case:
-                for pick in a.picks {
-                    known:=false
-                    for f in c.fields {known||=f.path==pick}
-                    if !known {fmt.eprintfln("mirai kai resolve: %s has no field %q in conflict: mirai kai resolve %s lists them",c.path,pick,c.path);return 1}
-                }
-                e=ka.conflict_resolve(w,types,c.path,whole,a.picks[:])
-            }
-            if e!=.None {return kai_failed("resolve",e)}
-            fmt.printfln("%s is resolved; %s.",c.path,len(w.state.conflicts)==0?"no file is in conflict now":conflicts_text(len(w.state.conflicts)))
-            return 0
-        }
         fmt.printfln("%s%s",c.path,c.asset?fmt.tprintf(" (asset, %d fields)",len(c.fields)):" (resolves whole: --ours, --theirs, or edit it and --mark)")
         for f in c.fields {
             switch f.kind {
@@ -458,12 +442,6 @@ kai_resolve :: proc(p:^ka.Project,a:^Kai_Args) -> int {
             case .Table: fmt.printfln("  %s\n    both changed the table %s, which takes one side whole",f.path,f.table)
             }
         }
-    }
-    switch {
-    case file!="" && shown==0:
-        fmt.eprintfln("mirai kai resolve: %s is not in conflict: mirai kai resolve lists the files that are",file)
-        return 1
-    case shown==0: fmt.println("No conflicts in the working copy.")
     }
     return 0
 }
@@ -479,8 +457,8 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
     case "publish":
         options:=ka.Publish_Options{name=len(positionals)==1?positionals[0]:"",closing=a.message,retry=.Retry in a.flags,public=.Public in a.flags}
         if a.org!="" {
-            ok:bool
-            if options.org,ok=org_find(t,a.org);!ok {return 1}
+            e:vcs.Error
+            if options.org,e=ka.org_find(t,a.org);e!=.None {return kai_why(verb,t)}
             options.join=true
         }
         transfer_start(&x,"publishing")
@@ -527,7 +505,8 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
         transfer_stop(&x)
         if e!=.None {return kai_why(verb,t)}
         changed:=make([dynamic]string,context.temp_allocator)
-        if e:=ka.restore(w,from,paths[:],&changed);e!=.None {return kai_failed(verb,e)}
+        refused:string
+        if e:=ka.restore(w,from,paths[:],&changed,&refused);e!=.None {return kai_said("kai restore",e,refused)}
         fmt.printfln("%d files written as %s has them.",len(changed),positionals[0])
     case "lock":
         paths:=make([dynamic]string,context.temp_allocator)
@@ -557,7 +536,8 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
 // mirai kai diff: what a change did to its files, the working copy's when
 // none is named: the lines of a text, the rows and fields of an asset, the
 // sizes of anything else; --stat counts them only. The first argument is the
-// change when it names one, else a path like the rest.
+// change when it names one, else a path like the rest: a file or a folder of
+// the project, or one the change touched.
 @(private="file")
 kai_diff :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     w:=&p.workspace
@@ -569,6 +549,20 @@ kai_diff :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     }
     rows:=make([dynamic]ka.Changed,context.temp_allocator)
     if e:=ka.changes(w,target,&rows);e!=.None {return kai_failed("diff",e)}
+    picks:=make([]string,len(paths),context.temp_allocator)
+    for text,i in paths {
+        picks[i]=lock_path(p,text)
+        named:=vcs.path_valid(picks[i]) && os.exists(project.path(w.root,picks[i],allocator=context.temp_allocator))
+        for x in rows {named||=vcs.path_under(x.path,picks[i])}
+        if !named {
+            if i>0 || len(paths)<len(a.positionals) {
+                fmt.eprintfln("mirai kai diff: %q names no file or folder the project holds or the change touched: give a path from the project's folder",text)
+            } else {
+                fmt.eprintfln("mirai kai diff: %q names no change, and no file or folder the project holds or the change touched: give @, @-, a bookmark, at least %d digits of a change id, or a path from the project's folder",text,ka.CHANGE_TEXT_MIN)
+            }
+            return 1
+        }
+    }
     c,_:=vcs.change_get(w.repo.s,target,context.temp_allocator)
     if .Stat not_in a.flags {
         // The bytes of a change this machine never stood on come first, when its org's server answers.
@@ -577,11 +571,8 @@ kai_diff :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     }
     marks:=ka.DETAIL_MARKS
     for x in rows {
-        picked:=len(paths)==0
-        for text in paths {
-            path:=lock_path(p,text)
-            picked||=x.path==path || (strings.has_prefix(x.path,path) && len(x.path)>len(path) && x.path[len(path)]=='/')
-        }
+        picked:=len(picks)==0
+        for path in picks {picked||=vcs.path_under(x.path,path)}
         if !picked {continue}
         d:ka.File_Detail
         e:=x.mark=='R'?vcs.Error.Invalid_Argument:ka.file_detail(w,target,x.path,&d)
@@ -605,7 +596,7 @@ kai_diff :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     return 0
 }
 
-// The path of a project's file as the org's locks name it: relative to the
+// The path of a project's file or folder as Kai names it: relative to the
 // project's root, with forward slashes.
 @(private="file")
 lock_path :: proc(p:^ka.Project,text:string) -> string {
@@ -613,7 +604,7 @@ lock_path :: proc(p:^ka.Project,text:string) -> string {
     root,_:=strings.replace_all(p.workspace.root,"\\","/",context.temp_allocator)
     if strings.has_prefix(path,root) && len(path)>len(root) && path[len(root)]=='/' {path=path[len(root)+1:]}
     for strings.has_prefix(path,"./") {path=path[2:]}
-    return path
+    return strings.trim_right(path,"/")
 }
 
 // What a push or a pull moves: a line that redraws while it runs when stdout
@@ -719,19 +710,17 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         if t.name=="" {fmt.println("This machine has no names yet: mirai kai org me <your name> <this machine> gives them.")} else {fmt.printfln("This machine is %s's %s.",t.name,t.device)}
     case "token": return kai_token(t,a)
     case "invite":
-        org,ok:=org_find(t,positionals[1])
-        if !ok {return 1}
+        org,oe:=ka.org_find(t,positionals[1])
+        if oe!=.None {return kai_why("org invite",t)}
         if a.drop!="" {
             org_fresh(t,org,false)
-            o,server,_:=remote.team_org(t,org)
-            hashes:=make([][32]u8,len(o.invites),context.temp_allocator)
-            for x,i in o.invites {hashes[i]=x.hash}
-            found:=hash_find(hashes,a.drop,"invite")
-            if found<0 {return 1}
+            _,server,_:=remote.team_org(t,org)
+            hash,he:=ka.pending_find(t,org,a.drop,false)
+            if he!=.None {return kai_why("org invite",t)}
             se:remote.Session
             if remote.team_connect(t,org,&se)!=.None {return kai_why("org invite",t)}
             defer remote.session_close(&se)
-            if e:=remote.invite_drop(&se,org,hashes[found]);e!=.None {
+            if e:=remote.invite_drop(&se,org,hash);e!=.None {
                 remote.team_said(t,&se,e)
                 return kai_why("org invite",t)
             }
@@ -771,8 +760,8 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         hex:[32]u8
         fmt.printfln("Org %s (%s) on %s: mirai kai publish --org %s shares a project with it, mirai kai org invite %s brings in a device.",positionals[1],vcs.org_ref_name(id,&hex)[:8],remote.server_host(server),positionals[1],positionals[1])
     case "show":
-        id,ok:=org_find(t,positionals[1])
-        if !ok {return 1}
+        id,oe:=ka.org_find(t,positionals[1])
+        if oe!=.None {return kai_why("org show",t)}
         org_fresh(t,id,true)
         v:ka.Org_View
         if ka.org_view(t,id,&v)!=.None {return kai_why("org show",t)}
@@ -800,8 +789,8 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
             fmt.printfln("  token %s %s, %s, %s",ka.hex(hash[:4]),x.label!=""?x.label:"(no label)",scopes_text(x.scopes),expiry_text(x.expires))
         }
     case "repo":
-        id,ok:=org_find(t,positionals[1])
-        if !ok {return 1}
+        id,oe:=ka.org_find(t,positionals[1])
+        if oe!=.None {return kai_why("org repo",t)}
         if positionals[2]=="add" {
             root:=project.path_absolute(a.folder,context.temp_allocator)
             p:=new(ka.Project,context.temp_allocator)
@@ -816,33 +805,15 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
             return 0
         }
         org_fresh(t,id,false)
-        repo,found:=repo_find(t,id,positionals[3])
-        if !found {return 1}
-        if remote.team_repo_remove(t,id,repo)!=.None {return kai_why("org repo",t)}
+        repo,re:=ka.repo_find(t,id,positionals[3])
+        if re!=.None || remote.team_repo_remove(t,id,repo.id)!=.None {return kai_why("org repo",t)}
         fmt.printfln("%s is no repository of the org any more; its workspaces keep their files and history.",positionals[3])
     case "member":
-        id,ok:=org_find(t,positionals[1])
-        if !ok {return 1}
+        id,oe:=ka.org_find(t,positionals[1])
+        if oe!=.None {return kai_why("org member",t)}
         org_fresh(t,id,false)
-        o,_,_:=remote.team_org(t,id)
-        found:=-1
-        lower:=strings.to_lower(positionals[2],context.temp_allocator)
-        for m,i in o.members {
-            key:=m.key
-            named:=fmt.tprintf("%s@%s",m.name,m.device)
-            if strings.has_prefix(ka.hex(key[:]),lower) || named==positionals[2] || m.device==positionals[2] || m.name==positionals[2] {
-                if found>=0 {
-                    fmt.eprintfln("mirai kai org member: %q names several members: give person@device or more of a key",positionals[2])
-                    return 1
-                }
-                found=i
-            }
-        }
-        if found<0 {
-            fmt.eprintfln("mirai kai org member: %q names no member: mirai kai org show lists them",positionals[2])
-            return 1
-        }
-        m:=o.members[found]
+        m,me:=ka.member_find(t,id,positionals[2])
+        if me!=.None {return kai_why("org member",t)}
         if .Remove in a.flags {
             if remote.team_member_remove(t,id,m.key)!=.None {return kai_why("org member",t)}
             fmt.printfln("%s@%s is no member of the org any more.",m.name,m.device)
@@ -860,48 +831,31 @@ conflicts_text :: proc(n:int) -> string {
     return n==1?"1 file is in conflict":fmt.tprintf("%d files are in conflict",n)
 }
 
-// The one of hashes text names by a prefix of its hex: -1, with why said,
-// when it names none or several.
-@(private="file")
-hash_find :: proc(hashes:[][32]u8,text,what:string) -> int {
-    prefix:=strings.to_lower(text,context.temp_allocator)
-    found:=-1
-    for &hash,i in hashes {
-        if !strings.has_prefix(ka.hex(hash[:]),prefix) {continue}
-        if found>=0 {
-            fmt.eprintfln("mirai kai org %s: %q names several: give more of its id",what,text)
-            return -1
-        }
-        found=i
-    }
-    if found<0 {fmt.eprintfln("mirai kai org %s: %q names none of the org: mirai kai org show lists them",what,text)}
-    return found
-}
-
 // mirai kai org token <org> [new|drop]: what lets a build machine or a tool
 // read the org or its cache with no device of its own; alone it lists them.
 // A token's secret is said once, when it is made.
 @(private="file")
 kai_token :: proc(t:^remote.Team,a:^Kai_Args) -> int {
     positionals:=a.positionals[1:]
-    id,ok:=org_find(t,positionals[0])
-    if !ok {return 1}
     command:="org token"
+    id,oe:=ka.org_find(t,positionals[0])
+    if oe!=.None {return kai_why(command,t)}
     switch len(positionals)>1?positionals[1]:"" {
     case "new":
-        scopes,_:=token_scopes(a.scope)
+        scopes,_:=ka.scopes_of(strings.split(a.scope!=""?a.scope:TOKEN_SCOPE,",",context.temp_allocator))
+        days:=a.days!=0?a.days:TOKEN_DAYS
         _,server,_:=remote.team_org(t,id)
         se:remote.Session
         if remote.team_connect(t,id,&se)!=.None {return kai_why(command,t)}
         defer remote.session_close(&se)
-        secret,e:=remote.token_make(&se,id,scopes,a.label,u32(a.days*24*3600))
+        secret,e:=remote.token_make(&se,id,scopes,a.label,u32(days*24*3600))
         if e!=.None {
             remote.team_said(t,&se,e)
             return kai_why(command,t)
         }
         remote.team_org_refresh(t,&se,id,server)
         fmt.println(remote.invite_text(server,id,secret,remote.TOKEN_MARK))
-        fmt.eprintfln("A token of %s for %d days: it is shown this once, so keep it where its user reads it.",scopes_text(scopes),a.days)
+        fmt.eprintfln("A token of %s for %d days: it is shown this once, so keep it where its user reads it.",scopes_text(scopes),days)
     case "":
         org_fresh(t,id,false)
         v:ka.Org_View
@@ -913,15 +867,13 @@ kai_token :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         if len(v.tokens)==0 {fmt.println("no tokens")}
     case "drop":
         org_fresh(t,id,false)
-        o,server,_:=remote.team_org(t,id)
-        hashes:=make([][32]u8,len(o.tokens),context.temp_allocator)
-        for x,i in o.tokens {hashes[i]=x.hash}
-        found:=hash_find(hashes,positionals[2],"token")
-        if found<0 {return 1}
+        _,server,_:=remote.team_org(t,id)
+        hash,he:=ka.pending_find(t,id,positionals[2],true)
+        if he!=.None {return kai_why(command,t)}
         se:remote.Session
         if remote.team_connect(t,id,&se)!=.None {return kai_why(command,t)}
         defer remote.session_close(&se)
-        if e:=remote.token_drop(&se,id,hashes[found]);e!=.None {
+        if e:=remote.token_drop(&se,id,hash);e!=.None {
             remote.team_said(t,&se,e)
             return kai_why(command,t)
         }
@@ -931,27 +883,9 @@ kai_token :: proc(t:^remote.Team,a:^Kai_Args) -> int {
     return 0
 }
 
-// The scopes a --scope text names, comma separated.
-@(private="file")
-token_scopes :: proc(text:string) -> (scopes:authority.Scopes,ok:bool) {
-    for word in strings.split(text,",",context.temp_allocator) {
-        switch strings.trim_space(word) {
-        case "read": scopes+={.Read}
-        case "cache-read": scopes+={.Cache_Read}
-        case "cache-write": scopes+={.Cache_Write}
-        case: return {},false
-        }
-    }
-    return scopes,scopes!={}
-}
-
 @(private="file")
 scopes_text :: proc(scopes:authority.Scopes) -> string {
-    words:=make([dynamic]string,context.temp_allocator)
-    if .Read in scopes {append(&words,"read")}
-    if .Cache_Read in scopes {append(&words,"cache-read")}
-    if .Cache_Write in scopes {append(&words,"cache-write")}
-    return strings.join(words[:],",",context.temp_allocator)
+    return strings.join(ka.scopes_words(scopes),",",context.temp_allocator)
 }
 
 @(private="file")
@@ -981,68 +915,24 @@ org_fresh :: proc(t:^remote.Team,id:vcs.Org_Id,refs:bool) {
     for r in o.repos {remote.team_refs_sync(t,&se,id,r.id)}
 }
 
-// The repository of org text names: its name or a prefix of its id.
-@(private="file")
-repo_find :: proc(t:^remote.Team,org:vcs.Org_Id,text:string) -> (repo:vcs.Repo_Id,ok:bool) {
-    o,_,_:=remote.team_org(t,org)
-    found:=0
-    lower:=strings.to_lower(text,context.temp_allocator)
-    for r in o.repos {
-        id:=r.id
-        if r.name==text || strings.has_prefix(ka.hex(id[:]),lower) {
-            repo=r.id
-            found+=1
-        }
-    }
-    if found!=1 {
-        fmt.eprintfln("mirai kai: %q names %s repository of %s: mirai kai org show lists them",text,found==0?"no":"more than one",o.name)
-        return {},false
-    }
-    return repo,true
-}
-
 // mirai kai pull <org> <repository> [folder]: a repository of an org into a
 // new workspace on main, in folder or in one of the repository's name here.
 @(private="file")
 kai_clone :: proc(t:^remote.Team,positionals:[]string) -> int {
-    org,ok:=org_find(t,positionals[0])
-    if !ok {return 1}
+    org,oe:=ka.org_find(t,positionals[0])
+    if oe!=.None {return kai_why("pull",t)}
     org_fresh(t,org,false)
-    repo,found:=repo_find(t,org,positionals[1])
-    if !found {return 1}
+    repo,re:=ka.repo_find(t,org,positionals[1])
+    if re!=.None {return kai_why("pull",t)}
     o,_,_:=remote.team_org(t,org)
-    folder:=len(positionals)==3?positionals[2]:positionals[1]
-    for r in o.repos {
-        if r.id==repo && len(positionals)<3 {folder=r.name}
-    }
-    root:=project.path_absolute(folder,context.temp_allocator)
+    root:=project.path_absolute(len(positionals)==3?positionals[2]:repo.name,context.temp_allocator)
     x:Transfer
     transfer_start(&x,"pulling")
-    _,e:=ka.project_clone_folder(t.store,t,root,org,repo,nil,&x.progress)
+    _,e:=ka.project_clone_folder(t.store,t,root,org,repo.id,nil,&x.progress)
     transfer_stop(&x)
     if e!=.None {return kai_why("pull",t)}
     fmt.printfln("%s holds %s of %s's repository %s.",root,ka.BOOKMARK_DEFAULT,o.name,positionals[1])
     return 0
-}
-
-// The org text names: a prefix of its id or its name.
-@(private="file")
-org_find :: proc(t:^remote.Team,text:string) -> (org:vcs.Org_Id,ok:bool) {
-    found:=0
-    for id in remote.team_org_ids(t) {
-        hex:[32]u8
-        o,_,e:=remote.team_org(t,id)
-        if e!=.None {continue}
-        if o.name==text || strings.has_prefix(vcs.org_ref_name(id,&hex),strings.to_lower(text,context.temp_allocator)) {
-            org=id
-            found+=1
-        }
-    }
-    if found!=1 {
-        fmt.eprintfln("mirai kai: %q names %s org of this machine: mirai kai org list shows them",text,found==0?"no":"more than one")
-        return {},false
-    }
-    return org,true
 }
 
 // Splits change by paths: the first keeps them.

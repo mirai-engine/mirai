@@ -172,7 +172,7 @@ kai_shared_build :: proc(s:^Session) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
             kai_row_names(ctx,b.name,!b.here?"on the server":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
         }
-        if it.clicked && b.here {kai_ask(s,"kai.switch",`{{"parents":[%s]}}`,kai_quote(b.name))}
+        if it.clicked {kai_ask(s,"kai.switch",`{{"parents":[%s]}}`,kai_quote(b.name))}
         ui.id_pop(ctx)
     }
 }

@@ -161,7 +161,11 @@ editor_kai_snapshot_diff_conflict_and_undo :: proc(t:^testing.T) {
 
     // Theirs for the move: written, recorded, no conflict left.
     picked:=[1]string{strings.clone(v.fields[0].path,context.temp_allocator)}
-    testing.expect_value(t,kai_resolve(s,"level.scene",.Fields,picked[:]),"")
+    // A field that is none of its conflicts is refused, and the refusal names them.
+    call,_=kai_call(s,api_kai_resolve,&Api_Kai_Resolve_Params{file="level.scene",theirs={"entities[0].nope"}},Api_Kai_Conflicts)
+    testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS && strings.contains(call.error.message,picked[0]) && len(w.state.conflicts)==1,"%s",call.error.message)
+    _,resolved,_:=kai_resolve(s,{file="level.scene",fields=true,theirs=picked[:]})
+    testing.expect_value(t,resolved,"")
     testing.expect_value(t,len(w.state.conflicts),0)
     x,intensity=kai_lamp(t,types,file)
     testing.expect(t,x==9 && intensity==7,"theirs for the move, the light as merged")
@@ -1234,7 +1238,7 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     testing.expect(t,undone.steps==1 && s.kai.state.view.description=="edit a","the description is back")
     call,_=kai_call(s,api_kai_redo,&Api_Kai_Redo_Params{},Api_Kai_Undone)
     testing.expectf(t,call.failed && call.error.code==api.NOT_NOW,"nothing is left to redo: %s",call.error.message)
-    // Undo to an operation: everything since it, in one.
+    // Undo to an operation: every operation since it.
     call,undone=kai_call(s,api_kai_undo,&Api_Kai_Undo_Params{to=strings.clone(logged.operations[2].id,context.temp_allocator)},Api_Kai_Undone)
     if !kai_ok(t,call,"kai.undo to") {return}
     testing.expect(t,s.kai.state.view.description=="","an undo to an operation takes back what came after it")
@@ -1249,6 +1253,10 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     wrong:=Api_Kai_Restore_Params{from="zzzzzz"}
     call,_=kai_call(s,api_kai_restore,&wrong,Api_Kai_Restored)
     testing.expect(t,call.failed && call.error.code==api.INVALID_PARAMS)
+    op=w.repo.op
+    kai_refused(t,"restore of a path neither change holds",kai_call(s,api_kai_restore,&Api_Kai_Restore_Params{from="@-",files={"nope.txt"}},Api_Kai_Restored))
+    kai_refused(t,"restore of a path with an empty part",kai_call(s,api_kai_restore,&Api_Kai_Restore_Params{from="@-",files={"a/"}},Api_Kai_Restored))
+    testing.expect(t,w.repo.op==op,"a refused restore ran no operation")
 
     // What each method refuses of its params.
     kai_refused(t,"switch with no parents",kai_call(s,api_kai_switch,&Api_Kai_Switch_Params{},Api_Kai_Switched))
@@ -1279,6 +1287,12 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
     testing.expectf(t,!call.failed && len(status.conflicts)==1 && status.conflicts[0]=="a.txt" && len(status.files)>0 && status.files[0].change=="C","kai.status shows the conflict: %v",status^)
 
+    // kai.resolve with a file alone lists it and changes nothing.
+    op=w.repo.op
+    call,conflicts=kai_call(s,api_kai_resolve,&Api_Kai_Resolve_Params{file="a.txt"},Api_Kai_Conflicts)
+    testing.expectf(t,!call.failed && conflicts.resolved==0 && len(conflicts.files)==1 && len(w.state.conflicts)==1 && w.repo.op==op,"a file alone is listed, not resolved: %s",call.error.message)
+    kai_refused(t,"fields of a file that is no asset",kai_call(s,api_kai_resolve,&Api_Kai_Resolve_Params{file="a.txt",theirs={"x"}},Api_Kai_Conflicts))
+
     // kai.resolve refuses what is no side, then takes theirs whole.
     bad:=Api_Kai_Resolve_Params{file="a.txt",whole="maybe"}
     call,_=kai_call(s,api_kai_resolve,&bad,Api_Kai_Conflicts)
@@ -1304,4 +1318,10 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
     testing.expectf(t,!call.failed && status.sync=="unlinked" && status.job.state=="none" && len(status.locks)==0,"%v",status^)
     testing.expect_value(t,status.backup,"none")
+
+    // kai.status says a file that left one path for another with its bytes as one move.
+    testing.expect_value(t,kai_stand(s,nil,""),"")
+    testing.expect(t,os.rename(a,fmt.tprintf("%s/b.txt",k.root))==nil)
+    call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    testing.expectf(t,!call.failed && len(status.files)==1 && status.files[0].change=="R" && status.files[0].path=="b.txt" && status.files[0].from=="a.txt","%v",status.files)
 }

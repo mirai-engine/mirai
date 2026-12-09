@@ -423,15 +423,15 @@ kai_fields_build :: proc(s:^Session) {
         if !v.whole && ui.button(ctx,ui.id(ctx,"kai_resolve"),{label="Resolve",variant="accent",width=-1,center=true}).clicked {
             theirs:=make([dynamic]string,context.temp_allocator)
             for field,i in v.fields {if st.picks[i] {append(&theirs,field.path)}}
-            if message:=kai_resolve(s,path,.Fields,theirs[:]);message!="" {notify(s,message)}
+            if _,message,_:=kai_resolve(s,{file=path,fields=true,theirs=theirs[:]});message!="" {notify(s,message)}
             return
         }
         if ui.button(ctx,ui.id(ctx,"kai_ours"),{label="Take ours",variant="field",width=-1,center=true}).clicked {
-            if message:=kai_resolve(s,path,.Ours,nil);message!="" {notify(s,message)}
+            if _,message,_:=kai_resolve(s,{file=path,whole=.Ours});message!="" {notify(s,message)}
             return
         }
         if ui.button(ctx,ui.id(ctx,"kai_theirs"),{label="Take theirs",variant="field",width=-1,center=true}).clicked {
-            if message:=kai_resolve(s,path,.Theirs,nil);message!="" {notify(s,message)}
+            if _,message,_:=kai_resolve(s,{file=path,whole=.Theirs});message!="" {notify(s,message)}
         }
     }
 }

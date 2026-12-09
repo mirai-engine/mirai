@@ -62,8 +62,6 @@ Api_Kai_Committed :: struct {
     said:string `mirai:"optional,label=What happened, as the Kai tab says it; kai.status says in backup when the commit is on the org's server"`,
 }
 
-Api_Kai_Change :: struct {change:string}
-
 Api_Kai_Init_Params :: struct {
     reset:bool `mirai:"optional,label=When the project's workspace belongs to another store: remove it and start a new history here"`,
 }
@@ -140,7 +138,7 @@ Api_Kai_Detail :: struct {
 
 Api_Kai_Undo_Params :: struct {
     steps:int `mirai:"optional,min=1,max=4096,label=Operations taken back, one each; none: 1"`,
-    to:string `mirai:"optional,label=An operation kai.log lists with ops: everything since it is taken back in one operation"`,
+    to:string `mirai:"optional,label=An operation kai.log lists with ops: every operation since it is taken back in one undo, which one kai.redo does again"`,
 }
 Api_Kai_Redo_Params :: struct {
     steps:int `mirai:"optional,min=1,max=4096,label=Operations done again; none: 1"`,
@@ -163,8 +161,6 @@ Api_Kai_Restored :: struct {
     ok:bool `mirai:"label=The files are written; false while a job brings them first"`,
     job:Api_Kai_Job `mirai:"label=A restore job when files of the change come from the org's server first"`,
 }
-Api_Kai_Done :: struct {ok:bool}
-
 Api_Kai_Field :: struct {
     kind:string `mirai:"label=value: both changed it; removed: one side removed the row the other changed; table: both changed a table matched whole"`,
     path:string `mirai:"label=Where in the asset: what theirs takes"`,
@@ -185,7 +181,7 @@ Api_Kai_Conflicts :: struct {
 }
 
 Api_Kai_Resolve_Params :: struct {
-    file:string `mirai:"optional,label=A file in conflict; none, and no all: only lists them"`,
+    file:string `mirai:"optional,label=A file in conflict; alone it lists that file and changes nothing; none, and no all: lists them all"`,
     whole:string `mirai:"optional,label=ours or theirs: that side whole"`,
     theirs:[]string `mirai:"optional,label=Field by field: the paths of the conflicts that take theirs; the others keep ours"`,
     mark:bool `mirai:"optional,label=The file is resolved as it is now, edited by hand"`,
@@ -216,7 +212,7 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.restore",summary="Gives the working copy the files of another change, all or those given, and writes them. Files this machine lacks come from the org's server first, as a job.",params=type_info_of(Api_Kai_Restore_Params),result=type_info_of(Api_Kai_Restored),flags={.Destructive},run=api_kai_restore})
     api_register(s,st,{name="kai.undo",summary="Takes back the newest operations of the repository, one each, or everything since one of them, and writes the files as that leaves them. It says when a change it took back is published.",params=type_info_of(Api_Kai_Undo_Params),result=type_info_of(Api_Kai_Undone),flags={.Destructive},run=api_kai_undo})
     api_register(s,st,{name="kai.redo",summary="Does again the operations undos took back, newest first; nothing is left to redo after any other operation.",params=type_info_of(Api_Kai_Redo_Params),result=type_info_of(Api_Kai_Undone),flags={.Destructive},run=api_kai_redo})
-    api_register(s,st,{name="kai.resolve",summary="The files of the working copy in conflict, an asset with the fields both sides changed apart; resolves one first when asked: field by field with the conflicts that take theirs, one side whole, or as it was edited by hand (mark); with all, every file takes one side. What it resolves is written and recorded.",params=type_info_of(Api_Kai_Resolve_Params),result=type_info_of(Api_Kai_Conflicts),flags={.Destructive},run=api_kai_resolve})
+    api_register(s,st,{name="kai.resolve",summary="The files of the working copy in conflict, or the one named, an asset with the fields both sides changed apart, as the working copy is recorded now; a file with one way resolves it first: field by field with the conflicts that take theirs, one side whole, or as it was edited by hand (mark); with all, every file takes one side. What it resolves is written and recorded, and what is asked wrong changes nothing.",params=type_info_of(Api_Kai_Resolve_Params),result=type_info_of(Api_Kai_Conflicts),flags={.Destructive},run=api_kai_resolve})
     api_register(s,st,{name="kai.bookmark",summary="The bookmarks of the workspace, then those the project's org shares and the newest commit each other machine backed up; sets or removes one of the workspace first when asked (kai.publish moves a shared one).",params=type_info_of(Api_Kai_Bookmarks_Params),result=type_info_of(Api_Kai_Bookmarks),run=api_kai_bookmarks})
     api_register(s,st,{name="kai.workspace",summary="Upkeep of the machine's store: prune cuts the operation log of every repository to its last 30 days and what the workspaces stand on, then reclaims what nothing reaches any more. Undo does not go past a prune.",params=type_info_of(Api_Kai_Workspace_Params),result=type_info_of(Api_Kai_Pruned),flags={.Destructive},run=api_kai_workspace_upkeep})
     kai_team_api_register(s,st)
@@ -233,11 +229,8 @@ api_kai_workspace :: proc(s:^Session,call:^api.Call) -> ^vcs.Workspace {
 // The change text names in the workspace, or what its org shares of its repository.
 @(private)
 api_kai_revision :: proc(s:^Session,call:^api.Call,text:string) -> (revision:vcs.Revision,ok:bool) {
-    w:=kai_workspace(s)
-    if r,e:=ka.revision_find(w,text);e==.None {return r,true}
-    if t,_:=kai_team_of(s);t!=nil {
-        if r,e:=ka.revision_resolve(&s.kai.state.project,t,text);e==.None {return r,true}
-    }
+    t,_:=kai_team_of(s)
+    if r,e:=ka.revision_resolve(&s.kai.state.project,t,text);e==.None {return r,true}
     api.call_failf(call,api.INVALID_PARAMS,"%q names no single visible change: @, @-, a bookmark, a shared bookmark, person@device or a prefix of at least %d digits of a change kai.log lists",text,ka.CHANGE_TEXT_MIN)
     return
 }
@@ -285,7 +278,7 @@ api_kai_status :: proc(s:^Session,call:^api.Call) {
     conflicts:=make([dynamic]string,call.allocator)
     for f,i in v.files {
         mark:=[1]u8{f.mark}
-        r.files[i]={path=strings.clone(f.path,call.allocator),change=strings.clone(string(mark[:]),call.allocator),locked_by=strings.clone(f.locked_by,call.allocator)}
+        r.files[i]={path=strings.clone(f.path,call.allocator),change=strings.clone(string(mark[:]),call.allocator),from=strings.clone(f.from,call.allocator),locked_by=strings.clone(f.locked_by,call.allocator)}
         if f.mark=='C' {append(&conflicts,r.files[i].path)}
     }
     r.conflicts=conflicts[:]
@@ -525,8 +518,11 @@ api_kai_restore :: proc(s:^Session,call:^api.Call) {
     if !ok {return}
     paths,valid:=api_kai_paths(call,p.files)
     if !valid {return}
-    message,started:=kai_restore(s,from,paths)
-    if !api_kai_ended(call,message) {return}
+    message,started,invalid:=kai_restore(s,from,paths)
+    if message!="" {
+        api.call_fail(call,invalid?api.INVALID_PARAMS:api.SERVER_ERROR,message)
+        return
+    }
     r:=api.call_result(call,Api_Kai_Restored)
     r.job.kind,r.job.state="none","none"
     r.ok=!started
@@ -536,31 +532,24 @@ api_kai_restore :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_kai_resolve :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Resolve_Params)
-    w:=api_kai_workspace(s,call)
-    if w==nil {return}
-    whole:ka.Resolve_Whole
+    if api_kai_workspace(s,call)==nil {return}
+    ask:=ka.Resolve{file=p.file,theirs=p.theirs,mark=p.mark,all=p.all}
     switch p.whole {
-    case "": whole=.Fields
-    case "ours": whole=.Ours
-    case "theirs": whole=.Theirs
+    case "":
+    case "ours": ask.whole=.Ours
+    case "theirs": ask.whole=.Theirs
     case:
         api.call_failf(call,api.INVALID_PARAMS,"whole is ours or theirs, not %q; leave it out to resolve field by field",p.whole)
         return
     }
-    ways:=int(whole!=.Fields)+int(len(p.theirs)>0)+int(p.mark)
-    if ways>1 || (p.all && (whole==.Fields || p.file!="")) || (p.file=="" && !p.all && ways>0) {
-        api.call_fail(call,api.INVALID_PARAMS,"give a file with whole, theirs or mark (or none, for theirs nowhere), or all with whole, or nothing to list the conflicts")
+    list:=make([dynamic]ka.Conflict_View,context.temp_allocator)
+    resolved,message,invalid:=kai_resolve(s,ask,&list,call.allocator)
+    if message!="" {
+        api.call_fail(call,invalid?api.INVALID_PARAMS:api.SERVER_ERROR,message)
         return
     }
     r:=api.call_result(call,Api_Kai_Conflicts)
-    before:=len(w.state.conflicts)
-    switch {
-    case p.all: if !api_kai_ended(call,kai_resolve_all(s,whole)) {return}
-    case p.file!="": if !api_kai_ended(call,kai_resolve(s,p.file,whole,p.theirs,p.mark)) {return}
-    }
-    r.resolved=before-len(w.state.conflicts)
-    list:=make([dynamic]ka.Conflict_View,context.temp_allocator)
-    ka.conflicts(w,kai_types(s),&list,call.allocator)
+    r.resolved=resolved
     kinds:=[asset.Merge_Kind]string{.Value="value",.Removed="removed",.Table="table"}
     r.files=make([]Api_Kai_Conflict,len(list),call.allocator)
     for c,i in list {
