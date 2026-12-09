@@ -40,14 +40,13 @@ Identity :: struct {
     seed:[32]u8,
 }
 
-// The numbers left out named kinds no longer made: never given again, so no object of one reads as another.
 Object_Kind :: enum u8 {
-    None,Folder,Conflict,Change,View,Operation,Stat_Index,Note=11,Told=15,
+    None,Folder,Conflict,Change,View,Operation,Stat_Index,Note,Told,
 }
 
 // The format of each kind of object, which the meta of its root carries:
 // meta_check refuses any other, so changing a kind's format is one line here.
-VERSIONS :: #sparse[Object_Kind]u16{
+VERSIONS :: [Object_Kind]u16{
     .None=0,.Folder=1,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
     .Note=1,.Told=1,
 }
