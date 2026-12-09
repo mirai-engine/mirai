@@ -200,6 +200,9 @@ fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,revision:kai.Revisi
 // The files of revision's tree that are not whole in s, in the temp
 // allocator: none when a checkout of it reads nothing from a server.
 files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={}) -> (lacking:[]store.Hash,error:kai.Error) {
+    // One read of the root for the pass, not one per file it misses.
+    index:=store.read_index(s)
+    s:=&index
     span:=kai.span_make()
     for h in held {
         skip:=kai.span_make()
