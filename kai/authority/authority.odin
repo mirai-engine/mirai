@@ -153,7 +153,7 @@ locks_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (l:Locks
 
 // Writes what w holds as the document name, while it is at expect.
 @(private)
-save :: proc(b:Backing,name:string,w:^Writer,expect:Version) -> Error {
+save :: proc(b:Backing,name:string,w:^kai.Writer,expect:Version) -> Error {
     if w.failed {return .Out_Of_Memory}
     if len(w.data)>DOCUMENT_MAX {return .Too_Large}
     _,e:=b.put(b.data,name,w.data[:],expect)
@@ -224,24 +224,28 @@ bookmark_valid :: proc(name:string) -> bool {
 @(private)
 place :: proc(items:[]$T,id:$K) -> (at:int,found:bool) {
     wanted:=id
-    for &item,i in items {
-        held:=id_of(&item)
+    low,high:=0,len(items)
+    for low<high {
+        mid:=(low+high)/2
+        held:=id_of(&items[mid])
         c:=mem.compare(mem.ptr_to_bytes(&held),mem.ptr_to_bytes(&wanted))
-        if c==0 {return i,true}
-        if c>0 {return i,false}
+        if c==0 {return mid,true}
+        if c<0 {low=mid+1} else {high=mid}
     }
-    return len(items),false
+    return low,false
 }
 
 // Where the item named text is in items, sorted by name, or where it goes.
 @(private)
 place_text :: proc(items:[]$T,text:string) -> (at:int,found:bool) {
-    for &item,i in items {
-        held:=text_of(&item)
-        if held==text {return i,true}
-        if held>text {return i,false}
+    low,high:=0,len(items)
+    for low<high {
+        mid:=(low+high)/2
+        held:=text_of(&items[mid])
+        if held==text {return mid,true}
+        if held<text {low=mid+1} else {high=mid}
     }
-    return len(items),false
+    return low,false
 }
 
 @(private)
@@ -251,78 +255,11 @@ insert :: proc(items:^[dynamic]$T,at:int,item:T,limit:int) -> Error {
     return .None
 }
 
+// A writer of a document of kind: its head, then what its encoder writes.
 @(private)
-Writer :: struct {
-    data:[dynamic]u8,
-    failed:bool,
-}
-
-@(private)
-writer_make :: proc(kind:Doc_Kind,allocator:runtime.Allocator) -> (w:Writer) {
-    w.data=make([dynamic]u8,allocator)
+doc_writer :: proc(kind:Doc_Kind,allocator:runtime.Allocator) -> (w:kai.Writer) {
+    w=kai.writer_make(allocator)
     versions:=DOC_VERSIONS
-    put(&w,Doc_Head{magic=DOC_MAGIC,kind=kind,version=versions[kind]})
+    kai.write_value(&w,Doc_Head{magic=DOC_MAGIC,kind=kind,version=versions[kind]})
     return
-}
-
-@(private)
-put_bytes :: proc(w:^Writer,bytes:[]u8) {
-    if w.failed {return}
-    if _,e:=append(&w.data,..bytes);e!=nil {w.failed=true}
-}
-
-@(private)
-put :: proc(w:^Writer,value:$T) {
-    v:=value
-    put_bytes(w,mem.ptr_to_bytes(&v))
-}
-
-// A text of at most 65535 bytes, its length first.
-@(private)
-put_text :: proc(w:^Writer,text:string) {
-    if len(text)>int(max(u16)) {
-        w.failed=true
-        return
-    }
-    put(w,u16le(len(text)))
-    put_bytes(w,transmute([]u8)text)
-}
-
-// Reads a document: a read past the end marks the reader short and gives zeros.
-@(private)
-Reader :: struct {
-    data:[]u8,
-    at:int,
-    short:bool,
-}
-
-@(private)
-take_bytes :: proc(r:^Reader,count:int) -> []u8 {
-    if r.short || count<0 || count>len(r.data)-r.at {
-        r.short=true
-        return nil
-    }
-    bytes:=r.data[r.at:][:count]
-    r.at+=count
-    return bytes
-}
-
-@(private)
-take :: proc(r:^Reader,$T:typeid) -> (value:T) {
-    bytes:=take_bytes(r,size_of(T))
-    if bytes!=nil {mem.copy_non_overlapping(&value,raw_data(bytes),size_of(T))}
-    return
-}
-
-// A text put_text wrote, which stays in the reader's bytes.
-@(private)
-take_text :: proc(r:^Reader) -> string {
-    n:=take(r,u16le)
-    return string(take_bytes(r,int(n)))
-}
-
-// Whether the reader read every byte and none past the end.
-@(private)
-done :: proc(r:^Reader) -> bool {
-    return !r.short && r.at==len(r.data)
 }

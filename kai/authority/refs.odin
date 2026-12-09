@@ -117,18 +117,18 @@ locks_release :: proc(l:^Locks,holder:kai.Key,paths:[]string,now:i64,force:bool)
 }
 
 @(private)
-refs_encode :: proc(r:^Refs,allocator:runtime.Allocator) -> (w:Writer) {
-    w=writer_make(.Refs,allocator)
-    put(&w,u16le(len(r.bookmarks)))
-    put(&w,u16le(len(r.heads)))
+refs_encode :: proc(r:^Refs,allocator:runtime.Allocator) -> (w:kai.Writer) {
+    w=doc_writer(.Refs,allocator)
+    kai.write_value(&w,u16le(len(r.bookmarks)))
+    kai.write_value(&w,u16le(len(r.heads)))
     for b in r.bookmarks {
-        put_text(&w,b.name)
-        put(&w,b.target)
+        kai.write_sized(&w,b.name)
+        kai.write_value(&w,b.target)
     }
     for h in r.heads {
-        put(&w,h.key)
-        put(&w,h.target)
-        put(&w,i64le(h.moved))
+        kai.write_value(&w,h.key)
+        kai.write_value(&w,h.target)
+        kai.write_value(&w,i64le(h.moved))
     }
     return
 }
@@ -136,36 +136,36 @@ refs_encode :: proc(r:^Refs,allocator:runtime.Allocator) -> (w:Writer) {
 // The refs of a document's body, whose texts stay in body.
 @(private)
 refs_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (refs:Refs,error:Error) {
-    r:=Reader{data=body}
-    bookmarks:=int(take(&r,u16le))
-    heads:=int(take(&r,u16le))
+    r:=kai.Reader{data=body}
+    bookmarks:=int(kai.read_value(&r,u16le))
+    heads:=int(kai.read_value(&r,u16le))
     if r.short || bookmarks>BOOKMARKS_MAX || heads>HEADS_MAX {return {},.Corrupt}
     refs.bookmarks=make([dynamic]Bookmark,allocator)
     refs.heads=make([dynamic]Head,allocator)
     for _ in 0..<bookmarks {
-        b:=Bookmark{name=take_text(&r),target=take(&r,kai.Revision)}
+        b:=Bookmark{name=kai.read_sized(&r),target=kai.read_value(&r,kai.Revision)}
         at,found:=place_text(refs.bookmarks[:],b.name)
         if r.short || found || at!=len(refs.bookmarks) || b.target=={} || !bookmark_valid(b.name) {return {},.Corrupt}
         if _,e:=append(&refs.bookmarks,b);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<heads {
-        h:=Head{key=take(&r,kai.Key),target=take(&r,kai.Revision),moved=i64(take(&r,i64le))}
+        h:=Head{key=kai.read_value(&r,kai.Key),target=kai.read_value(&r,kai.Revision),moved=i64(kai.read_value(&r,i64le))}
         at,found:=place(refs.heads[:],h.key)
         if r.short || found || at!=len(refs.heads) || h.key=={} || h.target=={} {return {},.Corrupt}
         if _,e:=append(&refs.heads,h);e!=nil {return {},.Out_Of_Memory}
     }
-    if !done(&r) {return {},.Corrupt}
+    if r.short || r.at!=len(r.data) {return {},.Corrupt}
     return refs,.None
 }
 
 @(private)
-locks_encode :: proc(l:^Locks,allocator:runtime.Allocator) -> (w:Writer) {
-    w=writer_make(.Locks,allocator)
-    put(&w,u16le(len(l.locks)))
+locks_encode :: proc(l:^Locks,allocator:runtime.Allocator) -> (w:kai.Writer) {
+    w=doc_writer(.Locks,allocator)
+    kai.write_value(&w,u16le(len(l.locks)))
     for lock in l.locks {
-        put_text(&w,lock.path)
-        put(&w,lock.holder)
-        put(&w,i64le(lock.expires))
+        kai.write_sized(&w,lock.path)
+        kai.write_value(&w,lock.holder)
+        kai.write_value(&w,i64le(lock.expires))
     }
     return
 }
@@ -173,17 +173,17 @@ locks_encode :: proc(l:^Locks,allocator:runtime.Allocator) -> (w:Writer) {
 // The locks of a document's body, whose texts stay in body.
 @(private)
 locks_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (locks:Locks,error:Error) {
-    r:=Reader{data=body}
-    count:=int(take(&r,u16le))
+    r:=kai.Reader{data=body}
+    count:=int(kai.read_value(&r,u16le))
     if r.short || count>LOCKS_MAX {return {},.Corrupt}
     locks.locks=make([dynamic]Lock,allocator)
     for _ in 0..<count {
-        l:=Lock{path=take_text(&r),holder=take(&r,kai.Key),expires=i64(take(&r,i64le))}
+        l:=Lock{path=kai.read_sized(&r),holder=kai.read_value(&r,kai.Key),expires=i64(kai.read_value(&r,i64le))}
         at,found:=place_text(locks.locks[:],l.path)
         if r.short || found || at!=len(locks.locks) || l.holder=={} || !path_valid(l.path) {return {},.Corrupt}
         if _,e:=append(&locks.locks,l);e!=nil {return {},.Out_Of_Memory}
     }
-    if !done(&r) {return {},.Corrupt}
+    if r.short || r.at!=len(r.data) {return {},.Corrupt}
     return locks,.None
 }
 

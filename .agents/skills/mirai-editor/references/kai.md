@@ -187,8 +187,8 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   workspace drops its link, so its repository is offered to pull again.
 - When an opening fails, the error banner offers Clean cache & retry.
 - The builds and imports of the editor read derived data from the org's shared cache on a miss
-  and write what they build (`ka.peers_open`, a `cache.Peers_Open` with its own team per job),
-  when the project is a workspace of an org's repository.
+  and write what they build (`ka.org_cache_open`, a `cache.Org_Cache_Open` with its own team per
+  job), when the project is a workspace of an org's repository.
 - Collaboration invites between members go as notes through the org's server (`remote.note`) and
   arrive on the watching session (`editor/collab_invites.odin`).
 

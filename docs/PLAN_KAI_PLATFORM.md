@@ -599,14 +599,46 @@ into a new folder, whose leaf chunks now come in batches over the download's own
 
 The project of few large files gains a third. bo3 and Origins do not move: their client still
 spends about one core for the whole pull, and since each connection now checks its chunks on
-its own thread, that core is not the checking; what it is was not isolated. Both stay above
-what a gigabit link carries. In the last row an open editor of the same machine (`mirai session
-start` on a clone of the project, its own store) was introduced to both downloads as a member:
-`kai.status` showed `members_met` 2 and `members_sent` 3,648 of the 19,374 leaf chunks the two
-downloads asked, the rest came from the server, and each clone's `status` was clean.
+its own thread, that core is not the checking ([where the pull went](#where-a-cold-pull-went)).
+Both stay above what a gigabit link carries. In the last row an open editor of the same machine
+(`mirai session start` on a clone of the project, its own store) was introduced to both downloads as
+a member: `kai.status` showed `members_met` 2 and `members_sent` 3,648 of the 19,374 leaf chunks the
+two downloads asked, the rest came from the server, and each clone's `status` was clean.
 
 Across the two machines only the meeting itself was run (A3). The downloads were not measured
 again on the LAN at this commit: the Mac's VPN kept it from reaching the PC's address.
+
+### Where a cold pull went
+
+Measured on 2026-12-09 from `8847acc40`, dev build, loopback through the Python relay, bo3 into a
+new store and folder, while other agents built on the machine (each number twice where two are
+given). Temporary timers, removed afterwards, split the pull of the base (54.5 s with them):
+
+| Part | Wall | Inside it |
+| --- | --- | --- |
+| refs and history | 0.3 s | |
+| files lacking (`files_lacking`) | 2.9 s | each file a cold store misses read the store's root again |
+| tree walk | 1.3 s | |
+| leaf chunks, 4 connections | 10.5 s | thread time: receive 7.8 s, lookups 6.1 s, store puts 29.5 s |
+| checkout, one thread | 36.8 s | create, close and rename 11.2 s, read and decode 10.7 s, a stat per folder of each path 5.8 s, write 4.4 s, stat 2.8 s, folders 1.3 s |
+
+| Change | Cold pull of bo3 |
+| --- | --- |
+| base | 66.7 s and 41.7 s (51 s in the table above) |
+| the checkout writes its files on jobs | 30.3 s and 29.6 s (checkout 36.8 s to 17.8 s and 16.6 s) |
+| a new file goes in place; rows from one listing per folder, no stat per file | checkout 16.6 s to 13.0 s, then 9.3 s and 9.4 s |
+| `files_lacking` reads the root once | 2.9 s to 0.2 s; pull 20.5 s |
+| the chunks of a message go into the pack in few writes (`store.receive_chunk`) | leaf chunks 7.1 s and 7.8 s to 6.1 s; pack writes 109,000 to 7,300 |
+| all of them | 16.4 s and 18.2 s (435 and 390 MB/s), client CPU 39.0 s and 38.7 s |
+| hotel-corridor, base and all of them | 2.9 s and 3.4 s, then 2.1 s and 1.6 s |
+
+What bounds it now, of 16.6 s: the checkout (9.1 s) is the file system's. Each create and stat
+costs about three times more with 16 threads than with 6, and the phase takes the same 12 s with
+either, so a resource of the machine is shared, not the client's threads; a 16-thread `robocopy`
+of the same 17,294 files from the page cache takes 7.4 s. The leaf chunks (6.1 s) are bounded by
+the store's one open pack, written by one writer at a time: 8 connections instead of 4 took them
+to 5.9 s while the threads' time in the store's writes tripled. What is left on the client is
+under 10% each; overlapping the checkout with the download is the next larger step.
 
 ### LAN (PC client, server on the Mac)
 

@@ -76,7 +76,7 @@ Import_Job :: struct {
     plugin_formats:[]Import_Format_Provider, // with the format.data their prepare gave
     wholes:[]Source_Importer,                // with the state their prepare gave, in imports.wholes
     store:store.Store,    // the session's, whose caches the import uses
-    peers_close:cook_cache.Peers_Close, // ends options.cache_source: what the project's org gives and takes (cook/kai.peers_open)
+    org_cache_close:cook_cache.Org_Cache_Close, // ends options.cache_source: what the project's org gives and takes (cook/kai.org_cache_open)
     options:importer.Import_Options,
     allocator:mem.Allocator,
     started:time.Tick,
@@ -249,7 +249,7 @@ import_job_start :: proc(s:^Session,job:^Import_Job,format:string,args:..any) ->
     // What the machines of the project's org built is taken, and what the import builds is given,
     // through the org's cache on its server.
     if s.kai!=nil && s.kai.state!=nil && job.options.store!=nil {
-        job.options.cache_source,job.peers_close=ka.peers_open(job.options.store,job.root)
+        job.options.cache_source,job.org_cache_close=ka.org_cache_open(job.options.store,job.root)
     }
     job.thread=thread.create_and_start_with_poly_data(job,import_run)
     if job.thread==nil {
@@ -304,7 +304,7 @@ import_job_free :: proc(job:^Import_Job) {
     delete(job.imports.wholes,allocator)
     delete(job.error.message,allocator)
     if job.profiled {base.profile_destroy(&job.profile)}
-    if job.peers_close!=nil {job.peers_close(job.options.cache_source)}
+    if job.org_cache_close!=nil {job.org_cache_close(job.options.cache_source)}
     free(job,allocator)
 }
 

@@ -253,38 +253,38 @@ org_token_allows :: proc(o:^Org,secret:[32]u8,scope:Scope,now:i64) -> bool {
 }
 
 @(private)
-org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:Writer) {
-    w=writer_make(.Org,allocator)
-    put(&w,o.id)
-    put(&w,u16le(len(o.members)))
-    put(&w,u16le(len(o.repos)))
-    put(&w,u16le(len(o.invites)))
-    put(&w,u16le(len(o.tokens)))
-    put_text(&w,o.name)
+org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
+    w=doc_writer(.Org,allocator)
+    kai.write_value(&w,o.id)
+    kai.write_value(&w,u16le(len(o.members)))
+    kai.write_value(&w,u16le(len(o.repos)))
+    kai.write_value(&w,u16le(len(o.invites)))
+    kai.write_value(&w,u16le(len(o.tokens)))
+    kai.write_sized(&w,o.name)
     for m in o.members {
-        put(&w,m.key)
-        put(&w,m.role)
-        put_text(&w,m.name)
-        put_text(&w,m.device)
+        kai.write_value(&w,m.key)
+        kai.write_value(&w,m.role)
+        kai.write_sized(&w,m.name)
+        kai.write_sized(&w,m.device)
     }
     for r in o.repos {
-        put(&w,r.id)
-        put(&w,u8(r.public))
-        put_text(&w,r.name)
+        kai.write_value(&w,r.id)
+        kai.write_value(&w,u8(r.public))
+        kai.write_sized(&w,r.name)
     }
     for i in o.invites {
-        put(&w,i.hash)
-        put(&w,i.role)
-        put(&w,i.by)
-        put(&w,i64le(i.expires))
-        put_text(&w,i.name)
+        kai.write_value(&w,i.hash)
+        kai.write_value(&w,i.role)
+        kai.write_value(&w,i.by)
+        kai.write_value(&w,i64le(i.expires))
+        kai.write_sized(&w,i.name)
     }
     for t in o.tokens {
-        put(&w,t.hash)
-        put(&w,transmute(u8)t.scopes)
-        put(&w,t.by)
-        put(&w,i64le(t.expires))
-        put_text(&w,t.label)
+        kai.write_value(&w,t.hash)
+        kai.write_value(&w,transmute(u8)t.scopes)
+        kai.write_value(&w,t.by)
+        kai.write_value(&w,i64le(t.expires))
+        kai.write_sized(&w,t.label)
     }
     return
 }
@@ -292,45 +292,45 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:Writer) {
 // The org of a document's body, whose texts stay in body.
 @(private)
 org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error) {
-    r:=Reader{data=body}
-    o.id=take(&r,kai.Org_Id)
-    members:=int(take(&r,u16le))
-    repos:=int(take(&r,u16le))
-    invites:=int(take(&r,u16le))
-    tokens:=int(take(&r,u16le))
-    o.name=take_text(&r)
+    r:=kai.Reader{data=body}
+    o.id=kai.read_value(&r,kai.Org_Id)
+    members:=int(kai.read_value(&r,u16le))
+    repos:=int(kai.read_value(&r,u16le))
+    invites:=int(kai.read_value(&r,u16le))
+    tokens:=int(kai.read_value(&r,u16le))
+    o.name=kai.read_sized(&r)
     if r.short || o.id=={} || members>MEMBERS_MAX || repos>REPOS_MAX || invites>INVITES_MAX || tokens>TOKENS_MAX || !kai.name_valid(o.name) {return {},.Corrupt}
     o.members=make([dynamic]Member,allocator)
     o.repos=make([dynamic]Repo,allocator)
     o.invites=make([dynamic]Invite,allocator)
     o.tokens=make([dynamic]Token,allocator)
     for _ in 0..<members {
-        m:=Member{key=take(&r,kai.Key),role=take(&r,kai.Role),name=take_text(&r),device=take_text(&r)}
+        m:=Member{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role),name=kai.read_sized(&r),device=kai.read_sized(&r)}
         at,found:=place(o.members[:],m.key)
         if r.short || found || at!=len(o.members) || m.key=={} || !role_valid(m.role) || !kai.name_valid(m.name) || !kai.name_valid(m.device) {return {},.Corrupt}
         if _,e:=append(&o.members,m);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<repos {
-        id:=take(&r,kai.Repo_Id)
-        public:=take(&r,u8)
-        repo:=Repo{id=id,public=public==1,name=take_text(&r)}
+        id:=kai.read_value(&r,kai.Repo_Id)
+        public:=kai.read_value(&r,u8)
+        repo:=Repo{id=id,public=public==1,name=kai.read_sized(&r)}
         at,found:=place(o.repos[:],repo.id)
         if r.short || found || at!=len(o.repos) || id=={} || public>1 || !kai.repo_name_valid(repo.name) {return {},.Corrupt}
         if _,e:=append(&o.repos,repo);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<invites {
-        i:=Invite{hash=take(&r,[32]u8),role=take(&r,kai.Role),by=take(&r,kai.Key),expires=i64(take(&r,i64le)),name=take_text(&r)}
+        i:=Invite{hash=kai.read_value(&r,[32]u8),role=kai.read_value(&r,kai.Role),by=kai.read_value(&r,kai.Key),expires=i64(kai.read_value(&r,i64le)),name=kai.read_sized(&r)}
         at,found:=place(o.invites[:],i.hash)
         if r.short || found || at!=len(o.invites) || !role_valid(i.role) || i.name!="" && !kai.name_valid(i.name) {return {},.Corrupt}
         if _,e:=append(&o.invites,i);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<tokens {
-        t:=Token{hash=take(&r,[32]u8),scopes=transmute(Scopes)take(&r,u8),by=take(&r,kai.Key),expires=i64(take(&r,i64le)),label=take_text(&r)}
+        t:=Token{hash=kai.read_value(&r,[32]u8),scopes=transmute(Scopes)kai.read_value(&r,u8),by=kai.read_value(&r,kai.Key),expires=i64(kai.read_value(&r,i64le)),label=kai.read_sized(&r)}
         at,found:=place(o.tokens[:],t.hash)
         if r.short || found || at!=len(o.tokens) || t.scopes=={} || t.scopes-SCOPES_ALL!={} || t.label!="" && !kai.name_valid(t.label) {return {},.Corrupt}
         if _,e:=append(&o.tokens,t);e!=nil {return {},.Out_Of_Memory}
     }
-    if !done(&r) {return {},.Corrupt}
+    if r.short || r.at!=len(r.data) {return {},.Corrupt}
     return o,.None
 }
 

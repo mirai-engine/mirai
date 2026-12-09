@@ -7,6 +7,7 @@
 // uses it loses nothing when the server is away: a miss is built here.
 package kai_cache
 
+import "core:crypto"
 import "core:strings"
 import "core:sync"
 import "mirai:kai"
@@ -48,6 +49,7 @@ client_close :: proc(c:^Client) {
     c.connected=false
     if c.bearer {delete(c.server,c.team.allocator)}
     c.server=""
+    crypto.zero_explicit(&c.secret,size_of(c.secret))
     sync.mutex_unlock(&c.lock)
 }
 

@@ -99,7 +99,7 @@ two_machines_of_an_org_share_derived_data_through_its_cache :: proc(t:^testing.T
     KEY,VERSION :: 0x5eed,3
 
     // Ana's cook, a program of one job, keeps a result and gives it to the org.
-    source,close:=ka.peers_open(&ana.s,ana.root)
+    source,close:=ka.org_cache_open(&ana.s,ana.root)
     if !testing.expect(t,close!=nil,"a workspace of an org's repository shares with it") {return}
     built:=cache.Cache{store=&ana.s,source=source}
     testing.expect(t,cache.put(built,"textures",KEY,VERSION,texture(t,&types,KEY,VERSION)),"Ana's cook keeps its result")
@@ -123,7 +123,7 @@ two_machines_of_an_org_share_derived_data_through_its_cache :: proc(t:^testing.T
     testing.expect_value(t,given,0)
 
     // A folder that is no workspace of an org shares nothing.
-    _,none:=ka.peers_open(&ben.s,folder)
+    _,none:=ka.org_cache_open(&ben.s,folder)
     testing.expect(t,none==nil,"a folder of no org's repository has no source")
 
     // With the server down a miss is a miss, and what came before stays here.

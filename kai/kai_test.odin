@@ -1,5 +1,6 @@
 package kai
 
+import "core:fmt"
 import "core:math/rand"
 import "core:os"
 import "core:slice"
@@ -1094,4 +1095,49 @@ a_checkout_settles_the_files_it_wrote_long_ago :: proc(t:^testing.T) {
     updates_settle(updates[:],now)
     testing.expect_value(t,updates[0].row.flags,STAT_EXECUTABLE)
     for u in updates[1:] {testing.expect_value(t,u.row.flags,STAT_RACY)}
+}
+
+// A checkout of many files writes them at once: each holds its bytes, what
+// was at its path goes whatever it was, and its row says what a stat of the
+// file says.
+@(test)
+a_checkout_of_many_files_writes_each_whole :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-checkout-many")
+    if !ok {return}
+    defer store.close(&f.s)
+    root:=strings.concatenate({f.folder,"/work"},context.temp_allocator)
+    os.make_directory_all(root)
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    Entry :: struct {path,text:string}
+    trees:[2][dynamic]Entry
+    for &list in trees {list=make([dynamic]Entry,context.temp_allocator)}
+    for k in 0..<PARALLEL_MIN {
+        append(&trees[0],Entry{fmt.tprintf("keep/f%03d.txt",k),fmt.tprintf("before %d",k)})
+        append(&trees[1],Entry{fmt.tprintf("keep/f%03d.txt",k),fmt.tprintf("after %d, longer",k)})
+        append(&trees[1],Entry{fmt.tprintf("new/deep/n%03d.txt",k),fmt.tprintf("new %d",k)})
+    }
+    // A folder becomes a file, a file a folder, a file goes and one stays.
+    append(&trees[0],Entry{"turns/a.txt","in a folder"},Entry{"turned","a file"},Entry{"gone/x.txt","x"},Entry{"same.txt","same"})
+    append(&trees[1],Entry{"turns","a file now"},Entry{"turned/b.txt","in a folder now"},Entry{"same.txt","same"})
+    for list in trees {
+        files:=make([dynamic]File,context.temp_allocator)
+        for e in list {
+            address,pe:=store.put(&f.s,transmute([]u8)e.text)
+            testing.expect_value(t,pe,store.Error.None)
+            append(&files,File{path=e.path,kind=.File,address=address,size=u64(len(e.text))})
+        }
+        slice.sort_by(files[:],proc(a,b:File) -> bool {return a.path<b.path})
+        target,te:=tree_build(&f.s,files[:])
+        if !testing.expect_value(t,te,Error.None) {return}
+        if !testing.expect_value(t,checkout(&w,target),Error.None) {return}
+        for e in list {
+            testing.expect_value(t,read(root,e.path),e.text)
+            row,found:=stat_find(&w.index,e.path)
+            info,se:=os.lstat(strings.concatenate({root,"/",e.path},context.temp_allocator),context.temp_allocator)
+            testing.expectf(t,found && se==nil && row.size==u64(info.size) && row.mtime_ns==time.to_unix_nanoseconds(info.modification_time),"the row of %s is its stat",e.path)
+        }
+    }
+    testing.expect(t,!os.exists(strings.concatenate({root,"/gone"},context.temp_allocator)),"the folder a removal empties goes")
 }

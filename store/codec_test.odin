@@ -161,3 +161,52 @@ a_plain_put_keeps_the_bytes_as_they_are :: proc(t:^testing.T) {
     close(&s)
     testing.expect(t,packs_bytes(folder)>=i64(len(chunk)),"its frame holds the bytes as they are")
 }
+
+// A receive keeps, in one write of the pack, the chunks that check against
+// their address, each as it came, and none of those that do not.
+@(test)
+a_receive_keeps_what_checks_in_one_write :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-codec-receive");if folder=="" {return}
+    s,ok:=test_store(t,folder);if !ok {return}
+    defer close(&s)
+    e:data.Encoder
+    data.encoder_init(&e)
+    defer data.encoder_destroy(&e)
+    encode :: proc(e:^data.Encoder,bytes:[]u8) -> []u8 {
+        out:=make([]u8,data.bound(len(bytes)),context.temp_allocator)
+        size,_:=data.encode(e,.Fast,bytes,out)
+        return out[:size]
+    }
+    one,two,three,four:=test_compressible(3000,1),test_bytes(2000,2),test_compressible(3000,3),test_bytes(1500,4)
+    Case :: struct {address:Hash,codec:u8,stored:[]u8,size:int,error:Error,kept:[]u8}
+    cases:=[]Case{
+        {address_of_bytes(one),CODEC_MDC2,encode(&e,one),len(one),.None,one},
+        {address_of_bytes(two),CODEC_NONE,two,len(two),.None,two},
+        {address_of_bytes(three),CODEC_MDC2,encode(&e,one),len(one),.Corrupt,nil}, // a frame of other bytes
+        {address_of_bytes(four),CODEC_NONE,two[:len(four)],len(four),.Corrupt,nil},
+        {address_of_bytes(four),CODEC_NONE,four,len(four)+1,.Invalid_Argument,nil}, // a size that is not its bytes'
+        {address_of_bytes(four),255,four,len(four),.Invalid_Argument,nil},
+    }
+    // The pack is made first, so its head is no write of the receive.
+    put(&s,test_bytes(100,5))
+    testing.expect_value(t,commit(&s),Error.None)
+    hooks:Hooks
+    s.state.hooks=&hooks
+    defer s.state.hooks=nil
+    raw:=make([]u8,CHUNK_MAX,context.temp_allocator)
+    r,begun:=receive_begin(&s)
+    if !testing.expect_value(t,begun,Error.None) {return}
+    for c in cases {testing.expectf(t,receive_chunk(&r,c.address,c.codec,c.stored,raw[:c.size])==c.error,"%v",c.error)}
+    testing.expect_value(t,receive_end(&r),Error.None)
+    testing.expect_value(t,hooks.writes,1)
+    testing.expect_value(t,commit(&s),Error.None)
+    buffer:=make([]u8,CHUNK_MAX,context.temp_allocator)
+    for c in cases {
+        back,read_error:=chunk_read(&s,c.address,buffer)
+        if c.kept==nil {
+            testing.expect_value(t,read_error,Error.Missing)
+            continue
+        }
+        testing.expect(t,read_error==.None && string(back)==string(c.kept),"a chunk that checks is kept")
+    }
+}

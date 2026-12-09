@@ -20,7 +20,8 @@ import "mirai:store"
 progress_start :: proc(l:^Session,total:int) {
     if l.progress==nil {return}
     sync.atomic_add(&l.progress.total,i64(total))
-    if l.progress.began=={} {l.progress.began=time.tick_now()}
+    // Read atomically by whoever shows it, from another thread.
+    sync.atomic_compare_exchange_strong(&l.progress.began._nsec,0,time.tick_now()._nsec)
 }
 
 // Which of addresses the server lacks in a space of org, in their order, in
@@ -200,6 +201,9 @@ fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,revision:kai.Revisi
 // The files of revision's tree that are not whole in s, in the temp
 // allocator: none when a checkout of it reads nothing from a server.
 files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={}) -> (lacking:[]store.Hash,error:kai.Error) {
+    // One read of the root for the pass, not one per file it misses.
+    index:=store.read_index(s)
+    s:=&index
     span:=kai.span_make()
     for h in held {
         skip:=kai.span_make()

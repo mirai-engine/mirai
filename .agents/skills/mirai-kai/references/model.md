@@ -147,8 +147,12 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - An editor pushes the paths it changed (`workspace_touched`), so a snapshot stats only those and
   never scans the folder; a watch that overflows makes the next snapshot read it whole
   (`Touch_Mode.Full_Scan`, which no later report undoes until that snapshot).
-- A switch (checkout) writes only the files that differ, through a temporary file and a rename,
-  and records its target first, so one cut midway is finished by the next status or snapshot
+- A switch (checkout) writes only the files that differ, and records its target first: removals
+  and conflicts in order, then the folders of the files, then the files at once on the jobs of the
+  workspace's worker or, from `PARALLEL_MIN` files, of a system of its own (`files_parallel`, as
+  a snapshot hashes). A file goes in place where nothing is and through a temporary file and a
+  rename over what is there, and its row comes from one listing of its folder. Recording the
+  target first means one cut midway is finished by the next status or snapshot
   (`a_switch_cut_midway_recovers_on_status`); the conflicts it writes become the state's only
   once the state is saved, so one cut leaves the state in memory as on disk. A file a sibling
   workspace's saved stat index says it holds, settled and still of the row's size, time and

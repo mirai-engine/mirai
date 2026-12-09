@@ -95,7 +95,8 @@ answered and closes.
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
-  kept plain is kept plain, not encoded again (`chunks_take`).
+  kept plain is kept plain, not encoded again, and the chunks of a message go into the store in
+  few writes rather than one each (`chunks_take`, `store.receive_chunk`).
 
 ## Push
 
@@ -287,8 +288,8 @@ holds every chunk and stays the authority; members only add links.
 - `cook/kai/shared.odin` is what a project's imports and cooks take (`cook/cache.Source`): the key
   of a result is the hash of its cache ref (`cache_key`), a miss of `cook/cache` asks the org's
   cache, and what an import or a cook keeps is given to it. `shared_source` serves a caller that
-  keeps its team open (the editor); `peers_open` (`cache.Peers_Open`) serves a program that runs
-  one job, as `mirai import` does. A folder that is no workspace of an org shares through the
+  keeps its team open (the editor); `org_cache_open` (`cache.Org_Cache_Open`) serves a program that
+  runs one job, as `mirai import` does. A folder that is no workspace of an org shares through the
   token `MIRAI_KAI_TOKEN` gives (`TOKEN_ENV`), or not at all
   (`a_build_machine_bears_a_token_of_the_orgs_cache`).
 - With the server away the first request fails once and the client asks nothing more of it

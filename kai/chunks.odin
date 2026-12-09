@@ -108,6 +108,9 @@ chunks_serve :: proc(out:^Chunk_Out,id:u32,s:^store.Store,addresses:[]store.Hash
 // says, which nothing of is kept.
 chunks_take :: proc(s:^store.Store,r:^Reader,raw:[]u8) -> (chunks:int,bytes:i64,error:Error) {
     count:=int(read_value(r,u16le))
+    into,begun:=store.receive_begin(s)
+    if begun!=.None {return 0,0,store_error(begun)}
+    defer if e:=store.receive_end(&into);e!=.None && error==.None {error=store_error(e)}
     for _ in 0..<count {
         address:=read_value(r,store.Hash)
         codec:=read_value(r,u8)
@@ -115,15 +118,8 @@ chunks_take :: proc(s:^store.Store,r:^Reader,raw:[]u8) -> (chunks:int,bytes:i64,
         stored:=read_bytes(r,int(read_value(r,u32le)))
         if r.short || size<=0 || size>store.CHUNK_MAX {return chunks,bytes,.Corrupt}
         if store.chunk_here(s,address) {continue}
-        e:store.Error
-        if codec==store.CODEC_NONE {
-            if len(stored)!=size || store.address_of_bytes(stored)!=address {return chunks,bytes,.Corrupt}
-            // Its sender's store kept it so after trying to encode it.
-            e=store.chunk_put(s,address,stored,plain=true)
-        } else {
-            e=store.chunk_put_frame(s,address,codec,stored,raw[:size])
-        }
-        if e==.Invalid_Argument {return chunks,bytes,.Corrupt}
+        e:=store.receive_chunk(&into,address,codec,stored,raw[:size])
+        if e==.Invalid_Argument || e==.Corrupt {return chunks,bytes,.Corrupt}
         if e!=.None {return chunks,bytes,store_error(e)}
         chunks+=1
         bytes+=i64(size)

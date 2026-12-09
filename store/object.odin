@@ -349,23 +349,64 @@ chunk_put :: proc(s:^Store,address:Hash,bytes:[]u8,now:Maybe(time.Time)=nil,plai
     return batch_check(s,at)
 }
 
-// Appends a chunk that came as a frame of codec (a peer's), kept as it came:
-// stored is decoded into all of raw, the chunk's size, and checked against
-// address first, so a frame of other bytes is Corrupt and nothing is kept.
-// raw holds the decoded chunk.
+// Appends a chunk that came as a frame of codec (a peer's), kept as it came,
+// as receive_chunk does: raw holds the decoded chunk.
 chunk_put_frame :: proc(s:^Store,address:Hash,codec:u8,stored,raw:[]u8,now:Maybe(time.Time)=nil) -> Error {
-    if s==nil || s.state==nil || codec==CODEC_NONE || !sizes_valid(codec,u32(len(stored)),u32(len(raw))) {return .Invalid_Argument}
-    chunk_decode(s,codec,stored,raw) or_return
-    if address_of_bytes(raw)!=address {return .Corrupt}
-    at:=(now.? or_else time.now())._nsec
+    if codec==CODEC_NONE {return .Invalid_Argument}
+    r:=receive_begin(s,now) or_return
+    error:=receive_chunk(&r,address,codec,stored,raw)
+    if e:=receive_end(&r);error==.None {error=e}
+    return error
+}
+
+// Chunks that came from a peer, gathered into few writes of the pack rather
+// than one each. Used by one thread at a time, from receive_begin to
+// receive_end.
+Receive :: struct {
+    put:Put,
+}
+
+receive_begin :: proc(s:^Store,now:Maybe(time.Time)=nil) -> (r:Receive,error:Error) {
+    if s==nil || s.state==nil {return {},.Invalid_Argument}
     batch_enter(s) or_return
-    defer batch_leave(s)
-    st:=stage_take(s) or_return
-    defer stage_give(s,st)
-    p:=Put{s=s,stage=st,now=at,codec=codec,stored=stored}
-    put_chunk(&p,address,raw) or_return
-    stage_write(s,st,at) or_return
-    return batch_check(s,at)
+    st,e:=stage_take(s)
+    if e!=.None {
+        batch_leave(s)
+        return {},e
+    }
+    return {put={s=s,stage=st,now=(now.? or_else time.now())._nsec}},.None
+}
+
+// Adds a chunk that came as a frame of codec, kept as it came (CODEC_NONE:
+// as its sender's store kept it after trying to encode it, so the try is not
+// made twice): stored is decoded into all of raw, the chunk's size, and
+// checked against address first, so a frame of other bytes is Corrupt and
+// nothing of it is kept.
+receive_chunk :: proc(r:^Receive,address:Hash,codec:u8,stored,raw:[]u8) -> Error {
+    p:=&r.put
+    if p.stage==nil || !sizes_valid(codec,u32(len(stored)),u32(len(raw))) {return .Invalid_Argument}
+    bytes:=stored
+    if codec!=CODEC_NONE {
+        chunk_decode(p.s,codec,stored,raw) or_return
+        bytes=raw
+    }
+    if address_of_bytes(bytes)!=address {return .Corrupt}
+    p.codec,p.stored,p.plain=codec,stored,codec==CODEC_NONE
+    return put_chunk(p,address,bytes)
+}
+
+// Writes what the receive holds into the batch; commit makes it visible to
+// other values.
+receive_end :: proc(r:^Receive) -> Error {
+    p:=&r.put
+    if p.stage==nil {return .None}
+    s:=p.s
+    error:=stage_write(s,p.stage,p.now)
+    stage_give(s,p.stage)
+    if error==.None {error=batch_check(s,p.now)}
+    batch_leave(s)
+    p.stage=nil
+    return error
 }
 
 // Checks the stored copy of a chunk against its address, as a receiver's
