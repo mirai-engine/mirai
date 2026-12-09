@@ -20,7 +20,8 @@ import "mirai:store"
 progress_start :: proc(l:^Session,total:int) {
     if l.progress==nil {return}
     sync.atomic_add(&l.progress.total,i64(total))
-    if l.progress.began=={} {l.progress.began=time.tick_now()}
+    // Read atomically by whoever shows it, from another thread.
+    sync.atomic_compare_exchange_strong(&l.progress.began._nsec,0,time.tick_now()._nsec)
 }
 
 // Which of addresses the server lacks in a space of org, in their order, in

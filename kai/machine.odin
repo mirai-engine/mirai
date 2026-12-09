@@ -26,9 +26,8 @@ default_server :: proc(allocator:=context.temp_allocator) -> string {
     return e==nil?copied:""
 }
 
-// A few short texts under a name of the machine's namespace, committed.
 // A few short texts this machine keeps for itself under a MACHINE_NAMESPACE
-// ref: its profile, a peer's addresses.
+// ref, committed: its profile.
 note_set :: proc(s:^store.Store,name:string,texts:[]string) -> Error {
     if len(texts)>NOTE_TEXTS_MAX {return .Too_Large}
     w:=writer_make(context.temp_allocator)

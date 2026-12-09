@@ -65,7 +65,6 @@ Error :: enum u8 {
     Stale,            // the workspace's change is no longer in the view
     Unsupported,      // the system cannot do it here (a reflink across volumes)
     Unauthorized,     // a signature, or the right of its author, does not hold
-    Rollback,         // a signed record not newer than the one held
     Expired,          // past the time a signed record allows
     Unreachable,      // no server answered at the address
     Other_Store,      // the repository of a workspace is not in the store it is opened with
@@ -88,7 +87,6 @@ error_text :: proc(error:Error) -> string {
     case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or delete its .mirai/kai folder to start a new history here"
     case .Unsupported: return "the file system cannot do it here"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the org for the role"
-    case .Rollback: return "a record older than the one held: the server offered stale refs"
     case .Expired: return "the invite is used or past its time: ask for a new one"
     case .Unreachable: return "no Kai server answered at that address: check that mirai kai serve runs there and that the port is open"
     case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older change with mirai kai restore instead"

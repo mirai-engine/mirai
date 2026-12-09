@@ -116,28 +116,12 @@ walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) 
 closure_walk :: proc(s:^store.Store,revisions:[]Revision,present,missing:^[dynamic]store.Hash) {
     roots:=make([dynamic]Walk_Item,0,len(revisions),context.temp_allocator)
     for r in revisions {append(&roots,Walk_Item{r,.Change})}
-    walk_missing(s,roots[:],present,missing)
-}
-
-// What closure_walk does from the objects an org's ref, a repository's refs or
-// a derived data set names.
-@(private)
-walk_missing :: proc(s:^store.Store,roots:[]Walk_Item,present,missing:^[dynamic]store.Hash) {
     w:=walk_make(s,true)
     here:=make([dynamic]Walk_Item,context.temp_allocator)
     lacking:=make([dynamic]Walk_Item,context.temp_allocator)
-    walk_all(&w,roots,&here,&lacking)
+    walk_all(&w,roots[:],&here,&lacking)
     if present!=nil {for x in here {append(present,x.address)}}
     for x in lacking {append(missing,x.address)}
-}
-
-// Whether the sorted closure holds address.
-closure_has :: proc(sorted:[]store.Hash,address:store.Hash) -> bool {
-    _,found:=slice.binary_search_by(sorted,address,proc(item:store.Hash,a:store.Hash) -> slice.Ordering {
-        if item==a {return .Equal}
-        return hash_less(item,a)?.Less:.Greater
-    })
-    return found
 }
 
 @(private)
