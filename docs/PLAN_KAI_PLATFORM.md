@@ -583,6 +583,29 @@ The cold pull of bo3 and Origins is bounded by the client's processor (one core 
 chunk to check it and again to write the file), not by the server or the wire; hotel-corridor is
 mostly plain chunks and is not.
 
+### Loopback after the review fixes
+
+Measured on 2026-12-09 at `b555b6582`, dev build, the same machine and projects, one round. It
+has the checkout and the snapshot on jobs, the received chunks in few writes
+([where the pull went](#where-a-cold-pull-went)) and sockets with the buffers they ask for: until
+this commit `net.set_option` gave every Kai socket a buffer of an unrelated size
+(`base.socket_option`), so the rounds above ran with windows that changed from run to run.
+
+| Step | hotel-corridor | bo3 | Origins |
+| --- | --- | --- | --- |
+| `init`, the first snapshot | 1.4 s | 13.0 s | 9.4 s |
+| `publish`, cold | 2.4 s, 421 MB/s, CPU 1.3 / 1.5 | 16.9 s, 419 MB/s, CPU 7.7 / 12.4 | 13.6 s, 415 MB/s, CPU 6.3 / 9.9 |
+| `publish`, warm | 0.40 s | 0.76 s | 0.75 s |
+| `commit` of an edit, with its backup | 0.44 s | 1.06 s | 0.81 s |
+| `publish` of that commit | 0.37 s | 0.77 s | 0.69 s |
+| `pull` into a new folder, cold (clone and checkout) | 1.9 s, 576 MB/s, CPU 3.5 / 1.3 | 17.8 s, 396 MB/s, CPU 39.8 / 7.9 | 15.1 s, 375 MB/s, CPU 35.5 / 5.4 |
+| `pull`, warm | 0.23 s | 0.46 s | 0.53 s |
+| `status` right after the clone | 0.3 s | 1.0 s | 0.9 s |
+| `publish` of a new 32 MB file | 0.64 s | 1.1 s | 1.3 s |
+| `update` that brings those 32 MB | 0.58 s | 1.0 s | 1.1 s |
+
+The cold pull of the projects of many files went from 49.1 s and 44.5 s to 17.8 s and 15.1 s.
+
 ### A download across sources (loopback)
 
 Measured on 2026-12-09 at `90b87d1e8`, dev build, the same machine and projects: the cold `pull`
