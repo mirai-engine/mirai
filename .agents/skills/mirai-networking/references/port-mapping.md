@@ -1,7 +1,7 @@
 # Automatic port opening
 
 `net/portmap*.odin` obtains a candidate external endpoint for a UDP or TCP port the application
-already has open (`Port_Protocol`: a game's or a session's UDP port, the TCP port of Kai's agent).
+already has open (`Port_Protocol`: a game's or a session's UDP port, or a TCP port).
 Order: PCP, NAT-PMP and UPnP IGD; a public local IPv4 address is returned as `Direct`. There
 is no external service, relay or document transport in this package.
 

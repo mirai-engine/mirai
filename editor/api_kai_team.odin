@@ -769,7 +769,7 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
         // Main moved past the working copy, as the server said last: a publish would drop it.
         if !p.retry && bookmark==ka.BOOKMARK_DEFAULT {
             if state:=ka.project_sync_state(&s.store,t,s.project_root);ka.sync_behind(state.sync) {
-                why:="someone published main meanwhile, and this working copy does not hold it: kai.publish with retry updates from main first, then publishes"
+                why:="someone published main meanwhile, and this working copy does not hold it: update from main, then publish again (retry does both)"
                 kai_job_refuse(s,.Publish,.Stale,why)
                 api.call_fail(call,api.NOT_NOW,why,`{"reason":"stale","fix":"kai.publish"}`)
                 return

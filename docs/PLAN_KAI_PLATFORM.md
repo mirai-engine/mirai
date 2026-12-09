@@ -1,44 +1,44 @@
 # Plan: Kai as a platform with a server authority
 
-Redesign of Kai's sync: the server becomes the authority of the control plane, publish and pull
-become negotiated transfers, the resident peer-to-peer agent goes, and derived data becomes one
-client of a generic cache. It replaces sections 6, 7 and 10 of [PLAN_KAI.md](PLAN_KAI.md); the
-local model (changes, trees, conflicts as values, operations, workspaces, drivers) stays as it is.
+Kai's sync with a server as the authority of the control plane: publish and pull are negotiated
+transfers, no Kai process stays resident on a member's machine, and derived data is one client of
+a generic cache. The local model (changes, trees, conflicts as values, operations, workspaces,
+drivers) is the [mirai-kai skill](../.agents/skills/mirai-kai/SKILL.md)'s; what of Kai is
+pending outside this plan is in [PLAN_KAI.md](PLAN_KAI.md).
 
 **No backward compatibility.** The wire, the store layout of shared records and the record
 formats break freely: no migration, no coexistence on the wire, no old protocol. Existing orgs
 and server stores are pushed again.
 
-**Status.** Section 1 is the review of the plan as it was decided. Sections 2 to 6 are the target.
-Section 7 is the order of work and what each increment touches; increment 0 (this document and
-`kai/authority`) is built, the rest is not. Section 8 is the test plan, section 9 what the owner
-still has to decide.
+**Status.** Section 1 is the review of the plan as it was decided. Sections 2 to 6 are the target,
+with the built protocol (section 4), packages (section 2) and commands (section 6). Section 7 is
+the order of work and the status of each increment: 0 to 4 and 6 are built, 5 and 8 partly, 5b
+and 7 not. Section 8 is the test plan, section 9 what the owner still has to decide.
+[Deviations](#deviations-from-the-plan) lists where the build differs from sections 1 to 7 and
+why; [Benchmarks](#benchmarks) holds the measured numbers.
 
 ---
 
 ## 1. Review of the plan
 
-**Verdict: sound, with the amendments below.** The plan removes the three things the audits trace
-most defects to (a replicated signed org record, a pull that the receiving end drives, and a
-resident mesh) instead of repairing them, and what it keeps (store, workspaces, operations,
-conflicts as values, drivers, sandboxes, Noise, per-device heads) is the part of Kai that is
-ahead of Git-shaped systems for multi-gigabyte binary projects. Nothing in it is impossible. Two
-parts cannot work as written (relay, peer authentication), one part is weaker than it reads (hole
-punching over TCP), and the order should change.
+**Verdict: sound, with the amendments below.** One authority per org (a server holding the org,
+its refs and its locks as documents), transfers the sender drives, and no resident process, while
+what it keeps (store, workspaces, operations, conflicts as values, drivers, sandboxes, Noise,
+per-device heads) is the part of Kai that is ahead of Git-shaped systems for multi-gigabyte
+binary projects. Nothing in it is impossible. Two parts cannot work as written (relay, peer
+authentication), one part is weaker than it reads (hole punching over TCP), and the order should
+change.
 
 ### 1.1 What holds, checked against the code
 
-- **Server authority deletes more than it adds.** The org chain and its walk
-  (`kai/org.odin`: `org_accept`, `org_effective_head`, `ORG_CHAIN_MAX`), offline grants and
-  admissions, the tie-break by address, `Repo_Refs.seq`, and the role read from a store on every
-  request all exist because no machine is the authority. With one, membership is a lookup and a
-  bookmark is one compare and swap.
+- **Server authority deletes more than it adds.** With one authority, membership is a lookup and
+  a bookmark is one compare and swap: no signed record chain to walk, no offline grants, no
+  tie-break between machines.
 - **Objects first, refs last.** The store is content-addressed and its chunks check themselves,
   so an upload needs no trust and can be cut and resumed; only the last step (a ref) needs the
   authority. A publish that loses the race keeps what it uploaded.
-- **Negotiated transfer removes the hang by construction.** Today's publish announces heads and
-  waits for the server to pull them back (`kai/publish.odin`, `peer_pull_run`), behind whatever
-  else that connection was told. A push names one target and ends with one answer.
+- **Negotiated transfer.** A push names one target, sends what the server says it lacks and ends
+  with one answer.
 - **A generic cache is the right cut for derived data.** `cook/cache.Source` is already the
   boundary; nothing of derived data depends on changes, bookmarks or operations
   (coupling analysis). The mapping key to output is mutable and needs an authority; the output's
@@ -46,16 +46,14 @@ punching over TCP), and the order should change.
 
 ### 1.2 Amendments
 
-**A1. Steps 1 to 3 are one cut-over, not three rewrites.** The `Hello`/`Tell` protocol of
-`kai/agent.odin` *is* the replicated org record plus the reverse pull: heads are org records,
-admissions and `Repo_Refs`, and every request reads its role from the record the receiver holds.
-Putting server authority under that protocol rewires most of its 2,800 lines, which steps 2 and 3
-then delete. Deleting everything first is no better: `main` would have no collaboration until
-the new path exists. So the new path is built beside the old one, unwired, package by package
-(`kai/authority`, then the server and client of the new wire, then push and pull), and one
-increment switches the commands and the editor and deletes the old path in the same change. No
-binary ever speaks both protocols. Only the discovery machinery (beacon, gossip, port mapping)
-has no successor and nothing new depends on it, so it is deleted ahead.
+**A1. Steps 1 to 3 are one cut-over, not three rewrites.** Putting server authority under the
+previous protocol would rewire what steps 2 and 3 then delete, and deleting everything first would
+leave `main` with no collaboration until the new path exists. So the new path is built beside the
+old one, unwired, package by package (`kai/authority`, then the server and client of the new
+wire, then push and pull), and one increment switches the commands and the editor and deletes the
+old path in the same change. No binary ever speaks both protocols. Only the discovery machinery
+(beacon, gossip, port mapping) has no successor and nothing new depends on it, so it is deleted
+ahead.
 
 **A2. No relay for chunks.** By the plan's own invariant the server holds every object a bookmark
 or a pushed head reaches, and the cache accepts a key only once it holds the output. So anything
@@ -65,8 +63,8 @@ second trust path. Relay is removed from the plan. (The editor's live session tr
 transport and out of scope here.)
 
 **A3. Hole punching over TCP is the weak leg; measure before building.** Kai's transport is TCP
-because it runs at link speed (`sync.md`: about 180 MB/s on loopback where the UDP mesh it
-replaced moved about 1.5 MB/s). TCP hole punching needs a simultaneous open from the port each
+because the kernel's congestion control runs it at the link's speed
+([Benchmarks](#benchmarks)). TCP hole punching needs a simultaneous open from the port each
 end's server connection used, and fewer routers allow it than UDP punching: Ford, Srisuresh and
 Kegel measured about 82% of NATs for UDP and about 64% for TCP
 ([USENIX
@@ -125,9 +123,8 @@ developer's machine that speaks Noise to the server: with no TLS, a bearer token
 a network in the clear. Hand-raised version constants in keys stay a cook-side problem.
 
 **A9. Pieces the plan does not name.**
-- **Session invitations.** `kai/share.odin` sends an editor's session offer over the
-  member-to-member connection that goes away. It becomes a bounded note the server passes to the
-  member's open editor.
+- **Session invitations.** An editor's offer of a live session is a bounded note the server
+  passes to the member's open editor.
 - **Notifications.** A moved bookmark, a lock taken and a note reach an open editor over its one
   connection; without one, a client asks.
 - **Who holds what.** The server knows only that a member took a revision's checkout whole (it
@@ -189,16 +186,16 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
 
 | Package | Layer | Holds |
 | --- | --- | --- |
-| `kai` | 4 | The core: device identity, Noise handshake, frames, the session (requests and answers), chunk messages. |
-| `kai/vcs` | 4 | Changes, trees, conflicts, operations, workspaces, drivers; push, pull, clone, update over the core. |
-| `kai/cache` | 4 | The generic cache client: keys, lookups in batch, an outbox, a `cook/cache.Source`. |
-| `kai/authority` | 5 | The server's control plane as documents with conditional writes (built). |
-| `kai/hub` | 5 | The server: accept loop and limits, authority over a backing, chunk and cache service, web view. |
-| `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, the derived data source. |
+| `kai` | 4 | Changes, trees, conflicts, operations, workspaces, drivers; device identity, the Noise handshake, frames, the `Msg` kinds, chunk messages, spans and what a machine was told (`Told`). |
+| `kai/authority` | 5 | The server's control plane as documents with conditional writes over a `Backing`. |
+| `kai/remote` | 6 | The client: the session (requests and answers), push, pull, fetch, publish's bookmark move, locks, watch and notes, the machine's orgs and links (`Team`). |
+| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its accounts. |
+| `kai/cache` | 7 | The generic cache client: keys and outputs in batch, as a member or a token's bearer. |
+| `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, commit, push, publish, pull, update, locks, the derived data source. |
 
 - **Identity** is the device's Ed25519 key, proved in the handshake. **Authorization** is the
-  server's state. **Tokens** are for bearers with no membership (a build machine, the cache
-  proxy): a secret the server keeps only the hash of, with scopes and an end.
+  server's state. **Tokens** are for bearers with no membership (a build machine): a secret the
+  server keeps only the hash of, with scopes and an end.
 - **No process stays resident for Kai.** A command connects, asks and ends. An open editor keeps
   one outbound connection to the server of each org it shows. Nothing listens on a member's
   machine.
@@ -231,10 +228,10 @@ nobody wrote it meanwhile, then tried again (`UPDATE_TRIES`):
 | Locks | `locks/<org>/<repo>` | path, holder, expiry |
 
 `Backing` is the one interface under them: `get(name) -> bytes, version` and
-`put(name, bytes, expect) -> version | Conflict`. A folder of files under a mutex, a ref of a
-`store`, and an object of a bucket with a conditional write all implement it; the hub's first
-backing is a folder. The authority reads no clock and draws no secret: the caller passes who
-acts (the key its handshake proved), the time and the random bytes.
+`put(name, bytes, expect) -> version | Conflict`. A folder of files under a mutex (the hub's,
+`folder_backing`) and a map in memory (the tests') implement it; an object of a bucket with a
+conditional write is increment 5b. The authority reads no clock and draws no secret: the caller
+passes who acts (the key its handshake proved), the time and the random bytes.
 
 Rules it enforces (each has a test, section 8): a change is its role's; an org keeps an admin and
 never lists the server; repository names are one per org; an invite is one device, one time,
@@ -249,6 +246,9 @@ If a repository's refs ever contend, its bookmarks split into a key each with no
 `refs.odin`.
 
 ### 3.2 Chunks and packs
+
+Not built (increment 5b): the server keeps each org's chunks in two `store` roots on its own disk,
+`orgs/<org>/repos` and `orgs/<org>/cache`. What follows is the target.
 
 The wire moves chunks (which of these addresses are missing, put these, get these); packs are the
 server's business. The server checks every chunk against its address as it arrives, as today, and
@@ -283,7 +283,8 @@ it is.
 
 A ref moves only to a head whose closure is on the server. The check walks from the new head and
 stops at changes already marked whole (a mark per change, written when its check passes), so it
-costs what is new.
+costs what is new. Built without marks: the walk stops at what the repository's refs already name
+([Deviations](#deviations-from-the-plan)).
 
 ---
 
@@ -295,47 +296,55 @@ costs what is new.
 - **Limits before identity.** An accepted connection has a deadline for its handshake and for
   its first request; the server bounds how many connections one address holds before a key is
   proved and how many are unproved in all. After the handshake, limits are per key.
-- **Frames.** As today: a u32 length and one sealed message of at most `FRAME_MAX`. A message is
-  a kind, a request id and a body; an answer carries the id of its request, so requests pipeline
-  and a long transfer never blocks a short question.
+- **Frames.** A u32 length and one sealed message of at most `FRAME_MAX` (`FRAME_FILL` of chunks
+  per message). A request is a kind, a request id and a body; its answer (`Ok` or `Fail`, and the
+  `Chunks` and `Lack` before it) carries the id. The server serves a connection's requests one
+  at a time, in order; a `Put` is not answered, the `Put_End` after it is, so a push sends its
+  chunks without waiting.
 - **Scope of a session.** After the handshake the session is the device key's. `Token_Use` adds
-  the scopes of a token. Every request names its org; the server reads the role once per session
-  and org and again when the org's document version moves.
+  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Login` names its
+  org; the server reads the session's role in it again after `ROLE_SECONDS`.
 
 | Request | Body | Answer |
 | --- | --- | --- |
-| `Org_Create` | id, name, person, device, operator credential | ok |
-| `Org_Read` | org | name, members, repositories (invites and tokens for admins, never secrets) |
+| `Org_Create` | org, name, person, device, operator's secret | ok |
+| `Org_Read` | org | name, members, repositories (invites and tokens for admins, never secrets; public repositories alone for who is no member) |
 | `Member_Set`, `Member_Remove` | org, member | ok |
 | `Repo_Set`, `Repo_Remove` | org, repository | ok |
-| `Invite_Make` | org, role, person, seconds | the invite's secret, once |
+| `Invite_Make` | org, role, seconds, person | the invite's secret, once |
 | `Invite_Redeem` | org, secret, person, device | the role given |
 | `Invite_Drop`, `Token_Drop` | org, hash | ok |
-| `Token_Make` | org, scopes, label, seconds | the token's secret, once |
+| `Token_Make` | org, scopes, seconds, label | the token's secret, once |
 | `Token_Use` | org, secret | the scopes this session gained |
 | `Refs_Read` | org, repository | bookmarks, heads |
-| `Graph` | org, repository, want, have[] | the chunks of every change and folder `want` reaches that no `have` does, then done |
-| `Missing` | org, space, addresses[] | one bit per address |
-| `Put` | org, space, chunks as the store keeps them | ok, or over quota |
+| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok |
+| `Missing` | org, space, addresses[] | the addresses the server lacks |
+| `Put`, `Put_End` | org, space, chunks as the store keeps them | at `Put_End`: chunks and bytes kept, or `Full` past the quota |
 | `Get` | org, space, addresses[] | `Chunks` in order, `Lack` for those not there |
-| `Head_Set` | org, repository, target | ok, or how many objects are missing |
-| `Bookmark_Move` | org, repository, name, expect, next | ok, `Moved` with where it is, or missing objects |
-| `Lock_Take`, `Lock_Release`, `Locks_Read` | org, repository, paths, seconds, steal or force | the holder, or `Locked` with who holds it |
-| `Cache_Get` | org, namespace, keys[] | an output address per key, zero for a miss |
-| `Cache_Put` | org, namespace, key, output | ok, the output that already stands, or missing objects |
-| `Watch` | org | events as they happen: bookmark moved, lock changed, note, meeting |
-| `Note` | org, member, bytes (bounded) | ok or not connected |
-| `Sources`, `Meet` | (increment 7) | members online that hold a revision; each end gets the other's key and addresses |
+| `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
+| `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is (another value than `next`: someone moved it) |
+| `Lock_Take` | org, repository, seconds, steal, path | the holder, or `Locked` with who holds it |
+| `Lock_Release` | org, repository, force, paths[] | how many it released |
+| `Locks_Read` | org, repository | the locks |
+| `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
+| `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
+| `Watch` | org | ok, then an `Event` as things happen: refs of a repository moved, locks moved, the org changed, a note |
+| `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
+| `Web_Login` | name, password | ok |
+| `Sources`, `Meet` | (increment 7, not built) | members online that hold a revision; each end gets the other's key and addresses |
 
-`space` is a repository's store or the org's cache. Every refusal is an error code and a text
-that says what to do, as today.
+`space` is the org's repositories or its cache (`kai.Space`). Every refusal is a `Refusal`
+(`Invalid`, `Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`,
+`Failed`) and a text that says what to do.
 
 ---
 
 ## 5. Flows
 
-- **Commit.** Local, one operation, as today. It signs this device's head record; nothing is
-  sent.
+The flows as planned; where the build differs, [Deviations](#deviations-from-the-plan) says how
+and why.
+
+- **Commit.** Local, one operation; the change is signed by its device; nothing is sent.
 - **Push.** `Refs_Read`; the client, which holds its whole graph, lists the changes of its head
   that no ref of the server reaches, then the roots of their records, folders, files and
   attachments; `Missing` on the roots; for the missing ones, `Missing` on their chunks in batches
@@ -368,10 +377,13 @@ that says what to do, as today.
 
 ## 6. Commands
 
-`commit` (local) · `push` (back up this device's head) · `publish` (push, then move main) ·
-`pull` · `update` · `lock`, `unlock`, `locks` · `org`, `invite`, `join`, `token` ·
-`serve`. `mirai kai agent`, `peers` and `web-login`'s resident agent go; `web-login` becomes a
-request.
+`commit` (local) · `push` (back up this device's head) · `publish [bookmark]` (push, then move
+main) · `pull [<org> <repository> <folder>]` (refs, history and the files of main; with a folder,
+a clone) · `update` · `fetch <change>` (the files of one change) · `lock <path> [--steal]`,
+`unlock [path...] [--force]`, `locks` · `profile` · `org new|list|show|add|remove|role|kick`,
+`invite`, `join`, `token <org> new|list|drop` · `web-login` (a request over the device's
+connection) · `serve`. The full forms are `KAI_TEAM_USAGE` (`tools/mirai/kai.odin`) and
+`hub.SERVE_USAGE`.
 
 ---
 
@@ -379,18 +391,18 @@ request.
 
 Each ends green on `mirai check` and the focal tests of what it touched.
 
-| # | Increment | Adds | Deletes |
-| --- | --- | --- | --- |
-| 0 | This document and the authority (**built**) | `kai/authority` (`authority.odin`, `org.odin`, `refs.odin`), 8 tests | nothing |
-| 1 | Discovery goes | nothing | `agent_beacon_run`, `broadcast4_add`, `agent_gossip`, `agent_heard`, `Heard`, `Gossip_Entry`, `gossip_parse`, `Msg.Peers`, port mapping in the agent (`portmap`, `gateway`, `agent_reach`, `agent_reach_wait`), their options, tests and docs |
-| 2 | The session and the server of the control plane | in `kai`: the session with no I/O over an ordered stream, request/answer framing, deadline for the first request; in `kai/hub`: accept loop with limits before identity, a folder `Backing`, every request of section 4 up to `Refs_Read`, server key in addresses, the operator's gate; loopback tests | nothing (unwired) |
-| 3 | Push and pull | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish`, `pull`, `clone`, `update` with the two kinds of whole (A7) | nothing (unwired) |
-| 4 | The switch | `mirai kai` and the editor on the client; quota at write; `Watch` and `Note` | `kai/agent.odin`, `kai/publish.odin`, `kai/control.odin`, the agent's transfer table, the record chain, grants and admissions of `kai/org.odin` and `kai/team.odin`, `Repo_Refs`, `Role.Node`, `Tell`/`Want` messages, `agent_server_attach`, the agent parts of `editor/kai_team*.odin`, `editor/api_kai_team.odin`, `tools/mirai/kai.odin`, their tests; skills rewritten |
-| 5 | The split and the cache | `kai/vcs`, `kai/cache`; `Cache_Get`, `Cache_Put` with a store per org, eviction by last use; `cook/kai` source over it | `kai/ddc.odin`, `kai/node.odin`'s quota, `DDC_Set`, `cook/kai/mesh.odin`'s agent |
-| 6 | Locks and retention in the product | `lock` commands, the editor's lock marks, device heads that end, sweep on a schedule | nothing |
-| 5b | State on a bucket | `Blob_Store` (folder, S3-compatible), packs named by content, packs of changes and folders apart, index rebuilt from trailers, a `Backing` over conditional writes; first, two short trials: concurrent conditional writes on the real bucket, and throughput between the machine and the bucket | the server's dependence on its disk for anything durable |
-| 7 | Peers through the server | first the measurement (A3); then `Sources`, `Meet`, claims across sources | nothing |
-| 8 | Performance | snapshot on workers, chunks stored without a second compression try, the rest of the audits' list that survives | nothing |
+| # | Increment | Status | Adds | Deletes |
+| --- | --- | --- | --- | --- |
+| 0 | This document and the authority | **Built** | `kai/authority` (`authority.odin`, `org.odin`, `refs.odin`), 8 tests | nothing |
+| 1 | Discovery goes | **Built** | nothing | `agent_beacon_run`, `broadcast4_add`, `agent_gossip`, `agent_heard`, `Heard`, `Gossip_Entry`, `gossip_parse`, `Msg.Peers`, port mapping in the agent (`portmap`, `gateway`, `agent_reach`, `agent_reach_wait`), their options, tests and docs |
+| 2 | The session and the server of the control plane | **Built**, the session over the socket rather than without I/O | in `kai`: the session with no I/O over an ordered stream, request/answer framing, deadline for the first request; in `kai/hub`: accept loop with limits before identity, a folder `Backing`, every request of section 4 up to `Refs_Read`, server key in addresses, the operator's gate; loopback tests | nothing (unwired) |
+| 3 | Push and pull | **Built**, without wholeness marks | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish`, `pull`, `clone`, `update` with the two kinds of whole (A7) | nothing (unwired) |
+| 4 | The switch | **Built** | `mirai kai` and the editor on the client; quota at write; `Watch` and `Note` | the agent, its publish and control files, the agent's transfer table, the record chain, grants and admissions of `kai/org.odin` and `kai/team.odin`, `Repo_Refs`, `Role.Node`, `Tell`/`Want` messages, `agent_server_attach`, the agent parts of `editor/kai_team*.odin`, `editor/api_kai_team.odin`, `tools/mirai/kai.odin`, their tests; skills rewritten |
+| 5 | The split and the cache | **Partly built**: the cache, its server side and the `cook/kai` source, with tokens for build machines; no `kai/vcs` | `kai/vcs`, `kai/cache`; `Cache_Get`, `Cache_Put` with a store per org, eviction by last use; `cook/kai` source over it | the derived data of `kai`, the node's quota, `DDC_Set`, the agent of `cook/kai` |
+| 6 | Locks and retention in the product | **Built** | `lock` commands, the editor's lock marks, device heads that end, sweep on a schedule | nothing |
+| 5b | State on a bucket | **Not built** | `Blob_Store` (folder, S3-compatible), packs named by content, packs of changes and folders apart, index rebuilt from trailers, a `Backing` over conditional writes; first, two short trials: concurrent conditional writes on the real bucket, and throughput between the machine and the bucket | the server's dependence on its disk for anything durable |
+| 7 | Peers through the server | **Not built** | first the measurement (A3); then `Sources`, `Meet`, claims across sources | nothing |
+| 8 | Performance | **Partly built**: chunks a sender kept plain are not encoded again; no snapshot on workers | snapshot on workers, chunks stored without a second compression try, the rest of the audits' list that survives | nothing |
 
 Increments 2 and 3 may merge into `main` while unwired; 4 is where the old path leaves. Nothing
 between 1 and 4 repairs code that 4 deletes.
@@ -445,3 +457,139 @@ loopback only.
    state. *Default: as recommended; nothing before increment 5b depends on it.*
 6. **Retention of old versions of binaries.** The study names it the one lever on the storage
    bill at scale. *Default: none (decision 4) until the bill asks for it.*
+
+---
+
+## Deviations from the plan
+
+- **No `kai/vcs` split.** The version control stays in `kai` beside the wire; the client is
+  `kai/remote` and the cache's client `kai/cache`. The split would be a pure rename with no
+  behavior and would churn every importer.
+- **No wholeness marks (3.3).** `history_lacking` runs before every `Head_Set` and
+  `Bookmark_Move` and walks from the target to what the repository's refs already name, so every
+  ref target is whole by invariant and a mark would say nothing more.
+- **Clients keep what the server said last.** `Told` records under `kai-server` hold the org's
+  document and each repository's refs as last read; they are what lets a machine work offline
+  and the editor show its orgs and repositories with no resident process.
+- **Increment 5b (`Blob_Store`, state on a bucket) is not built.** It needs a bucket and the two
+  trials on real infrastructure (conditional writes, throughput), and there are no credentials.
+  The folder `Backing` and the per-org stores on the server's disk are the only backing.
+- **Increment 7 (peers through the server) is not built.** Its first step is a measurement, and
+  the measured throughput of the server path ([Benchmarks](#benchmarks)) is bounded by the link,
+  not the server. So the server is never told which revisions a member holds (A9).
+- **Increment 8 is partly built.** Done: a received chunk its sender kept plain is not encoded
+  again (`chunks_take`; the receive path is 2.6x faster); a working copy is listed without opening
+  its files (`base.folder_list`; on Windows the listing of 17,000 files after a checkout took 35 s)
+  and a checkout leaves the files it wrote settled, so the first snapshot after a clone does not
+  read them all again. Not done: snapshot on workers, since the first snapshot is bounded by
+  reading the files and the later ones take under a second.
+- **Cache eviction.** By last use since the server started, held in memory, by halves when the
+  cache is over `--cache-quota`, rather than a persisted last-use time; a key nobody asked for
+  since the start counts as oldest. The sweep covers the stores the server opened since it
+  started. Losing the order costs only which half goes first, and the cache is derived data.
+- **The bookmark's expected value.** A publish reads the repository's refs in the same session
+  just before it pushes, refuses a working copy that does not hold main as read
+  (`publish_descends`), and moves the bookmark from that value, not from where the workspace last
+  took main. The read is the server's own and costs one request; a publish that loses the race in
+  between is `Stale` as planned.
+- **Locks after a publish.** The client releases every lock its device holds in the repository
+  with one `Lock_Release`, rather than the server releasing the paths the change touched. The
+  server never reads a change's trees to move a ref, and a lock refuses nothing.
+- **Quota.** Measured at most once a minute from the size of the org's packs and checked at each
+  `Put`, refused `Full` at `Put_End`, rather than at the first `Missing`: no request says ahead how
+  many bytes a push will send, and measuring per request would list the packs each time.
+- **What a pull brings.** The files of main, and of each merge base of main and the working copy
+  the files neither side holds, rather than only the files a driver will read: which files a
+  driver reads is known only while merging, and an update after a pull then needs no server.
+- **The session is not written without I/O (A10, increment 2).** It runs over the socket of a
+  `kai.Conn`, and its tests run a server and its clients in one process over loopback. TCP is the
+  one transport, so a second carrier has no user yet.
+- **Role per session.** Read again after `ROLE_SECONDS` (2 s) rather than when the org's document
+  version moves: the folder backing returns a document's version only with its bytes, so watching
+  the version costs the same read, and the time bounds how long a removed member keeps access.
+- **`Missing` answers addresses, not bits.** The list is what the client then puts, bounded by
+  `WANT_MAX`, and short when the server holds most of what is asked.
+- **`Cache_Get` and `Cache_Put` take no namespace.** The client derives the key from the
+  namespace and the name (`cook/kai.cache_key`), so the server needs none.
+- **The cache has no outbox and no adapter proxy (A8, 5).** `give` sends an output while the
+  import or cook that kept it runs, and a client whose first dial fails (`DIAL_SECONDS`, 5 s)
+  asks nothing more for its life. The server records no writer or time per key, so there is no
+  admin drop of what one writer gave since a date; no HTTP adapter (sccache, Bazel) exists. No
+  built caller needs more than one process's outputs given in order.
+- **Tokens are the cache's on the client.** A build machine bears one through `MIRAI_KAI_TOKEN`
+  for the org's cache; no command pushes or pulls with a token. A build machine is the only
+  bearer the plan names (section 2).
+- **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2).** A device's head
+  keeps a pushed change reachable for `HEAD_DAYS`, and a push cut before its `Head_Set` that
+  resumes later sends again what its `Missing` finds lacking.
+- **No server key is built in (decision 1).** `MIRAI_KAI_SERVER` alone names the default for
+  `mirai kai org new`: no hosted server exists yet whose key a build could carry.
+
+## Benchmarks
+
+Measured on 2026-12-09 at `ec86d66dd`, dev build. Client and loopback server: a Windows 11 PC
+(Ethernet, NVMe). LAN server: a MacBook Air M4 on Wi-Fi (802.11ax, 5 GHz, 80 MHz). The projects
+are copies of real ones: hotel-corridor (572 files, 0.9 GB), bo3 (17,295 files, 7.5 GB on disk,
+6.75 GB of chunks) and Origins (13,925 files, 8.2 GB on disk, 5.4 GB of chunks). Cold: the other
+end holds nothing. Warm: it holds everything. CPU is process time, client / server, in seconds.
+
+### Loopback (one machine, server and client)
+
+| Step | hotel-corridor | bo3 | Origins |
+| --- | --- | --- | --- |
+| `init`, the first snapshot | 3.7 s | 71.2 s | 48.9 s |
+| `publish`, cold | 2.2 s, 457 MB/s, CPU 1.4 / 1.5 | 18.4 s, 383 MB/s, CPU 9.7 / 12.9 | 13.9 s, 403 MB/s, CPU 6.8 / 9.9 |
+| `publish`, warm | 0.38 s | 0.80 s | 0.74 s |
+| `commit` of an edit | 0.20 s | 0.61 s | 0.61 s |
+| `push` of that commit | 0.35 s | 0.67 s | 0.66 s |
+| `publish` of that commit | 0.42 s | 0.77 s | 0.70 s |
+| `pull` into a new folder, cold (clone and checkout) | 3.6 s, 274 MB/s, CPU 3.0 / 1.0 | 49.1 s, 140 MB/s, CPU 40.5 / 6.9 | 44.5 s, 124 MB/s, CPU 35.0 / 5.2 |
+| `pull`, warm | 0.26 s | 0.49 s | 0.53 s |
+| `status` right after the clone | 1.0 s | 0.9 s | 0.7 s |
+| `publish` of a new 32 MB file | 0.61 s | 1.3 s | 1.5 s |
+| `update` that brings those 32 MB | 1.4 s | 1.0 s | 1.0 s |
+
+The cold pull of bo3 and Origins is bounded by the client's processor (one core decoding each
+chunk to check it and again to write the file), not by the server or the wire; hotel-corridor is
+mostly plain chunks and is not.
+
+### LAN (PC client, server on the Mac)
+
+Raw TCP between the two machines, a plain Python sender and sink, 8 s runs: PC to Mac 109 to
+114 MB/s; Mac to PC 76 to 101 MB/s (the Wi-Fi sender settles on one of two rates, about 77 or
+about 99 MB/s, from run to run). Both machines' firewalls refuse inbound connections to an
+unsigned binary, so the server was reached through a Python TCP relay on its machine. Only
+hotel-corridor was run across machines: the Mac had 6.7 GB free.
+
+| Step | Result | Of raw TCP |
+| --- | --- | --- |
+| `publish`, cold (PC to Mac, 985 MB) | 9.2 s, 107 MB/s, client CPU 1.3 s | 94 to 98% |
+| `publish`, warm | 0.37 s | |
+| `commit`, `push`, `publish` of an edit | 0.22 s, 0.36 s, 0.38 s | |
+| `pull` into a new folder, cold (Mac to PC, 1018 MB), five runs | 14.6 to 16.2 s, 61 to 70 MB/s, client CPU 3.4 to 3.8 s | 66 to 91% |
+| the same without its checkout (1.3 s) | 72 to 77 MB/s | 72 to 100% |
+| two cold pulls at once | 43 + 45 MB/s | |
+| `pull`, warm | 0.27 s | |
+| `publish` of a new 32 MB file | 0.79 s, 41 MB/s | |
+| `update` that brings those 32 MB | 1.6 s | |
+
+The upload fills the link. The download does when the Wi-Fi sender is at its lower rate and
+stays near 72 MB/s when it is at the higher one; two pulls at once move 88 MB/s together, so one
+download does not always fill that link. Neither processor is busy (3.5 s of client CPU in 15 s),
+and the cause is not isolated: in every download measured the relay sat on the sending machine.
+
+An earlier round with the roles swapped (server on the PC behind the relay, the Mac as client,
+at `40d41a41e`, before the receive path was made faster) gave a cold pull of 902 MB at 86 MB/s
+against 115 MB/s raw, a fetch on demand of 19 MB at 76 MB/s and a push of 64 MB at 64 MB/s
+against 73 MB/s raw.
+
+### Function across the two machines
+
+Run at `40d41a41e` with the server on the PC and clients on both: making an org, invite and
+join, commit, push, publish, pull into a new folder with files on demand (`fetch` moved 19.1 MB
+once and nothing the second time), locks seen from the other machine, and the server down (nine
+commits made offline, the push refused with the server named, all of them pushed once it
+returned). The publish race: each machine published 25 changes in a loop against the other; the
+PC was refused twice as stale and published again after an update, the Mac never; main ended with
+the 50 changes, no conflict and nothing lost. The cache service and the web view ran in the
+packages' tests and the one-machine smoke run, not across machines.

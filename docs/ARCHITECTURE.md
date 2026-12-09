@@ -342,24 +342,29 @@ Numbered layers; a package only imports lower layers.
   `View`, world reflection, the authority of this end (`Network`, `Remote`, `owned`), the motion
   and pose that another owner requests (`Motion`, `Pose_Target`), the requested places (`Places`,
   `place`, the only way to teleport) and world queries (`World_Queries`).
-- **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project and
-  how the machines of an org sync it: changes, trees, conflicts as values, the operation log,
-  workspaces, the org as one signed record, shared bookmarks, invites, the sync agent over TCP with
-  its post-quantum Noise handshake and LAN beacon, and derived data. It imports `std/*`, `store`,
-  `net` (its port mapping alone) and `core:` alone, never `core`, `asset`, `project`, `host`,
-  `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from `cook/kai`
-  (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only `cook/*`,
-  `editor` and the tools do, so a game's code never reaches it.
+- **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
+  changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
+  what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
+  connection over TCP, the `kai/7` messages and chunk messages). It imports `std/*`, `store`,
+  `net` (its non-blocking connect alone) and `core:` alone, never `core`, `asset`, `project`,
+  `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
+  `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
+  `cook/*`, `editor` and the tools do, so a game's code never reaches it.
 - **5** `kai/authority`: the control plane of a Kai server as small documents written back only
   while nobody else wrote them (orgs, members, roles, invites and tokens as hashes, bookmarks moved
   by compare and swap, device heads, advisory file locks), over a `Backing` of two procedures. It
-  has no I/O, clock or randomness of its own and imports `kai` and `core:` alone. The server does
-  not serve it yet ([plan](PLAN_KAI_PLATFORM.md#7-increments)).
-- **5** `kai/hub`: KaiHub, the Kai server `mirai kai serve`: an always-on agent that is a node of
-  each org it joins, each org in a store of its own, and a web view of plain HTTP on loopback
-  behind a TLS reverse proxy, server-rendered with no script, whose bounded HTTP/1.1 parser has no
-  I/O, with web accounts a member sets from its device. It imports `kai`, `store`, `std/*` and
-  `core:`, nothing of the engine and nothing of the editor or `cook/*`.
+  has no I/O, clock or randomness of its own and imports `kai` and `core:` alone.
+- **6** `kai/remote`: the client of an org's server: a session of requests and answers, push,
+  pull and fetch of history and files, bookmark moves, locks, watch and notes, and the orgs and
+  links a machine keeps. It imports `kai`, `kai/authority`, `store` and `core:`.
+- **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
+  over a folder of documents, each org's repositories and cache in stores of its own, the sweep,
+  and a web view of plain HTTP on loopback behind a TLS reverse proxy, server-rendered with no
+  script, whose bounded HTTP/1.1 parser has no I/O, with web accounts a member sets from its
+  device. It imports `kai`, `kai/authority`, `store`, `std/base` and `core:` (its tests also
+  `kai/remote`), nothing of the engine and nothing of the editor or `cook/*`.
+- **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
+  as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the
   game and editor loops and the player, which does not know the network: it leaves the arguments
   it does not read to the libraries (`Launch`).
@@ -379,9 +384,11 @@ Numbered layers; a package only imports lower layers.
   `cook/import` (core, no formats), one package per format (`cook/import/obj`, `gltf`, `usd`, `fbx`,
   which reads with the C library of `third_party/ufbx`) and `cook/import/sources` (the table of
   formats and `project_import`, which writes native files into a project's assets, on top of
-  `cook/prefab`). `cook/kai` is what Kai knows of Mirai on
-  top of `kai`, `asset`, `project` and `cook/cache`: the asset merge driver, the project filter and
-  the operations that need a workspace; the editor and `mirai kai` call it alike.
+  `cook/prefab`). `cook/kai` is what Kai knows of Mirai on top of `kai`, `kai/authority`,
+  `kai/remote`, `kai/cache`, `asset`, `project`, `cook/cache` and `cook/install`: the asset merge
+  driver, the project filter, the operations that need a workspace (commit, push, publish, pull,
+  update, locks) and the source of derived data over the org's cache; the editor and `mirai kai`
+  call it alike.
   `cook/share` shares a project peer to peer: its snapshot from `exchange` peers.
   `cook/author` is what an interface or a
   scene is authored with as a nested document, between its text and the file of the asset, on top of

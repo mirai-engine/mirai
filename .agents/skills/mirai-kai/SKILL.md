@@ -1,44 +1,50 @@
 ---
 name: mirai-kai
-description: Kai, the native version control and peer-to-peer distribution of Mirai - `std/diff`
-  (line diff and three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
-  undo, workspaces, drivers), the org as one signed record (members, roles, repositories), shared
-  bookmarks, one-time invites, the sync agent over TCP with its post-quantum Noise handshake, LAN
-  beacon and router port mapping, derived data shared between machines, `kai/hub` (the server
-  `mirai kai serve` with per-org stores and its web view without script), `cook/kai` (the Mirai
-  asset driver, publish and pull), the `mirai kai` commands and the `kai.*` methods. Use when
+description: Kai, the native version control of Mirai and the org server that is its authority -
+  `std/diff` (three-way merge), `kai` (changes, trees, conflicts as values, the operation log and
+  undo, workspaces, drivers, the Noise connection and the `kai/7` wire), `kai/authority` (orgs,
+  members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
+  heads, file locks), `kai/remote` (push, pull with files on demand, what a machine keeps of its
+  orgs), `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, its sweep
+  and web view), `cook/kai` (asset driver, commit, push, publish, pull, update, locks),
+  `mirai kai` and the `kai.*` methods. Use when
   versioning or sharing a project, merging or resolving a conflict, undoing, making an org,
-  inviting or joining a machine, publishing to main or pulling a repository, running or deploying a
-  Kai server or its web view, or diagnosing why a change, a peer, a record or a pull is refused or
-  slow.
+  inviting or joining a device, pushing, publishing to main or pulling, locking a file, sharing
+  derived data through the org's cache, running or deploying a Kai server, or diagnosing why a
+  publish, a pull or an invite is refused or slow.
 ---
 
 # Mirai Kai
 
-Kai is the version control of a Mirai project and how its team reaches each other: changes and
-operations in the machine's [store](../mirai-store/SKILL.md), an org as one record its admins
-sign, and an agent on each machine that pulls what the org's other machines hold over TCP.
-There is no account and no Git; a server (`mirai kai serve`) is an optional machine of the org
-that is always on. Kai itself is optional per project: a project without `.mirai/kai` has no
-history until it is [enabled](#start-a-project-on-kai). It is used from the Kai tab and the
-org repositories of the launcher's All projects in the
-[editor](../mirai-editor/references/kai.md), from `mirai kai`, from the `kai.*` methods and, to
-read a server's repositories, from a browser.
+Kai is the version control of a Mirai project and how an org shares it: changes and operations
+in the machine's [store](../mirai-store/SKILL.md), and an org on its server (`mirai kai serve`),
+which is the one authority of who is in it, where each repository's shared bookmarks are and who
+holds which file. A commit, an undo, a merge and an update onto what was pulled ask no server; a
+push, a publish, a pull and every change of the org do. There is no account and no Git. Kai is
+optional per project: a project without `.mirai/kai` has no history until it is
+[enabled](#start-a-project-on-kai). It is used from the Kai tab and the org repositories of the
+launcher's All projects in the [editor](../mirai-editor/references/kai.md#working-copy), from
+`mirai kai`, from the `kai.*` methods and, to read a server's repositories, from a browser.
 
 - `std/diff` (layer 0): line diff and three-way merge; imports nothing of Mirai.
-- `kai` (layer 4): records, trees, conflicts, operations, workspaces, the org record, shared
-  bookmarks, invites, the handshake, the wire and the agent, and derived data. It imports
-  `std/*`, `store`, `net` (port mapping alone) and `core:` alone.
-- `kai/authority` (layer 5): the control plane a server will hold instead of signed records
-  (orgs, invites, tokens, bookmarks by compare and swap, locks) as documents over a `Backing`;
-  built and tested, not served yet ([plan](../../../docs/PLAN_KAI_PLATFORM.md)). It imports `kai`
-  and `core:` alone.
-- `kai/hub` (layer 5): the server `mirai kai serve`, its web accounts and its HTTP pages. It
-  imports `kai`, `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports `kai/hub`
-  alone so that it links statically for a Linux server.
-- `cook/kai` (layer 7): what Kai knows of Mirai, the asset driver and the project filter, and the
-  operations that need a workspace (publish, pull, derived data of imports and cooks). `editor`
-  and `tools/mirai` call it and `kai` alike.
+- `kai` (layer 4): records, trees, conflicts, operations, workspaces, the device key and
+  profile, what a server said last (`Told`), the Noise connection, the wire (`Msg`, `Refusal`),
+  chunk messages and the walks of a history (`Span`, `history_lacking`). It imports `std/*`,
+  `store`, `net` (its non-blocking connect alone) and `core:` alone.
+- `kai/authority` (layer 5): the server's documents (org, refs, locks) over a `Backing` of two
+  procedures, with no I/O, clock or randomness of its own. It imports `kai` and `core:` alone.
+- `kai/remote` (layer 6): what a machine asks of a server: one `Session` per connection, push,
+  pull and fetch, and `Team`, what the machine keeps of its orgs. It imports `kai`,
+  `kai/authority` and `store`.
+- `kai/hub` (layer 6): the server, its sweep, its web accounts and its HTTP pages. It imports
+  `kai`, `kai/authority`, `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
+  `kai/hub` alone so that it links statically for a Linux server.
+- `kai/cache` (layer 7, package `kai_cache`): the client of an org's build cache, over
+  `kai/remote`.
+- `cook/kai` (layer 7, package `kai_assets`): what Kai knows of Mirai, the asset driver and the
+  project filter, and the operations that need a workspace (commit, push, publish, pull, update,
+  fetch, locks, the shared cache of imports and cooks). `editor` and `tools/mirai` call it and
+  `kai/remote` alike.
 
 ## Map
 
@@ -52,30 +58,36 @@ read a server's repositories, from a browser.
 - Working copy, snapshots, checkout, what the editor pushes, sibling workspaces and sandboxes:
   [workspaces](references/model.md#workspaces); who calls what:
   [surfaces](references/model.md#surfaces).
-- The device key, the profile, the org record, its versions, roles and who may sign:
-  [machine](references/org.md#the-machine), [org record](references/org.md#the-org-record) and
-  [roles](references/org.md#roles).
-- Shared bookmarks (`Repo_Refs`), commits and publishing to main:
-  [shared bookmarks](references/org.md#shared-bookmarks) and
-  [commit and publish](references/org.md#commit-and-publish).
-- Inviting and joining a machine: [invites](references/org.md#invites).
-- The handshake, the frames, the agent (and how the machine's other processes find it,
-  `mirai kai peers`), who reads what, the beacon and the router:
-  [handshake](references/sync.md#the-handshake), [wire](references/sync.md#the-wire),
-  [agent](references/sync.md#the-agent), [access](references/sync.md#who-reads-what) and
-  [reach](references/sync.md#how-machines-reach-each-other); how fast a pull goes:
-  [pulls](references/sync.md#pulls).
-- Derived data a cook takes from a peer: [derived data](references/sync.md#derived-data).
-- What uploads or downloads now, by peer, with its speed: [transfers](references/sync.md#transfers).
-- The server `mirai kai serve`, its stores, its web view and accounts, and its deployment:
-  [server](references/server.md#the-server), [web view](references/server.md#the-web-view),
-  [accounts](references/server.md#web-accounts) and
-  [deployment](references/server.md#deployment).
-- The Kai tab and the editor's part: [editor](../mirai-editor/references/kai.md#working-copy);
-  the commands:
+- The device key, the profile, what a machine keeps of its orgs (`Told`, links):
+  [machine](references/org.md#the-machine).
+- The org's document, its members and repositories, roles:
+  [org](references/org.md#the-org) and [roles](references/org.md#roles).
+- Shared bookmarks, device heads and `person@device`:
+  [bookmarks and heads](references/org.md#shared-bookmarks-and-device-heads); what commit, push
+  and publish mean: [commit, push and publish](references/org.md#commit-push-and-publish).
+- Inviting and joining a device, tokens: [invites](references/org.md#invites-and-joins) and
+  [tokens](references/org.md#tokens).
+- The connection, the frames, the requests and refusals:
+  [connection](references/sync.md#the-connection) and
+  [requests](references/sync.md#requests-and-refusals).
+- Push, publish (compare-and-swap, the stale case), pull, clone, fetch and update:
+  [push](references/sync.md#push), [publish](references/sync.md#publish),
+  [pull](references/sync.md#pull-clone-and-fetch) and [update](references/sync.md#update).
+- Locks, watching an org and notes between members: [locks](references/sync.md#locks) and
+  [watch](references/sync.md#watch-and-notes).
+- The org's build cache (derived data of imports and cooks): [cache](references/sync.md#the-cache).
+- What works and what says why with the server away:
+  [server away](references/sync.md#with-the-server-away).
+- The server `mirai kai serve`, its folder, limits, quotas, sweep, web view, accounts and
+  deployment: [server](references/server.md#the-server),
+  [state](references/server.md#state-on-disk), [limits](references/server.md#limits-and-quotas),
+  [sweep](references/server.md#sweep-and-retention),
+  [web view](references/server.md#the-web-view), [accounts](references/server.md#web-accounts)
+  and [deployment](references/server.md#deployment).
+- The Kai tab and the editor's part: [editor](../mirai-editor/references/kai.md#working-copy)
+  and [team](../mirai-editor/references/kai.md#team); the commands:
   [common commands](../mirai-projects/references/projects.md#common-commands); merging assets:
-  [merge](../mirai-assets/references/cli.md#merge); port mapping:
-  [port mapping](../mirai-networking/references/port-mapping.md#api-and-lifecycle).
+  [merge](../mirai-assets/references/cli.md#merge).
 
 ## Workflow
 
@@ -89,47 +101,59 @@ read a server's repositories, from a browser.
    `split`, `undo` and `conflicts` act on the working change `@`, and `new <change>` starts a
    working copy on another change. Agents use Kai by default (`mirai session start --sandbox` or
    `mirai kai sandbox start`, which `reset` or `stop` takes back in place; `mirai kai workspace
-   add <folder>` for a sibling folder) and never run `publish` unless the owner asks.
-3. To share it: `mirai kai profile <name> <device>` names the person and the machine, `mirai kai
-   org new <name>` makes an org with this machine its admin, and `mirai kai org add public|org
-   --project P` puts the project in it. Then a commit (`mirai kai commit`, `kai.commit`, the tab's
-   Commit) reaches the org's machines without moving main, and `mirai kai publish` uploads to the
-   org's server and moves main for the whole org; a publish behind main is refused until `mirai
-   kai update` takes it. The editor's Publish to main (`kai.publish`
-   with `org` and `visibility`) puts the project in an org and publishes in one call.
+   add <folder>` for a sibling folder) and never run `push` or `publish` unless the owner asks.
 
-### Bring in another machine
+### Share it with an org
 
-1. A machine of the org runs its agent (the open editor, or `mirai kai agent`).
-2. `mirai kai invite <org> [--role reader|writer|admin|node] [--mine] [--at host:port]` prints one
-   `kai2...` text; `--mine` makes it a second machine of the same person, `--at` names the
-   host:port a router forwards when the other machine is on another network (the editor and
-   `mirai kai agent` ask the router themselves).
-3. The other machine runs `mirai kai join <invite>` (the editor: Team, Join), then `mirai kai pull
-   <org> <repository> <folder>` (the launcher's All projects: Pull) to get main's files.
+1. `mirai kai profile <name> <device>` names the person and the machine.
+2. `mirai kai org new <name> --server host:port#key [--operator hex]` makes an org on a server
+   (`MIRAI_KAI_SERVER` names it when `--server` does not), with this device its admin; the
+   operator's secret is what that server printed, unless it runs `--open`.
+3. `mirai kai org add public|org [--org O] [--project P]` lists the project's repository in the
+   org and links the workspace to it.
+4. `mirai kai commit [-m text] [path...]` closes the working change on this machine; `mirai kai
+   push` backs the newest commit up as this device's head (others see it as `person@device`);
+   `mirai kai publish [bookmark]` pushes and moves main by compare-and-swap. A publish behind main
+   is refused (`Stale`, with what to do): `mirai kai update`, then publish again. The editor's
+   Publish to main (`kai.publish` with `org` and `visibility`) adds the project to an org and
+   publishes in one call.
+
+### Bring in another device
+
+1. An admin runs `mirai kai invite <org> [--role reader|writer|admin] [--name person]`: one
+   `kai7...` text that admits one device, once, within 72 hours.
+2. The other machine names itself (`mirai kai profile`), runs `mirai kai join <text>` (the
+   editor: Team, Join), then `mirai kai pull <org> <repository> <folder>` (the launcher's All
+   projects: Pull) for main's history and files.
+3. In a workspace, `mirai kai pull` brings what the server holds and `mirai kai update` takes main
+   into the working copy; `mirai kai fetch <change>` brings the files of another change
+   (`person@device` names a device's head).
 
 ### Run a server
 
-1. `mirai build kai --target linux_arm64`, copy `bin/mirai-kai-linux-arm64` to the machine and
-   follow [deployment](references/server.md#deployment).
-2. Org admins attach from the editor automatically on new orgs (or with Sync to server, bounded by
-   `--max-orgs`, default 64); manual `--join` also works (`mirai kai invite <org> --role node`,
-   then `mirai-kai serve --join <invite> --public <host:port>`). It keeps every repository of the
-   org whole, redeems offline 1-use invites and mirrors derived data.
-3. Each member that wants the web view sets its sign-in from its device: `mirai kai web-login
-   <server host:port> <name>` (the password from `KAI_PASSWORD` or the terminal).
+1. `mirai kai serve --root <folder> [--public host:port]` prints `server: host:port#key` and, unless
+   `--open`, `operator: <hex>`: whoever makes an org there needs both.
+2. On a Linux machine: `mirai build kai --target linux_arm64`, copy `bin/mirai-kai-linux-arm64`
+   and follow [deployment](references/server.md#deployment).
+3. For the web view, `--http 127.0.0.1:<port>` behind a TLS proxy; each member sets its sign-in
+   from its device: `mirai kai web-login <server|org> <name>` (password from `KAI_PASSWORD` or
+   stdin).
 
 ### Change Kai
 
 1. A new kind of record changes the stored layout: raise the kind's line in `VERSIONS`
    (`kai/types.odin`), the one place an object of another version is refused, add its bounds, its
-   case in `kai/reach.odin` if it names other objects, and its hostile-input test; there is no
-   migration.
-2. A new message of the wire is a `Msg` of `kai/wire.odin`, bounded by `FRAME_MAX`, read by the
-   agent's reader, refused with the connection when it does not parse.
-3. An operation the CLI and the editor both need goes into `kai` (no workspace) or `cook/kai`
-   (workspace), never into `editor` or `tools/mirai`; it reports through `t.why` what failed and
-   how to fix it.
+   case in `walk_children` (`kai/reach.odin`) if it names other objects, and its hostile-input
+   test; there is no migration. A document of the server is the same with `DOC_VERSIONS`
+   (`kai/authority/authority.odin`) and `hostile_documents_are_refused`.
+2. A new request is a `Msg` of `kai/wire.odin` with its body, a case of `request` in
+   `kai/hub/server.odin` (a body that does not parse whole ends the connection; a role that does
+   not allow it is a `Refusal` with a text that says what to do) and its procedure in
+   `kai/remote/session.odin`. A change of the messages raises `NOISE_PROLOGUE`
+   (`kai/noise.odin`), so ends of two versions refuse each other at the handshake.
+3. An operation the CLI and the editor both need goes into `kai/remote` (no workspace) or
+   `cook/kai` (a workspace), never into `editor` or `tools/mirai`; it reports through `t.why` what
+   failed and how to fix it.
 4. Update the reference that owns the topic in the same task.
 
 ## Invariants
@@ -137,34 +161,40 @@ read a server's repositories, from a browser.
 - `kai` imports nothing of the engine (`core`, `asset`, `project`, `host`, `engine/*`, `cook/*`,
   `editor`): Mirai enters as a `Driver` and a `Filter` from `cook/kai`.
 - A record is one object of the store with its kind and version in its meta; hostile bytes are
-  `Corrupt`, another version is refused without migration. A signature is checked when a record
-  comes from a peer, never on a local read.
+  `Corrupt`, another version is refused without migration. A change's signature is checked by the
+  server before a ref names it, never on a local read.
 - One operation is one store commit and one undo; each workspace writes only its own ref in the
-  `kai-local-*` namespaces, and the machine's own state lives under `kai-machine`; no peer is
-  served either.
+  `kai-local-*` namespaces, and the machine's own state lives under `kai-machine` and
+  `kai-server`, which nothing sends anywhere.
 - A conflict is a value in a tree, never a state that blocks work; a checkout writes its partial
   result and the next edit of the file resolves it.
 - The editor, `mirai kai` and the `kai.*` methods run the same procedures; a refusal says what
   failed and how to fix it.
-- An org is one signed record. A peer takes a newer one only when every version back to one it
-  holds follows the one before (signed by an admin of it, or a writer when only repositories
-  changed); two versions signed apart settle alike everywhere, higher version then lower address.
-- Every connection is TCP under Noise NNhfs with X25519 and ML-KEM-768, and each end proves its
-  Ed25519 device key by signing the handshake hash: a recording stays closed unless both
-  exchanges break, and a man in the middle holds no signature over its own hash.
-- An invite is one device, one time, within `INVITE_HOURS`; its secret never travels, only an
-  HMAC of the handshake hash under it.
-- A peer reads only the heads and chunks of the orgs it is a member of; a server keeps each org in
-  its own store, so no org reads another's objects.
-- A pull is done only when every chunk of every object is here (`object_whole`), never when a root
-  alone is. A node takes a shared bookmark or a commit only then, and a publish in an org with a
-  node returns, and moves main here, only once every node told it back: main never names what the
-  server lacks.
-- A commit moves no shared bookmark and never fails for want of a peer; each writer signs only
-  its own commit record, so two machines that commit at once never race.
-- What peers, routers and browsers send is bounded and refused with a reason, never trusted.
-- The server is trusted as a Git host is: it holds the org's repositories in the clear and decides
-  what its web view shows, by the role of the device that set each sign-in.
+- The server is the one authority of an org: members, roles, repositories, invites, tokens,
+  bookmarks, device heads and locks are its documents. A machine keeps what it said last and
+  shows it, but every change is asked of the server and read back.
+- A document is written only while it is at the version its writer read, then tried again
+  (`UPDATE_TRIES`): two writers never lose each other's change.
+- No ref names a history with a hole: before a bookmark or a device's head moves, the server
+  checks that it holds whole every object the target reaches beyond what the refs name, and that
+  each new change is signed by its author (`history_lacking`).
+- A bookmark moves only from where its mover saw it (compare-and-swap); a device's head moves
+  only by that device.
+- A commit, an undo, a merge and an update onto what was pulled never need the server; a call that
+  does need it fails at once with `Unreachable` and a `t.why`.
+- Every connection is TCP under Noise NNhfs with X25519 and ML-KEM-768; each end signs the
+  handshake hash with its Ed25519 device key, and a client names the server's key and refuses
+  another.
+- An invite and a token are kept as the hash of their secret, which travels once, inside the
+  sealed connection; an invite admits one device, once, within its time.
+- Each org has its own stores on the server, its repositories and its cache apart: no org reads
+  another's objects, and evicting the cache never touches history.
+- The first output of a cache key stands, and a key names an output only once the server holds it
+  whole.
+- A lock is advice: it refuses no commit and no publish.
+- What clients and browsers send is bounded and refused with a reason, never trusted. The server is
+  trusted as a Git host is: it holds the repositories in the clear and its web view decides what
+  each account sees by the role of its device.
 - Kai is the only version control of a project that has it: its snapshots track what
   `project.own_path` accepts (never `.mirai` nor a `.git`, `.hg`, `.svn` or `.jj` at any depth)
   minus the checkouts `plugins/<name>` of the plugins from git its manifest names (`sources`,
@@ -173,9 +203,10 @@ read a server's repositories, from a browser.
 
 ## Verification
 
-- `mirai check` of each touched package (`std/diff`, `kai`, `kai/hub`, `cook/kai`, `tools/kai`)
-  and `mirai test <package> --no-gpu` of it. A change of `tools/mirai/kai*.odin` or of the server
-  also needs `mirai build kai --target linux_arm64` once.
+- `mirai check` of each touched package (`std/diff`, `kai`, `kai/authority`, `kai/remote`,
+  `kai/cache`, `kai/hub`, `cook/kai`, `tools/kai`) and `mirai test <package> --no-gpu` of it. A
+  change of `tools/mirai/kai*.odin` or of the server also needs `mirai build kai --target
+  linux_arm64` once.
 - Model: `a_snapshot_rehashes_only_changed_files`, `hostile_kai_records_are_refused`,
   `conflicts_simplify_and_resolve_by_edit`, `every_operation_undoes`,
   `a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached`,
@@ -188,34 +219,33 @@ read a server's repositories, from a browser.
   and `diff_and_merge3_survive_hostile_inputs` in `std/diff`;
   `a_scene_merges_by_field_through_the_driver` and `a_merge_that_breaks_its_kind_conflicts_as_ours`
   in `cook/kai`.
-- Org and sync: `noise_pq_handshake_proves_both_keys_and_refuses_tampering`,
-  `org_records_hold_only_when_signed_by_who_may` (with commit records),
-  `a_malformed_peers_or_tell_message_ends_the_connection`,
-  `offline_invite_records_enforce_signatures`,
-  `a_closure_is_whole_only_when_every_chunk_is_here`,
-  `two_machines_pair_by_invite_and_sync_over_tcp`,
-  `a_joined_peer_reconnects_after_the_inviter_restarts`,
-  `the_machines_agent_answers_its_other_processes` and
-  `a_pull_over_loopback_runs_at_tcp_speed`
-  (prints seconds and MB/s; `KAI_BENCH_MB` sets the megabytes, 16 by default) in `kai`;
-  `a_project_publishes_to_main_and_a_paired_machine_pulls_it` (a commit seen and taken with main
-  unmoved) and `a_publish_and_the_derived_data_reach_the_node` (a publish returns once the
-  node holds main whole, and with the node stopped fails and leaves main),
-  `a_publish_that_would_drop_main_is_refused` and `a_project_in_no_org_says_how_to_link_it` in
-  `cook/kai`;
-  `a_cook_takes_derived_data_a_peer_built` in `cook/import/sources`;
-  `port_mapping_pcp_and_natpmp_codecs_reject_mismatched_or_truncated_replies` in `net` for TCP
-  mappings.
+- Connection: `noise_pq_handshake_proves_both_keys_and_refuses_tampering`,
+  `noise_handshake_refuses_steps_out_of_order`,
+  `a_failed_handshake_leaves_the_accepted_socket_to_its_caller`,
+  `a_closure_is_whole_only_when_every_chunk_is_here` and `a_machine_key_made_twice_at_once_is_one`
+  in `kai`.
 - Authority: `only_who_may_changes_an_org`, `an_org_keeps_its_shape`,
   `an_invite_admits_one_device_once_within_its_time`, `a_token_gives_its_scopes_until_it_ends`,
   `a_bookmark_moves_only_from_where_its_mover_saw_it`,
   `a_write_that_lost_a_race_is_made_again_on_what_won`,
   `a_lock_holds_until_released_expired_or_stolen` and `hostile_documents_are_refused` in
   `kai/authority`.
-- Server: `a_server_keeps_an_org_and_its_web_view_shows_what_each_one_may_see`,
-  `a_server_registers_an_org_and_admits_offline_invites`,
-  `forged_or_replayed_offline_admissions_are_refused`,
+- Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
+  `a_push_a_publish_and_a_pull_go_through_the_server`,
+  `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
+  `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,
+  `a_sweep_frees_what_no_ref_names`, `a_web_view_shows_each_one_what_it_may_see`,
+  `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
+  `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,
   `the_web_view_answers_100_continue_and_stops_with_idle_clients` and
   `hub_http_refuses_hostile_requests` in `kai/hub`.
+- Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, push, fetch, locks,
+  a stale publish, an update, and with the server stopped a commit and an update),
+  `a_publish_that_would_drop_main_is_refused`, `a_change_in_conflict_is_not_published`,
+  `a_workspace_behind_main_updates_and_keeps_its_work`, `an_update_to_what_main_holds_is_main`,
+  `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
+  `a_project_in_no_org_says_how_to_link_it` and
+  `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;
+  `two_machines_of_an_org_share_derived_data_through_its_cache` in `cook/import/sources`.
 - Editor: [its focal tests](../mirai-editor/references/kai.md#verification).
 - Documentation: `uv run scripts/check_docs.py --fix` (rewraps long lines, then checks).

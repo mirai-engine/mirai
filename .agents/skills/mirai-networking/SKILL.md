@@ -43,8 +43,8 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   [known limits](references/networking.md#known-limits)
 - Blobs and refs of the store between peers on a host's connections →
   [exchange](../mirai-store/references/exchange.md#what-the-owner-calls)
-- Kai's sync, which is its own TCP transport with a post-quantum Noise handshake and uses only
-  the port mapping of `net` → [Kai sync](../mirai-kai/references/sync.md#the-wire)
+- Kai's sync, which is its own TCP connection to an org's server with a post-quantum Noise
+  handshake → [Kai sync](../mirai-kai/references/sync.md#the-connection)
 - Opening a host's UDP or TCP port (`mapping_start` with a `Port_Protocol`, `mapping_poll`,
   `mapping_stop`, `mapping_close`; PCP, NAT-PMP, UPnP) →
   [API and lifecycle](references/port-mapping.md#api-and-lifecycle),
@@ -98,7 +98,7 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   `net/event.odin`: events and authority messages.
 - `net/clock.odin`: client clock, time section and inputs. `net/interpolation.odin`:
   `Smoothing`, `Interpolation`.
-- `net/portmap*.odin`: port opening, of UDP (a game's, a session's) or TCP (Kai's agent).
+- `net/portmap*.odin`: port opening, of UDP (a game's, a session's) or TCP.
 
 In `plugins/multiplayer/runtime`:
 
