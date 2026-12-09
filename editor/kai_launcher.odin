@@ -3,8 +3,8 @@ package editor
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 import ka "mirai:cook/kai"
-import vcs "mirai:kai"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
@@ -12,10 +12,10 @@ import "mirai:ui"
 
 // The org side of the projects screen. All projects lists, after the projects
 // of this machine, the repositories of its orgs it has not pulled, each pulled
-// into a folder of the location with one click (kai.clone) and opened, with
-// how far its pull is in chunks and bytes as the agent counts them. Team and
-// pairing shows the Kai tab's Team view in place of the list, so a machine
-// with no project names itself, joins its org with an invite or makes one.
+// into a folder of the location with one click (kai.clone, a job) and opened,
+// with how far its pull is and its speed. Team and pairing shows the Kai
+// tab's Team view in place of the list, so a machine with no project names
+// itself, joins its org with an invite or makes one.
 
 // Team, in place of the list: where pulls go, then the Team view.
 projects_team_build :: proc(s:^Session,width:f32) {
@@ -40,24 +40,9 @@ projects_team_build :: proc(s:^Session,width:f32) {
     if ui.scroll_area(ctx,ui.id(ctx,"projects_team_view"),&p.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {kai_team_build(s,true)}
 }
 
-// Publishes a local org-linked project to main directly from the Launcher.
+// Publishes a local org-linked project to main from the Launcher, as a job.
 kai_launcher_publish :: proc(s:^Session,folder:string) {
-    t,message:=kai_team_of(s)
-    if t==nil {
-        notify(s,message)
-        return
-    }
-    if message=kai_agent_start(s);message!="" {
-        notify(s,message)
-        return
-    }
-    change,revision,link,e:=ka.project_publish_folder(&s.store,t,folder,&s.kai.team.agent,kai_types(s))
-    if e!=.None {
-        notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))
-        return
-    }
-    if message,_=kai_publish_start(s,link,ka.BOOKMARK_DEFAULT,revision,change[:min(len(change),8)]);message!="" {notify(s,message)}
-    if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
+    if message:=kai_job_start(s,{kind=.Publish_Folder,folder=folder});message!="" {notify(s,message)}
 }
 
 // The repositories of each org this machine has not pulled, grouped into one
@@ -87,8 +72,14 @@ projects_org_rows :: proc(s:^Session,busy:bool,needle:string) {
 // Whether a repository of an org is not on this machine: no workspace of it, or one being pulled.
 @(private="file")
 projects_unpulled :: proc(t:^Kai_Team,o:^ka.Org_View,x:^ka.Repo_View) -> bool {
-    pulling:=t.clone.state!=.Idle && t.clone.org==o.id && t.clone.repo==x.id
-    return !x.linked || pulling
+    return !x.linked || projects_pulling(t,o,x)
+}
+
+// Whether the job pulls a repository into a folder, or failed or was cancelled at it.
+@(private="file")
+projects_pulling :: proc(t:^Kai_Team,o:^ka.Org_View,x:^ka.Repo_View) -> bool {
+    j:=&t.job
+    return j.kind==.Clone && sync.atomic_load(&j.state)!=.Done && j.org==o.id && j.repo==x.id
 }
 
 // How many repositories of the orgs this machine has not pulled.
@@ -111,8 +102,10 @@ projects_repository_row :: proc(s:^Session,r:^Kai_Repository,busy:bool) {
     t:=s.kai.team
     o:=&t.view.orgs[r.org]
     x:=&o.repos[r.repo]
-    c:=&t.clone
-    pulling:=c.state!=.Idle && c.org==o.id && c.repo==x.id
+    j:=&t.job
+    pulling:=projects_pulling(t,o,x)
+    running:=pulling && kai_job_busy(j)
+    failed:=pulling && !running
     folder:=kai_clone_folder(s,o.id,x.id,x.name)
     pulled:=folder!="" && x.linked && os.is_file(project.path(folder,project.PROJECT_FILE,allocator=context.temp_allocator))
     fill,stroke:ui.Color
@@ -125,35 +118,35 @@ projects_repository_row :: proc(s:^Session,r:^Kai_Repository,busy:bool) {
             what:=""
             size,sized:=x.size.?
             switch {
-            case pulling && c.state==.Failed: what=fmt.tprintf("%s · pull failed",kind)
-            case pulling && c.state==.Pulling:
-                chunks,bytes:=kai_clone_progress(t)
+            case failed: what=fmt.tprintf("%s · %s",kind,kai_job_text(j))
+            case running:
+                rate:=kai_job_rate(j)
                 if sized && size>0 {
-                    what=fmt.tprintf("%s · %s / %s pulled",kind,base.bytes_text(bytes),base.bytes_text(size))
+                    what=fmt.tprintf("%s · %s / %s pulled",kind,base.bytes_text(rate.bytes),base.bytes_text(size))
                 } else {
-                    what=fmt.tprintf("%s · %d chunks, %s pulled",kind,chunks,base.bytes_text(bytes))
+                    what=fmt.tprintf("%s · %s pulled",kind,base.bytes_text(rate.bytes))
                 }
-                if speed:=kai_pull_speed(s,o.id,x.id);speed>0 {what=fmt.tprintf("%s · %s/s",what,base.bytes_text(i64(speed)))}
+                if rate.bytes_per_second>0 {what=fmt.tprintf("%s · %s/s",what,base.bytes_text(i64(rate.bytes_per_second)))}
+                if rate.eta_seconds>0 {what=fmt.tprintf("%s · %ds left",what,int(rate.eta_seconds+0.5))}
             case x.main_state==.Unpublished: what=fmt.tprintf("%s · not published yet",kind)
-            case x.main=="": what=fmt.tprintf("%s · main is published, Pull takes it",kind)
-            case x.main_state==.Coming && x.linked: what=fmt.tprintf("%s · main %s is on its way from your org's machines",kind,x.main)
-            case: what=fmt.tprintf("%s · main %s",kind,x.main)
+            case x.main=="": what=fmt.tprintf("%s · main is on the server, Pull takes it",kind)
+            case: what=fmt.tprintf("%s · main %s",kind,x.main[:min(len(x.main),8)])
             }
-            ui.label(ctx,what,ui.metric(ctx,"font_small"),pulling && c.state==.Failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint"),0,fade=true)
+            ui.label(ctx,what,ui.metric(ctx,"font_small"),failed && j.state==.Failed?ui.tone(ctx,"danger"):ui.tone(ctx,"text_faint"),0,fade=true)
         }
-        if pulling && c.state==.Pulling {
+        if running {
             pulse_dot(ctx,MARK_ARM,true)
-            ui.label(ctx,len(t.view.peers)>0?"Pulling":"Waiting for your org's machines",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-            if ui.button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",height=28,size=ui.metric(ctx,"font_small")}).clicked {kai_ask(s,"kai.clone",`{"cancel":true}`)}
+            ui.label(ctx,"Pulling",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+            if ui.button(ctx,ui.id(ctx,"repository_cancel"),{label="Cancel",variant="field",height=28,size=ui.metric(ctx,"font_small")}).clicked {kai_ask(s,"kai.cancel","{{}}")}
             return
         }
-        if pulling && c.state==.Failed && ui.button(ctx,ui.id(ctx,"repository_dismiss"),{label="Dismiss",variant="ghost",height=28,size=ui.metric(ctx,"font_small")}).clicked {kai_ask(s,"kai.clone",`{"cancel":true}`)}
+        if failed && ui.button(ctx,ui.id(ctx,"repository_dismiss"),{label="Dismiss",variant="ghost",height=28,size=ui.metric(ctx,"font_small")}).clicked {kai_ask(s,"kai.cancel","{{}}")}
         if size,sized:=x.size.?;sized {
             if ui.box(ctx,{width=ui.fixed(64),height=ui.FIT,align_x=.End}) {
                 ui.label(ctx,base.bytes_text(size),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
             }
         }
-        another:=c.state==.Pulling && !pulling // one pull at a time
+        another:=kai_job_busy(j) // one job at a time
         if ui.button(ctx,ui.id(ctx,"repository_pull"),{label=pulled?"Open":"Pull",variant="accent",width=72,height=30,center=true,disabled=busy || another || x.main_state==.Unpublished}).clicked {
             if pulled {
                 if message:=projects_open(s,folder);message!="" {notify(s,message)}
@@ -161,8 +154,5 @@ projects_repository_row :: proc(s:^Session,r:^Kai_Repository,busy:bool) {
                 kai_ask(s,"kai.clone",`{{"org":%s,"repository":%s,"folder":%s}}`,kai_quote(org_hex(o.id)),kai_quote(x.name),kai_quote(folder))
             }
         }
-    }
-    if pulling && c.state==.Failed && c.why_length>0 {
-        error_banner(ctx,ui.id(ctx,"repository_pull_error"),c.why[:],&c.why_length,&c.why_copied)
     }
 }

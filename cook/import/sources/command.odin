@@ -270,14 +270,14 @@ Import_Run :: struct {
     close:cache.Peers_Close,
 }
 
-// Ends what the run holds of a project: its plugins, and its peers, saying
-// what went each way.
+// Ends what the run holds of a project: its plugins, and its org's cache,
+// saying what went each way.
 @(private="file")
 import_project_end :: proc(run:^Import_Run) {
     if run.plugins.release!=nil {run.plugins.release(run.plugins.state)}
     if run.close!=nil {
         taken,published:=run.close(run.shared)
-        fmt.wprintfln(run.output,"%s: kai: %d results taken from peers, %d published to them.",run.project,taken,published)
+        fmt.wprintfln(run.output,"%s: kai: %d results taken from the org's cache, %d given to it.",run.project,taken,published)
     }
     delete(run.project)
     run.project,run.loaded,run.plugins,run.formats,run.shared,run.close="",false,{},nil,{},nil

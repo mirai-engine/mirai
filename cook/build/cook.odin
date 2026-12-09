@@ -131,8 +131,8 @@ Cook_Report :: struct {
     far_meshes:int,           // far meshes written beside the scenes sections reference
     retargets:int,            // retargets of an .anim onto a skeleton written beside the .anim
     unretargeted:[]string,    // the .anim and skeletons played together that could not be, and why
-    peers:bool,               // the cook took from and gave to the peers of the project's org (Cook_Desc.cache_source)
-    peers_taken,peers_published:int, // results of the texture cache taken from them and published to them
+    peers:bool,               // the cook took from and gave to the cache of the project's org (Cook_Desc.cache_source)
+    peers_taken,peers_published:int, // results of the texture cache taken from it and given to it
     source_bytes:i64,         // of the whole assets folder
     output_bytes:i64,         // of what was written, with the index
     seconds:f64,
@@ -830,7 +830,7 @@ cook_summary :: proc(report:^Cook_Report,allocator:=context.allocator) -> string
     if report.reparented>0 {fmt.sbprintf(&b,", %d entities they added under members their prefabs removed under the nearest member left (an edit of them in the editor writes that)",report.reparented)}
     if report.removed>0 {fmt.sbprintf(&b,", %d files of an earlier cook removed",report.removed)}
     if report.reused>0 {fmt.sbprintf(&b,", %d files kept from an earlier cook: what they are made of did not change",report.reused)}
-    if report.peers {fmt.sbprintf(&b,", kai: %d results taken from peers, %d published to them",report.peers_taken,report.peers_published)}
+    if report.peers {fmt.sbprintf(&b,", kai: %d results taken from the org's cache, %d given to it",report.peers_taken,report.peers_published)}
     strings.write_byte(&b,'\n')
     for shown in ([2]bool{false,true}) {
         bytes,count:=i64(0),0

@@ -1,6 +1,5 @@
 package editor
 
-import "core:crypto"
 import "core:fmt"
 import "core:strings"
 import "core:time"
@@ -11,10 +10,10 @@ import "mirai:std/serial"
 import "mirai:ui"
 
 // The Team view of the Kai tab (which shows only this project's org), the
-// launcher's Team view (which manages all orgs, joins and web sign-in), and
-// the Publish to main of the Changes view. They draw what kai_team_read left
-// in the team's arena; a button asks for its kai.* method, which runs between
-// frames as any call does.
+// launcher's Team view (which manages all orgs and joins), the Publish to main
+// of the Changes view and the line of the job with the org's server. They
+// draw what kai_team_read left in the team's arena; a button asks for its
+// kai.* method, which runs between frames as any call does.
 
 KAI_COPIED_SHOW :: 2500*time.Millisecond
 
@@ -116,6 +115,15 @@ kai_publish_build :: proc(s:^Session) {
     st:=s.kai.state
     v:=&t.view
     description:=kai_typed(st.description[:],st.description_length)
+    j:=&t.job
+    if kai_job_busy(j) {return}
+    if j.state==.Failed && j.reason==.Stale && j.kind==.Publish {
+        kai_line(ctx,"Someone published main meanwhile: an update takes it into this copy, then the publish goes again.","text_faint")
+        if kai_buttons(s,"kai_publish_retry",{"Update, then publish"},accent=0)==0 {
+            kai_ask(s,"kai.publish",`{{"description":%s,"retry":true}}`,kai_quote(description))
+        }
+        return
+    }
     if v.org>=0 {
         main_target:vcs.Revision
         for b in v.shared {
@@ -193,8 +201,7 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
     if !launcher {
         kai_head(ctx,"THIS MACHINE",-1)
         kai_machine_status(s)
-        for p in v.peer_lines {kai_row_names(ctx,p.name,p.rest,ui.tone(ctx,"text"))}
-        kai_transfers_build(s,false)
+        kai_job_build(s,false)
         if v.org>=0 && v.org<len(v.orgs) {
             kai_org_build(s,v.org,false)
         } else {
@@ -205,34 +212,24 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
     kai_team_launcher_build(s)
 }
 
-// What moves with the org's machines now, a row each: an arrow up or down
-// (accent while it moves), what moves and with whom, and how far it is with
-// its speed, wrapped. Nothing while nothing moves. strip: the Changes view's,
-// in a well without a head.
-@(private)
-kai_transfers_build :: proc(s:^Session,strip:bool) {
-    transfers:=kai_transfers(s)
-    if len(transfers)==0 {return}
+// The job with the org's server: what it does and how far it is, with
+// Cancel, or how it ended, with Dismiss. Nothing with no job. strip: the
+// Changes view's, in a well.
+kai_job_build :: proc(s:^Session,strip:bool) {
+    t:=s.kai.team
+    if t==nil {return}
+    j:=&t.job
+    text:=kai_job_text(j)
+    if text=="" {return}
     ctx:=s.gui.ctx
-    if !strip {kai_head(ctx,"TRANSFERS",len(transfers))}
-    list:=ui.Box{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4}
+    busy:=kai_job_busy(j)
+    list:=ui.Box{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,2}}
     if strip {list.padding,list.fill,list.stroke,list.stroke_width,list.radius=ui.padding_all(8),ui.tone(ctx,"well"),ui.tone(ctx,"border"),1,6}
     if ui.box(ctx,list) {
+        if busy {pulse_dot(ctx,MARK_ARM,true)}
         size:=ui.metric(ctx,"font_small")
-        for &x,i in transfers {
-            what,rest:=kai_transfer_text(&x)
-            ui.id_push(ctx,ui.id(ctx,"kai_transfer",i))
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,padding={strip?0:KAI_ROW_PAD,1,KAI_ROW_PAD,1}}) {
-                if ui.box(ctx,{width=ui.fixed(12),height=ui.fixed(size+4),align_y=.Center}) {
-                    ui.icon(ctx,ui.icon_user(u8(x.direction==.Upload?User_Icon.Up:User_Icon.Down)),ui.tone(ctx,x.active?"accent":"text_faint"),12)
-                }
-                if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=1}) {
-                    ui.text(ctx,what,ui.prose(ctx,size,ui.tone(ctx,"text")),ui.GROW)
-                    ui.text(ctx,rest,ui.prose(ctx,size,ui.tone(ctx,"text_faint")),ui.GROW)
-                }
-            }
-            ui.id_pop(ctx)
-        }
+        ui.text(ctx,text,ui.prose(ctx,size,ui.tone(ctx,j.state==.Failed?"danger":"text_muted")),ui.GROW)
+        if ui.button(ctx,ui.id(ctx,"kai_job_cancel"),{label=busy?"Cancel":"Dismiss",variant=busy?"field":"ghost",height=24,size=size}).clicked {kai_ask(s,"kai.cancel","{{}}")}
     }
 }
 
@@ -256,7 +253,6 @@ kai_team_launcher_build :: proc(s:^Session) {
                 }
             }
             kai_org_build(s,selected,true)
-            kai_web_login_build(s,&v.orgs[selected],&org.web_login)
             return
         }
         t.screen=Kai_Team_Cards{} // the org is gone
@@ -265,8 +261,8 @@ kai_team_launcher_build :: proc(s:^Session) {
 
     // Compact machine summary bar.
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2,padding={12,8,12,8},fill=ui.tone(ctx,"well"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
-        kai_machine_status(s,"text_muted")
-        kai_transfers_build(s,false)
+        kai_machine_status(s)
+        kai_job_build(s,false)
     }
 
     ui.spacer(ctx,0,6)
@@ -284,10 +280,13 @@ kai_team_launcher_build :: proc(s:^Session) {
     if cards.open==.New_Org {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=8,padding=ui.padding_all(12),fill=ui.tone(ctx,"raised"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
             kai_field(ctx,"kai_org_name",f.org[:],&f.org_length,"Organization name")
-            org:=kai_typed(f.org[:],f.org_length)
+            kai_field(ctx,"kai_org_server",f.server[:],&f.server_length,"Server, host:port#key as mirai kai serve prints it")
+            kai_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,"Operator secret of the server (optional)",password=true)
+            org,server,operator:=kai_typed(f.org[:],f.org_length),kai_typed(f.server[:],f.server_length),kai_typed(f.operator[:],f.operator_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create",variant="accent",height=28,center=true,disabled=org==""}).clicked {
-                    kai_ask(s,"kai.org",`{{"new":%s}}`,kai_quote(org))
+                if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create",variant="accent",height=28,center=true,disabled=org=="" || server==""}).clicked {
+                    kai_ask(s,"kai.org",`{{"new":%s,"server":%s,"operator":%s}}`,kai_quote(org),kai_quote(server),kai_quote(operator))
+                    f.operator_length=0
                     f.org_length=0
                     cards.open=.None
                 }
@@ -301,17 +300,20 @@ kai_team_launcher_build :: proc(s:^Session) {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=8,padding=ui.padding_all(12),fill=ui.tone(ctx,"raised"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
             kai_field(ctx,"kai_invite_in",f.invite[:],&f.invite_length,"Paste an invite")
             invite:=kai_typed(f.invite[:],f.invite_length)
-            joining:=&t.tasks[.Join]
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite=="" || kai_task_busy(joining)}).clicked {
-                    kai_ask(s,"kai.join",`{{"invite":%s}}`,kai_quote(invite))
+                if ui.button(ctx,ui.id(ctx,"kai_join",0),{label="Join",variant="accent",height=28,center=true,disabled=invite==""}).clicked {
+                    if org,message:=kai_join(s,invite);message!="" {
+                        notify(s,fmt.tprintf("Kai: %s",message))
+                    } else {
+                        f.invite_length=0
+                        kai_team_screen_set(s,Kai_Team_Org{org=org})
+                    }
                 }
                 if ui.button(ctx,ui.id(ctx,"kai_join_cancel"),{label="Cancel",variant="ghost",height=28}).clicked {
                     f.invite_length=0
                     cards.open=.None
                 }
             }
-            kai_task_line(ctx,joining,"Joining…")
         }
     }
 
@@ -371,12 +373,8 @@ kai_org_card_build :: proc(s:^Session,i:int) {
             }
             ui.label(ctx,x.summary,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=5,align_y=.Center}) {
-                if x.server!="" {
-                    ui.icon(ctx,.Check,ui.tone(ctx,"success"),11)
-                    ui.label(ctx,"Server synced",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
-                } else {
-                    ui.label(ctx,"Local / P2P",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
-                }
+                if v.servers[i].state==.Connected {ui.icon(ctx,.Check,ui.tone(ctx,"success"),11)}
+                ui.label(ctx,x.server,ui.metric(ctx,"font_small"),ui.tone(ctx,v.servers[i].state==.Offline?"danger":"text_faint"),0,fade=true)
             }
         }
         ui.icon(ctx,.Chevron_Right,ui.tone(ctx,"text_faint"),12)
@@ -391,52 +389,30 @@ kai_team_screen_set :: proc(s:^Session,screen:Kai_Team_Screen) {
     if s.projects!=nil {s.projects.scroll=0}
 }
 
-// This machine's row: how other networks reach it, or why its agent does not
-// run, and its peers.
+// This machine's row, and the server of the project's org: connected or
+// offline, and why.
 @(private)
-kai_machine_status :: proc(s:^Session,peer_tone:="text") {
+kai_machine_status :: proc(s:^Session) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     v:=&t.view
-    status:=v.reach if t.status==.Running else "Offline" if t.why_length==0 else ""
+    status:=""
+    if v.org>=0 && v.org<len(v.lines) {
+        // The view's own: what a frame shows outlives this call.
+        server:=&v.servers[v.org]
+        status=v.lines[v.org].server
+        if server.state==.Offline && server.why_length>0 {
+            kai_row_names(ctx,v.machine,status,ui.tone(ctx,"text"))
+            kai_line(ctx,string(server.why[:server.why_length]),"danger")
+            return
+        }
+    }
     kai_row_names(ctx,v.machine,status,ui.tone(ctx,"text"))
-    if t.status!=.Running && t.why_length>0 {kai_line(ctx,string(t.why[:t.why_length]),"danger")}
-    for p in v.peer_lines {kai_row_names(ctx,p.name,p.rest,ui.tone(ctx,peer_tone))}
 }
 
-// Collapsible web sign-in settings for an org that has an attached Kai server.
-@(private)
-kai_web_login_build :: proc(s:^Session,o:^ka.Org_View,unfolded:^bool) {
-    if o.server=="" {return}
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    f:=&t.fields
-    ui.spacer(ctx,0,6)
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}
-    ui.spacer(ctx,0,2)
-    if ui.button(ctx,ui.id(ctx,"kai_web_toggle"),{label="Web view sign-in",icon=unfolded^?.Chevron_Down:.Chevron_Right,variant="ghost",height=26,size=ui.metric(ctx,"font_small")}).clicked {
-        unfolded^=!unfolded^
-        if unfolded^ && f.server_length==0 {f.server_length=copy(f.server[:],o.server)}
-    }
-    if !unfolded^ {return}
-    kai_line(ctx,"Optional username and password to browse this org's repositories in a web browser on the server's HTML view.","text_faint")
-    kai_field(ctx,"kai_server",f.server[:],&f.server_length,"Server host:port")
-    kai_field(ctx,"kai_login",f.login[:],&f.login_length,"Sign-in name")
-    kai_field(ctx,"kai_password",f.password[:],&f.password_length,"Password, 8 or more characters",password=true)
-    server,login:=kai_typed(f.server[:],f.server_length),kai_typed(f.login[:],f.login_length)
-    signing:=&t.tasks[.Web_Login]
-    if kai_buttons(s,"kai_web",{"Set sign-in"},disabled=server=="" || login=="" || f.password_length<8 || kai_task_busy(signing))==0 {
-        // Straight to the agent's thread: the password goes into no call's text.
-        if message:=kai_task_start(s,.Web_Login,server,login,string(f.password[:f.password_length]));message!="" {notify(s,message)}
-        crypto.zero_explicit(&f.password,size_of(f.password))
-        f.password_length=0
-    }
-    kai_task_line(ctx,signing,"Connecting…")
-}
-
-// One org block: its members (with role change and remove controls for admins),
-// server sync status / 1-click attach, optional repo list (in launcher), and
-// INVITE controls for admins.
+// One org block: its server and whether it answers, its members (with role
+// change and remove controls for admins), optional repo list (in launcher),
+// and INVITE controls for admins.
 @(private)
 kai_org_build :: proc(s:^Session,i:int,show_repos:bool) {
     ctx:=s.gui.ctx
@@ -448,23 +424,11 @@ kai_org_build :: proc(s:^Session,i:int,show_repos:bool) {
     defer ui.id_pop(ctx)
     kai_head(ctx,x.title,len(o.members))
     kai_line(ctx,x.role,"text_faint")
-    if x.server!="" {
-        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
-            ui.icon(ctx,.Check,ui.tone(ctx,"success"),12)
-            size:=ui.metric(ctx,"font_small")
-            ui.text(ctx,x.server,{size=size,color=ui.tone(ctx,"text_muted"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
-        }
-    } else if o.role=="admin" && v.default_server!="" {
-        attaching:=&t.tasks[.Attach]
-        busy:=kai_task_busy(attaching)
-        if kai_buttons(s,"kai_sync_server",{"Sync to server"},disabled=busy)==0 {
-            kai_ask(s,"kai.org",`{{"attach":%s}}`,kai_quote(org_hex(o.id)))
-        }
-        if busy && attaching.org==o.id {
-            kai_line(ctx,"Syncing to server…","text_faint")
-        } else if attaching.state==.Failed && !attaching.silent && attaching.org==o.id {
-            kai_line(ctx,string(attaching.why[:attaching.why_length]),"danger")
-        }
+    server:=&v.servers[i]
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
+        if server.state==.Connected {ui.icon(ctx,.Check,ui.tone(ctx,"success"),12)}
+        size:=ui.metric(ctx,"font_small")
+        ui.text(ctx,x.server,{size=size,color=ui.tone(ctx,server.state==.Offline?"danger":"text_muted"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
     }
     is_admin:=o.role=="admin"
     for &m,k in x.members {kai_member_row(s,o,x,&m,k,is_admin)}
@@ -532,62 +496,38 @@ kai_invite_build :: proc(s:^Session,o:^ka.Org_View) {
     active:=0
     for r,i in roles {if f.role==r {active=i}}
     if pick:=kai_buttons(s,"kai_invite_role",labels,active=active);pick>=0 {f.role=roles[pick]}
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
-        if ui.checkbox(ctx,ui.id(ctx,"kai_invite_mine"),&f.mine) && f.mine {
-            // An admin adding another machine of their own expects admin on it too.
-            f.role=.Admin
-        }
-        ui.label(ctx,"For another machine of mine",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-    }
-    active=0
-    for r,i in roles {if f.role==r {active=i}}
-    at:=""
-    if !t.view.online && o.server=="" {
-        kai_field(ctx,"kai_invite_at",f.at[:],&f.at_length,"Public address, host:port (optional)")
-        at=kai_typed(f.at[:],f.at_length)
-    }
+    kai_field(ctx,"kai_invite_person",f.person[:],&f.person_length,"Who it is for (optional)")
+    person:=kai_typed(f.person[:],f.person_length)
     role:=roles[active]
     if kai_buttons(s,"kai_invite",{"Make invite"},accent=0)==0 {
         // Made here, not through kai.invite: only the invite this button asked goes to the clipboard.
-        if _,_,message,_:=kai_invite_make(s,o.id,role,f.mine,at);message!="" {
+        if _,message,_:=kai_invite_make(s,o.id,role,person,0);message!="" {
             notify(s,fmt.tprintf("Kai: %s",message))
         } else if kai_invite_copy(s) {
-            notify(s,fmt.tprintf("%s invite%s copied to clipboard",role==.Admin?"Admin":role==.Reader?"Reader":"Writer",f.mine?" (your machine)":""))
+            notify(s,fmt.tprintf("%s invite copied to clipboard",role==.Admin?"Admin":role==.Reader?"Reader":"Writer"))
         }
     }
-    if t.invite_length==0 || t.invite_org!=o.id {return}
+    if t.secret_length==0 || t.secret_org!=o.id {return}
     // The invite is one word of some 200 letters: a read-only field cuts it at
     // the panel's edge, and selects and copies it whole.
     control:=ui.metric(ctx,"control")
-    copied:=t.invite_copied && time.tick_since(t.invite_copied_at)<KAI_COPIED_SHOW
+    copied:=t.secret_copied && time.tick_since(t.secret_copied_at)<KAI_COPIED_SHOW
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-        ui.text_field(ctx,ui.id(ctx,"kai_invite_text"),t.invite[:],&t.invite_length,{read_only=true,height=control})
+        ui.text_field(ctx,ui.id(ctx,"kai_invite_text"),t.secret[:],&t.secret_length,{read_only=true,height=control})
         if ui.icon_button(ctx,ui.id(ctx,"kai_invite_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),control,"field",copied?"Copied":"Copy invite",copied?ui.tone(ctx,"success"):{}).clicked {
             kai_invite_copy(s)
         }
     }
-    if t.invite_meta_length>0 {
-        kai_line(ctx,string(t.invite_meta[:t.invite_meta_length]),t.invite_local?"danger":"text_faint")
-    }
+    if t.secret_meta_length>0 {kai_line(ctx,string(t.secret_meta[:t.secret_meta_length]),"text_faint")}
 }
 
-// Puts the invite offered last on the clipboard: whether it went there.
+// Puts the invite or token made last on the clipboard: whether it went there.
 kai_invite_copy :: proc(s:^Session) -> bool {
     t:=s.kai.team
-    if t==nil || t.invite_length==0 || s.app==nil || s.app.platform==nil {return false}
-    t.invite_copied=platform.clipboard_set(s.app.platform,string(t.invite[:t.invite_length]))
-    if t.invite_copied {t.invite_copied_at=time.tick_now()}
-    return t.invite_copied
-}
-
-// How a task goes: waiting while it runs, why when it failed.
-@(private)
-kai_task_line :: proc(ctx:^ui.Context,x:^Kai_Task,waiting:string) {
-    if kai_task_busy(x) {
-        kai_line(ctx,waiting,"text_faint")
-    } else if x.state==.Failed {
-        kai_line(ctx,string(x.why[:x.why_length]),"danger")
-    }
+    if t==nil || t.secret_length==0 || s.app==nil || s.app.platform==nil {return false}
+    t.secret_copied=platform.clipboard_set(s.app.platform,string(t.secret[:t.secret_length]))
+    if t.secret_copied {t.secret_copied_at=time.tick_now()}
+    return t.secret_copied
 }
 
 // An org's id as the kai.* methods take it.

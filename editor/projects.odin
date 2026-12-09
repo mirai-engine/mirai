@@ -20,6 +20,7 @@ import "mirai:cook/install"
 import ka "mirai:cook/kai"
 import "mirai:cook/textures"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 import wire "mirai:net"
 import "mirai:platform"
 import "mirai:project"
@@ -356,7 +357,7 @@ projects_row_fill :: proc(s:^Session,folder:string,opened:i64,recent_index:int,n
     }
     base.text_set(row.name[:],name)
     if !row.missing {
-        team:^vcs.Team
+        team:^remote.Team
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {team=&s.kai.team.team}
         state:=ka.project_sync_state(&s.store,team,folder)
         base.text_set(row.kai[:],state.kai)
@@ -798,15 +799,10 @@ projects_start :: proc(s:^Session) -> bool {
     }
     turn:=gpu_turn_pass(s,&command)
     preferences_save(s)
-    // Release the Kai agent's :7350 listener before spawning the project editor so
-    // the new process binds :7350 cleanly on both macOS and Windows; when it
-    // does not start, this editor keeps the team.
-    kai_team_close(s)
     started,error:=subprocess.start({command=command[:],stdin=os.stdin,stdout=os.stdout,stderr=os.stderr},inherit=turn)
     if error!=nil {
         log.errorf("%s could not be started: %v",exe,error)
         notify(s,"The editor could not be started on the project")
-        kai_team_open(s)
         return false
     }
     p.started=started
@@ -1339,7 +1335,7 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
             ui.label(ctx,name,ui.metric(ctx,"font"),row.missing?ui.tone(ctx,"text_muted"):ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 if ka.sync_behind(row.sync) && !row.missing {
-                    ui.label(ctx,row.main_here?"Update available":"Update on its way",ui.metric(ctx,"font_small"),ui.tone(ctx,"accent"),font=ui.FONT_SEMIBOLD)
+                    ui.label(ctx,row.main_here?"Update available":"Update on the server",ui.metric(ctx,"font_small"),ui.tone(ctx,"accent"),font=ui.FONT_SEMIBOLD)
                 }
                 ui.label(ctx,projects_path_shown(s.projects,folder),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"),0,fade=true)
             }
@@ -1361,7 +1357,7 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
                 switch row.sync {
                 case .Unlinked:
                 case .Behind,.Diverged:
-                    if row.main_here && ui.button(ctx,ui.id(ctx,"project_update",index),{label="Update",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
+                    if ui.button(ctx,ui.id(ctx,"project_update",index),{label="Update",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
                         projects_update(s,folder)
                     }
                 case .Unpublished,.Ahead:

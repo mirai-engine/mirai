@@ -14,6 +14,7 @@ import vcs "mirai:kai"
 Api_Kai_File :: struct {
     path:string `mirai:"label=From the folder of the project"`,
     change:string `mirai:"label=A added; D removed; M changed; C in conflict"`,
+    locked_by:string `mirai:"optional,label=person@device of another device that holds its lock in the org"`,
 }
 
 Api_Kai_Status :: struct {
@@ -22,6 +23,13 @@ Api_Kai_Status :: struct {
     files:[]Api_Kai_File `mirai:"label=What the working copy changed from its parents"`,
     conflicts:[]string `mirai:"label=The files in conflict: kai.conflicts gives their fields, kai.resolve settles them"`,
     operation:string `mirai:"label=The newest operation: what kai.undo takes back; an undo, which kai.undo redoes"`,
+    sync:string `mirai:"label=Against the org's main, as its server said last: unlinked (in no org), unpublished, synced, ahead, behind or diverged"`,
+    main:string `mirai:"optional,label=Where the files of main are: unpublished, here or on_server (an update brings them)"`,
+    server:Api_Kai_Server `mirai:"optional,label=The server of the project's org"`,
+    job:Api_Kai_Job `mirai:"label=The job with the org's server that runs or ended last"`,
+    locks:[]Api_Kai_Lock `mirai:"label=The locks of the project's files in its org"`,
+    locks_stale:bool `mirai:"optional,label=The server did not answer since the locks were read: they may be out of date"`,
+    recorded:bool `mirai:"label=The files were recorded for this answer; false while a job works on the workspace, which shows them as last recorded"`,
 }
 
 Api_Kai_Snapshot :: struct {
@@ -41,7 +49,7 @@ Api_Kai_Commit_Params :: struct {
 }
 Api_Kai_Committed :: struct {
     change:string `mirai:"label=The change it closed; main does not move"`,
-    said:string `mirai:"label=What happened, as the Kai tab says it: shared with the org's connected machines, waiting for one, or why it stays on this machine"`,
+    said:string `mirai:"label=What happened, as the Kai tab says it: the commit stays on this machine until kai.push or kai.publish"`,
 }
 
 Api_Kai_Split_Params :: struct {
@@ -82,6 +90,7 @@ Api_Kai_Log_Row :: struct {
     conflicts:int `mirai:"label=Files in conflict in its tree"`,
     coauthors:int `mirai:"label=Editors of a session besides its author"`,
     turns:int `mirai:"label=Turns of agents recorded in it"`,
+    here:bool `mirai:"label=Its files are on this machine; else they stay on the org's server until kai.fetch"`,
 }
 Api_Kai_Log :: struct {
     changes:[]Api_Kai_Log_Row,
@@ -143,9 +152,8 @@ Api_Kai_Resolve_Params :: struct {
 
 Api_Kai_Bookmarks_Params :: struct {
     set:string `mirai:"optional,label=A bookmark of this workspace to point at change"`,
-    change:string `mirai:"optional,label=With set or move: the change; none: the working copy"`,
+    change:string `mirai:"optional,label=With set: the change; none: the working copy"`,
     remove:string `mirai:"optional,label=A bookmark of this workspace to remove"`,
-    move:string `mirai:"optional,label=A bookmark the project's org shares: moves it to change for the whole org"`,
 }
 Api_Kai_Bookmark :: struct {
     name:string,
@@ -158,9 +166,9 @@ Api_Kai_Bookmarks :: struct {bookmarks:[]Api_Kai_Bookmark}
 @(private)
 kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.init",summary="Makes the open project, which uses no version control, a Kai workspace whose first change holds its files, and opens it as the Kai tab's Enable Kai does.",params=type_info_of(Api_Kai_Init_Params),result=type_info_of(Api_Kai_Init),run=api_kai_init})
-    api_register(s,st,{name="kai.status",summary="The working copy as the Kai tab shows it, snapshot first: its change, what it changed, the files in conflict and the newest operation.",result=type_info_of(Api_Kai_Status),run=api_kai_status})
+    api_register(s,st,{name="kai.status",summary="The working copy as the Kai tab shows it, snapshot first: its change, what it changed, the files in conflict and the newest operation; where it is against the org's main, the org's server, the job with it and the locks of the project's files.",result=type_info_of(Api_Kai_Status),run=api_kai_status})
     api_register(s,st,{name="kai.snapshot",summary="Records the files of the project as they are now as the working copy, with the editors and agent turns that changed them since.",result=type_info_of(Api_Kai_Snapshot),run=api_kai_snapshot})
-    api_register(s,st,{name="kai.commit",summary="Commits the working change, all of it or the files given, and shares it with the org's machines without moving main: each sees it as person@device and can start a change on it. The rest of the files stay in the new working change.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
+    api_register(s,st,{name="kai.commit",summary="Commits the working change, all of it or the files given, on this machine: it asks the server nothing, and kai.push backs it up there. The rest of the files stay in the new working change.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
     api_register(s,st,{name="kai.new",summary="Starts a new working copy on given changes, whose trees merge; what does not merge is a conflict in its files that never blocks.",params=type_info_of(Api_Kai_New_Params),result=type_info_of(Api_Kai_Change),run=api_kai_new})
     api_register(s,st,{name="kai.split",summary="Splits a change by files: the first keeps its id, parents and description with only the files picked; the second, a new change on it, holds the rest, and what pointed at the change moves onto it. The files on disk stay as they are.",params=type_info_of(Api_Kai_Split_Params),result=type_info_of(Api_Kai_Split),run=api_kai_split})
     api_register(s,st,{name="kai.describe",summary="Gives a change its description.",params=type_info_of(Api_Kai_Describe_Params),result=type_info_of(Api_Kai_Change),run=api_kai_describe})
@@ -170,7 +178,7 @@ kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.restore",summary="Gives the working copy the files of another change and writes them.",params=type_info_of(Api_Kai_Restore_Params),result=type_info_of(Api_Kai_Done),flags={.Destructive},run=api_kai_restore})
     api_register(s,st,{name="kai.conflicts",summary="The files of the working copy in conflict; an asset with its fields both sides changed apart, ours and theirs.",result=type_info_of(Api_Kai_Conflicts),flags={.Read_Only},run=api_kai_conflicts})
     api_register(s,st,{name="kai.resolve",summary="Resolves a file in conflict: field by field with the conflicts that take theirs, or one side whole. The file is written and recorded.",params=type_info_of(Api_Kai_Resolve_Params),result=type_info_of(Api_Kai_Done),run=api_kai_resolve})
-    api_register(s,st,{name="kai.bookmarks",summary="The bookmarks of the workspace, then those the project's org shares; sets or removes one of the workspace, or moves a shared one, first when asked.",params=type_info_of(Api_Kai_Bookmarks_Params),result=type_info_of(Api_Kai_Bookmarks),run=api_kai_bookmarks})
+    api_register(s,st,{name="kai.bookmarks",summary="The bookmarks of the workspace, then those the project's org shares and the newest commit each other machine pushed; sets or removes one of the workspace first when asked (kai.publish moves a shared one).",params=type_info_of(Api_Kai_Bookmarks_Params),result=type_info_of(Api_Kai_Bookmarks),run=api_kai_bookmarks})
     kai_team_api_register(s,st)
 }
 
@@ -222,10 +230,17 @@ api_kai_init :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 api_kai_status :: proc(s:^Session,call:^api.Call) {
-    w:=api_kai_workspace(s,call)
-    if w==nil {return}
-    vcs.workspace_touched(w,nil,false)
-    if !api_kai_ended(call,kai_snapshot(s)) {return}
+    // While a job works on the workspace the files show as last recorded.
+    recorded:=!kai_job_holds_project(s)
+    if recorded {
+        w:=api_kai_workspace(s,call)
+        if w==nil {return}
+        vcs.workspace_touched(w,nil,false)
+        if !api_kai_ended(call,kai_snapshot(s)) {return}
+    } else if s.kai.state==nil {
+        api.call_fail(call,api.SERVER_ERROR,kai_missing(s))
+        return
+    }
     v:=&s.kai.state.view
     r:=api.call_result(call,Api_Kai_Status)
     r.change=strings.clone(v.change,call.allocator)
@@ -234,11 +249,39 @@ api_kai_status :: proc(s:^Session,call:^api.Call) {
     conflicts:=make([dynamic]string,call.allocator)
     for f,i in v.files {
         mark:=[1]u8{f.mark}
-        r.files[i]={strings.clone(f.path,call.allocator),strings.clone(string(mark[:]),call.allocator)}
+        r.files[i]={strings.clone(f.path,call.allocator),strings.clone(string(mark[:]),call.allocator),strings.clone(f.locked_by,call.allocator)}
         if f.mark=='C' {append(&conflicts,r.files[i].path)}
     }
     r.conflicts=conflicts[:]
     r.operation=strings.clone(v.operation,call.allocator)
+    r.recorded=recorded
+    api_kai_status_team(s,call,r)
+}
+
+// What kai.status says of the org: where the working copy is against main,
+// the org's server, the job and the locks.
+@(private)
+api_kai_status_team :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
+    SYNCS :: [ka.Workspace_Sync]string{.Unlinked="unlinked",.Unpublished="unpublished",.Synced="synced",.Ahead="ahead",.Behind="behind",.Diverged="diverged"}
+    syncs:=SYNCS
+    r.sync=syncs[.Unlinked]
+    r.job.kind,r.job.state="none","none"
+    k:=s.kai.team
+    if k==nil || k.status==.Closed {return}
+    api_kai_job_of(&k.job,&r.job,call)
+    state:=ka.project_sync_state(&s.store,&k.team,s.project_root)
+    r.sync=syncs[state.sync]
+    #partial switch state.sync {
+    case .Unlinked:
+    case .Unpublished: r.main="unpublished"
+    case .Behind,.Diverged: r.main=state.main_here?"here":"on_server"
+    case: r.main="here"
+    }
+    if server,o,ok:=kai_team_server(k);ok {r.server=api_kai_server_fill(k,server.org,o.server,call)}
+    now:=time.now()._nsec
+    r.locks_stale=k.view.locks_stale
+    r.locks=make([]Api_Kai_Lock,len(k.view.locks),call.allocator)
+    for x,i in k.view.locks {r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine,max(x.expires-now,0)/i64(time.Second)}}
 }
 
 @(private)
@@ -337,6 +380,7 @@ api_kai_log :: proc(s:^Session,call:^api.Call) {
         r.changes[i]={
             change=ka.change_text(row.change.id,call.allocator),description=row.change.description,working=row.working,
             bookmarks=row.bookmarks,conflicts=int(row.conflicts),coauthors=len(row.change.coauthors),turns=kai_turns(row.change.attachments),
+            here=row.working || kai_here(s.kai.state,w,row.revision,vcs.repo_working(&w.repo)),
         }
         if shared:=kai_shared_names(s,row.revision,call.allocator);shared!="" {
             names:=make([dynamic]string,0,len(row.bookmarks)+1,call.allocator)
@@ -443,14 +487,13 @@ api_kai_resolve :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_kai_bookmarks :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Kai_Bookmarks_Params)
-    // One verb per call: set, move or remove, or none to list.
-    verbs:=int(p.set!="")+int(p.move!="")+int(p.remove!="")
-    if verbs>1 {
-        api.call_fail(call,api.INVALID_PARAMS,"set, move and remove are given together: give one per call")
+    // One verb per call: set or remove, or none to list.
+    if p.set!="" && p.remove!="" {
+        api.call_fail(call,api.INVALID_PARAMS,"set and remove are given together: give one per call")
         return
     }
-    if p.change!="" && p.set=="" && p.move=="" {
-        api.call_fail(call,api.INVALID_PARAMS,"change goes with set or move")
+    if p.change!="" && p.set=="" {
+        api.call_fail(call,api.INVALID_PARAMS,"change goes with set")
         return
     }
     w:=api_kai_workspace(s,call)
@@ -459,7 +502,6 @@ api_kai_bookmarks :: proc(s:^Session,call:^api.Call) {
         revision,ok:=api_kai_change(s,call,w,p.change!=""?p.change:"@")
         if !ok || !api_kai_ended(call,kai_bookmark(s,p.set,revision)) {return}
     }
-    if !api_kai_bookmark_team(s,call,p) {return}
     if p.remove!="" {
         if vcs.view_bookmark(&w.repo.view,p.remove)==nil {
             api.call_failf(call,api.INVALID_PARAMS,"the repository has no bookmark %q: kai.bookmarks lists them",p.remove)

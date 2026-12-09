@@ -30,18 +30,24 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 ## The web view
 
-- Plain HTTP/1.1 on `127.0.0.1:7351` (`--http`), meant to sit behind a reverse proxy that gives it
-  TLS (Caddy, Cloudflare, nginx); a session cookie is `Secure` when the proxy says
-  `X-Forwarded-Proto: https`.
+- Off unless `--http host:port` (`Server_Options.http`) is given: plain HTTP/1.1 meant to sit on
+  loopback behind a reverse proxy that gives it TLS (Caddy, Cloudflare, nginx); a session cookie
+  is `Secure` when the proxy says `X-Forwarded-Proto: https`. A thread per connection, at most
+  `WEB_CONNECTIONS`, each with `REQUEST_SECONDS` to send a request whole and `SEND_SECONDS` per
+  send; `server_stop` wakes idle and slow clients at once.
 - Pages are made on the server as HTML with no script; every answer carries a policy of no script,
   no third party and no framing (`SECURITY_HEADERS`). The routes: `/` (the account's orgs and
   every public repository), `/login` and `/logout`, `/<org>` (its repositories and, for members,
   who is in it), `/<org>/<repo>` (shared bookmarks and the history of main),
-  `/<org>/<repo>/c/<rev>` (a change and the files it changed) and `/<org>/<repo>/t/<rev>/<path>` (a
-  folder or a text file of a change).
+  `/<org>/<repo>/c/<rev>` (a change and the files it changed), `/<org>/<repo>/t/<rev>/<path>` (a
+  folder or a text file of a change), `/style.css` and `/healthz`.
+- What a page shows is read from the org's documents (`authority.org_read`, `refs_read`) and the
+  org's repository store on the server, which holds whole every history a bookmark names; `/`
+  lists the orgs under the server's `state/org` folder. An org id nobody made opens no store.
 - A public repository shows to anyone; a private one and the org's members only to a member. A
   page shows only a revision a shared bookmark of that repository reaches (`reaches`), so an
-  address of another repository or org gets nothing.
+  address of another repository or org gets nothing. A browser's POST from another site is
+  refused (`same_origin`).
 - The request parser (`kai/hub/http.odin`) has no I/O and bounds the head, the headers, the target
   and the body; it refuses rather than guesses what two readers of one stream could read apart:
   any `Transfer-Encoding`, more than one `Content-Length`, a body on a GET, folded headers and bare
@@ -49,16 +55,17 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 ## Web accounts
 
-- A member sets its sign-in from its device: `mirai kai web-login <server host:port> <name>`
-  (`kai.web_login` in the editor, `agent_web_login`), over the agent's authenticated connection.
-  The dial expects the key of the org's server (the `Node` whose address is that, else the one
-  server its orgs list), so the password reaches no other machine, and gives up after
-  `WEB_LOGIN_SECONDS`.
-  The server keeps the name, the Argon2id of the password (OWASP parameters) and that device's key
+- A member sets its sign-in from its device: `mirai kai web-login <server host:port#key | org
+  name> <name>` (password from `KAI_PASSWORD` or stdin), which sends `Msg.Web_Login`
+  (`remote.web_login`) over the device's Noise connection to that server, so the password reaches
+  no other machine. The server takes it only from a device that is a member of one of its orgs.
+- The server keeps the name, the Argon2id of the password (OWASP parameters) and that device's key
   under `kai-web` refs of its own store; a name belongs to the device that set it first, and
-  setting it again from that device changes the password.
-- A signed-in account sees what its device's role in each org lets it see. A session is a random
-  token in a cookie kept in memory for `SESSION_HOURS`: a restart signs everyone out.
+  setting it again from that device changes the password and ends its sessions. At most
+  `DERIVATIONS_MAX` passwords derive at once; a sign-in past it gets 503 with `Retry-After`.
+- A signed-in account sees what its device's role in each org lets it see, read again on every
+  page: a member removed sees what anyone sees. A session is a random token in a cookie kept in
+  memory for `SESSION_HOURS`, at most `SESSIONS_MAX`: a restart signs everyone out.
 - Why no passkeys and no signing in the browser: the server is trusted with the repositories
   anyway, so a password set from an authenticated device gives the same guarantee with no script
   on the page.

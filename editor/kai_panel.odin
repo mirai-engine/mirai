@@ -14,9 +14,11 @@ import "mirai:ui"
 // takes back the newest operation; a click on a change of the log shows the
 // files it changed, each of which opens what the change did to it
 // (kai_detail.odin), and its button, or a click on a shared bookmark or a
-// commit, starts a new change on it. Publish to main commits, uploads to the
-// org's server and moves the repository's main for its org (kai.publish).
-// Team is the machine's
+// commit, starts a new change on it; a change whose files stay on the org's
+// server says so. A file another device locked in the org says who holds it.
+// Publish to main commits, uploads to the org's server and moves the
+// repository's main for its org (kai.publish), as a job whose line shows how
+// far it is. Team is the machine's
 // (kai_team_panel.odin). It draws what kai_read and kai_team_read left: a
 // frame reads nothing of the repository. A project with no workspace uses no
 // version control, and the tab offers Enable Kai (kai.init).
@@ -28,6 +30,10 @@ kai_panel_build :: proc(s:^Session,width,room:f32) {
     ctx:=s.gui.ctx
     w:=kai_workspace(s)
     if w==nil {
+        if kai_job_holds_project(s) {
+            kai_job_build(s,true)
+            return
+        }
         if s.kai!=nil && s.kai.error==.Missing {
             kai_line(ctx,"This project does not use version control.")
             if ui.button(ctx,ui.id(ctx,"kai_enable"),{label="Enable Kai",variant="accent",width=-1,center=true}).clicked {kai_ask(s,"kai.init","{{}}")}
@@ -77,7 +83,7 @@ kai_panel_build :: proc(s:^Session,width,room:f32) {
         }
     }
     kai_publish_build(s)
-    kai_transfers_build(s,true)
+    kai_job_build(s,true)
     if ui.scroll_area(ctx,ui.id(ctx,"kai_scroll"),&st.scroll,{width=ui.GROW,height=ui.GROW,direction=.Column,gap=2}) {
         // Checked while any file is: a click then unchecks them all, and with none checks them all.
         some:=false
@@ -173,7 +179,9 @@ kai_file_row :: proc(s:^Session,file:^Kai_File) {
             ui.icon(ctx,open?.Chevron_Down:.Chevron_Right,ui.tone(ctx,"text_muted"),10)
         }
         slash:=strings.last_index_byte(file.path,'/')
-        kai_row_names(ctx,file.path[slash+1:],slash>0?file.path[:slash]:"",ui.tone(ctx,"text"))
+        rest:=slash>0?file.path[:slash]:""
+        if file.locked_by!="" {rest=fmt.tprintf("locked by %s",file.locked_by)}
+        kai_row_names(ctx,file.path[slash+1:],rest,ui.tone(ctx,file.locked_by!=""?"danger":"text"))
         tone:="text_muted"
         switch file.mark {
         case 'A': tone="success"
@@ -244,7 +252,9 @@ kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
         ui.label(ctx,row.change[:min(len(row.change),8)],ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
         text:=row.description!="" ? row.description : "(no description)"
         if cut:=strings.index_byte(text,'\n');cut>=0 {text=text[:cut]}
-        kai_row_names(ctx,text,row.bookmarks,row.conflicts>0?ui.tone(ctx,"danger"):ui.tone(ctx,"text"))
+        rest:=row.bookmarks
+        if !row.here {rest=rest!=""?fmt.tprintf("%s · files on the server",rest):"files on the server"}
+        kai_row_names(ctx,text,rest,row.conflicts>0?ui.tone(ctx,"danger"):ui.tone(ctx,"text"))
     }
     if it.clicked {
         st.picked=picked?{}:row.revision
@@ -254,7 +264,11 @@ kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
     if !picked {return false}
     if !row.working {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={KAI_ROW_PAD+12,2,KAI_ROW_PAD,4}}) {
-            if ui.button(ctx,ui.id(ctx,"checkout"),{label="Checkout",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Check out this change as a new working copy"}).clicked {
+            if !row.here {
+                if ui.button(ctx,ui.id(ctx,"fetch"),{label="Fetch files",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Bring the files of this change from the org's server"}).clicked {
+                    kai_ask(s,"kai.fetch",`{{"change":%s}}`,kai_quote(row.change))
+                }
+            } else if ui.button(ctx,ui.id(ctx,"checkout"),{label="Checkout",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Check out this change as a new working copy"}).clicked {
                 parents:=[1]vcs.Revision{row.revision}
                 st.picked={}
                 if message:=kai_new(s,parents[:],"");message!="" {notify(s,message)}

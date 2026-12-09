@@ -1,7 +1,5 @@
-#+build ignore
 package hub
 
-import "core:crypto"
 import "core:fmt"
 import "core:net"
 import "core:os"
@@ -10,42 +8,63 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 import "mirai:kai"
+import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
 
+// A machine of these tests: a store, a device key and a connection to the server.
 @(private="file")
-Machine :: struct {
+Device :: struct {
     s:store.Store,
-    team:kai.Team,
-    agent:kai.Agent,
-    running:bool,
+    identity:kai.Identity,
+    l:remote.Session,
 }
 
 @(private="file")
-machine_open :: proc(t:^testing.T,m:^Machine,folder,name:string) -> bool {
+device_open :: proc(t:^testing.T,d:^Device,sv:^Server,folder,name:string,loc:=#caller_location) -> bool {
     e:store.Error
-    m.s,e=store.open(strings.concatenate({folder,"/",name},context.temp_allocator))
-    if !testing.expect_value(t,e,store.Error.None) {return false}
-    if !testing.expect_value(t,kai.team_open(&m.team,&m.s),kai.Error.None) {return false}
-    return testing.expect_value(t,kai.team_profile_set(&m.team,name,"laptop"),kai.Error.None)
+    d.s,e=store.open(strings.concatenate({folder,"/",name},context.temp_allocator))
+    if !testing.expect_value(t,e,store.Error.None,loc) {return false}
+    d.identity=kai.identity_make()
+    return testing.expect_value(t,remote.session_open(&d.l,server_name(sv,fmt.tprintf("127.0.0.1:%d",sv.port)),d.identity),kai.Error.None,loc)
 }
 
 @(private="file")
-machine_close :: proc(m:^Machine) {
-    if m.running {kai.agent_stop(&m.agent)}
-    m.running=false
-    kai.team_close(&m.team)
-    store.close(&m.s)
+device_close :: proc(d:^Device) {
+    remote.session_close(&d.l)
+    store.close(&d.s)
 }
 
+// A server open to anyone on loopback, with its web view at http when not "".
 @(private="file")
-until :: proc(seconds:f64,data:rawptr,done:proc(data:rawptr) -> bool) -> bool {
-    started:=time.tick_now()
-    for time.duration_seconds(time.tick_since(started))<seconds {
-        if done(data) {return true}
-        time.sleep(10*time.Millisecond)
+web_test_start :: proc(t:^testing.T,sv:^Server,folder:string,http:="",max_orgs:=0) -> bool {
+    why,ok:=server_start(sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=true,http=http,max_orgs=max_orgs})
+    return testing.expectf(t,ok,"the server starts: %s",why)
+}
+
+// A change of files; size, when not negative, is what every entry says it holds.
+@(private="file")
+change_of :: proc(t:^testing.T,s:^store.Store,identity:^kai.Identity,files:[][2]string,size:=-1,loc:=#caller_location) -> kai.Revision {
+    list:=make([dynamic]kai.File,context.temp_allocator)
+    for f in files {
+        address,_:=store.put(s,transmute([]u8)f[1])
+        append(&list,kai.File{path=f[0],kind=.File,address=address,size=u64(size>=0?size:len(f[1]))})
     }
-    return done(data)
+    slice.sort_by(list[:],proc(a,b:kai.File) -> bool {return a.path<b.path})
+    tree,_:=kai.tree_build(s,list[:])
+    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=identity.key,created=1,written=1,description="the lighthouse <b>keeper</b>"}
+    revision,e:=kai.change_put(s,&c,identity)
+    testing.expect_value(t,e,kai.Error.None,loc)
+    store.commit(s)
+    return revision
+}
+
+// Pushes revision and moves main of repo to it.
+@(private="file")
+publish :: proc(t:^testing.T,d:^Device,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,loc:=#caller_location) {
+    testing.expect_value(t,remote.push_head(&d.l,&d.s,org,repo,revision,nil),kai.Error.None,loc)
+    m,e:=remote.bookmark_move(&d.l,org,repo,"main",{},revision)
+    testing.expect(t,e==.None && m.held==revision,"main is published",loc=loc)
 }
 
 // One HTTP request to the web view; the status, the headers and the body.
@@ -80,137 +99,112 @@ cookie_of :: proc(head:string) -> string {
     return rest[:strings.index_byte(rest,';')]
 }
 
-// A change of files; size, when not negative, is what every entry says it holds.
+// What the web view answers to one request, with no socket.
 @(private="file")
-change_of :: proc(t:^testing.T,s:^store.Store,identity:^kai.Identity,files:[][2]string,size:=-1) -> kai.Revision {
-    list:=make([dynamic]kai.File,context.temp_allocator)
-    for f in files {
-        address,_:=store.put(s,transmute([]u8)f[1])
-        append(&list,kai.File{path=f[0],kind=.File,address=address,size=u64(size>=0?size:len(f[1]))})
+ask :: proc(sv:^Server,text:string) -> Out {
+    p:=request_parse(transmute([]u8)text)
+    out:=Out{body=make([dynamic]u8,context.temp_allocator),headers=make([dynamic]u8,context.temp_allocator)}
+    if p.state!=.Ready {
+        out.status=p.status
+        return out
     }
-    slice.sort_by(list[:],proc(a,b:kai.File) -> bool {return a.path<b.path})
-    tree,_:=kai.tree_build(s,list[:])
-    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=identity.key,created=1,written=1,description="the lighthouse <b>keeper</b>"}
-    revision,e:=kai.change_put(s,&c,identity)
-    testing.expect_value(t,e,kai.Error.None)
-    store.commit(s)
-    return revision
+    page(sv,&p.request,&out)
+    if out.status==0 {out.status=200}
+    return out
 }
 
-// A server joined to an org keeps its repositories whole: a member pulls from
-// it while the machine that published is off. Its web view shows a public
-// repository to anyone and a private one only to a member signed in with the
-// name and password it set from its device; the org's members show only to
-// members; a change of another repository, a path outside the tree or a
-// forged cookie get nothing; each org lives in a folder of its own.
+// A member sets its sign-in from its device and nobody else may: not a device
+// of no org, not another device for the same name. The web view shows a
+// public repository to anyone and a private one, the org's members and an org
+// with nothing public only to a member signed in; a change of another
+// repository, a path outside the tree, a wrong password or a forged cookie
+// get nothing.
 @(test)
-a_server_keeps_an_org_and_its_web_view_shows_what_each_one_may_see :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub")
-    if folder=="" {return}
-    mac,pc:Machine
-    if !machine_open(t,&mac,folder,"ana") || !machine_open(t,&pc,folder,"ben") {return}
-    defer machine_close(&mac)
-    defer machine_close(&pc)
-    org,_:=kai.team_org_create(&mac.team,"studio")
-    other,_:=kai.team_org_create(&mac.team,"secret studio")
+a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-web")
+    sv:Server
+    if !web_test_start(t,&sv,folder,"127.0.0.1:0") {return}
+    defer server_stop(&sv)
+    ana,ben,eve:Device
+    if !device_open(t,&ana,&sv,folder,"ana") || !device_open(t,&ben,&sv,folder,"ben") || !device_open(t,&eve,&sv,folder,"eve") {return}
+    defer device_close(&ana)
+    defer device_close(&ben)
+    defer device_close(&eve)
+    org,other:=kai.random_id(kai.Org_Id),kai.random_id(kai.Org_Id)
     public,private:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
-    kai.team_repo_set(&mac.team,org,{id=public,name="lighthouse",public=true})
-    kai.team_repo_set(&mac.team,org,{id=private,name="vault"})
-    files:=[][2]string{{"readme.txt","<script>alert(1)</script>\n"},{"assets/a.bin","\x00\x01\x02"}}
-    revision:=change_of(t,&mac.s,&mac.team.identity,files)
-    hidden:=change_of(t,&mac.s,&mac.team.identity,{{"plan.txt","the hidden plan\n"}})
-    kai.team_publish(&mac.team,org,public,{{"main",revision}})
-    kai.team_publish(&mac.team,org,private,{{"main",hidden}})
-    if !testing.expect_value(t,kai.agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1"}),kai.Error.None) {return}
-    mac.running=true
-    if !testing.expect_value(t,kai.agent_start(&pc.agent,&pc.team,{port=-1}),kai.Error.None) {return}
-    pc.running=true
-    mac_address:=fmt.tprintf("127.0.0.1:%d",kai.agent_port(&mac.agent))
+    testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&ana.l,other,"hidden studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=public,name="lighthouse",public=true}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=private,name="vault"}),kai.Error.None)
+    revision:=change_of(t,&ana.s,&ana.identity,{{"readme.txt","<script>alert(1)</script>\n"},{"assets/a.bin","\x00\x01\x02"}})
+    hidden:=change_of(t,&ana.s,&ana.identity,{{"plan.txt","the hidden plan\n"}})
+    publish(t,&ana,org,public,revision)
+    publish(t,&ana,org,private,hidden)
+    secret,_:=remote.invite_make(&ana.l,org,.Writer,"ben",3600)
+    _,re:=remote.invite_redeem(&ben.l,org,secret,"ben","laptop")
+    testing.expect_value(t,re,kai.Error.None)
 
-    h:Hub
-    why,ok:=hub_start(&h,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=0,http="127.0.0.1:0",name="cloud"})
-    if !testing.expectf(t,ok,"the server starts: %s",why) {return}
-    hub_stopped:=false
-    defer if !hub_stopped {hub_stop(&h)}
-    node_invite,_:=kai.team_invite(&mac.team,org,.Node,"",{mac_address},context.temp_allocator)
-    if _,je:=kai.agent_join(&h.agent,node_invite,&why);!testing.expectf(t,je==.None,"the server joins: %s",why) {return}
-    testing.expect(t,os.is_dir(fmt.tprintf("%s/server/orgs/%s",folder,id_text(org))),"the org has a folder of its own")
-    testing.expect(t,!os.exists(fmt.tprintf("%s/server/orgs/%s",folder,id_text(other))),"an org it did not join has none")
-    pc_invite,_:=kai.team_invite(&mac.team,org,.Writer,"",{mac_address},context.temp_allocator)
-    if _,je:=kai.agent_join(&pc.agent,pc_invite);!testing.expect_value(t,je,kai.Error.None) {return}
+    Login :: struct {d:^Device,name,password:string,refusal:kai.Refusal}
+    logins:=[]Login{
+        {&eve,"eve","correct horse",.Unauthorized},
+        {&ben,"Ben","correct horse",.Invalid},
+        {&ben,"ben","short",.Invalid},
+        {&ben,"ben","correct horse",.None},
+        {&ana,"ben","another horse",.Exists},
+        {&ana,"ana","staple battery",.None},
+    }
+    for x in logins {
+        remote.web_login(&x.d.l,x.name,x.password)
+        testing.expectf(t,x.d.l.refusal==x.refusal,"%s: %v, not %v (%s)",x.name,x.d.l.refusal,x.refusal,x.d.l.why)
+    }
 
-    // The server holds every repository whole.
-    Held :: struct {h:^Hub,org:kai.Org_Id,revisions:[2]kai.Revision}
-    held:=Held{&h,org,{revision,hidden}}
-    whole:=until(20,&held,proc(data:rawptr) -> bool {
-        x:=(^Held)(data)
-        s,_:=kai.team_store(&x.h.team,x.org)
-        missing:=make([dynamic]store.Hash,context.temp_allocator)
-        kai.closure_walk(s,x.revisions[:],nil,&missing)
-        return len(missing)==0 && kai.object_kind(s,x.revisions[0])==.Change
-    })
-    if !testing.expect(t,whole,"the server keeps the org's repositories whole") {return}
-
-    // The publisher goes off; the PC pulls from the server, whose address the org's record names.
-    o,_,_:=kai.team_org(&pc.team,org)
-    server_listed:=false
-    for m in o.members {server_listed||=m.role==.Node}
-    testing.expect(t,server_listed,"the org lists the server")
-    kai.agent_stop(&mac.agent)
-    mac.running=false
-    _=kai.team_link(&pc.team,{local=kai.random_id(kai.Repo_Id),org=org,repo=public})
-    kai.agent_changed(&pc.agent)
-    pulled:=Held{nil,org,{revision,revision}}
-    Pc :: struct {s:^store.Store,revision:kai.Revision}
-    at_pc:=Pc{&pc.s,revision}
-    came:=until(30,&at_pc,proc(data:rawptr) -> bool {
-        x:=(^Pc)(data)
-        missing:=make([dynamic]store.Hash,context.temp_allocator)
-        kai.closure_walk(x.s,{x.revision},nil,&missing)
-        return len(missing)==0 && kai.object_kind(x.s,x.revision)==.Change
-    })
-    _=pulled
-    testing.expect(t,came,"the PC pulls the repository from the server while the publisher is off")
-
-    // The web view.
-    port:=h.port
+    port:=sv.web.port
     status,_,text:=http(port,"GET","/")
-    testing.expect(t,status==200 && strings.contains(text,"lighthouse") && !strings.contains(text,"vault"),"the home page shows the public repository to anyone")
+    testing.expect(t,status==200 && strings.contains(text,"lighthouse") && !strings.contains(text,"vault") && !strings.contains(text,"hidden studio"),"the home page shows the public repository to anyone")
     status,_,_=http(port,"GET",fmt.tprintf("/%s/%s",id_text(org),id_text(private)))
     testing.expect_value(t,status,404)
+    status,_,_=http(port,"GET",fmt.tprintf("/%s",id_text(other)))
+    testing.expect_value(t,status,404)
     status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)))
-    testing.expect(t,status==200 && !strings.contains(text,"Members"),"an anonymous visitor sees no members")
+    testing.expect(t,status==200 && !strings.contains(text,"Members") && !strings.contains(text,"vault"),"an anonymous visitor sees no members")
     base_path:=fmt.tprintf("/%s/%s",id_text(org),id_text(public))
     status,_,text=http(port,"GET",fmt.tprintf("%s/t/%s/readme.txt",base_path,id_text(revision)))
     testing.expect(t,status==200 && strings.contains(text,"&lt;script&gt;") && !strings.contains(text,"<script>"),"a file shows escaped")
     status,_,_=http(port,"GET",fmt.tprintf("%s/c/%s",base_path,id_text(hidden)))
     testing.expect_value(t,status,404)
+    status,_,_=http(port,"GET",fmt.tprintf("%s/t/%s/plan.txt",base_path,id_text(hidden)))
+    testing.expect_value(t,status,404)
     status,_,_=http(port,"GET",fmt.tprintf("%s/t/%s/../plan.txt",base_path,id_text(revision)))
     testing.expect_value(t,status,404)
-    status,_,_=http(port,"GET","/",cookie="kai=0000000000000000000000000000000000000000000000000000000000000000")
-    testing.expect_value(t,status,200)
+    status,_,_=http(port,"GET",fmt.tprintf("%s/t/%s/assets/..%%2Fplan.txt",base_path,id_text(revision)))
+    testing.expect_value(t,status,404)
+    status,_,text=http(port,"GET","/",cookie="kai=0000000000000000000000000000000000000000000000000000000000000000")
+    testing.expect(t,status==200 && strings.contains(text,"Sign in"),"a forged cookie signs in as nobody")
 
-    // Sign in as the PC, with the name it set from its device.
-    testing.expect(t,account_set(&h,pc.team.identity.key,"ben","correct horse"),"a member sets its sign-in")
-    testing.expect(t,!account_set(&h,mac.team.identity.key,"ben","another one"),"a name is its device's")
     status,_,_=http(port,"POST","/login","name=ben&password=wrong+horse")
+    testing.expect_value(t,status,401)
+    status,_,_=http(port,"POST","/login","name=nobody&password=correct+horse")
     testing.expect_value(t,status,401)
     head:string
     status,head,_=http(port,"POST","/login","name=ben&password=correct+horse")
     cookie:=cookie_of(head)
     testing.expect(t,status==303 && strings.has_prefix(cookie,"kai=") && strings.contains(head,"HttpOnly"),"a right password gives a session cookie")
+    status,_,text=http(port,"GET","/",cookie=cookie)
+    testing.expect(t,status==200 && strings.contains(text,"Your orgs") && !strings.contains(text,"hidden studio"),"a member sees its orgs, not another's")
     status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=cookie)
     testing.expect(t,status==200 && strings.contains(text,"Members") && strings.contains(text,"vault"),"a member sees the members and the private repository")
     status,_,text=http(port,"GET",fmt.tprintf("/%s/%s/t/%s/plan.txt",id_text(org),id_text(private),id_text(hidden)),cookie=cookie)
     testing.expect(t,status==200 && strings.contains(text,"the hidden plan"),"a member reads a private file")
     status,_,text=http(port,"GET",base_path,cookie=cookie)
-    testing.expect(t,status==200 && strings.contains(text,"&lt;b&gt;keeper") && strings.contains(text,"ana (laptop)"),"the history names the author and escapes the description")
+    testing.expect(t,status==200 && strings.contains(text,"&lt;b&gt;keeper") && strings.contains(text,"ana (desk)"),"the history names the author and escapes the description")
+    // A member removed sees what anyone sees, with the session it had.
+    testing.expect_value(t,remote.member_remove(&ana.l,org,ben.identity.key),kai.Error.None)
+    status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=cookie)
+    testing.expect(t,status==200 && !strings.contains(text,"Members"),"a member removed sees no members")
     status,_,_=http(port,"POST","/logout","",cookie=cookie)
     testing.expect_value(t,status,303)
-    status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=cookie)
-    testing.expect(t,status==200 && !strings.contains(text,"Members"),"a closed session sees what anyone sees")
-    hub_stop(&h)
-    hub_stopped=true
+    status,_,text=http(port,"GET","/",cookie=cookie)
+    testing.expect(t,status==200 && !strings.contains(text,"Your orgs"),"a closed session sees what anyone sees")
 }
 
 // The parser refuses what two readers of one stream could read apart, and
@@ -226,6 +220,7 @@ hub_http_refuses_hostile_requests :: proc(t:^testing.T) {
         {"POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",400},
         {"POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: 999999\r\n\r\n",413},
         {"POST /login HTTP/1.1\r\nHost: a\r\n\r\n",411},
+        {"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nx",400},
         {"GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n",400},
         {"GET / HTTP/1.1\nHost: a\n\n",400},
         {"GET /\x01 HTTP/1.1\r\nHost: a\r\n\r\n",400},
@@ -266,55 +261,25 @@ hub_http_refuses_hostile_requests :: proc(t:^testing.T) {
     testing.expect(t,!account_name_valid("Ben") && !account_name_valid("") && account_name_valid("ben.k-1"),"account names are lowercase")
 }
 
-// A web view without its agent or listener: the server's store and team, and
-// the stores of its orgs under folder when tenants.
-@(private="file")
-bench_open :: proc(t:^testing.T,h:^Hub,folder:string,tenants:bool) -> bool {
-    h^={allocator=context.allocator}
-    h.sessions=make(map[[32]u8]Session)
-    e:store.Error
-    h.s,e=store.open(strings.concatenate({folder,"/server"},context.temp_allocator))
-    if !testing.expect_value(t,e,store.Error.None) {return false}
-    if !testing.expect_value(t,kai.team_open(&h.team,&h.s),kai.Error.None) {return false}
-    if tenants {
-        if !testing.expect_value(t,kai.tenants_init(&h.tenants,folder),kai.Error.None) {return false}
-        h.team.tenants=&h.tenants
-    }
-    return testing.expect_value(t,kai.team_profile_set(&h.team,"ana","cloud"),kai.Error.None)
-}
-
-// What the web view answers to one request.
-@(private="file")
-ask :: proc(h:^Hub,text:string) -> Out {
-    p:=request_parse(transmute([]u8)text)
-    out:=Out{body=make([dynamic]u8,context.temp_allocator),headers=make([dynamic]u8,context.temp_allocator)}
-    if p.state!=.Ready {
-        out.status=p.status
-        return out
-    }
-    page(h,&p.request,&out)
-    if out.status==0 {out.status=200}
-    return out
-}
-
 // A link names a file percent-encoded and opens it; an escape that is
 // malformed or names a '/' or a NUL opens nothing. A file shows by its
 // object's size, not the size its tree entry claims. A browser's POST from
 // another site is refused before it signs in or out.
 @(test)
 the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub-pages")
-    if folder=="" {return}
-    h:Hub
-    defer hub_free(&h)
-    if !bench_open(t,&h,folder,false) {return}
-    org,oe:=kai.team_org_create(&h.team,"studio")
-    if !testing.expect_value(t,oe,kai.Error.None) {return}
-    repo:=kai.random_id(kai.Repo_Id)
-    kai.team_repo_set(&h.team,org,{id=repo,name="lighthouse",public=true})
+    folder:=base.test_folder(t,"kai-web-pages")
+    sv:Server
+    if !web_test_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    ana:Device
+    if !device_open(t,&ana,&sv,folder,"ana") {return}
+    defer device_close(&ana)
+    org,repo:=kai.random_id(kai.Org_Id),kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=repo,name="lighthouse",public=true}),kai.Error.None)
     big:=strings.repeat("x",FILE_SHOWN_MAX+1,context.temp_allocator)
-    revision:=change_of(t,&h.s,&h.team.identity,{{"a b/\u00e9.txt","spaced and accented\n"},{"big.txt",big}},size=1)
-    testing.expect_value(t,kai.team_publish(&h.team,org,repo,{{"main",revision}}),kai.Error.None)
+    revision:=change_of(t,&ana.s,&ana.identity,{{"a b/é.txt","spaced and accented\n"},{"big.txt",big}},size=1)
+    publish(t,&ana,org,repo,revision)
     files:=fmt.tprintf("/%s/%s/t/%s",id_text(org),id_text(repo),id_text(revision))
     Case :: struct {request:string,status:int,shows,hides:string}
     get:=proc(path:string,extra:="") -> string {return fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n%s\r\n",path,extra)}
@@ -330,6 +295,8 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
         {get(fmt.tprintf("%s/a%%2",files)),404,"",""},
         {get(fmt.tprintf("%s/a%%zzb",files)),404,"",""},
         {get(fmt.tprintf("%s/big.txt",files)),200,"too large","xxxxxxxx"},
+        {get("/style.css"),200,"--accent",""},
+        {get("/healthz"),200,"ok",""},
         {post("/login","Origin: https://evil.example\r\n"),403,"",""},
         {post("/login","Origin: null\r\n"),403,"",""},
         {post("/login","Sec-Fetch-Site: cross-site\r\n"),403,"",""},
@@ -337,9 +304,10 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
         {post("/login","Origin: http://kai\r\nSec-Fetch-Site: same-origin\r\n"),401,"",""},
         {post("/login","Origin: https://kai.example\r\nX-Forwarded-Host: kai.example\r\n"),401,"",""},
         {post("/login",""),401,"",""},
+        {post("/",""),405,"",""},
     }
     for c in cases {
-        out:=ask(&h,c.request)
+        out:=ask(&sv,c.request)
         text:=string(out.body[:])
         testing.expectf(t,out.status==c.status,"%q: %d, not %d",c.request,out.status,c.status)
         if c.shows!="" {testing.expectf(t,strings.contains(text,c.shows),"%q shows %q",c.request,c.shows)}
@@ -352,82 +320,91 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
 // held stay at SESSIONS_MAX.
 @(test)
 web_accounts_bound_what_a_crowd_of_sign_ins_takes :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub-accounts")
-    if folder=="" {return}
-    h:Hub
-    defer hub_free(&h)
-    if !bench_open(t,&h,folder,false) {return}
-    key:=h.team.identity.key
-    if !testing.expect(t,account_set(&h,key,"ben","correct horse"),"a member sets its sign-in") {return}
-    token,result:=session_open(&h,"ben","correct horse")
+    folder:=base.test_folder(t,"kai-web-accounts")
+    sv:Server
+    if !web_test_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    key:=kai.identity_make().key
+    refusal,_:=account_set(&sv,key,"ben","correct horse")
+    if !testing.expect_value(t,refusal,kai.Refusal.None) {return}
+    token,result:=sign_in(&sv,"ben","correct horse")
     if !testing.expect_value(t,result,Sign_In.Signed) {return}
-    hex:[64]u8
-    cookie:=fmt.tprintf("GET / HTTP/1.1\r\nHost: kai\r\nCookie: kai=%s\r\n\r\n",hex_text(token[:],hex[:]))
+    cookie:=fmt.tprintf("GET / HTTP/1.1\r\nHost: kai\r\nCookie: kai=%s\r\n\r\n",bytes_hex(token[:]))
     p:=request_parse(transmute([]u8)cookie)
-    _,_,signed:=session_of(&h,&p.request)
+    _,_,signed:=signed_in(&sv,&p.request)
     testing.expect(t,signed,"the session signs in")
 
-    h.derivations=DERIVATIONS_MAX
+    sv.web.derivations=DERIVATIONS_MAX
     body:="name=ben&password=correct+horse"
-    out:=ask(&h,fmt.tprintf("POST /login HTTP/1.1\r\nHost: kai\r\nContent-Length: %d\r\n\r\n%s",len(body),body))
+    out:=ask(&sv,fmt.tprintf("POST /login HTTP/1.1\r\nHost: kai\r\nContent-Length: %d\r\n\r\n%s",len(body),body))
     testing.expect_value(t,out.status,503)
     testing.expect(t,strings.contains(string(out.headers[:]),"Retry-After: "),"a busy sign-in says when to come back")
-    testing.expect(t,!account_set(&h,key,"ben","another horse"),"a password does not derive while the server is busy")
-    h.derivations=0
+    refusal,_=account_set(&sv,key,"ben","another horse")
+    testing.expect_value(t,refusal,kai.Refusal.Busy)
+    sv.web.derivations=0
 
-    testing.expect(t,account_set(&h,key,"ben","another horse"),"the member changes its password")
-    _,_,signed=session_of(&h,&p.request)
+    refusal,_=account_set(&sv,key,"ben","another horse")
+    testing.expect_value(t,refusal,kai.Refusal.None)
+    _,_,signed=signed_in(&sv,&p.request)
     testing.expect(t,!signed,"a password changed ends the device's sessions")
 
     now:=time.now()._nsec
     for k in 0..<SESSIONS_MAX {
         filler:[32]u8
         filler[0],filler[1],filler[31]=u8(k),u8(k>>8),0xff
-        h.sessions[filler]=Session{key=key,expires=now+i64(k+1)*i64(time.Second)}
+        sv.web.sessions[filler]=Web_Session{key=key,expires=now+i64(k+1)*i64(time.Second)}
     }
-    _,result=session_open(&h,"ben","another horse")
+    _,result=sign_in(&sv,"ben","another horse")
     testing.expect_value(t,result,Sign_In.Signed)
-    testing.expect_value(t,len(h.sessions),SESSIONS_MAX)
+    testing.expect_value(t,len(sv.web.sessions),SESSIONS_MAX)
     oldest:[32]u8
     oldest[31]=0xff
-    _,kept:=h.sessions[oldest]
+    _,kept:=sv.web.sessions[oldest]
     testing.expect(t,!kept,"the oldest session ends first")
 }
 
-// An org id a stranger names on a server of several orgs makes no folder and
-// opens no store.
+// An org id a stranger names makes no folder and opens no store; the server
+// lists the orgs it keeps, and keeps no more than max_orgs.
 @(test)
 an_unknown_org_makes_nothing_on_a_server :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub-tenants")
-    if folder=="" {return}
-    h:Hub
-    defer hub_free(&h)
-    if !bench_open(t,&h,folder,true) {return}
+    folder:=base.test_folder(t,"kai-web-orgs")
+    sv:Server
+    if !web_test_start(t,&sv,folder,max_orgs=2) {return}
+    defer server_stop(&sv)
     for _ in 0..<3 {
         org:=kai.random_id(kai.Org_Id)
-        out:=ask(&h,fmt.tprintf("GET /%s HTTP/1.1\r\nHost: kai\r\n\r\n",id_text(org)))
-        testing.expect_value(t,out.status,404)
-        out=ask(&h,fmt.tprintf("GET /%s/%s HTTP/1.1\r\nHost: kai\r\n\r\n",id_text(org),id_text(kai.random_id(kai.Repo_Id))))
-        testing.expect_value(t,out.status,404)
-        testing.expect(t,!os.exists(fmt.tprintf("%s/orgs/%s",folder,id_text(org))),"no folder for an org id a request names")
+        testing.expect_value(t,ask(&sv,fmt.tprintf("GET /%s HTTP/1.1\r\nHost: kai\r\n\r\n",id_text(org))).status,404)
+        testing.expect_value(t,ask(&sv,fmt.tprintf("GET /%s/%s HTTP/1.1\r\nHost: kai\r\n\r\n",id_text(org),id_text(kai.random_id(kai.Repo_Id)))).status,404)
+        testing.expect(t,!os.exists(fmt.tprintf("%s/server/orgs/%s",folder,id_text(org))),"no folder for an org id a request names")
     }
-    testing.expect_value(t,ask(&h,"GET / HTTP/1.1\r\nHost: kai\r\n\r\n").status,200)
-    testing.expect_value(t,len(h.tenants.stores),0)
+    testing.expect_value(t,ask(&sv,"GET / HTTP/1.1\r\nHost: kai\r\n\r\n").status,200)
+    testing.expect_value(t,len(sv.orgs),0)
+    ana:Device
+    if !device_open(t,&ana,&sv,folder,"ana") {return}
+    defer device_close(&ana)
+    made:[3]kai.Org_Id
+    for &org,k in made {
+        org=kai.random_id(kai.Org_Id)
+        e:=remote.org_create(&ana.l,org,fmt.tprintf("studio %d",k),"ana","desk",{})
+        testing.expect_value(t,e,k<2?kai.Error.None:kai.Error.No_Space)
+    }
+    listed:=folder_orgs(&sv.folder)
+    testing.expect(t,len(listed)==2 && slice.contains(listed,made[0]) && slice.contains(listed,made[1]),"the server lists the orgs it keeps")
 }
 
-// A client that expects 100 Continue gets it before it sends its body, and a
-// client idle between requests does not hold the server's stop.
+// A client that expects 100 Continue gets it before it sends its body; a
+// client that sends its request slowly holds only its own thread; and clients
+// idle or slow do not hold the server's stop.
 @(test)
 the_web_view_answers_100_continue_and_stops_with_idle_clients :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub-live")
-    if folder=="" {return}
-    h:Hub
-    why,ok:=hub_start(&h,{root=strings.concatenate({folder,"/server"},context.temp_allocator),port=-1,http="127.0.0.1:0",name="cloud"})
-    if !testing.expectf(t,ok,"the server starts: %s",why) {return}
+    folder:=base.test_folder(t,"kai-web-live")
+    sv:Server
+    if !web_test_start(t,&sv,folder,"127.0.0.1:0") {return}
     stopped:=false
-    defer if !stopped {hub_stop(&h)}
+    defer if !stopped {server_stop(&sv)}
+    port:=sv.web.port
 
-    socket,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,h.port)
+    socket,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,port)
     if !testing.expect(t,e==nil,"a client connects") {return}
     defer net.close(socket)
     net.set_option(socket,.Receive_Timeout,5*time.Second)
@@ -446,7 +423,14 @@ the_web_view_answers_100_continue_and_stops_with_idle_clients :: proc(t:^testing
     }
     testing.expect(t,strings.contains(string(reply[:]),"HTTP/1.1 401"),"the body is answered")
 
-    idle,de:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,h.port)
+    slow,se:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,port)
+    if !testing.expect(t,se==nil,"a slow client connects") {return}
+    defer net.close(slow)
+    net.send_tcp(slow,transmute([]u8)string("GET / HTTP/1.1\r\nHo"))
+    status,_,text:=http(port,"GET","/healthz")
+    testing.expect(t,status==200 && text=="ok","a slow client does not hold another")
+
+    idle,de:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,port)
     if !testing.expect(t,de==nil,"a second client connects") {return}
     defer net.close(idle)
     net.set_option(idle,.Receive_Timeout,5*time.Second)
@@ -454,203 +438,8 @@ the_web_view_answers_100_continue_and_stops_with_idle_clients :: proc(t:^testing
     n,re=net.recv_tcp(idle,buffer[:])
     testing.expect(t,re==nil && strings.contains(string(buffer[:max(n,0)]),"ok"),"the idle client was served once")
     started:=time.tick_now()
-    hub_stop(&h)
+    server_stop(&sv)
     stopped=true
     took:=time.tick_since(started)
-    testing.expectf(t,took<time.Second,"the server stops in %v with clients idle",took)
-}
-
-// An admin registers an org on a server with zero manual --join, publishes a
-// repo, creates an offline 1-use invite and stops completely. A writer joins
-// through the server while the admin is off, pulls the repo whole, and sees
-// the org on the web view. When the admin restarts later, it recognizes the
-// writer and promotes the verified admission into the signed org record.
-// Self-registration stops at --max-orgs.
-@(test)
-a_server_registers_an_org_and_admits_offline_invites :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub-offline-invite")
-    if folder=="" {return}
-    mac,pc:Machine
-    if !machine_open(t,&mac,folder,"ana") || !machine_open(t,&pc,folder,"ben") {return}
-    defer machine_close(&mac)
-    defer machine_close(&pc)
-
-    h:Hub
-    why,ok:=hub_start(&h,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=0,http="127.0.0.1:0",name="cloud",max_orgs=2})
-    if !testing.expectf(t,ok,"the server starts: %s",why) {return}
-    defer hub_stop(&h)
-    server_addr:=fmt.tprintf("127.0.0.1:%d",kai.agent_port(&h.agent))
-
-    if !testing.expect_value(t,kai.agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1"}),kai.Error.None) {return}
-    mac.running=true
-    if !testing.expect_value(t,kai.agent_start(&pc.agent,&pc.team,{port=-1}),kai.Error.None) {return}
-    pc.running=true
-
-    org,oe:=kai.team_org_create(&mac.team,"studio")
-    if !testing.expect_value(t,oe,kai.Error.None) {return}
-    if !testing.expectf(t,kai.agent_server_attach(&mac.agent,org,server_addr,&why)==.None,"admin attaches server: %s",why) {return}
-    testing.expect(t,os.is_dir(fmt.tprintf("%s/server/orgs/%s",folder,id_text(org))),"server created org tenant store")
-    srv_key,srv_addr,has_srv:=kai.team_org_server(&mac.team,org)
-    testing.expect(t,has_srv && srv_key==h.team.identity.key && srv_addr==server_addr,"org lists server as Node")
-
-    repo:=kai.random_id(kai.Repo_Id)
-    kai.team_repo_set(&mac.team,org,{id=repo,name="game"})
-    rev:=change_of(t,&mac.s,&mac.team.identity,{{"hello.txt","offline invite works\n"}})
-    kai.team_publish(&mac.team,org,repo,{{"main",rev}})
-    kai.agent_changed(&mac.agent)
-
-    Held :: struct {h:^Hub,s:^store.Store,org:kai.Org_Id,rev:kai.Revision,key:kai.Key}
-    held:=Held{h=&h,org=org,rev=rev}
-    if !testing.expect(t,until(20,&held,proc(data:rawptr) -> bool {
-        x:=(^Held)(data)
-        s,e:=kai.team_store(&x.h.team,x.org)
-        if e!=.None {return false}
-        missing:=make([dynamic]store.Hash,context.temp_allocator)
-        kai.closure_walk(s,{x.rev},nil,&missing)
-        return len(missing)==0 && kai.object_kind(s,x.rev)==.Change
-    }),"server synced the repo before admin goes offline") {return}
-
-    mac_addr:=fmt.tprintf("127.0.0.1:%d",kai.agent_port(&mac.agent))
-    invite,via_server,ie:=kai.agent_invite(&mac.agent,org,.Writer,"",{mac_addr},context.temp_allocator,&why)
-    if !testing.expectf(t,ie==.None && via_server,"offline server invite created: %v %v %s",ie,via_server,why) {return}
-
-    // Stop Admin completely: Writer joins and pulls while Admin is OFF.
-    kai.agent_stop(&mac.agent)
-    mac.running=false
-
-    joined,je:=kai.agent_join(&pc.agent,invite,&why)
-    if !testing.expectf(t,je==.None && joined==org,"writer joins via server while admin is off: %v %s",je,why) {return}
-    kai.team_link(&pc.team,{local=kai.random_id(kai.Repo_Id),org=org,repo=repo})
-    kai.agent_changed(&pc.agent)
-    pc_held:=Held{s=&pc.s,org=org,rev=rev}
-    if !testing.expect(t,until(20,&pc_held,proc(data:rawptr) -> bool {
-        x:=(^Held)(data)
-        missing:=make([dynamic]store.Hash,context.temp_allocator)
-        kai.closure_walk(x.s,{x.rev},nil,&missing)
-        return len(missing)==0 && kai.object_kind(x.s,x.rev)==.Change
-    }),"writer pulls the repo whole from server while admin is off") {return}
-
-    // Web view recognizes the offline-admitted member too.
-    testing.expect(t,account_set(&h,pc.team.identity.key,"ben","correct horse"),"offline-admitted member sets web sign-in")
-    status,head,_:=http(h.port,"POST","/login","name=ben&password=correct+horse")
-    cookie:=cookie_of(head)
-    testing.expect(t,status==303 && cookie!="","offline-admitted member signs into web view")
-    page_status,_,text:=http(h.port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=cookie)
-    testing.expect(t,page_status==200 && strings.contains(text,"Members") && strings.contains(text,"game"),"web view lists org members and private repo")
-
-    // Admin restarts later: recognizes Writer and merges admission into signed Org record.
-    if !testing.expect_value(t,kai.agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1"}),kai.Error.None) {return}
-    mac.running=true
-    merged:=Held{s=&mac.s,org=org,key=pc.team.identity.key}
-    testing.expect(t,until(20,&merged,proc(data:rawptr) -> bool {
-        x:=(^Held)(data)
-        raw,_,e:=kai.org_head(x.s,x.org,context.temp_allocator)
-        if e!=.None {return false}
-        role,ok:=kai.org_role(&raw,x.key)
-        return ok && role==.Writer
-    }),"admin restarts, recognizes writer and promotes admission into signed org record")
-
-    // Self-registration respects --max-orgs (2).
-    org2,_:=kai.team_org_create(&mac.team,"second")
-    testing.expectf(t,kai.agent_server_attach(&mac.agent,org2,server_addr,&why)==.None,"second org attaches within max_orgs: %s",why)
-    org3,_:=kai.team_org_create(&mac.team,"third")
-    testing.expect(t,kai.agent_server_attach(&mac.agent,org3,server_addr)!=.None,"third org refused past max_orgs")
-    testing.expect(t,!os.exists(fmt.tprintf("%s/server/orgs/%s",folder,id_text(org3))),"refused org creates no tenant folder")
-}
-
-// Replayed 1-use invites and forged admissions (including a server attempting
-// to sign a grant itself) are all refused.
-@(test)
-forged_or_replayed_offline_admissions_are_refused :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-hub-forged-admit")
-    if folder=="" {return}
-    mac,pc1,pc2:Machine
-    if !machine_open(t,&mac,folder,"ana") || !machine_open(t,&pc1,folder,"ben") || !machine_open(t,&pc2,folder,"cal") {return}
-    defer machine_close(&mac)
-    defer machine_close(&pc1)
-    defer machine_close(&pc2)
-
-    h:Hub
-    why,ok:=hub_start(&h,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=0,http="127.0.0.1:0",name="cloud",max_orgs=4})
-    if !testing.expectf(t,ok,"the server starts: %s",why) {return}
-    defer hub_stop(&h)
-    server_addr:=fmt.tprintf("127.0.0.1:%d",kai.agent_port(&h.agent))
-
-    if !testing.expect_value(t,kai.agent_start(&mac.agent,&mac.team,{port=0,host="127.0.0.1"}),kai.Error.None) {return}
-    mac.running=true
-    if !testing.expect_value(t,kai.agent_start(&pc1.agent,&pc1.team,{port=-1}),kai.Error.None) {return}
-    pc1.running=true
-    if !testing.expect_value(t,kai.agent_start(&pc2.agent,&pc2.team,{port=-1}),kai.Error.None) {return}
-    pc2.running=true
-
-    org,_:=kai.team_org_create(&mac.team,"studio")
-    if !testing.expect_value(t,kai.agent_server_attach(&mac.agent,org,server_addr),kai.Error.None) {return}
-    mac_addr:=fmt.tprintf("127.0.0.1:%d",kai.agent_port(&mac.agent))
-    inv1,via1,e1:=kai.agent_invite(&mac.agent,org,.Writer,"",{mac_addr},context.temp_allocator)
-    if !testing.expect(t,e1==.None && via1,"offline invite created") {return}
-
-    // First invite succeeds once; replay by a second device is refused.
-    if _,je:=kai.agent_join(&pc1.agent,inv1);!testing.expect_value(t,je,kai.Error.None) {return}
-    _,replay_err:=kai.agent_join(&pc2.agent,inv1)
-    testing.expect_value(t,replay_err,kai.Error.Expired)
-
-    // Direct cryptographic verification: a server, writer, stranger, tampered
-    // signature, wrong secret, or duplicate claim cannot forge membership.
-    writer:=kai.identity_make()
-    stranger:=kai.identity_make()
-    stranger2:=kai.identity_make()
-    testing.expect_value(t,kai.team_member_set(&mac.team,org,{key=writer.key,role=.Writer,name="W",device="pc"}),kai.Error.None)
-    org_rec,_,oe:=kai.org_head(&mac.s,org,context.temp_allocator)
-    if !testing.expect_value(t,oe,kai.Error.None) {return}
-
-    make_pair :: proc(t:^testing.T,org:kai.Org_Id,signer,claimer:^kai.Identity,secret:[32]u8) -> (gb,cb:[]u8) {
-        g:=kai.Invite_Grant{org=org,secret_hash=kai.secret_digest(secret),role=.Writer,expires=time.now()._nsec+i64(time.Hour),signer=signer.key}
-        ge,ce:kai.Error
-        gb,ge=kai.invite_grant_encode(&g,signer,context.temp_allocator)
-        testing.expect_value(t,ge,kai.Error.None)
-        c:=kai.Invite_Claim{org=org,secret=secret,key=claimer.key,name="Bob",device="box"}
-        cb,ce=kai.invite_claim_encode(&c,claimer,context.temp_allocator)
-        testing.expect_value(t,ce,kai.Error.None)
-        return
-    }
-
-    secret,wrong_secret:[32]u8
-    crypto.rand_bytes(secret[:])
-    crypto.rand_bytes(wrong_secret[:])
-    gb,cb:=make_pair(t,org,&mac.team.identity,&stranger,secret)
-
-    // Tampered grant or claim signature, or mismatched secret.
-    bad_g:=slice.clone(gb,context.temp_allocator);bad_g[len(bad_g)-1]~=1
-    _,eg:=kai.admission_encode(bad_g,cb,context.temp_allocator)
-    testing.expect_value(t,eg,kai.Error.Corrupt)
-    bad_c:=slice.clone(cb,context.temp_allocator);bad_c[len(bad_c)-1]~=1
-    _,ec:=kai.admission_encode(gb,bad_c,context.temp_allocator)
-    testing.expect_value(t,ec,kai.Error.Corrupt)
-    _,wrong_cb:=make_pair(t,org,&mac.team.identity,&stranger,wrong_secret)
-    _,es:=kai.admission_encode(gb,wrong_cb,context.temp_allocator)
-    testing.expect_value(t,es,kai.Error.Unauthorized)
-
-    // Server (.Node), Writer, or stranger cannot forge an admin Invite_Grant.
-    for forger in ([]^kai.Identity{&h.team.identity,&writer,&stranger}) {
-        fg,fc:=make_pair(t,org,forger,&stranger2,secret)
-        ad_b,ae:=kai.admission_encode(fg,fc,context.temp_allocator)
-        if testing.expect_value(t,ae,kai.Error.None) {
-            addr,pe:=kai.object_put(&mac.s,.Admission,ad_b)
-            testing.expect_value(t,pe,kai.Error.None)
-            _,ace:=kai.admission_accept(&mac.s,&org_rec,addr)
-            testing.expect_value(t,ace,kai.Error.Unauthorized)
-        }
-    }
-
-    // Valid admission accepted once; a second claim reusing the same 1-use grant is refused.
-    ok_b,ok_ae:=kai.admission_encode(gb,cb,context.temp_allocator)
-    testing.expect_value(t,ok_ae,kai.Error.None)
-    ok_addr,_:=kai.object_put(&mac.s,.Admission,ok_b)
-    changed,ace:=kai.admission_accept(&mac.s,&org_rec,ok_addr)
-    testing.expect(t,ace==.None && changed,"valid admission accepted")
-    _,dup_cb:=make_pair(t,org,&mac.team.identity,&stranger2,secret)
-    dup_b,_:=kai.admission_encode(gb,dup_cb,context.temp_allocator)
-    dup_addr,_:=kai.object_put(&mac.s,.Admission,dup_b)
-    _,dup_err:=kai.admission_accept(&mac.s,&org_rec,dup_addr)
-    testing.expect_value(t,dup_err,kai.Error.Unauthorized)
+    testing.expectf(t,took<time.Second,"the server stops in %v with clients idle and slow",took)
 }

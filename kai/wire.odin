@@ -61,6 +61,7 @@ Msg :: enum u8 {
     Watch,         // org -> Ok, then an Event of this id whenever a ref or a lock of the org moves
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
     Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs, Locks), nothing (Org) or who sent it and its bytes (Note)
+    Web_Login,     // name, password (no org) -> Ok: the name and password this device signs in with on the server's web view
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server

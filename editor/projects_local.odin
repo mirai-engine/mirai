@@ -8,6 +8,7 @@ import "mirai:cook/build"
 import "mirai:cook/install"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:kai/remote"
 import "mirai:platform"
 import "mirai:project"
 import "mirai:std/base"
@@ -18,25 +19,10 @@ import "mirai:ui"
 // builds left, and moves its folder to the Trash once a snapshot keeps its
 // working copy in the store. The right-click menu of a row reaches each.
 
-// Takes the org's main into the workspace at folder and says what it did.
+// Takes the org's main into the workspace at folder, as a job: a pull from
+// the org's server, then an update, which says what it did.
 projects_update :: proc(s:^Session,folder:string) {
-    t,message:=kai_team_of(s)
-    if t==nil {
-        notify(s,message)
-        return
-    }
-    result,e:=ka.project_update_folder(&s.store,t,folder,kai_types(s))
-    if e!=.None {
-        notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))
-        return
-    }
-    if p:=s.projects;p!=nil && p.shown {projects_rows_read(s)}
-    switch {
-    case result.up_to_date: notify(s,fmt.tprintf("Already up to date with %s",ka.BOOKMARK_DEFAULT))
-    case result.conflicts==1: notify(s,fmt.tprintf("Updated from %s: 1 file is in conflict, review it in the Kai tab",ka.BOOKMARK_DEFAULT))
-    case result.conflicts>1: notify(s,fmt.tprintf("Updated from %s: %d files are in conflict, review them in the Kai tab",ka.BOOKMARK_DEFAULT,result.conflicts))
-    case: notify(s,fmt.tprintf("Updated from %s",ka.BOOKMARK_DEFAULT))
-    }
+    if message:=kai_job_start(s,{kind=.Update_Folder,folder=folder});message!="" {notify(s,message)}
 }
 
 // Why the launcher may not change the folder of a project: being opened,
@@ -179,7 +165,7 @@ projects_remove_local :: proc(s:^Session,folder:string) -> string {
     if !platform.trash(absolute) {return fmt.tprintf("%s could not be moved to the Trash: nothing was removed",absolute)}
     if kai && aside.linked && aside.alone {
         if t,_:=kai_team_of(s);t!=nil {
-            if e:=vcs.team_unlink(t,aside.repo);e!=.None {notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))}
+            if e:=remote.team_unlink(t,aside.repo);e!=.None {notify(s,fmt.tprintf("Kai: %s",t.why!=""?t.why:vcs.error_text(e)))}
         }
     }
     for i:=project.recent_count(&p.recent)-1;i>=0;i-=1 {
@@ -228,7 +214,7 @@ projects_row_menu :: proc(s:^Session) {
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=.Play,disabled=busy}) {
             if message:=projects_open(s,folder);message!="" {notify(s,message)}
         }
-        if ka.sync_behind(row.sync) && row.main_here && ui.menu_item(ctx,ui.id(ctx,"update"),"Update from main",{icon=ui.icon_user(u8(User_Icon.Down)),disabled=busy}) {projects_update(s,folder)}
+        if ka.sync_behind(row.sync) && ui.menu_item(ctx,ui.id(ctx,"update"),"Update from main",{icon=ui.icon_user(u8(User_Icon.Down)),disabled=busy}) {projects_update(s,folder)}
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"clean"),"Clean build cache",{icon=.Refresh,disabled=busy}) {
             if message:=projects_cache_clean(s,folder);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("The build cache of %s was removed: its next opening builds it again",base.text_get(row.name[:])))}
         }

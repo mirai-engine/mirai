@@ -30,7 +30,7 @@ kai_detail_read :: proc(s:^Session,revision:vcs.Revision,path:string,out:^ka.Fil
     #partial switch e:=ka.file_detail(w,revision,path,out,allocator);e {
     case .None: return ""
     case .Invalid_Argument: return fmt.tprintf("the change did not change %s: give a file it lists",path)
-    case .Missing: return fmt.tprintf("the bytes of %s are not in this store yet: the agent pulls what the shared bookmarks reach",path)
+    case .Missing: return fmt.tprintf("the bytes of %s are not in this store yet: kai.fetch (Fetch files in the log) brings them from the org's server",path)
     case: return fmt.tprintf("what the change did to %s does not read: %s",path,vcs.error_text(e))
     }
 }

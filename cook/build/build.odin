@@ -82,8 +82,8 @@ Desc :: struct {
     test:Test_Options,           // Test: how its executable runs
     store_root:string,           // Game: the store whose texture cache its cook uses; "": the machine's (store.default_root)
     asset_skip:bool,             // Build: the paths of assets the code names are not checked, for a caller that imports them once the library is built
-    peers:cache.Peers_Open,      // Game: what gives its cook what the peers of the project's org built and takes what it builds (cook/kai.peers_open); nil: none
-    cache_source:cache.Source,   // Game: the same through an agent its caller runs (cook/kai.agent_source), which outlives the job; peers is then not opened
+    peers:cache.Peers_Open,      // Game: what gives its cook what the machines of the project's org built, through the org's cache on its server, and gives it what it builds (cook/kai.peers_open); nil: none
+    cache_source:cache.Source,   // Game: the same through a team its caller keeps open (cook/kai.shared_source), which outlives the job; peers is then not opened
     allocator:runtime.Allocator, // of the job. Unset: context.allocator
     parsed:^Parsed,              // what the caller parsed of the project for this build (target_state), which outlives the job; nil: the job parses
 }

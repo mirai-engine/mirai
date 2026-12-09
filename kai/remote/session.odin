@@ -309,6 +309,17 @@ secret_of :: proc(l:^Session,answer:[]u8,e:kai.Error) -> (secret:[32]u8,error:ka
     return secret,.None
 }
 
+// Sets the name and password this device signs in with on the server's web
+// view, where it sees what its role in each org of the server lets it see: a
+// member of one of them. The name is the device's that set it first.
+web_login :: proc(l:^Session,name,password:string) -> kai.Error {
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_sized(&w,name)
+    kai.write_sized(&w,password)
+    _,e:=send(l,.Web_Login,&w)
+    return e
+}
+
 // --- Refs and locks ---
 
 // The bookmarks of a repository and the head each device pushed, in

@@ -45,6 +45,7 @@ Server_Options :: struct {
     quota:i64,    // bytes the repositories of one org may hold; 0: no bound
     cache_quota:i64, // bytes past which a sweep forgets the outputs of an org's cache asked for longest ago; 0: no bound
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
+    http:string,  // IPv4 host:port of the web view, plain HTTP for a TLS proxy before it; "": none
 }
 
 Server :: struct {
@@ -63,6 +64,7 @@ Server :: struct {
     ended:sync.Cond,        // a slot was freed
     stopping:bool,          // atomic
     accept:^thread.Thread,
+    web:Web,
     allocator:runtime.Allocator,
 }
 
@@ -119,8 +121,15 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if le!=nil {return fail(sv,fmt.tprintf("TCP port %d is taken: choose another --port",port))}
     sv.listener,sv.port=listener,port
     if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
+    if options.http!="" {
+        if why,started:=web_start(sv,options.http);!started {
+            net.close(listener)
+            return fail(sv,why)
+        }
+    }
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
+        web_stop(sv)
         net.close(listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
@@ -129,6 +138,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
 
 // Ends every connection, waits for its thread and closes the stores.
 server_stop :: proc(sv:^Server) {
+    web_stop(sv)
     sync.mutex_lock(&sv.lock)
     sync.atomic_store(&sv.stopping,true)
     sync.mutex_unlock(&sv.lock)
@@ -157,6 +167,7 @@ server_free :: proc(sv:^Server) {
         free(o,sv.allocator)
     }
     delete(sv.orgs)
+    delete(sv.web.sessions)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
     crypto.zero_explicit(&sv.operator,32)
@@ -469,8 +480,22 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     sv:=se.sv
     b:=sv.backing
     now:=time.now()._nsec
-    org:=kai.read_value(r,kai.Org_Id)
     whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
+    if kind==.Web_Login {
+        name:=kai.read_sized(r)
+        password:=kai.read_sized(r)
+        if !whole(r) {return false}
+        member:=false
+        for org in folder_orgs(&sv.folder) {
+            o,e:=authority.org_read(b,org)
+            if e==.None {_,member=authority.org_role(&o,se.key)}
+            if member {break}
+        }
+        if !member {return refuse(se,id,.Unauthorized,"this device is in no org of this server: join one first")}
+        if refusal,why:=account_set(sv,se.key,name,password);refusal!=.None {return refuse(se,id,refusal,why)}
+        return answer(se,id)
+    }
+    org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create:
         name:=kai.read_sized(r)
@@ -481,7 +506,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if !sv.options.open && crypto.compare_constant_time(secret[:],sv.operator[:])!=1 {
             return refuse(se,id,.Unauthorized,"this server makes an org only for who holds its operator's secret: ask who runs it")
         }
-        if folder_count(&sv.folder,"org")>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
+        if len(folder_orgs(&sv.folder))>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
         return settle(se,id,authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device}))
     case .Org_Read:
         if !whole(r) {return false}
@@ -864,12 +889,16 @@ folder_backing :: proc(f:^Folder) -> authority.Backing {
     return {data=f,get=folder_get,put=folder_put}
 }
 
-// How many documents the folder keeps under prefix.
+// The orgs whose documents the folder keeps, in the temp allocator.
 @(private)
-folder_count :: proc(f:^Folder,prefix:string) -> int {
-    entries,e:=os.read_all_directory_by_path(strings.concatenate({f.root,"/",prefix},context.temp_allocator),context.temp_allocator)
-    if e!=nil {return 0}
-    return len(entries)
+folder_orgs :: proc(f:^Folder) -> []kai.Org_Id {
+    entries,_:=os.read_all_directory_by_path(strings.concatenate({f.root,"/org"},context.temp_allocator),context.temp_allocator)
+    ids:=make([dynamic]kai.Org_Id,0,len(entries),context.temp_allocator)
+    for x in entries {
+        id:kai.Org_Id
+        if kai.hex_parse(x.name,id[:]) {append(&ids,id)}
+    }
+    return ids[:]
 }
 
 @(private)

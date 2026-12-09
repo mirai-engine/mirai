@@ -31,6 +31,19 @@ member_text :: proc(o:^authority.Org,key:vcs.Key) -> string {
     return hex(key[:4])
 }
 
+// The org as this machine keeps it, read again from its server when it does
+// not list every key of holders: a member that joined since.
+@(private)
+org_naming :: proc(t:^remote.Team,se:^remote.Session,org:vcs.Org_Id,holders:[]vcs.Key) -> authority.Org {
+    o,server,_:=remote.team_org(t,org)
+    for key in holders {
+        if _,listed:=authority.org_role(&o,key);listed {continue}
+        if fresh,e:=remote.team_org_refresh(t,se,org,server);e==.None {return fresh}
+        break
+    }
+    return o
+}
+
 // The locks of the workspace's repository that hold now, by path.
 locks :: proc(p:^Project,t:^remote.Team,out:^[dynamic]Lock_View,allocator:=context.temp_allocator,cancel:^bool=nil) -> vcs.Error {
     l:=project_of(p,t) or_return
@@ -39,7 +52,9 @@ locks :: proc(p:^Project,t:^remote.Team,out:^[dynamic]Lock_View,allocator:=conte
     defer remote.session_close(&se)
     held,e:=remote.locks_read(&se,l.org,l.repo)
     if e!=.None {return remote.team_said(t,&se,e)}
-    o,_,_:=remote.team_org(t,l.org)
+    holders:=make([dynamic]vcs.Key,context.temp_allocator)
+    for x in held.locks {append(&holders,x.holder)}
+    o:=org_naming(t,&se,l.org,holders[:])
     for x in held.locks {
         view:=Lock_View{mine=x.holder==t.identity.key,expires=x.expires}
         view.path=clone(x.path,allocator) or_return
@@ -59,7 +74,7 @@ lock :: proc(p:^Project,t:^remote.Team,path:string,steal:=false,cancel:^bool=nil
     defer remote.session_close(&se)
     e:=remote.lock_take(&se,l.org,l.repo,path,LOCK_SECONDS,steal)
     if e==.Locked {
-        o,_,_:=remote.team_org(t,l.org)
+        o:=org_naming(t,&se,l.org,{se.holder})
         holder=member_text(&o,se.holder)
         t.why=fmt.tprintf("%s holds %s: ask them to publish or unlock it (an admin of the org takes it with --steal)",holder,path)
         return holder,.Locked

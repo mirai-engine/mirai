@@ -32,8 +32,8 @@ what the change did to it as `ka.file_detail` reads it, the same that `kai.log` 
 `file`: a text by its lines with their numbers, the lines it did not touch folded; an asset by the
 rows and fields its driver tells apart, each on its entity; a binary or oversized file by its
 sizes. A detail keeps `ka.DETAIL_ROWS` rows and counts the rest, is read once into its own arena
-when it opens, and draws only the rows in sight. Bytes not in the store yet say so: the agent
-pulls what the shared bookmarks reach.
+when it opens, and draws only the rows in sight. Bytes not in the store yet say so: a clone is
+partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change from the server.
 
 ## Working copy
 
@@ -51,13 +51,13 @@ pulls what the shared bookmarks reach.
   [Kai defines it](../../mirai-kai/references/model.md#operations-and-undo); it is not the undo of
   the document.
 - Commit (`kai_commit`, `kai.commit`, `ka.commit`, the File menu's Commit) closes the working
-  change, starts an empty one on it and shares it with the org's machines without moving main
+  change and starts an empty one on it, on this machine alone: it needs no server, and
+  `kai.push` backs it up on the org's server as this device's head without moving main
   ([commit and publish](../../mirai-kai/references/org.md#commit-and-publish)); the text typed
   names the change that closes, never the one that starts, in the same operation. With no file
   changed, no description and none typed there is nothing to close and it says so. It toasts what
-  it did: shared with N machines of the org, waiting for one, or why it stays on this machine.
-  `kai.new` and `mirai kai new <change...> -m` start a working copy on given changes and describe
-  it.
+  it did (`ka.commit_text`). `kai.new` and `mirai kai new <change...> -m` start a working copy on
+  given changes and describe it.
 - Each file of CHANGES has a check, all on by default; Commit with some off takes only those (a
   split, `kai.commit` with `files`), the description going to the closed half. Checks
   are kept by path, and the files are read again after the snapshot: a file that appeared since is
@@ -65,58 +65,74 @@ pulls what the shared bookmarks reach.
   on while any file is: a click then unchecks them all, and with none checks them all.
 - A change is named by `@`, `@-`, a bookmark or a prefix of its id (`ka.revision_find`). A click on
   a change of the log unfolds its changed files (each of which opens its detail) and, for older
-  commits, a labeled Checkout button that starts a new working copy on that change.
+  commits, a labeled Checkout button that starts a new working copy on that change. A row whose
+  files are on the server only (`Kai_Row.here`, read once per revision with `remote.files_lacking`
+  into `Kai_State.here`) says so and offers Fetch files (`kai.fetch`) instead of Checkout.
 
 ## Team
 
-- The team is the machine's, not the project's (`editor/kai_team.odin`): the Kai state of the
-  editor's store (profile and orgs) and the machine's
-  [agent](../../mirai-kai/references/sync.md#the-agent), which runs in this process on the
-  editor's own store once the machine is in an org or joins one, asking the router to forward its
-  port. A launcher with no project opens it too. A store
-  whose Kai state does not open leaves Team saying why; the other views work.
-- What the views show is read into the team's arena only when `vcs.agent_generation` moved, at
-  most every `KAI_READ_EVERY` (15 s), on explicit Refresh (`kai_team_refresh`), on local writes
-  (`kai_team_wrote`), or when an active pull finishes `whole` (`agent_pull_of`): a frame that
-  changes nothing reads and allocates nothing. Live pull progress reads `agent_pull_of` directly.
-- The Launcher's Team view (`kai_team_build(s, true)`) shows a compact machine status bar, `Join`
-  and `New organization` buttons (opening inline create/join cards), and a grid of clickable
-  organization cards (filtered by the launcher search box). Clicking a card drills into that org's
-  detail view with a Back button, server sync status (`Server synced · host:port` or 1-click Sync
-  to server via `kai.org` `attach`), `MEMBERS` (where admins can change non-server members' roles
-  via dropdown and remove other members via trash button, calling `kai.org`), `REPOSITORIES`,
-  `INVITE` for admins, and a collapsed-by-default `Web view sign-in` disclosure when the org has
-  an attached server (`kai.web_login`, zeroing the password immediately).
-- Inside an open project, Kai -> Team (`kai_team_build(s, false)`) shows ONLY THIS MACHINE and
-  this project's linked org (including admin member role/remove controls, or a 1-line note
-  pointing to Changes or Projects -> Team when not in an org yet); New organization, Join and
-  unrelated orgs never appear inside a project.
+- The team is the machine's, not the project's (`editor/kai_team.odin`): `Kai_Team.team` is the
+  `remote.Team` of the editor's store (profile and orgs, each with its server). A launcher with no
+  project opens it too. A store whose Kai state does not open leaves Team saying why; the other
+  views work, and an action opens it again.
+- One watch thread (`editor/kai_watch.odin`, `Kai_Team.watch`) has a `remote.Team` of its own: it
+  reads every org and the refs of its repositories from their servers when it starts and when
+  asked (Refresh `kai_team_refresh`, a write `kai_team_wrote`, a job that ended), and holds a
+  watching session to the open project's org (with none, the first org): a moved ref, lock or
+  member list is read as it moves. Per org it keeps `Kai_Server` (connected or offline, host,
+  last answered, why); an offline server is asked again after `KAI_RETRY_MIN`, doubling up to
+  `KAI_RETRY_MAX`. The locks of the project's repository stay when the server does not answer,
+  marked stale. What the views show is read into the team's arena (`kai_team_read`,
+  `Kai_Team_View`) only when `watch.moved` moved: a frame that changes nothing reads and allocates
+  nothing.
+- Jobs with the server (`editor/kai_jobs.odin`, `Kai_Team.job`): push, publish, pull, update,
+  fetch, clone, and the launcher's publish and update of a closed project, one at a time, each on
+  a thread with a `remote.Team` of its own. A job on the open project holds its workspace until a
+  frame takes it back (`kai_job_poll`): the tab shows what was last recorded and `kai.status`
+  says so. `Kai_Job` keeps state, reason (stale, offline, unauthorized, conflicts, locked,
+  other), progress (chunks, bytes, total; `kai_job_rate` gives bytes/s and time left) and its
+  server; `kai.job` reads it, `kai.cancel` stops it keeping what moved, and the job line of the
+  views shows it with Cancel or Dismiss.
+- The Launcher's Team view (`kai_team_build(s, true)`) shows a compact machine status bar with the
+  job line, `Join` and `New organization` buttons (opening inline cards: name, server prefilled
+  with `vcs.default_server`, optional operator secret), and a grid of clickable organization
+  cards (filtered by the launcher search box) with their server's status. Clicking a card drills
+  into that org's detail view with a Back button, its server (Connected or Offline · host),
+  `MEMBERS` (admins change other members' roles via dropdown and remove them via trash button,
+  calling `kai.org`), `REPOSITORIES` and `INVITE` for admins.
+- Inside an open project, Kai -> Team (`kai_team_build(s, false)`) shows ONLY THIS MACHINE with the
+  server's status and the job line, and this project's linked org (including admin member
+  role/remove controls, or a 1-line note pointing to Changes or Projects -> Team when not in an
+  org yet); New organization, Join and unrelated orgs never appear inside a project.
 - Each org's `INVITE` section sits under a divider with its own `INVITE` header above the
-  Writer | Reader role switcher, For another machine of mine and Make invite.
-  The generated read-only invite field sits beside a compact clipboard icon button
+  Writer | Reader | Admin role switcher, a field for who it is for and Make invite
+  (`kai_invite_make`). The invite (or a token `kai.token` made) is shown once
+  (`Kai_Team.secret`) in a read-only field beside a compact clipboard icon button
   (`User_Icon.Paste`) that turns into a green checkmark for `KAI_COPIED_SHOW` when copied.
-- Join, web sign-in and server attach run on a thread of the agent (`kai_task_start`), so frames
-  go on: `kai.join` and `kai.web_login` report stage (`none`, `waiting`, `done`, `failed`).
-- Publish to main (Changes) commits the working change whole, uploads it to the org's server and
-  moves main for the org (`kai.publish`, `kai_publish_start`): in an org with a node the upload runs
-  on a thread of the agent (`Kai_Task_Kind.Publish`) and toasts what went up and where, or why main
-  did not move; with none main moves at once. When clean and `@-` matches shared `main`, the
-  button reads `Up to date` (disabled). A project in no org yet goes into one in the same call,
-  Public or Org only, after whatever may refuse, keeping the typed description on failure.
+- Join (`kai_join`) and New organization ask the server while the call waits.
+- Publish to main (Changes) starts a publish job (`kai.publish`): it commits the working change
+  whole, pushes what the server lacks and moves main. When clean and `@-` matches shared `main`,
+  the button reads `Up to date` (disabled). A project in no org yet goes into one in the same
+  call, Public or Org only, after whatever may refuse, keeping the typed description on failure.
+  A publish refused as stale (main moved past this copy; `kai.publish` fails with error data
+  reason `stale`, or its job fails with reason stale) offers Update, then publish (`retry`).
+- Locks (`kai.lock`, `kai.unlock`, `kai.locks`): a changed file another device locked shows
+  "locked by person@device" (`Kai_File.locked_by`, `kai_locked_by`).
 - BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, the
-  repository's shared ones and the newest commit of each other machine of the org, as
+  repository's shared ones and the newest pushed commit of each other machine of the org, as
   person@device (each clickable to start a change on it, with no move arrow).
 - The projects screen header includes a Refresh icon button (`kai_team_refresh`). Linked local
   project rows show Update available and an Update button when shared main has what the working
-  copy lacks and is here (`ka.project_update_folder`: a new working change merging main with what
-  main lacks, so local edits and commits stay and a clash is a conflict value; a merge whose files
-  are main's, with nothing described, is main alone), else a direct Publish button
-  (`kai_launcher_publish`) when ahead of shared main (a Conflicts badge while the working copy has
-  conflicts, which a publish refuses; a Local changes badge for a reader, who may not publish),
-  or a calm Synced badge, as `ka.Workspace_Sync` says: a working copy that holds main's files
-  alone and says nothing more is Synced. All
-  projects also lists unpulled org repositories (counted in its tab), pulled with one click
-  (`kai.clone`). Team beside the tabs opens the Launcher Team view.
+  copy lacks (an Update_Folder job, `ka.project_update_folder`: a new working change merging main
+  with what main lacks, so local edits and commits stay and a clash is a conflict value; a merge
+  whose files are main's, with nothing described, is main alone), else a direct Publish button
+  (a Publish_Folder job, `kai_launcher_publish`) when ahead of shared main (a Conflicts badge
+  while the working copy has conflicts, which a publish refuses; a Local changes badge for a
+  reader, who may not publish), or a calm Synced badge, as `ka.Workspace_Sync` says: a working
+  copy that holds main's files alone and says nothing more is Synced. All projects also lists
+  unpulled org repositories (counted in its tab), pulled with one click (a clone job,
+  `kai.clone`, which opens the folder in the launcher once done). Team beside the tabs opens the
+  Launcher Team view.
 - A right click on a local row opens Open, Update from main, Clean build cache
   (`build.cache_clean`, never `.mirai/kai`) and Remove local copy (`editor/projects_local.odin`).
   Removal is refused for the open or opening project, the engine and its projects, the home, the
@@ -125,9 +141,11 @@ pulls what the shared bookmarks reach.
   holds, and the folder goes to the Trash, so files Kai does not track can come back. A last
   workspace drops its link, so its repository is offered to pull again.
 - When an opening fails, the error banner offers Clean cache & retry.
-- `kai.peers` gives where the agent listens, the machines connected and each repository's pull.
-- The imports of the editor take derived data the org's machines built on a miss and publish what
-  they build (`ka.peers_open`), when the project is a workspace of an org's repository.
+- The builds and imports of the editor read derived data from the org's shared cache on a miss
+  and write what they build (`ka.peers_open`, a `cache.Peers_Open` with its own team per job),
+  when the project is a workspace of an org's repository.
+- Collaboration invites between members go as notes through the org's server (`remote.note`) and
+  arrive on the watching session (`editor/collab_invites.odin`).
 
 ## Conflicts
 
@@ -161,22 +179,28 @@ pulls what the shared bookmarks reach.
   `editor_kai_methods_record_read_and_settle_the_working_copy` (`editor/kai_test.odin`).
 - `collab_coauthorship_and_agent_turns_record_in_change` (`editor/collab_share_test.odin`): the
   key of a guest and the turn of an agent recorded in the host's change.
-- `editor_kai_publishes_to_main_and_a_launcher_pulls_it` (`editor/kai_test.odin`): two editors
-  with their stores and agents on 127.0.0.1 (`mesh_loopback`); the first names itself, makes an
-  org and publishes into it in one call, and invites; the second, a launcher with no project,
-  joins and pulls the repository from Repositories until its files are there.
-- `editor_kai_team_view_reads_only_when_the_agent_moves` and
-  `editor_kai_team_methods_refuse_hostile_params` (`editor/kai_test.odin`): a still frame reads and
-  allocates nothing, `KAI_READ_EVERY` is 15 s, in-project Team shows only this project's org while
-  Launcher Team shows NEW ORG / JOIN AN ORG, invites use the clipboard icon button, Changes shows
-  Up to date / New branch / expanded log Checkout with no move arrow or `+` icons, and every team
-  method says how to fix params that do not fit.
+- `editor_kai_publishes_through_the_server_and_a_launcher_clones_it` (`editor/kai_test.odin`):
+  two editors with their stores and a `hub.Server` on 127.0.0.1; the first makes an org with the
+  operator's secret and publishes through `kai.publish`; the second, a launcher, joins and clones
+  through `kai.clone` with its progress and server; a stale publish says so and `retry` goes;
+  locks through the API with the holder on a changed file; a collab invite delivered by note;
+  with the server stopped a commit works, a push fails as offline and `kai.status` shows the
+  server offline and the locks stale.
+- `editor_kai_team_view_shows_the_org_and_its_controls`,
+  `editor_kai_team_methods_refuse_hostile_params` and `editor_kai_jobs_and_team_leave_nothing_held`
+  (`editor/kai_test.odin`): a still frame allocates nothing, in-project Team shows only this
+  project's org while Launcher Team shows New organization / Join, invites use the clipboard icon
+  button, Changes shows Up to date / New branch / expanded log Checkout with no move arrow or `+`
+  icons, every team method says how to fix params that do not fit, a token is shown once and
+  dropped, one job at a time, and a job or the team's close leaves no workspace held.
 - `projects_list_refreshes_and_publishes_linked_workspaces` and
   `the_launcher_keeps_its_tabs_below_the_bar_that_drags_the_window` (`editor/projects_test.odin`):
-  Refresh icon button below bar height and direct Publish -> Synced transitions.
+  Refresh icon button below bar height and a direct Publish job -> Synced.
 - `removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders` and
   `the_launcher_offers_update_recovery_and_a_row_menu` (`editor/projects_test.odin`), with
   `a_workspace_behind_main_updates_and_keeps_its_work` (`cook/kai`).
-- In a session: `kai.status`, `kai.commit`, `kai.new`, `kai.split`, `kai.conflicts`, `kai.resolve`
-  and `kai.undo` once each, and `capture` with `ui` of the Kai tab in each of its views. The rest of
-  Kai is verified by [its skill](../../mirai-kai/SKILL.md#verification).
+- In a session (`--store` of a temp folder, a server of `mirai kai serve` on 127.0.0.1):
+  `kai.status`, `kai.commit`, `kai.publish`, `kai.job`, `kai.lock`, `kai.new`, `kai.split`,
+  `kai.conflicts`, `kai.resolve` and `kai.undo` once each, and `capture` with `ui` of the Kai tab in
+  each of its views. The rest of Kai is verified by [its
+  skill](../../mirai-kai/SKILL.md#verification).
