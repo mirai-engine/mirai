@@ -632,7 +632,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     testing.expect(t,strings.contains(projects_remove_refusal(&s,proj),"not a folder"),"a folder removed is not removed twice")
 }
 
-// A linked project the org's main moved past shows Update available and an Update button that
+// A linked project the org's main moved past shows Behind and an Update button that
 // takes main into it; an opening that failed offers to update the git plugin its error names and
 // to clean its build cache; a right click on a row opens its menu, whose Remove local copy asks to
 // confirm.

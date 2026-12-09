@@ -76,6 +76,7 @@ Kai_File :: struct {
     mark:u8,      // A added, D removed, M changed, C in conflict
     changed:bool, // by the working change: a conflict of its parents is listed but not
     locked_by:string, // person@device of another device that holds its lock in the org; "" none
+    locked:bool,  // this device holds its lock
 }
 
 Kai_Row :: struct {
@@ -103,6 +104,8 @@ Kai_View :: struct {
     redo:bool,            // the newest operation is an undo
     fields:[]ka.Field_Conflict, // of the conflict unfolded
     whole:bool,           // the conflict unfolded resolves whole: not an asset
+    sync:ka.Workspace_Sync, // against the org's main, as its server said last
+    main_here:bool,       // behind main: its files are on this machine, so an update needs no server
 }
 
 Kai_State :: struct {
@@ -655,7 +658,15 @@ kai_read :: proc(s:^Session) {
         }
         if !listed {append(&files,d)}
     }
-    for &f in files {f.locked_by=strings.clone(kai_locked_by(s,f.path),a)}
+    for &f in files {
+        holder,mine:=kai_lock_of(s,f.path)
+        f.locked=mine
+        if !mine {f.locked_by=strings.clone(holder,a)}
+    }
+    if t:=s.kai.team;t!=nil && t.status!=.Closed {
+        state:=ka.project_sync_state(&s.store,&t.team,s.project_root)
+        v.sync,v.main_here=state.sync,state.main_here
+    }
     v.files=files[:]
     // A check of a file no longer listed goes.
     for k:=0;k<len(st.toggled); {

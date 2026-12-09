@@ -190,6 +190,7 @@ User_Icon :: enum u8 {
     Pin,Pin_Filled, // a thumbtack: what keeps a chip of the composer, and the same when it keeps one
     Cut,           // scissors
     Paste,         // a clipboard
+    Lock,          // a padlock: a file of the org someone holds
 }
 
 DRAWING_CAPACITY :: 8 // areas plugins draw in one frame
@@ -526,6 +527,16 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
     case .Paste:
         ui.draw_rounded_stroke(ctx,{c.x-5*s,c.y-4.67*s,10*s,11.33*s},1.33*s,1.3*s,color)
         ui.draw_rounded_stroke(ctx,{c.x-2.67*s,c.y-6.67*s,5.33*s,3.33*s},0.67*s,1.3*s,color)
+    case .Lock:
+        ui.draw_rounded_stroke(ctx,{c.x-4.5*s,c.y-1*s,9*s,7.5*s},1.2*s,1.3*s,color)
+        shackle:[7][2]f32
+        for &point,i in shackle {
+            angle:=math.PI+f32(i)*math.PI/6
+            point=c+[2]f32{math.cos(angle)*2.8,-3.6+math.sin(angle)*2.8}*s
+        }
+        ui.draw_polyline(ctx,shackle[:],1.3*s,color)
+        ui.draw_line(ctx,c+[2]f32{-2.8,-3.6}*s,c+[2]f32{-2.8,-1}*s,1.3*s,color)
+        ui.draw_line(ctx,c+[2]f32{2.8,-3.6}*s,c+[2]f32{2.8,-1}*s,1.3*s,color)
     case .Back:
         chevron:=[3][2]f32{{2.5,-5},{-2.5,0},{2.5,5}}
         for &p in chevron {p=c+p*s}

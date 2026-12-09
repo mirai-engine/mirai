@@ -100,8 +100,10 @@ Kai_Job :: struct {
     description:[KAI_DESCRIPTION_BYTES]u8,
     description_length:int,
     join,public,retry:bool,
-    host:[KAI_HOST]u8,   // the server it moved with
+    host:[KAI_HOST]u8,   // the server it moves with: the frames read it while it runs only when host_known
     host_length:int,
+    host_known:bool,     // host was found when it started, and its thread does not write it
+    size:i64,            // bytes it is expected to move, as the org said; 0 unknown
     why:[2*KAI_TEXT]u8,  // its failure, which its thread writes before Ended
     why_length:int,
     said:[2*KAI_TEXT]u8, // what it did
@@ -164,6 +166,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     j.name_length=copy(j.name[:],params.name)
     j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:ka.BOOKMARK_DEFAULT)
     j.description_length=copy(j.description[:],params.description)
+    kai_job_source(s,j,params)
     c:=runtime.default_context()
     c.allocator,c.logger=runtime.heap_allocator(),context.logger
     j.thread=thread.create_and_start_with_poly_data(j,kai_job_run,c)
@@ -173,6 +176,32 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
         return string(j.why[:j.why_length])
     }
     return ""
+}
+
+// The org's server a job moves with and how much it is expected to move, from
+// what the views read: what its strip shows while it runs.
+@(private="file")
+kai_job_source :: proc(s:^Session,j:^Kai_Job,params:Kai_Job_Params) {
+    t:=s.kai.team
+    v:=&t.view
+    org:=params.org
+    switch {
+    case j.project!=nil: if v.org>=0 {org=v.orgs[v.org].id}
+    case params.kind!=.Clone:
+        repo,_,_,_,ok:=vcs.workspace_working_info(&s.store,params.folder)
+        if !ok {return}
+        l,linked:=remote.team_link_of(&t.team,repo)
+        if !linked {return}
+        org=l.org
+    }
+    for &o in v.orgs {
+        if o.id!=org {continue}
+        j.host_length=copy(j.host[:],o.server)
+        j.host_known=j.host_length>0
+        for r in o.repos {
+            if r.id==params.repo {j.size=r.size.? or_else 0}
+        }
+    }
 }
 
 // Asks the job that runs to stop: what it moved stays, and the next one goes
@@ -272,7 +301,7 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     if p!=nil {
         if l,linked:=remote.team_link_of(team,p.workspace.repo.id);linked {j.org=l.org}
     }
-    defer if _,server,e:=remote.team_org(team,j.org);e==.None {j.host_length=copy(j.host[:],remote.server_host(server))}
+    defer if _,server,e:=remote.team_org(team,j.org);e==.None && !j.host_known {j.host_length=copy(j.host[:],remote.server_host(server))}
     switch j.kind {
     case .None:
     case .Push:

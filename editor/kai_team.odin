@@ -52,15 +52,21 @@ Kai_Team_Cards :: struct {open:Kai_Team_Card}
 Kai_Team_Org :: struct {org:vcs.Org_Id}
 Kai_Team_Screen :: union #no_nil {Kai_Team_Cards,Kai_Team_Org}
 
+// An invite or a token nobody used yet: what it is, and its id for a drop.
+Kai_Pending_Line :: struct {name,rest,hex:string}
+
 // What a view shows of an org, its texts made when it is read.
 Kai_Org_Lines :: struct {
     title:string,   // the org's name, in capitals
     role:string,    // "You are admin."
     summary:string, // "3 members · 1 repo"
-    server:string,  // "Connected · host:port", "Offline · host:port" or "host:port" while not asked yet
+    server:string,  // "Connected to host:port", "Offline: local work only" or "Connecting to host:port"
+    offline:string, // why its server does not answer, as a disabled action says it; "" when it answers
     admins:int,
     members:[]Kai_Member_Line,
     repos:[]Kai_Line,
+    invites:[]Kai_Pending_Line,
+    tokens:[]Kai_Pending_Line,
 }
 
 // What the team views show, in the team's arena.
@@ -98,7 +104,16 @@ Kai_Fields :: struct {
     person_length:int,
     role:vcs.Role,       // of the next invite
     public:bool,         // the first publish makes the repository public
+    token_label:[vcs.NAME_MAX]u8, // what the next token is for
+    token_label_length:int,
+    token_scopes:[KAI_SCOPES]bool, // of the next token, by KAI_SCOPE_NAMES
+    token_days:int,      // of KAI_TOKEN_DAYS, how long the next token holds
 }
+
+// The scopes a token gives, as kai.token names them, and how long one holds.
+KAI_SCOPES :: 3
+KAI_SCOPE_NAMES :: [KAI_SCOPES]string{"read","cache-read","cache-write"}
+KAI_TOKEN_DAYS :: [4]int{7,30,90,365}
 
 // Whether the machine's Kai state opened.
 Kai_Team_Status :: enum u8 {
@@ -126,6 +141,8 @@ Kai_Team :: struct {
     secret_meta_length:int,
     publish_org:int,       // of view.orgs, where a first publish goes
     screen:Kai_Team_Screen, // of the launcher's Team view
+    profile_open:bool,     // the profile's fields show, to name this machine again
+    forget:vcs.Org_Id,     // the org whose Forget asks to be confirmed; none: no question
     scroll:[2]f32,
     width:f32,
     watch:Kai_Watch,
@@ -153,6 +170,7 @@ kai_team_open :: proc(s:^Session,retry:=false) {
     }
     t.status,t.why_length=.Open,0
     t.fields.role=.Writer
+    t.fields.token_scopes[0],t.fields.token_days=true,1
     t.fields.server_length=copy(t.fields.server[:],vcs.default_server())
     if t.team.name=="" {
         host:[128]u8
@@ -250,10 +268,43 @@ kai_team_read :: proc(s:^Session) {
         x.title=strings.to_upper(o.name,a)
         x.role=fmt.aprintf("You are %s.",o.role,allocator=a)
         x.summary=fmt.aprintf("%d %s · %d %s",len(o.members),len(o.members)==1?"member":"members",len(o.repos),len(o.repos)==1?"repo":"repos",allocator=a)
-        switch v.servers[i].state {
-        case .Unknown: x.server=o.server
-        case .Connected: x.server=fmt.aprintf("Connected · %s",o.server,allocator=a)
-        case .Offline: x.server=fmt.aprintf("Offline · %s",o.server,allocator=a)
+        server:=&v.servers[i]
+        switch server.state {
+        case .Unknown: x.server=fmt.aprintf("Connecting to %s",o.server,allocator=a)
+        case .Connected: x.server=fmt.aprintf("Connected to %s",o.server,allocator=a)
+        case .Offline:
+            x.server="Offline: local work only"
+            if server.why_length==0 {
+                x.offline=fmt.aprintf("The server %s does not answer: commits and updates onto what was pulled go on here",o.server,allocator=a)
+            } else {
+                why:=transmute([]u8)strings.clone(string(server.why[:server.why_length]),a)
+                if 'a'<=why[0] && why[0]<='z' {why[0]-=32}
+                x.offline=string(why)
+            }
+        }
+        now:=time.now()._nsec
+        x.invites=make([]Kai_Pending_Line,len(o.invites),a)
+        for &n,k in o.invites {
+            hours:=max(n.expires-now,0)/i64(time.Hour)
+            x.invites[k]={
+                name=n.name!=""?fmt.aprintf("For %s",n.name,allocator=a):"For whoever joins",
+                rest=fmt.aprintf("%s · %dh left",ka.role_text(n.role),hours,allocator=a),
+                hex=ka.hex(n.hash[:8],a),
+            }
+        }
+        x.tokens=make([]Kai_Pending_Line,len(o.tokens),a)
+        for &n,k in o.tokens {
+            words:=make([dynamic]string,0,KAI_SCOPES,context.temp_allocator)
+            if .Read in n.scopes {append(&words,"read")}
+            if .Cache_Read in n.scopes {append(&words,"cache-read")}
+            if .Cache_Write in n.scopes {append(&words,"cache-write")}
+            left:="never ends"
+            if n.expires>0 {left=fmt.tprintf("%d days left",max(n.expires-now,0)/i64(24*time.Hour))}
+            x.tokens[k]={
+                name=n.label!=""?n.label:"Unnamed token",
+                rest=fmt.aprintf("%s · %s",strings.join(words[:],", ",context.temp_allocator),left,allocator=a),
+                hex=ka.hex(n.hash[:8],a),
+            }
         }
         x.members=make([]Kai_Member_Line,len(o.members),a)
         for m,k in o.members {
@@ -270,18 +321,9 @@ kai_team_read :: proc(s:^Session) {
         }
         x.repos=make([]Kai_Line,len(o.repos),a)
         for r,k in o.repos {
-            state:="not published yet"
-            switch r.main_state {
-            case .Unpublished:
-            case .Coming: state="main published, on the server"
-            case .Here: state=fmt.aprintf("main %s",r.main[:min(len(r.main),8)],allocator=a)
-            }
-            kind:=r.public?"public":"org only"
-            if bytes,sized:=r.size.?;sized {
-                x.repos[k]={r.name,fmt.aprintf("%s · %s · %s",kind,base.bytes_text(bytes),state,allocator=a)}
-            } else {
-                x.repos[k]={r.name,fmt.aprintf("%s, %s",kind,state,allocator=a)}
-            }
+            what:=fmt.aprintf("%s · %s",r.public?"public":"org only",kai_repo_state(r),allocator=a)
+            if bytes,sized:=r.size.?;sized && r.main_state==.Here {what=fmt.aprintf("%s · %s",what,base.bytes_text(bytes),allocator=a)}
+            x.repos[k]={r.name,what}
         }
     }
     if len(orgs)>0 {v.publish=fmt.aprintf("Publish this project to %s:",orgs[0].name,allocator=a)}
@@ -308,6 +350,16 @@ kai_team_read :: proc(s:^Session) {
     v.locks,v.locks_stale=kai_watch_locks(&t.watch,l,a)
 }
 
+// Where a repository's main is, as its rows say it, in the temp allocator.
+kai_repo_state :: proc(r:ka.Repo_View) -> string {
+    switch r.main_state {
+    case .Unpublished: return "not published yet"
+    case .Coming: return "main on the server"
+    case .Here:
+    }
+    return "here" if r.linked else "main on the server"
+}
+
 // The team to act on, or why there is none; its why is cleared.
 kai_team_of :: proc(s:^Session) -> (t:^remote.Team,message:string) {
     if s.kai==nil {return nil,kai_missing(s)}
@@ -329,14 +381,14 @@ kai_team_server :: proc(t:^Kai_Team) -> (server:Kai_Server,o:^ka.Org_View,ok:boo
     return v.servers[v.org],&v.orgs[v.org],true
 }
 
-// Who holds the lock of path in the open project's repository, when another
-// device does: "" when none or this device.
-kai_locked_by :: proc(s:^Session,path:string) -> string {
-    if s.kai==nil || s.kai.team==nil {return ""}
+// Who holds the lock of path in the open project's repository, and whether
+// it is this device; "" when nobody does.
+kai_lock_of :: proc(s:^Session,path:string) -> (holder:string,mine:bool) {
+    if s.kai==nil || s.kai.team==nil {return}
     for l in s.kai.team.view.locks {
-        if l.path==path && !l.mine {return l.holder}
+        if l.path==path {return l.holder,l.mine}
     }
-    return ""
+    return
 }
 
 // The folder a repository is pulled into: one of the location named after it.

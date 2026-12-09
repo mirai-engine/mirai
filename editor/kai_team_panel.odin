@@ -2,18 +2,20 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
 import "mirai:platform"
+import "mirai:std/base"
 import "mirai:std/serial"
 import "mirai:ui"
 
 // The Team view of the Kai tab (which shows only this project's org), the
-// launcher's Team view (which manages all orgs and joins), the Publish to main
-// of the Changes view and the line of the job with the org's server. They
-// draw what kai_team_read left in the team's arena; a button asks for its
-// kai.* method, which runs between frames as any call does.
+// launcher's Team view (which manages all orgs and joins), the strip of the
+// job with the org's server and the chips that say how a server or a copy
+// stands. They draw what kai_team_read left in the team's arena; a button asks
+// for its kai.* method, which runs between frames as any call does.
 
 KAI_COPIED_SHOW :: 2500*time.Millisecond
 
@@ -55,6 +57,12 @@ kai_buttons :: proc(s:^Session,name:string,labels:[]string,accent:=-1,disabled:=
     return
 }
 
+// An action of the tab that grows with its row; disabled, why shows on hover.
+@(private)
+kai_action :: proc(ctx:^ui.Context,name,label,variant,why:string,tip:="") -> bool {
+    return ui.button(ctx,ui.id(ctx,name,0),{label=label,variant=variant,width=-1,center=true,height=ui.metric(ctx,"control"),disabled=why!="",tip=why!=""?why:tip}).clicked
+}
+
 // Whether buttons of labels fit their texts side by side in the tab.
 @(private)
 kai_side_by_side :: proc(s:^Session,labels:[]string) -> bool {
@@ -74,6 +82,53 @@ KAI_BUTTON_SIDE :: 10
 @(private)
 kai_field :: proc(ctx:^ui.Context,name:string,buffer:[]u8,length:^int,placeholder:string,width:ui.Size={},password:=false) {
     ui.text_field(ctx,ui.id(ctx,name),buffer,length,{placeholder=placeholder,live=true,width=width,password=password})
+}
+
+// A status: a dot in tone and its text, as a pill on the card fill or bare;
+// grow cuts the text where the row ends. tip shows on hover.
+kai_chip :: proc(ctx:^ui.Context,id:ui.Id,text,tone:string,tip:="",grow:=false,bare:=false) {
+    if tip!="" && ai_pointer_on(ctx,id) {ui.tooltip(ctx,tip)}
+    box:=ui.Box{id=id,width=grow?ui.GROW:ui.FIT,height=ui.fixed(22),gap=6,align_y=.Center,padding={bare?0:8,0,bare?0:9,0}}
+    if !bare {box.fill,box.radius=ui.tone(ctx,"card"),11}
+    if ui.box(ctx,box) {
+        if ui.box(ctx,{width=ui.fixed(6),height=ui.fixed(6),fill=ui.tone(ctx,tone),radius=3}) {}
+        size:=ui.metric(ctx,"font_small")
+        if grow {
+            ui.text(ctx,text,{size=size,color=ui.tone(ctx,"text_muted"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
+        } else {
+            ui.label(ctx,text,size,ui.tone(ctx,"text_muted"))
+        }
+    }
+}
+
+// The server of org i of the view as a status: connected, offline with why on
+// hover, or not asked yet.
+@(private)
+kai_server_chip :: proc(ctx:^ui.Context,v:^Kai_Team_View,i:int,id:ui.Id,bare:=true) {
+    tone:="text_faint"
+    switch v.servers[i].state {
+    case .Unknown:
+    case .Connected: tone="success"
+    case .Offline: tone="danger"
+    }
+    kai_chip(ctx,id,v.lines[i].server,tone,tip=v.lines[i].offline,grow=true,bare=bare)
+}
+
+// Where the working copy is against main, as its chip says it.
+kai_sync_text :: proc(sync:ka.Workspace_Sync,main_here:bool) -> (text,tone,tip:string) {
+    switch sync {
+    case .Unlinked:
+    case .Unpublished: return "Unpublished","text_faint","Nobody published main of this repository yet"
+    case .Synced: return "Synced","success","The working copy is main"
+    case .Ahead: return "Ahead","accent","This copy has what main lacks: Publish to main shares it"
+    case .Behind:
+        if main_here {return "Behind","accent","main has what this copy lacks and its files are here: Update takes them with no server"}
+        return "Behind · on server","accent","main has what this copy lacks and its files are on the org's server: Update brings them"
+    case .Diverged:
+        if main_here {return "Diverged","accent","main and this copy each have what the other lacks: Update merges main, then Publish shares the rest"}
+        return "Diverged · on server","accent","main and this copy each have what the other lacks, and main's files are on the org's server: Update brings and merges them"
+    }
+    return
 }
 
 // Shows a view of the tab. The detail of a file belongs to Changes: leaving
@@ -101,58 +156,6 @@ kai_tabs_build :: proc(s:^Session) {
     }
 }
 
-// Publish to main: the working change closes whole and main moves to it for
-// the org. A project in no org yet goes into one in the same call (Public or
-// Org only), so it is never in an org without having been published.
-@(private)
-kai_publish_build :: proc(s:^Session) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    if t==nil {
-        if ui.button(ctx,ui.id(ctx,"kai_share_open"),{label="Share with a team",variant="ghost",width=-1,center=true}).clicked {kai_team_open(s)}
-        return
-    }
-    st:=s.kai.state
-    v:=&t.view
-    description:=kai_typed(st.description[:],st.description_length)
-    j:=&t.job
-    if kai_job_busy(j) {return}
-    if j.state==.Failed && j.reason==.Stale && j.kind==.Publish {
-        kai_line(ctx,"Someone published main meanwhile: an update takes it into this copy, then the publish goes again.","text_faint")
-        if kai_buttons(s,"kai_publish_retry",{"Update, then publish"},accent=0)==0 {
-            kai_ask(s,"kai.publish",`{{"description":%s,"retry":true}}`,kai_quote(description))
-        }
-        return
-    }
-    if v.org>=0 {
-        main_target:vcs.Revision
-        for b in v.shared {
-            if b.name==ka.BOOKMARK_DEFAULT {main_target=b.target;break}
-        }
-        up_to_date:=len(st.view.files)==0 && description=="" && st.view.description=="" && st.view.parent_revision!={} && main_target==st.view.parent_revision
-        kai_line(ctx,v.publish,"text_faint")
-        if kai_buttons(s,"kai_publish",{up_to_date?"Up to date":"Publish to main"},accent=up_to_date?-1:0,disabled=up_to_date)==0 {
-            kai_ask(s,"kai.publish",`{{"description":%s}}`,kai_quote(description))
-        }
-        return
-    }
-    if len(v.orgs)==0 {
-        kai_line(ctx,"Create or join an org in Projects -> Team to publish this project to your other machines and your team.")
-        return
-    }
-    f:=&t.fields
-    t.publish_org=clamp(t.publish_org,0,len(v.orgs)-1)
-    target:=&v.orgs[t.publish_org]
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-        ui.label(ctx,"Organization",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
-        ui.dropdown(ctx,ui.id(ctx,"kai_publish_org"),{list=v.org_names},&t.publish_org,{width=-1,height=ui.metric(ctx,"control")-4})
-    }
-    if pick:=kai_buttons(s,"kai_visibility",{"Org only","Public"},active=f.public?1:0);pick>=0 {f.public=pick==1}
-    if kai_buttons(s,"kai_publish",{"Publish to main"},accent=0)==0 {
-        kai_ask(s,"kai.publish",`{{"description":%s,"org":%s,"visibility":%s}}`,kai_quote(description),kai_quote(org_hex(target.id)),kai_quote(f.public?"public":"org"))
-    }
-}
-
 // The shared bookmarks in BOOKMARKS, then the newest commit of each other
 // machine of the org: a click starts a change on one.
 @(private)
@@ -167,16 +170,15 @@ kai_shared_build :: proc(s:^Session) {
         on:=ai_pointer_on(ctx,row)
         if ui.box(ctx,{id=row,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0},fill=on?ui.tone(ctx,"chip"):{},radius=ui.metric(ctx,"radius_control")}) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
-            kai_row_names(ctx,b.name,!b.here?"on its way":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
+            kai_row_names(ctx,b.name,!b.here?"on the server":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
         }
         if it.clicked && b.here {kai_ask(s,"kai.new",`{{"parents":[%s]}}`,kai_quote(b.name))}
         ui.id_pop(ctx)
     }
 }
 
-// The Team view. In the launcher (launcher=true): org cards overview with
-// New organization / Join actions, drilling into a selected org's members,
-// repositories and invite controls. Inside a project's Kai tab (launcher=false):
+// The Team view. In the launcher (launcher=true): org cards with New
+// organization and Join, drilling into an org. Inside a project's Kai tab:
 // this machine and only this project's org.
 kai_team_build :: proc(s:^Session,launcher:=false) {
     ctx:=s.gui.ctx
@@ -187,54 +189,180 @@ kai_team_build :: proc(s:^Session,launcher:=false) {
         return
     }
     v:=&t.view
-    f:=&t.fields
     if t.team.name=="" {
         kai_head(ctx,"THIS MACHINE",-1)
-        kai_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
-        kai_field(ctx,"kai_device",f.device[:],&f.device_length,"This machine's name, as Mac or Studio PC")
-        name,device:=kai_typed(f.name[:],f.name_length),kai_typed(f.device[:],f.device_length)
-        if kai_buttons(s,"kai_profile",{"Save"},accent=0,disabled=name=="" || device=="")==0 {
-            kai_ask(s,"kai.profile",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
-        }
+        kai_profile_fields(s)
         return
     }
-    if !launcher {
-        kai_head(ctx,"THIS MACHINE",-1)
-        kai_machine_status(s)
-        kai_job_build(s,false)
-        if v.org>=0 && v.org<len(v.orgs) {
-            kai_org_build(s,v.org,false)
-        } else {
-            kai_line(ctx,"This project is not in an org yet. Publish it in Changes, or create/join an org in Projects -> Team.")
-        }
+    if launcher {
+        kai_team_launcher_build(s)
         return
     }
-    kai_team_launcher_build(s)
+    kai_profile_build(s)
+    kai_job_build(s,false)
+    ui.spacer(ctx,0,4)
+    if v.org>=0 && v.org<len(v.orgs) {
+        kai_org_build(s,v.org,false)
+    } else {
+        kai_line(ctx,"This project is in no org yet. Publish it from Changes, or make or join an org in Projects -> Team.")
+    }
 }
 
-// The job with the org's server: what it does and how far it is, with
-// Cancel, or how it ended, with Dismiss. Nothing with no job. strip: the
-// Changes view's, in a well.
+// This machine as its orgs name it, with Edit, or the fields that name it.
+@(private)
+kai_profile_build :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    t:=s.kai.team
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
+        ui.label(ctx,"THIS MACHINE",ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"))
+        ui.spacer(ctx)
+        if !t.profile_open && ui.button(ctx,ui.id(ctx,"kai_profile_edit"),{label="Edit",variant="ghost",height=KAI_HEAD-2,size=ui.metric(ctx,"font_small"),tip="Name yourself and this machine again"}).clicked {
+            f:=&t.fields
+            f.name_length=copy(f.name[:],t.team.name)
+            f.device_length=copy(f.device[:],t.team.device)
+            t.profile_open=true
+        }
+    }
+    if t.profile_open {
+        kai_profile_fields(s)
+        return
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=8,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
+        ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
+        kai_row_names(ctx,t.view.machine,"",ui.tone(ctx,"text"))
+    }
+}
+
+// The fields of the profile and Save.
+@(private)
+kai_profile_fields :: proc(s:^Session) {
+    t:=s.kai.team
+    f:=&t.fields
+    ctx:=s.gui.ctx
+    kai_field(ctx,"kai_name",f.name[:],&f.name_length,"Your name")
+    kai_field(ctx,"kai_device",f.device[:],&f.device_length,"This machine's name, as Mac or Studio PC")
+    name,device:=kai_typed(f.name[:],f.name_length),kai_typed(f.device[:],f.device_length)
+    labels:=[]string{"Save","Cancel"}
+    switch kai_buttons(s,"kai_profile",labels[:t.team.name!=""?2:1],accent=0,disabled=name=="" || device=="") {
+    case 0:
+        kai_ask(s,"kai.profile",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
+        t.profile_open=false
+    case 1: t.profile_open=false
+    }
+}
+
+// The job with the org's server: what it is, and while it runs how far it is
+// with Cancel, or how it ended with Dismiss. Nothing with no job, nor for a
+// publish refused as stale in the Changes view, whose notice offers the way
+// on. strip: the Changes view's, in a well.
 kai_job_build :: proc(s:^Session,strip:bool) {
     t:=s.kai.team
     if t==nil {return}
     j:=&t.job
-    text:=kai_job_text(j)
-    if text=="" {return}
+    state:=sync.atomic_load(&j.state)
+    if state==.Idle || strip && state==.Failed && j.reason==.Stale && j.kind==.Publish {return}
     ctx:=s.gui.ctx
     busy:=kai_job_busy(j)
-    list:=ui.Box{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,2}}
-    if strip {list.padding,list.fill,list.stroke,list.stroke_width,list.radius=ui.padding_all(8),ui.tone(ctx,"well"),ui.tone(ctx,"border"),1,6}
-    if ui.box(ctx,list) {
-        if busy {pulse_dot(ctx,MARK_ARM,true)}
-        size:=ui.metric(ctx,"font_small")
-        ui.text(ctx,text,ui.prose(ctx,size,ui.tone(ctx,j.state==.Failed?"danger":"text_muted")),ui.GROW)
-        if ui.button(ctx,ui.id(ctx,"kai_job_cancel"),{label=busy?"Cancel":"Dismiss",variant=busy?"field":"ghost",height=24,size=size}).clicked {kai_ask(s,"kai.cancel","{{}}")}
+    list:=ui.Box{width=ui.GROW,height=ui.FIT,direction=.Column,gap=6,padding={KAI_ROW_PAD,2,KAI_ROW_PAD,2}}
+    if strip {list.padding,list.fill,list.stroke,list.stroke_width,list.radius=ui.padding_all(10),ui.tone(ctx,"well"),ui.tone(ctx,"border"),1,ui.metric(ctx,"radius_control")}
+    if ui.box(ctx,list) {kai_job_lines(s,j,state,busy)}
+}
+
+// What the strip of a job holds: its title and button, its progress or how it
+// ended, and while it runs the server its bytes move with.
+@(private)
+kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
+    ctx:=s.gui.ctx
+    size:=ui.metric(ctx,"font_small")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(22),gap=7,align_y=.Center}) {
+        switch {
+        case busy: pulse_dot(ctx,MARK_ARM,true)
+        case state==.Done: ui.icon(ctx,.Check,ui.tone(ctx,"success"),12)
+        case state==.Failed: ui.icon(ctx,.Cross,ui.tone(ctx,"danger"),11)
+        case: ui.icon(ctx,.Stop,ui.tone(ctx,"text_faint"),11)
+        }
+        title:[96]u8
+        ui.text(ctx,kai_job_title(j,state,title[:]),{size=size,color=ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD,align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
+        if busy {
+            if ui.button(ctx,ui.id(ctx,"kai_job_cancel"),{label="Cancel",variant="field",height=22,size=size,tip="Stops it: what moved stays, and the next one goes on from there"}).clicked {kai_ask(s,"kai.cancel","{{}}")}
+        } else if ui.icon_button(ctx,ui.id(ctx,"kai_job_cancel"),.Cross,22,"ghost","Dismiss").clicked {
+            kai_ask(s,"kai.cancel","{{}}")
+        }
+    }
+    switch state {
+    case .Idle:
+    case .Running,.Ended: kai_progress_build(ctx,j,ui.GROW)
+    case .Done: ui.text(ctx,string(j.said[:j.said_length]),ui.prose(ctx,size,ui.tone(ctx,"text_muted")),ui.GROW)
+    case .Failed: ui.text(ctx,string(j.why[:j.why_length]),ui.prose(ctx,size,ui.tone(ctx,"danger")),ui.GROW)
+    case .Cancelled: ui.text(ctx,"What moved stays, and the next one goes on from there.",ui.prose(ctx,size,ui.tone(ctx,"text_muted")),ui.GROW)
+    }
+    if busy && j.host_known {
+        source:[KAI_HOST+8]u8
+        ui.text(ctx,fmt.bprintf(source[:],"Server %s",string(j.host[:j.host_length])),{size=ui.metric(ctx,"font_caption"),color=ui.tone(ctx,"text_faint"),ellipsis=true},ui.GROW,ui.fixed(ui.metric(ctx,"font_caption")+4))
     }
 }
 
-// Launcher Team view: overview of organization cards + New/Join actions, or
-// the detail view of a selected organization.
+// What the strip of a job heads with, into buffer.
+@(private)
+kai_job_title :: proc(j:^Kai_Job,state:Kai_Job_State,buffer:[]u8) -> string {
+    DOING :: [Kai_Job_Kind]string{.None="",.Push="Pushing the newest commit",.Publish="Publishing to main",.Pull="Pulling main",.Update="Updating from main",.Fetch="Fetching the files of a change",.Clone="Pulling",.Publish_Folder="Publishing to main",.Update_Folder="Updating from main"}
+    WHAT :: [Kai_Job_Kind]string{.None="",.Push="Push",.Publish="Publish to main",.Pull="Pull of main",.Update="Update from main",.Fetch="Fetch of files",.Clone="Pull",.Publish_Folder="Publish to main",.Update_Folder="Update from main"}
+    doing,what:=DOING,WHAT
+    name:=string(j.name[:j.name_length])
+    switch state {
+    case .Running,.Ended:
+        if j.kind==.Clone {return fmt.bprintf(buffer,"Pulling %s",name)}
+        return doing[j.kind]
+    case .Done:
+        if j.kind==.Clone {return fmt.bprintf(buffer,"Pulled %s",name)}
+        return fmt.bprintf(buffer,"%s done",what[j.kind])
+    case .Failed: return fmt.bprintf(buffer,"%s failed",what[j.kind])
+    case .Cancelled: return fmt.bprintf(buffer,"%s cancelled",what[j.kind])
+    case .Idle:
+    }
+    return ""
+}
+
+// How far a job that runs is: a bar, and what moved of how much, how fast and
+// what is left. The total in bytes is the org's when known, else what the
+// chunks moved so far promise.
+kai_progress_build :: proc(ctx:^ui.Context,j:^Kai_Job,width:ui.Size) {
+    r:=kai_job_rate(j)
+    ratio:=f32(0)
+    total:=j.size
+    if r.total>0 && r.chunks>0 {
+        ratio=f32(f64(r.chunks)/f64(r.total))
+        if total<=0 {total=i64(f64(r.bytes)*f64(r.total)/f64(r.chunks))}
+    } else if total>0 {
+        ratio=f32(f64(r.bytes)/f64(total))
+    }
+    ratio=clamp(ratio,0,1)
+    size:=ui.metric(ctx,"font_small")
+    if ui.box(ctx,{width=width,height=ui.FIT,direction=.Column,gap=5}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(4),fill=ui.tone(ctx,"divider"),radius=2}) {
+            if ratio>0 {
+                if ui.box(ctx,{width=ui.percent(ratio),height=ui.GROW,fill=ui.tone(ctx,"accent"),radius=2}) {}
+            }
+        }
+        text:="Asking the server"
+        if r.bytes>0 {
+            text=base.bytes_text(r.bytes)
+            if total>r.bytes {text=fmt.tprintf("%s of %s%s",text,j.size>0?"":"~",base.bytes_text(total))}
+            if r.bytes_per_second>0 {text=fmt.tprintf("%s · %s/s",text,base.bytes_text(i64(r.bytes_per_second)))}
+            if left:=int(r.eta_seconds+0.5);left>0 {
+                switch {
+                case left<60: text=fmt.tprintf("%s · %d s left",text,left)
+                case left<3600: text=fmt.tprintf("%s · %d min left",text,(left+30)/60)
+                case: text=fmt.tprintf("%s · %.1f h left",text,f64(left)/3600)
+                }
+            }
+        }
+        ui.text(ctx,text,{size=size,color=ui.tone(ctx,"text_muted"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
+    }
+}
+
+// Launcher Team view: this machine and the job, the org cards with New
+// organization and Join, or the detail of one org.
 @(private)
 kai_team_launcher_build :: proc(s:^Session) {
     ctx:=s.gui.ctx
@@ -259,9 +387,8 @@ kai_team_launcher_build :: proc(s:^Session) {
     }
     cards:=&t.screen.(Kai_Team_Cards)
 
-    // Compact machine summary bar.
-    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2,padding={12,8,12,8},fill=ui.tone(ctx,"well"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
-        kai_machine_status(s)
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=4,padding={12,8,12,10},fill=ui.tone(ctx,"well"),stroke=ui.tone(ctx,"border"),stroke_width=1,radius=8}) {
+        kai_profile_build(s)
         kai_job_build(s,false)
     }
 
@@ -284,7 +411,7 @@ kai_team_launcher_build :: proc(s:^Session) {
             kai_field(ctx,"kai_org_operator",f.operator[:],&f.operator_length,"Operator secret of the server (optional)",password=true)
             org,server,operator:=kai_typed(f.org[:],f.org_length),kai_typed(f.server[:],f.server_length),kai_typed(f.operator[:],f.operator_length)
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-                if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create",variant="accent",height=28,center=true,disabled=org=="" || server==""}).clicked {
+                if ui.button(ctx,ui.id(ctx,"kai_org_new",0),{label="Create",variant="accent",height=28,center=true,disabled=org=="" || server=="",tip=org=="" || server==""?"Name the org and give its server":""}).clicked {
                     kai_ask(s,"kai.org",`{{"new":%s,"server":%s,"operator":%s}}`,kai_quote(org),kai_quote(server),kai_quote(operator))
                     f.operator_length=0
                     f.org_length=0
@@ -366,16 +493,13 @@ kai_org_card_build :: proc(s:^Session,i:int) {
     stroke:=ui.tone(ctx,"accent") if on else ui.tone(ctx,"border")
     if ui.box(ctx,{id=card_id,width=ui.GROW,height=ui.fixed(86),gap=12,padding=ui.padding_all(12),align_y=.Center,fill=fill,stroke=stroke,stroke_width=1,radius=8}) {
         projects_tile(ctx,o.name,42,false)
-        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=2}) {
             if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
                 ui.label(ctx,o.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD,fade=true)
                 ui.label(ctx,o.role,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
             }
             ui.label(ctx,x.summary,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"),0,fade=true)
-            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=5,align_y=.Center}) {
-                if v.servers[i].state==.Connected {ui.icon(ctx,.Check,ui.tone(ctx,"success"),11)}
-                ui.label(ctx,x.server,ui.metric(ctx,"font_small"),ui.tone(ctx,v.servers[i].state==.Offline?"danger":"text_faint"),0,fade=true)
-            }
+            kai_server_chip(ctx,v,i,ui.id(ctx,"kai_org_server",i))
         }
         ui.icon(ctx,.Chevron_Right,ui.tone(ctx,"text_faint"),12)
     }
@@ -389,32 +513,12 @@ kai_team_screen_set :: proc(s:^Session,screen:Kai_Team_Screen) {
     if s.projects!=nil {s.projects.scroll=0}
 }
 
-// This machine's row, and the server of the project's org: connected or
-// offline, and why.
+// One org: its server and whether it answers, its members (an admin changes
+// their roles and removes them), its repositories (in the launcher with Pull
+// or Open), and for an admin its invites and tokens; Forget leaves it on this
+// machine only.
 @(private)
-kai_machine_status :: proc(s:^Session) {
-    ctx:=s.gui.ctx
-    t:=s.kai.team
-    v:=&t.view
-    status:=""
-    if v.org>=0 && v.org<len(v.lines) {
-        // The view's own: what a frame shows outlives this call.
-        server:=&v.servers[v.org]
-        status=v.lines[v.org].server
-        if server.state==.Offline && server.why_length>0 {
-            kai_row_names(ctx,v.machine,status,ui.tone(ctx,"text"))
-            kai_line(ctx,string(server.why[:server.why_length]),"danger")
-            return
-        }
-    }
-    kai_row_names(ctx,v.machine,status,ui.tone(ctx,"text"))
-}
-
-// One org block: its server and whether it answers, its members (with role
-// change and remove controls for admins), optional repo list (in launcher),
-// and INVITE controls for admins.
-@(private)
-kai_org_build :: proc(s:^Session,i:int,show_repos:bool) {
+kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     v:=&t.view
@@ -422,23 +526,45 @@ kai_org_build :: proc(s:^Session,i:int,show_repos:bool) {
     x:=&v.lines[i]
     ui.id_push(ctx,ui.id(ctx,"org",i))
     defer ui.id_pop(ctx)
-    kai_head(ctx,x.title,len(o.members))
-    kai_line(ctx,x.role,"text_faint")
-    server:=&v.servers[i]
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
-        if server.state==.Connected {ui.icon(ctx,.Check,ui.tone(ctx,"success"),12)}
-        size:=ui.metric(ctx,"font_small")
-        ui.text(ctx,x.server,{size=size,color=ui.tone(ctx,server.state==.Offline?"danger":"text_muted"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(KAI_HEAD+4),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
+        ui.label(ctx,x.title,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_caption"),font=ui.FONT_SEMIBOLD)
+        ui.spacer(ctx)
+        ui.label(ctx,x.role,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
     }
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {kai_server_chip(ctx,v,i,ui.id(ctx,"kai_server"))}
     is_admin:=o.role=="admin"
+    ui.spacer(ctx,0,4)
+    kai_head(ctx,"MEMBERS",len(o.members))
     for &m,k in x.members {kai_member_row(s,o,x,&m,k,is_admin)}
-    if show_repos {
-        ui.spacer(ctx,0,4)
-        kai_head(ctx,"REPOSITORIES",len(x.repos))
-        for r in x.repos {kai_row_names(ctx,r.name,r.rest,ui.tone(ctx,"text_muted"))}
-        if len(x.repos)==0 {kai_line(ctx,"No repositories published to this org yet.","text_faint")}
+    ui.spacer(ctx,0,4)
+    kai_head(ctx,"REPOSITORIES",len(x.repos))
+    for &r,k in x.repos {
+        ui.id_push(ctx,ui.id(ctx,"repo",k))
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ui.metric(ctx,"row"),26)),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
+            kai_row_names(ctx,r.name,r.rest,ui.tone(ctx,"text"))
+            if launcher {kai_repo_pull_button(s,o,&o.repos[k],ui.id(ctx,"pull"),24)}
+        }
+        ui.id_pop(ctx)
     }
-    if is_admin {kai_invite_build(s,o)}
+    if len(x.repos)==0 {kai_line(ctx,"Nothing published to this org yet.","text_faint")}
+    if is_admin {
+        kai_invite_build(s,o,x)
+        kai_token_build(s,o,x)
+    }
+    ui.spacer(ctx,0,6)
+    if t.forget==o.id {
+        kai_line(ctx,"Forget this org on this machine? It stays on its server, and an invite joins it again.")
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
+            if ui.button(ctx,ui.id(ctx,"kai_forget_confirm"),{label="Forget",variant="danger",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {
+                kai_ask(s,"kai.org",`{{"org":%s,"forget":true}}`,kai_quote(org_hex(o.id)))
+                t.forget={}
+                if launcher {kai_team_screen_set(s,Kai_Team_Cards{})}
+            }
+            if ui.button(ctx,ui.id(ctx,"kai_forget_cancel"),{label="Cancel",variant="ghost",width=-1,center=true,height=ui.metric(ctx,"control")}).clicked {t.forget={}}
+        }
+    } else if ui.button(ctx,ui.id(ctx,"kai_forget"),{label="Forget on this machine",variant="ghost",size=ui.metric(ctx,"font_small"),height=24,tip="The org stays on its server; this machine leaves its list"}).clicked {
+        t.forget=o.id
+    }
 }
 
 // One member row: static role text for non-admins or protected rows; role
@@ -446,21 +572,21 @@ kai_org_build :: proc(s:^Session,i:int,show_repos:bool) {
 @(private)
 kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_Line,k:int,is_admin:bool) {
     ctx:=s.gui.ctx
-    // The roles an admin gives in the dropdown; a server's is not one of them.
+    // The roles an admin gives in the dropdown.
     ROLES :: [3]vcs.Role{.Reader,.Writer,.Admin}
     roles:=ROLES
     index:=-1
     for r,i in roles {if r==m.role {index=i}}
     can_role:=is_admin && index>=0 && !(m.you && x.admins<=1)
     can_remove:=is_admin && !m.you
-    if !can_role && !can_remove {
-        kai_row_names(ctx,m.name,m.rest,ui.tone(ctx,"text"))
-        return
-    }
     ui.id_push(ctx,ui.id(ctx,"member",k))
     defer ui.id_pop(ctx)
     row_h:=max(ui.metric(ctx,"row"),f32(26))
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row_h),gap=6,align_y=.Center,padding={0,0,KAI_ROW_PAD,0}}) {
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row_h),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
+        if !can_role && !can_remove {
+            kai_row_names(ctx,m.name,m.rest,ui.tone(ctx,"text"))
+            return
+        }
         size:=ui.metric(ctx,"font_small")
         ui.text(ctx,m.name,{size=size,color=ui.tone(ctx,"text"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
         if can_role {
@@ -475,22 +601,36 @@ kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_
             if ui.icon_button(ctx,ui.id(ctx,"remove"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Remove member").clicked {
                 kai_ask(s,"kai.org",`{{"org":%s,"member":%s,"remove":true}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex))
             }
+        } else {
+            ui.spacer(ctx,24,24)
         }
     }
 }
 
-// An admin's invite: separated under INVITE so the role switcher is clearly
-// the invite's role, with a compact clipboard icon button beside the read-only
-// invite field that turns into a green check when copied.
+// A pending invite or token: what it is and Drop.
 @(private)
-kai_invite_build :: proc(s:^Session,o:^ka.Org_View) {
+kai_pending_row :: proc(s:^Session,line:^Kai_Pending_Line,k:int,method:string,o:^ka.Org_View) {
+    ctx:=s.gui.ctx
+    ui.id_push(ctx,ui.id(ctx,method,k))
+    defer ui.id_pop(ctx)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ui.metric(ctx,"row"),26)),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
+        kai_row_names(ctx,line.name,line.rest,ui.tone(ctx,"text"))
+        if ui.icon_button(ctx,ui.id(ctx,"drop"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Drop: it no longer works").clicked {
+            kai_ask(s,method,`{{"org":%s,"drop":%s}}`,kai_quote(org_hex(o.id)),kai_quote(line.hex))
+        }
+    }
+}
+
+// An admin's invites: those nobody used yet, then the role, who it is for and
+// Make invite; the invite made shows once with its clipboard button.
+@(private)
+kai_invite_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines) {
     ctx:=s.gui.ctx
     t:=s.kai.team
     f:=&t.fields
     ui.spacer(ctx,0,4)
-    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"divider")}) {}
-    ui.spacer(ctx,0,2)
-    kai_head(ctx,"INVITE",-1)
+    kai_head(ctx,"INVITES",len(x.invites))
+    for &line,k in x.invites {kai_pending_row(s,&line,k,"kai.invite",o)}
     labels:=[]string{"Writer","Reader","Admin"}
     roles:=[]vcs.Role{.Writer,.Reader,.Admin}
     active:=0
@@ -507,14 +647,56 @@ kai_invite_build :: proc(s:^Session,o:^ka.Org_View) {
             notify(s,fmt.tprintf("%s invite copied to clipboard",role==.Admin?"Admin":role==.Reader?"Reader":"Writer"))
         }
     }
-    if t.secret_length==0 || t.secret_org!=o.id {return}
-    // The invite is one word of some 200 letters: a read-only field cuts it at
-    // the panel's edge, and selects and copies it whole.
+    kai_secret_build(s,o,false)
+}
+
+// An admin's tokens, which a build machine or a tool gives the server with no
+// device: those that hold, then what the next gives, what it is for and how
+// long it holds; the token made shows once.
+@(private)
+kai_token_build :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines) {
+    ctx:=s.gui.ctx
+    t:=s.kai.team
+    f:=&t.fields
+    ui.spacer(ctx,0,4)
+    kai_head(ctx,"TOKENS",len(x.tokens))
+    for &line,k in x.tokens {kai_pending_row(s,&line,k,"kai.token",o)}
+    names:=KAI_SCOPE_NAMES
+    some:=false
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
+        for name,i in names {
+            if ui.button(ctx,ui.id(ctx,"kai_token_scope",i),{label=name,variant="toggle",active=f.token_scopes[i],width=-1,center=true,height=ui.metric(ctx,"control"),size=ui.metric(ctx,"font_small")}).clicked {f.token_scopes[i]=!f.token_scopes[i]}
+            some||=f.token_scopes[i]
+        }
+    }
+    kai_field(ctx,"kai_token_label",f.token_label[:],&f.token_label_length,"What it is for (optional)")
+    days:=KAI_TOKEN_DAYS
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
+        f.token_days=clamp(f.token_days,0,len(days)-1)
+        ui.dropdown(ctx,ui.id(ctx,"kai_token_days"),{list={"7 days","30 days","90 days","365 days"}},&f.token_days,{width=96,height=ui.metric(ctx,"control")})
+        if kai_action(ctx,"kai_token","Make token","accent",some?"":"Pick what the token gives") {
+            scopes:=make([dynamic]string,0,KAI_SCOPES,context.temp_allocator)
+            for name,i in names {if f.token_scopes[i] {append(&scopes,kai_quote(name))}}
+            kai_ask(s,"kai.token",`{{"org":%s,"scopes":[%s],"label":%s,"days":%d}}`,kai_quote(org_hex(o.id)),strings.join(scopes[:],",",context.temp_allocator),kai_quote(kai_typed(f.token_label[:],f.token_label_length)),days[f.token_days])
+            f.token_label_length=0
+        }
+    }
+    kai_secret_build(s,o,true)
+}
+
+// The invite or token made last, when it is of org o and of that kind: a
+// read-only field that selects it whole, and a clipboard button that turns
+// into a check when it copied.
+@(private)
+kai_secret_build :: proc(s:^Session,o:^ka.Org_View,token:bool) {
+    ctx:=s.gui.ctx
+    t:=s.kai.team
+    if t.secret_length==0 || t.secret_org!=o.id || t.secret_token!=token {return}
     control:=ui.metric(ctx,"control")
     copied:=t.secret_copied && time.tick_since(t.secret_copied_at)<KAI_COPIED_SHOW
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,align_y=.Center}) {
-        ui.text_field(ctx,ui.id(ctx,"kai_invite_text"),t.secret[:],&t.secret_length,{read_only=true,height=control})
-        if ui.icon_button(ctx,ui.id(ctx,"kai_invite_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),control,"field",copied?"Copied":"Copy invite",copied?ui.tone(ctx,"success"):{}).clicked {
+        ui.text_field(ctx,ui.id(ctx,token?"kai_token_text":"kai_invite_text"),t.secret[:],&t.secret_length,{read_only=true,height=control})
+        if ui.icon_button(ctx,ui.id(ctx,token?"kai_token_copy":"kai_invite_copy"),copied?.Check:ui.icon_user(u8(User_Icon.Paste)),control,"field",copied?"Copied":"Copy",copied?ui.tone(ctx,"success"):{}).clicked {
             kai_invite_copy(s)
         }
     }
