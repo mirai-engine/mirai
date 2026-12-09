@@ -5,7 +5,7 @@ import "core:mem"
 import "mirai:store"
 
 // What a server said last of an org or of one of its repositories, kept on
-// the machine so its views, an update and a publish's checks work while the
+// the machine so its views, a pull and a publish's checks work while the
 // server is away: the document as the server sent it, which this package does
 // not read, and the revisions it names, which a sweep keeps as it keeps what a
 // workspace names (reach.odin).

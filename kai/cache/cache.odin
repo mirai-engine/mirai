@@ -31,7 +31,7 @@ client_open :: proc(c:^Client,team:^remote.Team,org:kai.Org_Id) {
     c^={team=team,org=org}
 }
 
-// A client that bears a token of an org (mirai kai token) instead of being a
+// A client that bears a token of an org (mirai kai org token) instead of being a
 // member of it: a build machine's, which takes and gives what the token's
 // scopes allow. false when text is no token.
 client_open_token :: proc(c:^Client,team:^remote.Team,text:string) -> bool {

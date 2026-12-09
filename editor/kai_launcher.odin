@@ -13,7 +13,7 @@ import "mirai:ui"
 // The org side of the projects screen. All projects lists, after the projects
 // of this machine, the repositories of its orgs it has not pulled, one section
 // per org with its server's status; each is pulled into a folder of the
-// location with one click (kai.clone, a job) and opened, its row showing how
+// location with one click (kai.pull, a job) and opened, its row showing how
 // far the pull is, how fast and what is left. Team shows the Kai tab's Team
 // view in place of the list, so a machine with no project names itself, joins
 // its org with an invite or makes one.
@@ -126,7 +126,7 @@ kai_repo_pull_button :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,id:ui.Id,
         if pulled {
             if message:=projects_open(s,folder);message!="" {notify(s,message)}
         } else {
-            kai_ask(s,"kai.clone",`{{"org":%s,"repository":%s,"folder":%s}}`,kai_quote(org_hex(o.id)),kai_quote(x.name),kai_quote(folder))
+            kai_ask(s,"kai.pull",`{{"org":%s,"repository":%s,"folder":%s}}`,kai_quote(org_hex(o.id)),kai_quote(x.name),kai_quote(folder))
         }
     }
 }
@@ -169,9 +169,9 @@ projects_repository_row :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,busy:b
     }
 }
 
-// Whether the job publishes or updates the project of folder, no editor holding it.
+// Whether the job publishes or pulls the project of folder, no editor holding it.
 kai_job_on_folder :: proc(s:^Session,folder:string) -> bool {
     if s.kai==nil || s.kai.team==nil {return false}
     j:=&s.kai.team.job
-    return (j.kind==.Publish_Folder || j.kind==.Update_Folder) && kai_job_busy(j) && project.path_same(string(j.folder[:j.folder_length]),folder)
+    return (j.kind==.Publish_Folder || j.kind==.Pull_Folder) && kai_job_busy(j) && project.path_same(string(j.folder[:j.folder_length]),folder)
 }

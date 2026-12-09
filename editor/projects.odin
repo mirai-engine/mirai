@@ -82,7 +82,7 @@ Projects_Row :: struct {
     kai:[64]u8,         // what its workspace is on: a bookmark or the working change
     sync:ka.Workspace_Sync, // its Kai workspace against its org's shared main
     can_publish:bool,   // this machine has write permission in its linked org
-    main_here:bool,     // when behind: every object of shared main is in the store, so Update can start
+    main_here:bool,     // when behind: every object of shared main is in the store, so Pull can start
     conflicts:u32,      // files in conflict in its working copy: no Publish until they are resolved
     opened:[32]u8,      // when an editor last opened it, as the list says it
     bytes:i64,          // project content bytes (excluding .mirai and .git)
@@ -1360,8 +1360,8 @@ projects_row :: proc(s:^Session,index:int,row:^Projects_Row,folder:string,busy,o
                 case .Behind,.Diverged:
                     text,tone,tip:=kai_sync_text(row.sync,row.main_here)
                     kai_chip(ctx,chip,text,tone,tip=tip)
-                    if ui.button(ctx,ui.id(ctx,"project_update",index),{label="Update",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
-                        projects_update(s,folder)
+                    if ui.button(ctx,ui.id(ctx,"project_pull",index),{label="Pull",icon=ui.icon_user(u8(User_Icon.Down)),icon_size=12,variant="field",height=24,size=ui.metric(ctx,"font_small"),disabled=busy,tip="Takes main into this copy; local edits and commits stay"}).clicked {
+                        projects_pull(s,folder)
                     }
                 case .Unpublished,.Ahead:
                     if row.conflicts>0 {

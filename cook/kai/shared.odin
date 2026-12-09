@@ -17,7 +17,7 @@ import "mirai:kai/remote"
 
 LABEL_CACHE_KEY :: "kai-1/ddc-cache"
 
-// A token of an org (mirai kai token), for a machine that is in no org of the
+// A token of an org (mirai kai org token), for a machine that is in no org of the
 // project it builds: a build machine takes from and gives to that org's cache
 // with it.
 TOKEN_ENV :: "MIRAI_KAI_TOKEN"

@@ -8,9 +8,9 @@ import "mirai:kai"
 import "mirai:kai/remote"
 import "mirai:store"
 
-KAI_WEB_USAGE :: "kai web-login <server host:port#key | org name> <name> [--store S]"
+KAI_WEB_USAGE :: "kai org web-login <server host:port#key | org name> <name> [--store S]"
 
-// mirai kai web-login: sets the name and password this device signs in with
+// mirai kai org web-login: sets the name and password this device signs in with
 // on a server's web view, named by the server or by an org of this machine on
 // it. The password comes from KAI_PASSWORD, else a line of stdin.
 kai_web_login :: proc(store_root:string,args:[]string) -> int {
@@ -21,13 +21,13 @@ kai_web_login :: proc(store_root:string,args:[]string) -> int {
     root:=store_root!=""?store_root:store.default_root(context.temp_allocator)
     s,se:=store.open(root)
     if se!=.None {
-        fmt.eprintfln("mirai kai web-login: the store at %s does not open (%v): give another with --store",root,se)
+        fmt.eprintfln("mirai kai org web-login: the store at %s does not open (%v): give another with --store",root,se)
         return 1
     }
     defer store.close(&s)
     t:remote.Team
     if remote.team_open(&t,&s)!=.None {
-        fmt.eprintfln("mirai kai web-login: %s",t.why)
+        fmt.eprintfln("mirai kai org web-login: %s",t.why)
         return 1
     }
     defer remote.team_close(&t)
@@ -43,7 +43,7 @@ kai_web_login :: proc(store_root:string,args:[]string) -> int {
     defer remote.session_close(&l)
     if _,_,named:=kai.server_parse(args[0]);named {
         if e:=remote.session_open(&l,args[0],t.identity);e!=.None {
-            fmt.eprintfln("mirai kai web-login: %s",remote.session_why(&l,e))
+            fmt.eprintfln("mirai kai org web-login: %s",remote.session_why(&l,e))
             return 1
         }
     } else {
@@ -56,16 +56,16 @@ kai_web_login :: proc(store_root:string,args:[]string) -> int {
             }
         }
         if matches!=1 {
-            fmt.eprintfln("mirai kai web-login: %s org of this machine is named %s: name the server as host:port#key",matches==0?"no":"more than one",args[0])
+            fmt.eprintfln("mirai kai org web-login: %s org of this machine is named %s: name the server as host:port#key",matches==0?"no":"more than one",args[0])
             return 1
         }
         if remote.team_connect(&t,org,&l)!=.None {
-            fmt.eprintfln("mirai kai web-login: %s",t.why)
+            fmt.eprintfln("mirai kai org web-login: %s",t.why)
             return 1
         }
     }
     if e:=remote.web_login(&l,args[1],password);e!=.None {
-        fmt.eprintfln("mirai kai web-login: %s",remote.session_why(&l,e))
+        fmt.eprintfln("mirai kai org web-login: %s",remote.session_why(&l,e))
         return 1
     }
     fmt.printfln("%s signs in on the server's web view, seeing what this machine's role in each org there lets it see.",args[1])

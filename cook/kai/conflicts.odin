@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:slice"
+import "core:strings"
 import "mirai:asset"
 import "mirai:project"
 import "mirai:std/base"
@@ -27,6 +28,35 @@ Field_Conflict :: struct {
 }
 
 Resolve_Whole :: enum u8 {Fields,Ours,Theirs}
+
+// A file in conflict, as a resolve lists it.
+Conflict_View :: struct {
+    path:string,
+    asset:bool, // its fields resolve one by one; else a side whole, or edited by hand and marked
+    fields:[]Field_Conflict,
+}
+
+// The conflicts of the working copy by path, each asset's with its fields, in allocator.
+conflicts :: proc(w:^vcs.Workspace,types:^asset.Types,out:^[dynamic]Conflict_View,allocator:=context.temp_allocator) -> vcs.Error {
+    for m in w.state.conflicts {
+        view:=Conflict_View{path=strings.clone(m.path,allocator)}
+        fields:=make([dynamic]Field_Conflict,allocator)
+        if types!=nil {view.asset,_=conflict_fields(w,types,m.path,&fields,allocator)}
+        view.fields=fields[:]
+        if _,e:=append(out,view);e!=nil {return .Out_Of_Memory}
+    }
+    return .None
+}
+
+// Resolves every conflict of the working copy with one side whole: how many.
+conflicts_take :: proc(w:^vcs.Workspace,types:^asset.Types,whole:Resolve_Whole) -> (resolved:int,error:vcs.Error) {
+    for len(w.state.conflicts)>0 {
+        path:=strings.clone(w.state.conflicts[0].path,context.temp_allocator)
+        conflict_resolve(w,types,path,whole,nil) or_return
+        resolved+=1
+    }
+    return
+}
 
 // The fields in conflict of the file at path; asset false for a file that is
 // not an asset both sides of which read (text, binary), or whose merge the

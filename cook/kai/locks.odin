@@ -76,7 +76,7 @@ lock :: proc(p:^Project,t:^remote.Team,path:string,steal:=false,cancel:^bool=nil
     if e==.Locked {
         o:=org_naming(t,&se,l.org,{se.holder})
         holder=member_text(&o,se.holder)
-        t.why=fmt.tprintf("%s holds %s: ask them to publish or unlock it (an admin of the org takes it with --steal)",holder,path)
+        t.why=fmt.tprintf("%s holds %s: ask them to publish or release it (an admin of the org takes it with --steal)",holder,path)
         return holder,.Locked
     }
     if e!=.None {return "",remote.team_said(t,&se,e)}

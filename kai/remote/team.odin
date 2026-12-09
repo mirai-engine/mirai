@@ -14,7 +14,7 @@ import "mirai:store"
 // the server each lives on, what each server said last of the org and of its
 // repositories (kai/told.odin), and the org repository each local repository
 // is a workspace of. The server is the authority: what is kept here of it is
-// a copy that lets the views, an update onto what was pulled and a publish's
+// a copy that lets the views, a pull of what an earlier one brought and a publish's
 // checks work while the server is away, and every change of an org is asked
 // of its server and read back. Each procedure that fails says in t.why what
 // failed and how to fix it.
@@ -95,7 +95,7 @@ team_profile_set :: proc(t:^Team,name,device:string) -> kai.Error {
 
 @(private)
 team_named :: proc(t:^Team) -> kai.Error {
-    if t.name=="" || t.device=="" {return team_fail(t,.Invalid_Argument,"name yourself and this machine first: mirai kai profile <your name> <this machine>")}
+    if t.name=="" || t.device=="" {return team_fail(t,.Invalid_Argument,"name yourself and this machine first: mirai kai org me <your name> <this machine>")}
     return .None
 }
 
@@ -187,7 +187,7 @@ team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil) -> kai.Erro
     case .None: return .None
     case .Invalid_Argument: return team_fail(t,e,"a server is named host:port#key, as mirai kai serve prints it")
     case .Unauthorized: return team_fail(t,e,fmt.tprintf("what answers at %s is not that server: check its name (host:port#key) with who runs it",server_host(server)))
-    case: return team_fail(t,.Unreachable,fmt.tprintf("the server at %s does not answer: check the network; what needs no server (commit, undo, update onto what was pulled) goes on",server_host(server)))
+    case: return team_fail(t,.Unreachable,fmt.tprintf("the server at %s does not answer: check the network; what needs no server (commit, undo, a pull of what an earlier one brought) goes on",server_host(server)))
     }
 }
 
@@ -335,7 +335,7 @@ team_bookmark :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id,name:string) -> (t
 
 // Reads the refs of a repository from its server, brings the history of what
 // they name (every change and folder, no file) and keeps what it said: after
-// it a log, a status against main and an update's merge need no server.
+// it a log, a status against main and a pull's merge need no server.
 team_refs_sync :: proc(t:^Team,l:^Session,org:kai.Org_Id,repo:kai.Repo_Id) -> (refs:authority.Refs,error:kai.Error) {
     doc:[]u8
     refs,doc,error=refs_read(l,org,repo)

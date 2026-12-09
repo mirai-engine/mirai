@@ -254,7 +254,7 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     merged:=change_of(t,&b.s,&b.identity,{{"a.txt","mine"},{"b.txt","theirs"}},{mine,theirs})
     testing.expect_value(t,remote.push_head(&b.l,&b.s,org,repo,merged,{mine,theirs}),kai.Error.None)
     m,me=remote.bookmark_move(&b.l,org,repo,"main",mine,merged)
-    testing.expect(t,me==.None && m.held==merged,"the publish after the update moves main")
+    testing.expect(t,me==.None && m.held==merged,"the publish after the pull moves main")
 }
 
 // A change nobody signed never becomes a head, and a head never names a

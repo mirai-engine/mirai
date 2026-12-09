@@ -87,7 +87,7 @@ Kai_Row :: struct {
     conflicts:u32,
     authors,turns:int,
     revision:vcs.Revision,
-    here:bool,    // its files are on this machine; else they stay on the server until a fetch
+    here:bool,    // its files are on this machine; else a switch or a restore brings them first
 }
 
 // What the tab shows, in the arena.
@@ -100,12 +100,12 @@ Kai_View :: struct {
     rows:[]Kai_Row,       // the log, newest first
     picked:[]Kai_File,    // what the change picked in the log did
     bookmarks:[]string,   // name and change, as the tab lists them
-    operation:string,     // the newest operation: what Undo takes back
-    redo:bool,            // the newest operation is an undo
+    operation:string,     // what Undo takes back next; "" nothing
+    redo:bool,            // an undo stands that Redo takes back
     fields:[]ka.Field_Conflict, // of the conflict unfolded
     whole:bool,           // the conflict unfolded resolves whole: not an asset
     sync:ka.Workspace_Sync, // against the org's main, as its server said last
-    main_here:bool,       // behind main: its files are on this machine, so an update needs no server
+    main_here:bool,       // behind main: its files are on this machine, so a pull needs no server
 }
 
 Kai_State :: struct {
@@ -197,9 +197,7 @@ kai_enable :: proc(s:^Session,reset:=false) -> string {
     if s.store.root=="" {return kai_missing(s)}
     if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended {return kai_missing(s)}
     if reset && k.error==.Other_Store {
-        if os.remove_all(project.path(s.project_root,vcs.STATE_FOLDER,allocator=context.temp_allocator))!=nil {
-            return "The Kai workspace of the other store could not be removed"
-        }
+        if !ka.project_forget(s.project_root) {return "The Kai workspace of the other store could not be removed"}
         log.infof("%s leaves the Kai workspace of another store for a new history",s.project_root)
     }
     if ka.project_exists(s.project_root) {return "The project already has a Kai workspace: it opens with the project"}
@@ -439,13 +437,26 @@ kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     return ""
 }
 
-// A new working copy on parents, whose trees merge.
-kai_new :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> string {
-    w,message:=kai_prepare(s)
-    if w==nil {return message}
+// Stands the working copy on a new change over parents, whose trees merge
+// (ka.switch_to). When this machine lacks files of a parent a job brings them
+// from the org's server first and then switches: started says so.
+kai_switch :: proc(s:^Session,parents:[]vcs.Revision,description:string) -> (message:string,started:bool) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    t:^remote.Team
+    if t,message=kai_team_of(s);t==nil {return}
+    if len(parents)>vcs.PARENTS_MAX {return "A change merges fewer changes than that",false}
+    working:=vcs.repo_working(&w.repo)
+    for parent in parents {
+        if kai_here(s.kai.state,w,parent,working) {continue}
+        message=kai_job_start(s,{kind=.Switch,parents=parents,description=description})
+        return message,message==""
+    }
     changed:=make([dynamic]string,context.temp_allocator)
-    _,e:=ka.new_change(w,parents,description,&changed)
-    return kai_finish(s,e,changed[:])
+    _,e:=ka.switch_to(&s.kai.state.project,t,parents,description,&changed)
+    why:=t.why
+    if message=kai_finish(s,e,changed[:]);e!=.None && why!="" {message=why}
+    return
 }
 
 // Whether the file at path is checked in CHANGES: what Commit takes.
@@ -518,8 +529,8 @@ kai_commit :: proc(s:^Session,description:string,paths:[]string) -> (message:str
     return ka.commit_text(&s.kai.state.project,t,id[:min(len(id),8)]),revision,true
 }
 
-// Forgets which changes of the log have their files here: a pull or a fetch
-// brought some.
+// Forgets which changes of the log have their files here: a job with the
+// org's server brought some.
 kai_here_forget :: proc(st:^Kai_State) {clear(&st.here)}
 
 // Whether the files of revision are on this machine, asked once per change
@@ -551,27 +562,49 @@ kai_split :: proc(s:^Session,change:string,paths:[]string,description:string) ->
     return
 }
 
-kai_describe :: proc(s:^Session,revision:vcs.Revision,description:string) -> string {
+// Describes revision again (ka.amend): a change no shared bookmark holds.
+kai_amend :: proc(s:^Session,revision:vcs.Revision,description:string) -> string {
     w,message:=kai_prepare(s)
     if w==nil {return message}
-    _,e:=vcs.change_describe(&w.repo,revision,description)
-    return kai_finish(s,e,nil)
+    t:^remote.Team
+    if t,message=kai_team_of(s);t==nil {return message}
+    _,e:=ka.amend(&s.kai.state.project,t,revision,description)
+    why:=t.why
+    if message=kai_finish(s,e,nil);e!=.None && why!="" {return why}
+    return message
 }
 
-kai_undo :: proc(s:^Session) -> (undone:string,message:string) {
+// Takes back the newest steps operations, or with to everything since the
+// operation it names (ka.undo); redo does again what undos took back
+// (ka.redo). What it did, and "" or why it did not.
+kai_undo :: proc(s:^Session,steps:int,to:string,redo:=false) -> (done:ka.Undone,message:string) {
     w:^vcs.Workspace
     if w,message=kai_prepare(s);w==nil {return}
     changed:=make([dynamic]string,context.temp_allocator)
-    op,e:=ka.undo(w,&changed)
-    return op.description,kai_finish(s,e,changed[:])
+    e:vcs.Error
+    if redo {
+        done,e=ka.redo(w,steps,&changed)
+    } else {
+        t,_:=kai_team_of(s)
+        done,e=ka.undo(w,t,steps,to,&changed)
+    }
+    if message=kai_finish(s,e,changed[:]);e!=.None {message=ka.undo_why(e,redo)}
+    return
 }
 
-kai_restore :: proc(s:^Session,from:vcs.Revision) -> string {
-    w,message:=kai_prepare(s)
-    if w==nil {return message}
+// Gives the working copy the files of from, or only those at and under
+// paths. When this machine lacks files of from a job brings them first and
+// then restores: started says so.
+kai_restore :: proc(s:^Session,from:vcs.Revision,paths:[]string) -> (message:string,started:bool) {
+    w:^vcs.Workspace
+    if w,message=kai_prepare(s);w==nil {return}
+    if !kai_here(s.kai.state,w,from,vcs.repo_working(&w.repo)) {
+        message=kai_job_start(s,{kind=.Restore,revision=from,paths=paths})
+        return message,message==""
+    }
     changed:=make([dynamic]string,context.temp_allocator)
-    e:=ka.restore(w,from,&changed)
-    return kai_finish(s,e,changed[:])
+    e:=ka.restore(w,from,paths,&changed)
+    return kai_finish(s,e,changed[:]),false
 }
 
 kai_bookmark :: proc(s:^Session,name:string,revision:vcs.Revision) -> string {
@@ -581,16 +614,31 @@ kai_bookmark :: proc(s:^Session,name:string,revision:vcs.Revision) -> string {
     return kai_finish(s,vcs.bookmark_set(&w.repo,name,revision),nil)
 }
 
-// Resolves the conflict at path: one side whole, or the merge with theirs for
-// the conflicts whose paths are listed. The file is written and recorded.
-kai_resolve :: proc(s:^Session,path:string,whole:ka.Resolve_Whole,theirs:[]string) -> string {
+// Every file in conflict takes one side whole.
+kai_resolve_all :: proc(s:^Session,whole:ka.Resolve_Whole) -> string {
     w,message:=kai_prepare(s)
     if w==nil {return message}
     types:=kai_types(s)
     if types==nil {return "The editor has no assets"}
-    e:=ka.conflict_resolve(w,types,path,whole,theirs)
+    changed:=make([dynamic]string,0,len(w.state.conflicts),context.temp_allocator)
+    for m in w.state.conflicts {append(&changed,strings.clone(m.path,context.temp_allocator))}
+    _,e:=ka.conflicts_take(w,types,whole)
+    kai_unfold(s,"")
+    if e==.Io {return "A file in conflict could not be written or removed: give this user access to it"}
+    return kai_finish(s,e,changed[:])
+}
+
+// Resolves the conflict at path: one side whole, the merge with theirs for
+// the conflicts whose paths are listed, or with mark the file as it is now.
+// The file is written and recorded.
+kai_resolve :: proc(s:^Session,path:string,whole:ka.Resolve_Whole,theirs:[]string,mark:=false) -> string {
+    w,message:=kai_prepare(s)
+    if w==nil {return message}
+    types:=kai_types(s)
+    if types==nil {return "The editor has no assets"}
+    e:=mark?ka.conflict_settle(w,path):ka.conflict_resolve(w,types,path,whole,theirs)
     if e==.Io {return fmt.tprintf("%s could not be written or removed: give this user access to it",path)}
-    if e==.Invalid_Argument {return fmt.tprintf("%s is not in conflict, or its sides do not read: kai.conflicts lists the files",path)}
+    if e==.Invalid_Argument {return fmt.tprintf("%s is not in conflict, or its sides do not read: kai.resolve with no file lists the files",path)}
     changed:=[1]string{path}
     if s.kai.state.unfolded==path {kai_unfold(s,"")}
     return kai_finish(s,e,changed[:])
@@ -680,7 +728,8 @@ kai_read :: proc(s:^Session) {
         unordered_remove(&st.toggled,k)
     }
     rows:=make([dynamic]ka.Log_Row,context.temp_allocator)
-    ka.log(w,KAI_LOG_ROWS,&rows,a)
+    team,_:=kai_team_of(s)
+    ka.log(w,team,KAI_LOG_ROWS,&rows,a)
     v.rows=make([]Kai_Row,len(rows),a)
     for row,i in rows {
         names:=make([dynamic]string,0,len(row.bookmarks)+1,context.temp_allocator)
@@ -713,9 +762,11 @@ kai_read :: proc(s:^Session) {
         }
     }
     v.bookmarks=marks[:]
-    if op,e:=vcs.op_get(r.s,r.op,a);e==.None {
-        v.operation,v.redo=op.description,op.kind==.Undo
+    if target,e:=vcs.op_undo_target(r);e==.None {
+        if op,oe:=vcs.op_get(r.s,target,a);oe==.None && len(op.parents)>0 {v.operation=op.description}
     }
+    _,redo:=vcs.op_redo_target(r)
+    v.redo=redo==.None
     if st.unfolded!="" {
         fields:=make([dynamic]ka.Field_Conflict,a)
         is_asset:=false

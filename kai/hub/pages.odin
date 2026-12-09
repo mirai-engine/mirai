@@ -51,7 +51,7 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
             return
         }
         if result!=.Signed {
-            login_page(out,"that name and password do not sign in: set them from a member's machine (mirai kai web-login)")
+            login_page(out,"that name and password do not sign in: set them from a member's machine (mirai kai org web-login)")
             out.status=401
             return
         }
@@ -200,7 +200,7 @@ home_page :: proc(sv:^Server,who:^Web_Session,out:^Out) {
         }
     }
     if mine>0 || public>0 {strings.write_string(b,"</ul>")}
-    if mine==0 && public==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server sets a web sign-in from its machine: <code>mirai kai web-login &lt;server&gt; &lt;name&gt;</code>.</p>")}
+    if mine==0 && public==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server sets a web sign-in from its machine: <code>mirai kai org web-login &lt;server&gt; &lt;name&gt;</code>.</p>")}
     page_end(b,out)
 }
 
@@ -395,7 +395,7 @@ login_page :: proc(out:^Out,why:string) {
     strings.write_string(b,"<h1>Sign in</h1>")
     if why!="" {fmt.sbprintf(b,"<p class=\"error\">%s</p>",html(why))}
     strings.write_string(b,`<form method="post" action="/login" class="form"><label>Name <input name="name" autocomplete="username" required></label><label>Password <input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button></form>`)
-    strings.write_string(b,`<p class="muted">A member sets a name and password from its machine: <code>mirai kai web-login &lt;server&gt; &lt;name&gt;</code>. It sees what that machine's role in each org lets it see.</p>`)
+    strings.write_string(b,`<p class="muted">A member sets a name and password from its machine: <code>mirai kai org web-login &lt;server&gt; &lt;name&gt;</code>. It sees what that machine's role in each org lets it see.</p>`)
     page_end(b,out)
 }
 

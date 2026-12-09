@@ -584,7 +584,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
     _,je:=ka.project_join(&kp,team,org,false)
     testing.expect_value(t,je,vcs.Error.None)
-    _,_,pe:=ka.publish(&kp,team,ka.BOOKMARK_DEFAULT,"first",nil)
+    _,_,pe:=ka.publish(&kp,team,{closing="first"},nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
     ka.project_close(&kp)
     testing.expect(t,os.write_entire_file(join(proj,"notes.txt"),transmute([]u8)string("not published\n"))==nil)
@@ -632,12 +632,12 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     testing.expect(t,strings.contains(projects_remove_refusal(&s,proj),"not a folder"),"a folder removed is not removed twice")
 }
 
-// A linked project the org's main moved past shows Behind and an Update button that
+// A linked project the org's main moved past shows Behind and a Pull button that
 // takes main into it; an opening that failed offers to update the git plugin its error names and
 // to clean its build cache; a right click on a row opens its menu, whose Remove local copy asks to
 // confirm.
 @(test)
-the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
+the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     f:=new(Prefab_Fixture);defer free(f)
     if !prefab_fixture_init(t,f,"projects-update") {return}
     defer prefab_fixture_destroy(f)
@@ -668,15 +668,12 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
     if !testing.expect_value(t,ka.project_create(&a,first,&s.store),vcs.Error.None) {return}
     defer ka.project_close(&a)
     link,_:=ka.project_join(&a,team,org,false)
-    _,_,pe:=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"first",nil)
+    _,_,pe:=ka.publish(&a,team,{closing="first"},nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
-    b:ka.Project
-    if !testing.expect_value(t,ka.project_clone(&b,team,second,&s.store,org,link.repo),vcs.Error.None) {return}
-    _,ce:=ka.clone_checkout(&b,team)
-    ka.project_close(&b)
-    testing.expectf(t,ce==.None,"checkout: %s",team.why)
+    _,ce:=ka.project_clone_folder(&s.store,team,second,org,link.repo)
+    if !testing.expectf(t,ce==.None,"pull into a folder: %s",team.why) {return}
     testing.expect(t,os.write_entire_file(project.path(first,"notes.txt",allocator=context.temp_allocator),transmute([]u8)string("from main\n"))==nil)
-    _,_,pe=ka.publish(&a,team,ka.BOOKMARK_DEFAULT,"second",nil)
+    _,_,pe=ka.publish(&a,team,{closing="second"},nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
 
     ctx:ui.Context
@@ -701,14 +698,14 @@ the_launcher_offers_update_recovery_and_a_row_menu :: proc(t:^testing.T) {
         testing.expect(t,!out.overflow && ctx.stats.layout_errors==0,"the launcher lays out cleanly")
     }
     for _ in 0..<2 {frame(t,&ctx,s,{size=size,pointer_absent=true})}
-    update,has_update:=ui.widget_rect(&ctx,ui.id(&ctx,"project_update",0))
-    if !testing.expect(t,has_update && update.w>0,"the row shows Update") {return}
+    update,has_update:=ui.widget_rect(&ctx,ui.id(&ctx,"project_pull",0))
+    if !testing.expect(t,has_update && update.w>0,"the row shows Pull") {return}
     frame(t,&ctx,s,{size=size,pointer=ui.rect_center(update),down={.Left},pressed={.Left}})
     frame(t,&ctx,s,{size=size,pointer=ui.rect_center(update),released={.Left}})
-    if job:=kai_job_wait(s);!testing.expectf(t,job.kind=="update" && job.state=="done","the update is done: %v",job^) {return}
+    if job:=kai_job_wait(s);!testing.expectf(t,job.kind=="pull" && job.state=="done","the pull is done: %v",job^) {return}
     text,read_error:=os.read_entire_file(project.path(second,"notes.txt",allocator=context.temp_allocator),context.temp_allocator)
-    testing.expect(t,read_error==nil && string(text)=="from main\n","Update wrote main's files")
-    testing.expect(t,p.rows[0].sync==.Synced,"the row is synced after Update")
+    testing.expect(t,read_error==nil && string(text)=="from main\n","Pull wrote main's files")
+    testing.expect(t,p.rows[0].sync==.Synced,"the row is synced after Pull")
 
     // An opening that failed with a git plugin error offers the matching retries.
     p.error_length=copy(p.error[:],"The build failed: unreal")

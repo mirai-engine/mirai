@@ -122,11 +122,11 @@ kai_sync_text :: proc(sync:ka.Workspace_Sync,main_here:bool) -> (text,tone,tip:s
     case .Synced: return "Synced","success","The working copy is main"
     case .Ahead: return "Ahead","accent","This copy has what main lacks: Publish to main shares it"
     case .Behind:
-        if main_here {return "Behind","accent","main has what this copy lacks and its files are here: Update takes them with no server"}
-        return "Behind · on server","accent","main has what this copy lacks and its files are on the org's server: Update brings them"
+        if main_here {return "Behind","accent","main has what this copy lacks and its files are here: Pull takes them with no server"}
+        return "Behind · on server","accent","main has what this copy lacks and its files are on the org's server: Pull brings them"
     case .Diverged:
-        if main_here {return "Diverged","accent","main and this copy each have what the other lacks: Update merges main, then Publish shares the rest"}
-        return "Diverged · on server","accent","main and this copy each have what the other lacks, and main's files are on the org's server: Update brings and merges them"
+        if main_here {return "Diverged","accent","main and this copy each have what the other lacks: Pull merges main, then Publish shares the rest"}
+        return "Diverged · on server","accent","main and this copy each have what the other lacks, and main's files are on the org's server: Pull brings and merges them"
     }
     return
 }
@@ -172,7 +172,7 @@ kai_shared_build :: proc(s:^Session) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
             kai_row_names(ctx,b.name,!b.here?"on the server":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
         }
-        if it.clicked && b.here {kai_ask(s,"kai.new",`{{"parents":[%s]}}`,kai_quote(b.name))}
+        if it.clicked && b.here {kai_ask(s,"kai.switch",`{{"parents":[%s]}}`,kai_quote(b.name))}
         ui.id_pop(ctx)
     }
 }
@@ -245,7 +245,7 @@ kai_profile_fields :: proc(s:^Session) {
     labels:=[]string{"Save","Cancel"}
     switch kai_buttons(s,"kai_profile",labels[:t.team.name!=""?2:1],accent=0,disabled=name=="" || device=="") {
     case 0:
-        kai_ask(s,"kai.profile",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
+        kai_ask(s,"kai.org",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
         t.profile_open=false
     case 1: t.profile_open=false
     }
@@ -305,8 +305,8 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
 // What the strip of a job heads with, into buffer.
 @(private)
 kai_job_title :: proc(j:^Kai_Job,state:Kai_Job_State,buffer:[]u8) -> string {
-    DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing to main",.Pull="Pulling main",.Update="Updating from main",.Fetch="Fetching the files of a change",.Clone="Pulling",.Publish_Folder="Publishing to main",.Update_Folder="Updating from main"}
-    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish to main",.Pull="Pull of main",.Update="Update from main",.Fetch="Fetch of files",.Clone="Pull",.Publish_Folder="Publish to main",.Update_Folder="Update from main"}
+    DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing to main",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Pulling",.Publish_Folder="Publishing to main",.Pull_Folder="Pulling main"}
+    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish to main",.Pull="Pull",.Switch="Switch",.Restore="Restore",.Clone="Pull",.Publish_Folder="Publish to main",.Pull_Folder="Pull of main"}
     doing,what:=DOING,WHAT
     name:=string(j.name[:j.name_length])
     switch state {

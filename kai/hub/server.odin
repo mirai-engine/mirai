@@ -1007,7 +1007,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
                 out.held=target
             } else {
                 out.held,e=authority.bookmark_move(b,org,repo,se.key,name,expect,target)
-                // Where it is goes back: its mover updates onto it.
+                // Where it is goes back: its mover pulls it.
                 if e==.Moved {e=.None}
             }
             if e!=.None {return settle(se,id,e)}

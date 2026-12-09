@@ -280,7 +280,7 @@ kai_team_read :: proc(s:^Session) {
         case .Offline:
             x.server="Offline: local work only"
             if server.why_length==0 {
-                x.offline=fmt.aprintf("The server %s does not answer: commits and updates onto what was pulled go on here",o.server,allocator=a)
+                x.offline=fmt.aprintf("The server %s does not answer: commits and pulls of what an earlier one brought go on here",o.server,allocator=a)
             } else {
                 why:=transmute([]u8)strings.clone(string(server.why[:server.why_length]),a)
                 if 'a'<=why[0] && why[0]<='z' {why[0]-=32}

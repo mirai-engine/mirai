@@ -15,14 +15,14 @@ import "mirai:std/base"
 import "mirai:ui"
 
 // What the launcher does to a project of this machine without a terminal: it
-// takes the org's main into its Kai workspace (Update), removes what its
+// takes the org's main into its Kai workspace (Pull), removes what its
 // builds left, and moves its folder to the Trash once a snapshot keeps its
 // working copy in the store. The right-click menu of a row reaches each.
 
-// Takes the org's main into the workspace at folder, as a job: a pull from
-// the org's server, then an update, which says what it did.
-projects_update :: proc(s:^Session,folder:string) {
-    if message:=kai_job_start(s,{kind=.Update_Folder,folder=folder});message!="" {notify(s,message)}
+// Takes the org's main into the workspace at folder, as a job: a pull, which
+// says what it did.
+projects_pull :: proc(s:^Session,folder:string) {
+    if message:=kai_job_start(s,{kind=.Pull_Folder,folder=folder});message!="" {notify(s,message)}
 }
 
 // Why the launcher may not change the folder of a project: being opened,
@@ -190,7 +190,7 @@ projects_menu_open :: proc(s:^Session,folder:string) {
     ui.popup_open(ctx,projects_menu_id(s),{ctx.pointer.x,ctx.pointer.y,0,0})
 }
 
-// The right-click menu of a row: Open, Update from main, Clean build cache and
+// The right-click menu of a row: Open, Pull main, Clean build cache and
 // Remove local copy, or Remove from list for a folder that is gone.
 projects_row_menu :: proc(s:^Session) {
     p:=s.projects
@@ -214,7 +214,7 @@ projects_row_menu :: proc(s:^Session) {
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"open"),"Open",{icon=.Play,disabled=busy}) {
             if message:=projects_open(s,folder);message!="" {notify(s,message)}
         }
-        if ka.sync_behind(row.sync) && ui.menu_item(ctx,ui.id(ctx,"update"),"Update from main",{icon=ui.icon_user(u8(User_Icon.Down)),disabled=busy}) {projects_update(s,folder)}
+        if ka.sync_behind(row.sync) && ui.menu_item(ctx,ui.id(ctx,"pull"),"Pull main",{icon=ui.icon_user(u8(User_Icon.Down)),disabled=busy}) {projects_pull(s,folder)}
         if !row.missing && ui.menu_item(ctx,ui.id(ctx,"clean"),"Clean build cache",{icon=.Refresh,disabled=busy}) {
             if message:=projects_cache_clean(s,folder);message!="" {notify(s,message)} else {notify(s,fmt.tprintf("The build cache of %s was removed: its next opening builds it again",base.text_get(row.name[:])))}
         }

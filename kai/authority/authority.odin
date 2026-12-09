@@ -80,7 +80,7 @@ error_text :: proc(error:Error) -> string {
     case .Unauthorized: return "the role of this device in the org does not allow it: ask an admin of the org for the role"
     case .Last_Admin: return "the org would have no admin left: make another member an admin first"
     case .Expired: return "the invite or the token is past its time: ask an admin for a new one"
-    case .Moved: return "the bookmark moved since this machine read it: take it with mirai kai update, then publish again"
+    case .Moved: return "the bookmark moved since this machine read it: take it with mirai kai pull, then publish again"
     case .Locked: return "another member holds that file: ask them to release it, or an admin to take it over"
     case .Busy: return "the server's state kept changing: try again"
     case .Conflict: return "the document changed while it was written"

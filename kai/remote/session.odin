@@ -212,7 +212,7 @@ refusal_error :: proc(r:kai.Refusal) -> kai.Error {
 session_why :: proc(l:^Session,e:kai.Error) -> string {
     if l.why!="" {return l.why}
     #partial switch e {
-    case .Unreachable: return "the org's server does not answer: check the network; what needs no server (commit, undo, update onto what was pulled) goes on"
+    case .Unreachable: return "the org's server does not answer: check the network; what needs no server (commit, undo, a pull of what an earlier one brought) goes on"
     case .Unauthorized: return "the server at that address is not the one this machine knows, or this device has no right there: check the server's name (host:port#key)"
     }
     return kai.error_text(e)

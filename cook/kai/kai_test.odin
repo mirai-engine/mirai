@@ -5,6 +5,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:asset"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -162,3 +163,100 @@ a_merge_that_breaks_its_kind_conflicts_as_ours :: proc(t:^testing.T) {
     }
 }
 
+// A file two changes edited apart is a conflict the working copy holds: the
+// status lists it and a resolve its fields, and it resolves by one side
+// whole, field by field, or as it was edited by hand. Each leaves no
+// conflict, and an undo opens it again.
+@(test)
+a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit :: proc(t:^testing.T) {
+    FILE :: "assets/level.scene"
+    folder:=base.test_folder(t,"cook-kai-resolve");if folder=="" {return}
+    s,e:=store.open(strings.concatenate({folder,"/store"},context.temp_allocator))
+    if !testing.expect_value(t,e,store.Error.None) {return}
+    defer store.close(&s)
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    root:=strings.concatenate({folder,"/game"},context.temp_allocator)
+    put :: proc(t:^testing.T,root:string,bytes:[]u8) {
+        full:=strings.concatenate({root,"/",FILE},context.temp_allocator)
+        os.make_directory_all(strings.concatenate({root,"/assets"},context.temp_allocator))
+        testing.expect(t,os.write_entire_file(full,bytes)==nil)
+        old:=time.time_add(time.now(),-time.Hour)
+        os.change_times(full,old,old)
+    }
+    lamp :: proc(t:^testing.T,types:^asset.Types,root:string) -> (position:[3]f32,intensity:f32) {
+        bytes,_:=os.read_entire_file(strings.concatenate({root,"/",FILE},context.temp_allocator),context.temp_allocator)
+        scene:asset.Scene
+        if !testing.expect_value(t,asset.scene_read(&scene,types,bytes),asset.Error.None) {return}
+        defer asset.scene_destroy(&scene)
+        transform,_:=asset.scene_get(&scene,LAMP,"Transform",Test_Transform)
+        light,_:=asset.scene_get(&scene,LAMP,"Light",Test_Light)
+        return transform.position,light.intensity
+    }
+    put(t,root,scene_file(t,&types))
+    p:Project
+    if !testing.expect_value(t,project_create(&p,root,&s,&types),vcs.Error.None) {return}
+    defer project_close(&p)
+    w:=&p.workspace
+    origin,_:=new_change(w,nil,"origin",nil)
+    // Ours moves the lamp; theirs moves it elsewhere and brightens it.
+    edits:=[2]proc(scene:^asset.Scene){
+        proc(scene:^asset.Scene) {
+            moved:=Test_Transform{position={5,0,0},rotation=1,scale={1,1,1}}
+            asset.scene_set(scene,LAMP,"Transform",&moved)
+        },
+        proc(scene:^asset.Scene) {
+            moved:=Test_Transform{position={0,9,0},rotation=1,scale={1,1,1}}
+            asset.scene_set(scene,LAMP,"Transform",&moved)
+            brighter:=Test_Light{{1,1,1},7,10}
+            asset.scene_set(scene,LAMP,"Light",&brighter)
+        },
+    }
+    sides:[2]vcs.Revision
+    for edit,k in edits {
+        new_change(w,{origin},"",nil)
+        put(t,root,scene_file(t,&types,edit))
+        new_change(w,nil,"",nil,closing="a side")
+        sides[k],_=revision_find(w,"@-")
+    }
+    _,me:=new_change(w,sides[:],"",nil)
+    testing.expect_value(t,me,vcs.Error.None)
+
+    Case :: struct {name:string,whole:Resolve_Whole,theirs,edited:bool,position:[3]f32,intensity:f32}
+    cases:=[]Case{
+        {"ours whole",.Ours,false,false,{5,0,0},3},
+        {"theirs whole",.Theirs,false,false,{0,9,0},7},
+        {"the field takes theirs",.Fields,true,false,{0,9,0},7},
+        {"the field keeps ours",.Fields,false,false,{5,0,0},7},
+        {"as edited by hand",.Fields,false,true,{0,0,0},3},
+    }
+    in_conflict :: proc(w:^vcs.Workspace) -> bool {
+        rows:=make([dynamic]Changed,context.temp_allocator)
+        if changes(w,vcs.repo_working(&w.repo),&rows)!=.None {return false}
+        for x in rows {
+            if x.path==FILE && x.mark=='C' {return true}
+        }
+        return false
+    }
+    for c in cases {
+        list:=make([dynamic]Conflict_View,context.temp_allocator)
+        testing.expect_value(t,conflicts(w,&types,&list),vcs.Error.None)
+        if !testing.expectf(t,in_conflict(w) && len(list)==1 && list[0].path==FILE && list[0].asset && len(list[0].fields)==1 && list[0].fields[0].kind==.Value && strings.contains(list[0].fields[0].path,"Transform"),"%s: the status lists the file in conflict, and a resolve the field: %v",c.name,list[:]) {return}
+        re:vcs.Error
+        if c.edited {
+            put(t,root,scene_file(t,&types))
+            re=conflict_settle(w,FILE)
+        } else {
+            picked:=[1]string{list[0].fields[0].path}
+            re=conflict_resolve(w,&types,FILE,c.whole,c.theirs?picked[:]:nil)
+        }
+        position,intensity:=lamp(t,&types,root)
+        totals,_:=vcs.tree_totals(w.repo.s,w.state.tree)
+        testing.expectf(t,re==.None && position==c.position && intensity==c.intensity,"%s: %v, the lamp at %v with %v",c.name,re,position,intensity)
+        testing.expectf(t,len(w.state.conflicts)==0 && totals.conflicts==0 && !in_conflict(w),"%s: no conflict is left",c.name)
+        _,ue:=undo(w,nil,1,"",nil)
+        testing.expectf(t,ue==.None && len(w.state.conflicts)==1,"%s: an undo opens the conflict again: %v",c.name,ue)
+    }
+    testing.expect_value(t,conflict_resolve(w,&types,"assets/nowhere.scene",.Ours,nil),vcs.Error.Invalid_Argument)
+    resolved,ae:=conflicts_take(w,&types,.Theirs)
+    testing.expect(t,ae==.None && resolved==1 && len(w.state.conflicts)==0,"every file in conflict takes one side")
+}

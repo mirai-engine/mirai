@@ -75,7 +75,7 @@ error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
     case .Corrupt: return "a Kai record does not read: fetch it again from the org's server"
-    case .Missing: return "an object of the repository is not in the store: mirai kai fetch takes it from the org's server"
+    case .Missing: return "an object of the repository is not in the store: mirai kai pull takes it from the org's server"
     case .Too_Large: return "past a bound of Kai (files, folder entries, depth, path, parents, sides of a conflict or entries of a log): split it"
     case .Invalid_Argument: return "an argument out of its range"
     case .Out_Of_Memory: return "memory ran out"
