@@ -186,6 +186,14 @@ an_org_on_a_server_is_made_and_joined_by_who_may :: proc(t:^testing.T) {
     testing.expect_value(t,oe,kai.Error.None)
     testing.expect_value(t,len(o.members),3)
     testing.expect_value(t,len(o.invites),0)
+    // A writer lists a repository of its own; one that is listed changes only by an admin.
+    tools:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.repo_set(&writer.l,org,{id=tools,name="tools"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&writer.l,org,{id=tools,name="kit"}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_set(&writer.l,org,{id=kai.random_id(kai.Repo_Id),name="tools"}),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.repo_set(&reader.l,org,{id=kai.random_id(kai.Repo_Id),name="mine"}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_remove(&writer.l,org,tools),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.repo_remove(&admin.l,org,tools),kai.Error.None)
     // A reader's push is refused where it starts, and its head never moves.
     revision:=change_of(t,&reader.s,&reader.identity,{{"a.txt","one"}})
     testing.expect_value(t,remote.push_head(&reader.l,&reader.s,org,repo,revision,nil),kai.Error.Unauthorized)

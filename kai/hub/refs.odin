@@ -132,20 +132,23 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) {return false}
         if x.id==kai.CACHE {return settle(se,id,.Invalid_Argument)}
         if x.access==.Listed || x.min_role!=.None || x.owner_repo!={} || count>0 {return pending(se,id,"keep a repository for some of an org's members")}
-        // An admin's, held while it is listed: a repository that is being
+        // A writer's, held while it is listed: a repository that is being
         // removed is not listed again meanwhile.
         o,oe:=authority.org_read(b,org)
         if oe!=.None {return settle(se,id,oe)}
-        if role,_:=authority.org_role(&o,se.key);role!=.Admin {return settle(se,id,.Unauthorized)}
+        if role,_:=authority.org_role(&o,se.key);role<.Writer {return settle(se,id,.Unauthorized)}
         k,refusal:=store_take(sv,org,x.id,false)
         if k==nil {return refuse_store(se,id,refusal)}
         e:=authority.repo_set(b,org,se.key,x)
         store_done(sv,k)
-        if e==.None {
-            se.standing={}
-            server_event(sv,org,.Org,{})
+        if e!=.None {
+            // What was held of a repository that is not listed is let go.
+            repo_drop(sv,org,x.id)
+            return settle(se,id,e)
         }
-        return settle(se,id,e)
+        se.standing={}
+        server_event(sv,org,.Org,{})
+        return answer(se,id)
     case .Repo_Remove:
         repo:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
