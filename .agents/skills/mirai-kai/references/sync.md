@@ -115,8 +115,7 @@ inside a publish, before the bookmark moves.
   `Unauthorized` and never stands (`a_server_keeps_no_head_it_cannot_stand_behind`). When objects
   still lack (an upload another machine left midway seemed to hold them), the push runs again
   asking every chunk (`deep`), then gives up with `Missing`.
-- A file this machine never fetched and the server lacks cannot go from here: `t.why` says to
-  fetch it first.
+- A file this machine never held and the server lacks cannot go from here: `t.why` says so.
 - `cook/kai` `backup` sends the commit `backup_pending` names (the newest one the server, as it
   said last, does not hold; none for a reader or a project in no org) as this device's head; it
   is a writer's, reads the store alone so it runs beside whatever works on the project, and with
@@ -125,64 +124,72 @@ inside a publish, before the bookmark moves.
 
 ## Publish
 
-- `cook/kai` `publish` opens one session and, in order: reads the repository's refs and the
-  history they name (`team_refs_sync`); runs `publish_prepare`, which refuses a working copy that
-  does not hold where the bookmark is now ([commit and publish](org.md#commit-and-publish));
-  uploads the change as this device's head ([push](#push)); and moves
-  the bookmark from where it read it to the change (`Bookmark_Move`, a compare-and-swap). The
-  server moves it only from `expect` and only to a history it holds whole, as for a head.
-- When another machine published between the read and the move, the server answers where the
-  bookmark is; nothing moves, the change stays on the server as this device's head, and the
-  publish is
-  `Stale` with `t.why` "someone published main meanwhile: mirai kai update (Update in the Kai tab)
-  takes it, then publish again". The update merges main locally and the next publish lands without
-  uploading again (`a_push_a_publish_and_a_pull_go_through_the_server`).
+- `cook/kai` `publish` asks first, with the working change still open, everything that may
+  refuse: it snapshots; a file in conflict (`publish_conflicts`, naming the files and `mirai kai
+  resolve`); a plugin from git pinned at a commit nobody can bring; a project in no org (with
+  `join`, `mirai kai publish --org`, it goes into the org here); a reader's role; then it opens
+  one session, reads the repository's refs and the history they name (`refs_sync`) and refuses a
+  working copy that does not hold where the bookmark is now (`publish_descends`: `Stale`,
+  [commit and publish](org.md#commit-and-publish)).
+- Only then it closes the working change (`publish_close`), uploads it as this device's head
+  ([push](#push)) and moves the bookmark from where it read it to the change (`Bookmark_Move`, a
+  compare-and-swap). The server moves it only from `expect` and only to a history it holds whole,
+  as for a head.
+- When that fails after the close (the upload, the server's refusal, or another machine that
+  published between the read and the move: `Stale` with `t.why` "someone published main
+  meanwhile: mirai kai pull (Pull in the Kai tab) takes it, then publish again"), the close is
+  taken back (`op_undo` of its operation) and the files written as they were: the working change
+  is open again with its edits and its description, no empty change stands on it, and `t.why`
+  ends saying so. What went up stays on the server as this device's head, so the next publish
+  uploads nothing again. `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
+  `a_push_a_publish_and_a_pull_go_through_the_server`.
+- `Publish_Options.retry` (`mirai kai publish --retry`, the tab's Pull and publish again) pulls
+  main into the working copy first, and stops there when the pull left a file in conflict.
 - After the move it reads the refs again, releases every lock this device holds in the repository
   ([locks](#locks)) and says what went up (`publish_text`). `mirai kai publish` and the other
   transfers of `mirai kai` redraw a line of MB, chunks and MB/s while they run on a terminal, and
   print the total at the end.
 
-## Pull, clone and fetch
+## Pull
 
 - A machine always holds every change and folder of what it pulled, so a log, a diff of names,
-  merge bases and a status never need the server, and the files of what it checked out; a file
+  merge bases and a status never need the server, and the files of what it stood on; a file
   of another change comes when something reads it.
 - `team_refs_sync` reads a repository's refs and brings, for every bookmark and every device's
   head, the history it names that is not here (`pull_graph`: one `Graph` with what is held as
   `have`, answered with the chunks of every change and folder in order), then keeps the refs as a
   `Told` record. `orgs_sync` does it for every repository of every org of the machine: what the
   views show is then what the servers hold.
-- `cook/kai` `pull` does that, then brings the files of main (`fetch_files`, skipping the trees of
-  the working copy) and, where main and the working copy both moved, the files of their merge
-  bases: what an update then reads. `Pulled` says where main is and what came; `mirai kai pull`
-  prints it. The working copy does not change.
+- `cook/kai` `pull` (`mirai kai pull [bookmark|person@device]`, `kai.pull`, the tab's Pull) does
+  that, brings the files of its target (main with none named; `fetch_files`, skipping the trees
+  of the working copy) and, where the target and the working copy both moved, the files of
+  their merge bases, then takes the target into the working copy (`integrate`), which asks the
+  server nothing: a new working change on the target and on what of the working copy the target
+  lacks (the working change, or its parents when it holds no edit and no description), whose
+  trees merge. Every local change and edit stays, and a file both sides changed apart is a
+  conflict value (`a_workspace_behind_main_pulls_and_keeps_its_work`). A merge whose tree is the
+  target's, of changes none of which is described, is on the target alone
+  (`a_pull_of_what_main_holds_is_main`). A working copy that holds the target already changes
+  nothing (`Pulled.up_to_date`).
+- With the server away a pull takes the target as an earlier pull brought it and says so
+  (`Pulled.offline`); `Missing`, with why, while nobody published it or its history or files
+  never came.
 - `fetch_objects` goes down each object level by level, asking only the chunks the store lacks, so
   an edited large file costs what changed of it; what two objects share is asked once; a chunk
   the server lacks is `Missing`.
 - `fetch_files` given the repository passes the revision on (`Origin`), so the members that hold
   its files bring part of a large download ([members as sources](#members-as-sources)).
-- `cook/kai` `fetch` (`mirai kai fetch <change>`, `kai.fetch`) brings the files of one change,
-  so a checkout, a restore or a diff of its contents reads them; `files_lacking` says what a
-  checkout would read from a server, none when it reads nothing.
-- `project_pull_folder` (`mirai kai pull <org> <repository> <folder>`, `kai.clone`, the
-  launcher's Pull) makes a new or empty folder a workspace of the repository (`project_clone`),
-  pulls and writes the files of main (`clone_checkout`).
-
-## Update
-
-- `update_from_main` takes main, as the last pull brought it, into the working copy and asks the
-  server nothing: a new working change on main and on what of the working copy main lacks (the
-  working change, or its parents when it holds no edit and no description), whose trees merge.
-  Every local change and edit stays, and a file both sides changed apart is a conflict value
-  (`a_workspace_behind_main_updates_and_keeps_its_work`). A merge whose tree is main's, of changes
-  none of which is described, is on main alone (`an_update_to_what_main_holds_is_main`). While
-  nobody published main, or its history or files are not here, it is `Missing` with the pull that
-  brings them.
-- `update` (`mirai kai update`, `kai.update`, the tab's Update) pulls, then updates. With the
-  server away it updates onto what the last pull brought and says so (`offline`).
+- No verb brings the files of a change by themselves: `files_ensure` brings what a change lacks
+  on this machine when a switch, a restore or a diff of its contents is about to read it
+  (`switch_to`, `kai.switch`, `kai.restore`), and asks the server nothing when they are here
+  (`remote.files_lacking`).
+- `project_clone_folder` (`mirai kai pull <org> <repository> [folder]`, `kai.pull` with `org` and
+  `repository`, the launcher's Pull) makes a new or empty folder a workspace of the repository
+  (`project_clone`), pulls main and writes its files; `project_pull_folder` pulls main into a
+  closed project's folder (the launcher's Pull of a row behind main).
 - `project_sync_state` tells a project row, with no lock and no hash, where the working copy is
   against main as the server said last: `Unlinked`, `Unpublished`, `Synced`, `Ahead`, `Behind` or
-  `Diverged`, and `main_here` when an update would need no server.
+  `Diverged`, and `main_here` when a pull would need no server.
 
 ## Members as sources
 
@@ -241,18 +248,18 @@ holds every chunk and stays the authority; members only add links.
   `locks/<org hex>/<repo hex>`): a path relative to the project with `/`, its holder and its end.
   A lock is advice the editor and the CLI show before two people edit what cannot merge: it
   refuses no commit and no publish.
-- `cook/kai` `lock` (`mirai kai lock <path> [--steal]`, `kai.lock`) takes a path for
-  `LOCK_SECONDS` (8 hours; the server allows up to `LOCK_SECONDS_MAX`, 30 days), or renews it: a
-  writer's. One another device holds is `Locked` with its holder, named `person@device`
+- `cook/kai` `lock` (`mirai kai lock <path...> [--steal]`, `kai.lock` with `files`) takes a path
+  for `LOCK_SECONDS` (8 hours; the server allows up to `LOCK_SECONDS_MAX`, 30 days), or renews it:
+  a writer's. One another device holds is `Locked` with its holder, named `person@device`
   (`member_text`; the org is read again when it does not list the holder yet), and `--steal`
   takes it over, an admin's.
-- `unlock` (`mirai kai unlock [path...] [--force]`, `kai.unlock`) releases this device's locks of
-  those paths, or all of them in the repository with none; `--force` releases another's, an
-  admin's. A publish releases every lock its device holds in the repository. A lock past its end
-  is gone on the next read or write (`a_lock_holds_until_released_expired_or_stolen`,
-  `a_lock_on_a_server_says_who_holds_it`).
-- `locks` (`mirai kai locks`, `kai.locks`) lists the locks that hold now, a member's. With the
-  server away nothing can be asked: `Unreachable`, and the work goes on.
+- A release (`mirai kai lock --release [path...] [--force]`, `kai.lock` with `release`) gives up
+  this device's locks of those paths, or all of them in the repository with none; `--force`
+  releases another's, an admin's. A publish releases every lock its device holds in the
+  repository. A lock past its end is gone on the next read or write
+  (`a_lock_holds_until_released_expired_or_stolen`, `a_lock_on_a_server_says_who_holds_it`).
+- With no path (`mirai kai lock`, `kai.lock`) it lists the locks that hold now, a member's. With
+  the server away nothing can be asked: `Unreachable`, and the work goes on.
 
 ## Watch and notes
 
@@ -301,11 +308,11 @@ holds every chunk and stays the authority; members only add links.
 
 - `session_open` is `Unreachable` once the dial gives up (`DIAL_SECONDS`), and `t.why` says that
   the server at `host:port` does not answer and that what needs no server goes on.
-- With no server: status, snapshot, commit, describe, split, new, restore, undo, log, diff,
-  conflicts, sandboxes, sibling workspaces, prune, an update onto what the last pull brought, the
-  views of the orgs and repositories as their servers said last, and builds (a miss of the cache
-  builds here).
-- Only with the server: a commit's backup, publish, pull, clone, fetch, the members that bring
-  files, the org's members, repositories,
-  invites, joins and tokens, locks, and the cache's hits. A change whose files this machine never
-  fetched cannot be checked out until a fetch brings them.
+- With no server: status, diff, log, commit (amend and split too), switch and restore of what is
+  here, undo and redo, resolve, sandboxes, sibling workspaces, prune, a pull of what an earlier
+  one brought, the views of the orgs and repositories as their servers said last, and builds (a
+  miss of the cache builds here).
+- Only with the server: a commit's backup, publish, a pull of what is new or into a new folder,
+  the members that bring files, the org's members, repositories, invites, joins and tokens,
+  locks, and the cache's hits. A switch or a restore to a change whose files this machine never
+  held waits for the server that brings them.

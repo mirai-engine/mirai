@@ -118,7 +118,7 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 ## Web accounts
 
-- A member sets its sign-in from its device: `mirai kai web-login <server host:port#key | org
+- A member sets its sign-in from its device: `mirai kai org web-login <server host:port#key | org
   name> <name>` (password from `KAI_PASSWORD` or stdin), which sends `Msg.Web_Login`
   (`remote.web_login`) over the device's Noise connection to that server, so the password reaches
   no other machine. The server takes it only from a device that is a member of one of its orgs.

@@ -26,11 +26,11 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
     `team_bookmark`), whose history the sweep keeps;
   - per local repository, the org repository it is a workspace of (`team_link`, a
     `kai-machine/repo-<local hex>` ref).
-- What a machine keeps is a copy, never the authority: the views, an update onto what was pulled
-  and a publish's checks read it while the server is away, and every change of an org is asked of
-  its server and read back (`team_org_refresh`, `team_refs_sync`). `t.generation` moves whenever
-  what a server said changes here, so a view knows to read it again. `team_org_forget` drops an
-  org from the machine (its records and links); the org stays on its server.
+- What a machine keeps is a copy, never the authority: the views, a pull of what an earlier one
+  brought and a publish's checks read it while the server is away, and every change of an org is
+  asked of its server and read back (`team_org_refresh`, `team_refs_sync`). `t.generation` moves
+  whenever what a server said changes here, so a view knows to read it again. `team_org_forget`
+  drops an org from the machine (its records and links); the org stays on its server.
 - A failing procedure fills `t.why` with what failed and how to fix it, in the temp allocator.
 
 ## The org
@@ -91,8 +91,9 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 - `repo_bookmarks` (`cook/kai`) lists the shared bookmarks, then the head of every other device
   of the org as `person@device` (`Shared_Bookmark.by`; a device the org no longer lists goes by
   the start of its key), as the server said last. `revision_resolve` takes those names, so
-  another machine starts a change on what a device backed up (`mirai kai new Ben@laptop`, after
-  `mirai kai fetch Ben@laptop` brought its files). `mirai kai bookmarks` prints both lists.
+  another machine stands on what a device backed up (`mirai kai switch Ben@laptop`, which brings
+  its files) or takes it into its working copy (`mirai kai pull Ben@laptop`). `mirai kai bookmark`
+  prints both lists.
 - A device's head ends when the device leaves the org or does not move it for `HEAD_DAYS` (90):
   what only it reached leaves the server at a later sweep. What a bookmark reaches stays.
 
@@ -115,34 +116,35 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   a sync or a job's end ([editor](../../mirai-editor/references/kai.md#team)). A commit made with
   the server away goes up with the next.
 - **Publish** (`publish`; `mirai kai publish [bookmark] [-m text]`, `kai.publish`, Publish to
-  main and the launcher's Publish) reads the repository's refs, runs `publish_prepare`, uploads
-  the change as this device's head, and moves the bookmark (main by default) from where it read
+  main and the launcher's Publish) asks first whatever may refuse it, closes the working change,
+  uploads it as this device's head, and moves the bookmark (main by default) from where it read
   it to the change ([publish](sync.md#publish)). Then it releases every lock this device holds in
   the repository. `publish_text` says what went up and where.
-- `publish_prepare` snapshots, refuses a working copy that does not hold where the bookmark is now
-  (`publish_descends`: another machine published since, so the publish would drop it; `Stale`,
-  and `mirai kai update` or the tab's Update takes it), refuses a plugin from git pinned at a
-  commit no remote-tracking branch of its checkout holds, with the `git push` that fixes it
-  (`cook/install` `pin_unpushed`: the machines that pull the project could not fetch it), then
-  closes the working change when it changed a file, has a description or merges, or takes its
-  parent when there is nothing to close, and refuses a change with a file in conflict
-  (`a_change_in_conflict_is_not_published`). There is no `--force`.
-  `a_publish_that_would_drop_main_is_refused`.
+- What refuses a publish, each with what to do, and the working change open as it was: a file in
+  conflict (`mirai kai resolve`); a plugin from git pinned at a commit no remote-tracking branch
+  of its checkout holds, with the `git push` that fixes it (`cook/install` `pin_unpushed`: the
+  machines that pull the project could not bring it); a reader's role; a working copy that does
+  not hold where the bookmark is now (`publish_descends`: another machine published since, so the
+  publish would drop it; `Stale`, and `mirai kai pull` or the tab's Pull takes it). Then
+  `publish_close` closes the working change when it changed a file, has a description or merges,
+  or takes its parent when there is nothing to close. There is no `--force`.
+  `a_publish_that_would_drop_main_is_refused`,
+  `a_publish_that_is_refused_leaves_the_working_change_as_it_was`.
 - A publish to a public repository lists first the paths named like secrets (`secret_paths`:
   `.env`, keys, credentials, keystores) so the person removes them.
 - A project in no org says its repository id and the command that links it (`link_missing_why`):
   an org of this machine that lists the repository, one with another repository of the project's
-  name (pull that one, or add this one beside it), or the orgs to add it to.
+  name (pull that one, or publish this one beside it), or the orgs to publish it to.
   `a_project_in_no_org_says_how_to_link_it`.
-- `project_join` (`mirai kai org add public|org`) asks the server to list the workspace's
-  repository in the org, named as the project, then links the workspace to it; `project_clone`
-  makes a folder (empty, not there yet, or one a pull of the same repository left) a workspace of
-  an org's repository; `clone_checkout` writes the files of main once a pull brought them and
-  says `Missing` until then.
+- `project_join` (`mirai kai publish --org <org> [--public]`, which then publishes; `mirai kai
+  org repo <org> add public|org`, which only lists and links) asks the server to list the
+  workspace's repository in the org, named as the project, then links the workspace to it;
+  `project_clone` makes a folder (empty, not there yet, or one a pull of the same repository
+  left) a workspace of an org's repository, and the pull that follows writes the files of main.
 
 ## Invites and joins
 
-- Only an admin invites (`team_invite`; `mirai kai invite <org> [--role reader|writer|admin]
+- Only an admin invites (`team_invite`; `mirai kai org invite <org> [--role reader|writer|admin]
   [--name person]`, writer by default): the server draws a random 32-byte secret, keeps its hash
   with the role, the person's name when one is given (else whoever joins names itself), the admin
   that made it and its end (`INVITE_SECONDS`, 72 hours; at most `INVITE_SECONDS_MAX`, 30 days),
@@ -166,11 +168,11 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
 - A token lets its bearer do what its scopes say with no membership: a build machine, or a tool
   that reads the org or its cache. `Scope` is `Read` (every repository of the org),
   `Cache_Read` and `Cache_Write`.
-- An admin makes one (`mirai kai token <org> new [--scope read,cache-read,cache-write] [--label
-  text] [--days N]`: read and cache-read for 30 days by default, at most 366), lists them
-  (`token <org> list`) and ends one (`token <org> drop <hash prefix>`). The server keeps its hash,
-  scopes, maker, end and label, and says the secret once, as a `kait` text of the same layout as
-  an invite's.
+- An admin makes one (`mirai kai org token <org> new [--scope read,cache-read,cache-write]
+  [--label text] [--days N]`: read and cache-read for 30 days by default, at most 366), lists
+  them (`org token <org>`) and ends one (`org token <org> drop <hash prefix>`). The server keeps its
+  hash, scopes, maker, end and label, and says the secret once, as a `kait` text of the same layout
+  as an invite's.
 - A connection gives its device the token's scopes in that org with `Token_Use`
   (`remote.token_use`), for at most `TOKENS_PER_SESSION` tokens; a token past its end or dropped
   opens nothing (`a_token_gives_its_scopes_until_it_ends`), and an open connection loses its

@@ -107,6 +107,21 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   common operation, so working in two folders of one repository needs no coordination.
 - Undo is an operation. The view it writes takes back what the undone one did and keeps what came
   after, so an undo can be undone, and undoing is never the undo of the editor's document.
+- Undo and redo walk the log to any depth. Each undo takes back the newest operation no undo took
+  back yet (`op_undo_target`), so N undos go N operations back; a redo takes back the newest
+  undo that stands (`op_redo_target`), so it is itself an undo of an undo and the stored kinds
+  need no other. Any other operation after an undo leaves nothing to redo (`Missing`). `cook/kai`
+  `undo` and `redo` take the steps (fewer when the log ends first), write the files that differ
+  and say what the last step did; `undo` with `to` gives the workspace the view of an operation
+  `op_find` names by a prefix of its address, everything since in one operation. An undo that
+  takes from the view a change a shared bookmark of the org names says so (`Undone.published`):
+  the org keeps it and a pull brings it again. `undo_walks_back_and_redo_walks_forward`.
+- The log is readable: `op_log` gives the operations a repository stands on, newest first, each
+  with its address, time, kind and description (`mirai kai log --ops`, `kai.log` with `ops`,
+  where an undo names what it took back).
+- A working change left with no edit and no description when the working copy moves off it
+  leaves the view (`working_abandon`): a log shows no empty change nobody described.
+  `a_working_change_left_empty_goes_from_the_view`.
 - A rewrite (describe, rebase, restore, split) moves every descendant onto the new revision and
   rebases its tree; a bookmark on an abandoned change moves to its first parent. A split by whole
   files keeps the first half's id and its description and puts the rest in a new change on it that
@@ -125,8 +140,9 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   closures of the changes the views name, and the history of the revisions each `Told` record
   names (what a server said last of a repository's bookmarks and heads). That walker is the one
   place that says what a Kai object names, so a new kind is added there once. On a machine `mirai
-  kai prune` and `kai.prune` run `cook/kai`'s `prune`, which also names what the asset library
-  holds; a server sweeps its own stores ([sweep](server.md#sweep-and-retention)).
+  kai workspace prune` and `kai.workspace` with `prune` run `cook/kai`'s `prune`, which also names
+  what the asset library holds; a server sweeps its own stores
+  ([sweep](server.md#sweep-and-retention)).
 - `Span` (`kai/reach.odin`) is the other walk: what some revisions reach that others do not,
   each object once, by what it is (changes, folders and conflicts, files and attachments, and the
   changes and folders that are not here). A push, a pull, a server's check of a ref
@@ -190,12 +206,64 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - `kai` has the procedures of a repository and its workspaces with no server; `kai/remote` those
   that ask a server and need no workspace (the machine's orgs, members, invites, refs, push and
   pull of a history); `cook/kai` those that need a workspace (opening one over a project,
-  snapshots with authors, splitting, conflicts, commit, backup, publish, pull, update, fetch, locks,
-  pulling a repository into a folder). `mirai kai`, the editor and the `kai.*` methods call those
-  alike; a procedure that one of them needs and the other does not have moves into one of them.
+  the log and what a change did, snapshots with authors, commit, amend and split, switch,
+  restore, undo and redo, conflicts, backup, publish, pull, locks, pulling a repository into a
+  folder). `mirai kai`, the editor and the `kai.*` methods call those alike, so a verb means the
+  same in the three; a procedure that one of them needs and the other does not have moves into
+  one of them.
 - Nothing of Kai runs between two calls: a call that needs the server opens a connection, asks and
   closes it. A failure fills `t.why` with what failed and how to fix it, and that text is the one
   a person or an agent reads.
-- The commands are in [common commands](../../mirai-projects/references/projects.md#common-commands)
-  and `mirai kai` without arguments; the tab, the methods and what the editor pushes are in the
-  [editor](../../mirai-editor/references/kai.md).
+- The forms of each command are `mirai kai` without arguments; the tab and what the editor pushes
+  are in the [editor](../../mirai-editor/references/kai.md).
+- A command prints what it did, and one that fails prints only why and what to do, and exits 1.
+
+## Verbs
+
+A verb of `mirai kai` and the `kai.*` method of the same name run the same procedure; the tab's
+buttons ask for the methods.
+
+| Verb | What it does | Method |
+| --- | --- | --- |
+| `init` | Makes the workspace of a project's files in the machine's store. | `kai.init` |
+| `status` | Snapshots; lists the changed files (`A`, `M`, `D`, `R` with where it came from, `C` in conflict), where the copy is against main and what an undo and a redo would take. Never "no changes" with a conflict open. | `kai.status` |
+| `diff` | What a change did (`@` by default), a text by its lines and an asset by the fields its driver tells apart; `--stat` only names. | `kai.diff` |
+| `log` | The changes, newest first, with id, author, local time, description and the shape of the graph; `--ops` the operations instead. | `kai.log` |
+| `commit` | Closes the working change with its description and backs it up; with paths only those files. `--amend` describes a change again; `--split` splits one by whole files. | `kai.commit` |
+| `switch` | Stands the working copy on a new change over the one named; over several, their merge. | `kai.switch` |
+| `restore` | Writes the files of a change into the working copy, whole or by path. | `kai.restore` |
+| `undo`, `redo` | Take back the newest operations, or everything since one (`--to`), and do them again. | `kai.undo`, `kai.redo` |
+| `resolve` | Lists the files in conflict and the fields of an asset's; takes a side, takes theirs for the fields named, or marks a file edited by hand as resolved. | `kai.resolve` |
+| `bookmark` | Lists the workspace's bookmarks, the org's shared ones and each machine's backed-up head; sets or deletes a local one. | `kai.bookmark` |
+| `sandbox` | A working copy that goes back in place ([workspaces](#workspaces)). | none: `mirai session start --sandbox` |
+| `workspace` | Adds or removes a sibling folder; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
+| `publish` | Commits, uploads and moves a shared bookmark (main); `--org` puts a project in an org first. | `kai.publish` |
+| `pull` | Brings what the org shares and takes it into the working copy; with an org and a repository, makes a folder a workspace of it. | `kai.pull` |
+| `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |
+| `join` | Redeems an invite: this device becomes a member of the org. | `kai.join` |
+| `org` | The machine's name (`me`), orgs, members, repositories, invites, tokens and the web sign-in. | `kai.org`, `kai.invite`, `kai.token` |
+| `serve` | Runs an org server ([server](server.md)). | none |
+
+`kai.job` reads the transfer that runs (a publish, a pull, a switch or a restore that brings
+files) and `kai.cancel` stops it; a command in a terminal draws its progress and stops with
+Ctrl+C.
+
+## States
+
+What a verb does depends on where the project is, and a verb that cannot act says why and what
+does, leaving the project as it was (`each_verb_acts_or_says_why_in_each_state`):
+
+| State | What refuses | What it says to do |
+| --- | --- | --- |
+| No workspace in the folder | every verb but `init` | `mirai kai init` |
+| A workspace of another store | every verb | the `--store` it was made with |
+| In no org | `pull`, `lock`, `publish` without `--org` | `mirai kai publish --org <org>` |
+| Main, nothing changed | `commit` | change a file or describe it |
+| Behind main | `publish` (`Stale`) | `mirai kai pull`, then publish again |
+| A file in conflict | `publish` | `mirai kai resolve`, then publish again |
+| A reader | `lock`, `publish` (`Unauthorized`) | an admin makes the device a writer |
+| The server does not answer | `lock`, `publish` (`Unreachable`) | wait for it; `commit`, `undo`, `switch` and a `pull` of what an earlier one brought go on |
+
+`status`, `diff`, `log`, `commit` (with something to close), `switch`, `restore`, `undo`, `redo`
+and `resolve` act in every state of an open workspace, and an `undo --to` where a verb began
+takes back what it did.

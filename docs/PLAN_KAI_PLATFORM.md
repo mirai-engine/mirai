@@ -106,7 +106,7 @@ command asks for it), which only this device moves, so it never
 races and it makes the objects reachable (retention cannot collect a publish midway, and no
 lease is needed). `publish` is that upload and then
 `bookmark_move(expect = where this workspace last took main, next = the head)`. `Moved` means
-another publish landed: `update` merges locally (conflicts are values), then publish again; the
+another publish landed: `pull` merges locally (conflicts are values), then publish again; the
 first upload is not repeated. The server moves a ref only when everything it reaches is there,
 checked from the new head back to changes already marked whole, so the cost is the new changes and
 not the history. Each change new to the server has its signature checked on arrival.
@@ -115,7 +115,7 @@ not the history. Each change new to the server has its signature checked on arri
 merges only folders, and both are always fetched. File contents are needed only where both sides
 changed a file *and* a driver merges it; a binary with no driver conflicts by address. So:
 - `pull` (online by definition) fetches the new checkout's files and the three sides of every
-  file a merge driver will read, so `update` after a pull never needs the network.
+  file a merge driver will read, so its merge into the working copy never needs the network.
 - Checking out a revision whose files were never fetched is an online operation that says so
   ("N files are not on this machine and the server does not answer"), never a wait.
 - Today's one invariant (`object_whole` over everything reachable) becomes two: the graph
@@ -184,7 +184,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
   one change. It is kept reviewable by landing everything it needs before it, unwired and
   tested.
 - **Partial clone touches an invariant many procedures lean on** (`walk_missing`, checkout,
-  sweeps, `clone_checkout`). It goes in with the pull that needs it, behind its own tests.
+  sweeps, the pull into a new folder). It goes in with the pull that needs it, behind its own tests.
 - **The server is trusted with refs** as a Git host is. Device-signed heads stay, so a client
   can tell whose head a bookmark was moved to; that is evidence, not prevention.
 - **Peer-to-peer may not pay.** See A3; it is last and never on the path of correctness.
@@ -200,7 +200,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
 | `kai/remote` | 6 | The client: the session (requests and answers), push, pull, fetch, publish's bookmark move, locks, watch and notes, the machine's orgs and links (`Team`). |
 | `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its accounts. |
 | `kai/cache` | 7 | The generic cache client: keys and outputs in batch, as a member or a token's bearer. |
-| `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, commit, push, publish, pull, update, locks, the derived data source. |
+| `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, commit, push, publish, pull, switch, undo and redo, resolve, locks, the derived data source. |
 
 - **Identity** is the device's Ed25519 key, proved in the handshake. **Authorization** is the
   server's state. **Tokens** are for bearers with no membership (a build machine): a secret the
@@ -362,13 +362,14 @@ and why.
   will send, and the server refuses it there when the org's quota does not hold them. Round trips
   do not grow with the depth of the tree. A push cut midway starts again at `Missing` and repeats
   nothing.
-- **Publish.** `publish_prepare` as today (closes the working change, refuses a conflict), push,
-  then `Bookmark_Move` from where this workspace last took the bookmark. `Moved`: update, then
-  publish. On ok the server releases the locks its member holds on the paths the change touched.
+- **Publish.** What may refuse is asked first (a conflict, a role, a bookmark that moved), then
+  the working change closes, push, then `Bookmark_Move` from where this workspace last took the
+  bookmark. `Moved`: the close is taken back; pull, then publish. On ok the server releases the
+  locks its member holds on the paths the change touched.
 - **Pull.** `Refs_Read`; `Graph` with the heads held; then the client, which now has every
   folder, lists the files of the new checkout and of the merge sides it lacks (A7) and asks
   `Get` in a window, node chunks first, leaves after, skipping chunks it holds (an edited large
-  file fetches only its changed chunks). `update` then runs locally.
+  file fetches only its changed chunks). The merge into the working copy then runs locally.
 - **Clone.** A pull into an empty workspace: graph, then the checkout's files.
 - **Lock.** `mirai kai lock <path>` and the editor before it edits an asset no driver merges:
   `Lock_Take`. Unreachable server: a warning, and the edit goes on.
@@ -392,11 +393,12 @@ and why.
 ## 6. Commands
 
 `commit` (local; it then goes up by itself as this device's head) · `publish [bookmark]`
-(upload, then move main) · `pull [<org> <repository> <folder>]` (refs, history and the files of
-main; with a folder, a clone) · `update` · `fetch <change>` (the files of one change) ·
-`lock <path> [--steal]`, `unlock [path...] [--force]`, `locks` · `profile` ·
-`org new|list|show|add|remove|role|kick`, `invite`, `join`, `token <org> new|list|drop` ·
-`web-login` (a request over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
+(upload, then move main; `--org` puts the project in an org first) · `pull` (refs, history, the
+files of main and its merge into the working copy; with an org and a repository, into a new
+folder) · `switch <change>` (the files of a change come by themselves) ·
+`lock [path...] [--steal]`, `lock --release [path...] [--force]` · `join` ·
+`org new|list|show|me|member|repo|invite|token|web-login` (the last a request over the device's
+connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
 (`tools/mirai/kai.odin`) and `hub.SERVE_USAGE`.
 
 ---
@@ -410,7 +412,7 @@ Each ends green on `mirai check` and the focal tests of what it touched.
 | 0 | This document and the authority | **Built** | `kai/authority` (`authority.odin`, `org.odin`, `refs.odin`), 8 tests | nothing |
 | 1 | Discovery goes | **Built** | nothing | `agent_beacon_run`, `broadcast4_add`, `agent_gossip`, `agent_heard`, `Heard`, `Gossip_Entry`, `gossip_parse`, `Msg.Peers`, port mapping in the agent (`portmap`, `gateway`, `agent_reach`, `agent_reach_wait`), their options, tests and docs |
 | 2 | The session and the server of the control plane | **Built**, the session over the socket rather than without I/O | in `kai`: the session with no I/O over an ordered stream, request/answer framing, deadline for the first request; in `kai/hub`: accept loop with limits before identity, a folder `Backing`, every request of section 4 up to `Refs_Read`, server key in addresses, the operator's gate; loopback tests | nothing (unwired) |
-| 3 | Push and pull | **Built**, without wholeness marks | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish`, `pull`, `clone`, `update` with the two kinds of whole (A7) | nothing (unwired) |
+| 3 | Push and pull | **Built**, without wholeness marks | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish` and `pull` (into a workspace or a new folder) with the two kinds of whole (A7) | nothing (unwired) |
 | 4 | The switch | **Built** | `mirai kai` and the editor on the client; quota at write; `Watch` and `Note` | the agent, its publish and control files, the agent's transfer table, the record chain, grants and admissions of `kai/org.odin` and `kai/team.odin`, `Repo_Refs`, `Role.Node`, `Tell`/`Want` messages, `agent_server_attach`, the agent parts of `editor/kai_team*.odin`, `editor/api_kai_team.odin`, `tools/mirai/kai.odin`, their tests; skills rewritten |
 | 5 | The split and the cache | **Partly built**: the cache, its server side and the `cook/kai` source, with tokens for build machines; no `kai/vcs` | `kai/vcs`, `kai/cache`; `Cache_Get`, `Cache_Put` with a store per org, eviction by last use; `cook/kai` source over it | the derived data of `kai`, the node's quota, `DDC_Set`, the agent of `cook/kai` |
 | 6 | Locks and retention in the product | **Built** | `lock` commands, the editor's lock marks, device heads that end, sweep on a schedule | nothing |
@@ -577,7 +579,7 @@ end holds nothing. Warm: it holds everything. CPU is process time, client / serv
 | `pull`, warm | 0.26 s | 0.49 s | 0.53 s |
 | `status` right after the clone | 1.0 s | 0.9 s | 0.7 s |
 | `publish` of a new 32 MB file | 0.61 s | 1.3 s | 1.5 s |
-| `update` that brings those 32 MB | 1.4 s | 1.0 s | 1.0 s |
+| `pull` that brings those 32 MB | 1.4 s | 1.0 s | 1.0 s |
 
 The cold pull of bo3 and Origins is bounded by the client's processor (one core decoding each
 chunk to check it and again to write the file), not by the server or the wire; hotel-corridor is
@@ -602,7 +604,7 @@ this commit `net.set_option` gave every Kai socket a buffer of an unrelated size
 | `pull`, warm | 0.23 s | 0.46 s | 0.53 s |
 | `status` right after the clone | 0.3 s | 1.0 s | 0.9 s |
 | `publish` of a new 32 MB file | 0.64 s | 1.1 s | 1.3 s |
-| `update` that brings those 32 MB | 0.58 s | 1.0 s | 1.1 s |
+| `pull` that brings those 32 MB | 0.58 s | 1.0 s | 1.1 s |
 
 The cold pull of the projects of many files went from 49.1 s and 44.5 s to 17.8 s and 15.1 s.
 
@@ -681,7 +683,7 @@ hotel-corridor was run across machines: the Mac had 6.7 GB free.
 | two cold pulls at once | 43 + 45 MB/s | |
 | `pull`, warm | 0.27 s | |
 | `publish` of a new 32 MB file | 0.79 s, 41 MB/s | |
-| `update` that brings those 32 MB | 1.6 s | |
+| `pull` that brings those 32 MB | 1.6 s | |
 
 The upload fills the link. The download does when the Wi-Fi sender is at its lower rate and
 stays near 72 MB/s when it is at the higher one; two pulls at once move 88 MB/s together, so one
@@ -696,10 +698,10 @@ against 73 MB/s raw.
 ### Function across the two machines
 
 Run at `40d41a41e` with the server on the PC and clients on both: making an org, invite and
-join, commit, its upload, publish, pull into a new folder with files on demand (`fetch` moved 19.1
-MB once and nothing the second time), locks seen from the other machine, and the server down (nine
-commits made offline, the upload refused with the server named, all of them uploaded once it
-returned). The publish race: each machine published 25 changes in a loop against the other; the PC
-was refused twice as stale and published again after an update, the Mac never; main ended with the
-50 changes, no conflict and nothing lost. The cache service and the web view ran in the packages'
-tests and the one-machine smoke run, not across machines.
+join, commit, its upload, publish, pull into a new folder with files on demand (those of one change
+moved 19.1 MB once and nothing the second time), locks seen from the other machine, and the server
+down (nine commits made offline, the upload refused with the server named, all of them uploaded once
+it returned). The publish race: each machine published 25 changes in a loop against the other; the
+PC was refused twice as stale and published again after an update, the Mac never; main ended with
+the 50 changes, no conflict and nothing lost. The cache service and the web view ran in the
+packages' tests and the one-machine smoke run, not across machines.
