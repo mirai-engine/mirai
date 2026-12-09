@@ -243,6 +243,8 @@ waiting_for_frame_work_never_runs_a_background_job :: proc(t:^testing.T) {
         wait(&js,OWNER,&counter)
     }
     testing.expect_value(t,intrinsics.atomic_load(&b.on_owner),i32(0))
+    // A worker kept busy with frame work until the last round takes its place only now.
+    for start:=time.tick_now();intrinsics.atomic_load(&b.started)<i32(TEST_THREADS-1) && time.tick_since(start)<10*time.Second; {intrinsics.cpu_relax()}
     testing.expect_value(t,intrinsics.atomic_load(&b.started),i32(TEST_THREADS-1))
     for hit in tally.hits {testing.expect_value(t,hit,i32(2000))}
     testing.expect_value(t,tally.sum,i64(2000*8))
