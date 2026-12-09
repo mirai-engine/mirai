@@ -546,6 +546,16 @@ every_operation_undoes :: proc(t:^testing.T) {
     testing.expect(t,te==.None && target==own,"the undo takes back this workspace's operation under the merge")
     testing.expect_value(t,op_undo(&r,target),Error.None)
     testing.expect(t,view_bookmark(&r.view,"ours")==nil && view_bookmark(&r.view,"theirs")!=nil,"what the other workspace did stays")
+
+    // A restore of paths refuses one that is no path of a project or that names no file of either
+    // change, says which, and runs no operation.
+    Refused :: struct {path,says:string}
+    op:=r.op
+    for x in ([]Refused{{"../hello.txt","not a path"},{"hello.txt/","not a path"},{"nope.txt","neither change holds"}}) {
+        why:string
+        _,e:=change_restore(&r,repo_working(&r),first,{x.path},&why)
+        testing.expectf(t,e==.Invalid_Argument && strings.contains(why,x.path) && strings.contains(why,x.says) && r.op==op,"%s: %v %q",x.path,e,why)
+    }
 }
 
 // A row of undos walks back one operation each and a row of redos walks
@@ -561,12 +571,12 @@ undo_walks_back_and_redo_walks_forward :: proc(t:^testing.T) {
     testing.expect_value(t,repo_create(&r,&f.s,identity_make(),random_id(Workspace_Id)),Error.None)
     defer repo_close(&r)
     STEPS :: 5
-    views:[STEPS+1]store.Hash
-    views[0]=r.view_address
+    views,ops:[STEPS+1]store.Hash
+    views[0],ops[0]=r.view_address,r.op
     for k in 1..=STEPS {
         _,e:=change_describe(&r,repo_working(&r),fmt.tprintf("step %d",k))
         testing.expect_value(t,e,Error.None)
-        views[k]=r.view_address
+        views[k],ops[k]=r.view_address,r.op
     }
     step :: proc(r:^Repo,redo:bool) -> Error {
         target:store.Hash
@@ -592,6 +602,25 @@ undo_walks_back_and_redo_walks_forward :: proc(t:^testing.T) {
     }
     testing.expect_value(t,step(&r,true),Error.Missing)
     testing.expect(t,r.view_address==views[STEPS],"a refused redo changes nothing")
+
+    // Down to an operation: one undo takes back every operation since it, the log marks each,
+    // and one redo does them all again. Standing there, or named an operation the walk does
+    // not pass, it is refused and changes nothing.
+    for to in ([]int{STEPS-1,2,0}) {
+        steps,e:=op_undo_to(&r,ops[to])
+        testing.expectf(t,e==.None && steps==STEPS-to && r.view_address==views[to],"down to step %d: %v, %d taken back",to,e,steps)
+        rows:=make([dynamic]Op_Row,context.temp_allocator)
+        testing.expect_value(t,op_log(&r,0,&rows,context.temp_allocator),Error.None)
+        marked:=0
+        for row in rows {marked+=int(row.undone)}
+        testing.expectf(t,marked==steps,"down to step %d: the log marks %d of the %d taken back",to,marked,steps)
+        _,again:=op_undo_to(&r,ops[to])
+        testing.expectf(t,again==.Invalid_Argument && r.view_address==views[to],"standing on step %d, nothing is since it: %v",to,again)
+        testing.expectf(t,step(&r,true)==.None && r.view_address==views[STEPS],"one redo is back from step %d",to)
+        testing.expect_value(t,step(&r,true),Error.Missing)
+    }
+    _,off:=op_undo_to(&r,store.Hash{0=1})
+    testing.expect(t,off==.Invalid_Argument && r.view_address==views[STEPS],"an operation the walk does not pass")
 
     for _ in 0..<2 {testing.expect_value(t,step(&r,false),Error.None)}
     rows:=make([dynamic]Op_Row,context.temp_allocator)
@@ -733,13 +762,18 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
         testing.expect(t,ce==.None && tree_files(&f.s,c.tree,&files,context.temp_allocator)==.None,"what a view or the shared bookmarks reach stays whole")
     }
 
-    // After the prune every operation undoes; the prune and what came before it do not.
+    // After the prune every operation undoes; the prune and what came before it do not,
+    // one at a time or down to an operation.
     testing.expect_value(t,op_undo(&r,r.op),Error.Pruned)
     testing.expect_value(t,op_undo(&r,before),Error.Pruned)
+    _,walked:=op_undo_target(&r)
+    testing.expect_value(t,walked,Error.Pruned)
     view:=r.view_address
     _,e:=change_describe(&r,repo_working(&r),"after the prune")
     testing.expect_value(t,e,Error.None)
     after:=r.view_address
+    _,across:=op_undo_to(&r,before)
+    testing.expect(t,across==.Pruned && r.view_address==after,"an undo down to an operation before the prune is refused and changes nothing")
     testing.expect_value(t,op_undo(&r,r.op),Error.None)
     testing.expect(t,r.view_address==view,"the operation after the prune undoes")
     testing.expect_value(t,op_undo(&r,r.op),Error.None)
@@ -794,6 +828,30 @@ op_heads_of_two_workspaces_merge :: proc(t:^testing.T) {
     testing.expect_value(t,op_undo(&b.repo,target),Error.None)
     testing.expect(t,view_bookmark(&b.repo.view,"from-b")==nil && view_bookmark(&b.repo.view,"from-a")!=nil,"only b's operation is taken back")
     testing.expect_value(t,len(b.repo.view.workspaces),2)
+
+    // a writes another operation apart and b reads both: under that merge b's redo still
+    // takes its own undo back and keeps what a did, and the undo after it is b's bookmark again.
+    testing.expect_value(t,bookmark_set(&a.repo,"later-a",repo_working(&a.repo)),Error.None)
+    testing.expect_value(t,repo_refresh(&b.repo),Error.None)
+    merged,_=op_get(&f.s,b.repo.op,context.temp_allocator)
+    testing.expect_value(t,merged.kind,Op_Kind.Merge)
+    redo,re:=op_redo_target(&b.repo)
+    redone,_:=op_get(&f.s,redo,context.temp_allocator)
+    testing.expect(t,re==.None && redone.kind==.Undo && redone.workspace==b.repo.workspace,"b's undo, under the merge")
+    testing.expect_value(t,op_undo(&b.repo,redo),Error.None)
+    testing.expect(t,view_bookmark(&b.repo.view,"from-b")!=nil && view_bookmark(&b.repo.view,"from-a")!=nil && view_bookmark(&b.repo.view,"later-a")!=nil,"the redo brings b's bookmark and keeps a's")
+    _,re=op_redo_target(&b.repo)
+    testing.expect_value(t,re,Error.Missing)
+    target,te=op_undo_target(&b.repo)
+    undone,_=op_get(&f.s,target,context.temp_allocator)
+    testing.expect(t,te==.None && undone.workspace==b.repo.workspace && undone.kind==.Bookmark,"b's own bookmark again, past its undo, its redo and both merges")
+    // a, which undid nothing, has nothing to redo under what it read of b.
+    testing.expect_value(t,repo_refresh(&a.repo),Error.None)
+    _,re=op_redo_target(&a.repo)
+    testing.expect_value(t,re,Error.Missing)
+    target,te=op_undo_target(&a.repo)
+    undone,_=op_get(&f.s,target,context.temp_allocator)
+    testing.expect(t,te==.None && undone.workspace==a.repo.workspace && undone.description!="" && undone.kind==.Bookmark,"a's own newest bookmark")
 }
 
 @(test)
@@ -991,7 +1049,7 @@ a_change_splits_by_paths_and_undoes_in_one_operation :: proc(t:^testing.T) {
         {{"art/../x"},"not a path"},
         {{"missing.txt"},"did not add, change or remove"},
         {{"f.txt"},"did not add, change or remove"},          // a conflict it inherits
-        {{"edit.txt","gone.txt","new.txt","art","d","d/x.txt"},"with new"},
+        {{"edit.txt","gone.txt","new.txt","art","d","d/x.txt"},"leave at least one"},
         {{"d/x.txt"},"d and d/x.txt"},
     }
     for refusal in refusals {
