@@ -350,6 +350,11 @@ Numbered layers; a package only imports lower layers.
   `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from `cook/kai`
   (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only `cook/*`,
   `editor` and the tools do, so a game's code never reaches it.
+- **5** `kai/authority`: the control plane of a Kai server as small documents written back only
+  while nobody else wrote them (orgs, members, roles, invites and tokens as hashes, bookmarks moved
+  by compare and swap, device heads, advisory file locks), over a `Backing` of two procedures. It
+  has no I/O, clock or randomness of its own and imports `kai` and `core:` alone. The server does
+  not serve it yet ([plan](PLAN_KAI_PLATFORM.md#7-increments)).
 - **5** `kai/hub`: KaiHub, the Kai server `mirai kai serve`: an always-on agent that is a node of
   each org it joins, each org in a store of its own, and a web view of plain HTTP on loopback
   behind a TLS reverse proxy, server-rendered with no script, whose bounded HTTP/1.1 parser has no

@@ -29,6 +29,10 @@ read a server's repositories, from a browser.
 - `kai` (layer 4): records, trees, conflicts, operations, workspaces, the org record, shared
   bookmarks, invites, the handshake, the wire and the agent, and derived data. It imports
   `std/*`, `store`, `net` (port mapping alone) and `core:` alone.
+- `kai/authority` (layer 5): the control plane a server will hold instead of signed records
+  (orgs, invites, tokens, bookmarks by compare and swap, locks) as documents over a `Backing`;
+  built and tested, not served yet ([plan](../../../docs/PLAN_KAI_PLATFORM.md)). It imports `kai`
+  and `core:` alone.
 - `kai/hub` (layer 5): the server `mirai kai serve`, its web accounts and its HTTP pages. It
   imports `kai`, `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports `kai/hub`
   alone so that it links statically for a Linux server.
@@ -202,6 +206,12 @@ read a server's repositories, from a browser.
   `a_cook_takes_derived_data_a_peer_built` in `cook/import/sources`;
   `port_mapping_pcp_and_natpmp_codecs_reject_mismatched_or_truncated_replies` in `net` for TCP
   mappings.
+- Authority: `only_who_may_changes_an_org`, `an_org_keeps_its_shape`,
+  `an_invite_admits_one_device_once_within_its_time`, `a_token_gives_its_scopes_until_it_ends`,
+  `a_bookmark_moves_only_from_where_its_mover_saw_it`,
+  `a_write_that_lost_a_race_is_made_again_on_what_won`,
+  `a_lock_holds_until_released_expired_or_stolen` and `hostile_documents_are_refused` in
+  `kai/authority`.
 - Server: `a_server_keeps_an_org_and_its_web_view_shows_what_each_one_may_see`,
   `a_server_registers_an_org_and_admits_offline_invites`,
   `forged_or_replayed_offline_admissions_are_refused`,

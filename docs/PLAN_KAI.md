@@ -3,11 +3,13 @@
 Design blueprint for **Kai**, Mirai's native, data-oriented, zero-legacy version control and
 peer-to-peer distribution system built on `store`, `net` and `exchange`.
 
-**Status:** Phase 2 is implemented: milestones M0 to M6 (section 11) landed with their focal
-tests, and the sections below describe them as built, with their reasons; facts about the code are
-cited by file. What remains is Phase 3 (section 1), the items marked "not done" or "not built"
-in section 10, and the open decisions of section 12. Kai is optional per project: `mirai new
---no-kai`, or a project opened without `.mirai/kai`, has no workspace until `kai.init`.
+**Status:** [PLAN_KAI_PLATFORM.md](PLAN_KAI_PLATFORM.md) replaces sections 6, 7 and 10 (the
+server becomes the authority and the resident mesh goes). Phase 2 is implemented: milestones M0 to
+M6 (section 11) landed with their focal tests, and the sections below describe them as built, with
+their reasons; facts about the code are cited by file. What remains is Phase 3 (section 1), the
+items marked "not done" or "not built" in section 10, and the open decisions of section 12. Kai is
+optional per project: `mirai new --no-kai`, or a project opened without `.mirai/kai`, has no
+workspace until `kai.init`.
 
 ---
 
