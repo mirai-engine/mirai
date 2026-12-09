@@ -1,6 +1,7 @@
 package kai_assets
 
 import "base:runtime"
+import "core:os"
 import "mirai:cook/cache"
 import "mirai:std/blake3"
 import "mirai:store"
@@ -15,6 +16,11 @@ import "mirai:kai/remote"
 // or the project in no org, the imports and cooks work alone, as without Kai.
 
 LABEL_CACHE_KEY :: "kai-1/ddc-cache"
+
+// A token of an org (mirai kai token), for a machine that is in no org of the
+// project it builds: a build machine takes from and gives to that org's cache
+// with it.
+TOKEN_ENV :: "MIRAI_KAI_TOKEN"
 
 Shared_Cache :: struct {
     client:kcache.Client,
@@ -35,15 +41,20 @@ cache_key :: proc(namespace,name:string) -> store.Hash {
 
 // The source of the imports and cooks of the project at root for a caller
 // that keeps team open while they run (the editor), kept in c, which
-// shared_close ends: none when root is no workspace of an org of team.
+// shared_close ends: none when root is no workspace of an org of team and
+// the environment gives no token (TOKEN_ENV).
 shared_source :: proc(c:^Shared_Cache,team:^remote.Team,root:string) -> cache.Source {
-    repo,workspace:=vcs.workspace_repo_of(root)
-    if !workspace {return {}}
-    l,linked:=remote.team_link_of(team,repo)
-    if !linked {return {}}
     c.s=team.store
-    kcache.client_open(&c.client,team,l.org)
-    return {fetch=shared_fetch,kept=shared_kept,user=c}
+    if repo,workspace:=vcs.workspace_repo_of(root);workspace {
+        if l,linked:=remote.team_link_of(team,repo);linked {
+            kcache.client_open(&c.client,team,l.org)
+            return {fetch=shared_fetch,kept=shared_kept,user=c}
+        }
+    }
+    if text,set:=os.lookup_env(TOKEN_ENV,context.temp_allocator);set && kcache.client_open_token(&c.client,team,text) {
+        return {fetch=shared_fetch,kept=shared_kept,user=c}
+    }
+    return {}
 }
 
 // Ends what shared_source opened: how many results went each way.

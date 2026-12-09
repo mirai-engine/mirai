@@ -10,6 +10,8 @@ import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
 import vcs "mirai:kai"
+import kcache "mirai:kai/cache"
+import "mirai:kai/authority"
 import "mirai:kai/hub"
 import "mirai:kai/remote"
 
@@ -540,4 +542,46 @@ an_update_to_what_main_holds_is_main :: proc(t:^testing.T) {
     project_close(&q)
     state=project_sync_state(&mac.s,&mac.team,roots[1])
     testing.expectf(t,state.sync==.Synced,"a merge holding main's files alone is synced: %v",state)
+}
+
+// A build machine that is in no org takes from an org's cache with a token
+// of it, and gives to it only when the token says so.
+@(test)
+a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-token")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    mac,ci:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") || !team_open(t,&ci,folder,"CI") {return}
+    defer team_close(&mac)
+    defer team_close(&ci)
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
+    key:=store.address_of_bytes(transmute([]u8)string("a key"))
+    output,_:=store.put(&mac.s,transmute([]u8)string("what the key builds"))
+    store.commit(&mac.s)
+    member:kcache.Client
+    kcache.client_open(&member,&mac.team,org)
+    defer kcache.client_close(&member)
+    testing.expect(t,kcache.give(&member,&mac.s,key,output),"a member gives the output")
+    Case :: struct {scopes:authority.Scopes,takes,gives:bool}
+    for c in ([]Case{{{.Cache_Read},true,false},{{.Cache_Write},true,true}}) {
+        se:remote.Session
+        if !testing.expect_value(t,remote.team_connect(&mac.team,org,&se),vcs.Error.None) {return}
+        secret,te:=remote.token_make(&se,org,c.scopes,"ci",3600)
+        remote.session_close(&se)
+        testing.expect_value(t,te,vcs.Error.None)
+        _,server,_:=remote.team_org(&mac.team,org)
+        bearer:kcache.Client
+        if !testing.expect(t,kcache.client_open_token(&bearer,&ci.team,remote.invite_text(server,org,secret,remote.TOKEN_MARK)),"the token reads") {return}
+        outputs:[1]store.Hash
+        took:=kcache.fetch(&bearer,&ci.s,{key},outputs[:])
+        testing.expectf(t,took==c.takes && (outputs[0]==output)==c.takes,"%v takes: %v %v",c.scopes,took,outputs[0]==output)
+        other:=store.address_of_bytes(transmute([]u8)string("another key"))
+        testing.expectf(t,kcache.give(&bearer,&ci.s,other,output)==c.gives,"%v gives",c.scopes)
+        kcache.client_close(&bearer)
+    }
+    testing.expect(t,!kcache.client_open_token(&member,&ci.team,"kai7notatoken"),"an invite is no token")
 }

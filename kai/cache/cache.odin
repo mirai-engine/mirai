@@ -7,6 +7,7 @@
 // uses it loses nothing when the server is away: a miss is built here.
 package kai_cache
 
+import "core:strings"
 import "core:sync"
 import "mirai:kai"
 import "mirai:kai/remote"
@@ -20,16 +21,33 @@ Client :: struct {
     connected:bool,
     away:bool,           // the server did not answer: nothing more is asked of it
     taken,given:int,     // outputs taken from the server and given to it since it opened
+    bearer:bool,         // it asks with a token of the org, not as a member
+    server:string,       // a bearer's: where the org is, of the team's allocator
+    secret:[32]u8,       // a bearer's token
 }
 
 client_open :: proc(c:^Client,team:^remote.Team,org:kai.Org_Id) {
     c^={team=team,org=org}
 }
 
+// A client that bears a token of an org (mirai kai token) instead of being a
+// member of it: a build machine's, which takes and gives what the token's
+// scopes allow. false when text is no token.
+client_open_token :: proc(c:^Client,team:^remote.Team,text:string) -> bool {
+    server,org,secret,ok:=remote.invite_parse(text,remote.TOKEN_MARK)
+    if !ok {return false}
+    kept,e:=strings.clone(server,team.allocator)
+    if e!=nil {return false}
+    c^={team=team,org=org,bearer=true,server=kept,secret=secret}
+    return true
+}
+
 client_close :: proc(c:^Client) {
     sync.mutex_lock(&c.lock)
     if c.connected {remote.session_close(&c.l)}
     c.connected=false
+    if c.bearer {delete(c.server,c.team.allocator)}
+    c.server=""
     sync.mutex_unlock(&c.lock)
 }
 
@@ -39,7 +57,15 @@ client_close :: proc(c:^Client) {
 reach :: proc(c:^Client) -> bool {
     if c.away {return false}
     if c.connected {return true}
-    if remote.team_connect(c.team,c.org,&c.l)!=.None {
+    e:kai.Error
+    if c.bearer {
+        if e=remote.team_dial(c.team,c.server,&c.l);e==.None {
+            if _,e=remote.token_use(&c.l,c.org,c.secret);e!=.None {remote.session_close(&c.l)}
+        }
+    } else {
+        e=remote.team_connect(c.team,c.org,&c.l)
+    }
+    if e!=.None {
         c.away=true
         return false
     }

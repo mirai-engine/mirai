@@ -181,7 +181,6 @@ team_connect :: proc(t:^Team,org:kai.Org_Id,l:^Session,cancel:^bool=nil) -> kai.
     return team_dial(t,server,l,cancel)
 }
 
-@(private)
 team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil) -> kai.Error {
     #partial switch e:=session_open(l,server,t.identity,cancel,t.allocator);e {
     case .None: return .None
