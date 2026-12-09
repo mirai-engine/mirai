@@ -296,7 +296,7 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
     case .Failed: ui.text(ctx,string(j.why[:j.why_length]),ui.prose(ctx,size,ui.tone(ctx,"danger")),ui.GROW)
     case .Cancelled: ui.text(ctx,"What moved stays, and the next one goes on from there.",ui.prose(ctx,size,ui.tone(ctx,"text_muted")),ui.GROW)
     }
-    if busy && j.host_known {
+    if busy && j.host_length>0 {
         source:[KAI_HOST+8]u8
         ui.text(ctx,fmt.bprintf(source[:],"Server %s",string(j.host[:j.host_length])),{size=ui.metric(ctx,"font_caption"),color=ui.tone(ctx,"text_faint"),ellipsis=true},ui.GROW,ui.fixed(ui.metric(ctx,"font_caption")+4))
     }

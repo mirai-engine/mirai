@@ -663,9 +663,9 @@ api_kai_job_of :: proc(j:^Kai_Job,r:^Api_Kai_Job,call:^api.Call) {
     r.chunks,r.bytes,r.total=rate.chunks,rate.bytes,rate.total
     r.bytes_per_second,r.eta_seconds,r.seconds=rate.bytes_per_second,rate.eta_seconds,rate.seconds
     if j.kind==.Clone || j.kind==.Publish_Folder || j.kind==.Update_Folder {r.folder=strings.clone(string(j.folder[:j.folder_length]),call.allocator)}
+    if j.host_length>0 {r.source=fmt.aprintf("server %s",string(j.host[:j.host_length]),allocator=call.allocator)}
     if kai_job_busy(j) {return}
     // What the thread wrote is read once it ended.
-    if j.host_length>0 {r.source=fmt.aprintf("server %s",string(j.host[:j.host_length]),allocator=call.allocator)}
     r.reason=reasons[j.reason]
     if state==.Failed {r.why=strings.clone(string(j.why[:j.why_length]),call.allocator)}
     if state==.Done {r.said=strings.clone(string(j.said[:j.said_length]),call.allocator)}

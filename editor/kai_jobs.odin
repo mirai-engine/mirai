@@ -99,9 +99,8 @@ Kai_Job :: struct {
     description:[KAI_DESCRIPTION_BYTES]u8,
     description_length:int,
     join,public,retry:bool,
-    host:[KAI_HOST]u8,   // the server it moves with: the frames read it while it runs only when host_known
+    host:[KAI_HOST]u8,   // the server it moves with, as the views knew it when it started; "" unknown
     host_length:int,
-    host_known:bool,     // host was found when it started, and its thread does not write it
     size:i64,            // bytes it is expected to move, as the org said; 0 unknown
     why:[2*KAI_TEXT]u8,  // its failure, which its thread writes before Ended
     why_length:int,
@@ -198,7 +197,6 @@ kai_job_source :: proc(s:^Session,j:^Kai_Job,params:Kai_Job_Params) {
     for &o in v.orgs {
         if o.id!=org {continue}
         j.host_length=copy(j.host[:],o.server)
-        j.host_known=j.host_length>0
         for r in o.repos {
             if r.id==params.repo {j.size=r.size.? or_else 0}
         }
@@ -299,10 +297,6 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     defer {
         for path in changed {append(&j.changed,strings.clone(path,runtime.heap_allocator()))}
     }
-    if p!=nil {
-        if l,linked:=remote.team_link_of(team,p.workspace.repo.id);linked {j.org=l.org}
-    }
-    defer if _,server,e:=remote.team_org(team,j.org);e==.None && !j.host_known {j.host_length=copy(j.host[:],remote.server_host(server))}
     switch j.kind {
     case .None:
     case .Publish:
@@ -347,15 +341,9 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     case .Publish_Folder:
         change,published:=ka.project_publish_folder(j.s,team,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
         j.change_length=copy(j.change[:],change)
-        if repo,_,_,_,ok:=vcs.workspace_working_info(j.s,string(j.folder[:j.folder_length]));ok {
-            if l,linked:=remote.team_link_of(team,repo);linked {j.org=l.org}
-        }
         j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],ka.BOOKMARK_DEFAULT,published))
     case .Update_Folder:
         folder:=string(j.folder[:j.folder_length])
-        if repo,_,_,_,ok:=vcs.workspace_working_info(j.s,folder);ok {
-            if l,linked:=remote.team_link_of(team,repo);linked {j.org=l.org}
-        }
         result:=ka.project_update_folder(j.s,team,folder,j.types,progress,cancel) or_return
         j.conflicts=result.conflicts
         j.said_length=copy(j.said[:],kai_updated_text(result,false))

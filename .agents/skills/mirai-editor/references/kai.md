@@ -87,19 +87,22 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   views work, and an action opens it again.
 - One watch thread (`editor/kai_watch.odin`, `Kai_Team.watch`) has a `remote.Team` of its own: it
   reads every org and the refs of its repositories from their servers when it starts and when
-  asked (Refresh `kai_team_refresh`, a write `kai_team_wrote`, a job that ended), and holds a
-  watching session to the open project's org (with none, the first org): a moved ref, lock or
-  member list is read as it moves. Per org it keeps `Kai_Server` (connected or offline, host,
-  last answered, why); an offline server is asked again after `KAI_RETRY_MIN`, doubling up to
-  `KAI_RETRY_MAX`. The locks of the project's repository stay when the server does not answer,
-  marked stale. What the views show is read into the team's arena (`kai_team_read`,
-  `Kai_Team_View`) only when `watch.moved` moved: a frame that changes nothing reads and allocates
-  nothing.
+  asked (Refresh `kai_team_refresh`, a write `kai_team_wrote`, a job that ended), and holds one
+  session to the open project's org (with none, the first org) on which it watches, reads and
+  holds: a moved ref, lock or member list is read on it as it moves. Per org it keeps `Kai_Server`
+  (connected or offline, host, last answered, why); an offline server is asked again after
+  `KAI_RETRY_MIN`, doubling up to `KAI_RETRY_MAX`. The locks of the project's repository stay when
+  the server does not answer, marked stale. What the views show is read into the team's arena
+  (`kai_team_read`, `Kai_Team_View`) only when `watch.moved` moved: a frame that changes nothing
+  reads and allocates nothing.
 - The watch thread backs up the newest commit of the open project on its org's server, on a
   thread of its own (`Kai_Backup`, `ka.backup_pending` then `ka.backup`), whenever the server
   lacks it: after a workspace operation (`kai_finish` asks `kai_watch_backup_ask`), after a sync
-  and after a job's end. A job with the server (`kai_watch_busy`) ends the backup that runs and
-  starts none, since a publish uploads the same. `kai.status` says it in `backup` (`none`: on the
+  and after a job's end. A backup the server refused waits for one of those, since asking again
+  changes nothing; one it did not answer goes again after `KAI_RETRY_MIN`, doubling up to
+  `KAI_RETRY_MAX`. A job with the server (`kai_watch_busy`) ends the backup that runs and
+  starts none, since a publish uploads the same; the watch thread alone writes the backup's
+  state, and the frames read its bytes. `kai.status` says it in `backup` (`none`: on the
   server, or nothing to back up, as for a reader or a project in no org; `running`; `waiting`:
   the server did not take it, with `backup_why`), and one made with the server away goes up
   when it answers.
@@ -107,7 +110,8 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   project's main whole (`kai_watch_hold`, `remote.peers_hold`) and serves them to the members the
   server introduces while they download (a `Meet` event, `remote.peers_meet`):
   [members as sources](../../mirai-kai/references/sync.md#members-as-sources). `kai.status`
-  reports `members_met` and `members_sent` (chunks this editor sent to members).
+  reports `members_met` and `members_sent` (chunks this editor sent to members since it
+  started), counters of the watch that its meetings only add to.
 - Jobs with the server (`editor/kai_jobs.odin`, `Kai_Team.job`): publish, pull, update,
   fetch, clone, and the launcher's publish and update of a closed project, one at a time, each on
   a thread with a `remote.Team` of its own. A job on the open project holds its workspace until a
@@ -117,7 +121,8 @@ partial, and `kai.fetch` (Fetch files on a log row) brings the files of a change
   server; `kai.job` reads it and `kai.cancel` stops it keeping what moved. The strip of a job
   (`kai_job_build`) shows its title with Cancel, a bar and "moved of ~total · rate · time left"
   (`kai_progress_build`; the total is the repository's size when the org knows it, else what the
-  chunks so far promise) and, while it runs, the server it moves with; once it ends, what it said
+  chunks so far promise) and, while it runs, the server it moves with, as the views knew it when
+  it started; once it ends, what it said
   or why it failed with Dismiss. While a job holds the open project's workspace, Changes shows
   only the strip and Team stays usable.
 - THIS MACHINE shows the profile (person and device) with Edit (`kai.profile`); with none yet,
