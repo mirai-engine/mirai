@@ -16,5 +16,5 @@ store_sweep :: proc(s:^store.Store,live:[]store.Hash,now:Maybe(time.Time)=nil) -
         refs:=store.ref_list(s,namespace,context.temp_allocator) or_return
         for ref in refs {append(&held,ref.hash)}
     }
-    return store.sweep(s,held[:],now)
+    return store.sweep(s,held[:],{now=now})
 }

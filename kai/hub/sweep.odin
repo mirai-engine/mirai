@@ -69,7 +69,7 @@ sweep_repos :: proc(sv:^Server,id:kai.Org_Id,s:^store.Store,at:time.Time,swept:^
     append(&live,..span.changes[:])
     append(&live,..span.folders[:])
     append(&live,..span.files[:])
-    if result,se:=store.sweep(s,live[:],at);se==.None {swept.bytes+=result.bytes}
+    if result,se:=store.sweep(s,live[:],{now=at});se==.None {swept.bytes+=result.bytes}
 }
 
 @(private)
@@ -104,5 +104,5 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,s:^store.Store,at:time.Time,swept:^
         }
         store.commit(s)
     }
-    if result,se:=store.sweep(s,nil,at);se==.None {swept.bytes+=result.bytes}
+    if result,se:=store.sweep(s,nil,{now=at});se==.None {swept.bytes+=result.bytes}
 }

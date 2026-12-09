@@ -56,7 +56,7 @@ two_stores_put_and_sweep_from_several_threads :: proc(t:^testing.T) {
             sync.wait_group_wait(w.start)
             for sample in w.data {
                 if w.sweep {
-                    _,w.error=sweep(w.s,nil,w.now)
+                    _,w.error=sweep(w.s,nil,{now=w.now})
                 } else {
                     _,w.error=test_put(w.s,sample,w.now)
                 }

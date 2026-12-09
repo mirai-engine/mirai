@@ -52,7 +52,7 @@ a_sweep_refuses_while_a_batch_is_open_and_loses_no_commit :: proc(t:^testing.T) 
             locked,_:=file_lock(other,.Exclusive,false)
             testing.expect(t,locked)
         }
-        busy,error:=sweep(&sweeper,nil,now)
+        busy,error:=sweep(&sweeper,nil,{now=now})
         testing.expectf(t,error==.None && busy.busy && busy.packs==0 && chunk_has(&sweeper,address),"%v: the sweep refuses",hold)
         if hold==.Operation_Of_This_Value {
             testing.expect(t,sweeper.state.writer.frames>0,"the sweep leaves the open batch of an operation uncommitted")
@@ -62,7 +62,7 @@ a_sweep_refuses_while_a_batch_is_open_and_loses_no_commit :: proc(t:^testing.T) 
         case .Operation_Of_This_Value: batch_leave(&sweeper)
         case .Another_Sweep: os.close(other)
         }
-        swept,again_error:=sweep(&sweeper,nil,now)
+        swept,again_error:=sweep(&sweeper,nil,{now=now})
         testing.expectf(t,again_error==.None && !swept.busy,"%v: the sweep runs once the holder lets go",hold)
         kept:=hold==.Batch_Of_Another_Value
         fresh,_:=test_store(t,root)
@@ -100,7 +100,7 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     testing.expect_value(t,lease_error,Error.None)
     defer lease_release(&lease)
     before,_:=usage(&s)
-    swept,error:=sweep(&s,{addresses[2]},now)
+    swept,error:=sweep(&s,{addresses[2]},{now=now})
     testing.expect_value(t,error,Error.None)
     testing.expect(t,swept.chunks>=COUNT-3,"the dead chunks are dropped")
     testing.expect(t,swept.packs>=1 && swept.bytes>0,"the mostly dead pack is retired and deleted")
@@ -117,7 +117,7 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     got,_:=ref_get(&fresh,"keep","zero")
     testing.expect(t,got==addresses[0],"refs are folded into the generation")
     // A sweep with nothing to do keeps everything.
-    again,again_error:=sweep(&s,{addresses[2]},now)
+    again,again_error:=sweep(&s,{addresses[2]},{now=now})
     testing.expect(t,again_error==.None && again.chunks==0,"nothing more is dropped")
     for a in addresses[:3] {testing.expect(t,chunk_has(&fresh,a))}
 
@@ -134,7 +134,7 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     dropped_address,_:=put(&s,dropped,now)
     testing.expect_value(t,commit(&s,now),Error.None)
     before_reclaim,_:=usage(&s)
-    reclaimed,reclaim_error:=sweep(&s,{addresses[2],kept_address},now,reclaim=true)
+    reclaimed,reclaim_error:=sweep(&s,{addresses[2],kept_address},{now=now,reclaim=true})
     testing.expect_value(t,reclaim_error,Error.None)
     after_reclaim,_:=usage(&s)
     testing.expect(t,reclaimed.chunks>0 && after_reclaim.bytes<before_reclaim.bytes,"the dead chunks of a pack mostly live leave the disk")
@@ -158,7 +158,7 @@ a_pack_that_will_not_delete_is_skipped_and_counted :: proc(t:^testing.T) {
     defer close(&s)
     hooks:=Hooks{undeletable=true}
     s.state.hooks=&hooks
-    swept,error:=sweep(&s,nil,now)
+    swept,error:=sweep(&s,nil,{now=now})
     s.state.hooks=nil
     testing.expect_value(t,error,Error.None)
     testing.expect(t,swept.packs==1 && swept.skipped==1,"the pack is skipped")
@@ -167,7 +167,7 @@ a_pack_that_will_not_delete_is_skipped_and_counted :: proc(t:^testing.T) {
     stale,fresh:=join_test(folder,"tmp/stale",0),join_test(folder,"tmp/fresh",0)
     testing.expect(t,os.write_entire_file(stale,[]u8{1})==nil && os.write_entire_file(fresh,[]u8{1})==nil)
     test_set_time(t,stale,time.time_add(now,-2*TMP_STALE))
-    again,_:=sweep(&s,nil,now)
+    again,_:=sweep(&s,nil,{now=now})
     testing.expect(t,again.skipped==0 && again.bytes>=300<<10,"and deleted later")
     left,_:=os.read_all_directory_by_path(strings.concatenate({folder,"/tmp"},context.temp_allocator),context.temp_allocator)
     for e in left {testing.expectf(t,!strings.has_prefix(e.name,GONE_PREFIX),"%s is deleted",e.name)}
@@ -191,7 +191,7 @@ a_deleted_pack_this_value_lent_is_held_not_freed :: proc(t:^testing.T) {
         watcher,_:=test_store(t,root)
         defer close(&watcher)
         if lent {test_object_bytes(t,&s,address,data)}
-        swept,error:=sweep(&s,nil,now)
+        swept,error:=sweep(&s,nil,{now=now})
         testing.expect_value(t,error,Error.None)
         testing.expectf(t,swept.packs==1 && swept.skipped==0,"lent %v: the pack is retired and deleted",lent)
         p:=&s.state.packs[0]
@@ -219,7 +219,7 @@ a_full_volume_is_no_space_and_a_sweep_frees_it :: proc(t:^testing.T) {
     s,ok:=test_store(t,folder);if !ok {return}
     defer close(&s)
     // Kept once, the pack joins the generation.
-    first,_:=sweep(&s,{dead},now)
+    first,_:=sweep(&s,{dead},{now=now})
     testing.expect(t,first.packs==0 && s.state.generation.number==1,"the pack is in the generation")
     hooks:=Hooks{limited=true}
     s.state.hooks=&hooks
@@ -227,7 +227,7 @@ a_full_volume_is_no_space_and_a_sweep_frees_it :: proc(t:^testing.T) {
     _,error:=put(&s,test_bytes(5000,5))
     if error==.None {error=commit(&s)}
     testing.expect_value(t,error,Error.No_Space)
-    swept,sweep_error:=sweep(&s,nil,now)
+    swept,sweep_error:=sweep(&s,nil,{now=now})
     testing.expect_value(t,sweep_error,Error.None)
     testing.expect(t,swept.bytes>=2<<20,"the sweep frees the dead pack")
     address,put_error:=put(&s,test_bytes(5000,5))
@@ -301,10 +301,10 @@ what_is_put_again_is_refreshed_after_a_quarter_of_grace :: proc(t:^testing.T) {
     testing.expect_value(t,commit(&s,at(start,0.5)),Error.None)
     testing.expect(t,hooks.writes>=1,"a chunk older than a quarter of grace is refreshed")
     s.state.hooks=nil
-    swept,error:=sweep(&s,nil,at(start,1.25))
+    swept,error:=sweep(&s,nil,{now=at(start,1.25)})
     testing.expect_value(t,error,Error.None)
     testing.expect(t,chunk_has(&s,address),"what was refreshed is kept")
-    _,error=sweep(&s,nil,at(start,2))
+    _,error=sweep(&s,nil,{now=at(start,2)})
     testing.expect(t,error==.None && !chunk_has(&s,address),"and goes once nothing refreshes it")
 }
 
@@ -338,7 +338,7 @@ a_lease_holds_while_its_holder_runs :: proc(t:^testing.T) {
     copy(payload,LEASE_MAGIC)
     copy(payload[len(LEASE_MAGIC):],hashes[4][:])
     testing.expect(t,os.write_entire_file(ended,payload)==nil)
-    swept,error:=sweep(&s,nil,now)
+    swept,error:=sweep(&s,nil,{now=now})
     testing.expect(t,error==.None && !swept.busy)
     kept:=[len(hashes)]bool{false,true,true,false,false}
     for hash,i in hashes {testing.expectf(t,chunk_has(&s,hash)==kept[i],"object %d is kept %v",i,kept[i])}

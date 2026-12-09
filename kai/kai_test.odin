@@ -743,7 +743,7 @@ a_prune_drops_old_operations_and_the_sweep_reclaims_what_only_they_reached :: pr
         testing.expect_value(t,store_prune(s,now),Error.None)
         live:=make([dynamic]store.Hash,context.temp_allocator)
         testing.expect_value(t,store_live(s,&live),Error.None)
-        _,e:=store.sweep(s,live[:],time.Time{_nsec=now},reclaim=true)
+        _,e:=store.sweep(s,live[:],{now=time.Time{_nsec=now},reclaim=true})
         testing.expect_value(t,e,store.Error.None)
     }
     prune(t,&f.s,later)

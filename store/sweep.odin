@@ -80,15 +80,22 @@ Sweep_Out :: struct {
     stage:^Stage,
 }
 
-// reclaim: the bytes of what no root reaches leave the disk in this sweep.
-// Every sealed pack that holds a dead chunk is compacted, and what this value
-// wrote is kept only when a root reaches it, however fresh: live must then
-// name all of it the caller still needs. What other writers wrote within
-// GRACE stays. A sweep never waits: while another sweep runs or a batch is
-// open, of any value, it returns busy and sweeps nothing.
-sweep :: proc(s:^Store,live:[]Hash,now:Maybe(time.Time)=nil,reclaim:=false) -> (result:Sweep_Result,error:Error) {
+// How a sweep runs.
+Sweep_Options :: struct {
+    now:Maybe(time.Time), // the time ages are measured from; nil: the clock's
+    // The bytes of what no root reaches leave the disk in this sweep: every
+    // sealed pack that holds a dead chunk is compacted, and what this value
+    // wrote is kept only when a root reaches it, however fresh, so live must
+    // then name all of it the caller still needs. What other writers wrote
+    // within GRACE stays.
+    reclaim:bool,
+}
+
+// A sweep never waits: while another sweep runs or a batch is open, of any
+// value, it returns busy and sweeps nothing.
+sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Result,error:Error) {
     if s==nil || s.state==nil {return {},.Invalid_Argument}
-    at:=now.? or_else time.now()
+    at:=options.now.? or_else time.now()
     state:=s.state
     sync.mutex_lock(&state.gate)
     defer sync.mutex_unlock(&state.gate)
@@ -107,7 +114,7 @@ sweep :: proc(s:^Store,live:[]Hash,now:Maybe(time.Time)=nil,reclaim:=false) -> (
         writer_seal_locked(s) or_return
         state.writer.seq+=1
     }
-    w:=Sweep{s=s,now=at._nsec,reclaim=reclaim}
+    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim}
     w.live=make(Live_Set,s.state.allocator)
     defer {
         delete(w.live)
