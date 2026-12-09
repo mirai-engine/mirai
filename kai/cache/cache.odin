@@ -75,12 +75,18 @@ reach :: proc(c:^Client) -> bool {
     return true
 }
 
-// What ends a session ends the client's use of the server. Under the lock.
+// Whether a request that ended with e is asked again on a new session: the
+// one it was asked on was open before it (held), so a server that let an idle
+// session go is dialed once more. What else ends a session ends the client's
+// use of the server. Under the lock.
 @(private)
-lost :: proc(c:^Client,e:kai.Error) {
-    if e!=.Unreachable && e!=.Corrupt {return}
+lost :: proc(c:^Client,e:kai.Error,held:bool) -> (again:bool) {
+    if e!=.Unreachable && e!=.Corrupt {return false}
     remote.session_close(&c.l)
-    c.connected,c.away=false,true
+    c.connected=false
+    if e==.Unreachable && held {return true}
+    c.away=true
+    return false
 }
 
 // The output each key builds, into outputs, brought whole into the store
@@ -89,23 +95,31 @@ lost :: proc(c:^Client,e:kai.Error) {
 fetch :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash) -> (ok:bool) {
     sync.mutex_lock(&c.lock)
     defer sync.mutex_unlock(&c.lock)
-    if !reach(c) {return false}
-    if e:=remote.cache_get(&c.l,c.org,keys,outputs);e!=.None {
-        lost(c,e)
-        return false
+    for {
+        held:=c.connected
+        if !reach(c) {return false}
+        e:=take(c,into,keys,outputs)
+        if e==.None {return true}
+        if !lost(c,e,held) {return false}
     }
+}
+
+@(private)
+take :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash) -> kai.Error {
+    remote.cache_get(&c.l,c.org,keys,outputs) or_return
     held:=make([dynamic]store.Hash,context.temp_allocator)
     for o in outputs {
         if o!={} {append(&held,o)}
     }
-    if len(held)==0 {return true}
-    if e:=remote.fetch_objects(&c.l,into,c.org,.Cache,held[:]);e!=.None {
-        lost(c,e)
+    if len(held)==0 {return .None}
+    e:=remote.fetch_objects(&c.l,into,c.org,.Cache,held[:])
+    if e!=.None {
         for &o in outputs {o={}}
-        return e==.Missing
+        // An output the server names and does not hold whole is one it has none of.
+        return e==.Missing?.None:e
     }
     c.taken+=len(held)
-    return true
+    return .None
 }
 
 // Gives the org output, an object whole in s, as what key builds: true when
@@ -113,15 +127,16 @@ fetch :: proc(c:^Client,into:^store.Store,keys:[]store.Hash,outputs:[]store.Hash
 give :: proc(c:^Client,s:^store.Store,key,output:store.Hash) -> bool {
     sync.mutex_lock(&c.lock)
     defer sync.mutex_unlock(&c.lock)
-    if !reach(c) {return false}
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     if kai.object_chunks(s,output,kai.scratch_make(),nil,&chunks)!=.None {return false}
-    lacking,e:=remote.missing(&c.l,c.org,.Cache,chunks[:])
-    if e==.None && len(lacking)>0 {e=remote.put(&c.l,s,c.org,.Cache,lacking)}
-    if e==.None {_,e=remote.cache_put(&c.l,c.org,key,output)}
-    if e!=.None {
-        lost(c,e)
-        return false
+    for {
+        held:=c.connected
+        if !reach(c) {return false}
+        lacking,e:=remote.missing(&c.l,c.org,.Cache,chunks[:])
+        if e==.None && len(lacking)>0 {e=remote.put(&c.l,s,c.org,.Cache,lacking)}
+        if e==.None {_,e=remote.cache_put(&c.l,c.org,key,output)}
+        if e==.None {break}
+        if !lost(c,e,held) {return false}
     }
     c.given+=1
     return true

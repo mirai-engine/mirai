@@ -41,8 +41,8 @@ team_close :: proc(x:^Team_Machine) {
 
 // The org server of a test, on a port of the system's choice.
 @(private="file")
-server_open :: proc(t:^testing.T,sv:^hub.Server,folder:string) -> bool {
-    why,ok:=hub.server_start(sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=true})
+server_open :: proc(t:^testing.T,sv:^hub.Server,folder:string,idle:time.Duration=0) -> bool {
+    why,ok:=hub.server_start(sv,{root=strings.concatenate({folder,"/server"},context.temp_allocator),host="127.0.0.1",port=-1,open=true,idle=idle})
     return testing.expectf(t,ok,"the server starts: %s",why)
 }
 
@@ -557,7 +557,7 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-token")
     if folder=="" {return}
     sv:hub.Server
-    if !server_open(t,&sv,folder) {return}
+    if !server_open(t,&sv,folder,400*time.Millisecond) {return}
     defer hub.server_stop(&sv)
     mac,ci:Team_Machine
     if !team_open(t,&mac,folder,"Ana") || !team_open(t,&ci,folder,"CI") {return}
@@ -589,5 +589,9 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
         testing.expectf(t,kcache.give(&bearer,&ci.s,other,output)==c.gives,"%v gives",c.scopes)
         kcache.client_close(&bearer)
     }
+    // The server let the member's idle session go: its next request dials again.
+    time.sleep(1200*time.Millisecond)
+    again:[1]store.Hash
+    testing.expect(t,kcache.fetch(&member,&mac.s,{key},again[:]) && again[0]==output,"a client asks again after its session idled out")
     testing.expect(t,!kcache.client_open_token(&member,&ci.team,"kai7notatoken"),"an invite is no token")
 }

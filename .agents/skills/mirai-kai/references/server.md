@@ -55,7 +55,9 @@ deployed. Its options are `hub.SERVE_USAGE`.
   `FIRST_REQUEST_SECONDS` (10) after it is closed.
 - Once proved, one device key holds at most `CONNECTIONS_PER_KEY` (16) connections; one more is
   closed after its handshake. A connection that watches nothing and asks nothing for
-  `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`).
+  `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`). The org's
+  cache client (`kai/cache`) dials once more when the session it held was closed under it; a
+  server that does not answer a new session is not asked again by that client.
 - A watcher's events wait in an outbox of `OUTBOX_BYTES` (64 KiB) that a thread of its own sends,
   so a watcher that reads nothing holds up no other connection; once its socket and its outbox
   are full it is let go (`a_watcher_that_reads_nothing_holds_up_nobody`).
