@@ -96,6 +96,9 @@ skin_pool_alloc :: proc(p: ^Skin_Pool($T), count: u32) -> (first: u32, ok: bool)
 skin_pool_free :: proc(p: ^Skin_Pool($T), first, count: u32) {
 	if count == 0 {return}
 	pool_release(&p.data, &p.free, first, count)
+	// Free rows go to no buffer: left dirty, those the pool ends without would
+	// join the ranges of the rows taken next and reach past the pool.
+	range_remove(&p.dirty, {first, count})
 }
 
 @(private)
