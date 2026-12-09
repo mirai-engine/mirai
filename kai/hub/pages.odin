@@ -366,6 +366,8 @@ tree_page :: proc(v:^Org_Access,r:authority.Repo,refs:^authority.Refs,text,path:
         }
     case .Conflict:
         strings.write_string(b,"<p class=\"muted\">This file is in conflict in this change: resolve it in the editor.</p>")
+    case .Mount:
+        strings.write_string(b,"<p class=\"muted\">Another repository of the org is mounted here.</p>")
     }
     page_end(b,out)
 }
@@ -475,6 +477,7 @@ when_text :: proc(ns:i64) -> string {
 @(private)
 role_text :: proc(role:kai.Role) -> string {
     switch role {
+    case .None: return "none"
     case .Reader: return "reader"
     case .Writer: return "writer"
     case .Admin: return "admin"

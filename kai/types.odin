@@ -41,14 +41,14 @@ Identity :: struct {
 }
 
 Object_Kind :: enum u8 {
-    None,Folder,Conflict,Change,View,Operation,Stat_Index,Note,Told,
+    None,Folder,Conflict,Change,View,Operation,Stat_Index,Note,Told,Mount,
 }
 
 // The format of each kind of object, which the meta of its root carries:
 // meta_check refuses any other, so changing a kind's format is one line here.
 VERSIONS :: [Object_Kind]u16{
-    .None=0,.Folder=1,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
-    .Note=1,.Told=1,
+    .None=0,.Folder=2,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
+    .Note=1,.Told=1,.Mount=1,
 }
 
 Error :: enum u8 {
@@ -84,7 +84,7 @@ error_text :: proc(error:Error) -> string {
     case .Locked: return "another process holds this workspace: close it first"
     case .Stale: return "the workspace's change is gone from the repository: switch to another change"
     case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or delete its .mirai/kai folder to start a new history here"
-    case .Unsupported: return "the file system cannot do it here"
+    case .Unsupported: return "it cannot be done here: the file system does not do it, or the tree holds a mount of another repository, which this version does not read"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the org for the role"
     case .Expired: return "the invite is used or past its time: ask for a new one"
     case .Unreachable: return "no Kai server answered at that address: check that mirai kai serve runs there and that the port is open"

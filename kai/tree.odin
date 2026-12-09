@@ -13,18 +13,18 @@ import "mirai:store"
 // did not touch. A folder is an object whose bytes list its entries sorted by
 // name: {kind, name_len: u8, name, address, size: u64, files: u32, conflicts:
 // u32}; its meta carries the totals under it, so whether a tree has conflicts
-// is one read of its root's meta. A conflict entry names a Conflict object.
-// Two trees that differ in one file share every folder off its path, and the
-// same files give the same tree.
+// is one read of its root's meta. A conflict entry names a Conflict object,
+// a mount entry a Mount object (mount.odin). Two trees that differ in one
+// file share every folder off its path, and the same files give the same tree.
 
-Entry_Kind :: enum u8 {File,Executable,Folder,Conflict}
+Entry_Kind :: enum u8 {File,Executable,Folder,Conflict,Mount}
 
 Tree_Entry :: struct {
     name:string,
     kind:Entry_Kind,
     address:store.Hash,
-    size:u64,       // a file's bytes; the bytes of the files under a folder; 0 for a conflict
-    files:u32,      // 1 for a file or a conflict
+    size:u64,       // a file's bytes; the bytes of the files under a folder; 0 for a conflict or a mount
+    files:u32,      // 1 for a file, a conflict or a mount
     conflicts:u32,  // 1 for a conflict
 }
 
@@ -107,6 +107,8 @@ folder_decode :: proc(bytes:[]u8,totals:Totals,out:^[dynamic]Tree_Entry) -> Erro
             if e.files!=1 || e.conflicts!=0 || (e.size==0 && e.address!=empty) {return .Corrupt}
         case .Conflict:
             if e.files!=1 || e.conflicts!=1 || e.size!=0 || e.address=={} {return .Corrupt}
+        case .Mount:
+            if e.files!=1 || e.conflicts!=0 || e.size!=0 || e.address=={} {return .Corrupt}
         case .Folder:
             if e.files==0 || e.conflicts>e.files || e.address=={} {return .Corrupt}
         }
@@ -225,6 +227,7 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
         if slash<0 {
             e:=Tree_Entry{name=rest,kind=f.kind,address=f.address,size=f.size,files=1}
             if f.kind==.Conflict {e.conflicts,e.size=1,0}
+            if f.kind==.Mount {e.size=0}
             append(&items,e)
             i+=1
             continue
@@ -267,7 +270,7 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
 // allocator; with out nil, only the folders are read. Every folder is checked
 // against what its parent declares. Each folder read is added to folders;
 // with missing, a folder the store lacks is added to it and what lies under
-// it is left out.
+// it is left out. Unsupported when a file of it is a mount.
 tree_files :: proc(s:^store.Store,root:store.Hash,out:^[dynamic]File,allocator:=context.allocator,folders:^[dynamic]store.Hash=nil,missing:^[dynamic]store.Hash=nil) -> Error {
     w:=Files_Walk{s,out,folders,missing,allocator}
     return files_walk(&w,root,nil,"",0)
@@ -297,6 +300,7 @@ files_walk :: proc(w:^Files_Walk,address:store.Hash,expected:^Totals,prefix:stri
             files_walk(w,e.address,&t,path,depth+1) or_return
             continue
         }
+        if e.kind==.Mount {return .Unsupported}
         if len(w.out)>=FILES_MAX {return .Corrupt}
         append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size})
     }
@@ -323,7 +327,8 @@ diff_mark :: proc "contextless" (d:Diff) -> u8 {
 // The files that differ from tree a to tree b, appended to out sorted by
 // path, in allocator; a zero tree is an empty one. Folders of equal address
 // are not read. With missing, a folder the store lacks is appended to it and
-// what lies under it is left out of out.
+// what lies under it is left out of out. Unsupported when a mount is among
+// what differs: one both trees hold alike is passed as any equal entry.
 //
 // Paths are ordered by their bytes wherever Kai assumes an order (a diff, the
 // stat index and its merge, a list a binary search reads): a folder's walk
@@ -364,6 +369,7 @@ diff_folders :: proc(s:^store.Store,a,b:store.Hash,prefix:string,depth:int,out:^
         }
         name:=l.address!={} ? l.name : r.name
         if l.address==r.address && l.kind==r.kind {continue}
+        if l.kind==.Mount || r.kind==.Mount {return .Unsupported}
         path,pe:=path_join(prefix,name,allocator)
         if pe!=nil {return .Out_Of_Memory}
         lf,rf:=l.kind==.Folder && l.address!={},r.kind==.Folder && r.address!={}

@@ -344,6 +344,7 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         {name="a.txt",kind=.File,address={0=1},size=3,files=1},
         {name="b",kind=.Folder,address={0=2},size=10,files=4,conflicts=1},
         {name="c",kind=.Conflict,address={0=3},files=1,conflicts=1},
+        {name="d",kind=.Mount,address={0=4},files=1},
     }
     folder_bytes,totals,_:=folder_encode(entries,context.temp_allocator)
     @(static) folder_totals:Totals
@@ -353,6 +354,46 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         return folder_decode(b,folder_totals,&out)
     },"a folder",versioned=false)
     out:=make([dynamic]Tree_Entry,context.temp_allocator)
+    // A mount is one file of no bytes and no conflict that names its record.
+    for bad in ([]Tree_Entry{{kind=.Mount,files=1},{kind=.Mount,address={0=4},files=2},{kind=.Mount,address={0=4},files=1,size=1},{kind=.Mount,address={0=4},files=1,conflicts=1}}) {
+        forged:=bad
+        forged.name="d"
+        forged_bytes,forged_totals,_:=folder_encode({forged},context.temp_allocator)
+        testing.expectf(t,folder_decode(forged_bytes,forged_totals,&out)==.Corrupt,"a folder with the mount %v decodes",bad)
+    }
+    // A mount's record: its size, its flags, its reserved bytes, and a repository and a revision that are some.
+    pin:=Mount_Pin{repo={0=1},revision={0=2}}
+    mount_bytes,me:=mount_encode(pin,MOUNT_FILE)
+    testing.expect_value(t,me,Error.None)
+    @(static) mount_kept:[size_of(Mount_Record)]u8
+    mount_kept=mount_bytes
+    expect_refused(t,mount_kept[:],proc(b:[]u8) -> Error {_,_,e:=mount_decode(b);return e},"a mount")
+    read_pin,read_flags,_:=mount_decode(mount_bytes[:])
+    testing.expect(t,read_pin==pin && read_flags==MOUNT_FILE,"a mount reads as it was written")
+    for forge in ([]proc(r:^Mount_Record){
+        proc(r:^Mount_Record) {r.flags=2},
+        proc(r:^Mount_Record) {r.reserved[1]=1},
+        proc(r:^Mount_Record) {r.repo={}},
+        proc(r:^Mount_Record) {r.revision={}},
+        proc(r:^Mount_Record) {r.magic+=1},
+    }) {
+        forged:=mount_bytes
+        forge((^Mount_Record)(&forged))
+        _,_,de:=mount_decode(forged[:])
+        testing.expect_value(t,de,Error.Corrupt)
+    }
+    longer:=make([]u8,size_of(Mount_Record)+1,context.temp_allocator)
+    copy(longer,mount_bytes[:])
+    _,_,e=mount_decode(longer)
+    testing.expect_value(t,e,Error.Corrupt)
+    for bad in ([]struct{pin:Mount_Pin,flags:u8}{{{revision={0=2}},0},{{repo={0=1}},0},{pin,2}}) {
+        _,e=mount_encode(bad.pin,bad.flags)
+        testing.expect_value(t,e,Error.Invalid_Argument)
+    }
+    // A conflict takes no mount for a side.
+    mounted,_:=conflict_encode({{address={0=1},size=1,kind=.File},{address={0=2},kind=.Mount}},removes,context.temp_allocator)
+    e=conflict_decode(mounted,&terms)
+    testing.expect_value(t,e,Error.Corrupt)
     // Names that differ only in case, side by side in byte order or apart ("Ab" < "B" < "aB").
     f,opened:=fixture(t,"kai-hostile-fold")
     if !opened {return}
@@ -407,6 +448,64 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         st.conflicts=make([dynamic]Materialized,context.temp_allocator)
         return state_decode(b,&st,context.temp_allocator)
     },"a workspace state",versioned=true)
+}
+
+// A tree that holds a mount: every walk carries its record with the folders
+// and lists what it pins without following it, a record that is not here is
+// missing as a folder is, and whatever lists or compares the files of the
+// tree refuses it, so a checkout writes nothing of it.
+@(test)
+a_tree_with_a_mount_is_carried_by_the_walks_and_refused_by_a_checkout :: proc(t:^testing.T) {
+    f,opened:=fixture(t,"kai-mount")
+    if !opened {return}
+    defer store.close(&f.s)
+    identity:=identity_make()
+    pin:=Mount_Pin{repo={0=7},revision={0=9}}
+    mount,me:=mount_put(&f.s,pin)
+    testing.expect_value(t,me,Error.None)
+    text:="alpha"
+    file,_:=store.put(&f.s,transmute([]u8)text)
+    plain,_:=tree_build(&f.s,[]File{{path="a.txt",kind=.File,address=file,size=u64(len(text))}})
+    tree,te:=tree_build(&f.s,[]File{{path="a.txt",kind=.File,address=file,size=u64(len(text))},{path="lib/engine",kind=.Mount,address=mount.address}})
+    testing.expect_value(t,te,Error.None)
+    c:=Change{id=random_id(Change_Id),tree=tree,author=identity.key,created=1,written=1,description="mounts the engine"}
+    revision,ce:=change_put(&f.s,&c,&identity)
+    testing.expect_value(t,ce,Error.None)
+    testing.expect_value(t,store.commit(&f.s),store.Error.None)
+
+    span:=span_make()
+    span_history(&f.s,&span,{revision})
+    testing.expect(t,len(span.missing)==0 && slice.contains(span.folders[:],mount.address) && !slice.contains(span.files[:],mount.address),"the record goes with the folders")
+    testing.expect(t,len(span.mounts)==1 && span.mounts[0]==pin && pin.revision not_in span.seen,"what it pins is listed and not walked")
+    lacking,le:=history_lacking(&f.s,nil,revision)
+    testing.expect(t,le==.None && lacking==0,"a server holds the history whole")
+    present,missing:=make([dynamic]store.Hash,context.temp_allocator),make([dynamic]store.Hash,context.temp_allocator)
+    closure_walk(&f.s,{revision},&present,&missing)
+    testing.expect(t,len(missing)==0 && slice.contains(present[:],mount.address),"a closure holds the record")
+
+    files:=make([dynamic]File,context.temp_allocator)
+    testing.expect_value(t,tree_files(&f.s,tree,&files,context.temp_allocator),Error.Unsupported)
+    folders:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,tree_files(&f.s,tree,nil,context.temp_allocator,&folders),Error.None)
+    testing.expect_value(t,len(folders),2)
+    diffs:=make([dynamic]Diff,context.temp_allocator)
+    testing.expect_value(t,tree_diff(&f.s,plain,tree,&diffs,context.temp_allocator),Error.Unsupported)
+    clear(&diffs)
+    testing.expect_value(t,tree_diff(&f.s,tree,tree,&diffs,context.temp_allocator),Error.None)
+
+    root:=folder_of(&f,"work")
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}
+    defer workspace_close(&w)
+    testing.expect_value(t,checkout(&w,tree),Error.Unsupported)
+    testing.expect(t,!os.exists(strings.concatenate({root,"/a.txt"},context.temp_allocator)) && !os.exists(strings.concatenate({root,"/lib"},context.temp_allocator)),"a checkout it refuses writes nothing")
+
+    // A tree whose mount names a record the store lacks is not whole.
+    absent,_:=tree_build(&f.s,[]File{{path="lib",kind=.Mount,address={0=5}}})
+    hollow:=Change{id=random_id(Change_Id),tree=absent,author=identity.key,created=1,written=1,description="a mount of nothing"}
+    hole,_:=change_put(&f.s,&hollow,&identity)
+    lacking,le=history_lacking(&f.s,nil,hole)
+    testing.expect(t,le==.None && lacking==1,"a record that is not here is lacked")
 }
 
 @(test)

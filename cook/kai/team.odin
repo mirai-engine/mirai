@@ -800,6 +800,7 @@ role_of :: proc(text:string) -> (role:vcs.Role,ok:bool) {
 
 role_text :: proc(role:vcs.Role) -> string {
     switch role {
+    case .None: return "none"
     case .Reader: return "reader"
     case .Writer: return "writer"
     case .Admin: return "admin"

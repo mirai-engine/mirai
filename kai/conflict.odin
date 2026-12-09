@@ -106,7 +106,7 @@ term_valid :: proc "contextless" (term:Term,empty:store.Hash) -> bool {
     switch term.kind {
     case .File,.Executable: return term.size>0 || term.address==empty
     case .Folder: return true
-    case .Conflict: return false
+    case .Conflict,.Mount: return false
     }
     return false
 }
