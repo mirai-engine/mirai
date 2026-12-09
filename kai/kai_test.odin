@@ -493,6 +493,22 @@ a_tree_with_a_mount_is_carried_by_the_walks_and_refused_by_a_checkout :: proc(t:
     clear(&diffs)
     testing.expect_value(t,tree_diff(&f.s,tree,tree,&diffs,context.temp_allocator),Error.None)
 
+    // A merge takes the mount of the one side that moved it, and refuses two
+    // sides that pin it apart, or a file against it, without writing a conflict.
+    moved,_:=mount_put(&f.s,{repo=pin.repo,revision={0=10}})
+    apart,_:=mount_put(&f.s,{repo=pin.repo,revision={0=11}})
+    ours,_:=tree_build(&f.s,[]File{{path="lib/engine",kind=.Mount,address=moved.address}})
+    theirs,_:=tree_build(&f.s,[]File{{path="lib/engine",kind=.Mount,address=apart.address}})
+    base,_:=tree_build(&f.s,[]File{{path="lib/engine",kind=.Mount,address=mount.address}})
+    as_file,_:=tree_build(&f.s,[]File{{path="lib/engine",kind=.File,address=file,size=u64(len(text))}})
+    merger:=Merger{s=&f.s}
+    taken,ee:=tree_merge3(&merger,base,ours,base)
+    testing.expect(t,ee==.None && taken==ours,"the side that moved the mount is taken")
+    _,ee=tree_merge3(&merger,base,ours,theirs)
+    testing.expect_value(t,ee,Error.Unsupported)
+    _,ee=tree_merge3(&merger,{},ours,as_file)
+    testing.expect_value(t,ee,Error.Unsupported)
+
     root:=folder_of(&f,"work")
     w:Workspace
     if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}

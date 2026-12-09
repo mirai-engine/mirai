@@ -36,8 +36,11 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 - An entry of a folder is a file, a folder, a conflict or a mount. A mount (`kai/mount.odin`,
   `Mount_Pin`) stands for another repository of the org at one revision of it, or for its one
   file (`MOUNT_FILE`). Only its format is built: every walk carries the record with the folders of
-  its tree, and whatever lists or compares the files of a tree refuses one that holds a mount, so
-  no snapshot, checkout or merge takes one for a file (`hostile_kai_records_are_refused`).
+  its tree, whatever lists or compares the files of a tree refuses one that holds a mount, and a
+  merge takes a mount only whole, from the one side that moved it, and refuses sides that pin it
+  apart, so no snapshot, checkout or merge takes one for a file
+  (`hostile_kai_records_are_refused`,
+  `a_tree_with_a_mount_is_carried_by_the_walks_and_refused_by_a_checkout`).
 - A file is an object of its bytes, cut on content by the store, so an edited file shares every
   chunk the edit did not touch. A folder is an object whose entries are sorted by name; its meta
   carries the files, bytes and conflicts under it. The same files give the same tree, two trees
