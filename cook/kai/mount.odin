@@ -1,8 +1,11 @@
 package kai_assets
 
 import "core:fmt"
+import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
+import "mirai:project"
 import "mirai:store"
 import vcs "mirai:kai"
 import "mirai:kai/authority"
@@ -19,6 +22,10 @@ import "mirai:kai/remote"
 // bring what the mounts of what they take pin, of each repository this
 // device reads; one it does not read stays absent. A lock of a path inside a
 // mount is the mounted repository's.
+//
+// A private part of a project (private) is a mount of a repository the
+// project's own repository owns (owner_repo), listed for whom it names: the
+// project's readers read the project and nothing of it.
 
 // A mount of the working copy, as the CLI and the editor list it.
 Mount_View :: struct {
@@ -147,10 +154,13 @@ pins_of :: proc(s:^store.Store,revisions:[]vcs.Revision) -> []vcs.Mount_At {
 @(private)
 mounts_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revisions:[]vcs.Revision) -> vcs.Error {
     for m in pins_of(w.repo.s,revisions) {
-        if role,_:=remote.team_role(t,l.org,m.pin.repo);role==.None {continue}
+        // The server says who reads it: what this machine last saw of the org may be older.
         ml:=mount_link(l.org,m.pin.repo)
         refs,e:=remote.team_refs_sync(t,se,l.org,m.pin.repo)
-        if e==.Unauthorized || e==.Missing {continue}
+        if e==.Unauthorized || e==.Missing {
+            t.why=""
+            continue
+        }
         if e!=.None {return e}
         if _,ce:=vcs.change_get(w.repo.s,m.pin.revision,context.temp_allocator);ce==.Missing {
             have:=make([dynamic]vcs.Revision,context.temp_allocator)
@@ -192,11 +202,10 @@ mounts_send :: proc(s:^store.Store,t:^remote.Team,se:^remote.Session,l:remote.Li
         }
         if reaches(s,held[:],m.pin.revision) {continue}
         ml:=mount_link(l.org,m.pin.repo)
-        if role,_:=remote.team_role(t,l.org,m.pin.repo);role<.Writer {
-            t.why=fmt.tprintf("the mount at %s holds changes of a repository this device only reads: mirai kai restore takes its files back, or an admin of the org makes this device a writer of it",m.path)
-            return .Unauthorized
+        if e:=push_to(s,t,se,ml,&refs,m.pin.revision);e!=.None {
+            if e==.Unauthorized {t.why=fmt.tprintf("the mount at %s holds changes of a repository this device only reads: mirai kai restore takes its files back, or an admin of the org makes this device a writer of it",m.path)}
+            return e
         }
-        push_to(s,t,se,ml,&refs,m.pin.revision) or_return
         if name=="" {continue}
         at:=authority.refs_bookmark(&refs,name)
         g:vcs.Graph_Index
@@ -252,4 +261,144 @@ mounts_closed :: proc(w:^vcs.Workspace,t:^remote.Team) -> vcs.Error {
         return e
     }
     return .None
+}
+
+// Takes the file or folder at path of the project into a repository of its
+// own, listed for the org's members of least role and up and for members
+// (as writers, with whoever runs it), whose owner is the project's: a mount
+// at path stands in its place, and the next commit or publish sends it. A
+// path a rule of .kaiignore leaves out is taken from disk, and a line that
+// names that path alone (from the root) leaves the list. A file stays where
+// it is.
+private :: proc(p:^Project,t:^remote.Team,path:string,least:vcs.Role,members:[]vcs.Key) -> (repo:authority.Repo,error:vcs.Error) {
+    w:=&p.workspace
+    l:=project_of(p,t) or_return
+    if !vcs.path_valid(path) || path==vcs.IGNORE_FILE || path==project.PROJECT_FILE {
+        t.why=fmt.tprintf("%q is no path of the project that can be private: relative, with forward slashes, and not %s or %s",path,vcs.IGNORE_FILE,project.PROJECT_FILE)
+        return {},.Invalid_Argument
+    }
+    if !said(w,t,ignore_line_drop(w.root,path)) {return {},.Io}
+    if _,e:=vcs.workspace_snapshot(w);e!=.None {return {},said_error(w,t,e)}
+    s:=w.repo.s
+    entry,ee:=vcs.tree_entry(s,w.state.tree,path)
+    if ee!=.None {return {},said_error(w,t,ee)}
+    found:=entry.address!={}
+    tree:store.Hash
+    flags:u8
+    name:=path[strings.last_index_byte(path,'/')+1:]
+    switch {
+    case found && entry.kind==.Folder: tree=entry.address
+    case found && (entry.kind==.File || entry.kind==.Executable):
+        tree,error=vcs.tree_build(s,{{path=name,kind=entry.kind,address=entry.address,size=entry.size}})
+        flags=vcs.MOUNT_FILE
+    case found:
+        t.why=fmt.tprintf("%s is %s: settle it first",path,entry.kind==.Mount?"a mount already":"in conflict")
+        return {},.Invalid_Argument
+    case os.is_file(project_path(w,path)):
+        // Left out by .kaiignore: its bytes come from the disk.
+        f:=vcs.File{path=name,kind=.File}
+        f.address,f.size,error=vcs.file_put(s,project_path(w,path))
+        if error==.None {tree,error=vcs.tree_build(s,{f})}
+        flags=vcs.MOUNT_FILE
+    case:
+        t.why=fmt.tprintf("%s holds no file of the project: a folder a rule of %s leaves out is taken out of the list first",path,vcs.IGNORE_FILE)
+        return {},.Missing
+    }
+    if error!=.None {return {},said_error(w,t,error)}
+
+    o,_:=remote.team_org(t,l.org) or_return
+    owner,_:=authority.org_repo(&o,l.repo)
+    repo={id=vcs.random_id(vcs.Repo_Id),access=.Listed,min_role=least,owner_repo=l.repo}
+    repo.roles=make([dynamic]authority.Repo_Role,context.temp_allocator)
+    for key in members {append(&repo.roles,authority.Repo_Role{key,.Writer})}
+    if own,_:=authority.org_role(&o,t.identity.key);own<.Admin && !slice.contains(members,t.identity.key) {append(&repo.roles,authority.Repo_Role{t.identity.key,own})}
+    slice.sort_by(repo.roles[:],proc(a,b:authority.Repo_Role) -> bool {
+        x,y:=a.key,b.key
+        return mem.compare(x[:],y[:])<0
+    })
+    flat,_:=strings.replace_all(path,"/","-",context.temp_allocator)
+    repo.name=strings.trim_right(fmt.tprintf("%s-%s",owner.name,flat),". ")
+    for x in o.repos {
+        if !vcs.repo_name_valid(repo.name) || strings.equal_fold(x.name,repo.name) {
+            repo.name=fmt.tprintf("%s-private-%s",owner.name,hex(repo.id[:4]))
+            break
+        }
+    }
+    remote.team_repo_set(t,l.org,repo) or_return
+    if _,e:=vcs.workspace_mount_new(w,path,repo.id,tree,flags);e!=.None {return {},said_error(w,t,e)}
+    return repo,.None
+}
+
+// Takes the private part at path back into the project: its files are the
+// project's own again, read by whoever reads the project. Its repository
+// stays in the org, as older changes of the project pin it. Refused while a
+// line of .kaiignore leaves the path out, which would leave it unversioned.
+public :: proc(p:^Project,t:^remote.Team,path:string) -> vcs.Error {
+    w:=&p.workspace
+    l:=project_of(p,t) or_return
+    vcs.workspace_snapshot(w) or_return
+    entry,_:=vcs.tree_entry(w.repo.s,w.state.tree,path)
+    if entry.kind!=.Mount {
+        t.why=fmt.tprintf("%s is no private part of the project: mirai kai mount list names the mounts",path)
+        return .Missing
+    }
+    pin,_:=vcs.mount_get(w.repo.s,entry.address) or_return
+    o,_:=remote.team_org(t,l.org) or_return
+    if x,listed:=authority.org_repo(&o,pin.repo);!listed || x.owner_repo!=l.repo {
+        t.why=fmt.tprintf("%s mounts a repository of its own, not a private part of the project: mirai kai mount remove takes it out",path)
+        return .Invalid_Argument
+    }
+    ig:vcs.Ignore
+    if _,line,why:=vcs.ignore_read(&ig,w.root);why=="" {
+        if rule,at,hit:=vcs.ignore_path(&ig,path,os.is_dir(project_path(w,path)));hit {
+            t.why=fmt.tprintf("line %d of %s (%s) leaves %s out, so it would be versioned nowhere: take that line out first",at,vcs.IGNORE_FILE,rule,path)
+            return .Invalid_Argument
+        }
+    } else {
+        t.why=vcs.ignore_said(line,why)
+        return .Ignore
+    }
+    if _,e:=vcs.workspace_mount_inline(w,path);e!=.None {
+        t.why=e==.Missing?fmt.tprintf("the files of %s are not on this device: a pull brings them to who reads it",path):vcs.workspace_why(w,e)
+        return e
+    }
+    return .None
+}
+
+// Drops the lines of the project's .kaiignore that name path alone, from the
+// root (/path, a/b): a line that names it by its name at any depth stays, as
+// it leaves out others. False when the list does not write.
+@(private)
+ignore_line_drop :: proc(root,path:string) -> bool {
+    full:=strings.concatenate({root,"/",vcs.IGNORE_FILE},context.temp_allocator)
+    bytes,e:=os.read_entire_file(full,context.temp_allocator)
+    if e!=nil {return true}
+    kept:=strings.builder_make(context.temp_allocator)
+    dropped:=false
+    text:=string(bytes)
+    for line in strings.split_lines_iterator(&text) {
+        x:=strings.trim_space(line)
+        x=strings.trim_right(x,"/")
+        rooted:=strings.has_prefix(x,"/") || strings.index_byte(x,'/')>=0
+        if rooted && strings.trim_left(x,"/")==path {
+            dropped=true
+            continue
+        }
+        strings.write_string(&kept,line)
+        strings.write_byte(&kept,'\n')
+    }
+    if !dropped {return true}
+    return os.write_entire_file(full,kept.buf[:])==nil
+}
+
+@(private)
+said :: proc(w:^vcs.Workspace,t:^remote.Team,ok:bool) -> bool {
+    if !ok {t.why=fmt.tprintf("%s does not write",vcs.IGNORE_FILE)}
+    return ok
+}
+
+@(private)
+said_error :: proc(w:^vcs.Workspace,t:^remote.Team,e:vcs.Error) -> vcs.Error {
+    if t.why=="" {t.why=vcs.workspace_why(w,e)}
+    return e
 }

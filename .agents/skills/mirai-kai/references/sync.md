@@ -99,11 +99,11 @@ answered and closes.
   repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.
   Address lists go `WANT_MAX` (4096) at a time.
 - `Repo_Set` carries what a repository's entry of the org holds: its access (`Org`, `Public`,
-  `Listed`), its least role and the roles it lists, each a member's, sorted by key; a server
-  keeps none with an owner yet. `Hold_Set` of kind `Lock` names its taker as its one holder and
-  no role; `base` is the address of the file where the locker's working copy meets main (zero:
-  none, and always zero for a `Rule`). `Locked` carries after its code the key behind the hold
-  in the way and the hold's path.
+  `Listed`), its least role, its owner (zero, or a repository the org lists that no other
+  owns) and the roles it lists, each a member's, sorted by key. `Hold_Set` of kind `Lock` names its
+  taker as its one holder and no role; `base` is the address of the file where the locker's working
+  copy meets main (zero: none, and always zero for a `Rule`). `Locked` carries after its code the
+  key behind the hold in the way and the hold's path.
 - `Refs_Read` gives who reads a public repository as anyone does its bookmarks alone, and
   `Graph` serves it a `want` only when a bookmark reaches it
   ([roles](org.md#roles)); any other `want` is `Missing`, as a change the server does not hold.
@@ -111,12 +111,14 @@ answered and closes.
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
   `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
-  to what does not come from where it is), and `Stale`, `Gone` and `Read_Only`, which later work
-  answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`, `Full`
-  is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
+  to what does not come from where it is), `Mounted` (a removal of a repository another one's
+  bookmarks mount, without force), and `Stale`, `Gone` and `Read_Only`, which later work answers
+  with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`, `Full`
+  is `No_Space`, `Busy` is `Unreachable`, `Mounted` is `Locked`) and `session_why` gives the
+  server's text.
 - Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
-  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List`, a `Repo_Set`
-  with an owner, and a `Token_Make` of scope `Replica`. A server reads
+  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List` and a
+  `Token_Make` of scope `Replica`. A server reads
   each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
   "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the

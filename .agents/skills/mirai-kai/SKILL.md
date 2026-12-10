@@ -264,7 +264,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   secret: it is refused before the upload, as the server says the repository is now.
 - A mount is a repository of the same org at a pinned revision, versioned by that repository
   alone: its edits go to its working change, the parent's tree names only the pin, and a mount
-  this device does not read stays absent and kept, never written, dropped or taken for empty.
+  this device does not read stays absent and kept, never written, dropped or taken for empty. A
+  private part of a project is such a mount of a repository the project owns: whoever reads the
+  project and not it never receives its bytes.
 
 ## Verification
 
@@ -341,6 +343,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
   `a_held_file_moves_only_with_its_holder`, `mount_pins_reproduce_history_and_hide_unreadable_repo`,
+  `a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
   `a_project_in_no_org_says_how_to_link_it`, `public_publish_refuses_secret_paths` and
   `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;

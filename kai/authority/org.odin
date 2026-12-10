@@ -273,6 +273,11 @@ org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> (changed:bool,error:Erro
     role,member:=org_role(o,actor)
     if !member || role<.Writer {return false,.Unauthorized}
     if !repo_valid(o,&repo) {return false,.Invalid_Argument}
+    // An owner is a repository of the org that stands alone, and owns no repository that owns another.
+    if repo.owner_repo!={} {
+        owner,listed:=org_repo(o,repo.owner_repo)
+        if !listed || owner.owner_repo!={} {return false,.Invalid_Argument}
+    }
     at,found:=place(o.repos[:],repo.id)
     if found && repo_same(&o.repos[at],&repo) {return false,.None}
     if found && role!=.Admin {return false,.Unauthorized}

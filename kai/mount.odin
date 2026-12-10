@@ -239,6 +239,50 @@ workspace_mount_set :: proc(w:^Workspace,path:string,pin:Mount_Pin,flags:u8=0) -
     return
 }
 
+// Makes repo, which the store does not hold, a repository whose working
+// change holds tree and comes from nothing, and mounts that change at path
+// (workspace_mount_set): what takes a part of a project into a repository of
+// its own. Invalid_Argument when the store holds repo already.
+workspace_mount_new :: proc(w:^Workspace,path:string,repo:Repo_Id,tree:store.Hash,flags:u8=0) -> (revision:Revision,error:Error) {
+    r:=&w.repo
+    m:Repo
+    if e:=repo_open(&m,r.s,repo,r.workspace,r.identity,w.options.drivers,context.temp_allocator);e!=.Missing {
+        if e==.None {repo_close(&m)}
+        return {},e==.None?.Invalid_Argument:e
+    }
+    repo_init(&m,r.s,repo,r.workspace,r.identity,w.options.drivers,context.temp_allocator)
+    defer repo_close(&m)
+    tx:=tx_begin(&m) or_return
+    working:=change_create(&tx,nil,tree,"") or_return
+    if _,f:=append(&tx.view.heads,working);f!=nil {return {},.Out_Of_Memory}
+    if _,f:=append(&tx.view.workspaces,View_Workspace{r.workspace,working});f!=nil {return {},.Out_Of_Memory}
+    tx_commit(&tx,.Workspace,"make the repository",genesis=true) or_return
+    return workspace_mount_set(w,path,{repo,working},flags)
+}
+
+// Puts the files the mount at path puts there back in the working copy as
+// its own, in place of the mount; the files on disk stay as they are.
+// Missing when no mount stands at path or its files are not here.
+workspace_mount_inline :: proc(w:^Workspace,path:string) -> (revision:Revision,error:Error) {
+    workspace_snapshot(w) or_return
+    s:=w.repo.s
+    files:=make([dynamic]File,context.temp_allocator)
+    tree_files(s,w.state.tree,&files,context.temp_allocator) or_return
+    at,found:=slice.binary_search_by(files[:],path,proc(f:File,p:string) -> slice.Ordering {return slice.cmp(f.path,p)})
+    if !found || files[at].kind!=.Mount {return {},.Missing}
+    inline:=make([dynamic]File,context.temp_allocator)
+    if readable:=mount_files(s,files[at].address,path,&inline) or_return;!readable {return {},.Missing}
+    ordered_remove(&files,at)
+    for f in inline {
+        k,_:=slice.binary_search_by(files[:],f.path,proc(f:File,p:string) -> slice.Ordering {return slice.cmp(f.path,p)})
+        if _,e:=inject_at(&files,k,f);e!=nil {return {},.Out_Of_Memory}
+    }
+    root:=tree_build(s,files[:]) or_return
+    revision=change_snapshot(&w.repo,root) or_return
+    checkout(w,root) or_return
+    return
+}
+
 // What a checkout writes of the mounts it goes between: each change of a
 // mount entry becomes the changes of the files the mounted revisions put
 // there, from those on disk (none while it is absent) to those the target

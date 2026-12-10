@@ -2536,9 +2536,10 @@ sweep_keeps_mounted_pins_alive :: proc(t:^testing.T) {
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=game,name="game"}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=lib,name="lib"}),kai.Error.None)
-    old:=change_of(t,&a.s,&a.identity,{{"old.bin",noise_text(1<<20,1)}})
+    // old is most of the pack it shares with fresh: the store compacts a pack mostly dead.
+    old:=change_of(t,&a.s,&a.identity,{{"old.bin",noise_text(4<<20,1)}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,lib,old,nil),kai.Error.None)
-    fresh:=change_of(t,&a.s,&a.identity,{{"fresh.bin",noise_text(1<<20,2)}})
+    fresh:=change_of(t,&a.s,&a.identity,{{"fresh.bin",noise_text(64<<10,2)}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,lib,fresh,nil),kai.Error.None)
     m,me:=remote.bookmark_move(&a.l,org,lib,"main",{},fresh)
     testing.expect(t,me==.None && m.held==fresh,"main of lib is published")

@@ -41,11 +41,11 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   a device key, a role (`kai.Role`: `None`, `Reader`, `Writer`, `Admin`) and the names of its
   person and its machine; the server is no member. A repository is an id, a name, who reads it
   (`Repo_Access`: `Org`, `Public` or `Listed`), the least role of the org that has its own role
-  in it (`min_role`), the repository it belongs to (`owner_repo`) and the roles it gives members
-  one by one (`roles`, sorted by key, each a member's).
-- Built today: `access` `Org` and `Public`. A repository of `Listed` access, a least role, an
-  owner, roles of its own, the cache policy and the list of who left are kept by the format and
-  read by `org_repo_role`, and no request sets them yet ([requests](sync.md#requests-and-refusals)).
+  in it (`min_role`), the repository it belongs to (`owner_repo`: a repository the org lists that
+  no other owns, set by `mirai kai private`) and the roles it gives members one by one (`roles`,
+  sorted by key, each a member's).
+- The cache policy and the list of who left are kept by the format and read by `org_repo_role`,
+  and no request sets them yet ([requests](sync.md#requests-and-refusals)).
 - A name is 1 to 64 bytes of UTF-8 without control characters (`name_valid`); a repository's is
   also a folder's on every system, where a pull puts it: no separator, colon or wildcard, not `.`
   or `..`, no dot or space last and no Windows device name (`repo_name_valid`,

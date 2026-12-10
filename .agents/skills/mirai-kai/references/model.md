@@ -74,8 +74,21 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   publish cut between them leaves the mounted repository ahead and the next one finds it there.
   A pull and a switch bring what the mounts pin of every repository this device reads. A lock of
   a path under a mount is the mounted repository's.
+- A private part of a project is a mount of a repository the project's own repository owns
+  (`owner_repo`): `mirai kai private <path> [--role R] [--members m1,m2]` (`cook/kai`
+  `private`) makes the file or folder at path a `Listed` repository for the org's members of
+  role R and up (admins alone without it), the members named (as writers) and whoever runs it,
+  and mounts it in place (`workspace_mount_new`; a file is a `MOUNT_FILE` mount). A path a line
+  of `.kaiignore` leaves out is taken from disk, and a line that names that path alone from the
+  root leaves the list; one that names it at any depth stays, as a mount precedes the list. Who
+  reads the project and not the part pulls it absent; a member listed edits it and publishes both
+  in one command. `mirai kai public <path>` puts its files back in the project
+  (`workspace_mount_inline`), refused while a line of `.kaiignore` would leave them unversioned;
+  the repository stays, as older changes pin it.
 - Tests: `a_mount_is_the_files_of_what_it_pins_and_its_edits_go_to_its_repository` in `kai`,
-  `mount_pins_reproduce_history_and_hide_unreadable_repo` in `cook/kai`.
+  `mount_pins_reproduce_history_and_hide_unreadable_repo` and
+  `a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions`
+  in `cook/kai`.
 
 ## Conflicts
 
@@ -337,6 +350,7 @@ buttons ask for the methods.
 | `pull` | Brings what the org shares and takes it into the working copy; with an org and a repository, makes a folder a workspace of it. | `kai.pull` |
 | `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |
 | `mount` | Lists the mounts; `add` mounts a repository of the org at a path, `remove` takes one out ([mounts](#mounts)). | `kai.mount` |
+| `private`, `public` | Makes a file or folder a private part of the project, listed for whom it names, or takes it back ([mounts](#mounts)). | none |
 | `join` | Redeems an invite: this device becomes a member of the org. | `kai.join` |
 | `org` | The machine's name (`me`), orgs, members, repositories, invites, tokens and the web view's link. | `kai.org`, `kai.invite`, `kai.token` |
 | `serve` | Runs an org server ([server](server.md)). | none |

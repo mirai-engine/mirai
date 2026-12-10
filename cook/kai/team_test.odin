@@ -1346,3 +1346,124 @@ mount_pins_reproduce_history_and_hide_unreadable_repo :: proc(t:^testing.T) {
     testing.expectf(t,pe==.None,"pull once it reads the library: %s",bo.team.why)
     testing.expect_value(t,read_text(b_root,"lib/engine.txt"),"v2\n")
 }
+
+// A file of a public project made private is a repository of its own the
+// project owns, listed for whom it names: an outsider pulls the project and
+// never has it, nor its bytes; a member listed edits it and publishes both in
+// one command; an old change of the project has it as it was. A second
+// private path of another audience goes by its own role, and made public
+// again it is the project's for every reader.
+@(test)
+a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-private")
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    ana,bo,cy:Team_Machine
+    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") || !team_open(t,&cy,folder,"Cy") {return}
+    defer team_close(&ana)
+    defer team_close(&bo)
+    defer team_close(&cy)
+    a_root:=strings.concatenate({ana.folder,"/game"},context.temp_allocator)
+    b_root:=strings.concatenate({bo.folder,"/game"},context.temp_allocator)
+    c_root:=strings.concatenate({cy.folder,"/game"},context.temp_allocator)
+    write(t,a_root,"project.mirai","{\"name\": \"Game\"}\n")
+    write(t,a_root,".kaiignore",".env\n/keys/admin.txt\n")
+    write(t,a_root,"assets/a.txt","one\n")
+    write(t,a_root,".env","SECRET=1\n")
+    write(t,a_root,"keys/admin.txt","root\n")
+    a,b,c:Project
+    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&a)
+    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
+    _,_,pe:=publish(&a,&ana.team,{closing="game",join=true,org=org,access=.Public},nil)
+    if !testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
+    join :: proc(t:^testing.T,admin,x:^Team_Machine,org:vcs.Org_Id,role:vcs.Role,name:string) -> bool {
+        invite,ie:=remote.team_invite(&admin.team,org,role,name)
+        testing.expect_value(t,ie,vcs.Error.None)
+        _,je:=remote.team_join(&x.team,invite)
+        return testing.expectf(t,je==.None,"join: %s",x.team.why)
+    }
+    if !join(t,&ana,&bo,org,.None,"Bo") || !join(t,&ana,&cy,org,.Writer,"Cy") {return}
+    orgs_sync(&ana.team)
+    m,_:=member_find(&ana.team,org,"Cy")
+
+    env,ve:=private(&a,&ana.team,".env",.None,{m.key})
+    if !testing.expectf(t,ve==.None,"private .env: %s",ana.team.why) {return}
+    testing.expectf(t,env.owner_repo==a.workspace.repo.id && env.access==.Listed,"a repository the project owns: %v",env)
+    _,ke:=private(&a,&ana.team,"keys/admin.txt",.Admin,{})
+    if !testing.expectf(t,ke==.None,"private keys: %s",ana.team.why) {return}
+    text,_:=read(a_root,".kaiignore")
+    testing.expect_value(t,text,".env\n")
+    testing.expect_value(t,read_text(a_root,".env"),"SECRET=1\n")
+    first,_,fe:=publish(&a,&ana.team,{closing="private parts"},nil)
+    if !testing.expectf(t,fe==.None,"publish the private parts: %s",ana.team.why) {return}
+    write(t,a_root,".env","SECRET=2\n")
+    _,_,fe=publish(&a,&ana.team,{closing="secret 2"},nil)
+    testing.expectf(t,fe==.None,"publish an edit of .env: %s",ana.team.why)
+
+    // Listed in .env and not an admin: it has .env and not the keys.
+    if !testing.expectf(t,project_clone(&c,&cy.team,c_root,&cy.s,org,a.workspace.repo.id)==.None,"clone: %s",cy.team.why) {return}
+    defer project_close(&c)
+    _,pe=pull(&c,&cy.team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",cy.team.why)
+    testing.expect_value(t,read_text(c_root,".env"),"SECRET=2\n")
+    testing.expect_value(t,read_text(c_root,"assets/a.txt"),"one\n")
+    _,there:=read(c_root,"keys/admin.txt")
+    testing.expect(t,!there,"a private path of admins is not a writer's")
+    write(t,c_root,".env","SECRET=3\n")
+    _,_,pe=publish(&c,&cy.team,{closing="secret 3"},nil)
+    testing.expectf(t,pe==.None,"a listed member publishes the project and .env in one command: %s",cy.team.why)
+
+    // Outside the private parts, the project reads whole and they not at all.
+    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,a.workspace.repo.id)==.None,"clone: %s",bo.team.why) {return}
+    defer project_close(&b)
+    _,pe=pull(&b,&bo.team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",bo.team.why)
+    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
+    _,there=read(b_root,".env")
+    testing.expect(t,!there,"an outsider has no .env")
+    _,there=read(b_root,"keys/admin.txt")
+    testing.expect(t,!there,"nor the keys")
+    list:=make([dynamic]Mount_View,context.temp_allocator)
+    testing.expect_value(t,mounts(&b,&bo.team,&list),vcs.Error.None)
+    for x in list {testing.expectf(t,x.absent && x.file,"absent: %v",x)}
+    testing.expect_value(t,len(list),2)
+    pins:=make([dynamic]vcs.Mount_At,context.temp_allocator)
+    testing.expect_value(t,vcs.workspace_mounts(&b.workspace,&pins),vcs.Error.None)
+    for x in pins {
+        _,ge:=vcs.change_get(&bo.s,x.pin.revision,context.temp_allocator)
+        testing.expectf(t,ge==.Missing,"nothing of %s is in an outsider's store: %v",x.path,ge)
+    }
+    se:remote.Session
+    if testing.expect_value(t,remote.team_connect(&bo.team,org,&se),vcs.Error.None) {
+        _,_,re:=remote.refs_read(&se,org,env.id)
+        testing.expectf(t,re!=.None,"an outsider reads nothing of the private repository: %v",re)
+        remote.session_close(&se)
+    }
+
+    // The admin has every version as it was.
+    latest,le:=pull(&a,&ana.team,"",nil)
+    pe=le
+    testing.expectf(t,pe==.None,"pull: %s",ana.team.why)
+    testing.expect_value(t,read_text(a_root,".env"),"SECRET=3\n")
+    _,we:=switch_to(&a,&ana.team,{first},"",nil)
+    testing.expectf(t,we==.None,"switch back: %s",ana.team.why)
+    testing.expect_value(t,read_text(a_root,".env"),"SECRET=1\n")
+    testing.expect_value(t,read_text(a_root,"keys/admin.txt"),"root\n")
+    _,we=switch_to(&a,&ana.team,{latest.revision},"",nil)
+    testing.expect_value(t,we,vcs.Error.None)
+    testing.expect_value(t,read_text(a_root,".env"),"SECRET=3\n")
+
+    // A rule of the list that leaves it out keeps .env private; the keys go public.
+    testing.expect_value(t,public(&a,&ana.team,".env"),vcs.Error.Invalid_Argument)
+    testing.expectf(t,public(&a,&ana.team,"keys/admin.txt")==.None,"public: %s",ana.team.why)
+    _,_,pe=publish(&a,&ana.team,{closing="keys for all"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",ana.team.why)
+    _,pe=pull(&b,&bo.team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",bo.team.why)
+    testing.expect_value(t,read_text(b_root,"keys/admin.txt"),"root\n")
+    _,there=read(b_root,".env")
+    testing.expect(t,!there,"and still no .env")
+}

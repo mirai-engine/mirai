@@ -328,10 +328,18 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     own.owner_repo=own.id
     least:=listed(.Org)
     least.min_role=kai.Role(9)
-    for x in ([]Repo{listed(Repo_Access(9)),own,least,listed(.Listed,Repo_Role{key(STRANGER),.Reader}),listed(.Listed,Repo_Role{key(READER),kai.Role(9)}),
+    // An owner is a repository the org lists, which no other owns.
+    unlisted_owner:=listed(.Listed)
+    unlisted_owner.owner_repo=repo(8)
+    for x in ([]Repo{listed(Repo_Access(9)),own,least,unlisted_owner,listed(.Listed,Repo_Role{key(STRANGER),.Reader}),listed(.Listed,Repo_Role{key(READER),kai.Role(9)}),
         listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(WRITER),.Reader}),listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(READER),.Writer}),listed(.Listed,Repo_Role{{},.Reader})}) {
         testing.expectf(t,repo_set(b,ORG,admin,x,NOW)==.Invalid_Argument,"%v is kept",x)
     }
+    part:=Repo{id=repo(9),access=.Listed,owner_repo=repo(GAME),name="game-env"}
+    testing.expect_value(t,repo_set(b,ORG,admin,part,NOW),Error.None)
+    nested:=Repo{id=repo(10),access=.Listed,owner_repo=repo(9),name="game-env-key"}
+    testing.expect_value(t,repo_set(b,ORG,admin,nested,NOW),Error.Invalid_Argument)
+    testing.expect_value(t,repo_remove(b,ORG,admin,repo(9),NOW),Error.None)
     testing.expect_value(t,repo_set(b,ORG,admin,listed(.Listed,Repo_Role{key(WRITER),.Reader},Repo_Role{key(NOBODY),.Writer}),NOW),Error.None)
     testing.expect_value(t,member_remove(b,ORG,admin,key(NOBODY),NOW),Error.None)
     o,_=org_read(b,ORG)
