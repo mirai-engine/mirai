@@ -283,10 +283,11 @@ fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,
 // Brings the files of the tree of revision, of a repository of org, that s
 // lacks: what a checkout of it, a merge with it or a diff of its contents
 // reads; the members of the org that hold its files bring part of them. held:
-// revisions whose files are here already, whose trees are not looked at again.
-fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,held:[]kai.Revision={}) -> kai.Error {
+// revisions whose files are here already, whose trees are not looked at again;
+// only: the paths of a partial workspace (kai.only_holds), whose files alone come.
+fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,held:[]kai.Revision={},only:[]string={}) -> kai.Error {
     // What an admin removed for good no server has: a checkout leaves it out.
-    lacking:=files_lacking(s,revision,held,obliterated(s,org,repo)) or_return
+    lacking:=files_lacking(s,revision,held,only,obliterated(s,org,repo)) or_return
     if len(lacking)==0 {return .None}
     return fetch_objects(l,s,org,repo,lacking,revision)
 }
@@ -316,7 +317,7 @@ team_tombstones :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Tombston
 // The files of revision's tree that are not whole in s, but those of gone
 // (sorted), removed for good, in the temp allocator: none when a checkout of
 // it reads nothing from a server.
-files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={},gone:[]store.Hash={}) -> (lacking:[]store.Hash,error:kai.Error) {
+files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={},only:[]string={},gone:[]store.Hash={}) -> (lacking:[]store.Hash,error:kai.Error) {
     // One read of the root for the pass, not one per file it misses.
     index:=store.read_index(s)
     s:=&index
@@ -328,7 +329,7 @@ files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={
         if kai.span_checkout(s,&skip,h)!=.None || len(skip.missing)>0 {continue}
         for item in skip.seen {span.seen[item]={}}
     }
-    kai.span_checkout(s,&span,revision) or_return
+    if len(only)>0 {kai.span_paths(s,&span,revision,only) or_return} else {kai.span_checkout(s,&span,revision) or_return}
     if len(span.missing)>0 {return nil,.Missing}
     out:=make([dynamic]store.Hash,context.temp_allocator)
     scratch:=kai.scratch_make()

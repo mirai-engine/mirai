@@ -239,6 +239,13 @@ deployed. Its options are `hub.SERVE_USAGE`.
     past their time, and what they sent goes (`an_upload_longer_than_the_grace_completes`,
     `an_upload_that_ended_is_reclaimed`). Past `authority.UPLOADS_MAX` devices one more sends
     unnoted, kept by the time of the others;
+  - what the history of a bookmark of one repository mounts of another is a root of that other
+    one: every repository of the org is marked first, then the pins found carried across until
+    none is new, then each is reclaimed (`sweep_keeps_mounted_pins_alive`). A client moves the
+    bookmark of a mounted repository before the parent's, so a pin never names what its store
+    lacks; a removal of a repository a bookmark mounts is refused (`Mounted`) unless it says
+    force (`repo_remove_refuses_mounted_repo_without_force`), and `--verify` names a pin its
+    store does not hold whole;
   - an object a root reaches that is missing or does not read hides what is under it, so nothing
     of that repository is reclaimed and the sweep counts it in `Swept.incomplete`; the store's
     own sweep is asked for whole roots (`store.Sweep_Options.whole`) and reclaims nothing either

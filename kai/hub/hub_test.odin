@@ -221,8 +221,8 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
 }
 
 // The web view says what it cannot show: a repository on its way out is to
-// be asked for again, and a change that moves a mount lists no files rather
-// than none changed.
+// be asked for again. A change that moves a mount lists the mount as one
+// entry.
 @(test)
 the_web_view_says_what_it_cannot_show :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-web-cannot")
@@ -252,7 +252,7 @@ the_web_view_says_what_it_cannot_show :: proc(t:^testing.T) {
     testing.expect(t,be==.None && m.held==mounted)
     here:=fmt.tprintf("/%s/%s",id_text(org),id_text(repo))
     out:=ask(&sv,fmt.tprintf("GET %s/c/%s HTTP/1.1\r\nHost: kai\r\n\r\n",here,id_text(mounted)))
-    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"moves a mount") && !strings.contains(string(out.body[:]),"files changed"),"a change that moves a mount says so")
+    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"1 files changed") && strings.contains(string(out.body[:]),"lib/kit"),"a change that moves a mount lists it")
     out=ask(&sv,fmt.tprintf("GET %s/c/%s HTTP/1.1\r\nHost: kai\r\n\r\n",here,id_text(first)))
     testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"1 files changed"))
     // On its way out, it is neither there nor broken.

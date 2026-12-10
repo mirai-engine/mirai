@@ -68,7 +68,8 @@ Secret :: struct {
 // which none of held reaches, in the temp allocator: each of those changes
 // is asked, so a path a later change removed is found too, as its bytes go
 // up with the history. The names alone decide: no rule of a workspace is
-// asked. It reads the store alone; g indexes what it walks.
+// asked, and a mount sends no bytes of its own. It reads the store alone; g
+// indexes what it walks.
 secret_paths :: proc(s:^store.Store,g:^vcs.Graph_Index,held:[]vcs.Revision,revision:vcs.Revision) -> (paths:[dynamic]Secret,error:vcs.Error) {
     secrets:=vcs.Ignore{rules=make([dynamic]vcs.Ignore_Rule,context.temp_allocator)}
     if _,why:=vcs.ignore_parse(&secrets,SECRET_PATTERNS);why!="" {return nil,.Invalid_Argument}
@@ -99,7 +100,7 @@ secret_paths :: proc(s:^store.Store,g:^vcs.Graph_Index,held:[]vcs.Revision,revis
             diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
             vcs.tree_diff(s,len(parents)==0?empty:g.trees[parents[side]],g.trees[index],&diffs,context.temp_allocator) or_return
             for d in diffs {
-                if d.before.address!={} || d.after.address=={} {continue}
+                if d.before.address!={} || d.after.address=={} || d.after.kind==.Mount {continue}
                 if _,_,secret:=vcs.ignore_path(&secrets,d.path,lines_alone=true);secret {added[d.path]+=1}
             }
         }

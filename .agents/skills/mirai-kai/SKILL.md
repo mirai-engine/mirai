@@ -52,7 +52,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 ## Map
 
 - Changes, trees, how records are stored and checked:
-  [records](references/model.md#records) and [trees](references/model.md#trees).
+  [records](references/model.md#records) and [trees](references/model.md#trees); a repository
+  of the org inside a project: [mounts](references/model.md#mounts).
 - Conflicts, merging, the drivers and `std/diff`:
   [conflicts](references/model.md#conflicts) and
   [drivers](references/model.md#drivers-and-diff).
@@ -270,6 +271,13 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   ignored path is out of the tree and on disk, and no checkout writes or removes it.
 - Nothing goes up to a public repository, by publish or by backup, that adds a path named like a
   secret: it is refused before the upload, as the server says the repository is now.
+- A mount is a repository of the same org at a pinned revision, versioned by that repository
+  alone: its edits go to its working change, the parent's tree names only the pin, and a mount
+  this device does not read stays absent and kept, never written, dropped or taken for empty. A
+  private part of a project is such a mount of a repository the project owns: whoever reads the
+  project and not it never receives its bytes.
+- An absent entry (a mount this device does not read, a path a partial workspace's list leaves
+  out) is one row, `STAT_ABSENT`: no checkout writes it and no snapshot changes it.
 
 ## Verification
 
@@ -288,11 +296,13 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `an_ignored_path_leaves_the_tree_and_stays_on_disk`,
   `a_checkout_over_an_ignored_path_leaves_the_file_untouched`,
   `a_list_matches_names_paths_folders_and_stars`, `hostile_lists_are_refused_by_line` and
-  `an_unreadable_device_secret_is_kept` in `kai`; `a_sandbox_takes_the_project_back_where_it_began`
-  and `a_sibling_workspace_is_added_and_removed` in `cook/kai`; `histogram_diff_and_merge3_cases`
-  and `diff_and_merge3_survive_hostile_inputs` in `std/diff`;
-  `a_scene_merges_by_field_through_the_driver`, `a_merge_that_breaks_its_kind_conflicts_as_ours`
-  and `a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit` in `cook/kai`.
+  `an_unreadable_device_secret_is_kept`,
+  `a_mount_is_the_files_of_what_it_pins_and_its_edits_go_to_its_repository` in `kai`;
+  `a_sandbox_takes_the_project_back_where_it_began` and `a_sibling_workspace_is_added_and_removed`
+  in `cook/kai`; `histogram_diff_and_merge3_cases` and `diff_and_merge3_survive_hostile_inputs` in
+  `std/diff`; `a_scene_merges_by_field_through_the_driver`,
+  `a_merge_that_breaks_its_kind_conflicts_as_ours` and
+  `a_conflict_shows_in_the_status_and_resolves_by_side_field_or_edit` in `cook/kai`.
 - Connection: `noise_pq_handshake_proves_both_keys_and_refuses_tampering`,
   `noise_handshake_refuses_steps_out_of_order`,
   `a_failed_handshake_leaves_the_accepted_socket_to_its_caller`,
@@ -320,9 +330,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `open_server_bounds_free_orgs_per_key_and_address_and_caps_quota`,
   `a_lock_stops_another_publish_on_the_server`,
   `a_chunk_of_one_repository_is_not_served_through_another`,
-  `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
+  `a_member_of_no_role_reads_nothing_it_was_not_given`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
-  `a_sweep_frees_what_no_ref_names`, `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,
+  `a_sweep_frees_what_no_ref_names`, `sweep_keeps_mounted_pins_alive`,
+  `repo_remove_refuses_mounted_repo_without_force`,
+  `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,
   `a_verify_reads_an_object_as_the_store_does`, `a_verify_checks_all_a_server_keeps`,
   `a_verify_takes_the_root_alone`, `a_pause_holds_a_server_at_its_point_until_released`,
   `a_server_stops_though_a_thread_waits_at_a_point`,
@@ -350,7 +362,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
-  `a_held_file_moves_only_with_its_holder`,
+  `a_held_file_moves_only_with_its_holder`, `mount_pins_reproduce_history_and_hide_unreadable_repo`,
+  `a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions`,
+  `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
   `a_project_in_no_org_says_how_to_link_it`, `public_publish_refuses_secret_paths` and
   `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;

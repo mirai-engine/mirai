@@ -33,14 +33,7 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 
 ## Trees
 
-- An entry of a folder is a file, a folder, a conflict or a mount. A mount (`kai/mount.odin`,
-  `Mount_Pin`) stands for another repository of the org at one revision of it, or for its one
-  file (`MOUNT_FILE`). Only its format is built: every walk carries the record with the folders of
-  its tree, whatever lists or compares the files of a tree refuses one that holds a mount, and a
-  merge takes a mount only whole, from the one side that moved it, and refuses sides that pin it
-  apart, so no snapshot, checkout or merge takes one for a file
-  (`hostile_kai_records_are_refused`,
-  `a_tree_with_a_mount_is_carried_by_the_walks_and_refused_by_a_checkout`).
+- An entry of a folder is a file, a folder, a conflict or a mount (see [mounts](#mounts)).
 - A file is an object of its bytes, cut on content by the store, so an edited file shares every
   chunk the edit did not touch. A folder is an object whose entries are sorted by name; its meta
   carries the files, bytes and conflicts under it. The same files give the same tree, two trees
@@ -56,6 +49,46 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   search reads, the files `tree_build` takes) it is the order of their bytes. A folder's walk
   gives `a/x` before `a-b`, so `tree_diff` sorts what it found; a path still comes before every
   path under it, which a checkout needs to remove a file before writing the folder of its name.
+
+## Mounts
+
+- A mount (`kai/mount.odin`, `Mount_Pin`) is a whole repository of the same org at one revision
+  of it, at a path of the project, or one file of it (`MOUNT_FILE`). The tree holds its record;
+  `tree_files` and `tree_diff` list it as one entry of kind `Mount`, and a checkout writes the
+  files of what it pins (`mount_expand`). The mounted repository has the org's id on every
+  machine and lives in the parent workspace's store; the parent's workspace keeps its working
+  change, so it has no folder or state of its own.
+- What the parent's `.kaiignore` says does not reach into a mount: the mounted folder's own
+  `.kaiignore` does. A snapshot sends an edit under a mount to the mounted repository's working
+  change on the pin, and the parent's tree pins that change; a commit and a publish close it
+  first (`workspace_mounts_close`). Status lists the mount's path as one change.
+- A merge takes a pin whole: the one side that moved it, the descendant when both did, and a
+  conflict on the entry when they diverged (`pins_merge`).
+- A mount whose repository this device does not read, or whose files did not come, is absent:
+  its index row is `STAT_ABSENT`, nothing is written at its path and every snapshot keeps the
+  entry as it is. A pull that brings what it pins writes it (`workspace_hydrate`).
+- `mirai kai mount add <path> <repository> [bookmark|person@device]` mounts main (or what it
+  names) at a path that holds nothing; `mount remove <path>` takes it out with its files; `mount
+  list` names each with what it pins (`kai.mount`). A publish sends each mounted repository and
+  moves its bookmark of the same name before the project's: two moves, not one atomic step, so a
+  publish cut between them leaves the mounted repository ahead and the next one finds it there.
+  A pull and a switch bring what the mounts pin of every repository this device reads. A lock of
+  a path under a mount is the mounted repository's.
+- A private part of a project is a mount of a repository the project's own repository owns
+  (`owner_repo`): `mirai kai private <path> [--role R] [--members m1,m2]` (`cook/kai`
+  `private`) makes the file or folder at path a `Listed` repository for the org's members of
+  role R and up (admins alone without it), the members named (as writers) and whoever runs it,
+  and mounts it in place (`workspace_mount_new`; a file is a `MOUNT_FILE` mount). A path a line
+  of `.kaiignore` leaves out is taken from disk, and a line that names that path alone from the
+  root leaves the list; one that names it at any depth stays, as a mount precedes the list. Who
+  reads the project and not the part pulls it absent; a member listed edits it and publishes both
+  in one command. `mirai kai public <path>` puts its files back in the project
+  (`workspace_mount_inline`), refused while a line of `.kaiignore` would leave them unversioned;
+  the repository stays, as older changes pin it.
+- Tests: `a_mount_is_the_files_of_what_it_pins_and_its_edits_go_to_its_repository` in `kai`,
+  `mount_pins_reproduce_history_and_hide_unreadable_repo` and
+  `a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions`
+  in `cook/kai`.
 
 ## Conflicts
 
@@ -209,6 +242,18 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   the file. The other workspaces keep their working copies, and a commit the sandbox backed up stays
   this device's head on the server. Refused in a sandbox already, outside one and while another
   process holds the workspace. `a_sandbox_takes_the_project_back_where_it_began`.
+- A partial workspace writes only the files of the paths of its list (`Workspace_State.only`,
+  state v2; `kai.only_holds`: a file at or under one, and `.kaiignore` always; `cook/kai` adds the
+  manifest). The rest is absent: a checkout leaves its row `STAT_ABSENT` with the entry's address
+  and writes nothing, every snapshot, commit and publish keeps the entry as it is, and a file put
+  at an absent path is found as any. A mount outside the list is absent as an unreadable one.
+  Only the files of the list come from the server (`fetch_files` and `files_lacking` with `only`,
+  `kai.span_paths`). `mirai kai pull <org> <repository> [folder] --only a,b` starts one;
+  `mirai kai workspace only <path...>` makes the list and writes what it takes in, `--all` takes
+  every file, `--drop-unused` takes off the disk what the list leaves out and nobody changed,
+  and the files of each mount it leaves out
+  (`workspace_only`, `workspace_drop_unused`, `cook/kai` `only_set`, `only_drop`).
+  `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`.
 
 ## What is not versioned
 
@@ -314,16 +359,18 @@ buttons ask for the methods.
 | `resolve` | With nothing, or a file alone, lists what is in conflict and the fields of an asset's, and changes nothing; a file with one way takes a side, takes theirs for the fields named, or marks it resolved as edited by hand. One procedure (`cook/kai` `resolve`) for both surfaces. | `kai.resolve` |
 | `bookmark` | Lists the workspace's bookmarks, the org's shared ones and each machine's backed-up head; sets or deletes a local one. | `kai.bookmark` |
 | `sandbox` | A working copy that goes back in place ([workspaces](#workspaces)). | none: `mirai session start --sandbox` |
-| `workspace` | Adds or removes a sibling folder; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
+| `workspace` | Adds or removes a sibling folder; `only` sets the paths a partial workspace writes; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
 | `publish` | Commits, uploads and moves a shared bookmark (main); `--org` puts a project in an org first; `--revert <change>` takes the bookmark back to a place of its journal in a new change. | `kai.publish` |
 | `pull` | Brings what the org shares and takes it into the working copy; with an org and a repository, makes a folder a workspace of it. | `kai.pull` |
 | `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |
+| `mount` | Lists the mounts; `add` mounts a repository of the org at a path, `remove` takes one out ([mounts](#mounts)). | `kai.mount` |
+| `private`, `public` | Makes a file or folder a private part of the project, listed for whom it names, or takes it back ([mounts](#mounts)). | none |
 | `join` | Redeems an invite: this device becomes a member of the org. | `kai.join` |
 | `org` | The machine's name (`me`), orgs, members, repositories, invites, tokens and the web view's link. | `kai.org`, `kai.invite`, `kai.token` |
 | `serve` | Runs an org server ([server](server.md)). | none |
 
-`kai.job` reads the transfer that runs (a publish, a pull, a switch or a restore that brings
-files) and `kai.cancel` stops it; a command in a terminal draws its progress and stops with
+`kai.job` reads the transfer that runs (a publish, a pull, a switch, a restore or a mount that
+brings files) and `kai.cancel` stops it; a command in a terminal draws its progress and stops with
 Ctrl+C.
 
 ## States

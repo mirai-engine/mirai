@@ -545,7 +545,8 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
     case .Exists: return .Exists
     case .Expired: return .Expired
     case .Moved: return .Moved
-    case .Locked,.Mounted: return .Locked
+    case .Locked: return .Locked
+    case .Mounted: return .Mounted
     case .Busy,.Conflict: return .Busy
     case .Corrupt,.Out_Of_Memory,.Io: return .Failed
     case .Diverged: return .Diverged
@@ -560,12 +561,6 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
 // Whether a request's body was read whole and nothing follows it.
 @(private)
 whole :: proc(r:^kai.Reader) -> bool {return !r.short && r.at==len(r.data)}
-
-// Refuses what no server does yet, once its request was read whole.
-@(private)
-pending :: proc(se:^Caller,id:u32,what:string) -> bool {
-    return refuse(se,id,.Invalid,fmt.tprintf("this server does not %s yet",what))
-}
 
 // Serves one request; false ends the connection: a body that does not parse,
 // a chunk that is not its address, a send that failed.

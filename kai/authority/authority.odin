@@ -96,7 +96,7 @@ error_text :: proc(error:Error) -> string {
     case .Diverged: return "the bookmark's new place does not come from where it is: take it with mirai kai pull, then publish again"
     case .Stale: return "this machine is behind what the server holds: take it with mirai kai pull, then try again"
     case .Gone: return "that content was removed from the repository for good"
-    case .Mounted: return "another repository mounts that one: take the mount out of it first"
+    case .Mounted: return "another repository mounts that one where its bookmarks stand: take the mount out of it first, or remove it with force"
     }
     return ""
 }

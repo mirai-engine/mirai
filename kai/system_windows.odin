@@ -3,6 +3,7 @@ package kai
 import "core:os"
 import win "core:sys/windows"
 import "core:time"
+import "mirai:std/base"
 
 // A request to stop this process: Ctrl+C, Ctrl+Break or the end of its
 // console. The system calls the handler on a thread of its own and hands it
@@ -89,6 +90,24 @@ file_clone :: proc(from,to:string) -> Error {
 // from the file alone would differ from it in every row.
 @(private)
 file_inode :: proc(info:os.File_Info) -> u64 {return 0}
+
+// Replaces to with from, retrying briefly while a scanner or reader holds to.
+@(private)
+file_rename :: proc(from,to:string) -> bool {
+    a,ea:=base.file_path(from)
+    b,eb:=base.file_path(to)
+    if ea!=nil || eb!=nil {return false}
+    wa:=win.utf8_to_wstring(a,context.temp_allocator)
+    wb:=win.utf8_to_wstring(b,context.temp_allocator)
+    if wa==nil || wb==nil {return false}
+    for attempt in 0..<25 {
+        if win.MoveFileExW(wa,wb,win.MOVEFILE_REPLACE_EXISTING) {return true}
+        code:=win.GetLastError()
+        if code!=win.ERROR_SHARING_VIOLATION && code!=win.ERROR_ACCESS_DENIED {return false}
+        time.sleep(time.Duration(attempt+1)*time.Millisecond)
+    }
+    return false
+}
 
 // This machine's host name, in buffer; empty when the system gives none.
 host_name :: proc(buffer:[]u8) -> string {

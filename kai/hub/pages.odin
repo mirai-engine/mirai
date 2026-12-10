@@ -291,8 +291,8 @@ change_page :: proc(v:^Org_Access,r:authority.Repo,refs:^authority.Refs,text:str
         strings.write_string(b,"</p>")
     }
     diffs:=make([dynamic]kai.Diff,context.temp_allocator)
-    if de:=kai.tree_diff(v.s,before,c.tree,&diffs,context.temp_allocator);de!=.None {
-        fmt.sbprintf(b,"<h2>Files changed</h2><p class=\"muted\">%s</p>",de==.Unsupported?"This change moves a mount: what it changed is not listed here.":"The files of this change do not read on the server.")
+    if kai.tree_diff(v.s,before,c.tree,&diffs,context.temp_allocator)!=.None {
+        strings.write_string(b,"<h2>Files changed</h2><p class=\"muted\">The files of this change do not read on the server.</p>")
         page_end(b,out)
         return
     }

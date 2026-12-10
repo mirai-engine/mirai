@@ -595,10 +595,20 @@ holds.
 Built:
 
 - **Wire.** Prologue and banner `kai/8`, a version mismatch said before the handshake, invites
-  that begin with `kai8`, the refusals `Diverged`, `Stale`, `Gone` and `Read_Only` named.
+  that begin with `kai8`, the refusals `Diverged`, `Stale`, `Gone`, `Read_Only` and `Mounted`
+  named.
 - **Records.** `Role` begins at `None`; a tree entry and an object of kind `Mount`
-  (`kai/mount.odin`), as a format alone: what lists or compares the files of a tree refuses one
-  that holds a mount.
+  (`kai/mount.odin`).
+- **Mounts.** A repository of the same org at a pinned revision at a path of a project
+  (`mirai kai mount`, `kai.mount`): checkout writes what it pins, a snapshot and a commit send
+  its edits to its own working change, a merge takes a pin whole or conflicts on it, a publish
+  moves the mounted repository's bookmark first, an unreadable one stays absent and kept. The
+  server keeps what pins reach, refuses removing a mounted repository without force and verifies
+  pins. A private part of a project (`mirai kai private`, `public`) is a mount of a listed
+  repository the project owns (`owner_repo`, which the server now keeps).
+- **Partial workspaces.** Workspace state v2 keeps the paths a workspace writes; the rest is
+  absent (`STAT_ABSENT`) and kept, and only the files of those paths come from the server
+  (`pull --only`, `workspace only`).
 - **Documents.** `Org` v3 (cache policy, who made it freely, who left, and per repository its
   access, least role, owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a
   journal of moves, what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of
@@ -666,9 +676,8 @@ Built:
   in the repository; who reads a public one as anyone does is given what was published alone
   (bookmarks and what they reach: no head, hold or journal), and is introduced to nobody.
 
-Pending, each declared where that was plain and refused or unused until its increment:
+Pending:
 
-- Mounts as a feature: a repository inside another, at a revision.
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.
 

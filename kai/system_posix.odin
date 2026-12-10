@@ -71,6 +71,9 @@ lock_release :: proc(lock:^Lock) {
 @(private)
 file_inode :: proc(info:os.File_Info) -> u64 {return u64(info.inode)}
 
+@(private)
+file_rename :: proc(from,to:string) -> bool {return os.rename(from,to)==nil}
+
 // This machine's host name, in buffer; empty when the system gives none.
 host_name :: proc(buffer:[]u8) -> string {
     if len(buffer)<2 || posix.gethostname(raw_data(buffer),uint(len(buffer)-1))!=.OK {return ""}

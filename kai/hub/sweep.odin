@@ -146,51 +146,111 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     return
 }
 
+// Marks every repository of the org before any reclaims: a mount pins a
+// revision of another repository of the org, which that repository's sweep
+// walks as a root, and what that revision mounts in turn, until no pin is
+// new. A client moves the ref of a mounted repository before the ref of the
+// one that mounts it, so what a root written meanwhile pins is reached by a
+// root of the mounted one by then. only, when not zero, reclaims that
+// repository alone (with reclaim) while still keeping what other repositories
+// of the org mount of it.
 @(private)
-sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
+sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept,reclaim:=false,only:=kai.Repo_Id{}) {
     o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
-    for repo in repos_held(sv,id) {
-        if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
+    if only=={} {
+        for repo in repos_held(sv,id) {
+            if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
+        }
     }
+    marks:=make([dynamic]Mark,context.temp_allocator)
+    defer for &m in marks {store_done(sv,m.k)}
     for x in o.repos {
         if sync.atomic_load(&sv.stopping) {return}
         if !store_exists(sv,id,x.id) {continue}
         k,_:=store_take(sv,id,x.id)
         if k==nil {continue}
-        sweep_repo(sv,k,id,x.id,at,swept)
-        store_done(sv,k)
+        m:=Mark{k=k,repo=x.id}
+        if !sweep_mark(sv,&m,id,only=={} || x.id==only) {
+            store_done(sv,k)
+            continue
+        }
+        append(&marks,m)
+    }
+    for given:=true;given; {
+        given=false
+        for &n in marks {
+            pins:=n.span.mounts[n.given:]
+            n.given=len(n.span.mounts)
+            for pin in pins {
+                for &m in marks {
+                    if m.repo!=pin.repo {continue}
+                    kai.span_history(&m.k.s,&m.span,{pin.revision})
+                    given=true
+                }
+            }
+        }
+    }
+    for &m in marks {
+        if only!={} && m.repo!=only {continue}
+        if sync.atomic_load(&sv.stopping) {return}
+        sweep_reclaim(sv,&m,id,at,swept,reclaim)
     }
 }
 
-// Sweeps the store of one repository in three steps: it reads the roots with
-// the gate exclusive, marks what they reach with the gate free, and with the
-// gate exclusive again walks the roots written meanwhile and reclaims.
-// reclaim: what no root reaches leaves the disk at once, whatever the
+// Sweeps one repository of org, keeping what other repositories of org mount
+// of it. reclaim: what no root reaches leaves the disk at once, whatever the
 // server's sweeps do.
 @(private)
 sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Time,swept:^Swept,reclaim:=false) {
-    b:=sv.backing
-    g:=&k.gate
+    _ = k
+    sweep_repos(sv,org,at,swept,reclaim,repo)
+}
+
+// What a sweep marked of one repository.
+@(private)
+Mark :: struct {
+    k:^Kept,
+    repo:kai.Repo_Id,
+    span:kai.Span,
+    published:[dynamic]authority.Head, // heads its bookmarks reach
+    given:int,                         // of span.mounts, those walked as roots of their repositories
+}
+
+// Reads the roots of one repository with the gate exclusive and marks what
+// they reach with the gate free: false when its refs do not read, and then
+// nothing of it is swept. mark_gate: true for a repository this sweep will
+// reclaim, false when it is walked for its mount pins alone.
+@(private)
+sweep_mark :: proc(sv:^Server,m:^Mark,org:kai.Org_Id,mark_gate:=true) -> bool {
+    g:=&m.k.gate
     sync.rw_mutex_lock(&g.lock)
-    refs,e:=authority.refs_read(b,org,repo,{},true)
+    refs,e:=authority.refs_read(sv.backing,org,m.repo,{},true)
     gone:[]store.Hash
     if e==.None {gone,e=authority.refs_obliterated(&refs)}
-    g.marking=e==.None
+    if mark_gate {g.marking=e==.None}
     sync.rw_mutex_unlock(&g.lock)
-    // A document that does not read keeps everything: nothing is swept.
-    if e!=.None {return}
-    pause(sv,.Sweep_Roots)
+    if e!=.None {return false}
+    if mark_gate {pause(sv,.Sweep_Roots)}
     // The bookmarks first: a head they reach already is published.
-    span:=kai.span_make()
-    span.obliterated=gone
-    for x in refs.bookmarks {kai.span_history(&k.s,&span,{x.target})}
-    published:=make([dynamic]authority.Head,context.temp_allocator)
+    m.span=kai.span_make()
+    m.span.obliterated=gone
+    for x in refs.bookmarks {kai.span_history(&m.k.s,&m.span,{x.target})}
+    m.published=make([dynamic]authority.Head,context.temp_allocator)
     for h in refs.heads {
-        if kai.span_reached(&span,h.target) {append(&published,h)}
+        if kai.span_reached(&m.span,h.target) {append(&m.published,h)}
     }
-    for h in refs.heads {kai.span_history(&k.s,&span,{h.target})}
+    for h in refs.heads {kai.span_history(&m.k.s,&m.span,{h.target})}
+    return true
+}
 
+// With the gate exclusive, walks the roots written since the mark and
+// reclaims what the marks reached of one repository.
+@(private)
+sweep_reclaim :: proc(sv:^Server,m:^Mark,org:kai.Org_Id,at:time.Time,swept:^Swept,reclaim:=false) {
+    b:=sv.backing
+    g:=&m.k.gate
+    span:=&m.span
     sync.rw_mutex_lock(&g.lock)
     defer sync.rw_mutex_unlock(&g.lock)
     sync.mutex_lock(&sv.lock)
@@ -198,7 +258,7 @@ sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Ti
     g.late,g.lost,g.marking=nil,false,false
     sync.mutex_unlock(&sv.lock)
     defer delete(late)
-    kai.span_history(&k.s,&span,late[:])
+    kai.span_history(&m.k.s,span,late[:])
     // An object that does not read hides what is under it, and a root that
     // was not noted all it reaches: nothing is reclaimed.
     if lost || len(span.missing)>0 {
@@ -208,17 +268,39 @@ sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Ti
     }
     // The heads that end were marked by this sweep: what only they reached
     // goes at the next one, whether or not their end was written.
-    retired,_:=authority.heads_retire(b,org,repo,published[:],at._nsec-DEPARTED_DAYS*24*i64(time.Hour))
+    retired,_:=authority.heads_retire(b,org,m.repo,m.published[:],at._nsec-DEPARTED_DAYS*24*i64(time.Hour))
     swept.heads+=retired
     options:=store.Sweep_Options{now=at,reclaim=reclaim || sv.options.sweep_reclaim,wait=true,whole=true}
-    since,ue:=authority.uploads_since(b,org,repo,at._nsec)
+    since,ue:=authority.uploads_since(b,org,m.repo,at._nsec)
     if ue!=.None {return}
     if since!=0 {options.since=time.Time{_nsec=since}}
     live:=make([dynamic]store.Hash,0,len(span.changes)+len(span.folders)+len(span.files),context.temp_allocator)
     append(&live,..span.changes[:])
     append(&live,..span.folders[:])
     append(&live,..span.files[:])
-    sweep_store(&k.s,live[:],options,swept)
+    sweep_store(&m.k.s,live[:],options,swept)
+}
+
+// Whether a bookmark of another repository the org lists mounts repo where
+// it stands now.
+@(private)
+repo_mounted :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> (mounted:bool) {
+    o,e:=authority.org_read(sv.backing,org)
+    if e!=.None {return false}
+    for x in o.repos {
+        if x.id==repo || !store_exists(sv,org,x.id) {continue}
+        refs,re:=authority.refs_read(sv.backing,org,x.id,{},true)
+        if re!=.None {continue}
+        k,_:=store_take(sv,org,x.id)
+        if k==nil {continue}
+        span:=kai.span_make()
+        for b in refs.bookmarks {kai.span_checkout(&k.s,&span,b.target)}
+        store_done(sv,k)
+        for pin in span.mounts {
+            if pin.repo==repo {return true}
+        }
+    }
+    return false
 }
 
 @(private)

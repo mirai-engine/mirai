@@ -38,7 +38,7 @@ Totals :: struct #packed {
 // A file of a tree by its path, as a flat list holds it.
 File :: struct {
     path:string,
-    kind:Entry_Kind, // File, Executable or Conflict
+    kind:Entry_Kind, // File, Executable, Conflict or Mount (address: its record)
     address:store.Hash,
     size:u64,
 }
@@ -270,7 +270,7 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
 // allocator; with out nil, only the folders are read. Every folder is checked
 // against what its parent declares. Each folder read is added to folders;
 // with missing, a folder the store lacks is added to it and what lies under
-// it is left out. Unsupported when a file of it is a mount.
+// it is left out. A mount is listed as a file of kind Mount.
 tree_files :: proc(s:^store.Store,root:store.Hash,out:^[dynamic]File,allocator:=context.allocator,folders:^[dynamic]store.Hash=nil,missing:^[dynamic]store.Hash=nil) -> Error {
     w:=Files_Walk{s,out,folders,missing,allocator}
     return files_walk(&w,root,nil,"",0)
@@ -300,7 +300,6 @@ files_walk :: proc(w:^Files_Walk,address:store.Hash,expected:^Totals,prefix:stri
             files_walk(w,e.address,&t,path,depth+1) or_return
             continue
         }
-        if e.kind==.Mount {return .Unsupported}
         if len(w.out)>=FILES_MAX {return .Corrupt}
         append(w.out,File{path=path,kind=e.kind,address=e.address,size=e.size})
     }
@@ -327,8 +326,8 @@ diff_mark :: proc "contextless" (d:Diff) -> u8 {
 // The files that differ from tree a to tree b, appended to out sorted by
 // path, in allocator; a zero tree is an empty one. Folders of equal address
 // are not read. With missing, a folder the store lacks is appended to it and
-// what lies under it is left out of out. Unsupported when a mount is among
-// what differs: one both trees hold alike is passed as any equal entry.
+// what lies under it is left out of out. A mount differs as a file of kind
+// Mount does: by its record, never by what it pins.
 //
 // Paths are ordered by their bytes wherever Kai assumes an order (a diff, the
 // stat index and its merge, a list a binary search reads): a folder's walk
@@ -369,7 +368,6 @@ diff_folders :: proc(s:^store.Store,a,b:store.Hash,prefix:string,depth:int,out:^
         }
         name:=l.address!={} ? l.name : r.name
         if l.address==r.address && l.kind==r.kind {continue}
-        if l.kind==.Mount || r.kind==.Mount {return .Unsupported}
         path,pe:=path_join(prefix,name,allocator)
         if pe!=nil {return .Out_Of_Memory}
         lf,rf:=l.kind==.Folder && l.address!={},r.kind==.Folder && r.address!={}

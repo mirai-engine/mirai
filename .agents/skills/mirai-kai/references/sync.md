@@ -112,11 +112,11 @@ answered and closes.
   `address_of`), so members of either family meet
   (`an_address_of_either_family_crosses_the_wire_as_sixteen_bytes`).
 - `Repo_Set` carries what a repository's entry of the org holds: its access (`Org`, `Public`,
-  `Listed`), its least role and the roles it lists, each a member's, sorted by key; a server
-  keeps none with an owner yet. `Hold_Set` of kind `Lock` names its taker as its one holder and
-  no role; `base` is the address of the file where the locker's working copy meets main (zero:
-  none, and always zero for a `Rule`). `Locked` carries after its code the key behind the hold
-  in the way and the hold's path.
+  `Listed`), its least role, its owner (zero, or a repository the org lists that no other
+  owns) and the roles it lists, each a member's, sorted by key. `Hold_Set` of kind `Lock` names its
+  taker as its one holder and no role; `base` is the address of the file where the locker's working
+  copy meets main (zero: none, and always zero for a `Rule`). `Locked` carries after its code the
+  key behind the hold in the way and the hold's path.
 - `Refs_Read` gives who reads a public repository as anyone does its bookmarks alone, and
   `Graph` serves it a `want` only when a bookmark reaches it
   ([roles](org.md#roles)); any other `want` is `Missing`, as a change the server does not hold.
@@ -126,15 +126,13 @@ answered and closes.
   `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
   to what does not come from where it is), `Gone` (what an admin removed for good: a ref moved to
   a change whose tree still names it, or an upload of it), `Read_Only` (a replica's answer to a
-  change, its text naming the server that takes it, [replicas](server.md#replicas)), and `Stale`
-  (smart lock on another version of a file). The client takes them as `kai.Error` (`Moved` and
-  `Diverged` are `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`, `Gone` is `Missing`) and
-  `session_why` gives the server's text.
+  change, its text naming the server that takes it, [replicas](server.md#replicas)), `Mounted` (a
+  removal of a repository another one's bookmarks mount, without force), and `Stale` (smart lock
+  on another version of a file). The client takes them as `kai.Error` (`Moved` and `Diverged` are
+  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`, `Gone` is `Missing`, `Mounted` is
+  `Locked`) and `session_why` gives the server's text.
 - `Obliterate` (org, repository, objects[] up to `OBLITERATED_MAX`) answers how many of them were
   not removed for good yet: an admin's ([removed for good](org.md#removed-for-good)).
-- Declared and not served yet: a `Repo_Set` with an owner. A server reads
-  each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
-  "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
@@ -218,6 +216,9 @@ inside a publish, before the bookmark moves.
   `have`, answered with the chunks of every change and folder in order), then keeps the refs as a
   `Told` record. `orgs_sync` does it for every repository of every org of the machine: what the
   views show is then what the servers hold.
+- A partial workspace brings the files of the paths of its list alone
+  ([partial workspaces](model.md#workspaces)); every other check of what is here asks with that
+  list too.
 - `cook/kai` `pull` (`mirai kai pull [bookmark|person@device]`, `kai.pull`, the tab's Pull) does
   that, brings the files of its target (main with none named; `fetch_files`, skipping the trees
   of the working copy) and, where the target and the working copy both moved, the files of

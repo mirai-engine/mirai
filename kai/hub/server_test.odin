@@ -665,7 +665,8 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
         {"a Put_End with no repository",{{.Put_End,frame(org)}}},
         {"a Put that is no chunks after one refused",{{.Put,put(org,unlisted,address,bytes,len(bytes))},{.Put,put(org,unlisted,address,bytes,len(bytes)+9)}}},
         {"a removal with no repository",{{.Repo_Remove,frame(org)}}},
-        {"a removal with bytes after its repository",{{.Repo_Remove,frame(org,second[:],{0})}}},
+        {"a removal with bytes after its force",{{.Repo_Remove,frame(org,second[:],{0,0})}}},
+        {"a removal of a force it does not know",{{.Repo_Remove,frame(org,second[:],{2})}}},
         // A repository: its id, access, least role, owner, name and roles.
         {"a repository of an access it does not know",{{.Repo_Set,frame(org,repo[:],{3,0},none[:],{4,0},game,{0,0})}}},
         {"a repository of a least role it does not know",{{.Repo_Set,frame(org,repo[:],{0,4},none[:],{4,0},game,{0,0})}}},
@@ -995,43 +996,6 @@ a_lock_stops_another_publish_on_the_server :: proc(t:^testing.T) {
     }
     refs,_,re=remote.refs_read(&a.l,org,repo)
     testing.expect(t,re==.None && len(refs.holds)==1)
-}
-
-// What no server does yet is read whole and answered with one refusal that
-// says so, and changes nothing: a request of it ends no connection, and none
-// is taken for done.
-@(test)
-what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-server-pending")
-    sv:Server
-    if !test_start(t,&sv,folder,{open=true}) {return}
-    defer server_stop(&sv)
-    a:Device
-    if !device_open(t,&a,&sv,folder,"a") {return}
-    defer device_close(&a)
-    org:=kai.random_id(kai.Org_Id)
-    repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
-    body :: proc(parts:..[]u8) -> []u8 {
-        w:=kai.writer_make(context.temp_allocator)
-        for p in parts {kai.write_bytes(&w,p)}
-        return w.data[:]
-    }
-    object:=store.address_of_bytes({1})
-    none:[size_of(kai.Repo_Id)]u8
-    game:=transmute([]u8)string("game")
-    cases:=[]struct {name:string,kind:kai.Msg,body:[]u8} {
-        {"a repository with an owner",.Repo_Set,body(org[:],repo[:],{0,0},object[:size_of(kai.Repo_Id)],{4,0},game,{0,0})},
-    }
-    for c in cases {
-        why,refusal,answered:=raw_ask(&a.l,c.kind,c.body)
-        testing.expectf(t,answered && refusal==.Invalid && strings.has_prefix(string(why),"this server does not ") && strings.has_suffix(string(why)," yet"),"%s: %v %q",c.name,refusal,string(why))
-    }
-    o,_,oe:=remote.org_read(&a.l,org)
-    testing.expect(t,oe==.None && len(o.tokens)==0 && len(o.repos)==1 && o.repos[0].access==.Org && o.repos[0].min_role==.None && len(o.repos[0].roles)==0 && o.cache_policy==.Writers,"nothing of them is kept")
-    refs,_,re:=remote.refs_read(&a.l,org,repo)
-    testing.expect(t,re==.None && len(refs.holds)==0 && len(refs.obliterated)==0)
 }
 
 // A sweep keeps what a bookmark or a device's head of a listed repository
@@ -2497,4 +2461,111 @@ a_public_repository_shows_what_was_published_and_no_more :: proc(t:^testing.T) {
     _,me=remote.bookmark_move(&w.l,org,repo,"main",main,work)
     testing.expect_value(t,me,kai.Error.None)
     testing.expect_value(t,remote.pull_graph(&s.l,&s.s,org,repo,work,{main}),kai.Error.None)
+}
+
+// A change of game whose tree mounts lib at old, pushed and published.
+@(private="file")
+mounting_of :: proc(t:^testing.T,d:^Device,org:kai.Org_Id,game,lib:kai.Repo_Id,old:kai.Revision,loc:=#caller_location) -> kai.Revision {
+    entry,me:=kai.mount_put(&d.s,{lib,old})
+    testing.expect_value(t,me,kai.Error.None,loc)
+    address,_:=store.put(&d.s,transmute([]u8)string("the game\n"))
+    files:=[]kai.File{{path="lib",kind=.Mount,address=entry.address},{path="main.txt",kind=.File,address=address,size=9}}
+    tree,te:=kai.tree_build(&d.s,files)
+    testing.expect_value(t,te,kai.Error.None,loc)
+    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=d.identity.key,created=1,written=1,description="mounts lib"}
+    revision,ce:=kai.change_put(&d.s,&c,&d.identity)
+    testing.expect_value(t,ce,kai.Error.None,loc)
+    testing.expect_value(t,store.commit(&d.s),store.Error.None,loc)
+    testing.expect_value(t,remote.push_head(&d.l,&d.s,org,game,revision,nil),kai.Error.None,loc)
+    m,e:=remote.bookmark_move(&d.l,org,game,"main",{},revision)
+    testing.expect(t,e==.None && m.held==revision,"main of game mounts lib",loc=loc)
+    return revision
+}
+
+// What the history of a bookmark of one repository mounts of another stays
+// whole in that other's store, however long no ref of its own reaches it;
+// once no history of a bookmark mounts it, a sweep frees it like anything no ref
+// names.
+@(test)
+sweep_keeps_mounted_pins_alive :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-sweep-mounts")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    game,lib:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=game,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=lib,name="lib"}),kai.Error.None)
+    // old is most of the pack it shares with fresh: the store compacts a pack mostly dead.
+    old:=change_of(t,&a.s,&a.identity,{{"old.bin",noise_text(4<<20,1)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,lib,old,nil),kai.Error.None)
+    fresh:=change_of(t,&a.s,&a.identity,{{"fresh.bin",noise_text(64<<10,2)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,lib,fresh,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,lib,"main",{},fresh)
+    testing.expect(t,me==.None && m.held==fresh,"main of lib is published")
+    mounting:=mounting_of(t,&a,org,game,lib,old)
+    year:=time.time_add(time.now(),365*24*time.Hour)
+    swept:=server_sweep(&sv,year)
+    testing.expectf(t,swept.heads==2,"the heads the mains reach end: %v",swept)
+    lacking,le:=kai.history_lacking(server_store(&sv,org,lib),nil,old)
+    testing.expectf(t,le==.None && lacking==0,"what main of game mounts stays whole in lib, which no ref of lib names: %v %d",le,lacking)
+    lacking,le=kai.history_lacking(server_store(&sv,org,lib),nil,fresh)
+    testing.expect(t,le==.None && lacking==0,"what main of lib reaches stays")
+
+    plain:=change_of(t,&a.s,&a.identity,{{"main.txt","the game\n"}},{mounting})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,game,plain,nil),kai.Error.None)
+    head,_,_:=remote.refs_read(&a.l,org,game)
+    m,me=remote.bookmark_move(&a.l,org,game,"main",authority.refs_bookmark(&head,"main"),plain)
+    testing.expect(t,me==.None && m.held==plain,"main of game mounts nothing now")
+    server_sweep(&sv,year)
+    lacking,le=kai.history_lacking(server_store(&sv,org,lib),nil,old)
+    testing.expectf(t,le==.None && lacking==0,"an old change of game still mounts it, and checks out as it was: %v %d",le,lacking)
+    testing.expect_value(t,remote.repo_remove(&a.l,org,game),kai.Error.None)
+    server_sweep(&sv,year)
+    lacking,le=kai.history_lacking(server_store(&sv,org,lib),nil,old)
+    testing.expectf(t,le==.None && lacking>0,"what nothing mounts any more leaves the disk: %v %d",le,lacking)
+}
+
+// A repository another one mounts where its bookmarks stand is not removed
+// unless the removal says force: the mounts would name what is gone.
+@(test)
+repo_remove_refuses_mounted_repo_without_force :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-remove-mounted")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    game,lib:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=game,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=lib,name="lib"}),kai.Error.None)
+    work:=change_of(t,&a.s,&a.identity,{{"engine.txt","v1\n"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,lib,work,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,lib,"main",{},work)
+    testing.expect(t,me==.None && m.held==work)
+    mounting_of(t,&a,org,game,lib,work)
+    testing.expect_value(t,remote.repo_remove(&a.l,org,lib),kai.Error.Locked)
+    o,_,oe:=remote.org_read(&a.l,org)
+    testing.expect(t,oe==.None && len(o.repos)==2,"a refused removal keeps the repository")
+    testing.expect(t,store_exists(&sv,org,lib),"and its store")
+    testing.expect_value(t,remote.repo_remove(&a.l,org,game),kai.Error.None)
+    testing.expect_value(t,remote.repo_remove(&a.l,org,lib),kai.Error.None)
+    o,_,oe=remote.org_read(&a.l,org)
+    testing.expect(t,oe==.None && len(o.repos)==0,"what mounted it gone, it goes")
+
+    // Mounted again, force removes it.
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=game,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=lib,name="lib"}),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,lib,work,nil),kai.Error.None)
+    mounting_of(t,&a,org,game,lib,work)
+    testing.expect_value(t,remote.repo_remove(&a.l,org,lib,force=true),kai.Error.None)
+    o,_,oe=remote.org_read(&a.l,org)
+    testing.expect(t,oe==.None && len(o.repos)==1 && o.repos[0].id==game,"force removes what is mounted")
 }
