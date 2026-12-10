@@ -117,6 +117,26 @@ ACCESS_WORDS :: [Repo_Access]string{.Org="the org",.Public="anyone to read",.Lis
 @(private)
 WHY_WORDS :: [Move_Why]string{.Publish="publish",.Create="publish",.Revert="revert",.Obliterate="obliterate"}
 
+// The roles a repository lists that differ from those it listed, as a line of
+// the log says them after who it is for: each member whose role there
+// changed, and each it lists no more.
+@(private)
+roles_changed :: proc(o:^Org,was,now:[]Repo_Role,allocator:runtime.Allocator) -> string {
+    b:=strings.builder_make(allocator)
+    say :: proc(b:^strings.Builder,o:^Org,key:kai.Key,what:string) {
+        key:=key
+        if at,found:=place(o.members[:],key);found {fmt.sbprintf(b,"; %s@%s (%s) %s",o.members[at].name,o.members[at].device,short(key[:]),what)}
+    }
+    words:=ROLE_WORDS
+    for x in now {
+        if at,found:=place(was,x.key);!found || was[at].role!=x.role {say(&b,o,x.key,words[x.role])}
+    }
+    for x in was {
+        if _,found:=place(now,x.key);!found {say(&b,o,x.key,"by its role in the org")}
+    }
+    return strings.to_string(b)
+}
+
 // The last lines of the log of org, oldest first, in allocator: at most limit
 // of them and AUDIT_READ_MAX bytes. An admin's.
 audit_read :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,limit:int,allocator:=context.temp_allocator) -> (text:[]u8,error:Error) {

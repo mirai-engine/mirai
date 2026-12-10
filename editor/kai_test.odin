@@ -544,12 +544,12 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     bad:=Api_Kai_Publish_Params{description="the first version",org="nowhere"}
     call,_=kai_call(a,api_kai_publish,&bad,Api_Kai_Job)
     testing.expect(t,call.failed && st.description_length>0,"a failed publish keeps the description")
-    unnamed:=Api_Kai_Publish_Params{org=org,visibility="org",bookmark="no name\x00"}
+    unnamed:=Api_Kai_Publish_Params{org=org,access="org",bookmark="no name\x00"}
     call,_=kai_call(a,api_kai_publish,&unnamed,Api_Kai_Job)
     _,orgs:=kai_call(a,api_kai_org,&Api_Kai_Org_Params{},Api_Kai_Orgs)
     testing.expect(t,call.failed && len(orgs.orgs[0].repositories)==0,"a refused first publish adds no repository to the org")
     kai_write(t,a,fmt.tprintf("%s/a.txt",ka_.root),transmute([]u8)string("a\n"))
-    publish:=Api_Kai_Publish_Params{description="the first version",org=org,visibility="org"}
+    publish:=Api_Kai_Publish_Params{description="the first version",org=org,access="org"}
     job:^Api_Kai_Job
     call,job=kai_call(a,api_kai_publish,&publish,Api_Kai_Job)
     if !kai_ok(t,call,"publish") || !testing.expectf(t,job.kind=="publish" && job.state=="running","the publish starts: %v",job^) {return}
@@ -558,12 +558,12 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     if !testing.expectf(t,job.state=="done" && job.change!="" && job.chunks>0 && job.source==fmt.tprintf("server %s",host),"the publish is done and says where it went: %v",job^) {return}
     testing.expect(t,st.description_length==0,"the description went into the change")
     _,orgs=kai_call(a,api_kai_org,&Api_Kai_Org_Params{},Api_Kai_Orgs)
-    if !testing.expectf(t,len(orgs.orgs[0].repositories)==1 && !orgs.orgs[0].repositories[0].public && orgs.orgs[0].repositories[0].main_state=="here","the project is a repository of the org, org only, on main: %v",orgs.orgs[0].repositories) {return}
+    if !testing.expectf(t,len(orgs.orgs[0].repositories)==1 && orgs.orgs[0].repositories[0].access=="org" && orgs.orgs[0].repositories[0].main_state=="here","the project is a repository of the org, org only, on main: %v",orgs.orgs[0].repositories) {return}
     testing.expect_value(t,orgs.orgs[0].server.host,host)
     repository:=strings.clone(orgs.orgs[0].repositories[0].name,context.temp_allocator)
-    again:=Api_Kai_Publish_Params{org=org,visibility="public"}
+    again:=Api_Kai_Publish_Params{org=org,access="public"}
     call,_=kai_call(a,api_kai_publish,&again,Api_Kai_Job)
-    testing.expect(t,call.failed && call.error.code==api.INVALID_PARAMS,"visibility goes only with the first publish")
+    testing.expect(t,call.failed && call.error.code==api.INVALID_PARAMS,"access goes only with the first publish")
     status:^Api_Kai_Status
     call,status=kai_call(a,api_kai_status,&Kai_None{},Api_Kai_Status)
     testing.expectf(t,!call.failed && (status.sync=="synced" || status.sync=="ahead") && status.main=="here" && status.job.kind=="publish" && status.job.state=="done" && status.server.host==host,"kai.status says where the copy is against main, the job and the server: %v",status^)
@@ -578,6 +578,29 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     if !kai_ok(t,call,"join") || !testing.expect_value(t,joined.name,"studio") {return}
     call,_=kai_call(b,api_kai_join,&join,Api_Kai_Joined)
     testing.expect(t,call.failed,"an invite admits one machine once")
+
+    // An admin says who a repository is for and what a member is in it,
+    // whatever its role in the org; each call gives the org as it is then.
+    steps:=[]struct {p:Api_Kai_Org_Params,access,least:string,roles:int} {
+        {{org="studio",repository=repository,access="listed"},"listed","",0},
+        {{org="studio",repository=repository,member="bo",role="reader"},"listed","",1},
+        {{org="studio",repository=repository,member="bo",remove=true},"listed","",0},
+        {{org="studio",repository=repository,access="org",least="writer"},"org","writer",0},
+        {{org="studio",repository=repository,access="org",least="none"},"org","",0},
+    }
+    for &x in steps {
+        call,orgs=kai_call(a,api_kai_org,&x.p,Api_Kai_Orgs)
+        if !kai_ok(t,call,"a repository's access") {return}
+        r:=orgs.orgs[0].repositories[0]
+        testing.expectf(t,r.access==x.access && r.least==x.least && r.role=="admin" && len(r.roles)==x.roles && (x.roles==0 || (r.roles[0].name=="bo" && r.roles[0].role=="reader")),"%v: %v",x.p,r)
+    }
+    for &x in ([]Api_Kai_Org_Params{{org="studio",repository=repository,access="everyone"},{org="studio",repository=repository,member="bo"},{org="studio",repository=repository,member="bo",role="reader",remove=true},{org="studio",repository=repository,member="bo",access="org"},{org="studio",repository=repository,least="writer"},{org="studio",repository=repository,access="org",remove=true}}) {
+        call,_=kai_call(a,api_kai_org,&x,Api_Kai_Orgs)
+        testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
+    }
+    theirs:=Api_Kai_Org_Params{org="studio",repository=repository,access="public"}
+    call,_=kai_call(b,api_kai_org,&theirs,Api_Kai_Orgs)
+    testing.expectf(t,call.failed,"only an admin says who a repository is for")
 
     // An unrelated folder of the repository's name in the location stays:
     // the pull goes to <name>-2.
@@ -848,7 +871,7 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
 
     // Publish the project into "studio": in-project Team now shows "studio" (still no New organization / Join).
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))
-    pub:=Api_Kai_Publish_Params{description="first",org="studio",visibility="org"}
+    pub:=Api_Kai_Publish_Params{description="first",org="studio",access="org"}
     call,_=kai_call(s,api_kai_publish,&pub,Api_Kai_Job)
     if !kai_ok(t,call,"publish") {return}
     if job:=kai_job_wait(s);!testing.expectf(t,job.state=="done","the publish is done: %v",job^) {return}
@@ -1026,7 +1049,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_=kai_call(s,api_kai_join,&x,Api_Kai_Joined)
         testing.expectf(t,call.failed,"%q",x.invite)
     }
-    publishes:=[]Api_Kai_Publish_Params{{},{org="studio",visibility="everyone"},{org="studio",bookmark="no name\x00"}}
+    publishes:=[]Api_Kai_Publish_Params{{},{org="studio",access="everyone"},{org="studio",bookmark="no name\x00"}}
     for &x in publishes {
         call,_=kai_call(s,api_kai_publish,&x,Api_Kai_Job)
         testing.expectf(t,call.failed,"%v",x)
@@ -1079,7 +1102,7 @@ editor_kai_jobs_and_team_leave_nothing_held :: proc(t:^testing.T) {
     if !kai_test_profile(t,s,"ana","mac") {return}
     if _,made:=kai_test_org(t,s,&sv);!made {return}
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("a\n"))
-    publish:=Api_Kai_Publish_Params{org="studio",visibility="org"}
+    publish:=Api_Kai_Publish_Params{org="studio",access="org"}
     call,_:=kai_call(s,api_kai_publish,&publish,Api_Kai_Job)
     if !kai_ok(t,call,"publish") {return}
     testing.expectf(t,kai_workspace(s)==nil && strings.contains(kai_missing(s),"Publishing"),"while the job runs the workspace is its own: %s",kai_missing(s))

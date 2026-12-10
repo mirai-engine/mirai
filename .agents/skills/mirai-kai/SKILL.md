@@ -119,9 +119,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 2. `mirai kai org new <name> --server host:port#key [--operator hex]` makes an org on a server
    (`MIRAI_KAI_SERVER` names it when `--server` does not), with this device its admin; the
    operator's secret is what that server printed, unless it runs `--open`.
-3. `mirai kai publish --org <org> [--public]` lists the project's repository in the org, links
-   the workspace to it and publishes main, in one step (the editor's Publish to main, `kai.publish`
-   with `org` and `visibility`). `mirai kai org repo <org> add public|org` only lists and links.
+3. `mirai kai publish --org <org> [--access public|org|listed]` lists the project's repository
+   in the org, links the workspace to it and publishes main, in one step (the editor's Publish to
+   main, `kai.publish` with `org` and `access`). `mirai kai org repo <org> add public|org|listed`
+   only lists and links; `org repo <org> access` changes
+   [who it is for](references/org.md#who-a-repository-is-for).
 4. `mirai kai commit [-m text] [path...]` closes the working change on this machine, then backs
    it up on the org's server as this device's head when the server answers (others see it as
    `person@device`; one made offline goes up with the next commit or publish; `--offline` asks
@@ -132,7 +134,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 
 ### Bring in another device
 
-1. An admin runs `mirai kai org invite <org> [--role reader|writer|admin] [--name person]`: one
+1. An admin runs `mirai kai org invite <org> [--role none|reader|writer|admin] [--name person]`: one
    `kai8...` text that admits one device, once, within 72 hours.
 2. The other machine names itself (`mirai kai org me`), runs `mirai kai join <text>` (the
    editor: Team, Join), then `mirai kai pull <org> <repository> [folder]` (the launcher's All
@@ -221,7 +223,10 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   with one holder and no time of its own: it stands until its holder drops it or publishes.
 - Each repository of an org has its own store on the server, and a member's role in it is what
   the org and the repository say (`authority.org_repo_role`): a member of role `None` reads no
-  repository it was not given.
+  repository it was not given, and everything the server answers goes by that role.
+- Who reads a public repository as anyone does is given what was published, its bookmarks and
+  what they reach: no device's head, hold or journal, and no history but theirs. The server
+  introduces to one another only those with a role of their own in a repository.
 - A request a server does not serve yet is read whole and refused (`Invalid`, "this server does
   not ... yet"), never dropped or taken for done.
 - What clients and browsers send is bounded and refused with a reason, never trusted. The server is

@@ -569,7 +569,7 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
 kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_Line,k:int,is_admin:bool) {
     ctx:=s.gui.ctx
     // The roles an admin gives in the dropdown.
-    ROLES :: [3]vcs.Role{.Reader,.Writer,.Admin}
+    ROLES :: [4]vcs.Role{.None,.Reader,.Writer,.Admin}
     roles:=ROLES
     index:=-1
     for r,i in roles {if r==m.role {index=i}}
@@ -587,7 +587,7 @@ kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_
         ui.text(ctx,m.name,{size=size,color=ui.tone(ctx,"text"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
         if can_role {
             selected:=index
-            if ui.dropdown(ctx,ui.id(ctx,"role"),{list={"Reader","Writer","Admin"}},&selected,{width=78,height=24}) && selected>=0 && selected<len(roles) && selected!=index {
+            if ui.dropdown(ctx,ui.id(ctx,"role"),{list={"None","Reader","Writer","Admin"}},&selected,{width=78,height=24}) && selected>=0 && selected<len(roles) && selected!=index {
                 kai_ask(s,"kai.org",`{{"org":%s,"member":%s,"role":%s}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex),kai_quote(ka.role_text(roles[selected])))
             }
         } else {

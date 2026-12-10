@@ -1,5 +1,6 @@
 package hub
 
+import "core:bytes"
 import "core:crypto"
 import "core:fmt"
 import "core:net"
@@ -929,10 +930,7 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
         {"cache stats",.Cache_Stats,body(org[:])},
         {"a list of orgs",.Orgs_List,nil},
         {"a rule of a path",.Hold_Set,body(org[:],repo[:],{u8(authority.Hold_Kind.Rule),u8(kai.Role.Writer),0},{3,0},{'a','r','t'},{1,0},key[:])},
-        {"a repository for whom it lists",.Repo_Set,body(org[:],repo[:],{u8(authority.Repo_Access.Listed),0},none[:],{4,0},game,{0,0})},
-        {"a repository of a least role",.Repo_Set,body(org[:],repo[:],{0,u8(kai.Role.Writer)},none[:],{4,0},game,{0,0})},
         {"a repository with an owner",.Repo_Set,body(org[:],repo[:],{0,0},object[:size_of(kai.Repo_Id)],{4,0},game,{0,0})},
-        {"a repository with a role of its own",.Repo_Set,body(org[:],repo[:],{0,0},none[:],{4,0},game,{1,0},key[:],{u8(kai.Role.Reader)})},
         {"a token that follows the server",.Token_Make,body(org[:],{transmute(u8)authority.Scopes{.Read,.Replica}},{60,0,0,0},{0,0})},
     }
     for c in cases {
@@ -1378,6 +1376,8 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,private,next,{work}),kai.Error.None)
     shown:=change_of(t,&a.s,&a.identity,{{"kit.txt","kit"}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,public,shown,nil),kai.Error.None)
+    _,pe:=remote.bookmark_move(&a.l,org,public,"main",{},shown)
+    testing.expect_value(t,pe,kai.Error.None)
     event,ee=remote.event_wait(&n.l,5*time.Second)
     testing.expectf(t,ee==.None && event.kind==.Refs && event.repo==public,"the first refs it hears of are the public repository's: %v %v",ee,event.kind)
     o,_,oe=remote.org_read(&n.l,org)
@@ -1529,4 +1529,249 @@ a_watch_of_another_org_says_nothing_of_the_last :: proc(t:^testing.T) {
     found:[kai.SOURCES_MAX]remote.Source
     n,e:=remote.sources(&b.l,orgs[1],repo,revision,&found)
     testing.expect(t,e==.None && n==0,"the watcher holds nothing of the org it watches now")
+}
+
+// The roles a repository lists, as a document keeps them: sorted by key.
+@(private="file")
+roles_of :: proc(roles:..authority.Repo_Role) -> [dynamic]authority.Repo_Role {
+    out:=make([dynamic]authority.Repo_Role,context.temp_allocator)
+    append(&out,..roles)
+    slice.sort_by(out[:],proc(a,b:authority.Repo_Role) -> bool {
+        a,b:=a,b
+        return bytes.compare(a.key[:],b.key[:])<0
+    })
+    return out
+}
+
+// A repository is for the org, for anyone to read, or for the members it
+// lists, and a member has in it the role it lists whatever its role in the
+// org: the server shows each device the repositories it reads and no other,
+// with a refusal that does not tell one it does not read from one the org
+// does not list; the org's cache is of who has a role in the org; and the
+// server introduces to one another those that work in a repository, never
+// who reads a public one as anyone does.
+@(test)
+a_member_reads_only_the_repositories_it_may :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-access")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,w,n,s:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&w,&sv,folder,"w") || !device_open(t,&n,&sv,folder,"n") || !device_open(t,&s,&sv,folder,"s") {return}
+    defer device_close(&a)
+    defer device_close(&w)
+    defer device_close(&n)
+    defer device_close(&s)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"},{&n,.None,"nia"}}) {
+        secret,_:=remote.invite_make(&a.l,org,x.role,x.name,3600)
+        _,re:=remote.invite_redeem(&x.d.l,org,secret,x.name,"laptop")
+        testing.expect_value(t,re,kai.Error.None)
+    }
+    Repo :: enum {Game,Art,Kit,Vault}
+    ids:[Repo]kai.Repo_Id
+    heads:[Repo]kai.Revision
+    for &id in ids {id=kai.random_id(kai.Repo_Id)}
+    listed:=[Repo]authority.Repo{
+        .Game={name="game",roles=roles_of({w.identity.key,.Reader})},
+        .Art={name="art",access=.Listed,roles=roles_of({n.identity.key,.Writer})},
+        .Kit={name="kit",access=.Public},
+        .Vault={name="vault",access=.Listed},
+    }
+    for x,repo in listed {
+        x:=x
+        x.id=ids[repo]
+        testing.expect_value(t,remote.repo_set(&a.l,org,x),kai.Error.None)
+        heads[repo]=change_of(t,&a.s,&a.identity,{{"a.bin",noise_text(300<<10,u8(repo)+1)}})
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,org,ids[repo],heads[repo],nil),kai.Error.None)
+    }
+    // What each device is in each repository, and what the server says of
+    // one it does not read: a member with a role in the org is told the same
+    // of one the org lists and of one it does not, and so is any other.
+    devices:=[]struct {name:string,d:^Device,roles:[Repo]kai.Role,hidden:kai.Error,members:int} {
+        {"an admin",&a,{.Game=.Admin,.Art=.Admin,.Kit=.Admin,.Vault=.Admin},.None,3},
+        {"a writer of the org",&w,{.Game=.Reader,.Art=.None,.Kit=.Writer,.Vault=.None},.Missing,3},
+        {"a member of no role",&n,{.Game=.None,.Art=.Writer,.Kit=.Reader,.Vault=.None},.Unauthorized,2},
+        {"a device of no org",&s,{.Game=.None,.Art=.None,.Kit=.Reader,.Vault=.None},.Unauthorized,0},
+    }
+    unlisted:=kai.random_id(kai.Repo_Id)
+    for x in devices {
+        d:=x.d
+        o,_,oe:=remote.org_read(&d.l,org)
+        testing.expectf(t,oe==.None && len(o.members)==x.members,"%s learns of %d members: %v %d",x.name,x.members,oe,len(o.members))
+        own:=change_of(t,&d.s,&d.identity,{{"mine.txt",x.name}})
+        _,_,ue:=remote.refs_read(&d.l,org,unlisted)
+        for role,repo in x.roles {
+            _,seen:=authority.org_repo(&o,ids[repo])
+            testing.expectf(t,seen==(role>=.Reader),"%s sees %v in the org: %v",x.name,repo,seen)
+            _,_,re:=remote.refs_read(&d.l,org,ids[repo])
+            chunks:=chunks_of(t,&a.s,heads[repo])
+            none:=make([dynamic]store.Hash,context.temp_allocator)
+            ge:=remote.get(&d.l,&d.s,org,ids[repo],chunks,&none)
+            pe:=remote.push_head(&d.l,&d.s,org,ids[repo],own,nil)
+            if role>=.Reader {
+                testing.expectf(t,re==.None && ge==.None && len(none)==0,"%s reads %v: %v %v",x.name,repo,re,ge)
+            } else {
+                testing.expectf(t,re==x.hidden && re==ue && ge!=.None,"%s is told of %v what it is told of a repository nobody listed: %v %v %v",x.name,repo,re,ue,ge)
+                if d!=&a {testing.expectf(t,!store.chunk_here(&d.s,chunks[0]),"no chunk of %v came to %s",repo,x.name)}
+            }
+            testing.expectf(t,(pe==.None)==(role>=.Writer),"%s pushes to %v only as a writer of it: %v",x.name,repo,pe)
+        }
+    }
+    // The cache is of who has a role in the org.
+    key:=store.address_of_bytes(transmute([]u8)string("key"))
+    outputs:[1]store.Hash
+    testing.expect_value(t,remote.cache_get(&w.l,org,{key},outputs[:]),kai.Error.None)
+    testing.expect_value(t,remote.cache_get(&n.l,org,{key},outputs[:]),kai.Error.Unauthorized)
+    // Those that work in a repository meet: the member of no role the admin
+    // in the repository that lists it, and nobody through one it reads as
+    // anyone does.
+    found:[kai.SOURCES_MAX]remote.Source
+    for x in ([]^Device{&a,&w,&n}) {testing.expect_value(t,remote.watch(&x.l,org),kai.Error.None)}
+    testing.expect_value(t,remote.holds(&a.l,org,ids[.Art],heads[.Art]),kai.Error.None)
+    testing.expect_value(t,remote.holds(&n.l,org,ids[.Art],heads[.Art]),kai.Error.None)
+    count,se:=remote.sources(&n.l,org,ids[.Art],heads[.Art],&found)
+    testing.expectf(t,se==.None && count==1 && found[0].key==a.identity.key,"a member a repository lists meets who works in it: %v %d",se,count)
+    testing.expect_value(t,remote.holds(&w.l,org,ids[.Kit],heads[.Kit]),kai.Error.None)
+    testing.expect_value(t,remote.holds(&n.l,org,ids[.Kit],heads[.Kit]),kai.Error.Unauthorized)
+    _,se=remote.sources(&n.l,org,ids[.Kit],heads[.Kit],&found)
+    testing.expect_value(t,se,kai.Error.Unauthorized)
+    _,se=remote.sources(&s.l,org,ids[.Kit],heads[.Kit],&found)
+    testing.expect_value(t,se,kai.Error.Unauthorized)
+    _,se=remote.sources(&w.l,org,ids[.Art],heads[.Art],&found)
+    testing.expect_value(t,se,kai.Error.Missing)
+    // A role taken back ends with the next thing asked.
+    art:=listed[.Art]
+    art.id,art.roles=ids[.Art],nil
+    testing.expect_value(t,remote.repo_set(&a.l,org,art),kai.Error.None)
+    _,_,re:=remote.refs_read(&n.l,org,ids[.Art])
+    testing.expect_value(t,re,kai.Error.Unauthorized)
+    _,se=remote.sources(&n.l,org,ids[.Art],heads[.Art],&found)
+    testing.expect_value(t,se,kai.Error.Unauthorized)
+    // Only an admin changes who a repository is for, and a role it lists is a member's.
+    art.access=.Public
+    testing.expect_value(t,remote.repo_set(&w.l,org,art),kai.Error.Unauthorized)
+    art.access,art.roles=.Listed,roles_of({s.identity.key,.Reader})
+    testing.expect_value(t,remote.repo_set(&a.l,org,art),kai.Error.Invalid_Argument)
+}
+
+// A watcher hears that the refs of a repository moved only when it reads
+// that repository, by the roles as they stand when they move.
+@(test)
+watch_delivers_events_only_for_readable_repos :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-watch-access")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,w,n:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&w,&sv,folder,"w") || !device_open(t,&n,&sv,folder,"n") {return}
+    defer device_close(&a)
+    defer device_close(&w)
+    defer device_close(&n)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"},{&n,.None,"nia"}}) {
+        secret,_:=remote.invite_make(&a.l,org,x.role,x.name,3600)
+        _,re:=remote.invite_redeem(&x.d.l,org,secret,x.name,"laptop")
+        testing.expect_value(t,re,kai.Error.None)
+    }
+    game,art,vault:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=game,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=art,name="art",access=.Listed,roles=roles_of({n.identity.key,.Reader})}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=vault,name="vault",access=.Listed}),kai.Error.None)
+    testing.expect_value(t,remote.watch(&w.l,org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&n.l,org),kai.Error.None)
+    moved:=0
+    move :: proc(t:^testing.T,a:^Device,org:kai.Org_Id,repo:kai.Repo_Id,moved:^int) {
+        moved^+=1
+        head:=change_of(t,&a.s,&a.identity,{{"a.txt",fmt.tprintf("%d",moved^)}})
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,head,nil),kai.Error.None)
+    }
+    // The refs of each repository move once, the one nobody but an admin reads first.
+    for repo in ([]kai.Repo_Id{vault,game,art}) {move(t,&a,org,repo,&moved)}
+    event,e:=remote.event_wait(&w.l,5*time.Second)
+    testing.expectf(t,e==.None && event.kind==.Refs && event.repo==game,"a writer of the org hears of the org's repository: %v %v",e,event.kind)
+    event,e=remote.event_wait(&n.l,5*time.Second)
+    testing.expectf(t,e==.None && event.kind==.Refs && event.repo==art,"a member of no role hears of the repository that lists it: %v %v",e,event.kind)
+    for d in ([]^Device{&w,&n}) {
+        event,e=remote.event_wait(&d.l,300*time.Millisecond)
+        testing.expectf(t,e==.None && event.kind==.None,"and of no other: %v %v",e,event.kind)
+    }
+    // Listed there, the writer hears of it from then on; taken out, the other no longer does.
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=art,name="art",access=.Listed,roles=roles_of({w.identity.key,.Reader})}),kai.Error.None)
+    for d in ([]^Device{&w,&n}) {
+        event,e=remote.event_wait(&d.l,5*time.Second)
+        testing.expectf(t,e==.None && event.kind==.Org,"each hears that the org changed: %v %v",e,event.kind)
+    }
+    move(t,&a,org,art,&moved)
+    event,e=remote.event_wait(&w.l,5*time.Second)
+    testing.expectf(t,e==.None && event.kind==.Refs && event.repo==art,"who a repository lists hears of it: %v %v",e,event.kind)
+    event,e=remote.event_wait(&n.l,300*time.Millisecond)
+    testing.expectf(t,e==.None && event.kind==.None,"who it lists no longer hears nothing of it: %v %v",e,event.kind)
+}
+
+// Who reads a public repository as anyone does (a device of no org, a member
+// with no role in it) is given what was published and no more: its
+// bookmarks and the history they reach. A device's head is its owner's
+// backup of every commit, published or not: it is not shown, nor a hold or
+// the journal, which name members, and no history is served but what a
+// bookmark reaches, a change of a member's backup being to them one the
+// server does not hold.
+@(test)
+a_public_repository_shows_what_was_published_and_no_more :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-published")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,w,n,s:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&w,&sv,folder,"w") || !device_open(t,&n,&sv,folder,"n") || !device_open(t,&s,&sv,folder,"s") {return}
+    defer device_close(&a)
+    defer device_close(&w)
+    defer device_close(&n)
+    defer device_close(&s)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role,name:string}{{&w,.Writer,"wes"},{&n,.None,"nia"}}) {
+        secret,_:=remote.invite_make(&a.l,org,x.role,x.name,3600)
+        _,re:=remote.invite_redeem(&x.d.l,org,secret,x.name,"laptop")
+        testing.expect_value(t,re,kai.Error.None)
+    }
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="kit",access=.Public}),kai.Error.None)
+    main:=change_of(t,&a.s,&a.identity,{{"kit.txt","kit"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,main,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},main)
+    testing.expect(t,me==.None && m.held==main)
+    // A writer's backup is ahead of main, with a file nobody published, and it holds a lock.
+    testing.expect_value(t,remote.pull_graph(&w.l,&w.s,org,repo,main,nil),kai.Error.None)
+    work:=change_of(t,&w.s,&w.identity,{{"kit.txt","kit"},{"deploy.key",noise_text(200<<10,7)}},{main})
+    testing.expect_value(t,remote.push_head(&w.l,&w.s,org,repo,work,{main}),kai.Error.None)
+    testing.expect_value(t,remote.lock_set(&w.l,org,repo,"kit.txt"),kai.Error.None)
+    unpublished:=chunks_of(t,&w.s,work)
+    nowhere:=change_of(t,&a.s,&a.identity,{{"x.txt","never sent"}})
+    for x in ([]struct {name:string,d:^Device}{{"a device of no org",&s},{"a member of no role",&n}}) {
+        d:=x.d
+        refs,_,re:=remote.refs_read(&d.l,org,repo)
+        testing.expectf(t,re==.None && len(refs.bookmarks)==1 && refs.bookmarks[0].target==main,"%s reads the bookmarks: %v",x.name,re)
+        testing.expectf(t,len(refs.heads)==0 && len(refs.holds)==0 && len(refs.moves)==0,"%s is shown no head, hold or move: %d %d %d",x.name,len(refs.heads),len(refs.holds),len(refs.moves))
+        // What a bookmark reaches comes whole, and a walk from it reaches nothing of the backup.
+        testing.expect_value(t,remote.pull_graph(&d.l,&d.s,org,repo,main,nil),kai.Error.None)
+        _,ce:=kai.change_get(&d.s,main,context.temp_allocator)
+        testing.expect_value(t,ce,kai.Error.None)
+        // The backup's change is to it what a change the server never had is.
+        hidden:=remote.pull_graph(&d.l,&d.s,org,repo,work,{main})
+        testing.expectf(t,hidden==.Missing && hidden==remote.pull_graph(&d.l,&d.s,org,repo,nowhere,{main}),"%s takes no history a bookmark does not reach: %v",x.name,hidden)
+        for c in unpublished {
+            if !store.chunk_here(&a.s,c) {testing.expectf(t,!store.chunk_here(&d.s,c),"no chunk of the backup came to %s",x.name)}
+        }
+    }
+    // Who works in the repository reads it whole, the backup too.
+    refs,_,re:=remote.refs_read(&a.l,org,repo)
+    testing.expect(t,re==.None && len(refs.heads)==2 && len(refs.holds)==1 && len(refs.moves)==1,"a member with a role reads heads, holds and the journal")
+    testing.expect_value(t,remote.pull_graph(&a.l,&a.s,org,repo,work,{main}),kai.Error.None)
+    // Published, it is anyone's.
+    _,me=remote.bookmark_move(&w.l,org,repo,"main",main,work)
+    testing.expect_value(t,me,kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&s.l,&s.s,org,repo,work,{main}),kai.Error.None)
 }

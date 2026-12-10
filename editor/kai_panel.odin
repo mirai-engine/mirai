@@ -201,9 +201,13 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     }
     up_to_date:=!changed && typed=="" && v.description=="" && v.parent_revision!={} && main_target==v.parent_revision
     publish_why:=server_why
+    role:=vcs.Role.None
+    for r in o.repos {
+        if r.id==t.view.link.repo {role=r.role}
+    }
     switch {
     case up_to_date: publish_why="main is this copy already"
-    case o.role=="reader": publish_why="A reader keeps its changes on this machine: an admin can make you a writer"
+    case role<.Writer: publish_why="Only a writer of the repository publishes; your changes stay on this machine: an admin of the org can make you one"
     case conflicts: publish_why="Resolve the files in conflict first"
     }
     pull_why:=server_why
@@ -282,7 +286,7 @@ kai_publish_first_build :: proc(s:^Session,typed:string) {
     why:=""
     if kai_job_busy(&t.job) {why="A job with the org's server runs: wait for it, or cancel it"}
     if kai_action(ctx,"kai_publish","Publish to main","accent",why,"Puts the project in the org and moves its main") {
-        kai_ask(s,"kai.publish",`{{"description":%s,"org":%s,"visibility":%s}}`,kai_quote(typed),kai_quote(org_hex(target.id)),kai_quote(f.public?"public":"org"))
+        kai_ask(s,"kai.publish",`{{"description":%s,"org":%s,"access":%s}}`,kai_quote(typed),kai_quote(org_hex(target.id)),kai_quote(f.public?"public":"org"))
     }
 }
 

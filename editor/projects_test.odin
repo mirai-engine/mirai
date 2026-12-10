@@ -400,7 +400,7 @@ projects_list_refreshes_and_publishes_linked_workspaces :: proc(t:^testing.T) {
 
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
-    _,je:=ka.project_join(&kp,team,org,false)
+    _,je:=ka.project_join(&kp,team,org,.Org)
     ka.project_close(&kp)
     if !testing.expect_value(t,je,vcs.Error.None) {return}
 
@@ -582,7 +582,7 @@ removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders :: proc(t:^testing
     if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
     kp:ka.Project
     if !testing.expect_value(t,ka.project_create(&kp,proj,&s.store),vcs.Error.None) {return}
-    _,je:=ka.project_join(&kp,team,org,false)
+    _,je:=ka.project_join(&kp,team,org,.Org)
     testing.expect_value(t,je,vcs.Error.None)
     _,_,pe:=ka.publish(&kp,team,{closing="first"},nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
@@ -667,7 +667,7 @@ the_launcher_offers_pull_recovery_and_a_row_menu :: proc(t:^testing.T) {
     a:ka.Project
     if !testing.expect_value(t,ka.project_create(&a,first,&s.store),vcs.Error.None) {return}
     defer ka.project_close(&a)
-    link,_:=ka.project_join(&a,team,org,false)
+    link,_:=ka.project_join(&a,team,org,.Org)
     _,_,pe:=ka.publish(&a,team,{closing="first"},nil)
     testing.expectf(t,pe==.None,"publish: %s",team.why)
     _,ce:=ka.project_clone_folder(&s.store,team,second,org,link.repo)

@@ -148,7 +148,7 @@ projects_repository_row :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,busy:b
         projects_tile(ctx,x.name,PROJECTS_TILE,false)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
             ui.label(ctx,x.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
-            what:=fmt.tprintf("%s · %s",x.public?"public":"org only",kai_repo_state(x^))
+            what:=fmt.tprintf("%s · %s",kai_access_label(x.access),kai_repo_state(x^))
             tone:="text_faint"
             if failed {what,tone=kai_job_text(j),j.state==.Failed?"danger":"text_muted"}
             ui.text(ctx,what,{size=size,color=ui.tone(ctx,tone),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))

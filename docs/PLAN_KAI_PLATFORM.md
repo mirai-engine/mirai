@@ -332,8 +332,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Invite_Drop`, `Token_Drop` | org, hash | ok |
 | `Token_Make` | org, scopes, seconds, label | the token's secret, once |
 | `Token_Use` | org, secret | the scopes this session gained |
-| `Refs_Read` | org, repository | bookmarks, heads, holds |
-| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok |
+| `Refs_Read` | org, repository | bookmarks, heads, holds, the journal; the bookmarks alone to who reads a public repository as anyone does |
+| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok; to who reads a public repository as anyone does, only of a `want` a bookmark reaches |
 | `Missing` | org, repository, addresses[] | the addresses the server lacks |
 | `Put`, `Put_End` | org, repository, chunks as the store keeps them | at `Put_End`: chunks and bytes kept, or `Full` past the quota |
 | `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
@@ -589,11 +589,14 @@ Built:
   secret in one file (`serve --key`); its requests served by area, a file each.
 - **Safe by default.** A member of role `None`, as a device of no org, reads no repository it
   was not given, hears of none and uses no cache.
+- **Roles per repository.** A repository is for the org, for anyone to read or for the members
+  it lists, with a least role and roles of its own, set by an admin's commands (`org repo
+  access`, `org member --role none`, `kai.org`). Everything the server answers goes by the role
+  in the repository; who reads a public one as anyone does is given what was published alone
+  (bookmarks and what they reach: no head, hold or journal), and is introduced to nobody.
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
-- A repository for some of an org's members (`Listed` access, a least role, roles of its own),
-  set through `Repo_Set`, and the commands for it.
 - Rules of who changes a path (`Hold_Set` of kind `Rule`), and a lock that a publish checks.
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).

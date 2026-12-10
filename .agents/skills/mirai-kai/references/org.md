@@ -58,14 +58,16 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   `--open` makes one only for who holds its operator's secret, and keeps at most `--max-orgs`
   ([server](server.md#the-server)).
 - `Org_Read` gives an admin the whole document. Anyone else learns of the repositories they read
-  alone, with their own role in each, and never the invites and tokens; who has no role in the
-  org (`None`, or no member) learns of no other member, and who is in no org of the server gets
-  `Missing` when none of its repositories is public.
+  alone, with their own role in each, and never the invites and tokens; a member of role `None`
+  learns of the members it works with in a repository alone (those with a role of their own in
+  one it has a role of its own in), a device that is no member of none, and who is in no org of
+  the server gets `Missing` when none of its repositories is public.
 - `mirai kai org list` and `org show <org>` show the orgs as the servers said last (`org show`
-  reads the org and its refs again first), `org role <org> <member> reader|writer|admin` and `org
-  kick <org> <member>` are an admin's (a member is named by `person@device`, its name, its device
-  or a prefix of its key), `org remove <org> <repository>` takes a repository out (its workspaces
-  keep their files and history).
+  reads the org and its refs again first; it says who each repository is for, this machine's
+  role in it and, to an admin, the members it lists). `org member <org> <member> --role
+  none|reader|writer|admin` and `org member <org> <member> --remove` are an admin's (a member is
+  named by `person@device`, its name, its device or a prefix of its key), `org repo <org> remove
+  <repository>` takes a repository out (its workspaces keep their files and history).
 - Why one document per org: the rules that span its parts (an org keeps an admin, an invite and
   its member change together, no two repositories share a name) hold under one conditional write,
   and one read answers a whole question. Membership is small and changes rarely.
@@ -88,14 +90,48 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   its listed members alone; else what a public repository gives anyone, `Reader`, or nothing.
   So a member of role `None` reads no repository it was not given
   (`a_member_of_no_role_reads_nothing_it_was_not_given`): it reads, writes, holds and hears of
-  nothing but what is public, and uses neither the cache nor other members as sources.
+  nothing but what is public or lists it, and the org's cache is of who has a role in the org.
 - A repository its asker does not read is the same to it whether the org lists it or not
   (`authority.repo_seen`): `Missing` to who reads the org, `Unauthorized` to anyone else.
-- A public repository shows its refs, its history and its files to anyone: a device of no org
-  over the wire and a browser on the server's [web view](server.md#the-web-view). Each
-  repository has its own store on the server, so whoever reads one is served nothing of another
-  (`a_chunk_of_one_repository_is_not_served_through_another`). A bearer of a token that reads the
-  org reads every repository it lists.
+- Everything the server answers of a repository goes by that role
+  (`a_member_reads_only_the_repositories_it_may`): the org's document, the refs, the history and
+  the chunks, the events of a watch (`watch_delivers_events_only_for_readable_repos`), the
+  [web view](server.md#the-web-view).
+- A public repository shows what was published to anyone, a device of no org over the wire and a
+  browser on the web view: its bookmarks, the history they reach and its files. Who reads it
+  only so (`authority.org_repo_peer` is false: no member, or a member with no role of its own in
+  it) is given nothing of its members: `Refs_Read` leaves out the device heads (a head is its
+  owner's backup of every commit, published or not), the holds and the journal, and `Graph`
+  serves a change only when a bookmark reaches it, any other being to it one the server does not
+  hold (`a_public_repository_shows_what_was_published_and_no_more`). A chunk is asked for by the
+  hash of its bytes, which its asker learns from an object it was served or by holding those
+  bytes already.
+- The server introduces to one another (`Holds`, `Sources`, `Meet`) those that work in a
+  repository alone: a member with a role of its own there, from the org or from the repository's
+  list. Reading a public repository as anyone does introduces nobody.
+- Each repository has its own store on the server, so whoever reads one is served nothing of
+  another (`a_chunk_of_one_repository_is_not_served_through_another`). A bearer of a token that
+  reads the org reads every repository it lists, whole.
+
+## Who a repository is for
+
+- A repository is for the org (`org`: its members, each by its role in the org), for those and
+  anyone to read (`public`), or for the members it lists (`listed`). Its least role is the role
+  in the org from which a member counts in it (none: any role). It lists members with a role of
+  their own, whatever theirs in the org: `none` there keeps out a member the org would let in.
+- All of it is set with commands, an admin's, and kept in the org's document, never in a file of
+  the repository (`a_repository_is_for_whom_an_admin_says`):
+  - `mirai kai org repo <org> access <repository> public|org|listed [--least <role>]` says who
+    it is for (`repo_access_set`; `kai.org` with `repository`, `access` and `least`).
+  - `mirai kai org repo <org> access <repository> <member> --role none|reader|writer|admin`
+    gives a member its role there, and `--remove` takes it back, so the member is there what
+    the org makes it (`kai.org` with `repository`, `member` and `role` or `remove`).
+  - `mirai kai org member <org> <member> --role none` keeps a member in the org with no role in
+    it: it reads and writes only the repositories that list it. An invite of role `none` admits
+    one so.
+- A writer lists a new repository, for whom it says; one for the members it lists begins with
+  its lister in it, with its role in the org. Only an admin changes who a listed one is for.
+- Access is a device key's; every view names it `person@device`.
 
 ## Shared bookmarks and device heads
 
@@ -200,21 +236,22 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   an org of this machine that lists the repository, one with another repository of the project's
   name (pull that one, or publish this one beside it), or the orgs to publish it to.
   `a_project_in_no_org_says_how_to_link_it`.
-- `project_join` (`mirai kai publish --org <org> [--public]`, which then publishes; `mirai kai
-  org repo <org> add public|org`, which only lists and links) asks the server to list the
-  workspace's repository in the org, named as the project, then links the workspace to it;
-  `project_clone` makes a folder (empty, not there yet, or one a pull of the same repository
-  left) a workspace of an org's repository, and the pull that follows writes the files of main;
-  a workspace of any other history is refused.
+- `project_join` (`mirai kai publish --org <org> [--access public|org|listed]`, which then
+  publishes; `mirai kai org repo <org> add public|org|listed`, which only lists and links) asks the
+  server to list the workspace's repository in the org, named as the project, then links the
+  workspace to it; `project_clone` makes a folder (empty, not there yet, or one a pull of the same
+  repository left) a workspace of an org's repository, and the pull that follows writes the files of
+  main; a workspace of any other history is refused.
 
 ## Invites and joins
 
-- Only an admin invites (`team_invite`; `mirai kai org invite <org> [--role reader|writer|admin]
-  [--name person]`, writer by default): the server draws a random 32-byte secret, keeps its hash
-  with the role, the person's name when one is given (else whoever joins names itself), the admin
-  that made it and its end (`INVITE_SECONDS`, 72 hours; at most `INVITE_SECONDS_MAX`, 30 days),
-  and says the secret once. The text is `kai8` and the base32 of the org, the secret and the
-  server's name (`host:port#key`): all a machine needs to join (`invite_text`, `invite_parse`).
+- Only an admin invites (`team_invite`; `mirai kai org invite <org> [--role R] [--name person]`,
+  the role `none`, `reader`, `writer` or `admin`, writer by default): the server draws a random
+  32-byte secret, keeps its hash with the role, the person's name when one is given (else whoever
+  joins names itself), the admin that made it and its end (`INVITE_SECONDS`, 72 hours; at most
+  `INVITE_SECONDS_MAX`, 30 days), and says the secret once. The text is `kai8` and the base32 of
+  the org, the secret and the server's name (`host:port#key`): all a machine needs to join
+  (`invite_text`, `invite_parse`).
 - The joining machine (`team_join`; `mirai kai join <text>`, the editor's Team, Join) connects to
   that server expecting its key, so nothing else can pose as it, and redeems the secret inside the
   sealed connection (`Invite_Redeem`) with its person's and its machine's names. The server admits

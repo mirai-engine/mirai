@@ -28,8 +28,8 @@ locks, the bookmarks and the log) and Team. Each button asks for its `kai.*` met
 between frames as a call of an agent does; typing only changes what the person sees. A row of
 buttons that would cut a label side by side at the tab's width stacks them, and a row of fields
 holds only what fits. A button that cannot act now is disabled and says why on hover (a job runs,
-the server does not answer, main is this copy already, a reader may not publish, files are in
-conflict).
+the server does not answer, main is this copy already, only a writer of the repository publishes,
+files are in conflict).
 
 A file of a change opens in the tab where the view's list was (`editor/kai_detail.odin`), with
 what the change did to it as `ka.file_detail` reads it, the same that `kai.diff` gives with
@@ -151,10 +151,12 @@ server.
   (filtered by the launcher search box) with their server's chip. Clicking a card drills into that
   org's detail view with a Back button.
 - An org's detail (`kai_org_build`) shows its role, its server's chip, `MEMBERS` (admins change
-  other members' roles via dropdown and remove them via trash button, calling `kai.org`),
-  `REPOSITORIES` (public or org only, and whether main is here, on the server or not published
-  yet), for admins `INVITES` and `TOKENS`, and Forget on this machine (`kai.org forget`, after a
-  confirm).
+  other members' roles, None, Reader, Writer or Admin, via dropdown and remove them via trash
+  button, calling `kai.org`; who a repository is for and a member's role in one are `kai.org`
+  with `repository`, which the panel has no gesture for),
+  `REPOSITORIES` (public, org only or listed, and whether main is here, on the server or not
+  published yet), for admins `INVITES` and `TOKENS`, and Forget on this machine (`kai.org forget`,
+  after a confirm).
 - Inside an open project, Kai -> Team (`kai_team_build(s, false)`) shows THIS MACHINE, the job
   strip and this project's linked org (or a 1-line note pointing to Changes or Projects -> Team
   when not in an org yet); New organization, Join and unrelated orgs never appear inside a

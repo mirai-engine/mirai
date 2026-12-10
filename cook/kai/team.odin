@@ -53,7 +53,7 @@ link_missing_why :: proc(t:^remote.Team,id:vcs.Repo_Id,root:string) -> string {
         append(&names,o.name)
         for r in o.repos {
             if r.id==id {
-                return fmt.tprintf("this project (repository %s) is in no org of this machine yet, though org %s lists it: mirai kai publish --org %s%s --project %s links it",repo,o.name,o.name,r.access==.Public?" --public":"",root)
+                return fmt.tprintf("this project (repository %s) is in no org of this machine yet, though org %s lists it: mirai kai publish --org %s%s --project %s links it",repo,o.name,o.name,r.access==.Org?"":fmt.tprintf(" --access %s",access_text(r.access)),root)
             }
             if r.name==title && named=="" {
                 other:=r.id
@@ -78,10 +78,10 @@ project_title :: proc(root:string) -> string {
     return title[:min(len(title),vcs.NAME_MAX)]
 }
 
-// Makes the workspace's repository a repository of org, public or the org's
-// alone, named as the project: the org's server lists it, then this machine
+// Makes the workspace's repository a repository of org, for whom access
+// says, named as the project: the org's server lists it, then this machine
 // links the workspace to it.
-project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,public:bool) -> (l:remote.Link,error:vcs.Error) {
+project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,access:authority.Repo_Access) -> (l:remote.Link,error:vcs.Error) {
     held,linked:=remote.team_link_of(t,p.workspace.repo.id)
     if linked && held.org!=org {
         t.why="this project is already in another org"
@@ -91,10 +91,15 @@ project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,public:bool) -> (l
     o,_:=remote.team_org(t,org) or_return
     x:=authority.Repo{id=l.repo,name=project_title(p.workspace.root)}
     if listed,ok:=authority.org_repo(&o,l.repo);ok {
-        if linked && (listed.access==.Public)==public {return l,.None}
+        if linked && listed.access==access {return l,.None}
         x=listed
     }
-    x.access=public?.Public:.Org
+    x.access=access
+    // Who lists a repository for those it lists alone is the first of them.
+    if own,_:=authority.org_role(&o,t.identity.key);access==.Listed && own<.Admin && len(x.roles)==0 {
+        x.roles=make([dynamic]authority.Repo_Role,context.temp_allocator)
+        append(&x.roles,authority.Repo_Role{t.identity.key,own})
+    }
     remote.team_repo_set(t,org,x) or_return
     if !linked {remote.team_link(t,l) or_return}
     return l,.None
@@ -345,7 +350,7 @@ Publish_Options :: struct {
     closing:string, // describes the working change it closes
     join:bool,      // a project in no org goes into org first
     org:vcs.Org_Id,
-    public:bool,    // with join: as a public repository
+    access:authority.Repo_Access, // with join: who the repository is for
     retry:bool,     // the bookmark is pulled into the working copy first, so a publish another machine's stopped lands
 }
 
@@ -385,7 +390,7 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
             t.why="a reader of that org publishes nothing: an admin of the org makes this device a writer"
             return {},{},.Unauthorized
         }
-        project_join(p,t,options.org,options.public) or_return
+        project_join(p,t,options.org,options.access) or_return
     }
     l:=project_of(p,t) or_return
     writer(t,l) or_return
@@ -479,14 +484,19 @@ push_to :: proc(s:^store.Store,t:^remote.Team,se:^remote.Session,l:remote.Link,r
     return .None
 }
 
-// Whether this device writes in the org of l: Unauthorized, with t.why, otherwise.
+// Whether this device writes in the repository of l: Unauthorized, with t.why, otherwise.
 @(private)
 writer :: proc(t:^remote.Team,l:remote.Link) -> vcs.Error {
-    if role,member:=remote.team_role(t,l.org);!member || role<.Writer {
-        t.why="only a writer of the org backs up and publishes: ask an admin of the org for the role"
-        return .Unauthorized
+    if role,_:=remote.team_role(t,l.org,l.repo);role>=.Writer {return .None}
+    // A role an admin gave since the org was read counts: it is read again before a refusal.
+    se:remote.Session
+    if _,server,e:=remote.team_org(t,l.org);e==.None && remote.team_connect(t,l.org,&se)==.None {
+        remote.team_org_refresh(t,&se,l.org,server)
+        remote.session_close(&se)
     }
-    return .None
+    if role,_:=remote.team_role(t,l.org,l.repo);role>=.Writer {return .None}
+    t.why="only a writer of the repository backs up and publishes: ask an admin of the org for the role"
+    return .Unauthorized
 }
 
 // The newest commit of the workspace at root that its org's server, as it
@@ -500,7 +510,7 @@ backup_pending :: proc(s:^store.Store,t:^remote.Team,root:string) -> (l:remote.L
     if e!=.None || len(c.parents)==0 {return}
     revision=c.parents[0]
     if l,ok=remote.team_link_of(t,repo);!ok {return}
-    if role,member:=remote.team_role(t,l.org);!member || role<.Writer {return l,revision,false}
+    if role,_:=remote.team_role(t,l.org,l.repo);role<.Writer {return l,revision,false}
     refs,re:=remote.team_refs(t,l.org,l.repo)
     if re!=.None {return l,revision,true}
     held:=make([dynamic]vcs.Revision,context.temp_allocator)
@@ -626,7 +636,7 @@ commit :: proc(p:^Project,t:^remote.Team,closing:string,paths:[]string,changed:^
 commit_text :: proc(p:^Project,t:^remote.Team,change:string) -> string {
     l,linked:=remote.team_link_of(t,p.workspace.repo.id)
     if !linked {return fmt.tprintf("Committed %s on this machine: the project is in no org yet.",change)}
-    if role,member:=remote.team_role(t,l.org);!member || role<.Writer {return fmt.tprintf("Committed %s on this machine: a reader of the org keeps its commits here.",change)}
+    if role,_:=remote.team_role(t,l.org,l.repo);role<.Writer {return fmt.tprintf("Committed %s on this machine: a reader of the repository keeps its commits here.",change)}
     return fmt.tprintf("Committed %s.",change)
 }
 
@@ -791,6 +801,7 @@ scopes_words :: proc(scopes:authority.Scopes,allocator:=context.temp_allocator) 
 
 role_of :: proc(text:string) -> (role:vcs.Role,ok:bool) {
     switch text {
+    case "none": return .None,true
     case "reader": return .Reader,true
     case "writer": return .Writer,true
     case "admin": return .Admin,true
@@ -825,7 +836,10 @@ Repo_Main_State :: enum u8 {
 Repo_View :: struct {
     id:vcs.Repo_Id,
     name:string,
-    public:bool,
+    access:authority.Repo_Access,
+    least:vcs.Role,       // the least role in the org that counts in it
+    role:vcs.Role,        // this machine's in it
+    roles:[]Member_View,  // the members it lists with a role of their own: an admin's view, else this machine's alone
     main_state:Repo_Main_State,
     main:string,      // the change id main names, "" while its change is not here
     linked:bool,      // a workspace of this machine is one of it
@@ -889,8 +903,18 @@ org_view :: proc(t:^remote.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.tem
     links:=remote.team_links(t)
     for r,i in o.repos {
         x:=&v.repos[i]
-        x.id,x.public=r.id,r.access==.Public
+        x.id,x.access,x.least,x.role=r.id,r.access,r.min_role,authority.org_repo_role(&o,r.id,t.identity.key)
         x.name=clone(r.name,allocator) or_return
+        own,oe:=make([]Member_View,len(r.roles),allocator)
+        if oe!=nil {return .Out_Of_Memory}
+        x.roles=own
+        for listed,k in r.roles {
+            // Each is a member, which the document's reader checked.
+            for m in v.members {
+                if m.key==listed.key {x.roles[k]=m}
+            }
+            x.roles[k].role=listed.role
+        }
         if target,published:=remote.team_bookmark(t,id,r.id,BOOKMARK_DEFAULT);published {
             x.main_state=.Coming
             if c,ce:=vcs.change_get(s,target,context.temp_allocator);ce==.None {
@@ -967,7 +991,7 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Team,root:string,allocator:=
     if t==nil {return}
     l,linked:=remote.team_link_of(t,repo)
     if !linked {return}
-    if role,member:=remote.team_role(t,l.org);member && role>=.Writer {state.can_publish=true}
+    if role,_:=remote.team_role(t,l.org,l.repo);role>=.Writer {state.can_publish=true}
     // A working change that does not read is published by nobody this machine can tell.
     state.sync=.Unpublished
     if ce!=.None {return}

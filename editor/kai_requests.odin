@@ -28,6 +28,7 @@ Kai_Request_Kind :: enum u8 {
     Org_New,       // an org on a server, this device its first admin
     Org_Add,       // the open project into an org, as a repository of it
     Repo_Remove,
+    Repo_Access,   // who a repository is for, or a member's role in it
     Member_Set,    // a member's role
     Member_Remove,
     Invite,
@@ -51,7 +52,8 @@ Kai_Request_State :: enum u8 {
 Kai_Request_Params :: struct {
     kind:Kai_Request_Kind,
     org:vcs.Org_Id,
-    repo:vcs.Repo_Id,        // Repo_Remove
+    repo:vcs.Repo_Id,        // Repo_Remove, Repo_Access
+    access:ka.Access_Change, // Repo_Access; Org_Add: who the repository is for
     key:vcs.Key,             // Member_Set, Member_Remove, Note: the member
     role:vcs.Role,           // Member_Set, Invite
     hash:[32]u8,             // Invite_Drop, Token_Drop: which
@@ -61,7 +63,7 @@ Kai_Request_Params :: struct {
     server:string,           // Org_New: host:port#key
     text:string,             // Org_New: its name; Invite: who it is for; Token: its label; Join: the invite
     paths:[]string,          // Lock, Unlock
-    flag:bool,               // Org_Add: public; Lock: steal; Unlock: force
+    flag:bool,               // Lock: steal; Unlock: force
     note:[]u8,               // Note
     offer:u64,               // Note: the invitation it offers, kept once delivered; 0: none
     copy:bool,               // Invite: it goes to the clipboard, as Make invite does
@@ -175,8 +177,9 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
     case .None:
     case .Org_New: q.org=remote.team_org_create(t,a.server,a.text,a.operator) or_return
     case .Org_Add:
-        _,e:=ka.project_join(q.project,t,a.org,a.flag)
+        _,e:=ka.project_join(q.project,t,a.org,a.access.access.? or_else .Org)
         return e
+    case .Repo_Access: return ka.repo_access_set(t,a.org,a.repo,a.access,&q.cancel)
     case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo)
     case .Member_Set:
         o,_:=remote.team_org(t,a.org) or_return
@@ -254,7 +257,8 @@ kai_request_poll :: proc(s:^Session) {
         secret:=string(q.secret[:q.secret_length])
         #partial switch a.kind {
         case .Invite:
-            title:=a.role==.Admin?"Admin":a.role==.Reader?"Reader":"Writer"
+            titles:=[vcs.Role]string{.None="No-role",.Reader="Reader",.Writer="Writer",.Admin="Admin"}
+            title:=titles[a.role]
             kai_secret_offer(t,a.org,secret,false,fmt.tprintf("%s invite%s · one machine, once, within %d hours · shown this once",title,a.text!=""?fmt.tprintf(" for %s",a.text):"",a.seconds/3600))
             if a.copy && kai_invite_copy(s) {notify(s,fmt.tprintf("%s invite copied to clipboard",title))}
         case .Token: kai_secret_offer(t,a.org,secret,true,fmt.tprintf("Token %s · %d days · shown this once",a.text,a.seconds/(24*3600)))

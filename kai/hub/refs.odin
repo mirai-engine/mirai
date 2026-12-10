@@ -85,6 +85,22 @@ journal_holds :: proc(k:^Kept,refs:^authority.Refs,name:string,tree:store.Hash) 
     return false
 }
 
+// Whether a bookmark of refs is at want or comes from it: what was published
+// of the repository of k reaches it. One walk of the graph in memory,
+// whatever the bookmarks.
+@(private)
+published_reaches :: proc(sv:^Server,k:^Kept,refs:^authority.Refs,want:kai.Revision) -> bool {
+    sync.mutex_lock(&k.graph_lock)
+    defer sync.mutex_unlock(&k.graph_lock)
+    g:=&k.graph
+    if g.revisions.allocator.procedure==nil {kai.graph_init(g,sv.allocator)}
+    tips:=make([dynamic]kai.Revision,0,len(refs.bookmarks),context.temp_allocator)
+    for x in refs.bookmarks {
+        if kai.graph_extend(g,&k.s,{x.target})==.None {append(&tips,x.target)}
+    }
+    return kai.graph_reaches(g,tips[:],want)
+}
+
 // Serves a request the authority answers.
 @(private)
 request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
@@ -114,8 +130,9 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if role<.Admin {
             // Who is no admin learns of the org the repositories it reads,
             // with its own role in each, and no invite or token; who has no
-            // role in the org learns of no other member, and who is in no org
-            // of this server only of one that made something public.
+            // role in the org learns of the members it works with in a
+            // repository alone, and who is in no org of this server only of
+            // one that made something public.
             seen:=make([dynamic]authority.Repo,context.temp_allocator)
             for x in o.repos {
                 if authority.org_repo_role(&o,x.id,se.key)<.Reader {continue}
@@ -128,11 +145,15 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
             }
             if !member && len(seen)==0 {return settle(se,id,.Missing)}
             if role<.Reader {
-                own:=make([dynamic]authority.Member,context.temp_allocator)
+                known:=make([dynamic]authority.Member,context.temp_allocator)
                 for m in o.members {
-                    if m.key==se.key {append(&own,m)}
+                    with:=m.key==se.key
+                    for x in o.repos {
+                        with||=authority.org_repo_peer(&o,x.id,se.key) && authority.org_repo_peer(&o,x.id,m.key)
+                    }
+                    if with {append(&known,m)}
                 }
-                o.members=own
+                o.members=known
             }
             o.repos,o.invites,o.tokens,o.departed=seen,nil,nil,nil
         }
@@ -179,7 +200,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         }
         if !whole(r) {return false}
         if x.id==kai.CACHE {return settle(se,id,.Invalid_Argument)}
-        if x.access==.Listed || x.min_role!=.None || x.owner_repo!={} || count>0 {return pending(se,id,"keep a repository for some of an org's members")}
+        if x.owner_repo!={} {return pending(se,id,"keep a repository that is a private part of another")}
         // A writer's, held while it is listed: a repository that is being
         // removed is not listed again meanwhile.
         o,oe:=authority.org_read(b,org)
@@ -359,8 +380,10 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         ip:=kai.read_value(r,[4]u8)
         port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
-        // A machine says it holds only what it reads, of none when repo is zero.
-        if standing,_:=session_standing(se,org,repo);!standing.member || repo!={} && standing.repo_role<.Reader {return settle(se,id,.Unauthorized)}
+        // A machine says it holds only what it works in, of none when repo is zero.
+        o,e:=authority.org_read(b,org)
+        if e!=.None {return settle(se,id,e)}
+        if _,member:=authority.org_role(&o,se.key);!member || repo!={} && !authority.org_repo_peer(&o,repo,se.key) {return settle(se,id,.Unauthorized)}
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         watching:=x.watching && x.watch_org==org
@@ -374,14 +397,13 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         ip:=kai.read_value(r,[4]u8)
         port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
-        // The server introduces the members that read the repository alone,
-        // and to them alone: who left the org, or has no role in the
-        // repository, meets nobody for it.
+        // The server introduces those that work in the repository alone, and
+        // to them alone: who left the org, or reads it only as anyone reads
+        // a public one, meets nobody for it.
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
-        if _,member:=authority.org_role(&o,se.key);!member {return settle(se,id,.Unauthorized)}
-        if _,listed:=authority.org_repo(&o,repo);!listed {return settle(se,id,.Missing)}
-        if authority.org_repo_role(&o,repo,se.key)<.Reader {return settle(se,id,.Unauthorized)}
+        if _,e=authority.repo_seen(&o,repo,se.key);e!=.None {return settle(se,id,e)}
+        if !authority.org_repo_peer(&o,repo,se.key) {return settle(se,id,.Unauthorized)}
         Source :: struct #packed {key:kai.Key,ip:[4]u8,port:u16le}
         Meet :: struct #packed {source:Source,repo:kai.Repo_Id,revision:kai.Revision}
         sources:[kai.SOURCES_MAX]Source
@@ -390,7 +412,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         for &x in sv.slots {
             if found==kai.SOURCES_MAX {break}
             if !x.open || !x.watching || x.watch_org!=org || x.c==nil || x.meet_port==0 || x.holds!=revision || x.holds_repo!=repo || x.c.peer==se.key {continue}
-            if _,member:=authority.org_role(&o,x.c.peer);!member || authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
+            if !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
             meet:=Meet{repo=repo,revision=revision}
             meet.source.key=se.key
             meet.source.ip,meet.source.port=meet_place(se.c,ip,port,x.c)

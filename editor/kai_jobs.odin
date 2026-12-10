@@ -74,7 +74,7 @@ Kai_Job_Params :: struct {
     bookmark:string,    // Publish: the shared bookmark; Pull: what it takes; "" main
     description:string, // Publish: describes the working change it closes; Switch: the new one
     join:bool,          // Publish: the project goes into org first
-    public:bool,        // with join: as a public repository
+    access:authority.Repo_Access, // with join: who the repository is for
     retry:bool,         // Publish: a pull first, so a publish that was stale lands
 }
 
@@ -103,7 +103,8 @@ Kai_Job :: struct {
     bookmark_length:int,
     description:[KAI_DESCRIPTION_BYTES]u8,
     description_length:int,
-    join,public,retry:bool,
+    join,retry:bool,
+    access:authority.Repo_Access,
     host:[KAI_HOST]u8,   // the server it moves with, as the views knew it when it started; "" unknown
     host_length:int,
     size:i64,            // bytes it is expected to move, as the org said; 0 unknown
@@ -164,7 +165,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     }
     kai_job_end(j)
     kai_job_clear(j)
-    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,org=params.org,repo=params.repo,revision=params.revision,join=params.join,public=params.public,retry=params.retry,started=time.tick_now()}
+    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,org=params.org,repo=params.repo,revision=params.revision,join=params.join,access=params.access,retry=params.retry,started=time.tick_now()}
     j.folder_length=copy(j.folder[:],params.folder)
     j.name_length=copy(j.name[:],params.name)
     j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:ka.BOOKMARK_DEFAULT)
@@ -318,7 +319,7 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
             j.said_length=copy(j.said[:],ka.revert_text(bookmark,place[:min(len(place),8)],published))
             return .None
         }
-        revision,published,e:=ka.publish(p,team,{name=bookmark,closing=string(j.description[:j.description_length]),join=j.join,org=j.org,public=j.public,retry=j.retry},&changed,progress,cancel)
+        revision,published,e:=ka.publish(p,team,{name=bookmark,closing=string(j.description[:j.description_length]),join=j.join,org=j.org,access=j.access,retry=j.retry},&changed,progress,cancel)
         j.conflicts=u32(len(p.workspace.state.conflicts))
         if e!=.None {return e}
         change:=kai_job_change(j,revision)

@@ -1408,3 +1408,38 @@ a_checkout_of_many_files_writes_each_whole :: proc(t:^testing.T) {
     }
     testing.expect(t,!os.exists(strings.concatenate({root,"/gone"},context.temp_allocator)),"the folder a removal empties goes")
 }
+
+// A change is reached from tips when it is one of them or an ancestor of
+// one, in one walk whatever the tips; a tip or a change the index does not
+// hold reaches and is reached by nothing.
+@(test)
+a_graph_reaches_a_change_from_any_of_its_tips :: proc(t:^testing.T) {
+    g:Graph_Index
+    graph_init(&g,context.temp_allocator)
+    rev :: proc(n:int) -> (r:Revision) {
+        r[0]=u8(n+1)
+        return
+    }
+    // 0 - 1 - 2 - 4, 1 - 3 - 4, and 5 alone.
+    for parents,n in ([][]u32{{},{0},{1},{1},{2,3},{}}) {
+        generation:=u32(0)
+        for p in parents {generation=max(generation,g.generation[p])}
+        append(&g.parent_ranges,[2]u32{u32(len(g.parents)),u32(len(parents))})
+        append(&g.parents,..parents)
+        append(&g.generation,generation+1)
+        append(&g.change_id,Change_Id{})
+        append(&g.trees,store.Hash{})
+        g.lookup[rev(n)]=u32(n)
+        append(&g.revisions,rev(n))
+    }
+    cases:=[]struct {tips:[]int,a:int,expect:bool} {
+        {{4},0,true},{{4},3,true},{{4},4,true},{{2},3,false},{{3},2,false},{{2,3},3,true},{{2,3},0,true},
+        {{5},0,false},{{5,2},1,true},{{0},4,false},{{},0,false},{{9},0,false},{{9,2},1,true},{{4},9,false},{{1,5},2,false},
+    }
+    for c in cases {
+        tips:=make([]Revision,len(c.tips),context.temp_allocator)
+        for n,i in c.tips {tips[i]=rev(n)}
+        testing.expectf(t,graph_reaches(&g,tips,rev(c.a))==c.expect,"%v",c)
+        if len(tips)==1 {testing.expectf(t,graph_is_ancestor(&g,rev(c.a),tips[0])==c.expect,"as an ancestor: %v",c)}
+    }
+}

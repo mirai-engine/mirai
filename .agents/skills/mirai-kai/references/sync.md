@@ -94,9 +94,13 @@ answered and closes.
 - `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
   repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.
   Address lists go `WANT_MAX` (4096) at a time.
-- `Repo_Set` carries what a repository's entry of the org holds; a server keeps today `access`
-  `Org` or `Public` with no least role, owner or roles. `Hold_Set` of kind `Lock` names its taker
-  as its one holder and no role.
+- `Repo_Set` carries what a repository's entry of the org holds: its access (`Org`, `Public`,
+  `Listed`), its least role and the roles it lists, each a member's, sorted by key; a server
+  keeps none with an owner yet. `Hold_Set` of kind `Lock` names its taker as its one holder and
+  no role.
+- `Refs_Read` gives who reads a public repository as anyone does its bookmarks alone, and
+  `Graph` serves it a `want` only when a bookmark reaches it
+  ([roles](org.md#roles)); any other `want` is `Missing`, as a change the server does not hold.
 - `Refusal`: `Invalid` (a body or an argument out of its range), `Unauthorized` (the role does
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
@@ -106,10 +110,9 @@ answered and closes.
   is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
 - Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
   cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List`, a `Hold_Set` of
-  kind `Rule`, a `Repo_Set` with `Listed` access, a least role, an owner or roles, and a
-  `Token_Make` of scope `Replica`. A server reads each whole (a body that does not parse ends the
-  connection, as any) and refuses it `Invalid` with "this server does not ... yet"
-  (`what_no_server_does_yet_is_refused`).
+  kind `Rule`, a `Repo_Set` with an owner, and a `Token_Make` of scope `Replica`. A server reads
+  each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
+  "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
@@ -245,7 +248,9 @@ holds every chunk and stays the authority; members only add links.
   server bear the token of a download's session that bears one (`token_use`), and a cancel ends
   the download within `RECEIVE_SLICE`.
 - For `Sources` the server names members that watch the org, hold that revision of that
-  repository and are still members, not the asker. It sends each an `Event` of kind `Meet` and
+  repository and work in it (a role of their own there: `authority.org_repo_peer`), not the
+  asker, and only to an asker that works in it too: `Holds` and `Sources` are `Unauthorized` to
+  who reads a public repository as anyone does. It sends each an `Event` of kind `Meet` and
   gives each end the other's device key, address and port (`meet_place`: the address and port
   the server sees, or the private address and the port the member named when both come from
   one address); a `Holds` serves every meeting while its connection watches.

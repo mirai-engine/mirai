@@ -79,7 +79,7 @@ two_machines_of_an_org_share_derived_data_through_its_cache :: proc(t:^testing.T
         p:ka.Project
         if !testing.expect_value(t,ka.project_create(&p,ana.root,&ana.s),vcs.Error.None) {return}
         je:vcs.Error
-        link,je=ka.project_join(&p,&ana.team,org,false)
+        link,je=ka.project_join(&p,&ana.team,org,.Org)
         ka.project_close(&p)
         if !testing.expectf(t,je==.None,"the project joins the org: %s",ana.team.why) {return}
     }

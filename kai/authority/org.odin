@@ -135,13 +135,29 @@ org_role :: proc(o:^Org,key:kai.Key) -> (role:kai.Role,ok:bool) {
 org_repo_role :: proc(o:^Org,repo:kai.Repo_Id,key:kai.Key) -> kai.Role {
     listed,ok:=org_repo(o,repo)
     if !ok {return .None}
-    least:=listed.access==.Public?kai.Role.Reader:kai.Role.None
+    return max(repo_own_role(o,&listed,key),listed.access==.Public?kai.Role.Reader:kai.Role.None)
+}
+
+// The role the org and the repository give key there, leaving out what a
+// public one gives anyone.
+@(private)
+repo_own_role :: proc(o:^Org,listed:^Repo,key:kai.Key) -> kai.Role {
     role,member:=org_role(o,key)
-    if !member {return least}
-    if role==.Admin {return .Admin}
-    if at,found:=place(listed.roles[:],key);found {return max(listed.roles[at].role,least)}
-    if role==.None || role<listed.min_role || listed.access==.Listed && listed.min_role==.None {return least}
+    switch {
+    case !member: return .None
+    case role==.Admin: return .Admin
+    }
+    if at,found:=place(listed.roles[:],key);found {return listed.roles[at].role}
+    if role<listed.min_role || listed.access==.Listed && listed.min_role==.None {return .None}
     return role
+}
+
+// Whether key works in the repository repo of o: it has a role there of its
+// own. Those meet one another and know one another's names; who reads a
+// public repository as anyone does meets nobody.
+org_repo_peer :: proc(o:^Org,repo:kai.Repo_Id,key:kai.Key) -> bool {
+    listed,ok:=org_repo(o,repo)
+    return ok && repo_own_role(o,&listed,key)>=.Reader
 }
 
 @(private)
@@ -517,10 +533,11 @@ member_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,key:kai.Key,now:i64
 repo_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:Repo,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
+        was,_:=org_repo(&o,repo.id)
         changed:=org_repo_set(&o,actor,repo) or_return
         if !changed {return .None}
         access,roles:=ACCESS_WORDS,ROLE_WORDS
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,repo.id,actor,now,allocator,"repository %s is for %s, least role %s, %d roles of its own",repo.name,access[repo.access],roles[repo.min_role],len(repo.roles))}
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,repo.id,actor,now,allocator,"repository %s is for %s, least role %s%s",repo.name,access[repo.access],roles[repo.min_role],roles_changed(&o,was.roles[:],repo.roles[:],allocator))}
     }
     return .Busy
 }

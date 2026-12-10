@@ -104,14 +104,14 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     defer project_close(&p)
     org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
-    link,je:=project_join(&p,&mac.team,org,true)
+    link,je:=project_join(&p,&mac.team,org,.Public)
     testing.expectf(t,je==.None,"the project joins the org: %s",mac.team.why)
     first,moved,pe:=publish(&p,&mac.team,{closing="first version"},nil)
     if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
     testing.expectf(t,moved.chunks>0 && moved.bytes>0 && strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"uploaded"),"the publish says what it uploaded: %v",moved)
     v:Org_View
     testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
-    testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
+    testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].access==.Public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
     testing.expect_value(t,v.repos[0].main_state,Repo_Main_State.Here)
     testing.expectf(t,v.role=="admin" && len(v.members)==1 && v.members[0].you,"its maker is its admin: %v",v)
     secrets:=secret_paths(&p,first)
@@ -274,7 +274,7 @@ a_project_in_no_org_says_how_to_link_it :: proc(t:^testing.T) {
             org:=remote.team_org_ids(team)[0]
             testing.expect_value(t,remote.team_repo_remove(team,org,vcs.Repo_Id{1=1}),vcs.Error.None)
             testing.expect_value(t,remote.team_repo_set(team,org,{id=id,name="Lighthouse",access=.Public}),vcs.Error.None)
-        },{repo,"org studio lists it","mirai kai publish --org studio --public"}},
+        },{repo,"org studio lists it","mirai kai publish --org studio --access public"}},
     }
     for c in cases {
         if c.setup!=nil {c.setup(t,team,&sv,id)}
@@ -309,7 +309,7 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     defer project_close(&a)
     org,oe:=remote.team_org_create(team,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
-    link,je:=project_join(&a,team,org,false)
+    link,je:=project_join(&a,team,org,.Org)
     testing.expect_value(t,je,vcs.Error.None)
     if _,_,pe:=publish(&a,team,{closing="first"},nil);!testing.expectf(t,pe==.None,"publish: %s",team.why) {return}
     if !testing.expectf(t,project_clone(&b,team,b_root,s,org,link.repo)==.None,"clone: %s",team.why) {return}
@@ -369,7 +369,7 @@ a_revert_takes_main_back_in_a_new_change :: proc(t:^testing.T) {
     defer project_close(&a)
     org,oe:=remote.team_org_create(team,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
-    link,je:=project_join(&a,team,org,false)
+    link,je:=project_join(&a,team,org,.Org)
     testing.expect_value(t,je,vcs.Error.None)
     published:[3]vcs.Revision
     for text,i in ([]string{"one","two","three"}) {
@@ -777,7 +777,7 @@ a_workspace_behind_main_pulls_and_keeps_its_work :: proc(t:^testing.T) {
     defer project_close(&a)
     org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
-    link,je:=project_join(&a,&mac.team,org,false)
+    link,je:=project_join(&a,&mac.team,org,.Org)
     testing.expect_value(t,je,vcs.Error.None)
     _,_,pe:=publish(&a,&mac.team,{closing="first"},nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
@@ -873,7 +873,7 @@ a_pull_of_what_main_holds_is_main :: proc(t:^testing.T) {
     defer project_close(&a)
     org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
     if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
-    link,_:=project_join(&a,&mac.team,org,false)
+    link,_:=project_join(&a,&mac.team,org,.Org)
     _,_,pe:=publish(&a,&mac.team,{closing="first"},nil)
     if !testing.expectf(t,pe==.None,"publish: %s",mac.team.why) {return}
     roots:[2]string
@@ -957,4 +957,101 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
     again:[1]store.Hash
     testing.expect(t,kcache.fetch(&member,&mac.s,{key},again[:]) && again[0]==output,"a client asks again after its session idled out")
     testing.expect(t,!kcache.client_open_token(&member,&ci.team,"kai8notatoken"),"an invite is no token")
+}
+
+// A repository is for whom its org says, by commands of an admin: one for
+// the members it lists shows to a member only once it lists it, with the
+// role it gives it there whatever its role in the org; who has no role in
+// the org publishes in the repository that makes it a writer, and no longer
+// once the role is taken back. A writer that lists a repository for those it
+// lists is the first of them.
+@(test)
+a_repository_is_for_whom_an_admin_says :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-access")
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    ana,bo:Team_Machine
+    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
+    defer team_close(&ana)
+    defer team_close(&bo)
+    a_root:=strings.concatenate({ana.folder,"/a"},context.temp_allocator)
+    b_root:=strings.concatenate({bo.folder,"/b"},context.temp_allocator)
+    c_root:=strings.concatenate({bo.folder,"/c"},context.temp_allocator)
+    write(t,a_root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    write(t,a_root,"assets/a.txt","one\n")
+    a,b,c:Project
+    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&a)
+    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
+    _,_,pe:=publish(&a,&ana.team,{closing="first",join=true,org=org,access=.Listed},nil)
+    if !testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
+    repo:=a.workspace.repo.id
+    invite,ie:=remote.team_invite(&ana.team,org,.None,"Bo")
+    testing.expect_value(t,ie,vcs.Error.None)
+    _,je:=remote.team_join(&bo.team,invite)
+    if !testing.expectf(t,je==.None,"join: %s",bo.team.why) {return}
+    key:=bo.team.identity.key
+    seen :: proc(t:^testing.T,x:^Team_Machine,org:vcs.Org_Id) -> Org_View {
+        orgs_sync(&x.team)
+        v:Org_View
+        testing.expect_value(t,org_view(&x.team,org,&v),vcs.Error.None)
+        return v
+    }
+    v:=seen(t,&bo,org)
+    testing.expectf(t,v.role=="none" && len(v.repos)==0 && len(v.members)==1,"a member of no role sees no repository that does not list it, and nobody: %v",v)
+    testing.expect_value(t,repo_access_set(&bo.team,org,repo,{member=key,role=vcs.Role.Writer}),vcs.Error.Missing)
+
+    // Listed as a reader, it pulls and does not publish.
+    testing.expectf(t,repo_access_set(&ana.team,org,repo,{member=key,role=vcs.Role.Reader})==.None,"an admin gives a role in the repository: %s",ana.team.why)
+    v=seen(t,&bo,org)
+    testing.expectf(t,len(v.repos)==1 && v.repos[0].access==.Listed && v.repos[0].role==.Reader && len(v.members)==2,"listed, it sees the repository, its role in it and who it works with: %v",v)
+    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,repo)==.None,"clone: %s",bo.team.why) {return}
+    defer project_close(&b)
+    _,ce:=pull(&b,&bo.team,"",nil)
+    testing.expect_value(t,ce,vcs.Error.None)
+    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
+    write(t,b_root,"assets/b.txt","bo's\n")
+    _,_,pe=publish(&b,&bo.team,{closing="from bo"},nil)
+    testing.expectf(t,pe==.Unauthorized && strings.contains(bo.team.why,"writer of the repository"),"a reader of the repository publishes nothing: %v %s",pe,bo.team.why)
+
+    // A writer there, whatever it is in the org, it publishes; an admin sees who the repository lists.
+    testing.expect_value(t,repo_access_set(&ana.team,org,repo,{member=key,role=vcs.Role.Writer}),vcs.Error.None)
+    _,_,pe=publish(&b,&bo.team,{closing="from bo"},nil)
+    testing.expectf(t,pe==.None,"a writer of the repository publishes: %s",bo.team.why)
+    v=seen(t,&ana,org)
+    testing.expectf(t,len(v.repos)==1 && len(v.repos[0].roles)==1 && v.repos[0].roles[0].name=="Bo" && v.repos[0].roles[0].role==.Writer && v.repos[0].role==.Admin,"an admin sees the roles a repository lists: %v",v.repos)
+    testing.expect_value(t,repo_access_set(&bo.team,org,repo,{access=authority.Repo_Access.Public}),vcs.Error.Unauthorized)
+
+    // Its role taken back, it is there what the org makes it: nothing.
+    testing.expect_value(t,repo_access_set(&ana.team,org,repo,{member=key}),vcs.Error.None)
+    v=seen(t,&bo,org)
+    testing.expectf(t,len(v.repos)==0,"with no role there, the repository shows no more: %v",v.repos)
+    write(t,b_root,"assets/b.txt","bo's again\n")
+    _,_,pe=publish(&b,&bo.team,{closing="again"},nil)
+    testing.expect(t,pe!=.None,"and it publishes nothing there")
+
+    // For the org from its writers up, a member of none still has no role in it.
+    testing.expect_value(t,repo_access_set(&ana.team,org,repo,{access=authority.Repo_Access.Org,least=vcs.Role.Writer}),vcs.Error.None)
+    v=seen(t,&ana,org)
+    testing.expectf(t,v.repos[0].access==.Org && v.repos[0].least==.Writer && len(v.repos[0].roles)==0,"who a repository is for changes whole: %v",v.repos)
+    testing.expect_value(t,len(seen(t,&bo,org).repos),0)
+
+    // A writer of the org lists a repository for those it lists, and is the first of them.
+    m,_:=member_find(&ana.team,org,"Bo")
+    m.role=.Writer
+    testing.expect_value(t,remote.team_member_set(&ana.team,org,m),vcs.Error.None)
+    orgs_sync(&bo.team)
+    write(t,c_root,"project.mirai","{\"name\": \"Notes\"}\n")
+    write(t,c_root,"assets/n.txt","notes\n")
+    if !testing.expect_value(t,project_create(&c,c_root,&bo.s),vcs.Error.None) {return}
+    defer project_close(&c)
+    _,_,pe=publish(&c,&bo.team,{closing="notes",join=true,org=org,access=.Listed},nil)
+    testing.expectf(t,pe==.None,"a writer publishes its own listed repository: %s",bo.team.why)
+    v=seen(t,&bo,org)
+    for r in v.repos {
+        if r.name=="Notes" {testing.expectf(t,r.access==.Listed && r.role==.Writer && len(r.roles)==1 && r.roles[0].you,"who lists a repository is the first it lists: %v",r)}
+    }
+    testing.expect_value(t,len(v.repos),2)
 }

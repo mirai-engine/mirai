@@ -294,6 +294,14 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
             _,unlisted:=refs_read(b,ORG,repo(8),key(c.who))
             testing.expectf(t,read==unlisted && wrote==head_set(b,ORG,repo(8),key(c.who),rev(1),NOW),"%v learns the repository is there: %v, and %v of one that is not",c,read,unlisted)
         }
+        // It works in it, and meets who else does, when it would read it were it not public.
+        works:=org_repo_peer(&o,repo(GAME),key(c.who))
+        if c.access==.Public {
+            x.access=.Org
+            testing.expect_value(t,repo_set(b,ORG,admin,x,NOW),Error.None)
+            o,_=org_read(b,ORG)
+        }
+        testing.expectf(t,works==(org_repo_role(&o,repo(GAME),key(c.who))>=.Reader),"%v works in it: %v",c,works)
     }
     o,_:=org_read(b,ORG)
     testing.expect_value(t,org_repo_role(&o,repo(8),admin),kai.Role.None)
@@ -320,6 +328,24 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"},NOW),Error.None)
     o,_=org_read(b,ORG)
     testing.expect_value(t,org_repo_role(&o,repo(GAME),key(NOBODY)),kai.Role.None)
+
+    // Who reads a public repository as anyone does is given what was
+    // published, its bookmarks, and nothing of its members: no head, hold or
+    // journal. Who has a role in it, or bears a token that reads the org,
+    // reads it whole.
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Public),NOW),Error.None)
+    testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(2),NOW),Error.None)
+    _,moved:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1),NOW)
+    _,locked:=lock_set(b,ORG,repo(GAME),key(WRITER),"a.mesh",NOW)
+    testing.expect(t,moved==.None && locked==.None)
+    for x in ([]struct {who:u8,scoped,whole:bool}{{STRANGER,false,false},{NOBODY,false,false},{0,false,false},{READER,false,true},{ADMIN,false,true},{STRANGER,true,true}}) {
+        published:bool
+        refs,e:=refs_read(b,ORG,repo(GAME),x.who!=0?key(x.who):{},x.scoped,published=&published)
+        testing.expectf(t,e==.None && published!=x.whole && refs_bookmark(&refs,"main")==rev(1),"%v reads the bookmarks: %v",x,e)
+        testing.expectf(t,(len(refs.heads)>0)==x.whole && (len(refs.holds)==1)==x.whole && (len(refs.moves)==1)==x.whole,"%v reads of its members: %d heads, %d holds, %d moves",x,len(refs.heads),len(refs.holds),len(refs.moves))
+    }
+    testing.expect_value(t,repo_remove(b,ORG,admin,repo(GAME),NOW),Error.None)
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
 
     // A repository taken out leaves no document: one of its id listed again begins empty.
     testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org),NOW),Error.None)
@@ -552,9 +578,19 @@ audit_log_records_every_authority_write :: proc(t:^testing.T) {
         {"member dee@laptop (140000000000) is reader",ADMIN,0,.None,proc(b:Backing) -> Error {return member_set(b,ORG,key(ADMIN),{key=key(20),role=.Reader,name="dee",device="laptop"},AT)}},
         {"",0,0,.Unauthorized,proc(b:Backing) -> Error {return member_set(b,ORG,key(WRITER),{key=key(20),role=.Admin,name="dee",device="laptop"},AT)}},
         {"member 140000000000 is out of the org",ADMIN,0,.None,proc(b:Backing) -> Error {return member_remove(b,ORG,key(ADMIN),key(20),AT)}},
-        {"repository tools is for the org, least role none, 0 roles of its own",WRITER,2,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(WRITER),{id=repo(2),name="tools"},AT)}},
+        {"repository tools is for the org, least role none",WRITER,2,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(WRITER),{id=repo(2),name="tools"},AT)}},
         {"",0,0,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(WRITER),{id=repo(2),name="tools"},AT)}},
-        {"repository tools is for anyone to read, least role none, 0 roles of its own",ADMIN,2,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(ADMIN),{id=repo(2),name="tools",access=.Public},AT)}},
+        {"repository tools is for anyone to read, least role none",ADMIN,2,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(ADMIN),{id=repo(2),name="tools",access=.Public},AT)}},
+        {"repository tools is for those it lists, least role writer; bo@mac (020000000000) reader; cy@pc (030000000000) writer",ADMIN,2,.None,proc(b:Backing) -> Error {
+            x:=Repo{id=repo(2),name="tools",access=.Listed,min_role=.Writer,roles=make([dynamic]Repo_Role,context.temp_allocator)}
+            append(&x.roles,Repo_Role{key(WRITER),.Reader},Repo_Role{key(READER),.Writer})
+            return repo_set(b,ORG,key(ADMIN),x,AT)
+        }},
+        {"repository tools is for those it lists, least role writer; cy@pc (030000000000) none; bo@mac (020000000000) by its role in the org",ADMIN,2,.None,proc(b:Backing) -> Error {
+            x:=Repo{id=repo(2),name="tools",access=.Listed,min_role=.Writer,roles=make([dynamic]Repo_Role,context.temp_allocator)}
+            append(&x.roles,Repo_Role{key(READER),.None})
+            return repo_set(b,ORG,key(ADMIN),x,AT)
+        }},
         {"repository removed from the org",ADMIN,2,.None,proc(b:Backing) -> Error {return repo_remove(b,ORG,key(ADMIN),repo(2),AT)}},
         {"",0,0,.Missing,proc(b:Backing) -> Error {return repo_remove(b,ORG,key(ADMIN),repo(2),AT)}},
         {"invite",ADMIN,0,.None,proc(b:Backing) -> Error {return invite_make(b,ORG,key(ADMIN),secret(1),.Writer,"eli",AT,3600)}},

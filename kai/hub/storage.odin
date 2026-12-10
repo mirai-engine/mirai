@@ -333,20 +333,30 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         k,refusal:=store_take(sv,org,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
+        // A chunk is asked for by its address, the hash of its bytes: its
+        // asker was given an object that names it (a Graph, which gives who
+        // reads a public repository as anyone does only what was published,
+        // or a chunk it took before), or holds those very bytes already and
+        // learns of them only that the repository holds them too.
         return kai.chunks_serve(&se.out,id,&k.s,addresses)
     case .Graph:
         want:=kai.read_value(r,kai.Revision)
         have:=kai.addresses_read(r)
         if !whole(r) {return false}
-        if _,e:=authority.refs_read(b,org,repo,se.key,session_scope(se,org,.Read));e!=.None {return settle(se,id,e)}
+        published:bool
+        refs,e:=authority.refs_read(b,org,repo,se.key,session_scope(se,org,.Read),published=&published)
+        if e!=.None {return settle(se,id,e)}
         k,refusal:=store_take(sv,org,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
         s:=&k.s
         span:=kai.span_make()
         kai.span_skip(s,&span,have)
-        kai.span_history(s,&span,{want})
-        if len(span.missing)>0 {return refuse(se,id,.Missing,"the server does not hold that change whole: push it again from the machine that made it")}
+        // Who is given only what was published takes the history a bookmark
+        // reaches; any other change is to it one the server does not hold.
+        hidden:=published && !published_reaches(sv,k,&refs,want)
+        if !hidden {kai.span_history(s,&span,{want})}
+        if hidden || len(span.missing)>0 {return refuse(se,id,.Missing,"the server does not hold that change whole: push it again from the machine that made it")}
         chunks:=make([dynamic]store.Hash,context.temp_allocator)
         sent:=make(map[store.Hash]struct{},allocator=context.temp_allocator)
         for list in ([2][]store.Hash{span.changes[:],span.folders[:]}) {

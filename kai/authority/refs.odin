@@ -319,17 +319,24 @@ repo_seen :: proc(o:^Org,repo:kai.Repo_Id,who:kai.Key) -> (role:kai.Role,error:E
 
 // --- What a server calls, in allocator, which the caller frees at once.
 
-// The bookmarks, heads and holds of a repository: of who reads it
-// (org_repo_role; who is zero for a reader with no key), or of a caller that
-// vouches for a token that reads the org (scoped).
-refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
+// The refs of a repository: of who reads it (org_repo_role; who is zero for
+// a reader with no key), or of a caller that vouches for a token that reads
+// the org (scoped). Who reads a public repository as anyone does, with no
+// role of its own in it, is given what was published and no more: its
+// bookmarks, with no head of a device (its owner's work, published or not),
+// no hold and no journal, which name its members; published says so.
+refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator,published:^bool=nil) -> (refs:Refs,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
+    whole:=scoped
     if scoped {
         if _,listed:=org_repo(&o,repo);!listed {return {},.Missing}
     } else {
         _=repo_seen(&o,repo,who) or_return
+        whole=org_repo_peer(&o,repo,who)
     }
     refs,_=refs_load(b,org,repo,allocator) or_return
+    if !whole {refs.heads,refs.holds,refs.moves=nil,nil,nil}
+    if published!=nil {published^=!whole}
     return
 }
 
