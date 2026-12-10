@@ -35,6 +35,11 @@ Echo :: struct {
 echo_start :: proc(sv:^Server,address:net.Address) -> (why:string,ok:bool) {
     socket,e:=net.make_bound_udp_socket(address,sv.port)
     if e!=nil {return fmt.tprintf("UDP port %d is taken: choose another --port, or free it for the echo of live sessions",sv.port),false}
+    return echo_start_socket(sv,socket)
+}
+
+@(private)
+echo_start_socket :: proc(sv:^Server,socket:net.UDP_Socket) -> (why:string,ok:bool) {
     net.set_option(socket,.Receive_Timeout,RECEIVE_SLICE)
     sv.echo.socket,sv.echo.open=socket,true
     sv.echo.thread=thread.create_and_start_with_poly_data(sv,echo_run,server_context(sv))

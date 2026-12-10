@@ -117,21 +117,59 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         address=net.parse_address(options.host)
         if address==nil {return fail(sv,"--host takes an IPv4 or an IPv6 address (:: for both)")}
     }
-    port:=options.port==0?kai.KAI_PORT:max(options.port,0)
-    tries:=options.port<0?8:1
-    why_echo:string
-    started:=false
-    for _ in 0..<tries {
+    if options.port<0 {
+        // Pick a port free on both UDP and TCP, jumping randomly on retry so
+        // excluded port ranges (e.g. Windows Hyper-V/WinNAT blocks) never stall it.
+        bound_ok:=false
+        why_bind:=""
+        for attempt in 0..<32 {
+            want:=0
+            if attempt>0 {
+                r:[2]u8
+                crypto.rand_bytes(r[:])
+                want=20000+int(u16(r[0])|u16(r[1])<<8)%40000
+            }
+            udp,ue:=net.make_bound_udp_socket(address,want)
+            if ue!=nil {
+                why_bind=fmt.tprintf("UDP port %d is taken: choose another --port, or free it for the echo of live sessions",want)
+                continue
+            }
+            ep,be:=net.bound_endpoint(udp)
+            if be!=nil || ep.port<=0 {
+                net.close(udp)
+                why_bind="could not read bound UDP port"
+                continue
+            }
+            listener,listening:=kai.socket_listen({address,ep.port})
+            if !listening {
+                net.close(udp)
+                why_bind=fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",ep.port,options.host!=""?options.host:"0.0.0.0")
+                continue
+            }
+            kai.socket_size(listener)
+            sv.listener,sv.port=listener,ep.port
+            if why_echo,started:=echo_start_socket(sv,udp);!started {
+                net.close(listener)
+                sv.listener={}
+                return fail(sv,why_echo)
+            }
+            bound_ok=true
+            break
+        }
+        if !bound_ok {return fail(sv,why_bind)}
+    } else {
+        port:=options.port==0?kai.KAI_PORT:options.port
         listener,listening:=kai.socket_listen({address,port})
         if !listening {return fail(sv,fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",port,options.host!=""?options.host:"0.0.0.0"))}
         kai.socket_size(listener)
         sv.listener,sv.port=listener,port
         if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
-        if why_echo,started=echo_start(sv,address);started {break}
-        net.close(listener)
-        sv.listener={}
+        if why,started:=echo_start(sv,address);!started {
+            net.close(listener)
+            sv.listener={}
+            return fail(sv,why)
+        }
     }
-    if !started {return fail(sv,why_echo)}
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
         sync.atomic_store(&sv.stopping,true)
