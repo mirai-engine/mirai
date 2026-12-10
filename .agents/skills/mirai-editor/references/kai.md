@@ -209,8 +209,9 @@ server.
   working copy that holds main's files alone and says nothing more is Synced. A row whose folder a
   job writes shows its progress with Cancel. All projects also lists unpulled org repositories under
   a head per org with its server's chip (counted in its tab), cloned with one click (a Clone job,
-  `kai.clone` with `org`, `repository` and `folder`, into the folder its tip names, which opens in
-  the launcher once done; the row shows the progress meanwhile). Team beside the tabs opens the
+  `kai.clone` with `org`, `repository` and `folder`, into the folder its tip names; once done it
+  appears in the local list without opening automatically, and the row shows progress meanwhile).
+  Team beside the tabs opens the
   Launcher Team view.
 - A right click on a local row opens Open, Pull main, Clean build cache
   (`build.cache_clean`, never `.mirai/kai`) and Remove local copy (`editor/projects_local.odin`).

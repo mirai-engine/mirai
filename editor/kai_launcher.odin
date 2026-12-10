@@ -13,8 +13,9 @@ import "mirai:ui"
 // The org side of the projects screen. All projects lists, after the projects
 // of this machine, the repositories of its orgs it has not pulled, one section
 // per org with its server's status; each is pulled into a folder of the
-// location with one click (kai.clone, a job) and opened, its row showing how
-// far the pull is, how fast and what is left. Team shows the Kai tab's Team
+// location with one click (kai.clone, a job), its row showing how
+// far the pull is, how fast and what is left; once pulled it joins Local
+// without opening automatically. Team shows the Kai tab's Team
 // view in place of the list, so a machine with no project names itself, joins
 // its org with an invite or makes one.
 

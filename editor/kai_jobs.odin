@@ -412,12 +412,6 @@ kai_job_poll :: proc(s:^Session) {
     switch j.state {
     case .Done:
         notify(s,string(j.said[:j.said_length]))
-        if j.kind==.Clone {
-            folder:=string(j.folder[:j.folder_length])
-            if p:=s.projects;p!=nil && p.launcher {
-                if message:=projects_open(s,folder);message!="" {notify(s,message)}
-            }
-        }
     case .Failed: notify(s,fmt.tprintf("Kai: %s",string(j.why[:j.why_length])))
     case .Cancelled,.Idle,.Running,.Ended:
     }
