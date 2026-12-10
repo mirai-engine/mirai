@@ -21,6 +21,7 @@ Slot :: struct {
     socket:net.TCP_Socket,
     c:^kai.Conn,       // once proved
     watching:bool,
+    watch_all:bool,    // a server that follows this one: told when any org or the refs of any repository move
     watch_org:kai.Org_Id,
     watch_id:u32,
     outbox:^Outbox,    // a watcher's events, which its own thread sends
@@ -95,6 +96,8 @@ token_scopes :: proc(o:^authority.Org,secret:[32]u8,now:i64) -> (scopes:authorit
 @(private)
 session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
     if _,found:=session_standing(se,org);!found {return false}
+    // A server that follows this one reads every repository, and no cache: what it builds is its own.
+    if se.replica {return scope==.Read}
     for t in se.tokens {
         if t.org==org && scope in t.scopes {return true}
     }
@@ -104,13 +107,14 @@ session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
 // --- Events ---
 
 // Puts an event for the watcher of slot x in its outbox: the event's kind,
-// then parts. Under the server's lock. A watcher whose outbox is full reads
-// none of what it was sent and is let go. False when it took nothing.
+// its org, then parts. Under the server's lock. A watcher whose outbox is
+// full reads none of what it was sent and is let go. False when it took
+// nothing.
 @(private)
-event_put :: proc(x:^Slot,kind:kai.Event_Kind,parts:..[]u8) -> bool {
+event_put :: proc(x:^Slot,org:kai.Org_Id,kind:kai.Event_Kind,parts:..[]u8) -> bool {
     ob:=x.outbox
     if !x.open || !x.watching || x.c==nil || ob==nil || ob.ended {return false}
-    n:=4+1
+    n:=4+1+size_of(kai.Org_Id)
     for p in parts {n+=len(p)}
     if ob.used+2+n>OUTBOX_BYTES {
         x.watching=false
@@ -122,7 +126,9 @@ event_put :: proc(x:^Slot,kind:kai.Event_Kind,parts:..[]u8) -> bool {
     id:=transmute([4]u8)u32le(x.watch_id)
     copy(b[2:],id[:])
     b[6]=u8(kind)
-    at:=7
+    o:=org
+    copy(b[7:],o[:])
+    at:=7+size_of(kai.Org_Id)
     for p in parts {
         copy(b[at:],p)
         at+=len(p)
@@ -164,7 +170,7 @@ watch_end :: proc(se:^Caller) {
     sv:=se.sv
     sync.mutex_lock(&sv.lock)
     x:=&sv.slots[se.slot]
-    x.watching,x.outbox=false,nil
+    x.watching,x.watch_all,x.outbox=false,false,nil
     ob.ended=true
     sync.cond_signal(&ob.ready)
     sync.mutex_unlock(&sv.lock)
@@ -178,7 +184,8 @@ watch_end :: proc(se:^Caller) {
 
 // Tells the connections that watch org that something of it moved: those of
 // its members now that the org did, and of them those that read repo that its
-// refs did. Who was removed since it began to watch is told nothing more.
+// refs did, and every server that follows this one. Who was removed since it
+// began to watch is told nothing more.
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
     o,e:=authority.org_read(sv.backing,org)
@@ -187,10 +194,12 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
     defer sync.mutex_unlock(&sv.lock)
     r:=repo
     for &x in sv.slots {
-        if x.watch_org!=org || x.c==nil {continue}
-        if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
-        if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
-        event_put(&x,kind,kind==.Refs?r[:]:nil)
+        if x.c==nil || !x.watch_all && x.watch_org!=org {continue}
+        if !x.watch_all {
+            if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
+            if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
+        }
+        event_put(&x,org,kind,kind==.Refs?r[:]:nil)
     }
 }
 
@@ -260,13 +269,15 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         sync.mutex_lock(&sv.lock)
         for &x in sv.slots {
             if x.watch_org!=org || x.c==nil || x.c.peer!=to {continue}
-            if event_put(&x,.Note,from[:],bytes) && delivered<255 {delivered+=1}
+            if event_put(&x,org,.Note,from[:],bytes) && delivered<255 {delivered+=1}
         }
         sync.mutex_unlock(&sv.lock)
         return answer(se,id,{delivered})
     case .Watch:
         if !whole(r) {return false}
-        if x,_:=session_standing(se,org);!x.member {return settle(se,id,.Unauthorized)}
+        // Of no org: a server that follows this one watches them all.
+        all:=org=={} && se.replica
+        if x,_:=session_standing(se,org);!all && !x.member {return settle(se,id,.Unauthorized)}
         if se.outbox==nil {
             ob,oe:=new(Outbox)
             if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
@@ -280,7 +291,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
-        x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
+        x.watching,x.watch_all,x.watch_org,x.watch_id,x.outbox=true,all,org,id,se.outbox
         // What it held of the org it watched before is not said of this one.
         x.holds_repo,x.holds,x.meet_ip,x.meet_port={},{},{},0
         sync.mutex_unlock(&sv.lock)

@@ -70,10 +70,9 @@ Scope :: enum u8 {
     Read,        // read every repository of the org
     Cache_Read,
     Cache_Write,
-    Replica,     // follow the server: read all it keeps of its orgs
 }
 Scopes :: bit_set[Scope;u8]
-SCOPES_ALL :: Scopes{.Read,.Cache_Read,.Cache_Write,.Replica}
+SCOPES_ALL :: Scopes{.Read,.Cache_Read,.Cache_Write}
 
 Token :: struct {
     hash:[32]u8,   // secret_hash of its secret

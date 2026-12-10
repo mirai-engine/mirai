@@ -160,13 +160,16 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         orgs,le:=authority.orgs_list(b)
         if le!=.None {return settle(se,id,le)}
         if len(orgs)>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
-        return settle(se,id,authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now))
+        e:=authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
     case .Org_Read:
         if !whole(r) {return false}
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
         role,member:=authority.org_role(&o,se.key)
-        if role<.Admin {
+        // A server that follows this one keeps the org whole.
+        if role<.Admin && !se.replica {
             // Who is no admin learns of the org the repositories it reads,
             // with its own role in each, and no invite or token; who has no
             // role in the org learns of the members it works with in a
@@ -270,7 +273,9 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) {return false}
         secret:[32]u8
         crypto.rand_bytes(secret[:])
-        return settle(se,id,authority.invite_make(b,org,se.key,secret,role,person,now,seconds),secret[:])
+        e:=authority.invite_make(b,org,se.key,secret,role,person,now,seconds)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e,secret[:])
     case .Invite_Redeem:
         secret:=kai.read_value(r,[32]u8)
         person:=kai.read_sized(r)
@@ -285,17 +290,19 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
     case .Invite_Drop,.Token_Drop:
         hashed:=kai.read_value(r,[32]u8)
         if !whole(r) {return false}
-        if kind==.Invite_Drop {return settle(se,id,authority.invite_drop(b,org,se.key,hashed,now))}
-        return settle(se,id,authority.token_drop(b,org,se.key,hashed,now))
+        e:=kind==.Invite_Drop?authority.invite_drop(b,org,se.key,hashed,now):authority.token_drop(b,org,se.key,hashed,now)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
     case .Token_Make:
         scopes:=transmute(authority.Scopes)kai.read_value(r,u8)
         seconds:=i64(kai.read_value(r,u32le))
         label:=kai.read_sized(r)
         if !whole(r) {return false}
-        if .Replica in scopes {return pending(se,id,"have another server follow it")}
         secret:[32]u8
         crypto.rand_bytes(secret[:])
-        return settle(se,id,authority.token_make(b,org,se.key,secret,scopes,label,now,seconds),secret[:])
+        e:=authority.token_make(b,org,se.key,secret,scopes,label,now,seconds)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e,secret[:])
     case .Refs_Read:
         repo:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
@@ -474,7 +481,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
             meet:=Meet{repo=repo,revision=revision}
             meet.source.key=se.key
             meet.source.ip,meet.source.port=meet_place(se.c,ip,port,x.c)
-            if !event_put(&x,.Meet,mem.ptr_to_bytes(&meet)) {continue}
+            if !event_put(&x,org,.Meet,mem.ptr_to_bytes(&meet)) {continue}
             sources[found].key=x.c.peer
             sources[found].ip,sources[found].port=meet_place(x.c,x.meet_ip,x.meet_port,se.c)
             found+=1

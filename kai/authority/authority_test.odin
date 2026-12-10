@@ -1082,7 +1082,7 @@ sample_org :: proc() -> (o:Org) {
     append(&roles,Repo_Role{key(2),.Writer},Repo_Role{key(3),.None})
     append(&o.repos,Repo{id=repo(1),access=.Listed,min_role=.Writer,name="game",roles=roles},Repo{id=repo(2),access=.Public,owner_repo=repo(1),name="tools"})
     append(&o.invites,Invite{secret_hash(secret(1)),.None,key(1),NOW,"dee"})
-    append(&o.tokens,Token{secret_hash(secret(2)),{.Read,.Replica},key(1),NOW,"ci"})
+    append(&o.tokens,Token{secret_hash(secret(2)),{.Read,.Cache_Write},key(1),NOW,"ci"})
     return
 }
 

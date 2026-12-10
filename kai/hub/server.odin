@@ -62,6 +62,8 @@ Server_Options :: struct {
     web:string,   // the address a browser opens the web view at, through that proxy (https://kai.example.com); "": http://<http>
     sweep_reclaim:bool, // its sweeps take what no ref reaches and no upload under way sent off the disk at once, but what an earlier process wrote within store.GRACE, and one is made as it starts (--reclaim; store.Sweep_Options.reclaim)
     pauses:[kai.TEST_ONLY]^Pauses, // where a test stops this server (pause)
+    replica_of:string,  // host:port#key of the server this one follows (replica.odin); "": it takes writes
+    replica_operator:[32]u8, // the operator's secret of that server, which lets this one read all it keeps
 }
 
 Server :: struct {
@@ -86,6 +88,8 @@ Server :: struct {
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
     web:Web,
+    replica:^thread.Thread, // with options.replica_of: what follows that server
+    replica_rounds:int,     // atomic: whole rounds of the replica so far
     allocator:runtime.Allocator,
 }
 
@@ -100,6 +104,10 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
     me:runtime.Allocator_Error
     if sv.root,me=strings.clone(options.root,allocator);me!=nil {return "memory ran out",false}
+    if sv.options.replica_of,me=strings.clone(options.replica_of,allocator);me!=nil {
+        delete(sv.root,allocator)
+        return "memory ran out",false
+    }
     fail :: proc(sv:^Server,why:string) -> (string,bool) {
         server_free(sv)
         return why,false
@@ -134,6 +142,11 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         web_stop(sv)
         net.close(listener)
         return fail(sv,"the server's thread does not start: memory ran out")
+    }
+    // A replica writes only what it follows: the server it follows sweeps.
+    if sv.options.replica_of!="" {
+        sv.options.sweeps,sv.options.sweep_reclaim=false,false
+        sv.replica=thread.create_and_start_with_poly_data(sv,replica_run,server_context(sv))
     }
     if sv.options.sweeps {
         sv.sweeper=thread.create_and_start_with_poly_data(sv,proc(sv:^Server) {
@@ -195,6 +208,10 @@ server_stop :: proc(sv:^Server) {
     thread.join(sv.accept)
     thread.destroy(sv.accept)
     net.close(sv.listener)
+    if sv.replica!=nil {
+        thread.join(sv.replica)
+        thread.destroy(sv.replica)
+    }
     // A sweep under way ends at the next repository.
     if sv.sweeper!=nil {
         thread.join(sv.sweeper)
@@ -245,6 +262,8 @@ server_free :: proc(sv:^Server) {
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
     crypto.zero_explicit(&sv.operator,32)
     delete(sv.root,sv.allocator)
+    delete(sv.options.replica_of,sv.allocator)
+    crypto.zero_explicit(&sv.options.replica_operator,32)
 }
 
 // What a machine names this server by: address, then its key.
@@ -348,6 +367,7 @@ Caller :: struct {
     upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches
     guest:bool,          // its device is a member of no org and used no token: it holds a guest's seat
+    replica:bool,        // it proved the operator's secret (Orgs_List): a server that follows this one, which reads all of every org
     raw:[]u8,            // store.CHUNK_MAX bytes, made with out the first time chunks are asked or sent (caller_chunks)
     out:kai.Chunk_Out,
 }
@@ -542,7 +562,6 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         kai.read_value(r,i64le)
         what="purge an org's cache"
     case .Cache_Stats: what="count an org's cache"
-    case .Orgs_List: what="list its orgs"
     }
     if !whole(r) {return false}
     return pending(se,id,what)
@@ -553,8 +572,11 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     if kind==.Web_Link {return request_web_link(se,id,r)}
-    if kind==.Orgs_List {return request_pending(se,kind,id,r)}
+    if kind==.Orgs_List {return request_orgs_list(se,id,r)}
     org:=kai.read_value(r,kai.Org_Id)
+    if se.sv.options.replica_of!="" {
+        if served,refused:=replica_refuses(se,kind,id,org,r);refused {return served}
+    }
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read:
