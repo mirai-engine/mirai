@@ -6,7 +6,7 @@ import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--reclaim] [--replica-of host:port#key --operator <hex>] | kai serve --verify [--root <folder>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--reclaim] [--replica-of host:port#key --operator <hex>] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `mirai kai serve` and the

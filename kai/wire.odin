@@ -65,17 +65,17 @@ Msg :: enum u8 {
     Cache_Put,     // org, key, output -> the output that stands for key
     Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
-    Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
+    Event,         // id, kind u8 (Event_Kind), org, then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [16]u8 (Ip) and port u16, the repository and the revision (Meet)
     Web_Link,      // (no org) -> Ok: link sized: an address of the server's web view that signs a browser in as this device, once and within minutes
-    Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
-    Sources,       // org, repo, revision, ip [4]u8, port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
+    Holds,         // org, repo, revision, ip [16]u8 (Ip), port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
+    Sources,       // org, repo, revision, ip [16]u8, port u16 -> count u8 x (key, ip [16]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
     Audit_Read,    // org, limit u16 -> the last lines of the org's log, oldest first (authority.audit_parse reads one): an admin's
+    Orgs_List,     // (no org) operator's secret [32]u8 -> count u16 x org: every org of the server; the connection reads all of each from then on, and a Watch of no org hears them all (a replica, kai/hub/replica.odin)
     // What follows is read whole and refused: no server does it yet.
     Obliterate,    // org, repo, count u16 x object
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy)
     Cache_Purge,   // org, by key, since i64
     Cache_Stats,   // org
-    Orgs_List,     // (no org)
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
@@ -219,18 +219,22 @@ socket_tune :: proc(socket:net.TCP_Socket) {
     when ODIN_OS==.Darwin {base.socket_option(socket,.No_SIGPIPE_From_EPIPE,1)}
 }
 
-// Connects to address (host:port) within DIAL_SECONDS, or within when it is
-// not zero, sooner given up once cancel is set.
+// Connects to address (host:port, an IPv6 host in brackets) within
+// DIAL_SECONDS, or within when it is not zero, sooner given up once cancel is
+// set. A host of both families is reached over IPv4.
 @(private)
 socket_dial :: proc(address:string,cancel:^bool,within:time.Duration) -> (socket:net.TCP_Socket,ok:bool) {
-    endpoint,re:=net.resolve_ip4(address)
+    ep4,ep6,re:=net.resolve(address)
     if re!=nil {return}
-    any,ce:=net.create_socket(.IP4,.TCP)
+    endpoint:=ep4.address!=nil?ep4:ep6
+    if endpoint.address==nil {return}
+    family:=net.family_from_endpoint(endpoint)
+    any,ce:=net.create_socket(family,.TCP)
     if ce!=nil {return}
     socket=any.(net.TCP_Socket)
     socket_size(socket)
     // Bound before it connects, sharing its port: a meeting arranged on it binds the same (conn_meet).
-    if !socket_share(socket) || net.bind(socket,{net.IP4_Any,0})!=nil || net.set_blocking(socket,false)!=nil ||
+    if !socket_share(socket) || net.bind(socket,{socket_any(family),0})!=nil || net.set_blocking(socket,false)!=nil ||
        !wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(endpoint)) {
         net.close(socket)
         return {},false
@@ -275,7 +279,8 @@ conn_accept :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity)
 MEET_SECONDS :: 3 // two machines that do not connect within this long do not meet
 @(private) MEET_ATTEMPT :: 400*time.Millisecond
 
-// Connects to a machine that connects to this one at the same time: each
+// Connects to a machine that connects to this one at the same time, of
+// either family (remote ::ffff:a.b.c.d is met over IPv4): each
 // binds the port its connection to the server leaves from (conn_port), which
 // the server told the other, and dials the other's, so neither listens and
 // a firewall or a NAT that keeps a port's number sees only a connection its
@@ -286,6 +291,7 @@ MEET_SECONDS :: 3 // two machines that do not connect within this long do not me
 // Unreachable when they do not meet, Unauthorized when what answers proves
 // another key.
 conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,cancel:^bool=nil) -> (c:^Conn,error:Error) {
+    remote:=endpoint_plain(remote)
     started:=time.tick_now()
     for {
         socket,met:=socket_meet(port,remote,started,cancel)
@@ -297,16 +303,23 @@ conn_meet :: proc(port:int,remote:net.Endpoint,identity:Identity,expect:Key,init
     }
 }
 
+// Every interface of a family, to bind.
+@(private)
+socket_any :: proc(family:net.Address_Family) -> net.Address {
+    return family==.IP6?net.IP6_Any:net.IP4_Any
+}
+
 @(private)
 socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool) -> (socket:net.TCP_Socket,ok:bool) {
+    family:=net.family_from_endpoint(remote)
     for time.tick_since(started)<MEET_SECONDS*time.Second && !(cancel!=nil && sync.atomic_load(cancel)) {
-        any,ce:=net.create_socket(.IP4,.TCP)
+        any,ce:=net.create_socket(family,.TCP)
         if ce!=nil {return}
         socket=any.(net.TCP_Socket)
         // Closed with a reset, it leaves no wait behind on its four addresses: the next meeting of the same two ports goes at once.
         net.set_option(socket,.Linger,time.Duration(0))
         socket_size(socket)
-        if socket_share(socket) && net.bind(socket,{net.IP4_Any,port})==nil && net.set_blocking(socket,false)==nil &&
+        if socket_share(socket) && net.bind(socket,{socket_any(family),port})==nil && net.set_blocking(socket,false)==nil &&
            wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
             tried:=time.tick_now()
             for time.tick_since(tried)<MEET_ATTEMPT {
@@ -328,11 +341,10 @@ conn_port :: proc(c:^Conn) -> int {
     return bound.port
 }
 
-// The IPv4 address this machine reaches the other end of c from; zero when it has none.
-conn_local :: proc(c:^Conn) -> (ip:[4]u8) {
+// The address this machine reaches the other end of c from; zero when it has none.
+conn_local :: proc(c:^Conn) -> Ip {
     bound,_:=net.bound_endpoint(c.socket)
-    if a,is4:=bound.address.(net.IP4_Address);is4 {ip=([4]u8)(a)}
-    return
+    return ip_of(endpoint_plain(bound).address)
 }
 
 // Runs the handshake on a connected socket, which stays its caller's when it
@@ -347,7 +359,7 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
     socket_tune(socket)
     me:runtime.Allocator_Error
     if c,me=new(Conn);me!=nil {return nil,.Out_Of_Memory}
-    c.socket,c.remote,c.allocator=socket,remote,context.allocator
+    c.socket,c.remote,c.allocator=socket,endpoint_plain(remote),context.allocator
     ends:=time.tick_add(time.tick_now(),within>0?within:HANDSHAKE_SECONDS*time.Second)
     // What is left of the handshake's time is how long its next bytes are waited for.
     receive :: proc(socket:net.TCP_Socket,bytes:[]u8,ends:time.Tick) -> bool {

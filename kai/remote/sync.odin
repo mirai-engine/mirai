@@ -136,17 +136,90 @@ pull_graph :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,wan
 }
 
 // Brings the chunks at addresses of a repository of org, or of its cache
-// (kai.CACHE), into s; lacking: those the server does not hold.
-get :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash) -> kai.Error {
-    for at:=0;at<len(addresses);at+=kai.WANT_MAX {
-        w:=body_make(org)
-        kai.write_value(&w,repo)
-        kai.addresses_write(&w,addresses[at:min(len(addresses),at+kai.WANT_MAX)])
-        if w.failed {return .Out_Of_Memory}
-        id:=ask(l,.Get,w.data[:]) or_return
-        answer_wait(l,id,{s,lacking,min(len(addresses)-at,kai.WANT_MAX)}) or_return
+// (kai.CACHE), into s; lacking: those the server does not hold, in order.
+get :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash) -> (error:kai.Error) {
+    g:=Gets{l=l,s=s,org=org,repo=repo}
+    defer if error!=.None {gets_drain(&g)}
+    at:=0
+    for at<len(addresses) || g.count>0 {
+        for at<len(addresses) && g.count<GET_WINDOW {
+            n:=min(len(addresses)-at,kai.WANT_MAX)
+            gets_send(&g,addresses[at:][:n]) or_return
+            at+=n
+        }
+        _=gets_wait(&g,lacking) or_return
     }
     return .None
+}
+
+GET_WINDOW :: 4 // Get requests one connection keeps in flight: a link's round trip is waited once for each GET_WINDOW of them, not for each
+
+// The Gets one session keeps in flight, which the other end answers one at a
+// time in the order they went: each answer's Chunks, Lack and Ok carry its
+// id, and a batch is the caller's until it is given back.
+@(private)
+Gets :: struct {
+    l:^Session,
+    s:^store.Store,
+    org:kai.Org_Id,
+    repo:kai.Repo_Id,
+    ids:[GET_WINDOW]u32,
+    batches:[GET_WINDOW][]store.Hash,
+    first,count:int,
+}
+
+// Asks for the chunks at batch, at most kai.WANT_MAX of them, with fewer than
+// GET_WINDOW in flight.
+@(private)
+gets_send :: proc(g:^Gets,batch:[]store.Hash) -> kai.Error {
+    w:=body_make(g.org)
+    kai.write_value(&w,g.repo)
+    kai.addresses_write(&w,batch)
+    if w.failed {return .Out_Of_Memory}
+    id:=ask(g.l,.Get,w.data[:]) or_return
+    at:=(g.first+g.count)%GET_WINDOW
+    g.ids[at],g.batches[at]=id,batch
+    g.count+=1
+    return .None
+}
+
+// The batch asked first of those in flight, no longer waited for.
+@(private)
+gets_pop :: proc(g:^Gets) -> (batch:[]store.Hash,id:u32) {
+    batch,id=g.batches[g.first],g.ids[g.first]
+    g.first=(g.first+1)%GET_WINDOW
+    g.count-=1
+    return
+}
+
+// Waits for the answer to the batch asked first: its chunks into g.s, those
+// the other end lacks appended to lacking.
+@(private)
+gets_wait :: proc(g:^Gets,lacking:^[dynamic]store.Hash) -> (batch:[]store.Hash,error:kai.Error) {
+    id:u32
+    batch,id=gets_pop(g)
+    _,error=answer_wait(g.l,id,{g.s,lacking,len(batch)})
+    return
+}
+
+// Takes the answers to what is still in flight after a call failed, so a
+// refusal leaves the connection to the next call, which reads its own
+// answers; what the first refusal said stays the session's.
+@(private)
+gets_drain :: proc(g:^Gets) {
+    refusal,said:=g.l.refusal,g.l.why
+    why:[len(Session{}.why_bytes)]u8
+    n:=copy(why[:],said)
+    for g.count>0 {
+        dropped:=make([dynamic]store.Hash,context.temp_allocator)
+        // A connection that ended answers nothing more.
+        if _,e:=gets_wait(g,&dropped);e!=.None && g.l.refusal==.None {
+            g.count=0
+            break
+        }
+    }
+    g.l.refusal=refusal
+    g.l.why=said==""?"":string(g.l.why_bytes[:copy(g.l.why_bytes[:],why[:n])])
 }
 
 // Brings the objects at roots of a repository of org, or of its cache

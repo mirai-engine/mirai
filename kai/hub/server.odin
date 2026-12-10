@@ -45,7 +45,7 @@ KEY_FILE :: "key" // under the root, where the server's secrets are while option
 Server_Options :: struct {
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
-    host:string,  // IPv4 to bind; "" for every interface
+    host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
     open:bool,    // anyone may make an org, else only who holds the operator's secret
     max_orgs:int, // 0: ORGS_DEFAULT
@@ -119,15 +119,14 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
-    address:=net.IP4_Any
+    address:net.Address=net.IP4_Any
     if options.host!="" {
-        parsed,valid:=net.parse_ip4_address(options.host)
-        if !valid {return fail(sv,"--host takes an IPv4 address")}
-        address=parsed
+        address=net.parse_address(options.host)
+        if address==nil {return fail(sv,"--host takes an IPv4 or an IPv6 address (:: for both)")}
     }
     port:=options.port==0?kai.KAI_PORT:max(options.port,0)
-    listener,le:=net.listen_tcp({address,port})
-    if le!=nil {return fail(sv,fmt.tprintf("TCP port %d is taken: choose another --port",port))}
+    listener,listening:=kai.socket_listen({address,port})
+    if !listening {return fail(sv,fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",port,options.host!=""?options.host:"0.0.0.0"))}
     kai.socket_size(listener)
     sv.listener,sv.port=listener,port
     if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
@@ -204,7 +203,15 @@ server_stop :: proc(sv:^Server) {
     }
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
-    if s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port);e==nil {net.close(s)}
+    // The accept wakes for a connection to where it listens: its own address, or this machine's of that family.
+    wake:=net.Endpoint{net.IP4_Loopback,sv.port}
+    if bound,be:=net.bound_endpoint(sv.listener);be==nil {
+        switch a in bound.address {
+        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
+        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
+        }
+    }
+    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
     thread.join(sv.accept)
     thread.destroy(sv.accept)
     net.close(sv.listener)
@@ -283,7 +290,8 @@ server_context :: proc(sv:^Server) -> runtime.Context {
 server_accept_run :: proc(sv:^Server) {
     defer kai.thread_end()
     for {
-        socket,remote,e:=net.accept_tcp(sv.listener)
+        socket,accepted,e:=net.accept_tcp(sv.listener)
+        remote:=kai.endpoint_plain(accepted)
         slot:=-1
         sync.mutex_lock(&sv.lock)
         stopping:=sync.atomic_load(&sv.stopping)

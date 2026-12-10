@@ -27,7 +27,7 @@ Slot :: struct {
     outbox:^Outbox,    // a watcher's events, which its own thread sends
     holds_repo:kai.Repo_Id, // the watcher's machine holds the files of holds, a revision of this repository
     holds:kai.Revision,
-    meet_ip:[4]u8,          // where it says a member of its own network meets it
+    meet_ip:kai.Ip,         // where it says a member of its own network meets it
     meet_port:u16,          // the port its connection to the server leaves from; zero: it serves none
 }
 

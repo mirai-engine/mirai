@@ -568,7 +568,7 @@ Event :: struct {
 // of a revision this machine said it holds.
 Meeting :: struct #packed {
     key:kai.Key,
-    ip:[4]u8,
+    ip:kai.Ip,
     port:u16le,
     repo:kai.Repo_Id,
     revision:kai.Revision,
