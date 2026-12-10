@@ -207,7 +207,7 @@ refusal_error :: proc(r:kai.Refusal) -> kai.Error {
     case .Missing: return .Missing
     case .Expired: return .Expired
     case .Moved: return .Stale
-    case .Locked: return .Locked
+    case .Locked,.Mounted: return .Locked
     case .Busy: return .Unreachable
     case .Full: return .No_Space
     case .Failed: return .Io
@@ -302,9 +302,12 @@ repo_set :: proc(l:^Session,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
     return e
 }
 
-repo_remove :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Error {
+// Takes repo out of org: an admin's. force: also while a bookmark of another
+// repository mounts it, whose mount is then absent everywhere.
+repo_remove :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,force:=false) -> kai.Error {
     w:=body_make(org)
     kai.write_value(&w,repo)
+    kai.write_value(&w,u8(force))
     _,e:=send(l,.Repo_Remove,&w)
     return e
 }

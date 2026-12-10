@@ -239,7 +239,6 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         }
         if !whole(r) {return false}
         if x.id==kai.CACHE {return settle(se,id,.Invalid_Argument)}
-        if x.owner_repo!={} {return pending(se,id,"keep a repository that is a private part of another")}
         // A writer's, held while it is listed: a repository that is being
         // removed is not listed again meanwhile.
         o,oe:=authority.org_read(b,org)
@@ -255,7 +254,9 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         return answer(se,id)
     case .Repo_Remove:
         repo:=kai.read_value(r,kai.Repo_Id)
-        if !whole(r) {return false}
+        force:=kai.read_value(r,u8)
+        if r.short || force>1 || !whole(r) {return false}
+        if force==0 && repo_mounted(sv,org,repo) {return settle(se,id,.Mounted)}
         e:=authority.repo_remove(b,org,se.key,repo,now)
         if e==.None {
             se.standing={}

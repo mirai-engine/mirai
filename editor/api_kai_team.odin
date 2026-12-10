@@ -78,6 +78,7 @@ Api_Kai_Org_Params :: struct {
     member:string `mirai:"optional,label=With org: a member, by its device name or a prefix of its key; with repository: its role there, whatever its role in the org"`,
     role:string `mirai:"optional,label=With member: none, reader, writer or admin"`,
     remove:bool `mirai:"optional,label=With member or repository: removes it from the org; with both: the member is in the repository what the org makes it"`,
+    force:bool `mirai:"optional,label=With repository and remove: removes it though another repository mounts it where its bookmarks stand"`,
     forget:bool `mirai:"optional,label=With org: forgets it on this machine; it stays on its server"`,
 }
 Api_Kai_Invite_Params :: struct {
@@ -152,6 +153,23 @@ Api_Kai_Locks :: struct {
     stale:bool `mirai:"label=The server did not answer since they were read: they may be out of date"`,
     released:int `mirai:"optional,label=Of a release: locks it released"`,
 }
+Api_Kai_Mount :: struct {
+    path:string,
+    repository:string `mirai:"label=As the org names it"`,
+    change:string `mirai:"label=The change of it the working copy pins"`,
+    absent:bool `mirai:"label=Its files are not on disk: this device does not read the repository, or they did not come"`,
+    file:bool `mirai:"label=One file of the repository stands at path"`,
+}
+Api_Kai_Mounts :: struct {
+    mounts:[]Api_Kai_Mount,
+    job:Api_Kai_Job `mirai:"optional,label=With path: the job that mounts or takes the mount out; kai.job says how it ended"`,
+}
+Api_Kai_Mount_Params :: struct {
+    path:string `mirai:"optional,label=A project path: with repository, where it goes, holding nothing yet; with remove, the mount taken out. None: only lists the mounts"`,
+    repository:string `mirai:"optional,label=With path: a repository of the project's org, by its name or a prefix of its id"`,
+    at:string `mirai:"optional,label=With repository: what of it the mount pins, a shared bookmark or person@device; none: main"`,
+    remove:bool `mirai:"optional,label=With path: takes the mount out, its files with it"`,
+}
 Api_Kai_Lock_Params :: struct {
     files:[]string `mirai:"optional,label=Project paths of the files it locks, as kai.status lists them; none, and no release: only lists the locks"`,
     release:bool `mirai:"optional,label=Releases the locks of files instead; with no files, every lock this device holds in the repository"`,
@@ -169,6 +187,7 @@ kai_team_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.job",summary="The job with the org's server that runs or ended last: what it is, chunks and bytes moved, its speed and time left, its server, and what it did or why it failed.",result=type_info_of(Api_Kai_Job),flags={.Read_Only},run=api_kai_job})
     api_register(s,st,{name="kai.cancel",summary="Stops the job that runs, keeping what it moved for the next one, or dismisses one that ended.",result=type_info_of(Api_Kai_Job),run=api_kai_cancel})
     api_register(s,st,{name="kai.lock",summary="The locks and rules of the project's paths in its org, as its server said last: who holds each. With files it takes their locks on the org's server first, on the version main has of each: nobody else publishes them until this device publishes them or releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
+    api_register(s,st,{name="kai.mount",summary="The mounts of the working copy: repositories of the project's org at a path of it, each at the change the working copy pins, absent where this device does not read it. With path and repository it starts mounting one there; with path and remove it starts taking one out. A commit pins what changes in a mount, and a publish moves the mounted repository first.",params=type_info_of(Api_Kai_Mount_Params),result=type_info_of(Api_Kai_Mounts),run=api_kai_mount})
 }
 
 @(private)
@@ -455,7 +474,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
             change.access=access
             if floor {change.least=least}
         case p.member=="" && p.access=="" && p.least=="" && p.remove:
-            api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=repo.id})
+            api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=repo.id,flag=p.force})
             return
         case:
             api.call_fail(call,api.INVALID_PARAMS,"repository goes with access (public, org or listed, and least: a role), with member and role or remove, or with remove alone; kai.pull with org and repository pulls one")
@@ -819,6 +838,43 @@ api_kai_lock :: proc(s:^Session,call:^api.Call) {
     if !valid {return}
     if _,_,ok:=api_kai_linked(s,call);!ok {return}
     api_kai_ask(s,call,{kind=p.release?.Unlock:.Lock,paths=paths,flag=p.force})
+}
+
+@(private)
+api_kai_mount :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Mount_Params)
+    t,_,ok:=api_kai_linked(s,call)
+    if !ok {return}
+    if p.path!="" {
+        paths,valid:=api_kai_paths(call,{p.path})
+        if !valid {return}
+        if p.remove==(p.repository!="") || (p.remove && p.at!="") {
+            api.call_fail(call,api.INVALID_PARAMS,"path goes with repository (and at), or with remove alone")
+            return
+        }
+        if message:=kai_job_start(s,{kind=.Mount,paths=paths,name=strings.trim_space(p.repository),bookmark=strings.trim_space(p.at)});message!="" {
+            api.call_fail(call,api.SERVER_ERROR,message)
+            return
+        }
+    } else if p.repository!="" || p.at!="" || p.remove {
+        api.call_fail(call,api.INVALID_PARAMS,"repository, at and remove go with path")
+        return
+    }
+    r:=api.call_result(call,Api_Kai_Mounts)
+    if p.path!="" {
+        // The job holds the workspace: the list is the next call's.
+        api_kai_job_of(&s.kai.team.job,&r.job,call)
+        return
+    }
+    list:=make([dynamic]ka.Mount_View,context.temp_allocator)
+    if e:=ka.mounts(&s.kai.state.project,t,&list);e!=.None {
+        api_kai_why(call,t,e)
+        return
+    }
+    r.mounts=make([]Api_Kai_Mount,len(list),call.allocator)
+    for m,i in list {
+        r.mounts[i]={strings.clone(m.path,call.allocator),strings.clone(m.repo,call.allocator),strings.clone(m.change,call.allocator),m.absent,m.file}
+    }
 }
 
 // The names of the shared bookmarks that point at revision, apart by commas, in allocator.

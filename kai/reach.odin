@@ -71,7 +71,7 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
         clear(&w.terms.removes)
         if conflict_get(s,item.address,&w.terms)!=.None {return}
         for list in ([2][]Term{w.terms.adds[:],w.terms.removes[:]}) {
-            for t in list {append(stack,Walk_Item{t.address,t.kind==.Folder?.Folder:.File})}
+            for t in list {append(stack,Walk_Item{t.address,walk_kind(t.kind)})}
         }
     case .Told:
         revisions,_,e:=told_read(s,item.address,context.temp_allocator)
@@ -290,7 +290,7 @@ span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
             }
             if collect {append(&r.folders,item.address)}
             for list in ([2][]Term{r.terms.adds[:],r.terms.removes[:]}) {
-                for t in list {append(&r.stack,Walk_Item{t.address,t.kind==.Folder?.Folder:.File})}
+                for t in list {append(&r.stack,Walk_Item{t.address,walk_kind(t.kind)})}
             }
         }
     }

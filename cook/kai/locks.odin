@@ -111,35 +111,44 @@ held_why :: proc(t:^remote.Team,se:^remote.Session,l:remote.Link) {
 // the two meet; zero when this machine does not hold main, which a lock of a
 // file main has refuses as Stale. The caller brought main's history.
 @(private)
-lock_base :: proc(r:^vcs.Repo,main:vcs.Revision,path:string) -> store.Hash {
+lock_base :: proc(s:^store.Store,g:^vcs.Graph_Index,working,main:vcs.Revision,path:string) -> store.Hash {
     if main=={} {return {}}
-    working:=vcs.repo_working(r)
-    if vcs.graph_extend(&r.graph,r.s,{working,main})!=.None {return {}}
+    if vcs.graph_extend(g,s,{working,main})!=.None {return {}}
     stand:=main
-    if !vcs.graph_is_ancestor(&r.graph,main,working) {
+    if !vcs.graph_is_ancestor(g,main,working) {
         bases:=make([dynamic]vcs.Revision,context.temp_allocator)
-        if vcs.graph_merge_bases(&r.graph,working,main,&bases)!=.None || len(bases)==0 {return {}}
+        if vcs.graph_merge_bases(g,working,main,&bases)!=.None || len(bases)==0 {return {}}
         stand=bases[0]
     }
-    c,e:=vcs.change_get(r.s,stand,context.temp_allocator)
+    c,e:=vcs.change_get(s,stand,context.temp_allocator)
     if e!=.None {return {}}
-    entry,_:=vcs.tree_entry(r.s,c.tree,path)
+    entry,_:=vcs.tree_entry(s,c.tree,path)
     return entry.address
 }
 
 // Takes the lock of a file of the project, or leaves it this device's, on
 // the version main has of it. Locked, with who holds it in holder and in
 // t.why, when another hold stands; Stale when main changed the file since
-// the working copy took it; force: an admin's, over another's hold.
+// the working copy took it; force: an admin's, over another's hold. A path
+// inside a mount is locked in the mounted repository.
 lock :: proc(p:^Project,t:^remote.Team,path:string,force:=false,cancel:^bool=nil) -> (holder:string,error:vcs.Error) {
-    l:=project_of(p,t) or_return
+    l,inner:=path_route(p,t,path) or_return
     se:remote.Session
     remote.team_connect(t,l.org,&se,cancel) or_return
     defer remote.session_close(&se)
     // The history main reaches comes first: where the working copy meets it is read here.
     refs:=refs_sync(t,&se,l) or_return
-    base:=lock_base(&p.workspace.repo,authority.refs_bookmark(&refs,vcs.BOOKMARK_DEFAULT),path)
-    e:=remote.lock_set(&se,l.org,l.repo,path,base,force)
+    main:=authority.refs_bookmark(&refs,vcs.BOOKMARK_DEFAULT)
+    r:=&p.workspace.repo
+    base:store.Hash
+    if pinned,mounted:=mount_pinned(p,l.repo);mounted {
+        g:vcs.Graph_Index
+        vcs.graph_init(&g,context.temp_allocator)
+        base=lock_base(r.s,&g,pinned,main,inner)
+    } else {
+        base=lock_base(r.s,&r.graph,vcs.repo_working(r),main,inner)
+    }
+    e:=remote.lock_set(&se,l.org,l.repo,inner,base,force)
     if e==.Locked {
         held_why(t,&se,l)
         o:=org_naming(t,&se,l.org,{se.holder})
@@ -150,13 +159,29 @@ lock :: proc(p:^Project,t:^remote.Team,path:string,force:=false,cancel:^bool=nil
 }
 
 // Releases the locks this device holds on paths (force: an admin's, whoever
-// holds them); no path: every lock this device holds in the repository.
+// holds them); no path: every lock this device holds in the repository. The
+// paths inside a mount are the mounted repository's, released there.
 unlock :: proc(p:^Project,t:^remote.Team,paths:[]string,force:=false,cancel:^bool=nil) -> (released:int,error:vcs.Error) {
     l:=project_of(p,t) or_return
     se:remote.Session
     remote.team_connect(t,l.org,&se,cancel) or_return
     defer remote.session_close(&se)
     paths:=paths
+    own:=make([dynamic]string,context.temp_allocator)
+    for path in paths {
+        ml,inner:=path_route(p,t,path) or_return
+        if ml.repo==l.repo {
+            append(&own,path)
+            continue
+        }
+        n,e:=remote.hold_drop(&se,ml.org,ml.repo,{inner},force)
+        if e!=.None {return released,remote.team_said(t,&se,e)}
+        released+=n
+    }
+    if len(paths)>0 {
+        if len(own)==0 {return released,.None}
+        paths=own[:]
+    }
     if len(paths)==0 {
         refs,_,e:=remote.refs_read(&se,l.org,l.repo)
         if e!=.None {return 0,remote.team_said(t,&se,e)}
@@ -167,9 +192,9 @@ unlock :: proc(p:^Project,t:^remote.Team,paths:[]string,force:=false,cancel:^boo
         if len(own)==0 {return 0,.None}
         paths=own[:]
     }
-    e:vcs.Error
-    if released,e=remote.hold_drop(&se,l.org,l.repo,paths,force);e!=.None {return 0,remote.team_said(t,&se,e)}
-    return released,.None
+    n,e:=remote.hold_drop(&se,l.org,l.repo,paths,force)
+    if e!=.None {return released,remote.team_said(t,&se,e)}
+    return released+n,.None
 }
 
 // Sets the rule of path in the repository repo of org: who changes it

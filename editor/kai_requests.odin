@@ -65,7 +65,7 @@ Kai_Request_Params :: struct {
     server:string,           // Org_New: host:port#key
     text:string,             // Org_New: its name; Invite: who it is for; Token: its label; Join: the invite; Rule: its path
     paths:[]string,          // Lock, Unlock
-    flag:bool,               // Lock, Unlock: force; Rule: drops it
+    flag:bool,               // Lock, Unlock, Repo_Remove: force; Rule: drops it
     note:[]u8,               // Note
     offer:u64,               // Note: the invitation it offers, kept once delivered; 0: none
     copy:bool,               // Invite: it goes to the clipboard, as Make invite does
@@ -183,7 +183,7 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
         _,e:=ka.project_join(q.project,t,a.org,a.access.access.? or_else .Org)
         return e
     case .Repo_Access: return ka.repo_access_set(t,a.org,a.repo,a.access,&q.cancel)
-    case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo)
+    case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo,a.flag)
     case .Rule: return ka.rule_set(t,a.org,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
     case .Member_Set:
         o,_:=remote.team_org(t,a.org) or_return

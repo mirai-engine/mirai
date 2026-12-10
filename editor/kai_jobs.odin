@@ -34,6 +34,7 @@ Kai_Job_Kind :: enum u8 {
     Clone,          // a repository of an org into a new folder
     Publish_Folder, // the launcher's publish of a project no editor holds
     Pull_Folder,    // and its pull
+    Mount,          // a repository of the org at a path of the working copy, or a mount taken out
 }
 
 Kai_Job_State :: enum u8 {
@@ -56,8 +57,8 @@ Kai_Job_Reason :: enum u8 {
     Other,
 }
 
-KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Publish="publish",.Pull="pull",.Switch="switch",.Restore="restore",.Clone="pull",.Publish_Folder="publish",.Pull_Folder="pull"}
-KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Pulling",.Publish_Folder="Publishing",.Pull_Folder="Pulling"}
+KAI_JOB_KINDS :: [Kai_Job_Kind]string{.None="none",.Publish="publish",.Pull="pull",.Switch="switch",.Restore="restore",.Clone="pull",.Publish_Folder="publish",.Pull_Folder="pull",.Mount="mount"}
+KAI_JOB_DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Pulling",.Publish_Folder="Publishing",.Pull_Folder="Pulling",.Mount="Mounting"}
 KAI_JOB_STATES :: [Kai_Job_State]string{.Idle="none",.Running="running",.Ended="running",.Done="done",.Failed="failed",.Cancelled="cancelled"}
 KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offline",.Unauthorized="unauthorized",.Conflicts="conflicts",.Locked="locked",.Other="other"}
 
@@ -65,12 +66,12 @@ KAI_JOB_REASONS :: [Kai_Job_Reason]string{.None="",.Stale="stale",.Offline="offl
 Kai_Job_Params :: struct {
     kind:Kai_Job_Kind,
     folder:string,      // Clone, Publish_Folder, Pull_Folder
-    name:string,        // Clone: the repository's name, as the views say it
+    name:string,        // Clone: the repository's name, as the views say it; Mount: the repository it mounts, "" takes the mount out
     org:vcs.Org_Id,     // Clone; Publish when join
     repo:vcs.Repo_Id,   // Clone
     revision:vcs.Revision, // Restore: the change whose files the working copy takes; Publish: the place the bookmark takes the files of again (a revert), zero for none
     parents:[]vcs.Revision, // Switch: what the new working change goes on
-    paths:[]string,     // Restore: only the files at and under them; none: all
+    paths:[]string,     // Restore: only the files at and under them; none: all. Mount: its path
     bookmark:string,    // Publish: the shared bookmark; Pull: what it takes; "" main
     description:string, // Publish: describes the working change it closes; Switch: the new one
     join:bool,          // Publish: the project goes into org first
@@ -156,7 +157,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     project:^ka.Project
     switch params.kind {
     case .None: return "No job"
-    case .Publish,.Pull,.Switch,.Restore:
+    case .Publish,.Pull,.Switch,.Restore,.Mount:
         if _,message:=kai_prepare(s);message!="" {return message}
         project=&s.kai.state.project
     case .Clone,.Publish_Folder,.Pull_Folder:
@@ -356,6 +357,23 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
         pulled:=ka.project_pull_folder(j.s,team,folder,j.types,progress,cancel) or_return
         j.offline,j.conflicts=pulled.offline,pulled.conflicts
         j.said_length=copy(j.said[:],kai_pulled_text(pulled,vcs.BOOKMARK_DEFAULT))
+    case .Mount:
+        path,repo:=j.paths[0],string(j.name[:j.name_length])
+        if repo=="" {
+            if e:=ka.mount_remove(p,team,path);e!=.None {
+                if team.why=="" {team.why=vcs.workspace_why(&p.workspace,e)}
+                return e
+            }
+            j.said_length=copy(j.said[:],fmt.tprintf("%s mounts nothing now.",path))
+            return .None
+        }
+        revision,e:=ka.mount_add(p,team,path,repo,string(j.bookmark[:j.bookmark_length]),cancel)
+        if e!=.None {
+            if team.why=="" {team.why=vcs.workspace_why(&p.workspace,e)}
+            return e
+        }
+        change:=kai_job_change(j,revision)
+        j.said_length=copy(j.said[:],fmt.tprintf("%s is repository %s now, pinned by working copy %s.",path,repo,change[:min(len(change),8)]))
     }
     return .None
 }

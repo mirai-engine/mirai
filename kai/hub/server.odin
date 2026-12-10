@@ -501,7 +501,8 @@ refusal_of :: proc(e:authority.Error) -> kai.Refusal {
     case .Exists: return .Exists
     case .Expired: return .Expired
     case .Moved: return .Moved
-    case .Locked,.Mounted: return .Locked
+    case .Locked: return .Locked
+    case .Mounted: return .Mounted
     case .Busy,.Conflict: return .Busy
     case .Corrupt,.Out_Of_Memory,.Io: return .Failed
     case .Diverged: return .Diverged

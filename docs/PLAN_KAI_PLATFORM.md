@@ -585,10 +585,16 @@ holds.
 Built:
 
 - **Wire.** Prologue and banner `kai/8`, a version mismatch said before the handshake, invites
-  that begin with `kai8`, the refusals `Diverged`, `Stale`, `Gone` and `Read_Only` named.
+  that begin with `kai8`, the refusals `Diverged`, `Stale`, `Gone`, `Read_Only` and `Mounted`
+  named.
 - **Records.** `Role` begins at `None`; a tree entry and an object of kind `Mount`
-  (`kai/mount.odin`), as a format alone: what lists or compares the files of a tree refuses one
-  that holds a mount.
+  (`kai/mount.odin`).
+- **Mounts.** A repository of the same org at a pinned revision at a path of a project
+  (`mirai kai mount`, `kai.mount`): checkout writes what it pins, a snapshot and a commit send
+  its edits to its own working change, a merge takes a pin whole or conflicts on it, a publish
+  moves the mounted repository's bookmark first, an unreadable one stays absent and kept. The
+  server keeps what pins reach, refuses removing a mounted repository without force and verifies
+  pins.
 - **Documents.** `Org` v2 (cache policy, who left, and per repository its access, least role,
   owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a journal of moves,
   what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of who
@@ -641,7 +647,6 @@ Built:
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
-- Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).

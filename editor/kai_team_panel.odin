@@ -305,8 +305,8 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
 // What the strip of a job heads with, into buffer.
 @(private)
 kai_job_title :: proc(j:^Kai_Job,state:Kai_Job_State,buffer:[]u8) -> string {
-    DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing to main",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Pulling",.Publish_Folder="Publishing to main",.Pull_Folder="Pulling main"}
-    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish to main",.Pull="Pull",.Switch="Switch",.Restore="Restore",.Clone="Pull",.Publish_Folder="Publish to main",.Pull_Folder="Pull of main"}
+    DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing to main",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Pulling",.Publish_Folder="Publishing to main",.Pull_Folder="Pulling main",.Mount="Mounting"}
+    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish to main",.Pull="Pull",.Switch="Switch",.Restore="Restore",.Clone="Pull",.Publish_Folder="Publish to main",.Pull_Folder="Pull of main",.Mount="Mount"}
     doing,what:=DOING,WHAT
     name:=string(j.name[:j.name_length])
     switch state {

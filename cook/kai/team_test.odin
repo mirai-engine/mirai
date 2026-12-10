@@ -1255,3 +1255,94 @@ a_held_file_moves_only_with_its_holder :: proc(t:^testing.T) {
     testing.expect_value(t,rule_set(&ana.team,org,repo,"art",.None,nil,true),vcs.Error.None)
     testing.expect_value(t,rule_set(&ana.team,org,repo,"art",.None,nil,true),vcs.Error.Missing)
 }
+
+// A mount is a repository of the org at a path of the project, at the change
+// the project pins: an edit in it publishes the mounted repository first,
+// and its own project pulls it. A switch to an old change of the project
+// writes the mounted files as they were then. A member that does not read the
+// mounted repository pulls and publishes the project with the mount absent
+// and kept; listed in it, its next pull writes the files.
+@(test)
+mount_pins_reproduce_history_and_hide_unreadable_repo :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-mounts")
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    ana,bo:Team_Machine
+    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
+    defer team_close(&ana)
+    defer team_close(&bo)
+    l_root:=strings.concatenate({ana.folder,"/library"},context.temp_allocator)
+    g_root:=strings.concatenate({ana.folder,"/game"},context.temp_allocator)
+    b_root:=strings.concatenate({bo.folder,"/game"},context.temp_allocator)
+    write(t,l_root,"project.mirai","{\"name\": \"Library\"}\n")
+    write(t,l_root,"engine.txt","v1\n")
+    write(t,g_root,"project.mirai","{\"name\": \"Game\"}\n")
+    write(t,g_root,"assets/a.txt","one\n")
+    lib,game,b:Project
+    if !testing.expect_value(t,project_create(&lib,l_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&lib)
+    if !testing.expect_value(t,project_create(&game,g_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&game)
+    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
+    _,_,pe:=publish(&lib,&ana.team,{closing="library",join=true,org=org,access=.Listed},nil)
+    if !testing.expectf(t,pe==.None,"publish the library: %s",ana.team.why) {return}
+    _,_,pe=publish(&game,&ana.team,{closing="game",join=true,org=org,access=.Listed},nil)
+    if !testing.expectf(t,pe==.None,"publish the game: %s",ana.team.why) {return}
+
+    _,me:=mount_add(&game,&ana.team,"lib","Library","")
+    if !testing.expectf(t,me==.None,"mount: %s",ana.team.why) {return}
+    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v1\n")
+    first,_,fe:=publish(&game,&ana.team,{closing="with the library"},nil)
+    if !testing.expectf(t,fe==.None,"publish the mount: %s",ana.team.why) {return}
+    write(t,g_root,"lib/engine.txt","v2\n")
+    second,_,se:=publish(&game,&ana.team,{closing="engine v2"},nil)
+    if !testing.expectf(t,se==.None,"publish an edit in the mount: %s",ana.team.why) {return}
+    _,le:=pull(&lib,&ana.team,"",nil)
+    testing.expectf(t,le==.None,"the library pulls: %s",ana.team.why)
+    testing.expect_value(t,read_text(l_root,"engine.txt"),"v2\n")
+    list:=make([dynamic]Mount_View,context.temp_allocator)
+    testing.expect_value(t,mounts(&game,&ana.team,&list),vcs.Error.None)
+    testing.expectf(t,len(list)==1 && list[0].path=="lib" && list[0].repo=="Library" && !list[0].absent && !list[0].file,"the mount lists: %v",list[:])
+
+    // An old change of the project has the mounted files of then.
+    _,we:=switch_to(&game,&ana.team,{first},"",nil)
+    testing.expectf(t,we==.None,"switch back: %s",ana.team.why)
+    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v1\n")
+    _,we=switch_to(&game,&ana.team,{second},"",nil)
+    testing.expect_value(t,we,vcs.Error.None)
+    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v2\n")
+
+    // A writer of the game alone does not read the library: its mount is absent, and kept.
+    invite,ie:=remote.team_invite(&ana.team,org,.None,"Bo")
+    testing.expect_value(t,ie,vcs.Error.None)
+    _,je:=remote.team_join(&bo.team,invite)
+    if !testing.expectf(t,je==.None,"join: %s",bo.team.why) {return}
+    key:=bo.team.identity.key
+    testing.expect_value(t,repo_access_set(&ana.team,org,game.workspace.repo.id,{member=key,role=vcs.Role.Writer}),vcs.Error.None)
+    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,game.workspace.repo.id)==.None,"clone: %s",bo.team.why) {return}
+    defer project_close(&b)
+    _,pe=pull(&b,&bo.team,"",nil)
+    testing.expectf(t,pe==.None,"a pull with a mount it does not read: %s",bo.team.why)
+    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
+    _,there:=read(b_root,"lib/engine.txt")
+    testing.expect(t,!there,"what it does not read is not on its disk")
+    clear(&list)
+    testing.expect_value(t,mounts(&b,&bo.team,&list),vcs.Error.None)
+    testing.expectf(t,len(list)==1 && list[0].absent,"the mount shows absent: %v",list[:])
+    write(t,b_root,"assets/a.txt","bo's\n")
+    _,_,pe=publish(&b,&bo.team,{closing="from bo"},nil)
+    testing.expectf(t,pe==.None,"it publishes the project around it: %s",bo.team.why)
+    _,pe=pull(&game,&ana.team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",ana.team.why)
+    testing.expect_value(t,read_text(g_root,"assets/a.txt"),"bo's\n")
+    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v2\n")
+
+    // Listed as a reader of the library, its next pull writes the mount.
+    testing.expect_value(t,repo_access_set(&ana.team,org,lib.workspace.repo.id,{member=key,role=vcs.Role.Reader}),vcs.Error.None)
+    orgs_sync(&bo.team)
+    _,pe=pull(&b,&bo.team,"",nil)
+    testing.expectf(t,pe==.None,"pull once it reads the library: %s",bo.team.why)
+    testing.expect_value(t,read_text(b_root,"lib/engine.txt"),"v2\n")
+}

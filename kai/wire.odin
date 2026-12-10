@@ -43,7 +43,7 @@ Msg :: enum u8 {
     Member_Set,    // org, key, role u8, person, device
     Member_Remove, // org, key
     Repo_Set,      // org, repo, access u8, min_role u8, owner repo, name, count u16 x (key, role u8): the repository as authority.Repo says it
-    Repo_Remove,   // org, repo
+    Repo_Remove,   // org, repo, force u8 -> Ok; Fail(Mounted) when a bookmark of another repository mounts it and force is 0
     Invite_Make,   // org, role u8, seconds u32, person -> secret [32]u8
     Invite_Redeem, // org, secret, person, device -> role u8
     Invite_Drop,   // org, hash
@@ -97,6 +97,7 @@ Refusal :: enum u8 {
     Stale,        // what the request stands on is behind what the server holds
     Gone,         // the content was removed from the repository for good
     Read_Only,    // this server follows another, which takes the writes
+    Mounted,      // a bookmark of another repository mounts it
 }
 
 Event_Kind :: enum u8 {None,Refs,Org,Note,Meet}
