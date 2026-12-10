@@ -108,7 +108,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expectf(t,je==.None,"the project joins the org: %s",mac.team.why)
     first,moved,pe:=publish(&p,&mac.team,{closing="first version"},nil)
     if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
-    testing.expectf(t,moved.chunks>0 && moved.bytes>0 && strings.contains(publish_text("abc",BOOKMARK_DEFAULT,moved),"uploaded"),"the publish says what it uploaded: %v",moved)
+    testing.expectf(t,moved.chunks>0 && moved.bytes>0 && strings.contains(publish_text("abc",vcs.BOOKMARK_DEFAULT,moved),"uploaded"),"the publish says what it uploaded: %v",moved)
     v:Org_View
     testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
     testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].access==.Public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
@@ -177,7 +177,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     seen:=false
     for b in list {seen||=b.name=="Ben@laptop" && b.by==pc.team.identity.key && b.target==committed && b.here}
     if !testing.expectf(t,seen,"the first machine sees the commit as Ben@laptop: %v",list) {return}
-    main_target,_:=remote.team_bookmark(&mac.team,org,link.repo,BOOKMARK_DEFAULT)
+    main_target,_:=remote.team_bookmark(&mac.team,org,link.repo,vcs.BOOKMARK_DEFAULT)
     testing.expect(t,main_target==first,"a backup moves main on no machine")
     on,we:=revision_resolve(&p,&mac.team,"Ben@laptop")
     testing.expect(t,we==.None && on==committed,"the commit resolves by who and where")
@@ -210,7 +210,7 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     write(t,root,"assets/mine.txt","the first machine's own\n")
     _,_,stale:=publish(&p,&mac.team,{closing="mine"},nil)
     testing.expectf(t,stale==.Stale && strings.contains(mac.team.why,"mirai kai pull"),"a publish behind main is refused, with what to do: %v %s",stale,mac.team.why)
-    main_target,_=remote.team_bookmark(&mac.team,org,link.repo,BOOKMARK_DEFAULT)
+    main_target,_=remote.team_bookmark(&mac.team,org,link.repo,vcs.BOOKMARK_DEFAULT)
     testing.expect(t,main_target==second,"main is where the second machine put it")
     state=project_sync_state(&mac.s,&mac.team,root)
     testing.expectf(t,sync_behind(state.sync) && !state.main_here,"main moved and its files are not here yet: %v",state)
@@ -332,7 +332,7 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     testing.expect_value(t,read_text(b_root,"assets/a.txt"),"two, from a\n")
 
     // Another bookmark the same way, and its retry pulls that bookmark: main stays where it was.
-    main,_:=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    main,_:=remote.team_bookmark(team,org,link.repo,vcs.BOOKMARK_DEFAULT)
     write(t,a_root,"assets/side.txt","a's side\n")
     _,_,pe=publish(&a,team,{name="side",closing="side from a"},nil)
     testing.expectf(t,pe==.None,"a publishes side: %s",team.why)
@@ -341,7 +341,7 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     testing.expectf(t,pe==.Stale && strings.contains(team.why,"side is at"),"a publish behind side is refused: %v %s",pe,team.why)
     published,_,re:=publish(&b,team,{name="side",closing="side from b",retry=true},nil)
     side,_:=remote.team_bookmark(team,org,link.repo,"side")
-    still,_:=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    still,_:=remote.team_bookmark(team,org,link.repo,vcs.BOOKMARK_DEFAULT)
     testing.expectf(t,re==.None && side==published && still==main,"the retry takes side and publishes it: %v %s",re,team.why)
     testing.expect_value(t,read_text(b_root,"assets/side.txt"),"a's side\n")
 }
@@ -386,7 +386,7 @@ a_revert_takes_main_back_in_a_new_change :: proc(t:^testing.T) {
     testing.expect(t,fe==.None && place==published[1])
     back,_,re:=revert(&a,team,"",place)
     if !testing.expectf(t,re==.None,"revert: %s",team.why) {return}
-    main,_:=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    main,_:=remote.team_bookmark(team,org,link.repo,vcs.BOOKMARK_DEFAULT)
     c,_:=vcs.change_get(s,back,context.temp_allocator)
     two,_:=vcs.change_get(s,published[1],context.temp_allocator)
     testing.expect(t,main==back && c.tree==two.tree && len(c.parents)==1 && c.parents[0]==published[2] && strings.has_prefix(c.description,"Revert main to "))
@@ -407,10 +407,10 @@ a_revert_takes_main_back_in_a_new_change :: proc(t:^testing.T) {
     // Another revert takes main to what the first left.
     forth,_,fre:=revert(&a,team,"",published[2])
     testing.expectf(t,fre==.None,"revert: %s",team.why)
-    main,_=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    main,_=remote.team_bookmark(team,org,link.repo,vcs.BOOKMARK_DEFAULT)
     testing.expect_value(t,main,forth)
     clear(&list)
-    testing.expect_value(t,moves(&a,team,BOOKMARK_DEFAULT,&list),vcs.Error.None)
+    testing.expect_value(t,moves(&a,team,vcs.BOOKMARK_DEFAULT,&list),vcs.Error.None)
     testing.expect(t,len(list)==5 && list[0].why==.Revert && list[1].why==.Revert && list[2].why==.Publish)
     log:=make([dynamic]Audit_View,context.temp_allocator)
     testing.expectf(t,audit(team,org,2,&log)==.None,"audit: %s",team.why)
@@ -483,7 +483,7 @@ a_publish_that_is_refused_leaves_the_working_change_as_it_was :: proc(t:^testing
         _,se:=snapshot(w)
         testing.expect_value(t,se,vcs.Error.None)
         view,op,working:=w.repo.view_address,w.repo.op,vcs.repo_working(&w.repo)
-        main,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,BOOKMARK_DEFAULT)
+        main,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,vcs.BOOKMARK_DEFAULT)
         _,_,pe:=publish(&q,&pc.team,{closing="from ben"},nil)
         testing.expectf(t,pe==c.refused && strings.contains(pc.team.why,c.says),"%s: refused as %v, saying %q: %v %s",c.name,c.refused,c.says,pe,pc.team.why)
         held,_:=vcs.change_get(&pc.s,vcs.repo_working(&w.repo),context.temp_allocator)
@@ -491,7 +491,7 @@ a_publish_that_is_refused_leaves_the_working_change_as_it_was :: proc(t:^testing
         _,re:=redo(w,1,nil)
         testing.expectf(t,re==.Missing && w.repo.op==op,"%s: a redo has nothing to do again: %v",c.name,re)
         testing.expect_value(t,orgs_sync(&mac.team),1)
-        after,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,BOOKMARK_DEFAULT)
+        after,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,vcs.BOOKMARK_DEFAULT)
         testing.expectf(t,main!={} && after==main,"%s: main stays where it was",c.name)
     }
     ben:=authority.Member{key=pc.team.identity.key,role=.Writer,name="Ben",device="laptop"}
@@ -505,7 +505,7 @@ a_publish_that_is_refused_leaves_the_working_change_as_it_was :: proc(t:^testing
     _,_,pe:=publish(&q,&pc.team,{closing="from ben"},nil)
     testing.expectf(t,pe==.Io && strings.contains(pc.team.why,"mirai kai pull") && w.repo.op==op && vcs.repo_working(&w.repo)==working,"a publish cut after the server took it says a pull closes it: %v %s",pe,pc.team.why)
     testing.expect_value(t,orgs_sync(&mac.team),1)
-    main,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,BOOKMARK_DEFAULT)
+    main,_:=remote.team_bookmark(&mac.team,x.org,p.workspace.repo.id,vcs.BOOKMARK_DEFAULT)
     closed,_:=vcs.change_get(&pc.s,main,context.temp_allocator)
     open,_:=vcs.change_get(&pc.s,working,context.temp_allocator)
     testing.expect(t,main!={} && closed.id==open.id && closed.description=="from ben","main is the working change as the publish closed it")
@@ -681,7 +681,7 @@ each_verb_acts_or_says_why_in_each_state :: proc(t:^testing.T) {
     table:=[State][Verb]Cell{
         .In_No_Org={.Pull=in_no_org,.Lock=in_no_org,.Publish=in_no_org,.Status=acts,.Commit=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
         .On_Main={.Commit={.Invalid_Argument,"change a file or describe it"},.Status=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts,.Publish=acts},
-        .Behind={.Publish={.Stale,"mirai kai pull"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts},
+        .Behind={.Publish={.Stale,"mirai kai pull"},.Lock={.Stale,"mirai kai pull"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
         .Conflicted={.Publish={.Invalid_Argument,"mirai kai resolve"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts,.Lock=acts},
         .Reader={.Lock={.Unauthorized,""},.Publish={.Unauthorized,"a writer"},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
         .Offline={.Lock={.Unreachable,""},.Publish={.Unreachable,""},.Status=acts,.Commit=acts,.Pull=acts,.Switch=acts,.Resolve=acts,.Undo=acts,.Redo=acts,.Restore=acts},
@@ -1054,4 +1054,95 @@ a_repository_is_for_whom_an_admin_says :: proc(t:^testing.T) {
         if r.name=="Notes" {testing.expectf(t,r.access==.Listed && r.role==.Writer && len(r.roles)==1 && r.roles[0].you,"who lists a repository is the first it lists: %v",r)}
     }
     testing.expect_value(t,len(v.repos),2)
+}
+
+// A file no driver merges is told apart from one a driver merges, and its
+// lock is taken on the version main has: a machine behind main is told to
+// pull first. Another's publish that changes it is refused, naming who holds
+// it, and changes nothing; the holder's publish goes and lets go of what it
+// published alone. A rule an admin sets stays through every publish.
+@(test)
+a_held_file_moves_only_with_its_holder :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-locks")
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    ana,bo:Team_Machine
+    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
+    defer team_close(&ana)
+    defer team_close(&bo)
+    a_root:=strings.concatenate({ana.folder,"/a"},context.temp_allocator)
+    b_root:=strings.concatenate({bo.folder,"/b"},context.temp_allocator)
+    write(t,a_root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    write(t,a_root,"art/hero.bin","\x00one")
+    write(t,a_root,"art/tree.bin","\x00tree")
+    write(t,a_root,"notes.txt","one\n")
+    a,b:Project
+    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&a)
+    testing.expect(t,unmergeable(&a,"art/hero.bin") && !unmergeable(&a,"notes.txt") && !unmergeable(&a,"project.mirai") && !unmergeable(&a,"none.bin"),"what no driver merges is told apart")
+    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
+    if _,_,pe:=publish(&a,&ana.team,{closing="first",join=true,org=org},nil);!testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
+    repo:=a.workspace.repo.id
+    invite,_:=remote.team_invite(&ana.team,org,.Writer,"Bo")
+    if _,je:=remote.team_join(&bo.team,invite);!testing.expectf(t,je==.None,"join: %s",bo.team.why) {return}
+    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,repo)==.None,"clone: %s",bo.team.why) {return}
+    defer project_close(&b)
+    if _,pe:=pull(&b,&bo.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.team.why) {return}
+
+    // Ana publishes the tree again; Bo, behind, may not lock it until he pulls.
+    write(t,a_root,"art/tree.bin","\x00tree two")
+    if _,_,pe:=publish(&a,&ana.team,{closing="tree"},nil);!testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
+    _,le:=lock(&b,&bo.team,"art/tree.bin")
+    testing.expectf(t,le==.Stale && strings.contains(bo.team.why,"mirai kai pull"),"a lock of a version main left is refused: %v %s",le,bo.team.why)
+    _,le=lock(&b,&bo.team,"art/hero.bin")
+    testing.expectf(t,le==.None,"a file main did not change since is locked: %s",bo.team.why)
+    _,le=lock(&b,&bo.team,"art/new.bin")
+    testing.expectf(t,le==.None,"a file main does not have is locked: %s",bo.team.why)
+    if _,pe:=pull(&b,&bo.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.team.why) {return}
+    _,le=lock(&b,&bo.team,"art/tree.bin")
+    testing.expectf(t,le==.None,"once pulled, it is locked: %s",bo.team.why)
+    holder,ae:=lock(&a,&ana.team,"art/hero.bin")
+    testing.expectf(t,ae==.Locked && holder=="Bo@laptop" && strings.contains(ana.team.why,"Bo@laptop holds art/hero.bin"),"%v %s",ae,ana.team.why)
+
+    // Ana's publish of it is refused and leaves her working change open.
+    write(t,a_root,"art/hero.bin","\x00ana's")
+    _,_,pe:=publish(&a,&ana.team,{closing="hero"},nil)
+    testing.expectf(t,pe==.Locked && strings.contains(ana.team.why,"Bo@laptop holds art/hero.bin"),"%v %s",pe,ana.team.why)
+    c,_:=vcs.change_get(&ana.s,vcs.repo_working(&a.workspace.repo),context.temp_allocator)
+    testing.expect_value(t,c.description,"")
+    write(t,a_root,"art/hero.bin","\x00one")
+    write(t,a_root,"notes.txt","two\n")
+    if _,_,pe=publish(&a,&ana.team,{closing="notes"},nil);!testing.expectf(t,pe==.None,"what nobody holds is published: %s",ana.team.why) {return}
+
+    // Bo publishes it and lets go of it alone.
+    if _,pe:=pull(&b,&bo.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.team.why) {return}
+    write(t,b_root,"art/hero.bin","\x00bo's")
+    if _,_,pe=publish(&b,&bo.team,{closing="hero"},nil);!testing.expectf(t,pe==.None,"the holder publishes: %s",bo.team.why) {return}
+    list:=make([dynamic]Lock_View,context.temp_allocator)
+    testing.expect_value(t,locks(&a,&ana.team,&list),vcs.Error.None)
+    if !testing.expect_value(t,len(list),2) {return}
+    testing.expect(t,list[0].path=="art/new.bin" && list[1].path=="art/tree.bin" && list[1].holder=="Bo@laptop" && !list[1].mine,"what it did not publish it holds still")
+    released,ue:=unlock(&b,&bo.team,nil)
+    testing.expect(t,ue==.None && released==2)
+
+    // A rule is an admin's and stays through every publish.
+    testing.expect_value(t,rule_set(&bo.team,org,repo,"art",.Admin,nil),vcs.Error.Unauthorized)
+    testing.expectf(t,rule_set(&ana.team,org,repo,"art",.Admin,nil)==.None,"an admin sets a rule: %s",ana.team.why)
+    for text in ([]string{"\x00a1","\x00a2"}) {
+        if _,pe:=pull(&a,&ana.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",ana.team.why) {return}
+        write(t,a_root,"art/hero.bin",text)
+        _,_,pe=publish(&a,&ana.team,{closing=text},nil)
+        testing.expectf(t,pe==.None,"who the rule lets publishes: %s",ana.team.why)
+    }
+    if _,pe:=pull(&b,&bo.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.team.why) {return}
+    write(t,b_root,"art/tree.bin","\x00bo's tree")
+    _,_,pe=publish(&b,&bo.team,{closing="tree"},nil)
+    testing.expectf(t,pe==.Locked && strings.contains(bo.team.why,"a rule of an admin keeps art for admins and up"),"%v %s",pe,bo.team.why)
+    clear(&list)
+    testing.expect_value(t,locks(&b,&bo.team,&list),vcs.Error.None)
+    testing.expect(t,len(list)==1 && list[0].rule && list[0].holder=="admins and up","no publish drops a rule")
+    testing.expect_value(t,rule_set(&ana.team,org,repo,"art",.None,nil,true),vcs.Error.None)
+    testing.expect_value(t,rule_set(&ana.team,org,repo,"art",.None,nil,true),vcs.Error.Missing)
 }

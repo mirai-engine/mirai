@@ -168,7 +168,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,org=params.org,repo=params.repo,revision=params.revision,join=params.join,access=params.access,retry=params.retry,started=time.tick_now()}
     j.folder_length=copy(j.folder[:],params.folder)
     j.name_length=copy(j.name[:],params.name)
-    j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:ka.BOOKMARK_DEFAULT)
+    j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:vcs.BOOKMARK_DEFAULT)
     j.description_length=copy(j.description[:],params.description)
     j.parents_count=copy(j.parents[:],params.parents)
     j.paths=make([dynamic]string,runtime.heap_allocator())
@@ -356,12 +356,12 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     case .Publish_Folder:
         change,published:=ka.project_publish_folder(j.s,team,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
         j.change_length=copy(j.change[:],change)
-        j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],ka.BOOKMARK_DEFAULT,published))
+        j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],vcs.BOOKMARK_DEFAULT,published))
     case .Pull_Folder:
         folder:=string(j.folder[:j.folder_length])
         pulled:=ka.project_pull_folder(j.s,team,folder,j.types,progress,cancel) or_return
         j.offline,j.conflicts=pulled.offline,pulled.conflicts
-        j.said_length=copy(j.said[:],kai_pulled_text(pulled,ka.BOOKMARK_DEFAULT))
+        j.said_length=copy(j.said[:],kai_pulled_text(pulled,vcs.BOOKMARK_DEFAULT))
     }
     return .None
 }

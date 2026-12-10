@@ -1443,3 +1443,41 @@ a_graph_reaches_a_change_from_any_of_its_tips :: proc(t:^testing.T) {
         if len(tips)==1 {testing.expectf(t,graph_is_ancestor(&g,rev(c.a),tips[0])==c.expect,"as an ancestor: %v",c)}
     }
 }
+
+// A file a driver, or the text driver, merges is told apart from one only the
+// binary driver takes, which conflicts whole: what is locked once edited.
+// A path of a tree is found through its folders, and nothing past a file.
+@(test)
+what_no_driver_merges_is_told_apart_and_found_by_path :: proc(t:^testing.T) {
+    testing.expect(t,drivers_merge_file(nil,"a.txt",transmute([]u8)string("one\n")),"text merges")
+    testing.expect(t,!drivers_merge_file(nil,"a.bin",{0,1,2}),"binary does not")
+    knows:=Driver{merge=proc(_:rawptr,input:^Driver_Input,out:^[dynamic]u8) -> Driver_Result {
+        return len(input.ours)>0 && input.ours[0]==0?.Resolved:.Unsupported
+    }}
+    testing.expect(t,drivers_merge_file({knows},"a.bin",{0,1,2}),"a driver that knows it merges it")
+    f,ok:=fixture(t,"kai-tree-entry")
+    if !ok {return}
+    defer store.close(&f.s)
+    files:=make([dynamic]File,context.temp_allocator)
+    for x in ([][2]string{{"art/hero.bin","\x00hero"},{"art/maps/a.scene","a"},{"readme.txt","hi"}}) {
+        address,e:=store.put(&f.s,transmute([]u8)x[1])
+        testing.expect_value(t,e,store.Error.None)
+        append(&files,File{path=x[0],kind=.File,address=address,size=u64(len(x[1]))})
+    }
+    root,te:=tree_build(&f.s,files[:])
+    if !testing.expect_value(t,te,Error.None) {return}
+    for x in files {
+        entry,e:=tree_entry(&f.s,root,x.path)
+        testing.expectf(t,e==.None && entry.kind==.File && entry.address==x.address,"%s: %v",x.path,e)
+    }
+    entry,e:=tree_entry(&f.s,root,"art/maps")
+    testing.expect(t,e==.None && entry.kind==.Folder && entry.files==1)
+    for path in ([]string{"art/none.bin","readme.txt/x","none/a","art/hero.bin/x"}) {
+        entry,e=tree_entry(&f.s,root,path)
+        testing.expectf(t,e==.None && entry.address=={},"%s: %v",path,e)
+    }
+    entry,e=tree_entry(&f.s,{},"a")
+    testing.expect(t,e==.None && entry.address=={},"an empty tree holds nothing")
+    _,e=tree_entry(&f.s,root,"../a")
+    testing.expect_value(t,e,Error.Invalid_Argument)
+}

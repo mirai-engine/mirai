@@ -24,9 +24,6 @@ import "mirai:kai/remote"
 // the server nothing, and a pull takes what an earlier one brought when it
 // does not answer; a backup and a publish say in t.why what to do then.
 
-// What a project publishes to and is pulled from by default.
-BOOKMARK_DEFAULT :: "main"
-
 // The org repository the workspace is.
 project_of :: proc(p:^Project,t:^remote.Team) -> (l:remote.Link,error:vcs.Error) {
     ok:bool
@@ -160,7 +157,7 @@ bookmark_default :: proc(list:[]Shared_Bookmark) -> int {
     first:=-1
     for b,i in list {
         if b.by!={} {continue}
-        if b.name==BOOKMARK_DEFAULT {return i}
+        if b.name==vcs.BOOKMARK_DEFAULT {return i}
         if first<0 {first=i}
     }
     return first
@@ -221,7 +218,7 @@ Pulled :: struct {
 // or its files never came.
 pull :: proc(p:^Project,t:^remote.Team,target:string,changed:^[dynamic]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
     l:=project_of(p,t) or_return
-    name:=target!=""?target:BOOKMARK_DEFAULT
+    name:=target!=""?target:vcs.BOOKMARK_DEFAULT
     se:remote.Session
     if e:=remote.team_connect(t,l.org,&se,cancel);e==.None {
         defer remote.session_close(&se)
@@ -237,7 +234,7 @@ pull :: proc(p:^Project,t:^remote.Team,target:string,changed:^[dynamic]string,pr
     }
     at,shared:=shared_find(t,l,name)
     if !shared {
-        t.why=name==BOOKMARK_DEFAULT?fmt.tprintf("nobody published %s yet%s: publish from a machine that has the project",name,pulled.offline?", as the org's server said last":""):fmt.tprintf("%q names nothing the org shares of this project: mirai kai bookmark lists its shared bookmarks and the machines that backed up",target)
+        t.why=name==vcs.BOOKMARK_DEFAULT?fmt.tprintf("nobody published %s yet%s: publish from a machine that has the project",name,pulled.offline?", as the org's server said last":""):fmt.tprintf("%q names nothing the org shares of this project: mirai kai bookmark lists its shared bookmarks and the machines that backed up",target)
         return pulled,.Missing
     }
     integrated,e:=integrate(p,t,at,name,changed)
@@ -360,15 +357,15 @@ Publish_Options :: struct {
 // and only then closes the working change in the operation log, in one
 // operation. Until the server moved the bookmark the log and the working
 // copy are as they were: whatever refuses it (a file in conflict, a plugin
-// pin nobody can fetch, an org it is not in or does not write in, a server
-// that does not answer, a bookmark that moved past it, another machine that
-// published meanwhile: Stale) or cuts it leaves no operation, and a redo has
-// nothing to do again. One cut between the server's move and the operation
+// pin nobody can fetch, an org it is not in or does not write in, a file
+// another holds: Locked, a server that does not answer, a bookmark that moved
+// past it, another machine that published meanwhile: Stale) or cuts it
+// leaves no operation, and a redo has nothing to do again. One cut between the server's move and the operation
 // leaves the bookmark on the closed change and the working change open: the
 // next pull stands the working copy on it (integrate). Nothing of another
 // machine is ever dropped.
 publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dynamic]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (revision:vcs.Revision,published:Published,error:vcs.Error) {
-    name:=options.name!=""?options.name:BOOKMARK_DEFAULT
+    name:=options.name!=""?options.name:vcs.BOOKMARK_DEFAULT
     if !vcs.bookmark_name_valid(name) {
         t.why=fmt.tprintf("%q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX)
         return {},{},.Invalid_Argument
@@ -418,7 +415,6 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
             return {},{},e
         }
     }
-    locks_release_own(t,&se,l)
     published=published_of(t,&se,l.org)
     return
 }
@@ -447,8 +443,9 @@ publish_conflicts :: proc(p:^Project,t:^remote.Team,after:string) -> vcs.Error {
 publish_send :: proc(p:^Project,t:^remote.Team,se:^remote.Session,l:remote.Link,refs:^authority.Refs,name:string,revision:vcs.Revision) -> vcs.Error {
     push_to(p.workspace.repo.s,t,se,l,refs,revision) or_return
     m,e:=remote.bookmark_move(se,l.org,l.repo,name,authority.refs_bookmark(refs,name),revision)
+    if e==.Locked {held_why(t,se,l)}
     if e!=.None {
-        t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)
+        if e!=.Locked {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
         return e
     }
     remote.team_refs_sync(t,se,l.org,l.repo)
@@ -915,7 +912,7 @@ org_view :: proc(t:^remote.Team,id:vcs.Org_Id,v:^Org_View,allocator:=context.tem
             }
             x.roles[k].role=listed.role
         }
-        if target,published:=remote.team_bookmark(t,id,r.id,BOOKMARK_DEFAULT);published {
+        if target,published:=remote.team_bookmark(t,id,r.id,vcs.BOOKMARK_DEFAULT);published {
             x.main_state=.Coming
             if c,ce:=vcs.change_get(s,target,context.temp_allocator);ce==.None {
                 x.main_state=.Here
@@ -995,7 +992,7 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Team,root:string,allocator:=
     // A working change that does not read is published by nobody this machine can tell.
     state.sync=.Unpublished
     if ce!=.None {return}
-    main_target,has_main:=remote.team_bookmark(t,l.org,l.repo,BOOKMARK_DEFAULT)
+    main_target,has_main:=remote.team_bookmark(t,l.org,l.repo,vcs.BOOKMARK_DEFAULT)
     if !has_main {return}
     ours:=working_ours(s,working,&c)
     ahead:=false

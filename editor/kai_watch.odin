@@ -221,7 +221,7 @@ kai_watch_locks :: proc(w:^Kai_Watch,link:remote.Link,allocator:=context.temp_al
     defer sync.mutex_unlock(&w.lock)
     if link=={} || w.locks_of!=link {return nil,false}
     locks=make([]ka.Lock_View,len(w.locks),allocator)
-    for x,i in w.locks {locks[i]={path=strings.clone(x.path,allocator),holder=strings.clone(x.holder,allocator),mine=x.mine}}
+    for x,i in w.locks {locks[i]={path=strings.clone(x.path,allocator),holder=strings.clone(x.holder,allocator),mine=x.mine,rule=x.rule}}
     return locks,w.locks_stale
 }
 
@@ -239,7 +239,7 @@ kai_watch_locks_keep :: proc(w:^Kai_Watch,link:remote.Link,list:[]ka.Lock_View) 
     if vmem.arena_init_growing(&w.locks_arena)!=nil {return}
     a:=vmem.arena_allocator(&w.locks_arena)
     kept:=make([]ka.Lock_View,len(list),a)
-    for x,i in list {kept[i]={path=strings.clone(x.path,a),holder=strings.clone(x.holder,a),mine=x.mine}}
+    for x,i in list {kept[i]={path=strings.clone(x.path,a),holder=strings.clone(x.holder,a),mine=x.mine,rule=x.rule}}
     w.locks=kept
 }
 
@@ -421,7 +421,7 @@ kai_watch_hold :: proc(team:^remote.Team,target:remote.Link,watching:^remote.Ses
         told^={}
         return
     }
-    main,published:=remote.team_bookmark(team,target.org,target.repo,ka.BOOKMARK_DEFAULT)
+    main,published:=remote.team_bookmark(team,target.org,target.repo,vcs.BOOKMARK_DEFAULT)
     same:=told.on==watching.c
     if same && main==told.revision {return}
     holds:vcs.Revision

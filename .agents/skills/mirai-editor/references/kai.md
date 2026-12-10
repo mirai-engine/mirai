@@ -186,11 +186,14 @@ server.
 - Pull (Changes, `kai.pull`) starts a pull job: it brings main and takes it into the working
   copy, local edits and commits staying and a clash becoming a conflict the tab lists.
 - Locks (`kai.lock`: with `files` it takes them, with `release` it gives them up, with neither
-  it lists) are advisory: a publish is not refused by one. A
-  changed file's row has a lock column (`kai_lock_of`): this device's lock in accent releases it,
-  another device's names its holder in danger, and on hover a free file offers Lock. LOCKS lists
-  every lock of the repository with its holder, this device's with release. While the server does
-  not answer, a danger strip says the locks are as it said last.
+  it lists; `force` takes over or drops another's, an admin's) stop a publish that changes a file
+  another holds, on the server ([locks](../../mirai-kai/references/sync.md#locks)). An edited
+  file no driver merges is locked at once (`kai_lock_apart`), unless another holds it. Rules are
+  an admin's, through `kai.org` with `hold`. A changed file's row has a lock column (`kai_lock_of`):
+  this device's lock in accent releases it, another device's names its holder in danger, and on
+  hover a free file offers Lock. LOCKS lists every lock of the repository with its holder, this
+  device's with release. While the server does not answer, a danger strip says the locks are as it
+  said last.
 - BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, the
   repository's shared ones and the newest backed-up commit of each other machine of the org, as
   person@device (each clickable to start a change on it, with no move arrow).

@@ -79,7 +79,7 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 | `None` | public repositories, those that give it a role | what a role given in a repository lets it |
 | `Reader` | the org's repositories, their holds | nothing |
 | `Writer` | the org's repositories, their holds | uploads, shared bookmarks, locks, the cache, new repositories |
-| `Admin` | every repository, the invites and tokens | members, roles, renames, removals, invites, tokens, locks of others |
+| `Admin` | every repository, the invites and tokens | members, roles, renames, removals, invites, tokens, locks of others, rules |
 
 - The server reads the role of the device a connection proved from the org's document again at
   most every `ROLE_SECONDS`, so a removed member loses its rights within seconds.
@@ -141,11 +141,11 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   with when it moved, its holds sorted by path ([locks](sync.md#locks)) and the journal of the
   last `MOVES_MAX` (256) moves of its bookmarks, oldest first (`moves`: the bookmark, from, to,
   who, when and why). The format also keeps what was removed from it for good (`obliterated`),
-  which nothing writes yet, as nothing writes a hold of kind `Rule` or the repository's
-  `authority.Uploads` document.
+  which nothing writes yet, as nothing writes the repository's `authority.Uploads` document.
 - A bookmark moves only from where its mover saw it (`Bookmark_Move` with `expect` and `next`):
   of two publishes at once one holds and the other is told where the bookmark went
-  (`a_bookmark_moves_only_from_where_its_mover_saw_it`). A device's head is moved only by that
+  (`a_bookmark_moves_only_from_where_its_mover_saw_it`), and only when no hold keeps a path it
+  changes from its mover ([locks](sync.md#locks)). A device's head is moved only by that
   device (`Head_Set`), so a backup never races.
 - What is published only moves forward: the server moves a bookmark only to a change that comes
   from where it is, whoever asks, and refuses anything else as `Diverged` with what to do
@@ -181,10 +181,11 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 
 - Every write of the authority that another member sees leaves one line in the org's log: the
   org made, a member set or removed, a repository set or removed, an invite or a token made,
-  dropped or used, a move of a bookmark. A line is the time in ns, the key of who did it, the
-  repository (`-` for the org itself) and what was done, with changes named by the start of their
-  change ids. A write that is refused or changes nothing leaves none, and a device's own head and
-  its own locks are not in it (`audit_log_records_every_authority_write`).
+  dropped or used, a move of a bookmark, a rule set, a hold of another taken over or dropped. A line
+  is the time in ns, the key of who did it, the repository (`-` for the org itself) and what was
+  done, with changes named by the start of their change ids. A write that is refused or changes
+  nothing leaves none, and a device's own head and its own locks are not in it
+  (`audit_log_records_every_authority_write`).
 - The log is documents of the backing as any other (`kai/authority/audit.odin`), in numbered
   segments `log/<org hex>/<n>`: the last is written again whole with the next line by
   compare-and-swap, and past `AUDIT_SEGMENT` (256 KiB) the line begins the next segment, so
@@ -215,14 +216,15 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
 - **Publish** (`publish`; `mirai kai publish [bookmark] [-m text]`, `kai.publish`, Publish to
   main and the launcher's Publish) asks first whatever may refuse it, closes the working change,
   uploads it as this device's head, and moves the bookmark (main by default) from where it read
-  it to the change ([publish](sync.md#publish)). Then it releases every lock this device holds in
-  the repository. `publish_text` says what went up and where.
+  it to the change ([publish](sync.md#publish)). The move ends this device's locks of the paths it
+  published ([locks](sync.md#locks)). `publish_text` says what went up and where.
 - What refuses a publish, each with what to do, and the working change open as it was: a file in
   conflict (`mirai kai resolve`); a plugin from git pinned at a commit no remote-tracking branch
   of its checkout holds, with the `git push` that fixes it (`cook/install` `pin_unpushed`: the
   machines that pull the project could not bring it); a reader's role; a working copy that does
   not hold where the bookmark is now (`publish_descends`: another machine published since, so the
-  publish would drop it; `Stale`, and `mirai kai pull` or the tab's Pull takes it). Then
+  publish would drop it; `Stale`, and `mirai kai pull` or the tab's Pull takes it); a file another
+  holds (`Locked`, naming who and how it ends). Then
   `publish_closed` gives what the bookmark moves to: the working change as the publish closes it
   when it changed a file, has a description or merges, or its parent when there is nothing to
   close. The operation log changes only after the server moved the bookmark. There is no

@@ -219,8 +219,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   another's objects, and evicting the cache never touches history.
 - The first output of a cache key stands, and a key names an output only once the server holds it
   whole.
-- A lock is advice: it refuses no commit and no publish. It is a hold of its repository's refs
-  with one holder and no time of its own: it stands until its holder drops it or publishes.
+- A hold stops a publish on the server: a bookmark moves only when no lock of another and no rule
+  keeps a path it changes from its mover. A lock has no clock: it ends when its holder publishes
+  that path or drops it, or an admin drops it with `--force`; a rule persists across publishes.
 - Each repository of an org has its own store on the server, and a member's role in it is what
   the org and the repository say (`authority.org_repo_role`): a member of role `None` reads no
   repository it was not given, and everything the server answers goes by that role.
@@ -269,14 +270,15 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `the_journal_keeps_the_last_moves_and_why`, `audit_log_records_every_authority_write`,
   `hostile_log_lines_are_refused`, `a_write_that_lost_a_race_is_made_again_on_what_won`,
   `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
-  `a_lock_holds_until_dropped_or_taken_over` and `hostile_documents_are_refused` in
+  `a_lock_holds_until_dropped_or_taken_over`, `a_held_path_moves_only_with_its_holder`,
+  `write_rule_persists_across_publishes` and `hostile_documents_are_refused` in
   `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
   `a_bookmark_moves_only_forward_on_the_server`, `a_role_given_up_ends_at_once`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
-  `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,
+  `a_cache_keeps_the_first_output_of_a_key`, `a_lock_stops_another_publish_on_the_server`,
   `a_chunk_of_one_repository_is_not_served_through_another`,
   `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
@@ -291,6 +293,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
+  `a_held_file_moves_only_with_its_holder`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
   `a_project_in_no_org_says_how_to_link_it` and
   `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;

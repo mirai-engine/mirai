@@ -126,6 +126,17 @@ NOW :: i64(1_000_000_000_000)
 @(private="file")
 SECOND :: i64(1_000_000_000)
 
+// Takes the lock of path for who, checked against main where it is now.
+@(private="file")
+lock :: proc(b:Backing,org:kai.Org_Id,r:kai.Repo_Id,who:kai.Key,path:string,now:i64,force:=false) -> (holder:kai.Key,error:Error) {
+    refs,_,e:=refs_load(b,org,r,context.temp_allocator)
+    if e!=.None {return {},e}
+    stands:Hold
+    stands,error=hold_set(b,org,r,who,{path=path,kind=.Lock,holders={who}},now,force,refs_bookmark(&refs,kai.BOOKMARK_DEFAULT))
+    if stands.by!={} {holder=hold_holder(&stands)}
+    return
+}
+
 // An org with an admin, a writer and a reader, and one private repository.
 @(private="file")
 studio :: proc(t:^testing.T,m:^Memory) -> (b:Backing,ok:bool) {
@@ -158,10 +169,10 @@ only_who_may_changes_an_org :: proc(t:^testing.T) {
             return e
         case .Head: return head_set(b,ORG,repo(GAME),who,rev(1),NOW)
         case .Lock:
-            _,e:=lock_set(b,ORG,repo(GAME),who,"a.scene",NOW)
+            _,e:=lock(b,ORG,repo(GAME),who,"a.scene",NOW)
             return e
         case .Take_Over:
-            _,e:=lock_set(b,ORG,repo(GAME),who,"a.scene",NOW,true)
+            _,e:=lock(b,ORG,repo(GAME),who,"a.scene",NOW,true)
             return e
         case .Refs_Read:
             _,e:=refs_read(b,ORG,repo(GAME),who)
@@ -336,7 +347,7 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     testing.expect_value(t,repo_set(b,ORG,admin,listed(.Public),NOW),Error.None)
     testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(2),NOW),Error.None)
     _,moved:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1),NOW)
-    _,locked:=lock_set(b,ORG,repo(GAME),key(WRITER),"a.mesh",NOW)
+    _,locked:=lock(b,ORG,repo(GAME),key(WRITER),"a.mesh",NOW)
     testing.expect(t,moved==.None && locked==.None)
     for x in ([]struct {who:u8,scoped,whole:bool}{{STRANGER,false,false},{NOBODY,false,false},{0,false,false},{READER,false,true},{ADMIN,false,true},{STRANGER,true,true}}) {
         published:bool
@@ -632,7 +643,7 @@ audit_log_records_every_authority_write :: proc(t:^testing.T) {
         }},
         {"",0,0,.None,proc(b:Backing) -> Error {return head_set(b,ORG,repo(GAME),key(WRITER),rev(7),AT)}},
         {"",0,0,.None,proc(b:Backing) -> Error {
-            _,e:=lock_set(b,ORG,repo(GAME),key(WRITER),"a.scene",AT)
+            _,e:=lock(b,ORG,repo(GAME),key(WRITER),"a.scene",AT)
             return e
         }},
     }
@@ -771,11 +782,11 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     testing.expect(t,e==.Moved && held==rev(3))
 
     m.before_put=proc(m:^Memory) {
-        _,e:=lock_set(memory_backing(m),ORG,repo(GAME),key(ADMIN),"a.scene",NOW)
+        _,e:=lock(memory_backing(m),ORG,repo(GAME),key(ADMIN),"a.scene",NOW)
         testing.expect_value(m.t,e,Error.None)
     }
     holder:kai.Key
-    holder,e=lock_set(b,ORG,repo(GAME),key(WRITER),"a.scene",NOW)
+    holder,e=lock(b,ORG,repo(GAME),key(WRITER),"a.scene",NOW)
     testing.expect(t,e==.Locked && holder==key(ADMIN))
 
     // A document that never stops changing is given up, not waited on.
@@ -797,8 +808,8 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
 }
 
-// A lock holds until its holder drops it or an admin takes it over, with no
-// time of its own; a publish drops the paths it names that its member holds.
+// A lock holds until its holder drops it, publishes its path or an admin
+// drops or takes it over, with no time of its own.
 @(test)
 a_lock_holds_until_dropped_or_taken_over :: proc(t:^testing.T) {
     m:Memory
@@ -806,43 +817,157 @@ a_lock_holds_until_dropped_or_taken_over :: proc(t:^testing.T) {
     b,ok:=studio(t,&m)
     if !ok {return}
     writer,admin:=key(WRITER),key(ADMIN)
-    held,e:=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW)
+    held,e:=lock(b,ORG,repo(GAME),writer,"levels/a.scene",NOW)
     testing.expect(t,e==.None && held==writer)
-    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+SECOND)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+SECOND)
     testing.expect(t,e==.Locked && held==writer)
     writes:=m.writes
-    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+400*24*3600*SECOND)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+400*24*3600*SECOND)
     testing.expect(t,e==.None && held==writer && m.writes==writes,"its holder has it still, and nothing is written")
-    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+800*24*3600*SECOND)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+800*24*3600*SECOND)
     testing.expect(t,e==.Locked && held==writer,"no time frees it")
-    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+2*SECOND)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+2*SECOND)
     testing.expect_value(t,e,Error.None)
     refs,re:=refs_read(b,ORG,repo(GAME),key(READER))
     testing.expect(t,re==.None && len(refs.holds)==2 && refs.holds[0].path=="levels/a.scene" && refs.holds[0].kind==.Lock && refs.holds[0].at==NOW)
     testing.expect(t,len(refs.holds[0].holders)==1 && refs.holds[0].holders[0]==writer && refs.holds[0].by==writer && refs.holds[1].at==NOW+2*SECOND)
 
-    dropped,de:=lock_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene","levels/none"})
-    testing.expect(t,de==.None && dropped==0,"a member drops its own alone")
-    dropped,de=lock_drop(b,ORG,repo(GAME),writer,{"levels/a.scene"},true)
+    dropped,de:=hold_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene","levels/none"},NOW)
+    testing.expect(t,de==.None && dropped==0,"an admin drops another's lock only with force")
+    dropped,de=hold_drop(b,ORG,repo(GAME),writer,{"levels/a.scene"},NOW,true)
     testing.expect_value(t,de,Error.Unauthorized)
-    dropped,de=lock_drop(b,ORG,repo(GAME),key(READER),{"levels/a.scene"})
+    dropped,de=hold_drop(b,ORG,repo(GAME),key(READER),{"levels/a.scene"},NOW)
     testing.expect_value(t,de,Error.Unauthorized)
-    dropped,de=lock_drop(b,ORG,repo(GAME),writer,{"levels/a.scene","levels/none"})
+    dropped,de=hold_drop(b,ORG,repo(GAME),writer,{"levels/a.scene","levels/none"},NOW)
     testing.expect(t,de==.None && dropped==1)
-    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/b.scene",NOW+3*SECOND,true)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/b.scene",NOW+3*SECOND,true)
     testing.expect(t,e==.None && held==admin,"an admin takes it over")
-    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+3*SECOND)
-    dropped,de=lock_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene"},true)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+3*SECOND)
+    lines:=len(log_lines(t,b))
+    dropped,de=hold_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene"},NOW+4*SECOND,true)
     testing.expect(t,de==.None && dropped==2)
+    logged:=log_lines(t,b)
+    testing.expect(t,len(logged)==lines+1 && logged[lines].what=="lock of levels/a.scene dropped","an admin's drop of another's lock is in the log, of its own not")
     refs,re=refs_read(b,ORG,repo(GAME),writer)
     testing.expect(t,re==.None && len(refs.holds)==0)
 
+    // A lock under another's lock, or over one, is refused.
+    held,e=lock(b,ORG,repo(GAME),writer,"art",NOW)
+    testing.expect(t,e==.None && held==writer)
+    held,e=lock(b,ORG,repo(GAME),admin,"art/hero.mesh",NOW)
+    testing.expect(t,e==.Locked && held==writer,"a folder's lock holds what is under it")
+    held,e=lock(b,ORG,repo(GAME),writer,"art/hero.mesh",NOW)
+    testing.expect(t,e==.None && held==writer)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/x/a.scene",NOW)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels",NOW)
+    testing.expect(t,e==.Locked && held==admin,"no folder is locked over another's file")
+
     for path in ([]string{"","/a","a/","a//b","a/../b","./a","a\\b","a\x01b"}) {
-        _,e=lock_set(b,ORG,repo(GAME),writer,path,NOW)
+        _,e=lock(b,ORG,repo(GAME),writer,path,NOW)
         testing.expectf(t,e==.Invalid_Argument,"%q: %v",path,e)
     }
-    _,e=lock_set(b,ORG,repo(8),writer,"a",NOW)
+    _,e=lock(b,ORG,repo(8),writer,"a",NOW)
     testing.expect_value(t,e,Error.Missing)
+    // A lock is checked against where main is: one checked against another place is told it moved.
+    _,e=hold_set(b,ORG,repo(GAME),writer,{path="b",kind=.Lock,holders={writer}},NOW,main=rev(5))
+    testing.expect_value(t,e,Error.Moved)
+    // A lock names its taker alone, and no role.
+    for h in ([]Hold{{path="b",kind=.Lock,holders={admin}},{path="b",kind=.Lock},{path="b",kind=.Lock,min_role=.Writer,holders={writer}}}) {
+        _,e=hold_set(b,ORG,repo(GAME),writer,h,NOW)
+        testing.expectf(t,e==.Invalid_Argument,"%v: %v",h,e)
+    }
+}
+
+// What another holds moves only with its holder: a move of a bookmark that
+// changes a path another's lock holds, or that a rule keeps from its mover,
+// is refused with that hold and changes nothing; its holder's move goes, and
+// drops its locks of the paths it changed, and only those.
+@(test)
+a_held_path_moves_only_with_its_holder :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    writer,admin:=key(WRITER),key(ADMIN)
+    _,e:=bookmark_move(b,ORG,repo(GAME),admin,"main",{},rev(1),NOW,changed={"art/hero.mesh"})
+    testing.expect_value(t,e,Error.None)
+    for path in ([]string{"art/hero.mesh","art/tree.mesh","levels/a.scene"}) {
+        _,e=lock(b,ORG,repo(GAME),writer,path,NOW)
+        testing.expect_value(t,e,Error.None)
+    }
+    for x in ([]struct {path:string,against:string} {{"art/hero.mesh","art/hero.mesh"},{"art/tree.mesh/x","art/tree.mesh"}}) {
+        stands:Hold
+        held,me:=bookmark_move(b,ORG,repo(GAME),admin,"main",rev(1),rev(2),NOW,changed={"a.txt",x.path},stands=&stands)
+        testing.expectf(t,me==.Locked && held==rev(1) && stands.path==x.against && hold_holder(&stands)==writer,"%s: %v at %s",x.path,me,stands.path)
+    }
+    refs,_,_:=refs_load(b,ORG,repo(GAME),context.temp_allocator)
+    testing.expect(t,refs_bookmark(&refs,"main")==rev(1) && len(refs.holds)==3,"a refused move changes nothing")
+    // Who changes no held path moves it.
+    _,e=bookmark_move(b,ORG,repo(GAME),admin,"main",rev(1),rev(2),NOW,changed={"a.txt","art"})
+    testing.expect_value(t,e,Error.None)
+    // The holder's publish drops the locks of what it changed, and keeps the rest.
+    _,e=bookmark_move(b,ORG,repo(GAME),writer,"main",rev(2),rev(3),NOW,changed={"art/hero.mesh","b.txt"})
+    testing.expect_value(t,e,Error.None)
+    refs,_,_=refs_load(b,ORG,repo(GAME),context.temp_allocator)
+    if !testing.expect_value(t,len(refs.holds),2) {return}
+    testing.expect(t,refs.holds[0].path=="art/tree.mesh" && refs.holds[1].path=="levels/a.scene","only the paths published are let go")
+    _,e=bookmark_move(b,ORG,repo(GAME),admin,"main",rev(3),rev(4),NOW,changed={"art/hero.mesh"})
+    testing.expect_value(t,e,Error.None)
+}
+
+// A rule is an admin's and says who changes a path, by role or by key, for
+// as long as an admin keeps it: no publish drops it, and a lock under it is
+// taken only by who it lets.
+@(test)
+write_rule_persists_across_publishes :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    writer,admin,reader:=key(WRITER),key(ADMIN),key(READER)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(4),role=.Writer,name="di",device="pc"},NOW),Error.None)
+    rule:=Hold{path="maps",kind=.Rule,min_role=.Admin,holders={writer}}
+    _,e:=hold_set(b,ORG,repo(GAME),writer,rule,NOW)
+    testing.expect_value(t,e,Error.Unauthorized)
+    stands:Hold
+    stands,e=hold_set(b,ORG,repo(GAME),admin,rule,NOW)
+    testing.expect(t,e==.None && stands.by==admin && stands.kind==.Rule)
+    logged:=log_lines(t,b)
+    testing.expect_value(t,logged[len(logged)-1].what,"rule of maps: admins and up, 020000000000")
+    // Its holder publishes under it as often as it likes, and the rule stays.
+    at:=kai.Revision{}
+    for n in u8(1)..=3 {
+        _,e=bookmark_move(b,ORG,repo(GAME),writer,"main",at,rev(n),NOW,changed={"maps/a.scene"})
+        testing.expectf(t,e==.None,"publish %d: %v",n,e)
+        at=rev(n)
+    }
+    _,e=bookmark_move(b,ORG,repo(GAME),admin,"main",at,rev(4),NOW,changed={"maps/b/c.scene"})
+    testing.expect_value(t,e,Error.None)
+    at=rev(4)
+    _,e=bookmark_move(b,ORG,repo(GAME),key(4),"main",at,rev(5),NOW,changed={"maps/a.scene"},stands=&stands)
+    testing.expect(t,e==.Locked && stands.path=="maps" && hold_holder(&stands)==admin,"who the rule does not let is refused")
+    refs,_:=refs_read(b,ORG,repo(GAME),reader)
+    testing.expect(t,len(refs.holds)==1 && refs.holds[0].kind==.Rule,"no publish drops a rule")
+    // A lock under it is its writers' alone, and one on its path nobody's.
+    holder:kai.Key
+    holder,e=lock(b,ORG,repo(GAME),key(4),"maps/a.scene",NOW)
+    testing.expect(t,e==.Locked && holder==admin)
+    holder,e=lock(b,ORG,repo(GAME),writer,"maps/a.scene",NOW)
+    testing.expect(t,e==.None && holder==writer)
+    holder,e=lock(b,ORG,repo(GAME),writer,"maps",NOW)
+    testing.expect(t,e==.Locked && holder==admin)
+    // An admin changes it, or drops it; a writer does not.
+    stands,e=hold_set(b,ORG,repo(GAME),admin,{path="maps",kind=.Rule,min_role=.Writer},NOW+SECOND)
+    testing.expect(t,e==.None && stands.min_role==.Writer && len(stands.holders)==0)
+    count,de:=hold_drop(b,ORG,repo(GAME),writer,{"maps"},NOW)
+    testing.expect(t,de==.None && count==0)
+    count,de=hold_drop(b,ORG,repo(GAME),admin,{"maps"},NOW)
+    testing.expect(t,de==.None && count==1)
+    // Its holders are keys, sorted and each once.
+    for holders in ([][]kai.Key{{key(4),writer},{writer,writer},{{}}}) {
+        _,e=hold_set(b,ORG,repo(GAME),admin,{path="maps",kind=.Rule,holders=holders},NOW)
+        testing.expectf(t,e==.Invalid_Argument,"%v: %v",holders,e)
+    }
 }
 
 // One way a document that reads stops reading.

@@ -38,6 +38,7 @@ Kai_Request_Kind :: enum u8 {
     Join,          // the org of an invite
     Lock,
     Unlock,
+    Rule,          // who changes a path of a repository, an admin's; or its drop
     Note,          // to the editors of a member
 }
 
@@ -55,15 +56,16 @@ Kai_Request_Params :: struct {
     repo:vcs.Repo_Id,        // Repo_Remove, Repo_Access
     access:ka.Access_Change, // Repo_Access; Org_Add: who the repository is for
     key:vcs.Key,             // Member_Set, Member_Remove, Note: the member
-    role:vcs.Role,           // Member_Set, Invite
+    role:vcs.Role,           // Member_Set, Invite; Rule: the least role that changes its path
+    keys:[]vcs.Key,          // Rule: the members that change its path
     hash:[32]u8,             // Invite_Drop, Token_Drop: which
     scopes:authority.Scopes, // Token
     seconds:u32,             // Invite, Token: how long it holds
     operator:[32]u8,         // Org_New: the secret of who runs the server; zero on one open to anyone
     server:string,           // Org_New: host:port#key
-    text:string,             // Org_New: its name; Invite: who it is for; Token: its label; Join: the invite
+    text:string,             // Org_New: its name; Invite: who it is for; Token: its label; Join: the invite; Rule: its path
     paths:[]string,          // Lock, Unlock
-    flag:bool,               // Lock: steal; Unlock: force
+    flag:bool,               // Lock, Unlock: force; Rule: drops it
     note:[]u8,               // Note
     offer:u64,               // Note: the invitation it offers, kept once delivered; 0: none
     copy:bool,               // Invite: it goes to the clipboard, as Make invite does
@@ -129,6 +131,7 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     if !failed {x.server,e=strings.clone(params.server,a);failed=e!=nil}
     if !failed {x.text,e=strings.clone(params.text,a);failed=e!=nil}
     if !failed {x.note,e=slice.clone(params.note,a);failed=e!=nil}
+    if !failed {x.keys,e=slice.clone(params.keys,a);failed=e!=nil}
     if !failed {x.paths,e=make([]string,len(params.paths),a);failed=e!=nil}
     for path,i in params.paths {
         if !failed {x.paths[i],e=strings.clone(path,a);failed=e!=nil}
@@ -181,6 +184,7 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
         return e
     case .Repo_Access: return ka.repo_access_set(t,a.org,a.repo,a.access,&q.cancel)
     case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo)
+    case .Rule: return ka.rule_set(t,a.org,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
     case .Member_Set:
         o,_:=remote.team_org(t,a.org) or_return
         for m in o.members {

@@ -387,6 +387,32 @@ diff_folders :: proc(s:^store.Store,a,b:store.Hash,prefix:string,depth:int,out:^
     return .None
 }
 
+// The entry of path in the tree root, its name in the temp allocator; zero
+// when the tree holds nothing there. A folder on the way the store lacks is
+// Missing.
+tree_entry :: proc(s:^store.Store,root:store.Hash,path:string) -> (entry:Tree_Entry,error:Error) {
+    if !path_valid(path) {return {},.Invalid_Argument}
+    folder,rest:=root,path
+    for depth:=0;folder!={};depth+=1 {
+        if depth>DEPTH_MAX {return {},.Corrupt}
+        cut:=strings.index_byte(rest,'/')
+        name:=cut<0?rest:rest[:cut]
+        entries:=make([dynamic]Tree_Entry,context.temp_allocator)
+        folder_get(s,folder,&entries,nil,context.temp_allocator) or_return
+        found:=-1
+        for e,i in entries {
+            if e.name==name {found=i;break}
+        }
+        switch {
+        case found<0: return {},.None
+        case cut<0: return entries[found],.None
+        case entries[found].kind!=.Folder: return {},.None
+        }
+        folder,rest=entries[found].address,rest[cut+1:]
+    }
+    return {},.None
+}
+
 // Whether a path can be written under any folder of any system: relative,
 // with forward slashes, no empty, . or .. part, no part a system reserves.
 path_valid :: proc(path:string) -> bool {

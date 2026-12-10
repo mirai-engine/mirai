@@ -34,15 +34,15 @@ meet_place :: proc(of:^kai.Conn,named:[4]u8,port:u16,to:^kai.Conn) -> (ip:[4]u8,
 }
 
 // Holds a repository the org lists while a request changes its documents, so
-// it is not removed meanwhile; given back with store_done. With no hold, what
-// it answered the request with.
+// it is not removed meanwhile; given back with store_done; open: its store
+// open too, for what reads it. With no hold, what it answered the request with.
 @(private)
-repo_hold :: proc(se:^Caller,id:u32,org:kai.Org_Id,repo:kai.Repo_Id) -> (k:^Kept,refused:bool) {
+repo_hold :: proc(se:^Caller,id:u32,org:kai.Org_Id,repo:kai.Repo_Id,open:=false) -> (k:^Kept,refused:bool) {
     // A repository its asker does not read is the same to it listed or not.
     x,_:=session_standing(se,org,repo)
     if !x.listed || x.repo_role<.Reader {return nil,settle(se,id,x.role>=.Reader?.Missing:.Unauthorized)}
     refusal:kai.Refusal
-    if k,refusal=store_take(se.sv,org,repo,false);k==nil {return nil,refuse_store(se,id,refusal)}
+    if k,refusal=store_take(se.sv,org,repo,open);k==nil {return nil,refuse_store(se,id,refusal)}
     return k,false
 }
 
@@ -70,6 +70,44 @@ history_step :: proc(sv:^Server,k:^Kept,from,to:kai.Revision) -> (step:Step,ok:b
     step={forward=true,tree=g.trees[at],ids={1=g.change_id[at]}}
     if from!={} {step.forward,step.ids[0]=kai.graph_is_ancestor(g,from,to),g.change_id[g.lookup[from]]}
     return step,true
+}
+
+// The tree of revision, from the graph in memory; ok false when it does not read.
+@(private)
+history_tree :: proc(sv:^Server,k:^Kept,revision:kai.Revision) -> (tree:store.Hash,ok:bool) {
+    sync.mutex_lock(&k.graph_lock)
+    defer sync.mutex_unlock(&k.graph_lock)
+    g:=&k.graph
+    if g.revisions.allocator.procedure==nil {kai.graph_init(g,sv.allocator)}
+    if kai.graph_extend(g,&k.s,{revision})!=.None {return}
+    return g.trees[g.lookup[revision]],true
+}
+
+// The paths whose files differ from the tree of from (zero: no file) to the
+// tree to, sorted, in the temp allocator: what a move of a bookmark changes.
+@(private)
+move_paths :: proc(sv:^Server,k:^Kept,from:kai.Revision,to:store.Hash) -> (paths:[]string,ok:bool) {
+    before:store.Hash
+    if from!={} {
+        if before,ok=history_tree(sv,k,from);!ok {return}
+    }
+    diffs:=make([dynamic]kai.Diff,context.temp_allocator)
+    if kai.tree_diff(&k.s,before,to,&diffs,context.temp_allocator)!=.None {return nil,false}
+    paths=make([]string,len(diffs),context.temp_allocator)
+    for d,i in diffs {paths[i]=d.path}
+    return paths,true
+}
+
+// Refuses with Locked, naming the hold in the way after the code: who
+// stands behind it, its key, and its path.
+@(private)
+refuse_held :: proc(se:^Caller,id:u32,h:^authority.Hold) -> bool {
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_value(&w,u32le(id))
+    kai.write_value(&w,kai.Refusal.Locked)
+    kai.write_value(&w,authority.hold_holder(h))
+    kai.write_sized(&w,h.path)
+    return kai.conn_send(se.c,.Fail,w.data[:])
 }
 
 // Whether tree is the tree of a place the bookmark name was moved to before,
@@ -273,28 +311,41 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         hold_kind:=kai.read_value(r,u8)
         min_role:=kai.read_value(r,u8)
         force:=kai.read_value(r,u8)
+        base:=kai.read_value(r,store.Hash)
         path:=kai.read_sized(r)
         count:=int(kai.read_value(r,u16le))
         if r.short || hold_kind>u8(max(authority.Hold_Kind)) || min_role>u8(max(kai.Role)) || force>1 || count>authority.HOLDERS_MAX {return false}
         holders:=make([]kai.Key,count,context.temp_allocator)
         for &k in holders {k=kai.read_value(r,kai.Key)}
         if !whole(r) {return false}
-        if authority.Hold_Kind(hold_kind)==.Rule {return pending(se,id,"keep rules of who changes a path")}
-        if min_role!=u8(kai.Role.None) || count!=1 || holders[0]!=se.key {return refuse(se,id,.Invalid,"a lock is its taker's alone: it names this device and no role")}
-        k,refused:=repo_hold(se,id,org,repo)
+        h:=authority.Hold{path=path,kind=authority.Hold_Kind(hold_kind),min_role=kai.Role(min_role),holders=holders}
+        if h.kind==.Rule && base!={} {return refuse(se,id,.Invalid,"a rule stands on no version of a file: its base is zero")}
+        k,refused:=repo_hold(se,id,org,repo,h.kind==.Lock)
         if k==nil {return refused}
         defer store_done(sv,k)
-        held,e:=authority.lock_set(b,org,repo,se.key,path,now,force==1)
-        if e==.None {server_event(sv,org,.Refs,repo)}
-        if e==.Locked {
-            // Who holds it goes with the refusal: its key, after the code.
-            head:[5+size_of(kai.Key)]u8
-            id_bytes:=transmute([4]u8)u32le(id)
-            copy(head[:],id_bytes[:])
-            head[4]=u8(kai.Refusal.Locked)
-            copy(head[5:],held[:])
-            return kai.conn_send(se.c,.Fail,head[:])
+        stands:authority.Hold
+        e:=authority.Error.Busy
+        for _ in 0..<authority.UPDATE_TRIES {
+            // Who locks a file edits the version main has of it: base, the
+            // address the file has where its machine stands (zero: none).
+            main:kai.Revision
+            if h.kind==.Lock {
+                refs,re:=authority.refs_read(b,org,repo,se.key)
+                if re!=.None {return settle(se,id,re)}
+                main=authority.refs_bookmark(&refs,kai.BOOKMARK_DEFAULT)
+                held:kai.Tree_Entry
+                if main!={} && kai.path_valid(path) {
+                    tree,read:=history_tree(sv,k,main)
+                    fe:kai.Error
+                    if read {held,fe=kai.tree_entry(&k.s,tree,path)}
+                    if !read || fe!=.None {return refuse(se,id,.Failed,"a change of main does not read on the server")}
+                }
+                if held.address!=base {return refuse(se,id,.Stale,fmt.tprintf("%s is another version in %s than on this machine: mirai kai pull takes it, then lock it again",path,kai.BOOKMARK_DEFAULT))}
+            }
+            if stands,e=authority.hold_set(b,org,repo,se.key,h,now,force==1,main);e!=.Moved {break}
         }
+        if e==.None {server_event(sv,org,.Refs,repo)}
+        if e==.Locked {return refuse_held(se,id,&stands)}
         return settle(se,id,e)
     case .Hold_Drop:
         repo:=kai.read_value(r,kai.Repo_Id)
@@ -307,7 +358,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         k,refused:=repo_hold(se,id,org,repo)
         if k==nil {return refused}
         defer store_done(sv,k)
-        dropped,e:=authority.lock_drop(b,org,repo,se.key,paths,force==1)
+        dropped,e:=authority.hold_drop(b,org,repo,se.key,paths,now,force==1)
         if e==.None && dropped>0 {server_event(sv,org,.Refs,repo)}
         n:=u16le(dropped)
         return settle(se,id,e,mem.ptr_to_bytes(&n))
@@ -361,7 +412,14 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
                 if reverts && (expect=={} || target==expect || !journal_holds(k,&refs,name,step.tree)) {
                     return refuse(se,id,.Invalid,fmt.tprintf("a revert moves %s to a new change with the files of a place it was at before: mirai kai log --moves lists them",name))
                 }
-                out.held,e=authority.bookmark_move(b,org,repo,se.key,name,expect,target,now,authority.Move_Why(why),step.ids)
+                // What it changes is measured from where it is, or, for a
+                // bookmark it makes, from main, which it forks from.
+                from:=expect!={} || name==kai.BOOKMARK_DEFAULT?expect:authority.refs_bookmark(&refs,kai.BOOKMARK_DEFAULT)
+                changed,diffed:=move_paths(sv,k,from,step.tree)
+                if !diffed {return refuse(se,id,.Failed,"a change of that history does not read on the server")}
+                stands:authority.Hold
+                out.held,e=authority.bookmark_move(b,org,repo,se.key,name,expect,target,now,authority.Move_Why(why),step.ids,changed,&stands)
+                if e==.Locked {return refuse_held(se,id,&stands)}
                 // Where it is goes back: its mover pulls it.
                 if e==.Moved {e=.None}
             }

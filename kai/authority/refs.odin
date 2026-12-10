@@ -1,6 +1,10 @@
 package authority
 
 import "base:runtime"
+import "core:bytes"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
 import "mirai:kai"
 import "mirai:store"
 
@@ -11,11 +15,13 @@ import "mirai:store"
 // only to what comes from where it is, so what is published is never taken
 // back. The head each device
 // pushed, which only that device moves and so never races. The paths that are
-// held: a lock is one member's, until it drops it, publishes it or an admin
-// takes it over, and is advice a client shows before two people edit what
-// cannot merge: nothing here refuses a publish because of one. The last
-// MOVES_MAX moves of its bookmarks, its journal, and the objects removed from
-// it for good.
+// held, each with what lies under it: a lock is one member's until it
+// publishes that path or drops it, or an admin drops it, with no clock; a
+// rule says who changes a path for as long as an admin keeps it. A move of a
+// bookmark that changes a path under a hold that does not let its mover is
+// refused in the same write that would move it, so what one holds nobody
+// else publishes. The last MOVES_MAX moves of its bookmarks, its journal, and
+// the objects removed from it for good.
 
 Bookmark :: struct {
     name:string,
@@ -50,7 +56,7 @@ Move :: struct {
 
 Hold_Kind :: enum u8 {
     Lock, // one member edits the path
-    Rule, // the path is its holders' and of who has min_role
+    Rule, // the path changes by its holders and by who has min_role (None: nobody by role)
 }
 
 Hold :: struct {
@@ -135,46 +141,98 @@ refs_head_set :: proc(r:^Refs,key:kai.Key,target:kai.Revision,now:i64) -> Error 
     return .None
 }
 
-// Who holds the path of a hold another may not take: a lock's holder, or who
-// set the rule.
-@(private)
+// Who stands behind a hold: a lock's holder, or the admin that set the rule.
 hold_holder :: proc(h:^Hold) -> kai.Key {
     return h.kind==.Lock?h.holders[0]:h.by
 }
 
-// Gives holder the lock of path, set at now, or leaves it the one it has;
-// changed says whether r did. Locked, with who holds the path, when another
-// does and force is not set. The lock's one key is made in allocator.
-refs_lock_set :: proc(r:^Refs,holder:kai.Key,path:string,now:i64,force:bool,allocator:runtime.Allocator) -> (held:kai.Key,changed:bool,error:Error) {
-    if !path_valid(path) || holder=={} {return {},false,.Invalid_Argument}
-    at,found:=place_text(r.holds[:],path)
-    if found {
-        held=hold_holder(&r.holds[at])
-        if r.holds[at].kind==.Lock && held==holder {return holder,false,.None}
-        if !force {return held,false,.Locked}
-    }
-    holders,e:=make([]kai.Key,1,allocator)
-    if e!=nil {return {},false,.Out_Of_Memory}
-    holders[0]=holder
-    lock:=Hold{path=path,kind=.Lock,by=holder,at=now,holders=holders}
-    if found {
-        r.holds[at]=lock
-    } else {
-        insert(&r.holds,at,lock,HOLDS_MAX) or_return
-    }
-    return holder,true,.None
+// Whether h lets who, of role in the repository, change what it holds.
+hold_lets :: proc(h:^Hold,who:kai.Key,role:kai.Role) -> bool {
+    if h.kind==.Lock {return h.holders[0]==who}
+    _,listed:=place(h.holders,who)
+    return listed || h.min_role!=.None && role>=h.min_role
 }
 
-// Drops the locks holder holds among paths; with force, whoever holds them.
-// How many it dropped.
-refs_lock_drop :: proc(r:^Refs,holder:kai.Key,paths:[]string,force:bool) -> (dropped:int) {
+// The hold of r on path, or on a folder above it, that does not let who, of
+// role, change path; -1 when none.
+refs_hold_against :: proc(r:^Refs,path:string,who:kai.Key,role:kai.Role) -> int {
+    for end in 1..=len(path) {
+        if end<len(path) && path[end]!='/' {continue}
+        if at,found:=place_text(r.holds[:],path[:end]);found && !hold_lets(&r.holds[at],who,role) {return at}
+    }
+    return -1
+}
+
+// Sets h on r as who, of role, at now, or leaves the hold it has; changed
+// says whether r did. A lock names who alone and goes on a path no other
+// hold keeps from who, over no other's lock under it; a rule goes over any
+// hold of its path but another's lock. force (an admin's) sets either over
+// any hold. Locked, with the hold in the way, otherwise. Its path and holders
+// are made in allocator.
+refs_hold_set :: proc(r:^Refs,h:Hold,who:kai.Key,role:kai.Role,force:bool,now:i64,allocator:runtime.Allocator) -> (stands:Hold,changed:bool,error:Error) {
+    if !path_valid(h.path) || who=={} || h.kind>max(Hold_Kind) || !role_valid(h.min_role) || len(h.holders)>HOLDERS_MAX {return {},false,.Invalid_Argument}
+    if h.kind==.Lock && (len(h.holders)!=1 || h.holders[0]!=who || h.min_role!=.None) {return {},false,.Invalid_Argument}
+    for i in 0..<len(h.holders) {
+        if h.holders[i]=={} || i>0 && bytes.compare(h.holders[i-1][:],h.holders[i][:])>=0 {return {},false,.Invalid_Argument}
+    }
+    at,found:=place_text(r.holds[:],h.path)
+    if !force {
+        if found {
+            x:=&r.holds[at]
+            if x.kind==.Lock && x.holders[0]==who && h.kind==.Lock {return x^,false,.None}
+            if x.kind==.Lock && x.holders[0]!=who || x.kind==.Rule && h.kind==.Lock {return x^,false,.Locked}
+        }
+        if h.kind==.Lock {
+            if against:=refs_hold_against(r,h.path,who,role);against>=0 {return r.holds[against],false,.Locked}
+            under:=strings.concatenate({h.path,"/"},context.temp_allocator)
+            for i,_:=place_text(r.holds[:],under);i<len(r.holds) && strings.has_prefix(r.holds[i].path,under);i+=1 {
+                if x:=&r.holds[i];x.kind==.Lock && x.holders[0]!=who {return x^,false,.Locked}
+            }
+        }
+    }
+    kept:=h
+    kept.by,kept.at=who,now
+    e1,e2:runtime.Allocator_Error
+    kept.path,e1=strings.clone(h.path,allocator)
+    kept.holders,e2=slice.clone(h.holders,allocator)
+    if e1!=nil || e2!=nil {return {},false,.Out_Of_Memory}
+    if found {
+        r.holds[at]=kept
+    } else {
+        insert(&r.holds,at,kept,HOLDS_MAX) or_return
+    }
+    return kept,true,.None
+}
+
+// Drops among paths the holds who, of role, may drop: its own locks; an
+// admin's, rules too, and with force another's locks. The holds it dropped
+// go to dropped.
+refs_hold_drop :: proc(r:^Refs,paths:[]string,who:kai.Key,role:kai.Role,force:bool,dropped:^[dynamic]Hold) -> Error {
     for path in paths {
         at,found:=place_text(r.holds[:],path)
-        if !found || r.holds[at].kind!=.Lock || r.holds[at].holders[0]!=holder && !force {continue}
+        if !found {continue}
+        x:=r.holds[at]
+        own:=x.kind==.Lock && x.holders[0]==who
+        if !own && (role!=.Admin || x.kind==.Lock && !force) {continue}
+        if _,e:=append(dropped,x);e!=nil {return .Out_Of_Memory}
         ordered_remove(&r.holds,at)
-        dropped+=1
     }
-    return
+    return .None
+}
+
+// Whether who, of role, moves a bookmark that changes the files of changed
+// (sorted): -1 when no hold keeps any from it, and then the locks of who on
+// those paths are dropped, as what they held is published; else the hold
+// that keeps one from it, and nothing is dropped.
+refs_holds_pass :: proc(r:^Refs,changed:[]string,who:kai.Key,role:kai.Role) -> (against:int) {
+    if len(r.holds)==0 {return -1}
+    for path in changed {
+        if against=refs_hold_against(r,path,who,role);against>=0 {return}
+    }
+    for path in changed {
+        if at,found:=place_text(r.holds[:],path);found && r.holds[at].kind==.Lock {ordered_remove(&r.holds,at)}
+    }
+    return -1
 }
 
 @(private)
@@ -345,12 +403,19 @@ refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=
 // bookmark never names what the server lacks, and that next comes from
 // expect, so what is published only moves forward. Moved gives where it is.
 // ids: the change ids of expect and next, which the log names them by.
-bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,why:=Move_Why.Publish,ids:=[2]kai.Change_Id{},allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
-    _=repo_role(b,org,repo,actor,.Writer,allocator) or_return
+// changed: the paths whose files differ from expect to next, sorted; Locked,
+// with the hold in stands, when one keeps a path of them from actor
+// (refs_holds_pass), and the move drops actor's locks of them.
+bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,why:=Move_Why.Publish,ids:=[2]kai.Change_Id{},changed:[]string=nil,stands:^Hold=nil,allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
+    role:=repo_role(b,org,repo,actor,.Writer,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
         moved:Error
         if held,moved=refs_bookmark_move(&refs,name,expect,next,actor,now,why);moved!=.None || next==expect {return held,moved}
+        if against:=refs_holds_pass(&refs,changed,actor,role);against>=0 {
+            if stands!=nil {stands^=refs.holds[against]}
+            return expect,.Locked
+        }
         if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {
             from,to,whys:=ids[0],ids[1],WHY_WORDS
             switch {
@@ -374,33 +439,66 @@ head_set :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,target:
     return .Busy
 }
 
-// Gives actor the lock of path, or leaves it the one it has: a writer's; an
-// admin takes it over from another with force. Locked gives who holds it.
-lock_set :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,path:string,now:i64,force:=false,allocator:=context.temp_allocator) -> (held:kai.Key,error:Error) {
+// Sets the hold h of a repository as actor at now (refs_hold_set): a lock
+// is a writer's and names actor alone, a rule an admin's, and force too.
+// main: where the bookmark main stood when the caller checked a lock against
+// its file there; Moved when it moved since, for the check to be made again.
+// Locked gives the hold in the way in stands. A rule, and a hold set over
+// another's, goes in the org's log.
+hold_set :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,h:Hold,now:i64,force:=false,main:=kai.Revision{},allocator:=context.temp_allocator) -> (stands:Hold,error:Error) {
     role:=repo_role(b,org,repo,actor,.Writer,allocator) or_return
-    if force && role!=.Admin {return {},.Unauthorized}
+    if (force || h.kind==.Rule) && role!=.Admin {return {},.Unauthorized}
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
+        if h.kind==.Lock && refs_bookmark(&refs,kai.BOOKMARK_DEFAULT)!=main {return {},.Moved}
+        was:Hold
+        if at,found:=place_text(refs.holds[:],h.path);found {was=refs.holds[at]}
         changed:bool
         set:Error
-        if held,changed,set=refs_lock_set(&refs,actor,path,now,force,allocator);set!=.None || !changed {return held,set}
-        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return held,e}
+        if stands,changed,set=refs_hold_set(&refs,h,actor,role,force,now,allocator);set!=.None || !changed {return stands,set}
+        e:=refs_save(b,org,repo,&refs,version,allocator)
+        if e==.Conflict {continue}
+        other:=was.by!={} && hold_holder(&was)!=actor
+        switch {
+        case h.kind==.Rule: return stands,logged(e,b,org,repo,actor,now,allocator,"rule of %s: %s",h.path,rule_text(&stands,allocator))
+        case other: return stands,logged(e,b,org,repo,actor,now,allocator,"lock of %s taken over",h.path)
+        }
+        return stands,e
     }
     return {},.Busy
 }
 
-// Drops the locks actor holds among paths, what a publish of them does too;
-// an admin drops whoever holds them with force. How many it dropped.
-lock_drop :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:[]string,force:=false,allocator:=context.temp_allocator) -> (dropped:int,error:Error) {
+// Drops the holds among paths actor may drop (refs_hold_drop): its own
+// locks; an admin's, rules too, and with force another's locks. How many it
+// dropped; those that were not actor's own locks go in the org's log.
+hold_drop :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:[]string,now:i64,force:=false,allocator:=context.temp_allocator) -> (count:int,error:Error) {
     role:=repo_role(b,org,repo,actor,.Writer,allocator) or_return
     if force && role!=.Admin {return 0,.Unauthorized}
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
-        dropped=refs_lock_drop(&refs,actor,paths,force)
-        if dropped==0 {return 0,.None}
-        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return dropped,e}
+        dropped:=make([dynamic]Hold,allocator)
+        refs_hold_drop(&refs,paths,actor,role,force,&dropped) or_return
+        if len(dropped)==0 {return 0,.None}
+        e:=refs_save(b,org,repo,&refs,version,allocator)
+        if e==.Conflict {continue}
+        for &x in dropped {
+            if x.kind==.Lock && x.holders[0]==actor {continue}
+            e=logged(e,b,org,repo,actor,now,allocator,"%s of %s dropped",x.kind==.Rule?"rule":"lock",x.path)
+        }
+        return len(dropped),e
     }
     return 0,.Busy
+}
+
+// Who a rule lets change its path, as a line of the log says it.
+@(private)
+rule_text :: proc(h:^Hold,allocator:runtime.Allocator) -> string {
+    sb:=strings.builder_make(allocator)
+    words:=ROLE_WORDS
+    if h.min_role!=.None {fmt.sbprintf(&sb,"%ss and up",words[h.min_role])}
+    for &k in h.holders {fmt.sbprintf(&sb,"%s%s",strings.builder_len(sb)>0?", ":"",short(k[:]))}
+    if strings.builder_len(sb)==0 {return "nobody"}
+    return strings.to_string(sb)
 }
 
 // Ends the heads of the devices the org no longer lists and of those that

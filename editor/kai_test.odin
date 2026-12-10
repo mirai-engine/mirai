@@ -601,6 +601,21 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     theirs:=Api_Kai_Org_Params{org="studio",repository=repository,access="public"}
     call,_=kai_call(b,api_kai_org,&theirs,Api_Kai_Orgs)
     testing.expectf(t,call.failed,"only an admin says who a repository is for")
+    // An admin sets the rule of who changes a path, and drops it; nobody else does.
+    rules:=[]struct {p:Api_Kai_Org_Params,by:^Session,ok:bool} {
+        {{org="studio",repository=repository,hold="art",least="admin",members={"bo"}},a,true},
+        {{org="studio",repository=repository,hold="art",least="writer"},b,false},
+        {{org="studio",repository=repository,hold="art",remove=true},a,true},
+        {{org="studio",repository=repository,hold="art",remove=true},a,false},
+    }
+    for &x in rules {
+        call,_=kai_call(x.by,api_kai_org,&x.p,Api_Kai_Orgs)
+        testing.expectf(t,call.failed!=x.ok,"%v: %s",x.p,call.error.message)
+    }
+    for &x in ([]Api_Kai_Org_Params{{org="studio",repository=repository,hold="../x"},{org="studio",repository=repository,hold="art",remove=true,least="admin"},{org="studio",repository=repository,members={"bo"}},{org="studio",repository=repository,hold="art",member="bo"},{org="studio",repository=repository,hold="art",least="boss"}}) {
+        call,_=kai_call(a,api_kai_org,&x,Api_Kai_Orgs)
+        testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
+    }
 
     // An unrelated folder of the repository's name in the location stays:
     // the pull goes to <name>-2.
@@ -697,6 +712,19 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     testing.expectf(t,held_by=="bo@laptop" && len(status.locks)==2,"a changed file another device locked shows who holds it: %v",status^)
     call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{release=true},Api_Kai_Locks)
     testing.expectf(t,!call.failed && locks.released==1 && len(locks.locks)==1 && !locks.locks[0].mine,"kai.lock with release releases this device's locks: %v %s",locks^,call.error.message)
+    // A file no driver merges is locked as soon as the editor sees it edited; one a driver merges is not.
+    kai_write(t,a,fmt.tprintf("%s/art.bin",ka_.root),{0,1,2,3})
+    kai_request_wait(a)
+    kai_write(t,a,fmt.tprintf("%s/e.txt",ka_.root),transmute([]u8)string("e\n"))
+    kai_request_wait(a)
+    call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{},Api_Kai_Locks)
+    testing.expectf(t,!call.failed && len(locks.locks)==2 && locks.locks[0].path=="art.bin" && locks.locks[0].mine,"what cannot merge is locked once edited: %v",locks^)
+    call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{files={"art.bin"},release=true},Api_Kai_Locks)
+    testing.expectf(t,!call.failed && locks.released==1,"%s",call.error.message)
+    testing.expect(t,os.remove(fmt.tprintf("%s/art.bin",ka_.root))==nil && os.remove(fmt.tprintf("%s/e.txt",ka_.root))==nil)
+    kai_touched(a,fmt.tprintf("%s/art.bin",ka_.root))
+    kai_touched(a,fmt.tprintf("%s/e.txt",ka_.root))
+    testing.expect_value(t,kai_snapshot(a),"")
 
     // A collab invite reaches the second editor as a note through the
     // server, once its watch holds a session to the org.
@@ -722,7 +750,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     kai_write(t,a,fmt.tprintf("%s/d.txt",ka_.root),transmute([]u8)string("d\n"))
     said,committed:=kai_commit_checked(a,"backed up by itself")
     testing.expectf(t,committed,"commit: %s",said)
-    main_before,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,ka.BOOKMARK_DEFAULT)
+    main_before,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,vcs.BOOKMARK_DEFAULT)
     started=time.tick_now()
     for {
         _,revision,pending:=ka.backup_pending(&a.store,&a.kai.team.team,ka_.root)
@@ -735,7 +763,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if !pending && head==revision && revision!={} {break}
         if !testing.expect(t,kai_tick(a,nil,started),"the commit goes up as this device's head") {return}
     }
-    main_after,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,ka.BOOKMARK_DEFAULT)
+    main_after,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,vcs.BOOKMARK_DEFAULT)
     testing.expect(t,main_after==main_before,"a backup moves main nowhere")
 
     // The server stops: a commit goes on and waits for its backup, kai.status
@@ -1060,7 +1088,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_=kai_call(s,api_kai_pull,&x,Api_Kai_Job)
         testing.expectf(t,call.failed,"%v",x)
     }
-    locks:=[]Api_Kai_Lock_Params{{force=true},{release=true,steal=true},{release=true},{files={"../x"}},{files={"a\\b"}},{files={"a.txt"}}}
+    locks:=[]Api_Kai_Lock_Params{{force=true},{files={"a.txt"},force=true},{release=true},{files={"../x"}},{files={"a\\b"}},{files={"a.txt"}}}
     for &x in locks {
         call,_=kai_call(s,api_kai_lock,&x,Api_Kai_Locks)
         testing.expectf(t,call.failed,"%v",x)

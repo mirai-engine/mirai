@@ -66,7 +66,7 @@ moves :: proc(p:^Project,t:^remote.Team,name:string,out:^[dynamic]Move_View,allo
 // records as a revert. The working copy and this device's head stay as they
 // were: a pull takes the revert as any publish. revision: the new change.
 revert :: proc(p:^Project,t:^remote.Team,name:string,place:vcs.Revision,cancel:^bool=nil) -> (revision:vcs.Revision,published:Published,error:vcs.Error) {
-    name:=name!=""?name:BOOKMARK_DEFAULT
+    name:=name!=""?name:vcs.BOOKMARK_DEFAULT
     r:=&p.workspace.repo
     l:=project_of(p,t) or_return
     writer(t,l) or_return
@@ -92,7 +92,8 @@ revert :: proc(p:^Project,t:^remote.Team,name:string,place:vcs.Revision,cancel:^
     for h in refs.heads {append(&known,h.target)}
     m,e:=remote.Moved{},remote.push(&se,r.s,l.org,l.repo,revision,known[:])
     if e==.None {m,e=remote.bookmark_move(&se,l.org,l.repo,name,at,revision,.Revert)}
-    if e!=.None {return {},{},remote.team_said(t,&se,e)}
+    if e==.Locked {held_why(t,&se,l)}
+    if e!=.None {return {},{},e==.Locked?e:remote.team_said(t,&se,e)}
     remote.team_refs_sync(t,&se,l.org,l.repo)
     switch {
     case m.lacking>0:

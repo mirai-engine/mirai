@@ -30,7 +30,9 @@ Session :: struct {
     refusal:kai.Refusal,  // why the server refused the last call that failed
     why:string,           // and what it said to do, "" when the failure is not its refusal
     why_bytes:[512]u8,
-    holder:kai.Key,       // who holds the path a lock_set was refused for
+    holder:kai.Key,       // of a refusal Locked: who stands behind the hold in the way
+    holder_path:string,   // and its path, in holder_path_bytes
+    holder_path_bytes:[kai.PATH_MAX]u8,
     progress:^Progress,   // counts what a push or a pull moves, when given
     server:string,        // host:port#key, in allocator: a large download opens more connections to it
     identity:kai.Identity,
@@ -155,8 +157,12 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
         case .Fail:
             if got!=id || len(rest)<1 || rest[0]==0 || rest[0]>u8(max(kai.Refusal)) {return nil,session_fail(l,.Corrupt)}
             l.refusal=kai.Refusal(rest[0])
-            if l.refusal==.Locked && len(rest)==1+size_of(kai.Key) {
-                mem.copy(&l.holder,&rest[1],size_of(kai.Key))
+            if l.refusal==.Locked {
+                r:=kai.Reader{data=rest[1:]}
+                l.holder=kai.read_value(&r,kai.Key)
+                path:=kai.read_sized(&r)
+                if r.short || r.at!=len(r.data) || !kai.path_valid(path) {return nil,session_fail(l,.Corrupt)}
+                l.holder_path=string(l.holder_path_bytes[:copy(l.holder_path_bytes[:],path)])
                 l.why=""
             } else {
                 l.why=string(l.why_bytes[:copy(l.why_bytes[:],rest[1:])])
@@ -449,23 +455,38 @@ audit_read :: proc(l:^Session,org:kai.Org_Id,limit:int,allocator:=context.temp_a
     return out[:],.None
 }
 
-// Takes the lock of path for this device; force: an admin's, over who holds
-// it. Locked says who holds it in l.holder.
-lock_set :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,path:string,force:=false) -> kai.Error {
+// Takes the lock of path for this device, standing on the version of the
+// file at base (its address where this machine stands on main; zero: none):
+// Stale when main has another. force: an admin's, over another's hold.
+// Locked names the hold in the way in l.holder and l.holder_path.
+lock_set :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,path:string,base:store.Hash,force:=false) -> kai.Error {
+    return hold_set(l,org,repo,{path=path,kind=.Lock,holders={l.identity.key}},base,force)
+}
+
+// Sets the rule of path: who changes it besides its holders, by role (None:
+// nobody by role). An admin's; it outlives every publish until dropped.
+rule_set :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,path:string,min_role:kai.Role,holders:[]kai.Key,force:=false) -> kai.Error {
+    return hold_set(l,org,repo,{path=path,kind=.Rule,min_role=min_role,holders=holders},{},force)
+}
+
+@(private)
+hold_set :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,h:authority.Hold,base:store.Hash,force:bool) -> kai.Error {
     w:=body_make(org)
     kai.write_value(&w,repo)
-    kai.write_value(&w,authority.Hold_Kind.Lock)
-    kai.write_value(&w,kai.Role.None)
+    kai.write_value(&w,h.kind)
+    kai.write_value(&w,h.min_role)
     kai.write_value(&w,u8(force))
-    kai.write_sized(&w,path)
-    kai.write_value(&w,u16le(1))
-    kai.write_value(&w,l.identity.key)
+    kai.write_value(&w,base)
+    kai.write_sized(&w,h.path)
+    kai.write_value(&w,u16le(len(h.holders)))
+    for k in h.holders {kai.write_value(&w,k)}
     _,e:=send(l,.Hold_Set,&w)
     return e
 }
 
-// Drops the locks this device holds on paths (force: an admin's, whoever holds them).
-lock_drop :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,paths:[]string,force:=false) -> (dropped:int,error:kai.Error) {
+// Drops the holds of paths this device may drop: its own locks; an admin's,
+// rules too, and with force another's locks.
+hold_drop :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,paths:[]string,force:=false) -> (dropped:int,error:kai.Error) {
     w:=body_make(org)
     kai.write_value(&w,repo)
     kai.write_value(&w,u8(force))

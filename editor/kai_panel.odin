@@ -197,7 +197,7 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     server_why:=busy?"A job with the org's server runs: wait for it, or cancel it":t.view.lines[t.view.org].offline
     main_target:vcs.Revision
     for b in t.view.shared {
-        if b.name==ka.BOOKMARK_DEFAULT {main_target=b.target;break}
+        if b.name==vcs.BOOKMARK_DEFAULT {main_target=b.target;break}
     }
     up_to_date:=!changed && typed=="" && v.description=="" && v.parent_revision!={} && main_target==v.parent_revision
     publish_why:=server_why

@@ -72,7 +72,9 @@ Api_Kai_Org_Params :: struct {
     add:string `mirai:"optional,label=With org: adds the open project to it as a public, an org or a listed repository"`,
     repository:string `mirai:"optional,label=With org: a repository, by its name or a prefix of its id; with access, with member, or with remove"`,
     access:string `mirai:"optional,label=With repository: who it is for from now on, public, org or listed"`,
-    least:string `mirai:"optional,label=With access: the least role in the org that counts in the repository; none: any"`,
+    least:string `mirai:"optional,label=With access: the least role in the org that counts in the repository; none: any. With hold: the least role that changes the path; none: nobody by role"`,
+    hold:string `mirai:"optional,label=With repository: a path of it whose rule this sets, an admin's: who changes it, by least and members, through every publish; with remove: drops the rule"`,
+    members:[]string `mirai:"optional,label=With hold: the members, by device name or a prefix of their key, that change the path"`,
     member:string `mirai:"optional,label=With org: a member, by its device name or a prefix of its key; with repository: its role there, whatever its role in the org"`,
     role:string `mirai:"optional,label=With member: none, reader, writer or admin"`,
     remove:bool `mirai:"optional,label=With member or repository: removes it from the org; with both: the member is in the repository what the org makes it"`,
@@ -142,8 +144,9 @@ Api_Kai_Pull_Params :: struct {
 }
 Api_Kai_Lock :: struct {
     path:string,
-    holder:string `mirai:"label=person@device, as the org names that machine"`,
+    holder:string `mirai:"label=person@device, as the org names that machine; of a rule, who it lets change the path"`,
     mine:bool,
+    rule:bool `mirai:"optional,label=An admin's rule of who changes the path, which no publish drops"`,
 }
 Api_Kai_Locks :: struct {
     locks:[]Api_Kai_Lock,
@@ -153,8 +156,7 @@ Api_Kai_Locks :: struct {
 Api_Kai_Lock_Params :: struct {
     files:[]string `mirai:"optional,label=Project paths of the files it locks, as kai.status lists them; none, and no release: only lists the locks"`,
     release:bool `mirai:"optional,label=Releases the locks of files instead; with no files, every lock this device holds in the repository"`,
-    steal:bool `mirai:"optional,label=An admin's: takes them from who holds them"`,
-    force:bool `mirai:"optional,label=With release, an admin's: releases them whoever holds them"`,
+    force:bool `mirai:"optional,label=An admin's: takes the locks over from who holds them, or with release drops them whoever holds them"`,
 }
 
 @(private)
@@ -167,7 +169,7 @@ kai_team_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.pull",summary="Starts bringing main, or target, from the org's server and taking it into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it takes what the last pull brought, and says so. With org and repository it pulls that repository into a new folder instead: a workspace of it with the files of main. kai.job says how far it is.",params=type_info_of(Api_Kai_Pull_Params),result=type_info_of(Api_Kai_Job),run=api_kai_pull})
     api_register(s,st,{name="kai.job",summary="The job with the org's server that runs or ended last: what it is, chunks and bytes moved, its speed and time left, its server, and what it did or why it failed.",result=type_info_of(Api_Kai_Job),flags={.Read_Only},run=api_kai_job})
     api_register(s,st,{name="kai.cancel",summary="Stops the job that runs, keeping what it moved for the next one, or dismisses one that ended.",result=type_info_of(Api_Kai_Job),run=api_kai_cancel})
-    api_register(s,st,{name="kai.lock",summary="The locks of the project's files in its org, as its server said last: who holds each. With files it takes their locks on the org's server first: the org sees who edits what cannot merge, and a publish releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
+    api_register(s,st,{name="kai.lock",summary="The locks and rules of the project's paths in its org, as its server said last: who holds each. With files it takes their locks on the org's server first, on the version main has of each: nobody else publishes them until this device publishes them or releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
 }
 
 @(private)
@@ -418,6 +420,29 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
         access,word:=ka.access_of(p.access)
         least,floor:=ka.role_of(p.least)
         role,given:=ka.role_of(p.role)
+        if p.hold!="" {
+            if p.member!="" || p.access!="" || p.role!="" || (p.least!="" && !floor) || (p.remove && (p.least!="" || len(p.members)>0)) {
+                api.call_fail(call,api.INVALID_PARAMS,"hold goes with least and members, or with remove alone")
+                return
+            }
+            paths,valid:=api_kai_paths(call,{p.hold})
+            if !valid {return}
+            keys:=make([]vcs.Key,len(p.members),context.temp_allocator)
+            for name,i in p.members {
+                m,me:=ka.member_find(t,org,name)
+                if me!=.None {
+                    api_kai_why(call,t,me)
+                    return
+                }
+                keys[i]=m.key
+            }
+            api_kai_ask(s,call,{kind=.Rule,org=org,repo=repo.id,text=paths[0],role=least,keys=keys,flag=p.remove})
+            return
+        }
+        if len(p.members)>0 {
+            api.call_fail(call,api.INVALID_PARAMS,"members go with hold")
+            return
+        }
         switch {
         case p.member!="" && p.access=="" && p.least=="" && given!=p.remove && (p.role=="" || given):
             m,me:=ka.member_find(t,org,p.member)
@@ -753,7 +778,7 @@ api_kai_locks_fill :: proc(s:^Session,call:^api.Call,released:=0) {
     r.stale=t.view.locks_stale
     r.locks=make([]Api_Kai_Lock,len(t.view.locks),call.allocator)
     for x,i in t.view.locks {
-        r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine}
+        r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine,x.rule}
     }
 }
 
@@ -783,18 +808,18 @@ api_kai_lock :: proc(s:^Session,call:^api.Call) {
         api.call_fail(call,api.SERVER_ERROR,kai_missing(s))
         return
     }
-    if (p.release && p.steal) || (!p.release && p.force) {
-        api.call_fail(call,api.INVALID_PARAMS,"steal goes with files it locks, and force with release")
-        return
-    }
     if len(p.files)==0 && !p.release {
+        if p.force {
+            api.call_fail(call,api.INVALID_PARAMS,"force goes with files it locks or with release")
+            return
+        }
         api_kai_locks_fill(s,call)
         return
     }
     paths,valid:=api_kai_paths(call,p.files)
     if !valid {return}
     if _,_,ok:=api_kai_linked(s,call);!ok {return}
-    api_kai_ask(s,call,{kind=p.release?.Unlock:.Lock,paths=paths,flag=p.release?p.force:p.steal})
+    api_kai_ask(s,call,{kind=p.release?.Unlock:.Lock,paths=paths,flag=p.force})
 }
 
 // The names of the shared bookmarks that point at revision, apart by commas, in allocator.
