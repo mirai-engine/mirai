@@ -318,6 +318,53 @@ vk_memory_for_the_gpu_falls_back_to_system_memory :: proc(t: ^testing.T) {
 	testing.expect(t, driver.room[FAKE_SMALL_TYPE] == FAKE_SMALL_HEAP, "the small heap gave nothing")
 }
 
+// Device memory full but for an empty block another pool keeps (one of images
+// while a buffer asks): that block goes and the resource takes device memory,
+// instead of system memory the GPU reads over the bus. Without device memory
+// counted first the resource falls back as before.
+@(test)
+vk_memory_trims_empty_blocks_before_falling_back_to_system_memory :: proc(t: ^testing.T) {
+	driver: Fake_Driver
+	defer fake_destroy(&driver)
+	m: Vk_Memory_Pools
+	fake_pools(&m, &driver, 64, 4096)
+	source := fake_source(&driver)
+	defer vk_memory_destroy(&m, source, true)
+	driver.room[0] = 2 * VK_MEMORY_BLOCK_BYTES
+	half := VK_MEMORY_BLOCK_BYTES / 2
+	a, _, pa, _ := vk_memory_take(&m, source, {size = half, align = 256, types = {0, 2}, local = 1, class = .Buffer})
+	b, _, pb, _ := vk_memory_take(&m, source, {size = half, align = 256, types = {0, 2}, local = 1, class = .Buffer})
+	image, _, pi, _ := vk_memory_take(&m, source, {size = 4096, align = 256, types = {0, 2}, local = 1, class = .Image})
+	if !testing.expect(t, pa == .None && pb == .None && pi == .None && a.type == 0 && b.type == 0 && image.type == 0 && driver.room[0] == 0, "device memory is full") {return}
+	vk_memory_give(&m, source, image)
+	testing.expect(t, driver.alive == 2, "the empty block of images is kept")
+
+	old, _, po, _ := vk_memory_take(&m, source, {size = 4096, align = 256, types = {0, 2}, class = .Buffer})
+	testing.expect(t, po == .None && old.type == 2 && driver.alive == 3, "not told which types are device memory, it lands in system memory")
+	vk_memory_give(&m, source, old)
+	vk_memory_trim(&m, source)
+	testing.expect(t, driver.alive == 1 && driver.room[0] == VK_MEMORY_BLOCK_BYTES)
+	image, _, pi, _ = vk_memory_take(&m, source, {size = 4096, align = 256, types = {0, 2}, local = 1, class = .Image})
+	vk_memory_give(&m, source, image)
+	testing.expect(t, pi == .None && driver.alive == 2 && driver.room[0] == 0, "the empty block of images is kept again")
+
+	hot, _, ph, _ := vk_memory_take(&m, source, {size = 4096, align = 256, types = {0, 2}, local = 1, class = .Buffer})
+	testing.expectf(t, ph == .None && hot.type == 0 && driver.types[int(hot.handle) - 1] == 0, "the buffer takes device memory: %v in %v", ph, hot)
+	testing.expect(t, driver.alive == 2 && driver.room[2] == u64(8) << 30, "the block of images gave its memory and system memory gave none")
+	vk_memory_give(&m, source, hot)
+	vk_memory_give(&m, source, a)
+	vk_memory_give(&m, source, b)
+
+	properties := vk.PhysicalDeviceMemoryProperties{memoryTypeCount = 3}
+	properties.memoryTypes[0].propertyFlags = {.DEVICE_LOCAL}
+	properties.memoryTypes[1].propertyFlags = {.DEVICE_LOCAL, .HOST_VISIBLE}
+	properties.memoryTypes[2].propertyFlags = {.HOST_VISIBLE}
+	testing.expect_value(t, vk_memory_local(&properties, {0, 2}), 1)
+	testing.expect_value(t, vk_memory_local(&properties, {0, 1, 2}), 2)
+	testing.expect_value(t, vk_memory_local(&properties, {2, 0}), 0)
+	testing.expect_value(t, vk_memory_local(&properties, {0, 1}), 2)
+}
+
 // With the memory of the tables ending at each request in turn, a resource is
 // refused saying so, the driver keeps no allocation for it, and with memory
 // enough it goes through.

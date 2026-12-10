@@ -543,7 +543,11 @@ navigation_build :: proc(
     }
     // What changes no mesh (area costs, budgets) takes effect at once.
     if n.settings!=settings.ptr^ {n.settings=settings.ptr^}
+    // A copy that holds the meshes it came with (navigation_copy): they are those of the collision it was
+    // copied with, and its marks those of what was still to build there. Only what changed since marks more.
+    copied:=false
     if n.uid==0 || n.uid!=b.uid {
+        copied=!reset && n.uid==0 && meshes_of(n)[0]!=0
         // Another copy of the world, or the first look: what is building was for another.
         b.next_uid+=1
         n.uid=b.next_uid
@@ -559,11 +563,13 @@ navigation_build :: proc(
         if !reset {core.entity_map_clear(&b.bakes)}
         b.bakes_seen={}
         fresh=true
+        if copied {copied=static_resume(n,b,physics)}
     }
     bakes_update(n,b,bakes,app,problems,fresh && !reset)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
     limits:=bounds_update(n,b,bounds,volumes,splines,transforms,parents,physics,gone,fresh,count>0 || overflow,problems)
-    if fresh {
+    // A world the builds did not see is built everywhere, but for a copy whose meshes are of its collision.
+    if fresh && !copied {
         for limit in limits.surface {mark_box(n,limit,limits)}
         for limit in limits.air {mark_box(n,limit,limits)}
     }
@@ -591,6 +597,7 @@ navigation_build :: proc(
         if count<len(b.boxes) {break}
         next,count,overflow=phys.static_changes(physics,b.cursor,b.boxes[:])
     }
+    n.cursor=b.cursor
     sections_update(n,b,limits,fresh)
     paging_update(n,b,q.unloaded,time.playing,fresh,reset,app,problems)
     b.ticks+=1
@@ -609,6 +616,37 @@ navigation_build :: proc(
     links_update(n,b,links,transforms,parents,physics,changed,fresh,problems)
     links_generate(n,physics,problems)
     coarse_update(n,b,problems)
+}
+
+// Where the builds of a copy that holds the meshes it came with read the
+// changes of the static collision from, so that only what changed since its
+// meshes were built marks tiles: from where the builds of the world it was
+// copied from left off, when the physics is still of that timeline (the world
+// went back to an older copy of itself); or from where the change log of the
+// physics began again, when the physics was copied with it (a copy of the
+// world restarts the log, and the collision it copied is that its meshes were
+// built from: what changed since is all that differs). False when the log
+// holds no such place, as after it dropped changes: the first read then
+// takes everything as changed, and the copy is built as a world not seen.
+@(private)
+static_resume :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Physics_State)) -> bool {
+    if n.cursor.epoch==physics.epoch {
+        b.cursor=n.cursor
+        return true
+    }
+    // A cursor past the newest change overflows, and gives the newest change.
+    head,_,_:=phys.static_changes(physics,{physics.epoch,max(u64)},nil)
+    // The floor of the log: a cursor below it overflows, one at it or above does not.
+    low,high:=u64(0),head.next
+    for low<high {
+        middle:=low+(high-low)/2
+        if _,_,overflow:=phys.static_changes(physics,{physics.epoch,middle},nil);overflow {low=middle+1} else {high=middle}
+    }
+    // The floor is where the log began again unless the ring dropped changes since: it then lies a whole ring behind the head.
+    capacity:=u64(max(physics.ptr.world.desc.static_change_capacity,0))
+    if head.next-low>=capacity {return false}
+    b.cursor={physics.epoch,low}
+    return true
 }
 
 // The bounds where meshes are made: those of the Nav_Bounds, or the box of

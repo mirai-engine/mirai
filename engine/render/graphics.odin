@@ -41,7 +41,7 @@ Graphics_Settings :: struct {
     vsync:bool `mirai:"graphics=VSync"`,
     frame_generation:bool `mirai:"graphics=Frame generation"`, // a technique that generates frames (FSR 3.1) shows one between each two, with the memory of its passes and half a frame more of latency; frame_limit and vsync count the frames shown
     show_fps:bool `mirai:"graphics=Show FPS"`, // the frames per second in the editor and the game
-    texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's (GRAPHICS_TEXTURE_POOL_SHARE)
+    texture_memory:u32 `mirai:"min=0,max=65536,unit=MB,section=Memory,advanced"`, // GPU memory of textures, past which they load without their largest levels; 0: a share of the device's past a reserve (graphics_texture_pool_megabytes)
     geometry_memory:u32 `mirai:"min=0,max=4096,unit=MB,advanced"`, // GPU memory of the pages of streamed meshes, taken when the first one loads: a later change waits until the renderer starts again; 0: that of gpu.DEFAULT_SETTINGS
 }
 
@@ -137,9 +137,22 @@ GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=128,.Medium=512,.High=1024,.Ultra=2048
 // light through trace rays (gpu.Settings.detail_rays): those of the most rays,
 // whose frames afford rays that grow with what the scene holds.
 GRAPHICS_DETAIL_RAYS :: Light_Probes.Ultra
-// Of the memory of the device, what textures take; the rest is for the targets, the scene and its structures.
+// Of the memory of the device past GRAPHICS_TEXTURE_POOL_RESERVE, what textures
+// take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
 GRAPHICS_TEXTURE_POOL_MIN :: u32(256)
+// Megabytes of the device the pool never counts, at most half of it: the
+// desktop and other programs hold 1.5 GB or so of a GPU that shows the screen,
+// and the targets, geometry and ray structures of the frame need theirs, which
+// a pool sized on the whole device (3.2 GB of 8 GB) pushed into system memory.
+GRAPHICS_TEXTURE_POOL_RESERVE :: u64(2560)
+
+// The megabytes of the texture pool on a device of that many bytes.
+graphics_texture_pool_megabytes :: proc(memory:u64) -> u32 {
+    megabytes:=memory>>20
+    free:=megabytes-min(GRAPHICS_TEXTURE_POOL_RESERVE,megabytes/2)
+    return max(u32(f64(free)*GRAPHICS_TEXTURE_POOL_SHARE),GRAPHICS_TEXTURE_POOL_MIN)
+}
 
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
@@ -163,7 +176,7 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.sun_distance=suns[quality.detail]
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
-    case device.memory>0:          s.texture_pool_megabytes=max(u32(f64(device.memory)*GRAPHICS_TEXTURE_POOL_SHARE/(1024*1024)),GRAPHICS_TEXTURE_POOL_MIN)
+    case device.memory>0:          s.texture_pool_megabytes=graphics_texture_pool_megabytes(device.memory)
     case:                          s.texture_pool_megabytes=gpu.DEFAULT_SETTINGS.texture_pool_megabytes
     }
     s.page_pool_bytes=quality.geometry_memory>0?u64(quality.geometry_memory)<<20:gpu.DEFAULT_SETTINGS.page_pool_bytes

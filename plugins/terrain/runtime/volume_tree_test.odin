@@ -12,20 +12,23 @@ grid_tables_bytes :: proc "contextless" (g:^Grid($T)) -> int {
 }
 
 // A Volume has an octree over its chunks: every chunk is under one root, and
-// a node is the welded surface of its chunks, with the vertices on the sides
-// it shares locked through every level the renderer makes of it.
+// a node is the surface of its region extracted once at its level, about the
+// cells of a chunk whatever its depth (512 chunks under a node of chunks of 8
+// cells), from a window of samples no larger than a node of
+// VOLUME_NODE_CELLS. On the sides it shares it builds what a chunk or another
+// node beside it builds there, vertex for vertex: no crack opens between them.
 @(test)
-a_volume_node_is_the_surface_of_its_chunks_and_keeps_the_sides_it_shares_through_its_levels :: proc(t:^testing.T) {
+a_volume_node_is_its_surface_at_its_level_and_meets_its_neighbors_on_the_sides_they_share :: proc(t:^testing.T) {
+    Case :: struct {samples:[3]int,cells:int,depth:int,children:int}
+    for c in ([2]Case{{{129,33,129},16,2,4*2*4},{{129,65,129},8,3,8*8*8}}) {
     s:Source;defer source_destroy(&s)
-    if !testing.expect(t,source_make(&s,.Volume,{129,33,129},1,16)) {return}
+    if !testing.expect(t,source_make(&s,.Volume,c.samples,1,c.cells)) {return}
     // A hill and a pit, so the surface is not flat across the sides of the nodes.
     testing.expect(t,source_edit(&s,{kind=.Add,center={0,0,0},radius=9,amount=1}).changed)
     testing.expect(t,source_edit(&s,{kind=.Carve,center={20,0,-12},radius=7,amount=1}).changed)
     q:=quad_of(&s)
     chunks:=q.first[1]
-    testing.expect_value(t,q.depth,2)
-    testing.expect_value(t,chunks,8*2*8)
-    testing.expect_value(t,quad_total(&q)-q.first[q.depth],4)
+    testing.expect_value(t,q.depth,c.depth)
     // Every chunk is one of the chunks of each node over it, up to a root.
     for i in 0..<chunks {
         coord:=chunk_coord(&s,i)
@@ -40,62 +43,52 @@ a_volume_node_is_the_surface_of_its_chunks_and_keeps_the_sides_it_shares_through
         }
         testing.expect_value(t,depth,q.depth)
     }
-    // A node holds the triangles of its chunks.
     piece,node,other:Chunk_Mesh
     chunk_mesh_init(&piece);chunk_mesh_init(&node);chunk_mesh_init(&other)
     defer chunk_mesh_destroy(&piece);defer chunk_mesh_destroy(&node);defer chunk_mesh_destroy(&other)
     first:=q.first[q.depth]
     if !testing.expect(t,node_build(&s,&q,first,{},nil,&node)) {return}
     low,high:=quad_chunks3(&q,first)
-    triangles:=0
+    triangles,children:=0,0
     for z in low.z..<high.z {for y in low.y..<high.y {for x in low.x..<high.x {
         testing.expect(t,chunk_build(&s,{i32(x),i32(y),i32(z)},&piece,false))
         triangles+=len(piece.geometry.indices)/3
+        children+=1
     }}}
-    testing.expect(t,triangles>0)
-    testing.expect_value(t,len(node.geometry.indices)/3,triangles)
-    // The vertices on the sides another root shares are locked, and that root builds the same ones there.
+    testing.expect_value(t,children,c.children)
+    shown:=len(node.geometry.indices)/3
+    testing.expectf(t,shown>0 && shown*4<triangles,"depth %d: the node shows %d triangles of the %d of its chunks",c.depth,shown,triangles)
+    testing.expect_value(t,len(node.geometry.uvs),len(node.geometry.positions))
+    halo:=node_volume_halo(&q,first)
+    testing.expectf(t,len(node.samples)<=(VOLUME_NODE_CELLS+2*halo+1)*(VOLUME_NODE_CELLS+2*halo+1)*(VOLUME_NODE_CELLS+2*halo+1),"one window of %d samples",len(node.samples))
+    // Its +X side, which the root beside it and that root's first chunk share.
     _,region_high:=quad_region3(&s,&q,first)
-    origin:=source_origin(&s)
-    face:=origin.x+f32(region_high.x)*s.cell-node.origin.x // its +X side, in its own space
-    locked,on_face:=0,0
-    for position,i in node.geometry.positions {
-        if node.locked[i] {locked+=1}
-        if position.x==face {
-            on_face+=1
-            testing.expect(t,node.locked[i],"a vertex on a shared side is locked")
-        }
+    face:=source_origin(&s).x+f32(region_high.x)*s.cell
+    on_face :: proc(mesh:^Chunk_Mesh,face:f32,out:^[dynamic][3]f32) {
+        for position in mesh.geometry.positions {if p:=position+mesh.origin;p.x==face {append(out,p)}}
     }
-    testing.expect(t,on_face>0 && locked>=on_face && locked<len(node.geometry.positions))
+    mine,theirs,chunk_side:[dynamic][3]f32
+    defer delete(mine);defer delete(theirs);defer delete(chunk_side)
+    on_face(&node,face,&mine)
     if !testing.expect(t,node_build(&s,&q,first+1,{},nil,&other)) {return}
-    shared:=0
-    for position in other.geometry.positions {
-        if position.x+other.origin.x!=face+node.origin.x {continue}
+    on_face(&other,face,&theirs)
+    beside:=[3]i32{i32(high.x),0,0}
+    testing.expect(t,chunk_build(&s,beside,&piece,false))
+    on_face(&piece,face,&chunk_side)
+    testing.expectf(t,len(mine)>0 && len(mine)==len(theirs),"depth %d: %d vertices on the side, %d on the node beside",c.depth,len(mine),len(theirs))
+    for p in mine {
         found:=false
-        for mine in node.geometry.positions {if mine+node.origin==position+other.origin {found=true;break}}
-        testing.expect(t,found,"the node beside it has a vertex this one lacks on their side")
-        shared+=1
+        for q in theirs {if p==q {found=true;break}}
+        testing.expect(t,found,"the node beside has the vertex on their side")
     }
-    testing.expect_value(t,shared,on_face)
-    // Its levels keep every locked vertex where it is: the coarsest still meets its neighbor.
-    if !testing.expect(t,chunk_render_prepare(&node,{},true)) {return}
-    g:=node.render.geometry
-    if !testing.expect(t,len(g.levels)>1,"a node has levels for the renderer to choose from") {return}
-    vertices:=make([dynamic]asset.Vertex);defer delete(vertices)
-    indices:=make([dynamic]u32);defer delete(indices)
-    testing.expect(t,asset.mesh_level_decode(g,len(g.levels)-1,&vertices,&indices))
-    testing.expect(t,len(indices)/3<triangles,"the coarsest level has fewer triangles")
-    missing:=0
-    for position,i in node.geometry.positions {
-        if !node.locked[i] {continue}
-        kept:=false
-        for v in vertices {
-            d:=v.position-position
-            if abs(d.x)<=g.position_step && abs(d.y)<=g.position_step && abs(d.z)<=g.position_step {kept=true;break}
-        }
-        if !kept {missing+=1}
+    // The chunk beside reaches only the bottom of the side: each of its vertices there is one of the node.
+    testing.expect(t,len(chunk_side)>0)
+    for p in chunk_side {
+        found:=false
+        for q in mine {if p==q {found=true;break}}
+        testing.expect(t,found,"the chunk beside has a vertex the node lacks on their side")
     }
-    testing.expectf(t,missing==0,"%d locked vertices of %d are gone from the coarsest level",missing,locked)
+    }
 }
 
 // A cave far deeper than a Volume once reached: dug across the borders of its

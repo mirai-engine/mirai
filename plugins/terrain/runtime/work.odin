@@ -13,12 +13,13 @@ import "mirai:std/jobs"
 // the epoch of the data, the source, the chunk or page and the change it
 // read; a result whose chunk changed meanwhile is let go. A result is taken
 // by the next call of terrain_update of the phase that made it, which waits
-// for it if it has not ended, when the simulation reads it (a collider that
-// changes while the world plays): when it collides does not depend on the
-// threads. What only shows is taken once its job ended, nearest first within
-// PUBLISH_VERTICES a call, and no frame waits for it.
-// A chunk that shows nothing yet and is needed now is taken in the call that
-// made it.
+// for it if it has not ended, when the simulation reads it (a collider an
+// edit changes while the world plays): when it collides does not depend on
+// the threads. What streams in or changes its level is taken once its job
+// ended, nearest first within PUBLISH_VERTICES and PUBLISH_TIME a call, and
+// no frame waits for it: what showed there shows and collides meanwhile.
+// A piece the simulation needs where nothing shown collides is taken in the
+// call that made it.
 
 Work_Kind :: enum u8 {None,Build,Page}
 
@@ -27,7 +28,7 @@ Work_Slot :: struct {
     kind:Work_Kind,
     urgent:bool,      // taken in the call that made it
     patient:bool,     // Build: a piece shown in its levels (piece_levels) that no call waits for: they are a job of their own after the one that reads the source
-    waits:bool,       // Build: the next call waits for it: a collider that changes in a world that plays
+    waits:bool,       // Build: the next call waits for it: a collider an edit changes in a world that plays
     reads:bool,       // its job reads the source: what writes the source waits for it
     background:bool,  // its job runs as a background job (work_slot counts those of builds)
     phase:core.Phase, // of the call that made it
@@ -244,9 +245,10 @@ work_run :: proc(slot:^Work_Slot,worker:int) {
 }
 
 // Whether a piece shows in the levels of its clusters: a piece of a
-// Heightfield, a node of a Volume.
+// Heightfield. One of a Volume, a chunk or a node extracted at its level
+// (node_build), shows as it is built.
 @(private)
-piece_levels :: #force_inline proc "contextless" (s:^Source,q:^Quad,index:int) -> bool {return s.kind==.Heightfield || index>=q.first[1]}
+piece_levels :: #force_inline proc "contextless" (s:^Source,q:^Quad,index:int) -> bool {return s.kind==.Heightfield}
 
 // Lets go of what a slot holds; it is free again.
 @(private)

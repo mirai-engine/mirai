@@ -201,6 +201,7 @@ Navigation :: struct {
     revision:u64,                 // any tile or link of any class changed
     made:u32,                     // times its meshes were made anew: a search begun in those before reads nothing of these
     kept:[3]u64,                  // of a copy: the uid and the revision of the Navigation its meshes were built in, and its own revision when it took them (meshes_of)
+    cursor:phys.Static_Cursor,    // how far the builds that last looked at it read the changes of the static collision: a copy goes on from there (static_resume)
     stats:Build_Stats,
     ready:bool,
 }
@@ -366,6 +367,7 @@ navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     dst.stats=src.stats
     dst.ready,dst.revision=src.ready,src.revision
     dst.kept[2]=src.revision
+    dst.cursor=src.cursor
     for i in 0..<src.count {
         if !class_copy(&dst.classes[i],&src.classes[i]) {
             navigation_free(dst)

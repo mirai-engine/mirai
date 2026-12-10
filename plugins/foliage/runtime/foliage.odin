@@ -288,7 +288,7 @@ Type_Draw :: struct {
     first,count:int, // of Resident_Owner.parts
     error:f32,       // the most of a transform its instances leave out (part_instance)
     far:bool,        // its mesh gives way to its impostor and its crown
-    kind:int,        // its far form, of Foliage_Resident.kinds; -1 for none
+    kind:int,        // its far form, of Foliage_Resident.kinds; KIND_WAITING (-1) while it is made or for none, KIND_REFUSED past IMPOSTOR_BYTES_MAX
     reach:f32,       // metres from a source within which a sparse cell draws its mesh and rays meet it
 }
 Part_Draw :: struct {
@@ -641,11 +641,11 @@ kinds_wait :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,app:^host.Ap
     waiting:=false
     for draw,i in owner.types {
         look:=owner.looks[i]
-        if !type_far(look) || draw.count<=0 || draw.kind>=0 {continue}
+        if !type_far(look) || draw.count<=0 || draw.kind!=KIND_WAITING {continue}
         if draw.first+draw.count>len(owner.parts) {return false}
         settled:=look_settled(resident,app.assets,look)
         parts:=owner.parts[draw.first:][:draw.count]
-        if kind_ensure(resident,app.assets,app.renderer,&app.jobs,app.allocator,owner.kinds[i],parts,settled,problems,owner.entity)<0 {waiting=true}
+        if kind_ensure(resident,app.assets,app.renderer,&app.jobs,app.allocator,owner.kinds[i],parts,settled,problems,owner.entity)==KIND_WAITING {waiting=true}
     }
     return waiting
 }
@@ -830,7 +830,7 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     matched:=!all && same_graph
     // Its cells wait for the far forms of its layers.
     for draw,i in owner.types {
-        if type_far(owner.looks[i]) && draw.count>0 && draw.kind<0 {
+        if type_far(owner.looks[i]) && draw.count>0 && draw.kind==KIND_WAITING {
             owner.waits=true
             if all {owner.built=false}
             return
@@ -1024,6 +1024,7 @@ cell_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
         if !ok {continue}
         desc.flags=crown_flags(look)
         desc.tint,desc.kind=kind.albedo,.Impostor
+        desc.cull_distance=crown_cull_distance(look,resident.detail[1])
         desc.object_id=u64(owner.entity)
         clear(&work.instances)
         clear(&work.colors)
@@ -1137,7 +1138,7 @@ cell_crown_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     // What rays meet of each of its looks, in the mean color of their instances.
     flags:render.Batch_Flags
     tint:[3]f32
-    weight:f32
+    weight,cull:f32
     for draw,i in owner.types {
         look:=&owner.looks[i]
         if !draw.far || draw.kind<0 || !(look.casts_shadow || look.ray_visible) || i<len(held.near) && held.near[i] {continue}
@@ -1145,6 +1146,7 @@ cell_crown_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
         work.crowns[i]={kind.crown_positions,kind.crown_indices}
         if len(kind.crown_indices)==0 {continue}
         flags+=crown_flags(look)
+        cull=max(cull,crown_cull_distance(look,resident.detail[1]))
         count:=f32(work.firsts[i+1]-work.firsts[i])
         tint+=kind.albedo*count
         weight+=count
@@ -1183,6 +1185,7 @@ cell_crown_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held
     if !ok {return}
     desc.flags=flags
     desc.tint,desc.kind=tint/weight,.Impostor
+    desc.cull_distance=cull
     desc.object_id=u64(owner.entity)
     handle:render.Batch_Handle
     for &b in held.batches {if b.role==ROLE_CELL_CROWN && b.handle!=0 {handle,b.handle=b.handle,0;break}}

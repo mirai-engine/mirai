@@ -128,10 +128,13 @@ chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=true,lod:
 
 // The visible mesh of node index of the tree (above the chunks), in its own
 // space, without collider. A Heightfield node shows its region at lod.level
-// from the coarse grid, joined by its border. A Volume node is the surface of
-// its chunks as they build it, welded into one mesh. The vertices on the
-// sides of its region that another piece shares are locked, so the levels
-// the renderer makes of it meet whatever is beside it.
+// from the coarse grid, joined by its border; the vertices on the sides of
+// its region that another piece shares are locked, so the levels the
+// renderer makes of it meet whatever is beside it. A Volume node is the
+// surface of its region extracted once at its level (node_volume_level),
+// about the cells of a chunk, but on the sides it shares with other pieces,
+// which every piece extracts at level 0: it meets a chunk or a node of any
+// depth beside it without a crack, and needs no levels of the renderer.
 node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Border,mesh:^Chunk_Mesh,join:=Chunk_Join{}) -> bool {
     chunk_mesh_clear(mesh)
     if index<q.first[1] || index>=quad_total(q) {return false}
@@ -144,33 +147,55 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
         edges:=join.edges
         if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,border=border,holes=holes,cuts=join.cuts,spacing=1<<uint(depth),edges=&edges},mesh) {return false}
     case .Volume:
-        from,to:=quad_chunks3(q,index)
-        merged:=&mesh.halo
-        geom.mesh_buffer_clear(merged)
-        for z in from.z..<to.z {for y in from.y..<to.y {for x in from.x..<to.x {
-            if !chunk_build_terrain(s,{i32(x),i32(y),i32(z)},mesh,false,{},join) {return false}
-            if len(m.indices)==0 {continue}
-            first:=u32(len(merged.positions))
-            if append(&merged.positions,..m.positions[:])!=len(m.positions) || append(&merged.normals,..m.normals[:])!=len(m.normals) || reserve(&merged.indices,len(merged.indices)+len(m.indices))!=nil {return false}
-            for i in m.indices {append(&merged.indices,first+i)}
-        }}}
-        chunk_mesh_clear(mesh)
-        if len(merged.indices)==0 {break}
-        if !geom.mesh_weld(geom.mesh_buffer_view(merged),0,m) {return false}
-        if !volume_palette(s,mesh) || resize(&mesh.locked,len(m.positions))!=nil {return false}
-        low,high:=quad_region3(s,q,index)
-        origin:=source_origin(s)
-        for position,i in m.positions {
-            locked:=false
-            for axis in 0..<3 {
-                if low[axis]>0 && position[axis]==origin[axis]+f32(low[axis])*s.cell {locked=true}
-                if high[axis]<int(s.samples[axis])-1 && position[axis]==origin[axis]+f32(high[axis])*s.cell {locked=true}
-            }
-            mesh.locked[i]=locked
-        }
+        if !node_volume_build(s,q,index,mesh,join) {return false}
     }
     chunk_place(s,quad_place(s,q,index),mesh)
     return true
+}
+
+// The surface of node index of a Volume into mesh.geometry, welded, with its
+// palette. Its region is extracted in tiles of at most VOLUME_NODE_CELLS
+// cells a side, each from a window of its own samples: the sides between
+// two tiles at the level of the node, those of the region at level 0.
+@(private)
+node_volume_build :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Chunk_Join) -> bool {
+    m:=&mesh.geometry
+    level:=node_volume_level(q,index)
+    halo:=node_volume_halo(q,index)
+    region_low,region_high:=quad_region3(s,q,index)
+    from,to:=quad_chunks3(q,index)
+    cells:=int(s.chunk_cells)
+    span:=max(VOLUME_NODE_CELLS/cells,1) // chunks a side of a tile
+    merged:=&mesh.halo
+    geom.mesh_buffer_clear(merged)
+    for tz:=from.z;tz<to.z;tz+=span {for ty:=from.y;ty<to.y;ty+=span {for tx:=from.x;tx<to.x;tx+=span {
+        tile:=[3]int{tx,ty,tz}
+        low,high:[3]int
+        lod:=geom.Iso_Lod{level=level}
+        for axis in 0..<3 {
+            low[axis]=tile[axis]*cells
+            high[axis]=min(min(tile[axis]+span,to[axis])*cells,int(s.samples[axis])-1)
+            // What another piece shares is extracted as every piece extracts it; the end of the source is no one's.
+            shared_low:=low[axis]==region_low[axis] && low[axis]>0
+            shared_high:=high[axis]==region_high[axis] && high[axis]<int(s.samples[axis])-1
+            lod.faces[axis*2]=shared_low?0:level
+            lod.faces[axis*2+1]=shared_high?0:level
+        }
+        for &edge in lod.edges {edge=level}
+        grid:geom.Scalar_Grid
+        surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join,halo)
+        if !ok {return false}
+        if !surface {continue}
+        if geom.isosurface(grid,low,high,m,0,lod)!=.None {return false}
+        if len(m.indices)==0 {continue}
+        first:=u32(len(merged.positions))
+        if append(&merged.positions,..m.positions[:])!=len(m.positions) || append(&merged.normals,..m.normals[:])!=len(m.normals) || reserve(&merged.indices,len(merged.indices)+len(m.indices))!=nil {return false}
+        for i in m.indices {append(&merged.indices,first+i)}
+    }}}
+    geom.mesh_buffer_clear(m)
+    if len(merged.indices)==0 {return volume_palette(s,mesh)}
+    if !geom.mesh_weld(geom.mesh_buffer_view(merged),0,m) {return false}
+    return volume_palette(s,mesh)
 }
 
 // The place of a chunk in its terrain: the lowest corner of its cells.
@@ -398,9 +423,8 @@ heightfield_normal :: proc "contextless" (s:^Source,x,z,step:int,edges:^[4]Edge_
 // false when every block there is all air or all solid alike: there is none
 // to extract.
 @(private)
-chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid:^geom.Scalar_Grid,join:=Chunk_Join{}) -> (surface,ok:bool) {
+chunk_volume_window :: proc(s:^Source,low,high:[3]int,samples:^[dynamic]f32,grid:^geom.Scalar_Grid,join:=Chunk_Join{},halo:=VOLUME_HALO) -> (surface,ok:bool) {
     g:=&s.field
-    halo:=VOLUME_HALO
     last:[3]int
     grid^={samples={int(s.samples.x),int(s.samples.y),int(s.samples.z)},cell={s.cell,s.cell,s.cell},origin=source_origin(s)}
     for axis in 0..<3 {grid.first[axis],last[axis]=max(low[axis]-halo,0),min(high[axis]+halo,int(s.samples[axis])-1)}

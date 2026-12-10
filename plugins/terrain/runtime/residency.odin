@@ -165,7 +165,9 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             root:=int(i)>=q.first[q.depth]
             standing:=root_stands_in(&owner,s,int(i),looked)
             chunk.resident=node.cut || standing || stream && (node.open || root)
-            chunk.wanted.collision=(node.cut || standing) && node.collide
+            chunk.wanted.collision=(node.cut || standing || node.visible) && node.collide
+            // One kept only to stand in again keeps what it was built with: a collider alone builds nothing.
+            if !node.cut && !standing && !node.visible && chunk.shown {chunk.wanted.collision=chunk.built.collision}
             if int(i)<chunks {source.deep[i]=node.cut && (!stream || node.reach<=DEEP_REACH)}
         }
         if s.kind!=.Heightfield {continue}
@@ -412,7 +414,9 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
             // What it had, until owner_cut takes can again.
             node.can=node.collide
             node.collide=false
-            if !known || entry==nil || !marker.solid || owner.far || !node.cut && !root_stands_in(&owner,&entry.source,i,looked) {continue}
+            // A piece shown in place of what is wanted keeps the collider it was built with until that shows.
+            standing:=node.visible && source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].built.collision
+            if !known || entry==nil || !marker.solid || owner.far || !node.cut && !standing && !root_stands_in(&owner,&entry.source,i,looked) {continue}
             // A piece built empty takes no slot.
             if source!=nil && i<len(source.chunks) && source.chunks[i].shown && source.chunks[i].mesh=={} {continue}
             if settings.collision_distance>0 && node.distance>settings.collision_distance {continue}
@@ -439,7 +443,8 @@ resident_colliders :: proc(resident:^Terrain_Resident,data:^Terrain_Data,terrain
 // urgent, built in the call that wants them, only what the simulation and a
 // first frame need: the pieces with a collider within GROUND_REACH of a
 // simulation source (the bodies the seats drive, the marks) or of a body that
-// moves or a character, and where a Heightfield shows
+// moves or a character, where no piece shown above them collides meanwhile
+// (piece_stands_over), and where a Heightfield shows
 // nothing, its roots, which the coarse grid of its file builds; the rest
 // arrives from jobs over the frames. A Volume, without a coarse grid, builds
 // the pieces it wants where it shows nothing near a viewer. It lets go of
@@ -467,14 +472,17 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             chunk:=&source.chunks[i]
             chunk.visible=node.visible
             needed:=node.cut && node.collide && (node.ground<=GROUND_REACH || body_over(resident,&entry.source,&owner.quad,&bodies,i))
+            // Where a coarser piece still shows with its collider, or empty, the ground is there meanwhile: what replaces it comes from jobs.
+            held:=needed && !chunk.shown && piece_stands_over(&owner,source,i)
             switch {
             case chunk.shown:
+            case held:
             case needed: chunk.urgent=true
             case field: chunk.urgent=i>=roots && chunk.resident && !node.covered
             case node.cut && !node.covered && (!stream || node.reach<=URGENT_REACH): chunk.urgent=true
             }
             if !chunk.visible && !chunk.resident && (chunk.shown || chunk.mesh!={}) {source_pending(source,i)}
-            if !needed || node.visible {continue}
+            if !needed || held || node.visible {continue}
             // A piece the simulation needs shows now: what keeps the node shown
             // over it from opening is built in this call too, a level a round.
             for up:=quad_parent(&owner.quad,i);up>=0 && owner.nodes[up].covering;up=quad_parent(&owner.quad,up) {
@@ -485,6 +493,19 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         // What stands for a section that is not loaded has no viewer on it: it waits for its jobs.
         if owner.far {for i in owner.visit {source.chunks[i].urgent=false}}
     }
+}
+
+// Whether a node above piece i shows, as built, what the simulation finds
+// there until the piece is: with its collider, or empty. The nearest node
+// shown above it decides.
+@(private)
+piece_stands_over :: proc "contextless" (owner:^Resident_Owner,source:^Resident_Source,i:int) -> bool {
+    for up:=quad_parent(&owner.quad,i);up>=0;up=quad_parent(&owner.quad,up) {
+        if !owner.nodes[up].visible {continue}
+        above:=&source.chunks[up]
+        return above.shown && (above.mesh=={} || above.built.collision && owner.nodes[up].collide)
+    }
+    return false
 }
 
 // Whether node i is a root of a Heightfield that stands in, from the coarse

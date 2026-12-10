@@ -252,6 +252,7 @@ Stats :: struct {
 	small_triangles:   [Draw_Kind]u32, // of the triangles of the clusters it drew, those whose box spans less than a pixel each way
 	commands:          rhi.Pass_Commands, // of the frame two frames ago: draws, dispatches and pipeline binds that reached the GPU (Gpu_Timing.commands splits them by pass)
 	pipelines_compiled: u32, // pipelines the device compiled since the frame before, which the pipeline store did not hold
+	host_memory:       int, // resources of GPU memory the device placed in system memory because device memory was full (rhi.Device_Stats.host_memory)
 	transient_bytes:   u64, // of the last frame: the transient memory it took from its ring (rhi.frame_alloc), of transient_ring_bytes
 	transient_ring_bytes: u64,
 	visible_late:      Visible_Kind, // of those, what phase 1 of the occlusion drew

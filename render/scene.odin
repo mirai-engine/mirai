@@ -2929,7 +2929,9 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		}
 		wanted = min(wanted, most[list])
 		if buffer^ != 0 && wanted <= s.cull_capacity[list] {continue}
-		capacity := min(max(wanted + wanted / 2 if list < .Raster_Vertices else wanted, start[list], s.cull_capacity[list]), most[list])
+		// Every list grows by half again, the raster too: a few more clusters each
+		// frame would otherwise remake its lists of tens of megabytes over and over.
+		capacity := min(max(wanted + wanted / 2, start[list], s.cull_capacity[list]), most[list])
 		if buffer^ != 0 {rhi.buffer_destroy(d, buffer^)}
 		names := [Cull_List]string{.Chunks = "cull chunks", .Visible = "visible clusters", .Candidates = "cluster occlusion candidates", .Shadow_Groups = "shadow map batch groups", .Shadow_Chunks = "shadow map chunks", .Shadow_Entries = "shadow map clusters", .Raster_Vertices = "vertices of the raster", .Raster_Triangles = "triangles of the raster"}
 		entries := [Cull_List]u64{.Chunks = size_of([2]u32), .Visible = size_of(Gpu_Visible_Cluster), .Candidates = size_of([2]u32), .Shadow_Groups = size_of(u32), .Shadow_Chunks = size_of([4]u32), .Shadow_Entries = size_of(Gpu_Visible_Cluster), .Raster_Vertices = abi.RASTER_VERTEX_WORDS * size_of(u32), .Raster_Triangles = size_of([3]u32)}

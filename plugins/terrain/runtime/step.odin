@@ -3,6 +3,7 @@ package terrain
 import "base:runtime"
 import "core:math/linalg"
 import "core:slice"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import camera "mirai:engine/camera"
@@ -190,7 +191,7 @@ chunk_take :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,entry:^Data_Source
         maps=chunk.maps
     } else if ok && mesh!={} {
         maps,ok=piece_maps_publish(resident.assets,&slot.mesh.maps)
-        if !ok {host.assets_mesh_release(resident.assets,mesh)}
+        if !ok {resident_mesh_release(resident,mesh)}
     }
     if !ok {
         name:[base.ASSET_ID_TEXT]u8
@@ -198,7 +199,7 @@ chunk_take :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,entry:^Data_Source
         source_pending(source,index)
         return false
     }
-    staged_release(resident.assets,chunk)
+    staged_release(resident,chunk)
     chunk.next={mesh,maps,shape,slot.version,slot.key,true,shared,piece_levels(s,&source.quad,index) && !slot.patient}
     if !chunk.listed {chunk.listed=true;append(&source.staged,u32(index))}
     return true
@@ -216,9 +217,9 @@ piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Residen
     // A chunk that turns empty or stops being so gives or wants a collider (resident_colliders).
     if !chunk.shown || (chunk.mesh=={})!=(next.mesh=={}) {resident.marks+=1}
     if next.shared {
-        if chunk.mesh!={} {host.assets_mesh_release(resident.assets,chunk.mesh)}
+        resident_mesh_release(resident,chunk.mesh)
         chunk.mesh,chunk.maps={},{}
-    } else {piece_release(resident.assets,chunk)}
+    } else {piece_release(resident,chunk)}
     chunk.mesh,chunk.revision,chunk.built,chunk.shown=next.mesh,next.revision,next.built,true
     chunk.maps,chunk.shape,chunk.bare=next.maps,next.shape,next.bare
     // The blocks a node of a Volume read may leave now; one without its levels reads them again.
@@ -231,10 +232,10 @@ piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Residen
 
 // Lets go of the build that waits in a piece.
 @(private)
-staged_release :: proc(a:^host.Assets,chunk:^Resident_Chunk) {
+staged_release :: proc(resident:^Terrain_Resident,chunk:^Resident_Chunk) {
     if !chunk.next.ready {return}
-    if chunk.next.mesh!={} {host.assets_mesh_release(a,chunk.next.mesh)}
-    if !chunk.next.shared {piece_maps_release(a,&chunk.next.maps)}
+    resident_mesh_release(resident,chunk.next.mesh)
+    if !chunk.next.shared {resident_maps_release(resident,&chunk.next.maps)}
     chunk.next={}
 }
 
@@ -269,7 +270,7 @@ pieces_show :: proc(resident:^Terrain_Resident,data:^Terrain_Data) {
             i:=int(index)
             chunk:=&source.chunks[i]
             if chunk.next.ready && !staged_fresh(entry,chunk,i) {
-                staged_release(resident.assets,chunk)
+                staged_release(resident,chunk)
                 source_pending(&source,i)
             }
             if !chunk.next.ready || grouped && !group_gather(resident,owner,entry,&source,i) {continue}
@@ -335,8 +336,8 @@ piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^R
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
     if !chunk.shown {resident.cut=true}
     if !chunk.shown || chunk.mesh!={} {resident.marks+=1}
-    piece_release(resident.assets,chunk)
-    staged_release(resident.assets,chunk)
+    piece_release(resident,chunk)
+    staged_release(resident,chunk)
     chunk.mesh,chunk.revision,chunk.built,chunk.shown,chunk.bare={},data_version(entry,index),chunk.wanted,true,false
     append(&source.changed,u32(index))
 }
@@ -346,8 +347,8 @@ piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^R
 chunk_evict :: proc(resident:^Terrain_Resident,source:^Resident_Source,index:int) {
     chunk:=&source.chunks[index]
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1} else if chunk.shown {resident.marks+=1}
-    piece_release(resident.assets,chunk)
-    staged_release(resident.assets,chunk)
+    piece_release(resident,chunk)
+    staged_release(resident,chunk)
     chunk.revision,chunk.built,chunk.shown,chunk.bare=0,{},false,false
     append(&source.changed,u32(index))
     source.leave=true
@@ -432,12 +433,15 @@ piece_near :: #force_inline proc "contextless" (chunk:^Resident_Chunk,stream:boo
 // most cells at level 0. Past them the rest stay in their slots, and their
 // pieces show what they showed, for the calls after.
 PUBLISH_VERTICES :: (CHUNK_CELLS_MAX+1)*(CHUNK_CELLS_MAX+1)
+// And the time a call spends publishing them, past the first: a burst of
+// builds that end together spreads over frames.
+PUBLISH_TIME :: 2*time.Millisecond
 
 // Takes what the jobs of the calls before made in this phase: every page,
-// and every build the call waits for (urgent, or a collider that changes in
-// a world that plays), which shows at once; then, of the builds that only
-// show, the nearest first (piece_near) within PUBLISH_VERTICES, at least one,
-// which show with their neighbors (pieces_show).
+// and every build the call waits for (urgent, or a collider an edit changes
+// in a world that plays), which shows at once; then, of the builds that only
+// show, the nearest first (piece_near) within PUBLISH_VERTICES and
+// PUBLISH_TIME, at least one, which show with their neighbors (pieces_show).
 @(private)
 works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     Held :: struct {slot:int,distance:f32}
@@ -455,9 +459,10 @@ works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     }
     slice.sort_by(held[:count],proc(a,b:Held) -> bool {return a.distance<b.distance || a.distance==b.distance && a.slot<b.slot})
     took:=false
+    start:=time.tick_now()
     for h in held[:count] {
         slot:=data.work[h.slot]
-        if took && spent+len(slot.mesh.geometry.positions)>PUBLISH_VERTICES {break}
+        if took && (spent+len(slot.mesh.geometry.positions)>PUBLISH_VERTICES || time.tick_since(start)>PUBLISH_TIME) {break}
         spent+=work_take(c,data,resident,slot,physics,problems,terrains,show=false)
         took=true
     }
@@ -580,7 +585,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
         i:=int(index)
         chunk:=&source.chunks[i]
         keep:=false
-        if chunk.next.ready && !staged_fresh(entry,chunk,i) {staged_release(resident.assets,chunk)}
+        if chunk.next.ready && !staged_fresh(entry,chunk,i) {staged_release(resident,chunk)}
         build: switch {
         case chunk.working: keep=true
         // Built, it waits to show with its neighbors (pieces_show).
@@ -627,12 +632,15 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 piece_border(&levels,a,b,border)
                 if !node_border_ready(data,resident,entry,i,border,urgent,phase,problems,terrains) {keep=true;break build}
             }
-            // While the world plays the next call waits for a build whose collider changes. A
-            // chunk of a Heightfield collides with every sample whatever border it shows, and a
-            // piece built again only for its levels keeps its collider. A node of a Volume, which
-            // welds the surface of many chunks, is not waited for.
+            // While the world plays the next call waits for a build whose collider an edit
+            // changes (of its source or of a join): when it collides does not depend on the
+            // threads. A chunk of a Heightfield collides with every sample whatever border it
+            // shows, and a piece built again only for its levels keeps its collider. What
+            // streams in, or changes only its level, is never waited for: what showed there
+            // keeps showing and colliding until it is built. Nor is a node of a Volume.
             same_collider:=chunk.shown && chunk.built.collision && chunk.revision==data_version(entry,i) && chunk.built.join==chunk.wanted.join && (s.kind==.Heightfield && i<chunks || chunk.bare && chunk.built==chunk.wanted)
-            waits:=!resident.picking && !same_collider && chunk.wanted.collision && !(s.kind==.Volume && i>=chunks)
+            edited:=chunk.shown && (chunk.revision!=data_version(entry,i) || chunk.built.join!=chunk.wanted.join)
+            waits:=!resident.picking && edited && !same_collider && chunk.wanted.collision && !(s.kind==.Volume && i>=chunks)
             slot:=work_slot(data,urgent,!work_frame(urgent,waits))
             if slot==nil {
                 keep=true
@@ -701,7 +709,7 @@ resident_layers_override :: proc(resident:^Terrain_Resident,source:^Resident_Sou
         pixels:[4*LAYERS_TEXELS*LAYERS_MAX]u8
         layers_table(a,s,pixels[:4*LAYERS_TEXELS*int(s.layer_count)])
         if source.table!={} && pixels==source.table_pixels {return source.override}
-        if source.table!={} {host.assets_texture_release(a,source.table);source.table={}}
+        if source.table!={} {resident_texture_release(resident,source.table);source.table={}}
         source.table,_=host.assets_texture_generate(a,pixels[:4*LAYERS_TEXELS*int(s.layer_count)],LAYERS_TEXELS,int(s.layer_count),false,"terrain layers",texels=true)
         source.table_pixels=pixels
         source.override=render.MATERIAL_VALUES_DEFAULT
@@ -714,9 +722,9 @@ resident_layers_override :: proc(resident:^Terrain_Resident,source:^Resident_Sou
 
 // Lets go of the mesh of a piece and of the textures of its maps.
 @(private)
-piece_release :: proc(a:^host.Assets,chunk:^Resident_Chunk) {
-    if chunk.mesh!={} {host.assets_mesh_release(a,chunk.mesh)}
-    piece_maps_release(a,&chunk.maps)
+piece_release :: proc(resident:^Terrain_Resident,chunk:^Resident_Chunk) {
+    resident_mesh_release(resident,chunk.mesh)
+    resident_maps_release(resident,&chunk.maps)
     chunk.mesh,chunk.shape={},{}
 }
 
@@ -982,20 +990,9 @@ terrain_update :: proc(
         return
     }
     data.settings.resident_distance=settings.resident_distance
-    if !resident.ready || resident.epoch!=data.epoch {
-        sources,source_error:=make([dynamic]Resident_Source,0,int(data.settings.sources),app.allocator)
-        owners,owner_error:=make([dynamic]Resident_Owner,0,int(data.settings.sources),app.allocator)
-        if source_error!=nil || owner_error!=nil {
-            delete(sources);delete(owners)
-            core.report(problems,core.NONE,"terrain.memory","out of memory for the meshes of %d terrain sources (Terrain_Settings.sources); no terrain shows until it fits: free memory, or lower it",data.settings.sources)
-            return
-        }
-        stats:=resident.stats
-        terrain_resident_free(resident)
-        stats.meshes=0
-        resident.assets,resident.epoch,resident.ready,resident.stats=app.assets,data.epoch,true,stats
-        resident.sources,resident.owners=sources,owners
-    }
+    // Other data: what the resident of the World it was copied from built for it, or nothing.
+    if (!resident.ready || resident.epoch!=data.epoch) && !resident_sync(resident,data,app.assets,app.allocator,problems) {return}
+    data_link_set(data,resident.link)
     resident.pass+=1
     resident.picking=!time.playing
     // What the jobs of the calls before made shows before the sources change again.

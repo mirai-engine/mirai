@@ -98,8 +98,8 @@ rebuilt_chunks_show_in_the_next_tick_whatever_the_threads_and_stale_results_are_
         pipeline_settle(&w,&resident,&app)
         testing.expect_value(t,len(w.chunks.values),16)
         testing.expect_value(t,len(w.colliders.values),16)
-        // Each built at once without its levels, for its collider, then with them.
-        testing.expect_value(t,resident.stats.built,u64(32))
+        // Each streams in once, with its levels: no call waits for what nothing showed.
+        testing.expect_value(t,resident.stats.built,u64(16))
         before:[16]base.Asset_Id;pipeline_meshes(&resident,before[:])
         dig(&w.terrain_requests,{kind=.Raise,center={-12,0,-12},radius=0.4,amount=1},owner)
         pipeline_tick(&w,&resident,&app)
@@ -760,4 +760,47 @@ jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing
     testing.expect(t,!work_room(&data) && work_slot(&data,false,false)==nil)
     slots[1].urgent=true
     testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
+}
+
+// A body that moves over a streamed Volume never makes a call wait: the
+// chunks it comes near are built in jobs no call waits for, their pages read
+// in jobs, while the node shown over them keeps colliding under it; they
+// collide once built.
+@(test)
+a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_showed :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{321,322}
+    pipeline_source(t,root,.Volume,{129,33,129},16,id)
+    for threads in ([2]int{0,2}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads}))}
+        defer if threads>0 {jobs.system_destroy(&app.jobs)}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data,nil)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        pipeline_owner(&w,id)
+        settings:=Terrain_Settings{resident_distance=30}
+        near,far:=[3]f32{-50,0,-50},[3]f32{50,0,50}
+        source_place(&w,near)
+        pipeline_built(&w,&resident,&app,settings)
+        hit,ok:=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
+        if !testing.expectf(t,ok && piece_depth(&w,hit)>0,"far from the body a node collides (%d threads)",threads) {return}
+        built:=resident.stats.built
+        // The body goes where only a node shows: no piece there is urgent, and no job is waited for.
+        source_place(&w,far)
+        pipeline_tick(&w,&resident,&app,settings)
+        for slot in w.data.work {testing.expectf(t,slot.kind==.None || !slot.urgent && !slot.waits,"%d threads: a %v job the next call would wait for",threads,slot.kind)}
+        for chunk in resident.sources[0].chunks {testing.expect(t,!chunk.urgent,"no piece is built in the call that wants it")}
+        testing.expect_value(t,resident.stats.built,built)
+        hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
+        testing.expectf(t,ok && piece_depth(&w,hit)>0 && abs(hit.point.y)<1.5,"the node goes on colliding under the body: %v",hit.point)
+        // What the jobs build shows and collides in the calls after.
+        pipeline_built(&w,&resident,&app,settings)
+        hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
+        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides once built (%d threads): %v",threads,hit.point)
+        testing.expect_value(t,w.problems.count,0)
+    }
 }

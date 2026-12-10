@@ -9,12 +9,13 @@ import "mirai:std/base"
 // it is of lower resolution. A Volume has an octree, as deep as a node of
 // VOLUME_NODE_CELLS cells a side allows and of one depth at least, with many
 // roots: a node of it is the
-// surface of its chunks as one mesh, which the renderer draws at the detail
-// the view asks for (the levels of its clusters). Every piece a terrain shows
-// is a node of the tree: a chunk, or a node above.
+// surface of its region as one mesh, extracted at a coarser level the deeper
+// it is (node_build). Every piece a terrain shows is a node of the tree: a
+// chunk, or a node above.
 
 QUAD_DEPTH_MAX :: 13
-// The cells a side of the largest node of a Volume: what one build extracts and gives its levels.
+// The cells a side of the largest node of a Volume, and of the tiles a node
+// of larger chunks is extracted in: what one window of samples holds.
 VOLUME_NODE_CELLS :: 64
 
 Quad :: struct {

@@ -62,6 +62,10 @@ Terrain_Data :: struct {
     jobs:^jobs.Job_System, // that runs them; nil: each runs where it is made
     loads:[dynamic]^Source_Load, // the sources read in jobs, until they join entries
     unread:[dynamic]base.Asset_Id, // sources a load could not read: none waits for them until the registry changes
+    // The resident that builds for these sources, which a copy names too, and
+    // its serial then: the World of a copy shows what it built (resident_sync).
+    link:^Resident_Link,
+    link_serial:u64,
 }
 
 // A source read in a job (data_load_begin): its file, its coarse grid and
@@ -269,6 +273,8 @@ Terrain_Resident :: struct {
     picking:bool,           // chunks without a collider keep their triangles on the CPU: while the world does not play, for the picking of the editor
     group:u32,              // the groups pieces_show has gathered so far
     members:[dynamic]u32,   // of the group it gathers
+    link:^Resident_Link,    // what the data it builds for names it by (resident_sync)
+    shares:^Piece_Shares,   // of the meshes and textures it shows with residents it adopted from or that adopted from it; nil: none
 }
 // stale: results of jobs whose chunk changed while they ran; starved: chunks
 // shown without the collider Physics_Settings had no slot for.
@@ -282,7 +288,7 @@ Resident_Chunk :: struct {
     reach:f32,              // its distance over the resident distance of the nearest viewer: resident up to 1
     resident:bool,          // a piece an owner wants, or a root of a streamed source: wanted with a mesh
     visible:bool,           // an owner shows it
-    urgent:bool,            // built in the call that wants it (resident_cut): a root where nothing shows, or ground near a simulation source
+    urgent:bool,            // built in the call that wants it (resident_cut): a root where nothing shows, or ground near a simulation source that nothing shown above collides for
     shown:bool,             // what it built is published: a mesh, or none for an empty chunk
     bare:bool,              // its mesh shows without its levels (piece_levels): built in a call that waited for it, it is built again with them
     working:bool,           // a job builds it
@@ -445,6 +451,7 @@ terrain_data_free :: proc(data:^Terrain_Data) {
     for &entry in data.entries {data_entry_free(&entry)}
     delete(data.entries)
     work_free(data)
+    link_let_go(data.link)
     data^={}
 }
 // The sources of a World whose entities were all replaced, as loading a scene
@@ -471,6 +478,13 @@ terrain_data_copy :: proc(dst,src:^Terrain_Data) -> bool {
     }
     epoch:=max(dst.epoch,src.epoch)+1;if epoch==0 {epoch=1}
     dst.settings,dst.ready,dst.stats,dst.epoch,dst.registry=src.settings,src.ready,src.stats,epoch,src.registry
+    // What the resident of src built for it is what the copy shows.
+    if dst.link!=src.link {
+        link_hold(src.link)
+        link_let_go(dst.link)
+        dst.link=src.link
+    }
+    dst.link_serial=src.link_serial
     return true
 }
 
@@ -769,11 +783,22 @@ terrain_release :: proc(resident:^Terrain_Resident,allocator:runtime.Allocator) 
 }
 
 terrain_resident_free :: proc(resident:^Terrain_Resident) {
+    resident_pieces_free(resident)
+    if resident.link!=nil {
+        resident.link.resident=nil
+        link_let_go(resident.link)
+    }
+    shares_let_go(resident.shares)
+    resident^={}
+}
+// Lets go of what a resident shows and of its lists; it then holds only its
+// link and its shares.
+@(private)
+resident_pieces_free :: proc(resident:^Terrain_Resident) {
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
     delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.near);delete(resident.bodies);delete(resident.members)
     piece_border_destroy(&resident.border)
-    resident^={}
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {
@@ -784,10 +809,10 @@ resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source)
     for &chunk in source.chunks {
         if resident.assets==nil {continue}
         if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
-        piece_release(resident.assets,&chunk)
-        staged_release(resident.assets,&chunk)
+        piece_release(resident,&chunk)
+        staged_release(resident,&chunk)
     }
-    if source.table!={} && resident.assets!=nil {host.assets_texture_release(resident.assets,source.table)}
+    resident_texture_release(resident,source.table)
     delete(source.chunks);delete(source.deep);delete(source.changed);delete(source.dirty);delete(source.pending);delete(source.staged)
     delete(source.join.cuts)
     source^={}

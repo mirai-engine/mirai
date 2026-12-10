@@ -60,6 +60,15 @@ a_crown_is_the_closed_surface_of_the_voxels_dense_with_leaves :: proc(t:^testing
     testing.expect_value(t,crown_flags(&tree),render.Batch_Flags{.Casts_Shadow,.Rays_Only})
     tree.casts_shadow,tree.ray_visible=false,true
     testing.expect_value(t,crown_flags(&tree),render.Batch_Flags{.Ray_Visible,.Rays_Only})
+    // A crown's cull distance is capped at CROWN_SHADOW_DISTANCE even for
+    // unbounded or far-culled layers, while respecting shorter layer limits.
+    testing.expect_value(t,crown_cull_distance(&tree,1),CROWN_SHADOW_DISTANCE)
+    tree.cull_distance=1000
+    testing.expect_value(t,crown_cull_distance(&tree,1),CROWN_SHADOW_DISTANCE)
+    tree.cull_distance=120
+    testing.expect_value(t,crown_cull_distance(&tree,1),f32(120))
+    testing.expect_value(t,crown_cull_distance(&tree,0.5),f32(60))
+    testing.expect_value(t,crown_cull_distance(&tree,2),CROWN_SHADOW_DISTANCE)
     frames:=[12]u8{255,0,188,255, 0,0,188,255, 9,9,9,0}
     albedo:=frames_albedo(frames[:])
     testing.expectf(t,abs(albedo.x-0.5)<1e-3 && albedo.y==0 && abs(albedo.z-0.5)<5e-3,"%v",albedo)
@@ -99,12 +108,14 @@ a_layer_with_an_impostor_draws_its_mesh_up_to_its_distance :: proc(t:^testing.T)
     testing.expect(t,!type_far(tree))
     tree.impostor_distance,tree.cull_distance=100,0
     testing.expect(t,type_far(tree),"a layer never culled keeps its impostor to any distance")
-    // Its frames are as sharp as the mesh it replaces: a tree of 10 m at 100 m spans 125
-    // pixels, and so does one of 20 m at 200 m; a bush of 1 m, few.
+    // Its frames are as sharp as the mesh it replaces, up to IMPOSTOR_FRAME_MAX: a
+    // bush of 4 m at 100 m spans 50 pixels, and so does one of 8 m at 200 m; a
+    // bush of 1 m, few; a tree of 10 m at 100 m, 125, which the cap cuts.
     tree.scale,tree.height={1,1},{1,1}
-    testing.expect_value(t,impostor_frame(tree,10),u32(128))
+    testing.expect_value(t,impostor_frame(tree,4),u32(64))
+    testing.expect_value(t,impostor_frame(tree,10),u32(IMPOSTOR_FRAME_MAX))
     tree.impostor_distance=200
-    testing.expect_value(t,impostor_frame(tree,20),u32(128))
+    testing.expect_value(t,impostor_frame(tree,8),u32(64))
     testing.expect_value(t,impostor_frame(tree,1),u32(IMPOSTOR_FRAME_MIN))
     testing.expect_value(t,impostor_frame(tree,1000),u32(IMPOSTOR_FRAME_MAX))
     tree.impostor_distance,tree.cull_distance=100,2000
@@ -272,6 +283,48 @@ kind_for_test :: proc(kind:Resident_Kind) -> ^Resident_Kind {
     made:=new(Resident_Kind,runtime.heap_allocator())
     made^=kind
     return made
+}
+
+// The atlas of a far form is at most 512 pixels a side, whatever the plant and
+// its distance; its height does not swell the frames of a small plant; and
+// once the atlases of all worlds hold IMPOSTOR_BYTES_MAX no new far form is
+// made, without the layer waiting for one, while those made stay theirs.
+@(test)
+impostor_atlases_are_capped_in_size_and_in_total :: proc(t:^testing.T) {
+    testing.expect(t,IMPOSTOR_GRID*IMPOSTOR_FRAME_MAX<=512)
+    huge:=Look{scale={1,40},height={1,40},impostor_distance=1}
+    testing.expect_value(t,impostor_frame(huge,1000),u32(IMPOSTOR_FRAME_MAX))
+    // A plant of 0.1 m at 2.5 times across and 2.5 times as tall, its mesh
+    // giving way at 5 m: 62 pixels by the scale across, 156 counting the height.
+    small:=Look{scale={1,2.5},height={1,2.5},impostor_distance=5}
+    testing.expect_value(t,impostor_frame(small,0.1),u32(64))
+    small.impostor_distance=10
+    testing.expect_value(t,impostor_frame(small,0.1),u32(IMPOSTOR_FRAME_MIN))
+    testing.expect_value(t,impostor_atlas_bytes(IMPOSTOR_FRAME_MAX),u64(512*512*4*4))
+
+    store:Foliage_Kinds
+    defer foliage_kinds_free(&store)
+    a,b:=Foliage_Resident{store=&store},Foliage_Resident{store=&store}
+    defer foliage_resident_free(&a)
+    defer foliage_resident_free(&b)
+    a.kinds_left,b.kinds_left=1000,1000
+    fits:=int(IMPOSTOR_BYTES_MAX/impostor_atlas_bytes(IMPOSTOR_FRAME_MAX))
+    for i in 0..<fits {
+        key:=Kind_Key{{u64(i+1),1},IMPOSTOR_FRAME_MAX}
+        testing.expect_value(t,kind_ensure(&a,nil,nil,nil,context.allocator,key,nil,true,nil,{}),i)
+    }
+    testing.expect_value(t,impostor_resident_bytes(&a),IMPOSTOR_BYTES_MAX)
+    over:=Kind_Key{{9999,1},IMPOSTOR_FRAME_MIN}
+    testing.expect_value(t,kind_ensure(&a,nil,nil,nil,context.allocator,over,nil,true,nil,{}),KIND_REFUSED)
+    testing.expect_value(t,kind_ensure(&b,nil,nil,nil,context.allocator,over,nil,true,nil,{}),KIND_REFUSED)
+    testing.expect(t,len(store.kinds)==fits && len(a.kinds)==fits && len(b.kinds)==0 && a.kinds_left==1000-fits,"nothing is made past the cap, nor the budget spent")
+    // A far form made is still taken, by this world and by another, which costs no memory more.
+    first:=Kind_Key{{1,1},IMPOSTOR_FRAME_MAX}
+    testing.expect_value(t,kind_ensure(&a,nil,nil,nil,context.allocator,first,nil,true,nil,{}),0)
+    testing.expect_value(t,kind_ensure(&b,nil,nil,nil,context.allocator,first,nil,true,nil,{}),0)
+    // One let go makes room again.
+    kind_release(&a,len(a.kinds)-1)
+    testing.expect(t,kind_ensure(&a,nil,nil,nil,context.allocator,over,nil,true,nil,{})>=0)
 }
 
 // A far form is made once for the worlds that show it: the second takes that

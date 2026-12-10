@@ -26,7 +26,11 @@ import pcg "plugins:pcg/runtime"
 
 IMPOSTOR_GRID :: 8         // frames a side of the atlas of an impostor
 IMPOSTOR_FRAME_MIN :: 32   // pixels a side of a frame, at least
-IMPOSTOR_FRAME_MAX :: 256  // and at most
+IMPOSTOR_FRAME_MAX :: 64   // and at most: an atlas of 512 pixels a side
+// Bytes the atlases of the far forms of all worlds hold at most: past them a
+// layer makes no far form, and its mesh fades and is culled at its own
+// distances. On a GPU of 8 GB atlases of 2048 pixels took gigabytes.
+IMPOSTOR_BYTES_MAX :: u64(64)<<20
 // Pixels a unit of tangent across the view for which the frames are as sharp
 // as the mesh where it gives way to them: 1440 lines over 60 degrees.
 IMPOSTOR_FOCAL :: f32(1250)
@@ -37,6 +41,8 @@ IMPOSTOR_DRAW :: "foliage impostors draw"
 IMPOSTOR_WAITING :: "foliage impostors waiting"
 IMPOSTOR_SLOTS_MIN :: 4096 // instances the buffer holds at least
 IMPOSTOR_NONE :: 0xFFFFFFFF // the row of a place of the buffer that holds no instance
+KIND_WAITING :: -1 // kind_ensure: the far form is not made yet
+KIND_REFUSED :: -2 // kind_ensure: the atlases hold IMPOSTOR_BYTES_MAX; the layer has no far form
 
 // What a far form is made of: the asset a layer shows, and the pixels a side
 // of each of its frames.
@@ -86,9 +92,11 @@ mesh_distances :: proc "contextless" (t:Look,far:bool) -> (fade,cull:f32) {
 
 // The pixels a side of the frames of a layer whose parts span a box of that
 // diagonal at scale 1: those its largest instance spans where its mesh gives
-// way to them, in a power of two.
+// way to them, in a power of two. By the scale across alone: the height
+// stretches the frames along y, and counting it too made the frames of small
+// plants of a tall height several times what they show.
 impostor_frame :: proc "contextless" (t:Look,diagonal:f32) -> u32 {
-    across:=diagonal*max(t.scale[1],t.scale[1]*t.height[1])
+    across:=diagonal*t.scale[1]
     pixels:=across/max(t.impostor_distance,1e-3)*IMPOSTOR_FOCAL
     frame:=u32(IMPOSTOR_FRAME_MIN)
     for frame<IMPOSTOR_FRAME_MAX && f32(frame)<pixels {frame*=2}
@@ -107,6 +115,21 @@ kind_frame :: proc(renderer:^render.Renderer,t:Look,parts:[]Part_Draw) -> u32 {
     return impostor_frame(t,low.x<=high.x?linalg.length(high-low):0)
 }
 
+// Bytes of the atlases of the frames of a far form: color, normal and surface,
+// four bytes a texel, and their levels.
+impostor_atlas_bytes :: proc "contextless" (frame:u32) -> u64 {
+    side:=u64(IMPOSTOR_GRID)*u64(frame)
+    return side*side*4*3*4/3
+}
+
+// Bytes the atlases of the far forms made hold: those of every world, or of
+// this one without a store.
+impostor_resident_bytes :: proc(resident:^Foliage_Resident) -> (bytes:u64) {
+    kinds:=resident.store.kinds[:] if resident.store!=nil else resident.kinds[:]
+    for kind in kinds {bytes+=impostor_atlas_bytes(kind.key.frame)}
+    return
+}
+
 kind_find :: proc(resident:^Foliage_Resident,key:Kind_Key) -> ^Resident_Kind {
     for kind in resident.kinds {if kind.key==key && !kind.stale {return kind}}
     return nil
@@ -118,7 +141,8 @@ kind_find :: proc(resident:^Foliage_Resident,key:Kind_Key) -> ^Resident_Kind {
 // the renderer in a later frame. KINDS_A_FRAME of those steps a frame; -1
 // while it waits for one, for its job, or, not made yet, until what its
 // parts show is settled (render.mesh_renderer_settled): its frames are
-// drawn once, as it will stay.
+// drawn once, as it will stay. KIND_REFUSED (never made) when its atlases
+// would take the far forms past IMPOSTOR_BYTES_MAX.
 kind_ensure :: proc(resident:^Foliage_Resident,assets:^host.Assets,renderer:^render.Renderer,job_system:^jobs.Job_System,allocator:runtime.Allocator,key:Kind_Key,parts:[]Part_Draw,settled:bool,problems:^core.Problems,e:core.Entity) -> int {
     for kind,i in resident.kinds {
         if kind.key!=key || kind.stale {continue}
@@ -137,6 +161,7 @@ kind_ensure :: proc(resident:^Foliage_Resident,assets:^host.Assets,renderer:^ren
             return kind.bake==nil?len(resident.kinds)-1:-1
         }
     }
+    if impostor_resident_bytes(resident)+impostor_atlas_bytes(key.frame)>IMPOSTOR_BYTES_MAX {return KIND_REFUSED}
     if resident.kinds_left<=0 || !settled {return -1}
     // Drawing its frames is the work of a frame: no cell is built with it.
     resident.kinds_left-=1
@@ -659,4 +684,18 @@ crown_flags :: proc "contextless" (t:^Look) -> (flags:render.Batch_Flags) {
     if t.casts_shadow {flags+={.Casts_Shadow}}
     if t.ray_visible {flags+={.Ray_Visible}}
     return
+}
+
+// How far a foliage crown still casts shadows: past it, distant crowns are
+// too small in the farthest sun cascades to repay shadow list building.
+CROWN_SHADOW_DISTANCE :: f32(200)
+
+// The cull distance of a layer's crown: its own cull distance scaled by
+// detail, capped at CROWN_SHADOW_DISTANCE so unbounded layers stay out of
+// the farthest sun cascades.
+crown_cull_distance :: proc "contextless" (t:^Look,distance_scale:f32) -> f32 {
+    if t.cull_distance<=0 {return CROWN_SHADOW_DISTANCE}
+    scaled:=t.cull_distance*distance_scale
+    if scaled<=0 {return CROWN_SHADOW_DISTANCE}
+    return min(scaled,CROWN_SHADOW_DISTANCE)
 }

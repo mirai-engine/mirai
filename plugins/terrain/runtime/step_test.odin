@@ -522,6 +522,86 @@ terrain_copy_republishes_identical_chunks_without_losing_contacts_or_changing_re
     }
 }
 
+// Play copies the edited World: its resident shows what the resident of the
+// edited one built, the same meshes, building none and adding none to the
+// assets. A dig in Play builds pieces of its own and leaves the edited World
+// as it was; stopping Play lets go of what only it built, and the edited
+// World keeps every mesh it shows. The next Play shows them again.
+@(test)
+play_shows_what_the_edited_world_built_and_its_digs_stay_its_own :: proc(t:^testing.T) {
+    for kind in ([2]Source_Kind{.Heightfield,.Volume}) {
+    root:=base.test_folder(t,"terrain")
+    samples:=kind==.Heightfield?[3]int{17,1,17}:[3]int{17,17,17}
+    source:Source;testing.expect(t,source_make(&source,kind,samples,1,4));defer source_destroy(&source)
+    source.revision=1
+    types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+    id:=base.Asset_Id{75,76}
+    testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&types),asset.Error.None)
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=256}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    worlds:[2]Terrain_Test_World
+    defer for &w in worlds {terrain_test_world_free(&w)}
+    for &w in worlds {if !terrain_test_world_init(t,&w) {return}}
+    edit,play:Terrain_Resident
+    defer terrain_resident_free(&edit)
+    defer terrain_resident_free(&play)
+    w:=&worlds[0]
+    owner:=core.create(&w.entities)
+    core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
+    core.add(&w.terrains,owner,Terrain{source=id,solid=true})
+    test_world_settle(&w.w)
+    // Edit settles: what it shows stays as it is.
+    for _ in 0..<4 {
+        settled:=edit.stats.built
+        terrain_test_update(w,&edit,&app)
+        if edit.stats.built==settled {break}
+    }
+    settled:=edit.stats.built
+    terrain_test_update(w,&edit,&app)
+    testing.expectf(t,edit.stats.built==settled,"%v: Edit builds again what it showed (%d, then %d)",kind,settled,edit.stats.built)
+    if !testing.expect(t,len(edit.sources)==1 && len(w.chunks.values)>0) {return}
+    edited:=make([]base.Asset_Id,len(edit.sources[0].chunks));defer delete(edited)
+    for chunk,i in edit.sources[0].chunks {edited[i]=chunk.mesh}
+    meshes,shown,built:=assets.stats.generated,len(w.chunks.values),edit.stats.built
+    at:=kind==.Heightfield?[3]int{8,0,8}:[3]int{8,8,8}
+    point:=source_point(&w.data.entries[0].source,at)
+    before:=source_value(&w.data.entries[0].source,at) or_else 0
+    tick:=core.Time{playing=true,dt=1.0/60}
+    played:=&worlds[1]
+    for round in 0..<2 {
+        test_world_copy(&played.w,&w.w)
+        terrain_test_update(played,&play,&app,tick)
+        testing.expectf(t,play.stats.built==0,"%v, Play %d: built %d pieces again",kind,round,play.stats.built)
+        testing.expect_value(t,assets.stats.generated,meshes)
+        testing.expect_value(t,len(played.chunks.values),shown)
+        if !testing.expect(t,len(play.sources)==1 && len(play.sources[0].chunks)==len(edited)) {return}
+        for chunk,i in play.sources[0].chunks {testing.expect(t,chunk.mesh==edited[i],"Play shows the mesh the edited World built")}
+        hit,ok:=phys.raycast({&played.state},{point.x+0.25,40,point.z+0.25},{0,-1,0})
+        testing.expect(t,ok && core.has(&played.chunks,hit.entity),"the pieces Play shows collide")
+        // A dig in Play: pieces of its own, the edited World as it was.
+        brush:=kind==.Heightfield?Brush{kind=.Raise,center=point,radius=1,amount=1}:Brush{kind=.Carve,center=point,radius=2,amount=1}
+        dig(&played.terrain_requests,brush,owner)
+        terrain_test_update(played,&play,&app,tick)
+        testing.expect(t,(source_value(&played.data.entries[0].source,at) or_else 0)!=before)
+        testing.expect_value(t,source_value(&w.data.entries[0].source,at) or_else 0,before)
+        own:=0
+        for chunk,i in play.sources[0].chunks {if chunk.mesh!=edited[i] {own+=1}}
+        testing.expectf(t,own>0 && play.stats.built>0,"%v: the dig builds pieces of Play (%d)",kind,own)
+        for chunk,i in edit.sources[0].chunks {
+            testing.expect(t,chunk.mesh==edited[i] && (edited[i]=={} || host.assets_mesh_generated(&assets,edited[i])),"the edited World keeps its meshes")
+        }
+        terrain_test_update(w,&edit,&app)
+        testing.expect_value(t,edit.stats.built,built)
+        // Stop: what Play alone built goes, what it shared stays.
+        terrain_resident_free(&play)
+        testing.expect_value(t,assets.stats.generated,meshes)
+        for mesh in edited {testing.expect(t,mesh=={} || host.assets_mesh_generated(&assets,mesh))}
+        testing.expect(t,edit.shares!=nil && len(edit.shares.holds)==0,"no hold outlives Play")
+    }
+    testing.expect_value(t,w.problems.count+played.problems.count,0)
+    }
+}
+
 @(test)
 terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_collision :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
@@ -553,8 +633,8 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     testing.expect_value(t,marker.revision,u32(1))
     testing.expect_value(t,len(w.chunks.values),16)
     testing.expect_value(t,len(w.colliders.values),16)
-    // Each built at once without its levels, for its collider, then with them.
-    testing.expect_value(t,resident.stats.built,u64(32))
+    // Each streams in once, with its levels: no call waits for what nothing showed.
+    testing.expect_value(t,resident.stats.built,u64(16))
     testing.expect_value(t,w.data.stats.loads,u64(1))
     before:[16]base.Asset_Id
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {before[i]=chunk.mesh}
@@ -563,7 +643,8 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     changed:=0
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
-    testing.expect_value(t,resident.stats.built,u64(34))
+    // The edited one, at once without its levels for its collider, then with them.
+    testing.expect_value(t,resident.stats.built,u64(18))
     hit,hit_ok:=phys.raycast({&w.state},{4,20,14},{0,-1,0})
     testing.expect(t,hit_ok && abs(hit.point.y-5)<1e-4)
     disk:Source;defer source_destroy(&disk)

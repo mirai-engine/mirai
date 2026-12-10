@@ -3,6 +3,7 @@ package terrain
 import "base:runtime"
 import "core:mem"
 import "mirai:std/base"
+import "mirai:std/geom"
 
 // The pages of the grids of a source, its field, weights and holes, read
 // from its file when a resident chunk needs them and let go when none does; a
@@ -28,13 +29,24 @@ chunk_pages_region :: proc "contextless" (s:^Source,index:int) -> (low,high:[3]i
     return low,high,true
 }
 
-// The samples a build of node index of a Volume reads: those of its chunks.
+// The samples a build of node index of a Volume reads: those of its chunks,
+// and past them the gradients of its level (node_volume_level) reach.
 @(private)
 node_pages_region :: proc "contextless" (s:^Source,q:^Quad,index:int) -> (low,high:[3]int) {
     low,high=quad_region3(s,q,index)
-    for axis in 0..<3 {low[axis],high[axis]=max(low[axis]-VOLUME_HALO,0),min(high[axis]+VOLUME_HALO,int(s.samples[axis])-1)}
+    halo:=node_volume_halo(q,index)
+    for axis in 0..<3 {low[axis],high[axis]=max(low[axis]-halo,0),min(high[axis]+halo,int(s.samples[axis])-1)}
     return
 }
+
+// The level a node of a Volume extracts its surface at: every 2^depth-th
+// sample, about the cells of one chunk a side whatever its depth.
+@(private)
+node_volume_level :: proc "contextless" (q:^Quad,index:int) -> u8 {return u8(clamp(quad_depth(q,index),0,geom.ISO_LEVELS_MAX))}
+
+// The samples the build of a node of a Volume reads past its region.
+@(private)
+node_volume_halo :: proc "contextless" (q:^Quad,index:int) -> int {return max(VOLUME_HALO,1<<uint(node_volume_level(q,index)))}
 
 // Whether the Volume holds a surface in an inclusive region of samples, as
 // far as its directory tells without reading a block: a block with values of

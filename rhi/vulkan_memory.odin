@@ -41,6 +41,7 @@ Vk_Memory :: struct {
 Vk_Memory_Request :: struct {
 	size, align: u64,
 	types:       []u32, // memory types that take it, the best first
+	local:       int,   // how many of the first types are device memory; the rest are system memory
 	class:       Vk_Memory_Class,
 	alone:       Vk_Memory_Alone,
 	mapped:      bool, // the CPU reads or writes it
@@ -106,10 +107,34 @@ vk_memory_take :: proc(m: ^Vk_Memory_Pools, source: Vk_Memory_Source, request: V
 	if request.size == 0 || request.align == 0 || request.align & (request.align - 1) != 0 || len(request.types) == 0 {
 		return {}, nil, .Invalid, .SUCCESS
 	}
-	memory, mapped, problem, said = vk_memory_take_once(m, source, request)
+	rest := request
+	if request.local > 0 && request.local < len(request.types) {
+		// Device memory first, and the empty blocks other pools keep go before
+		// a resource of the GPU falls back to system memory.
+		local := request
+		local.types = request.types[:request.local]
+		memory, mapped, problem, said = vk_memory_take_once(m, source, local)
+		if problem == .None || problem == .Tables {return}
+		if vk_memory_trim(m, source) {
+			memory, mapped, problem, said = vk_memory_take_once(m, source, local)
+			if problem == .None || problem == .Tables {return}
+		}
+		rest.types = request.types[request.local:]
+	}
+	memory, mapped, problem, said = vk_memory_take_once(m, source, rest)
 	// The empty blocks kept for the next resource are what is left to give up.
 	if (problem == .Count || problem == .Memory) && vk_memory_trim(m, source) {
-		memory, mapped, problem, said = vk_memory_take_once(m, source, request)
+		memory, mapped, problem, said = vk_memory_take_once(m, source, rest)
+	}
+	return
+}
+
+// How many of the first types are device memory.
+@(private)
+vk_memory_local :: proc "contextless" (properties: ^vk.PhysicalDeviceMemoryProperties, types: []u32) -> (count: int) {
+	for type in types {
+		if type >= vk.MAX_MEMORY_TYPES || .DEVICE_LOCAL not_in properties.memoryTypes[type].propertyFlags {break}
+		count += 1
 	}
 	return
 }
@@ -339,6 +364,7 @@ vk_memory_bind :: proc(d: ^Device, buffer: vk.Buffer, image: vk.Image, kind: Mem
 	source := vk_memory_source(&ask)
 	request := Vk_Memory_Request{
 		size = u64(requirements.size), align = u64(requirements.alignment), types = types[:count],
+		local = vk_memory_local(&d.memory_properties, types[:count]),
 		class = .Image if image != 0 else .Buffer, mapped = kind != .GPU,
 	}
 	switch {
@@ -384,7 +410,7 @@ vk_memory_heap :: proc(d: ^Device, size: u64, bits: u32, name: string) -> (memor
 	ask := Vk_Memory_Ask{d = d}
 	problem: Vk_Memory_Problem
 	said: vk.Result
-	memory, _, problem, said = vk_memory_take(&d.memory, vk_memory_source(&ask), {size = size, align = 1, types = types[:count], class = .Image, alone = .Required})
+	memory, _, problem, said = vk_memory_take(&d.memory, vk_memory_source(&ask), {size = size, align = 1, types = types[:count], local = vk_memory_local(&d.memory_properties, types[:count]), class = .Image, alone = .Required})
 	if problem != .None {
 		held, used := vk_memory_bytes(&d.memory)
 		set_error(d, "heap %s: no memory for %d bytes (%v, vkAllocateMemory said %v), with %d bytes held in %d of the %d allocations the driver gives, %d of them in use", name, size, problem, said, held, d.memory.count, d.memory.limit, used)

@@ -880,13 +880,110 @@ a_copied_navigation_keeps_its_meshes_and_builds_again_only_what_changed :: proc(
     testing.expect(t,navigation_copy(&copied,&f.nav))
     defer navigation_free(&copied)
     testing.expect(t,copied.uid==0 && copied.count==3)
-    built:=f.nav.stats.built
-    // The copy goes to the builds as a world they did not see: they check every tile and build none.
+    stats:=f.nav.stats
+    // The copy goes to the builds as a world they did not see, but with the meshes of its collision:
+    // they neither build nor check a tile.
     navigation_free(&f.nav)
     f.nav=copied
     copied={}
     nav_test_settled(t,&f)
-    testing.expect(t,f.nav.stats.built==built && f.nav.stats.unchanged>0)
+    testing.expect(t,f.nav.uid!=0 && f.nav.stats.built==stats.built && f.nav.stats.unchanged==stats.unchanged)
+}
+
+// What pressing Play does to what the builds see: the Navigation and the
+// physics of the run are copies of those of the edited world (the copy of
+// the physics begins its change log again), and the builds of the world of
+// the run start having seen nothing of it.
+@(private)
+nav_test_play :: proc(t:^testing.T,f:^Nav_Test) {
+    played:Navigation
+    testing.expect(t,navigation_copy(&played,&f.nav))
+    navigation_free(&f.nav)
+    f.nav=played
+    physics:phys.Physics_State
+    testing.expect(t,phys.state_copy(&physics,&f.state))
+    phys.state_destroy(&f.state)
+    f.state=physics
+    builds_free(&f.builds)
+    f.builds={}
+    f.time={dt=1.0/60,playing=true}
+}
+
+// The tiles a gather of their input looked at, built or not.
+@(private)
+nav_test_checked :: proc(n:^Navigation) -> u64 {return n.stats.built+n.stats.emptied+n.stats.unchanged+n.stats.discarded}
+
+// A run copied from a world whose meshes settled starts with them: it
+// builds and checks no tile, and builds again only where something changes
+// after: an obstacle that comes or moves, the static collision, the settings.
+@(test)
+a_run_copied_from_a_settled_world_builds_no_tile_again :: proc(t:^testing.T) {
+    f:Nav_Test
+    if !nav_test_init(t,&f) {return}
+    defer nav_test_destroy(&f)
+    nav_test_box(&f,{0,-0.5,0},{20,0.5,20})
+    nav_test_settled(t,&f)
+    tiles:=nav_test_tiles(&f.nav)
+    testing.expect(t,tiles>=9)
+    checked,built:=nav_test_checked(&f.nav),f.nav.stats.built
+    nav_test_play(t,&f)
+    nav_test_settled(t,&f)
+    testing.expect_value(t,nav_test_checked(&f.nav),checked)
+    testing.expect_value(t,f.nav.stats.built,built)
+    testing.expect_value(t,nav_test_tiles(&f.nav),tiles)
+    _,found:=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    testing.expect_value(t,found,ai.Search_Status.Found)
+    // An obstacle that comes to rest carves the tiles under it, and those only.
+    obstacle:=core.create(&f.entities)
+    core.add(&f.transforms,obstacle,core.Transform{{5,0.5,5},1,{1,1,1}})
+    core.add(&f.obstacles,obstacle,Nav_Obstacle{})
+    core.add(&f.volumes,obstacle,volume.box({0.5,0.5,0.5}))
+    nav_test_settled(t,&f)
+    carved:=f.nav.stats.built-built
+    testing.expect(t,carved>0 && carved<u64(tiles),"the tiles under the obstacle are built, not the others")
+    // It moves: where it was and where it is are built again.
+    built=f.nav.stats.built
+    core.edit(&f.transforms,obstacle).position={-5,0.5,-5}
+    nav_test_settled(t,&f)
+    testing.expect(t,f.nav.stats.built>built && f.nav.stats.built-built<u64(tiles))
+    // A wall across the floor in the run: its tiles build, and no way crosses it.
+    built=f.nav.stats.built
+    nav_test_box(&f,{0,1,0},{0.3,1,20.5})
+    nav_test_settled(t,&f)
+    testing.expect(t,f.nav.stats.built>built && f.nav.stats.built-built<u64(tiles))
+    _,found=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    testing.expect_value(t,found,ai.Search_Status.No_Path)
+    // Other settings make every mesh again.
+    built=f.nav.stats.built
+    f.nav_settings.classes[0].radius+=0.1
+    nav_test_settled(t,&f)
+    testing.expect(t,f.nav.stats.built-built>=u64(tiles))
+}
+
+// A run copied while tiles still waited to build, or were building, builds
+// them in the run, and only them: the copy keeps their marks.
+@(test)
+a_run_copied_before_its_tiles_settled_builds_those_that_waited :: proc(t:^testing.T) {
+    f:Nav_Test
+    if !nav_test_init(t,&f) {return}
+    defer nav_test_destroy(&f)
+    nav_test_box(&f,{0,-0.5,0},{20,0.5,20})
+    nav_test_settled(t,&f)
+    tiles:=nav_test_tiles(&f.nav)
+    _,found:=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    testing.expect_value(t,found,ai.Search_Status.Found)
+    built:=f.nav.stats.built
+    // A wall across the floor marks its tiles; one tick starts some of them, and the run is copied then.
+    nav_test_box(&f,{0,1,0},{0.3,1,20.5})
+    nav_test_step(&f)
+    pending:=0
+    for i in 0..<f.nav.count {pending+=f.nav.classes[i].pending}
+    testing.expect(t,pending>0,"tiles wait for a build when the run is copied")
+    nav_test_play(t,&f)
+    nav_test_settled(t,&f)
+    _,found=nav_test_path(t,&f,{-15,0,-15},{15,0,15})
+    testing.expect_value(t,found,ai.Search_Status.No_Path)
+    testing.expect(t,f.nav.stats.built>built && f.nav.stats.built-built<u64(tiles),"the tiles of the wall build, not the others")
 }
 
 @(test)

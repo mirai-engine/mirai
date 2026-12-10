@@ -50,11 +50,13 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
 
 - **Heightfield:** one vertex per sample, two triangles matching collider diagonal, full-source
   normals; holed cells omit triangles/picking/collision (nodes use masked `LAYERS_HOLED_MATERIAL`).
-- **Volume:** marching tetrahedra with exact vertex welding and `Mesh` collider.
-- **LODs & stitching:** every piece publishes renderer cluster levels (chunk borders locked via
-  `Chunk_Mesh.locked`). Heightfield nodes read `coarse` at `>= node_lod_min`; `Border_Levels`
-  stitches crack-free using shared boundary normals. Urgent/runtime collider rebuilds publish
-  `bare` first and add cluster levels in background.
+- **Volume:** marching tetrahedra with exact vertex welding and `Mesh` collider; far Volume nodes
+  extract once at node depth (`VOLUME_NODE_CELLS` window) with full-resolution shared faces so
+  neighbors stay crack-free, without building a cluster LOD tree.
+- **LODs & stitching:** Heightfield pieces publish renderer cluster levels (chunk borders locked via
+  `Chunk_Mesh.locked`), reading `coarse` at `>= node_lod_min` with `Border_Levels` stitching and
+  shared boundary normals. Urgent/runtime collider rebuilds publish `bare` first and add cluster
+  levels in background.
 - **Collision & picking:** every solid piece collides (chunks prioritized over nodes within
   `Physics_Settings` slots and `Terrain_Settings.collision_distance`; overflow reports
   `terrain.collider_budget` while rendering continues). Heightfield collider cells pick dominant
@@ -139,7 +141,8 @@ path/`default`/`#2`). During Play, `terrain.edit` and `terrain.layer` queue `ter
   `Paint`, `Erase`; Heightfield-only: `Hole`, `Fill`, `Ramp`, `Terrace`, `Erode`). Runtime edits
   stay in memory (`request_save` saves explicitly).
 - `Terrain_Data` shares COW pages on copy/rollback (`epoch` bumps invalidate caches);
-  `Terrain_Resident` (`host,by_world`) isolates worlds. Stable frames allocate and mesh nothing.
+  `Terrain_Resident` (`host,by_world`) isolates worlds while letting Play adopt Edit's built pieces
+  and share their assets via refcounted holds (`adopt.odin`). Stable frames allocate nothing.
 
 ## What digging leaves
 
@@ -173,11 +176,12 @@ automatic `terrain_multiplayer` bridge syncs edits over an operation journal per
 
 `chunk_build` runs in `std/jobs` (`work.odin`) reading live COW sources (mutations wait for active
 readers; stale results drop by `Data_Source.change`).
-- Runtime collider edits publish deterministically on the next tick; non-urgent visuals publish
-  nearest-first within `PUBLISH_VERTICES`, showing Heightfield neighbors together (`pieces_show`)
-  to prevent cracks.
-- Urgent synchronous builds cover only ground within `GROUND_REACH` of `Simulation_Sources`/moving
-  bodies plus unbuilt Heightfield roots; background builds cap at `WORK_BACKGROUND_SHARE`.
+- Runtime dig/edit colliders wait and publish deterministically on the next tick; non-urgent visuals
+  and streamed pieces publish nearest-first within `PUBLISH_VERTICES` and `PUBLISH_TIME` without
+  stalling the main thread, showing Heightfield neighbors together (`pieces_show`) without cracks.
+- Urgent synchronous builds cover only uncovered ground within `GROUND_REACH` of
+  `Simulation_Sources`/moving bodies (skipping spots already covered by a colliding or empty coarser
+  piece) plus unbuilt Heightfield roots; background builds cap at `WORK_BACKGROUND_SHARE`.
 - Section loads wait for `data_load_begin` via `scene.Load_Waits` so sections join ready.
 
 ## Tree and nodes

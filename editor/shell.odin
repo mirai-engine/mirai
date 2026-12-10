@@ -1132,6 +1132,16 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
             }
             if document==nil || !asset_document_flat(s,document.kind) {
                 if document==nil && s.mode!=.Play {view_mode_build(s)}
+                // GPU memory spilled to system memory slows every frame: said where it is seen, not only in engine.status.
+                if r:=s.app.renderer;r!=nil {
+                    if host:=gpu.renderer_stats(r).host_memory;host>0 {
+                        warning:=shell_id(g,"host_memory")
+                        if ui.interact(ctx,warning).hot {ui.tooltip(ctx,fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows every frame: a lower resolution or texture quality frees device memory",host))}
+                        if ui.box(ctx,{id=warning,width=ui.FIT,height=ui.fixed(ui.metric(ctx,"control")),align_y=.Center,track=true}) {
+                            ui.label(ctx,fmt.tprintf("VRAM full: %d in system RAM",host),ui.metric(ctx,"font_small"),ui.tone(ctx,"danger"),font=ui.FONT_SEMIBOLD)
+                        }
+                    }
+                }
                 // The rate of the frame goes with Graphics, where it is turned on.
                 if graphics:=graphics_settings(s);graphics!=nil && graphics.show_fps {
                     if ui.box(ctx,{id=shell_id(g,"fps"),width=ui.fixed(54),height=ui.fixed(ui.metric(ctx,"control")),align_x=.End,align_y=.Center,track=true}) {ui.label(ctx,fmt.tprintf("%.0f fps",s.app.stats.fps),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}

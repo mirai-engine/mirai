@@ -240,11 +240,28 @@ textures_and_detail_set_the_limits_of_the_renderer_and_the_pool_follows_the_memo
     s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete,memory=8<<30})
     testing.expect_value(t,s.texture_max_size,u32(1024))
     testing.expect_value(t,s.lod_error_pixels,GRAPHICS_DETAIL_PIXELS[.Ultra])
-    testing.expect_value(t,s.texture_pool_megabytes,u32(3276))
+    testing.expect_value(t,s.texture_pool_megabytes,u32(2252))
     small:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Integrated,memory=256<<20})
     testing.expect_value(t,small.texture_pool_megabytes,GRAPHICS_TEXTURE_POOL_MIN)
     unknown:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
     testing.expect_value(t,unknown.texture_pool_megabytes,gpu.DEFAULT_SETTINGS.texture_pool_megabytes)
+}
+
+// The pool leaves the desktop and the frame their room: on an 8 GB GPU it
+// takes 2.2 GB, not 3.2, and a small device keeps half of it out of the count.
+@(test)
+the_texture_pool_leaves_a_reserve_of_the_device_out :: proc(t:^testing.T) {
+    Case :: struct{gigabytes:u64,megabytes:u32}
+    for c in ([]Case{{4,819},{6,1433},{8,2252},{12,3891},{16,5529},{24,8806}}) {
+        testing.expectf(t,graphics_texture_pool_megabytes(c.gigabytes<<30)==c.megabytes,"%d GB: %d MB, not %d",c.gigabytes,graphics_texture_pool_megabytes(c.gigabytes<<30),c.megabytes)
+    }
+    testing.expect_value(t,graphics_texture_pool_megabytes(256<<20),GRAPHICS_TEXTURE_POOL_MIN)
+    testing.expect_value(t,graphics_texture_pool_megabytes(2<<30),u32(409))
+    // Whatever the device, the pool never takes more than the share of what is left past the reserve.
+    for gigabytes in u64(1)..=48 {
+        memory:=gigabytes<<30
+        testing.expect(t,u64(graphics_texture_pool_megabytes(memory))<=max(u64(GRAPHICS_TEXTURE_POOL_MIN),u64(f64(memory>>20)*GRAPHICS_TEXTURE_POOL_SHARE)))
+    }
 }
 
 // Each step of the light probes traces more rays a frame than the one below
@@ -318,7 +335,7 @@ memory_chosen_in_megabytes_replaces_the_automatic_pools_and_no_preset_touches_it
     // Back to 0, the pools are automatic again, whatever the renderer had.
     g.texture_memory,g.geometry_memory=0,0
     s=graphics_render_settings(s,g,{type=.Discrete,memory=8<<30})
-    testing.expect_value(t,s.texture_pool_megabytes,u32(3276))
+    testing.expect_value(t,s.texture_pool_megabytes,u32(2252))
     testing.expect_value(t,s.page_pool_bytes,gpu.DEFAULT_SETTINGS.page_pool_bytes)
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.texture_pool_megabytes,gpu.DEFAULT_SETTINGS.texture_pool_megabytes)

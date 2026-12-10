@@ -2168,6 +2168,7 @@ update_stats :: proc(r: ^Renderer) {
 	s.transient_bytes, s.transient_ring_bytes = rhi.frame_transient_bytes(r.device)
 	compiled := device.pipelines_made - device.pipelines_kept
 	s.pipelines_compiled, r.pipelines_compiled = u32(max(compiled - r.pipelines_compiled, 0)), compiled
+	s.host_memory = device.host_memory
 	if host := device.host_memory; host > 0 {
 		memory = fmt.tprintf("%d resources of GPU memory went to system memory because the device memory was full, which slows the frames: a lower resolution or texture quality frees device memory", host)
 	}
