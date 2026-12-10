@@ -45,7 +45,7 @@ KEY_FILE :: "key" // under the root, where the server's secrets are while option
 Server_Options :: struct {
     root:string,
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
-    host:string,  // IPv4 to bind; "" for every interface
+    host:string,  // the address to bind, IPv4 or IPv6 (:: takes both); "": every IPv4 interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
     open:bool,    // anyone may make an org, else only who holds the operator's secret (open.odin)
     open_quota:i64, // bytes the repositories of an org made freely on an open server may hold; 0: OPEN_QUOTA
@@ -64,6 +64,8 @@ Server_Options :: struct {
     web:string,   // the address a browser opens the web view at, through that proxy (https://kai.example.com); "": http://<http>
     sweep_reclaim:bool, // its sweeps take what no ref reaches and no upload under way sent off the disk at once, but what an earlier process wrote within store.GRACE, and one is made as it starts (--reclaim; store.Sweep_Options.reclaim)
     pauses:[kai.TEST_ONLY]^Pauses, // where a test stops this server (pause)
+    replica_of:string,  // host:port#key of the server this one follows (replica.odin); "": it takes writes
+    replica_operator:[32]u8, // the operator's secret of that server, which lets this one read all it keeps
 }
 
 Server :: struct {
@@ -89,6 +91,8 @@ Server :: struct {
     sweeper:^thread.Thread, // with options.sweeps
     web:Web,
     open:Open_Ledger,       // the free orgs an open server's addresses made
+    replica:^thread.Thread, // with options.replica_of: what follows that server
+    replica_rounds:int,     // atomic: whole rounds of the replica so far
     allocator:runtime.Allocator,
 }
 
@@ -103,6 +107,10 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
     me:runtime.Allocator_Error
     if sv.root,me=strings.clone(options.root,allocator);me!=nil {return "memory ran out",false}
+    if sv.options.replica_of,me=strings.clone(options.replica_of,allocator);me!=nil {
+        delete(sv.root,allocator)
+        return "memory ran out",false
+    }
     fail :: proc(sv:^Server,why:string) -> (string,bool) {
         server_free(sv)
         return why,false
@@ -114,15 +122,14 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.senders=make(map[Sender]int,allocator)
     sv.members=make(map[kai.Key]struct{},allocator)
     if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
-    address:=net.IP4_Any
+    address:net.Address=net.IP4_Any
     if options.host!="" {
-        parsed,valid:=net.parse_ip4_address(options.host)
-        if !valid {return fail(sv,"--host takes an IPv4 address")}
-        address=parsed
+        address=net.parse_address(options.host)
+        if address==nil {return fail(sv,"--host takes an IPv4 or an IPv6 address (:: for both)")}
     }
     port:=options.port==0?kai.KAI_PORT:max(options.port,0)
-    listener,le:=net.listen_tcp({address,port})
-    if le!=nil {return fail(sv,fmt.tprintf("TCP port %d is taken: choose another --port",port))}
+    listener,listening:=kai.socket_listen({address,port})
+    if !listening {return fail(sv,fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",port,options.host!=""?options.host:"0.0.0.0"))}
     kai.socket_size(listener)
     sv.listener,sv.port=listener,port
     if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
@@ -137,6 +144,11 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         web_stop(sv)
         net.close(listener)
         return fail(sv,"the server's thread does not start: memory ran out")
+    }
+    // A replica writes only what it follows: the server it follows sweeps.
+    if sv.options.replica_of!="" {
+        sv.options.sweeps,sv.options.sweep_reclaim=false,false
+        sv.replica=thread.create_and_start_with_poly_data(sv,replica_run,server_context(sv))
     }
     if sv.options.sweeps {
         sv.sweeper=thread.create_and_start_with_poly_data(sv,proc(sv:^Server) {
@@ -194,10 +206,22 @@ server_stop :: proc(sv:^Server) {
     }
     sync.mutex_unlock(&sv.lock)
     pause_stop(sv)
-    if s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port);e==nil {net.close(s)}
+    // The accept wakes for a connection to where it listens: its own address, or this machine's of that family.
+    wake:=net.Endpoint{net.IP4_Loopback,sv.port}
+    if bound,be:=net.bound_endpoint(sv.listener);be==nil {
+        switch a in bound.address {
+        case net.IP4_Address: if a!=net.IP4_Any {wake.address=a}
+        case net.IP6_Address: wake.address=a==net.IP6_Any?net.IP6_Loopback:a
+        }
+    }
+    if s,e:=net.dial_tcp_from_endpoint(wake);e==nil {net.close(s)}
     thread.join(sv.accept)
     thread.destroy(sv.accept)
     net.close(sv.listener)
+    if sv.replica!=nil {
+        thread.join(sv.replica)
+        thread.destroy(sv.replica)
+    }
     // A sweep under way ends at the next repository.
     if sv.sweeper!=nil {
         thread.join(sv.sweeper)
@@ -249,6 +273,8 @@ server_free :: proc(sv:^Server) {
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
     crypto.zero_explicit(&sv.operator,32)
     delete(sv.root,sv.allocator)
+    delete(sv.options.replica_of,sv.allocator)
+    crypto.zero_explicit(&sv.options.replica_operator,32)
 }
 
 // What a machine names this server by: address, then its key.
@@ -268,7 +294,8 @@ server_context :: proc(sv:^Server) -> runtime.Context {
 server_accept_run :: proc(sv:^Server) {
     defer kai.thread_end()
     for {
-        socket,remote,e:=net.accept_tcp(sv.listener)
+        socket,accepted,e:=net.accept_tcp(sv.listener)
+        remote:=kai.endpoint_plain(accepted)
         slot:=-1
         sync.mutex_lock(&sv.lock)
         stopping:=sync.atomic_load(&sv.stopping)
@@ -352,6 +379,7 @@ Caller :: struct {
     upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches
     guest:bool,          // its device is a member of no org and used no token: it holds a guest's seat
+    replica:bool,        // it proved the operator's secret (Orgs_List): a server that follows this one, which reads all of every org
     raw:[]u8,            // store.CHUNK_MAX bytes, made with out the first time chunks are asked or sent (caller_chunks)
     out:kai.Chunk_Out,
 }
@@ -538,7 +566,6 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if r.short || count>authority.OBLITERATED_MAX {return false}
         for _ in 0..<count {kai.read_value(r,store.Hash)}
         what="remove content from a repository for good"
-    case .Orgs_List: what="list its orgs"
     }
     if !whole(r) {return false}
     return pending(se,id,what)
@@ -549,8 +576,11 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     if kind==.Web_Link {return request_web_link(se,id,r)}
-    if kind==.Orgs_List {return request_pending(se,kind,id,r)}
+    if kind==.Orgs_List {return request_orgs_list(se,id,r)}
     org:=kai.read_value(r,kai.Org_Id)
+    if se.sv.options.replica_of!="" {
+        if served,refused:=replica_refuses(se,kind,id,org,r);refused {return served}
+    }
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read:

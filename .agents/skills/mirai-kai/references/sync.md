@@ -24,10 +24,11 @@ answered and closes.
 - The session keys come from both the X25519 and the ML-KEM secret, so a recording of the stream
   stays closed unless both break. Each end proves its Ed25519 device key by signing the hash at
   that point: a man in the middle holds two hashes and no signature of either side over its own.
-- A machine names a server `host:port#<key hex>` (`server_parse`, `server_text`), as `mirai kai
-  serve` prints it, and dials expecting that key (`session_open`): another key is `Unauthorized`,
-  so the first connection to a server is authenticated with no certificate. The server learns the
-  machine's key and decides by the org's documents what it may do.
+- A machine names a server `host:port#<key hex>` (`server_parse`, `server_text`; an IPv6 host
+  in brackets, `[::1]:7350#...`), as `mirai kai serve` prints it, and dials expecting that key
+  (`session_open`): another key is `Unauthorized`, so the first connection to a server is
+  authenticated with no certificate. The server learns the machine's key and decides by the org's
+  documents what it may do.
 - Why not TLS: the device key is the Ed25519 key that signs every change, so one key per device
   suffices and no certificate authority is involved; NN with a signature over the hash gives
   mutual authentication with that key alone.
@@ -48,7 +49,9 @@ answered and closes.
   closed when it is done: nothing listens on a machine and nothing runs between two calls. A call
   waits for its answer up to `REQUEST_SECONDS` (60) of silence, and `cancel` ends every wait.
   What goes wrong beyond a refusal ends the session (`session_fail`), and every call after it is
-  `Unreachable`. A session that watches ([watch](#watch-and-notes)) asks on the same connection:
+  `Unreachable`: an answer or an event that does not parse whole, carries another id or more
+  than was asked is `Corrupt` (`hostile_answers_end_the_session`), and a refusal's text keeps
+  no control byte. A session that watches ([watch](#watch-and-notes)) asks on the same connection:
   the events that come while a request waits for its answer are kept, up to `EVENTS_HELD` (16),
   and `event_wait` gives them first; one past those is let go and `event_wait` then says so once
   (`lost`), so whoever watches reads again what events name. `progress` counts the chunks, bytes and
@@ -89,15 +92,21 @@ answered and closes.
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands for the key |
-| `Watch` | org | ok, then an `Event` whenever a ref, a hold or the org moves |
+| `Watch` | org (zero: every org, a replica's) | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
+| `Orgs_List` | operator's secret | the ids of every org the server keeps |
 | `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 
 - `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
   repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.
-  Address lists go `WANT_MAX` (4096) at a time.
+  Address lists go `WANT_MAX` (4096) at a time, and a `Get` keeps up to `GET_WINDOW` (4) of them
+  in flight on its connection, so a link's round trip is paid once per window rather than once
+  per list (`pipelined_get_fills_high_latency_link`).
+- An ip on the wire is 16 bytes, an IPv4 address as `::ffff:a.b.c.d` (`kai.Ip`, `ip_of`,
+  `address_of`), so members of either family meet
+  (`an_address_of_either_family_crosses_the_wire_as_sixteen_bytes`).
 - `Repo_Set` carries what a repository's entry of the org holds: its access (`Org`, `Public`,
   `Listed`), its least role and the roles it lists, each a member's, sorted by key; a server
   keeps none with an owner yet. `Hold_Set` of kind `Lock` names its taker as its one holder and
@@ -111,12 +120,13 @@ answered and closes.
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
   `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
-  to what does not come from where it is), and `Stale`, `Gone` and `Read_Only`, which later work
-  answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`, `Full`
-  is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
+  to what does not come from where it is), `Read_Only` (a replica's answer to a change, its text
+  naming the server that takes it, [replicas](server.md#replicas)), and `Stale` and `Gone`,
+  which later work answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are
+  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
 - Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
-  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List`, a `Repo_Set`
-  with an owner, and a `Token_Make` of scope `Replica`. A server reads
+  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org) and a `Repo_Set` with an
+  owner. A server reads
   each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
   "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
@@ -279,7 +289,8 @@ holds every chunk and stays the authority; members only add links.
   ([workarounds](../../../../docs/ODIN_WORKAROUNDS.md)).
 - A member serves only `Get` of the repository it was introduced for, only chunks in the closure
   of the introduced revision's checkout (`chunks_serve` with `only`), to at most `PEER_SERVES`
-  members at a time; anything else ends the meeting. It serves no ref, no cache and nothing else
+  members at a time; anything else ends the meeting
+  (`a_member_ends_a_meeting_at_a_hostile_frame`). It serves no ref, no cache and nothing else
   of its store.
 - What a source does not bring (it lacks it, it went silent for `PEER_STALL`, it never met) goes
   back to the download's own connection, which asks the server: a download is whole with no
@@ -335,7 +346,9 @@ holds every chunk and stays the authority; members only add links.
   bookmarks, heads or holds (`Refs` and the repository), the org's members or repositories change
   (`Org`), or a
   member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
-  introduced to it (`Meet`, [members as sources](#members-as-sources)). `event_wait` waits for the
+  introduced to it (`Meet`, [members as sources](#members-as-sources)); each names its org. A
+  `Watch` of the zero org, only on a connection that proved the operator's secret (`Orgs_List`),
+  hears the refs and org events of every org: what a replica follows. `event_wait` waits for the
   next one up to a time, those that came during a request first; nothing comes on a connection
   that does not watch. A `Watch` of another org on the same connection replaces the one before
   and what it said it holds (`Holds`). An event goes to who is a member when it is sent: a

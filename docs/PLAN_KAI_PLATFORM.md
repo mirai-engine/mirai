@@ -346,16 +346,19 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
-| `Watch` | org | ok, then an `Event` as things happen: refs or holds of a repository moved, the org changed, a note |
+| `Watch` | org (zero: every org, on a session that proved the operator's secret) | ok, then an `Event` of an org as things happen: refs or holds of a repository moved, the org changed, a note |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
 | `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 | `Holds` | org, repository, revision, this end's address and port | ok: a member's open editor holds that revision's files whole and meets members from that port |
 | `Sources` | org, repository, revision, this end's address and port | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
+| `Orgs_List` | operator's secret | the ids of every org the server keeps; the session may then read every org and watch them all |
 
 `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
 repository (`kai.CACHE`) is the org's cache. Every refusal is a `Refusal` (`Invalid`,
 `Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`,
-`Diverged`, and `Stale`, `Gone`, `Read_Only` for later work) and a text that says what to do. The
+`Diverged`, `Read_Only` from a replica, naming the server that takes changes, and `Stale`,
+`Gone` for later work) and a text that says what to do. Addresses on the wire are 16 bytes, an
+IPv4 one mapped into IPv6, and a `Get` keeps `GET_WINDOW` (4) address lists in flight. The
 requests declared and not served yet are in [`kai/8`](#kai8-built-and-pending).
 
 ---
@@ -633,6 +636,15 @@ Built:
   that device's roles let it see; links and sessions live in memory, bounded per device and in
   all. `SERVER_CONNECTIONS` stays 256 until a
   Linux server is measured with 1,000 and 4,096 watchers (`many_watchers_say_what_a_seat_costs`).
+- **Replicas.** `serve --replica-of <server> --operator <hex>` follows another server live with
+  its operator's secret (`Orgs_List`, a `Watch` of every org): org and refs documents byte for
+  byte, each ref's history and the files it reaches, again on every event and in full every
+  `REPLICA_ROUND_SECONDS` and after each reconnect (backoff 1 s to 30 s). It serves reads and
+  refuses every change `Read_Only`, naming the primary; started without the flag it is a server
+  of its own, its folder verifying clean. Not followed: the cache, the audit log, uploads under
+  way. A token's scopes are only of its org, so following a server is the operator's.
+- **Both families.** A server listens on one dual-stack socket (`--host ::`), names IPv6 hosts in
+  brackets and carries every address as 16 bytes; members of either family meet.
 - **Roles per repository.** A repository is for the org, for anyone to read or for the members
   it lists, with a least role and roles of its own, set by an admin's commands (`org repo
   access`, `org member --role none`, `kai.org`). Everything the server answers goes by the role
@@ -644,7 +656,6 @@ Pending, each declared where that was plain and refused or unused until its incr
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
-- Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.
 

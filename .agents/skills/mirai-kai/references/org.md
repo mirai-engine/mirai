@@ -288,8 +288,8 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
 
 - A token lets its bearer do what its scopes say with no membership: a build machine, or a tool
   that reads the org or its cache. `Scope` is `Read` (every repository of the org),
-  `Cache_Read`, `Cache_Write` and `Replica` (to follow the server; declared, and no server makes
-  a token of it yet).
+  `Cache_Read` and `Cache_Write`. A token is of one org alone: following a whole server is its
+  operator's ([replicas](server.md#replicas)).
 - An admin makes one (`mirai kai org token <org> new [--scope read,cache-read,cache-write]
   [--label text] [--days N]`: read and cache-read for 30 days by default, at most 366), lists
   them (`org token <org>`) and ends one (`org token <org> drop <hash prefix>`). The server keeps its

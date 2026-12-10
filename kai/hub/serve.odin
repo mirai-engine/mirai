@@ -7,7 +7,7 @@ import "core:time"
 import "mirai:kai"
 import "mirai:std/base"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open [--open-quota <bytes>]] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] [--reclaim] | kai serve --verify [--root <folder>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <address>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open [--open-quota <bytes>]] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] [--reclaim] [--replica-of host:port#key --operator <hex>] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `mirai kai serve` and the
@@ -23,10 +23,13 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--po
 // --reclaim its sweeps take the bytes of what nothing names off the disk at
 // once, but what an earlier process wrote within store.GRACE, and it sweeps
 // as it starts: what whoever runs it asks once something big is reached by
-// no ref. Without it a sweep rewrites only the packs under half live.
+// no ref. Without it a sweep rewrites only the packs under half live. With
+// --replica-of it follows that server, whose operator's secret --operator
+// gives (replica.odin): it serves reads and refuses writes, and started again
+// without it takes them.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
-    public:string
+    public,operator:string
     verify,served:=false,false // served: an argument only a running server reads was given
     usage :: proc(program:string) -> int {
         fmt.eprintfln("Usage: %s %s",program,SERVE_USAGE)
@@ -57,6 +60,12 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--public": public=value
         case "--http": options.http=value
         case "--web": options.web=value
+        case "--replica-of":
+            options.replica_of=value
+            _,_,ok=kai.server_parse(value)
+        case "--operator":
+            operator=value
+            ok=len(value)==2*len(options.replica_operator) && kai.hex_parse(value,options.replica_operator[:])
         case "--port":
             options.port,ok=strconv.parse_int(value)
             ok&&=options.port>0 && options.port<65536
@@ -81,7 +90,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         }
         if !ok {return usage(program)}
     }
-    if options.web!="" && options.http=="" || options.open_quota>0 && !options.open {return usage(program)}
+    if options.web!="" && options.http=="" || options.open_quota>0 && !options.open || (options.replica_of=="")!=(operator=="") || options.replica_of!="" && options.sweep_reclaim {return usage(program)}
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
     if verify {
         if served {return usage(program)}
@@ -110,7 +119,9 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     if options.http!="" {
         fmt.printfln("web view on TCP %d, opened at %s (put a TLS reverse proxy before it)",sv.web.port,sv.web.address_text)
     }
-    if options.open {
+    if options.replica_of!="" {
+        fmt.printfln("following %s: it takes every change, this one serves reads",options.replica_of)
+    } else if options.open {
         fmt.printfln("anyone who reaches it may make an org (--open): one a device, %d a day from one address, each holding %s",OPEN_PER_ADDRESS_DAY,base.bytes_text(options.open_quota>0?options.open_quota:OPEN_QUOTA))
         fmt.printfln("operator: %s (an org made with it is bounded by --quota alone)",kai.hex_text(sv.operator[:],secret[:]))
     } else {

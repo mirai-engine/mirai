@@ -38,8 +38,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   upload, the history and the files it brings, the members that bring files (`Peers`), and `Team`,
   what the machine keeps of its orgs. It imports `kai`,
   `kai/authority` and `store`.
-- `kai/hub` (layer 6): the server, its sweep, its web view's links and its HTTP pages. It imports
-  `kai`, `kai/authority`, `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
+- `kai/hub` (layer 6): the server, its sweep, its replicas, its web view's links and its HTTP
+  pages. It imports `kai`, `kai/authority`, `kai/remote` (which never imports it), `store`,
+  `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
   `kai/hub` alone so that it links statically for a Linux server.
 - `kai/cache` (layer 7, package `kai_cache`): the client of an org's build cache, over
   `kai/remote`.
@@ -168,6 +169,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
    `mirai kai serve --reclaim` takes what no ref reaches and no upload under way sent off the disk
    at once, as it starts and at every sweep (what an earlier process wrote within `store.GRACE`
    waits for the first sweep past it).
+6. A live backup: `mirai kai serve --root <other> --replica-of <server> --operator <hex>` follows
+   that server, serves reads and refuses changes; to promote it, start it again without
+   `--replica-of` ([replicas](references/server.md#replicas)).
 
 ### Change Kai
 
@@ -232,6 +236,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   sealed connection; an invite admits one device, once, within its time.
 - Each org has its own stores on the server, its repositories and its cache apart: no org reads
   another's objects, and evicting the cache never touches history.
+- Only the operator's secret reads every org of a server; a replica changes nothing its primary
+  did not, and names no ref before it holds what the ref reaches.
 - The first output of a cache key stands, and a key names an output only once the server holds it
   whole.
 - A hold stops a publish on the server: a bookmark moves only when no lock of another and no rule
@@ -325,8 +331,12 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
   `a_web_link_signs_in_once_within_its_time`, `a_web_link_refuses_hostile_bytes`,
   `a_hostile_link_ends_the_session`, `an_unknown_org_makes_nothing_on_a_server`,
-  `the_web_view_answers_100_continue_and_stops_with_idle_clients` and
-  `hub_http_refuses_hostile_requests` in `kai/hub`.
+  `the_web_view_answers_100_continue_and_stops_with_idle_clients`,
+  `a_replica_mirrors_writes_passes_verify_and_promotes_cleanly`,
+  `client_connects_over_ipv6_loopback` and `hub_http_refuses_hostile_requests` in `kai/hub`;
+  `an_address_of_either_family_crosses_the_wire_as_sixteen_bytes` in `kai`;
+  `pipelined_get_fills_high_latency_link`, `hostile_answers_end_the_session` and
+  `a_member_ends_a_meeting_at_a_hostile_frame` in `kai/remote`.
 - Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, a switch
   that brings files, locks, a stale publish, a pull, and with the server stopped a commit and a
   pull), `a_publish_that_would_drop_main_is_refused`, `a_revert_takes_main_back_in_a_new_change`,

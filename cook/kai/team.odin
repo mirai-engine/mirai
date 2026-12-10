@@ -806,7 +806,7 @@ pending_find :: proc(t:^remote.Team,org:vcs.Org_Id,text:string,token:bool) -> (h
 }
 
 @(private)
-SCOPE_WORDS :: #partial [authority.Scope]string{.Read="read",.Cache_Read="cache-read",.Cache_Write="cache-write"}
+SCOPE_WORDS :: [authority.Scope]string{.Read="read",.Cache_Read="cache-read",.Cache_Write="cache-write"}
 
 // The scopes of a token words name, read, cache-read and cache-write: ok
 // false for none, or for a word that is none of them.
@@ -814,7 +814,7 @@ scopes_of :: proc(words:[]string) -> (scopes:authority.Scopes,ok:bool) {
     names:=SCOPE_WORDS
     next: for word in words {
         for name,scope in names {
-            if name!="" && strings.trim_space(word)==name {
+            if strings.trim_space(word)==name {
                 scopes+={scope}
                 continue next
             }
@@ -829,7 +829,7 @@ scopes_words :: proc(scopes:authority.Scopes,allocator:=context.temp_allocator) 
     names:=SCOPE_WORDS
     words:=make([dynamic]string,0,len(names),allocator)
     for name,scope in names {
-        if name!="" && scope in scopes {append(&words,name)}
+        if scope in scopes {append(&words,name)}
     }
     return words[:]
 }

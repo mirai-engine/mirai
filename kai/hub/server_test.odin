@@ -693,7 +693,8 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
         {"a cache policy it does not know",{{.Org_Policy,frame(org,{2})}}},
         {"a cache purge cut short",{{.Cache_Purge,frame(org,key[:],{1,2,3})}}},
         {"cache stats with a body",{{.Cache_Stats,frame(org,{0})}}},
-        {"a list of orgs with a body",{{.Orgs_List,{1,0,0,0,9}}}},
+        {"a list of orgs with its secret cut short",{{.Orgs_List,{1,0,0,0,9}}}},
+        {"a list of orgs with bytes after its secret",{{.Orgs_List,frame(org,org[:],{0})}}},
         {"a message that is none",{{kai.Msg(200),frame(org)}}},
     }
     for c in cases {
@@ -1018,9 +1019,7 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
     game:=transmute([]u8)string("game")
     cases:=[]struct {name:string,kind:kai.Msg,body:[]u8} {
         {"an obliterate",.Obliterate,body(org[:],repo[:],{1,0},object[:])},
-        {"a list of orgs",.Orgs_List,nil},
         {"a repository with an owner",.Repo_Set,body(org[:],repo[:],{0,0},object[:size_of(kai.Repo_Id)],{4,0},game,{0,0})},
-        {"a token that follows the server",.Token_Make,body(org[:],{transmute(u8)authority.Scopes{.Read,.Replica}},{60,0,0,0},{0,0})},
     }
     for c in cases {
         why,refusal,answered:=raw_ask(&a.l,c.kind,c.body)

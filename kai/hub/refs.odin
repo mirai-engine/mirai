@@ -22,15 +22,13 @@ import "mirai:store"
 // its own network it named; a member on the server's machine is met where the
 // other reaches the server, at the port it named.
 @(private)
-meet_place :: proc(of:^kai.Conn,named:[4]u8,port:u16,to:^kai.Conn) -> (ip:[4]u8,at:u16le) {
-    seen,_:=of.remote.address.(net.IP4_Address)
-    other,_:=to.remote.address.(net.IP4_Address)
-    own:=named[0]==10 || named[0]==127 || named[0]==192 && named[1]==168 || named[0]==172 && named[1]&0xf0==16 || named[0]==169 && named[1]==254
+meet_place :: proc(of:^kai.Conn,named:kai.Ip,port:u16,to:^kai.Conn) -> (ip:kai.Ip,at:u16le) {
+    seen:=kai.ip_of(of.remote.address)
     switch {
-    case seen==other: return own?named:([4]u8)(seen),u16le(port)
-    case seen[0]==127: return kai.conn_local(to),u16le(port)
+    case seen==kai.ip_of(to.remote.address): return kai.ip_own(named)?named:seen,u16le(port)
+    case kai.ip_loopback(seen): return kai.conn_local(to),u16le(port)
     }
-    return ([4]u8)(seen),u16le(of.remote.port)
+    return seen,u16le(of.remote.port)
 }
 
 // Holds a repository the org lists while a request changes its documents, so
@@ -167,13 +165,15 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         }
         e:=authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now,free)
         if free {open_end(se,now,e==.None)}
+        if e==.None {server_event(sv,org,.Org,{})}
         return settle(se,id,e)
     case .Org_Read:
         if !whole(r) {return false}
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
         role,member:=authority.org_role(&o,se.key)
-        if role<.Admin {
+        // A server that follows this one keeps the org whole.
+        if role<.Admin && !se.replica {
             // Who is no admin learns of the org the repositories it reads,
             // with its own role in each, and no invite or token; who has no
             // role in the org learns of the members it works with in a
@@ -277,7 +277,9 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) {return false}
         secret:[32]u8
         crypto.rand_bytes(secret[:])
-        return settle(se,id,authority.invite_make(b,org,se.key,secret,role,person,now,seconds),secret[:])
+        e:=authority.invite_make(b,org,se.key,secret,role,person,now,seconds)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e,secret[:])
     case .Invite_Redeem:
         secret:=kai.read_value(r,[32]u8)
         person:=kai.read_sized(r)
@@ -292,17 +294,19 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
     case .Invite_Drop,.Token_Drop:
         hashed:=kai.read_value(r,[32]u8)
         if !whole(r) {return false}
-        if kind==.Invite_Drop {return settle(se,id,authority.invite_drop(b,org,se.key,hashed,now))}
-        return settle(se,id,authority.token_drop(b,org,se.key,hashed,now))
+        e:=kind==.Invite_Drop?authority.invite_drop(b,org,se.key,hashed,now):authority.token_drop(b,org,se.key,hashed,now)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e)
     case .Token_Make:
         scopes:=transmute(authority.Scopes)kai.read_value(r,u8)
         seconds:=i64(kai.read_value(r,u32le))
         label:=kai.read_sized(r)
         if !whole(r) {return false}
-        if .Replica in scopes {return pending(se,id,"have another server follow it")}
         secret:[32]u8
         crypto.rand_bytes(secret[:])
-        return settle(se,id,authority.token_make(b,org,se.key,secret,scopes,label,now,seconds),secret[:])
+        e:=authority.token_make(b,org,se.key,secret,scopes,label,now,seconds)
+        if e==.None {server_event(sv,org,.Org,{})}
+        return settle(se,id,e,secret[:])
     case .Refs_Read:
         repo:=kai.read_value(r,kai.Repo_Id)
         if !whole(r) {return false}
@@ -442,7 +446,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
     case .Holds:
         repo:=kai.read_value(r,kai.Repo_Id)
         revision:=kai.read_value(r,kai.Revision)
-        ip:=kai.read_value(r,[4]u8)
+        ip:=kai.read_value(r,kai.Ip)
         port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
         // A machine says it holds only what it works in, of none when repo is zero.
@@ -459,7 +463,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
     case .Sources:
         repo:=kai.read_value(r,kai.Repo_Id)
         revision:=kai.read_value(r,kai.Revision)
-        ip:=kai.read_value(r,[4]u8)
+        ip:=kai.read_value(r,kai.Ip)
         port:=u16(kai.read_value(r,u16le))
         if !whole(r) {return false}
         // The server introduces those that work in the repository alone, and
@@ -469,7 +473,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if e!=.None {return settle(se,id,e)}
         if _,e=authority.repo_seen(&o,repo,se.key);e!=.None {return settle(se,id,e)}
         if !authority.org_repo_peer(&o,repo,se.key) {return settle(se,id,.Unauthorized)}
-        Source :: struct #packed {key:kai.Key,ip:[4]u8,port:u16le}
+        Source :: struct #packed {key:kai.Key,ip:kai.Ip,port:u16le}
         Meet :: struct #packed {source:Source,repo:kai.Repo_Id,revision:kai.Revision}
         sources:[kai.SOURCES_MAX]Source
         found:=0
@@ -481,7 +485,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
             meet:=Meet{repo=repo,revision=revision}
             meet.source.key=se.key
             meet.source.ip,meet.source.port=meet_place(se.c,ip,port,x.c)
-            if !event_put(&x,.Meet,mem.ptr_to_bytes(&meet)) {continue}
+            if !event_put(&x,org,.Meet,mem.ptr_to_bytes(&meet)) {continue}
             sources[found].key=x.c.peer
             sources[found].ip,sources[found].port=meet_place(x.c,x.meet_ip,x.meet_port,se.c)
             found+=1
