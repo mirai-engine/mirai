@@ -115,54 +115,99 @@ a_snapshot_rehashes_only_changed_files :: proc(t:^testing.T) {
     testing.expect_value(t,report.files,4)
 }
 
-// A file a workspace's filter stops tracking stays in its changes as it
-// was: a snapshot after the filter leaves it out changes nothing of it, and
-// a checkout of a tree without it takes it out of the changes and leaves the
-// file on disk.
+// The paths of the tree of the working copy, in one text.
+@(private="file")
+tree_paths :: proc(t:^testing.T,w:^Workspace) -> string {
+    report,e:=workspace_snapshot(w)
+    testing.expect_value(t,e,Error.None)
+    files:=make([dynamic]File,context.temp_allocator)
+    testing.expect_value(t,tree_files(w.repo.s,tree_of(t,w.repo.s,report.revision),&files,context.temp_allocator),Error.None)
+    paths:=make([dynamic]string,context.temp_allocator)
+    for f in files {append(&paths,f.path)}
+    return strings.join(paths[:]," ",context.temp_allocator)
+}
+
+// What no workspace versions never enters a tree, and a path a line of the
+// list comes to name leaves the tree at the next snapshot and stays on disk,
+// whether the folder is scanned or its changes are reported; a line taken out
+// brings its files back, and a list with a line that does not read stops the
+// snapshot rather than let in what it meant to leave out.
 @(test)
-a_file_the_filter_stops_tracking_stays_in_the_changes :: proc(t:^testing.T) {
-    f,ok:=fixture(t,"kai-untracked");if !ok {return}
+an_ignored_path_leaves_the_tree_and_stays_on_disk :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-ignored");if !ok {return}
     defer store.close(&f.s)
     root:=folder_of(&f,"work")
     write(t,root,"a.txt","alpha")
+    write(t,root,".env","TOKEN=1")
     write(t,root,"vendor/lib/x.txt","vendored")
-    Leave :: struct {prefix:string}
-    leave:Leave
-    filter:=Filter{procedure=proc(data:rawptr,path:string) -> bool {
-        p:=(^Leave)(data).prefix
-        return p=="" || !(path==p || strings.has_prefix(path,p) && len(path)>len(p) && path[len(p)]=='/')
-    },data=&leave}
+    write(t,root,"plugins/unreal/plugin.mirai","{}")
+    write(t,root,"art/.DS_Store","litter")
+    write(t,root,"sub/.git/HEAD","ref")
+    write(t,root,".mirai/cache/x","made")
+    checkouts:=[1]string{"plugins/unreal"}
     w:Workspace
-    testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make(),{filter=filter}),Error.None)
+    testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make(),{checkouts=checkouts[:]}),Error.None)
     defer workspace_close(&w)
-    first:=repo_working(&w.repo)
-    leave.prefix="vendor"
-    write(t,root,"vendor/lib/x.txt","rewritten by its own tool",30*time.Minute)
-    report,e:=workspace_snapshot(&w)
+    testing.expect_value(t,tree_paths(t,&w),".env a.txt vendor/lib/x.txt")
+
+    write(t,root,IGNORE_FILE,".env\nvendor/\n")
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
+    testing.expect_value(t,read(root,".env"),"TOKEN=1")
+    testing.expect_value(t,read(root,"vendor/lib/x.txt"),"vendored")
+    ignored:=make([dynamic]Ignored,context.temp_allocator)
+    testing.expect_value(t,workspace_ignored(&w,&ignored),Error.None)
+    said:=make([dynamic]string,context.temp_allocator)
+    for x in ignored {append(&said,fmt.tprintf("%s:%d:%s",x.path,x.line,x.line>0?x.rule:""))}
+    slice.sort(said[:])
+    testing.expect_value(t,strings.join(said[:]," ",context.temp_allocator),".env:1:.env .mirai/:0: art/.DS_Store:0: plugins/unreal/:0: sub/.git/:0: vendor/:2:vendor")
+
+    // Reported changes: an ignored path that changed stays out, and a change of the list reads the folder whole.
+    write(t,root,".env","TOKEN=2",30*time.Minute)
+    testing.expect_value(t,workspace_touched(&w,{".env","vendor/lib/x.txt"}),Error.None)
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
+    write(t,root,IGNORE_FILE,".env\n",30*time.Minute)
+    testing.expect_value(t,workspace_touched(&w,{IGNORE_FILE}),Error.None)
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt vendor/lib/x.txt")
+
+    write(t,root,IGNORE_FILE,".env\n!a.txt\n",20*time.Minute)
+    _,e:=workspace_snapshot(&w)
+    testing.expect_value(t,e,Error.Ignore)
+    testing.expectf(t,strings.contains(ignore_refusal(root),"line 2 of .kaiignore"),"the refusal names the line: %s",ignore_refusal(root))
+    testing.expect_value(t,workspace_ignored(&w,&ignored),Error.Ignore)
+    write(t,root,IGNORE_FILE,".env\n",10*time.Minute)
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt vendor/lib/x.txt")
+    testing.expect_value(t,read(root,".env"),"TOKEN=2")
+}
+
+// A switch between a change that versions a path and one whose list leaves
+// it out neither writes nor removes it, whichever way it goes: the file of
+// this machine stays as it is.
+@(test)
+a_checkout_over_an_ignored_path_leaves_the_file_untouched :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-ignored-checkout");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    write(t,root,"a.txt","alpha")
+    write(t,root,".env","versioned by mistake")
+    w:Workspace
+    testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None)
+    defer workspace_close(&w)
+    with:=repo_working(&w.repo)
+    write(t,root,IGNORE_FILE,".env\n")
+    write(t,root,".env","of this machine")
+    report,_:=workspace_snapshot(&w)
+    without:=report.revision
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
+
+    _,e:=workspace_new(&w,{with})
     testing.expect_value(t,e,Error.None)
-    testing.expect(t,report.revision==first,"what the filter now leaves out is not deleted")
-    write(t,root,"a.txt","alpha two",30*time.Minute)
-    report,_=workspace_snapshot(&w)
-    files:=make([dynamic]File,context.temp_allocator)
-    testing.expect_value(t,tree_files(&f.s,tree_of(t,&f.s,report.revision),&files,context.temp_allocator),Error.None)
-    texts:=make([dynamic]string,context.temp_allocator)
-    for file in files {
-        bytes,_:=file_bytes(&f.s,file.address,context.temp_allocator)
-        append(&texts,file.path,string(bytes))
-    }
-    testing.expectf(t,slice.equal(texts[:],[]string{"a.txt","alpha two","vendor/lib/x.txt","vendored"}),"a tracked file changes, the other stays as it was: %v",texts[:])
-    // A tree without it: the checkout leaves the file, and the changes lose it.
-    alone:=[]File{files[0]}
-    without,te:=tree_build(&f.s,alone)
-    testing.expect_value(t,te,Error.None)
-    c:=Change{id=random_id(Change_Id),tree=without,author=w.repo.identity.key,created=1,written=1,description="no vendor"}
-    revision,ce:=change_put(&f.s,&c,&w.repo.identity)
-    testing.expect_value(t,ce,Error.None)
-    _,ne:=workspace_new(&w,{revision})
-    testing.expect_value(t,ne,Error.None)
-    testing.expect_value(t,read(root,"vendor/lib/x.txt"),"rewritten by its own tool")
-    report,_=workspace_snapshot(&w)
-    testing.expect(t,tree_of(t,&f.s,report.revision)==without,"the changes lose it with the tree checked out")
+    testing.expect_value(t,read(root,".env"),"of this machine")
+    testing.expect_value(t,read(root,IGNORE_FILE),"<missing>")
+    _,e=workspace_new(&w,{without})
+    testing.expect_value(t,e,Error.None)
+    testing.expect_value(t,read(root,".env"),"of this machine")
+    testing.expect_value(t,read(root,IGNORE_FILE),".env\n")
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
 }
 
 // A report that is not complete makes the next snapshot scan the folder,

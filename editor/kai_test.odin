@@ -565,7 +565,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     call,_=kai_call(a,api_kai_publish,&again,Api_Kai_Job)
     testing.expect(t,call.failed && call.error.code==api.INVALID_PARAMS,"visibility goes only with the first publish")
     status:^Api_Kai_Status
-    call,status=kai_call(a,api_kai_status,&Kai_None{},Api_Kai_Status)
+    call,status=kai_call(a,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && (status.sync=="synced" || status.sync=="ahead") && status.main=="here" && status.job.kind=="publish" && status.job.state=="done" && status.server.host==host,"kai.status says where the copy is against main, the job and the server: %v",status^)
 
     invite:=Api_Kai_Invite_Params{org="studio",role="writer",person="bo"}
@@ -645,7 +645,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     call,_=kai_call(a,api_kai_lock,&other,Api_Kai_Locks)
     testing.expectf(t,call.failed && strings.contains(call.error.message,"bo@laptop"),"a lock another device holds says who: %s",call.error.message)
     kai_write(t,a,fmt.tprintf("%s/b.txt",ka_.root),transmute([]u8)string("b, edited here\n"))
-    _,status=kai_call(a,api_kai_status,&Kai_None{},Api_Kai_Status)
+    _,status=kai_call(a,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     held_by:=""
     for f in status.files {if f.path=="b.txt" {held_by=f.locked_by}}
     testing.expectf(t,held_by=="bo@laptop" && len(status.locks)==2,"a changed file another device locked shows who holds it: %v",status^)
@@ -702,7 +702,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     started=time.tick_now()
     for {
         kai_poll(a)
-        _,status=kai_call(a,api_kai_status,&Kai_None{},Api_Kai_Status)
+        _,status=kai_call(a,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
         if status.server.state=="offline" && status.locks_stale && status.backup=="waiting" && status.backup_why!="" {break}
         if !testing.expectf(t,kai_tick(a,nil,started),"the server shows offline: %v",status.server) {return}
     }
@@ -1119,7 +1119,7 @@ editor_kai_is_optional_until_enabled :: proc(t:^testing.T) {
     kai_touched(s,notes)
     testing.expect(t,strings.contains(kai_snapshot(s),"does not use version control"))
     none:Kai_None
-    call,_:=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    call,_:=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,call.failed && strings.contains(call.error.message,"kai.init"),"%s",call.error.message)
     kai_poll(s)
     testing.expect(t,!ka.project_exists(k.root),"nothing made a workspace")
@@ -1199,7 +1199,7 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     // kai.status records a file written behind the editor's back.
     testing.expect_value(t,kai_stand(s,nil,""),"")
     testing.expect(t,os.write_entire_file(a,transmute([]u8)string("two\n"))==nil)
-    call,status:=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    call,status:=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     if !kai_ok(t,call,"kai.status") {return}
     testing.expectf(t,status.change!="" && len(status.files)==1 && status.files[0].path=="a.txt" && status.files[0].change=="M" && len(status.conflicts)==0,"%v",status^)
 
@@ -1228,7 +1228,7 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     call,undone=kai_call(s,api_kai_undo,&Api_Kai_Undo_Params{},Api_Kai_Undone)
     if !kai_ok(t,call,"kai.undo") {return}
     testing.expect(t,undone.undone!="" && undone.steps==1 && !undone.published && s.kai.state.view.description=="","the description is taken back")
-    call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    call,status=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expect(t,!call.failed && status.redo,"kai.status says a redo is there")
     call,logged=kai_call(s,api_kai_log,&Api_Kai_Log_Params{ops=true,limit=3},Api_Kai_Log)
     if !kai_ok(t,call,"kai.log ops") {return}
@@ -1284,7 +1284,7 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     call,conflicts=kai_call(s,api_kai_resolve,&Api_Kai_Resolve_Params{},Api_Kai_Conflicts)
     if !kai_ok(t,call,"kai.resolve lists") {return}
     if !testing.expectf(t,len(conflicts.files)==1 && conflicts.files[0].path=="a.txt" && !conflicts.files[0].asset,"%v",conflicts.files) {return}
-    call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    call,status=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && len(status.conflicts)==1 && status.conflicts[0]=="a.txt" && len(status.files)>0 && status.files[0].change=="C","kai.status shows the conflict: %v",status^)
 
     // kai.resolve with a file alone lists it and changes nothing.
@@ -1315,13 +1315,13 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     testing.expect(t,pruned.freed>=0 && vcs.repo_working(&w.repo)==working)
 
     // In no org: kai.status says so and no job ran; what needs an org says why.
-    call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    call,status=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && status.sync=="unlinked" && status.job.state=="none" && len(status.locks)==0,"%v",status^)
     testing.expect_value(t,status.backup,"none")
 
     // kai.status says a file that left one path for another with its bytes as one move.
     testing.expect_value(t,kai_stand(s,nil,""),"")
     testing.expect(t,os.rename(a,fmt.tprintf("%s/b.txt",k.root))==nil)
-    call,status=kai_call(s,api_kai_status,&none,Api_Kai_Status)
+    call,status=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && len(status.files)==1 && status.files[0].change=="R" && status.files[0].path=="b.txt" && status.files[0].from=="a.txt","%v",status.files)
 }

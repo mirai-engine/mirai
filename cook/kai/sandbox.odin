@@ -66,7 +66,7 @@ sandbox_leave :: proc(root:string,s:^store.Store,stay:bool,why:^string=nil,types
         if e==.Missing {return nil,refuse(why,e,fmt.tprintf("the operation the sandbox began at is gone from the store (a prune reclaimed it): delete %s to end the sandbox, and mirai kai undo walks back by hand",project.path(root,SANDBOX_FILE,allocator=context.temp_allocator)))}
         return nil,e
     }
-    tracked_read(&p.tracked,root)
+    checkouts_read(&p.checkouts,root)
     list:=make([dynamic]string,context.temp_allocator)
     files_changed(w,before,&list,context.temp_allocator) or_return
     if !stay {
@@ -102,7 +102,7 @@ project_workspace_add :: proc(p:^Project,root:string,s:^store.Store,from:string,
         }
         return e
     }
-    tracked_read(&p.tracked,root)
+    checkouts_read(&p.checkouts,root)
     return .None
 }
 

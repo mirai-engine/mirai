@@ -113,7 +113,6 @@ Kai_Job :: struct {
     said_length:int,
     change:[64]u8,       // the change it published or left the working copy on
     change_length:int,
-    secrets:bool,        // a public publish shows files named like secrets (ka.secret_paths)
     conflicts:u32,       // of a pull
     offline:bool,        // a pull of what an earlier one brought
     changed:[dynamic]string, // files it wrote, in the heap: the frames read them again
@@ -317,11 +316,6 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
         if e!=.None {return e}
         change:=kai_job_change(j,revision)
         j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],bookmark,published))
-        if l,linked:=remote.team_link_of(team,p.workspace.repo.id);linked {
-            if o,_,oe:=remote.team_org(team,l.org);oe==.None {
-                if x,listed:=authority.org_repo(&o,l.repo);listed && x.access==.Public {j.secrets=len(ka.secret_paths(p,revision))>0}
-            }
-        }
     case .Pull:
         bookmark:=string(j.bookmark[:j.bookmark_length])
         pulled:=ka.pull(p,team,bookmark,&changed,progress,cancel) or_return
@@ -411,7 +405,6 @@ kai_job_poll :: proc(s:^Session) {
     switch j.state {
     case .Done:
         notify(s,string(j.said[:j.said_length]))
-        if j.secrets {notify(s,"Kai: this public repository shows files named like secrets: kai.publish lists them")}
         if j.kind==.Clone {
             folder:=string(j.folder[:j.folder_length])
             if p:=s.projects;p!=nil && p.launcher {

@@ -275,7 +275,7 @@ kai_touched :: proc(s:^Session,file:string) {
     w:=kai_workspace(s)
     if w==nil || file=="" {return}
     relative:=history.file_relative(s.project_root,file)
-    if relative==file || !project.own_path(relative) {return}
+    if relative==file || vcs.structural(relative) {return}
     kai_touched_relative(s,relative)
 }
 
@@ -300,7 +300,7 @@ kai_poll :: proc(s:^Session) {
         events:[64]platform.Watch_Event
         count,_:=platform.watch_poll(s.app.platform,st.watch,KAI_WATCH_BUDGET,events[:])
         for e in events[:count] {
-            if project.own_path(e.path) {kai_touched_relative(s,e.path)}
+            if !vcs.structural(e.path) {kai_touched_relative(s,e.path)}
         }
         if platform.watch_stats(s.app.platform,st.watch).untracked>0 {
             vcs.workspace_touched(w,nil,false)
@@ -372,7 +372,7 @@ kai_snapshot :: proc(s:^Session) -> string {
     }
     _,e:=ka.snapshot_authored(w,keys[:],turns[:])
     kai_read(s)
-    if e!=.None {return vcs.error_text(e)}
+    if e!=.None {return ka.snapshot_why(w,e)}
     return ""
 }
 

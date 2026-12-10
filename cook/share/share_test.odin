@@ -224,7 +224,7 @@ noise :: proc(size:int,seed:u64) -> []u8 {
     return data
 }
 
-// The files of root that are its own (project.own_path), by path, with their bytes and executable bit.
+// The files of root that are its own (kai.structural), by path, with their bytes and executable bit.
 @(private="file")
 own_files :: proc(root:string) -> map[string]string {
     files:=make(map[string]string,context.temp_allocator)
@@ -234,7 +234,7 @@ own_files :: proc(root:string) -> map[string]string {
         listed,_:=os.read_all_directory_by_path(todo[next]==""?root:fmt.tprintf("%s/%s",root,todo[next]),context.temp_allocator)
         for info in listed {
             relative:=todo[next]==""?info.name:fmt.tprintf("%s/%s",todo[next],info.name)
-            if !project.own_path(relative) {continue}
+            if vcs.structural(relative) {continue}
             if info.type==.Directory {append(&todo,relative);continue}
             data,_:=os.read_entire_file(fmt.tprintf("%s/%s",root,relative),context.temp_allocator)
             files[relative]=fmt.tprintf("%v%s",info.mode&os.Permissions_Execute_All!={},string(data))

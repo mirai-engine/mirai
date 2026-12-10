@@ -21,6 +21,14 @@ Api_Kai_File :: struct {
     locked_by:string `mirai:"optional,label=person@device of another device that holds its lock in the org"`,
 }
 
+Api_Kai_Status_Params :: struct {
+    ignored:bool `mirai:"optional,label=Lists also what the workspace does not version, with the rule that leaves each out"`,
+}
+Api_Kai_Ignored :: struct {
+    path:string `mirai:"label=From the folder of the project; a folder ends with a slash and stands for what it holds"`,
+    rule:string `mirai:"label=The pattern of the line of .kaiignore that leaves it out, or what a rule no list changes says"`,
+    line:int `mirai:"optional,label=The line of .kaiignore; 0: a rule no list changes"`,
+}
 Api_Kai_Status :: struct {
     change:string `mirai:"label=The id of the working copy"`,
     description:string,
@@ -39,6 +47,7 @@ Api_Kai_Status :: struct {
     locks:[]Api_Kai_Lock `mirai:"label=The locks of the project's files in its org"`,
     locks_stale:bool `mirai:"optional,label=The server did not answer since the locks were read: they may be out of date"`,
     recorded:bool `mirai:"label=The files were recorded for this answer; false while a job works on the workspace, which shows them as last recorded"`,
+    ignored:[]Api_Kai_Ignored `mirai:"optional,label=With ignored: what the workspace does not version"`,
 }
 
 Api_Kai_Switch_Params :: struct {
@@ -204,7 +213,7 @@ Api_Kai_Bookmarks :: struct {bookmarks:[]Api_Kai_Bookmark}
 @(private)
 kai_api_register :: proc(s:^Session,st:^Api_State) {
     api_register(s,st,{name="kai.init",summary="Makes the open project, which uses no version control, a Kai workspace whose first change holds its files, and opens it as the Kai tab's Enable Kai does.",params=type_info_of(Api_Kai_Init_Params),result=type_info_of(Api_Kai_Init),run=api_kai_init})
-    api_register(s,st,{name="kai.status",summary="The working copy as the Kai tab shows it, its files recorded first with the editors and agent turns that changed them: its change, what it changed, the files in conflict and what an undo takes back; where it is against the org's main, the org's server, the job with it and the locks of the project's files.",result=type_info_of(Api_Kai_Status),run=api_kai_status})
+    api_register(s,st,{name="kai.status",summary="The working copy as the Kai tab shows it, its files recorded first with the editors and agent turns that changed them: its change, what it changed, the files in conflict and what an undo takes back; where it is against the org's main, the org's server, the job with it and the locks of the project's files.",params=type_info_of(Api_Kai_Status_Params),result=type_info_of(Api_Kai_Status),run=api_kai_status})
     api_register(s,st,{name="kai.diff",summary="What a change did to the files of its parents, the working copy's when none is named, and the files it holds in conflict; with file, what it did to that file: its lines, or an asset's rows and fields.",params=type_info_of(Api_Kai_Diff_Params),result=type_info_of(Api_Kai_Diff),flags={.Read_Only},run=api_kai_diff})
     api_register(s,st,{name="kai.log",summary="The visible changes, newest first, with who wrote each and when, the changes it is on, its bookmarks, conflicts, coauthors and agent turns; with ops, the operations of the repository. It records nothing: the working copy is as kai.status last recorded it.",params=type_info_of(Api_Kai_Log_Params),result=type_info_of(Api_Kai_Log),flags={.Read_Only},run=api_kai_log})
     api_register(s,st,{name="kai.commit",summary="Commits the working change, all of it or the files given, on this machine: it asks the server nothing, and the editor then backs the commit up on the org's server by itself (kai.status, backup). The rest of the files stay in the new working change. With amend it describes a change again instead; with split it splits one by files.",params=type_info_of(Api_Kai_Commit_Params),result=type_info_of(Api_Kai_Committed),run=api_kai_commit})
@@ -284,6 +293,12 @@ api_kai_status :: proc(s:^Session,call:^api.Call) {
     r.conflicts=conflicts[:]
     r.operation,r.redo=strings.clone(v.operation,call.allocator),v.redo
     r.recorded=recorded
+    if recorded && api.call_params(call,Api_Kai_Status_Params).ignored {
+        ignored:=make([dynamic]vcs.Ignored,context.temp_allocator)
+        vcs.workspace_ignored(&s.kai.state.project.workspace,&ignored)
+        r.ignored=make([]Api_Kai_Ignored,len(ignored),call.allocator)
+        for x,i in ignored {r.ignored[i]={strings.clone(x.path,call.allocator),strings.clone(x.rule,call.allocator),x.line}}
+    }
     api_kai_status_team(s,call,r)
 }
 

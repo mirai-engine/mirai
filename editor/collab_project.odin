@@ -250,7 +250,7 @@ collab_host_changes :: proc(s:^Session,st:^Collab_State,now:f64) {
         count:int
         count,watch_ready=platform.watch_poll(s.app.platform,st.watch,COLLAB_WATCH_BUDGET,events[:])
         for e in events[:count] {
-            if project.own_path(e.path) {st.changed_at=now;break}
+            if !vcs.structural(e.path) {st.changed_at=now;break}
         }
     }
     first:=st.phase==.Updating

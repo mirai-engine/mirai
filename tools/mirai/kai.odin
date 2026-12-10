@@ -17,14 +17,14 @@ import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:store"
 
-KAI_USAGE :: "kai init [--reset] | kai status | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] [--delete name] | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace prune [--project P] [--store S]"
+KAI_USAGE :: "kai init [--reset] | kai status [--ignored] | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] [--delete name] | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace prune [--project P] [--store S]"
 KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--public]] [--retry] | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--steal] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org | kai org repo <org> remove <repository> | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org web-login <server|org> <name> | kai serve [options] [--store S]"
 
 @(private="file")
-Kai_Flag :: enum u8 {Reset,Stat,Ops,Amend,Offline,Ours,Theirs,Mark,All,Public,Retry,Steal,Release,Force,Remove}
+Kai_Flag :: enum u8 {Reset,Stat,Ops,Amend,Offline,Ours,Theirs,Mark,All,Public,Retry,Steal,Release,Force,Remove,Ignored}
 
 @(private="file")
-KAI_FLAGS :: [Kai_Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Public="--public",.Retry="--retry",.Steal="--steal",.Release="--release",.Force="--force",.Remove="--remove"}
+KAI_FLAGS :: [Kai_Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Public="--public",.Retry="--retry",.Steal="--steal",.Release="--release",.Force="--force",.Remove="--remove",.Ignored="--ignored"}
 
 // What the verbs of mirai kai take, besides --store and their positionals.
 @(private="file")
@@ -39,7 +39,7 @@ Kai_Args :: struct {
 // The options each verb takes; those of KAI_FLAGS take no value.
 @(private="file")
 KAI_OPTIONS :: [?][2]string{
-    {"init","--project --reset"},{"status","--project"},{"diff","--project --stat"},{"log","--project -n --ops"},
+    {"init","--project --reset"},{"status","--project --ignored"},{"diff","--project --stat"},{"log","--project -n --ops"},
     {"commit","--project -m --amend --split --offline"},{"switch","--project -m"},{"restore","--project"},
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"bookmark","--project --delete"},{"sandbox","--project"},{"workspace","--project"},
@@ -254,8 +254,20 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
     w:=&p.workspace
     switch verb {
     case "status":
-        st,e:=vcs.workspace_status(w,context.temp_allocator)
-        if e!=.None {return kai_failed(verb,e)}
+        ignored:=make([dynamic]vcs.Ignored,context.temp_allocator)
+        st:vcs.Status
+        e:vcs.Error
+        if .Ignored in a.flags {e=vcs.workspace_ignored(w,&ignored)} else {st,e=vcs.workspace_status(w,context.temp_allocator)}
+        if e!=.None {
+            fmt.eprintfln("mirai kai status: %s",ka.snapshot_why(w,e))
+            return 1
+        }
+        if .Ignored in a.flags {
+            for x in ignored {
+                fmt.printfln("  %s  %s",x.path,x.line>0?fmt.tprintf("%s line %d: %s",vcs.IGNORE_FILE,x.line,x.rule):x.rule)
+            }
+            return 0
+        }
         c:=working_change(p)
         fmt.printfln("Working copy %s %s",ka.change_text(c.id),description_line(c.description))
         rows:=make([dynamic]ka.Changed,context.temp_allocator)

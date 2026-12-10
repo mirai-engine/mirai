@@ -80,8 +80,7 @@ read_text :: proc(root,path:string) -> string {
 // person@device and switches to it, which brings its files, while main stays
 // where it was. Then its edit published to main reaches the first with a
 // pull. A publish from where main no longer is moves nothing, and with the
-// server down a commit and a pull of what an earlier one brought still work. A file
-// named like a secret is what a public publish warns of.
+// server down a commit and a pull of what an earlier one brought still work.
 @(test)
 a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-flow")
@@ -98,7 +97,6 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
     write(t,root,"assets/readme.txt","the first version\n")
     write(t,root,"assets/other.txt","never touched\n")
-    write(t,root,".env","TOKEN=1\n")
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
     defer project_close(&p)
@@ -114,8 +112,6 @@ a_project_publishes_to_main_and_another_machine_pulls_it :: proc(t:^testing.T) {
     testing.expectf(t,len(v.repos)==1 && v.repos[0].name=="Lighthouse" && v.repos[0].public && v.repos[0].main!="" && v.repos[0].linked,"the repository is named as the project, public, on main: %v",v.repos)
     testing.expect_value(t,v.repos[0].main_state,Repo_Main_State.Here)
     testing.expectf(t,v.role=="admin" && len(v.members)==1 && v.members[0].you,"its maker is its admin: %v",v)
-    secrets:=secret_paths(&p,first)
-    testing.expect(t,len(secrets)==1 && secrets[0]==".env","a file named like a secret is told before a public publish")
 
     text,ie:=remote.team_invite(&mac.team,org,.Writer,"")
     testing.expectf(t,ie==.None,"the admin invites: %s",mac.team.why)
@@ -676,9 +672,81 @@ a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
     testing.expect_value(t,vcs.tree_files(w.repo.s,c.tree,&files,context.temp_allocator),vcs.Error.None)
     paths:=make([dynamic]string,context.temp_allocator)
     for f in files {append(&paths,f.path)}
-    testing.expectf(t,slice.equal(paths[:],[]string{"assets/readme.txt","plugins/mine/plugin.mirai","plugins/unreal_tools/plugin.mirai","project.mirai"}),"the checkout of unreal is left out: %v",paths)
-    testing.expect(t,!tracked_path(&p.tracked,"plugins/unreal") && !tracked_path(&p.tracked,"plugins/unreal/runtime/unreal.odin"))
-    testing.expect(t,tracked_path(&p.tracked,"plugins") && tracked_path(&p.tracked,"plugins/mine/plugin.mirai"))
+    testing.expectf(t,slice.equal(paths[:],[]string{".kaiignore","assets/readme.txt","plugins/mine/plugin.mirai","plugins/unreal_tools/plugin.mirai","project.mirai"}),"the checkout of unreal is left out: %v",paths)
+}
+
+// A publish to a repository anyone reads refuses, before anything goes up, a
+// path named like a secret that its changes add: one the working change adds
+// until a line of the list names it, which leaves it on disk, and one a
+// commit added though a later change removed it, as its bytes go with the
+// history. A repository of the org alone takes it. A new project starts with
+// the list, which leaves .env out.
+@(test)
+public_publish_refuses_secret_paths :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-secrets")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    mac:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") {return}
+    defer team_close(&mac)
+    org,oe:=remote.team_org_create(&mac.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
+    root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
+    write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    write(t,root,".env","TOKEN=1\n")
+    write(t,root,"deploy/credentials.json","{}\n")
+    p:Project
+    if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
+    defer project_close(&p)
+    w:=&p.workspace
+    paths :: proc(t:^testing.T,w:^vcs.Workspace) -> string {
+        c,_:=vcs.change_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
+        files:=make([dynamic]vcs.File,context.temp_allocator)
+        testing.expect_value(t,vcs.tree_files(w.repo.s,c.tree,&files,context.temp_allocator),vcs.Error.None)
+        names:=make([dynamic]string,context.temp_allocator)
+        for f in files {append(&names,f.path)}
+        return strings.join(names[:]," ",context.temp_allocator)
+    }
+    testing.expect_value(t,read_text(root,vcs.IGNORE_FILE),vcs.IGNORE_DEFAULT)
+    testing.expect_value(t,paths(t,w),".kaiignore deploy/credentials.json project.mirai")
+
+    working:=vcs.repo_working(&w.repo)
+    _,_,pe:=publish(&p,&mac.team,{closing="first",join=true,org=org,public=true},nil)
+    testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
+    testing.expectf(t,strings.contains(mac.team.why,"deploy/credentials.json") && !strings.contains(mac.team.why,"(commit") && strings.contains(mac.team.why,vcs.IGNORE_FILE),"the refusal names the path and what to do: %s",mac.team.why)
+    testing.expect(t,vcs.repo_working(&w.repo)==working,"the working change stays open as it was")
+    v:Org_View
+    testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
+    testing.expectf(t,len(v.repos)==1 && v.repos[0].public && v.repos[0].main=="","nothing went up: %v",v.repos)
+
+    // A line of the list takes it out of the working change, and the file stays.
+    write(t,root,vcs.IGNORE_FILE,strings.concatenate({vcs.IGNORE_DEFAULT,"credentials.json\n"},context.temp_allocator))
+    _,_,pe=publish(&p,&mac.team,{closing="first"},nil)
+    if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
+    testing.expect_value(t,read_text(root,"deploy/credentials.json"),"{}\n")
+    testing.expect_value(t,paths(t,w),".kaiignore project.mirai")
+
+    // A commit that added one, and a later change that removed it: the history would carry its bytes.
+    write(t,root,"keys/id_rsa","key\n")
+    _,ce:=commit(&p,&mac.team,"keys",nil,nil)
+    testing.expectf(t,ce==.None,"commit: %s",mac.team.why)
+    os.remove(strings.concatenate({root,"/keys/id_rsa"},context.temp_allocator))
+    write(t,root,"assets/a.txt","one\n")
+    _,_,pe=publish(&p,&mac.team,{closing="second"},nil)
+    testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
+    testing.expectf(t,strings.contains(mac.team.why,"keys/id_rsa (commit "),"the refusal names the commit that added it: %s",mac.team.why)
+
+    // A repository of the org alone takes what it is given.
+    inner:=strings.concatenate({mac.folder,"/inner"},context.temp_allocator)
+    write(t,inner,"project.mirai","{\"name\": \"Inner\"}\n")
+    write(t,inner,"deploy/credentials.json","{}\n")
+    q:Project
+    if !testing.expect_value(t,project_create(&q,inner,&mac.s),vcs.Error.None) {return}
+    defer project_close(&q)
+    _,_,pe=publish(&q,&mac.team,{closing="first",join=true,org=org},nil)
+    testing.expectf(t,pe==.None,"a repository of the org alone publishes it: %v %s",pe,mac.team.why)
 }
 
 // A workspace the org's main moved past is told so without its lock, and a

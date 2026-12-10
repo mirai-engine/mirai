@@ -187,15 +187,8 @@ state_decode :: proc(bytes:[]u8,st:^Workspace_State,allocator:=context.allocator
     return .None
 }
 
-// Which paths a workspace tracks besides its own folder .mirai/kai, which it
-// never tracks.
-Filter :: struct {
-    procedure:proc(data:rawptr,path:string) -> bool,
-    data:rawptr,
-}
-
 Workspace_Options :: struct {
-    filter:Filter,
+    checkouts:[]string,     // folders from the root that another version control makes (Ignore.checkouts); read at each walk
     drivers:[]Driver,
     worker:jobs.Worker_Ref, // runs the files of a snapshot or a checkout when given (files_parallel)
     sibling:string,         // a workspace of the same repository whose clean files a switch clones
@@ -421,12 +414,16 @@ Found :: struct {
 workspace_snapshot :: proc(w:^Workspace) -> (report:Snapshot_Report,error:Error) {
     recover(w) or_return
     repo_refresh(&w.repo) or_return
+    ig:=ignore_load(w) or_return
     found:=make([dynamic]Found,context.temp_allocator)
     now:=time.now()._nsec
-    if w.touch==.Paths && len(w.index.rows)>0 {
-        touched_scan(w,&found,&report) or_return
+    // A list that changed may take back in what no row knows: the folder is read whole.
+    listed:=false
+    for t in w.touched {listed||=strings.equal_fold(t,IGNORE_FILE)}
+    if w.touch==.Paths && len(w.index.rows)>0 && !listed {
+        touched_scan(w,&ig,&found,&report) or_return
     } else {
-        folder_scan(w,"",0,&found,&report) or_return
+        folder_scan(w,&ig,"",0,&found,&report) or_return
     }
     for p in w.touched {delete(p,w.allocator)}
     clear(&w.touched)
@@ -469,7 +466,6 @@ workspace_snapshot :: proc(w:^Workspace) -> (report:Snapshot_Report,error:Error)
     append(&st.conflicts,..w.state.conflicts[:])
     conflicts_apply(&st,&files) or_return
     root:=tree_build(w.repo.s,files[:]) or_return
-    root=untracked_keep(w,w.state.tree,root,&files) or_return
     report.revision=change_snapshot(&w.repo,root) or_return
     index_save(w,&next) or_return
     st.op,st.tree=w.repo.op,root
@@ -484,30 +480,6 @@ workspace_snapshot :: proc(w:^Workspace) -> (report:Snapshot_Report,error:Error)
     }
     state_commit(w,&st)
     return report,.None
-}
-
-// root, the tree of files (sorted by path), with every file of before that
-// the workspace does not track (own_path) added back as before held it: a
-// file its filter stops tracking stays in its changes, as a later ignore
-// leaves a file git tracks, and goes only when a checkout takes a tree
-// without it. The trees differ only where files changed, so only that is read.
-@(private)
-untracked_keep :: proc(w:^Workspace,before,root:store.Hash,files:^[dynamic]File) -> (kept:store.Hash,error:Error) {
-    if before=={} || before==root {return root,.None}
-    diffs:=make([dynamic]Diff,context.temp_allocator)
-    tree_diff(w.repo.s,before,root,&diffs,context.temp_allocator) or_return
-    added:=false
-    for d in diffs {
-        if d.before.address=={} || d.after.address!={} || own_path(w,d.path) {continue}
-        at,found:=slice.binary_search_by(files[:],d.path,proc(f:File,path:string) -> slice.Ordering {return slice.cmp(f.path,path)})
-        if found {continue}
-        f:=d.before
-        f.path=d.path
-        if _,e:=inject_at(files,at,f);e!=nil {return {},.Out_Of_Memory}
-        added=true
-    }
-    if !added {return root,.None}
-    return tree_build(w.repo.s,files[:])
 }
 
 // Makes st, saved, the workspace's state in memory. Its conflicts are some of
@@ -558,31 +530,41 @@ conflicts_apply :: proc(st:^Workspace_State,files:^[dynamic]File) -> Error {
     return .None
 }
 
-// Whether relative is a file of the project: never what Kai keeps of the
-// workspace, under .mirai/kai in any case, as a system that folds case reads it.
+// The rules of a walk of the workspace's folder: its list as it is on disk
+// now, in the temp allocator, and the checkouts its owner names. Ignore when
+// a line of the list does not read, so nothing it meant to leave out goes in.
 @(private)
-own_path :: proc(w:^Workspace,relative:string) -> bool {
-    if len(relative)>=10 && strings.equal_fold(relative[:10],".mirai/kai") && (len(relative)==10 || relative[10]=='/') {return false}
-    if w.options.filter.procedure!=nil {return w.options.filter.procedure(w.options.filter.data,relative)}
-    return true
+ignore_load :: proc(w:^Workspace) -> (ig:Ignore,error:Error) {
+    ig={rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
+    line,_:=ignore_read(&ig,w.root)
+    return ig,line==0?.None:.Ignore
 }
 
+// The files under folder, each entry asked of ig once, here alone. ignored,
+// when given, takes what it leaves out; out may be nil.
 @(private)
-folder_scan :: proc(w:^Workspace,folder:string,depth:int,out:^[dynamic]Found,report:^Snapshot_Report) -> Error {
+folder_scan :: proc(w:^Workspace,ig:^Ignore,folder:string,depth:int,out:^[dynamic]Found,report:^Snapshot_Report,ignored:^[dynamic]Ignored=nil) -> Error {
     if depth>DEPTH_MAX {return .Too_Large}
     listed,e:=base.folder_list(folder=="" ? w.root : path_join(w.root,folder),context.temp_allocator)
     if e!=nil {return .Io}
     for entry in listed {
         relative:=folder=="" ? entry.name : strings.concatenate({folder,"/",entry.name},context.temp_allocator)
-        if !own_path(w,relative) {continue}
+        if rule,line,hit:=ignore_entry(ig,relative,entry.kind==.Folder);hit {
+            if ignored!=nil {
+                path:=entry.kind==.Folder?strings.concatenate({relative,"/"},context.temp_allocator):relative
+                if _,g:=append(ignored,Ignored{path,rule,line});g!=nil {return .Out_Of_Memory}
+            }
+            continue
+        }
         switch entry.kind {
         case .Folder:
-            folder_scan(w,relative,depth+1,out,report) or_return
+            folder_scan(w,ig,relative,depth+1,out,report,ignored) or_return
         case .File:
             if !path_valid(relative) {
                 report.skipped+=1
                 continue
             }
+            if out==nil {continue}
             f:=Found{path=relative,size=entry.size,mtime_ns=entry.modified,inode=entry.inode,executable=entry.executable}
             if _,g:=append(out,f);g!=nil {return .Out_Of_Memory}
         case .Other:
@@ -590,6 +572,14 @@ folder_scan :: proc(w:^Workspace,folder:string,depth:int,out:^[dynamic]Found,rep
         }
     }
     return .None
+}
+
+// What the walk of the workspace's folder leaves out, with the rule that
+// leaves each out, in the temp allocator. Nothing is snapshot.
+workspace_ignored :: proc(w:^Workspace,out:^[dynamic]Ignored) -> Error {
+    ig:=ignore_load(w) or_return
+    report:Snapshot_Report
+    return folder_scan(w,&ig,"",0,nil,&report,out)
 }
 
 @(private)
@@ -600,7 +590,7 @@ found_of :: proc(relative:string,info:os.File_Info) -> Found {
 
 // The files of the index with only the touched paths stated again.
 @(private)
-touched_scan :: proc(w:^Workspace,out:^[dynamic]Found,report:^Snapshot_Report) -> Error {
+touched_scan :: proc(w:^Workspace,ig:^Ignore,out:^[dynamic]Found,report:^Snapshot_Report) -> Error {
     for row in w.index.rows {
         path:=stat_path(&w.index,row)
         hit:=false
@@ -612,12 +602,13 @@ touched_scan :: proc(w:^Workspace,out:^[dynamic]Found,report:^Snapshot_Report) -
         if _,e:=append(out,f);e!=nil {return .Out_Of_Memory}
     }
     for t,k in w.touched {
-        if slice.contains(w.touched[:k],t) || !own_path(w,t) || !path_valid(t) {continue}
+        if slice.contains(w.touched[:k],t) || !path_valid(t) {continue}
         info,e:=os.lstat(path_join(w.root,t),context.temp_allocator)
         if e!=nil {continue}
+        if _,_,hit:=ignore_path(ig,t,info.type==.Directory);hit {continue}
         #partial switch info.type {
         case .Directory:
-            folder_scan(w,t,strings.count(t,"/")+1,out,report) or_return
+            folder_scan(w,ig,t,strings.count(t,"/")+1,out,report) or_return
         case .Regular:
             path,f:=strings.clone(t,context.temp_allocator)
             if f!=nil {return .Out_Of_Memory}
@@ -820,7 +811,9 @@ recover :: proc(w:^Workspace) -> (recovered:bool,error:Error) {
 }
 
 // Writes the files that differ from the tree on disk to target: the target is
-// saved first, so a cut midway is finished by recover. The conflicts it
+// saved first, so a cut midway is finished by recover. A path the list of
+// either tree leaves out is neither written nor removed: what one of them
+// ignores is this machine's, whichever way the switch goes. The conflicts it
 // writes are staged and become the state's only once it is saved: one cut
 // midway leaves the state in memory as on disk. Removals and conflicts go
 // first, in order, then the folders of the files written, then the files at
@@ -831,6 +824,9 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
     state_save(w,&w.state) or_return
     changes:=make([dynamic]Diff,context.temp_allocator)
     tree_diff(w.repo.s,w.state.tree,target,&changes,context.temp_allocator) or_return
+    ig:=Ignore{rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
+    ignore_of_tree(&ig,w.repo.s,w.state.tree)
+    ignore_of_tree(&ig,w.repo.s,target)
     staged:=w.state
     staged.conflicts=make([dynamic]Materialized,0,len(w.state.conflicts),context.temp_allocator)
     append(&staged.conflicts,..w.state.conflicts[:])
@@ -856,7 +852,7 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
             break
         }
         address:=d.after.address
-        if !own_path(w,d.path) {continue}
+        if _,_,hit:=ignore_path(&ig,d.path);hit {continue}
         if address!={} && d.after.kind!=.Conflict {
             if _,e:=append(&writes,k);e!=nil {return .Out_Of_Memory}
             continue

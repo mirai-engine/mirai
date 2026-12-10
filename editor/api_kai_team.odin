@@ -119,7 +119,6 @@ Api_Kai_Job :: struct {
     source:string `mirai:"optional,label=What it moves with: server host:port"`,
     conflicts:int `mirai:"optional,label=Of a pull or a switch: files in conflict"`,
     offline:bool `mirai:"optional,label=Of a pull: the server did not answer, and it took what the last pull brought"`,
-    secrets:bool `mirai:"optional,label=Of a publish: the public repository shows files named like secrets (keys, credentials)"`,
 }
 Api_Kai_Publish_Params :: struct {
     description:string `mirai:"optional,label=Describes the working change it closes"`,
@@ -596,7 +595,7 @@ api_kai_job_of :: proc(j:^Kai_Job,r:^Api_Kai_Job,call:^api.Call) {
     if state==.Failed {r.why=strings.clone(string(j.why[:j.why_length]),call.allocator)}
     if state==.Done {r.said=strings.clone(string(j.said[:j.said_length]),call.allocator)}
     r.change=strings.clone(string(j.change[:j.change_length]),call.allocator)
-    r.conflicts,r.offline,r.secrets=int(j.conflicts),j.offline,j.secrets
+    r.conflicts,r.offline=int(j.conflicts),j.offline
 }
 
 // Starts a job for a method and gives it back: false when the call failed.

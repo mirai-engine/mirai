@@ -37,7 +37,7 @@ Project :: struct {
     types:asset.Types,
     driver:Asset_Driver,
     drivers:[1]vcs.Driver,
-    tracked:Tracked,
+    checkouts:Checkouts,
     workspace:vcs.Workspace,
     owns_types:bool,
 }
@@ -75,14 +75,22 @@ project_prepare :: proc(p:^Project,root:string,types:^asset.Types) -> vcs.Worksp
         p.driver.types=types
     }
     p.drivers[0]=driver(&p.driver)
-    tracked_read(&p.tracked,root)
-    return workspace_options(&p.tracked,p.drivers[:])
+    checkouts_read(&p.checkouts,root)
+    return workspace_options(&p.checkouts,p.drivers[:])
 }
 
 // Makes the folder of a project a workspace of a new repository whose first
-// change holds its files. types: the asset types documents merge with; nil:
-// the engine's.
+// change holds its files, with the list of what it does not version
+// (ignore_default) when it has none. types: the asset types documents merge
+// with; nil: the engine's.
 project_create :: proc(p:^Project,root:string,s:^store.Store,types:^asset.Types=nil,allocator:=context.allocator) -> vcs.Error {
+    ignore_default(root) or_return
+    return project_start(p,root,s,types,allocator)
+}
+
+// The same with no list written: of a folder whose files a pull brings.
+@(private)
+project_start :: proc(p:^Project,root:string,s:^store.Store,types:^asset.Types,allocator:=context.allocator) -> vcs.Error {
     identity:=identity_load(s) or_return
     options:=project_prepare(p,root,types)
     if e:=vcs.workspace_create(&p.workspace,root,s,identity,options,allocator=allocator);e!=.None {
@@ -129,6 +137,20 @@ project_close :: proc(p:^Project) {
 // Snapshots the working copy: every snapshot of Kai's operations goes through it.
 snapshot :: proc(w:^vcs.Workspace) -> (report:vcs.Snapshot_Report,error:vcs.Error) {
     return vcs.workspace_snapshot(w)
+}
+
+// Why a snapshot failed, as the CLI and the editor say it: of a list that
+// does not read, its line and what it holds.
+snapshot_why :: proc(w:^vcs.Workspace,e:vcs.Error) -> string {
+    return e==.Ignore?vcs.ignore_refusal(w.root):vcs.error_text(e)
+}
+
+// The snapshot of a call that says through t why it failed.
+@(private)
+snapshot_said :: proc(w:^vcs.Workspace,t:^remote.Team) -> vcs.Error {
+    _,e:=snapshot(w)
+    if e!=.None {t.why=snapshot_why(w,e)}
+    return e
 }
 
 // Snapshots the working copy and records coauthors and attachments in it

@@ -185,7 +185,7 @@ project_clone :: proc(p:^Project,t:^remote.Team,root:string,s:^store.Store,org:v
         t.why="that folder could not be made: choose a location this user may write"
         return .Io
     }
-    project_create(p,root,s,types,allocator) or_return
+    project_start(p,root,s,types,allocator) or_return
     // The workspace stays, open and its lock this caller's, only when it is the repository's.
     if e:=project_link(p,t,org,repo);e!=.None {
         project_close(p)
@@ -370,7 +370,7 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
     }
     w:=&p.workspace
     r:=&w.repo
-    snapshot(w) or_return
+    snapshot_said(w,t) or_return
     publish_conflicts(p,t,"") or_return
     if why:=install.pin_unpushed(w.root);why!="" {
         t.why=why
@@ -404,6 +404,7 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
     se.progress=progress!=nil?progress:&counted
     refs:=refs_sync(t,&se,l) or_return
     publish_descends(p,t,&refs,name,vcs.repo_working(r)) or_return
+    publish_secrets(p,t,l,authority.refs_bookmark(&refs,name)) or_return
     closes:bool
     revision,closes=publish_closed(p,t,options.closing) or_return
     if error=publish_send(p,t,&se,l,&refs,name,revision);error!=.None {return {},{},error}
@@ -600,7 +601,7 @@ backup_text :: proc(published:Published) -> string {
 // description, with none given, has nothing to close.
 commit :: proc(p:^Project,t:^remote.Team,closing:string,paths:[]string,changed:^[dynamic]string) -> (revision:vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
-    snapshot(w) or_return
+    snapshot_said(w,t) or_return
     text:Maybe(string)
     if closing!="" {text=closing}
     if len(paths)>0 {
@@ -634,7 +635,7 @@ commit_text :: proc(p:^Project,t:^remote.Team,change:string) -> string {
 // holds: one the org's machines took is theirs as it is.
 amend :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,description:string) -> (rewritten:vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
-    snapshot(w) or_return
+    snapshot_said(w,t) or_return
     list:=make([dynamic]Shared_Bookmark,context.temp_allocator)
     if l,linked:=remote.team_link_of(t,w.repo.id);linked {repo_bookmarks(t,l.org,l.repo,&list)}
     for b in list {
@@ -663,27 +664,27 @@ revision_resolve :: proc(p:^Project,t:^remote.Team,text:string) -> (revision:vcs
     return
 }
 
-// The paths of a tree whose names look like secrets (keys, credentials,
-// environment files): what a public publish warns of, in the temp allocator.
-secret_paths :: proc(p:^Project,revision:vcs.Revision) -> []string {
-    out:=make([dynamic]string,context.temp_allocator)
-    c,e:=vcs.change_get(p.workspace.repo.s,revision,context.temp_allocator)
-    if e!=.None {return nil}
-    files:=make([dynamic]vcs.File,context.temp_allocator)
-    if vcs.tree_files(p.workspace.repo.s,c.tree,&files,context.temp_allocator)!=.None {return nil}
-    SECRET_NAMES :: [?]string{".env","id_rsa","id_ed25519","credentials.json",".npmrc",".netrc"}
-    SECRET_EXTENSIONS :: [?]string{".pem",".key",".p12",".pfx",".keystore"}
-    names:=SECRET_NAMES
-    extensions:=SECRET_EXTENSIONS
-    for f in files {
-        name:=filepath.base(f.path)
-        lower:=strings.to_lower(name,context.temp_allocator)
-        secret:=strings.has_prefix(lower,".env.")
-        for n in names {secret||=lower==n}
-        for x in extensions {secret||=strings.has_suffix(lower,x)}
-        if secret {append(&out,f.path)}
+// Refuses a publish to a repository anyone reads while the changes it would
+// send beyond held, where the bookmark is, add a path named like a secret
+// (secret_paths), before anything goes up: naming the first of them, the
+// commit that added each when it is not the working change, and what to do.
+@(private)
+publish_secrets :: proc(p:^Project,t:^remote.Team,l:remote.Link,held:vcs.Revision) -> vcs.Error {
+    o,_,e:=remote.team_org(t,l.org)
+    if x,listed:=authority.org_repo(&o,l.repo);e!=.None || !listed || x.access!=.Public {return .None}
+    w:=&p.workspace
+    working:=vcs.repo_working(&w.repo)
+    secrets:=secret_paths(w,held,working) or_return
+    if len(secrets)==0 {return .None}
+    NAMED :: 3
+    names:=make([dynamic]string,context.temp_allocator)
+    for s in secrets {
+        if len(names)==NAMED {append(&names,"...");break}
+        c,_:=vcs.change_get(w.repo.s,s.change,context.temp_allocator)
+        append(&names,s.change==working?s.path:fmt.tprintf("%s (commit %s)",s.path,change_text(c.id)))
     }
-    return out[:]
+    t.why=fmt.tprintf("this repository is public, and the publish would send %s, named like keys or credentials. A line of %s that names a path takes it out of the working change and leaves it on disk; a commit that added one is taken back with mirai kai undo (mirai kai log --ops lists them); a file that is no secret takes another name. Nothing was sent, and the working change stays open as it was",strings.join(names[:],", ",context.temp_allocator),vcs.IGNORE_FILE)
+    return .Invalid_Argument
 }
 
 // --- What a text names ---
@@ -1046,7 +1047,7 @@ Integrated :: struct {
 integrate :: proc(p:^Project,t:^remote.Team,target:vcs.Revision,name:string,changed:^[dynamic]string) -> (result:Integrated,error:vcs.Error) {
     w:=&p.workspace
     r:=&w.repo
-    snapshot(w) or_return
+    snapshot_said(w,t) or_return
     working:=vcs.repo_working(r)
     c:=vcs.change_get(r.s,working,context.temp_allocator) or_return
     if vcs.graph_extend(&r.graph,r.s,{working,target})!=.None {
@@ -1170,7 +1171,7 @@ project_clone_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.O
         return pulled,.Unreachable
     }
     // The manifest came with the files: what the workspace tracks follows it.
-    tracked_read(&p.tracked,p.workspace.root)
+    checkouts_read(&p.checkouts,p.workspace.root)
     return
 }
 

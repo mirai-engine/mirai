@@ -15,7 +15,7 @@ import "mirai:store"
 
 // A snapshot: the files of a project as a tree of Kai (kai.tree_build), the
 // one format of versioning and sharing. What each machine makes
-// (project.own_path) is left out. The name of the project travels in the offer.
+// (kai.structural) is left out. The name of the project travels in the offer.
 //
 // In memory, and as the base a joined folder keeps, a snapshot is its files
 // by path, sorted bytewise.
@@ -63,9 +63,9 @@ snapshot_read :: proc(s:^store.Store,root:store.Hash,name:string,fetch:=Tree_Fet
 }
 
 // Whether a path of a snapshot can be written under any folder of any system
-// (kai.path_valid) and is the project's own.
+// (kai.path_valid) and is the project's own (kai.structural).
 path_valid :: proc(path:string) -> bool {
-    return vcs.path_valid(path) && project.own_path(path)
+    return vcs.path_valid(path) && !vcs.structural(path)
 }
 
 // Whether the project name can be a folder: one valid part, not empty.
@@ -304,7 +304,7 @@ snapshot_take :: proc(
         for info in listed {
             if offer_cancelled(cancel) {return {},{},{},OFFER_CANCELLED}
             relative:=folder==""?strings.clone(info.name,context.temp_allocator):fmt.tprintf("%s/%s",folder,info.name)
-            if !project.own_path(relative) {continue}
+            if vcs.structural(relative) {continue}
             #partial switch info.type {
             case .Directory:
                 append(&todo,relative)
