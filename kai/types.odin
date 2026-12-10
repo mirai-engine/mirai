@@ -70,7 +70,8 @@ Error :: enum u8 {
     Pruned,           // an operation behind a prune of the operation log, which undo does not cross
     Merged,           // an operation that only merged what workspaces wrote apart, which has nothing of its own to undo
     Version,          // the other end of a connection speaks another version of Kai's wire
-    Ignore,           // a line of the list .kaiignore does not read
+    Ignore,           // the list .kaiignore does not read: a line of it, its size or its name
+    Blocked,          // a folder that holds what is not versioned stands where a checkout puts a file
 }
 
 error_text :: proc(error:Error) -> string {
@@ -92,7 +93,8 @@ error_text :: proc(error:Error) -> string {
     case .Unreachable: return "no Kai server answered at that address: check that mirai kai serve runs there and that the port is open"
     case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older change with mirai kai restore instead"
     case .Version: return "the other end speaks another version of Kai than this machine: update Mirai on one of them, so both run the same"
-    case .Ignore: return "a line of the list .kaiignore does not read (a !, a **, a backslash, a pattern of * alone or bytes that are not text): mirai kai status names it"
+    case .Ignore: return "the list .kaiignore does not read (a line with a !, a **, a backslash, a pattern of * alone or bytes that are not text, or the list is too long or misnamed): mirai kai status says which"
+    case .Blocked: return "the change puts a file where a folder holds what this project does not version: mirai kai status names the folder; move it out of the way, then run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
     return ""

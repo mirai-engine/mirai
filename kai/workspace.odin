@@ -1,6 +1,7 @@
 package kai
 
 import "base:runtime"
+import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -414,13 +415,11 @@ Found :: struct {
 workspace_snapshot :: proc(w:^Workspace) -> (report:Snapshot_Report,error:Error) {
     recover(w) or_return
     repo_refresh(&w.repo) or_return
-    ig:=ignore_load(w) or_return
+    ig,relisted:=ignore_load(w) or_return
     found:=make([dynamic]Found,context.temp_allocator)
     now:=time.now()._nsec
     // A list that changed may take back in what no row knows: the folder is read whole.
-    listed:=false
-    for t in w.touched {listed||=strings.equal_fold(t,IGNORE_FILE)}
-    if w.touch==.Paths && len(w.index.rows)>0 && !listed {
+    if w.touch==.Paths && len(w.index.rows)>0 && !relisted {
         touched_scan(w,&ig,&found,&report) or_return
     } else {
         folder_scan(w,&ig,"",0,&found,&report) or_return
@@ -532,12 +531,17 @@ conflicts_apply :: proc(st:^Workspace_State,files:^[dynamic]File) -> Error {
 
 // The rules of a walk of the workspace's folder: its list as it is on disk
 // now, in the temp allocator, and the checkouts its owner names. Ignore when
-// a line of the list does not read, so nothing it meant to leave out goes in.
+// the list does not read, so nothing it meant to leave out goes in.
+// relisted: the file is not the one the index holds a settled row of, so the
+// list may differ from the one the rows were found under.
 @(private)
-ignore_load :: proc(w:^Workspace) -> (ig:Ignore,error:Error) {
+ignore_load :: proc(w:^Workspace) -> (ig:Ignore,relisted:bool,error:Error) {
     ig={rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
-    line,_:=ignore_read(&ig,w.root)
-    return ig,line==0?.None:.Ignore
+    file,_,why:=ignore_read(&ig,w.root)
+    if why!="" {return ig,true,.Ignore}
+    row,known:=stat_find(&w.index,IGNORE_FILE)
+    relisted=known!=(file.name!="") || (known && (row.flags&STAT_RACY!=0 || row.size!=file.size || row.mtime_ns!=file.modified || row.inode!=file.inode))
+    return
 }
 
 // The files under folder, each entry asked of ig once, here alone. ignored,
@@ -575,11 +579,34 @@ folder_scan :: proc(w:^Workspace,ig:^Ignore,folder:string,depth:int,out:^[dynami
 }
 
 // What the walk of the workspace's folder leaves out, with the rule that
-// leaves each out, in the temp allocator. Nothing is snapshot.
+// leaves each out, sorted by path, in the temp allocator. Nothing is snapshot.
 workspace_ignored :: proc(w:^Workspace,out:^[dynamic]Ignored) -> Error {
-    ig:=ignore_load(w) or_return
+    ig,_:=ignore_load(w) or_return
     report:Snapshot_Report
-    return folder_scan(w,&ig,"",0,nil,&report,out)
+    folder_scan(w,&ig,"",0,nil,&report,out) or_return
+    slice.sort_by(out[:],proc(a,b:Ignored) -> bool {return a.path<b.path})
+    return .None
+}
+
+// What a command says of error, which an operation of w returned: of a list
+// that does not read, its line or what is wrong with the whole of it; of a
+// folder a checkout does not remove, the folder and what it holds. Every
+// surface says an error of a workspace through it; w nil: error_text.
+workspace_why :: proc(w:^Workspace,error:Error) -> string {
+    if w==nil {return error_text(error)}
+    #partial switch error {
+    case .Ignore:
+        if why:=ignore_refusal(w.root);why!="" {return why}
+    case .Blocked:
+        if w.repo.s==nil {break}
+        plan,e:=checkout_plan(w,w.state.target)
+        if e!=.None {break}
+        folder,held,_:=checkout_blocked(w,&plan)
+        if folder=="" {break}
+        rule:=held.line>0?fmt.tprintf("%s line %d: %s",IGNORE_FILE,held.line,held.rule):held.rule
+        return fmt.tprintf("the change puts a file at %s, where a folder holds %s, which this project does not version (%s): move the folder out of the way, then run it again",folder,held.path,rule)
+    }
+    return error_text(error)
 }
 
 @(private)
@@ -588,11 +615,21 @@ found_of :: proc(relative:string,info:os.File_Info) -> Found {
         executable=info.mode&os.Permissions_Execute_All!={}}
 }
 
-// The files of the index with only the touched paths stated again.
+// The files of the index with only the touched paths stated again. A row
+// is asked of ig as a file found is, so the tree is the one a walk of the
+// folder gives: its folder once for the rows that follow each other in it.
 @(private)
 touched_scan :: proc(w:^Workspace,ig:^Ignore,out:^[dynamic]Found,report:^Snapshot_Report) -> Error {
+    folder,left:="",false
     for row in w.index.rows {
         path:=stat_path(&w.index,row)
+        if at:=strings.last_index_byte(path,'/');(at<0?"":path[:at])!=folder {
+            folder=at<0?"":path[:at]
+            _,_,left=ignore_path(ig,folder,true)
+            left&&=folder!=""
+        }
+        if left {continue}
+        if _,_,out_of_it:=ignore_entry(ig,path,false);out_of_it {continue}
         hit:=false
         for t in w.touched {
             if path==t || (strings.has_prefix(path,t) && len(path)>len(t) && path[len(t)]=='/') {hit=true;break}
@@ -810,23 +847,87 @@ recover :: proc(w:^Workspace) -> (recovered:bool,error:Error) {
     return true,.None
 }
 
+// What a checkout goes through.
+@(private)
+Checkout_Plan :: struct {
+    changes:[dynamic]Diff, // from the tree on disk to the target
+    lists:[2]Ignore,       // of the tree on disk and of the target, each whole
+    left:[]bool,           // of each change: a list leaves its path out
+}
+
+// The plan of a checkout of w to target, in the temp allocator.
+@(private)
+checkout_plan :: proc(w:^Workspace,target:store.Hash) -> (plan:Checkout_Plan,error:Error) {
+    plan.changes=make([dynamic]Diff,context.temp_allocator)
+    tree_diff(w.repo.s,w.state.tree,target,&plan.changes,context.temp_allocator) or_return
+    for &l,k in plan.lists {
+        l={rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
+        ignore_of_tree(&l,w.repo.s,k==0?w.state.tree:target) or_return
+    }
+    made:runtime.Allocator_Error
+    if plan.left,made=make([]bool,len(plan.changes),context.temp_allocator);made!=nil {return plan,.Out_Of_Memory}
+    for d,k in plan.changes {_,_,plan.left[k]=ignored_either(&plan.lists,d.path)}
+    return
+}
+
+// Whether either list leaves path out (ignore_path).
+@(private)
+ignored_either :: proc(lists:^[2]Ignore,path:string,folder:=false) -> (rule:string,line:int,hit:bool) {
+    for &l in lists {
+        if rule,line,hit=ignore_path(&l,path,folder);hit {return}
+    }
+    return
+}
+
+// The first folder on disk where the plan writes a file while a list leaves
+// the folder out or it holds what one leaves out, litter aside, with what it
+// holds; "" when none. What such a folder holds is in no change, so a
+// checkout does not remove it. A folder is looked for only where the folder
+// above holds one.
+@(private)
+checkout_blocked :: proc(w:^Workspace,plan:^Checkout_Plan) -> (folder:string,held:Ignored,error:Error) {
+    above,folders:="\x00",false
+    for d,k in plan.changes {
+        if plan.left[k] || d.after.address=={} || d.after.kind==.Conflict {continue}
+        at:=strings.last_index_byte(d.path,'/')
+        if here:=at<0?"":d.path[:at];here!=above {
+            above,folders=here,false
+            listed,_:=base.folder_list(here==""?w.root:path_join(w.root,here),context.temp_allocator)
+            for entry in listed {folders||=entry.kind==.Folder}
+        }
+        if !folders {continue}
+        info,e:=os.lstat(path_join(w.root,d.path),context.temp_allocator)
+        if e!=nil || info.type!=.Directory {continue}
+        if rule,line,hit:=ignored_either(&plan.lists,d.path,true);hit {return d.path,{d.path,rule,line},.None}
+        for &l in plan.lists {
+            inside:=make([dynamic]Ignored,context.temp_allocator)
+            report:Snapshot_Report
+            folder_scan(w,&l,d.path,strings.count(d.path,"/")+1,nil,&report,&inside) or_return
+            for x in inside {
+                if x.rule!=LITTER_RULE {return d.path,x,.None}
+            }
+        }
+    }
+    return
+}
+
 // Writes the files that differ from the tree on disk to target: the target is
 // saved first, so a cut midway is finished by recover. A path the list of
-// either tree leaves out is neither written nor removed: what one of them
-// ignores is this machine's, whichever way the switch goes. The conflicts it
-// writes are staged and become the state's only once it is saved: one cut
-// midway leaves the state in memory as on disk. Removals and conflicts go
-// first, in order, then the folders of the files written, then the files at
-// once.
+// either tree leaves out is neither written nor removed, and the index
+// forgets it: what one of them ignores is this machine's, whichever way the
+// switch goes. Blocked, with nothing written or removed, when a file would
+// take the place of a folder that holds such a path (checkout_blocked). The
+// conflicts it writes are staged and become the state's only once it is
+// saved: one cut midway leaves the state in memory as on disk. Removals and
+// conflicts go first, in order, then the folders of the files written, then
+// the files at once.
 @(private)
 checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
+    plan:=checkout_plan(w,target) or_return
+    changes:=plan.changes
     w.state.target=target
     state_save(w,&w.state) or_return
-    changes:=make([dynamic]Diff,context.temp_allocator)
-    tree_diff(w.repo.s,w.state.tree,target,&changes,context.temp_allocator) or_return
-    ig:=Ignore{rules=make([dynamic]Ignore_Rule,context.temp_allocator),checkouts=w.options.checkouts}
-    ignore_of_tree(&ig,w.repo.s,w.state.tree)
-    ignore_of_tree(&ig,w.repo.s,target)
+    if folder,_:=checkout_blocked(w,&plan) or_return;folder!="" {return .Blocked}
     staged:=w.state
     staged.conflicts=make([dynamic]Materialized,0,len(w.state.conflicts),context.temp_allocator)
     append(&staged.conflicts,..w.state.conflicts[:])
@@ -843,6 +944,7 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
     writes:=make([dynamic]int,context.temp_allocator)
     if ue!=nil {return .Out_Of_Memory}
     job.updates=updates
+    relisted:=false // the list is among the changes
     for d,k in changes {
         path:=path_join(w.root,d.path)
         // A conflict this path held is replaced.
@@ -852,7 +954,11 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
             break
         }
         address:=d.after.address
-        if _,_,hit:=ignore_path(&ig,d.path);hit {continue}
+        relisted||=d.path==IGNORE_FILE
+        if plan.left[k] {
+            updates[k]={path=d.path,remove=true}
+            continue
+        }
         if address!={} && d.after.kind!=.Conflict {
             if _,e:=append(&writes,k);e!=nil {return .Out_Of_Memory}
             continue
@@ -910,6 +1016,8 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
     }
     updates_settle(updates[:rows],time.now()._nsec)
     index_merge(&w.index,updates[:rows]) or_return
+    // Another list may take back in what no row knows: the next snapshot reads the folder whole.
+    if relisted {w.touch=.Full_Scan}
     staged.tree,staged.target,staged.op=target,{},w.repo.op
     index_save(w,&w.index) or_return
     state_save(w,&staged) or_return

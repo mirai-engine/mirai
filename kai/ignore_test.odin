@@ -53,6 +53,8 @@ a_list_matches_names_paths_folders_and_stars :: proc(t:^testing.T) {
         // Lines that say nothing, and spaces at the ends of one.
         {"# .env\n\n  \t\r\n",".env",false,false},
         {"  node_modules/ \r\n","web/node_modules/x.js",false,true},
+        // A byte order mark before the first line says nothing.
+        {"\xef\xbb\xbf.env\n",".env",false,true},
         // The list itself is never left out; what no workspace versions always is.
         {".*",".kaiignore",false,false},
         {".*","sub/.kaiignore",false,true},
@@ -76,7 +78,7 @@ a_list_matches_names_paths_folders_and_stars :: proc(t:^testing.T) {
     }
     ig,_,_:=list_of("a.txt\n\n# two\n/b/\n")
     rule,line,hit:=ignore_path(&ig,"b/c.txt")
-    testing.expect(t,hit && line==4 && rule=="b","a hit names its line and its pattern")
+    testing.expect(t,hit && line==4 && rule=="/b/","a hit names its line and its pattern as written")
     testing.expect(t,structural(".git/HEAD") && !structural(".env") && !structural("plugins/unreal/plugin.mirai"))
 }
 
@@ -99,13 +101,20 @@ hostile_lists_are_refused_by_line :: proc(t:^testing.T) {
         _,_,env:=ignore_path(&ig,"x/.env")
         testing.expectf(t,!every && env,"%q leaves the other lines as they are",bad[:min(len(bad),16)])
     }
+    // A bound of the whole list is said of the list, not of a line.
     huge:=strings.repeat("a.txt\n",IGNORE_BYTES_MAX/6+1,context.temp_allocator)
-    ig,line,_:=list_of(huge)
-    testing.expect(t,line==1 && len(ig.rules)==0,"a list past its bytes holds no rule")
+    ig,line,why:=list_of(huge)
+    testing.expect(t,line==0 && len(ig.rules)==0,"a list past its bytes holds no rule")
+    testing.expect_value(t,ignore_said(line,why),"the list .kaiignore is larger than 64 KiB: shorten it")
     many:=strings.repeat("a\n",IGNORE_RULES_MAX+2,context.temp_allocator)
-    ig,line,_=list_of(many)
-    testing.expect_value(t,line,IGNORE_RULES_MAX+1)
-    testing.expect_value(t,len(ig.rules),IGNORE_RULES_MAX)
+    ig,line,why=list_of(many)
+    testing.expect_value(t,ignore_said(line,why),"the list .kaiignore holds more than 1024 patterns: shorten it")
+    ig,line,why=list_of(".env\n!keep\n")
+    testing.expect_value(t,ignore_said(line,why),"line 2 of .kaiignore holds a line that begins with !: the list only excludes, and nothing takes a path back in: change that line")
+    // The list of a tree has no bound of a snapshot: every pattern of its sides holds.
+    tree:=Ignore{rules=make([dynamic]Ignore_Rule,context.temp_allocator)}
+    line,why=ignore_parse(&tree,many,false)
+    testing.expect(t,line==0 && len(tree.rules)==IGNORE_RULES_MAX+2,"a tree's list takes every pattern")
 
     stars:=strings.repeat("*a",PATH_MAX/2-1,context.temp_allocator)
     name:=strings.repeat("a",NAME_BYTES_MAX,context.temp_allocator)
@@ -113,4 +122,17 @@ hostile_lists_are_refused_by_line :: proc(t:^testing.T) {
     testing.expect_value(t,line,0)
     _,_,hit:=ignore_path(&ig,name)
     testing.expect(t,!hit,"many stars that match nothing end")
+}
+
+// Lines alone match what a list names that is no list of a workspace (the
+// names of secrets): no structural rule answers for them.
+@(test)
+lines_alone_ask_no_structural_rule :: proc(t:^testing.T) {
+    ig,_,_:=list_of("*.key\n")
+    Case :: struct {path:string,hit:bool}
+    cases:=[?]Case{{"art/.DS_Store",false},{"Thumbs.db",false},{".mirai/x",false},{"a/.git/HEAD",false},{".git/deploy.key",true},{".kaiignore",false},{"a/b.key",true}}
+    for c in cases {
+        _,_,hit:=ignore_path(&ig,c.path,lines_alone=true)
+        testing.expectf(t,hit==c.hit,"%s: %v",c.path,hit)
+    }
 }

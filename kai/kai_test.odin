@@ -158,8 +158,7 @@ an_ignored_path_leaves_the_tree_and_stays_on_disk :: proc(t:^testing.T) {
     testing.expect_value(t,workspace_ignored(&w,&ignored),Error.None)
     said:=make([dynamic]string,context.temp_allocator)
     for x in ignored {append(&said,fmt.tprintf("%s:%d:%s",x.path,x.line,x.line>0?x.rule:""))}
-    slice.sort(said[:])
-    testing.expect_value(t,strings.join(said[:]," ",context.temp_allocator),".env:1:.env .mirai/:0: art/.DS_Store:0: plugins/unreal/:0: sub/.git/:0: vendor/:2:vendor")
+    testing.expect_value(t,strings.join(said[:]," ",context.temp_allocator),".env:1:.env .mirai/:0: art/.DS_Store:0: plugins/unreal/:0: sub/.git/:0: vendor/:2:vendor/")
 
     // Reported changes: an ignored path that changed stays out, and a change of the list reads the folder whole.
     write(t,root,".env","TOKEN=2",30*time.Minute)
@@ -207,6 +206,185 @@ a_checkout_over_an_ignored_path_leaves_the_file_untouched :: proc(t:^testing.T) 
     testing.expect_value(t,e,Error.None)
     testing.expect_value(t,read(root,".env"),"of this machine")
     testing.expect_value(t,read(root,IGNORE_FILE),".env\n")
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
+}
+
+// Every way a workspace goes between a change that versions .env and one
+// whose list leaves it out (a switch, an undo and its redo, a reset to an
+// earlier operation) neither writes nor removes it, and where it is left out
+// the stat index forgets it, so a snapshot of reported paths does not bring
+// it back into the tree.
+@(test)
+every_checkout_route_keeps_what_a_list_leaves_out :: proc(t:^testing.T) {
+    Route :: enum {Switch,Undo,Reset}
+    for route in Route {
+        f,ok:=fixture(t,fmt.tprintf("kai-ignored-%v",route));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        write(t,root,"a.txt","alpha")
+        write(t,root,".env","versioned by mistake")
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        with:=repo_working(&w.repo)
+        before:=w.repo.op
+        write(t,root,IGNORE_FILE,".env\n")
+        write(t,root,".env","of this machine")
+        report,_:=workspace_snapshot(&w)
+        without,after:=report.revision,w.repo.op
+        for back in ([2]bool{true,false}) {
+            e:Error
+            switch route {
+            case .Switch: _,e=workspace_new(&w,{back?with:without})
+            case .Undo:
+                if e=op_undo(&w.repo,w.repo.op);e==.None {e=workspace_update(&w)}
+            case .Reset: e=workspace_reset(&w,back?before:after)
+            }
+            testing.expectf(t,e==.None,"%v %v: %v",route,back,e)
+            testing.expectf(t,read(root,".env")=="of this machine","%v %v: the file of this machine stays",route,back)
+            testing.expectf(t,read(root,IGNORE_FILE)==(back?"<missing>":".env\n"),"%v %v: the list is the change's",route,back)
+        }
+        _,indexed:=stat_find(&w.index,".env")
+        testing.expectf(t,!indexed,"%v: no row of the index stands for a path left out",route)
+        write(t,root,"a.txt","alpha two",5*time.Minute)
+        testing.expect_value(t,workspace_touched(&w,{"a.txt"}),Error.None)
+        testing.expectf(t,tree_paths(t,&w)==".kaiignore a.txt","%v: reported paths bring nothing left out back",route)
+    }
+}
+
+// A checkout that would put a file where a folder holds what no change
+// versions (a folder a list leaves out, one that holds an ignored file, or
+// one that holds another version control's folder) is refused before it
+// writes or removes anything, saying the folder and what to do; every
+// snapshot says the same until that is out of the way, then it finishes.
+@(test)
+a_checkout_never_removes_a_folder_that_holds_what_is_not_versioned :: proc(t:^testing.T) {
+    // file: what the target holds as a file and the disk as a folder; held:
+    // what the folder holds that no change versions; versioned: a file of it
+    // the change on disk versions; cleared: what the user moves away.
+    Case :: struct {list,file,held,versioned,cleared:string}
+    cases:=[?]Case{
+        {"build/\n","build","build/cache.bin","","build"},
+        {".env\n","data","data/.env","data/a.txt","data/.env"},
+        {"# nothing\n","data","data/.git/HEAD","data/a.txt","data/.git"},
+    }
+    for c,k in cases {
+        f,ok:=fixture(t,fmt.tprintf("kai-blocked-%d",k));if !ok {return}
+        defer store.close(&f.s)
+        root:=folder_of(&f,"work")
+        write(t,root,IGNORE_FILE,c.list)
+        write(t,root,c.file,"a file")
+        w:Workspace
+        if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+        defer workspace_close(&w)
+        target:=repo_working(&w.repo)
+        testing.expect(t,os.remove(path_join(root,c.file))==nil)
+        write(t,root,c.held,"not versioned")
+        if c.versioned!="" {write(t,root,c.versioned,"versioned")}
+        _,e:=workspace_snapshot(&w)
+        testing.expect_value(t,e,Error.None)
+
+        _,e=workspace_new(&w,{target})
+        testing.expectf(t,e==.Blocked,"%s: refused: %v",c.held,e)
+        why:=workspace_why(&w,e)
+        testing.expectf(t,strings.contains(why,fmt.tprintf("puts a file at %s,",c.file)) && strings.contains(why,"move the folder out of the way"),"%s: says the folder and what to do: %s",c.held,why)
+        testing.expectf(t,read(root,c.held)=="not versioned","%s: what it holds stays",c.held)
+        if c.versioned!="" {testing.expectf(t,read(root,c.versioned)=="versioned","%s: nothing is removed",c.held)}
+        _,e=workspace_snapshot(&w)
+        testing.expectf(t,e==.Blocked,"%s: a snapshot finishes nothing meanwhile: %v",c.held,e)
+
+        testing.expect(t,os.remove_all(path_join(root,c.cleared))==nil)
+        _,e=workspace_snapshot(&w)
+        testing.expectf(t,e==.None,"%s: moved away, the checkout finishes: %v",c.held,e)
+        testing.expectf(t,read(root,c.file)=="a file","%s: the file is written",c.held)
+    }
+}
+
+// A list in conflict leaves out what any of its sides leaves out: a merge in
+// which one side's list takes a folder out of the tree keeps its files on
+// disk, though the merged tree no longer holds them.
+@(test)
+a_list_in_conflict_keeps_what_any_side_leaves_out :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-ignored-conflict");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    write(t,root,IGNORE_FILE,".env\n")
+    write(t,root,"a.txt","alpha")
+    write(t,root,"bar/local.dat","of this machine")
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    start:=repo_working(&w.repo)
+    _,e:=workspace_new(&w,{start})
+    write(t,root,IGNORE_FILE,".env\nsecrets/\n",20*time.Minute)
+    report,_:=workspace_snapshot(&w)
+    alice:=report.revision
+    _,e=workspace_new(&w,{start})
+    write(t,root,IGNORE_FILE,".env\nbar/\n",10*time.Minute)
+    report,_=workspace_snapshot(&w)
+    bob:=report.revision
+    testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
+    _,e=workspace_new(&w,{alice})
+    testing.expect_value(t,e,Error.None)
+    _,e=workspace_new(&w,{alice,bob})
+    testing.expect_value(t,e,Error.None)
+    c,_:=change_get(&f.s,repo_working(&w.repo),context.temp_allocator)
+    totals,_:=tree_totals(&f.s,c.tree)
+    testing.expect_value(t,totals.conflicts,1)
+    testing.expect_value(t,read(root,"bar/local.dat"),"of this machine")
+}
+
+// Each tree's list is asked whole: two lists whose patterns together pass the
+// bound of one still leave out what the last line of either names.
+@(test)
+a_checkout_asks_each_list_whole :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-ignored-many");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    from,to:=strings.builder_make(context.temp_allocator),strings.builder_make(context.temp_allocator)
+    for k in 0..<1000 {
+        fmt.sbprintf(&from,"x%d\n",k)
+        fmt.sbprintf(&to,"y%d\n",k)
+    }
+    strings.write_string(&to,".env\n")
+    write(t,root,IGNORE_FILE,strings.to_string(from),20*time.Minute)
+    write(t,root,"a.txt","alpha")
+    write(t,root,".env","versioned by mistake")
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    versioned:=repo_working(&w.repo)
+    write(t,root,IGNORE_FILE,strings.to_string(to),10*time.Minute)
+    write(t,root,".env","of this machine")
+    report,_:=workspace_snapshot(&w)
+    left:=report.revision
+    for target in ([2]Revision{versioned,left}) {
+        _,e:=workspace_new(&w,{target})
+        testing.expect_value(t,e,Error.None)
+        testing.expect_value(t,read(root,".env"),"of this machine")
+    }
+}
+
+// The list is the root entry spelled .kaiignore, byte for byte: one spelled
+// otherwise in case alone is refused on every system, so no system reads a
+// list another does not.
+@(test)
+a_list_spelled_in_another_case_is_refused :: proc(t:^testing.T) {
+    f,ok:=fixture(t,"kai-ignored-case");if !ok {return}
+    defer store.close(&f.s)
+    root:=folder_of(&f,"work")
+    write(t,root,"a.txt","alpha")
+    w:Workspace
+    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity_make()),Error.None) {return}
+    defer workspace_close(&w)
+    write(t,root,".KAIIGNORE",".env\n")
+    write(t,root,".env","TOKEN=1")
+    _,e:=workspace_snapshot(&w)
+    testing.expect_value(t,e,Error.Ignore)
+    why:=workspace_why(&w,e)
+    testing.expectf(t,strings.contains(why,"is spelled .KAIIGNORE here"),"%s",why)
+    testing.expect(t,os.remove(path_join(root,".KAIIGNORE"))==nil)
+    write(t,root,IGNORE_FILE,".env\n")
     testing.expect_value(t,tree_paths(t,&w),".kaiignore a.txt")
 }
 

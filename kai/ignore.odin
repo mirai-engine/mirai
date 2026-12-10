@@ -2,8 +2,10 @@ package kai
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
+import "mirai:std/base"
 import "mirai:store"
 
 // What a workspace does not version. Structural rules, in code, hold for
@@ -17,11 +19,17 @@ import "mirai:store"
 //   *         any run of characters within one name
 // A blank line and one that begins with # say nothing. ASCII letters match
 // in either case on every system, so every machine versions the same files.
+// The list is the entry of the root spelled .kaiignore, byte for byte, on
+// every system: a root entry that differs from it in case alone is refused,
+// so no system reads a list another does not.
 
 IGNORE_FILE :: ".kaiignore"
-IGNORE_BYTES_MAX :: 64<<10 // bytes of a list
-IGNORE_RULES_MAX :: 1024   // patterns of a list
-@(private) TOO_LARGE :: "a list of more than 64 KiB"
+IGNORE_BYTES_MAX :: 64<<10 // bytes of a list a snapshot takes
+IGNORE_RULES_MAX :: 1024   // patterns of a list a snapshot takes
+// Bytes of the list of a tree: a merge of as many lists as a conflict has
+// sides passes the bounds of one, and no snapshot is there to refuse it.
+@(private) IGNORE_TREE_BYTES_MAX :: CONFLICT_SIDES_MAX*IGNORE_BYTES_MAX
+@(private) TOO_LARGE :: "is larger than 64 KiB: shorten it"
 
 // The list a new project starts with.
 IGNORE_DEFAULT :: `# What Kai does not version in this project: one pattern a line.
@@ -33,6 +41,17 @@ IGNORE_DEFAULT :: `# What Kai does not version in this project: one pattern a li
 .env.*
 *.pem
 *.key
+*.p12
+*.pfx
+*.jks
+*.keystore
+id_rsa
+id_dsa
+id_ecdsa
+id_ed25519
+credentials.json
+.npmrc
+.netrc
 .idea/
 .vscode/
 node_modules/
@@ -43,9 +62,11 @@ __pycache__/
 @(private) ENGINE_FOLDER :: ".mirai"
 @(private) VERSION_CONTROL :: [?]string{".git",".hg",".svn",".jj"}
 @(private) LITTER :: [?]string{".DS_Store","Thumbs.db","desktop.ini"}
+@(private) LITTER_RULE :: "operating-system litter"
 
 Ignore_Rule :: struct {
-    pattern:string, // as its line wrote it, less the slashes at its ends
+    text:string,    // its line, as the list wrote it
+    pattern:string, // text less the slashes at its ends
     line:int,       // of the list, from 1
     rooted:bool,    // a path from the root: it began with a slash or holds one
     folder:bool,    // it ended with a slash: a folder alone
@@ -60,7 +81,7 @@ Ignore :: struct {
 // What a walk left out: a folder once, with a slash at its end, not what it holds.
 Ignored :: struct {
     path:string,
-    rule:string, // the pattern of a line of the list, or what a structural rule says
+    rule:string, // the line of the list as written, or what a structural rule says
     line:int,    // of the list; 0 for a structural rule
 }
 
@@ -91,34 +112,37 @@ glob :: proc(pattern,text:string) -> bool {
 
 // Whether a rule leaves out the entry at path, relative with forward
 // slashes, whose folders on the way no rule leaves out: the rule and its
-// line. The list itself is never left out.
-ignore_entry :: proc(ig:^Ignore,path:string,folder:bool) -> (rule:string,line:int,hit:bool) {
+// line. The list itself is never left out. lines_alone: the structural rules
+// are not asked, as for patterns that are no list of a workspace.
+ignore_entry :: proc(ig:^Ignore,path:string,folder:bool,lines_alone:=false) -> (rule:string,line:int,hit:bool) {
     name:=path[strings.last_index_byte(path,'/')+1:]
-    if path=="" {return "",0,true}
-    if glob(ENGINE_FOLDER,path) {return "what the engine makes on each machine",0,true}
-    for v in VERSION_CONTROL {
-        if glob(v,name) {return "the folder of another version control",0,true}
+    if !lines_alone {
+        if path=="" {return "",0,true}
+        if glob(ENGINE_FOLDER,path) {return "what the engine makes on each machine",0,true}
+        for v in VERSION_CONTROL {
+            if glob(v,name) {return "the folder of another version control",0,true}
+        }
+        for l in LITTER {
+            if glob(l,name) {return LITTER_RULE,0,true}
+        }
+        for c in ig.checkouts {
+            if c!="" && glob(c,path) {return "the checkout of a plugin from git, which git versions",0,true}
+        }
+        if path==IGNORE_FILE {return}
     }
-    for l in LITTER {
-        if glob(l,name) {return "operating-system litter",0,true}
-    }
-    for c in ig.checkouts {
-        if c!="" && glob(c,path) {return "the checkout of a plugin from git, which git versions",0,true}
-    }
-    if glob(IGNORE_FILE,path) {return}
     for &r in ig.rules {
-        if (folder || !r.folder) && glob(r.pattern,r.rooted?path:name) {return r.pattern,r.line,true}
+        if (folder || !r.folder) && glob(r.pattern,r.rooted?path:name) {return r.text,r.line,true}
     }
     return
 }
 
 // The same of any path: each folder on its way is asked first.
-ignore_path :: proc(ig:^Ignore,path:string,folder:=false) -> (rule:string,line:int,hit:bool) {
+ignore_path :: proc(ig:^Ignore,path:string,folder:=false,lines_alone:=false) -> (rule:string,line:int,hit:bool) {
     for i in 0..<len(path) {
         if path[i]!='/' {continue}
-        if rule,line,hit=ignore_entry(ig,path[:i],true);hit {return}
+        if rule,line,hit=ignore_entry(ig,path[:i],true,lines_alone);hit {return}
     }
-    return ignore_entry(ig,path,folder)
+    return ignore_entry(ig,path,folder,lines_alone)
 }
 
 // Whether a structural rule leaves path out: what is not a project's own in
@@ -129,10 +153,14 @@ structural :: proc(path:string) -> bool {
 }
 
 // Adds to ig the patterns of the lines of text that read, which point into
-// it. line: the first that does not, with why; 0 when every one reads.
-ignore_parse :: proc(ig:^Ignore,text:string) -> (line:int,why:string) {
-    if len(text)>IGNORE_BYTES_MAX {return 1,TOO_LARGE}
-    rest:=text
+// it; a byte order mark before the first says nothing. why: "" when the
+// whole list reads, else what the first line that does not holds, with its
+// line, or what is wrong with the list as a whole, with line 0
+// (ignore_said). bounded: the bounds of a list a snapshot takes hold.
+ignore_parse :: proc(ig:^Ignore,text:string,bounded:=true) -> (line:int,why:string) {
+    if bounded && len(text)>IGNORE_BYTES_MAX {return 0,TOO_LARGE}
+    rest:=strings.trim_prefix(text,"\xef\xbb\xbf")
+    count:=0
     for n:=1;rest!="";n+=1 {
         row:=rest
         rest=""
@@ -141,13 +169,24 @@ ignore_parse :: proc(ig:^Ignore,text:string) -> (line:int,why:string) {
         if row=="" || row[0]=='#' {continue}
         r,refused:=rule_parse(row)
         r.line=n
-        if refused=="" && len(ig.rules)>=IGNORE_RULES_MAX {refused=fmt.tprintf("more than %d patterns",IGNORE_RULES_MAX)}
-        if refused=="" {
-            if _,e:=append(&ig.rules,r);e!=nil {refused="memory ran out"}
+        if refused!="" {
+            if why=="" {line,why=n,refused}
+            continue
         }
-        if refused!="" && line==0 {line,why=n,refused}
+        count+=1
+        if bounded && count>IGNORE_RULES_MAX {return 0,fmt.tprintf("holds more than %d patterns: shorten it",IGNORE_RULES_MAX)}
+        if _,e:=append(&ig.rules,r);e!=nil {return 0,"does not fit in memory"}
     }
     return
+}
+
+// What a command says of a list that does not read (ignore_parse); "" when it does.
+ignore_said :: proc(line:int,why:string) -> string {
+    switch {
+    case why=="": return ""
+    case line>0: return fmt.tprintf("line %d of %s holds %s: change that line",line,IGNORE_FILE,why)
+    }
+    return fmt.tprintf("the list %s %s",IGNORE_FILE,why)
 }
 
 @(private)
@@ -167,7 +206,7 @@ rule_parse :: proc(row:string) -> (r:Ignore_Rule,refused:string) {
     if p!="" && p[0]=='/' {r.rooted,p=true,p[1:]}
     if strings.trim(p,"*/")=="" {return {},"a pattern of * alone: it would exclude every file"}
     r.rooted||=strings.index_byte(p,'/')>=0
-    r.pattern=p
+    r.text,r.pattern=row,p
     rest:=p
     for {
         slash:=strings.index_byte(rest,'/')
@@ -179,35 +218,55 @@ rule_parse :: proc(row:string) -> (r:Ignore_Rule,refused:string) {
     return
 }
 
-// Adds the list of the folder root, as it is on disk, in the temp allocator;
-// none when it has no such file. line and why: as ignore_parse.
-ignore_read :: proc(ig:^Ignore,root:string) -> (line:int,why:string) {
-    file:=strings.concatenate({root,"/",IGNORE_FILE},context.temp_allocator)
-    info,e:=os.lstat(file,context.temp_allocator)
-    if e!=nil || info.type!=.Regular {return}
-    if info.size>IGNORE_BYTES_MAX {return 1,TOO_LARGE}
-    bytes,read:=os.read_entire_file(file,context.temp_allocator)
-    if read!=nil {return 1,"the file does not read: give this user access to it"}
-    return ignore_parse(ig,string(bytes))
+// Adds the list of the folder root, as it is on disk, in the temp allocator.
+// file: its entry of the folder, with no name when the folder has no list.
+// line and why: as ignore_parse.
+ignore_read :: proc(ig:^Ignore,root:string) -> (file:base.Folder_Entry,line:int,why:string) {
+    listed,e:=base.folder_list(root,context.temp_allocator)
+    if e!=nil {return {},0,"is not looked for: the folder of the project does not list"}
+    for entry in listed {
+        switch {
+        case entry.name==IGNORE_FILE: file=entry
+        case strings.equal_fold(entry.name,IGNORE_FILE):
+            return {},0,fmt.tprintf("is spelled %s here: name it %s, in lowercase, so every system reads the same list",entry.name,IGNORE_FILE)
+        }
+    }
+    if file.name=="" {return}
+    if file.kind!=.File {return file,0,"is no file: a list is a file of text"}
+    if file.size>IGNORE_BYTES_MAX {return file,0,TOO_LARGE}
+    bytes,read:=os.read_entire_file(strings.concatenate({root,"/",IGNORE_FILE},context.temp_allocator),context.temp_allocator)
+    if read!=nil {return file,0,"does not read: give this user access to it"}
+    line,why=ignore_parse(ig,string(bytes))
+    return
 }
 
 // Why the list of the folder root does not read, as a command says it; "" when it does.
 ignore_refusal :: proc(root:string) -> string {
     ig:=Ignore{rules=make([dynamic]Ignore_Rule,context.temp_allocator)}
-    line,why:=ignore_read(&ig,root)
-    if line==0 {return ""}
-    return fmt.tprintf("line %d of %s holds %s: change that line, then try again",line,IGNORE_FILE,why)
+    _,line,why:=ignore_read(&ig,root)
+    return ignore_said(line,why)
 }
 
-// Adds the lines that read of the list the tree holds at its root, in the
-// temp allocator: what a checkout asks of the trees it goes between, which
-// must go on whatever they hold.
+// Adds the list the tree holds at its root, in the temp allocator: what a
+// checkout asks of the trees it goes between. A list in conflict gives the
+// lines of every side, so what any of them leaves out stays as it is. A line
+// that does not read adds nothing and stops nothing: no snapshot writes one,
+// and a checkout that refused it would leave a change no workspace reaches.
 @(private)
-ignore_of_tree :: proc(ig:^Ignore,s:^store.Store,tree:store.Hash) {
+ignore_of_tree :: proc(ig:^Ignore,s:^store.Store,tree:store.Hash) -> Error {
     entries:=make([dynamic]Tree_Entry,context.temp_allocator)
-    if _,e:=folder_get(s,tree,&entries,nil,context.temp_allocator);e!=.None {return}
-    for x in entries {
-        if x.name!=IGNORE_FILE || (x.kind!=.File && x.kind!=.Executable) || x.address==empty_address() {continue}
-        if bytes,e:=file_bytes(s,x.address,context.temp_allocator,IGNORE_BYTES_MAX);e==.None {ignore_parse(ig,string(bytes))}
+    _=folder_get(s,tree,&entries,nil,context.temp_allocator) or_return
+    at,found:=slice.binary_search_by(entries[:],IGNORE_FILE,proc(x:Tree_Entry,name:string) -> slice.Ordering {return slice.cmp(x.name,name)})
+    if !found {return .None}
+    sides:=terms_make(Term,context.temp_allocator)
+    #partial switch entries[at].kind {
+    case .File,.Executable: append(&sides.adds,term_of(entries[at]))
+    case .Conflict: conflict_get(s,entries[at].address,&sides) or_return
     }
+    for side in sides.adds {
+        if (side.kind!=.File && side.kind!=.Executable) || side.address==empty_address() {continue}
+        bytes:=file_bytes(s,side.address,context.temp_allocator,IGNORE_TREE_BYTES_MAX) or_return
+        ignore_parse(ig,string(bytes),false)
+    }
+    return .None
 }
