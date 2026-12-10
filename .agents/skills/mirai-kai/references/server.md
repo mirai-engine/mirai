@@ -90,6 +90,12 @@ deployed. Its options are `hub.SERVE_USAGE`.
   `verify_test.odin`); a server given none pays one nil check there
   (`a_pause_holds_a_server_at_its_point_until_released`). `Server_Options.sweep_reclaim` makes
   its sweeps take what no ref reaches off the disk at once, however fresh.
+- The kill harness (`kai/hub/kill_test.odin`) runs the server in a process of its own, which
+  sweeps without rest, kills it by its pid at a moment nobody chose while a machine pushes and
+  publishes, verifies the folder and starts the next server on it, which must hold main where
+  the last one said. A focal run kills 5; the whole harness is `KAI_KILL_DEATHS=200 mirai test
+  kai/hub a_server_killed_at_any_moment_keeps_what_its_refs_reach --no-gpu` (`KAI_KILL_RECLAIM=1`
+  makes its sweeps reclaim, `KAI_KILL_SEED` repeats a run).
 
 ## Limits and quotas
 
