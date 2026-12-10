@@ -2,6 +2,7 @@ package kai_cache
 
 import "core:crypto"
 import "core:fmt"
+import "core:mem"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -40,6 +41,9 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
     secret,te:=remote.token_make(&admin,org,{.Cache_Read,.Cache_Write},"ci",3600)
     remote.session_close(&admin)
     if !testing.expect_value(t,te,kai.Error.None) {return}
+    giver:mem.Arena
+    mem.arena_init(&giver,make([]u8,1<<20))
+    defer delete(giver.data)
     c:Client
     if !testing.expect(t,client_open_token(&c,&team,remote.invite_text(server,org,secret,remote.TOKEN_MARK)),"the token reads") {return}
     defer client_close(&c)
@@ -54,9 +58,15 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
     }
     keys:=[2]store.Hash{store.address_of_bytes({1}),store.address_of_bytes({2})}
     first:=output(&s,1)
-    testing.expect(t,give(&c,&s,keys[0],first),"the output is queued")
+    // The queue's thread keeps its temporary memory apart from the giver's.
+    {
+        context.temp_allocator=mem.arena_allocator(&giver)
+        _=make([]u8,100,context.temp_allocator)
+        testing.expect(t,give(&c,&s,keys[0],first),"the output is queued")
+    }
     drain(&c)
     testing.expect_value(t,sync.atomic_load(&c.given),1)
+    testing.expect_value(t,giver.offset,100)
     outputs:[2]store.Hash
     testing.expect(t,fetch(&c,&s,keys[:],outputs[:]) && outputs[0]==first && outputs[1]=={},"a hit and a miss in one ask")
 

@@ -10,6 +10,7 @@
 // with each try that fails, up to BACKOFF_MAX.
 package kai_cache
 
+import "base:runtime"
 import "core:crypto"
 import "core:strings"
 import "core:sync"
@@ -213,8 +214,10 @@ give :: proc(c:^Client,s:^store.Store,key,output:store.Hash) -> bool {
         return false
     }
     if c.worker==nil {
-        context.allocator=c.team.allocator
-        c.worker=thread.create_and_start_with_poly_data(c,give_run,context)
+        // Its own temporary allocator: the caller's is not to be shared or freed.
+        x:=runtime.default_context()
+        x.allocator,x.logger=c.team.allocator,context.logger
+        c.worker=thread.create_and_start_with_poly_data(c,give_run,x)
         if c.worker==nil {
             sync.atomic_add(&c.dropped,1)
             return false
