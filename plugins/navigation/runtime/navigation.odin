@@ -235,6 +235,7 @@ Tile_Mark :: struct {
     unloaded:bool, // dirty, it waits for the collision it reads to load: it keeps what it has
     collision:bool, // dirty, the collision under it may have changed, not only its areas and obstacles: its build reads it again
     wanted:bool,    // dirty, an agent waits for it to find its way: it builds before the others
+    loaded:u64,     // the look (Unloaded.revision with the uid of the copy) that last found its collision loaded; 0: none
 }
 
 // Where the collision is not loaded this tick: what the ground names
@@ -398,6 +399,7 @@ class_copy :: proc(to,from:^Class_Mesh) -> bool {
         next:=mark^
         next.dirty|=next.building
         next.building=false
+        next.loaded=0 // the copy reads its own ground: each mark is looked at again there
         mark^={}
         mark_set(to,key,mark,next)
     }

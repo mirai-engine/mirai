@@ -117,6 +117,15 @@ work_busy :: proc(data:^Terrain_Data,source:^Source) -> bool {
     return false
 }
 
+// Whether a job that can wait finds a slot (work_slot): it leaves half of
+// them free. Without one it neither reads nor builds in this call.
+@(private)
+work_room :: proc "contextless" (data:^Terrain_Data) -> bool {
+    used:=0
+    for slot in data.work {if slot.kind!=.None && !slot.urgent {used+=1}}
+    return 2*used<len(data.work)
+}
+
 // A free slot; urgent may take any, the others leave half of them free. One
 // for a build in the background, while fewer of them than the share of the
 // workers WORK_BACKGROUND_SHARE gives run or wait to run.

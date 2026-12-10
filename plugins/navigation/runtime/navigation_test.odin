@@ -263,6 +263,7 @@ a_tile_is_published_a_fixed_number_of_ticks_after_its_build_whatever_the_threads
         f:Nav_Test
         if !nav_test_init(t,&f,threads) {return}
         defer nav_test_destroy(&f)
+        f.builds.lockstep=true
         // A worker busy with a long job: the builds are not done by their tick, which waits for them.
         busy:jobs.Counter
         running:bool
@@ -296,6 +297,62 @@ a_tile_is_published_a_fixed_number_of_ticks_after_its_build_whatever_the_threads
         threaded:=run(t,c.threads,c.blocked)
         testing.expectf(t,threaded==alone,"%d threads, blocked %v: %v, without threads %v",c.threads,c.blocked,threaded,alone)
     }
+}
+
+// Outside a run, as in the editor, a tick does not wait for the job of a
+// build past its due tick, nor run it itself while it is queued: the tile is
+// published in the first tick after a worker ends it.
+@(test)
+the_editor_does_not_wait_for_a_build_its_worker_has_not_done :: proc(t:^testing.T) {
+    f:Nav_Test
+    if !nav_test_init(t,&f,1) {return}
+    defer nav_test_destroy(&f)
+    // The one thread is held by a job until the test lets it go (or 2 s pass, so a tick that
+    // waits fails instead of hanging): no build can run there meanwhile.
+    Hold :: struct {running,release:bool}
+    hold:Hold
+    busy:jobs.Counter
+    jobs.run(&f.app.jobs,jobs.OWNER,.Background,proc(data:rawptr,worker:int) {
+        h:=(^Hold)(data)
+        intrinsics.atomic_store(&h.running,true)
+        start:=time.tick_now()
+        for !intrinsics.atomic_load(&h.release) && time.tick_since(start)<2*time.Second {thread.yield()}
+    },&hold,&busy)
+    for !intrinsics.atomic_load(&hold.running) {thread.yield()}
+    released:=false
+    defer if !released {intrinsics.atomic_store(&hold.release,true);jobs.wait(&f.app.jobs,jobs.OWNER,&busy)}
+    nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
+    nav_test_box(&f,{0,1,0},{1,1,4})
+    testing.expect(t,!f.time.playing)
+    started:=-1
+    TICKS :: 3*NAV_BUILD_TICKS
+    stepping:=time.tick_now()
+    for tick in 0..<TICKS {
+        nav_test_step(&f)
+        for build in f.builds.builds {if build.busy && started<0 {started=tick}}
+    }
+    testing.expectf(t,time.tick_since(stepping)<time.Second,"the ticks took %v: they waited for the builds",time.tick_since(stepping))
+    if !testing.expect(t,started>=0 && started+NAV_BUILD_TICKS<TICKS,"no build started early enough") {return}
+    // Long past their due tick: still on their way, and none published.
+    busy_builds:=0
+    for build in f.builds.builds {if build.busy {busy_builds+=1;testing.expect(t,jobs.pending(&build.counter))}}
+    testing.expect(t,busy_builds>0,"the builds were done on the thread of the tick")
+    testing.expect_value(t,f.nav.stats.built,0)
+    // The worker free, they are published in later ticks, and the meshes settle.
+    intrinsics.atomic_store(&hold.release,true)
+    jobs.wait(&f.app.jobs,jobs.OWNER,&busy)
+    released=true
+    for _ in 0..<5000 {
+        nav_test_step(&f)
+        waiting:=false
+        for build in f.builds.builds {waiting||=build.busy}
+        for i in 0..<f.nav.count {waiting||=f.nav.classes[i].pending>0}
+        if !waiting {break}
+        time.sleep(time.Millisecond)
+    }
+    nav_test_settled(t,&f)
+    testing.expect(t,f.nav.stats.built>0)
+    testing.expect_value(t,f.problems.count,0)
 }
 
 // With simulation sources, the marked tiles build nearest them first, in

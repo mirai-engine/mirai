@@ -53,6 +53,7 @@ Terrain_Data :: struct {
     samples:u32,
     registry:u64, // the revision of the registry of the assets when the stamps were last compared
     stats:Terrain_Data_Stats,
+    pages_taken:u64, // the jobs of pages taken, read or not (pages_stamp)
     // The jobs that read these sources, which go with them when the World is
     // swapped; what changes or frees the sources waits for them first. Behind
     // pointers, as loads: what a job writes is not read with the storage
@@ -290,6 +291,7 @@ Resident_Chunk :: struct {
     next:Staged_Piece,      // a build published to the assets that waits to show (pieces_show)
     listed:bool,            // in Resident_Source.staged
     group:u32,              // Terrain_Resident.group when pieces_show last looked at it
+    waits:u64,              // pages_stamp when its pages were last found absent and not to be started: looked at again once it changes (terrain_schedule)
 }
 // A build of a piece published to the assets, until it shows with the
 // neighbors whose shared edges change with it.

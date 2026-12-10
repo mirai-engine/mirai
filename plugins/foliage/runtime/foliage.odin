@@ -213,7 +213,10 @@ Resident_Owner :: struct {
     sways:bool,                   // one of its layers casts swaying shadows (Batch_Desc.sway)
     slot:u32,                     // of no other owner: where the rows of its looks start (Impostor_Draw.bases)
     built:bool,   // its looks and cells are those of its source, transform and graph
-    pending:bool, // some of its cells, or the far forms of its layers, wait for the budget of a frame
+    pending:bool, // some of its cells wait for the budget of a frame, or for memory
+    waits:bool,   // its cells wait for the far forms of its layers: each frame asks for those alone (kinds_wait)
+    verify:bool,  // the assets changed without saying which: what its looks resolve to is compared with print
+    print:u64,    // of what its looks resolved to (types_draw): the meshes, materials and placements of their parts
     far_only:bool, // of a section that is not loaded (scene.Far_Kept): only the far forms of its layers
 }
 // The batches of a cell its graph generated, at a revision, while the graph
@@ -345,7 +348,7 @@ resident_forget :: proc(resident:^Foliage_Resident) {
         for &cell in owner.cells {resident_cell_free(resident,&cell)}
         clear(&owner.cells)
         clear(&owner.kinds)
-        owner.built=false
+        owner.built,owner.waits=false,false
     }
     for len(resident.kinds)>0 {
         resident.kinds[0].stale=true
@@ -359,17 +362,37 @@ resident_forget :: proc(resident:^Foliage_Resident) {
 // longer, or of all of them.
 @(private)
 resident_sweep :: proc(resident:^Foliage_Resident,all:=false) {
+    released:=false
     for i:=len(resident.kinds)-1;i>=0;i-=1 {
+        // One of an asset that changed is used no longer: those that showed it took a new one.
         used:=false
-        if !all {for owner in resident.owners {for key in owner.kinds {used||=key==resident.kinds[i].key}}}
+        if !all && !resident.kinds[i].stale {for owner in resident.owners {for key in owner.kinds {used||=key==resident.kinds[i].key}}}
         if used {continue}
         kind_release(resident,i)
+        released=true
     }
+    if released {kinds_reindex(resident)}
     for i:=len(resident.winds)-1;i>=0;i-=1 {
         used:=false
         if !all {for &owner in resident.owners {used||=wind_zone_used(resident.winds[i].zone,&owner)}}
         used||=!all && sway_zone_used(resident,resident.winds[i].zone)
         if !used {unordered_remove(&resident.winds,i)}
+    }
+}
+
+// The far form each look of every owner shows, found again by its key:
+// releasing a kind moves the last one into its place.
+@(private)
+kinds_reindex :: proc(resident:^Foliage_Resident) {
+    for &owner in resident.owners {
+        for &draw,i in owner.types {
+            if draw.kind<0 {continue}
+            draw.kind=-1
+            if i<len(owner.kinds) {
+                for kind,k in resident.kinds {if kind.key==owner.kinds[i] && !kind.stale {draw.kind=k;break}}
+            }
+            if draw.kind<0 {draw.far=false}
+        }
     }
 }
 
@@ -465,14 +488,14 @@ foliage_render :: proc(
     }
     if resident.structure!=a.structure {
         changes,complete:=host.assets_structure_changes(a,resident.structure)
-        all:=!complete
+        all:=false
+        // A change that names no asset, or more than the log holds, does not
+        // say what changed: each owner resolves its looks again and is built
+        // again only if they resolve to something else (owner_publish).
+        verify:=!complete
         for change in changes {
-            if change.id=={} {all=true;break}
-            for prefab in resident.prefabs {
-                all||=prefab.id==change.id
-                for part in prefab.parts {all||=part.renderer.mesh==change.id}
-            }
-            for owner in resident.owners {for look in owner.looks {all||=look.asset==change.id}}
+            if change.id=={} {verify=true;continue}
+            all||=structure_touches(resident,change.id)
         }
         resident.structure=a.structure
         if all {
@@ -483,10 +506,14 @@ foliage_render :: proc(
             for &owner in resident.owners {
                 for &cell in owner.cells {resident_cell_free(resident,&cell)}
                 clear(&owner.kinds)
-                owner.built=false
+                owner.built,owner.waits,owner.verify=false,false,false
             }
             for kind in resident.kinds {kind.stale=true}
             resident_sweep(resident)
+        } else if verify {
+            for &prefab in resident.prefabs {delete(prefab.parts)}
+            clear(&resident.prefabs)
+            for &owner in resident.owners {owner.verify=true}
         }
     }
     // Owners whose entity left, or whose graph shows another source, take their batches with them.
@@ -539,17 +566,88 @@ foliage_render :: proc(
         marking:=marked_owner(marks.ptr,e)
         marked:=marking!=nil?marking.hash:0
         if owner.far_only!=far_only {owner.built=false}
-        same_graph:=owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells)
-        if owner.built && !owner.pending && owner.epoch==entry.epoch && owner.loads==entry.loads && owner.foliage==f && owner.transform==frame && same_graph && owner.sources==streamed && owner.marked==marked && (owner.zones==resident.zones_revision || !owner.sways) {continue}
-        if resident.instances_left<=0 && owner.built {continue}
+        if !owner_due(owner,entry,gen,f,frame,streamed,marked,resident.zones_revision) {continue}
+        if resident.instances_left<=0 && owner.built && !owner.waits && !owner.verify {continue}
         owner.far_only=far_only
-        owner_publish(resident,owner,f,entry,gen,frame,marking,sources.ptr,id,app,problems)
-        changed=true
+        changed|=owner_publish(resident,owner,f,entry,gen,frame,marking,sources.ptr,id,app,problems)
     }
     if changed {
         resident_sweep(resident)
         impostor_rows_build(resident)
     }
+}
+
+// Whether an owner has anything to do this frame: it is not built, or what it
+// was built from changed, or some of its cells wait for the budget of a frame,
+// for the far forms of its layers or for the assets to be compared. An owner
+// built from what is there now does nothing, whatever an asset it does not
+// show does.
+owner_due :: proc "contextless" (owner:^Resident_Owner,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,f:Foliage,frame:mm.Transform,streamed,marked,zones:u64) -> bool {
+    if !owner.built || owner.pending || owner.waits || owner.verify {return true}
+    if owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f || owner.transform!=frame {return true}
+    if owner.revision!=gen.revision || owner.wants!=gen.wants || owner.count!=len(gen.cells) {return true}
+    return owner.sources!=streamed || owner.marked!=marked || owner.zones!=zones && owner.sways
+}
+
+// Whether a change of the assets names one an owner shows: the asset of a
+// look, a prefab it read or a mesh of one of its parts.
+@(private)
+structure_touches :: proc(resident:^Foliage_Resident,id:base.Asset_Id) -> bool {
+    for &prefab in resident.prefabs {
+        if prefab.id==id {return true}
+        for part in prefab.parts {if part.renderer.mesh==id {return true}}
+    }
+    for &owner in resident.owners {for look in owner.looks {if look.asset==id {return true}}}
+    return false
+}
+
+// Whether what a part shows is as it will stay, which the frames of a far
+// form are drawn from once (render.mesh_renderer_settled): its mesh loaded
+// and each material it shows settled. What will never load is as it will
+// stay too: a mesh that failed, a material the assets do not know or that
+// failed. Until the assets change, waiting for those is waiting forever.
+piece_settled :: proc(a:^host.Assets,static:render.Mesh_Renderer,slots:render.Material_Slots) -> bool {
+    if a==nil || a.renderer==nil {return true}
+    mesh:=static.mesh!={}?host.assets_mesh(a,static.mesh):host.assets_shape(a,static.shape)
+    if mesh==nil || mesh.failed {return true}
+    if mesh.handle==host.ASSETS_MESH_NONE {return false}
+    for slot in 0..<max(int(mesh.slot_count),1) {
+        material:=render.slot_material(static,slots,mesh,slot)
+        if ref,known:=a.index[material];material=={} || !known || ref.kind!=.Material {continue}
+        if !host.assets_material_settled(a,material) {return false}
+    }
+    return true
+}
+
+// Whether every part of a look is settled (piece_settled).
+@(private)
+look_settled :: proc(resident:^Foliage_Resident,a:^host.Assets,look:Look) -> bool {
+    if look.asset=={} {return true}
+    if !look.prefab {return piece_settled(a,{mesh=look.asset},{})}
+    prefab:=resident_prefab(resident,a,look.asset)
+    if prefab==nil {return true}
+    for part in prefab.parts {if !piece_settled(a,part.renderer,part.slots) {return false}}
+    return true
+}
+
+// Whether the cells of an owner still wait for the far forms of its layers:
+// each that waits is asked for again (kind_ensure) with what its parts show
+// settled or not, without its looks and parts made again, which for many
+// layers of prefabs is the work of a frame. False once every one is made (or
+// what it was asked with is gone): its looks are made again with them.
+@(private)
+kinds_wait :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,app:^host.App,problems:^core.Problems) -> bool {
+    if len(owner.kinds)!=len(owner.types) || len(owner.looks)!=len(owner.types) {return false}
+    waiting:=false
+    for draw,i in owner.types {
+        look:=owner.looks[i]
+        if !type_far(look) || draw.count<=0 || draw.kind>=0 {continue}
+        if draw.first+draw.count>len(owner.parts) {return false}
+        settled:=look_settled(resident,app.assets,look)
+        parts:=owner.parts[draw.first:][:draw.count]
+        if kind_ensure(resident,app.assets,app.renderer,&app.jobs,app.allocator,owner.kinds[i],parts,settled,problems,owner.entity)<0 {waiting=true}
+    }
+    return waiting
 }
 
 // The parts of a prefab, read once while the assets keep it; nil without memory.
@@ -569,9 +667,11 @@ resident_prefab :: proc(resident:^Foliage_Resident,a:^host.Assets,id:base.Asset_
 types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,assets:^host.Assets,renderer:^render.Renderer,job_system:^jobs.Job_System,allocator:runtime.Allocator,problems:^core.Problems) -> bool {
     clear(&owner.types);clear(&owner.parts);clear(&owner.kinds)
     owner.sways=false
+    owner.print=0
     if !looks_make(&owner.looks,&entry.source,f,assets) || !looks_ids(owner.looks[:],&owner.ids) {return false}
     name,other:[base.ASSET_ID_TEXT]u8
     distance:=resident.detail[1]
+    print:=base.HASH_SEED
     for &look in owner.looks {
         draw:=Type_Draw{first=len(owner.parts),kind=-1}
         pieces:[]Prefab_Part
@@ -583,7 +683,7 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
             prefab:=resident_prefab(resident,assets,look.asset)
             if prefab==nil {
                 memory_problem(problems,owner.entity,"the prefab of a layer of this Foliage, which is not drawn")
-                owner.pending=true
+                owner.verify=true // its looks are made again in the next frame
                 break
             }
             if !prefab.read || len(prefab.parts)==0 {
@@ -597,7 +697,7 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
         fade,cull:=mesh_distances(look,false)
         fade,cull=fade*distance,cull*distance
         for piece in pieces {
-            settled&&=render.mesh_renderer_settled(assets,piece.renderer,piece.slots)
+            settled&&=piece_settled(assets,piece.renderer,piece.slots)
             desc,ok:=render.batch_desc(assets,piece.renderer,slots=piece.slots)
             if !ok {
                 core.report(problems,owner.entity,"foliage.mesh","layer %d of source %s places mesh %s, which is not loaded; give the layer a .mesh or a prefab of the assets",look.layer,host.assets_name(assets,entry.id,&name),host.assets_name(assets,piece.renderer.mesh,&other))
@@ -623,8 +723,10 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
                 owner.sways||=part.desc.sway>0
             }
             append(&owner.parts,part)
+            print=part_print(print,assets,part,low,high)
         }
         draw.count=len(owner.parts)-draw.first
+        print=base.hash64(bytes_of([]Look{look}),print~u64(draw.count))
         key:Kind_Key
         if type_far(look) && draw.count>0 {
             parts:=owner.parts[draw.first:][:draw.count]
@@ -641,7 +743,33 @@ types_draw :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,en
         append(&owner.kinds,key)
         append(&owner.types,draw)
     }
+    owner.print=print
     return true
+}
+
+// The print of a part as a look resolves it (Resident_Owner.print): its mesh
+// and the box of it, its placement, the rows of its materials and their
+// values. What derives its far form or its batches, so two prints differ
+// where an asset it shows changed.
+@(private)
+part_print :: proc(print:u64,a:^host.Assets,part:Part_Draw,low,high:[3]f32) -> u64 {
+    mix :: proc(h:u64,value:$T) -> u64 {
+        value:=value
+        return base.hash64(([^]u8)(&value)[:size_of(T)],h)
+    }
+    d:=part.desc
+    h:=mix(print,d.mesh)
+    h=mix(h,d.material)
+    h=mix(h,d.slot_materials)
+    h=mix(h,d.flags)
+    h=mix(h,d.vertex)
+    h=mix(h,part.placement)
+    h=mix(h,[2][3]f32{low,high})
+    if a!=nil {
+        if d.material!=0 {h=mix(h,host.assets_material_values(a,u32(d.material)))}
+        for row in d.slot_materials {if row!=0 {h=mix(h,host.assets_material_values(a,row-1))}}
+    }
+    return h
 }
 
 // The box of a cell in the frame of its graph, as residency measures it.
@@ -659,10 +787,17 @@ coord_before :: proc "contextless" (a,b:[2]i32) -> bool {return a.y<b.y || a.y==
 // budget of the frame; a cell its graph no longer generates lets go of its
 // batches and its impostors.
 @(private)
-owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,transform:mm.Transform,marking:^Marked_Owner,sources:^scene.Streaming_Sources,id:core.World_Id,app:^host.App,problems:^core.Problems) {
-    all:=!owner.built || owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f || owner.transform!=transform
-    retype:=all || owner.pending
-    matched:=!all && owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells)
+owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage,entry:^pcg.Pcg_Data_Entry,gen:^pcg.Generated_Graph,transform:mm.Transform,marking:^Marked_Owner,sources:^scene.Streaming_Sources,id:core.World_Id,app:^host.App,problems:^core.Problems) -> (changed:bool) {
+    inputs:=owner.epoch!=entry.epoch || owner.loads!=entry.loads || owner.foliage!=f || owner.transform!=transform
+    // While the far forms of its layers are being made, only they are asked
+    // for: its looks are made again once all of them are.
+    if owner.waits && !inputs && !owner.verify && kinds_wait(resident,owner,app,problems) {return false}
+    all:=!owner.built || inputs
+    // Its looks are made again when what they are made of may have changed;
+    // cells that only wait for the budget of a frame keep them.
+    retype:=all || owner.waits || owner.verify
+    verify:=owner.verify && !all
+    same_graph:=owner.revision==gen.revision && owner.wants==gen.wants && owner.count==len(gen.cells)
     owner.epoch,owner.loads,owner.foliage,owner.transform,owner.source=entry.epoch,entry.loads,f,transform,entry.id
     owner.revision,owner.wants,owner.count=gen.revision,gen.wants,len(gen.cells)
     owner.marked=marking!=nil?marking.hash:0
@@ -671,16 +806,32 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     owner.zones=resident.zones_revision
     cell_size:=entry.source.info.cell_size
     work:=&resident.work
-    owner.pending=false
-    if retype && !types_draw(resident,owner,f,entry,app.assets,app.renderer,&app.jobs,app.allocator,problems) {
-        memory_problem(problems,owner.entity,"the layers of this Foliage")
-        owner.pending,owner.built=true,false
-        return
+    owner.pending,owner.waits,owner.verify=false,false,false
+    changed=true
+    if retype {
+        print:=owner.print
+        typed:=types_draw(resident,owner,f,entry,app.assets,app.renderer,&app.jobs,app.allocator,problems)
+        if typed && verify && owner.print!=print {
+            // What it shows changed: the far forms of its layers are made
+            // again, and every cell is built again.
+            for key in owner.kinds {
+                if key.id=={} {continue}
+                for kind in resident.kinds {if kind.key==key {kind.stale=true}}
+            }
+            all=true
+            typed=types_draw(resident,owner,f,entry,app.assets,app.renderer,&app.jobs,app.allocator,problems)
+        }
+        if !typed {
+            memory_problem(problems,owner.entity,"the layers of this Foliage")
+            owner.pending,owner.built=true,false
+            return
+        }
     }
+    matched:=!all && same_graph
     // Its cells wait for the far forms of its layers.
     for draw,i in owner.types {
         if type_far(owner.looks[i]) && draw.count>0 && draw.kind<0 {
-            owner.pending=true
+            owner.waits=true
             if all {owner.built=false}
             return
         }
@@ -758,6 +909,7 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
         look:=&owner.looks[i]
         core.report(problems,owner.entity,"foliage.prefab_transform","the parts of prefab %s of layer %d are drawn with up to %d%% of their transform left out: an instance of a batch holds a scale along each of its axes, without shear or mirror; give the parts of the prefab, and the Foliage entity, no scale under a rotation of their parents and no negative scale",host.assets_name(app.assets,look.asset,&name),look.layer,int(draw.error*100+0.5))
     }
+    return
 }
 
 // Orders the cells to build nearest first and takes those the instances left

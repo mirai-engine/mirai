@@ -681,3 +681,83 @@ between_calls_the_terrain_holds_only_its_own_lists :: proc(t:^testing.T) {
     host.world_asset_ids(core.world_ref(&w.data,&info),&ids)
     testing.expect(t,!slice.contains(ids[:],material),"the marks read nothing a job writes")
 }
+
+// A terrain whose pages near the viewer do not fit Terrain_Settings.samples,
+// in the editor: once nothing more fits, the pieces that wait for pages are
+// not looked at again each call, and the levels are not chosen again while
+// nothing comes or goes; the budget is a problem of the terrain. A page that
+// goes frees room, and they are looked at again.
+@(test)
+pieces_that_wait_for_pages_that_do_not_fit_cost_nothing_while_nothing_changes :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{311,312}
+    pipeline_source(t,root,.Heightfield,{513,1,513},128,id,bumpy=true)
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()}))
+    defer jobs.system_destroy(&app.jobs)
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    owner:=pipeline_owner(&w,id,solid=false)
+    settings:=Terrain_Settings{resident_distance=10000,samples=12*PAGE_VALUES}
+    view:=core.VIEW_DEFAULT
+    view.position={0,5,0}
+    w.streaming.items[0],w.streaming.count={view.position,view.position,0},1
+    w.streaming.revision+=1
+    // A frame of the editor: a tick in a frame of its own.
+    tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:core.View) {
+        work_wait(&w.data,nil)
+        app.stats.frames+=1
+        test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=false},{phase=.Fixed},view)
+        test_world_settle(&w.w)
+    }
+    // Until no page comes.
+    read:=u64(max(u64))
+    for _ in 0..<256 {
+        tick(&w,&resident,&app,settings,view)
+        if !work_busy(&w.data,nil) && w.data.stats.pages_read==read {break}
+        read=w.data.stats.pages_read
+    }
+    if !testing.expect_value(t,len(resident.sources),1) {return}
+    source:=&resident.sources[0]
+    entry:=data_find(&w.data,id)
+    if !testing.expect(t,entry!=nil && source_paged(&entry.source),"the source is read by pages") {return}
+    testing.expectf(t,len(source.pending)>0,"pieces wait for pages that do not fit: %d samples of %d",w.data.samples,w.data.settings.samples)
+    testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")!=nil,"the budget is a problem of the terrain")
+    stamp:=pages_stamp(&w.data,entry)
+    waiting:=0
+    for index in source.pending {if source.chunks[index].waits==stamp {waiting+=1}}
+    testing.expectf(t,waiting>0,"pieces of %d pending wait for a page to come or go",len(source.pending))
+    // Nothing comes or goes: the levels are not chosen again, and no piece is looked at.
+    pass,read_before:=resident.lod_pass,w.data.stats.pages_read
+    for _ in 0..<8 {tick(&w,&resident,&app,settings,view)}
+    testing.expect_value(t,resident.lod_pass,pass)
+    testing.expect_value(t,w.data.stats.pages_read,read_before)
+    for index in source.pending {testing.expect(t,source.chunks[index].waits==0 || source.chunks[index].waits==pages_stamp(&w.data,entry))}
+    // Pages that go change what the waiting pieces wait for.
+    w.data.stats.pages_left+=1
+    tick(&w,&resident,&app,settings,view)
+    still:=0
+    for index in source.pending {if source.chunks[index].waits==stamp {still+=1}}
+    testing.expectf(t,still==0,"%d pieces were not looked at again once a page went",still)
+}
+
+// Jobs that can wait leave half of the slots free: while they are taken one
+// of them finds no room (work_room) and no slot (work_slot); an urgent job
+// leaves none.
+@(test)
+jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing.T) {
+    slots:[4]Work_Slot
+    held:[4]^Work_Slot
+    for &slot,i in held {slot=&slots[i]}
+    data:=Terrain_Data{work=held[:]}
+    testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
+    slots[0].kind=.Build
+    testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
+    slots[1].kind=.Page
+    testing.expect(t,!work_room(&data) && work_slot(&data,false,false)==nil)
+    slots[1].urgent=true
+    testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
+}

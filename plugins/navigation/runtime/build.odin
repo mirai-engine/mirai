@@ -93,6 +93,12 @@ Navigation_Builds :: struct {
     fields_clock:u64,
     looked:u64,           // rows, marks and builds the build went through so far: a tick with nothing to do adds none
     ticks:u64,            // that published: the clock of Build.due
+    // Each build is published in its due tick whatever the threads: one whose job is not done
+    // then is waited for, which runs it on the calling thread when it is still queued. For
+    // the tests that compare runs with and without threads. Off, as the editor and the game
+    // have it, the tick never waits for a build: one not done is published in the first tick
+    // after its job ends.
+    lockstep:bool,
 }
 
 // The heightfield a tile was last built from, with what it was made of: a
@@ -588,7 +594,9 @@ navigation_build :: proc(
     sections_update(n,b,limits,fresh)
     paging_update(n,b,q.unloaded,time.playing,fresh,reset,app,problems)
     b.ticks+=1
-    published,spent:=builds_publish(n,b,problems,wait=!time.playing)
+    // No tick waits for a job of the builds, in the editor as in a run: a wait runs the job on
+    // this thread when it is still queued, a whole tile in the frame.
+    published,spent:=builds_publish(n,b,problems,wait=b.lockstep)
     if published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
     residency_gather(b,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
     instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
@@ -838,6 +846,9 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
     // The marks that wait for their collision are looked at again when what is not loaded changes.
     revision:=unloaded.revision
     loaded:=revision!=b.unloaded_seen
+    // A ready mark found loaded is not looked at again while what is not loaded and the copy
+    // of the world stay (Tile_Mark.loaded): each tick reads only the distance of the others.
+    look:=base.hash_combine(revision,n.uid)|1
     marked:u64
     for &c in n.classes[:n.count] {marked+=u64(c.marked)}
     r:=&b.resident
@@ -849,13 +860,13 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
         if loaded {
             #reverse for key in c.loading_keys[:c.loading] {
                 b.looked+=1
-                build_mark_load(n,b,i,key,volume,unloaded,paging)
+                build_mark_load(n,b,i,key,volume,unloaded,paging,look)
             }
         }
         #reverse for key in c.ready_keys[:c.ready] {
             b.looked+=1
-            if !build_mark_load(n,b,i,key,volume,unloaded,paging) {continue}
             mark:=base.hash_map_ptr(&c.marks,key)
+            if mark.loaded!=look && !build_mark_load(n,b,i,key,volume,unloaded,paging,look) {continue}
             if !mark.wanted && !mark.instant && b.resident.count>0 && mark_distance(c,key,volume,&b.resident)>0 {continue}
             // Kept in order, the last of a full list giving its place.
             at:=Build_Near{mark_distance(c,key,volume,sources),mark.instant,mark.wanted,i,key}
@@ -884,7 +895,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
 @(private)
 build_mark_load :: proc(
     n:^Navigation,b:^Navigation_Builds,class:int,key:u64,volume:bool,
-    unloaded:Unloaded,paging:[]mm.Aabb,
+    unloaded:Unloaded,paging:[]mm.Aabb,look:u64,
 ) -> bool {
     c:=&n.classes[class]
     mark:=base.hash_map_ptr(&c.marks,key)
@@ -892,6 +903,7 @@ build_mark_load :: proc(
     waits:=unloaded_overlaps(unloaded,box,!volume)
     next:=mark^
     next.unloaded=waits
+    next.loaded=0 if waits else look
     if waits {
         kept:=ai.nav_volume_zone_at(&c.volume,zone_of_key(key))!=nil if volume else
               ai.nav_mesh_tile_at(&c.mesh,coord_of_key(key))!=nil
