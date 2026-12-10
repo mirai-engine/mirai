@@ -56,6 +56,7 @@ Server_Options :: struct {
     idle:time.Duration, // 0: IDLE_SECONDS
     stop:time.Duration, // 0: STOP_SECONDS
     sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
+    scrub:i64,          // bytes of chunks its scrub checks an hour, a share every SCRUB_SECONDS (server_scrub); 0: none
     connections:int,    // 0: SERVER_CONNECTIONS
     guests:int,         // 0: GUEST_SEATS
     guests_per_address:int, // 0: GUESTS_PER_ADDRESS
@@ -86,6 +87,7 @@ Server :: struct {
     stopping:bool,          // atomic
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
+    scrubber:^thread.Thread, // with options.scrub
     web:Web,
     counts:Counts,          // what /metrics says
     allocator:runtime.Allocator,
@@ -154,6 +156,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
             }
         },server_context(sv))
     }
+    scrub_start(sv)
     return "",true
 }
 
@@ -202,6 +205,7 @@ server_stop :: proc(sv:^Server) {
         thread.join(sv.sweeper)
         thread.destroy(sv.sweeper)
     }
+    scrub_stop(sv)
     began:=time.tick_now()
     cut:=false
     sync.mutex_lock(&sv.lock)

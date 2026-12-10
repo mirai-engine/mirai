@@ -807,6 +807,9 @@ Scrub_Options :: struct {
     // The committed chunks of the packs not sealed are checked too: what a
     // writer that ended without sealing its pack left.
     unsealed:bool,
+    // When not nil, the address of each damaged copy is appended to it, in
+    // its allocator: what a caller fetches again from elsewhere.
+    damaged:^[dynamic]Hash,
 }
 
 // Checks the chunks of sealed packs against their addresses, about budget
@@ -861,6 +864,7 @@ scrub :: proc(s:^Store,budget:i64,options:Scrub_Options={}) -> (result:Scrub_Res
             result.bytes+=i64(spot.location.stored)
             if read_error==.None && holds {continue}
             if !options.read_only {tomb_stage(s,st,spot.pack,spot.location,spot.address) or_return}
+            if options.damaged!=nil {append(options.damaged,spot.address)}
             result.damaged+=1
         }
         if result.finished {state.scrub_pack,state.scrub_at=0,0}
