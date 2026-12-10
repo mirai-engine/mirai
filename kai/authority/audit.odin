@@ -115,6 +115,8 @@ ROLE_WORDS :: [kai.Role]string{.None="none",.Reader="reader",.Writer="writer",.A
 @(private)
 ACCESS_WORDS :: [Repo_Access]string{.Org="the org",.Public="anyone to read",.Listed="those it lists"}
 @(private)
+POLICY_WORDS :: [Cache_Policy]string{.Writers="its writers and tokens",.Tokens_Only="tokens alone"}
+@(private)
 WHY_WORDS :: [Move_Why]string{.Publish="publish",.Create="publish",.Revert="revert",.Obliterate="obliterate"}
 
 // The roles a repository lists that differ from those it listed, as a line of

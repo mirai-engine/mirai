@@ -521,15 +521,50 @@ cache_get :: proc(l:^Session,org:kai.Org_Id,keys:[]store.Hash,outputs:[]store.Ha
 }
 
 // Names output as what key builds, once the server holds its chunks: the
-// output that stands, which is another when a machine named one first.
-cache_put :: proc(l:^Session,org:kai.Org_Id,key,output:store.Hash) -> (stands:store.Hash,error:kai.Error) {
+// output that stands, which is another when a machine named one first, and
+// whether another output was ever offered for key.
+cache_put :: proc(l:^Session,org:kai.Org_Id,key,output:store.Hash) -> (stands:store.Hash,disputed:bool,error:kai.Error) {
     w:=body_make(org)
     kai.write_value(&w,key)
     kai.write_value(&w,output)
     answer:=send(l,.Cache_Put,&w) or_return
-    if len(answer)!=size_of(store.Hash) {return {},session_fail(l,.Corrupt)}
+    if len(answer)!=size_of(store.Hash)+1 || answer[size_of(store.Hash)]>1 {return {},false,session_fail(l,.Corrupt)}
     copy(stands[:],answer)
-    return stands,.None
+    return stands,answer[size_of(store.Hash)]==1,.None
+}
+
+// What an org's cache holds: the bytes its outputs take, its keys and how
+// many of them were offered a second output.
+Cache_Stats :: struct {bytes:u64,entries,disputes:int}
+
+cache_stats :: proc(l:^Session,org:kai.Org_Id) -> (stats:Cache_Stats,error:kai.Error) {
+    w:=body_make(org)
+    answer:=send(l,.Cache_Stats,&w) or_return
+    if len(answer)!=8+4+4 {return {},session_fail(l,.Corrupt)}
+    r:=kai.Reader{data=answer}
+    stats.bytes=u64(kai.read_value(&r,u64le))
+    stats.entries=int(kai.read_value(&r,u32le))
+    stats.disputes=int(kai.read_value(&r,u32le))
+    return stats,.None
+}
+
+// Forgets the keys of the org's cache that by set (zero: anyone) since since
+// (ns; 0: ever): an admin's. removed: how many.
+cache_purge :: proc(l:^Session,org:kai.Org_Id,by:kai.Key,since:i64) -> (removed:int,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,by)
+    kai.write_value(&w,i64le(since))
+    answer:=send(l,.Cache_Purge,&w) or_return
+    if len(answer)!=4 {return 0,session_fail(l,.Corrupt)}
+    return int(transmute(u32le)[4]u8{answer[0],answer[1],answer[2],answer[3]}),.None
+}
+
+// Sets who writes the org's cache: an admin's.
+cache_policy :: proc(l:^Session,org:kai.Org_Id,policy:authority.Cache_Policy) -> kai.Error {
+    w:=body_make(org)
+    kai.write_value(&w,policy)
+    _,e:=send(l,.Org_Policy,&w)
+    return e
 }
 
 // --- Watching ---

@@ -50,7 +50,8 @@ Server_Options :: struct {
     open:bool,    // anyone may make an org, else only who holds the operator's secret
     max_orgs:int, // 0: ORGS_DEFAULT
     quota:i64,    // bytes the repositories of one org may hold; 0: no bound
-    cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago; 0: no bound
+    cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago, down to CACHE_LOW percent; 0: no bound
+    cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: CACHE_TTL_DAYS
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
     stop:time.Duration, // 0: STOP_SECONDS
@@ -86,6 +87,7 @@ Server :: struct {
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
     web:Web,
+    counts:Counts,          // what /metrics says
     allocator:runtime.Allocator,
 }
 
@@ -218,6 +220,7 @@ server_stop :: proc(sv:^Server) {
         }
     }
     sync.mutex_unlock(&sv.lock)
+    caches_flush(sv)
     server_free(sv)
 }
 
@@ -231,7 +234,7 @@ server_free :: proc(sv:^Server) {
         }
         delete(o.repos)
         if o.cache.open {store.close(&o.cache.s)}
-        delete(o.cache_used)
+        delete(o.cache_index.entries)
         free(o,sv.allocator)
     }
     delete(sv.orgs)
@@ -481,6 +484,7 @@ refuse :: proc(se:^Caller,id:u32,refusal:kai.Refusal,why:string) -> bool {
     id_bytes:=transmute([4]u8)u32le(id)
     copy(head[:],id_bytes[:])
     head[4]=u8(refusal)
+    sync.atomic_add(&se.sv.counts.refusals[refusal],1)
     return kai.conn_send(se.c,.Fail,head[:],transmute([]u8)why)
 }
 
@@ -534,14 +538,6 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if r.short || count>authority.OBLITERATED_MAX {return false}
         for _ in 0..<count {kai.read_value(r,store.Hash)}
         what="remove content from a repository for good"
-    case .Org_Policy:
-        if kai.read_value(r,u8)>u8(max(authority.Cache_Policy)) {return false}
-        what="set who writes an org's cache"
-    case .Cache_Purge:
-        kai.read_value(r,kai.Key)
-        kai.read_value(r,i64le)
-        what="purge an org's cache"
-    case .Cache_Stats: what="count an org's cache"
     case .Orgs_List: what="list its orgs"
     }
     if !whole(r) {return false}
@@ -552,6 +548,7 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
+    sync.atomic_add(&se.sv.counts.requests[kind],1)
     if kind==.Web_Link {return request_web_link(se,id,r)}
     if kind==.Orgs_List {return request_pending(se,kind,id,r)}
     org:=kai.read_value(r,kai.Org_Id)
@@ -570,7 +567,8 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
         return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
-    case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_pending(se,kind,id,r)
+    case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
+    case .Obliterate: return request_pending(se,kind,id,r)
     }
     return false
 }

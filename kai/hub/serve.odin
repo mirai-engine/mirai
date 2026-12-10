@@ -6,7 +6,7 @@ import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] [--reclaim] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `mirai kai serve` and the
@@ -68,6 +68,11 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--cache-quota":
             options.cache_quota,ok=strconv.parse_i64(value)
             ok&&=options.cache_quota>0
+        case "--cache-ttl":
+            days:int
+            days,ok=strconv.parse_int(value)
+            ok&&=days>0 && days<=36500
+            options.cache_ttl=time.Duration(days)*24*time.Hour
         case: ok=false
         }
         if !ok {return usage(program)}

@@ -802,20 +802,20 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     key:=store.address_of_bytes(transmute([]u8)string("key"))
     output,_:=store.put(&a.s,transmute([]u8)noise_text(600<<10,3))
     store.commit(&a.s)
-    _,e:=remote.cache_put(&a.l,org,key,output)
+    _,_,e:=remote.cache_put(&a.l,org,key,output)
     testing.expect_value(t,e,kai.Error.Missing)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-    stands,pe:=remote.cache_put(&a.l,org,key,output)
-    testing.expect(t,pe==.None && stands==output,"the first output of a key stands")
+    stands,disputed,pe:=remote.cache_put(&a.l,org,key,output)
+    testing.expect(t,pe==.None && stands==output && !disputed,"the first output of a key stands")
     second,_:=store.put(&a.s,transmute([]u8)noise_text(64<<10,4))
     store.commit(&a.s)
     clear(&chunks)
     kai.object_chunks(&a.s,second,kai.scratch_make(),nil,&chunks)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-    stands,pe=remote.cache_put(&a.l,org,key,second)
-    testing.expect(t,pe==.None && stands==output,"a second output of the key does not replace it")
+    stands,disputed,pe=remote.cache_put(&a.l,org,key,second)
+    testing.expect(t,pe==.None && stands==output && disputed,"a second output of the key does not replace it and disputes it")
     // b is in no org: nothing without a token, a read with Cache_Read, no put without Cache_Write.
     outputs:[1]store.Hash
     testing.expect_value(t,remote.cache_get(&b.l,org,{key},outputs[:]),kai.Error.Unauthorized)
@@ -827,7 +827,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     testing.expect_value(t,outputs[0],output)
     testing.expect_value(t,remote.fetch_objects(&b.l,&b.s,org,kai.CACHE,{output}),kai.Error.None)
     testing.expect(t,kai.object_whole(&b.s,output,kai.scratch_make()),"the output came whole")
-    _,pe=remote.cache_put(&b.l,org,store.address_of_bytes(transmute([]u8)string("other")),output)
+    _,_,pe=remote.cache_put(&b.l,org,store.address_of_bytes(transmute([]u8)string("other")),output)
     testing.expect_value(t,pe,kai.Error.Unauthorized)
     // A token dropped stops serving an open session within ROLE_SECONDS.
     testing.expect_value(t,remote.token_drop(&a.l,org,authority.secret_hash(secret)),kai.Error.None)
@@ -858,7 +858,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
         threads[i]=thread.create_and_start_with_poly_data(&w,proc(w:^Writer) {
             defer kai.thread_end()
             sync.barrier_wait(w.start)
-            w.stands,w.e=remote.cache_put(&w.l,w.org,w.key,w.output)
+            w.stands,_,w.e=remote.cache_put(&w.l,w.org,w.key,w.output)
         })
     }
     for th in threads {
@@ -1015,13 +1015,9 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
     }
     object:=store.address_of_bytes({1})
     none:[size_of(kai.Repo_Id)]u8
-    key:=a.identity.key
     game:=transmute([]u8)string("game")
     cases:=[]struct {name:string,kind:kai.Msg,body:[]u8} {
         {"an obliterate",.Obliterate,body(org[:],repo[:],{1,0},object[:])},
-        {"a cache policy",.Org_Policy,body(org[:],{u8(authority.Cache_Policy.Tokens_Only)})},
-        {"a cache purge",.Cache_Purge,body(org[:],key[:],{0,0,0,0,0,0,0,0})},
-        {"cache stats",.Cache_Stats,body(org[:])},
         {"a list of orgs",.Orgs_List,nil},
         {"a repository with an owner",.Repo_Set,body(org[:],repo[:],{0,0},object[:size_of(kai.Repo_Id)],{4,0},game,{0,0})},
         {"a token that follows the server",.Token_Make,body(org[:],{transmute(u8)authority.Scopes{.Read,.Replica}},{60,0,0,0},{0,0})},
@@ -1088,7 +1084,7 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
         clear(&chunks)
         kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
         testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-        _,pe:=remote.cache_put(&a.l,org,key,output)
+        _,_,pe:=remote.cache_put(&a.l,org,key,output)
         testing.expect_value(t,pe,kai.Error.None)
         time.sleep(2*time.Millisecond)
     }
@@ -1098,8 +1094,8 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expect_value(t,swept.outputs,2)
     testing.expect_value(t,remote.cache_get(&a.l,org,keys[:],outputs[:]),kai.Error.None)
     testing.expectf(t,outputs[0]!={} && outputs[1]=={} && outputs[2]=={} && outputs[3]!={},"the outputs asked for longest ago are forgotten: %v",outputs)
-    used:=server_org(&sv,org).cache_used
-    testing.expect(t,len(used)==2 && keys[1] not_in used && keys[2] not_in used,"what was forgotten leaves the order of use")
+    used:=server_org(&sv,org).cache_index.entries
+    testing.expect(t,len(used)==2 && keys[1] not_in used && keys[2] not_in used,"what was forgotten leaves the index")
 }
 
 // A sweep covers every org on the server's disk, also those no request
@@ -1458,7 +1454,7 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     _,move_e:=remote.bookmark_move(&n.l,org,private,"main",work,own)
     _,drop_e:=remote.hold_drop(&n.l,org,private,{"a.txt"})
     _,sources_e:=remote.sources(&n.l,org,private,work,&found)
-    _,cache_put_e:=remote.cache_put(&n.l,org,key,chunks[0])
+    _,_,cache_put_e:=remote.cache_put(&n.l,org,key,chunks[0])
     _,invite_e:=remote.invite_make(&n.l,org,.Reader,"friend",3600)
     tries:=[]struct {name:string,e:kai.Error} {
         {"reads its refs",refs_e},

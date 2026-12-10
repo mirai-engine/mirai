@@ -12,8 +12,10 @@ import "mirai:kai/remote"
 // What a project's imports and cooks share with its org: a miss of cook/cache
 // asks the org's cache on its server (kai/cache) for what another machine
 // built under the same key, and what an import or a cook keeps is given to
-// it. The key of a result is the hash of its cache ref. With the server away
-// or the project in no org, the imports and cooks work alone, as without Kai.
+// it, through a queue a thread of the client sends, so no import or cook
+// waits on the server. The key of a result is the hash of its cache ref. With
+// the server away or the project in no org, the imports and cooks work alone,
+// as without Kai.
 
 LABEL_CACHE_KEY :: "kai-1/ddc-cache"
 
@@ -57,11 +59,11 @@ shared_source :: proc(c:^Shared_Cache,team:^remote.Team,root:string) -> cache.So
     return {}
 }
 
-// Ends what shared_source opened: how many results went each way.
+// Ends what shared_source opened, once what it gave was sent: how many
+// results went each way.
 shared_close :: proc(c:^Shared_Cache) -> (taken,given:int) {
-    taken,given=c.client.taken,c.client.given
     kcache.client_close(&c.client)
-    return
+    return c.client.taken,c.client.given
 }
 
 // What the imports and cooks of the project at root take from and give to
@@ -123,7 +125,7 @@ shared_fetch :: proc(user:rawptr,into:^store.Store,namespace:string,names:[]stri
     }
 }
 
-// Gives the org what the cache kept.
+// Gives the org what the cache kept: queued, and sent while the build goes on.
 @(private)
 shared_kept :: proc(user:rawptr,namespace,name:string,object:store.Hash) {
     c:=(^Shared_Cache)(user)

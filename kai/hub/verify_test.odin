@@ -211,7 +211,7 @@ a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one :: proc(t:^testing.
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-    _,pe:=remote.cache_put(&a.l,org,store.address_of_bytes({1}),output)
+    _,_,pe:=remote.cache_put(&a.l,org,store.address_of_bytes({1}),output)
     testing.expect_value(t,pe,kai.Error.None)
     big:=rig_file(&a.s,first,1<<20)
     repo_root:=strings.clone(org_store_root(&sv,org,repo),context.temp_allocator)

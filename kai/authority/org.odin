@@ -656,3 +656,23 @@ token_allows :: proc(b:Backing,org:kai.Org_Id,secret:[32]u8,scope:Scope,now:i64,
     o,_,e:=org_load(b,org,allocator)
     return e==.None && org_token_allows(&o,secret,scope,now)
 }
+
+// Sets who writes the org's cache: an admin's.
+policy_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,policy:Cache_Policy,now:i64,allocator:=context.temp_allocator) -> Error {
+    if policy>max(Cache_Policy) {return .Invalid_Argument}
+    words:=POLICY_WORDS
+    for _ in 0..<UPDATE_TRIES {
+        o,version:=org_load(b,org,allocator) or_return
+        if !is_admin(&o,actor) {return .Unauthorized}
+        if o.cache_policy==policy {return .None}
+        o.cache_policy=policy
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"the cache is written by %s",words[policy])}
+    }
+    return .Busy
+}
+
+// Adds to the org's log what the server did to its cache on who's request: a
+// dispute of a key or a purge.
+cache_log :: proc(b:Backing,org:kai.Org_Id,who:kai.Key,now:i64,what:string,allocator:=context.temp_allocator) -> Error {
+    return audit(b,org,{},who,now,allocator,"%s",what)
+}

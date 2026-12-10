@@ -46,7 +46,7 @@ Org_Stores :: struct {
     cache:Kept,
     used:[Space]i64,       // bytes of each space, as last measured and written since; under the server's lock
     measured:[Space]time.Tick,
-    cache_used:map[store.Hash]i64, // key: when it was last asked for or put, ns; under the server's lock
+    cache_index:Cache_Index, // under cache_lock
     cache_lock:sync.Mutex, // a key of the cache is read and set under it
 }
 

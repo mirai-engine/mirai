@@ -275,7 +275,7 @@ a_cache_key_set_during_a_sweep_names_a_whole_output :: proc(t:^testing.T) {
     setting:=Setting{l=&a.l,org=org,key=key,output=output}
     pause_arm(&pauses,.Cache_Write)
     setter:=thread.create_and_start_with_poly_data(&setting,proc(x:^Setting) {
-        x.stands,x.error=remote.cache_put(x.l,x.org,x.key,x.output)
+        x.stands,_,x.error=remote.cache_put(x.l,x.org,x.key,x.output)
         kai.thread_end()
     })
     reached:=testing.expect(t,pause_reached(&pauses,.Cache_Write),"the server waits once it found the output whole")

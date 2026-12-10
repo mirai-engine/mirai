@@ -1044,6 +1044,8 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
     kcache.client_open(&member,&mac.team,org)
     defer kcache.client_close(&member)
     testing.expect(t,kcache.give(&member,&mac.s,key,output),"a member gives the output")
+    kcache.drain(&member)
+    testing.expect_value(t,member.given,1)
     Case :: struct {scopes:authority.Scopes,takes,gives:bool}
     for c in ([]Case{{{.Cache_Read},true,false},{{.Cache_Write},true,true}}) {
         se:remote.Session
@@ -1058,7 +1060,9 @@ a_build_machine_bears_a_token_of_the_orgs_cache :: proc(t:^testing.T) {
         took:=kcache.fetch(&bearer,&ci.s,{key},outputs[:])
         testing.expectf(t,took==c.takes && (outputs[0]==output)==c.takes,"%v takes: %v %v",c.scopes,took,outputs[0]==output)
         other:=store.address_of_bytes(transmute([]u8)string("another key"))
-        testing.expectf(t,kcache.give(&bearer,&ci.s,other,output)==c.gives,"%v gives",c.scopes)
+        testing.expect(t,kcache.give(&bearer,&ci.s,other,output),"what a client gives is queued at once")
+        kcache.drain(&bearer)
+        testing.expectf(t,(bearer.given==1)==c.gives,"%v gives",c.scopes)
         kcache.client_close(&bearer)
     }
     // The server let the member's idle session go: its next request dials again.
