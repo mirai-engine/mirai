@@ -615,7 +615,7 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     other:=kai.random_id(kai.Org_Id)
     repo,second,unlisted:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.org_create(&a.l,other,"lab","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&a.l,other,"lab","ana","desk",sv.operator),kai.Error.None)
     for o in ([]kai.Org_Id{org,other}) {
         testing.expect_value(t,remote.repo_set(&a.l,o,{id=repo,name="game"}),kai.Error.None)
         testing.expect_value(t,remote.repo_set(&a.l,o,{id=second,name="kit"}),kai.Error.None)
@@ -802,20 +802,20 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     key:=store.address_of_bytes(transmute([]u8)string("key"))
     output,_:=store.put(&a.s,transmute([]u8)noise_text(600<<10,3))
     store.commit(&a.s)
-    _,_,e:=remote.cache_put(&a.l,org,key,output)
+    _,e:=remote.cache_put(&a.l,org,key,output)
     testing.expect_value(t,e,kai.Error.Missing)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-    stands,disputed,pe:=remote.cache_put(&a.l,org,key,output)
-    testing.expect(t,pe==.None && stands==output && !disputed,"the first output of a key stands")
+    stands,pe:=remote.cache_put(&a.l,org,key,output)
+    testing.expect(t,pe==.None && stands==output,"the first output of a key stands")
     second,_:=store.put(&a.s,transmute([]u8)noise_text(64<<10,4))
     store.commit(&a.s)
     clear(&chunks)
     kai.object_chunks(&a.s,second,kai.scratch_make(),nil,&chunks)
     testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-    stands,disputed,pe=remote.cache_put(&a.l,org,key,second)
-    testing.expect(t,pe==.None && stands==output && disputed,"a second output of the key does not replace it and disputes it")
+    stands,pe=remote.cache_put(&a.l,org,key,second)
+    testing.expect(t,pe==.None && stands==output,"a second output of the key does not replace it")
     // b is in no org: nothing without a token, a read with Cache_Read, no put without Cache_Write.
     outputs:[1]store.Hash
     testing.expect_value(t,remote.cache_get(&b.l,org,{key},outputs[:]),kai.Error.Unauthorized)
@@ -827,7 +827,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
     testing.expect_value(t,outputs[0],output)
     testing.expect_value(t,remote.fetch_objects(&b.l,&b.s,org,kai.CACHE,{output}),kai.Error.None)
     testing.expect(t,kai.object_whole(&b.s,output,kai.scratch_make()),"the output came whole")
-    _,_,pe=remote.cache_put(&b.l,org,store.address_of_bytes(transmute([]u8)string("other")),output)
+    _,pe=remote.cache_put(&b.l,org,store.address_of_bytes(transmute([]u8)string("other")),output)
     testing.expect_value(t,pe,kai.Error.Unauthorized)
     // A token dropped stops serving an open session within ROLE_SECONDS.
     testing.expect_value(t,remote.token_drop(&a.l,org,authority.secret_hash(secret)),kai.Error.None)
@@ -858,7 +858,7 @@ a_cache_keeps_the_first_output_of_a_key :: proc(t:^testing.T) {
         threads[i]=thread.create_and_start_with_poly_data(&w,proc(w:^Writer) {
             defer kai.thread_end()
             sync.barrier_wait(w.start)
-            w.stands,_,w.e=remote.cache_put(&w.l,w.org,w.key,w.output)
+            w.stands,w.e=remote.cache_put(&w.l,w.org,w.key,w.output)
         })
     }
     for th in threads {
@@ -1084,7 +1084,7 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
         clear(&chunks)
         kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
         testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-        _,_,pe:=remote.cache_put(&a.l,org,key,output)
+        _,pe:=remote.cache_put(&a.l,org,key,output)
         testing.expect_value(t,pe,kai.Error.None)
         time.sleep(2*time.Millisecond)
     }
@@ -1094,8 +1094,8 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expect_value(t,swept.outputs,2)
     testing.expect_value(t,remote.cache_get(&a.l,org,keys[:],outputs[:]),kai.Error.None)
     testing.expectf(t,outputs[0]!={} && outputs[1]=={} && outputs[2]=={} && outputs[3]!={},"the outputs asked for longest ago are forgotten: %v",outputs)
-    used:=server_org(&sv,org).cache_index.entries
-    testing.expect(t,len(used)==2 && keys[1] not_in used && keys[2] not_in used,"what was forgotten leaves the index")
+    used:=server_org(&sv,org).cache_used
+    testing.expect(t,len(used)==2 && keys[1] not_in used && keys[2] not_in used,"what was forgotten leaves the order of use")
 }
 
 // A sweep covers every org on the server's disk, also those no request
@@ -1454,7 +1454,7 @@ a_member_of_no_role_reads_nothing_it_was_not_given :: proc(t:^testing.T) {
     _,move_e:=remote.bookmark_move(&n.l,org,private,"main",work,own)
     _,drop_e:=remote.hold_drop(&n.l,org,private,{"a.txt"})
     _,sources_e:=remote.sources(&n.l,org,private,work,&found)
-    _,_,cache_put_e:=remote.cache_put(&n.l,org,key,chunks[0])
+    _,cache_put_e:=remote.cache_put(&n.l,org,key,chunks[0])
     _,invite_e:=remote.invite_make(&n.l,org,.Reader,"friend",3600)
     tries:=[]struct {name:string,e:kai.Error} {
         {"reads its refs",refs_e},
@@ -1575,7 +1575,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     defer device_close(&a)
     org:=kai.random_id(kai.Org_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
     chunks:=make([dynamic]store.Hash,context.temp_allocator)
     for target,space in ([2]kai.Repo_Id{repo,kai.CACHE}) {
@@ -1596,7 +1596,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     // less than it fill it, counted as it came and measured again.
     lab:=kai.random_id(kai.Org_Id)
     halves:=[2]kai.Repo_Id{kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)}
-    testing.expect_value(t,remote.org_create(&a.l,lab,"lab","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&a.l,lab,"lab","ana","desk",sv.operator),kai.Error.None)
     for half,k in halves {
         testing.expect_value(t,remote.repo_set(&a.l,lab,{id=half,name=fmt.tprintf("half %d",k)}),kai.Error.None)
         output,_:=store.put(&a.s,transmute([]u8)noise_text(700<<10,u8(40+k)))
@@ -1628,7 +1628,7 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
     }
     // An org never measured whose packs do not read takes nothing either.
     blind:=kai.random_id(kai.Org_Id)
-    testing.expect_value(t,remote.org_create(&a.l,blind,"blind","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&a.l,blind,"blind","ana","desk",sv.operator),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,blind,{id=unread,name="unread"}),kai.Error.None)
     os.make_directory_all(org_store_root(&sv,blind,unread))
     testing.expect(t,os.write_entire_file(fmt.tprintf("%s/packs",org_store_root(&sv,blind,unread)),{1})==nil)
@@ -1650,7 +1650,7 @@ a_watch_of_another_org_says_nothing_of_the_last :: proc(t:^testing.T) {
     orgs:=[2]kai.Org_Id{kai.random_id(kai.Org_Id),kai.random_id(kai.Org_Id)}
     repo:=kai.random_id(kai.Repo_Id)
     for org in orgs {
-        testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+        testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
         testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
         secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
         _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
@@ -2027,7 +2027,7 @@ a_push_over_the_quota_is_refused_before_it_uploads :: proc(t:^testing.T) {
     defer device_close(&r)
     org:=kai.random_id(kai.Org_Id)
     repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
     secret,_:=remote.invite_make(&a.l,org,.Reader,"ro",3600)
     _,re:=remote.invite_redeem(&r.l,org,secret,"ro","laptop")

@@ -18,7 +18,7 @@ refs_set_get_replace_remove_and_list :: proc(t:^testing.T) {
     _,missing:=ref_get(&s,"library","knight")
     testing.expect_value(t,missing,Error.Missing)
     testing.expect_value(t,ref_set(&s,"library","knight",one),Error.None)
-    testing.expect_value(t,ref_set(&s,"library","castle-2.v1",two),Error.None)
+    testing.expect_value(t,ref_set(&s,"library","castle-2.v1",two,time.Time{_nsec=7}),Error.None)
     testing.expect_value(t,ref_set(&s,"derived","knight",two),Error.None)
     got,error:=ref_get(&s,"library","knight")
     testing.expect(t,error==.None && got==one)
@@ -30,6 +30,7 @@ refs_set_get_replace_remove_and_list :: proc(t:^testing.T) {
     testing.expect_value(t,list_error,Error.None)
     testing.expect_value(t,len(refs),2)
     for ref in refs {testing.expect(t,ref.name=="knight" || ref.name=="castle-2.v1",ref.name)}
+    for ref in refs {testing.expect(t,(ref.time==7)==(ref.name=="castle-2.v1"),"a ref lists when it was set")}
     testing.expect_value(t,ref_remove(&s,"library","knight"),Error.None)
     testing.expect_value(t,ref_remove(&s,"library","knight"),Error.Missing)
     after,_:=ref_list(&s,"library",context.temp_allocator)

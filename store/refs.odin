@@ -15,6 +15,7 @@ import "core:time"
 Ref :: struct {
     name:string,
     hash:Hash,
+    time:i64, // ns: when it was last set
 }
 
 ref_get :: proc(s:^Store,namespace,name:string) -> (hash:Hash,error:Error) {
@@ -131,7 +132,7 @@ ref_list_locked :: proc(s:^Store,namespace:string,allocator:=context.allocator) 
             ref_list_delete(list[:n],allocator)
             return nil,.Out_Of_Memory
         }
-        list[n]={name=cloned,hash=v.address}
+        list[n]={name=cloned,hash=v.address,time=v.time}
         n+=1
     }
     return list[:n],.None

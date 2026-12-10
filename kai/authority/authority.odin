@@ -44,7 +44,7 @@ Doc_Kind :: enum u8 {None,Org,Refs,Uploads}
 
 // The format of each kind of document: a document of another is refused, with
 // no migration, so changing a kind's format is one line here.
-DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=2,.Refs=2,.Uploads=1}
+DOC_VERSIONS :: [Doc_Kind]u16{.None=0,.Org=3,.Refs=2,.Uploads=1}
 
 @(private)
 Doc_Head :: struct #packed {

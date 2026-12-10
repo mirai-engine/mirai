@@ -88,6 +88,7 @@ Org :: struct {
     id:kai.Org_Id,
     name:string,
     cache_policy:Cache_Policy,
+    maker:kai.Key,           // the device that made it on an open server without the operator's secret; zero: made with it
     members:[dynamic]Member, // sorted by key, each once, at least one admin
     departed:[dynamic]Departed, // sorted by key, each once, no member among them
     repos:[dynamic]Repo,     // sorted by id, each once
@@ -383,6 +384,7 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
     w=doc_writer(.Org,allocator)
     kai.write_value(&w,o.id)
     kai.write_value(&w,o.cache_policy)
+    kai.write_value(&w,o.maker)
     kai.write_value(&w,u16le(len(o.members)))
     kai.write_value(&w,u16le(len(o.departed)))
     kai.write_value(&w,u16le(len(o.repos)))
@@ -434,6 +436,7 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
     r:=kai.Reader{data=body}
     o.id=kai.read_value(&r,kai.Org_Id)
     o.cache_policy=kai.read_value(&r,Cache_Policy)
+    o.maker=kai.read_value(&r,kai.Key)
     members:=int(kai.read_value(&r,u16le))
     departed:=int(kai.read_value(&r,u16le))
     repos:=int(kai.read_value(&r,u16le))
@@ -522,8 +525,11 @@ org_read :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -> 
 }
 
 // Makes the org id with admin its one member; Exists when the server has it.
-org_create :: proc(b:Backing,id:kai.Org_Id,name:string,admin:Member,now:i64,allocator:=context.temp_allocator) -> Error {
+// free: an open server made it without the operator's secret, so admin is its
+// maker.
+org_create :: proc(b:Backing,id:kai.Org_Id,name:string,admin:Member,now:i64,free:=false,allocator:=context.temp_allocator) -> Error {
     o:=org_make(id,name,admin,allocator) or_return
+    if free {o.maker=admin.key}
     e:=org_save(b,&o,{},allocator)
     return logged(e==.Conflict?.Exists:e,b,id,{},admin.key,now,allocator,"made the org %s",name)
 }
@@ -669,10 +675,4 @@ policy_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,policy:Cache_Policy,no
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"the cache is written by %s",words[policy])}
     }
     return .Busy
-}
-
-// Adds to the org's log what the server did to its cache on who's request: a
-// dispute of a key or a purge.
-cache_log :: proc(b:Backing,org:kai.Org_Id,who:kai.Key,now:i64,what:string,allocator:=context.temp_allocator) -> Error {
-    return audit(b,org,{},who,now,allocator,"%s",what)
 }

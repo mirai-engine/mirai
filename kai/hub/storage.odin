@@ -46,7 +46,7 @@ Org_Stores :: struct {
     cache:Kept,
     used:[Space]i64,       // bytes of each space, as last measured and written since; under the server's lock
     measured:[Space]time.Tick,
-    cache_index:Cache_Index, // under cache_lock
+    cache_used:map[store.Hash]i64, // key: when this process last set its ref for a hit, ns; under the server's lock
     cache_lock:sync.Mutex, // a key of the cache is read and set under it
 }
 
@@ -324,12 +324,17 @@ org_holds :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (bytes:i64,known:boo
     return measured,true
 }
 
-// The bytes a space of org has left under its quota (--quota for all its
+// The bytes a space of org has left under its quota (org_quota for all its
 // repositories together, --cache-quota for its cache), as many as there are
-// with no quota: Full with none left, Failed while what it holds is not known.
+// with no quota: Full with none left, Failed while what it holds, or its
+// quota, is not known.
 @(private)
 org_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (room:u64,refusal:kai.Refusal) {
-    quota:=space==.Repos?sv.options.quota:sv.options.cache_quota
+    quota:=sv.options.cache_quota
+    if space==.Repos {
+        known:bool
+        if quota,known=org_quota(sv,org);!known {return 0,.Failed}
+    }
     if quota<=0 {return max(u64),.None}
     used,known:=org_holds(sv,org,space)
     if !known {return 0,.Failed}

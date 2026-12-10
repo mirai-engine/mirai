@@ -263,7 +263,7 @@ send :: proc(c:^Client,g:Give) -> bool {
         if !reach(c,line) {return false}
         lacking,e:=remote.missing(&line.l,c.org,kai.CACHE,chunks[:])
         if e==.None && len(lacking)>0 {e=remote.put(&line.l,g.s,c.org,kai.CACHE,lacking)}
-        if e==.None {_,_,e=remote.cache_put(&line.l,c.org,g.key,g.output)}
+        if e==.None {_,e=remote.cache_put(&line.l,c.org,g.key,g.output)}
         if e==.None {return true}
         if !lost(c,line,e,held) {return false}
     }

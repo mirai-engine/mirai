@@ -153,7 +153,7 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     org,other:=kai.random_id(kai.Org_Id),kai.random_id(kai.Org_Id)
     public,private:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.org_create(&ana.l,other,"hidden studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.org_create(&ana.l,other,"hidden studio","ana","desk",sv.operator),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&ana.l,org,{id=public,name="lighthouse",access=.Public}),kai.Error.None)
     testing.expect_value(t,remote.repo_set(&ana.l,org,{id=private,name="vault"}),kai.Error.None)
     revision:=change_of(t,&ana.s,&ana.identity,{{"readme.txt","<script>alert(1)</script>\n"},{"assets/a.bin","\x00\x01\x02"}})
@@ -607,7 +607,7 @@ an_unknown_org_makes_nothing_on_a_server :: proc(t:^testing.T) {
     made:[3]kai.Org_Id
     for &org,k in made {
         org=kai.random_id(kai.Org_Id)
-        e:=remote.org_create(&ana.l,org,fmt.tprintf("studio %d",k),"ana","desk",{})
+        e:=remote.org_create(&ana.l,org,fmt.tprintf("studio %d",k),"ana","desk",sv.operator)
         testing.expect_value(t,e,k<2?kai.Error.None:kai.Error.No_Space)
     }
     listed,le:=authority.orgs_list(sv.backing)
@@ -664,50 +664,4 @@ the_web_view_answers_100_continue_and_stops_with_idle_clients :: proc(t:^testing
     stopped=true
     took:=time.tick_since(started)
     testing.expectf(t,took<time.Second,"the server stops in %v with clients idle and slow",took)
-}
-
-// /metrics says what the server counts, as plain text a scraper reads, and
-// names no org, repository, member, key or object: only how many.
-@(test)
-metrics_endpoint_reports_server_counters_without_secrets :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-web-metrics")
-    sv:Server
-    if !web_test_start(t,&sv,folder,"127.0.0.1:0") {return}
-    defer server_stop(&sv)
-    a:Device
-    if !device_open(t,&a,&sv,folder,"a") {return}
-    defer device_close(&a)
-    org:=kai.random_id(kai.Org_Id)
-    repo:=kai.random_id(kai.Repo_Id)
-    testing.expect_value(t,remote.org_create(&a.l,org,"lighthouse","ana","desk",{}),kai.Error.None)
-    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="keeper-game"}),kai.Error.None)
-    revision:=change_of(t,&a.s,&a.identity,{{"notes.txt","the keeper"}})
-    publish(t,&a,org,repo,revision)
-    testing.expect_value(t,remote.member_remove(&a.l,org,kai.identity_make().key),kai.Error.Missing)
-    key:=store.address_of_bytes(transmute([]u8)string("a key"))
-    output,_:=store.put(&a.s,transmute([]u8)string("what the key builds"))
-    store.commit(&a.s)
-    chunks:=make([dynamic]store.Hash,context.temp_allocator)
-    kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks)
-    testing.expect_value(t,remote.put(&a.l,&a.s,org,kai.CACHE,chunks[:]),kai.Error.None)
-    _,_,pe:=remote.cache_put(&a.l,org,key,output)
-    testing.expect_value(t,pe,kai.Error.None)
-    outputs:[2]store.Hash
-    testing.expect_value(t,remote.cache_get(&a.l,org,{key,store.address_of_bytes({9})},outputs[:]),kai.Error.None)
-    server_sweep(&sv)
-    status,head,text:=http(sv.web.port,"GET","/metrics")
-    testing.expect_value(t,status,200)
-    testing.expect(t,strings.contains(head,"text/plain"),"the counters are plain text")
-    for line in ([]string{"kai_orgs 1\n","kai_repositories 1\n","kai_cache_entries 1\n","kai_cache_disputes 0\n","kai_cache_hits_total 1\n",
-        "kai_cache_misses_total 1\n","kai_sweeps_total 1\n","kai_connections{class=\"member\"} 1\n","kai_requests_total{kind=\"Cache_Put\"} 1\n",
-        "kai_refusals_total{code=\"Missing\"} 1\n","kai_scrub_damaged_total 0\n"}) {
-        testing.expectf(t,strings.contains(text,line),"/metrics says %q:\n%s",line,text)
-    }
-    testing.expect(t,!strings.contains(text,"kai_storage_bytes 0\n") && strings.contains(text,"kai_storage_bytes "),"the bytes the stores hold are counted")
-    k,o,r,x:=a.identity.key,org,repo,output
-    buffer:[4][64]u8
-    for secret in ([]string{"lighthouse","keeper","ana","desk",kai.hex_text(k[:8],buffer[0][:]),kai.hex_text(o[:8],buffer[1][:]),
-        kai.hex_text(r[:8],buffer[2][:]),kai.hex_text(x[:8],buffer[3][:])}) {
-        testing.expectf(t,!strings.contains(text,secret),"/metrics names nothing of who or what: %q",secret)
-    }
 }

@@ -19,7 +19,7 @@ import "mirai:std/base"
 import "mirai:store"
 
 KAI_USAGE :: "kai init [--reset] | kai status [--ignored] | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai log --moves [bookmark] [-n N] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] [--delete name] | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace prune [--project P] [--store S]"
-KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--access public|org|listed]] [--retry] | kai publish [bookmark] --revert <change> | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--force] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role none|reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org|listed | kai org repo <org> access <repository> public|org|listed [--least R] | kai org repo <org> access <repository> <member> --role R | kai org repo <org> access <repository> <member> --remove | kai org repo <org> hold <repository> <path> [--least R] [<member>...] | kai org repo <org> hold <repository> <path> --remove | kai org repo <org> remove <repository> | kai org audit <org> [-n N] | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org cache <org> stats | kai org cache <org> policy writers|tokens-only | kai org cache <org> purge [--by <member>] [--since <days>] | kai org web [<org|server>] | kai serve [options] [--store S]"
+KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--access public|org|listed]] [--retry] | kai publish [bookmark] --revert <change> | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--force] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role none|reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org|listed | kai org repo <org> access <repository> public|org|listed [--least R] | kai org repo <org> access <repository> <member> --role R | kai org repo <org> access <repository> <member> --remove | kai org repo <org> hold <repository> <path> [--least R] [<member>...] | kai org repo <org> hold <repository> <path> --remove | kai org repo <org> remove <repository> | kai org audit <org> [-n N] | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org cache <org> stats | kai org cache <org> policy writers|tokens-only | kai org cache <org> purge [--since <days>] | kai org web [<org|server>] | kai serve [options] [--store S]"
 
 @(private="file")
 Kai_Flag :: enum u8 {Reset,Stat,Ops,Moves,Amend,Offline,Ours,Theirs,Mark,All,Retry,Release,Force,Remove,Ignored}
@@ -30,7 +30,7 @@ KAI_FLAGS :: [Kai_Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Move
 // What the verbs of mirai kai take, besides --store and their positionals.
 @(private="file")
 Kai_Args :: struct {
-    folder,message,change,org,role,least,access,server,operator,name,scope,label,to,drop,revert,by:string,
+    folder,message,change,org,role,least,access,server,operator,name,scope,label,to,drop,revert:string,
     limit,days,since:int,
     flags:bit_set[Kai_Flag],
     picks:[dynamic]string, // --pick, once per field
@@ -46,7 +46,7 @@ KAI_OPTIONS :: [?][2]string{
     {"bookmark","--project --delete"},{"sandbox","--project"},{"workspace","--project"},
     {"publish","--project -m --org --access --retry --revert"},{"pull","--project"},{"lock","--project --release --force"},{"join",""},
     {"org me",""},{"org new","--server --operator"},{"org list",""},{"org show",""},{"org member","--role --remove"},
-    {"org repo","--project --least --role --remove"},{"org audit","-n"},{"org invite","--role --name --drop"},{"org token","--scope --label --days"},{"org cache","--by --since"},
+    {"org repo","--project --least --role --remove"},{"org audit","-n"},{"org invite","--role --name --drop"},{"org token","--scope --label --days"},{"org cache","--since"},
 }
 
 // What a token holds when --scope and --days do not say.
@@ -128,7 +128,6 @@ kai_args :: proc(verb:string,args:[]string,a:^Kai_Args) -> int {
         case "--name": a.name=value
         case "--scope": a.scope=value
         case "--label": a.label=value
-        case "--by": a.by=value
         case "--since":
             parsed:bool
             if a.since,parsed=strconv.parse_int(value);!parsed || a.since<1 || a.since>36500 {
@@ -203,10 +202,9 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
             _,known:=ka.scopes_of(strings.split(a.scope!=""?a.scope:TOKEN_SCOPE,",",context.temp_allocator))
             fits=(n==3 && action=="new" && known) || ((n==2 || (n==4 && action=="drop")) && a.scope=="" && a.label=="" && a.days==0)
         case "cache":
-            plain:=a.by=="" && a.since==0
             switch action {
-            case "stats": fits=n==3 && plain
-            case "policy": fits=n==4 && plain && (a.positionals[3]=="writers" || a.positionals[3]=="tokens-only")
+            case "stats": fits=n==3 && a.since==0
+            case "policy": fits=n==4 && a.since==0 && (a.positionals[3]=="writers" || a.positionals[3]=="tokens-only")
             case "purge": fits=n==3
             }
         }
@@ -1004,19 +1002,12 @@ kai_token :: proc(t:^remote.Team,a:^Kai_Args) -> int {
 }
 
 // mirai kai org cache: what the org's cache holds, who writes it and
-// forgetting what a member set.
+// forgetting what it was given.
 @(private="file")
 kai_cache :: proc(t:^remote.Team,a:^Kai_Args) -> int {
     command:="org cache"
     id,oe:=ka.org_find(t,a.positionals[1])
     if oe!=.None {return kai_why(command,t)}
-    by:vcs.Key
-    if a.by!="" {
-        org_fresh(t,id,false)
-        m,me:=ka.member_find(t,id,a.by)
-        if me!=.None {return kai_why(command,t)}
-        by=m.key
-    }
     se:remote.Session
     if remote.team_connect(t,id,&se)!=.None {return kai_why(command,t)}
     defer remote.session_close(&se)
@@ -1025,7 +1016,7 @@ kai_cache :: proc(t:^remote.Team,a:^Kai_Args) -> int {
     case "stats":
         stats:remote.Cache_Stats
         if stats,e=remote.cache_stats(&se,id);e==.None {
-            fmt.printfln("%d outputs, %s, %d disputed",stats.entries,base.bytes_text(i64(stats.bytes)),stats.disputes)
+            fmt.printfln("%d outputs, %s",stats.entries,base.bytes_text(i64(stats.bytes)))
         }
     case "policy":
         policy:=a.positionals[3]=="writers"?authority.Cache_Policy.Writers:.Tokens_Only
@@ -1036,7 +1027,7 @@ kai_cache :: proc(t:^remote.Team,a:^Kai_Args) -> int {
         since:i64
         if a.since>0 {since=time.now()._nsec-i64(a.since)*24*i64(time.Hour)}
         removed:int
-        if removed,e=remote.cache_purge(&se,id,by,since);e==.None {fmt.printfln("%d outputs forgotten.",removed)}
+        if removed,e=remote.cache_purge(&se,id,since);e==.None {fmt.printfln("%d outputs forgotten.",removed)}
     }
     if e!=.None {
         remote.team_said(t,&se,e)

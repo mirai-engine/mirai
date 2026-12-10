@@ -62,7 +62,7 @@ Msg :: enum u8 {
     Hold_Drop,     // org, repo, force u8, count u16 x path -> dropped u16
     // Fail(Locked) of a Bookmark_Move or a Hold_Set names the hold in the way after the code: the key of who stands behind it, and its path.
     Cache_Get,     // org, count u16 x key -> count x output address (zero: a miss)
-    Cache_Put,     // org, key, output -> the output that stands for key, disputed u8 (1: another output was offered for key)
+    Cache_Put,     // org, key, output -> the output that stands for key
     Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
     Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
@@ -72,8 +72,8 @@ Msg :: enum u8 {
     Audit_Read,    // org, limit u16 -> the last lines of the org's log, oldest first (authority.audit_parse reads one): an admin's
     Obliterate,    // org, repo, count u16 x object: read whole and refused, no server does it yet
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy) -> Ok: an admin's
-    Cache_Purge,   // org, by key (zero: anyone), since i64 (ns; 0: ever) -> removed u32: the keys by set since, forgotten; an admin's
-    Cache_Stats,   // org -> bytes u64, entries u32, disputes u32: what the org's cache holds
+    Cache_Purge,   // org, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
+    Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
     Orgs_List,     // (no org): read whole and refused, no server does it yet
 }
 

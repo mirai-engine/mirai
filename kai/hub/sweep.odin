@@ -121,21 +121,20 @@ ref_wrote :: proc(se:^Caller,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.
 // keep wrote; then the heads that ended (authority.heads_retire) are roots
 // no more. What is left of a repository the org lists no more goes while the
 // authority keeps a document or a store of it. In its cache, the outputs
-// nobody asked for within --cache-ttl, and past its quota those asked for
-// longest ago (sweep_cache). A chunk written
-// within store.GRACE stays, unless the server's sweeps reclaim at once
-// (Server_Options.sweep_reclaim); the pack the server still writes is sealed
-// by the sweep, so its dead chunks go with the rest.
+// nobody asked for within --cache-ttl, and at its quota those asked for
+// longest ago (sweep_cache). A chunk written within store.GRACE stays, unless
+// the server's sweeps reclaim at once (Server_Options.sweep_reclaim); the
+// pack the server still writes is sealed by the sweep, so its dead chunks go
+// with the rest.
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     at:=now=={}?time.now():now
-    sync.atomic_add(&sv.counts.sweeps,1)
     orgs,_:=authority.orgs_list(sv.backing)
     for id in orgs {
         if sync.atomic_load(&sv.stopping) {return}
         sweep_repos(sv,id,at,&swept)
         if store_exists(sv,id,kai.CACHE) {
             if k,_:=store_take(sv,id,kai.CACHE);k!=nil {
-                sweep_cache(sv,id,server_org(sv,id),k,at,&swept)
+                sweep_cache(sv,server_org(sv,id),k,at,&swept)
                 store_done(sv,k)
             }
         }
@@ -228,38 +227,45 @@ sweep_store :: proc(s:^store.Store,live:[]store.Hash,options:store.Sweep_Options
 
 // Sweeps the cache of an org with its gate exclusive: no key is set between
 // the check that its output is whole and the write (Cache_Put) while keys are
-// forgotten and what none names is reclaimed. A key nobody asked for within
-// the cache's time (--cache-ttl) goes; past --cache-quota, those asked for
-// longest ago go until what the rest name is CACHE_LOW percent of it. When
-// each was asked for is in the cache's index, which a restart keeps.
+// forgotten and what none names is reclaimed. A key whose ref is older than
+// --cache-ttl goes; at --cache-quota, the oldest go until the outputs of the
+// rest are CACHE_LOW percent of it.
 @(private)
-sweep_cache :: proc(sv:^Server,org:kai.Org_Id,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept) {
+sweep_cache :: proc(sv:^Server,o:^Org_Stores,k:^Kept,at:time.Time,swept:^Swept) {
     s:=&k.s
     sync.rw_mutex_lock(&k.gate.lock)
     defer sync.rw_mutex_unlock(&k.gate.lock)
-    sync.mutex_lock(&o.cache_lock)
-    if x,indexed:=cache_index(sv,org,o,s,at._nsec);indexed {
-        ttl:=sv.options.cache_ttl>0?sv.options.cache_ttl:CACHE_TTL_DAYS*24*time.Hour
-        cut:=at._nsec-i64(ttl)
-        entries:=make([dynamic]Cache_Entry,0,len(x.entries),context.temp_allocator)
-        total:u64
-        for _,e in x.entries {
-            append(&entries,e)
-            total+=u64(e.bytes)
+    refs,e:=store.ref_list(s,CACHE_NAMESPACE,context.temp_allocator)
+    if e!=.None {return}
+    slice.sort_by(refs,proc(a,b:store.Ref) -> bool {return a.time<b.time})
+    ttl:=sv.options.cache_ttl>0?sv.options.cache_ttl:CACHE_TTL_DAYS*24*time.Hour
+    cut:=at._nsec-i64(ttl)
+    // At the quota, what the outputs read as says what stays: the packs keep
+    // what was forgotten until a sweep rewrites them.
+    keep:=max(u64)
+    sizes:=make([]u64,len(refs),context.temp_allocator)
+    if sv.options.cache_quota>0 {
+        if usage,ue:=store.usage(s);ue==.None && usage.bytes>=sv.options.cache_quota {
+            total:u64
+            for x,i in refs {
+                if object,oe:=store.object_open(s,x.hash);oe==.None {
+                    sizes[i]=store.object_size(&object)
+                    store.object_close(&object)
+                }
+                total+=sizes[i]
+            }
+            if total>=u64(sv.options.cache_quota) {keep=u64(sv.options.cache_quota)*CACHE_LOW/100}
         }
-        slice.sort_by(entries[:],proc(a,b:Cache_Entry) -> bool {return a.read_at<b.read_at})
-        going:=make([dynamic]store.Hash,context.temp_allocator)
-        low:=sv.options.cache_quota>0?u64(sv.options.cache_quota)*CACHE_LOW/100:max(u64)
-        over:=sv.options.cache_quota>0 && total>u64(sv.options.cache_quota)
-        for e in entries {
-            if i64(e.read_at)>=cut && (!over || total<=low) {break}
-            append(&going,e.key)
-            total-=u64(e.bytes)
-        }
-        swept.outputs+=cache_forget(s,x,going[:])
-        cache_flush(sv,org,x,true)
     }
-    sync.mutex_unlock(&o.cache_lock)
+    left:u64
+    for size in sizes {left+=size}
+    n:=0
+    for x,i in refs {
+        if x.time>=cut && left<=keep {break}
+        left-=sizes[i]
+        n+=1
+    }
+    swept.outputs+=cache_forget(sv,o,s,refs[:n])
     // An output on its way to its key has no Uploads to keep it: it stays
     // store.GRACE, also when the sweep reclaims at once.
     sweep_store(s,nil,{now=at,reclaim=sv.options.sweep_reclaim,since=time.time_add(at,-store.GRACE),wait=true,whole=true},swept)

@@ -3,7 +3,6 @@ package hub
 import "core:fmt"
 import "core:mem"
 import "core:strings"
-import "core:sync"
 import "core:time"
 import "core:unicode/utf8"
 import "mirai:kai"
@@ -15,7 +14,6 @@ import "mirai:store"
 //   /                       the orgs the device signed in is in, and every repository it reads of others
 //   /in/<secret>            a link a device asked for (links.odin): it signs the browser in, once
 //   /logout                 ends the session
-//   /metrics                what the server counts, as plain text for a scraper (metrics_page)
 //   /<org>                  an org's repositories and, for its members, who is in it
 //   /<org>/<repo>           a repository's shared bookmarks and the history of main
 //   /<org>/<repo>/c/<rev>   a change: what it says and the files it changed
@@ -44,9 +42,6 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
     case path=="/healthz":
         out.type="text/plain; charset=utf-8"
         append(&out.body,"ok")
-        return
-    case path=="/metrics" && r.method!=.POST:
-        metrics_page(sv,out)
         return
     case strings.has_prefix(path,"/in/") && r.method==.GET:
         secret:[32]u8
@@ -568,89 +563,3 @@ table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;
 pre.text{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px;overflow:auto;font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap}
 code{font:13px ui-monospace,monospace}
 button.link{border:0;padding:0;background:none;color:var(--accent);font:inherit;cursor:pointer}`
-
-// What the server counts since it started, for /metrics: each atomic.
-@(private)
-Counts :: struct {
-    requests:[kai.Msg]u64,
-    refusals:[kai.Refusal]u64,
-    cache_hits,cache_misses:u64,
-    sweeps:u64,
-    scrubbed:u64,      // chunks a scrub checked
-    damaged:u64,       // of them, not what their address says
-    healed:u64,        // of those, brought again whole from a member
-}
-
-// The counters of the server as plain text, one `name value` or
-// `name{label="value"} value` a line: what a scraper of Prometheus reads.
-// Nothing names an org, a repository, a member or a key: only how many.
-@(private)
-metrics_page :: proc(sv:^Server,out:^Out) {
-    out.type="text/plain; version=0.0.4; charset=utf-8"
-    header_add(out,"Cache-Control: no-store\r\n")
-    b:=strings.builder_make(context.temp_allocator)
-    line :: proc(b:^strings.Builder,name:string,value:u64,label:="",label_value:="") {
-        if label=="" {
-            fmt.sbprintf(b,"kai_%s %d\n",name,value)
-        } else {
-            fmt.sbprintf(b,"kai_%s{{%s=\"%s\"}} %d\n",name,label,label_value,value)
-        }
-    }
-    unproved,members,guests:u64
-    sync.mutex_lock(&sv.lock)
-    for x in sv.slots {
-        switch {
-        case !x.open:
-        case !x.proved: unproved+=1
-        case x.guest: guests+=1
-        case: members+=1
-        }
-    }
-    sync.mutex_unlock(&sv.lock)
-    line(&b,"connections",unproved,"class","unproved")
-    line(&b,"connections",members,"class","member")
-    line(&b,"connections",guests,"class","guest")
-    orgs,_:=authority.orgs_list(sv.backing)
-    line(&b,"orgs",u64(len(orgs)))
-    repos:u64
-    cache:Cache_Count
-    for org in orgs {
-        if o,e:=authority.org_read(sv.backing,org);e==.None {repos+=u64(len(o.repos))}
-        sync.mutex_lock(&sv.lock)
-        kept:=sv.orgs[org]
-        sync.mutex_unlock(&sv.lock)
-        if kept==nil {continue}
-        sync.mutex_lock(&kept.cache_lock)
-        if kept.cache_index.loaded {
-            c:=cache_count(&kept.cache_index)
-            cache.bytes+=c.bytes
-            cache.entries+=c.entries
-            cache.disputes+=c.disputes
-        }
-        sync.mutex_unlock(&kept.cache_lock)
-    }
-    line(&b,"repositories",repos)
-    stored:u64
-    places,_:=stores_kept(sv)
-    for p in places {
-        if usage,e:=store.usage_at(org_store_root(sv,p.org,p.repo));e==.None {stored+=u64(usage.bytes)}
-    }
-    line(&b,"storage_bytes",stored)
-    line(&b,"cache_bytes",cache.bytes)
-    line(&b,"cache_entries",u64(cache.entries))
-    line(&b,"cache_disputes",u64(cache.disputes))
-    c:=&sv.counts
-    line(&b,"cache_hits_total",sync.atomic_load(&c.cache_hits))
-    line(&b,"cache_misses_total",sync.atomic_load(&c.cache_misses))
-    line(&b,"sweeps_total",sync.atomic_load(&c.sweeps))
-    line(&b,"scrubbed_chunks_total",sync.atomic_load(&c.scrubbed))
-    line(&b,"scrub_damaged_total",sync.atomic_load(&c.damaged))
-    line(&b,"scrub_healed_total",sync.atomic_load(&c.healed))
-    for kind in kai.Msg {
-        if n:=sync.atomic_load(&c.requests[kind]);n>0 {line(&b,"requests_total",n,"kind",fmt.tprint(kind))}
-    }
-    for refusal in kai.Refusal {
-        if n:=sync.atomic_load(&c.refusals[refusal]);n>0 {line(&b,"refusals_total",n,"code",fmt.tprint(refusal))}
-    }
-    append(&out.body,..b.buf[:])
-}

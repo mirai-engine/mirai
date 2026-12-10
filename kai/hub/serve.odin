@@ -5,8 +5,9 @@ import "core:os"
 import "core:strconv"
 import "core:time"
 import "mirai:kai"
+import "mirai:std/base"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] [--scrub-gb-hour N] [--reclaim] | kai serve --verify [--root <folder>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open [--open-quota <bytes>]] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--cache-ttl <days>] [--reclaim] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process is asked to stop (kai.Stop), then stops
 // it clean (server_stop) and ends with 0: what `mirai kai serve` and the
@@ -25,7 +26,6 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--po
 // no ref. Without it a sweep rewrites only the packs under half live.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
-    options.scrub=SCRUB_GB_HOUR<<30
     public:string
     verify,served:=false,false // served: an argument only a running server reads was given
     usage :: proc(program:string) -> int {
@@ -66,14 +66,12 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--quota":
             options.quota,ok=strconv.parse_i64(value)
             ok&&=options.quota>0
+        case "--open-quota":
+            options.open_quota,ok=strconv.parse_i64(value)
+            ok&&=options.open_quota>0
         case "--cache-quota":
             options.cache_quota,ok=strconv.parse_i64(value)
             ok&&=options.cache_quota>0
-        case "--scrub-gb-hour":
-            gb:int
-            gb,ok=strconv.parse_int(value)
-            ok&&=gb>=0 && gb<=1<<20
-            options.scrub=i64(gb)<<30
         case "--cache-ttl":
             days:int
             days,ok=strconv.parse_int(value)
@@ -83,7 +81,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         }
         if !ok {return usage(program)}
     }
-    if options.web!="" && options.http=="" {return usage(program)}
+    if options.web!="" && options.http=="" || options.open_quota>0 && !options.open {return usage(program)}
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
     if verify {
         if served {return usage(program)}
@@ -113,7 +111,8 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         fmt.printfln("web view on TCP %d, opened at %s (put a TLS reverse proxy before it)",sv.web.port,sv.web.address_text)
     }
     if options.open {
-        fmt.println("anyone who reaches it may make an org (--open)")
+        fmt.printfln("anyone who reaches it may make an org (--open): one a device, %d a day from one address, each holding %s",OPEN_PER_ADDRESS_DAY,base.bytes_text(options.open_quota>0?options.open_quota:OPEN_QUOTA))
+        fmt.printfln("operator: %s (an org made with it is bounded by --quota alone)",kai.hex_text(sv.operator[:],secret[:]))
     } else {
         fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
         fmt.println("an org is made with: mirai kai org new <name> --server <server> --operator <operator>")

@@ -47,16 +47,16 @@ Server_Options :: struct {
     key:string,   // the file of the server's secrets (server_secrets); "": <root>/key
     host:string,  // IPv4 to bind; "" for every interface
     port:int,     // 0: kai.KAI_PORT; -1: one the system chooses
-    open:bool,    // anyone may make an org, else only who holds the operator's secret
+    open:bool,    // anyone may make an org, else only who holds the operator's secret (open.odin)
+    open_quota:i64, // bytes the repositories of an org made freely on an open server may hold; 0: OPEN_QUOTA
     max_orgs:int, // 0: ORGS_DEFAULT
-    quota:i64,    // bytes the repositories of one org may hold; 0: no bound
+    quota:i64,    // bytes the repositories of one org may hold, but of one made freely on an open server; 0: no bound
     cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago, down to CACHE_LOW percent; 0: no bound
     cache_ttl:time.Duration, // an output of a cache nobody asked for this long goes at the next sweep; 0: CACHE_TTL_DAYS
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
     stop:time.Duration, // 0: STOP_SECONDS
     sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
-    scrub:i64,          // bytes of chunks its scrub checks an hour, a share every SCRUB_SECONDS (server_scrub); 0: none
     connections:int,    // 0: SERVER_CONNECTIONS
     guests:int,         // 0: GUEST_SEATS
     guests_per_address:int, // 0: GUESTS_PER_ADDRESS
@@ -87,9 +87,8 @@ Server :: struct {
     stopping:bool,          // atomic
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
-    scrubber:^thread.Thread, // with options.scrub
     web:Web,
-    counts:Counts,          // what /metrics says
+    open:Open_Ledger,       // the free orgs an open server's addresses made
     allocator:runtime.Allocator,
 }
 
@@ -156,7 +155,6 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
             }
         },server_context(sv))
     }
-    scrub_start(sv)
     return "",true
 }
 
@@ -205,7 +203,6 @@ server_stop :: proc(sv:^Server) {
         thread.join(sv.sweeper)
         thread.destroy(sv.sweeper)
     }
-    scrub_stop(sv)
     began:=time.tick_now()
     cut:=false
     sync.mutex_lock(&sv.lock)
@@ -224,7 +221,6 @@ server_stop :: proc(sv:^Server) {
         }
     }
     sync.mutex_unlock(&sv.lock)
-    caches_flush(sv)
     server_free(sv)
 }
 
@@ -238,7 +234,7 @@ server_free :: proc(sv:^Server) {
         }
         delete(o.repos)
         if o.cache.open {store.close(&o.cache.s)}
-        delete(o.cache_index.entries)
+        delete(o.cache_used)
         free(o,sv.allocator)
     }
     delete(sv.orgs)
@@ -248,6 +244,7 @@ server_free :: proc(sv:^Server) {
     delete(sv.web.links)
     delete(sv.web.sessions)
     delete(sv.web.address_text,sv.allocator)
+    delete(sv.open.made)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
     crypto.zero_explicit(&sv.operator,32)
@@ -488,7 +485,6 @@ refuse :: proc(se:^Caller,id:u32,refusal:kai.Refusal,why:string) -> bool {
     id_bytes:=transmute([4]u8)u32le(id)
     copy(head[:],id_bytes[:])
     head[4]=u8(refusal)
-    sync.atomic_add(&se.sv.counts.refusals[refusal],1)
     return kai.conn_send(se.c,.Fail,head[:],transmute([]u8)why)
 }
 
@@ -552,7 +548,6 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
-    sync.atomic_add(&se.sv.counts.requests[kind],1)
     if kind==.Web_Link {return request_web_link(se,id,r)}
     if kind==.Orgs_List {return request_pending(se,kind,id,r)}
     org:=kai.read_value(r,kai.Org_Id)

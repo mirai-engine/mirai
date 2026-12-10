@@ -153,14 +153,21 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         device:=kai.read_sized(r)
         secret:=kai.read_value(r,[32]u8)
         if !whole(r) {return false}
-        if !sv.options.open && crypto.compare_constant_time(secret[:],sv.operator[:])!=1 {
+        operator:=is_operator(sv,secret)
+        if !sv.options.open && !operator {
             return refuse(se,id,.Unauthorized,"this server makes an org only for who holds its operator's secret: ask who runs it")
         }
         // An org is made only while the server can count those it keeps.
         orgs,le:=authority.orgs_list(b)
         if le!=.None {return settle(se,id,le)}
         if len(orgs)>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
-        return settle(se,id,authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now))
+        free:=sv.options.open && !operator
+        if free {
+            if allowed,served:=open_begin(se,id,orgs,now);!allowed {return served}
+        }
+        e:=authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now,free)
+        if free {open_end(se,now,e==.None)}
+        return settle(se,id,e)
     case .Org_Read:
         if !whole(r) {return false}
         o,e:=authority.org_read(b,org)

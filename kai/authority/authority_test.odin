@@ -1076,6 +1076,7 @@ sample_org :: proc() -> (o:Org) {
     a:=context.temp_allocator
     o,_=org_make(ORG,"studio",{key=key(1),name="ana",device="pc"},a)
     o.cache_policy=.Tokens_Only
+    o.maker=key(ADMIN)
     append(&o.members,Member{key(2),.None,"bo","mac"},Member{key(3),.Reader,"cy","pc"})
     append(&o.departed,Departed{key(7),NOW},Departed{key(8),NOW})
     roles:=make([dynamic]Repo_Role,a)
@@ -1178,7 +1179,7 @@ hostile :: proc(t:^testing.T,what:string,sample:proc() -> $T,encode:proc(x:^T,al
 // a list out of order.
 @(test)
 hostile_documents_are_refused :: proc(t:^testing.T) {
-    hostile(t,"org",sample_org,org_encode,org_reads,size_of(Doc_Head)+size_of(kai.Org_Id)+1,5,[]Fault(Org){
+    hostile(t,"org",sample_org,org_encode,org_reads,size_of(Doc_Head)+size_of(kai.Org_Id)+1+size_of(kai.Key),5,[]Fault(Org){
         {"another org's id",proc(o:^Org) {o.id=kai.Org_Id{0=8}}},
         {"no admin",proc(o:^Org) {o.members[0].role=.Writer}},
         {"a cache policy it does not know",proc(o:^Org) {o.cache_policy=Cache_Policy(9)}},
@@ -1250,7 +1251,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
     o:=sample_org()
     w:=org_encode(&o,context.temp_allocator)
     back,e:=org_of_bytes(w.data[:])
-    testing.expect(t,e==.None && back.cache_policy==.Tokens_Only && len(back.departed)==2 && back.repos[0].access==.Listed && back.repos[0].min_role==.Writer && len(back.repos[0].roles)==2 && back.repos[1].owner_repo==repo(1))
+    testing.expect(t,e==.None && back.cache_policy==.Tokens_Only && back.maker==key(ADMIN) && len(back.departed)==2 && back.repos[0].access==.Listed && back.repos[0].min_role==.Writer && len(back.repos[0].roles)==2 && back.repos[1].owner_repo==repo(1))
     r:=sample_refs()
     rw:=refs_encode(&r,context.temp_allocator)
     refs,re:=refs_of_bytes(rw.data[:])
