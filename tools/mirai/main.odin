@@ -24,8 +24,8 @@ COMMANDS :: [?]Command{
     {"play",PLAY_TEST_USAGE,"Plays the scenarios of a project (gameplay tests in tests/scenarios) in a headless editor and says which pass",cmd_play},
     {"play",PLAY_AUDIT_USAGE,"Plays a project in a headless editor and audits it (problems, materials, animations, a cursor hidden over a menu, frame time): one line per red flag with its fix, PASS or FAIL",cmd_play},
     {"new",NEW_USAGE,"Creates a project from a template of templates/, a Kai workspace of its own unless --no-kai",cmd_new},
-    {"kai",KAI_USAGE,"The version control of a project: its working change, the log, new changes, undo, conflicts and bookmarks",cmd_kai},
-    {"kai",KAI_TEAM_USAGE,"The orgs of this machine on their servers: its profile, members and roles, repositories, invites, tokens, publish, pull, update, fetch, file locks, and a server (mirai kai serve)",cmd_kai},
+    {"kai",KAI_USAGE,"The version control of a project: its working change and what it changed, the log, commits, switching and merging changes, undo and redo, conflicts and bookmarks",cmd_kai},
+    {"kai",KAI_TEAM_USAGE,"What a project shares with its org: publish, pull, file locks, this machine's orgs (members, repositories, invites, tokens), and a server (mirai kai serve)",cmd_kai},
     {"plugin",PLUGIN_USAGE,"Adds, updates or removes the plugins from Git of a project, by address or from the catalog",cmd_plugin},
     {"package",PACKAGE_USAGE,"Packages this checkout as an installed engine, built --release with its tool, compiler, shader tools and plugin libraries, for building projects without building the engine",cmd_package},
     {"worktree",WORKTREE_USAGE,"Creates a git worktree ready to build, with the dependencies and binaries of the main checkout",cmd_worktree},
@@ -57,8 +57,6 @@ COMMANDS :: [?]Command{
     {"records",RECORDS_USAGE,"Makes, reads, writes and checks the tables of game data of a project (its .records) as the records.* methods do, with no editor",cmd_records},
     {"content",CONTENT_USAGE,"Runs the content tool of a project, which writes the assets it makes from code",cmd_content},
     {"import","import <file>... [--project P] [--folder F] [--rebuild] [--store S] [settings]","Imports models, images, sounds, fonts or prompts manifests from anywhere into the assets of a project as native files, all the files of a command in one process",cmd_import},
-    {"share",SHARE_USAGE,"Serves a project to whoever holds the invitation it prints, peer to peer, with the packages of the machine store, until stopped",cmd_share},
-    {"join",JOIN_USAGE,"Writes the project a share offers into a folder, or updates one joined before, and fetches the builds of its packages from the peers",cmd_join},
 }
 
 main :: proc() {

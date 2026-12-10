@@ -2,6 +2,57 @@ package kai
 
 import "core:os"
 import win "core:sys/windows"
+import "core:time"
+import "mirai:std/base"
+
+// A request to stop this process: Ctrl+C, Ctrl+Break or the end of its
+// console. The system calls the handler on a thread of its own and hands it
+// nothing of the process's, so both find one event by the process's id.
+Stop :: struct {
+    event:win.HANDLE, // set once a stop was asked
+}
+
+@(private="file")
+stop_event :: proc "contextless" () -> win.HANDLE {
+    name:[32]u16
+    n:=0
+    for c in "mirai-kai-stop-" {
+        name[n]=u16(c)
+        n+=1
+    }
+    digits:[10]u16
+    count:=0
+    for id:=win.GetCurrentProcessId();id>0 || count==0;id/=10 {
+        digits[count]=u16('0'+id%10)
+        count+=1
+    }
+    for count>0 {
+        count-=1
+        name[n]=digits[count]
+        n+=1
+    }
+    return win.CreateEventW(nil,true,false,cstring16(&name[0]))
+}
+
+// Begins to listen for a stop.
+stop_listen :: proc(s:^Stop) -> bool {
+    s.event=stop_event()
+    if s.event==nil {return false}
+    return bool(win.SetConsoleCtrlHandler(proc "system" (kind:win.DWORD) -> win.BOOL {
+        event:=stop_event()
+        if event==nil {return false}
+        win.SetEvent(event)
+        // When its console ends, the system ends the process as this returns:
+        // it waits here, and the process ends once its stop did.
+        if kind!=win.CTRL_C_EVENT && kind!=win.CTRL_BREAK_EVENT {win.Sleep(win.INFINITE)}
+        return true
+    },true))
+}
+
+// Whether a stop was asked, waited for up to wait.
+stop_asked :: proc(s:^Stop,wait:time.Duration) -> bool {
+    return win.WaitForSingleObject(s.event,win.DWORD(time.duration_milliseconds(wait)))==win.WAIT_OBJECT_0
+}
 
 // The lock of a workspace: a file held open with an exclusive LockFileEx,
 // which the system lets go when the process ends.
@@ -39,6 +90,24 @@ file_clone :: proc(from,to:string) -> Error {
 // from the file alone would differ from it in every row.
 @(private)
 file_inode :: proc(info:os.File_Info) -> u64 {return 0}
+
+// Replaces to with from, retrying briefly while a scanner or reader holds to.
+@(private)
+file_rename :: proc(from,to:string) -> bool {
+    a,ea:=base.file_path(from)
+    b,eb:=base.file_path(to)
+    if ea!=nil || eb!=nil {return false}
+    wa:=win.utf8_to_wstring(a,context.temp_allocator)
+    wb:=win.utf8_to_wstring(b,context.temp_allocator)
+    if wa==nil || wb==nil {return false}
+    for attempt in 0..<25 {
+        if win.MoveFileExW(wa,wb,win.MOVEFILE_REPLACE_EXISTING) {return true}
+        code:=win.GetLastError()
+        if code!=win.ERROR_SHARING_VIOLATION && code!=win.ERROR_ACCESS_DENIED {return false}
+        time.sleep(time.Duration(attempt+1)*time.Millisecond)
+    }
+    return false
+}
 
 // This machine's host name, in buffer; empty when the system gives none.
 host_name :: proc(buffer:[]u8) -> string {

@@ -2,10 +2,10 @@
 name: mirai-editor
 description: The Mirai editor (package `editor`, with `editor/acp`, `editor/ai_store` and
   `editor/history`) - session, Play, Simulate and networked Play, undo (`edits_*`, the journal),
-  viewport and tools (`tool_set`/`tool_on`), inspector, content browser, prefabs, collaboration
-  (`--share`, `--join`), the Kai tab and `kai.*` methods, AI chats and extensions. Use when
-  changing the editor, adding a tool or panel of a plugin, editing the scene from editor code or
-  driving an open editor.
+  viewport and tools (`tool_set`/`tool_on`), inspector, content browser, prefabs, live sessions of
+  a Kai repository (`--share`, `--join`), the Kai tab and `kai.*` methods, AI chats and
+  extensions. Use when changing the editor, adding a tool or panel of a plugin, editing the scene
+  from editor code or driving an open editor.
 ---
 
 # Mirai editor
@@ -116,11 +116,11 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
   variants and Apply to base, in
   [variants](references/prefabs.md#variants).
 - **Shared session and the host's networked game**:
-  [entering and leaving](references/collaboration.md#entering-and-leaving), one-click invitations
-  to members of the project's Kai org whose editor is connected to its server, as notes, and
-  their Accept, Decline and Ignore
-  ([invitations](references/collaboration.md#invitations-between-members)), the project that
-  travels with the session ([the project](references/collaboration.md#the-project)),
+  [entering and leaving](references/collaboration.md#entering-and-leaving) (sessions of a
+  repository of the project's Kai org, introduced by its server, direct between editors), one-click
+  invitations to its members, as notes, and their Accept, Decline and Ignore
+  ([invitations](references/collaboration.md#invitations-between-members)), the host's revision
+  the guest stands on ([the project](references/collaboration.md#the-project)),
   [the host's networked games](references/collaboration.md#the-hosts-networked-games) and
   [where each one plays](references/collaboration.md#where-each-one-plays).
 - **Figure of agents and editors, glyph menu, Follow, palette, pings, the editor's own assets
@@ -336,11 +336,12 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
   (the program a material document reads, its picks for the next message, the values of a
   variant); their view in an open editor, `editor.document` (`Open` with the asset's path) and
   `capture` with the UI.
-- The project a session carries: `editor/collab_share_test.odin` (a guest with an empty folder
-  ends with the host's files and scene; a guest's own edit is kept and listed;
-  what the host changes in the session reaches the guest by three ways; the join's thread keeps
-  off the frame's temporary memory; a join finishes while neither editor draws),
-  over `Sim_Network` in virtual time with temporary stores.
+- Live sessions: `editor/collab_live_test.odin` (a guest the server introduced joins directly
+  with its device key's claim; an open stroke goes inline, a large file as chunks on
+  `CHUNK_CHANNEL`, a foreign chunk is lacked; a reader edits nothing and a revoked guest is let
+  go; a guest's own edits stay in their change as it stands on the host's revision), over
+  `Sim_Network` in virtual time with temporary stores; the server's side in
+  `kai/hub/sessions_test.odin`.
 - Build and reload, networked Play (`templates/game`) and collaboration
   (`--share`/`--join`) are checked by API in an open editor. Images:
   [rendering](../mirai-rendering/SKILL.md#verification); protocol:

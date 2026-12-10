@@ -332,6 +332,16 @@ chunk_here :: proc(s:^Store,address:Hash) -> bool {
     return found
 }
 
+// The bytes the chunk at address takes as this value keeps it, encoded or
+// not: what sending it as it is costs whoever takes it. Asked as chunk_here.
+chunk_stored :: proc(s:^Store,address:Hash) -> (bytes:int,found:bool) {
+    if s==nil || s.state==nil {return}
+    sync.mutex_lock(&s.state.lock)
+    defer sync.mutex_unlock(&s.state.lock)
+    _,location:=lookup_locked(s,address) or_return
+    return int(location.stored),true
+}
+
 // Appends a chunk whose bytes its caller checked against address, unless it
 // is stored, into the batch; commit makes it visible to other values. plain:
 // the bytes are kept as they are, as the store they came from kept them

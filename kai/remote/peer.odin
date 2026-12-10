@@ -36,16 +36,10 @@ PEER_IDLE :: 20*time.Second  // a member that asks nothing for this long is let 
 PEER_STALL :: 5*time.Second  // a member silent for this long after a request brings nothing more
 PEER_CHUNKS_MAX :: 1<<20     // chunks of a checkout a machine serves to members; it serves none of a larger one
 
-// The revision the files of a download are of, for the server to name who holds it.
-Origin :: struct {
-    repo:kai.Repo_Id,
-    revision:kai.Revision,
-}
-
 // A member the server said holds a revision, and where it meets this machine.
 Source :: struct #packed {
     key:kai.Key,
-    ip:[4]u8,
+    ip:kai.Ip,
     port:u16le,
 }
 
@@ -85,7 +79,7 @@ sources :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision
 // Unauthorized when what answers there is not that member.
 source_open :: proc(x:^Session,l:^Session,source:Source,cancel:^bool=nil) -> kai.Error {
     if l.c==nil {return .Unreachable}
-    c:=kai.conn_meet(kai.conn_port(l.c),{net.IP4_Address(source.ip),int(source.port)},l.identity,source.key,true,cancel) or_return
+    c:=kai.conn_meet(kai.conn_port(l.c),{kai.address_of(source.ip),int(source.port)},l.identity,source.key,true,cancel) or_return
     session_of(x,c,cancel,l.allocator) or_return
     x.patience=PEER_STALL
     return .None
@@ -99,7 +93,7 @@ Share :: struct {
     l:^Session,
     s:^store.Store,
     org:kai.Org_Id,
-    space:kai.Space,
+    repo:kai.Repo_Id,
     addresses:[]store.Hash,
     stop:bool,                // atomic: the download ended, every source lets go
     done:sync.Wait_Group,     // the sources beyond the download's own connection
@@ -120,18 +114,18 @@ Share_Job :: struct {
 // Brings the chunks at addresses, as get does, a large count of them from
 // several sources at once.
 @(private)
-get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,from:Origin) -> kai.Error {
-    if len(addresses)<SHARE_MIN || l.server=="" {return get(l,s,org,space,addresses,lacking)}
-    sh:=Share{l=l,s=s,org=org,space=space,addresses=addresses}
+get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash,lacking:^[dynamic]store.Hash,from:kai.Revision) -> kai.Error {
+    if len(addresses)<SHARE_MIN || l.server=="" {return get(l,s,org,repo,addresses,lacking)}
+    sh:=Share{l=l,s=s,org=org,repo=repo,addresses=addresses}
     sh.back=make([dynamic]store.Hash,l.allocator)
     defer delete(sh.back)
     jobs:[STREAMS-1+kai.SOURCES_MAX]Share_Job
     count:=STREAMS-1
     for &job in jobs[:count] {job={share=&sh}}
-    if space==.Repos && from.revision!={} {
+    if repo!=kai.CACHE && from!={} {
         found:[kai.SOURCES_MAX]Source
         // A server that names nobody, or refuses to, leaves the download to itself.
-        n,_:=sources(l,org,from.repo,from.revision,&found)
+        n,_:=sources(l,org,repo,from,&found)
         if l.c==nil {return .Unreachable}
         for k in 0..<n {
             jobs[count]={share=&sh,peer=true,source=found[k]}
@@ -145,11 +139,19 @@ get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addr
         if thread.create_and_start_with_poly_data(&job,share_run,c,self_cleanup=true)==nil {sync.wait_group_done(&sh.done)}
     }
     error:=kai.Error.None
-    for {
-        batch,any:=share_take(&sh,true)
-        if !any {break}
-        if error=get(l,s,org,space,batch,lacking);error!=.None {break}
+    // The download's own connection keeps GET_WINDOW batches in flight too,
+    // and waits for another source's only with none of its own out.
+    g:=Gets{l=l,s=s,org=org,repo=repo}
+    own: for {
+        for g.count<GET_WINDOW {
+            batch,any:=share_take(&sh,true,g.count==0)
+            if !any {break}
+            if error=gets_send(&g,batch);error!=.None {break own}
+        }
+        if g.count==0 {break}
+        if _,error=gets_wait(&g,lacking);error!=.None {break}
     }
+    if error!=.None {gets_drain(&g)}
     // Cancelled, the download ends as a get that its cancel ends does.
     if error==.None && l.cancel!=nil && sync.atomic_load(l.cancel) {error=.Unreachable}
     sync.atomic_store(&sh.stop,true)
@@ -159,10 +161,10 @@ get_shared :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,space:kai.Space,addr
 
 // The next batch of a download for a source, false when there is none left
 // for it. own: the caller is the download's own connection, which also takes
-// what the others gave back and waits while one of them has a batch out,
-// until the download's cancel is set.
+// what the others gave back and, with wait, waits while one of them has a
+// batch out, until the download's cancel is set.
 @(private)
-share_take :: proc(sh:^Share,own:bool) -> (batch:[]store.Hash,ok:bool) {
+share_take :: proc(sh:^Share,own:bool,wait:=false) -> (batch:[]store.Hash,ok:bool) {
     sync.mutex_lock(&sh.lock)
     defer sync.mutex_unlock(&sh.lock)
     for {
@@ -179,7 +181,7 @@ share_take :: proc(sh:^Share,own:bool) -> (batch:[]store.Hash,ok:bool) {
             if !own {sh.busy+=1}
             return batch,true
         }
-        if !own || sh.busy==0 {return nil,false}
+        if !own || !wait || sh.busy==0 {return nil,false}
         sync.cond_wait_with_timeout(&sh.moved,&sh.lock,RECEIVE_SLICE)
     }
 }
@@ -217,12 +219,26 @@ share_run :: proc(job:^Share_Job) {
         if _,e:=token_use(&x,sh.l.token_org,sh.l.token);e!=.None {return}
     }
     x.progress=sh.l.progress
+    // Up to GET_WINDOW batches out at once; what one that failed had out goes
+    // back to the download, and its connection with it.
+    g:=Gets{l=&x,s=sh.s,org=sh.org,repo=sh.repo}
+    defer for g.count>0 {
+        batch,_:=gets_pop(&g)
+        share_return(sh,batch,nil,.Unreachable)
+    }
     for !sync.atomic_load(&sh.stop) {
         free_all(context.temp_allocator)
-        batch,any:=share_take(sh,false)
-        if !any {return}
+        for g.count<GET_WINDOW {
+            batch,any:=share_take(sh,false)
+            if !any {break}
+            if e:=gets_send(&g,batch);e!=.None {
+                share_return(sh,batch,nil,e)
+                return
+            }
+        }
+        if g.count==0 {return}
         lacking:=make([dynamic]store.Hash,context.temp_allocator)
-        e:=get(&x,sh.s,sh.org,sh.space,batch,&lacking)
+        batch,e:=gets_wait(&g,&lacking)
         share_return(sh,batch,lacking[:],e)
         if e!=.None {return}
     }
@@ -361,7 +377,7 @@ peer_run :: proc(job:^Peer_Job) {
     defer sync.wait_group_done(&p.done)
     defer sync.atomic_sub(&p.serving,1)
     defer peers_let_go(held,p.allocator)
-    c,e:=kai.conn_meet(port,{net.IP4_Address(meeting.ip),int(meeting.port)},p.identity,meeting.key,false,&p.stop)
+    c,e:=kai.conn_meet(port,{kai.address_of(meeting.ip),int(meeting.port)},p.identity,meeting.key,false,&p.stop)
     if e!=.None {return}
     defer kai.conn_free(c)
     sync.atomic_add(&p.counts.met,1)
@@ -378,9 +394,9 @@ peer_run :: proc(job:^Peer_Job) {
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
         r:=kai.Reader{data=body[4:]}
         asked:=kai.read_value(&r,kai.Org_Id)
-        space:=kai.read_value(&r,u8)
+        repo:=kai.read_value(&r,kai.Repo_Id)
         addresses:=kai.addresses_read(&r)
-        if r.short || r.at!=len(r.data) || asked!=org || space!=u8(kai.Space.Repos) {return}
+        if r.short || r.at!=len(r.data) || asked!=org || repo!=meeting.repo {return}
         before:=out.chunks
         // All the member may have of this store: the chunks of the checkout it was introduced for.
         served:=kai.chunks_serve(&out,id,p.s,addresses,&held.chunks)

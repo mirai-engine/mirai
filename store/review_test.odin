@@ -37,7 +37,7 @@ a_sweep_keeps_every_chunk_under_a_deep_live_root :: proc(t:^testing.T) {
     for i in 0..<40 {put(&s,test_bytes(64<<10,u64(1000+i)),old)}
     testing.expect_value(t,commit(&s,old),Error.None)
     testing.expect_value(t,ref_set(&s,"keep","deep",root,old),Error.None)
-    swept,sweep_error:=sweep(&s,nil,now)
+    swept,sweep_error:=sweep(&s,nil,{now=now})
     testing.expect(t,sweep_error==.None && swept.packs>=1,"the mostly dead pack is compacted")
     fresh,_:=test_store(t,folder)
     defer close(&fresh)
@@ -74,7 +74,7 @@ a_pack_whose_writer_ended_is_folded_and_a_live_one_kept :: proc(t:^testing.T) {
             // As the system does when the process ends: the writer's lock goes, its pack stays unsealed.
             file_unlock(w.state.writer.file)
         }
-        swept,error:=sweep(&s,nil,now)
+        swept,error:=sweep(&s,nil,{now=now})
         testing.expectf(t,error==.None && !swept.busy,"%s: %v",c.name,error)
         testing.expectf(t,os.exists(path)!=c.ended,"%s: the pack is removed %v",c.name,c.ended)
         fresh,_:=test_store(t,folder)

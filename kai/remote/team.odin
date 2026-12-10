@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
+import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:store"
@@ -14,7 +15,7 @@ import "mirai:store"
 // the server each lives on, what each server said last of the org and of its
 // repositories (kai/told.odin), and the org repository each local repository
 // is a workspace of. The server is the authority: what is kept here of it is
-// a copy that lets the views, an update onto what was pulled and a publish's
+// a copy that lets the views, a pull of what an earlier one brought and a publish's
 // checks work while the server is away, and every change of an org is asked
 // of its server and read back. Each procedure that fails says in t.why what
 // failed and how to fix it.
@@ -22,7 +23,7 @@ import "mirai:store"
 LINK_PREFIX :: "repo-" // + a local repository's hex: names the org (16 bytes) and repository (16 bytes) it is a workspace of
 ORG_PREFIX :: "org-"   // + an org's hex: its server and its document, as last read
 REFS_PREFIX :: "refs-" // + an org's hex, '-', a repository's hex: its refs document, as last read
-INVITE_MARK :: "kai7"  // what an invite's text begins with
+INVITE_MARK :: "kai8"  // what an invite's text begins with
 TOKEN_MARK :: "kait"   // and a token's
 INVITE_SECONDS :: 72*3600
 
@@ -95,7 +96,7 @@ team_profile_set :: proc(t:^Team,name,device:string) -> kai.Error {
 
 @(private)
 team_named :: proc(t:^Team) -> kai.Error {
-    if t.name=="" || t.device=="" {return team_fail(t,.Invalid_Argument,"name yourself and this machine first: mirai kai profile <your name> <this machine>")}
+    if t.name=="" || t.device=="" {return team_fail(t,.Invalid_Argument,"name yourself and this machine first: mirai kai org me <your name> <this machine>")}
     return .None
 }
 
@@ -139,11 +140,14 @@ team_org :: proc(t:^Team,id:kai.Org_Id,allocator:=context.temp_allocator) -> (o:
     return o,server,.None
 }
 
-// The role of this device in an org, as its server said it last.
-team_role :: proc(t:^Team,id:kai.Org_Id) -> (role:kai.Role,member:bool) {
+// The role of this device in an org, or in the repository repo of it when
+// it names one, as its server said it last.
+team_role :: proc(t:^Team,id:kai.Org_Id,repo:=kai.Repo_Id{}) -> (role:kai.Role,member:bool) {
     o,_,e:=team_org(t,id)
     if e!=.None {return}
-    return authority.org_role(&o,t.identity.key)
+    role,member=authority.org_role(&o,t.identity.key)
+    if repo!={} {role=authority.org_repo_role(&o,repo,t.identity.key)}
+    return
 }
 
 @(private)
@@ -175,19 +179,21 @@ team_org_forget :: proc(t:^Team,id:kai.Org_Id) -> kai.Error {
     return kai.store_error(store.commit(t.store))
 }
 
-// Opens a session to the server of an org this machine is in.
-team_connect :: proc(t:^Team,org:kai.Org_Id,l:^Session,cancel:^bool=nil) -> kai.Error {
+// Opens a session to the server of an org this machine is in. within, when
+// not zero, is how long a server that does not answer is waited for.
+team_connect :: proc(t:^Team,org:kai.Org_Id,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
     _,server,e:=team_org(t,org)
     if e!=.None {return team_fail(t,e,"this machine is in no such org: mirai kai org lists its orgs")}
-    return team_dial(t,server,l,cancel)
+    return team_dial(t,server,l,cancel,within)
 }
 
-team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil) -> kai.Error {
-    #partial switch e:=session_open(l,server,t.identity,cancel!=nil?cancel:t.cancel,t.allocator);e {
+team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
+    #partial switch e:=session_open(l,server,t.identity,cancel!=nil?cancel:t.cancel,t.allocator,within);e {
     case .None: return .None
     case .Invalid_Argument: return team_fail(t,e,"a server is named host:port#key, as mirai kai serve prints it")
     case .Unauthorized: return team_fail(t,e,fmt.tprintf("what answers at %s is not that server: check its name (host:port#key) with who runs it",server_host(server)))
-    case: return team_fail(t,.Unreachable,fmt.tprintf("the server at %s does not answer: check the network; what needs no server (commit, undo, update onto what was pulled) goes on",server_host(server)))
+    case .Version: return team_fail(t,e,fmt.tprintf("the server at %s runs another version of Kai than this machine: update Mirai on one of them, so both run the same",server_host(server)))
+    case: return team_fail(t,.Unreachable,fmt.tprintf("the server at %s does not answer: check the network; what needs no server (commit, undo, a pull of what an earlier one brought) goes on",server_host(server)))
     }
 }
 
@@ -263,7 +269,7 @@ team_invite :: proc(t:^Team,org:kai.Org_Id,role:kai.Role,person:string,seconds:u
 team_join :: proc(t:^Team,text:string) -> (org:kai.Org_Id,error:kai.Error) {
     team_named(t) or_return
     server,id,secret,ok:=invite_parse(text)
-    if !ok {return {},team_fail(t,.Invalid_Argument,"that is no Kai invite: copy all of it, it begins with kai7")}
+    if !ok {return {},team_fail(t,.Invalid_Argument,"that is no Kai invite: copy all of it, it begins with " + INVITE_MARK)}
     l:Session
     team_dial(t,server,&l) or_return
     defer session_close(&l)
@@ -306,11 +312,12 @@ team_repo_set :: proc(t:^Team,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
     return team_change(t,org,&r,proc(l:^Session,org:kai.Org_Id,data:rawptr) -> kai.Error {return repo_set(l,org,(^authority.Repo)(data)^)})
 }
 
-// Takes a repository out of an org: an admin's. Its history stays on the
-// server until its sweep.
+// Takes a repository out of an org: an admin's.
 team_repo_remove :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Error {
     r:=repo
-    return team_change(t,org,&r,proc(l:^Session,org:kai.Org_Id,data:rawptr) -> kai.Error {return repo_remove(l,org,(^kai.Repo_Id)(data)^)})
+    return team_change(t,org,&r,proc(l:^Session,org:kai.Org_Id,data:rawptr) -> kai.Error {
+        return repo_remove(l,org,(^kai.Repo_Id)(data)^)
+    })
 }
 
 // --- Refs ---
@@ -335,7 +342,7 @@ team_bookmark :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id,name:string) -> (t
 
 // Reads the refs of a repository from its server, brings the history of what
 // they name (every change and folder, no file) and keeps what it said: after
-// it a log, a status against main and an update's merge need no server.
+// it a log, a status against main and a pull's merge need no server.
 team_refs_sync :: proc(t:^Team,l:^Session,org:kai.Org_Id,repo:kai.Repo_Id) -> (refs:authority.Refs,error:kai.Error) {
     doc:[]u8
     refs,doc,error=refs_read(l,org,repo)

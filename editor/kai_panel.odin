@@ -11,16 +11,16 @@ import "mirai:ui"
 // and the working copy stand against main, the working change with its
 // description, the actions in the order of the flow (Commit on this machine,
 // which the editor then backs up on the server by itself, Publish to main,
-// Update from main), the
-// job with the server, what the change changed with each file's check of
+// Pull), the job with the server, what the change changed with each file's check of
 // whether Commit takes it and its lock in the org, a file in conflict
 // unfolded into its fields with the side each takes, the bookmarks (the
 // workspace's, the org's and the newest commit of each other machine) and the
-// log. Undo takes back the newest operation; a click on a change of the log
-// shows the files it changed, each of which opens what the change did to it
-// (kai_detail.odin), and its button, or a click on a shared bookmark or a
-// commit, starts a new change on it; a change whose files stay on the org's
-// server is marked on demand and offers Fetch files. Team is the machine's
+// log. Undo takes back the newest operation and Redo does it again; a click
+// on a change of the log shows the files it changed, each of which opens what
+// the change did to it (kai_detail.odin), and its button, or a click on a
+// shared bookmark or a commit, switches to a new change on it; a change whose
+// files stay on the org's server is marked on demand, and a switch to it
+// brings them first. Team is the machine's
 // (kai_team_panel.odin). It draws what kai_read and kai_team_read left: a
 // frame reads nothing of the repository. A project with no workspace uses no
 // version control, and the tab offers Enable Kai (kai.init).
@@ -73,11 +73,13 @@ kai_panel_build :: proc(s:^Session,width,room:f32) {
         // The id takes the room the buttons leave: a spacer beside it would halve that room.
         ui.label(ctx,v.title,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,fade=true)
         if ui.icon_button(ctx,ui.id(ctx,"kai_describe"),.Edit,ui.metric(ctx,"control")-4,"ghost",typed!=""?"Describe the working change with the text typed":"Type a description to give the working change",disabled=typed=="").clicked {
-            if message:=kai_describe(s,vcs.repo_working(&w.repo),typed);message!="" {notify(s,message)} else {st.description_length=0}
+            if message:=kai_amend(s,vcs.repo_working(&w.repo),typed);message!="" {notify(s,message)} else {st.description_length=0}
         }
-        label:=v.redo?"Redo":"Undo"
-        if ui.button(ctx,ui.id(ctx,"kai_undo"),{label=label,icon=.Revert,icon_size=12,variant="field",disabled=v.operation=="",tip=v.operation!=""?"Takes back the newest operation of the repository":"Nothing to take back"}).clicked {
-            if _,message:=kai_undo(s);message!="" {notify(s,message)}
+        if ui.button(ctx,ui.id(ctx,"kai_undo"),{label="Undo",icon=.Revert,icon_size=12,variant="field",disabled=v.operation=="",tip=v.operation!=""?"Takes back the newest operation of the repository":"Nothing to take back"}).clicked {
+            kai_undo_click(s,false)
+        }
+        if ui.button(ctx,ui.id(ctx,"kai_redo"),{label="Redo",variant="field",disabled=!v.redo,tip=v.redo?"Does again the operation the last undo took back":"Nothing to do again"}).clicked {
+            kai_undo_click(s,true)
         }
     }
     ui.text_field(ctx,ui.id(ctx,"kai_description"),st.description[:],&st.description_length,{placeholder=v.description!=""?v.description:"Describe the change",multiline=true,rows=3,live=true})
@@ -167,8 +169,8 @@ kai_status_build :: proc(s:^Session) {
 }
 
 // The actions in the order of the flow: Commit, then Publish to main and
-// Update; each disabled one says why on hover. A publish refused because
-// main moved meanwhile offers to update and publish again. A project in no org
+// Pull; each disabled one says why on hover. A publish refused because
+// main moved meanwhile offers to pull and publish again. A project in no org
 // yet publishes into one of this machine's orgs, Public or Org only.
 @(private)
 kai_actions_build :: proc(s:^Session,typed:string) {
@@ -195,17 +197,21 @@ kai_actions_build :: proc(s:^Session,typed:string) {
     server_why:=busy?"A job with the org's server runs: wait for it, or cancel it":t.view.lines[t.view.org].offline
     main_target:vcs.Revision
     for b in t.view.shared {
-        if b.name==ka.BOOKMARK_DEFAULT {main_target=b.target;break}
+        if b.name==vcs.BOOKMARK_DEFAULT {main_target=b.target;break}
     }
     up_to_date:=!changed && typed=="" && v.description=="" && v.parent_revision!={} && main_target==v.parent_revision
     publish_why:=server_why
+    role:=vcs.Role.None
+    for r in o.repos {
+        if r.id==t.view.link.repo {role=r.role}
+    }
     switch {
     case up_to_date: publish_why="main is this copy already"
-    case o.role=="reader": publish_why="A reader keeps its changes on this machine: an admin can make you a writer"
+    case role<.Writer: publish_why="Only a writer of the repository publishes; your changes stay on this machine: an admin of the org can make you one"
     case conflicts: publish_why="Resolve the files in conflict first"
     }
-    update_why:=server_why
-    if !busy && ka.sync_behind(v.sync) && v.main_here {update_why=""}
+    pull_why:=server_why
+    if !busy && ka.sync_behind(v.sync) && v.main_here {pull_why=""}
     if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6}) {
         if kai_action(ctx,"kai_commit","Commit","accent",commit_why,"Closes the working change on this machine and backs it up on the org's server when it answers; main does not move") {kai_commit_click(s,typed)}
     }
@@ -213,9 +219,17 @@ kai_actions_build :: proc(s:^Session,typed:string) {
         if kai_action(ctx,"kai_publish",up_to_date?"Up to date":"Publish to main","accent",publish_why,"Commits and moves main for the whole org") {
             kai_ask(s,"kai.publish",`{{"description":%s}}`,kai_quote(typed))
         }
-        if kai_action(ctx,"kai_update","Update","field",update_why,"Takes main into this copy: local edits and commits stay") {kai_ask(s,"kai.update","{{}}")}
+        if kai_action(ctx,"kai_pull","Pull","field",pull_why,"Takes main into this copy: local edits and commits stay") {kai_ask(s,"kai.pull","{{}}")}
     }
     if j.state==.Failed && j.reason==.Stale && j.kind==.Publish {kai_stale_build(s,typed)}
+}
+
+// One step of undo or redo, as the buttons ask it.
+@(private)
+kai_undo_click :: proc(s:^Session,redo:bool) {
+    done,message:=kai_undo(s,1,"",redo)
+    if message=="" && done.published {message="A change this took back is published: the org's server still holds it, and Pull brings it again"}
+    if message!="" {notify(s,message)}
 }
 
 @(private)
@@ -225,8 +239,8 @@ kai_commit_click :: proc(s:^Session,typed:string) {
     if ok {s.kai.state.description_length=0}
 }
 
-// A publish refused because someone published main meanwhile: Update and
-// publish again does both in one job, Update takes main alone.
+// A publish refused because someone published main meanwhile: Pull and
+// publish again does both in one job, Pull takes main alone.
 @(private)
 kai_stale_build :: proc(s:^Session,typed:string) {
     ctx:=s.gui.ctx
@@ -236,11 +250,11 @@ kai_stale_build :: proc(s:^Session,typed:string) {
             if ui.icon_button(ctx,ui.id(ctx,"kai_stale_dismiss"),.Cross,22,"ghost","Dismiss").clicked {kai_ask(s,"kai.cancel","{{}}")}
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={0,0,4,0}}) {
-            ui.text(ctx,"main moved on the server since this copy saw it. An update takes it in; what you changed stays.",ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")),ui.GROW)
+            ui.text(ctx,"main moved on the server since this copy saw it. A pull takes it in; what you changed stays.",ui.prose(ctx,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted")),ui.GROW)
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,gap=6,padding={0,0,4,0}}) {
-            if kai_action(ctx,"kai_publish_retry","Update and publish again","accent","") {kai_ask(s,"kai.publish",`{{"description":%s,"retry":true}}`,kai_quote(typed))}
-            if ui.button(ctx,ui.id(ctx,"kai_stale_update"),{label="Update",variant="field",height=ui.metric(ctx,"control"),tip="Takes main into this copy without publishing"}).clicked {kai_ask(s,"kai.update","{{}}")}
+            if kai_action(ctx,"kai_publish_retry","Pull and publish again","accent","") {kai_ask(s,"kai.publish",`{{"description":%s,"retry":true}}`,kai_quote(typed))}
+            if ui.button(ctx,ui.id(ctx,"kai_stale_pull"),{label="Pull",variant="field",height=ui.metric(ctx,"control"),tip="Takes main into this copy without publishing"}).clicked {kai_ask(s,"kai.pull","{{}}")}
         }
     }
 }
@@ -272,7 +286,7 @@ kai_publish_first_build :: proc(s:^Session,typed:string) {
     why:=""
     if kai_job_busy(&t.job) {why="A job with the org's server runs: wait for it, or cancel it"}
     if kai_action(ctx,"kai_publish","Publish to main","accent",why,"Puts the project in the org and moves its main") {
-        kai_ask(s,"kai.publish",`{{"description":%s,"org":%s,"visibility":%s}}`,kai_quote(typed),kai_quote(org_hex(target.id)),kai_quote(f.public?"public":"org"))
+        kai_ask(s,"kai.publish",`{{"description":%s,"org":%s,"access":%s}}`,kai_quote(typed),kai_quote(org_hex(target.id)),kai_quote(f.public?"public":"org"))
     }
 }
 
@@ -319,7 +333,7 @@ kai_locks_build :: proc(s:^Session) {
             kai_row_names(ctx,l.path[slash+1:],slash>0?l.path[:slash]:"",ui.tone(ctx,"text"))
             ui.label(ctx,l.mine?"you":l.holder,ui.metric(ctx,"font_small"),ui.tone(ctx,l.mine?"text_muted":"danger"))
             if l.mine {
-                if ui.icon_button(ctx,ui.id(ctx,"release"),.Cross,KAI_LOCK_SIDE,"ghost","Release the lock").clicked {kai_ask(s,"kai.unlock",`{{"files":[%s]}}`,kai_quote(l.path))}
+                if ui.icon_button(ctx,ui.id(ctx,"release"),.Cross,KAI_LOCK_SIDE,"ghost","Release the lock").clicked {kai_ask(s,"kai.lock",`{{"files":[%s],"release":true}}`,kai_quote(l.path))}
             }
         }
         ui.id_pop(ctx)
@@ -374,7 +388,7 @@ kai_lock_button :: proc(s:^Session,file:^Kai_File,on:bool) {
     id:=ui.id(ctx,"lock")
     switch {
     case file.locked:
-        if ui.icon_button(ctx,id,lock,KAI_LOCK_SIDE,"ghost","Locked by you: release it",ui.tone(ctx,"accent")).clicked {kai_ask(s,"kai.unlock",`{{"files":[%s]}}`,kai_quote(file.path))}
+        if ui.icon_button(ctx,id,lock,KAI_LOCK_SIDE,"ghost","Locked by you: release it",ui.tone(ctx,"accent")).clicked {kai_ask(s,"kai.lock",`{{"files":[%s],"release":true}}`,kai_quote(file.path))}
     case file.locked_by!="":
         if ui.box(ctx,{width=ui.fixed(KAI_LOCK_SIDE),height=ui.fixed(KAI_LOCK_SIDE),align_x=.Center,align_y=.Center}) {ui.icon(ctx,lock,ui.tone(ctx,"danger"),12)}
     case on && t!=nil && t.view.org>=0 && file.mark!='D':
@@ -413,22 +427,22 @@ kai_fields_build :: proc(s:^Session) {
         if !v.whole && ui.button(ctx,ui.id(ctx,"kai_resolve"),{label="Resolve",variant="accent",width=-1,center=true}).clicked {
             theirs:=make([dynamic]string,context.temp_allocator)
             for field,i in v.fields {if st.picks[i] {append(&theirs,field.path)}}
-            if message:=kai_resolve(s,path,.Fields,theirs[:]);message!="" {notify(s,message)}
+            if _,message,_:=kai_resolve(s,{file=path,fields=true,theirs=theirs[:]});message!="" {notify(s,message)}
             return
         }
         if ui.button(ctx,ui.id(ctx,"kai_ours"),{label="Take ours",variant="field",width=-1,center=true}).clicked {
-            if message:=kai_resolve(s,path,.Ours,nil);message!="" {notify(s,message)}
+            if _,message,_:=kai_resolve(s,{file=path,whole=.Ours});message!="" {notify(s,message)}
             return
         }
         if ui.button(ctx,ui.id(ctx,"kai_theirs"),{label="Take theirs",variant="field",width=-1,center=true}).clicked {
-            if message:=kai_resolve(s,path,.Theirs,nil);message!="" {notify(s,message)}
+            if _,message,_:=kai_resolve(s,{file=path,whole=.Theirs});message!="" {notify(s,message)}
         }
     }
 }
 
 // A change of the log: its id, description and bookmarks, and on demand when
-// its files stay on the org's server; a click unfolds Checkout (for older
-// commits), or Fetch files, and the files it changed. Returns true when
+// its files stay on the org's server; a click unfolds Switch (for older
+// commits) and the files it changed. Returns true when
 // st.arena was rebuilt so the caller stops iterating v.rows.
 @(private)
 kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
@@ -454,14 +468,10 @@ kai_log_row :: proc(s:^Session,row:^Kai_Row) -> bool {
     if !picked {return false}
     if !row.working {
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={KAI_ROW_PAD+12,2,KAI_ROW_PAD,4}}) {
-            if !row.here {
-                if ui.button(ctx,ui.id(ctx,"fetch"),{label="Fetch files",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Its files are on the org's server: this brings them here"}).clicked {
-                    kai_ask(s,"kai.fetch",`{{"change":%s}}`,kai_quote(row.change))
-                }
-            } else if ui.button(ctx,ui.id(ctx,"checkout"),{label="Checkout",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip="Check out this change as a new working copy"}).clicked {
+            if ui.button(ctx,ui.id(ctx,"switch"),{label="Switch",variant="field",height=ui.metric(ctx,"control")-4,size=ui.metric(ctx,"font_small"),tip=row.here?"Stands the working copy on a new change over this one":"Stands the working copy on a new change over this one; its files come from the org's server first"}).clicked {
                 parents:=[1]vcs.Revision{row.revision}
                 st.picked={}
-                if message:=kai_new(s,parents[:],"");message!="" {notify(s,message)}
+                if message,_:=kai_switch(s,parents[:],"");message!="" {notify(s,message)}
                 return true
             }
         }

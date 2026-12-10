@@ -39,13 +39,9 @@ services_open :: proc(s:^Session,options:Options) -> (api_ok:bool) {
         api_ok=opened==.None
     }
     if options.share!=0 {
-        if error:=collab_host(s,max(options.share,0),options.name);error!=.None {
-            log.errorf("the scene could not be shared: %s",collab_error_text(error))
-        }
+        collab_start_asked(s,.Host,max(options.share,0),"",options.name)
     } else if options.join!="" {
-        if error:=collab_join(s,options.join,options.name);error!=.None {
-            log.errorf("the session could not be entered: %s",collab_error_text(error))
-        }
+        collab_start_asked(s,.Guest,0,options.join=="-"?"":options.join,options.name)
     }
     return
 }

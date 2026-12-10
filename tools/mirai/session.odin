@@ -9,6 +9,7 @@ import "core:strings"
 import "core:time"
 import "mirai:cook/build"
 import ka "mirai:cook/kai"
+import vcs "mirai:kai"
 import "mirai:editor/api"
 import "mirai:cook/workspace"
 import "mirai:project"
@@ -518,14 +519,14 @@ session_close :: proc(folder:string,file:api.Port_File,force:bool,command:="sess
 SESSION_COPY_PREFIX :: "session-copy-"
 
 // Whether a path relative to the project, with forward slashes, stays out of
-// a copy: what is not the project's (project.own_path) and the generated folder
+// a copy: what is not the project's (kai.structural) and the generated folder
 // except its caches, its thumbnails, its shader generation (which a copy opened
 // without a build loads) and what the builds of the project left
 // (build.build_state_kept), so that neither the port file, the record,
 // the locks nor the libraries of the editor that holds the project go with it.
 session_copy_skips :: proc(relative:string) -> bool {
     first,_,rest:=strings.partition(relative,"/")
-    if first!=project.FOLDER_NAMES[.Generated] {return !project.own_path(relative)}
+    if first!=project.FOLDER_NAMES[.Generated] {return vcs.structural(relative)}
     if rest=="" {return false}
     if build.build_state_kept(rest) {return false}
     kept,_,_:=strings.partition(rest,"/")

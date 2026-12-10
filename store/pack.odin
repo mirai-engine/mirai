@@ -519,6 +519,8 @@ batch_leave :: proc(s:^Store) {
     sync.mutex_lock(&s.state.lock)
     defer sync.mutex_unlock(&s.state.lock)
     s.state.entered-=1
+    // A sweep that waits for the edge of the batch looks again.
+    if s.state.entered==0 {sync.cond_broadcast(&s.state.written)}
     batch_release_locked(s)
 }
 

@@ -12,8 +12,8 @@ and server stores are pushed again.
 
 **Status.** Section 1 is the review of the plan as it was decided. Sections 2 to 6 are the target,
 with the built protocol (section 4), packages (section 2) and commands (section 6). Section 7 is
-the order of work and the status of each increment: 0 to 4 and 6 are built, 5 and 8 partly, 5b
-and 7 not. Section 8 is the test plan, section 9 what the owner still has to decide.
+the order of work and the status of each increment: 0 to 4, 6 and 7 are built, 5 and 8 partly,
+5b not. Section 8 is the test plan, section 9 what the owner still has to decide.
 [Deviations](#deviations-from-the-plan) lists where the build differs from sections 1 to 7 and
 why; [Benchmarks](#benchmarks) holds the measured numbers.
 
@@ -106,7 +106,7 @@ command asks for it), which only this device moves, so it never
 races and it makes the objects reachable (retention cannot collect a publish midway, and no
 lease is needed). `publish` is that upload and then
 `bookmark_move(expect = where this workspace last took main, next = the head)`. `Moved` means
-another publish landed: `update` merges locally (conflicts are values), then publish again; the
+another publish landed: `pull` merges locally (conflicts are values), then publish again; the
 first upload is not repeated. The server moves a ref only when everything it reaches is there,
 checked from the new head back to changes already marked whole, so the cost is the new changes and
 not the history. Each change new to the server has its signature checked on arrival.
@@ -115,7 +115,7 @@ not the history. Each change new to the server has its signature checked on arri
 merges only folders, and both are always fetched. File contents are needed only where both sides
 changed a file *and* a driver merges it; a binary with no driver conflicts by address. So:
 - `pull` (online by definition) fetches the new checkout's files and the three sides of every
-  file a merge driver will read, so `update` after a pull never needs the network.
+  file a merge driver will read, so its merge into the working copy never needs the network.
 - Checking out a revision whose files were never fetched is an online operation that says so
   ("N files are not on this machine and the server does not answer"), never a wait.
 - Today's one invariant (`object_whole` over everything reachable) becomes two: the graph
@@ -134,6 +134,12 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
 **A9. Pieces the plan does not name.**
 - **Session invitations.** An editor's offer of a live session is a bounded note the server
   passes to the member's open editor.
+- **Live sessions.** A live session of the editor is one of a repository, kept by the server as
+  long as the host's watching connection: members with a role of their own in the repository list
+  and join it, never outsiders. The server introduces host and guest (`Session_Meet`) with their
+  session keys and addresses, its stateless UDP echo (7350/UDP, a token given over TCP) showing
+  each end its own; the session then goes directly between the editors, never relayed. A guest
+  stands its working copy on the host's revision first, its own edits kept in their change.
 - **Notifications.** A moved bookmark, a lock taken and a note reach an open editor over its one
   connection; without one, a client asks.
 - **Who holds what.** The server knows only that a member's open editor holds the files of a
@@ -142,13 +148,12 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
 - **An org needs a server.** Two machines with no server run `mirai kai serve` on one of them.
   Orgs between machines with no server at all, and derived data shared that way, are lost
   function, accepted.
-- **Retention.** Nothing a bookmark reaches is ever dropped by default; a device's head ends
-  after a time unmoved; the quota refuses writes; the cache evicts by last use.
+- **Retention.** Nothing a bookmark reaches is ever dropped by default; a member's head never
+  ends by its age, ending once a bookmark reaches it or 30 days after its device left the org; the
+  quota refuses a push before it uploads; the cache forgets what nobody asked for in 14 days
+  (`--cache-ttl`) and, at its quota, the least recently used down to 85 percent of it.
 - **Names.** No two repositories of an org share a name, whatever its case (the authority
   refuses it), and `Role.Node` goes: a server is no member.
-- **`mirai share`/`join`** (`cook/share` over `exchange`) is another feature and stays. It is a
-  second mover of chunks; folding it onto the core's chunk messages is a candidate for the split,
-  not planned here.
 
 **A10. Hosting: one small process, durable state in a bucket.** The hosting study
 (read after the first draft) reaches the same shape and fixes its
@@ -184,7 +189,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
   one change. It is kept reviewable by landing everything it needs before it, unwired and
   tested.
 - **Partial clone touches an invariant many procedures lean on** (`walk_missing`, checkout,
-  sweeps, `clone_checkout`). It goes in with the pull that needs it, behind its own tests.
+  sweeps, the pull into a new folder). It goes in with the pull that needs it, behind its own tests.
 - **The server is trusted with refs** as a Git host is. Device-signed heads stay, so a client
   can tell whose head a bookmark was moved to; that is evidence, not prevention.
 - **Peer-to-peer may not pay.** See A3; it is last and never on the path of correctness.
@@ -198,9 +203,9 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
 | `kai` | 4 | Changes, trees, conflicts, operations, workspaces, drivers; device identity, the Noise handshake, frames, the `Msg` kinds, chunk messages, spans and what a machine was told (`Told`). |
 | `kai/authority` | 5 | The server's control plane as documents with conditional writes over a `Backing`. |
 | `kai/remote` | 6 | The client: the session (requests and answers), push, pull, fetch, publish's bookmark move, locks, watch and notes, the machine's orgs and links (`Team`). |
-| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its accounts. |
+| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its one-use links. |
 | `kai/cache` | 7 | The generic cache client: keys and outputs in batch, as a member or a token's bearer. |
-| `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, commit, push, publish, pull, update, locks, the derived data source. |
+| `cook/kai` | 7 | What Kai knows of Mirai: drivers, the checkouts a workspace leaves out, the names of secrets, workspace operations, commit, push, publish, pull, switch, undo and redo, resolve, locks, the derived data source. |
 
 - **Identity** is the device's Ed25519 key, proved in the handshake. **Authorization** is the
   server's state. **Tokens** are for bearers with no membership (a build machine): a secret the
@@ -232,12 +237,14 @@ nobody wrote it meanwhile, then tried again (`UPDATE_TRIES`):
 
 | Document | Name | Holds |
 | --- | --- | --- |
-| Org | `org/<org>` | name, members (key, role, person, device), repositories (id, name, public), invites and tokens as hashes |
-| Refs | `refs/<org>/<repo>` | bookmarks (name to revision), the head each device pushed |
-| Locks | `locks/<org>/<repo>` | path, holder, expiry |
+| Org | `org/<org>` | name, cache policy, the device that made it freely on an open server, members (key, role, person, device), who left, repositories (id, name, access, least role, owner, roles), invites and tokens as hashes |
+| Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), the journal of the last 256 moves (from, to, who, when, why), what was removed for good |
+| Log | `log/<org>/<n>` | one line per write of the authority another member sees (when, who, repository, what), in numbered segments: the last is written again whole by compare-and-swap, a full one never changes |
+| Uploads | `uploads/<org>/<repo>` | the uploads under way (key, since, renewed), which a sweep keeps |
 
-`Backing` is the one interface under them: `get(name) -> bytes, version` and
-`put(name, bytes, expect) -> version | Conflict`. A folder of files under a mutex (the hub's,
+`Backing` is the one interface under them: `get(name) -> bytes, version`,
+`put(name, bytes, expect) -> version | Conflict` (no bytes: the document is removed) and
+`list(prefix) -> names`. A folder of files under a mutex (the hub's,
 `folder_backing`) and a map in memory (the tests') implement it; an object of a bucket with a
 conditional write is increment 5b. The authority reads no clock and draws no secret: the caller
 passes who acts (the key its handshake proved), the time and the random bytes.
@@ -245,8 +252,10 @@ passes who acts (the key its handshake proved), the time and the random bytes.
 Rules it enforces (each has a test, section 8): a change is its role's; an org keeps an admin and
 never lists the server; repository names are one per org; an invite is one device, one time,
 within its time, and ends with the admin that made it; a bookmark moves only from where its mover
-saw it; a device's head is moved by that device; a lock holds until released, expired or taken
-over by an admin, and refuses nothing but another lock.
+saw it, and each move is kept in the journal and in the org's log; a device's head is moved by
+that device; a bookmark moves only when no hold keeps a path it changes from its mover; a lock
+has no clock and ends when its holder publishes that path or drops it, or an admin drops or
+takes it over (`--force`); a rule stands across publishes until an admin drops it.
 
 Why one document per org and per repository rather than a record per item: section 1.2, A10. A
 bucket bounds writes per key (about one a second on R2), which bookmarks, heads and locks of one
@@ -256,8 +265,9 @@ If a repository's refs ever contend, its bookmarks split into a key each with no
 
 ### 3.2 Chunks and packs
 
-Not built (increment 5b): the server keeps each org's chunks in two `store` roots on its own disk,
-`orgs/<org>/repos` and `orgs/<org>/cache`. What follows is the target.
+Not built (increment 5b): the server keeps the chunks of each repository in a `store` root of
+its own on its disk, `orgs/<org>/repos/<repo>`, and the org's cache in `orgs/<org>/cache`
+([`kai/8`](#kai8-built-and-pending)). What follows is the target.
 
 The wire moves chunks (which of these addresses are missing, put these, get these); packs are the
 server's business. The server checks every chunk against its address as it arrives, as today, and
@@ -281,8 +291,8 @@ keeps it through `Blob_Store`, the second seam:
   learns what another holds and the cache's eviction never touches history.
 - Sweep is by pack: none of it live, delete; less than half live, rewrite; else leave. What no
   ref reaches is kept seven days, which covers a push cut midway and a machine that was offline.
-- The cache's map from key to output is derived state on the server's disk with a periodic
-  snapshot to the blob store: losing it empties the cache and breaks nothing.
+- The cache's map from key to output is the store refs of its cache, each with the time it was
+  set or last asked for: losing them empties the cache and breaks nothing.
 
 How the `store` package grows a remote pack layout, or whether the server's packs are a layer of
 `kai/hub` over `Blob_Store`, is decided in increment 5b with its numbers; clients keep `store` as
@@ -297,10 +307,11 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 
 ---
 
-## 4. Protocol (`kai/7`)
+## 4. Protocol (`kai/8`)
 
 - **Connection.** TCP, the Noise NNhfs handshake as today (X25519 and ML-KEM-768, each end signs
-  the handshake hash with its device key), prologue `kai/7`. The client names the server's key
+  the handshake hash with its device key), prologue `kai/8`. Each end says its wire before the
+  handshake, so an end of another version is told so at once. The client names the server's key
   and refuses another.
 - **Limits before identity.** An accepted connection has a deadline for its handshake and for
   its first request; the server bounds how many connections one address holds before a key is
@@ -311,41 +322,48 @@ costs what is new. Built without marks: the walk stops at what the repository's 
   at a time, in order; a `Put` is not answered, the `Put_End` after it is, so a push sends its
   chunks without waiting.
 - **Scope of a session.** After the handshake the session is the device key's. `Token_Use` adds
-  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Login` names its
-  org; the server reads the session's role in it again after `ROLE_SECONDS`.
+  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Link` and
+  `Orgs_List` names its org; the server reads the session's role in it, and in the repository it
+  asks of, again after `ROLE_SECONDS`.
 
 | Request | Body | Answer |
 | --- | --- | --- |
 | `Org_Create` | org, name, person, device, operator's secret | ok |
 | `Org_Read` | org | name, members, repositories (invites and tokens for admins, never secrets; public repositories alone for who is no member) |
 | `Member_Set`, `Member_Remove` | org, member | ok |
-| `Repo_Set`, `Repo_Remove` | org, repository | ok |
+| `Repo_Set` | org, repository, access, least role, owner repository, name, roles[] | ok |
+| `Repo_Remove` | org, repository | ok; its store and its documents leave the server |
 | `Invite_Make` | org, role, seconds, person | the invite's secret, once |
 | `Invite_Redeem` | org, secret, person, device | the role given |
 | `Invite_Drop`, `Token_Drop` | org, hash | ok |
 | `Token_Make` | org, scopes, seconds, label | the token's secret, once |
 | `Token_Use` | org, secret | the scopes this session gained |
-| `Refs_Read` | org, repository | bookmarks, heads |
-| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok |
-| `Missing` | org, space, addresses[] | the addresses the server lacks |
-| `Put`, `Put_End` | org, space, chunks as the store keeps them | at `Put_End`: chunks and bytes kept, or `Full` past the quota |
-| `Get` | org, space, addresses[] | `Chunks` in order, `Lack` for those not there |
+| `Refs_Read` | org, repository | bookmarks, heads, holds, the journal; the bookmarks alone to who reads a public repository as anyone does |
+| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok; to who reads a public repository as anyone does, only of a `want` a bookmark reaches |
+| `Missing` | org, repository, addresses[] | the addresses the server lacks |
+| `Put`, `Put_End` | org, repository, chunks as the store keeps them | at `Put_End`: chunks and bytes kept, or `Full` past the quota |
+| `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
 | `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
-| `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is (another value than `next`: someone moved it) |
-| `Lock_Take` | org, repository, seconds, steal, path | the holder, or `Locked` with who holds it |
-| `Lock_Release` | org, repository, force, paths[] | how many it released |
-| `Locks_Read` | org, repository | the locks |
+| `Bookmark_Move` | org, repository, expect, next, why, name | objects lacking, where the bookmark is (another value than `next`: someone moved it); `Diverged` when `next` does not come from `expect`: what is published only moves forward, and a revert is a new change with the files of a place the journal keeps; `Locked` with the holder and path of a hold that keeps a changed path from its mover |
+| `Audit_Read` | org, limit | the last lines of the org's log, oldest first: an admin's |
+| `Hold_Set` | org, repository, kind, least role, force, base, path, holders[] | ok, `Locked` with who holds it, or `Stale` when main's file is not the locker's `base` |
+| `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
-| `Watch` | org | ok, then an `Event` as things happen: refs of a repository moved, locks moved, the org changed, a note |
+| `Watch` | org (zero: every org, on a session that proved the operator's secret) | ok, then an `Event` of an org as things happen: refs or holds of a repository moved, the org changed, a note |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
-| `Web_Login` | name, password | ok |
+| `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 | `Holds` | org, repository, revision, this end's address and port | ok: a member's open editor holds that revision's files whole and meets members from that port |
 | `Sources` | org, repository, revision, this end's address and port | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
+| `Orgs_List` | operator's secret | the ids of every org the server keeps; the session may then read every org and watch them all |
 
-`space` is the org's repositories or its cache (`kai.Space`). Every refusal is a `Refusal`
-(`Invalid`, `Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`,
-`Failed`) and a text that says what to do.
+`Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
+repository (`kai.CACHE`) is the org's cache. Every refusal is a `Refusal` (`Invalid`,
+`Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`,
+`Diverged`, `Stale`, `Gone`, and `Read_Only` from a replica, naming the server that takes changes)
+and a text that says what to do. Addresses on the wire are 16 bytes, an IPv4 one mapped into IPv6,
+and a `Get` keeps `GET_WINDOW` (4) address lists in flight. The
+requests declared and not served yet are in [`kai/8`](#kai8-built-and-pending).
 
 ---
 
@@ -362,16 +380,20 @@ and why.
   will send, and the server refuses it there when the org's quota does not hold them. Round trips
   do not grow with the depth of the tree. A push cut midway starts again at `Missing` and repeats
   nothing.
-- **Publish.** `publish_prepare` as today (closes the working change, refuses a conflict), push,
-  then `Bookmark_Move` from where this workspace last took the bookmark. `Moved`: update, then
-  publish. On ok the server releases the locks its member holds on the paths the change touched.
+- **Publish.** What may refuse is asked first (a conflict, a role, a bookmark that moved), then
+  the working change closes, push, then `Bookmark_Move` from where this workspace last took the
+  bookmark. `Moved`: the close is taken back; pull, then publish. The server diffs the trees of
+  `expect` and `next`, refuses `Locked` when a hold keeps a changed path from the mover, and on
+  ok drops the mover's locks of exactly the paths it changed.
 - **Pull.** `Refs_Read`; `Graph` with the heads held; then the client, which now has every
   folder, lists the files of the new checkout and of the merge sides it lacks (A7) and asks
   `Get` in a window, node chunks first, leaves after, skipping chunks it holds (an edited large
-  file fetches only its changed chunks). `update` then runs locally.
+  file fetches only its changed chunks). The merge into the working copy then runs locally.
 - **Clone.** A pull into an empty workspace: graph, then the checkout's files.
-- **Lock.** `mirai kai lock <path>` and the editor before it edits an asset no driver merges:
-  `Lock_Take`. Unreachable server: a warning, and the edit goes on.
+- **Lock.** `mirai kai lock <path>` and the editor as soon as an asset no driver merges is
+  edited: `Hold_Set` with the file's address where the working copy meets main, `Stale` when
+  main has another version. Unreachable server: a warning, and the edit goes on. An admin's
+  rule: `mirai kai org repo <org> hold <repository> <path> [--least R] [<member>...]`.
 - **Invite and join.** An admin's `Invite_Make` gives one text (the server's address and key, the
   org, the secret). `mirai kai join <text>` connects to that key and redeems it. The admin's
   machine need not be on.
@@ -392,11 +414,12 @@ and why.
 ## 6. Commands
 
 `commit` (local; it then goes up by itself as this device's head) · `publish [bookmark]`
-(upload, then move main) · `pull [<org> <repository> <folder>]` (refs, history and the files of
-main; with a folder, a clone) · `update` · `fetch <change>` (the files of one change) ·
-`lock <path> [--steal]`, `unlock [path...] [--force]`, `locks` · `profile` ·
-`org new|list|show|add|remove|role|kick`, `invite`, `join`, `token <org> new|list|drop` ·
-`web-login` (a request over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
+(upload, then move main; `--org` puts the project in an org first) · `pull` (refs, history, the
+files of main and its merge into the working copy; with an org and a repository, into a new
+folder) · `switch <change>` (the files of a change come by themselves) ·
+`lock [path...] [--force]`, `lock --release [path...] [--force]` · `join` ·
+`org new|list|show|me|member|repo|audit|invite|token|web` (the last a one-use link of the web
+view, asked over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
 (`tools/mirai/kai.odin`) and `hub.SERVE_USAGE`.
 
 ---
@@ -410,7 +433,7 @@ Each ends green on `mirai check` and the focal tests of what it touched.
 | 0 | This document and the authority | **Built** | `kai/authority` (`authority.odin`, `org.odin`, `refs.odin`), 8 tests | nothing |
 | 1 | Discovery goes | **Built** | nothing | `agent_beacon_run`, `broadcast4_add`, `agent_gossip`, `agent_heard`, `Heard`, `Gossip_Entry`, `gossip_parse`, `Msg.Peers`, port mapping in the agent (`portmap`, `gateway`, `agent_reach`, `agent_reach_wait`), their options, tests and docs |
 | 2 | The session and the server of the control plane | **Built**, the session over the socket rather than without I/O | in `kai`: the session with no I/O over an ordered stream, request/answer framing, deadline for the first request; in `kai/hub`: accept loop with limits before identity, a folder `Backing`, every request of section 4 up to `Refs_Read`, server key in addresses, the operator's gate; loopback tests | nothing (unwired) |
-| 3 | Push and pull | **Built**, without wholeness marks | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish`, `pull`, `clone`, `update` with the two kinds of whole (A7) | nothing (unwired) |
+| 3 | Push and pull | **Built**, without wholeness marks | `Graph`, `Missing`, `Put`, `Get`, `Head_Set`, `Bookmark_Move` with wholeness marks and signature checks; client `push`, `publish` and `pull` (into a workspace or a new folder) with the two kinds of whole (A7) | nothing (unwired) |
 | 4 | The switch | **Built** | `mirai kai` and the editor on the client; quota at write; `Watch` and `Note` | the agent, its publish and control files, the agent's transfer table, the record chain, grants and admissions of `kai/org.odin` and `kai/team.odin`, `Repo_Refs`, `Role.Node`, `Tell`/`Want` messages, `agent_server_attach`, the agent parts of `editor/kai_team*.odin`, `editor/api_kai_team.odin`, `tools/mirai/kai.odin`, their tests; skills rewritten |
 | 5 | The split and the cache | **Partly built**: the cache, its server side and the `cook/kai` source, with tokens for build machines; no `kai/vcs` | `kai/vcs`, `kai/cache`; `Cache_Get`, `Cache_Put` with a store per org, eviction by last use; `cook/kai` source over it | the derived data of `kai`, the node's quota, `DDC_Set`, the agent of `cook/kai` |
 | 6 | Locks and retention in the product | **Built** | `lock` commands, the editor's lock marks, device heads that end, sweep on a schedule | nothing |
@@ -432,7 +455,9 @@ loopback only.
   `an_org_keeps_its_shape`, `an_invite_admits_one_device_once_within_its_time`,
   `a_token_gives_its_scopes_until_it_ends`, `a_bookmark_moves_only_from_where_its_mover_saw_it`,
   `a_write_that_lost_a_race_is_made_again_on_what_won`,
-  `a_lock_holds_until_released_expired_or_stolen`, `hostile_documents_are_refused`.
+  `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
+  `a_lock_holds_until_dropped_or_taken_over`, `a_held_path_moves_only_with_its_holder`,
+  `write_rule_persists_across_publishes`, `hostile_documents_are_refused`.
 - **Session and server (2):** a connection that proves no key or sends no request ends at its
   deadline and frees its slot; one address cannot hold the server's unproved connections; a
   client refuses a server of another key; every request of the table by every role over
@@ -464,8 +489,10 @@ loopback only.
 1. **Server address and key.** Is the default server's key a constant of the build, with
    `MIRAI_KAI_SERVER=host:port#key` to override? *Default: yes.*
 2. **Who may make an org on a server.** *Default: an operator credential; `--open` for a server
-   that takes anyone, with `--max-orgs`.*
-3. **Device head retention.** *Default: 90 days unmoved.*
+   that takes anyone, with `--max-orgs`, one free org a device key, three a day an address and
+   `--open-quota` (5 GiB) for each.*
+3. **Device head retention.** *Default: a member's head never ends by its age; it ends once a
+   bookmark reaches it, or 30 days after its device left the org.*
 4. **History retention.** *Default: none; nothing a bookmark reaches is dropped.*
 5. **Where the hosted server runs.** The study recommends a free or near-free VM with R2 for
    state. *Default: as recommended; nothing before increment 5b depends on it.*
@@ -493,8 +520,8 @@ loopback only.
   ports per destination do not meet, and the server serves them alone. No relay carries their
   chunks.
 - **Batches, not `claims` (7).** A download is cut in batches each source takes whole and
-  gives back what it lacked, rather than the per-chunk claims of `exchange`: the server is a
-  source that has everything, so nothing needs a second claimant.
+  gives back what it lacked, rather than per-chunk claims: the server is a source that has
+  everything, so nothing needs a second claimant.
 - **No `push` command.** The owner's decision of 2026-12-09: a commit is uploaded by itself
   (`cook/kai` `backup`; the editor's watch thread; `mirai kai commit`), so the verbs are
   `commit` and `publish`.
@@ -504,29 +531,30 @@ loopback only.
   and a checkout leaves the files it wrote settled, so the first snapshot after a clone does not
   read them all again. Not done: snapshot on workers, since the first snapshot is bounded by
   reading the files and the later ones take under a second.
-- **Cache eviction.** By last use since the server started, held in memory, by halves when the
-  cache is at `--cache-quota`, rather than a persisted last-use time; a key nobody asked for
-  since the start counts as oldest. Losing the order costs only which half goes first, and the
-  cache is derived data.
+- **Cache eviction.** By the time of each key's store ref, which a hit sets again at most hourly
+  (`CACHE_TOUCH`), so the order of use survives a restart with no file beside the store: a key
+  older than `--cache-ttl` goes, and at `--cache-quota` the oldest go until the outputs of the
+  rest are 85 percent of it, measured by what they read as, since the packs keep what was
+  forgotten until a sweep rewrites them.
 - **The bookmark's expected value.** A publish reads the repository's refs in the same session
   just before it pushes, refuses a working copy that does not hold main as read
   (`publish_descends`), and moves the bookmark from that value, not from where the workspace last
   took main. The read is the server's own and costs one request; a publish that loses the race in
   between is `Stale` as planned.
-- **Locks after a publish.** The client releases every lock its device holds in the repository
-  with one `Lock_Release`, rather than the server releasing the paths the change touched. The
-  server never reads a change's trees to move a ref, and a lock refuses nothing.
+- **Holds on a publish.** The server reads the trees of `expect` and `next` to move a bookmark
+  (a new bookmark off main is diffed against main), and a hold covers its path and everything
+  under it. The client releases nothing after a publish: the move itself drops the mover's locks
+  of the paths it changed, in the same conditional write that checks the holds.
 - **Quota.** Measured at most once a minute from the size of each space's packs, with what each
   `Put` writes counted as it comes, and checked at each `Put`, refused `Full` at `Put_End`, rather
   than at the first `Missing`: no request says ahead how many bytes a push will send, and
   measuring per request would list the packs each time. The cache's quota is checked the same
   way, and its sweep makes room.
-- **One store per org, bounded by reach.** The repositories of an org share one store, so a
-  reader that is no member is served of it (`Get`, `Missing`, `Graph`) only the chunks the refs of
-  the repositories it may read reach, walked once per session and again when those refs move.
-  A store per repository would also bound it, but `Put`, `Get` and `Missing` would name a
-  repository, the chunks two repositories share would be kept twice, and quota and sweep would go
-  per repository; the walk costs only the readers of public repositories.
+- **A store per repository.** Each repository of an org has its own store on the server, and
+  `Put`, `Get` and `Missing` name it: who reads one repository is served nothing of another with
+  no walk of what its refs reach, a repository leaves the server whole when its org takes it out,
+  and the sweep goes repository by repository. The chunks two repositories share are kept twice;
+  the quota still counts an org's repositories together.
 - **What a pull brings.** The files of main, and of each merge base of main and the working copy
   the files neither side holds, rather than only the files a driver will read: which files a
   driver reads is known only while merging, and an update after a pull then needs no server.
@@ -541,19 +569,96 @@ loopback only.
   `WANT_MAX`, and short when the server holds most of what is asked.
 - **`Cache_Get` and `Cache_Put` take no namespace.** The client derives the key from the
   namespace and the name (`cook/kai.cache_key`), so the server needs none.
-- **The cache has no outbox and no adapter proxy (A8, 5).** `give` sends an output while the
-  import or cook that kept it runs, and a client whose first dial fails (`DIAL_SECONDS`, 5 s)
-  asks nothing more for its life. The server records no writer or time per key, so there is no
-  admin drop of what one writer gave since a date; no HTTP adapter (sccache, Bazel) exists. No
-  built caller needs more than one process's outputs given in order.
+- **The cache's queue is in memory and it has no adapter proxy (A8, 5).** `give` queues an
+  output (at most 256, then dropped) that a thread of the client sends, and `fetch` answers the
+  hits that came whole; a server away is asked again after a backoff of 1 s doubling to 2 min.
+  The server records no writer per key, so an admin's purge forgets what was set or asked for
+  since a date, of anyone; no HTTP adapter (sccache, Bazel) exists. What is queued when its
+  process ends without `client_close` is lost, as derived data may be.
 - **Tokens are the cache's on the client.** A build machine bears one through `MIRAI_KAI_TOKEN`
   for the org's cache; no command pushes or pulls with a token. A build machine is the only
   bearer the plan names (section 2).
-- **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2).** A device's head
-  keeps a pushed change reachable for `HEAD_DAYS`, and a push cut before its `Head_Set` that
-  resumes later sends again what its `Missing` finds lacking.
+- **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2),** and what an
+  upload under way sent while it goes on: renewed within 7 days, for 14 at most (`Uploads`). A
+  device's head keeps a pushed change reachable while it is a member and `DEPARTED_DAYS` after it
+  left, and a push cut and resumed after its upload ended sends again what its `Missing` finds
+  lacking.
 - **No server key is built in (decision 1).** `MIRAI_KAI_SERVER` alone names the default for
   `mirai kai org new`: no hosted server exists yet whose key a build could carry.
+
+## `kai/8`: built and pending
+
+`kai/8` is one break of every format at once: the wire, the records and the documents. Nothing
+of `kai/7` is read or migrated; a server and its machines start again from what each machine
+holds.
+
+Built:
+
+- **Wire.** Prologue and banner `kai/8`, a version mismatch said before the handshake, invites
+  that begin with `kai8`, the refusals `Diverged`, `Stale`, and `Gone` named.
+- **Records.** `Role` begins at `None`.
+- **Partial workspaces.** Workspace state v2 keeps the paths a workspace writes; the rest is
+  absent (`STAT_ABSENT`) and kept, and only the files of those paths come from the server
+  (`clone --only`, `workspace only`).
+- **Documents.** `Org` v3 (cache policy, who made it freely, who left, and per repository its
+  access, least role and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a
+  journal of moves, what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of
+  who reads and writes a repository. A lock is a hold with one holder and no clock; a rule, an
+  admin's, lets its holders or a least role. A backing gets, puts and lists its documents.
+- **Server.** A store per repository under `orgs/<org>/repos/<repo>`, the cache apart; the quota
+  of an org's repositories together; a repository removed whole; the server's key and operator's
+  secret in one file (`serve --key`); its requests served by area, a file each.
+- **Safe by default.** A member of role `None`, as a device of no org, reads no repository it
+  was not given, hears of none and uses no cache.
+- **What is not versioned.** Structural rules in code (`kai/ignore.odin`: `.mirai`, the folders
+  of another version control, the checkouts of plugins from git, operating-system litter) and
+  one list, `.kaiignore` at the root, versioned, exclusions alone (a name at any depth, a path
+  from the root, a folder, `*` within one name), which `mirai new` and `mirai kai init` write. A
+  path that comes to be ignored leaves the tree at the next snapshot and stays on disk; no
+  checkout writes or removes one, whichever of the two trees ignores it (including all sides of a
+  conflicted `.kaiignore`). `status --ignored` lists what is left out and the rule. A publish or
+  commit backup to a public repository refuses, before the upload, a path named like a secret that
+  its changes add.
+- **The instrument.** `mirai kai serve --verify` checks a server's folder with no server running
+  and is the oracle of the tests of its data; a test stops a server at a named point (`Pauses`);
+  a harness kills a server process at any moment and verifies what it left
+  ([checking a server's
+  folder](../.agents/skills/mirai-kai/references/server.md#checking-a-servers-folder)).
+- **The sweep with writers.** A sweep of the server keeps what a ref names or reaches by the
+  time it ends and what an upload under way sent, reclaims nothing of a repository where a ref
+  reaches an object that does not read, and ends heads by what reaches them and who left
+  ([sweep and retention](../.agents/skills/mirai-kai/references/server.md#sweep-and-retention)).
+  `serve --reclaim` takes the dead off the disk at once, but what an earlier process wrote within
+  `store.GRACE`. The tests of three orders of events (a ref moved during the mark, an upload
+  longer than the grace, an object that does not read) pass; so does the soak, on 2026-12-09 for
+  600 s with 2,095 sweeps to their end and every push taken, and the kill harness with reclaim,
+  200 deaths and 158 publishes.
+- **Admission and stop.** Devices of no org hold few seats together and fewer from one address,
+  with short frames and nothing kept for chunks until asked; `Missing` says what the quota leaves,
+  so a push that does not fit sends nothing; `Org.departed` records who left, whose heads stay 30
+  days; the server stops clean on a signal, after what it answered for, with each document and
+  its folder synced; a commit waits 2 s for its backup.
+- **Removed for good.** An admin's `org repo obliterate` adds every version of a path to
+  `Refs.obliterated` and records a move with `why` `Obliterate` without writing history again;
+  a path still in `main` first leaves it in a forward change (`--including-tip`). The server's
+  sweep, `serve --verify` and `history_lacking` take those files as tombstones and reclaim them
+  at once; a ref to a tree that names one and an upload of one are `Gone`; a member reclaims at
+  its next pull and a checkout leaves them off the disk with a warning
+  ([removed for good](../.agents/skills/mirai-kai/references/org.md#removed-for-good)). An
+  upload is refused at its root chunk, so leaves of a refused file sent before go at the next
+  sweep.
+- **Both families.** A server listens on one dual-stack socket (`--host ::`), names IPv6 hosts in
+  brackets and carries every address as 16 bytes; members of either family meet.
+- **Roles per repository.** A repository is for the org, for anyone to read or for the members
+  it lists, with a least role and roles of its own, set by an admin's commands (`org repo
+  access`, `org member --role none`, `kai.member`, `kai.repo`). Everything the server answers goes
+  by the role in the repository; who reads a public one as anyone does is given what was published
+  alone (bookmarks and what they reach: no head, hold or journal), and is introduced to nobody.
+
+Pending:
+
+- Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
+  seams it will use.
 
 ## Benchmarks
 
@@ -577,7 +682,7 @@ end holds nothing. Warm: it holds everything. CPU is process time, client / serv
 | `pull`, warm | 0.26 s | 0.49 s | 0.53 s |
 | `status` right after the clone | 1.0 s | 0.9 s | 0.7 s |
 | `publish` of a new 32 MB file | 0.61 s | 1.3 s | 1.5 s |
-| `update` that brings those 32 MB | 1.4 s | 1.0 s | 1.0 s |
+| `pull` that brings those 32 MB | 1.4 s | 1.0 s | 1.0 s |
 
 The cold pull of bo3 and Origins is bounded by the client's processor (one core decoding each
 chunk to check it and again to write the file), not by the server or the wire; hotel-corridor is
@@ -602,7 +707,7 @@ this commit `net.set_option` gave every Kai socket a buffer of an unrelated size
 | `pull`, warm | 0.23 s | 0.46 s | 0.53 s |
 | `status` right after the clone | 0.3 s | 1.0 s | 0.9 s |
 | `publish` of a new 32 MB file | 0.64 s | 1.1 s | 1.3 s |
-| `update` that brings those 32 MB | 0.58 s | 1.0 s | 1.1 s |
+| `pull` that brings those 32 MB | 0.58 s | 1.0 s | 1.1 s |
 
 The cold pull of the projects of many files went from 49.1 s and 44.5 s to 17.8 s and 15.1 s.
 
@@ -681,7 +786,7 @@ hotel-corridor was run across machines: the Mac had 6.7 GB free.
 | two cold pulls at once | 43 + 45 MB/s | |
 | `pull`, warm | 0.27 s | |
 | `publish` of a new 32 MB file | 0.79 s, 41 MB/s | |
-| `update` that brings those 32 MB | 1.6 s | |
+| `pull` that brings those 32 MB | 1.6 s | |
 
 The upload fills the link. The download does when the Wi-Fi sender is at its lower rate and
 stays near 72 MB/s when it is at the higher one; two pulls at once move 88 MB/s together, so one
@@ -696,10 +801,10 @@ against 73 MB/s raw.
 ### Function across the two machines
 
 Run at `40d41a41e` with the server on the PC and clients on both: making an org, invite and
-join, commit, its upload, publish, pull into a new folder with files on demand (`fetch` moved 19.1
-MB once and nothing the second time), locks seen from the other machine, and the server down (nine
-commits made offline, the upload refused with the server named, all of them uploaded once it
-returned). The publish race: each machine published 25 changes in a loop against the other; the PC
-was refused twice as stale and published again after an update, the Mac never; main ended with the
-50 changes, no conflict and nothing lost. The cache service and the web view ran in the packages'
-tests and the one-machine smoke run, not across machines.
+join, commit, its upload, publish, pull into a new folder with files on demand (those of one change
+moved 19.1 MB once and nothing the second time), locks seen from the other machine, and the server
+down (nine commits made offline, the upload refused with the server named, all of them uploaded once
+it returned). The publish race: each machine published 25 changes in a loop against the other; the
+PC was refused twice as stale and published again after an update, the Mac never; main ended with
+the 50 changes, no conflict and nothing lost. The cache service and the web view ran in the
+packages' tests and the one-machine smoke run, not across machines.

@@ -83,7 +83,7 @@ a_sandbox_takes_the_project_back_where_it_began :: proc(t:^testing.T) {
         if !testing.expect_value(t,project_open(&p,root,&s),vcs.Error.None) {return}
         testing.expect(t,vcs.view_bookmark(&p.workspace.repo.view,"sandbox")==nil,"the sandbox's bookmark is taken back")
         rows:=make([dynamic]Log_Row,context.temp_allocator)
-        log(&p.workspace,0,&rows)
+        log(&p.workspace,nil,0,&rows)
         for row in rows {testing.expect(t,row.change.description!="sandbox commit","the sandbox's commit is no visible change")}
         project_close(&p)
     }

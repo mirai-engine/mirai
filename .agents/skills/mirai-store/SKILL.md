@@ -3,12 +3,9 @@ name: mirai-store
 description: Mirai machine-wide content-addressed store (the `store` package) - chunks in
   append-only packs, objects as trees of chunks read by group and offset, refs, commits and
   batches, index generations, the root's lock between batches and the sweep that compacts packs,
-  the scrub, leases, open pack files and the default root - and the `exchange` package that moves
-  the chunks of objects and refs between peers over `net` (asks with a budget, wants as objects,
-  priorities, several sources, lying peers, serve filters). Use when storing or sharing heavy
-  content between projects or peers, building a derived data cache or version control on top of
-  it, fetching an object from another machine, or diagnosing a corrupt, missing, slow or growing
-  store.
+  the scrub, leases, open pack files and the default root. Use when storing or sharing heavy
+  content between projects, building a derived data cache or version control on top of it, or
+  diagnosing a corrupt, missing, slow or growing store.
 ---
 
 # Mirai store
@@ -38,12 +35,10 @@ the derived data cache that use it decide what a ref means and what is live.
 - Sweep, compaction, generations and scrub: `store/sweep.odin`; leases: `store/leases.odin`. The
   sweep a long-running owner calls, with what is live on the machine: `asset.store_sweep`
   (`asset/collect.odin`).
-- Moving objects and refs between peers (`exchange`): what its owner calls →
-  [exchange](references/exchange.md#what-the-owner-calls), its rules →
-  [invariants](references/exchange.md#invariants), its tests →
-  [verification](references/exchange.md#verification).
-- Sharing a whole project over the exchange (`mirai share`, `mirai join`):
-  [sharing](../mirai-projects/references/projects.md#sharing-a-project).
+- Moving objects between machines: Kai's chunk messages (`kai/chunks.odin`,
+  [sync](../mirai-kai/references/sync.md#push)) and, in a live session of the editor, the same
+  chunks between editors
+  ([collaboration](../mirai-editor/references/collaboration.md#what-travels)).
 - Kai (version control, an org's server and its build cache), which keeps its records, what a
   machine was told and, on a server, each org's repositories and cache as objects and refs of
   stores like this one:
@@ -59,7 +54,9 @@ the derived data cache that use it decide what a ref means and what is live.
    is a slice of its mapping.
 3. A long-running owner sweeps with what is live on the machine and scrubs at a byte budget; a
    sweep that finds a batch open or another sweep running returns `busy`, and the owner sweeps
-   again later. A process that holds addresses no ref names, longer than `GRACE`, leases them.
+   again later, or asks it to wait for the edge of the batch (`Sweep_Options.wait`) once it keeps
+   its own writers out. A process that holds addresses no ref names, longer than `GRACE`, leases
+   them.
 4. A process opens one `Store` and hands `^Store` to every thread that uses the store.
 
 ## Invariants
@@ -95,7 +92,8 @@ the derived data cache that use it decide what a ref means and what is live.
   lock it can take (its writer ended) is folded up to its last commit and removed.
 - The root's `lock` file orders sweeps and batches: a batch holds it shared from its first put,
   ref, scrub or lease update until its commit (`batch_enter`, `batch_leave`, released once no
-  operation runs and nothing waits on a commit), and a sweep holds it exclusive and never waits.
+  operation runs and nothing waits on a commit), and a sweep holds it exclusive and waits for it
+  only when asked (`Sweep_Options.wait`).
   So no sweep runs between a batch's lookups and the commit that names what they found, and what
   a commit names stays: what it found stored is touched or named. Readers take no lock, and the
   shared lock is taken outside the state's mutex, so readers never wait on a sweep of another
@@ -132,7 +130,10 @@ the derived data cache that use it decide what a ref means and what is live.
   a record while a pack still being written could hold an older frame of it.
 - Nothing is checked on a local read or a serve: a scrub checks the chunks of sealed packs against
   their addresses at a byte budget and a Tombstone frame stops every value reading a damaged copy,
-  which a sweep then drops; a receiver checks what it receives. A read never touches a mapping
+  which a sweep then drops; a receiver checks what it receives. One scrub serves whoever only
+  looks at a root too (`Scrub_Options`): `read_only` writes nothing and takes no lock of the root,
+  `unsealed` checks what the packs not sealed committed, and every scrub counts the packs that do
+  not read (`Scrub_Result.packs_damaged`). A read never touches a mapping
   beyond the file's size now: a pack cut below a chunk is damaged, an error.
 - A full volume is `No_Space`, never `Io`; a pack that will not delete (one a process maps on
   Windows) is skipped, counted and deleted by a later sweep.
@@ -141,7 +142,10 @@ the derived data cache that use it decide what a ref means and what is live.
   freed, and a value closes the gone packs it never lent when it reads a new generation. What
   other processes map is invisible to it and stays on disk until they close it.
 - The store never decides what is live: refs, leases and what its caller names are, and what was
-  written or touched within `GRACE`. A sweep with `reclaim` takes the
+  written or touched within `GRACE`, or since the time its caller says (`Sweep_Options.since`,
+  what it knows is still being sent, whatever `reclaim` says). A sweep with `whole` is told every
+  root is held whole: a walk that meets a chunk not here or not the node it is named as
+  (`Sweep_Result.incomplete`) reclaims nothing. A sweep with `reclaim` takes the
   bytes of the dead off the disk at once: it compacts every sealed pack holding a dead chunk and
   keeps what its own value wrote only when a root reaches it, so its caller names all it needs;
   other writers keep their `GRACE`. A lease is `leases/<id>`, its addresses, which its holder keeps
@@ -183,6 +187,8 @@ the derived data cache that use it decide what a ref means and what is live.
 - Focal tests: `writers_of_several_processes_and_threads_share_one_root`,
   `a_stream_put_on_workers_is_the_same_object`,
   `a_sweep_refuses_while_a_batch_is_open_and_loses_no_commit`,
+  `a_sweep_that_waits_runs_once_the_batch_ends`,
+  `a_sweep_of_whole_roots_reclaims_nothing_it_cannot_walk`,
   `a_pack_whose_writer_ended_is_folded_and_a_live_one_kept`,
   `a_lease_holds_while_its_holder_runs`, `open_pack_files_stay_bounded`,
   `two_stores_put_and_sweep_from_several_threads`,

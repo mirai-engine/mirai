@@ -9,7 +9,6 @@ import "core:fmt"
 // The padding is all zeros: equal texts are equal arrays, byte for byte.
 
 // Largest prefix of the text that fits in `room` bytes without splitting a code point.
-@(private)
 text_fit :: proc "contextless" (text:string,room:int) -> int {
     if len(text)<=room {return len(text)}
     cut:=max(room,0)

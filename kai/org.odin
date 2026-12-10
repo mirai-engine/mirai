@@ -12,9 +12,10 @@ NAME_MAX :: 64 // bytes of the name of an org, a repository, a person or a devic
 
 Org_Id :: distinct [16]u8
 
-// Reader reads every repository of the org; Writer pushes, publishes
-// bookmarks and adds repositories; Admin also changes the members.
-Role :: enum u8 {Reader,Writer,Admin}
+// None reads nothing: a member the org lists and gives no repository, until
+// a repository names it. Reader reads; Writer pushes, publishes bookmarks and
+// adds repositories; Admin also changes the members.
+Role :: enum u8 {None,Reader,Writer,Admin}
 
 // Whether name is a name of an org, member, device or repository: 1 to
 // NAME_MAX bytes of UTF-8 without control characters.

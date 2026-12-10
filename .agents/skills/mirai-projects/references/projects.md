@@ -240,8 +240,7 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 | Build targets | `mirai build editor\|game\|server\|engine\|kai [project] [--target linux_arm64] [--release] [--out dir] [--store dir] [--force]` |
 | Generate / Content | `mirai generate [project]` / `mirai content [project] [-- args]` |
 | Import | `mirai import <file>... [--project P] [--folder F] [--rebuild]` |
-| Share / Join | `mirai share [project] [--port N] [--store S]` / `mirai join <invite> [dir] [--address A]` |
-| Kai VCS & sync | `mirai kai init\|status\|snapshot\|commit\|new\|describe\|split\|log\|diff\|undo\|restore\|conflicts\|prune\|bookmarks\|sandbox\|workspace\|profile\|org\|invite\|join\|token\|publish\|pull\|update\|fetch\|lock\|unlock\|locks\|web-login\|serve ...` |
+| Kai VCS & sync | `mirai kai init\|status\|diff\|log\|commit\|switch\|restore\|undo\|redo\|resolve\|bookmark\|sandbox\|workspace\|publish\|clone\|pull\|lock\|join\|org\|serve ...` |
 | Docs without editor | `mirai ui\|scene read\|write\|check ... [--project P]`, `mirai records create\|read\|write\|check ...` |
 | Git plugins | `mirai plugin add\|update\|remove\|sync\|list\|catalog\|check ...` |
 | Typecheck + lints | `mirai check [<pkg> [-flag...]]` (alloc lint `tools/mirai/alloc_lint.odin`; solver/render lint `tools/mirai/solver_lint.odin`) |
@@ -275,27 +274,6 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 - `mirai worktree new` creates `<main>/.worktrees/<name>` sharing `.deps` and caches.
 - `mirai doctor [project]` validates machine/project (exit 1 on error; requires `core.symlinks` and
   `.claude/skills` -> `.agents/skills`).
-
-## Sharing a project
-
-`cook/share` transfers projects peer-to-peer over `net` and
-[exchange](../../mirai-store/references/exchange.md).
-
-- **Snapshot:** Content-chunked store tree of `project.own_path` files (excludes `.mirai` and
-  VCS). Preserves bytes + executable bit only; skips symlinks/special files with a notice.
-  `.mirai/share` caches settled file hashes.
-- **Share (`mirai share`):** Maps port, prints invite, serves ref `shares/<hash(secret)>` plus
-  snapshots and `cook/cache` under a lease.
-- **Join (`mirai join`):** Fetches offer only from host, validates tree paths/bounds/case-folding
-  (APFS/NTFS in-place case renames) and disk space, downloads manifest + start scene first into
-  atomic temp files. Re-joins do 3-way merge
-  against `.mirai/share` base (preserving local edits), never follow symlinks/junctions, serve
-  while downloading, and exit `3` if any file failed (retry completes remaining).
-
-```sh
-./mirai share demo
-./mirai join <invitation-code> ./demo-copy
-```
 
 ## Tool and machine
 

@@ -148,7 +148,7 @@ projects_repository_row :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,busy:b
         projects_tile(ctx,x.name,PROJECTS_TILE,false)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=3}) {
             ui.label(ctx,x.name,ui.metric(ctx,"font"),ui.tone(ctx,"text"),0,font=ui.FONT_SEMIBOLD)
-            what:=fmt.tprintf("%s · %s",x.public?"public":"org only",kai_repo_state(x^))
+            what:=fmt.tprintf("%s · %s",kai_access_label(x.access),kai_repo_state(x^))
             tone:="text_faint"
             if failed {what,tone=kai_job_text(j),j.state==.Failed?"danger":"text_muted"}
             ui.text(ctx,what,{size=size,color=ui.tone(ctx,tone),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
@@ -169,9 +169,9 @@ projects_repository_row :: proc(s:^Session,o:^ka.Org_View,x:^ka.Repo_View,busy:b
     }
 }
 
-// Whether the job publishes or updates the project of folder, no editor holding it.
+// Whether the job publishes or pulls the project of folder, no editor holding it.
 kai_job_on_folder :: proc(s:^Session,folder:string) -> bool {
     if s.kai==nil || s.kai.team==nil {return false}
     j:=&s.kai.team.job
-    return (j.kind==.Publish_Folder || j.kind==.Update_Folder) && kai_job_busy(j) && project.path_same(string(j.folder[:j.folder_length]),folder)
+    return (j.kind==.Publish_Folder || j.kind==.Pull_Folder) && kai_job_busy(j) && project.path_same(string(j.folder[:j.folder_length]),folder)
 }

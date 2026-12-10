@@ -5,10 +5,24 @@ import "core:fmt"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:time"
+import "core:time/datetime"
+import "core:time/timezone"
 import "mirai:asset"
 import "mirai:project"
 import "mirai:store"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:kai/remote"
+
+// When ns was, in region's time (nil: UTC): YYYY-MM-DD HH:MM.
+when_text :: proc(ns:i64,region:^datetime.TZ_Region,allocator:=context.temp_allocator) -> string {
+    moment,_:=time.time_to_datetime(time.unix(0,ns))
+    if region!=nil {
+        if local,ok:=timezone.datetime_to_tz(moment,region);ok {moment=local}
+    }
+    return fmt.aprintf("%04d-%02d-%02d %02d:%02d",moment.year,moment.month,moment.day,moment.hour,moment.minute,allocator=allocator)
+}
 
 // A project under Kai: its workspace at the project's root over the store of
 // the machine, signed by the identity of this machine, with the asset driver.
@@ -23,7 +37,7 @@ Project :: struct {
     types:asset.Types,
     driver:Asset_Driver,
     drivers:[1]vcs.Driver,
-    tracked:Tracked,
+    checkouts:Checkouts,
     workspace:vcs.Workspace,
     owns_types:bool,
 }
@@ -35,6 +49,15 @@ Log_Row :: struct {
     working:bool,     // this workspace's working copy
     conflicts:u32,    // files in conflict in its tree
     bookmarks:[]string,
+    author:string,    // person@device as the project's org names who wrote it, else the start of its key
+    parents:[]vcs.Revision, // among the rows of the log: a change it leaves out stands for its parent
+}
+
+// A file a change touched, as a status, a diff and the Kai tab list it.
+Changed :: struct {
+    path:string,
+    mark:u8,     // A added, D removed, M changed, C in conflict, R moved
+    from:string, // of a moved file: where it was
 }
 
 // Whether root holds a workspace.
@@ -52,14 +75,22 @@ project_prepare :: proc(p:^Project,root:string,types:^asset.Types) -> vcs.Worksp
         p.driver.types=types
     }
     p.drivers[0]=driver(&p.driver)
-    tracked_read(&p.tracked,root)
-    return workspace_options(&p.tracked,p.drivers[:])
+    checkouts_read(&p.checkouts,root)
+    return workspace_options(&p.checkouts,p.drivers[:])
 }
 
 // Makes the folder of a project a workspace of a new repository whose first
-// change holds its files. types: the asset types documents merge with; nil:
-// the engine's.
+// change holds its files, with the list of what it does not version
+// (ignore_default) when it has none. types: the asset types documents merge
+// with; nil: the engine's.
 project_create :: proc(p:^Project,root:string,s:^store.Store,types:^asset.Types=nil,allocator:=context.allocator) -> vcs.Error {
+    ignore_default(root) or_return
+    return project_start(p,root,s,types,allocator)
+}
+
+// The same with no list written: of a folder whose files a pull brings.
+@(private)
+project_start :: proc(p:^Project,root:string,s:^store.Store,types:^asset.Types,allocator:=context.allocator) -> vcs.Error {
     identity:=identity_load(s) or_return
     options:=project_prepare(p,root,types)
     if e:=vcs.workspace_create(&p.workspace,root,s,identity,options,allocator=allocator);e!=.None {
@@ -81,6 +112,22 @@ project_open :: proc(p:^Project,root:string,s:^store.Store,types:^asset.Types=ni
     return .None
 }
 
+// Takes from root the workspace state another store left there, so a new
+// history starts in this one (project_create): false when it could not go.
+project_forget :: proc(root:string) -> bool {
+    return os.remove_all(project.path(root,vcs.STATE_FOLDER,allocator=context.temp_allocator))==nil
+}
+
+// Why the workspace at root does not open, as the CLI and the editor say it.
+open_why :: proc(root:string,e:vcs.Error) -> string {
+    #partial switch e {
+    case .Missing: return fmt.tprintf("%s does not use Kai yet: mirai kai init (Enable Kai in the Kai tab) makes it a workspace",root)
+    case .Locked: return fmt.tprintf("another process holds the workspace at %s: an editor or a command that has it open; do it from there, or close it",root)
+    case .Other_Store: return fmt.tprintf("the workspace at %s belongs to another store: give that store with --store, or start a new history here with mirai kai init --reset",root)
+    }
+    return vcs.error_text(e)
+}
+
 project_close :: proc(p:^Project) {
     if p.workspace.repo.s!=nil || p.workspace.root!="" {vcs.workspace_close(&p.workspace)}
     if p.owns_types {asset.types_destroy(&p.types)}
@@ -90,6 +137,14 @@ project_close :: proc(p:^Project) {
 // Snapshots the working copy: every snapshot of Kai's operations goes through it.
 snapshot :: proc(w:^vcs.Workspace) -> (report:vcs.Snapshot_Report,error:vcs.Error) {
     return vcs.workspace_snapshot(w)
+}
+
+// The snapshot of a call that says through t why it failed.
+@(private)
+snapshot_said :: proc(w:^vcs.Workspace,t:^remote.Team) -> vcs.Error {
+    _,e:=snapshot(w)
+    if e!=.None {t.why=vcs.workspace_why(w,e)}
+    return e
 }
 
 // Snapshots the working copy and records coauthors and attachments in it
@@ -211,22 +266,70 @@ revision_find :: proc(w:^vcs.Workspace,text:string) -> (revision:vcs.Revision,er
     return revision,.None
 }
 
-// The visible changes, newest first, as a log shows them; their strings in allocator.
-log :: proc(w:^vcs.Workspace,limit:int,out:^[dynamic]Log_Row,allocator:=context.temp_allocator) -> vcs.Error {
+// The visible changes, newest first, as a log shows them; their strings in
+// allocator. A change that holds nothing (no file of its own, no description,
+// no bookmark, one parent at most) and is not this workspace's working copy
+// is left out: its children are on its parent. t, when given, names authors.
+log :: proc(w:^vcs.Workspace,t:^remote.Team,limit:int,out:^[dynamic]Log_Row,allocator:=context.temp_allocator) -> vcs.Error {
     r:=&w.repo
-    list:=visible(w,limit) or_return
+    list:=visible(w) or_return
     working:=vcs.repo_working(r)
+    o:authority.Org
+    listed:=false
+    if t!=nil {
+        if l,linked:=remote.team_link_of(t,r.id);linked {
+            oe:vcs.Error
+            o,_,oe=remote.team_org(t,l.org)
+            listed=oe==.None
+        }
+    }
+    through:=make(map[vcs.Revision]vcs.Revision,allocator=context.temp_allocator)
+    first:=len(out)
     for v in list {
+        if limit>0 && len(out)-first==limit {break}
         row:=Log_Row{revision=v,working=v==working}
         row.change=vcs.change_get(r.s,v,allocator) or_return
-        totals:=vcs.tree_totals(r.s,row.change.tree) or_return
-        row.conflicts=totals.conflicts
         names:=make([dynamic]string,allocator)
         for &b in r.view.bookmarks {
             if slice.contains(b.terms.adds[:],v) {append(&names,strings.clone(b.name,allocator))}
         }
         row.bookmarks=names[:]
+        c:=&row.change
+        if !row.working && c.description=="" && len(names)==0 && len(c.parents)<=1 {
+            base:=vcs.parents_tree(r,c.parents) or_return
+            if base==c.tree {
+                through[v]=len(c.parents)==1?c.parents[0]:{}
+                continue
+            }
+        }
+        totals:=vcs.tree_totals(r.s,c.tree) or_return
+        row.conflicts=totals.conflicts
+        switch {
+        case listed: row.author=strings.clone(member_text(&o,c.author),allocator)
+        case t!=nil && c.author==t.identity.key && t.name!="": row.author=fmt.aprintf("%s@%s",t.name,t.device,allocator=allocator)
+        case:
+            key:=c.author
+            row.author=hex(key[:4],allocator)
+        }
+        parents:=make([dynamic]vcs.Revision,0,len(c.parents),allocator)
+        for parent in c.parents {append(&parents,parent)}
+        row.parents=parents[:]
         if _,e:=append(out,row);e!=nil {return .Out_Of_Memory}
+    }
+    for &row in out[first:] {
+        kept:=0
+        for parent in row.parents {
+            at:=parent
+            for {
+                under,left:=through[at]
+                if !left {break}
+                at=under
+            }
+            if at=={} {continue}
+            row.parents[kept]=at
+            kept+=1
+        }
+        row.parents=row.parents[:kept]
     }
     return .None
 }
@@ -239,19 +342,142 @@ diff :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]vcs.Diff,alloc
     return vcs.tree_diff(r.s,before,c.tree,out,allocator)
 }
 
-// Undoes the newest operation of the repository after a snapshot, past the
-// merges of operation heads to the one this workspace wrote (op_undo_target),
-// and writes the working copy as the view after it has it: what files that
-// changed, in allocator. Undoing an undo is a redo.
-undo :: proc(w:^vcs.Workspace,changed:^[dynamic]string,allocator:=context.temp_allocator) -> (undone:vcs.Operation,error:vcs.Error) {
+// The files a change touched, by path: what it did to the files of its
+// parents, a file that left one path for another with the same bytes as one
+// move, and every file its tree holds in conflict, which a merge leaves there
+// though the change itself wrote none of them (held false leaves those out).
+changes :: proc(w:^vcs.Workspace,revision:vcs.Revision,out:^[dynamic]Changed,allocator:=context.temp_allocator,held:=true) -> vcs.Error {
+    r:=&w.repo
+    diffs:=make([dynamic]vcs.Diff,context.temp_allocator)
+    diff(w,revision,&diffs,allocator) or_return
+    first:=len(out)
+    for d in diffs {
+        if _,e:=append(out,Changed{path=d.path,mark=vcs.diff_mark(d)});e!=nil {return .Out_Of_Memory}
+    }
+    for d,k in diffs {
+        if d.before.address!={} || d.after.kind==.Conflict || d.after.size==0 {continue}
+        for x,j in diffs {
+            if x.after.address!={} || x.before.address!=d.after.address || out[first+j].mark!='D' {continue}
+            out[first+k].mark,out[first+k].from='R',x.path
+            out[first+j].mark=0
+            break
+        }
+    }
+    #reverse for x,k in out[first:] {
+        if x.mark==0 {ordered_remove(out,first+k)}
+    }
+    if !held {return .None}
+    c:=vcs.change_get(r.s,revision,context.temp_allocator) or_return
+    totals:=vcs.tree_totals(r.s,c.tree) or_return
+    if totals.conflicts==0 {return .None}
+    files:=make([dynamic]vcs.File,context.temp_allocator)
+    vcs.tree_files(r.s,c.tree,&files,allocator) or_return
+    held:=len(out)
+    for f in files {
+        if f.kind!=.Conflict {continue}
+        known:=false
+        for x in out[first:held] {known||=x.path==f.path}
+        if known {continue}
+        if _,e:=append(out,Changed{path=f.path,mark='C'});e!=nil {return .Out_Of_Memory}
+    }
+    slice.sort_by(out[first:],proc(a,b:Changed) -> bool {return a.path<b.path})
+    return .None
+}
+
+// What an undo or a redo did, for whoever says it.
+Undone :: struct {
+    steps:int,      // operations taken back, or done again
+    last:string,    // what the last of them had done, in allocator
+    published:bool, // an undo took from the view a change a shared bookmark of the project's org names
+}
+
+// Takes back the newest steps operations of the repository after a snapshot,
+// one each (vcs.op_undo_target), or, with to, every one since the operation
+// that names (op_find) in one undo (vcs.op_undo_to), which one redo does
+// again; then writes the working copy as the view has it:
+// what files that changed, in allocator. Fewer steps than asked are taken
+// when the log ends first; Invalid_Argument when there is none.
+// published says a change this took out is what the org's server holds as a
+// shared bookmark, as it said last (t nil: not looked at): a pull brings it again.
+undo :: proc(w:^vcs.Workspace,t:^remote.Team,steps:int,to:string,changed:^[dynamic]string,allocator:=context.temp_allocator) -> (undone:Undone,error:vcs.Error) {
     r:=&w.repo
     snapshot(w) or_return
-    target:=vcs.op_undo_target(r) or_return
-    undone=vcs.op_get(r.s,target,allocator) or_return
+    shared:=make([dynamic]vcs.Revision,context.temp_allocator)
+    if t!=nil {
+        if l,linked:=remote.team_link_of(t,r.id);linked {
+            if refs,e:=remote.team_refs(t,l.org,l.repo);e==.None {
+                for b in refs.bookmarks {
+                    if reaches(r.s,r.view.heads[:],b.target) {append(&shared,b.target)}
+                }
+            }
+        }
+    }
     before:=w.state.tree
-    vcs.op_undo(r,target) or_return
-    vcs.workspace_update(w) or_return
+    target:store.Hash
+    if to!="" {target=op_find(r,to) or_return}
+    undone=op_walk(w,steps,false,allocator,target) or_return
+    for target in shared {undone.published||=!reaches(r.s,r.view.heads[:],target)}
     return undone,files_changed(w,before,changed,allocator)
+}
+
+// Does again the newest steps operations undos took back, one each
+// (vcs.op_redo_target): Missing when no undo stands to take back, as after
+// any other operation since.
+redo :: proc(w:^vcs.Workspace,steps:int,changed:^[dynamic]string,allocator:=context.temp_allocator) -> (redone:Undone,error:vcs.Error) {
+    snapshot(w) or_return
+    before:=w.state.tree
+    redone=op_walk(w,steps,true,allocator) or_return
+    return redone,files_changed(w,before,changed,allocator)
+}
+
+// Undoes or redoes steps operations, one each, or undoes down to the operation to.
+@(private)
+op_walk :: proc(w:^vcs.Workspace,steps:int,redo:bool,allocator:runtime.Allocator,to:=store.Hash{}) -> (walked:Undone,error:vcs.Error) {
+    r:=&w.repo
+    if to!={} {walked.steps=vcs.op_undo_to(r,to) or_return}
+    for to=={} && walked.steps<max(steps,1) {
+        target:store.Hash
+        e:vcs.Error
+        if redo {target,e=vcs.op_redo_target(r)} else {target,e=vcs.op_undo_target(r)}
+        if e==.None {e=vcs.op_undo(r,target)}
+        if e!=.None {
+            if walked.steps==0 {return {},e}
+            break
+        }
+        walked.steps+=1
+    }
+    o:=vcs.op_get(r.s,r.op,context.temp_allocator) or_return
+    walked.last=strings.clone(o.description[min(len(o.description),len("undo: ")):],allocator)
+    return walked,vcs.workspace_update(w)
+}
+
+// Why an undo or a redo did nothing, as the CLI, the Kai tab and kai.undo say it.
+undo_why :: proc(w:^vcs.Workspace,e:vcs.Error,redo:bool) -> string {
+    #partial switch e {
+    case .Missing: if redo {return "nothing to redo: no undo stands since the last operation"}
+    case .Invalid_Argument: return "nothing earlier to undo: that names no earlier operation of the log"
+    case .Pruned: return "the operation log was pruned there: an undo does not go past a prune"
+    }
+    return vcs.workspace_why(w,e)
+}
+
+// The operation of the log text names by a prefix of at least CHANGE_TEXT_MIN
+// hex digits of its address: Invalid_Argument when it names none or several.
+op_find :: proc(r:^vcs.Repo,text:string) -> (op:store.Hash,error:vcs.Error) {
+    lower:=strings.to_lower(text,context.temp_allocator)
+    if len(lower)<CHANGE_TEXT_MIN {return {},.Invalid_Argument}
+    rows:=make([dynamic]vcs.Op_Row,context.temp_allocator)
+    vcs.op_log(r,0,&rows,context.temp_allocator) or_return
+    found:=0
+    for row in rows {
+        address:=row.address
+        if strings.has_prefix(hex(address[:]),lower) {
+            op=row.address
+            found+=1
+        }
+    }
+    if found!=1 {return {},.Invalid_Argument}
+    return op,.None
 }
 
 // Prunes the operation log of every repository of s at now (ns), then sweeps
@@ -265,13 +491,15 @@ prune :: proc(s:^store.Store,now:i64) -> (result:store.Sweep_Result,error:vcs.Er
     return swept,vcs.store_error(e)
 }
 
-// Gives the working copy the files of another change and writes them: what
-// files changed.
-restore :: proc(w:^vcs.Workspace,from:vcs.Revision,changed:^[dynamic]string,allocator:=context.temp_allocator) -> vcs.Error {
+// Gives the working copy the files of another change, or with paths only
+// those at and under them, and writes them: what files changed. A path that
+// names no file of either change is an Invalid_Argument that says why in
+// refused, in the temp allocator.
+restore :: proc(w:^vcs.Workspace,from:vcs.Revision,paths:[]string,changed:^[dynamic]string,refused:^string=nil,allocator:=context.temp_allocator) -> vcs.Error {
     r:=&w.repo
     snapshot(w) or_return
     before,working:=w.state.tree,vcs.repo_working(r)
-    vcs.change_restore(r,working,from) or_return
+    vcs.change_restore(r,working,from,paths,refused) or_return
     vcs.workspace_update(w) or_return
     return files_changed(w,before,changed,allocator)
 }

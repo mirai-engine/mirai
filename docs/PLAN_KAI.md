@@ -14,11 +14,11 @@ project opened without `.mirai/kai`, has no workspace until `kai.init`.
 ## 1. General code and the engine itself
 
 - A standalone `kai` binary distributed independently of `mirai`.
-- Generic ignore globs and POSIX symlink tracking. Today the filter is `project.own_path`, which
-  leaves out `.mirai/` and the folders of other version control at any depth, and refuses
-  symlinks.
-- A power-user terminal CLI: a revset query language, interactive hunk `split` (`split` takes
-  whole files), `bisect`, `absorb`, terminal `blame`, a pager and shell completions.
+- POSIX symlink tracking: a snapshot skips links and special files. Taking a path back in under
+  a folder the list leaves out (`!`), `**` and lists per folder or per machine: `.kaiignore`
+  only excludes.
+- A power-user terminal CLI: a revset query language, interactive split by hunk (`commit --split`
+  takes whole files), `bisect`, `absorb`, terminal `blame`, a pager and shell completions.
 - Moving the Mirai engine repository, `cook/workspace` worktrees and the `cook/install` plugin
   catalog off Git, with any `kai git import/export` bridge that needs.
 

@@ -1323,6 +1323,7 @@ prefab_collab_join :: proc(t:^testing.T,f:^Prefab_Fixture,role:Collab_Role,store
     st.role,st.phase,st.self=role,.Joined,role==.Host?0:1
     st.peers[role==.Host?1:0].used=true
     st.peers[1].joined=true
+    if role==.Host {st.peers[1].role=.Writer} else {st.role_in_repo=.Writer}
     collab_tables_build(&f.s,st)
     collab_journal_reset(&f.s,st)
     f.collab.state=st
@@ -1331,12 +1332,12 @@ prefab_collab_join :: proc(t:^testing.T,f:^Prefab_Fixture,role:Collab_Role,store
 @(private="file")
 prefab_collab_leave :: proc(f:^Prefab_Fixture) {
     st:=f.collab.state
-    for &peer in st.peers {
-        for message in peer.out {delete(message)}
-        delete(peer.out);delete(peer.incoming)
-    }
+    for &peer in st.peers {collab_peer_free(&peer)}
     for path in st.files_out {delete(path)}
     delete(st.files_out)
+    for &fetch in st.fetches {collab_fetch_free(&fetch)}
+    delete(st.fetches)
+    delete(st.served)
     collab_tables_free(st)
     history.journal_reading(&f.edits,false)
     free(st)

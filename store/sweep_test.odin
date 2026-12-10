@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "mirai:std/base"
 
@@ -52,7 +53,7 @@ a_sweep_refuses_while_a_batch_is_open_and_loses_no_commit :: proc(t:^testing.T) 
             locked,_:=file_lock(other,.Exclusive,false)
             testing.expect(t,locked)
         }
-        busy,error:=sweep(&sweeper,nil,now)
+        busy,error:=sweep(&sweeper,nil,{now=now})
         testing.expectf(t,error==.None && busy.busy && busy.packs==0 && chunk_has(&sweeper,address),"%v: the sweep refuses",hold)
         if hold==.Operation_Of_This_Value {
             testing.expect(t,sweeper.state.writer.frames>0,"the sweep leaves the open batch of an operation uncommitted")
@@ -62,7 +63,7 @@ a_sweep_refuses_while_a_batch_is_open_and_loses_no_commit :: proc(t:^testing.T) 
         case .Operation_Of_This_Value: batch_leave(&sweeper)
         case .Another_Sweep: os.close(other)
         }
-        swept,again_error:=sweep(&sweeper,nil,now)
+        swept,again_error:=sweep(&sweeper,nil,{now=now})
         testing.expectf(t,again_error==.None && !swept.busy,"%v: the sweep runs once the holder lets go",hold)
         kept:=hold==.Batch_Of_Another_Value
         fresh,_:=test_store(t,root)
@@ -71,6 +72,90 @@ a_sweep_refuses_while_a_batch_is_open_and_loses_no_commit :: proc(t:^testing.T) 
         close(&fresh)
         close(&writer)
         close(&sweeper)
+    }
+}
+
+// A sweep asked to wait runs at the edge of the batch that holds the root,
+// of another value or of an operation of its own, and is never busy: what
+// the batch's commit names stays, and what nothing names goes.
+@(test)
+a_sweep_that_waits_runs_once_the_batch_ends :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-wait");if folder=="" {return}
+    now:=time.now()
+    old:=time.time_add(now,-2*GRACE)
+    Hold :: enum {Batch_Of_Another_Value,Operation_Of_This_Value}
+    Holder :: struct {s:^Store,hold:Hold,address:Hash,now:time.Time,error:Error}
+    for hold in Hold {
+        root:=fmt.tprintf("%s/%v",folder,hold)
+        data:=test_bytes(400<<10,u64(hold)+17)
+        address:=test_dead_object(t,root,data,old)
+        sweeper,ok:=test_store(t,root);if !ok {return}
+        writer,_:=test_store(t,root)
+        holder:=Holder{hold=hold,address=address,now=now}
+        switch hold {
+        case .Batch_Of_Another_Value:
+            holder.s=&writer
+            again,error:=put(&writer,data,now)
+            testing.expect(t,error==.None && again==address && len(writer.state.writer.deduped)>0)
+        case .Operation_Of_This_Value:
+            holder.s=&sweeper
+            testing.expect_value(t,batch_enter(&sweeper),Error.None)
+        }
+        ends:=thread.create_and_start_with_poly_data(&holder,proc(h:^Holder) {
+            time.sleep(100*time.Millisecond)
+            switch h.hold {
+            case .Batch_Of_Another_Value: h.error=ref_set(h.s,"keep","object",h.address,h.now)
+            case .Operation_Of_This_Value: batch_leave(h.s)
+            }
+        })
+        swept,error:=sweep(&sweeper,nil,{now=now,wait=true})
+        thread.join(ends)
+        thread.destroy(ends)
+        testing.expectf(t,error==.None && holder.error==.None && !swept.busy,"%v: the sweep waits and runs",hold)
+        kept:=hold==.Batch_Of_Another_Value
+        fresh,_:=test_store(t,root)
+        testing.expectf(t,chunk_has(&fresh,address)==kept,"%v: the object is kept %v",hold,kept)
+        close(&fresh)
+        close(&writer)
+        close(&sweeper)
+    }
+}
+
+// A sweep told its roots are held whole reclaims nothing once its walk does
+// not end whole, and says so: under a chunk that is gone or a node that does
+// not read it cannot know what hangs. A sweep not told so drops the dead.
+@(test)
+a_sweep_of_whole_roots_reclaims_nothing_it_cannot_walk :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"store-whole");if folder=="" {return}
+    now:=time.now()
+    old:=time.time_add(now,-2*GRACE)
+    Loss :: enum {Leaf_Gone,Node_Unreadable}
+    for loss in Loss {
+        root:=fmt.tprintf("%s/%v",folder,loss)
+        dead:=test_dead_object(t,root,test_bytes(300<<10,u64(loss)+31),old)
+        data:=test_bytes(600<<10,u64(loss)+41)
+        named:=test_dead_object(t,root,data,old)
+        s,ok:=test_store(t,root);if !ok {return}
+        defer close(&s)
+        testing.expect_value(t,ref_set(&s,"keep","named",named,old),Error.None)
+        testing.expect_value(t,commit(&s,old),Error.None)
+        whole,whole_error:=sweep(&s,nil,{now=now,whole=true,reclaim=true})
+        testing.expectf(t,whole_error==.None && !whole.incomplete,"%v: a root that is whole walks whole",loss)
+        dead=test_dead_object(t,root,test_bytes(300<<10,u64(loss)+51),old)
+        switch loss {
+        case .Leaf_Gone:
+            testing.expect(t,test_damage(&s,data,300<<10),"the damage lands in a pack")
+            scrubbed,_:=scrub(&s,1<<30)
+            testing.expect_value(t,scrubbed.damaged,1)
+        case .Node_Unreadable:
+            buffer:=make([]u8,CHUNK_MAX,context.temp_allocator)
+            node,read_error:=chunk_read(&s,named,buffer)
+            testing.expect(t,read_error==.None && test_damage(&s,node,0),"the damage lands in the root node")
+        }
+        kept,error:=sweep(&s,nil,{now=now,whole=true,reclaim=true})
+        testing.expectf(t,error==.None && kept.incomplete && kept.chunks==0 && chunk_has(&s,dead),"%v: nothing is reclaimed: %v",loss,kept)
+        dropped,drop_error:=sweep(&s,nil,{now=now,reclaim=true})
+        testing.expectf(t,drop_error==.None && dropped.incomplete && dropped.chunks>0 && !chunk_has(&s,dead),"%v: a sweep whose roots may lack chunks drops the dead: %v",loss,dropped)
     }
 }
 
@@ -100,7 +185,9 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     testing.expect_value(t,lease_error,Error.None)
     defer lease_release(&lease)
     before,_:=usage(&s)
-    swept,error:=sweep(&s,{addresses[2]},now)
+    held,held_error:=sweep(&s,{addresses[2]},{now=now,since=time.time_add(old,-time.Second)})
+    testing.expect(t,held_error==.None && held.chunks==0,"what was written since the time its caller gives stays, past the grace")
+    swept,error:=sweep(&s,{addresses[2]},{now=now})
     testing.expect_value(t,error,Error.None)
     testing.expect(t,swept.chunks>=COUNT-3,"the dead chunks are dropped")
     testing.expect(t,swept.packs>=1 && swept.bytes>0,"the mostly dead pack is retired and deleted")
@@ -117,7 +204,7 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     got,_:=ref_get(&fresh,"keep","zero")
     testing.expect(t,got==addresses[0],"refs are folded into the generation")
     // A sweep with nothing to do keeps everything.
-    again,again_error:=sweep(&s,{addresses[2]},now)
+    again,again_error:=sweep(&s,{addresses[2]},{now=now})
     testing.expect(t,again_error==.None && again.chunks==0,"nothing more is dropped")
     for a in addresses[:3] {testing.expect(t,chunk_has(&fresh,a))}
 
@@ -134,7 +221,7 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     dropped_address,_:=put(&s,dropped,now)
     testing.expect_value(t,commit(&s,now),Error.None)
     before_reclaim,_:=usage(&s)
-    reclaimed,reclaim_error:=sweep(&s,{addresses[2],kept_address},now,reclaim=true)
+    reclaimed,reclaim_error:=sweep(&s,{addresses[2],kept_address},{now=now,reclaim=true})
     testing.expect_value(t,reclaim_error,Error.None)
     after_reclaim,_:=usage(&s)
     testing.expect(t,reclaimed.chunks>0 && after_reclaim.bytes<before_reclaim.bytes,"the dead chunks of a pack mostly live leave the disk")
@@ -144,6 +231,14 @@ compaction_keeps_every_live_chunk_and_drops_the_dead :: proc(t:^testing.T) {
     test_object_bytes(t,&reread,kept_address,kept)
     test_object_bytes(t,&reread,theirs_address,theirs)
     for a,i in addresses[:3] {test_object_bytes(t,&reread,a,datas[i])}
+    // But what was written since the time its caller gives.
+    sent:=test_bytes(30000,703)
+    sent_address,_:=put(&s,sent,now)
+    testing.expect_value(t,commit(&s,now),Error.None)
+    _,since_error:=sweep(&s,{addresses[2],kept_address},{now=now,reclaim=true,since=time.time_add(now,-time.Second)})
+    testing.expect(t,since_error==.None && chunk_has(&s,sent_address),"with reclaim too, what this value wrote since that time stays")
+    _,since_error=sweep(&s,{addresses[2],kept_address},{now=time.time_add(now,2*GRACE),reclaim=true,since=time.time_add(now,-time.Second)})
+    testing.expect(t,since_error==.None && chunk_has(&s,sent_address),"and past the grace, once a generation holds it")
 }
 
 // A pack that will not delete (one a process maps on Windows) leaves packs/,
@@ -158,7 +253,7 @@ a_pack_that_will_not_delete_is_skipped_and_counted :: proc(t:^testing.T) {
     defer close(&s)
     hooks:=Hooks{undeletable=true}
     s.state.hooks=&hooks
-    swept,error:=sweep(&s,nil,now)
+    swept,error:=sweep(&s,nil,{now=now})
     s.state.hooks=nil
     testing.expect_value(t,error,Error.None)
     testing.expect(t,swept.packs==1 && swept.skipped==1,"the pack is skipped")
@@ -167,7 +262,7 @@ a_pack_that_will_not_delete_is_skipped_and_counted :: proc(t:^testing.T) {
     stale,fresh:=join_test(folder,"tmp/stale",0),join_test(folder,"tmp/fresh",0)
     testing.expect(t,os.write_entire_file(stale,[]u8{1})==nil && os.write_entire_file(fresh,[]u8{1})==nil)
     test_set_time(t,stale,time.time_add(now,-2*TMP_STALE))
-    again,_:=sweep(&s,nil,now)
+    again,_:=sweep(&s,nil,{now=now})
     testing.expect(t,again.skipped==0 && again.bytes>=300<<10,"and deleted later")
     left,_:=os.read_all_directory_by_path(strings.concatenate({folder,"/tmp"},context.temp_allocator),context.temp_allocator)
     for e in left {testing.expectf(t,!strings.has_prefix(e.name,GONE_PREFIX),"%s is deleted",e.name)}
@@ -191,7 +286,7 @@ a_deleted_pack_this_value_lent_is_held_not_freed :: proc(t:^testing.T) {
         watcher,_:=test_store(t,root)
         defer close(&watcher)
         if lent {test_object_bytes(t,&s,address,data)}
-        swept,error:=sweep(&s,nil,now)
+        swept,error:=sweep(&s,nil,{now=now})
         testing.expect_value(t,error,Error.None)
         testing.expectf(t,swept.packs==1 && swept.skipped==0,"lent %v: the pack is retired and deleted",lent)
         p:=&s.state.packs[0]
@@ -219,7 +314,7 @@ a_full_volume_is_no_space_and_a_sweep_frees_it :: proc(t:^testing.T) {
     s,ok:=test_store(t,folder);if !ok {return}
     defer close(&s)
     // Kept once, the pack joins the generation.
-    first,_:=sweep(&s,{dead},now)
+    first,_:=sweep(&s,{dead},{now=now})
     testing.expect(t,first.packs==0 && s.state.generation.number==1,"the pack is in the generation")
     hooks:=Hooks{limited=true}
     s.state.hooks=&hooks
@@ -227,7 +322,7 @@ a_full_volume_is_no_space_and_a_sweep_frees_it :: proc(t:^testing.T) {
     _,error:=put(&s,test_bytes(5000,5))
     if error==.None {error=commit(&s)}
     testing.expect_value(t,error,Error.No_Space)
-    swept,sweep_error:=sweep(&s,nil,now)
+    swept,sweep_error:=sweep(&s,nil,{now=now})
     testing.expect_value(t,sweep_error,Error.None)
     testing.expect(t,swept.bytes>=2<<20,"the sweep frees the dead pack")
     address,put_error:=put(&s,test_bytes(5000,5))
@@ -237,7 +332,9 @@ a_full_volume_is_no_space_and_a_sweep_frees_it :: proc(t:^testing.T) {
 }
 
 // A scrub finds a chunk whose bytes no longer match, tombstones it so no
-// value reads it, and a sweep drops it.
+// value reads it, and a sweep drops it. Asked only to read, it counts the
+// damage and writes nothing; asked for the packs not sealed, it checks what
+// their writers committed too; and it counts the packs that do not read.
 @(test)
 a_scrub_tombstones_a_damaged_chunk :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"store-scrub");if folder=="" {return}
@@ -256,6 +353,17 @@ a_scrub_tombstones_a_damaged_chunk :: proc(t:^testing.T) {
     other,_:=test_store(t,folder)
     defer close(&other)
     testing.expect(t,test_damage(&s,datas[1],4000),"the damage lands in a pack")
+    // A pack its writer has not sealed, with a chunk damaged in it.
+    open_data:=test_bytes(9000,13)
+    put(&other,open_data)
+    testing.expect_value(t,commit(&other),Error.None)
+    testing.expect(t,test_damage(&other,open_data,4000),"the damage lands in the open pack")
+    before,_:=usage(&s)
+    seen,seen_error:=scrub(&s,1<<30,{read_only=true})
+    after,_:=usage(&s)
+    testing.expect(t,seen_error==.None && seen.damaged==1 && seen.finished && before==after && !s.state.shared && chunk_has(&other,address_of_bytes(datas[1])),"a scrub that only reads counts the damage and leaves it")
+    seen,seen_error=scrub(&s,1<<30,{read_only=true,unsealed=true})
+    testing.expect(t,seen_error==.None && seen.damaged==2 && seen.packs_damaged==0,"the pack not sealed is checked when asked")
     result,error:=scrub(&s,1<<30)
     testing.expect_value(t,error,Error.None)
     testing.expect(t,result.damaged==1 && result.finished && result.chunks>=6,"the damaged chunk is found")
@@ -278,6 +386,18 @@ a_scrub_tombstones_a_damaged_chunk :: proc(t:^testing.T) {
     put(&s,datas[1])
     testing.expect_value(t,commit(&s),Error.None)
     test_object_bytes(t,&other,addresses[1],datas[1])
+    // A pack whose head does not read is counted, and its chunks are missing.
+    lost:=fmt.tprintf("%s/lost",folder)
+    test_dead_object(t,lost,datas[0],time.now())
+    packs,_:=os.read_all_directory_by_path(strings.concatenate({lost,"/packs"},context.temp_allocator),context.temp_allocator)
+    if !testing.expect_value(t,len(packs),1) {return}
+    bytes,_:=os.read_entire_file(packs[0].fullpath,context.temp_allocator)
+    bytes[0]~=0xff
+    testing.expect(t,os.write_entire_file(packs[0].fullpath,bytes)==nil)
+    reader,_:=test_store(t,lost)
+    defer close(&reader)
+    unread,unread_error:=scrub(&reader,1<<30,{read_only=true})
+    testing.expect(t,unread_error==.None && unread.packs_damaged==1 && unread.damaged==0,"a pack that does not read is counted")
 }
 
 // A chunk found again is refreshed only once it is
@@ -301,10 +421,10 @@ what_is_put_again_is_refreshed_after_a_quarter_of_grace :: proc(t:^testing.T) {
     testing.expect_value(t,commit(&s,at(start,0.5)),Error.None)
     testing.expect(t,hooks.writes>=1,"a chunk older than a quarter of grace is refreshed")
     s.state.hooks=nil
-    swept,error:=sweep(&s,nil,at(start,1.25))
+    swept,error:=sweep(&s,nil,{now=at(start,1.25)})
     testing.expect_value(t,error,Error.None)
     testing.expect(t,chunk_has(&s,address),"what was refreshed is kept")
-    _,error=sweep(&s,nil,at(start,2))
+    _,error=sweep(&s,nil,{now=at(start,2)})
     testing.expect(t,error==.None && !chunk_has(&s,address),"and goes once nothing refreshes it")
 }
 
@@ -338,7 +458,7 @@ a_lease_holds_while_its_holder_runs :: proc(t:^testing.T) {
     copy(payload,LEASE_MAGIC)
     copy(payload[len(LEASE_MAGIC):],hashes[4][:])
     testing.expect(t,os.write_entire_file(ended,payload)==nil)
-    swept,error:=sweep(&s,nil,now)
+    swept,error:=sweep(&s,nil,{now=now})
     testing.expect(t,error==.None && !swept.busy)
     kept:=[len(hashes)]bool{false,true,true,false,false}
     for hash,i in hashes {testing.expectf(t,chunk_has(&s,hash)==kept[i],"object %d is kept %v",i,kept[i])}

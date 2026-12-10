@@ -32,6 +32,7 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
 
 ## Trees
 
+- An entry of a folder is a file, a folder or a conflict.
 - A file is an object of its bytes, cut on content by the store, so an edited file shares every
   chunk the edit did not touch. A folder is an object whose entries are sorted by name; its meta
   carries the files, bytes and conflicts under it. The same files give the same tree, two trees
@@ -107,6 +108,23 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   common operation, so working in two folders of one repository needs no coordination.
 - Undo is an operation. The view it writes takes back what the undone one did and keeps what came
   after, so an undo can be undone, and undoing is never the undo of the editor's document.
+- Undo and redo walk the log to any depth. Each undo takes back the newest operation no undo took
+  back yet (`op_undo_target`), so N undos go N operations back; a redo takes back the newest
+  undo that stands (`op_redo_target`), so it is itself an undo of an undo and the stored kinds
+  need no other. Any other operation after an undo leaves nothing to redo (`Missing`). `cook/kai`
+  `undo` and `redo` take the steps (fewer when the log ends first), write the files that differ
+  and say what the last step did; `undo` with `to` takes back every operation since the one
+  `op_find` names by a prefix of its address, each as an undo of its own would, in one undo
+  (`op_undo_to`): one redo does them all again, the log marks each as undone, and it does not
+  cross a prune (`Pruned`). An undo that
+  takes from the view a change a shared bookmark of the org names says so (`Undone.published`):
+  the org keeps it and a pull brings it again. `undo_walks_back_and_redo_walks_forward`.
+- The log is readable: `op_log` gives the operations a repository stands on, newest first, each
+  with its address, time, kind and description (`mirai kai log --ops`, `kai.log` with `ops`,
+  where an undo names what it took back).
+- A working change left with no edit and no description when the working copy moves off it
+  leaves the view (`working_abandon`): a log shows no empty change nobody described.
+  `a_working_change_left_empty_goes_from_the_view`.
 - A rewrite (describe, rebase, restore, split) moves every descendant onto the new revision and
   rebases its tree; a bookmark on an abandoned change moves to its first parent. A split by whole
   files keeps the first half's id and its description and puts the rest in a new change on it that
@@ -125,13 +143,16 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   closures of the changes the views name, and the history of the revisions each `Told` record
   names (what a server said last of a repository's bookmarks and heads). That walker is the one
   place that says what a Kai object names, so a new kind is added there once. On a machine `mirai
-  kai prune` and `kai.prune` run `cook/kai`'s `prune`, which also names what the asset library
-  holds; a server sweeps its own stores ([sweep](server.md#sweep-and-retention)).
+  kai workspace prune` and `kai.workspace` with `prune` run `cook/kai`'s `prune`, which also names
+  what the asset library holds; a server sweeps its own stores
+  ([sweep](server.md#sweep-and-retention)).
 - `Span` (`kai/reach.odin`) is the other walk: what some revisions reach that others do not,
-  each object once, by what it is (changes, folders and conflicts, files and attachments, and the
-  changes and folders that are not here). A push, a pull, a server's check of a ref
-  (`history_lacking`) and its sweep walk with it, so their cost follows what is new and not the
-  size of the history.
+  each object once per kind it is named as, by what it is (changes, folders and conflicts, files
+  and attachments, and the changes and folders that are not here): bytes walked as a file are
+  still read where an entry names them as a record
+  (`an_address_named_as_two_kinds_is_walked_as_each`). A push, a pull, a server's check of a ref
+  (`history_lacking`) and its sweep walk with it, so their cost follows what is new and not the size
+  of the history.
 
 ## Workspaces
 
@@ -158,15 +179,11 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   workspace's saved stat index says it holds, settled and still of the row's size, time and
   inode, is cloned without reading it
   where the volume can (APFS `clonefile`, `FICLONE`) and copied where it cannot; any other comes
-  from the store. A snapshot takes its new index into memory only once it is saved.
-- What a workspace tracks is a `Filter` its owner gives: for a project it is `tracked_path`
-  (`cook/kai`): `project.own_path`, which leaves out the generated folder and the folders of
-  version control, and not the checkouts of the plugins from git the manifest names (read when the
-  workspace opens and after a clone writes its files). Kai has no ignore file: what is not the
-  project's is decided where the project is defined. A file the tree holds that the filter stops
-  tracking stays in the snapshot as it was (`untracked_keep`), as a later ignore leaves a file
-  git tracks; it leaves the changes only with a checked-out tree without it, and a checkout never
-  writes or removes such a path.
+  from the store. A snapshot takes its new index into memory only once it is saved. A file the
+  server removed for good (`Workspace.obliterated`) is left off the disk and listed in
+  `Workspace.left` ([removed for good](org.md#removed-for-good)).
+- What a workspace leaves out of its snapshots is [what is not versioned](#what-is-not-versioned):
+  rules in code and the project's list, asked of each entry in one place (`folder_scan`).
 - A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai
   workspace add <folder> [--project P]`) is another folder of the repository of a project, which an
   editor may hold: it reads that workspace's state without its lock, starts a new change on the
@@ -180,22 +197,155 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   [--project P]`) is a working copy an agent changes at will that goes back in place: start
   snapshots and records the operation it stands on in `.mirai/kai/sandbox`; reset and stop give
   the workspace that operation's view (`vcs.workspace_reset`, one `Restore` operation an undo takes
-  back) and write the files that differ, nothing copied; stop also removes the file. The other
-  workspaces keep their working copies, and a commit the sandbox backed up stays this device's head
-  on the server. Refused in a sandbox already, outside one and while another process holds the
-  workspace. `a_sandbox_takes_the_project_back_where_it_began`.
+  back; only the sandbox uses it) and write the files that differ, nothing copied; stop also removes
+  the file. The other workspaces keep their working copies, and a commit the sandbox backed up stays
+  this device's head on the server. Refused in a sandbox already, outside one and while another
+  process holds the workspace. `a_sandbox_takes_the_project_back_where_it_began`.
+- A partial workspace writes only the files of the paths of its list (`Workspace_State.only`,
+  state v2; `kai.only_holds`: a file at or under one, and `.kaiignore` always; `cook/kai` adds the
+  manifest). The rest is absent: a checkout leaves its row `STAT_ABSENT` with the entry's address
+  and writes nothing, every snapshot, commit and publish keeps the entry as it is, and a file put
+  at an absent path is found as any.
+  Only the files of the list come from the server (`fetch_files` and `files_lacking` with `only`,
+  `kai.span_paths`). `mirai kai clone <org> <repository> [folder] --only a,b` starts one;
+  `mirai kai workspace only <path...>` makes the list and writes what it takes in, `--all` takes
+  every file, `--drop-unused` takes off the disk what the list leaves out and nobody changed
+  (`workspace_only`, `workspace_drop_unused`, `cook/kai` `only_set`, `only_drop`).
+  `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`.
+
+## What is not versioned
+
+- **Structural rules** are code (`kai/ignore.odin`, `ignore_entry`) and hold for every workspace,
+  whatever its list says: `.mirai` at the root (what the engine makes on each machine, with
+  Kai's own state), a `.git`, `.hg`, `.svn` or `.jj` at any depth, the checkouts its owner names
+  (`Workspace_Options.checkouts`: for a project, `plugins/<name>` of each plugin from git its
+  manifest lists in `sources`, read by `cook/kai` `checkouts_read` when the workspace opens and
+  after a clone writes its files) and operating-system litter (`.DS_Store`, `Thumbs.db`,
+  `desktop.ini`). `vcs.structural(path)` is the one answer to "is this the project's own?" that
+  the editor's watch and a session copy ask.
+- **The list** is one file, the root entry spelled `.kaiignore` byte for byte on every system,
+  versioned as any file and never left out itself. A root entry that differs from it in case
+  alone (`.KAIIGNORE`) is refused with `Error.Ignore` rather than read on one system and missed on
+  another; a tree's list is its entry of that exact name (`ignore_entry`, `ignore_read`,
+  `ignore_of_tree`). It only excludes: no line takes a path back in, there is no list per
+  folder, per machine or per person, and no other file decides what is versioned. `mirai new`,
+  `mirai kai init` and the tab's Enable Kai write `IGNORE_DEFAULT` when the project has none
+  (`cook/kai` `ignore_default`: every name `SECRET_PATTERNS` lists, the folders of editors and of
+  package tools); a pull into a new folder writes none, as main brings its own.
+  `a_list_spelled_in_another_case_is_refused`.
+- **Grammar.** One pattern a line; spaces at its ends, blank lines, lines that begin with `#` and
+  a byte order mark before the first line say nothing. ASCII letters match in either case on every
+  system, so every machine versions the same files.
+
+  | Line | Leaves out |
+  | --- | --- |
+  | `name` | A file or a folder of that name at any depth, with what the folder holds. |
+  | `folder/` | The same, a folder alone. |
+  | `a/b`, `/a` | A path from the root: a line with a slash before its end. |
+  | `*` | Any run of characters within one name, none included; it never crosses a slash. |
+
+  Refused, each by its line: a line that begins with `!`, a `**`, a backslash, an empty name,
+  `.` or `..` between slashes, bytes that are not text, a line of more than `PATH_MAX` bytes and
+  a pattern of `*` alone (it would leave out every file). Refused as a whole list: more than
+  `IGNORE_RULES_MAX` (1024) patterns, more than `IGNORE_BYTES_MAX` (64 KiB), a list that is no
+  file or does not read, a misspelled name. Such a list stops the snapshot (`Error.Ignore`), so
+  nothing it meant to leave out goes in. `vcs.workspace_why` is the one text of an error of a
+  workspace: of `Error.Ignore` the line and what it holds, or what is wrong with the whole list
+  (`ignore_said`); every verb of `mirai kai`, the tab, its jobs and backups and the `kai.*`
+  methods say it, and between frames the editor says a refused snapshot once, until one goes
+  through. The bounds hold for what a snapshot takes; a tree's list, which a conflict may make
+  of several sides, is read whole.
+  `a_list_matches_names_paths_folders_and_stars`, `hostile_lists_are_refused_by_line`.
+- **Ignored means out of the tree.** A path a line comes to name leaves the working change at
+  the next snapshot, shown as `D`, and stays on disk; a line taken out brings its files back in.
+  A snapshot of reported paths reads the folder whole when the list itself changed. Ignored is
+  not absent: nothing in the tree or the stat index stands for an ignored path.
+  `an_ignored_path_leaves_the_tree_and_stays_on_disk`.
+- **A checkout never writes nor removes an ignored path.** A switch, a pull, an undo, a redo and
+  a restore ask the lists of both trees they go between, each whole and apart (`checkout_plan`,
+  `ignore_of_tree`): what either leaves out is this machine's file, so standing on an older
+  change that versioned `.env` does not overwrite the one here, and taking a change that ignores
+  it does not delete it. A list in conflict gives the lines of every side. The stat index drops
+  the row of a path it leaves so, and a snapshot of reported paths asks the list of each row too,
+  so nothing left out comes back into a change. A sandbox's reset and stop leave ignored paths as
+  they are for the same reason. `a_checkout_over_an_ignored_path_leaves_the_file_untouched`,
+  `every_checkout_route_keeps_what_a_list_leaves_out`,
+  `a_list_in_conflict_keeps_what_any_side_leaves_out`, `a_checkout_asks_each_list_whole`.
+- **A checkout never removes a folder that holds what is not versioned.** Where the target puts
+  a file and the disk has a folder that a list leaves out, or that holds an ignored path or
+  another version control's folder (litter aside), the checkout refuses with `Error.Blocked`
+  before it writes or removes anything (`checkout_blocked`); its target stays saved, so every
+  snapshot says the same until that folder is moved away, and the next one finishes it.
+  `a_checkout_never_removes_a_folder_that_holds_what_is_not_versioned`.
+- `mirai kai status --ignored` (`vcs.workspace_ignored`) lists instead what the walk leaves out,
+  sorted by path, a folder once, with the line of the list as written or the structural rule
+  that leaves each out; it records nothing. `kai.status` with `ignored` records the files as it
+  always does and lists them too.
 
 ## Surfaces
 
 - `kai` has the procedures of a repository and its workspaces with no server; `kai/remote` those
   that ask a server and need no workspace (the machine's orgs, members, invites, refs, push and
   pull of a history); `cook/kai` those that need a workspace (opening one over a project,
-  snapshots with authors, splitting, conflicts, commit, backup, publish, pull, update, fetch, locks,
-  pulling a repository into a folder). `mirai kai`, the editor and the `kai.*` methods call those
-  alike; a procedure that one of them needs and the other does not have moves into one of them.
+  the log and what a change did, snapshots with authors, commit, amend and split, switch,
+  restore, undo and redo, conflicts, backup, publish, pull, locks, pulling a repository into a
+  folder). `mirai kai`, the editor and the `kai.*` methods call those alike, so a verb means the
+  same in the three; a procedure that one of them needs and the other does not have moves into
+  one of them.
 - Nothing of Kai runs between two calls: a call that needs the server opens a connection, asks and
   closes it. A failure fills `t.why` with what failed and how to fix it, and that text is the one
   a person or an agent reads.
-- The commands are in [common commands](../../mirai-projects/references/projects.md#common-commands)
-  and `mirai kai` without arguments; the tab, the methods and what the editor pushes are in the
-  [editor](../../mirai-editor/references/kai.md).
+- The forms of each command are `mirai kai` without arguments; the tab and what the editor pushes
+  are in the [editor](../../mirai-editor/references/kai.md).
+- A command prints what it did, and one that fails prints only why and what to do, and exits 1.
+
+## Verbs
+
+A verb of `mirai kai` and the `kai.*` method of the same name run the same procedure; the tab's
+buttons ask for the methods.
+
+| Verb | What it does | Method |
+| --- | --- | --- |
+| `init` | Makes the workspace of a project's files in the machine's store. | `kai.init` |
+| `status [--ignored]` | Snapshots; lists the changed files (`A`, `M`, `D`, `R` with where it came from, `C` in conflict), where the copy is against main and what an undo and a redo would take. Never "no changes" with a conflict open. `--ignored` lists instead [what is not versioned](#what-is-not-versioned) and the rule that leaves each out. | `kai.status` |
+| `diff` | What a change did (`@` by default), a text by its lines and an asset by the fields its driver tells apart; `--stat` only names. | `kai.diff` |
+| `log` | The changes, newest first, with id, author, local time, description and the shape of the graph; `--ops` the operations instead, `--moves` the moves of the shared bookmarks. | `kai.log` |
+| `commit` | Closes the working change with its description and backs it up; with paths only those files. `--amend` describes a change again; `--split` splits one by whole files. | `kai.commit` |
+| `switch` | Stands the working copy on a new change over the one named; over several, their merge. | `kai.switch` |
+| `restore` | Writes the files of a change into the working copy, whole or by path; a path that names no file of either change is refused. | `kai.restore` |
+| `undo`, `redo` | Take back the newest operations, or every one since an operation in one undo (`--to`), and do them again. | `kai.undo`, `kai.redo` |
+| `resolve` | With nothing, or a file alone, lists what is in conflict and the fields of an asset's, and changes nothing; a file with one way takes a side, takes theirs for the fields named, or marks it resolved as edited by hand. One procedure (`cook/kai` `resolve`) for both surfaces. | `kai.resolve` |
+| `bookmark` | Lists the workspace's bookmarks, the org's shared ones and each machine's backed-up head; sets or removes (`--remove`) a local one. | `kai.bookmark` |
+| `sandbox` | A working copy that goes back in place ([workspaces](#workspaces)). | none: `mirai session start --sandbox` |
+| `workspace` | Adds or removes a sibling folder; `only` sets the paths a partial workspace writes; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
+| `publish` | Commits, uploads and moves a shared bookmark (main); `--org` puts a project in an org first; `--revert <change>` takes the bookmark back to a place of its journal in a new change. | `kai.publish` |
+| `clone` | Clones a repository of an org into a new folder as a workspace of it (optionally `--only`). | `kai.clone` |
+| `pull` | Brings what the org shares and takes it into the working copy. | `kai.pull` |
+| `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |
+| `join` | Redeems an invite: this device becomes a member of the org. | `kai.join` |
+| `org` | The machine's name (`me`), orgs, members, repositories, invites and tokens. | `kai.org`, `kai.member`, `kai.repo`, `kai.invite`, `kai.token` |
+| `serve` | Runs an org server ([server](server.md)). | none |
+
+`kai.job` reads the transfer that runs (a publish, a pull, a clone, a switch or a restore that
+brings files) and `kai.cancel` stops it; a command in a terminal draws its progress and stops with
+Ctrl+C.
+
+## States
+
+What a verb does depends on where the project is, and a verb that cannot act says why and what
+does, leaving the project as it was (`each_verb_acts_or_says_why_in_each_state`):
+
+| State | What refuses | What it says to do |
+| --- | --- | --- |
+| No workspace in the folder | every verb but `init` | `mirai kai init` |
+| A workspace of another store | every verb | the `--store` it was made with |
+| In no org | `pull`, `lock`, `publish` without `--org` | `mirai kai publish --org <org>` |
+| Main, nothing changed | `commit` | change a file or describe it |
+| Behind main | `publish` (`Stale`) | `mirai kai pull`, then publish again |
+| A file in conflict | `publish` | `mirai kai resolve`, then publish again |
+| A reader | `lock`, `publish` (`Unauthorized`) | an admin makes the device a writer |
+| The server does not answer | `lock`, `publish` (`Unreachable`) | wait for it; `commit`, `undo`, `switch` and a `pull` of what an earlier one brought go on |
+
+`status`, `diff`, `log`, `commit` (with something to close), `switch`, `restore`, `undo`, `redo`
+and `resolve` act in every state of an open workspace, an `undo --to` where a verb began
+takes back what it did, and one `redo` does it again.

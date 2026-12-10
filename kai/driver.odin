@@ -44,6 +44,21 @@ drivers_merge :: proc(drivers:[]Driver,input:^Driver_Input,out:^[dynamic]u8) -> 
     return .Unsupported
 }
 
+// Whether one of drivers, or the text driver, merges the file of bytes at
+// path: what none does conflicts whole whenever two sides change it, so it is
+// locked as soon as it is edited.
+drivers_merge_file :: proc(drivers:[]Driver,path:string,bytes:[]u8) -> bool {
+    input:=Driver_Input{path=path,base=bytes,ours=bytes,theirs=bytes,has_base=true}
+    out:=make([dynamic]u8,context.temp_allocator)
+    for d in drivers {
+        if d.merge==nil {continue}
+        clear(&out)
+        if d.merge(d.data,&input,&out)!=.Unsupported {return true}
+    }
+    clear(&out)
+    return text_merge(nil,&input,&out)!=.Unsupported
+}
+
 // A file is binary when a NUL appears in its first 8000 bytes.
 binary :: proc "contextless" (bytes:[]u8) -> bool {
     for b in bytes[:min(len(bytes),8000)] {

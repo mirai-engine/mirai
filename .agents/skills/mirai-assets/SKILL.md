@@ -115,8 +115,8 @@ instances, registry).
   type. Code that indexes with file data validates first or uses checked accesses. The decoders
   (`unpack`, `schema_read`, `text_read`) allocate no more than the input backs.
 - **Store objects have a canonical asset representation.** They are written with `Codecs.None`.
-  The store compresses the chunks of that representation where bytes rest and the exchange sends
-  those frames (`document_written_as` with `Codecs.None`).
+  The store compresses the chunks of that representation where bytes rest and Kai sends those
+  frames (`document_written_as` with `Codecs.None`).
 - **One compression for every working document.** Whatever writes a document into the assets of
   a project, a plugin or the engine (an import, the editor, `mirai scene`, `ui`, `records`,
   `asset pack`, a content tool) writes it with `WORKING_CODECS` (MDC2) and `Profile.Fast`, which

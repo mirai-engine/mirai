@@ -41,6 +41,7 @@ KAI_RETRY_MIN :: 1*time.Second
 KAI_RETRY_MAX :: 60*time.Second
 KAI_ORGS :: 32  // orgs whose server status is kept
 KAI_NOTES :: 16 // notes kept until a frame takes them; past it the oldest goes
+KAI_SESSIONS :: 16 // live sessions of the open repository a frame lists
 KAI_HOST :: 128 // bytes of a server's host:port
 KAI_ROOT :: 1024 // bytes of the open project's folder
 
@@ -62,7 +63,7 @@ Kai_Backup :: struct {
     ended:bool,     // atomic: its thread returned, setting it last
     progress:remote.Progress, // of every backup so far: only added to
     error:vcs.Error,
-    why:[KAI_TEXT]u8,
+    why:[2*KAI_TEXT]u8, // as long as a job's: a refusal names paths
     why_length:int,
     wake:^sync.Sema,
 }
@@ -110,7 +111,7 @@ Kai_Watch :: struct {
     backup_asked:bool,  // a look at whether the newest commit is on the server, asked by a frame
     backup_state:Kai_Backup_State,
     backup_base:i64,    // the bytes of backup.progress before the one that runs
-    backup_why:[KAI_TEXT]u8,
+    backup_why:[2*KAI_TEXT]u8,
     backup_why_length:int,
     servers:[KAI_ORGS]Kai_Server,
     server_count:int,
@@ -120,6 +121,8 @@ Kai_Watch :: struct {
     locks_stale:bool,     // its server did not answer since: the locks are as it said last
     notes:[KAI_NOTES]Kai_Note,
     note_count:int,
+    sessions:[KAI_SESSIONS]remote.Live_Session, // the live sessions of target's repository others host
+    session_count:int,
 }
 
 // Starts the thread on the store s: false when no thread could start.
@@ -221,7 +224,7 @@ kai_watch_locks :: proc(w:^Kai_Watch,link:remote.Link,allocator:=context.temp_al
     defer sync.mutex_unlock(&w.lock)
     if link=={} || w.locks_of!=link {return nil,false}
     locks=make([]ka.Lock_View,len(w.locks),allocator)
-    for x,i in w.locks {locks[i]={path=strings.clone(x.path,allocator),holder=strings.clone(x.holder,allocator),mine=x.mine,expires=x.expires}}
+    for x,i in w.locks {locks[i]={path=strings.clone(x.path,allocator),holder=strings.clone(x.holder,allocator),mine=x.mine,rule=x.rule}}
     return locks,w.locks_stale
 }
 
@@ -239,7 +242,7 @@ kai_watch_locks_keep :: proc(w:^Kai_Watch,link:remote.Link,list:[]ka.Lock_View) 
     if vmem.arena_init_growing(&w.locks_arena)!=nil {return}
     a:=vmem.arena_allocator(&w.locks_arena)
     kept:=make([]ka.Lock_View,len(list),a)
-    for x,i in list {kept[i]={path=strings.clone(x.path,a),holder=strings.clone(x.holder,a),mine=x.mine,expires=x.expires}}
+    for x,i in list {kept[i]={path=strings.clone(x.path,a),holder=strings.clone(x.holder,a),mine=x.mine,rule=x.rule}}
     w.locks=kept
 }
 
@@ -388,7 +391,7 @@ kai_backup_run :: proc(b:^Kai_Backup) {
     }
     if e!=.None {
         b.error=e
-        b.why_length=copy(b.why[:],team.why!=""?team.why:vcs.error_text(e))
+        b.why_length=kai_text_put(b.why[:],team.why!=""?team.why:vcs.error_text(e))
     }
     if team.store!=nil {remote.team_close(&team)}
     sync.atomic_store(&b.ended,true)
@@ -400,7 +403,7 @@ kai_watch_backup_said :: proc(w:^Kai_Watch,state:Kai_Backup_State,why:string) {
     sync.mutex_lock(&w.lock)
     changed:=w.backup_state!=state
     w.backup_state=state
-    w.backup_why_length=copy(w.backup_why[:],why)
+    w.backup_why_length=kai_text_put(w.backup_why[:],why)
     sync.mutex_unlock(&w.lock)
     if changed {sync.atomic_add(&w.moved,1)}
 }
@@ -421,7 +424,7 @@ kai_watch_hold :: proc(team:^remote.Team,target:remote.Link,watching:^remote.Ses
         told^={}
         return
     }
-    main,published:=remote.team_bookmark(team,target.org,target.repo,ka.BOOKMARK_DEFAULT)
+    main,published:=remote.team_bookmark(team,target.org,target.repo,vcs.BOOKMARK_DEFAULT)
     same:=told.on==watching.c
     if same && main==told.revision {return}
     holds:vcs.Revision
@@ -484,7 +487,10 @@ kai_watch_sync :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchin
         }
         x.state,x.answered=.Connected,time.now()._nsec
         if oe!=.None {x.why_length=copy(x.why[:],team.why)}
-        if id==target.org && oe==.None && target.repo!={} {kai_watch_locks_read(w,team,l,target)}
+        if id==target.org && oe==.None && target.repo!={} {
+            kai_watch_locks_read(w,team,l,target)
+            kai_watch_sessions_read(w,team,l,target)
+        }
     }
     sync.mutex_lock(&w.lock)
     w.servers,w.server_count=servers,count
@@ -511,12 +517,38 @@ kai_watch_event :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchi
     }
     // A request that finds the session ended leaves it to the next wait, which says so.
     #partial switch event.kind {
-    case .Refs: remote.team_refs_sync(team,watching,target.org,event.repo)
+    case .Refs:
+        remote.team_refs_sync(team,watching,target.org,event.repo)
+        // A repository's locks move with its refs.
+        if event.repo==target.repo {kai_watch_locks_read(w,team,watching,target)}
     case .Org:
         if _,server,e:=remote.team_org(team,target.org);e==.None {remote.team_org_refresh(team,watching,target.org,server)}
-    case .Locks:
-        if event.repo==target.repo {kai_watch_locks_read(w,team,watching,target)}
+        kai_watch_sessions_read(w,team,watching,target)
+    case .Sessions:
+        if event.repo==target.repo {kai_watch_sessions_read(w,team,watching,target)}
     }
+}
+
+// The live sessions of the open project's repository, as the server lists
+// them to this device: none when it may see none.
+@(private="file")
+kai_watch_sessions_read :: proc(w:^Kai_Watch,team:^remote.Team,se:^remote.Session,target:remote.Link) {
+    list,_:=remote.live_list(se,target.org,target.repo)
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    w.session_count=0
+    for x in list {
+        if x.host==team.identity.key || w.session_count==KAI_SESSIONS {continue}
+        w.sessions[w.session_count]=x
+        w.session_count+=1
+    }
+}
+
+// The live sessions others host of the open project's repository.
+kai_watch_sessions :: proc(w:^Kai_Watch,out:[]remote.Live_Session) -> int {
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    return copy(out,w.sessions[:w.session_count])
 }
 
 @(private="file")
@@ -550,13 +582,20 @@ kai_watch_locks_stale :: proc(w:^Kai_Watch,target:remote.Link) {
 // The locks of target's repository, as its server says them now.
 @(private="file")
 kai_watch_locks_read :: proc(w:^Kai_Watch,team:^remote.Team,se:^remote.Session,target:remote.Link) {
-    held,e:=remote.locks_read(se,target.org,target.repo)
+    refs,_,e:=remote.refs_read(se,target.org,target.repo)
     if e!=.None {
         kai_watch_locks_stale(w,target)
         return
     }
     o,_,_:=remote.team_org(team,target.org)
-    list:=make([]ka.Lock_View,len(held.locks),context.temp_allocator)
-    for x,i in held.locks {list[i]={path=x.path,holder=ka.member_text(&o,x.holder),mine=x.holder==team.identity.key,expires=x.expires}}
-    kai_watch_locks_set(w,target,list)
+    list:=make([dynamic]ka.Lock_View,0,len(refs.holds),context.temp_allocator)
+    for &x in refs.holds {
+        append(&list,ka.Lock_View{
+            path=x.path,
+            holder=x.kind==.Rule?ka.rule_text(&o,&x):ka.member_text(&o,x.holders[0]),
+            mine=x.kind==.Lock && x.holders[0]==team.identity.key,
+            rule=x.kind==.Rule,
+        })
+    }
+    kai_watch_locks_set(w,target,list[:])
 }

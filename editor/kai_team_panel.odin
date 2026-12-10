@@ -122,11 +122,11 @@ kai_sync_text :: proc(sync:ka.Workspace_Sync,main_here:bool) -> (text,tone,tip:s
     case .Synced: return "Synced","success","The working copy is main"
     case .Ahead: return "Ahead","accent","This copy has what main lacks: Publish to main shares it"
     case .Behind:
-        if main_here {return "Behind","accent","main has what this copy lacks and its files are here: Update takes them with no server"}
-        return "Behind · on server","accent","main has what this copy lacks and its files are on the org's server: Update brings them"
+        if main_here {return "Behind","accent","main has what this copy lacks and its files are here: Pull takes them with no server"}
+        return "Behind · on server","accent","main has what this copy lacks and its files are on the org's server: Pull brings them"
     case .Diverged:
-        if main_here {return "Diverged","accent","main and this copy each have what the other lacks: Update merges main, then Publish shares the rest"}
-        return "Diverged · on server","accent","main and this copy each have what the other lacks, and main's files are on the org's server: Update brings and merges them"
+        if main_here {return "Diverged","accent","main and this copy each have what the other lacks: Pull merges main, then Publish shares the rest"}
+        return "Diverged · on server","accent","main and this copy each have what the other lacks, and main's files are on the org's server: Pull brings and merges them"
     }
     return
 }
@@ -172,7 +172,7 @@ kai_shared_build :: proc(s:^Session) {
             ui.icon(ctx,ui.icon_user(u8(User_Icon.Users)),ui.tone(ctx,"text_faint"),12)
             kai_row_names(ctx,b.name,!b.here?"on the server":b.by!={}?"commit":"shared",ui.tone(ctx,"text"))
         }
-        if it.clicked && b.here {kai_ask(s,"kai.new",`{{"parents":[%s]}}`,kai_quote(b.name))}
+        if it.clicked {kai_ask(s,"kai.switch",`{{"parents":[%s]}}`,kai_quote(b.name))}
         ui.id_pop(ctx)
     }
 }
@@ -245,7 +245,7 @@ kai_profile_fields :: proc(s:^Session) {
     labels:=[]string{"Save","Cancel"}
     switch kai_buttons(s,"kai_profile",labels[:t.team.name!=""?2:1],accent=0,disabled=name=="" || device=="") {
     case 0:
-        kai_ask(s,"kai.profile",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
+        kai_ask(s,"kai.org",`{{"name":%s,"device":%s}}`,kai_quote(name),kai_quote(device))
         t.profile_open=false
     case 1: t.profile_open=false
     }
@@ -305,8 +305,8 @@ kai_job_lines :: proc(s:^Session,j:^Kai_Job,state:Kai_Job_State,busy:bool) {
 // What the strip of a job heads with, into buffer.
 @(private)
 kai_job_title :: proc(j:^Kai_Job,state:Kai_Job_State,buffer:[]u8) -> string {
-    DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing to main",.Pull="Pulling main",.Update="Updating from main",.Fetch="Fetching the files of a change",.Clone="Pulling",.Publish_Folder="Publishing to main",.Update_Folder="Updating from main"}
-    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish to main",.Pull="Pull of main",.Update="Update from main",.Fetch="Fetch of files",.Clone="Pull",.Publish_Folder="Publish to main",.Update_Folder="Update from main"}
+    DOING :: [Kai_Job_Kind]string{.None="",.Publish="Publishing to main",.Pull="Pulling",.Switch="Switching",.Restore="Restoring",.Clone="Pulling",.Publish_Folder="Publishing to main",.Pull_Folder="Pulling main"}
+    WHAT :: [Kai_Job_Kind]string{.None="",.Publish="Publish to main",.Pull="Pull",.Switch="Switch",.Restore="Restore",.Clone="Pull",.Publish_Folder="Publish to main",.Pull_Folder="Pull of main"}
     doing,what:=DOING,WHAT
     name:=string(j.name[:j.name_length])
     switch state {
@@ -569,7 +569,7 @@ kai_org_build :: proc(s:^Session,i:int,launcher:bool) {
 kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_Line,k:int,is_admin:bool) {
     ctx:=s.gui.ctx
     // The roles an admin gives in the dropdown.
-    ROLES :: [3]vcs.Role{.Reader,.Writer,.Admin}
+    ROLES :: [4]vcs.Role{.None,.Reader,.Writer,.Admin}
     roles:=ROLES
     index:=-1
     for r,i in roles {if r==m.role {index=i}}
@@ -587,15 +587,15 @@ kai_member_row :: proc(s:^Session,o:^ka.Org_View,x:^Kai_Org_Lines,m:^Kai_Member_
         ui.text(ctx,m.name,{size=size,color=ui.tone(ctx,"text"),align_y=.Center,ellipsis=true},ui.GROW,ui.fixed(size+6))
         if can_role {
             selected:=index
-            if ui.dropdown(ctx,ui.id(ctx,"role"),{list={"Reader","Writer","Admin"}},&selected,{width=78,height=24}) && selected>=0 && selected<len(roles) && selected!=index {
-                kai_ask(s,"kai.org",`{{"org":%s,"member":%s,"role":%s}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex),kai_quote(ka.role_text(roles[selected])))
+            if ui.dropdown(ctx,ui.id(ctx,"role"),{list={"None","Reader","Writer","Admin"}},&selected,{width=78,height=24}) && selected>=0 && selected<len(roles) && selected!=index {
+                kai_ask(s,"kai.member",`{{"org":%s,"member":%s,"role":%s}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex),kai_quote(ka.role_text(roles[selected])))
             }
         } else {
             ui.label(ctx,m.rest,size,ui.tone(ctx,"text_faint"))
         }
         if can_remove {
             if ui.icon_button(ctx,ui.id(ctx,"remove"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Remove member").clicked {
-                kai_ask(s,"kai.org",`{{"org":%s,"member":%s,"remove":true}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex))
+                kai_ask(s,"kai.member",`{{"org":%s,"member":%s,"remove":true}}`,kai_quote(org_hex(o.id)),kai_quote(m.key_hex))
             }
         } else {
             ui.spacer(ctx,24,24)
@@ -611,8 +611,8 @@ kai_pending_row :: proc(s:^Session,line:^Kai_Pending_Line,k:int,method:string,o:
     defer ui.id_pop(ctx)
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(max(ui.metric(ctx,"row"),26)),gap=6,align_y=.Center,padding={KAI_ROW_PAD,0,KAI_ROW_PAD,0}}) {
         kai_row_names(ctx,line.name,line.rest,ui.tone(ctx,"text"))
-        if ui.icon_button(ctx,ui.id(ctx,"drop"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Drop: it no longer works").clicked {
-            kai_ask(s,method,`{{"org":%s,"drop":%s}}`,kai_quote(org_hex(o.id)),kai_quote(line.hex))
+        if ui.icon_button(ctx,ui.id(ctx,"drop"),ui.icon_user(u8(User_Icon.Trash)),24,"ghost","Remove: it no longer works").clicked {
+            kai_ask(s,method,`{{"org":%s,"remove":%s}}`,kai_quote(org_hex(o.id)),kai_quote(line.hex))
         }
     }
 }

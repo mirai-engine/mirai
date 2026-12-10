@@ -14,7 +14,10 @@ import "mirai:store"
 // operation in the namespace kai-local-<repo hex>, which no peer is served;
 // operations two workspaces wrote apart are merged by the next one that reads
 // both. Undo is an operation too: the view it writes takes back what the
-// undone one did and keeps what came after it, so an undo can be undone.
+// undone one did and keeps what came after it. An undo of an undo is a redo,
+// and each stands where the parent of what it took back did: that is how a
+// row of undos walks back and a row of redos forward (op_undo_target,
+// op_redo_target) with no kind of operation of its own.
 //
 // A prune is an operation whose parents are the one it follows and every
 // operation a workspace's ref named when it was written. The log keeps the
@@ -523,27 +526,72 @@ heads_enforce :: proc(tx:^Tx) -> Error {
 
 // A new empty change on parents, made this workspace's working copy. closing,
 // when given, describes the working change it leaves, in the same operation:
-// a parent that names that change is the change as described.
-change_new :: proc(r:^Repo,parents:[]Revision,description:="",closing:Maybe(string)=nil) -> (revision:Revision,error:Error) {
+// a parent that names that change is the change as described. closed, when
+// given with closing, is the revision of the working change the operation
+// leaves in its place instead of writing one (change_close wrote it ahead, or
+// it is the working change itself): Stale when it is no revision of it. A
+// working change it leaves empty and undescribed, that nothing else stands on
+// or names, goes from the view: its parent is visible in its place.
+change_new :: proc(r:^Repo,parents:[]Revision,description:="",closing:Maybe(string)=nil,closed:=Revision{}) -> (revision:Revision,error:Error) {
     if len(parents)==0 || len(parents)>PARENTS_MAX {return {},.Invalid_Argument}
     tx:=tx_begin(r) or_return
     on:[PARENTS_MAX]Revision
     copy(on[:],parents)
     parents:=on[:len(parents)]
+    left:=repo_working(r)
     if text,given:=closing.?;given {
-        working:=repo_working(r)
-        if working=={} {return {},.Stale}
-        closed:=change_rewrite(&tx,working,text,{}) or_return
-        for &p in parents {
-            if p==working {p=closed}
+        if left=={} {return {},.Stale}
+        closed:=closed
+        if closed=={} {
+            closed=change_rewrite(&tx,left,text,{}) or_return
+        } else if closed!=left {
+            was:=change_get(r.s,left,context.temp_allocator) or_return
+            now:=change_get(r.s,closed,context.temp_allocator) or_return
+            if now.id!=was.id || !slice.equal(now.parents,was.parents) {return {},.Stale}
+            tx_rewrite(&tx,left,closed) or_return
         }
+        for &p in parents {
+            if p==left {p=closed}
+        }
+        left=closed
     }
     tree:=parents_tree(r,parents) or_return
     revision=change_create(&tx,parents,tree,description) or_return
     workspace_point(&tx,r.workspace,revision) or_return
     if _,e:=append(&tx.view.heads,revision);e!=nil {return {},.Out_Of_Memory}
-    tx_commit(&tx,.New,"new change") or_return
+    if left!={} && !slice.contains(parents,left) {working_abandon(&tx,left) or_return}
+    what:="new change"
+    if text,given:=closing.?;given && text!="" {
+        line:=text
+        if cut:=strings.index_byte(line,'\n');cut>=0 {line=line[:cut]}
+        what=strings.concatenate({"commit: ",line},context.temp_allocator)
+    }
+    tx_commit(&tx,.New,what) or_return
     return
+}
+
+// Takes the change left out of the view's heads when it is empty: no file of
+// its own, no description, at most one parent, no bookmark and no workspace
+// on it, and no visible change on top of it.
+@(private)
+working_abandon :: proc(tx:^Tx,left:Revision) -> Error {
+    at,head:=slice.linear_search(tx.view.heads[:],left)
+    if !head {return .None}
+    for w in tx.view.workspaces {
+        if w.revision==left {return .None}
+    }
+    for &b in tx.view.bookmarks {
+        if slice.contains(b.terms.adds[:],left) {return .None}
+    }
+    c:=change_get(tx.r.s,left,context.temp_allocator) or_return
+    if c.description!="" || len(c.parents)>1 {return .None}
+    if base:=parents_tree(tx.r,c.parents) or_return;base!=c.tree {return .None}
+    if len(c.parents)==1 {
+        tx.view.heads[at]=c.parents[0]
+    } else {
+        ordered_remove(&tx.view.heads,at)
+    }
+    return .None
 }
 
 @(private)
@@ -562,14 +610,31 @@ workspace_point :: proc(tx:^Tx,id:Workspace_Id,revision:Revision) -> Error {
 // new revision. Its descendants move onto it.
 @(private)
 change_rewrite :: proc(tx:^Tx,revision:Revision,description:Maybe(string),tree:store.Hash) -> (rewritten:Revision,error:Error) {
-    c:=change_get(tx.r.s,revision,context.temp_allocator) or_return
+    rewritten=change_written(tx.r,revision,description,tree) or_return
+    tx_rewrite(tx,revision,rewritten) or_return
+    return
+}
+
+// revision with another description or tree (zero keeps it), written to the
+// store and named by no view.
+@(private)
+change_written :: proc(r:^Repo,revision:Revision,description:Maybe(string),tree:store.Hash) -> (written:Revision,error:Error) {
+    c:=change_get(r.s,revision,context.temp_allocator) or_return
     if d,given:=description.?;given {c.description=d}
     if tree!={} {c.tree=tree}
     c.written=time.now()._nsec
-    change_sign_as(&c,&tx.r.identity) or_return
-    rewritten=change_put(tx.r.s,&c,&tx.r.identity) or_return
-    tx_rewrite(tx,revision,rewritten) or_return
-    return
+    change_sign_as(&c,&r.identity) or_return
+    return change_put(r.s,&c,&r.identity)
+}
+
+// The working change as closing describes it, written to the store and kept
+// there, while the view and the operation log stay as they are: what a
+// publish sends before change_new, given it as closed, makes it the operation.
+change_close :: proc(r:^Repo,closing:string) -> (closed:Revision,error:Error) {
+    working:=repo_working(r)
+    if working=={} {return {},.Stale}
+    closed=change_written(r,working,closing,{}) or_return
+    return closed,store_error(store.commit(r.s))
 }
 
 change_describe :: proc(r:^Repo,revision:Revision,description:string) -> (rewritten:Revision,error:Error) {
@@ -579,17 +644,61 @@ change_describe :: proc(r:^Repo,revision:Revision,description:string) -> (rewrit
     return
 }
 
-// Gives revision the tree of another change.
-change_restore :: proc(r:^Repo,revision:Revision,from:Revision) -> (rewritten:Revision,error:Error) {
+// Gives revision the tree of another change; with paths, only the files at
+// and under them, which it holds after as the other change does. A path that
+// is none of the project, or that names no file of either change, is an
+// Invalid_Argument that says why in refused, in the temp allocator.
+change_restore :: proc(r:^Repo,revision:Revision,from:Revision,paths:[]string=nil,refused:^string=nil) -> (rewritten:Revision,error:Error) {
     source:=change_get(r.s,from,context.temp_allocator) or_return
+    tree:=source.tree
+    if len(paths)>0 {
+        c:=change_get(r.s,revision,context.temp_allocator) or_return
+        files:=make([dynamic]File,context.temp_allocator)
+        taken:=make([dynamic]File,context.temp_allocator)
+        tree_files(r.s,c.tree,&files,context.temp_allocator) or_return
+        tree_files(r.s,source.tree,&taken,context.temp_allocator) or_return
+        picked :: proc(path:string,paths:[]string) -> bool {
+            for p in paths {
+                if path_under(path,p) {return true}
+            }
+            return false
+        }
+        for p in paths {
+            if !path_valid(p) {return {},refuse(refused,p,PATH_REFUSED)}
+            single:=[1]string{p}
+            named:=false
+            for list in ([2][]File{files[:],taken[:]}) {
+                for f in list {named||=picked(f.path,single[:])}
+            }
+            if !named {return {},refuse(refused,p,": neither change holds a file at or under it: name a path its diff lists")}
+        }
+        #reverse for f,k in files {
+            if picked(f.path,paths) {unordered_remove(&files,k)}
+        }
+        for f in taken {
+            if !picked(f.path,paths) {continue}
+            if _,e:=append(&files,f);e!=nil {return {},.Out_Of_Memory}
+        }
+        slice.sort_by(files[:],proc(a,b:File) -> bool {return a.path<b.path})
+        tree=tree_build(r.s,files[:]) or_return
+    }
     tx:=tx_begin(r) or_return
-    rewritten=change_rewrite(&tx,revision,nil,source.tree) or_return
+    rewritten=change_rewrite(&tx,revision,nil,tree) or_return
     tx_commit(&tx,.Restore,"restore change") or_return
     return
 }
 
+// Whether path is p or a file under the folder p.
+path_under :: proc(path,p:string) -> bool {
+    return path==p || (len(path)>len(p) && path[len(p)]=='/' && strings.has_prefix(path,p))
+}
+
+// What refuses a path that path_valid does.
 @(private)
-split_refuse :: proc(refused:^string,parts:..string) -> Error {
+PATH_REFUSED :: ": not a path of the project: relative, with forward slashes, no empty, . or .. part"
+
+@(private)
+refuse :: proc(refused:^string,parts:..string) -> Error {
     if refused!=nil {refused^=strings.concatenate(parts,context.temp_allocator)}
     return .Invalid_Argument
 }
@@ -605,11 +714,11 @@ split_tree :: proc(r:^Repo,c:^Change,paths:[]string,refused:^string) -> (tree:st
     for p in paths {
         hit:=false
         for d,k in diffs {
-            if d.path==p || (len(d.path)>len(p) && d.path[len(p)]=='/' && strings.has_prefix(d.path,p)) {picked[k],hit=true,true}
+            if path_under(d.path,p) {picked[k],hit=true,true}
         }
-        if !hit {return {},split_refuse(refused,p,": the change did not add, change or remove it: pick what its diff lists")}
+        if !hit {return {},refuse(refused,p,": the change did not add, change or remove it: pick what its diff lists")}
     }
-    if !slice.contains(picked,false) {return {},split_refuse(refused,"every file the change touched is picked: start a new change with new instead")}
+    if !slice.contains(picked,false) {return {},refuse(refused,"every file the change touched is picked: leave at least one to the second change")}
 
     files:=make([dynamic]File,context.temp_allocator)
     tree_files(r.s,base,&files,context.temp_allocator) or_return
@@ -627,7 +736,7 @@ split_tree :: proc(r:^Repo,c:^Change,paths:[]string,refused:^string) -> (tree:st
     clash:[2]string
     tree,error=tree_build(r.s,files[:],clash=&clash)
     if error==.Invalid_Argument && clash[0]!="" {
-        return {},split_refuse(refused,clash[0]," and ",clash[1],": the first change would hold a file and a folder of one name, or two names that differ only in case: pick both or neither")
+        return {},refuse(refused,clash[0]," and ",clash[1],": the first change would hold a file and a folder of one name, or two names that differ only in case: pick both or neither")
     }
     return
 }
@@ -644,9 +753,9 @@ split_tree :: proc(r:^Repo,c:^Change,paths:[]string,refused:^string) -> (tree:st
 // since no private path is picked. An Invalid_Argument says why in refused,
 // in the temp allocator.
 change_split :: proc(r:^Repo,revision:Revision,paths:[]string,description:Maybe(string)=nil,refused:^string=nil) -> (first,second:Revision,error:Error) {
-    if len(paths)==0 {return {},{},split_refuse(refused,"no path picked: name the files or folders the first change takes")}
+    if len(paths)==0 {return {},{},refuse(refused,"no path picked: name the files or folders the first change takes")}
     for p in paths {
-        if !path_valid(p) {return {},{},split_refuse(refused,p,": not a path of the project: relative, with forward slashes, no empty, . or .. part")}
+        if !path_valid(p) {return {},{},refuse(refused,p,PATH_REFUSED)}
     }
     c:=change_get(r.s,revision,context.temp_allocator) or_return
     tree:=split_tree(r,&c,paths,refused) or_return
@@ -742,43 +851,197 @@ workspace_add_to_view :: proc(r:^Repo,id:Workspace_Id,parent:Revision) -> (revis
 // Pruned when op is a prune or came before one the repository stands after;
 // Merged when op only merged operations workspaces wrote apart: the engine
 // made it and it holds no edit of its own, so what to take back is one of the
-// operations under it (op_undo_target).
+// operations under it (op_undo_target). Taking back an undo is a redo, and
+// the operation it writes is described as one.
 op_undo :: proc(r:^Repo,op:store.Hash) -> Error {
     undone:=op_get(r.s,op,context.temp_allocator) or_return
     if len(undone.parents)==0 {return .Invalid_Argument}
     if undone.kind==.Prune || (op_pruned(r.s,r.op,op) or_return) {return .Pruned}
     if undone.kind==.Merge {return .Merged}
+    tx:=tx_begin(r) or_return
+    view_take_back(r,&tx.view,&undone) or_return
+    word,what:="undo: ",undone.description
+    if undone.kind==.Undo {
+        word="redo: "
+        if again,e:=op_get(r.s,undone.undone,context.temp_allocator);e==.None {what=again.description}
+    }
+    return tx_commit(&tx,.Undo,strings.concatenate({word,what},context.temp_allocator),undone=op)
+}
+
+// Takes what undone did out of view: the view of its first parent merged with
+// view against undone's.
+@(private)
+view_take_back :: proc(r:^Repo,view:^View,undone:^Operation) -> Error {
     parent:=op_get(r.s,undone.parents[0],context.temp_allocator) or_return
     base,theirs:View
     view_init(&base,context.temp_allocator)
     view_init(&theirs,context.temp_allocator)
     view_get(r.s,undone.view,&base) or_return
     view_get(r.s,parent.view,&theirs) or_return
-    tx:=tx_begin(r) or_return
-    ours:=view_clone(&r.view,context.temp_allocator) or_return
-    view_merge(&base,&ours,&theirs,&tx.view) or_return
-    return tx_commit(&tx,.Undo,"undo operation",undone=op)
+    ours:=view_clone(view,context.temp_allocator) or_return
+    return view_merge(&base,&ours,&theirs,view)
 }
 
-// The operation an undo in r's workspace takes back: the newest one, or,
-// past the merges of operation heads above it, the one under each merge that
-// this workspace wrote, else the newest of its parents.
-op_undo_target :: proc(r:^Repo) -> (op:store.Hash,error:Error) {
-    op=r.op
+// The operation of r's workspace at or under op: op, or, past the merges of
+// operation heads from it down, the one under each merge that this workspace
+// wrote, else the newest of its parents.
+@(private)
+op_own :: proc(r:^Repo,op:store.Hash) -> (own:store.Hash,error:Error) {
+    own=op
     for _ in 0..<OP_MERGES_PASSED {
-        o:=op_get(r.s,op,context.temp_allocator) or_return
-        if o.kind!=.Merge || len(o.parents)==0 {return op,.None}
+        o:=op_get(r.s,own,context.temp_allocator) or_return
+        if o.kind!=.Merge || len(o.parents)==0 {return own,.None}
         newest:=i64(min(i64))
         for p in o.parents {
             parent:=op_get(r.s,p,context.temp_allocator) or_return
             if parent.workspace==r.workspace {
-                op=p
+                own=p
                 break
             }
-            if parent.time>newest {op,newest=p,parent.time}
+            if parent.time>newest {own,newest=p,parent.time}
         }
     }
     return {},.Merged
+}
+
+// What an undo or a redo stands on once it is done: the first parent of the
+// operation it took back. Pruned when a prune reclaimed that one.
+@(private)
+op_under :: proc(r:^Repo,o:^Operation) -> (under:store.Hash,taken:Operation,error:Error) {
+    kept:bool
+    if taken,kept=op_get_kept(r.s,o.undone);!kept {return {},{},.Pruned}
+    if len(taken.parents)==0 {return {},{},.Invalid_Argument}
+    return taken.parents[0],taken,.None
+}
+
+// The operation an undo in r's workspace takes back: the newest one that is
+// not an undo, read past the merges of operation heads and past each undo and
+// redo above it to where that one left the repository. So a row of undos walks
+// back one operation each instead of taking the last undo back. An undo takes
+// back neither the repository's first operation (Invalid_Argument) nor a
+// prune (Pruned).
+op_undo_target :: proc(r:^Repo) -> (op:store.Hash,error:Error) {
+    op,_,error=op_undo_from(r,r.op)
+    return
+}
+
+// op_undo_target for a repository that stood on from, and what that
+// operation's first parent is: where its undo leaves the repository.
+@(private)
+op_undo_from :: proc(r:^Repo,from:store.Hash) -> (op,under:store.Hash,error:Error) {
+    op=from
+    for {
+        op=op_own(r,op) or_return
+        o,kept:=op_get_kept(r.s,op)
+        switch {
+        case !kept || o.kind==.Prune: return {},{},.Pruned
+        case o.kind!=.Undo && len(o.parents)==0: return {},{},.Invalid_Argument
+        case o.kind!=.Undo: return op,o.parents[0],.None
+        }
+        op,_=op_under(r,&o) or_return
+    }
+}
+
+// Takes back every operation since to in one undo, each as an undo of its
+// own would (op_undo_target): the repository is where to left it, and one
+// redo does them all again. steps: how many it took back. Invalid_Argument
+// when the walk does not pass to or the repository stands there already,
+// Pruned when a prune stands before it.
+op_undo_to :: proc(r:^Repo,to:store.Hash) -> (steps:int,error:Error) {
+    tx:=tx_begin(r) or_return
+    oldest:store.Hash
+    taken:Operation
+    for at:=r.op;at!=to; {
+        target,under:=op_undo_from(r,at) or_return
+        if target==to {break}
+        taken=op_get(r.s,target,context.temp_allocator) or_return
+        view_take_back(r,&tx.view,&taken) or_return
+        oldest,at=target,under
+        steps+=1
+    }
+    if steps==0 {return 0,.Invalid_Argument}
+    return steps,tx_commit(&tx,.Undo,strings.concatenate({"undo: ",taken.description},context.temp_allocator),undone=oldest)
+}
+
+// The undo a redo in r's workspace takes back: the newest operation when it
+// is an undo, or, past the redos above it, the undo each of them left
+// standing. Missing when the repository stands on no undo: there is nothing
+// to redo.
+op_redo_target :: proc(r:^Repo) -> (op:store.Hash,error:Error) {
+    op=r.op
+    for {
+        op=op_own(r,op) or_return
+        o:=op_get(r.s,op,context.temp_allocator) or_return
+        if o.kind!=.Undo {return {},.Missing}
+        under,taken:=op_under(r,&o) or_return
+        if taken.kind!=.Undo {return op,.None}
+        op=under
+    }
+}
+
+// An operation as a log of them lists it.
+Op_Row :: struct {
+    address:store.Hash,
+    op:Operation,
+    undone:bool, // an undo took it back and no redo brought it again: a redo does
+}
+
+// The operations r stands on, newest first, at most limit (every one the log
+// keeps with limit<=0), appended to out in allocator.
+op_log :: proc(r:^Repo,limit:int,out:^[dynamic]Op_Row,allocator:=context.allocator) -> Error {
+    undone:=make(map[store.Hash]struct{},context.temp_allocator)
+    at:=r.op
+    for {
+        own,e:=op_own(r,at)
+        if e!=.None {break}
+        o,kept:=op_get_kept(r.s,own)
+        if !kept || o.kind!=.Undo {break}
+        under,taken,ue:=op_under(r,&o)
+        if ue!=.None {break}
+        if taken.kind==.Undo {
+            at=under
+        } else {
+            // An undo down to an operation took back every one from where it stood to that one.
+            undone[o.undone]={}
+            row:=make([dynamic]store.Hash,context.temp_allocator)
+            from:=o.parents[0]
+            for {
+                target,below,te:=op_undo_from(r,from)
+                if te!=.None {break}
+                append(&row,target)
+                if target==o.undone {
+                    for x in row {undone[x]={}}
+                    break
+                }
+                from=below
+            }
+            at=o.parents[0]
+        }
+    }
+    front:=make([dynamic]Op_Row,context.temp_allocator)
+    seen:=make(map[store.Hash]struct{},context.temp_allocator)
+    first:=op_get(r.s,r.op,allocator) or_return
+    if _,e:=append(&front,Op_Row{address=r.op,op=first});e!=nil {return .Out_Of_Memory}
+    seen[r.op]={}
+    for len(front)>0 && (limit<=0 || len(out)<limit) {
+        newest:=0
+        for row,i in front {
+            if row.op.time>front[newest].op.time {newest=i}
+        }
+        row:=front[newest]
+        unordered_remove(&front,newest)
+        row.undone=row.address in undone
+        if _,e:=append(out,row);e!=nil {return .Out_Of_Memory}
+        for p in row.op.parents {
+            if p in seen {continue}
+            seen[p]={}
+            parent,e:=op_get(r.s,p,allocator)
+            if e==.Missing {continue}
+            if e!=.None {return e}
+            if _,ae:=append(&front,Op_Row{address=p,op=parent});ae!=nil {return .Out_Of_Memory}
+        }
+    }
+    return .None
 }
 
 // Writes a prune of the repository's operation log at now (ns), after the

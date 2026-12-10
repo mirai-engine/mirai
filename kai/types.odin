@@ -47,7 +47,7 @@ Object_Kind :: enum u8 {
 // The format of each kind of object, which the meta of its root carries:
 // meta_check refuses any other, so changing a kind's format is one line here.
 VERSIONS :: [Object_Kind]u16{
-    .None=0,.Folder=1,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
+    .None=0,.Folder=2,.Conflict=2,.Change=2,.View=1,.Operation=3,.Stat_Index=1,
     .Note=1,.Told=1,
 }
 
@@ -69,13 +69,16 @@ Error :: enum u8 {
     Other_Store,      // the repository of a workspace is not in the store it is opened with
     Pruned,           // an operation behind a prune of the operation log, which undo does not cross
     Merged,           // an operation that only merged what workspaces wrote apart, which has nothing of its own to undo
+    Version,          // the other end of a connection speaks another version of Kai's wire
+    Ignore,           // the list .kaiignore does not read: a line of it, its size or its name
+    Blocked,          // a folder that holds what is not versioned stands where a checkout puts a file
 }
 
 error_text :: proc(error:Error) -> string {
     switch error {
     case .None: return "no error"
     case .Corrupt: return "a Kai record does not read: fetch it again from the org's server"
-    case .Missing: return "an object of the repository is not in the store: mirai kai fetch takes it from the org's server"
+    case .Missing: return "an object of the repository is not in the store: mirai kai pull takes it from the org's server"
     case .Too_Large: return "past a bound of Kai (files, folder entries, depth, path, parents, sides of a conflict or entries of a log): split it"
     case .Invalid_Argument: return "an argument out of its range"
     case .Out_Of_Memory: return "memory ran out"
@@ -84,11 +87,14 @@ error_text :: proc(error:Error) -> string {
     case .Locked: return "another process holds this workspace: close it first"
     case .Stale: return "the workspace's change is gone from the repository: switch to another change"
     case .Other_Store: return "the repository of this folder's workspace is not in this store: open it with the store it was made in, or delete its .mirai/kai folder to start a new history here"
-    case .Unsupported: return "the file system cannot do it here"
+    case .Unsupported: return "it cannot be done here: the file system does not do it"
     case .Unauthorized: return "a signature or the role of its signer does not hold: ask an admin of the org for the role"
     case .Expired: return "the invite is used or past its time: ask for a new one"
     case .Unreachable: return "no Kai server answered at that address: check that mirai kai serve runs there and that the port is open"
     case .Pruned: return "that operation is behind a prune of the operation log, which undo does not cross: restore an older change with mirai kai restore instead"
+    case .Version: return "the other end speaks another version of Kai than this machine: update Mirai on one of them, so both run the same"
+    case .Ignore: return "the list .kaiignore does not read (a line with a !, a **, a backslash, a pattern of * alone or bytes that are not text, or the list is too long or misnamed): mirai kai status says which"
+    case .Blocked: return "the change puts a file where a folder holds what this project does not version: mirai kai status names the folder; move it out of the way, then run it again"
     case .Merged: return "that operation only merged what two workspaces of the repository wrote apart and made no edit of its own: undo the operation under it that made the edit, from the workspace that made it"
     }
     return ""
@@ -109,6 +115,7 @@ HEADS_MAX :: 1<<16
 WORKSPACES_MAX :: 1024
 BOOKMARKS_MAX :: 1<<16
 BOOKMARK_NAME_MAX :: 255
+BOOKMARK_DEFAULT :: "main"     // what a project publishes to and is pulled from by default, and what a lock is checked against
 REWRITES_MAX :: 1<<20
 OP_PARENTS_MAX :: 255
 RECORD_MAX :: 1<<30           // bytes of one record object

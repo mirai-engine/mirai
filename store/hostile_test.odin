@@ -100,7 +100,7 @@ hostile_inputs_return_errors :: proc(t:^testing.T) {
         testing.expectf(t,!os.exists(path),"%s: it goes once its holder ends",c.name)
         delete(collected)
     }
-    _,hostile_sweep_error:=sweep(&s,nil,now)
+    _,hostile_sweep_error:=sweep(&s,nil,{now=now})
     testing.expect_value(t,hostile_sweep_error,Error.None)
 
     // Memory that runs out.
@@ -275,7 +275,7 @@ a_refresh_out_of_memory_keeps_the_generation_before :: proc(t:^testing.T) {
     address,put_error:=put(&writer,data,now)
     testing.expect_value(t,put_error,Error.None)
     testing.expect_value(t,ref_set(&writer,"keep","object",address,now),Error.None)
-    _,sweep_error:=sweep(&writer,nil,now)
+    _,sweep_error:=sweep(&writer,nil,{now=now})
     testing.expect_value(t,sweep_error,Error.None)
     close(&writer)
 

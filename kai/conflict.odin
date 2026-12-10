@@ -176,7 +176,10 @@ merge_terms :: proc(m:^Merger,t:^Terms(Term),path:string,depth:int) -> (entry:Tr
     for list in ([2][]Term{t.adds[:],t.removes[:]}) {
         for term in list {
             if term.address=={} {continue}
-            if term.kind==.Folder {folders+=1} else {files+=1}
+            switch term.kind {
+            case .Folder: folders+=1
+            case .File,.Executable,.Conflict: files+=1
+            }
         }
     }
     if folders>0 && files==0 {return merge_folders(m,t,path,depth)}

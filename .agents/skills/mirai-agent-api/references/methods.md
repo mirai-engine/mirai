@@ -522,9 +522,10 @@ Serves all domains (Surface, PostProcess, Vfx, UI, Sky) by `program` name/path o
 ## Collaboration
 
 [Collaboration](../../mirai-editor/references/collaboration.md): `collab.status` reports `peers`
-(`playing`, `serving`), `fetching` incoming changed files, `join` sync progress, `project` transfer
-bytes and bad peers, and `offers`/`updates`. Invalid code -> `-32602`. `collab.join` returns
-immediately.
+(`playing`, `serving`, `reader`), `sessions` of the open repository others host, `host_revision`,
+`role_in_repo`, `kept` (the change a guest's own edits stayed in), `nat_probe_ok`, `fetching`
+incoming changed files, and `offers`/`updates`. `collab.host` and `collab.join` (`host`: a name,
+name@device or hex digits of its key) return immediately.
 
 ## Project panels
 

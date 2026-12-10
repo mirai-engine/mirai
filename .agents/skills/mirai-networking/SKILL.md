@@ -41,8 +41,8 @@ neither the data world nor physics. A replicated object is an opaque game id plu
   [clock and inputs](references/networking.md#time-and-inputs),
   [interpolation](references/networking.md#smoothing-and-interpolation-interpolationodin) and
   [known limits](references/networking.md#known-limits)
-- Blobs and refs of the store between peers on a host's connections →
-  [exchange](../mirai-store/references/exchange.md#what-the-owner-calls)
+- The editor's live sessions, which a Kai server introduces and `net` carries between editors →
+  [collaboration](../mirai-editor/references/collaboration.md#entering-and-leaving)
 - Kai's sync, which is its own TCP connection to an org's server with a post-quantum Noise
   handshake → [Kai sync](../mirai-kai/references/sync.md#the-connection)
 - Opening a host's UDP or TCP port (`mapping_start` with a `Port_Protocol`, `mapping_poll`,

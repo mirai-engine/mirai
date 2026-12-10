@@ -333,8 +333,6 @@ Numbered layers; a package only imports lower layers.
   and reads an asset kept in `store` by parts.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
-- **3** `exchange`: objects and refs of `store` between peers over the connections of `net` hosts;
-  a headless peer and the editor link it.
 - **3** `render`, `platform`: hybrid renderer and SDL3. `render/abi` declares the constants the
   renderer shares with its shaders, on top of `asset` alone: `cook/shaders` imports it to write
   them for the shaders, since the tool cannot import `render`.
@@ -345,7 +343,7 @@ Numbered layers; a package only imports lower layers.
 - **4** `kai`: [Kai](../.agents/skills/mirai-kai/SKILL.md), the version control of a project:
   changes, trees, conflicts as values, the operation log, workspaces, drivers, the device key,
   what a machine was told of its orgs, and the wire to an org's server (the post-quantum Noise
-  connection over TCP, the `kai/7` messages and chunk messages). It imports `std/*`, `store`,
+  connection over TCP, the `kai/8` messages and chunk messages). It imports `std/*`, `store`,
   `net` (its non-blocking connect alone) and `core:` alone, never `core`, `asset`, `project`,
   `host`, `engine/*`, `cook/*` or `editor`: what is Mirai's enters as a driver and a filter from
   `cook/kai` (`kai_imports_stay_engine_agnostic` enforces it). No runtime layer imports it: only
@@ -359,11 +357,9 @@ Numbered layers; a package only imports lower layers.
   by the server), bookmark moves, locks, watch and notes, and the orgs and links a machine
   keeps. It imports `kai`, `kai/authority`, `store` and `core:`.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
-  over a folder of documents, each org's repositories and cache in stores of its own, the sweep,
-  and a web view of plain HTTP on loopback behind a TLS reverse proxy, server-rendered with no
-  script, whose bounded HTTP/1.1 parser has no I/O, with web accounts a member sets from its
-  device. It imports `kai`, `kai/authority`, `store`, `std/base` and `core:` (its tests also
-  `kai/remote`), nothing of the engine and nothing of the editor or `cook/*`.
+  over a folder of documents, each org's repositories and cache in stores of its own, and the
+  sweep. It imports `kai`, `kai/authority`, `kai/remote`, `store`, `std/base` and `core:`
+  (`kai/remote` never imports it), nothing of the engine and nothing of the editor or `cook/*`.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the
@@ -390,7 +386,6 @@ Numbered layers; a package only imports lower layers.
   driver, the project filter, the operations that need a workspace (commit, backup, publish,
   pull, update, locks) and the source of derived data over the org's cache; the editor and
   `mirai kai` call it alike.
-  `cook/share` shares a project peer to peer: its snapshot from `exchange` peers.
   `cook/author` is what an interface or a
   scene is authored with as a nested document, between its text and the file of the asset, on top of
   `asset`, `ui`, `core`, `host` and `engine/*`: the editor's `ui.*` methods and `mirai ui` and
