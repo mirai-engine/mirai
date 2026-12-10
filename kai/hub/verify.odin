@@ -13,19 +13,29 @@ import "mirai:store"
 
 // What `mirai kai serve --verify` checks of a server's folder, with no server
 // running on it: after a death, before a start, or between two steps of a
-// test. Every document of an org and of the repositories it lists decodes;
-// every bookmark and device head of a repository reaches only objects its
-// store holds whole, each chunk read and checked against its address (a local
-// read checks none, and a scrub leaves out the pack a dead server was
-// writing); every key of an org's cache names an output it holds whole; and
-// the scrub of each store finds nothing damaged, which tombstones what it
-// does find, as any scrub.
+// test. Every org is looked at, those the documents list and those a store
+// is kept of. Its document decodes. The refs and the uploads of each of its
+// repositories decode, listed or not: one the org took out keeps its
+// documents until its store is gone, and no more is asked of it. Every
+// bookmark and device head of a repository it lists reaches only objects its
+// store holds whole, each read through by the store's reader and each chunk
+// of it checked against its address (a local read checks none, and a scrub
+// leaves out the pack a dead server was writing). Every key of an org's cache
+// names an output it holds whole. And the scrub of each store finds nothing
+// damaged, which tombstones what it does find, as any scrub.
 
 @(private)
 Verify :: struct {
     sv:Server, // its root and its backing alone: nothing listens and no secret is read
     out:io.Writer,
     problems:int,
+}
+
+// A store to check.
+@(private)
+Verify_Place :: struct {
+    using place:Store_Place,
+    objects:bool, // its refs reach only what it holds; not asked of a repository its org took out, whose store goes before its documents
 }
 
 // What is wrong with an object, or with a chunk of it.
@@ -35,22 +45,26 @@ Fault :: enum u8 {None,Missing,Unreadable}
 @(private)
 FAULTS :: [Fault]string{.None="",.Missing="is missing",.Unreadable="does not read"}
 
-// The chunks of one store looked at so far: a node stands for all under it.
+// What was looked at so far of one store.
 @(private)
 Checked :: struct {
     s:^store.Store,
-    chunks:map[Checked_Key]Fault,
+    objects:map[store.Hash]Fault,
+    chunks:map[Checked_Key]Fault, // a node stands for all under it
     buffer:[]u8, // store.CHUNK_MAX bytes
 }
 
-// A chunk read as a node and as a leaf are two checks: a leaf's bytes may be
-// those of a node whose children nobody holds.
+// A chunk by what it was read as, LEAF or a node of a level: the same bytes
+// are a leaf of one object and a node of another, and each is its own check.
 @(private)
-Checked_Key :: struct {address:store.Hash,node:bool}
+Checked_Key :: struct {address:store.Hash,level:i8}
+
+@(private) LEAF :: -1
 
 // Writes one line to out for each problem of the server's folder at root and
-// counts them. A ref is charged with what the refs before it did not reach,
-// and its line names the first object of it that is missing or does not read.
+// counts them. A ref is charged with what the refs before it did not reach:
+// its line names the first object of it that is missing or does not read, and
+// says how many more are not whole.
 server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     v:=Verify{out=out}
     sv:=&v.sv
@@ -61,30 +75,50 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     mem.dynamic_arena_init(&scratch,sv.allocator,sv.allocator)
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
-    state:=strings.concatenate({root,"/state"},context.temp_allocator)
-    if !os.is_dir(state) || !folder_init(&sv.folder,state,sv.allocator) {
-        problem(&v,"%s holds no state of a Kai server",root)
+    // A server writes its first document when its first org is made: until
+    // then its folder holds its key and its own store, and nothing to check.
+    held:=false
+    for part in ([3]string{"state","server",KEY_FILE}) {held||=os.exists(strings.concatenate({root,"/",part},context.temp_allocator))}
+    if !held || !folder_init(&sv.folder,strings.concatenate({root,"/state"},context.temp_allocator),sv.allocator) {
+        problem(&v,"%s holds nothing of a Kai server",root)
         return v.problems
     }
     defer folder_destroy(&sv.folder)
     sv.backing=folder_backing(&sv.folder)
-    orgs,e:=authority.orgs_list(sv.backing)
-    if e!=.None {problem(&v,"the orgs of the server do not list: %s",authority.error_text(e))}
-    Place :: struct {org:kai.Org_Id,repo:kai.Repo_Id}
-    places:=make([dynamic]Place,sv.allocator)
+    places:=make([dynamic]Verify_Place,sv.allocator)
     defer delete(places)
-    for org in orgs {
-        o,oe:=authority.org_read(sv.backing,org)
-        if oe!=.None {
-            problem(&v,"org %s: its document does not read: %s",id_text(org),authority.error_text(oe))
-            continue
+    add :: proc(places:^[dynamic]Verify_Place,org:kai.Org_Id,repo:kai.Repo_Id,objects:bool) {
+        for p in places {
+            if p.org==org && p.repo==repo {return}
         }
-        for r in o.repos {append(&places,Place{org,r.id})}
-        append(&places,Place{org,kai.CACHE})
+        append(places,Verify_Place{{org,repo},objects})
+    }
+    listed,e:=authority.orgs_list(sv.backing)
+    if e!=.None {problem(&v,"the orgs of the server do not list: %s",authority.error_text(e))}
+    stores,whole:=stores_kept(sv)
+    if !whole {problem(&v,"the stores of the server do not list")}
+    orgs:=make([dynamic]kai.Org_Id,context.temp_allocator)
+    append(&orgs,..listed)
+    for s in stores {
+        if !slice.contains(orgs[:],s.org) {append(&orgs,s.org)}
+    }
+    for org in orgs {
+        // An org whose document is gone or does not decode still has all that is kept of it checked.
+        o,oe:=authority.org_read(sv.backing,org)
+        if oe!=.None {problem(&v,"org %s: its document does not read: %s",id_text(org),authority.error_text(oe))}
+        for r in o.repos {add(&places,org,r.id,true)}
+        kept,ke:=authority.repos_kept(sv.backing,org)
+        if ke!=.None {problem(&v,"org %s: the documents of its repositories do not list: %s",id_text(org),authority.error_text(ke))}
+        // What the org does not list it took out, unless nothing says what it lists.
+        for r in kept {add(&places,org,r,oe!=.None)}
+        for s in stores {
+            if s.org==org && s.repo!=kai.CACHE {add(&places,org,s.repo,oe!=.None)}
+        }
+        add(&places,org,kai.CACHE,true)
     }
     for p in places {
         free_all(context.temp_allocator)
-        verify_store(&v,p.org,p.repo)
+        verify_store(&v,p)
     }
     return v.problems
 }
@@ -95,19 +129,19 @@ problem :: proc(v:^Verify,format:string,args:..any) {
     fmt.wprintfln(v.out,format,..args)
 }
 
-// Checks the store of a repository of org against its refs, or that of its
-// cache (kai.CACHE) against its keys.
+// Checks the documents of a repository of an org and its store against its
+// refs, or the store of the org's cache (kai.CACHE) against its keys.
 @(private)
-verify_store :: proc(v:^Verify,org:kai.Org_Id,repo:kai.Repo_Id) {
+verify_store :: proc(v:^Verify,p:Verify_Place) {
     sv:=&v.sv
+    org,repo:=p.org,p.repo
     what:=repo==kai.CACHE?fmt.tprintf("org %s cache",id_text(org)):fmt.tprintf("org %s repository %s",id_text(org),id_text(repo))
     refs:authority.Refs
     if repo!=kai.CACHE {
         e:authority.Error
-        if refs,e=authority.refs_read(sv.backing,org,repo,{},true);e!=.None {
-            problem(v,"%s: its refs do not read: %s",what,authority.error_text(e))
-            return
-        }
+        if refs,e=authority.refs_kept(sv.backing,org,repo);e!=.None {problem(v,"%s: its refs do not read: %s",what,authority.error_text(e))}
+        if _,ue:=authority.uploads_kept(sv.backing,org,repo);ue!=.None {problem(v,"%s: its uploads do not read: %s",what,authority.error_text(ue))}
+        if e!=.None || !p.objects {return}
     }
     // A store nothing was written to is not made, and then no ref names anything.
     if !store_exists(sv,org,repo) {
@@ -120,14 +154,16 @@ verify_store :: proc(v:^Verify,org:kai.Org_Id,repo:kai.Repo_Id) {
         return
     }
     defer store.close(&s)
-    c:=Checked{s=&s,chunks=make(map[Checked_Key]Fault,context.temp_allocator),buffer=kai.scratch_make()}
+    c:=Checked{s=&s,buffer=kai.scratch_make()}
+    c.objects,c.chunks=make(map[store.Hash]Fault,context.temp_allocator),make(map[Checked_Key]Fault,context.temp_allocator)
     span:=kai.span_make()
     for b in refs.bookmarks {verify_ref(v,&c,&span,what,b.name,b.target)}
     for h in refs.heads {verify_ref(v,&c,&span,what,fmt.tprintf("head %s",id_text(h.key)),h.target)}
     if repo==kai.CACHE {
-        keys,_:=store.ref_list(&s,CACHE_NAMESPACE,context.temp_allocator)
+        keys,le:=store.ref_list(&s,CACHE_NAMESPACE,context.temp_allocator)
+        if le!=.None {problem(v,"%s: its keys do not list: %s",what,store.error_text(le))}
         for key in keys {
-            if fault:=chunk_fault(&c,key.hash,true,0);fault!=.None {
+            if fault:=object_fault(&c,key.hash);fault!=.None {
                 faults:=FAULTS
                 problem(v,"%s key %s: object %s %s",what,key.name,id_text(key.hash),faults[fault])
             }
@@ -140,43 +176,72 @@ verify_store :: proc(v:^Verify,org:kai.Org_Id,repo:kai.Repo_Id) {
 }
 
 // Walks what target reaches that the refs before it did not, and says the
-// first object of it that is not whole in the store.
+// first object of it that is not whole in the store and how many more.
 @(private)
 verify_ref :: proc(v:^Verify,c:^Checked,span:^kai.Span,what,ref:string,target:kai.Revision) {
     from:=[4]int{len(span.missing),len(span.changes),len(span.folders),len(span.files)}
     kai.span_history(c.s,span,{target})
-    faults:=FAULTS
+    // span.mounts lists what each mount pins, a revision of another repository:
+    // once a server takes mounts, that its store holds it whole is checked here.
+    first:store.Hash
+    worst:Fault
+    more:=0
     for list,i in ([4][]store.Hash{span.missing[from[0]:],span.changes[from[1]:],span.folders[from[2]:],span.files[from[3]:]}) {
         for address in list {
-            fault:=chunk_fault(c,address,true,0)
-            // Its chunks are whole, and it is not the record that what names it reads.
+            fault:=object_fault(c,address)
+            // It is an object, and not the record that what names it reads.
             if i==0 && fault==.None {fault=.Unreadable}
             if fault==.None {continue}
-            problem(v,"%s ref %s: object %s %s",what,ref,id_text(address),faults[fault])
-            return
+            if worst==.None {first,worst=address,fault} else {more+=1}
         }
     }
+    if worst==.None {return}
+    faults:=FAULTS
+    rest:=more>0?fmt.tprintf(", and %d more it reaches are not whole",more):""
+    problem(v,"%s ref %s: object %s %s%s",what,ref,id_text(first),faults[worst],rest)
+}
+
+@(private)
+fault_of :: proc(e:store.Error) -> Fault {return e==.Missing?.Missing:.Unreadable}
+
+// What is wrong with the object at address. The store's reader says whether
+// it is one, reading it through: the level of each node, the bytes each entry
+// declares, the groups of its root. It checks no chunk against its address,
+// which chunk_fault then does.
+@(private)
+object_fault :: proc(c:^Checked,address:store.Hash) -> (fault:Fault) {
+    if known,found:=c.objects[address];found {return known}
+    defer c.objects[address]=fault
+    o,e:=store.object_open(c.s,address)
+    if e!=.None {return fault_of(e)}
+    defer store.object_close(&o)
+    size:=store.object_size(&o)
+    for at:=u64(0);at<size;at+=u64(len(c.buffer)) {
+        if re:=store.object_read(&o,at,c.buffer[:min(size-at,u64(len(c.buffer)))]);re!=.None {return fault_of(re)}
+    }
+    return chunk_fault(c,address,o.root.level)
 }
 
 // What is wrong with the chunk at address, read and checked against its
-// address, and when it is a node with any chunk under it.
+// address, and when it is a node (level 0 and up, else LEAF) with any chunk
+// under it. The level a node says goes down to its children, so the walk ends
+// at the leaves of any tree.
 @(private)
-chunk_fault :: proc(c:^Checked,address:store.Hash,node:bool,depth:int) -> (fault:Fault) {
-    key:=Checked_Key{address,node}
+chunk_fault :: proc(c:^Checked,address:store.Hash,level:int) -> (fault:Fault) {
+    key:=Checked_Key{address,i8(level)}
     if known,found:=c.chunks[key];found {return known}
     defer c.chunks[key]=fault
-    if depth>store.NODE_LEVEL_MAX {return .Unreadable}
     bytes,e:=store.chunk_read(c.s,address,c.buffer)
-    if e==.Missing {return .Missing}
-    if e!=.None || store.address_of_bytes(bytes)!=address {return .Unreadable}
-    if !node {return .None}
+    if e!=.None {return fault_of(e)}
+    if store.address_of_bytes(bytes)!=address {return .Unreadable}
+    if level==LEAF {return .None}
     n,parse_error:=store.node_parse(bytes)
-    if parse_error!=.None {return .Unreadable}
+    if parse_error!=.None || n.level!=level {return .Unreadable}
     // The buffer is read into again under it.
     entries,clone_error:=slice.clone(n.entries,context.temp_allocator)
     if clone_error!=nil {return .Unreadable}
     for entry in entries {
-        if under:=chunk_fault(c,entry.address,n.level>0,depth+1);under!=.None {return under}
+        if under:=chunk_fault(c,entry.address,level-1);under!=.None {return under}
     }
     return .None
 }
@@ -190,7 +255,7 @@ Pause_Point :: enum u8 {
 
 // What a test gives the server it starts (Server_Options.pauses) to stop it
 // at a point and let it go on: a thread that reaches a point of armed waits
-// there until the point leaves it.
+// there until the point leaves it, or the server stops.
 Pauses :: struct {
     lock:sync.Mutex,            // of what follows
     changed:sync.Cond,
@@ -198,19 +263,34 @@ Pauses :: struct {
     waiting:[Pause_Point]int,   // threads that wait at each point
 }
 
-// A server no test started pays the nil check and no more.
+// Nothing in a server no test built.
 @(private)
 pause :: #force_inline proc(sv:^Server,point:Pause_Point) {
-    if p:=sv.options.pauses;p!=nil {pause_wait(p,point)}
+    when ODIN_TEST {
+        if p:=sv.options.pauses[0];p!=nil {pause_wait(sv,p,point)}
+    }
 }
 
 @(private)
-pause_wait :: proc(p:^Pauses,point:Pause_Point) {
+pause_wait :: proc(sv:^Server,p:^Pauses,point:Pause_Point) {
     sync.mutex_lock(&p.lock)
     defer sync.mutex_unlock(&p.lock)
     if point not_in p.armed {return}
     p.waiting[point]+=1
     sync.cond_broadcast(&p.changed)
-    for (point in p.armed) {sync.cond_wait(&p.changed,&p.lock)}
+    for (point in p.armed) && !sync.atomic_load(&sv.stopping) {sync.cond_wait(&p.changed,&p.lock)}
     p.waiting[point]-=1
+}
+
+// A server that stops lets go on whoever waits at a point: its threads end
+// though the test that armed one never released it. After stopping is set.
+@(private)
+pause_stop :: proc(sv:^Server) {
+    when ODIN_TEST {
+        if p:=sv.options.pauses[0];p!=nil {
+            sync.mutex_lock(&p.lock)
+            sync.cond_broadcast(&p.changed)
+            sync.mutex_unlock(&p.lock)
+        }
+    }
 }

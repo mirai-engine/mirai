@@ -239,6 +239,22 @@ repos_kept :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -
     return found[:],.None
 }
 
+// The refs and the uploads the backing keeps of a repository, whether the org
+// lists it or not, as a check of a server's folder reads them: a repository
+// with no document of a kind has none of it.
+refs_kept :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
+    refs,_=refs_load(b,org,repo,allocator) or_return
+    return
+}
+
+uploads_kept :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (uploads:Uploads,error:Error) {
+    name:[DOC_NAME]u8
+    body,_,e:=load(b,repo_doc("uploads",org,repo,name[:]),.Uploads,allocator)
+    if e==.Missing {return {},.None}
+    if e!=.None {return {},e}
+    return uploads_decode(body,allocator)
+}
+
 // The SHA-256 of a secret: what a document keeps of an invite or a token, so
 // reading the server's state gives nobody a way in.
 secret_hash :: proc(secret:[32]u8) -> (out:[32]u8) {

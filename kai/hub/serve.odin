@@ -7,7 +7,7 @@ import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--verify] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] | kai serve --verify [--root <folder>]"
 
 // Runs the server until the process ends: what `mirai kai serve` and the
 // headless mirai-kai run. Its key and its operator's secret are in the file
@@ -16,18 +16,19 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--verify] [--key <file>] [--host <I
 // address with --http and the operator's secret, which `mirai kai org new
 // --operator` takes while the server is not --open. With --verify it starts
 // no server: it checks what one left under the root (server_verify), a line
-// for each problem, and ends with 1 when there is any.
+// for each problem, and ends with 1 when there is any; it reads the root and
+// nothing a running server is told, so it takes --root alone.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
     public:string
-    verify:=false
+    verify,served:=false,false // served: an argument only a running server reads was given
     usage :: proc(program:string) -> int {
         fmt.eprintfln("Usage: %s %s",program,SERVE_USAGE)
         return 2
     }
     for k:=0;k<len(args);k+=1 {
         if args[k]=="--open" {
-            options.open=true
+            options.open,served=true,true
             continue
         }
         if args[k]=="--verify" {
@@ -38,6 +39,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         value:=args[k+1]
         k+=1
         ok:=true
+        served||=args[k-1]!="--root"
         switch args[k-1] {
         case "--root": options.root=value
         case "--key": options.key=value
@@ -62,6 +64,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     }
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
     if verify {
+        if served {return usage(program)}
         problems:=server_verify(options.root,os.to_writer(os.stdout))
         fmt.printfln("%s kai serve --verify: %d problem%s under %s",program,problems,problems==1?"":"s",options.root)
         return problems>0?1:0
