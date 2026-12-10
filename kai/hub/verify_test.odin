@@ -236,10 +236,9 @@ a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one :: proc(t:^testing.
     problems,text=verify_text(folder)
     line:=fmt.tprintf("org %s repository %s ref main: object %s does not read",id_text(org),id_text(repo),id_text(big))
     testing.expectf(t,problems>=1 && strings.contains(text,line),"a damaged chunk is named by its ref and its object: want %q in\n%s",line,text)
-    // The scrub tombstoned the chunk: from now on it is missing.
-    problems,text=verify_text(folder)
-    line=fmt.tprintf("org %s repository %s ref main: object %s is missing",id_text(org),id_text(repo),id_text(big))
-    testing.expectf(t,problems==1 && text==strings.concatenate({line,"\n"},context.temp_allocator),"a missing chunk is named by its ref and its object: want %q, got\n%s",line,text)
+    // It only read: the folder is as it was, and says the same again.
+    again,same:=verify_text(folder)
+    testing.expectf(t,again==problems && same==text,"a verify changes nothing of what it reads: first\n%s\nthen\n%s",text,same)
     // An output of the cache that does not read is named by its key.
     if !chunk_damage(t,cache_root,chunks[0]) {return}
     problems,text=verify_text(folder)

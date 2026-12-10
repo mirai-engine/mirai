@@ -7,7 +7,7 @@ import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--verify] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--verify] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--reclaim]"
 
 // Runs the server until the process ends: what `mirai kai serve` and the
 // headless mirai-kai run. Its key and its operator's secret are in the file
@@ -16,7 +16,11 @@ SERVE_USAGE :: "kai serve [--root <folder>] [--verify] [--key <file>] [--host <I
 // address with --http and the operator's secret, which `mirai kai org new
 // --operator` takes while the server is not --open. With --verify it starts
 // no server: it checks what one left under the root (server_verify), a line
-// for each problem, and ends with 1 when there is any.
+// for each problem, and ends with 1 when there is any. With --reclaim its
+// sweeps take the bytes of what nothing names off the disk at once, but what
+// an earlier process wrote within store.GRACE, and it sweeps as it starts:
+// what whoever runs it asks once something big is reached by no ref. Without
+// it a sweep rewrites only the packs under half live.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
     public:string
@@ -32,6 +36,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         }
         if args[k]=="--verify" {
             verify=true
+            continue
+        }
+        if args[k]=="--reclaim" {
+            options.sweep_reclaim=true
             continue
         }
         if k+1>=len(args) {return usage(program)}
@@ -87,6 +95,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
         fmt.println("an org is made with: mirai kai org new <name> --server <server> --operator <operator>")
     }
+    if options.sweep_reclaim {server_sweep(sv)}
     for {
         time.sleep(SWEEP_SECONDS*time.Second)
         free_all(context.temp_allocator)

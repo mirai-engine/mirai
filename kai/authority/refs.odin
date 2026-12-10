@@ -367,16 +367,23 @@ lock_drop :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:
     return 0,.Busy
 }
 
-// Ends the heads of the devices the org no longer lists and of those that
-// pushed nothing since before (ns): what only they reached leaves the server
-// at a later sweep. What a bookmark reaches stays whoever pushed it.
-heads_retire :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,before:i64,allocator:=context.temp_allocator) -> (retired:int,error:Error) {
+// Ends the heads a repository's server no longer keeps as roots: those of
+// published (sorted by key, each once), the heads its caller found a bookmark
+// to reach already, each only while it still names that change; and those of
+// devices that are no member of the org, unless one left it since left_after
+// (ns). The head of a member never ends by its age. What only an ended head
+// reached leaves the server at a later sweep.
+heads_retire :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,published:[]Head,left_after:i64,allocator:=context.temp_allocator) -> (retired:int,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
         retired=0
         #reverse for h,i in refs.heads {
-            if _,member:=org_role(&o,h.key);member && h.moved>=before {continue}
+            at,pushed:=place(published,h.key)
+            reached:=pushed && published[at].target==h.target
+            _,member:=org_role(&o,h.key)
+            left,departed:=place(o.departed[:],h.key)
+            if !reached && (member || departed && o.departed[left].left_at>=left_after) {continue}
             ordered_remove(&refs.heads,i)
             retired+=1
         }

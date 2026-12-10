@@ -19,7 +19,6 @@ Soaker :: struct {
     publishes:bool,
     stop:^bool,      // atomic
     pushed:int,      // heads the server took
-    again:int,       // pushes the server refused for what a sweep took, made again
     failed:string,   // what ended it but the stop, in said
     said:[200]u8,
     thread:^thread.Thread,
@@ -30,7 +29,8 @@ Soaker :: struct {
 Sweeper :: struct {
     sv:^Server,
     stop:^bool, // atomic
-    sweeps:int, // of a store, to their end
+    sweeps:int, // of a store, to their end; atomic
+    incomplete:int, // of those, the ones that could not walk what the refs reach
     thread:^thread.Thread,
 }
 
@@ -38,7 +38,9 @@ Sweeper :: struct {
 sweeper_run :: proc(x:^Sweeper) {
     defer kai.thread_end()
     for !sync.atomic_load(x.stop) {
-        x.sweeps+=server_sweep(x.sv).stores
+        swept:=server_sweep(x.sv)
+        x.incomplete+=swept.incomplete
+        sync.atomic_add(&x.sweeps,swept.stores)
         free_all(context.temp_allocator)
         time.sleep(time.Millisecond)
     }
@@ -58,13 +60,8 @@ soaker_run :: proc(x:^Soaker) {
             x.failed="a change was not made"
             return
         }
-        e:=remote.push_head(&x.m.l,&x.m.s,x.org,x.repo,revision,known)
-        // A sweep with reclaim took what the push had sent before its head named it.
-        if e==.Missing {
-            x.again+=1
-            continue
-        }
-        if e!=.None {
+        // Missing too: a sweep took what the push had sent before its head named it.
+        if e:=remote.push_head(&x.m.l,&x.m.s,x.org,x.repo,revision,known);e!=.None {
             x.failed=fmt.bprintf(x.said[:],"a push failed: %v %s",e,x.m.l.why)
             return
         }
@@ -81,10 +78,11 @@ soaker_run :: proc(x:^Soaker) {
 }
 
 // The soak: two machines upload and one of them publishes while the server
-// sweeps with reclaim, as fast as it can. It passes only when it ran its time
-// with every push taken, the sweep ran to its end at least its count of times
-// and the oracle finds the folder clean. A focal run takes two seconds and
-// three sweeps; a long one is asked with KAI_SOAK_SECONDS and KAI_SOAK_SWEEPS
+// sweeps with reclaim, as fast as it can. It runs until its time passed and
+// the sweep ran to its end its count of times, and passes only when every
+// push was taken, every sweep walked whole what the refs reach and the oracle
+// finds the folder clean. A focal run takes two seconds and three sweeps; a
+// long one is asked with KAI_SOAK_SECONDS and KAI_SOAK_SWEEPS
 // (`mirai test kai/hub a_server_swept_while_it_is_written_keeps_what_its_refs_reach`).
 @(test)
 a_server_swept_while_it_is_written_keeps_what_its_refs_reach :: proc(t:^testing.T) {
@@ -110,19 +108,26 @@ a_server_swept_while_it_is_written_keeps_what_its_refs_reach :: proc(t:^testing.
         }
         sweeper:=Sweeper{sv=&sv,stop=&stop}
         sweeper.thread=thread.create_and_start_with_poly_data(&sweeper,sweeper_run)
-        time.sleep(time.Duration(seconds)*time.Second)
+        // A server that sweeps no more ends the soak too, past twice its time and a minute.
+        began:=time.tick_now()
+        length,limit:=time.Duration(seconds)*time.Second,time.Duration(2*seconds+60)*time.Second
+        for elapsed:=time.Duration(0);elapsed<limit && (elapsed<length || sync.atomic_load(&sweeper.sweeps)<sweeps_min);elapsed=time.tick_since(began) {
+            time.sleep(50*time.Millisecond)
+        }
+        seconds=int(time.tick_since(began)/time.Second)
         sync.atomic_store(&stop,true)
         thread.join(sweeper.thread)
         thread.destroy(sweeper.thread)
         sweeps:=sweeper.sweeps
+        testing.expect_value(t,sweeper.incomplete,0)
         for &x in soakers {
             thread.join(x.thread)
             thread.destroy(x.thread)
             testing.expectf(t,x.failed=="","a machine of the soak ended: %s",x.failed)
-            testing.expectf(t,x.pushed>0,"a machine of the soak pushed nothing (%d pushes made again)",x.again)
+            testing.expect(t,x.pushed>0,"a machine of the soak pushed nothing")
         }
         testing.expectf(t,sweeps>=sweeps_min,"the sweep ran to its end %d times in %d s, of the %d asked",sweeps,seconds,sweeps_min)
-        fmt.printfln("soak: %d s, %d sweeps to their end, %d and %d heads, %d and %d pushes made again",seconds,sweeps,soakers[0].pushed,soakers[1].pushed,soakers[0].again,soakers[1].again)
+        fmt.printfln("soak: %d s, %d sweeps to their end, %d and %d heads",seconds,sweeps,soakers[0].pushed,soakers[1].pushed)
     }
     for &x in soakers {machine_close(&x.m)}
     server_stop(&sv)

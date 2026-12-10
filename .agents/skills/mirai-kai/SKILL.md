@@ -155,7 +155,12 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
    from its device: `mirai kai org web-login <server|org> <name>` (password from `KAI_PASSWORD` or
    stdin).
 4. After the server died, or before it starts on a folder that was copied or restored: `mirai kai
-   serve --verify --root <folder>` says whether every ref still reaches what it names.
+   serve --verify --root <folder>` says whether every ref still reaches what it names; it writes
+   no chunk.
+5. After something big no ref reaches any more (a backup undone, a device gone),
+   `mirai kai serve --reclaim` takes what no ref reaches and no upload under way sent off the disk
+   at once, as it starts and at every sweep (what an earlier process wrote within `store.GRACE`
+   waits for the first sweep past it).
 
 ### Change Kai
 
@@ -225,6 +230,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   repository it was not given.
 - A request a server does not serve yet is read whole and refused (`Invalid`, "this server does
   not ... yet"), never dropped or taken for done.
+- A sweep of the server never takes what a ref names or reaches by the time it ends, nor what an
+  upload under way sent, and reclaims nothing of a repository where a ref reaches an object that
+  does not read ([sweep](references/server.md#sweep-and-retention)).
 - What clients and browsers send is bounded and refused with a reason, never trusted. The server is
   trusted as a Git host is: it holds the repositories in the clear and its web view decides what
   each account sees by the role of its device.
@@ -264,8 +272,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_bookmark_moves_only_from_where_its_mover_saw_it`,
   `a_write_that_lost_a_race_is_made_again_on_what_won`,
   `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
-  `a_lock_holds_until_dropped_or_taken_over` and `hostile_documents_are_refused` in
-  `kai/authority`.
+  `a_lock_holds_until_dropped_or_taken_over`, `heads_end_by_what_reaches_them_and_who_left`,
+  `an_upload_lives_while_renewed_and_no_longer_than_its_days` and
+  `hostile_documents_are_refused` in `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
@@ -280,7 +289,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_server_swept_while_it_is_written_keeps_what_its_refs_reach`,
   `a_ref_moved_during_the_mark_keeps_what_it_reaches`,
   `an_upload_longer_than_the_grace_completes`,
-  `a_sweep_reclaims_nothing_under_an_unreadable_object`,
+  `a_sweep_reclaims_nothing_under_an_unreadable_object`, `an_upload_that_ended_is_reclaimed`,
+  `a_cache_key_set_during_a_sweep_names_a_whole_output`,
   `a_web_view_shows_each_one_what_it_may_see`,
   `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
   `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,

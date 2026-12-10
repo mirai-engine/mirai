@@ -256,6 +256,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         k,refusal:=store_take(sv,org,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
+        gate_enter(k)
         s:=&k.s
         // No ref names a history with a hole: what target reaches beyond the
         // refs that stand is checked whole first, and made durable.
@@ -278,6 +279,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
                 if e==.Moved {e=.None}
             }
             if e!=.None {return settle(se,id,e)}
+            if out.held==target {ref_wrote(se,k,org,repo,target)}
             if out.held==target {server_event(sv,org,.Refs,repo)}
         }
         return answer(se,id,mem.ptr_to_bytes(&out))

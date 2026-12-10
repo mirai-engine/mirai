@@ -15,10 +15,10 @@ import "core:time"
 // by a ref, a lease or the sweep's caller, or was written or touched within
 // GRACE. It marks what the live roots reach (every ref, every lease's
 // addresses, what its caller names) and what was written or touched within
-// GRACE; copies the live chunks of sealed packs that are mostly dead, or small,
-// into its own pack (with reclaim, of every one that holds a dead chunk);
-// writes the next generation of every sealed pack, refs folded; and removes the
-// replaced packs. Packs of live writers, which hold their lock, are never
+// GRACE, or since the time its caller says; copies the live chunks of sealed
+// packs that are mostly dead, or small, into its own pack (with reclaim, of
+// every one that holds a dead chunk); writes the next generation of every
+// sealed pack, refs folded; and removes the replaced packs. Packs of live writers, which hold their lock, are never
 // touched; a pack whose writer ended is folded up to its last commit.
 
 @(private) TMP_STALE :: time.Hour
@@ -31,6 +31,7 @@ Sweep_Result :: struct {
     packs:int,    // packs removed
     skipped:int,  // files that would not delete, left for the next sweep
     busy:bool,    // another sweep runs, or a batch is open: nothing was swept, sweep again later
+    incomplete:bool, // a chunk a root reaches is not here, or does not read as the node it is named as; with whole, nothing was reclaimed
 }
 
 Usage :: struct {
@@ -68,6 +69,7 @@ Sweep :: struct {
     out:Sweep_Out,
     result:Sweep_Result,
     reclaim:bool,
+    since:i64,              // what was written or touched from then on stays; max(i64): nothing by that
 }
 
 // The pack a sweep copies into.
@@ -89,10 +91,24 @@ Sweep_Options :: struct {
     // then name all of it the caller still needs. What other writers wrote
     // within GRACE stays.
     reclaim:bool,
+    // What was written or touched since stays, whoever wrote it and whatever
+    // reclaim says: what its caller knows is still being sent, before a root
+    // names it. nil: GRACE alone.
+    since:Maybe(time.Time),
+    // The sweep waits for the edge of a batch instead of returning busy: for
+    // the operations of this value that run to end, and for the root's lock
+    // while a batch of another value or another sweep holds it. It holds back
+    // no operation that begins meanwhile, so a caller that wants the wait
+    // bounded keeps its own writers out of the store first.
+    wait:bool,
+    // Every root is held whole, so a walk that does not end whole
+    // (Sweep_Result.incomplete) says the store lost something: the sweep
+    // then knows nothing of what hangs under it, and reclaims nothing.
+    whole:bool,
 }
 
-// A sweep never waits: while another sweep runs or a batch is open, of any
-// value, it returns busy and sweeps nothing.
+// Without options.wait a sweep never waits: while another sweep runs or a
+// batch is open, of any value, it returns busy and sweeps nothing.
 sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Result,error:Error) {
     if s==nil || s.state==nil {return {},.Invalid_Argument}
     at:=options.now.? or_else time.now()
@@ -103,10 +119,11 @@ sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Re
     defer sync.mutex_unlock(&state.lock)
     // Another thread of this value is between batch_enter and batch_leave: its
     // batch is not this caller's to commit.
+    for options.wait && (state.entered>0 || state.writer.inflight>0) {sync.cond_wait(&state.written,&state.lock)}
     if state.entered>0 || state.writer.inflight>0 {return {busy=true},.None}
     commit_locked(s,at._nsec) or_return
     if state.shared {return {busy=true},.None}
-    locked:=file_lock(state.root_lock,.Exclusive,false) or_return
+    locked:=file_lock(state.root_lock,.Exclusive,options.wait) or_return
     if !locked {return {busy=true},.None}
     defer file_unlock(state.root_lock)
     // This value's own pack is sealed, so that what it wrote is folded too.
@@ -114,7 +131,8 @@ sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Re
         writer_seal_locked(s) or_return
         state.writer.seq+=1
     }
-    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim}
+    w:=Sweep{s=s,now=at._nsec,reclaim=options.reclaim,since=max(i64)}
+    if since,given:=options.since.?;given {w.since=since._nsec}
     w.live=make(Live_Set,s.state.allocator)
     defer {
         delete(w.live)
@@ -132,6 +150,10 @@ sweep :: proc(s:^Store,live:[]Hash,options:Sweep_Options={}) -> (result:Sweep_Re
     refresh_locked(s) or_return
     dead_writers_find(&w) or_return
     sweep_mark(&w) or_return
+    if options.whole && w.result.incomplete {
+        slice.fill(w.marks_generation,true)
+        slice.fill(w.marks_table,true)
+    }
     sweep_compact(&w) or_return
     generation_publish(&w) or_return
     // Removed only once the generation that no longer names them is published.
@@ -192,8 +214,8 @@ dead_writers_find :: proc(w:^Sweep) -> Error {
     return .None
 }
 
-// Marks what the roots reach and every chunk written or touched within GRACE
-// (with reclaim, but those this value wrote).
+// Marks what the roots reach and every chunk written or touched since
+// w.since, or within GRACE (with reclaim, but those this value wrote).
 @(private)
 sweep_mark :: proc(w:^Sweep) -> Error {
     s:=w.s
@@ -216,14 +238,16 @@ sweep_mark :: proc(w:^Sweep) -> Error {
     own:=state.writer.id
     reclaim:=w.reclaim && own!=({})
     for l,i in g.locations {
-        if reclaim && int(l.pack)<len(g.packs) && g.packs[l.pack].writer==own {continue}
-        if w.now-location_time(s,g.addresses[i],l)<i64(GRACE) {w.marks_generation[i]=true}
+        at:=location_time(s,g.addresses[i],l)
+        fresh:=w.now-at<i64(GRACE) && !(reclaim && int(l.pack)<len(g.packs) && g.packs[l.pack].writer==own)
+        if fresh || at>=w.since {w.marks_generation[i]=true}
     }
     for k,i in state.table.keys {
         if k=={} {continue}
         l:=state.table.values[i]
-        if reclaim && int(l.pack)<len(state.packs) && state.packs[l.pack].id.writer==own {continue}
-        if w.now-location_time(s,k,l)<i64(GRACE) {w.marks_table[i]=true}
+        at:=location_time(s,k,l)
+        fresh:=w.now-at<i64(GRACE) && !(reclaim && int(l.pack)<len(state.packs) && state.packs[l.pack].id.writer==own)
+        if fresh || at>=w.since {w.marks_table[i]=true}
     }
     return .None
 }
@@ -238,10 +262,14 @@ location_time :: proc(s:^Store,address:Hash,l:Location) -> i64 {
 @(private) DATA :: -2
 
 // Marks a chunk and, when it is a node of the level its parent says (any for
-// a root), everything under it, at every level.
+// a root), everything under it, at every level. A chunk that is not here, or
+// is not the node it is named as, leaves the walk incomplete.
 @(private)
 walk :: proc(w:^Sweep,address:Hash,level:int,depth:int) -> Error {
-    if depth>NODE_LEVEL_MAX+1 || !mark(w,address) || level==DATA {return .None}
+    if depth>NODE_LEVEL_MAX+1 {return .None}
+    first,stored:=mark(w,address)
+    if !stored {w.result.incomplete=true}
+    if !first || level==DATA {return .None}
     s:=w.s
     if w.buffers[depth]==nil {
         b,e:=make([]u8,CHUNK_MAX,s.state.allocator)
@@ -250,38 +278,40 @@ walk :: proc(w:^Sweep,address:Hash,level:int,depth:int) -> Error {
     }
     bytes,error:=chunk_bytes_locked(s,address,w.buffers[depth])
     if error==.Out_Of_Memory {return error}
-    if error!=.None {return .None}
     n,parse_error:=node_parse(bytes)
-    if parse_error!=.None || (level>=0 && n.level!=level) {return .None}
+    if error!=.None || parse_error!=.None || (level>=0 && n.level!=level) {
+        w.result.incomplete=true
+        return .None
+    }
     for e in n.entries {
         walk(w,e.address,n.level-1 if n.level>0 else DATA,depth+1) or_return
     }
     return .None
 }
 
-// Marks the copy a lookup finds: false when it was marked already or is
-// stored nowhere.
+// Marks the copy a lookup finds: first when this call marked it, stored when
+// a copy of it is here.
 @(private)
-mark :: proc(w:^Sweep,address:Hash) -> bool {
+mark :: proc(w:^Sweep,address:Hash) -> (first,stored:bool) {
     state:=w.s.state
     if slot,found:=table_slot(&state.table,address);found && slot<len(w.marks_table) {
         l:=state.table.values[slot]
         if !location_dead(w.s,int(l.pack),l) {
-            if w.marks_table[slot] {return false}
+            first=!w.marks_table[slot]
             w.marks_table[slot]=true
-            return true
+            return first,true
         }
     }
     g:=&state.generation
     if i,found:=generation_find(g,address);found && i<len(w.marks_generation) {
         l:=g.locations[i]
         if !location_dead(w.s,g.map_pack[l.pack],l) {
-            if w.marks_generation[i] {return false}
+            first=!w.marks_generation[i]
             w.marks_generation[i]=true
-            return true
+            return first,true
         }
     }
-    return false
+    return false,false
 }
 
 // The stored bytes of a chunk with the lock held, in buffer or mapped: what a
@@ -750,18 +780,31 @@ Scrub_Result :: struct {
     chunks:int,
     bytes:i64,
     damaged:int,
-    finished:bool, // the pass reached the end of the sealed packs and begins again
+    packs_damaged:int, // packs of the root this value could not read, whose chunks it holds for missing
+    finished:bool, // the pass reached the end of the packs and begins again
+}
+
+// How a scrub runs.
+Scrub_Options :: struct {
+    now:Maybe(time.Time), // the time of its tombstones; nil: the clock's
+    // Nothing is written and no lock of the root is taken: a damaged copy is
+    // counted and left as it is, for whoever only looks at a root.
+    read_only:bool,
+    // The committed chunks of the packs not sealed are checked too: what a
+    // writer that ended without sealing its pack left.
+    unsealed:bool,
 }
 
 // Checks the chunks of sealed packs against their addresses, about budget
 // bytes from where the last scrub of this value stopped; each damaged copy
 // gets a Tombstone frame, so it is no longer read, and a sweep drops it.
-scrub :: proc(s:^Store,budget:i64,now:Maybe(time.Time)=nil) -> (result:Scrub_Result,error:Error) {
+// options make it read only, or check the packs not sealed too.
+scrub :: proc(s:^Store,budget:i64,options:Scrub_Options={}) -> (result:Scrub_Result,error:Error) {
     if s==nil || s.state==nil || budget<=0 {return {},.Invalid_Argument}
-    at:=(now.? or_else time.now())._nsec
+    at:=(options.now.? or_else time.now())._nsec
     state:=s.state
-    batch_enter(s) or_return
-    defer batch_leave(s)
+    if !options.read_only {batch_enter(s) or_return}
+    defer if !options.read_only {batch_leave(s)}
     st:=stage_take(s) or_return
     defer stage_give(s,st)
     {
@@ -778,7 +821,7 @@ scrub :: proc(s:^Store,budget:i64,now:Maybe(time.Time)=nil) -> (result:Scrub_Res
         for k,i in state.table.keys {
             if k=={} {continue}
             l:=state.table.values[i]
-            if !state.packs[l.pack].sealed {continue}
+            if !state.packs[l.pack].sealed && !options.unsealed {continue}
             if _,e:=append(&spots,Spot{int(l.pack),l,k});e!=nil {return {},.Out_Of_Memory}
         }
         slice.sort_by(spots[:],proc(a,b:Spot) -> bool {
@@ -803,10 +846,11 @@ scrub :: proc(s:^Store,budget:i64,now:Maybe(time.Time)=nil) -> (result:Scrub_Res
             result.chunks+=1
             result.bytes+=i64(spot.location.stored)
             if read_error==.None && holds {continue}
-            tomb_stage(s,st,spot.pack,spot.location,spot.address) or_return
+            if !options.read_only {tomb_stage(s,st,spot.pack,spot.location,spot.address) or_return}
             result.damaged+=1
         }
         if result.finished {state.scrub_pack,state.scrub_at=0,0}
+        for p in state.packs {result.packs_damaged+=int(p.damaged && !p.gone)}
     }
     if len(st.frames)==0 {return result,.None}
     stage_write(s,st,at) or_return

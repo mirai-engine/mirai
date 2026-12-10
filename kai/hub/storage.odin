@@ -23,6 +23,7 @@ Kept :: struct {
     s:store.Store,
     open:bool,
     users:int,    // requests that hold it now
+    gate:Refs_Gate,
     closing:bool, // the repository is being removed: nothing takes it
 }
 
@@ -294,6 +295,8 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
             return true
         }
         defer store_done(sv,k)
+        gate_enter(k)
+        if !upload_goes_on(se,org,repo) {se.put_refusal=.Failed;return true}
         chunks,bytes,e:=kai.chunks_take(&k.s,r,se.raw)
         se.put_chunks+=u32(chunks)
         se.put_bytes+=u64(bytes)

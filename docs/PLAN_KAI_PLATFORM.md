@@ -143,7 +143,8 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
   Orgs between machines with no server at all, and derived data shared that way, are lost
   function, accepted.
 - **Retention.** Nothing a bookmark reaches is ever dropped by default; a device's head ends
-  after a time unmoved; the quota refuses writes; the cache evicts by last use.
+  once a bookmark reaches it or its device left the org; the quota refuses writes; the cache evicts
+  by last use.
 - **Names.** No two repositories of an org share a name, whatever its case (the authority
   refuses it), and `Role.Node` goes: a server is no member.
 - **`mirai share`/`join`** (`cook/share` over `exchange`) is another feature and stays. It is a
@@ -234,7 +235,7 @@ nobody wrote it meanwhile, then tried again (`UPDATE_TRIES`):
 | --- | --- | --- |
 | Org | `org/<org>` | name, cache policy, members (key, role, person, device), who left, repositories (id, name, access, least role, owner, roles), invites and tokens as hashes |
 | Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), moves, what was removed for good |
-| Uploads | `uploads/<org>/<repo>` | declared: the uploads under way (key, since, renewed) |
+| Uploads | `uploads/<org>/<repo>` | the uploads under way (key, since, renewed), which a sweep keeps |
 
 `Backing` is the one interface under them: `get(name) -> bytes, version`,
 `put(name, bytes, expect) -> version | Conflict` (no bytes: the document is removed) and
@@ -474,7 +475,8 @@ loopback only.
    `MIRAI_KAI_SERVER=host:port#key` to override? *Default: yes.*
 2. **Who may make an org on a server.** *Default: an operator credential; `--open` for a server
    that takes anyone, with `--max-orgs`.*
-3. **Device head retention.** *Default: 90 days unmoved.*
+3. **Device head retention.** *Default: a member's head never ends by its age; it ends once a
+   bookmark reaches it, or 30 days after its device left the org.*
 4. **History retention.** *Default: none; nothing a bookmark reaches is dropped.*
 5. **Where the hosted server runs.** The study recommends a free or near-free VM with R2 for
    state. *Default: as recommended; nothing before increment 5b depends on it.*
@@ -557,9 +559,10 @@ loopback only.
 - **Tokens are the cache's on the client.** A build machine bears one through `MIRAI_KAI_TOKEN`
   for the org's cache; no command pushes or pulls with a token. A build machine is the only
   bearer the plan names (section 2).
-- **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2).** A device's head
-  keeps a pushed change reachable for `HEAD_DAYS`, and a push cut before its `Head_Set` that
-  resumes later sends again what its `Missing` finds lacking.
+- **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2),** and what an
+  upload under way sent while it goes on: renewed within 7 days, for 14 at most (`Uploads`). A
+  member's head keeps a pushed change reachable while it names it, and a push cut and resumed
+  after its upload ended sends again what its `Missing` finds lacking.
 - **No server key is built in (decision 1).** `MIRAI_KAI_SERVER` alone names the default for
   `mirai kai org new`: no hosted server exists yet whose key a build could carry.
 
@@ -578,7 +581,7 @@ Built:
   that holds a mount.
 - **Documents.** `Org` v2 (cache policy, who left, and per repository its access, least role,
   owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a journal of moves,
-  what was removed for good), `Uploads` v1 (declared), and `org_repo_role`, the one rule of who
+  what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of who
   reads and writes a repository. A lock is a hold with one holder and no time of its own.
   A backing gets, puts and lists its documents.
 - **Server.** A store per repository under `orgs/<org>/repos/<repo>`, the cache apart; the quota
@@ -591,6 +594,13 @@ Built:
   a harness kills a server process at any moment and verifies what it left
   ([checking a server's
   folder](../.agents/skills/mirai-kai/references/server.md#checking-a-servers-folder)).
+- **The sweep with writers.** A sweep of the server keeps what a ref names or reaches by the
+  time it ends and what an upload under way sent, reclaims nothing of a repository where a ref
+  reaches an object that does not read, and ends heads by what reaches them and who left
+  ([sweep and retention](../.agents/skills/mirai-kai/references/server.md#sweep-and-retention)).
+  `serve --reclaim` takes the dead off the disk at once. The soak, the kill harness with reclaim
+  and the tests of three orders of events (a ref moved during the mark, an upload longer than the
+  grace, an object that does not read) pass.
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
@@ -603,8 +613,7 @@ Pending, each declared where that was plain and refused or unused until its incr
 - A log of what changes an org (`Audit_Read`), the journal of a bookmark's moves and the list
   of who left.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
-- Uploads a sweep keeps while they go on (`Uploads`), a sweep with a horizon, admission before a
-  push, and the wait of a commit for its backup.
+- Admission before a push, and the wait of a commit for its backup.
 - The web view's sign-in by a one-use link its device signs, in place of a password.
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.

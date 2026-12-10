@@ -16,10 +16,10 @@ import "mirai:store"
 // test. Every document of an org and of the repositories it lists decodes;
 // every bookmark and device head of a repository reaches only objects its
 // store holds whole, each chunk read and checked against its address (a local
-// read checks none, and a scrub leaves out the pack a dead server was
-// writing); every key of an org's cache names an output it holds whole; and
-// the scrub of each store finds nothing damaged, which tombstones what it
-// does find, as any scrub.
+// read checks none); every key of an org's cache names an output it holds
+// whole; and the scrub of each store, of what every pack committed, sealed or
+// not, finds nothing damaged and no pack that does not read. It writes no
+// chunk: a damaged one is said and left as it is.
 
 @(private)
 Verify :: struct {
@@ -133,9 +133,9 @@ verify_store :: proc(v:^Verify,org:kai.Org_Id,repo:kai.Repo_Id) {
             }
         }
     }
-    // The store's own check, of every chunk of its sealed packs.
-    if result,e:=store.scrub(&s,max(i64));e!=.None || result.damaged>0 {
-        problem(v,"%s: its store does not scrub clean: %d damaged chunks, %s",what,result.damaged,store.error_text(e))
+    // The store's own check, of every committed chunk of its packs.
+    if result,e:=store.scrub(&s,max(i64),{read_only=true,unsealed=true});e!=.None || result.damaged>0 || result.packs_damaged>0 {
+        problem(v,"%s: its store does not scrub clean: %d damaged chunks, %d packs that do not read, %s",what,result.damaged,result.packs_damaged,store.error_text(e))
     }
 }
 
@@ -186,6 +186,7 @@ Pause_Point :: enum u8 {
     Sweep_Roots, // a sweep read the refs of a repository and has not swept its store
     Put_End,     // a Put_End came and what its Puts wrote is not committed
     Ref_Write,   // a head or a bookmark was checked whole and is not written
+    Cache_Write, // an output of a cache was checked whole and its key is not set
 }
 
 // What a test gives the server it starts (Server_Options.pauses) to stop it

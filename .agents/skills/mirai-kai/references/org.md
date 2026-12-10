@@ -102,8 +102,9 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   publish names, each with who moved it and when), the head each device backed up, sorted by key,
   with when it moved, and its holds sorted by path ([locks](sync.md#locks)). The format also
   keeps a journal of the last moves of its bookmarks (`moves`) and what was removed from it for
-  good (`obliterated`), which nothing writes yet, as nothing writes a hold of kind `Rule` or the
-  repository's `authority.Uploads` document.
+  good (`obliterated`), which nothing writes yet, as nothing writes a hold of kind `Rule`. Its
+  `authority.Uploads` document lists the devices that send it objects now
+  ([sweep](server.md#sweep-and-retention)).
 - A bookmark moves only from where its mover saw it (`Bookmark_Move` with `expect` and `next`):
   of two publishes at once one holds and the other is told where the bookmark went
   (`a_bookmark_moves_only_from_where_its_mover_saw_it`). A device's head is moved only by that
@@ -114,8 +115,9 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   another machine stands on what a device backed up (`mirai kai switch Ben@laptop`, which brings
   its files) or takes it into its working copy (`mirai kai pull Ben@laptop`). `mirai kai bookmark`
   prints both lists.
-- A device's head ends when the device leaves the org or does not move it for `HEAD_DAYS` (90):
-  what only it reached leaves the server at a later sweep. What a bookmark reaches stays.
+- A member's head never ends by its age. A head ends when a bookmark reaches it already, or 30
+  days after its device left the org ([sweep](server.md#sweep-and-retention)): what only it
+  reached leaves the server at a later sweep. What a bookmark reaches stays.
 
 ## Commit and publish
 

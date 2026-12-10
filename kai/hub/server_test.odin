@@ -794,10 +794,11 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
 }
 
 // A sweep keeps what a bookmark or a device's head of a listed repository
-// reaches, and a push made within the grace of the store; a head that did not
-// move for HEAD_DAYS ends, and what only it reached leaves the disk once its
-// pack is sealed. A cache at its quota forgets the outputs asked for longest
-// ago, and the server forgets when they were asked for.
+// reaches, and a push made within the grace of the store. The head of a
+// member stays however long it does not move; one that names what main
+// reaches already ends, and what no ref reaches then leaves the disk. A cache
+// at its quota forgets the outputs asked for longest ago, and the server
+// forgets when they were asked for.
 @(test)
 a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-sweep")
@@ -819,11 +820,20 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,loose,{kept}),kai.Error.None)
     swept:=server_sweep(&sv)
     testing.expectf(t,swept.heads==0 && swept.bytes==0,"a fresh head and a fresh push stay: %v",swept)
-    swept=server_sweep(&sv,time.time_add(time.now(),(HEAD_DAYS+1)*24*time.Hour))
-    testing.expectf(t,swept.heads==1,"a head gone quiet ends: %v",swept)
+    year:=time.time_add(time.now(),365*24*time.Hour)
+    swept=server_sweep(&sv,year)
+    testing.expectf(t,swept.heads==0,"the head of a member stays however old: %v",swept)
+    lacking,le:=kai.history_lacking(server_store(&sv,org,repo),nil,loose)
+    testing.expect(t,le==.None && lacking==0,"what the head reaches is whole on the server")
+    m,me=remote.head_set(&a.l,org,repo,kept)
+    testing.expect(t,me==.None && m.held==kept,"the head moves back to what main names")
+    swept=server_sweep(&sv,year)
+    testing.expectf(t,swept.heads==1,"a head main reaches already ends: %v",swept)
     refs,_,_:=remote.refs_read(&a.l,org,repo)
     testing.expect(t,len(refs.heads)==0 && len(refs.bookmarks)==1,"main stays")
-    lacking,le:=kai.history_lacking(server_store(&sv,org,repo),nil,kept)
+    lacking,le=kai.history_lacking(server_store(&sv,org,repo),nil,loose)
+    testing.expectf(t,le==.None && lacking>0,"what no ref reaches left the disk: %v, %d objects lacking",swept,lacking)
+    lacking,le=kai.history_lacking(server_store(&sv,org,repo),nil,kept)
     testing.expect(t,le==.None && lacking==0,"what main reaches is whole on the server")
 
     keys:[4]store.Hash
@@ -871,8 +881,8 @@ a_sweep_covers_every_org_on_disk :: proc(t:^testing.T) {
     server_stop(&sv)
     if !test_start(t,&sv,folder,{open=true}) {return}
     defer server_stop(&sv)
-    swept:=server_sweep(&sv,time.time_add(time.now(),(HEAD_DAYS+1)*24*time.Hour))
-    testing.expectf(t,swept.heads==1 && swept.bytes>0,"an org no request opened is swept: %v",swept)
+    swept:=server_sweep(&sv)
+    testing.expectf(t,swept.stores==1,"an org no request opened is swept: %v",swept)
 }
 
 // A machine of these tests that serves what it holds of a revision to the

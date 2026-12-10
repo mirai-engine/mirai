@@ -451,6 +451,99 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     testing.expect(t,re==.None && len(refs.bookmarks)==1)
 }
 
+// Which heads a sweep ends, one row each: the head of a member never by its
+// age, one a bookmark reaches already only while it still names that change,
+// and one of a device that left the org once it left before the time given.
+@(test)
+heads_end_by_what_reaches_them_and_who_left :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    DAY :: 24*3600*SECOND
+    LEFT_LATELY,LEFT_LONG_AGO,NEVER_LISTED :: 5,6,7
+    Row :: struct {
+        what:string,
+        key:u8,
+        target:u8,
+        moved:i64,
+        stays:bool,
+    }
+    rows:=[]Row{
+        {"a member's, however old",ADMIN,1,NOW-3650*DAY,true},
+        {"a member's that main reaches",WRITER,2,NOW,false},
+        {"a member's that moved off what main reached",READER,4,NOW,true},
+        {"of who left since the time given",LEFT_LATELY,5,NOW-400*DAY,true},
+        {"of who left before it",LEFT_LONG_AGO,6,NOW,false},
+        {"of a device the org never listed",NEVER_LISTED,7,NOW,false},
+    }
+    left_after:=NOW-30*DAY
+    o,version,oe:=org_load(b,ORG,context.temp_allocator)
+    testing.expect_value(t,oe,Error.None)
+    append(&o.departed,Departed{key(LEFT_LATELY),left_after},Departed{key(LEFT_LONG_AGO),left_after-1})
+    testing.expect_value(t,org_save(b,&o,version,context.temp_allocator),Error.None)
+    refs,held,re:=refs_load(b,ORG,repo(GAME),context.temp_allocator)
+    testing.expect_value(t,re,Error.None)
+    for r in rows {append(&refs.heads,Head{key(r.key),rev(r.target),r.moved})}
+    testing.expect_value(t,refs_save(b,ORG,repo(GAME),&refs,held,context.temp_allocator),Error.None)
+
+    // What the sweep found main to reach: the reader's head moved since.
+    published:=[]Head{{key(WRITER),rev(2),NOW},{key(READER),rev(3),NOW}}
+    retired,e:=heads_retire(b,ORG,repo(GAME),published,left_after)
+    testing.expect_value(t,e,Error.None)
+    after,_,_:=refs_load(b,ORG,repo(GAME),context.temp_allocator)
+    stay:=0
+    for r in rows {
+        _,found:=place(after.heads[:],key(r.key))
+        testing.expectf(t,found==r.stays,"the head %s: stays %v",r.what,found)
+        stay+=int(r.stays)
+    }
+    testing.expect_value(t,retired,len(rows)-stay)
+    retired,e=heads_retire(b,ORG,repo(GAME),published,left_after)
+    testing.expect(t,e==.None && retired==0,"what stayed stays")
+}
+
+// An upload holds its time while its device renews it, up to its days: one
+// renewed goes on from when it began, one quiet too long or begun too long
+// ago ends, and the last to end takes the document with it.
+@(test)
+an_upload_lives_while_renewed_and_no_longer_than_its_days :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    DAY :: 24*3600*SECOND
+    since :: proc(t:^testing.T,b:Backing,now:i64,loc:=#caller_location) -> i64 {
+        s,e:=uploads_since(b,ORG,repo(GAME),now)
+        testing.expect_value(t,e,Error.None,loc)
+        return s
+    }
+    testing.expect_value(t,since(t,b,NOW),0)
+    testing.expect_value(t,upload_end(b,ORG,repo(GAME),key(WRITER)),Error.None)
+    docs:=len(m.docs)
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(WRITER),NOW),Error.None)
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(ADMIN),NOW+DAY),Error.None)
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),{},NOW),Error.Invalid_Argument)
+    testing.expect_value(t,len(m.docs),docs+1)
+    // The oldest that goes on, whenever it was renewed, and never earlier for a renewal out of order.
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(WRITER),NOW+6*DAY),Error.None)
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(WRITER),NOW+5*DAY),Error.None)
+    testing.expect_value(t,since(t,b,NOW+(6+UPLOAD_QUIET_DAYS)*DAY-1),NOW)
+    // The admin's is quiet too long by then; the writer's goes on to its last day.
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(WRITER),NOW+12*DAY),Error.None)
+    testing.expect_value(t,since(t,b,NOW+UPLOAD_DAYS*DAY-1),NOW)
+    testing.expect_value(t,len(m.docs),docs+1)
+    testing.expect_value(t,since(t,b,NOW+UPLOAD_DAYS*DAY),0)
+    testing.expect_value(t,len(m.docs),docs)
+    // One past its time begins again; one a ref names ends.
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(WRITER),NOW),Error.None)
+    testing.expect_value(t,upload_renew(b,ORG,repo(GAME),key(WRITER),NOW+20*DAY),Error.None)
+    testing.expect_value(t,since(t,b,NOW+21*DAY),NOW+20*DAY)
+    testing.expect_value(t,upload_end(b,ORG,repo(GAME),key(WRITER)),Error.None)
+    testing.expect_value(t,since(t,b,NOW+21*DAY),0)
+    testing.expect_value(t,len(m.docs),docs)
+}
+
 // A change written while another wrote the same document is made again on
 // what the other left, so neither is lost; a move or an invite the other
 // took first is refused then, not written over it.

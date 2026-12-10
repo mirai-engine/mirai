@@ -44,7 +44,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
     under the root; one place reads them (`server_secrets`);
   - `server/`: its own store, which keeps the web accounts (`kai-web`);
   - `state/`: the documents of `kai/authority`, one file each: `org/<org hex>`, `refs/<org
-    hex>/<repo hex>` and, declared for later work, `uploads/<org hex>/<repo hex>`. A document's
+    hex>/<repo hex>` and `uploads/<org hex>/<repo hex>`, the uploads under way of a repository
+    ([sweep](#sweep-and-retention)), removed with the last of them. A document's
     version is the SHA-256 of its bytes and a write lands by a rename, only from the version it
     read (`Folder`, `folder_backing`): two requests that change one document at once both land,
     one after the other, or the second is told to try again (`Busy`, after
@@ -73,10 +74,11 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - For every org the backing lists (`authority.orgs_list`) its document decodes; for every
   repository the org lists its refs decode, and every bookmark and device head reaches only
   objects its store holds whole: changes, folders, conflicts, mount records, files and
-  attachments, each chunk read and checked against its address, since a local read checks none
-  and a scrub leaves out the pack a dead server was writing. Every key of the org's cache names
-  an output held whole. Then the store's own scrub runs over each store, which tombstones what it
-  finds damaged, as any scrub: the same chunk reads as missing from then on.
+  attachments, each chunk read and checked against its address, since a local read checks none.
+  Every key of the org's cache names an output held whole. Then the store's own scrub reads what
+  every pack of each store committed, sealed or not, and finds no damaged chunk and no pack that
+  does not read. It writes no chunk (`store.Scrub_Options.read_only`): a second run over the same
+  folder says the same.
 - A line names the org, the repository, the ref and the first object that is missing or does not
   read: `org <hex> repository <hex> ref main: object <hex> is missing`; a device's head is `ref
   head <key hex>`, an output `org <hex> cache key <hex>`. One walk covers the refs of a
@@ -86,10 +88,9 @@ deployed. Its options are `hub.SERVE_USAGE`.
   `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`). A test stops the server it
   starts at a named point with a `Pauses` value in `Server_Options.pauses` (`Pause_Point`: a
   sweep that read a repository's refs and has not swept its store, a `Put_End` not committed, a
-  ref checked and not written; `pause_arm`, `pause_reached`, `pause_release` in
-  `verify_test.odin`); a server given none pays one nil check there
-  (`a_pause_holds_a_server_at_its_point_until_released`). `Server_Options.sweep_reclaim` makes
-  its sweeps take what no ref reaches off the disk at once, however fresh.
+  ref checked and not written, a key of the cache checked and not set; `pause_arm`,
+  `pause_reached`, `pause_release` in `verify_test.odin`); a server given none pays one nil check
+  there (`a_pause_holds_a_server_at_its_point_until_released`).
 - The kill harness (`kai/hub/kill_test.odin`) runs the server in a process of its own, which
   sweeps without rest, kills it by its pid at a moment nobody chose while a machine pushes and
   publishes, verifies the folder and starts the next server on it, which must hold main where
@@ -97,11 +98,12 @@ deployed. Its options are `hub.SERVE_USAGE`.
   kai/hub a_server_killed_at_any_moment_keeps_what_its_refs_reach --no-gpu` (`KAI_KILL_RECLAIM=1`
   makes its sweeps reclaim, `KAI_KILL_SEED` repeats a run).
 - The soak (`kai/hub/soak_test.odin`) has two machines upload and one of them publish while the
-  server sweeps with reclaim, as fast as it can: it passes only when it ran its time with every
-  push taken, the sweep ran to its end at least its count of times and the folder verifies
-  clean. A focal run takes 2 seconds and 3 sweeps; a long one is `KAI_SOAK_SECONDS=600
-  KAI_SOAK_SWEEPS=100 mirai test kai/hub
-  a_server_swept_while_it_is_written_keeps_what_its_refs_reach --no-gpu`.
+  server sweeps with reclaim, as fast as it can. It runs until its time passed and the sweep ran
+  to its end its count of times (or twice its time and a minute, when sweeps stop ending), and
+  passes only when every push was taken (a `Missing` fails it), every sweep walked whole what the
+  refs reach and the folder verifies clean. A focal run takes 2 seconds and 3 sweeps; a long one
+  is `KAI_SOAK_SECONDS=600 KAI_SOAK_SWEEPS=1000 mirai test kai/hub
+  a_server_swept_while_it_is_written_keeps_what_its_refs_reach --no-gpu --timeout 1500`.
 
 ## Limits and quotas
 
@@ -133,19 +135,49 @@ deployed. Its options are `hub.SERVE_USAGE`.
 ## Sweep and retention
 
 - Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores of every org its backing
-  lists (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart:
-  - in each repository it lists, it first ends the heads of devices that left the org or did not
-    move theirs for `HEAD_DAYS` (90; `authority.heads_retire`), then keeps what a bookmark or a
-    head of that repository reaches, and reclaims the rest. A document that does not read keeps
+  lists (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart, and never takes
+  what a ref names or reaches by the time it ends, nor what an upload under way sent:
+  - each repository it lists is swept in three steps around the gate of its refs: with the gate
+    exclusive it reads the refs; with the gate free it marks what the bookmarks, then the heads
+    reach; with the gate exclusive again it walks the roots written meanwhile and reclaims the
+    rest. `Head_Set`, `Bookmark_Move` and a `Put` hold the gate shared from the check that what
+    they name is whole to the write, so a ref is written while a sweep marks and never while it
+    reclaims, and the store's sweep begins at the edge of a batch
+    (`a_ref_moved_during_the_mark_keeps_what_it_reaches`). A document that does not read keeps
     everything;
+  - what was written since the oldest upload under way of the repository began stays. A
+    connection that sends a `Put` notes its device in the repository's `authority.Uploads` before
+    the chunks are kept, and again every `UPLOAD_RENEW_SECONDS` (600) while it sends. An upload
+    ends when a ref of its device names what it sent and no other connection of that device sends
+    there, `authority.UPLOAD_QUIET_DAYS` (7) after it was last renewed, or
+    `authority.UPLOAD_DAYS` (14) after it began however often it was renewed; a sweep drops those
+    past their time, and what they sent goes (`an_upload_longer_than_the_grace_completes`,
+    `an_upload_that_ended_is_reclaimed`). Past `authority.UPLOADS_MAX` devices one more sends
+    unnoted, kept by the time of the others;
+  - an object a root reaches that is missing or does not read hides what is under it, so nothing
+    of that repository is reclaimed and the sweep counts it in `Swept.incomplete`; the store's
+    own sweep is asked for whole roots (`store.Sweep_Options.whole`) and reclaims nothing either
+    when its walk does not end whole (`a_sweep_reclaims_nothing_under_an_unreadable_object`);
+  - then heads end (`authority.heads_retire`): a head the bookmarks reached already at the mark,
+    while it still names that change, and the head of a device that is no member of the org once
+    `DEPARTED_DAYS` (30) passed since it left (`Org.departed`), at once when the org does not list
+    it as gone. The head of a member never ends by its age. What only an ended head reached goes
+    at the next sweep;
   - a repository it lists no more and still has documents of (a removal the server did not
     finish) is removed whole;
-  - in its cache, when it holds `--cache-quota` or more, it forgets the half of the keys asked
-    for or given longest ago (what nobody asked for since the server started counts as oldest),
-    then reclaims what no key names.
-- A chunk written within `store.GRACE` stays, so an upload under way loses nothing, and the pack the
-  server still writes is left as it is: its dead chunks go once it is sealed (`store.PACK_MAX`) or
-  the server starts again (`a_sweep_frees_what_no_ref_names`).
+  - its cache is swept with its gate exclusive, which `Cache_Put` holds shared from the check that
+    the output is whole to the write of its key
+    (`a_cache_key_set_during_a_sweep_names_a_whole_output`): when it holds `--cache-quota` or
+    more, it forgets the half of the keys asked for or given longest ago (what nobody asked for
+    since the server started counts as oldest), then reclaims what no key names. An output on its
+    way to its key has no upload to keep it and stays `store.GRACE`.
+- A chunk written within `store.GRACE` stays, and a sweep rewrites only the packs under half
+  live. With `--reclaim` (`Server_Options.sweep_reclaim`) the sweeps take what no ref reaches
+  and no upload under way sent off the disk at once, and one runs as the server starts: what
+  whoever runs it asks once something big is reached by no ref. What an earlier process of the root
+  wrote still keeps its `store.GRACE`, so a removal made just before a restart is reclaimed at
+  the first sweep past it. The pack the server writes is sealed by
+  the sweep, so its dead chunks go with the rest (`a_sweep_frees_what_no_ref_names`).
 - A commit a device keeps only on its own (a reader's, or one not backed up yet) is not on the
   server.
 
