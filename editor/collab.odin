@@ -513,12 +513,15 @@ collab_destroy :: proc(s:^Session) {
     c:=collab_of(s)
     st:=c.state
     if st==nil {return}
+    if st.link!=nil {sync.atomic_store(&st.link.stop,true)}
+    if st.mapping_on {wire.mapping_close(&st.mapping)}
+    // Stop net.Host before freeing st.link (which its authorize callback uses)
+    // and before closing UDP (which both net.Host and st.link send through).
+    wire.host_destroy(&st.host)
     if st.link!=nil {
         if st.link.thread!=nil {collab_link_free(st.link)} else {free(st.link)}
         st.link=nil
     }
-    if st.mapping_on {wire.mapping_close(&st.mapping)}
-    wire.host_destroy(&st.host)
     if !st.virtual {wire.udp_close(&st.udp)}
     for &peer in st.peers {collab_peer_free(&peer)}
     for path in st.files_out {delete(path)}

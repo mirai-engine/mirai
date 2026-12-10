@@ -42,8 +42,8 @@ Msg :: enum u8 {
     Org_Read,      // org -> the org's document as its reader may see it
     Member_Set,    // org, key, role u8, person, device
     Member_Remove, // org, key
-    Repo_Set,      // org, repo, access u8, min_role u8, owner repo, name, count u16 x (key, role u8): the repository as authority.Repo says it
-    Repo_Remove,   // org, repo, force u8 -> Ok; Fail(Mounted) when a bookmark of another repository mounts it and force is 0
+    Repo_Set,      // org, repo, access u8, min_role u8, name, count u16 x (key, role u8): the repository as authority.Repo says it
+    Repo_Remove,   // org, repo -> Ok
     Invite_Make,   // org, role u8, seconds u32, person -> secret [32]u8
     Invite_Redeem, // org, secret, person, device -> role u8
     Invite_Drop,   // org, hash
@@ -66,11 +66,9 @@ Msg :: enum u8 {
     Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
     Event,         // id, kind u8 (Event_Kind), org, then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [16]u8 (Ip) and port u16, the repository and the revision (Meet)
-    Web_Link,      // (no org) -> Ok: link sized: an address of the server's web view that signs a browser in as this device, once and within minutes
     Holds,         // org, repo, revision, ip [16]u8 (Ip), port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
     Sources,       // org, repo, revision, ip [16]u8, port u16 -> count u8 x (key, ip [16]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
     Audit_Read,    // org, limit u16 -> the last lines of the org's log, oldest first (authority.audit_parse reads one): an admin's
-    Orgs_List,     // (no org) operator's secret [32]u8 -> count u16 x org: every org of the server; the connection reads all of each from then on, and a Watch of no org hears them all (a replica, kai/hub/replica.odin)
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy) -> Ok: an admin's
     Cache_Purge,   // org, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
     Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
@@ -102,8 +100,6 @@ Refusal :: enum u8 {
     Diverged,     // a bookmark's new place does not come from where it is
     Stale,        // what the request stands on is behind what the server holds
     Gone,         // the content was removed from the repository for good
-    Read_Only,    // this server follows another, which takes the writes
-    Mounted,      // a bookmark of another repository mounts it
 }
 
 // Sessions: a repository's id, whose live sessions opened or ended. Session_Meet, to a host:
@@ -338,18 +334,30 @@ socket_meet :: proc(port:int,remote:net.Endpoint,started:time.Tick,cancel:^bool)
         // Closed with a reset, it leaves no wait behind on its four addresses: the next meeting of the same two ports goes at once.
         net.set_option(socket,.Linger,time.Duration(0))
         socket_size(socket)
+        fast:=false
         if socket_share(socket) && net.bind(socket,{socket_any(family),port})==nil && net.set_blocking(socket,false)==nil &&
            wire.socket_connect(net.Socket(socket),wire.address_from_endpoint(remote)) {
             tried:=time.tick_now()
             for time.tick_since(tried)<MEET_ATTEMPT {
                 ready,connected:=wire.socket_connected(net.Socket(socket))
                 if ready && connected && net.set_blocking(socket,true)==nil {return socket,true}
-                if ready {break}
+                if ready {
+                    fast=time.tick_since(tried)<5*time.Millisecond
+                    break
+                }
                 time.sleep(2*time.Millisecond)
             }
         }
         net.close(socket)
-        time.sleep(20*time.Millisecond)
+        // Jitter the retry delay so two peers never phase-lock on instant RSTs
+        // (loopback or LAN), while keeping slow WAN/NAT drops spaced out.
+        jitter:[1]u8
+        crypto.rand_bytes(jitter[:])
+        if fast {
+            time.sleep(time.Duration(200+int(jitter[0])*8)*time.Microsecond)
+        } else {
+            time.sleep(time.Duration(10+int(jitter[0])%20)*time.Millisecond)
+        }
     }
     return {},false
 }

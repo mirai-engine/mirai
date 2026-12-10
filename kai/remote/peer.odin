@@ -214,12 +214,9 @@ share_run :: proc(job:^Share_Job) {
         return
     }
     defer session_close(&x)
-    // A session that bears a token, or the operator's secret, adds connections that bear it too.
+    // A session that bears a token adds connections that bear it too.
     if !job.peer && sh.l.token_org!={} {
         if _,e:=token_use(&x,sh.l.token_org,sh.l.token);e!=.None {return}
-    }
-    if !job.peer && sh.l.operator!={} {
-        if _,e:=orgs_list(&x,sh.l.operator);e!=.None {return}
     }
     x.progress=sh.l.progress
     // Up to GET_WINDOW batches out at once; what one that failed had out goes

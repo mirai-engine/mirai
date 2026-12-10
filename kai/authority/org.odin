@@ -44,7 +44,6 @@ Repo :: struct {
     id:kai.Repo_Id,
     access:Repo_Access,
     min_role:kai.Role,        // the least role in the org that gives a member its role here; None: any but None
-    owner_repo:kai.Repo_Id,   // the repository this one keeps a private part of; zero: it stands alone
     name:string,              // a folder's name on every system, one per org whatever its case
     roles:[dynamic]Repo_Role, // sorted by key, each once, members all
 }
@@ -252,7 +251,7 @@ org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key,now:i64) -> Error {
 // by key, each of a member of o, once.
 @(private)
 repo_valid :: proc(o:^Org,repo:^Repo) -> bool {
-    if repo.id=={} || !kai.repo_name_valid(repo.name) || repo.access>max(Repo_Access) || !role_valid(repo.min_role) || repo.owner_repo==repo.id || len(repo.roles)>REPO_ROLES_MAX {return false}
+    if repo.id=={} || !kai.repo_name_valid(repo.name) || repo.access>max(Repo_Access) || !role_valid(repo.min_role) || len(repo.roles)>REPO_ROLES_MAX {return false}
     for x,i in repo.roles {
         if x.key=={} || !role_valid(x.role) || i>0 && mem.compare(mem.ptr_to_bytes(&repo.roles[i-1].key),mem.ptr_to_bytes(&repo.roles[i].key))>=0 {return false}
         if _,member:=org_role(o,x.key);!member {return false}
@@ -262,7 +261,7 @@ repo_valid :: proc(o:^Org,repo:^Repo) -> bool {
 
 @(private)
 repo_same :: proc(a,b:^Repo) -> bool {
-    return a.id==b.id && a.access==b.access && a.min_role==b.min_role && a.owner_repo==b.owner_repo && a.name==b.name && slice.equal(a.roles[:],b.roles[:])
+    return a.id==b.id && a.access==b.access && a.min_role==b.min_role && a.name==b.name && slice.equal(a.roles[:],b.roles[:])
 }
 
 // Adds a repository, a writer's; or renames one or changes who it is for, an
@@ -273,11 +272,6 @@ org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> (changed:bool,error:Erro
     role,member:=org_role(o,actor)
     if !member || role<.Writer {return false,.Unauthorized}
     if !repo_valid(o,&repo) {return false,.Invalid_Argument}
-    // An owner is a repository of the org that stands alone, and owns no repository that owns another.
-    if repo.owner_repo!={} {
-        owner,listed:=org_repo(o,repo.owner_repo)
-        if !listed || owner.owner_repo!={} {return false,.Invalid_Argument}
-    }
     at,found:=place(o.repos[:],repo.id)
     if found && repo_same(&o.repos[at],&repo) {return false,.None}
     if found && role!=.Admin {return false,.Unauthorized}
@@ -409,7 +403,6 @@ org_encode :: proc(o:^Org,allocator:runtime.Allocator) -> (w:kai.Writer) {
         kai.write_value(&w,r.id)
         kai.write_value(&w,r.access)
         kai.write_value(&w,r.min_role)
-        kai.write_value(&w,r.owner_repo)
         kai.write_value(&w,u16le(len(r.roles)))
         kai.write_sized(&w,r.name)
         for x in r.roles {
@@ -467,7 +460,7 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
         if _,e:=append(&o.departed,d);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<repos {
-        repo:=Repo{id=kai.read_value(&r,kai.Repo_Id),access=kai.read_value(&r,Repo_Access),min_role=kai.read_value(&r,kai.Role),owner_repo=kai.read_value(&r,kai.Repo_Id)}
+        repo:=Repo{id=kai.read_value(&r,kai.Repo_Id),access=kai.read_value(&r,Repo_Access),min_role=kai.read_value(&r,kai.Role)}
         roles:=int(kai.read_value(&r,u16le))
         repo.name=kai.read_sized(&r)
         if r.short || roles>REPO_ROLES_MAX {return {},.Corrupt}

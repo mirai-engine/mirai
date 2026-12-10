@@ -423,7 +423,7 @@ a_verify_takes_the_root_alone :: proc(t:^testing.T) {
     server_stop(&sv)
     root:=rig_root(folder)
     testing.expect_value(t,serve_command("mirai",{"--verify","--root",root}),0)
-    for served in ([][]string{{"--open"},{"--port","4000"},{"--http","127.0.0.1:4001"},{"--quota","1000"}}) {
+    for served in ([][]string{{"--open"},{"--port","4000"},{"--quota","1000"}}) {
         args:=make([dynamic]string,context.temp_allocator)
         append(&args,"--root",root,"--verify")
         append(&args,..served)

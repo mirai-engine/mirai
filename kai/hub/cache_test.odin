@@ -99,8 +99,14 @@ an_admin_steers_the_cache :: proc(t:^testing.T) {
     o,_,oe:=remote.org_read(&a.l,org)
     testing.expect(t,oe==.None && o.cache_policy==.Tokens_Only,"the org says who writes its cache")
     fresh:=store.address_of_bytes(transmute([]u8)string("fresh"))
-    _,_,e=box_give(t,&a,org,fresh,32<<10,3)
-    testing.expect_value(t,e,kai.Error.Unauthorized)
+    raw,_,re_put:=box_give(t,&a,org,fresh,32<<10,3)
+    testing.expect_value(t,re_put,kai.Error.Unauthorized)
+    if k,_:=store_take(&sv,org,kai.CACHE);testing.expect(t,k!=nil,"the cache opens") {
+        chunks:=make([dynamic]store.Hash,context.temp_allocator)
+        kai.object_chunks(&a.s,raw,kai.scratch_make(),nil,&chunks)
+        for c in chunks {testing.expect(t,!store.chunk_here(&k.s,c),"tokens-only refuses raw cache Puts from members before storing any chunk")}
+        store_done(&sv,k)
+    }
     _,_,e=box_give(t,&ci,org,fresh,32<<10,4)
     testing.expect_value(t,e,kai.Error.None)
 

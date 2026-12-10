@@ -61,7 +61,12 @@ session_may :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id,write:bool) -> bo
     x,found:=session_standing(se,org,repo)
     if !found {return false}
     if repo==kai.CACHE {
-        if write {return x.role>=.Writer || session_scope(se,org,.Cache_Write)}
+        if write {
+            if session_scope(se,org,.Cache_Write) {return true}
+            if x.role<.Writer {return false}
+            doc,e:=authority.org_read(se.sv.backing,org)
+            return e==.None && doc.cache_policy!=.Tokens_Only
+        }
         return x.role>=.Reader || session_scope(se,org,.Cache_Read) || session_scope(se,org,.Cache_Write)
     }
     if !x.listed {return false}

@@ -172,8 +172,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
         role,member:=authority.org_role(&o,se.key)
-        // A server that follows this one keeps the org whole.
-        if role<.Admin && !se.replica {
+        if role<.Admin {
             // Who is no admin learns of the org the repositories it reads,
             // with its own role in each, and no invite or token; who has no
             // role in the org learns of the members it works with in a
@@ -232,7 +231,6 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         x.id=kai.read_value(r,kai.Repo_Id)
         access:=kai.read_value(r,u8)
         min_role:=kai.read_value(r,u8)
-        x.owner_repo=kai.read_value(r,kai.Repo_Id)
         x.name=kai.read_sized(r)
         count:=int(kai.read_value(r,u16le))
         if r.short || access>u8(max(authority.Repo_Access)) || min_role>u8(max(kai.Role)) || count>authority.REPO_ROLES_MAX {return false}
@@ -261,9 +259,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         return answer(se,id)
     case .Repo_Remove:
         repo:=kai.read_value(r,kai.Repo_Id)
-        force:=kai.read_value(r,u8)
-        if r.short || force>1 || !whole(r) {return false}
-        if force==0 && repo_mounted(sv,org,repo) {return settle(se,id,.Mounted)}
+        if !whole(r) {return false}
         e:=authority.repo_remove(b,org,se.key,repo,now)
         if e==.None {
             se.standing={}

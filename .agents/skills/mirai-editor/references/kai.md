@@ -133,7 +133,7 @@ server.
   or why it failed with Dismiss. While a job holds the open project's workspace, Changes shows
   only the strip and Team stays usable.
 - Requests to the server (`editor/kai_requests.odin`, `Kai_Team.request`): what moves no files
-  (`kai.org` new, add, member and repository; `kai.invite`, `kai.token`, `kai.join`, `kai.lock`,
+  (`kai.org` new; `kai.member`; `kai.repo`; `kai.invite`, `kai.token`, `kai.join`, `kai.lock`,
   a collab note) runs one at a time on a thread with a `remote.Team` of its own, so
   no frame waits for a server; closing the team cancels it. `kai_request_poll` takes what it did
   between frames: the views are read again, an invite or token is offered once, the locks it
@@ -152,8 +152,8 @@ server.
   org's detail view with a Back button.
 - An org's detail (`kai_org_build`) shows its role, its server's chip, `MEMBERS` (admins change
   other members' roles, None, Reader, Writer or Admin, via dropdown and remove them via trash
-  button, calling `kai.org`; who a repository is for and a member's role in one are `kai.org`
-  with `repository`, which the panel has no gesture for),
+  button, calling `kai.member`; who a repository is for and a member's role in one are `kai.repo`,
+  which the panel has no gesture for),
   `REPOSITORIES` (public, org only or listed, and whether main is here, on the server or not
   published yet), for admins `INVITES` and `TOKENS`, and Forget on this machine (`kai.org forget`,
   after a confirm).
@@ -161,10 +161,10 @@ server.
   strip and this project's linked org (or a 1-line note pointing to Changes or Projects -> Team
   when not in an org yet); New organization, Join and unrelated orgs never appear inside a
   project.
-- `INVITES` lists the pending invites (for whom, role, hours left) each with Drop
-  (`kai.invite drop`), then the Writer | Reader | Admin role switch, a field for who it is for and
+- `INVITES` lists the pending invites (for whom, role, hours left) each with Remove
+  (`kai.invite remove`), then the Writer | Reader | Admin role switch, a field for who it is for and
   Make invite (`kai_invite_make`). `TOKENS` lists the org's tokens (label, scopes, days left) each
-  with Drop (`kai.token drop`), then the scope toggles (read, cache-read, cache-write), a label,
+  with Remove (`kai.token remove`), then the scope toggles (read, cache-read, cache-write), a label,
   the days it lasts and Make token. The invite or token is shown once (`Kai_Team.secret`) in a
   read-only field beside a compact clipboard icon button (`User_Icon.Paste`) that turns into a
   green checkmark for `KAI_COPIED_SHOW` when copied.
@@ -189,11 +189,11 @@ server.
   it lists; `force` takes over or drops another's, an admin's) stop a publish that changes a file
   another holds, on the server ([locks](../../mirai-kai/references/sync.md#locks)). An edited
   file no driver merges is locked at once (`kai_lock_apart`), unless another holds it. Rules are
-  an admin's, through `kai.org` with `hold`. A changed file's row has a lock column (`kai_lock_of`):
-  this device's lock in accent releases it, another device's names its holder in danger, and on
-  hover a free file offers Lock. LOCKS lists every lock of the repository with its holder, this
-  device's with release. While the server does not answer, a danger strip says the locks are as it
-  said last.
+  an admin's, through `kai.repo` with `hold`. A changed file's row has a lock column
+  (`kai_lock_of`): this device's lock in accent releases it, another device's names its holder in
+  danger, and on hover a free file offers Lock. LOCKS lists every lock of the repository with its
+  holder, this device's with release. While the server does not answer, a danger strip says the
+  locks are as it said last.
 - BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, the
   repository's shared ones and the newest backed-up commit of each other machine of the org, as
   person@device (each clickable to start a change on it, with no move arrow).
@@ -208,8 +208,8 @@ server.
   badge for a reader, who may not publish), or a calm Synced chip, as `ka.Workspace_Sync` says: a
   working copy that holds main's files alone and says nothing more is Synced. A row whose folder a
   job writes shows its progress with Cancel. All projects also lists unpulled org repositories under
-  a head per org with its server's chip (counted in its tab), pulled with one click (a Clone job,
-  `kai.pull` with `org`, `repository` and `folder`, into the folder its tip names, which opens in
+  a head per org with its server's chip (counted in its tab), cloned with one click (a Clone job,
+  `kai.clone` with `org`, `repository` and `folder`, into the folder its tip names, which opens in
   the launcher once done; the row shows the progress meanwhile). Team beside the tabs opens the
   Launcher Team view.
 - A right click on a local row opens Open, Pull main, Clean build cache
@@ -268,8 +268,8 @@ server.
   key of a guest and the turn of an agent recorded in the host's change.
 - `editor_kai_publishes_through_the_server_and_a_launcher_clones_it` (`editor/kai_test.odin`):
   two editors with their stores and a `hub.Server` on 127.0.0.1; the first makes an org with the
-  operator's secret and publishes through `kai.publish`; the second, a launcher, joins and pulls
-  it into a folder through `kai.pull` with its progress and server; a stale publish says so,
+  operator's secret and publishes through `kai.publish`; the second, a launcher, joins and clones
+  it into a folder through `kai.clone` with its progress and server; a stale publish says so,
   leaves the working change open and `retry` goes; the journal lists main's moves and two
   reverts take main back and forth;
   locks through the API with the holder on a changed file; a collab invite delivered by note; a

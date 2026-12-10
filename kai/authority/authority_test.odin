@@ -324,22 +324,12 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
         append(&x.roles,..roles)
         return x
     }
-    own:=listed(.Org)
-    own.owner_repo=own.id
     least:=listed(.Org)
     least.min_role=kai.Role(9)
-    // An owner is a repository the org lists, which no other owns.
-    unlisted_owner:=listed(.Listed)
-    unlisted_owner.owner_repo=repo(8)
-    for x in ([]Repo{listed(Repo_Access(9)),own,least,unlisted_owner,listed(.Listed,Repo_Role{key(STRANGER),.Reader}),listed(.Listed,Repo_Role{key(READER),kai.Role(9)}),
+    for x in ([]Repo{listed(Repo_Access(9)),least,listed(.Listed,Repo_Role{key(STRANGER),.Reader}),listed(.Listed,Repo_Role{key(READER),kai.Role(9)}),
         listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(WRITER),.Reader}),listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(READER),.Writer}),listed(.Listed,Repo_Role{{},.Reader})}) {
         testing.expectf(t,repo_set(b,ORG,admin,x,NOW)==.Invalid_Argument,"%v is kept",x)
     }
-    part:=Repo{id=repo(9),access=.Listed,owner_repo=repo(GAME),name="game-env"}
-    testing.expect_value(t,repo_set(b,ORG,admin,part,NOW),Error.None)
-    nested:=Repo{id=repo(10),access=.Listed,owner_repo=repo(9),name="game-env-key"}
-    testing.expect_value(t,repo_set(b,ORG,admin,nested,NOW),Error.Invalid_Argument)
-    testing.expect_value(t,repo_remove(b,ORG,admin,repo(9),NOW),Error.None)
     testing.expect_value(t,repo_set(b,ORG,admin,listed(.Listed,Repo_Role{key(WRITER),.Reader},Repo_Role{key(NOBODY),.Writer}),NOW),Error.None)
     testing.expect_value(t,member_remove(b,ORG,admin,key(NOBODY),NOW),Error.None)
     o,_=org_read(b,ORG)
@@ -1108,7 +1098,7 @@ sample_org :: proc() -> (o:Org) {
     append(&o.departed,Departed{key(7),NOW},Departed{key(8),NOW})
     roles:=make([dynamic]Repo_Role,a)
     append(&roles,Repo_Role{key(2),.Writer},Repo_Role{key(3),.None})
-    append(&o.repos,Repo{id=repo(1),access=.Listed,min_role=.Writer,name="game",roles=roles},Repo{id=repo(2),access=.Public,owner_repo=repo(1),name="tools"})
+    append(&o.repos,Repo{id=repo(1),access=.Listed,min_role=.Writer,name="game",roles=roles},Repo{id=repo(2),access=.Public,name="tools"})
     append(&o.invites,Invite{secret_hash(secret(1)),.None,key(1),NOW,"dee"})
     append(&o.tokens,Token{secret_hash(secret(2)),{.Read,.Cache_Write},key(1),NOW,"ci"})
     return
@@ -1226,7 +1216,6 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
         {"a repository's name no folder has",proc(o:^Org) {o.repos[0].name="con"}},
         {"an access it does not know",proc(o:^Org) {o.repos[0].access=Repo_Access(3)}},
         {"a least role it does not know",proc(o:^Org) {o.repos[0].min_role=kai.Role(4)}},
-        {"a repository that owns itself",proc(o:^Org) {o.repos[0].owner_repo=o.repos[0].id}},
         {"a role for who is no member",proc(o:^Org) {o.repos[0].roles[1].key=key(7)}},
         {"a role for no key",proc(o:^Org) {o.repos[0].roles[0].key={}}},
         {"a role it does not know",proc(o:^Org) {o.repos[0].roles[0].role=kai.Role(4)}},
@@ -1279,7 +1268,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
     o:=sample_org()
     w:=org_encode(&o,context.temp_allocator)
     back,e:=org_of_bytes(w.data[:])
-    testing.expect(t,e==.None && back.cache_policy==.Tokens_Only && back.maker==key(ADMIN) && len(back.departed)==2 && back.repos[0].access==.Listed && back.repos[0].min_role==.Writer && len(back.repos[0].roles)==2 && back.repos[1].owner_repo==repo(1))
+    testing.expect(t,e==.None && back.cache_policy==.Tokens_Only && back.maker==key(ADMIN) && len(back.departed)==2 && back.repos[0].access==.Listed && back.repos[0].min_role==.Writer && len(back.repos[0].roles)==2)
     r:=sample_refs()
     rw:=refs_encode(&r,context.temp_allocator)
     refs,re:=refs_of_bytes(rw.data[:])

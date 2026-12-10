@@ -65,7 +65,7 @@ Kai_Request_Params :: struct {
     server:string,           // Org_New: host:port#key
     text:string,             // Org_New: its name; Invite: who it is for; Token: its label; Join: the invite; Rule: its path
     paths:[]string,          // Lock, Unlock
-    flag:bool,               // Lock, Unlock, Repo_Remove: force; Rule: drops it
+    flag:bool,               // Lock, Unlock: force; Rule: drops it
     note:[]u8,               // Note
     offer:u64,               // Note: the invitation it offers, kept once delivered; 0: none
     copy:bool,               // Invite: it goes to the clipboard, as Make invite does
@@ -76,7 +76,9 @@ Kai_Request :: struct {
     state:Kai_Request_State, // atomic while its thread runs, which alone writes Ended
     thread:^thread.Thread,
     s:^store.Store,
-    project:^ka.Project,     // Org_Add, Lock, Unlock: the open project's, of which the thread reads its repository and folder alone
+    local_repo:vcs.Repo_Id,  // Org_Add, Lock, Unlock: snapshotted on the main thread so the worker never reads or mutates the open workspace
+    working:vcs.Revision,    // Lock: snapshotted on the main thread
+    root:string,             // Org_Add: snapshotted in arena on the main thread
     ticket:u64,              // of the call that waits for it (Call.kept); 0: the editor's own
     cancel:bool,             // atomic: every wait of its thread ends, as the team closes
     arena:vmem.Arena,        // its texts and the locks it read
@@ -113,21 +115,27 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     t:=s.kai.team
     if t==nil || t.status==.Closed {return "The Kai state of the store is not open: start the editor with a store this user may write"}
     if kai_request_busy(s) {return "Kai asks the org's server something already: wait for its answer"}
-    project:^ka.Project
+    local_repo:vcs.Repo_Id
+    working:vcs.Revision
+    root:string
     #partial switch params.kind {
     case .None: return "No request"
     case .Org_Add,.Lock,.Unlock:
         if s.kai.state==nil {return kai_missing(s)}
-        project=&s.kai.state.project
+        w:=&s.kai.state.project.workspace
+        local_repo=w.repo.id
+        working=vcs.repo_working(&w.repo)
+        root=w.root
     }
     q:=&t.request
     kai_request_end(q)
     vmem.arena_destroy(&q.arena)
-    q^={asked=params,state=.Running,s=&s.store,project=project,ticket=ticket,org=params.org}
+    q^={asked=params,state=.Running,s=&s.store,local_repo=local_repo,working=working,ticket=ticket,org=params.org}
     failed:=vmem.arena_init_growing(&q.arena)!=nil
     a:=vmem.arena_allocator(&q.arena)
     x:=&q.asked
     e:runtime.Allocator_Error
+    if !failed {q.root,e=strings.clone(root,a);failed=e!=nil}
     if !failed {x.server,e=strings.clone(params.server,a);failed=e!=nil}
     if !failed {x.text,e=strings.clone(params.text,a);failed=e!=nil}
     if !failed {x.note,e=slice.clone(params.note,a);failed=e!=nil}
@@ -180,10 +188,10 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
     case .None:
     case .Org_New: q.org=remote.team_org_create(t,a.server,a.text,a.operator) or_return
     case .Org_Add:
-        _,e:=ka.project_join(q.project,t,a.org,a.access.access.? or_else .Org)
+        _,e:=ka.project_join_repo(q.local_repo,q.root,t,a.org,a.access.access.? or_else .Org)
         return e
     case .Repo_Access: return ka.repo_access_set(t,a.org,a.repo,a.access,&q.cancel)
-    case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo,a.flag)
+    case .Repo_Remove: return remote.team_repo_remove(t,a.org,a.repo)
     case .Rule: return ka.rule_set(t,a.org,a.repo,a.text,a.role,a.keys,a.flag,&q.cancel)
     case .Member_Set:
         o,_:=remote.team_org(t,a.org) or_return
@@ -219,17 +227,17 @@ kai_request_work :: proc(q:^Kai_Request,t:^remote.Team) -> vcs.Error {
     case .Lock,.Unlock:
         e:vcs.Error
         if a.kind==.Unlock {
-            q.released,e=ka.unlock(q.project,t,a.paths,a.flag)
+            q.released,e=ka.unlock_repo(q.local_repo,t,a.paths,a.flag)
         } else {
             for path in a.paths {
-                if _,e=ka.lock(q.project,t,path,a.flag);e!=.None {break}
+                if _,e=ka.lock_at(q.s,q.local_repo,q.working,t,path,a.flag);e!=.None {break}
             }
         }
         // Who holds what shows in the views from now on, also after a lock another device holds.
         why:=t.why
         memory:=vmem.arena_allocator(&q.arena)
         list:=make([dynamic]ka.Lock_View,memory)
-        if ka.locks(q.project,t,&list,memory)==.None {q.locks,q.locks_read=list[:],true}
+        if ka.locks_repo(q.local_repo,t,&list,memory)==.None {q.locks,q.locks_read=list[:],true}
         t.why=why
         return e
     case .Note:

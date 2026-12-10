@@ -597,7 +597,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
 
     // An admin says who a repository is for and what a member is in it,
     // whatever its role in the org; each call gives the org as it is then.
-    steps:=[]struct {p:Api_Kai_Org_Params,access,least:string,roles:int} {
+    steps:=[]struct {p:Api_Kai_Repo_Params,access,least:string,roles:int} {
         {{org="studio",repository=repository,access="listed"},"listed","",0},
         {{org="studio",repository=repository,member="bo",role="reader"},"listed","",1},
         {{org="studio",repository=repository,member="bo",remove=true},"listed","",0},
@@ -605,36 +605,36 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         {{org="studio",repository=repository,access="org",least="none"},"org","",0},
     }
     for &x in steps {
-        call,orgs=kai_call(a,api_kai_org,&x.p,Api_Kai_Orgs)
+        call,orgs=kai_call(a,api_kai_repo,&x.p,Api_Kai_Orgs)
         if !kai_ok(t,call,"a repository's access") {return}
         r:=orgs.orgs[0].repositories[0]
         testing.expectf(t,r.access==x.access && r.least==x.least && r.role=="admin" && len(r.roles)==x.roles && (x.roles==0 || (r.roles[0].name=="bo" && r.roles[0].role=="reader")),"%v: %v",x.p,r)
     }
-    for &x in ([]Api_Kai_Org_Params{{org="studio",repository=repository,access="everyone"},{org="studio",repository=repository,member="bo"},{org="studio",repository=repository,member="bo",role="reader",remove=true},{org="studio",repository=repository,member="bo",access="org"},{org="studio",repository=repository,least="writer"},{org="studio",repository=repository,access="org",remove=true}}) {
-        call,_=kai_call(a,api_kai_org,&x,Api_Kai_Orgs)
+    for &x in ([]Api_Kai_Repo_Params{{org="studio",repository=repository,access="everyone"},{org="studio",repository=repository,member="bo"},{org="studio",repository=repository,member="bo",role="reader",remove=true},{org="studio",repository=repository,member="bo",access="org"},{org="studio",repository=repository,least="writer"},{org="studio",repository=repository,access="org",remove=true}}) {
+        call,_=kai_call(a,api_kai_repo,&x,Api_Kai_Orgs)
         testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
     }
-    theirs:=Api_Kai_Org_Params{org="studio",repository=repository,access="public"}
-    call,_=kai_call(b,api_kai_org,&theirs,Api_Kai_Orgs)
+    theirs:=Api_Kai_Repo_Params{org="studio",repository=repository,access="public"}
+    call,_=kai_call(b,api_kai_repo,&theirs,Api_Kai_Orgs)
     testing.expectf(t,call.failed,"only an admin says who a repository is for")
     // An admin sets the rule of who changes a path, and drops it; nobody else does.
-    rules:=[]struct {p:Api_Kai_Org_Params,by:^Session,ok:bool} {
+    rules:=[]struct {p:Api_Kai_Repo_Params,by:^Session,ok:bool} {
         {{org="studio",repository=repository,hold="art",least="admin",members={"bo"}},a,true},
         {{org="studio",repository=repository,hold="art",least="writer"},b,false},
         {{org="studio",repository=repository,hold="art",remove=true},a,true},
         {{org="studio",repository=repository,hold="art",remove=true},a,false},
     }
     for &x in rules {
-        call,_=kai_call(x.by,api_kai_org,&x.p,Api_Kai_Orgs)
+        call,_=kai_call(x.by,api_kai_repo,&x.p,Api_Kai_Orgs)
         testing.expectf(t,call.failed!=x.ok,"%v: %s",x.p,call.error.message)
     }
-    for &x in ([]Api_Kai_Org_Params{{org="studio",repository=repository,hold="../x"},{org="studio",repository=repository,hold="art",remove=true,least="admin"},{org="studio",repository=repository,members={"bo"}},{org="studio",repository=repository,hold="art",member="bo"},{org="studio",repository=repository,hold="art",least="boss"}}) {
-        call,_=kai_call(a,api_kai_org,&x,Api_Kai_Orgs)
+    for &x in ([]Api_Kai_Repo_Params{{org="studio",repository=repository,hold="../x"},{org="studio",repository=repository,hold="art",remove=true,least="admin"},{org="studio",repository=repository,members={"bo"}},{org="studio",repository=repository,hold="art",member="bo"},{org="studio",repository=repository,hold="art",least="boss"}}) {
+        call,_=kai_call(a,api_kai_repo,&x,Api_Kai_Orgs)
         testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
     }
 
     // An unrelated folder of the repository's name in the location stays:
-    // the pull goes to <name>-2.
+    // the clone goes to <name>-2.
     if location:=base.test_folder(t,"kai-team-pull-collision");location!="" {
         testing.expect(t,base.make_directory_all(fmt.tprintf("%s/%s",location,repository))==nil)
         bp:=new(Projects);defer free(bp)
@@ -646,9 +646,9 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         testing.expectf(t,strings.has_suffix(picked,fmt.tprintf("%s-2",repository)),"kai_clone_folder avoids an unrelated folder: %s",picked)
     }
     folder:=fmt.tprintf("%s/pulled",base.test_folder(t,"kai-team-pull"))
-    clone:=Api_Kai_Pull_Params{org="studio",repository=repository,folder=folder}
-    call,job=kai_call(b,api_kai_pull,&clone,Api_Kai_Job)
-    if !kai_ok(t,call,"pull into a folder") || !testing.expect_value(t,job.kind,"pull") {return}
+    clone:=Api_Kai_Clone_Params{org="studio",repository=repository,folder=folder}
+    call,job=kai_call(b,api_kai_clone,&clone,Api_Kai_Job)
+    if !kai_ok(t,call,"clone into a folder") || !testing.expect_value(t,job.kind,"clone") {return}
     testing.expectf(t,job.source==fmt.tprintf("server %s",host),"a job names its server from its start: %v",job^)
     job=kai_job_wait(b)
     testing.expectf(t,job.state=="done" && job.chunks>0 && job.bytes>0 && job.folder==folder && job.source==fmt.tprintf("server %s",host),"the pull is done and says how much came from where: %v",job^)
@@ -901,16 +901,16 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
     remove_rect,has_remove:=ui.widget_rect(&ctx,member_remove_id)
     testing.expect(t,has_role_dd && has_remove,"admin sees role selector and remove button for other member")
 
-    // Clicking remove asks kai.org with remove=true for that member; the call removes it on the server.
+    // Clicking remove asks kai.member with remove=true for that member; the call removes it on the server.
     api_state(s).commands.asked_count=0
     rm_at:=[2]f32{remove_rect.x+remove_rect.w*0.5,remove_rect.y+remove_rect.h*0.5}
     launcher_frame_run(&ctx,s,{size={900,900},pointer=rm_at,pressed={.Left},down={.Left}})
     launcher_frame_run(&ctx,s,{size={900,900},pointer=rm_at,released={.Left}})
     method,params=kai_panel_asked(s)
-    testing.expectf(t,method=="kai.org" && strings.contains(params,"\"remove\":true") && strings.contains(params,"\"member\""),"Remove asks kai.org remove: %s %s",method,params)
+    testing.expectf(t,method=="kai.member" && strings.contains(params,"\"remove\":true") && strings.contains(params,"\"member\""),"Remove asks kai.member remove: %s %s",method,params)
     team.screen=Kai_Team_Cards{}
-    remove:=Api_Kai_Org_Params{org="studio",member="pc",remove=true}
-    call,removed:=kai_call(s,api_kai_org,&remove,Api_Kai_Orgs)
+    remove:=Api_Kai_Member_Params{org="studio",member="pc",remove=true}
+    call,removed:=kai_call(s,api_kai_member,&remove,Api_Kai_Orgs)
     testing.expectf(t,!call.failed && len(removed.orgs[0].members)==1,"the member is removed: %s",call.error.message)
 
     // Publish the project into "studio": in-project Team now shows "studio" (still no New organization / Join).
@@ -1065,17 +1065,27 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
     testing.expectf(t,call.failed && strings.contains(call.error.message,"name yourself"),"an org needs the profile first: %s",call.error.message)
     if !kai_test_profile(t,s,"ana","mac") {return}
     if _,made:=kai_test_org(t,s,&sv);!made {return}
-    orgs:=[]Api_Kai_Org_Params{{new="x",member="y"},{role="admin"},{org="studio",member="nobody",role="admin"},{org="studio",member="mac",role="boss"},{org="nowhere",member="mac",role="admin"},{server="127.0.0.1:1"},{new="x",server="127.0.0.1:1#k",operator="zz"},{org="studio",remove=true},{org="studio",repository="nothing",remove=true},{org="studio",repository="nothing"},{org="studio",add="everyone"}}
+    orgs:=[]Api_Kai_Org_Params{{new="x",forget=true},{server="127.0.0.1:1"},{new="x",server="127.0.0.1:1#k",operator="zz"},{forget=true}}
     for &x in orgs {
         call,_=kai_call(s,api_kai_org,&x,Api_Kai_Orgs)
         testing.expectf(t,call.failed,"%v",x)
     }
-    invites:=[]Api_Kai_Invite_Params{{org="nowhere"},{org="studio",role="boss"},{org="studio",person="bo"},{org="studio",role="writer",hours=10000},{org="studio",drop="zzzz"},{org="studio",role="writer",drop="abcd"}}
+    members:=[]Api_Kai_Member_Params{{org="studio",member="nobody",role="admin"},{org="studio",member="mac",role="boss"},{org="nowhere",member="mac",role="admin"},{org="studio",member="mac"},{org="studio",member="mac",role="admin",remove=true}}
+    for &x in members {
+        call,_=kai_call(s,api_kai_member,&x,Api_Kai_Orgs)
+        testing.expectf(t,call.failed,"%v",x)
+    }
+    repos:=[]Api_Kai_Repo_Params{{org="studio",remove=true},{org="studio",repository="nothing",remove=true},{org="studio",repository="nothing"},{org="studio",add="everyone"},{org="studio",add="org",repository="x"}}
+    for &x in repos {
+        call,_=kai_call(s,api_kai_repo,&x,Api_Kai_Orgs)
+        testing.expectf(t,call.failed,"%v",x)
+    }
+    invites:=[]Api_Kai_Invite_Params{{org="nowhere"},{org="studio",role="boss"},{org="studio",person="bo"},{org="studio",role="writer",hours=10000},{org="studio",remove="zzzz"},{org="studio",role="writer",remove="abcd"}}
     for &x in invites {
         call,_=kai_call(s,api_kai_invite,&x,Api_Kai_Invite)
         testing.expectf(t,call.failed,"%v",x)
     }
-    tokens:=[]Api_Kai_Token_Params{{org="studio",scopes={"write"}},{org="studio",label="ci"},{org="studio",scopes={"read"},days=400},{org="studio",drop="0000"},{org="studio",scopes={"read"},drop="0000"}}
+    tokens:=[]Api_Kai_Token_Params{{org="studio",scopes={"write"}},{org="studio",label="ci"},{org="studio",scopes={"read"},days=400},{org="studio",remove="0000"},{org="studio",scopes={"read"},remove="0000"}}
     for &x in tokens {
         call,_=kai_call(s,api_kai_token,&x,Api_Kai_Token)
         testing.expectf(t,call.failed,"%v",x)
@@ -1085,9 +1095,9 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
     call,token=kai_call(s,api_kai_token,&make_token,Api_Kai_Token)
     if !kai_ok(t,call,"token") {return}
     if !testing.expectf(t,strings.has_prefix(token.token,remote.TOKEN_MARK) && len(token.tokens)==1 && token.tokens[0].name=="ci" && len(token.tokens[0].scopes)==2 && token.tokens[0].expires_seconds>0,"a token is shown once and listed: %v",token^) {return}
-    drop:=Api_Kai_Token_Params{org="studio",drop=strings.clone(token.tokens[0].id,context.temp_allocator)}
+    drop:=Api_Kai_Token_Params{org="studio",remove=strings.clone(token.tokens[0].id,context.temp_allocator)}
     call,token=kai_call(s,api_kai_token,&drop,Api_Kai_Token)
-    testing.expectf(t,!call.failed && len(token.tokens)==0,"a dropped token is gone: %s",call.error.message)
+    testing.expectf(t,!call.failed && len(token.tokens)==0,"a removed token is gone: %s",call.error.message)
     joins:=[]Api_Kai_Join_Params{{invite="kai8!!!"},{invite="kai8aaaa"},{invite=""}}
     for &x in joins {
         call,_=kai_call(s,api_kai_join,&x,Api_Kai_Joined)
@@ -1098,8 +1108,13 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_=kai_call(s,api_kai_publish,&x,Api_Kai_Job)
         testing.expectf(t,call.failed,"%v",x)
     }
-    // A pull into a folder names its org and repository; a project in no org pulls nothing.
-    pulls:=[]Api_Kai_Pull_Params{{org="studio",repository="nothing"},{org="nowhere",repository="game"},{org="studio"},{folder="elsewhere"},{org="studio",repository="game",target="main"},{},{target="zzzzzz"}}
+    // A clone names its org and repository; a project in no org pulls nothing.
+    clones:=[]Api_Kai_Clone_Params{{org="studio",repository="nothing"},{org="nowhere",repository="game"},{org="studio"},{folder="elsewhere"}}
+    for &x in clones {
+        call,_=kai_call(s,api_kai_clone,&x,Api_Kai_Job)
+        testing.expectf(t,call.failed,"%v",x)
+    }
+    pulls:=[]Api_Kai_Pull_Params{{},{target="zzzzzz"}}
     for &x in pulls {
         call,_=kai_call(s,api_kai_pull,&x,Api_Kai_Job)
         testing.expectf(t,call.failed,"%v",x)
@@ -1166,8 +1181,8 @@ editor_kai_jobs_and_team_leave_nothing_held :: proc(t:^testing.T) {
     }
     for c,i in cases {
         folder:=fmt.tprintf("%s/%d",parent,i)
-        clone:=Api_Kai_Pull_Params{org="studio",repository=repository,folder=folder}
-        call,_=kai_call(s,api_kai_pull,&clone,Api_Kai_Job)
+        clone:=Api_Kai_Clone_Params{org="studio",repository=repository,folder=folder}
+        call,_=kai_call(s,api_kai_clone,&clone,Api_Kai_Job)
         if !kai_ok(t,call,c.name) {return}
         c.end(s)
         testing.expectf(t,s.kai.team==nil || !kai_job_busy(&s.kai.team.job),"%s: the job is over",c.name)

@@ -60,8 +60,8 @@ answered and closes.
 
 ## Requests and refusals
 
-- A request is its kind, a u32 id its asker chose and its body; every one but `Web_Link` and
-  `Orgs_List` names its org first. The server answers `Ok` (the id, then what it answers) or `Fail`
+- A request is its kind, a u32 id its asker chose and its body; every request names its org first.
+  The server answers `Ok` (the id, then what it answers) or `Fail`
   (the id, a `Refusal` and a text that says what to do), after the `Chunks` and `Lack` of a `Graph`
   or a `Get`, which carry the id too. A `Put` is not answered: the `Put_End` after it is.
 - The server serves one request of a connection at a time, in order; a body that does not parse
@@ -73,7 +73,7 @@ answered and closes.
 | `Org_Create` | org, name, person, device, operator's secret | ok |
 | `Org_Read` | org | the org's document as its reader may see it |
 | `Member_Set`, `Member_Remove` | org, key (role, person, device) | ok |
-| `Repo_Set` | org, repository, access, least role, owner repository, name, roles[] | ok |
+| `Repo_Set` | org, repository, access, least role, name, roles[] | ok |
 | `Repo_Remove` | org, repository | ok; its store and its documents leave the server |
 | `Invite_Make` | org, role, seconds, person | the invite's secret, once |
 | `Invite_Redeem` | org, secret, person, device | the role given |
@@ -96,12 +96,10 @@ answered and closes.
 | `Cache_Stats` | org | the bytes of the cache's packs and its keys |
 | `Cache_Purge` | org, since | how many keys set or asked for since were forgotten: an admin's |
 | `Org_Policy` | org, policy | ok: who writes the cache (`Cache_Policy`), an admin's |
-| `Watch` | org (zero: every org, a replica's) | ok, then an `Event` whenever a ref, a hold or the org moves |
+| `Watch` | org | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
-| `Orgs_List` | operator's secret | the ids of every org the server keeps |
-| `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 
 - `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
   repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.
@@ -112,11 +110,10 @@ answered and closes.
   `address_of`), so members of either family meet
   (`an_address_of_either_family_crosses_the_wire_as_sixteen_bytes`).
 - `Repo_Set` carries what a repository's entry of the org holds: its access (`Org`, `Public`,
-  `Listed`), its least role, its owner (zero, or a repository the org lists that no other
-  owns) and the roles it lists, each a member's, sorted by key. `Hold_Set` of kind `Lock` names its
-  taker as its one holder and no role; `base` is the address of the file where the locker's working
-  copy meets main (zero: none, and always zero for a `Rule`). `Locked` carries after its code the
-  key behind the hold in the way and the hold's path.
+  `Listed`), its least role and the roles it lists, each a member's, sorted by key. `Hold_Set` of
+  kind `Lock` names its taker as its one holder and no role; `base` is the address of the file where
+  the locker's working copy meets main (zero: none, and always zero for a `Rule`). `Locked` carries
+  after its code the key behind the hold in the way and the hold's path.
 - `Refs_Read` gives who reads a public repository as anyone does its bookmarks alone, and
   `Graph` serves it a `want` only when a bookmark reaches it
   ([roles](org.md#roles)); any other `want` is `Missing`, as a change the server does not hold.
@@ -125,12 +122,10 @@ answered and closes.
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
   `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
   to what does not come from where it is), `Gone` (what an admin removed for good: a ref moved to
-  a change whose tree still names it, or an upload of it), `Read_Only` (a replica's answer to a
-  change, its text naming the server that takes it, [replicas](server.md#replicas)), `Mounted` (a
-  removal of a repository another one's bookmarks mount, without force), and `Stale` (smart lock
+  a change whose tree still names it, or an upload of it), and `Stale` (smart lock
   on another version of a file). The client takes them as `kai.Error` (`Moved` and `Diverged` are
-  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`, `Gone` is `Missing`, `Mounted` is
-  `Locked`) and `session_why` gives the server's text.
+  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`, `Gone` is `Missing`) and `session_why`
+  gives the server's text.
 - `Obliterate` (org, repository, objects[] up to `OBLITERATED_MAX`) answers how many of them were
   not removed for good yet: an admin's ([removed for good](org.md#removed-for-good)).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
@@ -245,8 +240,8 @@ inside a publish, before the bookmark moves.
   onto several changes brings the files of each and of their merge bases (`merge_bases`, as a
   pull's merge does), which the merge of their trees reads.
   `a_switch_onto_two_changes_brings_the_files_of_what_both_come_from`.
-- `project_clone_folder` (`mirai kai pull <org> <repository> [folder]`, `kai.pull` with `org` and
-  `repository`, the launcher's Pull) makes a new or empty folder a workspace of the repository
+- `project_clone_folder` (`mirai kai clone <org> <repository> [folder]`, `kai.clone`,
+  the launcher's Pull) makes a new or empty folder a workspace of the repository
   (`project_clone`), pulls main and writes its files; a folder that is a workspace already is
   taken only when it is one of that same repository, and any other is refused with nothing
   linked or merged into it; `project_pull_folder` pulls main into a
@@ -337,7 +332,7 @@ holds every chunk and stays the authority; members only add links.
   (`remote.hold_drop`, a `Hold_Drop`); `--force` drops another's lock, an admin's, and an admin's
   release of a path drops its rule too (`a_held_file_moves_only_with_its_holder`).
 - An admin sets a rule with `mirai kai org repo <org> hold <repository> <path> [--least R]
-  [<member>...]` and drops it with `--remove` (`kai.org` with `hold`, `members` and `least`;
+  [<member>...]` and drops it with `--remove` (`kai.repo` with `hold`, `members` and `least`;
   `cook/kai` `rule_set`, `remote.rule_set`).
 - The editor locks a file no driver merges as soon as it is edited (`kai_lock_apart`,
   `ka.unmergeable`: every driver and the text merge refuse it, or it is over
@@ -353,10 +348,9 @@ holds every chunk and stays the authority; members only add links.
   bookmarks, heads or holds (`Refs` and the repository), the org's members or repositories change
   (`Org`), or a
   member sends it a note (`Note`, who sent it and the bytes), or a member that downloads is
-  introduced to it (`Meet`, [members as sources](#members-as-sources)); each names its org. A
-  `Watch` of the zero org, only on a connection that proved the operator's secret (`Orgs_List`),
-  hears the refs and org events of every org: what a replica follows. `event_wait` waits for the
-  next one up to a time, those that came during a request first; nothing comes on a connection
+  introduced to it (`Meet`, [members as sources](#members-as-sources)); each names its org.
+  `event_wait` waits for the next one up to a time, those that came during a request first; nothing
+  comes on a connection
   that does not watch. A `Watch` of another org on the same connection replaces the one before
   and what it said it holds (`Holds`). An event goes to who is a member when it is sent: a
   device removed from the org hears no more of it on the connection that watched it

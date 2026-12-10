@@ -266,7 +266,7 @@ a_project_in_no_org_says_how_to_link_it :: proc(t:^testing.T) {
         {proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id) {
             org:=remote.team_org_ids(team)[0]
             testing.expect_value(t,remote.team_repo_set(team,org,{id=vcs.Repo_Id{1=1},name="Lighthouse"}),vcs.Error.None)
-        },{repo,"another one","mirai kai pull studio"}},
+        },{repo,"another one","mirai kai clone studio"}},
         {proc(t:^testing.T,team:^remote.Team,sv:^hub.Server,id:vcs.Repo_Id) {
             org:=remote.team_org_ids(team)[0]
             testing.expect_value(t,remote.team_repo_remove(team,org,vcs.Repo_Id{1=1}),vcs.Error.None)
@@ -1393,218 +1393,6 @@ an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history ::
     testing.expectf(t,problems==0,"the server's folder checks clean:\n%s",strings.to_string(out))
 }
 
-// A mount is a repository of the org at a path of the project, at the change
-// the project pins: an edit in it publishes the mounted repository first,
-// and its own project pulls it. A switch to an old change of the project
-// writes the mounted files as they were then. A member that does not read the
-// mounted repository pulls and publishes the project with the mount absent
-// and kept; listed in it, its next pull writes the files.
-@(test)
-mount_pins_reproduce_history_and_hide_unreadable_repo :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-team-mounts")
-    sv:hub.Server
-    if !server_open(t,&sv,folder) {return}
-    defer hub.server_stop(&sv)
-    ana,bo:Team_Machine
-    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
-    defer team_close(&ana)
-    defer team_close(&bo)
-    l_root:=strings.concatenate({ana.folder,"/library"},context.temp_allocator)
-    g_root:=strings.concatenate({ana.folder,"/game"},context.temp_allocator)
-    b_root:=strings.concatenate({bo.folder,"/game"},context.temp_allocator)
-    write(t,l_root,"project.mirai","{\"name\": \"Library\"}\n")
-    write(t,l_root,"engine.txt","v1\n")
-    write(t,g_root,"project.mirai","{\"name\": \"Game\"}\n")
-    write(t,g_root,"assets/a.txt","one\n")
-    lib,game,b:Project
-    if !testing.expect_value(t,project_create(&lib,l_root,&ana.s),vcs.Error.None) {return}
-    defer project_close(&lib)
-    if !testing.expect_value(t,project_create(&game,g_root,&ana.s),vcs.Error.None) {return}
-    defer project_close(&game)
-    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
-    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
-    _,_,pe:=publish(&lib,&ana.team,{closing="library",join=true,org=org,access=.Listed},nil)
-    if !testing.expectf(t,pe==.None,"publish the library: %s",ana.team.why) {return}
-    _,_,pe=publish(&game,&ana.team,{closing="game",join=true,org=org,access=.Listed},nil)
-    if !testing.expectf(t,pe==.None,"publish the game: %s",ana.team.why) {return}
-
-    _,me:=mount_add(&game,&ana.team,"lib","Library","")
-    if !testing.expectf(t,me==.None,"mount: %s",ana.team.why) {return}
-    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v1\n")
-    first,_,fe:=publish(&game,&ana.team,{closing="with the library"},nil)
-    if !testing.expectf(t,fe==.None,"publish the mount: %s",ana.team.why) {return}
-    write(t,g_root,"lib/engine.txt","v2\n")
-    second,_,se:=publish(&game,&ana.team,{closing="engine v2"},nil)
-    if !testing.expectf(t,se==.None,"publish an edit in the mount: %s",ana.team.why) {return}
-    _,le:=pull(&lib,&ana.team,"",nil)
-    testing.expectf(t,le==.None,"the library pulls: %s",ana.team.why)
-    testing.expect_value(t,read_text(l_root,"engine.txt"),"v2\n")
-    list:=make([dynamic]Mount_View,context.temp_allocator)
-    testing.expect_value(t,mounts(&game,&ana.team,&list),vcs.Error.None)
-    testing.expectf(t,len(list)==1 && list[0].path=="lib" && list[0].repo=="Library" && !list[0].absent && !list[0].file,"the mount lists: %v",list[:])
-
-    // An old change of the project has the mounted files of then.
-    _,we:=switch_to(&game,&ana.team,{first},"",nil)
-    testing.expectf(t,we==.None,"switch back: %s",ana.team.why)
-    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v1\n")
-    _,we=switch_to(&game,&ana.team,{second},"",nil)
-    testing.expect_value(t,we,vcs.Error.None)
-    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v2\n")
-
-    // A writer of the game alone does not read the library: its mount is absent, and kept.
-    invite,ie:=remote.team_invite(&ana.team,org,.None,"Bo")
-    testing.expect_value(t,ie,vcs.Error.None)
-    _,je:=remote.team_join(&bo.team,invite)
-    if !testing.expectf(t,je==.None,"join: %s",bo.team.why) {return}
-    key:=bo.team.identity.key
-    testing.expect_value(t,repo_access_set(&ana.team,org,game.workspace.repo.id,{member=key,role=vcs.Role.Writer}),vcs.Error.None)
-    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,game.workspace.repo.id)==.None,"clone: %s",bo.team.why) {return}
-    defer project_close(&b)
-    _,pe=pull(&b,&bo.team,"",nil)
-    testing.expectf(t,pe==.None,"a pull with a mount it does not read: %s",bo.team.why)
-    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
-    _,there:=read(b_root,"lib/engine.txt")
-    testing.expect(t,!there,"what it does not read is not on its disk")
-    clear(&list)
-    testing.expect_value(t,mounts(&b,&bo.team,&list),vcs.Error.None)
-    testing.expectf(t,len(list)==1 && list[0].absent,"the mount shows absent: %v",list[:])
-    write(t,b_root,"assets/a.txt","bo's\n")
-    _,_,pe=publish(&b,&bo.team,{closing="from bo"},nil)
-    testing.expectf(t,pe==.None,"it publishes the project around it: %s",bo.team.why)
-    _,pe=pull(&game,&ana.team,"",nil)
-    testing.expectf(t,pe==.None,"pull: %s",ana.team.why)
-    testing.expect_value(t,read_text(g_root,"assets/a.txt"),"bo's\n")
-    testing.expect_value(t,read_text(g_root,"lib/engine.txt"),"v2\n")
-
-    // Listed as a reader of the library, its next pull writes the mount.
-    testing.expect_value(t,repo_access_set(&ana.team,org,lib.workspace.repo.id,{member=key,role=vcs.Role.Reader}),vcs.Error.None)
-    orgs_sync(&bo.team)
-    _,pe=pull(&b,&bo.team,"",nil)
-    testing.expectf(t,pe==.None,"pull once it reads the library: %s",bo.team.why)
-    testing.expect_value(t,read_text(b_root,"lib/engine.txt"),"v2\n")
-}
-
-// A file of a public project made private is a repository of its own the
-// project owns, listed for whom it names: an outsider pulls the project and
-// never has it, nor its bytes; a member listed edits it and publishes both in
-// one command; an old change of the project has it as it was. A second
-// private path of another audience goes by its own role, and made public
-// again it is the project's for every reader.
-@(test)
-a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-team-private")
-    sv:hub.Server
-    if !server_open(t,&sv,folder) {return}
-    defer hub.server_stop(&sv)
-    ana,bo,cy:Team_Machine
-    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") || !team_open(t,&cy,folder,"Cy") {return}
-    defer team_close(&ana)
-    defer team_close(&bo)
-    defer team_close(&cy)
-    a_root:=strings.concatenate({ana.folder,"/game"},context.temp_allocator)
-    b_root:=strings.concatenate({bo.folder,"/game"},context.temp_allocator)
-    c_root:=strings.concatenate({cy.folder,"/game"},context.temp_allocator)
-    write(t,a_root,"project.mirai","{\"name\": \"Game\"}\n")
-    write(t,a_root,".kaiignore",".env\n/keys/admin.txt\n")
-    write(t,a_root,"assets/a.txt","one\n")
-    write(t,a_root,".env","SECRET=1\n")
-    write(t,a_root,"keys/admin.txt","root\n")
-    a,b,c:Project
-    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
-    defer project_close(&a)
-    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
-    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
-    _,_,pe:=publish(&a,&ana.team,{closing="game",join=true,org=org,access=.Public},nil)
-    if !testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
-    join :: proc(t:^testing.T,admin,x:^Team_Machine,org:vcs.Org_Id,role:vcs.Role,name:string) -> bool {
-        invite,ie:=remote.team_invite(&admin.team,org,role,name)
-        testing.expect_value(t,ie,vcs.Error.None)
-        _,je:=remote.team_join(&x.team,invite)
-        return testing.expectf(t,je==.None,"join: %s",x.team.why)
-    }
-    if !join(t,&ana,&bo,org,.None,"Bo") || !join(t,&ana,&cy,org,.Writer,"Cy") {return}
-    orgs_sync(&ana.team)
-    m,_:=member_find(&ana.team,org,"Cy")
-
-    env,ve:=private(&a,&ana.team,".env",.None,{m.key})
-    if !testing.expectf(t,ve==.None,"private .env: %s",ana.team.why) {return}
-    testing.expectf(t,env.owner_repo==a.workspace.repo.id && env.access==.Listed,"a repository the project owns: %v",env)
-    _,ke:=private(&a,&ana.team,"keys/admin.txt",.Admin,{})
-    if !testing.expectf(t,ke==.None,"private keys: %s",ana.team.why) {return}
-    text,_:=read(a_root,".kaiignore")
-    testing.expect_value(t,text,".env\n")
-    testing.expect_value(t,read_text(a_root,".env"),"SECRET=1\n")
-    first,_,fe:=publish(&a,&ana.team,{closing="private parts"},nil)
-    if !testing.expectf(t,fe==.None,"publish the private parts: %s",ana.team.why) {return}
-    write(t,a_root,".env","SECRET=2\n")
-    _,_,fe=publish(&a,&ana.team,{closing="secret 2"},nil)
-    testing.expectf(t,fe==.None,"publish an edit of .env: %s",ana.team.why)
-
-    // Listed in .env and not an admin: it has .env and not the keys.
-    if !testing.expectf(t,project_clone(&c,&cy.team,c_root,&cy.s,org,a.workspace.repo.id)==.None,"clone: %s",cy.team.why) {return}
-    defer project_close(&c)
-    _,pe=pull(&c,&cy.team,"",nil)
-    testing.expectf(t,pe==.None,"pull: %s",cy.team.why)
-    testing.expect_value(t,read_text(c_root,".env"),"SECRET=2\n")
-    testing.expect_value(t,read_text(c_root,"assets/a.txt"),"one\n")
-    _,there:=read(c_root,"keys/admin.txt")
-    testing.expect(t,!there,"a private path of admins is not a writer's")
-    write(t,c_root,".env","SECRET=3\n")
-    _,_,pe=publish(&c,&cy.team,{closing="secret 3"},nil)
-    testing.expectf(t,pe==.None,"a listed member publishes the project and .env in one command: %s",cy.team.why)
-
-    // Outside the private parts, the project reads whole and they not at all.
-    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,a.workspace.repo.id)==.None,"clone: %s",bo.team.why) {return}
-    defer project_close(&b)
-    _,pe=pull(&b,&bo.team,"",nil)
-    testing.expectf(t,pe==.None,"pull: %s",bo.team.why)
-    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
-    _,there=read(b_root,".env")
-    testing.expect(t,!there,"an outsider has no .env")
-    _,there=read(b_root,"keys/admin.txt")
-    testing.expect(t,!there,"nor the keys")
-    list:=make([dynamic]Mount_View,context.temp_allocator)
-    testing.expect_value(t,mounts(&b,&bo.team,&list),vcs.Error.None)
-    for x in list {testing.expectf(t,x.absent && x.file,"absent: %v",x)}
-    testing.expect_value(t,len(list),2)
-    pins:=make([dynamic]vcs.Mount_At,context.temp_allocator)
-    testing.expect_value(t,vcs.workspace_mounts(&b.workspace,&pins),vcs.Error.None)
-    for x in pins {
-        _,ge:=vcs.change_get(&bo.s,x.pin.revision,context.temp_allocator)
-        testing.expectf(t,ge==.Missing,"nothing of %s is in an outsider's store: %v",x.path,ge)
-    }
-    se:remote.Session
-    if testing.expect_value(t,remote.team_connect(&bo.team,org,&se),vcs.Error.None) {
-        _,_,re:=remote.refs_read(&se,org,env.id)
-        testing.expectf(t,re!=.None,"an outsider reads nothing of the private repository: %v",re)
-        remote.session_close(&se)
-    }
-
-    // The admin has every version as it was.
-    latest,le:=pull(&a,&ana.team,"",nil)
-    pe=le
-    testing.expectf(t,pe==.None,"pull: %s",ana.team.why)
-    testing.expect_value(t,read_text(a_root,".env"),"SECRET=3\n")
-    _,we:=switch_to(&a,&ana.team,{first},"",nil)
-    testing.expectf(t,we==.None,"switch back: %s",ana.team.why)
-    testing.expect_value(t,read_text(a_root,".env"),"SECRET=1\n")
-    testing.expect_value(t,read_text(a_root,"keys/admin.txt"),"root\n")
-    _,we=switch_to(&a,&ana.team,{latest.revision},"",nil)
-    testing.expect_value(t,we,vcs.Error.None)
-    testing.expect_value(t,read_text(a_root,".env"),"SECRET=3\n")
-
-    // A rule of the list that leaves it out keeps .env private; the keys go public.
-    testing.expect_value(t,public(&a,&ana.team,".env"),vcs.Error.Invalid_Argument)
-    testing.expectf(t,public(&a,&ana.team,"keys/admin.txt")==.None,"public: %s",ana.team.why)
-    _,_,pe=publish(&a,&ana.team,{closing="keys for all"},nil)
-    testing.expectf(t,pe==.None,"publish: %s",ana.team.why)
-    _,pe=pull(&b,&bo.team,"",nil)
-    testing.expectf(t,pe==.None,"pull: %s",bo.team.why)
-    testing.expect_value(t,read_text(b_root,"keys/admin.txt"),"root\n")
-    _,there=read(b_root,".env")
-    testing.expect(t,!there,"and still no .env")
-}
-
 // A pull into a new folder with --only writes, and brings from the server,
 // the files of its paths alone and the manifest; the others stay absent,
 // their entries as they were, through commits, publishes and pulls of other
@@ -1671,6 +1459,18 @@ sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files :: pro
     testing.expect(t,!there,"still absent")
     status,se:=vcs.workspace_status(&b.workspace,context.temp_allocator)
     testing.expectf(t,se==.None && len(status.changes)==0,"an absent file is no change: %v",status.changes)
+
+    // Another machine copies an absent file's bytes into a path inside --only:
+    // the sparse workspace still fetches it rather than treating the absent
+    // entry in its working tree as already held.
+    write(t,a_root,"assets/a.txt",big)
+    _,_,pe=publish(&a,&ana.team,{closing="copy absent into only"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",ana.team.why)
+    _,pe=pull(&b,&bo.team,"",nil)
+    testing.expectf(t,pe==.None,"sparse pull fetches a file whose bytes match an absent entry: %v %s",pe,bo.team.why)
+    testing.expect(t,read_text(b_root,"assets/a.txt")==big,"the file inside --only is written whole")
+    _,there=read(b_root,"levels/big.txt")
+    testing.expect(t,!there,"the absent source outside --only stays absent")
 
     // Taken in, it comes as main has it; left out again, it leaves the disk and stays in the tree.
     written,oe2:=only_set(&b,&bo.team,{"assets/a.txt","levels/one.txt"})

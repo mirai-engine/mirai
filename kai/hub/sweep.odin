@@ -29,8 +29,9 @@ Swept :: struct {
 // reclaims: what a ref names by then, it reached.
 @(private)
 Refs_Gate :: struct {
+    sweep_lock:sync.Mutex,      // serializes sweeps (server_sweep and Obliterate) on this store
     lock:sync.RW_Mutex,
-    marking:bool,               // a sweep read the roots and has not reclaimed; written with lock exclusive
+    marking:bool,               // a sweep read the roots and has not reclaimed; written with lock exclusive and sv.lock
     late:[dynamic]kai.Revision, // the roots written since; under the server's lock, as lost
     lost:bool,                  // one of them was not noted: the sweep reclaims nothing
 }
@@ -146,65 +147,33 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
     return
 }
 
-// Marks every repository of the org before any reclaims: a mount pins a
-// revision of another repository of the org, which that repository's sweep
-// walks as a root, and what that revision mounts in turn, until no pin is
-// new. A client moves the ref of a mounted repository before the ref of the
-// one that mounts it, so what a root written meanwhile pins is reached by a
-// root of the mounted one by then. only, when not zero, reclaims that
-// repository alone (with reclaim) while still keeping what other repositories
-// of the org mount of it.
+// Sweeps every repository of the org.
 @(private)
-sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept,reclaim:=false,only:=kai.Repo_Id{}) {
+sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
     o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
-    if only=={} {
-        for repo in repos_held(sv,id) {
-            if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
-        }
+    for repo in repos_held(sv,id) {
+        if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
     }
-    marks:=make([dynamic]Mark,context.temp_allocator)
-    defer for &m in marks {store_done(sv,m.k)}
     for x in o.repos {
         if sync.atomic_load(&sv.stopping) {return}
         if !store_exists(sv,id,x.id) {continue}
         k,_:=store_take(sv,id,x.id)
         if k==nil {continue}
-        m:=Mark{k=k,repo=x.id}
-        if !sweep_mark(sv,&m,id,only=={} || x.id==only) {
-            store_done(sv,k)
-            continue
-        }
-        append(&marks,m)
-    }
-    for given:=true;given; {
-        given=false
-        for &n in marks {
-            pins:=n.span.mounts[n.given:]
-            n.given=len(n.span.mounts)
-            for pin in pins {
-                for &m in marks {
-                    if m.repo!=pin.repo {continue}
-                    kai.span_history(&m.k.s,&m.span,{pin.revision})
-                    given=true
-                }
-            }
-        }
-    }
-    for &m in marks {
-        if only!={} && m.repo!=only {continue}
-        if sync.atomic_load(&sv.stopping) {return}
-        sweep_reclaim(sv,&m,id,at,swept,reclaim)
+        sweep_repo(sv,k,id,x.id,at,swept)
+        store_done(sv,k)
     }
 }
 
-// Sweeps one repository of org, keeping what other repositories of org mount
-// of it. reclaim: what no root reaches leaves the disk at once, whatever the
-// server's sweeps do.
+// Sweeps one repository of org. reclaim: what no root reaches leaves the disk
+// at once, whatever the server's sweeps do.
 @(private)
 sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Time,swept:^Swept,reclaim:=false) {
-    _ = k
-    sweep_repos(sv,org,at,swept,reclaim,repo)
+    sync.mutex_lock(&k.gate.sweep_lock)
+    defer sync.mutex_unlock(&k.gate.sweep_lock)
+    m:=Mark{k=k,repo=repo}
+    if !sweep_mark(sv,&m,org) {return}
+    sweep_reclaim(sv,&m,org,at,swept,reclaim)
 }
 
 // What a sweep marked of one repository.
@@ -214,24 +183,24 @@ Mark :: struct {
     repo:kai.Repo_Id,
     span:kai.Span,
     published:[dynamic]authority.Head, // heads its bookmarks reach
-    given:int,                         // of span.mounts, those walked as roots of their repositories
 }
 
 // Reads the roots of one repository with the gate exclusive and marks what
 // they reach with the gate free: false when its refs do not read, and then
-// nothing of it is swept. mark_gate: true for a repository this sweep will
-// reclaim, false when it is walked for its mount pins alone.
+// nothing of it is swept.
 @(private)
-sweep_mark :: proc(sv:^Server,m:^Mark,org:kai.Org_Id,mark_gate:=true) -> bool {
+sweep_mark :: proc(sv:^Server,m:^Mark,org:kai.Org_Id) -> bool {
     g:=&m.k.gate
     sync.rw_mutex_lock(&g.lock)
     refs,e:=authority.refs_read(sv.backing,org,m.repo,{},true)
     gone:[]store.Hash
     if e==.None {gone,e=authority.refs_obliterated(&refs)}
-    if mark_gate {g.marking=e==.None}
+    sync.mutex_lock(&sv.lock)
+    g.marking=e==.None
+    sync.mutex_unlock(&sv.lock)
     sync.rw_mutex_unlock(&g.lock)
     if e!=.None {return false}
-    if mark_gate {pause(sv,.Sweep_Roots)}
+    pause(sv,.Sweep_Roots)
     // The bookmarks first: a head they reach already is published.
     m.span=kai.span_make()
     m.span.obliterated=gone
@@ -279,28 +248,6 @@ sweep_reclaim :: proc(sv:^Server,m:^Mark,org:kai.Org_Id,at:time.Time,swept:^Swep
     append(&live,..span.folders[:])
     append(&live,..span.files[:])
     sweep_store(&m.k.s,live[:],options,swept)
-}
-
-// Whether a bookmark of another repository the org lists mounts repo where
-// it stands now.
-@(private)
-repo_mounted :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> (mounted:bool) {
-    o,e:=authority.org_read(sv.backing,org)
-    if e!=.None {return false}
-    for x in o.repos {
-        if x.id==repo || !store_exists(sv,org,x.id) {continue}
-        refs,re:=authority.refs_read(sv.backing,org,x.id,{},true)
-        if re!=.None {continue}
-        k,_:=store_take(sv,org,x.id)
-        if k==nil {continue}
-        span:=kai.span_make()
-        for b in refs.bookmarks {kai.span_checkout(&k.s,&span,b.target)}
-        store_done(sv,k)
-        for pin in span.mounts {
-            if pin.repo==repo {return true}
-        }
-    }
-    return false
 }
 
 @(private)

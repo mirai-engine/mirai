@@ -26,11 +26,11 @@ rig_loose :: proc(t:^testing.T,m:^Machine,org:kai.Org_Id,repo:kai.Repo_Id,revisi
 // How many of the objects revision reaches the running server lacks; -1
 // when it could not say.
 @(private="file")
-rig_lacking :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision) -> int {
+rig_lacking :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,obliterated:[]store.Hash=nil) -> int {
     k,_:=store_take(sv,org,repo)
     if k==nil {return -1}
     defer store_done(sv,k)
-    lacking,e:=kai.history_lacking(&k.s,nil,revision)
+    lacking,e:=kai.history_lacking(&k.s,nil,revision,obliterated)
     return e==.None?lacking:-1
 }
 
@@ -109,6 +109,81 @@ a_ref_moved_during_the_mark_keeps_what_it_reaches :: proc(t:^testing.T) {
     testing.expect_value(t,rig_lacking(&sv,org,repo,second),0)
     testing.expect(t,rig_lacking(&sv,org,repo,loose)>0,"what no ref names by the end of the sweep left the server")
     machine_close(&a)
+    server_stop(&sv)
+    stopped=true
+    verify_clean(t,folder)
+}
+
+// A sweep and an obliterate on the same repository never step on each
+// other's mark: a commit published while the sweep pauses stays whole on the
+// server though an obliterate reclaims beside it, and what was obliterated
+// leaves the disk.
+@(test)
+a_sweep_and_an_obliterate_keep_a_ref_moved_in_between :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-sweep-obliterate")
+    pauses:Pauses
+    sv:Server
+    if !rig_start(t,&sv,folder,{sweep_reclaim=true,pauses=&pauses}) {return}
+    stopped:=false
+    defer if !stopped {server_stop(&sv)}
+    a,b:Machine
+    if !machine_open(t,&a,rig_name(&sv),folder,"a") || !machine_open(t,&b,rig_name(&sv),folder,"b") {return}
+    defer if !stopped {machine_close(&a);machine_close(&b)}
+    org,repo,_:=rig_org(t,&a)
+    secret,ie:=remote.invite_make(&a.l,org,.Admin,"bo",3600)
+    testing.expect_value(t,ie,kai.Error.None)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","desk")
+    testing.expect_value(t,re,kai.Error.None)
+
+    // first has a file to obliterate; second removes it; third is loose on the server until main moves to it mid-sweep.
+    first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"},{"secret.bin",rig_noise(512<<10)}})
+    second:=rig_change(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
+    third:=rig_change(t,&a.s,&a.identity,{{"a.txt","three"},{"kept.bin",rig_noise(512<<10)}},{second})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,second,nil),kai.Error.None)
+    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},second)
+    testing.expect(t,me==.None && m.held==second,"main is published")
+    rig_loose(t,&a,org,repo,third,second)
+    fc,_:=kai.change_get(&a.s,first,context.temp_allocator)
+    entry,_:=kai.tree_entry(&a.s,fc.tree,"secret.bin")
+    gone:=[1]store.Hash{entry.address}
+    gone_chunks:=make([dynamic]store.Hash,context.temp_allocator)
+    kai.object_chunks(&a.s,entry.address,kai.scratch_make(),nil,&gone_chunks)
+
+    Obliterating :: struct {
+        l:^remote.Session,
+        org:kai.Org_Id,
+        repo:kai.Repo_Id,
+        objects:[]store.Hash,
+        added:int,
+        error:kai.Error,
+    }
+    ob:=Obliterating{l=&b.l,org=org,repo=repo,objects=gone[:]}
+    pause_arm(&pauses,.Sweep_Roots)
+    sweeping:Sweeping
+    sweeping_start(&sweeping,&sv)
+    reached:=testing.expect(t,pause_reached(&pauses,.Sweep_Roots),"the sweep waits once it read the refs")
+    ob_thread:^thread.Thread
+    if reached {
+        m,me=remote.bookmark_move(&a.l,org,repo,"main",second,third)
+        testing.expectf(t,me==.None && m.held==third,"main moves while the sweep marks: %v, %d objects lacking",me,m.lacking)
+        ob_thread=thread.create_and_start_with_poly_data(&ob,proc(x:^Obliterating) {
+            x.added,x.error=remote.obliterate(x.l,x.org,x.repo,x.objects)
+            kai.thread_end()
+        })
+        time.sleep(100*time.Millisecond)
+    }
+    pause_release(&pauses,.Sweep_Roots)
+    if ob_thread!=nil {
+        thread.join(ob_thread)
+        thread.destroy(ob_thread)
+    }
+    swept:=sweeping_end(&sweeping)
+    testing.expectf(t,ob.error==.None && ob.added==1,"the obliterate ran cleanly: %v %d",ob.error,ob.added)
+    testing.expectf(t,swept.stores==1 && swept.incomplete==0,"the sweep ran to its end: %v",swept)
+    testing.expect_value(t,rig_lacking(&sv,org,repo,third,gone[:]),0)
+    testing.expect_value(t,rig_held(&sv,org,repo,gone_chunks[:]),0)
+    machine_close(&a)
+    machine_close(&b)
     server_stop(&sv)
     stopped=true
     verify_clean(t,folder)

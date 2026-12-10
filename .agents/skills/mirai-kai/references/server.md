@@ -1,4 +1,4 @@
-# The server and its web view
+# The Kai server
 
 What `mirai kai serve` (and the headless `mirai-kai serve`) runs, `kai/hub`, and how it is
 deployed. Its options are `hub.SERVE_USAGE`.
@@ -31,11 +31,11 @@ deployed. Its options are `hub.SERVE_USAGE`.
   its first admin; from then on the org's admins run it, and who runs the server only keeps it up.
 - `--host` is the IPv4 or IPv6 address it binds (every IPv4 interface when empty; `::`, both
   families on one socket, `client_connects_over_ipv6_loopback`), `--port` its TCP port
-  (`KAI_PORT`, 7350), `--http` the web view's ([the web view](#the-web-view)), `--key` the file of
-  its key and its operator's secret ([state on disk](#state-on-disk)).
-- The server is trusted as a Git host is: it holds the repositories in the clear and its web view
-  decides what each account sees. It signs no change: every change is signed by its author's
-  device and checked by the server before a ref names it.
+  (`KAI_PORT`, 7350), and `--key` the file of its key and its operator's secret
+  ([state on disk](#state-on-disk)).
+- The server is trusted as a Git host is: it holds the repositories in the clear. It signs no
+  change: every change is signed by its author's device and checked by the server before a ref
+  names it.
 - It does not ask a router for a port: a server has a public address, or a port forwarded to it.
 - It introduces members to each other so that the ones that hold a revision's files bring part
   of a large download (`Holds`, `Sources`, a `Meet` event): it relays no chunk between them, and
@@ -79,7 +79,7 @@ deployed. Its options are `hub.SERVE_USAGE`.
   the root (`server_verify`, `kai/hub/verify.odin`), after a death or before a start, prints one
   line for each problem, then how many there are, and ends with 1 when there is any. It reads no
   secret, needs no port and takes the root alone: an argument only a running server reads
-  (`--port`, `--http`, `--open`, a quota) is refused with the usage
+  (`--port`, `--open`, a quota) is refused with the usage
   (`a_verify_takes_the_root_alone`). A folder with a server's key or its own store and no
   document yet, as one no org was made on, is clean; one with nothing of a server is a problem.
 - Every org is looked at, those the backing lists (`authority.orgs_list`) and those a store is
@@ -89,7 +89,7 @@ deployed. Its options are `hub.SERVE_USAGE`.
   out keeps its documents until its store is gone, and no more is asked of it
   (`a_verify_checks_all_a_server_keeps`).
 - Every bookmark and device head of a repository the org lists reaches only objects its store
-  holds whole: changes, folders, conflicts, mount records, files and attachments. Each is read
+  holds whole: changes, folders, conflicts, files and attachments. Each is read
   through by the store's reader, which checks the level of each node, the bytes each entry
   declares and the groups of its root, and each chunk is checked against its address by the level
   it is read as, since a local read checks none; a tree of the highest level a node takes reads
@@ -143,27 +143,6 @@ deployed. Its options are `hub.SERVE_USAGE`.
   then closes every store (`server_stop`,
   `a_stop_during_an_upload_loses_nothing_it_answered_for`). Its sweep runs on a thread of the
   server (`Server_Options.sweeps`) and ends at the next repository.
-
-## Replicas
-
-- `mirai kai serve --replica-of <host:port#key> --operator <hex> [--root <folder>]` follows another
-  server live (`kai/hub/replica.odin`, a thread of the server, `replica_run`): it proves the
-  primary's operator's secret (`Orgs_List`, which lists every org and lets that session read
-  each whole), watches every org on that connection (a `Watch` of the zero org) and, at once,
-  on each `Org` or `Refs` event, every `REPLICA_ROUND_SECONDS` (600) and after each reconnect
-  (`REPLICA_WAIT_MIN` 1 s doubling to `REPLICA_WAIT_MAX` 30 s), mirrors each org: its document
-  byte for byte (`authority.org_mirror`), a repository the primary no longer lists dropped
-  (`repo_drop`), and for each listed one the history every ref names (`pull_graph`), the files
-  it reaches (`fetch_objects`, `GET_WINDOW` lists in flight) and then its refs document
-  (`authority.refs_mirror`), so its refs never name what it lacks. It tells its own watchers
-  what moved, as any server.
-- A replica serves every read as the primary would and refuses every change `Read_Only`, its
-  text naming the primary (`replica_refuses`); it sweeps and reclaims nothing. It does not follow
-  the org's cache, its audit log or uploads under way.
-- Promotion: stop the primary, stop the replica, start it again without `--replica-of`. Its
-  folder verifies clean (`serve --verify`) and it takes changes at once; it keeps its own key, so
-  members are pointed at its name
-  (`a_replica_mirrors_writes_passes_verify_and_promotes_cleanly`).
 
 ## Limits and quotas
 
@@ -222,12 +201,14 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores of every org its backing
   lists (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart, and never takes
   what a ref names or reaches by the time it ends, nor what an upload under way sent:
-  - each repository it lists is swept in three steps around the gate of its refs: with the gate
-    exclusive it reads the refs; with the gate free it marks what the bookmarks, then the heads
-    reach; with the gate exclusive again it walks the roots written meanwhile and reclaims the
-    rest. `Head_Set`, `Bookmark_Move` and a `Put` hold the gate shared from the check that what
-    they name is whole to the write, so a ref is written while a sweep marks and never while it
-    reclaims, and the store's sweep begins at the edge of a batch
+  - each repository it lists is swept serialized per repository (`sweep_lock` on `Refs_Gate`, so
+    `server_sweep` and `Obliterate` never race on the mark;
+    `a_sweep_and_an_obliterate_keep_a_ref_moved_in_between`) in three steps around the gate of its
+    refs: with the gate exclusive it reads the refs; with the gate free it marks what the bookmarks,
+    then the heads reach; with the gate exclusive again it walks the roots written meanwhile and
+    reclaims the rest. `Head_Set`, `Bookmark_Move` and a `Put` hold the gate shared from the check
+    that what they name is whole to the write, so a ref is written while a sweep marks and never
+    while it reclaims, and the store's sweep begins at the edge of a batch
     (`a_ref_moved_during_the_mark_keeps_what_it_reaches`). A document that does not read keeps
     everything;
   - what was written since the oldest upload under way of the repository began stays. A
@@ -239,13 +220,6 @@ deployed. Its options are `hub.SERVE_USAGE`.
     past their time, and what they sent goes (`an_upload_longer_than_the_grace_completes`,
     `an_upload_that_ended_is_reclaimed`). Past `authority.UPLOADS_MAX` devices one more sends
     unnoted, kept by the time of the others;
-  - what the history of a bookmark of one repository mounts of another is a root of that other
-    one: every repository of the org is marked first, then the pins found carried across until
-    none is new, then each is reclaimed (`sweep_keeps_mounted_pins_alive`). A client moves the
-    bookmark of a mounted repository before the parent's, so a pin never names what its store
-    lacks; a removal of a repository a bookmark mounts is refused (`Mounted`) unless it says
-    force (`repo_remove_refuses_mounted_repo_without_force`), and `--verify` names a pin its
-    store does not hold whole;
   - an object a root reaches that is missing or does not read hides what is under it, so nothing
     of that repository is reclaimed and the sweep counts it in `Swept.incomplete`; the store's
     own sweep is asked for whole roots (`store.Sweep_Options.whole`) and reclaims nothing either
@@ -276,63 +250,6 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - A commit a device keeps only on its own (a reader's, or one not backed up yet) is not on the
   server.
 
-## The web view
-
-- Off unless `--http host:port` (`Server_Options.http`) is given: plain HTTP/1.1 meant to sit on
-  loopback behind a reverse proxy that gives it TLS (Caddy, Cloudflare, nginx), and `--web
-  <address>` the address a browser opens it at through that proxy (`https://kai.example.com`;
-  `http://<--http>` when not given), which its links name; a session cookie is `Secure` when the
-  proxy says `X-Forwarded-Proto: https`. A thread per connection, at most
-  `WEB_CONNECTIONS`, each with `REQUEST_SECONDS` to send a request whole and `SEND_SECONDS` per
-  send; a receiving client looks at stopping every `WAKE_SLICE` (50 ms), so `server_stop` ends
-  idle and slow clients at once on every OS, Winsock included.
-- Pages are made on the server as HTML with no script; every answer carries a policy of no script,
-  no third party and no framing (`SECURITY_HEADERS`). The routes: `/` (the orgs of the device
-  signed in and the repositories it reads of others), `/in/<secret>` (a link, [signing
-  in](#signing-in)), `/logout`, `/<org>` (its repositories and, for members,
-  who is in it), `/<org>/<repo>` (shared bookmarks and the history of main),
-  `/<org>/<repo>/c/<rev>` (a change and the files it changed), `/<org>/<repo>/t/<rev>/<path>` (a
-  folder or a text file of a change), `/style.css` and `/healthz`.
-- What a page shows is read from the org's documents (`authority.org_read`, `refs_read`) and the
-  repository's store on the server, which holds whole every history a bookmark names; `/` lists
-  the orgs the backing lists. An org id nobody made opens no store.
-- A browser signed in sees the repositories its device reads (`authority.org_repo_role`), and the
-  members of an org when its role there is reader or more.
-- A public repository shows to anyone; a private one and the org's members only to a member. A
-  page shows only a revision a shared bookmark of that repository reaches (`reaches`), so an
-  address of another repository or org gets nothing. A browser's POST from another site is
-  refused (`same_origin`).
-- The request parser (`kai/hub/http.odin`) has no I/O and bounds the head, the headers, the target
-  and the body; it refuses rather than guesses what two readers of one stream could read apart:
-  any `Transfer-Encoding`, more than one `Content-Length`, a body on a GET, folded headers and bare
-  line breaks (`hub_http_refuses_hostile_requests`).
-
-## Signing in
-
-- A browser signs in as a device: `mirai kai org web [<org | server host:port#key>]` (the machine's
-  one org when none is named) asks the server for a link over the device's own Noise connection
-  (`Msg.Web_Link`, `remote.web_link`) and prints it. The server makes one only for a device that is
-  a member of one of its orgs, as the `person@device` the first of them names it by, and answers the
-  address `--web` names with `/in/<secret>`, a random 32 bytes (`kai/hub/links.odin`). The client
-  takes only one address of printable ASCII (`a_hostile_link_ends_the_session`).
-- A link opens once, within `LINK_SECONDS` (300): its first `GET` ends it, whatever comes of it,
-  and gives the browser a session cookie (`HttpOnly`, `SameSite=Lax`, `Cache-Control: no-store`)
-  and a redirect to `/`; a link opened, past its time, cut, lengthened, encoded, in capitals,
-  asked by `HEAD` or `POST`, or sent as a cookie signs nobody in, and a session's token is no link
-  (`a_web_link_signs_in_once_within_its_time`, `a_web_link_refuses_hostile_bytes`).
-- A session sees what its device's role in each org lets it see, read again on every page: a
-  member removed sees what anyone sees (`a_web_view_shows_each_one_what_it_may_see`). It lasts
-  `SESSION_HOURS` (24) or until `/logout`.
-- Links and sessions live in the server's memory alone, bounded: `LINKS_PER_KEY` (4) links and
-  `SESSIONS_PER_KEY` (8) sessions per device, its next ending its oldest; `LINKS_MAX` (1024)
-  links in all, past which a link is refused `Busy`, and `SESSIONS_MAX` (4096) sessions, past
-  which the oldest ends. A restart signs everyone out.
-- Why a link and no password, passkey or signing in the browser: the device is already proved by
-  its key on its own connection, and the server is trusted with the repositories anyway, so a
-  link it hands that device gives the same guarantee with nothing to keep and no script on the
-  page. A link is a bearer secret until opened: who sees it before its owner opens it signs in as
-  that device, so it is printed, never sent, and an app that opens links to preview them uses it.
-
 ## Deployment
 
 - The target is a small Linux machine with a public address: a VM at a cloud provider or a
@@ -344,9 +261,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - The store needs a local ext4 or xfs volume, not overlayfs or a network filesystem.
 - Ports: TCP 7350 (`--port`) open to the internet for the org's machines, which reach it with
   their own Noise connection and need no TLS, and UDP on the same number for the echo of live
-  sessions ([live sessions](sync.md#live-sessions)); the web view stays on loopback behind the
-  proxy, which listens on 443.
-- A unit, as an unprivileged user, and a Caddy site in front of the web view:
+  sessions ([live sessions](sync.md#live-sessions)).
+- A unit, as an unprivileged user:
 
 ```ini
 [Unit]
@@ -357,18 +273,12 @@ Wants=network-online.target
 [Service]
 User=kai
 ExecStart=/opt/kai/mirai-kai-linux-arm64 serve --root /var/lib/kai \
-  --public kai.example.com:7350 --http 127.0.0.1:7351 --web https://kai.example.com \
+  --public kai.example.com:7350 \
   --quota 200000000000 --cache-quota 50000000000
 Restart=on-failure
 
 [Install]
 WantedBy=multi-user.target
-```
-
-```text
-kai.example.com {
-    reverse_proxy 127.0.0.1:7351
-}
 ```
 
 - The first start prints the server's name and the operator's secret (the unit's log): who

@@ -312,14 +312,11 @@ team_repo_set :: proc(t:^Team,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
     return team_change(t,org,&r,proc(l:^Session,org:kai.Org_Id,data:rawptr) -> kai.Error {return repo_set(l,org,(^authority.Repo)(data)^)})
 }
 
-// Takes a repository out of an org: an admin's, refused while a bookmark of
-// another repository mounts it unless force.
-team_repo_remove :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id,force:=false) -> kai.Error {
-    Removal :: struct {repo:kai.Repo_Id,force:bool}
-    r:=Removal{repo,force}
+// Takes a repository out of an org: an admin's.
+team_repo_remove :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Error {
+    r:=repo
     return team_change(t,org,&r,proc(l:^Session,org:kai.Org_Id,data:rawptr) -> kai.Error {
-        x:=(^Removal)(data)^
-        return repo_remove(l,org,x.repo,x.force)
+        return repo_remove(l,org,(^kai.Repo_Id)(data)^)
     })
 }
 

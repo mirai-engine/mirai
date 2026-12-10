@@ -595,22 +595,13 @@ holds.
 Built:
 
 - **Wire.** Prologue and banner `kai/8`, a version mismatch said before the handshake, invites
-  that begin with `kai8`, the refusals `Diverged`, `Stale`, `Gone`, `Read_Only` and `Mounted`
-  named.
-- **Records.** `Role` begins at `None`; a tree entry and an object of kind `Mount`
-  (`kai/mount.odin`).
-- **Mounts.** A repository of the same org at a pinned revision at a path of a project
-  (`mirai kai mount`, `kai.mount`): checkout writes what it pins, a snapshot and a commit send
-  its edits to its own working change, a merge takes a pin whole or conflicts on it, a publish
-  moves the mounted repository's bookmark first, an unreadable one stays absent and kept. The
-  server keeps what pins reach, refuses removing a mounted repository without force and verifies
-  pins. A private part of a project (`mirai kai private`, `public`) is a mount of a listed
-  repository the project owns (`owner_repo`, which the server now keeps).
+  that begin with `kai8`, the refusals `Diverged`, `Stale`, and `Gone` named.
+- **Records.** `Role` begins at `None`.
 - **Partial workspaces.** Workspace state v2 keeps the paths a workspace writes; the rest is
   absent (`STAT_ABSENT`) and kept, and only the files of those paths come from the server
-  (`pull --only`, `workspace only`).
+  (`clone --only`, `workspace only`).
 - **Documents.** `Org` v3 (cache policy, who made it freely, who left, and per repository its
-  access, least role, owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a
+  access, least role and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a
   journal of moves, what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of
   who reads and writes a repository. A lock is a hold with one holder and no clock; a rule, an
   admin's, lets its holders or a least role. A backing gets, puts and lists its documents.
@@ -656,25 +647,13 @@ Built:
   ([removed for good](../.agents/skills/mirai-kai/references/org.md#removed-for-good)). An
   upload is refused at its root chunk, so leaves of a refused file sent before go at the next
   sweep.
-- **Web view.** A browser signs in by a one-use link its device asks for over its own connection
-  (`Web_Link`, `mirai kai org web`), within 5 minutes, into a session of 24 hours that sees what
-  that device's roles let it see; links and sessions live in memory, bounded per device and in
-  all. `SERVER_CONNECTIONS` stays 256 until a
-  Linux server is measured with 1,000 and 4,096 watchers (`many_watchers_say_what_a_seat_costs`).
-- **Replicas.** `serve --replica-of <server> --operator <hex>` follows another server live with
-  its operator's secret (`Orgs_List`, a `Watch` of every org): org and refs documents byte for
-  byte, each ref's history and the files it reaches, again on every event and in full every
-  `REPLICA_ROUND_SECONDS` and after each reconnect (backoff 1 s to 30 s). It serves reads and
-  refuses every change `Read_Only`, naming the primary; started without the flag it is a server
-  of its own, its folder verifying clean. Not followed: the cache, the audit log, uploads under
-  way. A token's scopes are only of its org, so following a server is the operator's.
 - **Both families.** A server listens on one dual-stack socket (`--host ::`), names IPv6 hosts in
   brackets and carries every address as 16 bytes; members of either family meet.
 - **Roles per repository.** A repository is for the org, for anyone to read or for the members
   it lists, with a least role and roles of its own, set by an admin's commands (`org repo
-  access`, `org member --role none`, `kai.org`). Everything the server answers goes by the role
-  in the repository; who reads a public one as anyone does is given what was published alone
-  (bookmarks and what they reach: no head, hold or journal), and is introduced to nobody.
+  access`, `org member --role none`, `kai.member`, `kai.repo`). Everything the server answers goes
+  by the role in the repository; who reads a public one as anyone does is given what was published
+  alone (bookmarks and what they reach: no head, hold or journal), and is introduced to nobody.
 
 Pending:
 

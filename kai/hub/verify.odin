@@ -30,15 +30,14 @@ Verify :: struct {
     sv:Server, // its root and its backing alone: nothing listens and no secret is read
     out:io.Writer,
     problems:int,
-    pins:[dynamic]Verify_Pin, // what the mounts its refs reach pin, checked once every store was
 }
 
-// A revision of another repository of an org that a mount of a repository pins.
+// The hex of an id, a key or a hash, in the temp allocator.
 @(private)
-Verify_Pin :: struct {
-    org:kai.Org_Id,
-    from:kai.Repo_Id,
-    pin:kai.Mount_Pin,
+id_text :: proc(x:$T) -> string {
+    v:=x
+    bytes:=mem.ptr_to_bytes(&v)
+    return kai.hex_text(bytes,make([]u8,2*len(bytes),context.temp_allocator))
 }
 
 // A store to check.
@@ -128,57 +127,11 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
         }
         add(&places,org,kai.CACHE,true)
     }
-    v.pins=make([dynamic]Verify_Pin,sv.allocator)
-    defer delete(v.pins)
     for p in places {
         free_all(context.temp_allocator)
         verify_store(&v,p)
     }
-    verify_pins(&v)
     return v.problems
-}
-
-// Checks that the store of each mounted repository holds whole the history
-// of each revision a mount pins.
-@(private)
-verify_pins :: proc(v:^Verify) {
-    slice.sort_by(v.pins[:],proc(a,b:Verify_Pin) -> bool {
-        a,b:=a,b
-        return mem.compare(mem.ptr_to_bytes(&a.org),mem.ptr_to_bytes(&b.org)) <0 || a.org==b.org && mem.compare(mem.ptr_to_bytes(&a.pin.repo),mem.ptr_to_bytes(&b.pin.repo))<0
-    })
-    for i:=0;i<len(v.pins); {
-        j:=i
-        for j<len(v.pins) && v.pins[j].org==v.pins[i].org && v.pins[j].pin.repo==v.pins[i].pin.repo {j+=1}
-        free_all(context.temp_allocator)
-        verify_mounted(v,v.pins[i:j])
-        i=j
-    }
-}
-
-@(private)
-verify_mounted :: proc(v:^Verify,pins:[]Verify_Pin) {
-    org,repo:=pins[0].org,pins[0].pin.repo
-    s:store.Store
-    opened:=store_exists(&v.sv,org,repo)
-    if opened {
-        e:store.Error
-        s,e=store.open(org_store_root(&v.sv,org,repo),v.sv.allocator)
-        opened=e==.None
-    }
-    defer if opened {store.close(&s)}
-    refs,re:=authority.refs_kept(v.sv.backing,org,repo)
-    gone:[]store.Hash
-    if re==.None {gone,_=authority.refs_obliterated(&refs)}
-    for p in pins {
-        lacking:=!opened
-        if opened {
-            span:=kai.span_make()
-            span.obliterated=gone
-            kai.span_history(&s,&span,{p.pin.revision})
-            lacking=len(span.missing)>0
-        }
-        if lacking {problem(v,"org %s repository %s mounts repository %s at %s, which its store does not hold whole",id_text(org),id_text(p.from),id_text(repo),id_text(p.pin.revision))}
-    }
 }
 
 @(private)
@@ -240,11 +193,7 @@ verify_store :: proc(v:^Verify,p:Verify_Place) {
 @(private)
 verify_ref :: proc(v:^Verify,c:^Checked,span:^kai.Span,what,ref:string,target:kai.Revision) {
     from:=[4]int{len(span.missing),len(span.changes),len(span.folders),len(span.files)}
-    pinned:=len(span.mounts)
     kai.span_history(c.s,span,{target})
-    // What each mount pins, a revision of another repository, is checked in
-    // that repository's store once every store was (verify_pins).
-    for pin in span.mounts[pinned:] {append(&v.pins,Verify_Pin{c.org,c.repo,pin})}
     first:store.Hash
     worst:Fault
     more:=0

@@ -58,7 +58,7 @@ link_missing_why :: proc(t:^remote.Team,id:vcs.Repo_Id,root:string) -> string {
             }
             if r.name==title && named=="" {
                 other:=r.id
-                named=fmt.tprintf("org %s has a repository %s (%s) that is another one than this project's: mirai kai pull %s %s <empty folder> takes it, or mirai kai publish --org %s --project %s adds this one beside it",o.name,r.name,hex(other[:]),o.name,hex(other[:4]),o.name,root)
+                named=fmt.tprintf("org %s has a repository %s (%s) that is another one than this project's: mirai kai clone %s %s <empty folder> takes it, or mirai kai publish --org %s --project %s adds this one beside it",o.name,r.name,hex(other[:]),o.name,hex(other[:4]),o.name,root)
             }
         }
     }
@@ -79,18 +79,25 @@ project_title :: proc(root:string) -> string {
     return title[:min(len(title),vcs.NAME_MAX)]
 }
 
-// Makes the workspace's repository a repository of org, for whom access
-// says, named as the project: the org's server lists it, then this machine
-// links the workspace to it.
-project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,access:authority.Repo_Access) -> (l:remote.Link,error:vcs.Error) {
-    held,linked:=remote.team_link_of(t,p.workspace.repo.id)
+// The org and repository a local repository is linked to, or Missing with t.why.
+repo_link_of :: proc(repo:vcs.Repo_Id,t:^remote.Team,root:="") -> (l:remote.Link,error:vcs.Error) {
+    linked:bool
+    if l,linked=remote.team_link_of(t,repo);linked {return l,.None}
+    t.why=root!=""?link_missing_why(t,repo,root):"this project is in no org yet: publish it with --org <org> first"
+    return {},.Missing
+}
+
+// Makes a local repository a repository of org, for whom access says, named as
+// the project at root: the org's server lists it, then this machine links it.
+project_join_repo :: proc(repo:vcs.Repo_Id,root:string,t:^remote.Team,org:vcs.Org_Id,access:authority.Repo_Access) -> (l:remote.Link,error:vcs.Error) {
+    held,linked:=remote.team_link_of(t,repo)
     if linked && held.org!=org {
         t.why="this project is already in another org"
         return held,.Invalid_Argument
     }
-    l=linked?held:remote.Link{local=p.workspace.repo.id,org=org,repo=p.workspace.repo.id}
+    l=linked?held:remote.Link{local=repo,org=org,repo=repo}
     o,_:=remote.team_org(t,org) or_return
-    x:=authority.Repo{id=l.repo,name=project_title(p.workspace.root)}
+    x:=authority.Repo{id=l.repo,name=project_title(root)}
     if listed,ok:=authority.org_repo(&o,l.repo);ok {
         if linked && listed.access==access {return l,.None}
         x=listed
@@ -104,6 +111,13 @@ project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,access:authority.R
     remote.team_repo_set(t,org,x) or_return
     if !linked {remote.team_link(t,l) or_return}
     return l,.None
+}
+
+// Makes the workspace's repository a repository of org, for whom access
+// says, named as the project: the org's server lists it, then this machine
+// links the workspace to it.
+project_join :: proc(p:^Project,t:^remote.Team,org:vcs.Org_Id,access:authority.Repo_Access) -> (l:remote.Link,error:vcs.Error) {
+    return project_join_repo(p.workspace.repo.id,p.workspace.root,t,org,access)
 }
 
 // Makes the workspace's repository the repository of an org another machine
@@ -235,14 +249,6 @@ pull :: proc(p:^Project,t:^remote.Team,target:string,changed:^[dynamic]string,pr
         refs_sync(t,&se,l) or_return
         if at,shared:=shared_find(t,l,name);shared {
             files_merging(p,t,&se,l,at) or_return
-            w:=&p.workspace
-            taken:=make([dynamic]vcs.Revision,context.temp_allocator)
-            append(&taken,at,vcs.repo_working(&w.repo))
-            append(&taken,..merge_bases(&w.repo,{vcs.repo_working(&w.repo),at}))
-            if e:=mounts_bring(t,&se,w,l,taken[:]);e!=.None {
-                if t.why=="" {t.why=strings.clone(remote.session_why(&se,e),context.temp_allocator)}
-                return {},e
-            }
         }
         pulled.chunks,pulled.bytes=sync.atomic_load(&se.progress.chunks),sync.atomic_load(&se.progress.bytes)
     } else if e==.Unreachable {
@@ -257,13 +263,6 @@ pull :: proc(p:^Project,t:^remote.Team,target:string,changed:^[dynamic]string,pr
     }
     integrated,e:=integrate(p,t,at,name,changed)
     if e!=.None && pulled.offline {t.why=fmt.tprintf("the org's server does not answer, and %s",t.why)}
-    // The mounts this device reads now and whose files came: written.
-    if e==.None {
-        if _,he:=vcs.workspace_hydrate(&p.workspace,nil);he!=.None {
-            t.why=vcs.workspace_why(&p.workspace,he)
-            return pulled,he
-        }
-    }
     pulled.revision,pulled.conflicts,pulled.up_to_date=integrated.revision,integrated.conflicts,integrated.up_to_date
     return pulled,e
 }
@@ -340,8 +339,7 @@ files_ensure :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,progress:^r
     if linked {gone_take(t,&p.workspace,l) or_return}
     lacking,e:=remote.files_lacking(s,revision,nil,p.workspace.state.only[:],p.workspace.obliterated)
     if e!=.Missing && e!=.None {return e}
-    mounted:=linked && e==.None && mounts_lacking(t,s,l.org,revision,p.workspace.state.only[:])
-    if e==.None && len(lacking)==0 && !mounted {return .None}
+    if e==.None && len(lacking)==0 {return .None}
     if !linked {
         t.why="files of that change are not on this machine, and the project is in no org to bring them from"
         return .Missing
@@ -351,8 +349,7 @@ files_ensure :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,progress:^r
     defer remote.session_close(&se)
     se.progress=progress
     if e==.Missing {refs_sync(t,&se,l) or_return}
-    files_bring(t,&se,&p.workspace,l,revision,nil) or_return
-    return mounts_bring(t,&se,&p.workspace,l,{revision})
+    return files_bring(t,&se,&p.workspace,l,revision,nil)
 }
 
 // Stands the working copy on a new change over parents, written: what files
@@ -405,7 +402,6 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
     w:=&p.workspace
     r:=&w.repo
     snapshot_said(w,t) or_return
-    mounts_closed(w,t) or_return
     publish_conflicts(p,t,"") or_return
     if why:=install.pin_unpushed(w.root);why!="" {
         t.why=why
@@ -446,7 +442,6 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
     }
     closes:bool
     revision,closes=publish_closed(p,t,options.closing) or_return
-    mounts_send(r.s,t,&se,l,revision,name) or_return
     if error=publish_send(p,t,&se,l,&refs,name,revision);error!=.None {return {},{},error}
     if closes {
         if _,e:=close_as(w,revision);e!=.None {
@@ -580,7 +575,6 @@ backup :: proc(s:^store.Store,t:^remote.Team,l:remote.Link,revision:vcs.Revision
         for h in refs.heads {append(&held,h.target)}
         secrets_refuse(s,&g,t,"the backup of the commit",held[:],revision,{}) or_return
     }
-    mounts_send(s,t,&se,l,revision,"") or_return
     push_to(s,t,&se,l,&refs,revision) or_return
     remote.team_refs_sync(t,&se,l.org,l.repo)
     return published_of(t,&se,l.org),.None
@@ -660,7 +654,6 @@ backup_text :: proc(published:Published) -> string {
 commit :: proc(p:^Project,t:^remote.Team,closing:string,paths:[]string,changed:^[dynamic]string) -> (revision:vcs.Revision,error:vcs.Error) {
     w:=&p.workspace
     snapshot_said(w,t) or_return
-    mounts_closed(w,t) or_return
     text:Maybe(string)
     if closing!="" {text=closing}
     if len(paths)>0 {
@@ -1080,7 +1073,7 @@ project_sync_state :: proc(s:^store.Store,t:^remote.Team,root:string,allocator:=
     }
     for o in ours {ahead||=!reaches(s,{main_target},o)}
     state.sync=ahead?.Diverged:.Behind
-    lacking,le:=remote.files_lacking(s,main_target,{working},nil,remote.obliterated(s,l.org,l.repo))
+    lacking,le:=remote.files_lacking(s,main_target,{working},vcs.workspace_only_of(root),remote.obliterated(s,l.org,l.repo))
     state.main_here=le==.None && len(lacking)==0
     return
 }

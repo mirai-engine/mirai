@@ -567,7 +567,6 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         {name="a.txt",kind=.File,address={0=1},size=3,files=1},
         {name="b",kind=.Folder,address={0=2},size=10,files=4,conflicts=1},
         {name="c",kind=.Conflict,address={0=3},files=1,conflicts=1},
-        {name="d",kind=.Mount,address={0=4},files=1},
     }
     folder_bytes,totals,_:=folder_encode(entries,context.temp_allocator)
     @(static) folder_totals:Totals
@@ -576,47 +575,6 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         out:=make([dynamic]Tree_Entry,context.temp_allocator)
         return folder_decode(b,folder_totals,&out)
     },"a folder",versioned=false)
-    out:=make([dynamic]Tree_Entry,context.temp_allocator)
-    // A mount is one file of no bytes and no conflict that names its record.
-    for bad in ([]Tree_Entry{{kind=.Mount,files=1},{kind=.Mount,address={0=4},files=2},{kind=.Mount,address={0=4},files=1,size=1},{kind=.Mount,address={0=4},files=1,conflicts=1}}) {
-        forged:=bad
-        forged.name="d"
-        forged_bytes,forged_totals,_:=folder_encode({forged},context.temp_allocator)
-        testing.expectf(t,folder_decode(forged_bytes,forged_totals,&out)==.Corrupt,"a folder with the mount %v decodes",bad)
-    }
-    // A mount's record: its size, its flags, its reserved bytes, and a repository and a revision that are some.
-    pin:=Mount_Pin{repo={0=1},revision={0=2}}
-    mount_bytes,me:=mount_encode(pin,MOUNT_FILE)
-    testing.expect_value(t,me,Error.None)
-    @(static) mount_kept:[size_of(Mount_Record)]u8
-    mount_kept=mount_bytes
-    expect_refused(t,mount_kept[:],proc(b:[]u8) -> Error {_,_,e:=mount_decode(b);return e},"a mount")
-    read_pin,read_flags,_:=mount_decode(mount_bytes[:])
-    testing.expect(t,read_pin==pin && read_flags==MOUNT_FILE,"a mount reads as it was written")
-    for forge in ([]proc(r:^Mount_Record){
-        proc(r:^Mount_Record) {r.flags=2},
-        proc(r:^Mount_Record) {r.reserved[1]=1},
-        proc(r:^Mount_Record) {r.repo={}},
-        proc(r:^Mount_Record) {r.revision={}},
-        proc(r:^Mount_Record) {r.magic+=1},
-    }) {
-        forged:=mount_bytes
-        forge((^Mount_Record)(&forged))
-        _,_,de:=mount_decode(forged[:])
-        testing.expect_value(t,de,Error.Corrupt)
-    }
-    longer:=make([]u8,size_of(Mount_Record)+1,context.temp_allocator)
-    copy(longer,mount_bytes[:])
-    _,_,e=mount_decode(longer)
-    testing.expect_value(t,e,Error.Corrupt)
-    for bad in ([]struct{pin:Mount_Pin,flags:u8}{{{revision={0=2}},0},{{repo={0=1}},0},{pin,2}}) {
-        _,e=mount_encode(bad.pin,bad.flags)
-        testing.expect_value(t,e,Error.Invalid_Argument)
-    }
-    // A conflict takes a mount for a side by its record alone, with no size.
-    mounted,_:=conflict_encode({{address={0=1},size=1,kind=.File},{address={0=2},size=1,kind=.Mount}},removes,context.temp_allocator)
-    e=conflict_decode(mounted,&terms)
-    testing.expect_value(t,e,Error.Corrupt)
     // Names that differ only in case, side by side in byte order or apart ("Ab" < "B" < "aB").
     f,opened:=fixture(t,"kai-hostile-fold")
     if !opened {return}
@@ -638,6 +596,7 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
         testing.expectf(t,ge==.None,"an object of kind %v of its version is not read",kind)
     }
     for names in ([?][3]string{{"A","a","b"},{"Ab","B","aB"},{"\u00c9t\u00e9","b","\u00e9t\u00e9"}}) {
+        out:=make([dynamic]Tree_Entry,context.temp_allocator)
         folded:=[3]Tree_Entry{}
         for name,k in names {folded[k]={name=name,kind=.File,address={0=u8(k+1)},size=1,files=1}}
         folded_bytes,folded_totals,_:=folder_encode(folded[:],context.temp_allocator)
@@ -701,148 +660,6 @@ objects_copy :: proc(from,to:^store.Store,revisions:[]Revision) {
         }
     }
     store.commit(to)
-}
-
-// A tree that holds a mount: every walk carries its record with the folders
-// and lists what it pins without following it, a list and a diff of its
-// files name it by its record, and a merge takes the pin that comes after the
-// other in the mounted history and leaves a conflict on pins apart. In a
-// workspace the mount is the files of what it pins: written when the store
-// holds them, else absent with the entry kept whole, and written once they
-// come; an edit of them goes to a working change of the mounted repository
-// this workspace keeps, which the mount then pins, and a commit closes it.
-@(test)
-a_mount_is_the_files_of_what_it_pins_and_its_edits_go_to_its_repository :: proc(t:^testing.T) {
-    f,opened:=fixture(t,"kai-mount")
-    if !opened {return}
-    defer store.close(&f.s)
-    identity:=identity_make()
-    // The mounted repository, worked on in a workspace of its own: v1, then v2 on it.
-    lib:=folder_of(&f,"engine")
-    write(t,lib,"engine.txt","v1\n")
-    m:Workspace
-    if !testing.expect_value(t,workspace_create(&m,lib,&f.s,identity),Error.None) {return}
-    first:=repo_working(&m.repo)
-    workspace_new(&m,{first})
-    write(t,lib,"engine.txt","v2\n")
-    workspace_snapshot(&m)
-    second:=repo_working(&m.repo)
-    workspace_new(&m,{second})
-    mounted:=m.repo.id
-    workspace_close(&m)
-
-    root:=folder_of(&f,"game")
-    write(t,root,"a.txt","alpha")
-    w:Workspace
-    if !testing.expect_value(t,workspace_create(&w,root,&f.s,identity),Error.None) {return}
-    defer workspace_close(&w)
-    _,se:=workspace_mount_set(&w,"lib/engine",{mounted,first})
-    testing.expect_value(t,se,Error.None)
-    testing.expect_value(t,read(root,"lib/engine/engine.txt"),"v1\n")
-    entry,_:=tree_entry(&f.s,w.state.tree,"lib/engine")
-    testing.expect_value(t,entry.kind,Entry_Kind.Mount)
-    files:=make([dynamic]File,context.temp_allocator)
-    testing.expect_value(t,tree_files(&f.s,w.state.tree,&files,context.temp_allocator),Error.None)
-    testing.expectf(t,len(files)==2 && files[1].path=="lib/engine" && files[1].kind==.Mount,"a list names the mount by its record: %v",files)
-    span:=span_make()
-    span_history(&f.s,&span,{repo_working(&w.repo)})
-    testing.expect(t,len(span.mounts)==1 && span.mounts[0]==Mount_Pin{mounted,first} && slice.contains(span.folders[:],entry.address),"a walk carries the record and lists what it pins")
-    testing.expect(t,(Walk_Item{second,.Change}) not_in span.seen,"what it pins is not walked")
-    diffs:=make([dynamic]Diff,context.temp_allocator)
-    testing.expect_value(t,tree_diff(&f.s,tree_of(t,&f.s,first),w.state.tree,&diffs,context.temp_allocator),Error.None)
-
-    // A snapshot leaves the mounted files out of the tree; an edit of them
-    // goes to a working change of the mounted repository on what it pinned.
-    status,ste:=workspace_status(&w,context.temp_allocator)
-    testing.expect_value(t,ste,Error.None)
-    for d in status.changes {testing.expectf(t,!strings.has_prefix(d.path,"lib/engine/"),"no file of the mount is the workspace's: %s",d.path)}
-    write(t,root,"lib/engine/engine.txt","mine\n")
-    workspace_snapshot(&w)
-    edited,_:=tree_entry(&f.s,w.state.tree,"lib/engine")
-    pin,_,_:=mount_get(&f.s,edited.address)
-    c,_:=change_get(&f.s,pin.revision,context.temp_allocator)
-    testing.expectf(t,pin.repo==mounted && len(c.parents)==1 && c.parents[0]==first,"the edit is a change on the pinned one: %v",c.parents)
-    testing.expect_value(t,workspace_mounts_close(&w),Error.None)
-    kept,_:=tree_entry(&f.s,w.state.tree,"lib/engine")
-    testing.expect(t,kept.address==edited.address,"closing the mounted change keeps the pin")
-
-    // Pins merge by the mounted history.
-    record :: proc(s:^store.Store,repo:Repo_Id,revision:Revision) -> store.Hash {
-        e,_:=mount_put(s,{repo,revision})
-        built,_:=tree_build(s,[]File{{path="lib/engine",kind=.Mount,address=e.address}})
-        return built
-    }
-    base:=record(&f.s,mounted,first)
-    ahead:=record(&f.s,mounted,second)
-    apart:=record(&f.s,mounted,pin.revision)
-    merger:=Merger{s=&f.s}
-    taken,me:=tree_merge3(&merger,base,ahead,base)
-    testing.expect(t,me==.None && taken==ahead,"the side that moved the pin is taken")
-    taken,me=tree_merge3(&merger,ahead,ahead,base)
-    testing.expect(t,me==.None && taken==base,"a pin moved back by one side is taken")
-    taken,me=tree_merge3(&merger,record(&f.s,mounted,first),record(&f.s,mounted,first),ahead)
-    testing.expect(t,me==.None && taken==ahead,"of two pins, the one after the other")
-    taken,me=tree_merge3(&merger,base,ahead,apart)
-    totals,_:=tree_totals(&f.s,taken)
-    testing.expect(t,me==.None && totals.conflicts==1,"pins apart are a conflict on the entry")
-
-    // A mount of what the store does not hold is absent, kept whole by every
-    // snapshot, and written once its objects come.
-    other:Fixture
-    other,opened=fixture(t,"kai-mount-other")
-    if !opened {return}
-    defer store.close(&other.s)
-    away_root:=folder_of(&other,"away")
-    write(t,away_root,"x.txt","far")
-    away:Workspace
-    if !testing.expect_value(t,workspace_create(&away,away_root,&other.s,identity),Error.None) {return}
-    far:=repo_working(&away.repo)
-    workspace_new(&away,{far})
-    far_repo:=away.repo.id
-    workspace_close(&away)
-    _,se=workspace_mount_set(&w,"vendor",{far_repo,far})
-    testing.expect_value(t,se,Error.None)
-    testing.expect(t,!os.exists(strings.concatenate({root,"/vendor"},context.temp_allocator)),"what the store lacks is not written")
-    write(t,root,"b.txt","beta")
-    workspace_snapshot(&w)
-    absent,_:=tree_entry(&f.s,w.state.tree,"vendor")
-    testing.expect_value(t,absent.kind,Entry_Kind.Mount)
-    mounts:=make([dynamic]Mount_At,context.temp_allocator)
-    gone:=make([dynamic]bool,context.temp_allocator)
-    workspace_mounts(&w,&mounts,&gone)
-    testing.expectf(t,len(mounts)==2 && mounts[1].path=="vendor" && gone[1] && !gone[0],"the index keeps it absent: %v %v",mounts,gone)
-    objects_copy(&other.s,&f.s,{far})
-    written,he:=workspace_hydrate(&w,nil)
-    testing.expect(t,he==.None && written==1,"what came is written")
-    testing.expect_value(t,read(root,"vendor/x.txt"),"far")
-    status,ste=workspace_status(&w,context.temp_allocator)
-    paths:=make([dynamic]string,context.temp_allocator)
-    for d in status.changes {append(&paths,d.path)}
-    testing.expectf(t,ste==.None && slice.equal(paths[:],[]string{"a.txt","b.txt","lib/engine","vendor"}),"the files of the workspace are its own and its mounts: %v",paths)
-
-    // A mount a workspace's only leaves out leaves the disk with what it
-    // drops and comes back with the list taken off.
-    testing.expect_value(t,workspace_only(&w,{"a.txt"}),Error.None)
-    dropped,de:=workspace_drop_unused(&w)
-    testing.expectf(t,de==.None && dropped==3,"b.txt and the files of both mounts leave: %v %d",de,dropped)
-    testing.expect(t,!os.exists(strings.concatenate({root,"/vendor/x.txt"},context.temp_allocator)),"a mount left out leaves the disk")
-    gone_mounts:=make([dynamic]Mount_At,context.temp_allocator)
-    left:=make([dynamic]bool,context.temp_allocator)
-    workspace_mounts(&w,&gone_mounts,&left)
-    testing.expectf(t,len(left)==2 && left[0] && left[1],"their entries stay, absent: %v",left)
-    workspace_snapshot(&w)
-    kept,_=tree_entry(&f.s,w.state.tree,"lib/engine")
-    testing.expect(t,kept.address==edited.address,"a snapshot keeps an absent mount's pin")
-    testing.expect_value(t,workspace_only(&w,{}),Error.None)
-    written,he=workspace_hydrate(&w,nil)
-    testing.expectf(t,he==.None && written==3,"what was dropped comes back: %v %d",he,written)
-    testing.expect_value(t,read(root,"lib/engine/engine.txt"),"mine\n")
-    testing.expect_value(t,read(root,"vendor/x.txt"),"far")
-
-    // Taken out, its files leave the disk and the tree.
-    _,se=workspace_mount_set(&w,"vendor",{})
-    testing.expect_value(t,se,Error.None)
-    testing.expect(t,!os.exists(strings.concatenate({root,"/vendor/x.txt"},context.temp_allocator)),"the files of a mount taken out leave")
 }
 
 // An address is walked once per kind it is named as: bytes that went by as a

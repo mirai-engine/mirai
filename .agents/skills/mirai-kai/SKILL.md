@@ -5,8 +5,8 @@ description: Kai, the native version control of Mirai and the org server that is
   undo, workspaces, drivers, the Noise connection and the `kai/8` wire), `kai/authority` (orgs,
   members, roles, repositories, invites, tokens, shared bookmarks by compare-and-swap, device
   heads, file locks), `kai/remote` (upload, pull, members as sources, a machine's orgs),
-  `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve`, its sweep and web
-  view), `cook/kai` (asset driver, commit and backup, publish, pull, switch, undo, resolve,
+  `kai/cache` (the org's build cache), `kai/hub` (the server `mirai kai serve` and its sweep),
+  `cook/kai` (asset driver, commit and backup, publish, clone, pull, switch, undo, resolve,
   locks), `mirai kai` and the `kai.*` methods. Use when versioning or sharing a project, merging
   or resolving a conflict, undoing, making an org, inviting or joining a device, publishing to
   main or pulling, locking a file, sharing derived data through the org's cache, running or
@@ -24,7 +24,7 @@ server; a commit's backup, a publish, a pull of what is new and every change of 
 no account and no Git. Kai is optional per project: a project without `.mirai/kai` has no history
 until it is [enabled](#start-a-project-on-kai). It is used from the Kai tab and the org repositories
 of the launcher's All projects in the [editor](../mirai-editor/references/kai.md#working-copy), from
-`mirai kai`, from the `kai.*` methods and, to read a server's repositories, from a browser.
+`mirai kai` and from the `kai.*` methods.
 
 - `std/diff` (layer 0): line diff and three-way merge; imports nothing of Mirai.
 - `kai` (layer 4): records, trees, conflicts, operations, workspaces, the device key and
@@ -38,9 +38,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   upload, the history and the files it brings, the members that bring files (`Peers`), and `Team`,
   what the machine keeps of its orgs. It imports `kai`,
   `kai/authority` and `store`.
-- `kai/hub` (layer 6): the server, its sweep, its replicas, its web view's links and its HTTP
-  pages. It imports `kai`, `kai/authority`, `kai/remote` (which never imports it), `store`,
-  `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
+- `kai/hub` (layer 6): the server and its sweep. It imports `kai`, `kai/authority`, `kai/remote`
+  (which never imports it), `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
   `kai/hub` alone so that it links statically for a Linux server.
 - `kai/cache` (layer 7, package `kai_cache`): the client of an org's build cache, over
   `kai/remote`.
@@ -52,8 +51,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 ## Map
 
 - Changes, trees, how records are stored and checked:
-  [records](references/model.md#records) and [trees](references/model.md#trees); a repository
-  of the org inside a project: [mounts](references/model.md#mounts).
+  [records](references/model.md#records) and [trees](references/model.md#trees).
 - Conflicts, merging, the drivers and `std/diff`:
   [conflicts](references/model.md#conflicts) and
   [drivers](references/model.md#drivers-and-diff).
@@ -90,14 +88,13 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - What works and what says why with the server away:
   [server away](references/sync.md#with-the-server-away).
 - The server `mirai kai serve`, its folder, checking it (`--verify`, pauses, the kill harness),
-  limits, quotas, sweep, stopping, web view, signing in and deployment:
+  limits, quotas, sweep, stopping and deployment:
   [server](references/server.md#the-server), [state](references/server.md#state-on-disk),
   [verify](references/server.md#checking-a-servers-folder),
   [stopping](references/server.md#stopping),
   [limits](references/server.md#limits-and-quotas),
-  [sweep](references/server.md#sweep-and-retention),
-  [web view](references/server.md#the-web-view), [signing in](references/server.md#signing-in)
-  and [deployment](references/server.md#deployment).
+  [sweep](references/server.md#sweep-and-retention) and
+  [deployment](references/server.md#deployment).
 - The Kai tab and the editor's part: [editor](../mirai-editor/references/kai.md#working-copy)
   and [team](../mirai-editor/references/kai.md#team); the commands:
   [common commands](../mirai-projects/references/projects.md#common-commands); merging assets:
@@ -146,8 +143,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 1. An admin runs `mirai kai org invite <org> [--role none|reader|writer|admin] [--name person]`: one
    `kai8...` text that admits one device, once, within 72 hours.
 2. The other machine names itself (`mirai kai org me`), runs `mirai kai join <text>` (the
-   editor: Team, Join), then `mirai kai pull <org> <repository> [folder]` (the launcher's All
-   projects: Pull) for main's history and files.
+   editor: Team, Join), then `mirai kai clone <org> <repository> [folder]` (the launcher's All
+   projects: Clone) for main's history and files.
 3. In a workspace, `mirai kai pull` brings what the server holds and takes main into the working
    copy: local edits and commits stay, and a file both sides changed is a conflict that `mirai kai
    resolve` settles. `mirai kai pull <bookmark|person@device>` takes another shared bookmark or a
@@ -160,19 +157,13 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
    `--open`, `operator: <hex>`: whoever makes an org there needs both.
 2. On a Linux machine: `mirai build kai --target linux_arm64`, copy `bin/mirai-kai-linux-arm64`
    and follow [deployment](references/server.md#deployment).
-3. For the web view, `--http 127.0.0.1:<port> --web https://<host>` behind a TLS proxy; a
-   member signs a browser in with the one-use link its machine prints: `mirai kai org web
-   [<org>]`.
-4. After the server died, or before it starts on a folder that was copied or restored: `mirai kai
+3. After the server died, or before it starts on a folder that was copied or restored: `mirai kai
    serve --verify --root <folder>` says whether every document decodes and every ref still
    reaches what it names; it writes no chunk.
-5. After something big no ref reaches any more (a backup undone, a device gone),
+4. After something big no ref reaches any more (a backup undone, a device gone),
    `mirai kai serve --reclaim` takes what no ref reaches and no upload under way sent off the disk
    at once, as it starts and at every sweep (what an earlier process wrote within `store.GRACE`
    waits for the first sweep past it).
-6. A live backup: `mirai kai serve --root <other> --replica-of <server> --operator <hex>` follows
-   that server, serves reads and refuses changes; to promote it, start it again without
-   `--replica-of` ([replicas](references/server.md#replicas)).
 
 ### Change Kai
 
@@ -239,8 +230,6 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   sealed connection; an invite admits one device, once, within its time.
 - Each org has its own stores on the server, its repositories and its cache apart: no org reads
   another's objects, and evicting the cache never touches history.
-- Only the operator's secret reads every org of a server; a replica changes nothing its primary
-  did not, and names no ref before it holds what the ref reaches.
 - The first output of a cache key stands, and a key names an output only once the server holds it
   whole. Its store refs are all the server keeps of the cache: their times say what retention
   forgets.
@@ -258,9 +247,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - A sweep of the server never takes what a ref names or reaches by the time it ends, nor what an
   upload under way sent, and reclaims nothing of a repository where a ref reaches an object that
   does not read ([sweep](references/server.md#sweep-and-retention)).
-- What clients and browsers send is bounded and refused with a reason, never trusted. The server is
-  trusted as a Git host is: it holds the repositories in the clear and its web view decides what
-  each account sees by the role of its device.
+- What clients send is bounded and refused with a reason, never trusted. The server is trusted as a
+  Git host is: it holds the repositories in the clear.
 - Kai is the only version control of a project that has it. Its snapshots track every file but
   what the structural rules leave out (`.mirai`, a `.git`, `.hg`, `.svn` or `.jj` at any depth,
   the checkouts `plugins/<name>` of the plugins from git its manifest names, operating-system
@@ -271,13 +259,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   ignored path is out of the tree and on disk, and no checkout writes or removes it.
 - Nothing goes up to a public repository, by publish or by backup, that adds a path named like a
   secret: it is refused before the upload, as the server says the repository is now.
-- A mount is a repository of the same org at a pinned revision, versioned by that repository
-  alone: its edits go to its working change, the parent's tree names only the pin, and a mount
-  this device does not read stays absent and kept, never written, dropped or taken for empty. A
-  private part of a project is such a mount of a repository the project owns: whoever reads the
-  project and not it never receives its bytes.
-- An absent entry (a mount this device does not read, a path a partial workspace's list leaves
-  out) is one row, `STAT_ABSENT`: no checkout writes it and no snapshot changes it.
+- An absent entry (a path a partial workspace's list leaves out) is one row, `STAT_ABSENT`: no
+  checkout writes it and no snapshot changes it.
 
 ## Verification
 
@@ -296,8 +279,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `an_ignored_path_leaves_the_tree_and_stays_on_disk`,
   `a_checkout_over_an_ignored_path_leaves_the_file_untouched`,
   `a_list_matches_names_paths_folders_and_stars`, `hostile_lists_are_refused_by_line` and
-  `an_unreadable_device_secret_is_kept`,
-  `a_mount_is_the_files_of_what_it_pins_and_its_edits_go_to_its_repository` in `kai`;
+  `an_unreadable_device_secret_is_kept` in `kai`;
   `a_sandbox_takes_the_project_back_where_it_began` and `a_sibling_workspace_is_added_and_removed`
   in `cook/kai`; `histogram_diff_and_merge3_cases` and `diff_and_merge3_survive_hostile_inputs` in
   `std/diff`; `a_scene_merges_by_field_through_the_driver`,
@@ -332,8 +314,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_chunk_of_one_repository_is_not_served_through_another`,
   `a_member_of_no_role_reads_nothing_it_was_not_given`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
-  `a_sweep_frees_what_no_ref_names`, `sweep_keeps_mounted_pins_alive`,
-  `repo_remove_refuses_mounted_repo_without_force`,
+  `a_sweep_frees_what_no_ref_names`,
   `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,
   `a_verify_reads_an_object_as_the_store_does`, `a_verify_checks_all_a_server_keeps`,
   `a_verify_takes_the_root_alone`, `a_pause_holds_a_server_at_its_point_until_released`,
@@ -341,16 +322,13 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_server_killed_at_any_moment_keeps_what_its_refs_reach`,
   `a_server_killed_at_a_point_leaves_main_old_or_new`,
   `a_server_swept_while_it_is_written_keeps_what_its_refs_reach`,
-  `a_ref_moved_during_the_mark_keeps_what_it_reaches`, `an_upload_longer_than_the_grace_completes`,
+  `a_ref_moved_during_the_mark_keeps_what_it_reaches`,
+  `a_sweep_and_an_obliterate_keep_a_ref_moved_in_between`,
+  `an_upload_longer_than_the_grace_completes`,
   `a_sweep_reclaims_nothing_under_an_unreadable_object`, `an_upload_that_ended_is_reclaimed`,
   `a_cache_key_set_during_a_sweep_names_a_whole_output`,
-  `a_web_view_shows_each_one_what_it_may_see`,
-  `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
-  `a_web_link_signs_in_once_within_its_time`, `a_web_link_refuses_hostile_bytes`,
-  `a_hostile_link_ends_the_session`, `an_unknown_org_makes_nothing_on_a_server`,
-  `the_web_view_answers_100_continue_and_stops_with_idle_clients`,
-  `a_replica_mirrors_writes_passes_verify_and_promotes_cleanly`,
-  `client_connects_over_ipv6_loopback` and `hub_http_refuses_hostile_requests` in `kai/hub`;
+  `an_unknown_org_makes_nothing_on_a_server` and
+  `client_connects_over_ipv6_loopback` in `kai/hub`;
   `an_address_of_either_family_crosses_the_wire_as_sixteen_bytes` in `kai`;
   `cache_client_recovers_after_outage` in `kai/cache`; `pipelined_get_fills_high_latency_link`,
   `hostile_answers_end_the_session` and `a_member_ends_a_meeting_at_a_hostile_frame` in
@@ -362,8 +340,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
-  `a_held_file_moves_only_with_its_holder`, `mount_pins_reproduce_history_and_hide_unreadable_repo`,
-  `a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions`,
+  `a_held_file_moves_only_with_its_holder`,
   `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
   `a_project_in_no_org_says_how_to_link_it`, `public_publish_refuses_secret_paths` and

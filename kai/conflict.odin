@@ -13,7 +13,7 @@ import "mirai:store"
 Term :: struct #packed {
     address:store.Hash,
     size:u64,
-    kind:Entry_Kind, // File, Executable, Folder or Mount
+    kind:Entry_Kind, // File, Executable or Folder
     reserved:[7]u8,
 }
 
@@ -106,7 +106,6 @@ term_valid :: proc "contextless" (term:Term,empty:store.Hash) -> bool {
     switch term.kind {
     case .File,.Executable: return term.size>0 || term.address==empty
     case .Folder: return true
-    case .Mount: return term.size==0
     case .Conflict: return false
     }
     return false
@@ -173,23 +172,15 @@ merge_terms :: proc(m:^Merger,t:^Terms(Term),path:string,depth:int) -> (entry:Tr
     terms_simplify(t)
     if value,resolved:=terms_resolved(t);resolved {return term_entry(m.s,value)}
     if len(t.adds)>CONFLICT_SIDES_MAX {return {},false,.Too_Large}
-    folders,files,mounts:=0,0,0
+    folders,files:=0,0
     for list in ([2][]Term{t.adds[:],t.removes[:]}) {
         for term in list {
             if term.address=={} {continue}
             switch term.kind {
             case .Folder: folders+=1
-            case .Mount: mounts+=1
             case .File,.Executable,.Conflict: files+=1
             }
         }
-    }
-    // Sides that moved a mount apart: the pin that comes after the other in
-    // the mounted repository's history, else a conflict no driver reads.
-    if mounts>0 {
-        if entry,present=pins_merge(m,t) or_return;present {return}
-        entry=conflict_put(m.s,t) or_return
-        return entry,true,.None
     }
     if folders>0 && files==0 {return merge_folders(m,t,path,depth)}
     if folders==0 && len(t.adds)==2 && t.adds[0].address!={} && t.adds[1].address!={} {
@@ -343,7 +334,7 @@ file_bytes :: proc(s:^store.Store,address:store.Hash,allocator:=context.allocato
 // What a checkout writes at the path of a conflict: the partial result of the
 // driver that judged it for two sides of files (text with markers, a document
 // with its conflicts as ours had them), else the first side present that is a
-// file. Nothing when no side is a file: a mount's side writes nothing.
+// file. Nothing when no side is a file.
 conflict_materialize :: proc(m:^Merger,address:store.Hash,path:string,out:^[dynamic]u8) -> (kind:Entry_Kind,written:bool,error:Error) {
     t:=terms_make(Term,context.temp_allocator)
     conflict_get(m.s,address,&t) or_return
@@ -351,7 +342,7 @@ conflict_materialize :: proc(m:^Merger,address:store.Hash,path:string,out:^[dyna
     if len(t.adds)==2 {
         all_files:=true
         for list in ([2][]Term{t.adds[:],t.removes[:]}) {
-            for term in list {if term.address!={} && (term.kind==.Folder || term.kind==.Mount) {all_files=false}}
+            for term in list {if term.address!={} && term.kind==.Folder {all_files=false}}
         }
         if all_files && t.adds[0].address!={} && t.adds[1].address!={} {
             result,k:=merge_file(m,&t,path,out)
@@ -360,7 +351,7 @@ conflict_materialize :: proc(m:^Merger,address:store.Hash,path:string,out:^[dyna
         }
     }
     for a in t.adds {
-        if a.address=={} || a.kind==.Folder || a.kind==.Mount {continue}
+        if a.address=={} || a.kind==.Folder {continue}
         bytes:=file_bytes(m.s,a.address,context.temp_allocator) or_return
         if _,e:=append(out,..bytes);e!=nil {return .File,false,.Out_Of_Memory}
         return a.kind,true,.None

@@ -42,9 +42,8 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   is a device key, a role (`kai.Role`: `None`, `Reader`, `Writer`, `Admin`) and the names of its
   person and its machine; the server is no member. A repository is an id, a name, who reads it
   (`Repo_Access`: `Org`, `Public` or `Listed`), the least role of the org that has its own role
-  in it (`min_role`), the repository it belongs to (`owner_repo`: a repository the org lists that
-  no other owns, set by `mirai kai private`) and the roles it gives members one by one (`roles`,
-  sorted by key, each a member's).
+  in it (`min_role`), and the roles it gives members one by one (`roles`, sorted by key, each a
+  member's).
 - A name is 1 to 64 bytes of UTF-8 without control characters (`name_valid`); a repository's is
   also a folder's on every system, where a pull puts it: no separator, colon or wildcard, not `.`
   or `..`, no dot or space last and no Windows device name (`repo_name_valid`,
@@ -95,10 +94,9 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   (`authority.repo_seen`): `Missing` to who reads the org, `Unauthorized` to anyone else.
 - Everything the server answers of a repository goes by that role
   (`a_member_reads_only_the_repositories_it_may`): the org's document, the refs, the history and
-  the chunks, the events of a watch (`watch_delivers_events_only_for_readable_repos`), the
-  [web view](server.md#the-web-view).
-- A public repository shows what was published to anyone, a device of no org over the wire and a
-  browser on the web view: its bookmarks, the history they reach and its files. Who reads it
+  the chunks, and the events of a watch (`watch_delivers_events_only_for_readable_repos`).
+- A public repository shows what was published to anyone, including a device of no org over the
+  wire: its bookmarks, the history they reach and its files. Who reads it
   only so (`authority.org_repo_peer` is false: no member, or a member with no role of its own in
   it) is given nothing of its members: `Refs_Read` leaves out the device heads (a head is its
   owner's backup of every commit, published or not), the holds and the journal, and `Graph`
@@ -122,13 +120,13 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 - All of it is set with commands, an admin's, and kept in the org's document, never in a file of
   the repository (`a_repository_is_for_whom_an_admin_says`):
   - `mirai kai org repo <org> access <repository> public|org|listed [--least <role>]` says who
-    it is for (`repo_access_set`; `kai.org` with `repository`, `access` and `least`).
+    it is for (`repo_access_set`; `kai.repo` with `repository`, `access` and `least`).
   - `mirai kai org repo <org> access <repository> <member> --role none|reader|writer|admin`
     gives a member its role there, and `--remove` takes it back, so the member is there what
-    the org makes it (`kai.org` with `repository`, `member` and `role` or `remove`).
+    the org makes it (`kai.repo` with `repository`, `member` and `role` or `remove`).
   - `mirai kai org member <org> <member> --role none` keeps a member in the org with no role in
-    it: it reads and writes only the repositories that list it. An invite of role `none` admits
-    one so.
+    it: it reads and writes only the repositories that list it (`kai.member`). An invite of role
+    `none` admits one so.
 - A writer lists a new repository, for whom it says; one for the members it lists begins with
   its lister in it, with its role in the org. Only an admin changes who a listed one is for.
 - Access is a device key's; every view names it `person@device`.
@@ -309,13 +307,12 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
 
 - A token lets its bearer do what its scopes say with no membership: a build machine, or a tool
   that reads the org or its cache. `Scope` is `Read` (every repository of the org),
-  `Cache_Read` and `Cache_Write`. A token is of one org alone: following a whole server is its
-  operator's ([replicas](server.md#replicas)).
+  `Cache_Read` and `Cache_Write`. A token is of one org alone.
 - An admin makes one (`mirai kai org token <org> new [--scope read,cache-read,cache-write]
   [--label text] [--days N]`: read and cache-read for 30 days by default, at most 366), lists
-  them (`org token <org>`) and ends one (`org token <org> drop <hash prefix>`). The server keeps its
-  hash, scopes, maker, end and label, and says the secret once, as a `kait` text of the same layout
-  as an invite's.
+  them (`org token <org>`) and ends one (`org token <org> remove <hash prefix>`). The server keeps
+  its hash, scopes, maker, end and label, and says the secret once, as a `kait` text of the same
+  layout as an invite's.
 - A connection gives its device the token's scopes in that org with `Token_Use`
   (`remote.token_use`), for at most `TOKENS_PER_SESSION` tokens; a token past its end or dropped
   opens nothing (`a_token_gives_its_scopes_until_it_ends`), and an open connection loses its

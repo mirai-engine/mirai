@@ -39,7 +39,6 @@ Session :: struct {
     identity:kai.Identity,
     token_org:kai.Org_Id, // the org of the token this session bears (token_use), zero for none
     token:[32]u8,         // its secret, which the connections a download adds bear too
-    operator:[32]u8,      // the server's operator's secret, once orgs_list proved it: the connections a download adds prove it too; zero: none
     patience:time.Duration, // the other end silent for this long after a request is gone; 0: REQUEST_SECONDS
     held:^Held,           // from a watch on: the events that came while a request waited, in allocator
     allocator:runtime.Allocator,
@@ -110,7 +109,6 @@ session_close :: proc(l:^Session) {
     free(l.held,l.allocator)
     crypto.zero_explicit(&l.identity,size_of(kai.Identity))
     crypto.zero_explicit(&l.token,size_of(l.token))
-    crypto.zero_explicit(&l.operator,size_of(l.operator))
     l^={}
 }
 
@@ -217,13 +215,12 @@ refusal_error :: proc(r:kai.Refusal) -> kai.Error {
     case .Missing: return .Missing
     case .Expired: return .Expired
     case .Moved: return .Stale
-    case .Locked,.Mounted: return .Locked
+    case .Locked: return .Locked
     case .Busy: return .Unreachable
     case .Full: return .No_Space
     case .Failed: return .Io
     case .Diverged,.Stale: return .Stale
     case .Gone: return .Missing
-    case .Read_Only: return .Unauthorized
     }
     return .Io
 }
@@ -301,7 +298,6 @@ repo_set :: proc(l:^Session,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
     kai.write_value(&w,repo.id)
     kai.write_value(&w,repo.access)
     kai.write_value(&w,repo.min_role)
-    kai.write_value(&w,repo.owner_repo)
     kai.write_sized(&w,repo.name)
     kai.write_value(&w,u16le(len(repo.roles)))
     for x in repo.roles {
@@ -312,12 +308,10 @@ repo_set :: proc(l:^Session,org:kai.Org_Id,repo:authority.Repo) -> kai.Error {
     return e
 }
 
-// Takes repo out of org: an admin's. force: also while a bookmark of another
-// repository mounts it, whose mount is then absent everywhere.
-repo_remove :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,force:=false) -> kai.Error {
+// Takes repo out of org: an admin's.
+repo_remove :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Error {
     w:=body_make(org)
     kai.write_value(&w,repo)
-    kai.write_value(&w,u8(force))
     _,e:=send(l,.Repo_Remove,&w)
     return e
 }
@@ -384,41 +378,6 @@ secret_of :: proc(l:^Session,answer:[]u8,e:kai.Error) -> (secret:[32]u8,error:ka
     if len(answer)!=32 {return {},session_fail(l,.Corrupt)}
     copy(secret[:],answer)
     return secret,.None
-}
-
-// An address of the server's web view that signs a browser in as this
-// device, once and within minutes, in allocator: there it sees what this
-// device's role in each org of the server lets it see. The device is a member
-// of one of them.
-web_link :: proc(l:^Session,allocator:=context.temp_allocator) -> (link:string,error:kai.Error) {
-    w:=kai.writer_make(context.temp_allocator)
-    answer:=send(l,.Web_Link,&w) or_return
-    r:=kai.Reader{data=answer}
-    text:=kai.read_sized(&r)
-    // A link is a web address of printable ASCII, so a terminal shows it as it is.
-    web:=strings.has_prefix(text,"http://") || strings.has_prefix(text,"https://")
-    for c in transmute([]u8)text {web&&=c>' ' && c<0x7f}
-    if r.short || r.at!=len(r.data) || !web {return "",session_fail(l,.Corrupt)}
-    clone,ce:=strings.clone(text,allocator)
-    if ce!=nil {return "",.Out_Of_Memory}
-    return clone,.None
-}
-
-// The orgs the server keeps, in allocator: what a server that follows it
-// asks, with the secret of who runs it, which lets this connection read all of
-// every org from then on and watch them all (watch of no org).
-orgs_list :: proc(l:^Session,operator:[32]u8,allocator:=context.temp_allocator) -> (orgs:[]kai.Org_Id,error:kai.Error) {
-    w:=kai.writer_make(context.temp_allocator)
-    kai.write_value(&w,operator)
-    answer:=send(l,.Orgs_List,&w) or_return
-    r:=kai.Reader{data=answer}
-    count:=int(kai.read_value(&r,u16le))
-    if r.short || len(answer)!=2+count*size_of(kai.Org_Id) {return nil,session_fail(l,.Corrupt)}
-    me:runtime.Allocator_Error
-    if orgs,me=make([]kai.Org_Id,count,allocator);me!=nil {return nil,.Out_Of_Memory}
-    copy(mem.slice_to_bytes(orgs),answer[2:])
-    l.operator=operator
-    return orgs,.None
 }
 
 // --- Refs and holds ---

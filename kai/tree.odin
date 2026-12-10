@@ -13,18 +13,18 @@ import "mirai:store"
 // did not touch. A folder is an object whose bytes list its entries sorted by
 // name: {kind, name_len: u8, name, address, size: u64, files: u32, conflicts:
 // u32}; its meta carries the totals under it, so whether a tree has conflicts
-// is one read of its root's meta. A conflict entry names a Conflict object,
-// a mount entry a Mount object (mount.odin). Two trees that differ in one
-// file share every folder off its path, and the same files give the same tree.
+// is one read of its root's meta. A conflict entry names a Conflict object.
+// Two trees that differ in one file share every folder off its path, and the
+// same files give the same tree.
 
-Entry_Kind :: enum u8 {File,Executable,Folder,Conflict,Mount}
+Entry_Kind :: enum u8 {File,Executable,Folder,Conflict}
 
 Tree_Entry :: struct {
     name:string,
     kind:Entry_Kind,
     address:store.Hash,
-    size:u64,       // a file's bytes; the bytes of the files under a folder; 0 for a conflict or a mount
-    files:u32,      // 1 for a file, a conflict or a mount
+    size:u64,       // a file's bytes; the bytes of the files under a folder; 0 for a conflict
+    files:u32,      // 1 for a file or a conflict
     conflicts:u32,  // 1 for a conflict
 }
 
@@ -38,7 +38,7 @@ Totals :: struct #packed {
 // A file of a tree by its path, as a flat list holds it.
 File :: struct {
     path:string,
-    kind:Entry_Kind, // File, Executable, Conflict or Mount (address: its record)
+    kind:Entry_Kind, // File, Executable or Conflict
     address:store.Hash,
     size:u64,
 }
@@ -107,8 +107,6 @@ folder_decode :: proc(bytes:[]u8,totals:Totals,out:^[dynamic]Tree_Entry) -> Erro
             if e.files!=1 || e.conflicts!=0 || (e.size==0 && e.address!=empty) {return .Corrupt}
         case .Conflict:
             if e.files!=1 || e.conflicts!=1 || e.size!=0 || e.address=={} {return .Corrupt}
-        case .Mount:
-            if e.files!=1 || e.conflicts!=0 || e.size!=0 || e.address=={} {return .Corrupt}
         case .Folder:
             if e.files==0 || e.conflicts>e.files || e.address=={} {return .Corrupt}
         }
@@ -227,7 +225,6 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
         if slash<0 {
             e:=Tree_Entry{name=rest,kind=f.kind,address=f.address,size=f.size,files=1}
             if f.kind==.Conflict {e.conflicts,e.size=1,0}
-            if f.kind==.Mount {e.size=0}
             append(&items,e)
             i+=1
             continue

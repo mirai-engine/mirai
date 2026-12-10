@@ -36,7 +36,7 @@ Api_Kai_Repository :: struct {
     linked:bool `mirai:"label=A workspace of this machine is one of it"`,
 }
 Api_Kai_Pending :: struct {
-    id:string `mirai:"label=The first hex digits of its hash: what drop takes"`,
+    id:string `mirai:"label=The first hex digits of its hash: what remove takes"`,
     name:string `mirai:"label=Who an invite is for, or what a token is for; empty when its maker did not say"`,
     role:string `mirai:"optional,label=Of an invite"`,
     scopes:[]string `mirai:"optional,label=Of a token: read, cache-read, cache-write"`,
@@ -69,24 +69,32 @@ Api_Kai_Org_Params :: struct {
     server:string `mirai:"optional,label=With new: the org's server, host:port#key as mirai kai serve prints it; none: default_server"`,
     operator:string `mirai:"optional,label=With new: the secret of who runs the server, in hex; none on a server open to anyone"`,
     org:string `mirai:"optional,label=The org, by its name or a prefix of its id; alone: lists only it"`,
-    add:string `mirai:"optional,label=With org: adds the open project to it as a public, an org or a listed repository"`,
-    repository:string `mirai:"optional,label=With org: a repository, by its name or a prefix of its id; with access, with member, or with remove"`,
+    forget:bool `mirai:"optional,label=With org: forgets it on this machine; it stays on its server"`,
+}
+Api_Kai_Member_Params :: struct {
+    org:string `mirai:"label=The org, by its name or a prefix of its id"`,
+    member:string `mirai:"label=A member, by its device name or a prefix of its key"`,
+    role:string `mirai:"optional,label=Sets the member's role in the org: none, reader, writer or admin"`,
+    remove:bool `mirai:"optional,label=Removes the member from the org"`,
+}
+Api_Kai_Repo_Params :: struct {
+    org:string `mirai:"label=The org, by its name or a prefix of its id"`,
+    add:string `mirai:"optional,label=Adds the open project to org as a public, an org or a listed repository"`,
+    repository:string `mirai:"optional,label=A repository of org, by its name or a prefix of its id; with access, hold, member, or remove"`,
     access:string `mirai:"optional,label=With repository: who it is for from now on, public, org or listed"`,
     least:string `mirai:"optional,label=With access: the least role in the org that counts in the repository; none: any. With hold: the least role that changes the path; none: nobody by role"`,
     hold:string `mirai:"optional,label=With repository: a path of it whose rule this sets, an admin's: who changes it, by least and members, through every publish; with remove: drops the rule"`,
     members:[]string `mirai:"optional,label=With hold: the members, by device name or a prefix of their key, that change the path"`,
-    member:string `mirai:"optional,label=With org: a member, by its device name or a prefix of its key; with repository: its role there, whatever its role in the org"`,
+    member:string `mirai:"optional,label=With repository: a member's role there, whatever its role in the org"`,
     role:string `mirai:"optional,label=With member: none, reader, writer or admin"`,
-    remove:bool `mirai:"optional,label=With member or repository: removes it from the org; with both: the member is in the repository what the org makes it"`,
-    force:bool `mirai:"optional,label=With repository and remove: removes it though another repository mounts it where its bookmarks stand"`,
-    forget:bool `mirai:"optional,label=With org: forgets it on this machine; it stays on its server"`,
+    remove:bool `mirai:"optional,label=With repository alone: removes it from the org; with member: the member is in the repository what the org makes it; with hold: drops the rule"`,
 }
 Api_Kai_Invite_Params :: struct {
     org:string `mirai:"label=The org, by its name or a prefix of its id; alone: lists its invites"`,
     role:string `mirai:"optional,label=Makes an invite of this role: none (a member that reads only the repositories that list it), reader, writer or admin"`,
     person:string `mirai:"optional,label=With role: who it is for; none: whoever joins names itself"`,
     hours:int `mirai:"optional,min=1,max=720,label=With role: how long it holds; none: 72"`,
-    drop:string `mirai:"optional,label=Drops the invite of this id, as the list gives it"`,
+    remove:string `mirai:"optional,label=Removes the invite of this id, as the list gives it"`,
 }
 Api_Kai_Invite :: struct {
     invite:string `mirai:"label=What one machine joins with, once (kai.join): shown this once"`,
@@ -97,7 +105,7 @@ Api_Kai_Token_Params :: struct {
     scopes:[]string `mirai:"optional,label=Makes a token of these: read, cache-read, cache-write"`,
     label:string `mirai:"optional,label=With scopes: what it is for"`,
     days:int `mirai:"optional,min=1,max=366,label=With scopes: how long it holds; none: 30"`,
-    drop:string `mirai:"optional,label=Drops the token of this id, as the list gives it"`,
+    remove:string `mirai:"optional,label=Removes the token of this id, as the list gives it"`,
 }
 Api_Kai_Token :: struct {
     token:string `mirai:"label=What its bearer gives the server: shown this once"`,
@@ -111,13 +119,13 @@ Api_Kai_Joined :: struct {
     name:string,
 }
 Api_Kai_Job :: struct {
-    kind:string `mirai:"label=none, publish, pull, switch or restore"`,
+    kind:string `mirai:"label=none, publish, pull, clone, switch or restore"`,
     state:string `mirai:"label=none, running, done, failed or cancelled"`,
     reason:string `mirai:"optional,label=Of a failure: stale (someone published meanwhile: kai.publish with retry), offline, unauthorized, conflicts, locked or other"`,
     why:string `mirai:"optional,label=Of a failure: what failed and how to fix it"`,
     said:string `mirai:"optional,label=What it did"`,
     change:string `mirai:"optional,label=The change it published or pulled, or the working copy it stood on"`,
-    folder:string `mirai:"optional,label=Of a pull into a new folder, or of the launcher's publish and pull"`,
+    folder:string `mirai:"optional,label=Of a clone into a new folder, or of the launcher's publish and pull"`,
     chunks:i64 `mirai:"label=Chunks moved"`,
     bytes:i64 `mirai:"label=Of them, as files hold them"`,
     total:i64 `mirai:"label=Chunks to move in all, as known so far; 0 while unknown"`,
@@ -132,15 +140,17 @@ Api_Kai_Publish_Params :: struct {
     description:string `mirai:"optional,label=Describes the working change it closes"`,
     bookmark:string `mirai:"optional,label=The shared bookmark it moves; none: main"`,
     org:string `mirai:"optional,label=When the project is in no org yet: the org it goes into first"`,
-    access:string `mirai:"optional,label=With org: who the repository is for, public (shows to anyone on the server's web view), listed (the members it lists alone) or org (the default)"`,
+    access:string `mirai:"optional,label=With org: who the repository is for, public (anyone reads it), listed (the members it lists alone) or org (the default)"`,
     retry:bool `mirai:"optional,label=Pulls main first: what a publish refused as stale does"`,
     revert:string `mirai:"optional,label=Alone or with bookmark: publishes a new change with the files the bookmark had at this change, a place kai.log lists in moves; the working copy stays as it is"`,
 }
+Api_Kai_Clone_Params :: struct {
+    org:string `mirai:"label=The org, by its name or a prefix of its id"`,
+    repository:string `mirai:"label=A repository of it, by its name or a prefix of its id"`,
+    folder:string `mirai:"optional,label=Where it goes: empty, not there yet, or a workspace a clone of it left; none: the projects screen's location"`,
+}
 Api_Kai_Pull_Params :: struct {
     target:string `mirai:"optional,label=What the working copy takes: a shared bookmark or another machine's commit (person@device, as kai.bookmark lists it); none: main"`,
-    org:string `mirai:"optional,label=With repository: pulls it into a new folder instead; the org, by its name or a prefix of its id"`,
-    repository:string `mirai:"optional,label=With org: a repository of it, by its name or a prefix of its id"`,
-    folder:string `mirai:"optional,label=With org and repository: where it goes: empty, not there yet, or a workspace a pull of it left; none: the projects screen's location"`,
 }
 Api_Kai_Lock :: struct {
     path:string,
@@ -153,23 +163,6 @@ Api_Kai_Locks :: struct {
     stale:bool `mirai:"label=The server did not answer since they were read: they may be out of date"`,
     released:int `mirai:"optional,label=Of a release: locks it released"`,
 }
-Api_Kai_Mount :: struct {
-    path:string,
-    repository:string `mirai:"label=As the org names it"`,
-    change:string `mirai:"label=The change of it the working copy pins"`,
-    absent:bool `mirai:"label=Its files are not on disk: this device does not read the repository, or they did not come"`,
-    file:bool `mirai:"label=One file of the repository stands at path"`,
-}
-Api_Kai_Mounts :: struct {
-    mounts:[]Api_Kai_Mount,
-    job:Api_Kai_Job `mirai:"optional,label=With path: the job that mounts or takes the mount out; kai.job says how it ended"`,
-}
-Api_Kai_Mount_Params :: struct {
-    path:string `mirai:"optional,label=A project path: with repository, where it goes, holding nothing yet; with remove, the mount taken out. None: only lists the mounts"`,
-    repository:string `mirai:"optional,label=With path: a repository of the project's org, by its name or a prefix of its id"`,
-    at:string `mirai:"optional,label=With repository: what of it the mount pins, a shared bookmark or person@device; none: main"`,
-    remove:bool `mirai:"optional,label=With path: takes the mount out, its files with it"`,
-}
 Api_Kai_Lock_Params :: struct {
     files:[]string `mirai:"optional,label=Project paths of the files it locks, as kai.status lists them; none, and no release: only lists the locks"`,
     release:bool `mirai:"optional,label=Releases the locks of files instead; with no files, every lock this device holds in the repository"`,
@@ -178,16 +171,18 @@ Api_Kai_Lock_Params :: struct {
 
 @(private)
 kai_team_api_register :: proc(s:^Session,st:^Api_State) {
-    api_register(s,st,{name="kai.org",summary="This machine's names and its orgs as their servers said last, with each server's status, members, repositories, invites and tokens; names the person and the machine, makes an org on a server, adds the open project to one, removes a repository, sets a member's role or removes it, or forgets one on this machine, first when asked.",params=type_info_of(Api_Kai_Org_Params),result=type_info_of(Api_Kai_Orgs),run=api_kai_org})
-    api_register(s,st,{name="kai.invite",summary="The invites of an org nobody used yet; makes one of a role for one machine, once, shown this once, or drops one, first when asked. An admin's.",params=type_info_of(Api_Kai_Invite_Params),result=type_info_of(Api_Kai_Invite),run=api_kai_invite})
-    api_register(s,st,{name="kai.token",summary="The tokens of an org: what a build machine or a tool gives its server with no device key; makes one with its scopes, shown this once, or drops one, first when asked. An admin's.",params=type_info_of(Api_Kai_Token_Params),result=type_info_of(Api_Kai_Token),run=api_kai_token})
+    api_register(s,st,{name="kai.org",summary="This machine's names and its orgs as their servers said last, with each server's status, members, repositories, invites and tokens; names the person and the machine, makes an org on a server, or forgets one on this machine, first when asked.",params=type_info_of(Api_Kai_Org_Params),result=type_info_of(Api_Kai_Orgs),run=api_kai_org})
+    api_register(s,st,{name="kai.member",summary="Sets a member's role in an org or removes the member from it, giving the org back as it is then. An admin's.",params=type_info_of(Api_Kai_Member_Params),result=type_info_of(Api_Kai_Orgs),run=api_kai_member})
+    api_register(s,st,{name="kai.repo",summary="Adds the open project to an org, changes who a repository is for, sets or removes a member's role or a path hold rule in it, or removes the repository from the org, giving the org back as it is then.",params=type_info_of(Api_Kai_Repo_Params),result=type_info_of(Api_Kai_Orgs),run=api_kai_repo})
+    api_register(s,st,{name="kai.invite",summary="The invites of an org nobody used yet; makes one of a role for one machine, once, shown this once, or removes one, first when asked. An admin's.",params=type_info_of(Api_Kai_Invite_Params),result=type_info_of(Api_Kai_Invite),run=api_kai_invite})
+    api_register(s,st,{name="kai.token",summary="The tokens of an org: what a build machine or a tool gives its server with no device key; makes one with its scopes, shown this once, or removes one, first when asked. An admin's.",params=type_info_of(Api_Kai_Token_Params),result=type_info_of(Api_Kai_Token),run=api_kai_token})
     api_register(s,st,{name="kai.join",summary="Joins the org of an invite on its server: this machine becomes the member the invite names.",params=type_info_of(Api_Kai_Join_Params),result=type_info_of(Api_Kai_Joined),run=api_kai_join})
     api_register(s,st,{name="kai.publish",summary="Starts publishing the working copy to main for the whole org: commits the working change, sends what the server lacks and moves main from where this machine saw it; a project in no org goes into one first. A publish that is refused (a file in conflict, main moved past it, anything) leaves the working change as it was; refused as stale, retry pulls main first. kai.job says how far it is and how it ended.",params=type_info_of(Api_Kai_Publish_Params),result=type_info_of(Api_Kai_Job),run=api_kai_publish})
-    api_register(s,st,{name="kai.pull",summary="Starts bringing main, or target, from the org's server and taking it into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it takes what the last pull brought, and says so. With org and repository it pulls that repository into a new folder instead: a workspace of it with the files of main. kai.job says how far it is.",params=type_info_of(Api_Kai_Pull_Params),result=type_info_of(Api_Kai_Job),run=api_kai_pull})
+    api_register(s,st,{name="kai.clone",summary="Starts cloning a repository of an org into a new folder: a workspace of it with the files of main. kai.job says how far it is.",params=type_info_of(Api_Kai_Clone_Params),result=type_info_of(Api_Kai_Job),run=api_kai_clone})
+    api_register(s,st,{name="kai.pull",summary="Starts bringing main, or target, from the org's server and taking it into the working copy: local edits and commits stay, and a file both sides changed is a conflict. With the server away it takes what the last pull brought, and says so. kai.job says how far it is.",params=type_info_of(Api_Kai_Pull_Params),result=type_info_of(Api_Kai_Job),run=api_kai_pull})
     api_register(s,st,{name="kai.job",summary="The job with the org's server that runs or ended last: what it is, chunks and bytes moved, its speed and time left, its server, and what it did or why it failed.",result=type_info_of(Api_Kai_Job),flags={.Read_Only},run=api_kai_job})
     api_register(s,st,{name="kai.cancel",summary="Stops the job that runs, keeping what it moved for the next one, or dismisses one that ended.",result=type_info_of(Api_Kai_Job),run=api_kai_cancel})
     api_register(s,st,{name="kai.lock",summary="The locks and rules of the project's paths in its org, as its server said last: who holds each. With files it takes their locks on the org's server first, on the version main has of each: nobody else publishes them until this device publishes them or releases them. With release it releases locks instead.",params=type_info_of(Api_Kai_Lock_Params),result=type_info_of(Api_Kai_Locks),run=api_kai_lock})
-    api_register(s,st,{name="kai.mount",summary="The mounts of the working copy: repositories of the project's org at a path of it, each at the change the working copy pins, absent where this device does not read it. With path and repository it starts mounting one there; with path and remove it starts taking one out. A commit pins what changes in a mount, and a publish moves the mounted repository first.",params=type_info_of(Api_Kai_Mount_Params),result=type_info_of(Api_Kai_Mounts),run=api_kai_mount})
 }
 
 @(private)
@@ -350,9 +345,9 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
         return
     }
     names:=p.name!="" || p.device!=""
-    verbs:=int(names)+int(p.new!="")+int(p.add!="")+int(p.member!="" || p.repository!="")+int(p.forget)
+    verbs:=int(names)+int(p.new!="")+int(p.forget)
     if verbs>1 {
-        api.call_fail(call,api.INVALID_PARAMS,"name with device, new, add, member or repository and forget are given together: give one per call")
+        api.call_fail(call,api.INVALID_PARAMS,"name with device, new and forget are given together: give one per call")
         return
     }
     if names {
@@ -370,14 +365,6 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
     }
     if p.new=="" && (p.server!="" || p.operator!="") {
         api.call_fail(call,api.INVALID_PARAMS,"server and operator go with new")
-        return
-    }
-    if p.member=="" && p.role!="" {
-        api.call_fail(call,api.INVALID_PARAMS,"role goes with member")
-        return
-    }
-    if p.remove && p.member=="" && p.repository=="" {
-        api.call_fail(call,api.INVALID_PARAMS,"remove goes with member or repository")
         return
     }
     if p.new!="" {
@@ -400,7 +387,7 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
         return
     }
     if p.org=="" {
-        if verbs>0 || p.remove {
+        if p.forget {
             api.call_fail(call,api.INVALID_PARAMS,"name the org: its name or a prefix of its id")
             return
         }
@@ -409,15 +396,66 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
     }
     org,ok:=api_kai_org_find(call,t,p.org)
     if !ok {return}
-    switch {
-    case p.forget:
+    if p.forget {
         if e:=remote.team_org_forget(t,org);e!=.None {
             api_kai_why(call,t,e)
             return
         }
         kai_team_wrote(s)
         api_kai_orgs_fill(s,call,t)
-    case p.add!="":
+        return
+    }
+    api_kai_orgs_fill(s,call,t,org)
+}
+
+@(private)
+api_kai_member :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Member_Params)
+    t:=api_kai_team(s,call)
+    if t==nil {return}
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_kai_orgs_fill(s,call,t,q.org)}
+        return
+    }
+    org,ok:=api_kai_org_find(call,t,p.org)
+    if !ok {return}
+    role,known:=ka.role_of(p.role)
+    if (p.role!="" && !known) || p.remove==known {
+        api.call_fail(call,api.INVALID_PARAMS,"give role (none, reader, writer or admin) or remove, not both")
+        return
+    }
+    m,e:=ka.member_find(t,org,p.member)
+    if e!=.None {
+        api_kai_why(call,t,e)
+        return
+    }
+    if p.remove {
+        api_kai_ask(s,call,{kind=.Member_Remove,org=org,key=m.key})
+        return
+    }
+    api_kai_ask(s,call,{kind=.Member_Set,org=org,key=m.key,role=role})
+}
+
+@(private)
+api_kai_repo :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Repo_Params)
+    t:=api_kai_team(s,call)
+    if t==nil {return}
+    if q,first:=api_kai_asked(s,call);!first {
+        if q!=nil {api_kai_orgs_fill(s,call,t,q.org)}
+        return
+    }
+    org,ok:=api_kai_org_find(call,t,p.org)
+    if !ok {return}
+    if (p.add!="")==(p.repository!="") {
+        api.call_fail(call,api.INVALID_PARAMS,"give add (public, org or listed) or repository, not both")
+        return
+    }
+    if p.add!="" {
+        if p.access!="" || p.least!="" || p.hold!="" || len(p.members)>0 || p.member!="" || p.role!="" || p.remove {
+            api.call_fail(call,api.INVALID_PARAMS,"add goes with org alone")
+            return
+        }
         access,known:=ka.access_of(p.add)
         if !known {
             api.call_fail(call,api.INVALID_PARAMS,"add is public, org or listed: who the repository is for")
@@ -428,77 +466,60 @@ api_kai_org :: proc(s:^Session,call:^api.Call) {
             return
         }
         api_kai_ask(s,call,{kind=.Org_Add,org=org,access={access=access}})
-    case p.repository!="":
-        repo,e:=ka.repo_find(t,org,p.repository)
-        if e!=.None {
-            api_kai_why(call,t,e)
+        return
+    }
+    repo,e:=ka.repo_find(t,org,p.repository)
+    if e!=.None {
+        api_kai_why(call,t,e)
+        return
+    }
+    change:ka.Access_Change
+    access,word:=ka.access_of(p.access)
+    least,floor:=ka.role_of(p.least)
+    role,given:=ka.role_of(p.role)
+    if p.hold!="" {
+        if p.member!="" || p.access!="" || p.role!="" || (p.least!="" && !floor) || (p.remove && (p.least!="" || len(p.members)>0)) {
+            api.call_fail(call,api.INVALID_PARAMS,"hold goes with least and members, or with remove alone")
             return
         }
-        change:ka.Access_Change
-        access,word:=ka.access_of(p.access)
-        least,floor:=ka.role_of(p.least)
-        role,given:=ka.role_of(p.role)
-        if p.hold!="" {
-            if p.member!="" || p.access!="" || p.role!="" || (p.least!="" && !floor) || (p.remove && (p.least!="" || len(p.members)>0)) {
-                api.call_fail(call,api.INVALID_PARAMS,"hold goes with least and members, or with remove alone")
-                return
-            }
-            paths,valid:=api_kai_paths(call,{p.hold})
-            if !valid {return}
-            keys:=make([]vcs.Key,len(p.members),context.temp_allocator)
-            for name,i in p.members {
-                m,me:=ka.member_find(t,org,name)
-                if me!=.None {
-                    api_kai_why(call,t,me)
-                    return
-                }
-                keys[i]=m.key
-            }
-            api_kai_ask(s,call,{kind=.Rule,org=org,repo=repo.id,text=paths[0],role=least,keys=keys,flag=p.remove})
-            return
-        }
-        if len(p.members)>0 {
-            api.call_fail(call,api.INVALID_PARAMS,"members go with hold")
-            return
-        }
-        switch {
-        case p.member!="" && p.access=="" && p.least=="" && given!=p.remove && (p.role=="" || given):
-            m,me:=ka.member_find(t,org,p.member)
+        paths,valid:=api_kai_paths(call,{p.hold})
+        if !valid {return}
+        keys:=make([]vcs.Key,len(p.members),context.temp_allocator)
+        for name,i in p.members {
+            m,me:=ka.member_find(t,org,name)
             if me!=.None {
                 api_kai_why(call,t,me)
                 return
             }
-            change.member=m.key
-            if given {change.role=role}
-        case p.member=="" && word && !p.remove && (p.least=="" || floor):
-            change.access=access
-            if floor {change.least=least}
-        case p.member=="" && p.access=="" && p.least=="" && p.remove:
-            api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=repo.id,flag=p.force})
-            return
-        case:
-            api.call_fail(call,api.INVALID_PARAMS,"repository goes with access (public, org or listed, and least: a role), with member and role or remove, or with remove alone; kai.pull with org and repository pulls one")
-            return
+            keys[i]=m.key
         }
-        api_kai_ask(s,call,{kind=.Repo_Access,org=org,repo=repo.id,access=change})
-    case p.member!="":
-        m,e:=ka.member_find(t,org,p.member)
-        if e!=.None {
-            api_kai_why(call,t,e)
-            return
-        }
-        if p.remove {
-            api_kai_ask(s,call,{kind=.Member_Remove,org=org,key=m.key})
-            return
-        }
-        role,known:=ka.role_of(p.role)
-        if !known {
-            api.call_fail(call,api.INVALID_PARAMS,"role is none, reader, writer or admin")
-            return
-        }
-        api_kai_ask(s,call,{kind=.Member_Set,org=org,key=m.key,role=role})
-    case: api_kai_orgs_fill(s,call,t,org)
+        api_kai_ask(s,call,{kind=.Rule,org=org,repo=repo.id,text=paths[0],role=least,keys=keys,flag=p.remove})
+        return
     }
+    if len(p.members)>0 {
+        api.call_fail(call,api.INVALID_PARAMS,"members go with hold")
+        return
+    }
+    switch {
+    case p.member!="" && p.access=="" && p.least=="" && given!=p.remove && (p.role=="" || given):
+        m,me:=ka.member_find(t,org,p.member)
+        if me!=.None {
+            api_kai_why(call,t,me)
+            return
+        }
+        change.member=m.key
+        if given {change.role=role}
+    case p.member=="" && word && !p.remove && (p.least=="" || floor):
+        change.access=access
+        if floor {change.least=least}
+    case p.member=="" && p.access=="" && p.least=="" && p.remove:
+        api_kai_ask(s,call,{kind=.Repo_Remove,org=org,repo=repo.id})
+        return
+    case:
+        api.call_fail(call,api.INVALID_PARAMS,"repository goes with access (public, org or listed, and least: a role), with hold, with member and role or remove, or with remove alone; kai.clone clones one")
+        return
+    }
+    api_kai_ask(s,call,{kind=.Repo_Access,org=org,repo=repo.id,access=change})
 }
 
 @(private)
@@ -515,8 +536,8 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
     } else {
         ok:bool
         if org,ok=api_kai_org_find(call,t,p.org);!ok {return}
-        if p.drop!="" && p.role!="" {
-            api.call_fail(call,api.INVALID_PARAMS,"role makes an invite and drop drops one: give one per call")
+        if p.remove!="" && p.role!="" {
+            api.call_fail(call,api.INVALID_PARAMS,"role makes an invite and remove removes one: give one per call")
             return
         }
         if p.role=="" && (p.person!="" || p.hours!=0) {
@@ -537,8 +558,8 @@ api_kai_invite :: proc(s:^Session,call:^api.Call) {
             }
             api_kai_ask(s,call,params)
             return
-        case p.drop!="":
-            hash,e:=ka.pending_find(t,org,p.drop,false)
+        case p.remove!="":
+            hash,e:=ka.pending_find(t,org,p.remove,false)
             if e!=.None {
                 api_kai_why(call,t,e)
                 return
@@ -582,8 +603,8 @@ api_kai_token :: proc(s:^Session,call:^api.Call) {
     } else {
         ok:bool
         if org,ok=api_kai_org_find(call,t,p.org);!ok {return}
-        if p.drop!="" && len(p.scopes)>0 {
-            api.call_fail(call,api.INVALID_PARAMS,"scopes make a token and drop drops one: give one per call")
+        if p.remove!="" && len(p.scopes)>0 {
+            api.call_fail(call,api.INVALID_PARAMS,"scopes make a token and remove removes one: give one per call")
             return
         }
         if len(p.scopes)==0 && (p.label!="" || p.days!=0) {
@@ -609,8 +630,8 @@ api_kai_token :: proc(s:^Session,call:^api.Call) {
             }
             api_kai_ask(s,call,{kind=.Token,org=org,scopes=scopes,text=label,seconds=u32(days*24*3600)})
             return
-        case p.drop!="":
-            hash,e:=ka.pending_find(t,org,p.drop,true)
+        case p.remove!="":
+            hash,e:=ka.pending_find(t,org,p.remove,true)
             if e!=.None {
                 api_kai_why(call,t,e)
                 return
@@ -701,15 +722,10 @@ api_kai_linked :: proc(s:^Session,call:^api.Call) -> (t:^remote.Team,l:remote.Li
 }
 
 @(private)
-api_kai_pull :: proc(s:^Session,call:^api.Call) {
-    p:=api.call_params(call,Api_Kai_Pull_Params)
-    if p.org=="" && p.repository=="" && p.folder=="" {
-        if _,_,ok:=api_kai_linked(s,call);!ok {return}
-        api_kai_job_start(s,call,{kind=.Pull,bookmark=strings.trim_space(p.target)})
-        return
-    }
-    if p.org=="" || p.repository=="" || p.target!="" {
-        api.call_fail(call,api.INVALID_PARAMS,"a pull into a new folder takes org and repository, a folder or none, and no target")
+api_kai_clone :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Clone_Params)
+    if p.org=="" || p.repository=="" {
+        api.call_fail(call,api.INVALID_PARAMS,"kai.clone takes org and repository, and an optional folder")
         return
     }
     t:=api_kai_team(s,call)
@@ -728,6 +744,13 @@ api_kai_pull :: proc(s:^Session,call:^api.Call) {
         return
     }
     api_kai_job_start(s,call,{kind=.Clone,folder=folder,name=x.name,org=org,repo=x.id})
+}
+
+@(private)
+api_kai_pull :: proc(s:^Session,call:^api.Call) {
+    p:=api.call_params(call,Api_Kai_Pull_Params)
+    if _,_,ok:=api_kai_linked(s,call);!ok {return}
+    api_kai_job_start(s,call,{kind=.Pull,bookmark=strings.trim_space(p.target)})
 }
 
 // What a publish is refused for (a file in conflict, main moved past the
@@ -758,7 +781,7 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
         return
     }
     if linked && (p.org!="" || p.access!="") {
-        api.call_fail(call,api.INVALID_PARAMS,"the project is in an org already: org and access go with its first publish; kai.org with repository changes who it is for")
+        api.call_fail(call,api.INVALID_PARAMS,"the project is in an org already: org and access go with its first publish; kai.repo changes who it is for")
         return
     }
     params:=Kai_Job_Params{kind=.Publish,bookmark=p.bookmark,description=strings.trim_space(p.description),retry=p.retry}
@@ -838,43 +861,6 @@ api_kai_lock :: proc(s:^Session,call:^api.Call) {
     if !valid {return}
     if _,_,ok:=api_kai_linked(s,call);!ok {return}
     api_kai_ask(s,call,{kind=p.release?.Unlock:.Lock,paths=paths,flag=p.force})
-}
-
-@(private)
-api_kai_mount :: proc(s:^Session,call:^api.Call) {
-    p:=api.call_params(call,Api_Kai_Mount_Params)
-    t,_,ok:=api_kai_linked(s,call)
-    if !ok {return}
-    if p.path!="" {
-        paths,valid:=api_kai_paths(call,{p.path})
-        if !valid {return}
-        if p.remove==(p.repository!="") || (p.remove && p.at!="") {
-            api.call_fail(call,api.INVALID_PARAMS,"path goes with repository (and at), or with remove alone")
-            return
-        }
-        if message:=kai_job_start(s,{kind=.Mount,paths=paths,name=strings.trim_space(p.repository),bookmark=strings.trim_space(p.at)});message!="" {
-            api.call_fail(call,api.SERVER_ERROR,message)
-            return
-        }
-    } else if p.repository!="" || p.at!="" || p.remove {
-        api.call_fail(call,api.INVALID_PARAMS,"repository, at and remove go with path")
-        return
-    }
-    r:=api.call_result(call,Api_Kai_Mounts)
-    if p.path!="" {
-        // The job holds the workspace: the list is the next call's.
-        api_kai_job_of(&s.kai.team.job,&r.job,call)
-        return
-    }
-    list:=make([dynamic]ka.Mount_View,context.temp_allocator)
-    if e:=ka.mounts(&s.kai.state.project,t,&list);e!=.None {
-        api_kai_why(call,t,e)
-        return
-    }
-    r.mounts=make([]Api_Kai_Mount,len(list),call.allocator)
-    for m,i in list {
-        r.mounts[i]={strings.clone(m.path,call.allocator),strings.clone(m.repo,call.allocator),strings.clone(m.change,call.allocator),m.absent,m.file}
-    }
 }
 
 // The names of the shared bookmarks that point at revision, apart by commas, in allocator.

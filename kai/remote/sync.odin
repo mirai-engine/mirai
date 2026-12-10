@@ -323,13 +323,17 @@ files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={
     s:=&index
     span:=kai.span_make()
     span.obliterated=gone
-    for h in held {
-        skip:=kai.span_make()
-        // A held tree with a hole vouches for nothing.
-        if kai.span_checkout(s,&skip,h)!=.None || len(skip.missing)>0 {continue}
-        for item in skip.seen {span.seen[item]={}}
+    if len(only)==0 {
+        for h in held {
+            skip:=kai.span_make()
+            // A held tree with a hole vouches for nothing.
+            if kai.span_checkout(s,&skip,h)!=.None || len(skip.missing)>0 {continue}
+            for item in skip.seen {span.seen[item]={}}
+        }
+        kai.span_checkout(s,&span,revision) or_return
+    } else {
+        kai.span_paths(s,&span,revision,only) or_return
     }
-    if len(only)>0 {kai.span_paths(s,&span,revision,only) or_return} else {kai.span_checkout(s,&span,revision) or_return}
     if len(span.missing)>0 {return nil,.Missing}
     out:=make([dynamic]store.Hash,context.temp_allocator)
     scratch:=kai.scratch_make()

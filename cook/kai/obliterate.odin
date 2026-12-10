@@ -129,7 +129,7 @@ path_files :: proc(s:^store.Store,root:store.Hash,path:string,out:^[dynamic]stor
         for f in files {
             if f.kind!=.Conflict && f.address!=vcs.empty_address() {append(out,f.address)}
         }
-    case .Conflict,.Mount:
+    case .Conflict:
     }
     return .None
 }

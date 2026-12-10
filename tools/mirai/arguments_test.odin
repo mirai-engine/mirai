@@ -172,6 +172,8 @@ mirai_kai_refuses_what_names_nothing_and_lists_before_it_resolves :: proc(t:^tes
         {"",{"resolve","b.txt","--ours"},1},
         {"",{"resolve","a.txt","--ours"},0},
         {"",{"resolve","a.txt","--ours"},1},
+        {"",{"bookmark","ours","--remove"},0},
+        {"",{"bookmark","ours","--remove"},1},
     }
     for step,i in steps {
         if step.text!="" {testing.expect(t,os.write_entire_file(file,transmute([]u8)step.text)==nil)}

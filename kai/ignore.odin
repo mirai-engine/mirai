@@ -63,7 +63,6 @@ __pycache__/
 @(private) VERSION_CONTROL :: [?]string{".git",".hg",".svn",".jj"}
 @(private) LITTER :: [?]string{".DS_Store","Thumbs.db","desktop.ini"}
 @(private) LITTER_RULE :: "operating-system litter"
-@(private) MOUNT_RULE :: "a mount of another repository, which that repository versions"
 
 Ignore_Rule :: struct {
     text:string,    // its line, as the list wrote it
@@ -77,8 +76,6 @@ Ignore_Rule :: struct {
 Ignore :: struct {
     rules:[dynamic]Ignore_Rule, // their patterns point into the text they were read from
     checkouts:[]string,         // folders from the root that another version control makes; "" is none
-    mounts:[]string,            // paths of the mounts of the workspace, which a walk of it leaves to their own (mount.odin)
-    under:string,               // the folder of a mount whose files the walk reads: its rules match paths from there
 }
 
 // What a walk left out: a folder once, with a slash at its end, not what it holds.
@@ -118,11 +115,6 @@ glob :: proc(pattern,text:string) -> bool {
 // line. The list itself is never left out. lines_alone: the structural rules
 // are not asked, as for patterns that are no list of a workspace.
 ignore_entry :: proc(ig:^Ignore,path:string,folder:bool,lines_alone:=false) -> (rule:string,line:int,hit:bool) {
-    for m in ig.mounts {
-        if path==m {return MOUNT_RULE,0,true}
-    }
-    path:=path
-    if ig.under!="" && len(path)>len(ig.under) {path=path[len(ig.under)+1:]}
     name:=path[strings.last_index_byte(path,'/')+1:]
     if !lines_alone {
         if path=="" {return "",0,true}

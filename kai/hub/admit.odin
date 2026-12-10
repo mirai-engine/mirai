@@ -21,7 +21,6 @@ Slot :: struct {
     socket:net.TCP_Socket,
     c:^kai.Conn,       // once proved
     watching:bool,
-    watch_all:bool,    // a server that follows this one: told when any org or the refs of any repository move
     watch_org:kai.Org_Id,
     watch_id:u32,
     outbox:^Outbox,    // a watcher's events, which its own thread sends
@@ -97,8 +96,6 @@ token_scopes :: proc(o:^authority.Org,secret:[32]u8,now:i64) -> (scopes:authorit
 @(private)
 session_scope :: proc(se:^Caller,org:kai.Org_Id,scope:authority.Scope) -> bool {
     if _,found:=session_standing(se,org);!found {return false}
-    // A server that follows this one reads every repository, and no cache: what it builds is its own.
-    if se.replica {return scope==.Read}
     for t in se.tokens {
         if t.org==org && scope in t.scopes {return true}
     }
@@ -171,7 +168,7 @@ watch_end :: proc(se:^Caller) {
     sv:=se.sv
     sync.mutex_lock(&sv.lock)
     x:=&sv.slots[se.slot]
-    x.watching,x.watch_all,x.outbox=false,false,nil
+    x.watching,x.outbox=false,nil
     ob.ended=true
     sync.cond_signal(&ob.ready)
     sync.mutex_unlock(&sv.lock)
@@ -185,8 +182,7 @@ watch_end :: proc(se:^Caller) {
 
 // Tells the connections that watch org that something of it moved: those of
 // its members now that the org did, and of them those that read repo that its
-// refs did, and every server that follows this one. Who was removed since it
-// began to watch is told nothing more.
+// refs did. Who was removed since it began to watch is told nothing more.
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
     o,e:=authority.org_read(sv.backing,org)
@@ -195,42 +191,12 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
     defer sync.mutex_unlock(&sv.lock)
     r:=repo
     for &x in sv.slots {
-        if x.c==nil || !x.watch_all && x.watch_org!=org {continue}
-        if !x.watch_all {
-            if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
-            if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
-            if kind==.Sessions && !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
-        }
-        if kind==.Sessions && x.watch_all {continue}
+        if x.c==nil || x.watch_org!=org {continue}
+        if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
+        if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
+        if kind==.Sessions && !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
         event_put(&x,org,kind,kind==.Refs || kind==.Sessions?r[:]:nil)
     }
-}
-
-// A link that signs a browser in on the web view as the device, once
-// (link_make): an address of the web view with the link's secret.
-@(private)
-request_web_link :: proc(se:^Caller,id:u32,r:^kai.Reader) -> bool {
-    sv:=se.sv
-    if !whole(r) {return false}
-    if sv.web.address_text=="" {return refuse(se,id,.Missing,"this server has no web view: who runs it starts it with --http")}
-    // Who the device is, as the first org of the server that lists it says.
-    who:string
-    orgs,_:=authority.orgs_list(sv.backing)
-    for org in orgs {
-        o,e:=authority.org_read(sv.backing,org)
-        if e!=.None {continue}
-        for m in o.members {
-            if m.key==se.key {who=fmt.tprintf("%s@%s",m.name,m.device)}
-        }
-        if who!="" {break}
-    }
-    if who=="" {return refuse(se,id,.Unauthorized,"this device is in no org of this server: join one first")}
-    secret,refusal:=link_make(sv,se.key,who)
-    if refusal!=.None {return refuse(se,id,refusal,"the server holds as many links as it may: try again in a few minutes")}
-    w:=kai.writer_make(context.temp_allocator)
-    kai.write_sized(&w,fmt.tprintf("%s/in/%s",sv.web.address_text,bytes_hex(secret[:])))
-    crypto.zero_explicit(&secret,size_of(secret))
-    return answer(se,id,w.data[:])
 }
 
 // Serves a request of a session about itself: a token it bears, what it
@@ -278,9 +244,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         return answer(se,id,{delivered})
     case .Watch:
         if !whole(r) {return false}
-        // Of no org: a server that follows this one watches them all.
-        all:=org=={} && se.replica
-        if x,_:=session_standing(se,org);!all && !x.member {return settle(se,id,.Unauthorized)}
+        if x,_:=session_standing(se,org);!x.member {return settle(se,id,.Unauthorized)}
         if se.outbox==nil {
             ob,oe:=new(Outbox)
             if oe!=nil {return refuse(se,id,.Failed,"the server ran out of memory: try again later")}
@@ -295,7 +259,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         ended_org,ended:=x.watch_org,x.live.repo
-        x.watching,x.watch_all,x.watch_org,x.watch_id,x.outbox=true,all,org,id,se.outbox
+        x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
         // What it held and hosted of the org it watched before is not said of this one.
         x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}
         sync.mutex_unlock(&sv.lock)

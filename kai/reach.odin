@@ -16,7 +16,6 @@ import "mirai:store"
 @(private)
 Walk_Kind :: enum u8 {
     Change,Folder,Conflict,File, // a project's history: a file is bytes with no Kai kind
-    Mount,                       // a record that names a revision of another repository, which no walk of this one follows
     Told,                        // what a server said of an org or of a repository
 }
 
@@ -80,7 +79,7 @@ walk_children :: proc(w:^Walk,item:Walk_Item,stack:^[dynamic]Walk_Item) {
         revisions,_,e:=told_read(s,item.address,context.temp_allocator)
         if e!=.None {return}
         for r in revisions {append(stack,Walk_Item{r,.Change})}
-    case .File,.Mount:
+    case .File:
     }
 }
 
@@ -91,7 +90,6 @@ walk_kind :: proc "contextless" (kind:Entry_Kind) -> Walk_Kind {
     case .File,.Executable: return .File
     case .Folder: return .Folder
     case .Conflict: return .Conflict
-    case .Mount: return .Mount
     }
     return .File
 }
@@ -178,16 +176,13 @@ node_whole :: proc(s:^store.Store,address:store.Hash,buffer:[]u8,depth:int) -> b
 // history: the objects some revisions reach that others do not, each once,
 // by what they are. A change and a folder are read to find what they name, so
 // one that is not here ends in missing and nothing under it is walked; a file
-// names nothing and is listed whether it is here or not. A mount's record
-// goes with the folders, and what it pins, a revision of another repository,
-// is listed and not walked.
+// names nothing and is listed whether it is here or not.
 Span :: struct {
     seen:map[Walk_Item]struct{}, // by address and kind: bytes walked as a file are still read where an entry names them as a record
     changes:[dynamic]Revision,   // a change before its parents
-    folders:[dynamic]store.Hash, // folders, conflicts and mounts, each before what it names
+    folders:[dynamic]store.Hash, // folders and conflicts, each before what it names
     files:[dynamic]store.Hash,   // files and attachments
-    missing:[dynamic]store.Hash, // changes, folders, conflicts and mounts that are not here
-    mounts:[dynamic]Mount_Pin,   // what the mounts walked pin, each record's once
+    missing:[dynamic]store.Hash, // changes, folders and conflicts that are not here
     obliterated:[]store.Hash,    // sorted: files removed from the repository for good, which files leaves out; its setter's
     stack:[dynamic]Walk_Item,
     tree:[dynamic]Tree_Entry,
@@ -199,7 +194,6 @@ span_make :: proc(allocator:=context.temp_allocator) -> Span {
         seen=make(map[Walk_Item]struct{},allocator=allocator),
         changes=make([dynamic]Revision,allocator),folders=make([dynamic]store.Hash,allocator),
         files=make([dynamic]store.Hash,allocator),missing=make([dynamic]store.Hash,allocator),
-        mounts=make([dynamic]Mount_Pin,allocator),
         stack=make([dynamic]Walk_Item,allocator),tree=make([dynamic]Tree_Entry,allocator),terms=terms_make(Term,allocator),
     }
 }
@@ -311,15 +305,6 @@ span_item :: proc(s:^store.Store,r:^Span,root:Walk_Item,collect:bool) {
             }
             if collect {append(&r.folders,item.address)}
             for entry in r.tree {append(&r.stack,Walk_Item{entry.address,walk_kind(entry.kind)})}
-        case .Mount:
-            pin,_,e:=mount_get(s,item.address)
-            if !collect {continue}
-            if e!=.None {
-                append(&r.missing,item.address)
-                continue
-            }
-            append(&r.folders,item.address)
-            append(&r.mounts,pin)
         case .Conflict:
             clear(&r.terms.adds)
             clear(&r.terms.removes)
