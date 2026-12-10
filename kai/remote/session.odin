@@ -559,6 +559,8 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     event.kind=kai.Event_Kind(bytes[0])
     rest:=bytes[1:]
     #partial switch event.kind {
+    case .Org:
+        if len(rest)!=0 {return {},session_fail(l,.Corrupt)}
     case .Refs:
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
         copy(event.repo[:],rest)

@@ -105,9 +105,11 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
         return
     }
     // Only a repository an org lists opens a store, and only for a page of it.
-    k,_:=store_take(sv,org,repo.id)
+    k,refusal:=store_take(sv,org,repo.id)
     if k==nil {
-        out.status=500
+        // One that is being removed is gone, or kept after all, in a moment.
+        out.status=refusal==.Busy?503:refusal==.Missing?404:500
+        if refusal==.Busy {header_add(out,"Retry-After: 1\r\n")}
         return
     }
     defer store_done(sv,k)
@@ -189,25 +191,25 @@ org_access :: proc(sv:^Server,id:kai.Org_Id,who:^Web_Session) -> (v:Org_Access,o
 @(private)
 home_page :: proc(sv:^Server,who:^Web_Session,out:^Out) {
     b:=page_begin(out,"Kai",who)
-    mine,public:=0,0
+    // The orgs who looks is in, then the repositories it reads of the
+    // others: public ones, and those it was given a role in.
+    mine:=strings.builder_make(context.temp_allocator)
+    others:=strings.builder_make(context.temp_allocator)
     orgs,_:=authority.orgs_list(sv.backing)
     for id in orgs {
         v,ok:=org_access(sv,id,who)
         if !ok {continue}
         if v.member {
-            if mine==0 {strings.write_string(b,"<h2>Your orgs</h2><ul class=\"list\">")}
-            mine+=1
-            fmt.sbprintf(b,"<li><a href=\"/%s\">%s</a> <span class=\"muted\">%d repositories, %d members</span></li>",id_text(id),html(v.org.name),len(v.org.repos),len(v.org.members))
+            fmt.sbprintf(&mine,"<li><a href=\"/%s\">%s</a> <span class=\"muted\">%d repositories, %d members</span></li>",id_text(id),html(v.org.name),len(v.org.repos),len(v.org.members))
             continue
         }
         for r in v.org.repos {
-            if public==0 {strings.write_string(b,"<h2>Public repositories</h2><ul class=\"list\">")}
-            public+=1
-            fmt.sbprintf(b,"<li><a href=\"/%s/%s\">%s</a> <span class=\"muted\">of %s</span></li>",id_text(id),id_text(r.id),html(r.name),html(v.org.name))
+            fmt.sbprintf(&others,"<li><a href=\"/%s/%s\">%s</a> <span class=\"muted\">of %s</span></li>",id_text(id),id_text(r.id),html(r.name),html(v.org.name))
         }
     }
-    if mine>0 || public>0 {strings.write_string(b,"</ul>")}
-    if mine==0 && public==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server sets a web sign-in from its machine: <code>mirai kai org web-login &lt;server&gt; &lt;name&gt;</code>.</p>")}
+    if strings.builder_len(mine)>0 {fmt.sbprintf(b,"<h2>Your orgs</h2><ul class=\"list\">%s</ul>",strings.to_string(mine))}
+    if strings.builder_len(others)>0 {fmt.sbprintf(b,"<h2>Repositories</h2><ul class=\"list\">%s</ul>",strings.to_string(others))}
+    if strings.builder_len(mine)==0 && strings.builder_len(others)==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server sets a web sign-in from its machine: <code>mirai kai org web-login &lt;server&gt; &lt;name&gt;</code>.</p>")}
     page_end(b,out)
 }
 
@@ -291,7 +293,11 @@ change_page :: proc(v:^Org_Access,r:authority.Repo,refs:^authority.Refs,text:str
         strings.write_string(b,"</p>")
     }
     diffs:=make([dynamic]kai.Diff,context.temp_allocator)
-    kai.tree_diff(v.s,before,c.tree,&diffs,context.temp_allocator)
+    if de:=kai.tree_diff(v.s,before,c.tree,&diffs,context.temp_allocator);de!=.None {
+        fmt.sbprintf(b,"<h2>Files changed</h2><p class=\"muted\">%s</p>",de==.Unsupported?"This change moves a mount: what it changed is not listed here.":"The files of this change do not read on the server.")
+        page_end(b,out)
+        return
+    }
     fmt.sbprintf(b,"<h2>%d files changed</h2><table>",len(diffs))
     for d in diffs {
         fmt.sbprintf(b,"<tr><td class=\"mark\">%c</td><td><a href=\"%s/t/%s/%s\">%s</a></td></tr>",rune(kai.diff_mark(d)),here,text,path_href(d.path),html(d.path))

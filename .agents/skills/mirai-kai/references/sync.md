@@ -14,7 +14,11 @@ answered and closes.
   change of the messages). Before the handshake each end sends the eight bytes of its wire
   (`WIRE_BANNER`), the dialing end with its first message behind them: an end of another wire is
   told so at once (`Error.Version`, "update Mirai"), and nothing waits on a handshake that cannot
-  end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). Then:
+  end (`an_end_of_another_wire_is_a_version_mismatch_at_once`). The banner and that first message
+  go in one send and the other end's banner is read whatever became of it, so two ends of
+  different wires are each told `Version`, never that the line carries nothing
+  (`two_ends_of_different_wires_are_each_told_so`). Banners and handshake together have
+  `HANDSHAKE_SECONDS` (10), however an end spaces its bytes. Then:
   `-> e, e1`; `<- e, ee, ekem1` with the server's key and its signature of the handshake hash;
   `->` the machine's key and its signature.
 - The session keys come from both the X25519 and the ML-KEM secret, so a recording of the stream
@@ -303,12 +307,16 @@ holds every chunk and stays the authority; members only add links.
   introduced to it (`Meet`, [members as sources](#members-as-sources)). `event_wait` waits for the
   next one up to a time, those that came during a request first; nothing comes on a connection
   that does not watch. A `Watch` of another org on the same connection replaces the one before
-  and what it said it holds (`Holds`). A watcher that reads none of its events is let go
+  and what it said it holds (`Holds`). An event goes to who is a member when it is sent: a
+  device removed from the org hears no more of it on the connection that watched it
+  (`an_org_tells_its_members_alone`). A watcher that reads none of its events is let go
   ([limits](server.md#limits-and-quotas)). The editor watches its orgs this way
   (`editor/kai_watch.odin`) and reads again what an event names on the same connection.
 - `remote.note` sends up to `NOTE_MAX` (1024) bytes from one member of an org to another: the
   server passes them to every connection of that member that watches the org and answers how many
-  took them. Both must be members. The editor's invitations to a live session ride on notes
+  took them. Both must be members of role `Reader` or more: a member of role `None`, who is
+  shown no other member, sends none a note and is sent none. The editor's invitations to a live
+  session ride on notes
   ([collaboration](../../mirai-editor/references/collaboration.md)).
 
 ## The cache

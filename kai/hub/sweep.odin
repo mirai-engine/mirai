@@ -51,8 +51,7 @@ sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
     o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
     before:=time.to_unix_nanoseconds(at)-HEAD_DAYS*24*i64(time.Hour)
-    kept,_:=authority.repos_kept(sv.backing,id)
-    for repo in kept {
+    for repo in repos_held(sv,id) {
         if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
     }
     for x in o.repos {

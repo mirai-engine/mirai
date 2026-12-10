@@ -66,7 +66,7 @@ Server :: struct {
     slots:[SERVER_CONNECTIONS]Slot,
     orgs:map[kai.Org_Id]^Org_Stores,
     ended:sync.Cond,        // a slot was freed
-    drained:sync.Cond,      // a request gave back a store that is being removed
+    settled:sync.Cond,      // a store ended opening, or a request gave back one that is being removed
     stopping:bool,          // atomic
     accept:^thread.Thread,
     web:Web,
@@ -89,7 +89,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         server_free(sv)
         return why,false
     }
-    if !server_secrets(sv) {return fail(sv,"the server's key does not read: give this user access to its file (--key)")}
+    if why:=server_secrets(sv);why!="" {return fail(sv,why)}
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
@@ -122,17 +122,23 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
 
 // Reads the server's secrets, the one place that does: the seed of its key,
 // then the operator's secret, 32 bytes each, in the file options.key names,
-// made random and owner-only the first time (kai.secret_file).
+// made random and owner-only the first time (kai.secret_file). why: "", or
+// what to do about a file that gives none.
 @(private)
-server_secrets :: proc(sv:^Server) -> bool {
+server_secrets :: proc(sv:^Server) -> (why:string) {
     file:=sv.options.key
     if file=="" {file=strings.concatenate({sv.root,"/",KEY_FILE},context.temp_allocator)}
+    if cut:=strings.last_index_any(file,"/\\");cut>0 && !os.is_dir(file[:cut]) {
+        return fmt.tprintf("%s is no folder: make it, or name with --key a file in a folder there is",file[:cut])
+    }
     secrets:[64]u8
     defer crypto.zero_explicit(&secrets,size_of(secrets))
-    if kai.secret_file(file,secrets[:])!=.None {return false}
-    copy(sv.identity.seed[:],secrets[:32])
-    copy(sv.operator[:],secrets[32:])
-    return kai.identity_derive(&sv.identity)
+    if kai.secret_file(file,secrets[:])==.None {
+        copy(sv.identity.seed[:],secrets[:32])
+        copy(sv.operator[:],secrets[32:])
+        if kai.identity_derive(&sv.identity) {return ""}
+    }
+    return "the server's key does not read: give this user access to its file (--key)"
 }
 
 // Ends every connection, waits for its thread and closes the stores.

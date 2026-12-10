@@ -112,11 +112,8 @@ chunks_take :: proc(s:^store.Store,r:^Reader,raw:[]u8) -> (chunks:int,bytes:i64,
     if begun!=.None {return 0,0,store_error(begun)}
     defer if e:=store.receive_end(&into);e!=.None && error==.None {error=store_error(e)}
     for _ in 0..<count {
-        address:=read_value(r,store.Hash)
-        codec:=read_value(r,u8)
-        size:=int(read_value(r,u32le))
-        stored:=read_bytes(r,int(read_value(r,u32le)))
-        if r.short || size<=0 || size>store.CHUNK_MAX {return chunks,bytes,.Corrupt}
+        address,codec,size,stored,parsed:=chunk_sent(r)
+        if !parsed {return chunks,bytes,.Corrupt}
         if store.chunk_here(s,address) {continue}
         e:=store.receive_chunk(&into,address,codec,stored,raw[:size])
         if e==.Invalid_Argument || e==.Corrupt {return chunks,bytes,.Corrupt}
@@ -126,6 +123,26 @@ chunks_take :: proc(s:^store.Store,r:^Reader,raw:[]u8) -> (chunks:int,bytes:i64,
     }
     if r.short || r.at!=len(r.data) {return chunks,bytes,.Corrupt}
     return chunks,bytes,.None
+}
+
+// One chunk as a message carries it: its address, how it is stored, its
+// size raw and its stored bytes.
+@(private)
+chunk_sent :: proc(r:^Reader) -> (address:store.Hash,codec:u8,size:int,stored:[]u8,ok:bool) {
+    address=read_value(r,store.Hash)
+    codec=read_value(r,u8)
+    size=int(read_value(r,u32le))
+    stored=read_bytes(r,int(read_value(r,u32le)))
+    return address,codec,size,stored,!r.short && size>0 && size<=store.CHUNK_MAX
+}
+
+// Whether a body is the chunks of one message, read whole and none kept.
+chunks_skip :: proc(r:^Reader) -> bool {
+    count:=int(read_value(r,u16le))
+    for _ in 0..<count {
+        if _,_,_,_,parsed:=chunk_sent(r);!parsed {return false}
+    }
+    return !r.short && r.at==len(r.data)
 }
 
 // The addresses of a body that is a count u16 and that many addresses, at

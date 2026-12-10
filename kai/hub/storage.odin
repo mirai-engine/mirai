@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:crypto/hash"
 import "core:mem"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:time"
@@ -17,13 +18,18 @@ import "mirai:store"
 // repository's chunks are in its own store, so who reads one repository is
 // served nothing of another.
 
-// One store the server keeps, opened the first time a request takes it.
+// One store the server keeps, opened the first time a request takes it. A
+// repository's is kept while its store is open or a request holds it. All but
+// s is under the server's lock.
 @(private)
 Kept :: struct {
-    s:store.Store,
+    s:store.Store,   // its opener's while opening, its users' once open
     open:bool,
-    users:int,    // requests that hold it now
-    closing:bool, // the repository is being removed: nothing takes it
+    opening:bool,    // one request opens it, outside the server's lock: the others wait for it
+    users:int,       // requests that hold it now
+    closing:bool,    // the repository is being removed: nothing takes it
+    of:^Org_Stores,  // the org whose repository repo it is; nil: a cache
+    repo:kai.Repo_Id,
 }
 
 // What a quota of an org bounds: all its repositories together, or its cache.
@@ -88,57 +94,105 @@ store_exists :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {
     return os.is_dir(org_store_root(sv,org,repo))
 }
 
+// The repositories of org the server keeps anything of, a store or a document
+// of the authority, whether the org lists them or not: where a sweep looks
+// for what is left of one it lists no more.
+@(private)
+repos_held :: proc(sv:^Server,org:kai.Org_Id) -> []kai.Repo_Id {
+    found:=make([dynamic]kai.Repo_Id,context.temp_allocator)
+    kept,_:=authority.repos_kept(sv.backing,org)
+    append(&found,..kept)
+    o:=org
+    name:[32]u8
+    entries,_:=os.read_all_directory_by_path(strings.concatenate({sv.root,"/orgs/",kai.hex_text(o[:],name[:]),"/repos"},context.temp_allocator),context.temp_allocator)
+    for x in entries {
+        id:kai.Repo_Id
+        if x.type==.Directory && kai.hex_parse(x.name,id[:]) && id!=kai.CACHE && !slice.contains(found[:],id) {append(&found,id)}
+    }
+    return found[:]
+}
+
+// What the server keeps of a repository of org, or of its cache (kai.CACHE),
+// made when it keeps none. Under the server's lock; nil when memory ran out.
+@(private)
+kept_of :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> ^Kept {
+    o:=org_stores(sv,org)
+    if o==nil {return nil}
+    if repo==kai.CACHE {return &o.cache}
+    if k:=o.repos[repo];k!=nil {return k}
+    k,e:=new(Kept,sv.allocator)
+    if e!=nil {return nil}
+    k.of,k.repo=o,repo
+    o.repos[repo]=k
+    return k
+}
+
+// Lets go of a repository's store that is not open and that nothing holds or
+// removes, so what was held of one its org does not list leaves nothing.
+// Under the server's lock.
+@(private)
+kept_idle :: proc(sv:^Server,k:^Kept) {
+    if k.of==nil || k.open || k.closing || k.users>0 {return}
+    delete_key(&k.of.repos,k.repo)
+    free(k,sv.allocator)
+}
+
+// Gives back what store_take took. Under the server's lock.
+@(private)
+kept_leave :: proc(sv:^Server,k:^Kept) {
+    k.users-=1
+    if k.closing {sync.cond_broadcast(&sv.settled)}
+    kept_idle(sv,k)
+}
+
 // Takes the store of a repository of org, or of its cache (kai.CACHE), for
 // one request, which gives it back with store_done; opened the first time,
 // unless open is not set: then only the repository is held, so it is not
 // removed meanwhile. Busy while the repository is being removed, Missing when
 // its org does not list it (asked of the authority as its store opens, so
 // what a session knew of a repository removed since makes no store), Failed
-// when its store does not open.
+// when its store does not open. Its store opens outside the server's lock:
+// a disk that is slow for one repository holds up no other.
 @(private)
 store_take :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,open:=true) -> (k:^Kept,refusal:kai.Refusal) {
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
-    o:=org_stores(sv,org)
-    if o==nil {return nil,.Failed}
-    k=&o.cache
-    made:=false
-    if repo!=kai.CACHE {
-        held,found:=o.repos[repo]
-        if !found {
-            e:runtime.Allocator_Error
-            if held,e=new(Kept,sv.allocator);e!=nil {return nil,.Failed}
-            o.repos[repo]=held
-            made=true
-        }
-        k=held
-    }
+    if k=kept_of(sv,org,repo);k==nil {return nil,.Failed}
     if k.closing {return nil,.Busy}
-    if open && !k.open {
-        if repo!=kai.CACHE {
-            listed:=false
-            if doc,e:=authority.org_read(sv.backing,org);e==.None {_,listed=authority.org_repo(&doc,repo)}
-            if !listed {
-                if made {
-                    delete_key(&o.repos,repo)
-                    free(k,sv.allocator)
-                }
-                return nil,.Missing
-            }
-        }
-        opened,e:=store.open(org_store_root(sv,org,repo),sv.allocator)
-        if e!=.None {return nil,.Failed}
-        k.s,k.open=opened,true
-    }
     k.users+=1
+    for open && !k.open && !k.closing && refusal==.None {
+        if k.opening {
+            sync.cond_wait(&sv.settled,&sv.lock)
+            continue
+        }
+        k.opening=true
+        sync.mutex_unlock(&sv.lock)
+        refusal=.Missing
+        listed:=repo==kai.CACHE
+        if !listed {
+            if doc,e:=authority.org_read(sv.backing,org);e==.None {_,listed=authority.org_repo(&doc,repo)}
+        }
+        if listed {
+            e:store.Error
+            k.s,e=store.open(org_store_root(sv,org,repo),sv.allocator)
+            refusal=e==.None?.None:.Failed
+        }
+        sync.mutex_lock(&sv.lock)
+        k.opening,k.open=false,refusal==.None
+        sync.cond_broadcast(&sv.settled)
+    }
+    if refusal==.None && open && k.closing {refusal=.Busy}
+    if refusal!=.None {
+        kept_leave(sv,k)
+        return nil,refusal
+    }
     return k,.None
 }
 
 @(private)
 store_done :: proc(sv:^Server,k:^Kept) {
     sync.mutex_lock(&sv.lock)
-    k.users-=1
-    if k.closing {sync.cond_broadcast(&sv.drained)}
+    kept_leave(sv,k)
     sync.mutex_unlock(&sv.lock)
 }
 
@@ -152,16 +206,22 @@ refuse_store :: proc(se:^Caller,id:u32,refusal:kai.Refusal) -> bool {
 
 // Removes what the server keeps of a repository its org no longer lists: its
 // store, then its documents, once no request holds it. A repository the org
-// lists, or lists again by then, keeps all it has. False when it kept it:
-// while its documents stay, a sweep tries again.
+// lists, or lists again by then, keeps all it has. False when it kept it, or
+// when another removes it now: while anything of it stays, a sweep tries
+// again.
 @(private)
 repo_drop :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {
-    k,_:=store_take(sv,org,repo,false)
-    if k==nil {return false}
+    // One removal of a repository at a time: who finds it closing leaves at
+    // once, so the one that closes it is the only one that waits and frees.
+    if repo==kai.CACHE {return false}
     sync.mutex_lock(&sv.lock)
+    k:=kept_of(sv,org,repo)
+    if k==nil || k.closing {
+        sync.mutex_unlock(&sv.lock)
+        return false
+    }
     k.closing=true
-    k.users-=1
-    for k.users>0 {sync.cond_wait(&sv.drained,&sv.lock)}
+    for k.users>0 {sync.cond_wait(&sv.settled,&sv.lock)}
     sync.mutex_unlock(&sv.lock)
     // Nothing holds it and nothing takes it, a request that would list it
     // again neither: its store and its documents go together.
@@ -176,16 +236,10 @@ repo_drop :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {
     }
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
-    if !removed {
-        k.closing=false
-        return false
-    }
-    if o:=sv.orgs[org];o!=nil {
-        delete_key(&o.repos,repo)
-        o.measured[.Repos]={}
-    }
-    free(k,sv.allocator)
-    return true
+    if removed {k.of.measured[.Repos]={}}
+    k.closing=false
+    kept_idle(sv,k)
+    return removed
 }
 
 // The stores of an org once store_take took one of them.
@@ -196,50 +250,55 @@ server_org :: proc(sv:^Server,org:kai.Org_Id) -> ^Org_Stores {
     return sv.orgs[org]
 }
 
-// The bytes the packs of a space of org hold: of its cache, or of every
-// repository it lists together. ok false when one does not read.
+// The bytes a space of org holds, the one place that says it: of its cache,
+// or of every repository it lists together, their packs measured at most once
+// a minute, with what was written since counted as it came. The packs are
+// read from their folders, so a measure opens no store. A repository with no
+// store, or whose store is being removed, holds nothing; while a folder does
+// not read, the last measure stands, and known is false when there is none.
 @(private)
-space_usage :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (bytes:i64,ok:bool) {
-    repos:[]kai.Repo_Id={kai.CACHE}
-    if space==.Repos {
-        o,e:=authority.org_read(sv.backing,org)
-        if e!=.None {return 0,false}
-        listed:=make([dynamic]kai.Repo_Id,0,len(o.repos),context.temp_allocator)
-        for r in o.repos {append(&listed,r.id)}
-        repos=listed[:]
-    }
-    for repo in repos {
-        if !store_exists(sv,org,repo) {continue}
-        k,_:=store_take(sv,org,repo)
-        if k==nil {return 0,false}
-        usage,e:=store.usage(&k.s)
-        store_done(sv,k)
-        if e!=.None {return 0,false}
-        bytes+=usage.bytes
-    }
-    return bytes,true
-}
-
-// Whether a space of org holds less than its quota (--quota for all its
-// repositories together, --cache-quota for its cache): its packs measured at
-// most once a minute, with what was written since counted as it came.
-@(private)
-server_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> bool {
-    quota:=space==.Repos?sv.options.quota:sv.options.cache_quota
-    if quota<=0 {return true}
+org_holds :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (bytes:i64,known:bool) {
     sync.mutex_lock(&sv.lock)
     o:=org_stores(sv,org)
-    stale:=o==nil || o.measured[space]=={} || time.tick_since(o.measured[space])>time.Minute
-    used:=o==nil?0:o.used[space]
-    sync.mutex_unlock(&sv.lock)
-    if stale {
-        measured:bool
-        if used,measured=space_usage(sv,org,space);!measured || o==nil {return true}
-        sync.mutex_lock(&sv.lock)
-        o.used[space],o.measured[space]=used,time.tick_now()
+    if o==nil {
         sync.mutex_unlock(&sv.lock)
+        return 0,false
     }
-    return used<quota
+    bytes,known=o.used[space],o.measured[space]!={}
+    fresh:=known && time.tick_since(o.measured[space])<=time.Minute
+    sync.mutex_unlock(&sv.lock)
+    if fresh {return}
+    repos:[]kai.Repo_Id={kai.CACHE}
+    if space==.Repos {
+        doc,e:=authority.org_read(sv.backing,org)
+        if e!=.None {return}
+        listed:=make([dynamic]kai.Repo_Id,0,len(doc.repos),context.temp_allocator)
+        for r in doc.repos {append(&listed,r.id)}
+        repos=listed[:]
+    }
+    measured:i64
+    for repo in repos {
+        usage,e:=store.usage_at(org_store_root(sv,org,repo))
+        if e==.Missing {continue}
+        if e!=.None {return}
+        measured+=usage.bytes
+    }
+    sync.mutex_lock(&sv.lock)
+    o.used[space],o.measured[space]=measured,time.tick_now()
+    sync.mutex_unlock(&sv.lock)
+    return measured,true
+}
+
+// What a space of org has left under its quota (--quota for all its
+// repositories together, --cache-quota for its cache): None with room, Full
+// with none, Failed while what it holds is not known.
+@(private)
+server_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> kai.Refusal {
+    quota:=space==.Repos?sv.options.quota:sv.options.cache_quota
+    if quota<=0 {return .None}
+    used,known:=org_holds(sv,org,space)
+    if !known {return .Failed}
+    return used<quota?.None:.Full
 }
 
 // Counts bytes written to a space of org until its next measure.
@@ -279,20 +338,13 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         // The Puts that one Put_End answers are of the one store it names.
         if se.put_open && (org!=se.put_org || repo!=se.put_repo) {return false}
         se.put_org,se.put_repo,se.put_open=org,repo,true
-        if se.put_refusal!=.None {return true}
-        if !session_may(se,org,repo,true) {
-            se.put_refusal=.Unauthorized
-            return true
-        }
-        if !server_room(sv,org,space) {
-            se.put_refusal=.Full
-            return true
-        }
-        k,refusal:=store_take(sv,org,repo)
-        if k==nil {
-            se.put_refusal=refusal
-            return true
-        }
+        if se.put_refusal==.None && !session_may(se,org,repo,true) {se.put_refusal=.Unauthorized}
+        if se.put_refusal==.None {se.put_refusal=server_room(sv,org,space)}
+        k:^Kept
+        if se.put_refusal==.None {k,se.put_refusal=store_take(sv,org,repo)}
+        // What is refused is read whole all the same: a body that is no
+        // chunks ends its connection whether or not it would be kept.
+        if k==nil {return kai.chunks_skip(r)}
         defer store_done(sv,k)
         chunks,bytes,e:=kai.chunks_take(&k.s,r,se.raw)
         se.put_chunks+=u32(chunks)
@@ -404,8 +456,8 @@ folder_list :: proc(data:rawptr,prefix:string,allocator:runtime.Allocator) -> (n
             }
             // A write that did not land is no document.
             if strings.has_suffix(x.name,".new") {continue}
-            name:=strings.concatenate({folder,x.name},found.allocator)
-            if strings.has_prefix(name,prefix) {append(found,name)}
+            name:=strings.concatenate({folder,x.name},context.temp_allocator)
+            if strings.has_prefix(name,prefix) {append(found,strings.clone(name,found.allocator))}
         }
         return .None
     }

@@ -173,22 +173,21 @@ watch_end :: proc(se:^Caller) {
     se.outbox=nil
 }
 
-// Tells the connections that watch org that something of it moved: all of
-// them that the org did, and those that read repo that its refs did.
+// Tells the connections that watch org that something of it moved: those of
+// its members now that the org did, and of them those that read repo that its
+// refs did. Who was removed since it began to watch is told nothing more.
 @(private)
 server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo_Id) {
-    o:authority.Org
-    if kind==.Refs {
-        e:authority.Error
-        if o,e=authority.org_read(sv.backing,org);e!=.None {return}
-    }
+    o,e:=authority.org_read(sv.backing,org)
+    if e!=.None {return}
     sync.mutex_lock(&sv.lock)
     defer sync.mutex_unlock(&sv.lock)
     r:=repo
     for &x in sv.slots {
         if x.watch_org!=org || x.c==nil {continue}
+        if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
         if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
-        event_put(&x,kind,r[:])
+        event_put(&x,kind,kind==.Refs?r[:]:nil)
     }
 }
 
@@ -240,9 +239,11 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         bytes:=r.data[r.at:]
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
-        _,from_member:=authority.org_role(&o,se.key)
-        _,to_member:=authority.org_role(&o,to)
-        if !from_member || !to_member {return settle(se,id,.Unauthorized)}
+        // Between two that may know each other: a member of role None is
+        // shown no other member, so it sends none a note and is sent none.
+        from_role,_:=authority.org_role(&o,se.key)
+        to_role,_:=authority.org_role(&o,to)
+        if from_role<.Reader || to_role<.Reader {return settle(se,id,.Unauthorized)}
         from:=se.key
         delivered:u8
         sync.mutex_lock(&sv.lock)

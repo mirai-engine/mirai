@@ -359,6 +359,16 @@ a_connection_is_the_servers_and_asks_or_ends :: proc(t:^testing.T) {
     wrong:=kai.server_text(fmt.tprintf("127.0.0.1:%d",sv.port),other.key)
     testing.expect_value(t,remote.session_open(&l,wrong,identity),kai.Error.Unauthorized)
     testing.expect_value(t,remote.session_open(&l,fmt.tprintf("127.0.0.1:%d",sv.port),identity),kai.Error.Invalid_Argument)
+    // The connection that was refused leaves the server in its own time, and
+    // until then counts among those of its address that proved nothing.
+    for started:=time.tick_now();time.tick_since(started)<5*time.Second; {
+        held:=0
+        sync.mutex_lock(&sv.lock)
+        for x in sv.slots {held+=int(x.open)}
+        sync.mutex_unlock(&sv.lock)
+        if held==0 {break}
+        time.sleep(5*time.Millisecond)
+    }
     // One address holds only so many connections that prove nothing.
     idle:[UNPROVED_PER_ADDRESS+2]net.TCP_Socket
     for &socket in idle {
@@ -443,7 +453,7 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     defer device_close(&a)
     org:=kai.random_id(kai.Org_Id)
     other:=kai.random_id(kai.Org_Id)
-    repo,second:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
+    repo,second,unlisted:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
     testing.expect_value(t,remote.org_create(&a.l,other,"lab","ana","desk",{}),kai.Error.None)
     for o in ([]kai.Org_Id{org,other}) {
@@ -492,6 +502,9 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
         {"a Put_End of another org",{{.Put,put(org,repo,address,bytes,len(bytes))},{.Put_End,frame(other,repo[:])}}},
         {"a Put_End of another repository",{{.Put,put(org,repo,address,bytes,len(bytes))},{.Put_End,frame(org,second[:])}}},
         {"a Put_End with no repository",{{.Put_End,frame(org)}}},
+        {"a Put that is no chunks after one refused",{{.Put,put(org,unlisted,address,bytes,len(bytes))},{.Put,put(org,unlisted,address,bytes,len(bytes)+9)}}},
+        {"a removal with no repository",{{.Repo_Remove,frame(org)}}},
+        {"a removal with bytes after its repository",{{.Repo_Remove,frame(org,second[:],{0})}}},
         // A repository: its id, access, least role, owner, name and roles.
         {"a repository of an access it does not know",{{.Repo_Set,frame(org,repo[:],{3,0},none[:],{4,0},game,{0,0})}}},
         {"a repository of a least role it does not know",{{.Repo_Set,frame(org,repo[:],{0,4},none[:],{4,0},game,{0,0})}}},
@@ -525,6 +538,8 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
     }
     s:=server_store(&sv,org,repo)
     testing.expect(t,s!=nil && !store.chunk_here(s,lying),"a chunk that is not its address is not kept")
+    o,_,oe:=remote.org_read(&a.l,org)
+    testing.expect(t,oe==.None && len(o.repos)==2,"and a removal that does not parse removes nothing")
     _,_,e:=remote.org_read(&a.l,org)
     testing.expect_value(t,e,kai.Error.None)
 }
@@ -551,6 +566,11 @@ a_server_reads_its_secrets_from_one_file :: proc(t:^testing.T) {
     }
     testing.expect(t,keys[0]==keys[1] && operators[0]==operators[1] && keys[0]!={} && operators[0]!={},"the file named is the server's key, whatever its root")
     testing.expect(t,keys[2]!=keys[0] && operators[2]!=operators[0] && operators[0]!=([32]u8)(keys[0]),"a root with no file named makes its own")
+    // A file named in a folder that is not there is said so, and nothing is made.
+    sv:Server
+    why,ok:=server_start(&sv,{root=fmt.tprintf("%s/four",folder),host="127.0.0.1",port=-1,key=fmt.tprintf("%s/nowhere/server.key",folder)})
+    testing.expectf(t,!ok && strings.contains(why,"nowhere is no folder"),"a key in a folder that is not there: %s",why)
+    if ok {server_stop(&sv)}
     bytes,e:=os.read_entire_file(file,context.temp_allocator)
     testing.expect(t,e==nil && len(bytes)==64)
 }
@@ -1282,12 +1302,17 @@ a_repository_removed_leaves_nothing_behind :: proc(t:^testing.T) {
     refs,_,re:=remote.refs_read(&a.l,org,repo)
     testing.expect(t,re==.None && len(refs.bookmarks)==0 && len(refs.heads)==0 && len(refs.holds)==0,"and no ref or hold")
 
-    // A removal the server did not finish, a sweep does; what the org lists stays.
+    // A removal the server did not finish, a sweep does, with documents of
+    // it left or only its store; what the org lists stays.
     testing.expect_value(t,authority.repo_remove(sv.backing,org,a.identity.key,ghost),authority.Error.None)
     testing.expect(t,store_exists(&sv,org,ghost))
+    bare:=kai.random_id(kai.Repo_Id)
+    os.make_directory_all(fmt.tprintf("%s/packs",org_store_root(&sv,org,bare)))
+    testing.expect(t,store_exists(&sv,org,bare) && !slice.contains(kept,bare))
     server_sweep(&sv)
     kept,_=authority.repos_kept(sv.backing,org)
     testing.expect(t,!store_exists(&sv,org,ghost) && !slice.contains(kept,ghost),"a sweep removes what is left of a repository no org lists")
+    testing.expect(t,!store_exists(&sv,org,bare),"and a store no document is left of")
     lacking,he:=kai.history_lacking(server_store(&sv,org,other),nil,work)
     testing.expect(t,he==.None && lacking==0 && slice.contains(kept,other),"and a repository the org lists keeps all it has")
 }
@@ -1336,15 +1361,35 @@ a_quota_refuses_what_passes_it :: proc(t:^testing.T) {
         testing.expect_value(t,kai.object_chunks(&a.s,output,kai.scratch_make(),nil,&chunks),kai.Error.None)
         testing.expect_value(t,remote.put(&a.l,&a.s,lab,half,chunks[:]),kai.Error.None)
     }
-    for measure in ([2]bool{false,true}) {
-        if measure {
-            sync.mutex_lock(&sv.lock)
-            sv.orgs[lab].measured={}
-            sync.mutex_unlock(&sv.lock)
+    // Measured again with a repository of the org on its way out, and with
+    // one whose packs do not read: neither makes room.
+    unread:=kai.random_id(kai.Repo_Id)
+    for measure in 0..<4 {
+        sync.mutex_lock(&sv.lock)
+        if measure>0 {sv.orgs[lab].measured={}}
+        // What does not read leaves the last measure standing, however old.
+        if measure==3 {sv.orgs[lab].measured[.Repos]=time.tick_add(time.tick_now(),-2*time.Minute)}
+        if measure==2 {sv.orgs[lab].repos[halves[1]].closing=true}
+        sync.mutex_unlock(&sv.lock)
+        if measure==3 {
+            testing.expect_value(t,remote.repo_set(&a.l,lab,{id=unread,name="unread"}),kai.Error.None)
+            os.make_directory_all(org_store_root(&sv,lab,unread))
+            testing.expect(t,os.write_entire_file(fmt.tprintf("%s/packs",org_store_root(&sv,lab,unread)),{1})==nil)
         }
         e:=remote.put(&a.l,&a.s,lab,halves[0],chunks[:1])
-        testing.expectf(t,e!=.None && a.l.refusal==.Full,"a repository of an org whose repositories fill its quota is full: %v %v",e,a.l.refusal)
+        testing.expectf(t,e!=.None && a.l.refusal==.Full,"measure %d: a repository of an org whose repositories fill its quota is full: %v %v",measure,e,a.l.refusal)
+        sync.mutex_lock(&sv.lock)
+        if measure==2 {sv.orgs[lab].repos[halves[1]].closing=false}
+        sync.mutex_unlock(&sv.lock)
     }
+    // An org never measured whose packs do not read takes nothing either.
+    blind:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,blind,"blind","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,blind,{id=unread,name="unread"}),kai.Error.None)
+    os.make_directory_all(org_store_root(&sv,blind,unread))
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/packs",org_store_root(&sv,blind,unread)),{1})==nil)
+    e:=remote.put(&a.l,&a.s,blind,unread,chunks[:1])
+    testing.expectf(t,e!=.None && a.l.refusal==.Failed,"what an org holds is not known: %v %v",e,a.l.refusal)
 }
 
 // What a watcher held of the org it watched is not said of the next one.
@@ -1377,4 +1422,237 @@ a_watch_of_another_org_says_nothing_of_the_last :: proc(t:^testing.T) {
     found:[kai.SOURCES_MAX]remote.Source
     n,e:=remote.sources(&b.l,orgs[1],repo,revision,&found)
     testing.expect(t,e==.None && n==0,"the watcher holds nothing of the org it watches now")
+}
+
+// One removal of a repository at a time: of those that ask at once while a
+// request holds it, one removes it when the request ends and the others leave
+// at once; nothing takes it meanwhile.
+@(test)
+a_repository_is_removed_by_one_of_those_that_ask :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-drop-twice")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    work:=change_of(t,&a.s,&a.identity,{{"a.txt","one"}})
+    Drop :: struct {sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,go:^bool,ended,removed:bool}
+    ended :: proc(drops:[]Drop) -> (n:int) {
+        for &d in drops {n+=int(sync.atomic_load(&d.ended))}
+        return
+    }
+    for round in 0..<25 {
+        testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,work,nil),kai.Error.None)
+        // A request in flight, and the org lists the repository no more.
+        k,_:=store_take(&sv,org,repo)
+        if !testing.expect(t,k!=nil) {return}
+        testing.expect_value(t,authority.repo_remove(sv.backing,org,a.identity.key,repo),authority.Error.None)
+        go:bool
+        drops:[6]Drop
+        threads:[6]^thread.Thread
+        for &d,i in drops {
+            d={sv=&sv,org=org,repo=repo,go=&go}
+            threads[i]=thread.create_and_start_with_poly_data(&d,proc(d:^Drop) {
+                defer kai.thread_end()
+                for !sync.atomic_load(d.go) {}
+                d.removed=repo_drop(d.sv,d.org,d.repo)
+                sync.atomic_store(&d.ended,true)
+            })
+        }
+        sync.atomic_store(&go,true)
+        started:=time.tick_now()
+        for ended(drops[:])<len(drops)-1 && time.tick_since(started)<5*time.Second {time.sleep(time.Millisecond)}
+        if !testing.expectf(t,ended(drops[:])==len(drops)-1,"round %d: all but one left at once, %d did",round,ended(drops[:])) {
+            // Let go of nothing: those that wait hold what the others freed.
+            return
+        }
+        _,refusal:=store_take(&sv,org,repo)
+        testing.expect_value(t,refusal,kai.Refusal.Busy)
+        testing.expect(t,store_exists(&sv,org,repo),"what a request holds is not removed under it")
+        store_done(&sv,k)
+        removed:=0
+        for th,i in threads {
+            thread.join(th)
+            thread.destroy(th)
+            removed+=int(drops[i].removed)
+        }
+        testing.expect_value(t,removed,1)
+        testing.expect(t,!store_exists(&sv,org,repo),"its store left the server")
+        sync.mutex_lock(&sv.lock)
+        testing.expect_value(t,len(sv.orgs[org].repos),0)
+        sync.mutex_unlock(&sv.lock)
+    }
+}
+
+// A repository removed and listed again while requests of it come: each is
+// answered or refused, none ends its connection, and what the server held of
+// the repository between two listings is let go.
+@(test)
+a_removal_races_requests_and_each_is_answered :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-drop-race")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    work:=change_of(t,&a.s,&a.identity,{{"a.bin",noise_text(200<<10,1)}})
+    Asker :: struct {l:remote.Session,s:store.Store,org:kai.Org_Id,repo:kai.Repo_Id,chunks:[]store.Hash,stop:bool,asked,ended:int}
+    askers:[3]Asker
+    threads:[3]^thread.Thread
+    chunks:=chunks_of(t,&a.s,work)
+    for &x,i in askers {
+        x.org,x.repo,x.chunks=org,repo,chunks
+        e:store.Error
+        x.s,e=store.open(fmt.tprintf("%s/asker%d",folder,i))
+        if !testing.expect_value(t,e,store.Error.None) || !testing.expect_value(t,remote.session_open(&x.l,test_server(&sv),a.identity),kai.Error.None) {return}
+        threads[i]=thread.create_and_start_with_poly_data(&x,proc(x:^Asker) {
+            defer kai.thread_end()
+            got:=make([dynamic]store.Hash)
+            defer delete(got)
+            for !sync.atomic_load(&x.stop) {
+                clear(&got)
+                remote.missing(&x.l,x.org,x.repo,x.chunks)
+                remote.get(&x.l,&x.s,x.org,x.repo,x.chunks[:1],&got)
+                x.asked+=1
+                if x.l.c==nil {
+                    x.ended+=1
+                    return
+                }
+                free_all(context.temp_allocator)
+            }
+        })
+    }
+    for round in 0..<12 {
+        testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+        testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,work,nil),kai.Error.None)
+        testing.expect_value(t,remote.repo_remove(&a.l,org,repo),kai.Error.None)
+        testing.expectf(t,!store_exists(&sv,org,repo),"round %d: its store left the server",round)
+    }
+    for &x,i in askers {
+        sync.atomic_store(&x.stop,true)
+        thread.join(threads[i])
+        thread.destroy(threads[i])
+        testing.expectf(t,x.ended==0 && x.asked>0,"asker %d was answered every time: %d asked, %d ended",i,x.asked,x.ended)
+        remote.session_close(&x.l)
+        store.close(&x.s)
+    }
+    sync.mutex_lock(&sv.lock)
+    testing.expect_value(t,len(sv.orgs[org].repos),0)
+    sync.mutex_unlock(&sv.lock)
+}
+
+// A change to a repository that the org refuses disturbs nothing of it: a
+// request of it in flight goes on, others are served meanwhile, and what was
+// held of a repository that came to be listed nowhere, or whose store does
+// not open, is let go.
+@(test)
+a_refused_change_to_a_repository_disturbs_none_of_it :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-refused-set")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    repo,kit,stray,broken:=kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id),kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=kit,name="kit"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    work:=change_of(t,&a.s,&a.identity,{{"a.txt","one"}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,work,nil),kai.Error.None)
+    chunks:=chunks_of(t,&a.s,work)
+    // A request of the repository in flight while the name of another is asked for it.
+    k,_:=store_take(&sv,org,repo)
+    if !testing.expect(t,k!=nil) {return}
+    Ask :: struct {l:^remote.Session,org:kai.Org_Id,repo:kai.Repo_Id,e:kai.Error,ended:bool}
+    ask:=Ask{l=&a.l,org=org,repo=repo}
+    run:=thread.create_and_start_with_poly_data(&ask,proc(x:^Ask) {
+        defer kai.thread_end()
+        x.e=remote.repo_set(x.l,x.org,{id=x.repo,name="kit"})
+        sync.atomic_store(&x.ended,true)
+    })
+    started:=time.tick_now()
+    for !sync.atomic_load(&ask.ended) && time.tick_since(started)<3*time.Second {time.sleep(5*time.Millisecond)}
+    testing.expect(t,sync.atomic_load(&ask.ended),"it is refused while a request holds the repository")
+    lacking,me:=remote.missing(&b.l,org,repo,chunks)
+    testing.expectf(t,me==.None && len(lacking)==0,"another request of it is served meanwhile: %v %v",me,b.l.refusal)
+    store_done(&sv,k)
+    thread.join(run)
+    thread.destroy(run)
+    testing.expect(t,ask.e==.Invalid_Argument && a.l.refusal==.Exists,"the name is another repository's")
+    testing.expect(t,store_exists(&sv,org,repo),"and the repository keeps all it has")
+    // A repository that came to be listed nowhere, and one whose store does not open.
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=stray,name="KIT"}),kai.Error.Invalid_Argument)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=broken,name="broken"}),kai.Error.None)
+    root:=org_store_root(&sv,org,broken)
+    os.make_directory_all(root[:strings.last_index_byte(root,'/')])
+    testing.expect(t,os.write_entire_file(root,transmute([]u8)string("no folder"))==nil)
+    _,refusal:=store_take(&sv,org,broken)
+    testing.expect_value(t,refusal,kai.Refusal.Failed)
+    sync.mutex_lock(&sv.lock)
+    _,held_stray:=sv.orgs[org].repos[stray]
+    _,held_broken:=sv.orgs[org].repos[broken]
+    sync.mutex_unlock(&sv.lock)
+    testing.expect(t,!held_stray && !held_broken,"nothing is held of either")
+    os.remove(root)
+}
+
+// Who was removed from an org hears no more of it on the connection that
+// watched it, and a member of no role, who is shown no other member, sends
+// none a note and is sent none.
+@(test)
+an_org_tells_its_members_alone :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-told")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b,n:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") || !device_open(t,&n,&sv,folder,"n") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    defer device_close(&n)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    for x in ([]struct {d:^Device,role:kai.Role} {{&b,.Writer},{&n,.None}}) {
+        secret,_:=remote.invite_make(&a.l,org,x.role,"guest",3600)
+        _,re:=remote.invite_redeem(&x.d.l,org,secret,"guest","laptop")
+        testing.expect_value(t,re,kai.Error.None)
+    }
+    w:remote.Session
+    if !testing.expect_value(t,remote.session_open(&w,test_server(&sv),b.identity),kai.Error.None) {return}
+    defer remote.session_close(&w)
+    testing.expect_value(t,remote.watch(&w,org),kai.Error.None)
+    testing.expect_value(t,remote.watch(&n.l,org),kai.Error.None)
+    hello:=transmute([]u8)string("hello")
+    delivered,ne:=remote.note(&a.l,org,b.identity.key,hello)
+    testing.expect(t,ne==.None && delivered==1,"a member sends another a note")
+    event,ee:=remote.event_wait(&w,5*time.Second)
+    testing.expect(t,ee==.None && event.kind==.Note && event.from==a.identity.key)
+    _,ne=remote.note(&n.l,org,a.identity.key,hello)
+    testing.expect_value(t,ne,kai.Error.Unauthorized)
+    _,ne=remote.note(&a.l,org,n.identity.key,hello)
+    testing.expect_value(t,ne,kai.Error.Unauthorized)
+    // Removed, it is told neither that it was nor what moves after.
+    testing.expect_value(t,remote.member_remove(&a.l,org,b.identity.key),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=kai.random_id(kai.Repo_Id),name="game"}),kai.Error.None)
+    event,ee=remote.event_wait(&w,300*time.Millisecond)
+    testing.expectf(t,ee==.None && event.kind==.None,"who was removed hears nothing more: %v %v",ee,event.kind)
+    for _ in 0..<2 {
+        event,ee=remote.event_wait(&n.l,5*time.Second)
+        testing.expectf(t,ee==.None && event.kind==.Org,"a member is told the org moved: %v %v",ee,event.kind)
+    }
 }

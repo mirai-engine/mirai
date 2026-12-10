@@ -5,6 +5,7 @@ import "core:net"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
 import "core:time"
 import "mirai:kai"
@@ -159,6 +160,10 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
         testing.expectf(t,x.d.l.refusal==x.refusal,"%s: %v, not %v (%s)",x.name,x.d.l.refusal,x.refusal,x.d.l.why)
     }
 
+    lab:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&eve.l,lab,"open lab","eve","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&eve.l,lab,{id=kai.random_id(kai.Repo_Id),name="beacon",access=.Public}),kai.Error.None)
+
     port:=sv.web.port
     status,_,text:=http(port,"GET","/")
     testing.expect(t,status==200 && strings.contains(text,"lighthouse") && !strings.contains(text,"vault") && !strings.contains(text,"hidden studio"),"the home page shows the public repository to anyone")
@@ -192,6 +197,7 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     testing.expect(t,status==303 && strings.has_prefix(cookie,"kai=") && strings.contains(head,"HttpOnly"),"a right password gives a session cookie")
     status,_,text=http(port,"GET","/",cookie=cookie)
     testing.expect(t,status==200 && strings.contains(text,"Your orgs") && !strings.contains(text,"hidden studio"),"a member sees its orgs, not another's")
+    testing.expect(t,strings.contains(text,"beacon") && strings.count(text,"<ul")==2 && strings.count(text,"</ul>")==2,"and what it reads of the others, each list whole")
     status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=cookie)
     testing.expect(t,status==200 && strings.contains(text,"Members") && strings.contains(text,"vault"),"a member sees the members and the private repository")
     status,_,text=http(port,"GET",fmt.tprintf("/%s/%s/t/%s/plan.txt",id_text(org),id_text(private),id_text(hidden)),cookie=cookie)
@@ -206,6 +212,54 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     testing.expect_value(t,status,303)
     status,_,text=http(port,"GET","/",cookie=cookie)
     testing.expect(t,status==200 && !strings.contains(text,"Your orgs"),"a closed session sees what anyone sees")
+}
+
+// The web view says what it cannot show: a repository on its way out is to
+// be asked for again, and a change that moves a mount lists no files rather
+// than none changed.
+@(test)
+the_web_view_says_what_it_cannot_show :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-web-cannot")
+    sv:Server
+    if !web_test_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    ana:Device
+    if !device_open(t,&ana,&sv,folder,"ana") {return}
+    defer device_close(&ana)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=repo,name="lighthouse",access=.Public}),kai.Error.None)
+    first:=change_of(t,&ana.s,&ana.identity,{{"readme.txt","one\n"}})
+    publish(t,&ana,org,repo,first)
+    file,_:=store.put(&ana.s,transmute([]u8)string("one\n"))
+    mount,me:=kai.mount_put(&ana.s,{repo=kai.random_id(kai.Repo_Id),revision=first})
+    testing.expect_value(t,me,kai.Error.None)
+    tree,te:=kai.tree_build(&ana.s,[]kai.File{{path="lib/kit",kind=.Mount,address=mount.address},{path="readme.txt",kind=.File,address=file,size=4}})
+    testing.expect_value(t,te,kai.Error.None)
+    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=ana.identity.key,created=2,written=2,description="mounts the kit",parents={first}}
+    mounted,ce:=kai.change_put(&ana.s,&c,&ana.identity)
+    testing.expect_value(t,ce,kai.Error.None)
+    store.commit(&ana.s)
+    testing.expect_value(t,remote.push_head(&ana.l,&ana.s,org,repo,mounted,{first}),kai.Error.None)
+    m,be:=remote.bookmark_move(&ana.l,org,repo,"main",first,mounted)
+    testing.expect(t,be==.None && m.held==mounted)
+    here:=fmt.tprintf("/%s/%s",id_text(org),id_text(repo))
+    out:=ask(&sv,fmt.tprintf("GET %s/c/%s HTTP/1.1\r\nHost: kai\r\n\r\n",here,id_text(mounted)))
+    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"moves a mount") && !strings.contains(string(out.body[:]),"files changed"),"a change that moves a mount says so")
+    out=ask(&sv,fmt.tprintf("GET %s/c/%s HTTP/1.1\r\nHost: kai\r\n\r\n",here,id_text(first)))
+    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"1 files changed"))
+    // On its way out, it is neither there nor broken.
+    sync.mutex_lock(&sv.lock)
+    sv.orgs[org].repos[repo].closing=true
+    sync.mutex_unlock(&sv.lock)
+    out=ask(&sv,fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n\r\n",here))
+    testing.expect(t,out.status==503 && strings.contains(string(out.headers[:]),"Retry-After"),"a repository being removed is asked for again")
+    sync.mutex_lock(&sv.lock)
+    sv.orgs[org].repos[repo].closing=false
+    sync.mutex_unlock(&sv.lock)
+    out=ask(&sv,fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n\r\n",here))
+    testing.expect_value(t,out.status,200)
 }
 
 // The parser refuses what two readers of one stream could read apart, and

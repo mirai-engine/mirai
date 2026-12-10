@@ -141,11 +141,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if k==nil {return refuse_store(se,id,refusal)}
         e:=authority.repo_set(b,org,se.key,x)
         store_done(sv,k)
-        if e!=.None {
-            // What was held of a repository that is not listed is let go.
-            repo_drop(sv,org,x.id)
-            return settle(se,id,e)
-        }
+        if e!=.None {return settle(se,id,e)}
         se.standing={}
         server_event(sv,org,.Org,{})
         return answer(se,id)

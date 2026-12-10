@@ -68,9 +68,9 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 - At most `SERVER_CONNECTIONS` (256) connections, a thread each. Before a key is proved a
   connection costs a thread and a handshake, so at most `UNPROVED_MAX` (64) of them are open, and
-  `UNPROVED_PER_ADDRESS` (8) from one address; past those a connection is closed at once. A
-  handshake has `HANDSHAKE_SECONDS` (10), and a connection that asks nothing for
-  `FIRST_REQUEST_SECONDS` (10) after it is closed.
+  `UNPROVED_PER_ADDRESS` (8) from one address; past those a connection is closed at once.
+  Banners and handshake together have `HANDSHAKE_SECONDS` (10), and a connection that asks
+  nothing for `FIRST_REQUEST_SECONDS` (10) after it is closed.
 - Once proved, one device key holds at most `CONNECTIONS_PER_KEY` (16) connections; one more is
   closed after its handshake. A connection that watches nothing and asks nothing for
   `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`). The org's
@@ -87,9 +87,19 @@ deployed. Its options are `hub.SERVE_USAGE`.
   cache:
   each space's packs are measured at most once a minute and what a `Put` writes is counted as it
   comes, and a `Put` while the space holds as much is refused `Full` at its `Put_End`, with the
-  text to ask who runs the server for more or to remove repositories. Nothing already kept is
-  dropped; the sweep makes room in a full cache ([sweep and retention](#sweep-and-retention),
-  `a_quota_refuses_what_passes_it`).
+  text to ask who runs the server for more or to remove repositories. What an org holds is asked
+  in one place (`org_holds`), which reads the packs from their folders and opens no store: a
+  repository with no store, or whose store is being removed, holds nothing; while a folder does
+  not read the last measure stands, and with none a `Put` is refused `Failed`. Nothing already
+  kept is dropped; the sweep makes room in a full cache
+  ([sweep and retention](#sweep-and-retention), `a_quota_refuses_what_passes_it`).
+- A store opens the first time a request takes it, outside the server's lock, so a disk that is
+  slow for one repository holds up no other. One removal of a repository runs at a time and
+  waits for the requests that hold it; another that asks meanwhile leaves at once, a request
+  that comes meanwhile is refused `Busy`, and a change to a repository that the org refuses
+  touches nothing of it (`a_repository_is_removed_by_one_of_those_that_ask`,
+  `a_removal_races_requests_and_each_is_answered`,
+  `a_refused_change_to_a_repository_disturbs_none_of_it`).
 
 ## Sweep and retention
 
@@ -99,8 +109,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
     move theirs for `HEAD_DAYS` (90; `authority.heads_retire`), then keeps what a bookmark or a
     head of that repository reaches, and reclaims the rest. A document that does not read keeps
     everything;
-  - a repository it lists no more and still has documents of (a removal the server did not
-    finish) is removed whole;
+  - a repository it lists no more and still has documents or a store of (a removal the server
+    did not finish; `repos_held`) is removed whole;
   - in its cache, when it holds `--cache-quota` or more, it forgets the half of the keys asked
     for or given longest ago (what nobody asked for since the server started counts as oldest),
     then reclaims what no key names.
