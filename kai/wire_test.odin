@@ -311,6 +311,38 @@ an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
     }
 }
 
+// Two ends of different wires that meet are each told Version, whichever
+// began and however soon the other closes: neither takes it for a line that
+// carries nothing.
+@(test)
+two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
+    End :: struct {socket:net.TCP_Socket,remote:net.Endpoint,initiator:bool,error:Error}
+    for round in 0..<40 {
+        listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+        if !testing.expect(t,le==nil,"listens") {return}
+        bound,_:=net.bound_endpoint(listener)
+        client,ce:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,bound.port)
+        if !testing.expect(t,ce==nil,"dials") {return}
+        socket,remote,ae:=net.accept_tcp(listener)
+        if !testing.expect(t,ae==nil,"accepts") {return}
+        // The end of the other wire, which closes as soon as it knows.
+        other:=End{socket=socket,remote=remote,initiator=round%2==0}
+        run:=thread.create_and_start_with_poly_data(&other,proc(x:^End) {
+            c:^Conn
+            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0009\n")
+            if c!=nil {conn_release(c)}
+            net.close(x.socket)
+        },context)
+        c,e:=conn_open(client,bound,identity_make(),{},!other.initiator)
+        thread.join(run)
+        thread.destroy(run)
+        testing.expectf(t,c==nil && e==.Version && other.error==.Version,"round %d: this end %v, the other %v",round,e,other.error)
+        if c!=nil {conn_release(c)}
+        net.close(client)
+        net.close(listener)
+    }
+}
+
 // Two processes that make a machine's key at once end with the same one.
 @(test)
 a_machine_key_made_twice_at_once_is_one :: proc(t:^testing.T) {

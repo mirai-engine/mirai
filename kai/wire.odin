@@ -67,7 +67,7 @@ Msg :: enum u8 {
     Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
     Web_Login,     // name, password (no org) -> Ok: the name and password this device signs in with on the server's web view
     Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
-    Sources,       // org, repo, revision, ip [4]u8, count u8 x port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at its next port
+    Sources,       // org, repo, revision, ip [4]u8, port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
     // What follows is read whole and refused: no server does it yet.
     Obliterate,    // org, repo, count u16 x object
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy)
@@ -154,7 +154,7 @@ Conn :: struct {
 
 DIAL_SECONDS :: 5    // a connect that takes longer is given up
 SEND_SECONDS :: 30   // a send the other end takes nothing of for this long ends the connection
-HANDSHAKE_SECONDS :: 10
+HANDSHAKE_SECONDS :: 10 // banners and handshake together, however an end spaces what it sends
 
 // The bytes a connection keeps.
 @(private)
@@ -320,8 +320,10 @@ conn_local :: proc(c:^Conn) -> (ip:[4]u8) {
 // fails. expect, when not zero, is the key the other end must prove. The
 // handshake's keys live on this stack and are zeroed before it returns.
 // Version when the other end's first bytes are not this wire's banner.
+// Banners and handshake have HANDSHAKE_SECONDS together. banner: what this
+// end says its wire is, another only where a test stands for another wire.
 @(private)
-conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool) -> (c:^Conn,error:Error) {
+conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,banner:=WIRE_BANNER) -> (c:^Conn,error:Error) {
     socket_tune(socket)
     me:runtime.Allocator_Error
     if c,me=new(Conn);me!=nil {return nil,.Out_Of_Memory}
@@ -330,7 +332,18 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
         conn_release(c)
         return nil,.Out_Of_Memory
     }
-    net.set_option(socket,.Receive_Timeout,HANDSHAKE_SECONDS*time.Second)
+    began:=time.tick_now()
+    // What is left of the handshake's time is how long its next bytes are waited for.
+    receive :: proc(socket:net.TCP_Socket,bytes:[]u8,began:time.Tick) -> bool {
+        for at:=0;at<len(bytes); {
+            left:=HANDSHAKE_SECONDS*time.Second-time.tick_since(began)
+            if left<time.Millisecond || net.set_option(socket,.Receive_Timeout,left)!=nil {return false}
+            n,e:=net.recv_tcp(socket,bytes[at:])
+            if e!=nil || n<=0 {return false}
+            at+=n
+        }
+        return true
+    }
     hs:Handshake
     handshake_init(&hs,initiator,identity)
     defer handshake_destroy(&hs)
@@ -338,28 +351,42 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
     m2:[NOISE_MSG2]u8
     m3:[NOISE_MSG3]u8
     // carried: every message so far went and came; a handshake that stops for the line, not for a key, is Unreachable.
-    // The initiator sends its first message behind its banner, so an end of another wire answers, or ends, at once.
+    // The initiator sends its first message behind its banner, in one send,
+    // so an end of another wire answers, or ends, at once; what that end
+    // said first is read even when it took none of it, so it is told apart
+    // from a line that carries nothing.
     ok:=false
+    first:[len(WIRE_BANNER)+NOISE_MSG1]u8
+    n:=copy(first[:],banner)
+    wrote:=true
+    if initiator {
+        wrote=handshake_write_1(&hs,first[n:])
+        n=len(first)
+    }
+    carried:=wrote && raw_send(socket,first[:n])
     theirs:[len(WIRE_BANNER)]u8
-    carried:=raw_send(socket,transmute([]u8)string(WIRE_BANNER))
-    if initiator {carried&&=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:])}
-    carried&&=raw_receive(socket,theirs[:])
-    if carried && string(theirs[:])!=WIRE_BANNER {
+    said:=receive(socket,theirs[:],began)
+    if said && string(theirs[:])!=banner {
+        // What an initiator sent behind its banner is taken first: a socket
+        // closed over bytes it never read may cut what the other end has yet
+        // to read, this end's banner.
+        if !initiator {receive(socket,m1[:],began)}
         conn_release(c)
         return nil,.Version
     }
+    carried&&=said
     if initiator {
-        carried&&=raw_receive(socket,m2[:])
+        carried&&=receive(socket,m2[:],began)
         ok=carried && handshake_read_2(&hs,m2[:],m3[:],expect)
         if ok {
             carried=raw_send(socket,m3[:])
             ok=carried
         }
     } else {
-        carried&&=raw_receive(socket,m1[:])
+        carried&&=receive(socket,m1[:],began)
         ok=carried && handshake_read_1(&hs,m1[:],m2[:])
         if ok {
-            carried=raw_send(socket,m2[:]) && raw_receive(socket,m3[:])
+            carried=raw_send(socket,m2[:]) && receive(socket,m3[:],began)
             ok=carried && handshake_read_3(&hs,m3[:]) && (expect=={} || hs.peer==expect)
         }
     }
@@ -435,7 +462,7 @@ raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8,stop:^bool=nil,wait:time.Du
         n,e:=net.recv_tcp(socket,bytes[at:])
         if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {
             if stop!=nil && sync.atomic_load(stop) || wait>0 && time.tick_since(started)>wait {return false}
-            // With neither, a timeout is the handshake's: the other end went quiet.
+            // With neither, the socket's own timeout ends the receive.
             if stop==nil && wait==0 {return false}
             continue
         }
