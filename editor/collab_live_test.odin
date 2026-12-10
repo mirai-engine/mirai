@@ -144,7 +144,7 @@ live_bytes :: proc(size:int,seed:u32) -> []u8 {
 }
 
 // A guest the server introduced connects to its host directly with the
-// claim of its device key, enters the scene, and is recorded as the coauthor
+// claim of its device key, also when its handshake came first, enters the scene, and is recorded as the coauthor
 // under that key. A stroke still open goes with its bytes, which nothing
 // stores; a file past it goes by address, its chunks fetched on
 // CHUNK_CHANNEL, only those of files the host told of.
@@ -155,8 +155,15 @@ a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks :: proc(
     defer {free(host);free(guest)}
     ok:=live_net_init(t,n,host,guest,"collab-live-files",.Writer)
     defer live_net_destroy(n)
-    if !ok || !live_until(t,n,"the guest joins",live_joined) {return}
+    if !ok {return}
+    // The guest's handshake comes before the server introduced it to the host: it waits.
     hs:=collab_state(&host.s)
+    hs.link.guest_count=0
+    for _ in 0..<500 {live_step(n)}
+    testing.expect(t,hs.peers[1].used && !hs.peers[1].admitted && collab_state(&guest.s).phase==.Syncing,"a guest not introduced yet waits")
+    hs.link.guest_count=1
+    hs.link.roles_moved+=1
+    if !live_until(t,n,"the guest joins",live_joined) {return}
     testing.expect(t,hs.peers[1].admitted && hs.peers[1].key==guest.key && hs.peers[1].role==.Writer,"the host knows the guest by the device key it proved")
 
     stroke:=live_bytes(8<<10,7);defer delete(stroke)
@@ -286,4 +293,95 @@ a_guests_local_edits_stay_in_their_change_as_it_stands_on_the_hosts_revision :: 
     testing.expect_value(t,undo,"")
     text,_=os.read_entire_file(file,context.temp_allocator)
     testing.expect_value(t,string(text),"mine\n")
+}
+
+// A guest's edit is recorded in the host's change under the device key it
+// proved, and an agent's turn of the host as its attachment, once each.
+@(test)
+collab_coauthorship_and_agent_turns_record_in_change :: proc(t:^testing.T) {
+    n:=new(Live_Net);defer free(n)
+    host,guest:=new(Live_End),new(Live_End)
+    defer {free(host);free(guest)}
+    kais:=new([2]Kai);defer free(kais)
+    authorship:=new([2]Kai_Authorship)
+    defer {
+        for &q in authorship {delete(q.items);delete(q.waiting)}
+        free(authorship)
+    }
+    ok:=live_net_init(t,n,host,guest,"collab-live-authors",.Writer)
+    host.s.kai,host.s.kai_authorship=&kais[0],&authorship[0]
+    guest.s.kai,guest.s.kai_authorship=&kais[1],&authorship[1]
+    defer {kai_close(&host.s);live_net_destroy(n)}
+    if !ok {return}
+    testing.expect_value(t,kai_enable(&host.s),"")
+    w:=kai_workspace(&host.s)
+    if !testing.expectf(t,w!=nil,"the host's workspace opens: %v",host.s.kai.error) {return}
+    if !live_until(t,n,"the guest joins",live_joined) {return}
+
+    made:=entity_create(&guest.s,{name="Lamp",named=true})
+    prefab_fixture_step(&guest.f)
+    lamp:=api_entity_id(edited_world(&guest.s),made)
+    for _ in 0..<2000 {
+        live_step(n)
+        if api_entity(edited_world(&host.s),lamp)!=core.NONE {break}
+    }
+    if !testing.expect(t,api_entity(edited_world(&host.s),lamp)!=core.NONE,"the host applied the guest's edit") {return}
+
+    TASK :: 7
+    host.edits.author=history.Edit_Author(TASK)
+    entity_create(&host.s,{name="Crate 2",named=true})
+    prefab_fixture_step(&host.f)
+    host.edits.author=history.EDIT_AUTHOR_USER
+
+    testing.expect_value(t,kai_snapshot(&host.s),"")
+    c,e:=vcs.change_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
+    if !testing.expect_value(t,e,vcs.Error.None) {return}
+    testing.expectf(t,len(c.coauthors)==1 && c.coauthors[0]==guest.key,"the guest is a coauthor: %v",c.coauthors)
+    task:u64
+    read:bool
+    if len(c.attachments)==1 && c.attachments[0].type==KAI_TURN {task,read=kai_turn_read(w.repo.s,c.attachments[0].object)}
+    testing.expectf(t,read && task==TASK,"the agent's turn is recorded: %v",c.attachments)
+    testing.expect(t,c.author==host.s.kai.key,"the host signs the change")
+    testing.expect_value(t,kai_snapshot(&host.s),"")
+    again,_:=vcs.change_get(w.repo.s,vcs.repo_working(&w.repo),context.temp_allocator)
+    testing.expect(t,len(again.coauthors)==1 && len(again.attachments)==1,"nothing is recorded twice")
+}
+
+// A guest's claim is its device key over both keys of the session: another
+// key, other session keys or no signature is no claim, and the host admits
+// only a key the server introduced, of a role in the repository; one it did
+// not introduce yet waits.
+@(test)
+a_guests_claim_binds_its_device_key_to_both_session_keys :: proc(t:^testing.T) {
+    e:=new(Live_End);defer free(e)
+    if !live_end_init(t,e,"collab-live-claim") {return}
+    defer live_end_destroy(e)
+    host,_:=wire.dh_key()
+    guest,_:=wire.dh_key()
+    other,_:=wire.dh_key()
+    claim,signed:=collab_claim(&e.s,host.public,guest.public)
+    if !testing.expect(t,signed) {return}
+    stranger:=vcs.identity_make().key
+    blank:[size_of(vcs.Signature)]u8
+    cases:=[]struct{key:vcs.Key,host,guest:wire.Key,claim:[]u8,valid:bool}{
+        {e.key,host.public,guest.public,claim[:],true},
+        {stranger,host.public,guest.public,claim[:],false},
+        {e.key,other.public,guest.public,claim[:],false},
+        {e.key,host.public,other.public,claim[:],false},
+        {e.key,host.public,guest.public,blank[:],false},
+        {e.key,host.public,guest.public,claim[:10],false},
+        {{},host.public,guest.public,claim[:],false},
+    }
+    for c,i in cases {testing.expectf(t,collab_claim_valid(c.key,c.host,c.guest,c.claim)==c.valid,"case %d",i)}
+
+    link:=new(Collab_Link);defer free(link)
+    link.dh=host.public
+    link.guests[0]={key=e.key,role=.Reader,dh=guest.public}
+    link.guests[1]={key=e.key,role=.None,dh=other.public}
+    link.guest_count=2
+    testing.expect_value(t,collab_authorize(link,guest.public,claim[:]).verdict,wire.Verdict.Accept)
+    testing.expect_value(t,collab_authorize(link,guest.public,blank[:]).verdict,wire.Verdict.Refuse)
+    testing.expect_value(t,collab_authorize(link,other.public,claim[:]).verdict,wire.Verdict.Refuse)
+    unknown,_:=wire.dh_key()
+    testing.expect_value(t,collab_authorize(link,unknown.public,claim[:]).verdict,wire.Verdict.Pending)
 }

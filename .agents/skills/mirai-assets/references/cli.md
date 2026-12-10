@@ -87,7 +87,7 @@ mesh.flags.Skinned                     a bit set member, as bool
 
 `asset.document_merge` and `asset.scene_merge` merge three versions of a document into ours and
 list what did not merge. Kai merges assets through them: the asset driver of `cook/kai`, which
-the editor, `mirai kai` and the join of `cook/share` use.
+the editor and `mirai kai` use.
 
 - Rows are paired as in `diff` and values field by field: a field that one side left as it was in
   `<base>` takes the other's. A vector is a whole value. A column whose type only theirs changed

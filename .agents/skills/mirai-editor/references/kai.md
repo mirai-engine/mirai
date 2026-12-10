@@ -264,7 +264,7 @@ server.
   `editor_kai_methods_record_read_and_settle_the_working_copy` (`editor/kai_test.odin`: status,
   the log of changes and of operations, amend, undo by steps and to an operation, redo, restore,
   resolve, prune, and each refusal saying what to do).
-- `collab_coauthorship_and_agent_turns_record_in_change` (`editor/collab_share_test.odin`): the
+- `collab_coauthorship_and_agent_turns_record_in_change` (`editor/collab_live_test.odin`): the
   key of a guest and the turn of an agent recorded in the host's change.
 - `editor_kai_publishes_through_the_server_and_a_launcher_clones_it` (`editor/kai_test.odin`):
   two editors with their stores and a `hub.Server` on 127.0.0.1; the first makes an org with the

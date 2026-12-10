@@ -333,8 +333,6 @@ Numbered layers; a package only imports lower layers.
   and reads an asset kept in `store` by parts.
   `rhi/shared_device` is the device the GPU tests share; only tests import it, also the GPU tests of
   `rhi`, in `rhi/tests`.
-- **3** `exchange`: objects and refs of `store` between peers over the connections of `net` hosts;
-  a headless peer and the editor link it.
 - **3** `render`, `platform`: hybrid renderer and SDL3. `render/abi` declares the constants the
   renderer shares with its shaders, on top of `asset` alone: `cook/shaders` imports it to write
   them for the shaders, since the tool cannot import `render`.
@@ -390,7 +388,6 @@ Numbered layers; a package only imports lower layers.
   driver, the project filter, the operations that need a workspace (commit, backup, publish,
   pull, update, locks) and the source of derived data over the org's cache; the editor and
   `mirai kai` call it alike.
-  `cook/share` shares a project peer to peer: its snapshot from `exchange` peers.
   `cook/author` is what an interface or a
   scene is authored with as a nested document, between its text and the file of the asset, on top of
   `asset`, `ui`, `core`, `host` and `engine/*`: the editor's `ui.*` methods and `mirai ui` and

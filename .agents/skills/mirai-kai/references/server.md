@@ -304,8 +304,9 @@ deployed. Its options are `hub.SERVE_USAGE`.
   has no dynamic loader and needs nothing installed. A release attaches the same executable.
 - The store needs a local ext4 or xfs volume, not overlayfs or a network filesystem.
 - Ports: TCP 7350 (`--port`) open to the internet for the org's machines, which reach it with
-  their own Noise connection and need no TLS; the web view stays on loopback behind the proxy,
-  which listens on 443.
+  their own Noise connection and need no TLS, and UDP on the same number for the echo of live
+  sessions ([live sessions](sync.md#live-sessions)); the web view stays on loopback behind the
+  proxy, which listens on 443.
 - A unit, as an unprivileged user, and a Caddy site in front of the web view:
 
 ```ini

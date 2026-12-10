@@ -58,6 +58,7 @@ COLLAB_PRESENCE_INTERVAL :: 1.0/12
 COLLAB_EDIT_INTERVAL :: 1.0/30
 COLLAB_PRESENCE_SEEN :: 3.0 // seconds
 COLLAB_MESSAGE_BYTES :: 1<<30 // what one message may hold: a peer that sends more is cut off
+COLLAB_HELLO_BYTES :: 256     // a Hello a host keeps while it waits to admit its sender
 COLLAB_HELLO_TIMEOUT :: 10.0
 COLLAB_LEAVE_WAIT :: 8*time.Millisecond // for the pump and the worker to send the goodbye
 COLLAB_PLAYING :: u8(1) // presence: inside a Play or a Simulate of its own
@@ -127,6 +128,7 @@ Collab_Peer :: struct {
     role:vcs.Role,       // the host: its role in the repository; one that only reads edits nothing
     admitted:bool,       // the host: its key is one the server introduced; until then nothing of it is read
     dh:wire.Key,         // the host: its key of the session
+    hello:[dynamic]u8,   // the host: its Hello, while it waits to be admitted
     orbit:Orbit,
     has_pose:bool,
     playing:bool,        // is inside a Play or a Simulate of their own
@@ -581,6 +583,7 @@ collab_peer_free :: proc(peer:^Collab_Peer) {
     for message in peer.out[peer.head:] {delete(message)}
     delete(peer.out)
     delete(peer.incoming)
+    delete(peer.hello)
     collab_chunk_peer_free(&peer.chunks)
     peer^={}
 }
@@ -682,7 +685,13 @@ collab_update :: proc(s:^Session) {
         collab_end(st,"the host did not answer")
         return
     }
-    for &peer in st.peers {
+    for &peer,i in st.peers {
+        // A connection the server never introduced is let go.
+        if st.role==.Host && i>0 && peer.used && !peer.admitted && now-peer.connected_at>COLLAB_HELLO_TIMEOUT {
+            collab_disconnect(st,peer.connection,.Unauthorized)
+            collab_peer_free(&peer)
+            continue
+        }
         if peer.used && peer.connection!=0 || st.role==.Guest {collab_flush(st,&peer)}
     }
 }
@@ -711,11 +720,11 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
                 return
             }
             st.peers[slot]={used=true,connection=command.connection,connected_at=now}
-            collab_admit(st,&st.peers[slot],command.data,command.authorization)
+            collab_admit(s,st,slot,command.data,command.authorization,now)
         }
     case .Authorized:
         for &peer,i in st.peers {
-            if i>0 && peer.used && peer.connection==command.connection {collab_admit(st,&peer,nil,command.authorization)}
+            if i>0 && peer.used && peer.connection==command.connection {collab_admit(s,st,i,nil,command.authorization,now)}
         }
     case .Disconnected:
         if st.role==.Guest {
@@ -744,7 +753,14 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
             for &peer,i in st.peers {
                 if i>0 && peer.used && peer.connection==command.connection {from=i;break}
             }
-            if from<0 || !st.peers[from].admitted {return}
+            if from<0 {return}
+            // A guest's Hello may come before the server introduced it: kept, and read once it is admitted.
+            if peer:=&st.peers[from];!peer.admitted {
+                if int(command.channel)==CONTROL_CHANNEL && !command.more && len(peer.hello)==0 && len(command.data)>0 && len(command.data)<=COLLAB_HELLO_BYTES && command.data[0]==u8(Collab_Message.Hello) {
+                    append(&peer.hello,..command.data)
+                }
+                return
+            }
         }
         sender:=&st.peers[max(from,0)]
         if int(command.channel)==CHUNK_CHANNEL {
@@ -762,10 +778,17 @@ collab_command :: proc(s:^Session,st:^Collab_State,command:wire.Command,now:f64)
 // The host admits a connection as authorize said of it: identity, the key
 // of the session it proved (the data of Connected), or none to keep it.
 @(private)
-collab_admit :: proc(st:^Collab_State,peer:^Collab_Peer,identity:[]u8,authorization:wire.Authorization) {
+collab_admit :: proc(s:^Session,st:^Collab_State,from:int,identity:[]u8,authorization:wire.Authorization,now:f64) {
+    peer:=&st.peers[from]
     peer.admitted=authorization.verdict==.Accept
     if identity!=nil {peer.dh=wire.Key{};copy(peer.dh[:],identity)}
     if key,role,found:=collab_guest_of(st.link,peer.dh[:]);found {peer.key,peer.role=key,role}
+    if peer.admitted && len(peer.hello)>0 {
+        hello:=peer.hello
+        peer.hello=nil
+        defer delete(hello)
+        collab_receive(s,st,from,hello[:],now)
+    }
 }
 
 // What a guest whose host did not answer can do.

@@ -387,8 +387,9 @@ collab_claim_valid :: proc(key:vcs.Key,host,guest:wire.Key,claim:[]u8) -> bool {
 }
 
 // The host's net.Host admits the keys the server introduced, of a guest of a
-// role of its own in the repository that proved its device key. On the
-// worker of the host.
+// role of its own in the repository that proved its device key; a key it
+// did not introduce yet waits for its introduction, which may come after the
+// guest's handshake. On the worker of the host.
 @(private)
 collab_authorize :: proc(data:rawptr,peer:wire.Key,claim:[]u8) -> wire.Authorization {
     link:=(^Collab_Link)(data)
@@ -399,7 +400,7 @@ collab_authorize :: proc(data:rawptr,peer:wire.Key,claim:[]u8) -> wire.Authoriza
         if x.role<.Reader || !collab_claim_valid(x.key,link.dh,peer,claim) {return {}}
         return {verdict=.Accept,class=.Member}
     }
-    return {}
+    return {verdict=.Pending}
 }
 
 // The guest the host admitted as dh: its device key and role.

@@ -3,12 +3,9 @@ name: mirai-store
 description: Mirai machine-wide content-addressed store (the `store` package) - chunks in
   append-only packs, objects as trees of chunks read by group and offset, refs, commits and
   batches, index generations, the root's lock between batches and the sweep that compacts packs,
-  the scrub, leases, open pack files and the default root - and the `exchange` package that moves
-  the chunks of objects and refs between peers over `net` (asks with a budget, wants as objects,
-  priorities, several sources, lying peers, serve filters). Use when storing or sharing heavy
-  content between projects or peers, building a derived data cache or version control on top of
-  it, fetching an object from another machine, or diagnosing a corrupt, missing, slow or growing
-  store.
+  the scrub, leases, open pack files and the default root. Use when storing or sharing heavy
+  content between projects, building a derived data cache or version control on top of it, or
+  diagnosing a corrupt, missing, slow or growing store.
 ---
 
 # Mirai store
@@ -38,12 +35,10 @@ the derived data cache that use it decide what a ref means and what is live.
 - Sweep, compaction, generations and scrub: `store/sweep.odin`; leases: `store/leases.odin`. The
   sweep a long-running owner calls, with what is live on the machine: `asset.store_sweep`
   (`asset/collect.odin`).
-- Moving objects and refs between peers (`exchange`): what its owner calls →
-  [exchange](references/exchange.md#what-the-owner-calls), its rules →
-  [invariants](references/exchange.md#invariants), its tests →
-  [verification](references/exchange.md#verification).
-- Sharing a whole project over the exchange (`mirai share`, `mirai join`):
-  [sharing](../mirai-projects/references/projects.md#sharing-a-project).
+- Moving objects between machines: Kai's chunk messages (`kai/chunks.odin`,
+  [sync](../mirai-kai/references/sync.md#push)) and, in a live session of the editor, the same
+  chunks between editors
+  ([collaboration](../mirai-editor/references/collaboration.md#what-travels)).
 - Kai (version control, an org's server and its build cache), which keeps its records, what a
   machine was told and, on a server, each org's repositories and cache as objects and refs of
   stores like this one:

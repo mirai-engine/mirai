@@ -217,7 +217,7 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   manifest lists in `sources`, read by `cook/kai` `checkouts_read` when the workspace opens and
   after a clone writes its files) and operating-system litter (`.DS_Store`, `Thumbs.db`,
   `desktop.ini`). `vcs.structural(path)` is the one answer to "is this the project's own?" that
-  the editor's watch, a session copy and `cook/share` ask.
+  the editor's watch and a session copy ask.
 - **The list** is one file, the root entry spelled `.kaiignore` byte for byte on every system,
   versioned as any file and never left out itself. A root entry that differs from it in case
   alone (`.KAIIGNORE`) is refused with `Error.Ignore` rather than read on one system and missed on

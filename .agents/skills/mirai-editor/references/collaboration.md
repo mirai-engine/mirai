@@ -1,11 +1,16 @@
 # Collaboration
 
-Code: `collab.odin`, `collab_api.odin`, `collab_project.odin` (the project that travels),
-`collab_play.odin` (the host's networked games) and `collab_invites.odin` (invitations between
-the members of the project's Kai org).
+Code: `collab.odin`, `collab_api.odin`, `collab_project.odin` (the session's thread with the org's
+server and the keys of the session), `collab_chunks.odin` and `collab_files.odin` (the files that
+travel), `collab_play.odin` (the host's networked games) and `collab_invites.odin` (invitations
+between the members of the project's Kai org).
 
 - Several editors share one's scene. The **host** owns the file and orders the edits; a **guest**
   receives the whole scene on entering and keeps its copy in memory.
+- A session is one of a **repository of the project's Kai org**: only members with a role of their
+  own in it (`org_repo_peer`, `Reader` or more) see and join it, never outsiders, also on a
+  `Public` repository. The org's server lists the sessions and introduces the editors; the session
+  itself goes directly between them over UDP (`net`), never through the server.
 - It is edit collaboration: each editor plays its own copy, or joins the host's networked game
   ([where each one plays](#where-each-one-plays)). It uses only the `net` transport (`mirai:net`),
   which belongs to the engine, not the `multiplayer` plugin's game network: collaborating does not
@@ -13,34 +18,54 @@ the members of the project's Kai org).
 
 ## Entering and leaving
 
-- A scene is shared with `--share [port]`, Session > Host or `collab.host`, and entered with
-  `--join <invitation>`, Session > Join or `collab.join`, with the host's invitation code. The name
-  comes from `--name`, the Name field of Session or `name` of the API. It is left with Session >
-  Stop (host) or Leave (guest), or `collab.leave`, and the scene stays as it is.
-- Joining **replaces** the guest's scene. Sharing and joining require `Edit`, the store the editor
-  started with (`--store`, else the machine's) and no open session (`Busy`); sharing, and joining
-  into the open project, a project with an assets folder. `COLLAB_PEERS` editors fit.
-- On sharing, the host makes the key of the session and shows its invitation code
-  ([invitations](../../mirai-networking/references/networking.md)): the address of its network
-  (`address_lan`: the one the system uses toward the internet, not a virtual adapter's), the one
-  the router mapped for it ([port mapping](../../mirai-networking/references/port-mapping.md)) and
-  the key. Whoever enters without that key gets no answer and times out; the host's log shows
-  the code each time it changes.
-- The host sees one code in Session, once the router answered: a guest asks at both addresses at
-  once, so the same code joins from the host's network and from outside it. A guest's networked
-  Play joins the host's game at those same addresses with the game's port and its mapping.
+- A session is hosted with `--share [port]`, Session > Host or `collab.host`, and joined with
+  `--join <host>`, Join on a row of Session's LIVE list or `collab.join` (`host`: a name,
+  name@device or at least 4 hex digits of its key; empty: the only session). The name comes from
+  `--name`, the Name field of Session or `name` of the API. It is left with Session > Stop (host)
+  or Leave (guest), or `collab.leave`, and the scene stays as it is. `--share` and `--join` wait
+  up to `COLLAB_ASKED_WAIT` for the project's workspace to know its org.
+- Hosting and joining require `Edit`, the store the editor started with (`--store`, else the
+  machine's), a project with an assets folder that is a Kai workspace of an org's repository
+  (`No_Org`) and no open session (`Busy`). `COLLAB_PEERS` editors fit. Joining **replaces** the
+  guest's scene.
+- **Hosting** records the working copy (`kai_prepare`) and its thread (`Collab_Link`) backs it up
+  as this device's head (`ka.backup`: main does not move), asks the server's echo where its UDP
+  comes from, and opens the session on its watching connection (`remote.live_open`) with its key
+  of the session and its addresses: its network (`address_lan`), what its router mapped
+  ([port mapping](../../mirai-networking/references/port-mapping.md), waited for up to
+  `COLLAB_MAPPING_WAIT`) or its global IPv6, and what the echo saw. The session lasts as long as
+  that connection; a host that no longer writes in the repository ends it.
+- **Joining** finds the host's session (`live_list`), stands the working copy on the host's
+  revision (`kai_switch`; a job brings the files this machine lacks from the org's server), then
+  joins (`live_join`): the server tells the host (`Session_Meet`) and the guest where each other
+  is, both send a few datagrams (`live_punch`) and the guest connects with the claim of its device
+  key. Phases: `Connecting` (asking the server), `Updating` (the switch), `Syncing` (the scene),
+  `Joined`.
+- **The guest's own edits.** What it changed and did not commit stays in the change it had (Kai's
+  operation log keeps it; `kai.undo` once out of the session takes it back): `kept` of
+  `collab.status` names it and a notice says so. No three-way merge happens on joining.
+- **Who is admitted.** Each end has a key of the session (`wire.dh_key`); the guest's claim is its
+  Kai Ed25519 device key signing `COLLAB_CLAIM` and both session keys (`collab_claim`). The host's
+  `net.Host` admits (`collab_authorize`) only a key the server introduced, of a guest with a role
+  in the repository, whose claim is valid; one that arrives before the server's introduction
+  waits (`Pending`) and is admitted once it comes. Its changes are recorded under that device key
+  ([authors](kai.md#authors)).
+- **Readers** see the scene, move and select; the host drops their `Edit`, `File` and
+  `File_Inline`. A role taken away (`Event(.Org)`) is read again at once and the host lets the
+  guest go (`Revoked`).
+- **When the direct connection fails**, the guest says what to do: the host's router may need
+  UPnP, a forwarded UDP port, IPv6 or a VPN; `nat_probe_ok` of `collab.status` says whether the
+  server's echo saw this end's UDP.
 - **Rejoining.** Each editor has an id (`Collab.client`, in the Hello): one that enters again while
   the host holds its previous connection takes its place and its color, and that connection is
   closed with what it had selected. Whoever leaves the session's list retains nothing.
-- `collab.host` and `collab.join` return while the project is being prepared. Query `collab.status`
-  for the host's invitation or the guest's `Joined` phase. `Ended` gives the reason the session
-  stopped. In `Updating`, the host prepares its first offer or the guest brings its folder to it.
+- `collab.host` and `collab.join` return at once. Query `collab.status` for the phase; `Ended`
+  gives the reason the session stopped and what to do.
 
 ## Invitations between members
 
-- `collab_invites.odin`. When the open project is a workspace of a repository of a Kai org, a
-  host's Session popup lists under MEMBERS the other members of the org (read again once the
-  team's view moved), each with Invite: one click sends the session's code to that member as a
+- `collab_invites.odin`. A host's Session popup lists under MEMBERS the other members with a role
+  in the repository (read again once the team's view moved), each with Invite: one click sends a
   note through the org's server (`remote.note`), which reaches the editors of that member
   connected to the server; one that reaches none says so. It reads Invited until the member
   declines (Declined, and Invite again); offers last as long as the host's session.
@@ -48,67 +73,47 @@ the members of the project's Kai org).
   ([Kai in the editor](kai.md#team)) into `Collab.invites`, dropping those whose sender is no
   member of the org: one invitation per sender, the newest, up to `COLLAB_INVITES`. While one
   waits the Session button shows an accent dot in place of the green one, and the popup lists
-  INVITATIONS (who invites, to which repository) with Accept (joins as Session > Join into the
-  open project; a refused join keeps the invitation), Decline (tells the sender by note and drops
-  it) and Ignore (drops it, telling nobody, blocking nothing).
-- `collab.status` gives `members` and `invites`; `collab.invite` offers to a member and
-  `collab.answer` answers an invitation, each by a name or at least 4 hex digits of a key.
+  INVITATIONS (who invites, to which repository) with Accept (joins the sender's session; a
+  refused join keeps the invitation), Decline (tells the sender by note and drops it) and Ignore
+  (drops it, telling nobody, blocking nothing).
+- Without a session, the popup lists under LIVE the sessions others host of the open repository,
+  as the watch read them (`kai_watch_sessions`, again on each `Sessions` event), each with Join.
+- `collab.status` gives `sessions`, `members` and `invites`; `collab.invite` offers to a member
+  and `collab.answer` answers an invitation, each by a name or at least 4 hex digits of a key.
 - Tests: `collab_invites_keep_one_offer_per_sender_and_mark_declines`,
   `collab_invite_answers_move_the_invitation` and
   `the_share_popup_lists_invitations_with_their_answers` (`collab_invites_test.odin`);
-  `accepting_an_invitation_joins_the_hosts_session` (`collab_share_test.odin`);
   `collab_notes_read_back_and_refuse_what_is_none` (the note's bytes) and a note delivered
   through a server in `editor_kai_publishes_through_the_server_and_a_launcher_clones_it`
   (`kai_test.odin`).
 
 ## The project
 
-- The session and `mirai share` use the same project transport
-  ([sharing a project](../../mirai-projects/references/projects.md#sharing-a-project)), with the
-  same node of `cook/share`. A session invitation works with `mirai join` to fetch the project.
-  Live edits go to the editors admitted to the scene. An editor presented with an invitation
-  from `mirai share` reads the offer before writing any files and tells the user to run
-  `mirai join`.
-- **Hosting** takes the snapshot on a worker and offers it under the session's key. The
-  invitation becomes available after the snapshot is published and router mapping is resolved.
-  Session leases hold what it serves and what it fetches.
-- **Joining** first runs the join of `cook/share` (phase `Updating`), and only then says Hello and
-  receives the scene. Into the open project (Session > Join, or `collab.join` without `folder`) it
-  is the three-way update: a file both changed is merged by the drivers of Kai when they resolve
-  it, and otherwise stays the guest's and is listed as kept, never overwritten. Into another
-  `folder` (new, or joined before), once the files are
-  there the editor opens that folder as File > Open project does, and the editor started on it
-  joins the session again with the same invitation, which then finds nothing to fetch. A guest
-  needs none of the files beforehand.
-- Session shows the join's step (files and bytes, rate and time left) where it shows the phase,
-  and after it the files kept and those not written; `join` of `collab.status` gives the same.
-- **What the host changes during the session** (an import, a saved asset, a source file, a file
-  moved or removed) reaches the joined guests: the host watches its
-  folder, and once its files have been quiet for `COLLAB_OFFER_QUIET` it takes the snapshot again,
-  at most once a `COLLAB_OFFER_EVERY`. The previous offer stays available while its replacement
-  is prepared. When it differs the host sends `Project` through the session. A guest that gets
-  it runs the same join into its open project,
-  as soon as the update it runs ends: only what differs is fetched, and the three-way rule keeps
-  and lists what it changed. What it wrote reloads as any file changed on disk. A guest's
-  document has no file of its own, so the scene file the host writes does not apply its edits a
-  second time.
+- The project travels through Kai, not through the session: the guest's working copy stands on
+  the host's revision before it enters.
+- **What the host changes during the session** reaches the guests through the revision it stands
+  on: when its working change moves (a commit, a snapshot), at most once a
+  `COLLAB_REVISION_EVERY`, its thread backs it up and opens the session there, and the host sends
+  `Project` with that revision. A guest switches its working copy to it once the switch it runs
+  ends; what the session gave it in memory stays. What Kai wrote reloads as any file changed on
+  disk. A guest's document has no file of its own, so the scene file the host writes does not
+  apply its edits a second time.
 - A guest's own imports and file changes do not travel to the host as files; the asset files
   edited in the session travel as below.
+- Tests: `a_guests_local_edits_stay_in_their_change_as_it_stands_on_the_hosts_revision`
+  (`collab_live_test.odin`).
 
 ## What travels
 
 - **The whole scene**, once on entering: what `scene.capture` writes, as one message over the
   reliable channel. The guest loads it with `scene.replace`: one that does not fit whole leaves its
-  world as it was and ends the session. The files it needs arrived before, with
-  [the project](#the-project).
+  world as it was and ends the session. The files it needs are its working copy, at the host's
+  revision ([the project](#the-project)).
 - The network half of the session runs in its own thread (`worker_start`): an editor busy for a
   while (generating a game's world, a long frame) keeps responding and nobody gives it up for gone.
-- The node of `cook/share` is pumped on another thread (`Collab_Pump`, `share.node_pump` every
-  `COLLAB_PUMP_SLEEP`), as `mirai join` pumps its own: joins, takes and the chunks served move at
-  the network's pace whatever the editor's frame rate (behind other windows,
-  `EDITOR_BACKGROUND_FPS`). The commands of the session's channels wait in the node in the order
-  they came (`keep_others`, `share.node_take`) for `collab_update` on the editor's thread; the
-  editor calls the host between `collab_host_lock` and its unlock. The pump reads no editor state.
+- Channels: `CONTROL_CHANNEL` (reliable: the scene, edits and messages), `PRESENCE_CHANNEL`
+  (unreliable) and `CHUNK_CHANNEL` (reliable: the chunks of files). The session's UDP is wrapped
+  (`remote.live_transport`) so the server's echo and the punches never reach the session.
 - Reliable messages wait in each peer's queue (`Collab_Peer.out`) and stream into the channel as
   it drains (`message_send` with `sent`); the pieces they arrive in are joined in
   `Collab_Peer.incoming`. Collaboration never cuts a message itself: the transport does.
@@ -149,16 +154,22 @@ the members of the project's Kai org).
   the two an editor may hold instances of a file it does not have yet: they read as stale and no
   end refreshes them by itself ([overrides](prefabs.md#overrides)).
 - **Pings** (`collab_ping.odin`): [figures](editor.md#pings).
-- **Asset files** (`collab_files.odin`, one `File` message): what changes an asset file in
-  an editor (an agent's material, a painted texture, an undo) travels to the others (`file_changed`,
-  `file_set`) by its address: the sender puts it in its store and the message carries its path,
-  address, size and whether it is there; the others fetch over the exchange of the session only
-  the chunks their stores lack, so a file of any size travels. The host takes it once it has it
-  whole, writes it with its step, records who changed it ([authors](kai.md#authors)) and passes
-  it on; a guest keeps it in the memory of its registry while it is in the session and forgets it
-  when it leaves. To whoever enters, the host sends after the scene the files its registry holds,
-  which the folder the guest joined with lacks. `fetching` of `collab.status` counts those on
-  their way; one whose sender left before it arrived is told.
+- **Asset files** (`collab_files.odin`): what changes an asset file in an editor (an agent's
+  material, a painted texture, an undo) travels to the others (`file_changed`, `file_set`). A file
+  of a stroke still open (`edits.open`) up to `COLLAB_INLINE_MAX` goes with its bytes
+  (`File_Inline`): nothing is stored while dragging. Otherwise the sender puts it in its store and
+  `File` carries its path, address, size and whether it is there; the others ask the sender for
+  the chunks their stores lack on `CHUNK_CHANNEL` (`collab_chunks.odin`: `Get` of up to
+  `COLLAB_CHUNK_ASK`, answered by `Data` as the sender's store keeps them, checked against their
+  addresses), so a file of any size travels. An end serves only the chunks of files it told of
+  (`Collab_State.served`); a chunk it does not serve is answered as lacked. The host takes a file
+  once it has it whole, writes it with its step, records who changed it ([authors](kai.md#authors))
+  and passes it on; a guest keeps it in the memory of its registry while it is in the session and
+  forgets it when it leaves. To whoever enters, the host sends after the scene the files its
+  registry holds. `fetching` of `collab.status` counts those on their way; one whose sender left
+  or did not serve it is told.
+- Tests: `a_guest_the_server_introduced_joins_directly_and_files_travel_as_chunks` and
+  `a_reader_edits_nothing_and_a_revoked_guest_is_let_go` (`collab_live_test.odin`).
 - Bar avatars in [panels](panels.md#layout).
 
 Edits:
@@ -182,14 +193,10 @@ Edits:
 
 ## Compatibility
 
-- The handshake carries `COLLAB_WIRE`, the version of the messages and of `cook/share`, so a guest
-  built from another project still gets the host's files. Its Hello carries the world layout: a
-  hash of `COLLAB_VERSION` and of names and sizes of the `World` tables, and the key of its
-  editor, which the host records the guest's changes under.
+- The handshake carries `COLLAB_VERSION`. The Hello carries the world layout: a hash of
+  `COLLAB_VERSION` and of names and sizes of the `World` tables.
 - If the layout differs, the host refuses the Hello (`Denied_Version`) and the guest's session
-  ends saying to build its editor, whose files are the host's by then, and join again. A guest
-  that joins into another folder never meets it: the editor opened there is built from the host's
-  files.
+  ends saying to build its editor, whose files are the host's revision by then, and join again.
 
 ## When the host changes scene
 
