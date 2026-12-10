@@ -820,6 +820,25 @@ a_mount_is_the_files_of_what_it_pins_and_its_edits_go_to_its_repository :: proc(
     for d in status.changes {append(&paths,d.path)}
     testing.expectf(t,ste==.None && slice.equal(paths[:],[]string{"a.txt","b.txt","lib/engine","vendor"}),"the files of the workspace are its own and its mounts: %v",paths)
 
+    // A mount a workspace's only leaves out leaves the disk with what it
+    // drops and comes back with the list taken off.
+    testing.expect_value(t,workspace_only(&w,{"a.txt"}),Error.None)
+    dropped,de:=workspace_drop_unused(&w)
+    testing.expectf(t,de==.None && dropped==3,"b.txt and the files of both mounts leave: %v %d",de,dropped)
+    testing.expect(t,!os.exists(strings.concatenate({root,"/vendor/x.txt"},context.temp_allocator)),"a mount left out leaves the disk")
+    gone_mounts:=make([dynamic]Mount_At,context.temp_allocator)
+    left:=make([dynamic]bool,context.temp_allocator)
+    workspace_mounts(&w,&gone_mounts,&left)
+    testing.expectf(t,len(left)==2 && left[0] && left[1],"their entries stay, absent: %v",left)
+    workspace_snapshot(&w)
+    kept,_=tree_entry(&f.s,w.state.tree,"lib/engine")
+    testing.expect(t,kept.address==edited.address,"a snapshot keeps an absent mount's pin")
+    testing.expect_value(t,workspace_only(&w,{}),Error.None)
+    written,he=workspace_hydrate(&w,nil)
+    testing.expectf(t,he==.None && written==3,"what was dropped comes back: %v %d",he,written)
+    testing.expect_value(t,read(root,"lib/engine/engine.txt"),"mine\n")
+    testing.expect_value(t,read(root,"vendor/x.txt"),"far")
+
     // Taken out, its files leave the disk and the tree.
     _,se=workspace_mount_set(&w,"vendor",{})
     testing.expect_value(t,se,Error.None)

@@ -1633,16 +1633,29 @@ workspace_only :: proc(w:^Workspace,only:[]string) -> Error {
 }
 
 // Takes off the disk the files the workspace's only leaves out and that are
-// as the working change has them: their entries stay, absent. dropped: how
-// many left the disk.
+// as the working change has them, and the files of each mount it leaves
+// out: their entries stay, absent. dropped: how many left the disk.
 workspace_drop_unused :: proc(w:^Workspace) -> (dropped:int,error:Error) {
     if len(w.state.only)==0 {return 0,.None}
     workspace_snapshot(w) or_return
     updates:=make([dynamic]Index_Update,context.temp_allocator)
+    mounts:=make([dynamic]Diff,context.temp_allocator)
     for row in w.index.rows {
-        if row.flags&(STAT_ABSENT|STAT_MOUNT)!=0 {continue}
+        if row.flags&STAT_ABSENT!=0 {continue}
         path:=stat_path(&w.index,row)
         if only_holds(w.state.only[:],path) {continue}
+        if row.flags&STAT_MOUNT!=0 {
+            // The snapshot sent its edits to the mounted repository, so its
+            // files are as its pin has them; a checkout of a mount the list
+            // leaves out takes them off.
+            files:=make([dynamic]File,context.temp_allocator)
+            mount_files(w.repo.s,row.address,path,&files) or_return
+            entry:=File{kind=.Mount,address=row.address}
+            append(&mounts,Diff{path=strings.clone(path,context.temp_allocator),before=entry,after=entry})
+            dropped+=len(files)
+            continue
+        }
+        if n:=len(mounts);n>0 && path_under(path,mounts[n-1].path) {continue}
         entry:=tree_entry(w.repo.s,w.state.tree,path) or_return
         if entry.address!=row.address {continue}
         full:=path_join(w.root,path)
@@ -1653,8 +1666,10 @@ workspace_drop_unused :: proc(w:^Workspace) -> (dropped:int,error:Error) {
         append(&updates,Index_Update{path=strings.clone(path,context.temp_allocator),row=x})
         dropped+=1
     }
-    if len(updates)==0 {return 0,.None}
-    index_merge(&w.index,updates[:]) or_return
-    index_save(w,&w.index) or_return
+    if len(updates)>0 {
+        index_merge(&w.index,updates[:]) or_return
+        index_save(w,&w.index) or_return
+    }
+    if len(mounts)>0 {checkout(w,w.state.tree,mounts[:]) or_return}
     return
 }

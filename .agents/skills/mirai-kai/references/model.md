@@ -248,7 +248,8 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   Only the files of the list come from the server (`fetch_files` and `files_lacking` with `only`,
   `kai.span_paths`). `mirai kai pull <org> <repository> [folder] --only a,b` starts one;
   `mirai kai workspace only <path...>` makes the list and writes what it takes in, `--all` takes
-  every file, `--drop-unused` takes off the disk what the list leaves out and nobody changed
+  every file, `--drop-unused` takes off the disk what the list leaves out and nobody changed,
+  and the files of each mount it leaves out
   (`workspace_only`, `workspace_drop_unused`, `cook/kai` `only_set`, `only_drop`).
   `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`.
 
