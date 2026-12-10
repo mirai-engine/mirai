@@ -295,6 +295,120 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     testing.expect(t,me==.None && m.held==merged,"the publish after the pull moves main")
 }
 
+// A shared bookmark moves only to a change that comes from where it is: to a
+// descendant it moves and to where it is it stays; to an ancestor, a sibling
+// or a change of another history it is refused as Diverged, an admin as a
+// writer, with what to do instead. A device's own head has no such rule.
+// Going back is a revert: a new change over where the bookmark is with the
+// files of a place its journal keeps, which another takes forward again; the
+// journal says who moved it where and why, and the org's log has each move.
+@(test)
+a_bookmark_moves_only_forward_on_the_server :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-forward")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+
+    first:=change_of(t,&a.s,&a.identity,{{"a.txt","one"}})
+    tip:=change_of(t,&a.s,&a.identity,{{"a.txt","two"}},{first})
+    child:=change_of(t,&a.s,&a.identity,{{"a.txt","three"}},{tip})
+    sibling:=change_of(t,&a.s,&a.identity,{{"a.txt","other"}},{first})
+    merged:=change_of(t,&a.s,&a.identity,{{"a.txt","both"}},{sibling,child})
+    unknown:=change_of(t,&a.s,&a.identity,{{"z.txt","elsewhere"}})
+    for revision in ([]kai.Revision{merged,unknown}) {testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,revision,nil),kai.Error.None)}
+    m,me:=remote.bookmark_move(&a.l,org,repo,"main",{},tip)
+    testing.expect(t,me==.None && m.held==tip)
+
+    Case :: struct {name:string,by:^Device,to:kai.Revision,moves:bool}
+    cases:=[]Case{
+        {"where it is",&b,tip,true},
+        {"an ancestor",&b,first,false},{"an ancestor, an admin's",&a,first,false},
+        {"a sibling",&b,sibling,false},{"a sibling, an admin's",&a,sibling,false},
+        {"a change of another history",&b,unknown,false},
+        {"a descendant",&b,child,true},
+        {"a descendant by its second parent",&a,merged,true},
+        {"an ancestor again",&a,child,false},
+    }
+    at:=tip
+    for c in cases {
+        m,me=remote.bookmark_move(&c.by.l,org,repo,"main",at,c.to)
+        if c.moves {
+            testing.expectf(t,me==.None && m.lacking==0 && m.held==c.to,"%s: %v",c.name,me)
+            at=c.to
+        } else {
+            testing.expectf(t,me==.Stale && c.by.l.refusal==.Diverged && strings.contains(c.by.l.why,"only moves forward: mirai kai pull") && strings.contains(c.by.l.why,"--revert"),"%s: %v %v %q",c.name,me,c.by.l.refusal,c.by.l.why)
+        }
+        refs,_,fe:=remote.refs_read(&a.l,org,repo)
+        testing.expectf(t,fe==.None && authority.refs_bookmark(&refs,"main")==at,"%s: main is elsewhere",c.name)
+    }
+    // Who saw it elsewhere is told where it is, whatever it asked for.
+    m,me=remote.bookmark_move(&b.l,org,repo,"main",tip,first)
+    testing.expect(t,me==.None && m.held==merged)
+    // Another bookmark is made anywhere, and a device's head goes where its device says.
+    m,me=remote.bookmark_move(&b.l,org,repo,"old",{},first)
+    testing.expect(t,me==.None && m.held==first)
+    m,me=remote.head_set(&a.l,org,repo,first)
+    testing.expect(t,me==.None && m.held==first)
+
+    // A revert: the files of a place main was at, in a new change over where it is.
+    back:=change_of(t,&a.s,&a.identity,{{"a.txt","two"}},{merged})
+    never:=change_of(t,&a.s,&a.identity,{{"a.txt","never published"}},{merged})
+    forth:=change_of(t,&a.s,&a.identity,{{"a.txt","both"}},{back})
+    for revision in ([]kai.Revision{forth,never}) {testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,revision,{merged}),kai.Error.None)}
+    _,me=remote.bookmark_move(&a.l,org,repo,"main",merged,never,.Revert)
+    testing.expect(t,me==.Invalid_Argument && strings.contains(a.l.why,"mirai kai log --moves"),a.l.why)
+    _,me=remote.bookmark_move(&a.l,org,repo,"main",merged,tip,.Revert)
+    testing.expect(t,me==.Stale && a.l.refusal==.Diverged)
+    _,me=remote.bookmark_move(&a.l,org,repo,"new",{},back,.Revert)
+    testing.expect_value(t,me,kai.Error.Invalid_Argument)
+    m,me=remote.bookmark_move(&b.l,org,repo,"main",merged,back,.Revert)
+    testing.expect(t,me==.None && m.held==back)
+    m,me=remote.bookmark_move(&a.l,org,repo,"main",back,forth,.Revert)
+    testing.expect(t,me==.None && m.held==forth)
+
+    refs,_,fe:=remote.refs_read(&b.l,org,repo)
+    testing.expect_value(t,fe,kai.Error.None)
+    Step :: struct {name:string,from,to:kai.Revision,by:kai.Key,why:authority.Move_Why}
+    steps:=[]Step{
+        {"main",{},tip,a.identity.key,.Create},{"main",tip,child,b.identity.key,.Publish},{"main",child,merged,a.identity.key,.Publish},
+        {"old",{},first,b.identity.key,.Create},{"main",merged,back,b.identity.key,.Revert},{"main",back,forth,a.identity.key,.Revert},
+    }
+    if testing.expect_value(t,len(refs.moves),len(steps)) {
+        for s,i in steps {
+            x:=refs.moves[i]
+            testing.expectf(t,x.name==s.name && x.from==s.from && x.to==s.to && x.by==s.by && x.why==s.why && x.at>0,"move %d: %v",i,x)
+        }
+    }
+    // The org's log has each move, which only an admin reads.
+    entries,ae:=remote.audit_read(&a.l,org,len(steps))
+    testing.expect_value(t,ae,kai.Error.None)
+    if testing.expect_value(t,len(entries),len(steps)) {
+        for s,i in steps {
+            // A change is named in the log as everywhere: by the start of its change id.
+            c,_:=kai.change_get(&a.s,s.to,context.temp_allocator)
+            id:[12]u8
+            to:=kai.hex_text(c.id[:6],id[:])
+            whats:=[authority.Move_Why]string{.Publish=fmt.tprintf("to %s: publish",to),.Create=fmt.tprintf("bookmark %s made at %s",s.name,to),.Revert=fmt.tprintf("to %s: revert",to),.Obliterate=""}
+            testing.expectf(t,entries[i].by==s.by && entries[i].repo==repo && strings.has_prefix(entries[i].what,fmt.tprintf("bookmark %s ",s.name)) && strings.has_suffix(entries[i].what,whats[s.why]),"line %d: %v",i,entries[i])
+        }
+    }
+    all,_:=remote.audit_read(&a.l,org,1000)
+    testing.expect(t,len(all)==len(steps)+4 && all[0].what=="made the org studio" && all[0].repo=={},"the log begins with the org")
+    _,ae=remote.audit_read(&b.l,org,10)
+    testing.expect_value(t,ae,kai.Error.Unauthorized)
+}
+
 // A change nobody signed never becomes a head, and a head never names a
 // history the server holds part of.
 @(test)
@@ -506,12 +620,17 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
         {"a hold with a path cut short",{{.Hold_Set,frame(org,repo[:],{0,0,0},{9,0},{'a'})}}},
         {"a drop with a count past its paths",{{.Hold_Drop,frame(org,repo[:],{0},{2,0},{1,0},{'a'})}}},
         {"a drop forced by more than a yes",{{.Hold_Drop,frame(org,repo[:],{2},{0,0})}}},
+        // A move of a bookmark: its repository, where it was, where it goes, why and its name.
+        {"a move of a bookmark for a reason it does not know",{{.Bookmark_Move,frame(org,repo[:],lying[:],address[:],{4},{4,0},game)}}},
+        {"a move of a bookmark with no reason",{{.Bookmark_Move,frame(org,repo[:],lying[:],address[:],{4,0},game)}}},
+        {"a move of a bookmark with bytes after it",{{.Bookmark_Move,frame(org,repo[:],lying[:],address[:],{0},{4,0},game,{0})}}},
+        {"an audit with no limit",{{.Audit_Read,frame(org)}}},
+        {"an audit with bytes after it",{{.Audit_Read,frame(org,{9,0,0})}}},
         // What no server does yet is read whole all the same.
         {"an obliterate with a count past its objects",{{.Obliterate,frame(org,repo[:],{2,0},address[:])}}},
         {"a cache policy it does not know",{{.Org_Policy,frame(org,{2})}}},
         {"a cache purge cut short",{{.Cache_Purge,frame(org,key[:],{1,2,3})}}},
         {"cache stats with a body",{{.Cache_Stats,frame(org,{0})}}},
-        {"an audit with no limit",{{.Audit_Read,frame(org)}}},
         {"a list of orgs with a body",{{.Orgs_List,{1,0,0,0,9}}}},
         {"a message that is none",{{kai.Msg(200),frame(org)}}},
     }
@@ -774,7 +893,6 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
         {"a cache policy",.Org_Policy,body(org[:],{u8(authority.Cache_Policy.Tokens_Only)})},
         {"a cache purge",.Cache_Purge,body(org[:],key[:],{0,0,0,0,0,0,0,0})},
         {"cache stats",.Cache_Stats,body(org[:])},
-        {"an audit",.Audit_Read,body(org[:],{50,0})},
         {"a list of orgs",.Orgs_List,nil},
         {"a rule of a path",.Hold_Set,body(org[:],repo[:],{u8(authority.Hold_Kind.Rule),u8(kai.Role.Writer),0},{3,0},{'a','r','t'},{1,0},key[:])},
         {"a repository for whom it lists",.Repo_Set,body(org[:],repo[:],{u8(authority.Repo_Access.Listed),0},none[:],{4,0},game,{0,0})},
@@ -1283,7 +1401,7 @@ a_repository_removed_leaves_nothing_behind :: proc(t:^testing.T) {
     testing.expect(t,re==.None && len(refs.bookmarks)==0 && len(refs.heads)==0 && len(refs.holds)==0,"and no ref or hold")
 
     // A removal the server did not finish, a sweep does; what the org lists stays.
-    testing.expect_value(t,authority.repo_remove(sv.backing,org,a.identity.key,ghost),authority.Error.None)
+    testing.expect_value(t,authority.repo_remove(sv.backing,org,a.identity.key,ghost,time.time_to_unix_nano(time.now())),authority.Error.None)
     testing.expect(t,store_exists(&sv,org,ghost))
     server_sweep(&sv)
     kept,_=authority.repos_kept(sv.backing,org)

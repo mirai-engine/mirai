@@ -236,7 +236,7 @@ buttons ask for the methods.
 | `init` | Makes the workspace of a project's files in the machine's store. | `kai.init` |
 | `status` | Snapshots; lists the changed files (`A`, `M`, `D`, `R` with where it came from, `C` in conflict), where the copy is against main and what an undo and a redo would take. Never "no changes" with a conflict open. | `kai.status` |
 | `diff` | What a change did (`@` by default), a text by its lines and an asset by the fields its driver tells apart; `--stat` only names. | `kai.diff` |
-| `log` | The changes, newest first, with id, author, local time, description and the shape of the graph; `--ops` the operations instead. | `kai.log` |
+| `log` | The changes, newest first, with id, author, local time, description and the shape of the graph; `--ops` the operations instead, `--moves` the moves of the shared bookmarks. | `kai.log` |
 | `commit` | Closes the working change with its description and backs it up; with paths only those files. `--amend` describes a change again; `--split` splits one by whole files. | `kai.commit` |
 | `switch` | Stands the working copy on a new change over the one named; over several, their merge. | `kai.switch` |
 | `restore` | Writes the files of a change into the working copy, whole or by path; a path that names no file of either change is refused. | `kai.restore` |
@@ -245,7 +245,7 @@ buttons ask for the methods.
 | `bookmark` | Lists the workspace's bookmarks, the org's shared ones and each machine's backed-up head; sets or deletes a local one. | `kai.bookmark` |
 | `sandbox` | A working copy that goes back in place ([workspaces](#workspaces)). | none: `mirai session start --sandbox` |
 | `workspace` | Adds or removes a sibling folder; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
-| `publish` | Commits, uploads and moves a shared bookmark (main); `--org` puts a project in an org first. | `kai.publish` |
+| `publish` | Commits, uploads and moves a shared bookmark (main); `--org` puts a project in an org first; `--revert <change>` takes the bookmark back to a place of its journal in a new change. | `kai.publish` |
 | `pull` | Brings what the org shares and takes it into the working copy; with an org and a repository, makes a folder a workspace of it. | `kai.pull` |
 | `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |
 | `join` | Redeems an invite: this device becomes a member of the org. | `kai.join` |

@@ -415,15 +415,36 @@ head_set :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.Revision)
 }
 
 // Moves the bookmark name of a repository from expect, where this machine
-// saw it last (zero: nowhere), to next: held is next when it moved, else
-// where another machine moved it meanwhile.
-bookmark_move :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,name:string,expect,next:kai.Revision) -> (m:Moved,error:kai.Error) {
+// saw it last (zero: nowhere), to next, which comes from expect: held is next
+// when it moved, else where another machine moved it meanwhile. why: Publish,
+// or Revert when next holds the files of a place the bookmark was at before.
+bookmark_move :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,name:string,expect,next:kai.Revision,why:=authority.Move_Why.Publish) -> (m:Moved,error:kai.Error) {
     w:=body_make(org)
     kai.write_value(&w,repo)
     kai.write_value(&w,expect)
     kai.write_value(&w,next)
+    kai.write_value(&w,why)
     kai.write_sized(&w,name)
     return moved_of(l,send(l,.Bookmark_Move,&w))
+}
+
+// The last limit lines of the log of what changed in an org, oldest first, in
+// allocator: an admin's. A line that does not read as one is left out.
+audit_read :: proc(l:^Session,org:kai.Org_Id,limit:int,allocator:=context.temp_allocator) -> (entries:[]authority.Audit_Entry,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,u16le(clamp(limit,1,int(max(u16)))))
+    answer:=send(l,.Audit_Read,&w) or_return
+    text,me:=make([]u8,len(answer),allocator)
+    if me!=nil {return nil,.Out_Of_Memory}
+    copy(text,answer)
+    out:=make([dynamic]authority.Audit_Entry,allocator)
+    rest:=string(text)
+    for line in strings.split_lines_iterator(&rest) {
+        entry,ok:=authority.audit_parse(line)
+        if !ok {continue}
+        if _,e:=append(&out,entry);e!=nil {return nil,.Out_Of_Memory}
+    }
+    return out[:],.None
 }
 
 // Takes the lock of path for this device; force: an admin's, over who holds

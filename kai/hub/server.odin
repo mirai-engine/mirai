@@ -161,6 +161,7 @@ server_free :: proc(sv:^Server) {
     for _,o in sv.orgs {
         for _,k in o.repos {
             if k.open {store.close(&k.s)}
+            kai.graph_destroy(&k.graph)
             free(k,sv.allocator)
         }
         delete(o.repos)
@@ -403,9 +404,6 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         kai.read_value(r,i64le)
         what="purge an org's cache"
     case .Cache_Stats: what="count an org's cache"
-    case .Audit_Read:
-        kai.read_value(r,u16le)
-        what="keep a log of what changes an org"
     case .Orgs_List: what="list its orgs"
     }
     if !whole(r) {return false}
@@ -421,12 +419,12 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
-         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources:
+         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read:
         return request_refs(se,kind,id,org,r)
     case .Missing,.Put,.Put_End,.Get,.Graph: return request_storage(se,kind,id,org,r)
     case .Cache_Get,.Cache_Put: return request_cache(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
-    case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats,.Audit_Read: return request_pending(se,kind,id,r)
+    case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_pending(se,kind,id,r)
     }
     return false
 }

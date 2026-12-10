@@ -628,6 +628,29 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     text,_=os.read_entire_file(fmt.tprintf("%s/b.txt",ka_.root),context.temp_allocator)
     testing.expect_value(t,string(text),"b\n")
 
+    // The journal lists the moves of main, and a revert takes main to a place
+    // of it in a change of its own; another takes it forth, and a pull stands
+    // the working copy on it.
+    _,journal:=kai_call(a,api_kai_log,&Api_Kai_Log_Params{moves=true},Api_Kai_Log)
+    if !testing.expectf(t,len(journal.moves)>=2 && journal.moves[0].why=="publish" && journal.moves[0].bookmark=="main" && journal.moves[0].by=="ana@studio-pc" && journal.moves[0].from==journal.moves[1].change,"%v",journal.moves) {return}
+    latest:=journal.moves[0].change
+    for place in ([]string{journal.moves[1].change,latest}) {
+        call,_=kai_call(a,api_kai_publish,&Api_Kai_Publish_Params{revert=place},Api_Kai_Job)
+        if !kai_ok(t,call,"revert") {return}
+        job=kai_job_wait(a)
+        if !testing.expectf(t,job.state=="done" && strings.contains(job.said,place[:8]),"a revert is a publish of its own: %v",job^) {return}
+    }
+    _,journal=kai_call(a,api_kai_log,&Api_Kai_Log_Params{moves=true,limit=2},Api_Kai_Log)
+    testing.expectf(t,len(journal.moves)==2 && journal.moves[0].why=="revert" && journal.moves[1].why=="revert","%v",journal.moves)
+    call,_=kai_call(a,api_kai_publish,&Api_Kai_Publish_Params{revert=latest,retry=true},Api_Kai_Job)
+    testing.expect(t,call.failed,"a revert takes no retry")
+    call,_=kai_call(a,api_kai_pull,&Api_Kai_Pull_Params{},Api_Kai_Job)
+    if !kai_ok(t,call,"pull after the reverts") {return}
+    job=kai_job_wait(a)
+    testing.expectf(t,job.state=="done","the pull takes the reverts: %v",job^)
+    text,_=os.read_entire_file(fmt.tprintf("%s/b.txt",ka_.root),context.temp_allocator)
+    testing.expect_value(t,string(text),"b\n")
+
     // Locks: taken and listed; one another device holds says who.
     lock:=Api_Kai_Lock_Params{files={"a.txt"}}
     locks:^Api_Kai_Locks

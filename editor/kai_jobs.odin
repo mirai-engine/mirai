@@ -68,7 +68,7 @@ Kai_Job_Params :: struct {
     name:string,        // Clone: the repository's name, as the views say it
     org:vcs.Org_Id,     // Clone; Publish when join
     repo:vcs.Repo_Id,   // Clone
-    revision:vcs.Revision, // Restore: the change whose files the working copy takes
+    revision:vcs.Revision, // Restore: the change whose files the working copy takes; Publish: the place the bookmark takes the files of again (a revert), zero for none
     parents:[]vcs.Revision, // Switch: what the new working change goes on
     paths:[]string,     // Restore: only the files at and under them; none: all
     bookmark:string,    // Publish: the shared bookmark; Pull: what it takes; "" main
@@ -312,6 +312,12 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     case .None:
     case .Publish:
         bookmark:=string(j.bookmark[:j.bookmark_length])
+        if j.revision!={} {
+            _,published:=ka.revert(p,team,bookmark,j.revision,cancel) or_return
+            place:=kai_job_change(j,j.revision)
+            j.said_length=copy(j.said[:],ka.revert_text(bookmark,place[:min(len(place),8)],published))
+            return .None
+        }
         revision,published,e:=ka.publish(p,team,{name=bookmark,closing=string(j.description[:j.description_length]),join=j.join,org=j.org,public=j.public,retry=j.retry},&changed,progress,cancel)
         j.conflicts=u32(len(p.workspace.state.conflicts))
         if e!=.None {return e}

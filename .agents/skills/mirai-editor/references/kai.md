@@ -176,6 +176,11 @@ server.
   reason `stale`, or its job fails with reason stale) shows the notice "Someone published
   meanwhile" under the actions instead of a failed strip: Pull and publish again (`retry`),
   Pull, or Dismiss.
+- `kai.log` with `moves` lists the journal of the project's shared bookmarks as the org's server
+  said last, and `kai.publish` with `revert` starts a publish job that takes the bookmark back to
+  a change of that list in a new change
+  ([revert](../../mirai-kai/references/org.md#revert-and-the-journal)); the tab has no gesture
+  for either.
 - Pull (Changes, `kai.pull`) starts a pull job: it brings main and takes it into the working
   copy, local edits and commits staying and a clash becoming a conflict the tab lists.
 - Locks (`kai.lock`: with `files` it takes them, with `release` it gives them up, with neither
@@ -260,7 +265,8 @@ server.
   two editors with their stores and a `hub.Server` on 127.0.0.1; the first makes an org with the
   operator's secret and publishes through `kai.publish`; the second, a launcher, joins and pulls
   it into a folder through `kai.pull` with its progress and server; a stale publish says so,
-  leaves the working change open and `retry` goes;
+  leaves the working change open and `retry` goes; the journal lists main's moves and two
+  reverts take main back and forth;
   locks through the API with the holder on a changed file; a collab invite delivered by note; a
   commit goes up by itself as this device's head and main stays; with the server stopped a
   commit works, `kai.status` says `backup` waiting with `backup_why`, the server offline and the

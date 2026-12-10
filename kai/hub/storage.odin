@@ -24,6 +24,8 @@ Kept :: struct {
     open:bool,
     users:int,    // requests that hold it now
     closing:bool, // the repository is being removed: nothing takes it
+    graph:kai.Graph_Index, // of the changes a bookmark of the repository was asked to move across; under graph_lock
+    graph_lock:sync.Mutex,
 }
 
 // What a quota of an org bounds: all its repositories together, or its cache.
@@ -184,6 +186,7 @@ repo_drop :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {
         delete_key(&o.repos,repo)
         o.measured[.Repos]={}
     }
+    kai.graph_destroy(&k.graph)
     free(k,sv.allocator)
     return true
 }

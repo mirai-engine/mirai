@@ -79,7 +79,8 @@ answered and closes.
 | `Put_End` | org, repository | chunks and bytes kept, or the first refusal |
 | `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
 | `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
-| `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is |
+| `Bookmark_Move` | org, repository, expect, next, why, name | objects lacking, where the bookmark is; `Diverged` when next does not come from expect |
+| `Audit_Read` | org, limit | the last lines of the org's log, oldest first: an admin's |
 | `Hold_Set` | org, repository, kind, least role, force, path, holders[] | ok; `Locked` with who holds it |
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
@@ -99,16 +100,16 @@ answered and closes.
 - `Refusal`: `Invalid` (a body or an argument out of its range), `Unauthorized` (the role does
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
-  `Failed` (the server could not read or write its state), and `Diverged`, `Stale`, `Gone` and
-  `Read_Only`, which later work answers with. The client takes them as `kai.Error` (`Moved` is
-  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's
-  text.
+  `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
+  to what does not come from where it is), and `Stale`, `Gone` and `Read_Only`, which later work
+  answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`, `Full`
+  is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
 - Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
-  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Audit_Read` (org, limit),
-  `Orgs_List`, a `Hold_Set` of kind `Rule`, a `Repo_Set` with `Listed` access, a least role, an
-  owner or roles, and a `Token_Make` of scope `Replica`. A server reads each whole (a body that
-  does not parse ends the connection, as any) and refuses it `Invalid` with "this server does not
-  ... yet" (`what_no_server_does_yet_is_refused`).
+  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List`, a `Hold_Set` of
+  kind `Rule`, a `Repo_Set` with `Listed` access, a least role, an owner or roles, and a
+  `Token_Make` of scope `Replica`. A server reads each whole (a body that does not parse ends the
+  connection, as any) and refuses it `Invalid` with "this server does not ... yet"
+  (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
@@ -151,8 +152,10 @@ inside a publish, before the bookmark moves.
 - Only then it writes the working change as the publish closes it to the store alone
   (`publish_closed`, `vcs.change_close`: an object no view names yet), uploads it as this
   device's head ([push](#push)) and moves the bookmark from where it read it to the change
-  (`Bookmark_Move`, a compare-and-swap). The server moves it only from `expect` and only to a
-  history it holds whole, as for a head.
+  (`Bookmark_Move`, a compare-and-swap). The server moves it only from `expect`, only to a
+  history it holds whole, as for a head, and only to a change that comes from `expect`
+  ([shared bookmarks](org.md#shared-bookmarks-and-device-heads)); `why` says whether the move
+  publishes or reverts, and the journal keeps it.
 - Until the server moved the bookmark, the operation log and the working copy are exactly as
   they were. Whatever fails before that (the upload, the server's refusal, or another machine
   that published between the read and the move: `Stale` with `t.why` "someone published main

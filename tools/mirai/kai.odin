@@ -17,19 +17,19 @@ import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:store"
 
-KAI_USAGE :: "kai init [--reset] | kai status | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] [--delete name] | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace prune [--project P] [--store S]"
-KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--public]] [--retry] | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--steal] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org | kai org repo <org> remove <repository> | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org web-login <server|org> <name> | kai serve [options] [--store S]"
+KAI_USAGE :: "kai init [--reset] | kai status | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai log --moves [bookmark] [-n N] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] [--delete name] | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace prune [--project P] [--store S]"
+KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--public]] [--retry] | kai publish [bookmark] --revert <change> | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--steal] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org | kai org repo <org> remove <repository> | kai org audit <org> [-n N] | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org web-login <server|org> <name> | kai serve [options] [--store S]"
 
 @(private="file")
-Kai_Flag :: enum u8 {Reset,Stat,Ops,Amend,Offline,Ours,Theirs,Mark,All,Public,Retry,Steal,Release,Force,Remove}
+Kai_Flag :: enum u8 {Reset,Stat,Ops,Moves,Amend,Offline,Ours,Theirs,Mark,All,Public,Retry,Steal,Release,Force,Remove}
 
 @(private="file")
-KAI_FLAGS :: [Kai_Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Public="--public",.Retry="--retry",.Steal="--steal",.Release="--release",.Force="--force",.Remove="--remove"}
+KAI_FLAGS :: [Kai_Flag]string{.Reset="--reset",.Stat="--stat",.Ops="--ops",.Moves="--moves",.Amend="--amend",.Offline="--offline",.Ours="--ours",.Theirs="--theirs",.Mark="--mark",.All="--all",.Public="--public",.Retry="--retry",.Steal="--steal",.Release="--release",.Force="--force",.Remove="--remove"}
 
 // What the verbs of mirai kai take, besides --store and their positionals.
 @(private="file")
 Kai_Args :: struct {
-    folder,message,change,org,role,server,operator,name,scope,label,to,drop:string,
+    folder,message,change,org,role,server,operator,name,scope,label,to,drop,revert:string,
     limit,days:int,
     flags:bit_set[Kai_Flag],
     picks:[dynamic]string, // --pick, once per field
@@ -39,13 +39,13 @@ Kai_Args :: struct {
 // The options each verb takes; those of KAI_FLAGS take no value.
 @(private="file")
 KAI_OPTIONS :: [?][2]string{
-    {"init","--project --reset"},{"status","--project"},{"diff","--project --stat"},{"log","--project -n --ops"},
+    {"init","--project --reset"},{"status","--project"},{"diff","--project --stat"},{"log","--project -n --ops --moves"},
     {"commit","--project -m --amend --split --offline"},{"switch","--project -m"},{"restore","--project"},
     {"undo","--project --to"},{"redo","--project"},{"resolve","--project --ours --theirs --pick --mark --all"},
     {"bookmark","--project --delete"},{"sandbox","--project"},{"workspace","--project"},
-    {"publish","--project -m --org --public --retry"},{"pull","--project"},{"lock","--project --steal --release --force"},{"join",""},
+    {"publish","--project -m --org --public --retry --revert"},{"pull","--project"},{"lock","--project --steal --release --force"},{"join",""},
     {"org me",""},{"org new","--server --operator"},{"org list",""},{"org show",""},{"org member","--role --remove"},
-    {"org repo","--project"},{"org invite","--role --name --drop"},{"org token","--scope --label --days"},
+    {"org repo","--project"},{"org audit","-n"},{"org invite","--role --name --drop"},{"org token","--scope --label --days"},
 }
 
 // What a token holds when --scope and --days do not say.
@@ -103,6 +103,7 @@ kai_args :: proc(verb:string,args:[]string,a:^Kai_Args) -> int {
         case "-m": a.message=value
         case "--split": a.change=value
         case "--to": a.to=value
+        case "--revert": a.revert=value
         case "--pick": append(&a.picks,value)
         case "--delete","--drop": a.drop=value
         case "-n":
@@ -139,7 +140,8 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
     sides:=card(f&{.Ours,.Theirs})
     fits:bool
     switch verb {
-    case "init","status","log": fits=n==0
+    case "init","status": fits=n==0
+    case "log": fits=.Moves in f?n<=1 && .Ops not_in f:n==0
     case "diff": fits=true
     case "undo","redo":
         steps,number:=strconv.parse_int(sub)
@@ -157,7 +159,7 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
     case "bookmark": fits=a.drop!=""?n==0:n<=2
     case "sandbox": fits=n==1 && (sub=="start" || sub=="reset" || sub=="stop")
     case "workspace": fits=(n==2 && (sub=="add" || sub=="remove")) || (n==1 && sub=="prune")
-    case "publish": fits=n<=1 && (.Public not_in f || a.org!="")
+    case "publish": fits=n<=1 && (.Public not_in f || a.org!="") && (a.revert=="" || (a.message=="" && a.org=="" && .Retry not_in f))
     case "pull": fits=n<=3
     case "lock": fits=.Release in f?.Steal not_in f:(.Force not_in f && (n>0 || .Steal not_in f))
     case "join": fits=n==1
@@ -165,7 +167,7 @@ kai_refuse :: proc(verb:string,a:^Kai_Args) -> int {
         action:=n>2?a.positionals[2]:""
         switch sub {
         case "list": fits=n==1
-        case "new","show": fits=n==2
+        case "new","show","audit": fits=n==2
         case "me": fits=n==1 || n==3
         case "member":
             _,known:=ka.role_of(a.role)
@@ -368,6 +370,17 @@ kai_log :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     w:=&p.workspace
     if _,e:=ka.snapshot(w);e!=.None {return kai_failed("log",e)}
     region,_:=timezone.region_load("local",context.temp_allocator)
+    if .Moves in a.flags {
+        list:=make([dynamic]ka.Move_View,context.temp_allocator)
+        if l,linked:=remote.team_link_of(t,w.repo.id);linked {org_fresh(t,l.org,true)}
+        if ka.moves(p,t,len(a.positionals)==1?a.positionals[0]:"",&list)!=.None {return kai_why("log",t)}
+        words:=[authority.Move_Why]string{.Publish="published",.Create="made",.Revert="reverted",.Obliterate="obliterated"}
+        for m in list[:min(len(list),a.limit)] {
+            fmt.printfln("%s %s %s by %s %s%s %s",m.bookmark,m.change,words[m.why],m.by,ka.when_text(m.at,region),m.from!=""?fmt.tprintf(" (was %s)",m.from):"",m.description)
+        }
+        if len(list)==0 {fmt.println("no moves: nobody published yet")}
+        return 0
+    }
     if .Ops in a.flags {
         rows:=make([dynamic]vcs.Op_Row,context.temp_allocator)
         if e:=vcs.op_log(&w.repo,a.limit,&rows,context.temp_allocator);e!=.None {return kai_failed("log",e)}
@@ -455,6 +468,15 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
     x:Transfer
     switch verb {
     case "publish":
+        if a.revert!="" {
+            name:=len(positionals)==1?positionals[0]:ka.BOOKMARK_DEFAULT
+            place,found:=change_find(p,t,verb,a.revert)
+            if !found {return 1}
+            _,published,e:=ka.revert(p,t,name,place)
+            if e!=.None {return kai_why(verb,t)}
+            fmt.println(ka.revert_text(name,a.revert,published))
+            return 0
+        }
         options:=ka.Publish_Options{name=len(positionals)==1?positionals[0]:"",closing=a.message,retry=.Retry in a.flags,public=.Public in a.flags}
         if a.org!="" {
             e:vcs.Error
@@ -785,6 +807,14 @@ kai_org :: proc(t:^remote.Team,a:^Kai_Args) -> int {
             hash:=x.hash
             fmt.printfln("  token %s %s, %s, %s",ka.hex(hash[:4]),x.label!=""?x.label:"(no label)",scopes_text(x.scopes),expiry_text(x.expires))
         }
+    case "audit":
+        id,oe:=ka.org_find(t,positionals[1])
+        if oe!=.None {return kai_why("org audit",t)}
+        org_fresh(t,id,false)
+        list:=make([dynamic]ka.Audit_View,context.temp_allocator)
+        if ka.audit(t,id,a.limit,&list)!=.None {return kai_why("org audit",t)}
+        region,_:=timezone.region_load("local",context.temp_allocator)
+        for x in list {fmt.printfln("%s %s%s: %s",ka.when_text(x.at,region),x.by,x.repository!=""?fmt.tprintf(" in %s",x.repository):"",x.what)}
     case "repo":
         id,oe:=ka.org_find(t,positionals[1])
         if oe!=.None {return kai_why("org repo",t)}

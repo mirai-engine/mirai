@@ -127,6 +127,7 @@ Api_Kai_Publish_Params :: struct {
     org:string `mirai:"optional,label=When the project is in no org yet: the org it goes into first"`,
     visibility:string `mirai:"optional,label=With org: public (shows to anyone on the server's web view) or org (the default)"`,
     retry:bool `mirai:"optional,label=Pulls main first: what a publish refused as stale does"`,
+    revert:string `mirai:"optional,label=Alone or with bookmark: publishes a new change with the files the bookmark had at this change, a place kai.log lists in moves; the working copy stays as it is"`,
 }
 Api_Kai_Pull_Params :: struct {
     target:string `mirai:"optional,label=What the working copy takes: a shared bookmark or another machine's commit (person@device, as kai.bookmark lists it); none: main"`,
@@ -687,6 +688,14 @@ api_kai_publish :: proc(s:^Session,call:^api.Call) {
         return
     }
     params:=Kai_Job_Params{kind=.Publish,bookmark=p.bookmark,description=strings.trim_space(p.description),retry=p.retry}
+    if p.revert!="" {
+        if p.description!="" || p.org!="" || p.retry {
+            api.call_fail(call,api.INVALID_PARAMS,"revert goes alone or with bookmark: it publishes a change of its own")
+            return
+        }
+        ok:bool
+        if params.revision,ok=api_kai_revision(s,call,p.revert);!ok {return}
+    }
     if p.org!="" {
         ok:bool
         if params.org,ok=api_kai_org_find(call,t,p.org);!ok {return}

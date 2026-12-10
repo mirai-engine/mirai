@@ -346,6 +346,79 @@ a_publish_that_would_drop_main_is_refused :: proc(t:^testing.T) {
     testing.expect_value(t,read_text(b_root,"assets/side.txt"),"a's side\n")
 }
 
+// Main goes back by going forward: a revert publishes over where main is a
+// new change with the files of a place the journal lists, the working copy
+// stays as it was until a pull takes it, and another revert takes main to
+// what it left. A change main was never at is no place to revert to; the
+// journal names each move, newest first, and the org's log has them.
+@(test)
+a_revert_takes_main_back_in_a_new_change :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-revert")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    mac:Team_Machine
+    if !team_open(t,&mac,folder,"Ana") {return}
+    defer team_close(&mac)
+    s,team:=&mac.s,&mac.team
+    root:=strings.concatenate({mac.folder,"/a"},context.temp_allocator)
+    write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    a:Project
+    if !testing.expect_value(t,project_create(&a,root,s),vcs.Error.None) {return}
+    defer project_close(&a)
+    org,oe:=remote.team_org_create(team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",team.why) {return}
+    link,je:=project_join(&a,team,org,false)
+    testing.expect_value(t,je,vcs.Error.None)
+    published:[3]vcs.Revision
+    for text,i in ([]string{"one","two","three"}) {
+        write(t,root,"assets/a.txt",text)
+        e:vcs.Error
+        if published[i],_,e=publish(&a,team,{closing=text},nil);!testing.expectf(t,e==.None,"publish: %s",team.why) {return}
+    }
+    list:=make([dynamic]Move_View,context.temp_allocator)
+    testing.expect_value(t,moves(&a,team,"",&list),vcs.Error.None)
+    if !testing.expect_value(t,len(list),3) {return}
+    testing.expect(t,list[0].description=="three" && list[0].why==.Publish && list[0].by=="Ana@laptop" && list[0].from==list[1].change && list[2].why==.Create && list[2].from=="" && list[2].description=="one")
+
+    place,fe:=revision_resolve(&a,team,list[1].change)
+    testing.expect(t,fe==.None && place==published[1])
+    back,_,re:=revert(&a,team,"",place)
+    if !testing.expectf(t,re==.None,"revert: %s",team.why) {return}
+    main,_:=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    c,_:=vcs.change_get(s,back,context.temp_allocator)
+    two,_:=vcs.change_get(s,published[1],context.temp_allocator)
+    testing.expect(t,main==back && c.tree==two.tree && len(c.parents)==1 && c.parents[0]==published[2] && strings.has_prefix(c.description,"Revert main to "))
+    testing.expect_value(t,read_text(root,"assets/a.txt"),"three")
+    _,pe:=pull(&a,team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",team.why)
+    testing.expect_value(t,read_text(root,"assets/a.txt"),"two")
+
+    // A change main was never at is no place to go back to.
+    write(t,root,"assets/a.txt","never published")
+    _,ce:=commit(&a,team,"mine",nil,nil)
+    testing.expect_value(t,ce,vcs.Error.None)
+    mine,_:=revision_resolve(&a,team,"@-")
+    _,_,re=revert(&a,team,"",mine)
+    testing.expectf(t,re==.Invalid_Argument && strings.contains(team.why,"mirai kai log --moves"),"%v %s",re,team.why)
+    _,_,re=revert(&a,team,"nowhere",place)
+    testing.expect_value(t,re,vcs.Error.Missing)
+    // Another revert takes main to what the first left.
+    forth,_,fre:=revert(&a,team,"",published[2])
+    testing.expectf(t,fre==.None,"revert: %s",team.why)
+    main,_=remote.team_bookmark(team,org,link.repo,BOOKMARK_DEFAULT)
+    testing.expect_value(t,main,forth)
+    clear(&list)
+    testing.expect_value(t,moves(&a,team,BOOKMARK_DEFAULT,&list),vcs.Error.None)
+    testing.expect(t,len(list)==5 && list[0].why==.Revert && list[1].why==.Revert && list[2].why==.Publish)
+    log:=make([dynamic]Audit_View,context.temp_allocator)
+    testing.expectf(t,audit(team,org,2,&log)==.None,"audit: %s",team.why)
+    testing.expect(t,len(log)==2 && log[1].by=="Ana@laptop" && log[1].repository=="Lighthouse" && log[1].what==fmt.tprintf("bookmark main moved from %s to %s: revert",list[1].change,list[0].change) && log[1].at>=log[0].at)
+    clear(&list)
+    testing.expect(t,moves(&a,team,"side",&list)==.None && len(list)==0)
+}
+
 // A publish that is refused leaves the repository as it was, whatever refuses
 // it: main moved past the working copy, a file in conflict, or the server.
 // No operation is written, so a redo has nothing to do again, the working

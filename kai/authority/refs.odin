@@ -7,12 +7,15 @@ import "mirai:store"
 // What a repository's server holds beside its objects, in one document. Where
 // each shared bookmark is, moved only from where its mover saw it (compare and
 // swap, so of two publishes at once one holds and the other is told where the
-// bookmark went), with who moved it there and when. The head each device
+// bookmark went), with who moved it there and when; its caller lets it move
+// only to what comes from where it is, so what is published is never taken
+// back. The head each device
 // pushed, which only that device moves and so never races. The paths that are
 // held: a lock is one member's, until it drops it, publishes it or an admin
 // takes it over, and is advice a client shows before two people edit what
-// cannot merge: nothing here refuses a publish because of one. The last moves
-// of its bookmarks, and the objects removed from it for good.
+// cannot merge: nothing here refuses a publish because of one. The last
+// MOVES_MAX moves of its bookmarks, its journal, and the objects removed from
+// it for good.
 
 Bookmark :: struct {
     name:string,
@@ -29,7 +32,12 @@ Head :: struct {
     moved:i64, // ns
 }
 
-Move_Why :: enum u8 {Publish,Create,Revert,Obliterate}
+Move_Why :: enum u8 {
+    Publish,
+    Create,     // the move that made the bookmark, whatever its mover said
+    Revert,     // to a new change with the files of an earlier place of the bookmark
+    Obliterate,
+}
 
 // One move of a bookmark: zero from made it, zero to removed it.
 Move :: struct {
@@ -97,20 +105,22 @@ refs_bookmark :: proc(r:^Refs,name:string) -> kai.Revision {
     return found?r.bookmarks[at].target:{}
 }
 
-// Moves the bookmark name from expect to next, as by at now: zero expect
-// makes it, zero next removes it. Moved, with where it is, when it is not at
-// expect.
-refs_bookmark_move :: proc(r:^Refs,name:string,expect,next:kai.Revision,by:kai.Key,now:i64) -> (held:kai.Revision,error:Error) {
-    if !bookmark_valid(name) || by=={} {return {},.Invalid_Argument}
+// Moves the bookmark name from expect to next, as by at now, and keeps the
+// move in the journal, whose oldest goes when it is full: zero expect makes
+// it, zero next removes it. Moved, with where it is, when it is not at expect.
+refs_bookmark_move :: proc(r:^Refs,name:string,expect,next:kai.Revision,by:kai.Key,now:i64,why:=Move_Why.Publish) -> (held:kai.Revision,error:Error) {
+    if !bookmark_valid(name) || by=={} || why>max(Move_Why) {return {},.Invalid_Argument}
     at,found:=place_text(r.bookmarks[:],name)
     if found {held=r.bookmarks[at].target}
     if held!=expect {return held,.Moved}
     switch {
-    case next==held:
+    case next==held: return next,.None
     case next=={}: ordered_remove(&r.bookmarks,at)
     case found: r.bookmarks[at]={r.bookmarks[at].name,next,by,now}
     case: insert(&r.bookmarks,at,Bookmark{name,next,by,now},BOOKMARKS_MAX) or_return
     }
+    if len(r.moves)>=MOVES_MAX {ordered_remove(&r.moves,0)}
+    if _,e:=append(&r.moves,Move{name,expect,next,by,now,expect=={}?.Create:why});e!=nil {return {},.Out_Of_Memory}
     return next,.None
 }
 
@@ -315,14 +325,23 @@ refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=
 
 // Moves a bookmark of a repository from expect to next: a writer's. The
 // caller checked that every object next reaches is on the server, so a
-// bookmark never names what the server lacks. Moved gives where it is.
-bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
+// bookmark never names what the server lacks, and that next comes from
+// expect, so what is published only moves forward. Moved gives where it is.
+// ids: the change ids of expect and next, which the log names them by.
+bookmark_move :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,name:string,expect,next:kai.Revision,now:i64,why:=Move_Why.Publish,ids:=[2]kai.Change_Id{},allocator:=context.temp_allocator) -> (held:kai.Revision,error:Error) {
     _=repo_role(b,org,repo,actor,.Writer,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
         moved:Error
-        if held,moved=refs_bookmark_move(&refs,name,expect,next,actor,now);moved!=.None {return held,moved}
-        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return held,e}
+        if held,moved=refs_bookmark_move(&refs,name,expect,next,actor,now,why);moved!=.None || next==expect {return held,moved}
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {
+            from,to,whys:=ids[0],ids[1],WHY_WORDS
+            switch {
+            case expect=={}: return held,logged(e,b,org,repo,actor,now,allocator,"bookmark %s made at %s",name,short(to[:]))
+            case next=={}: return held,logged(e,b,org,repo,actor,now,allocator,"bookmark %s removed, from %s",name,short(from[:]))
+            }
+            return held,logged(e,b,org,repo,actor,now,allocator,"bookmark %s moved from %s to %s: %s",name,short(from[:]),short(to[:]),whys[why])
+        }
     }
     return {},.Busy
 }

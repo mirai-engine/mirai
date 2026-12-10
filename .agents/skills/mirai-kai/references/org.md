@@ -100,14 +100,21 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 - Beside its objects, a repository has a refs document on the server (`authority.Refs`,
   `refs/<org hex>/<repo hex>`): its shared bookmarks sorted by name (`main` and any other a
   publish names, each with who moved it and when), the head each device backed up, sorted by key,
-  with when it moved, and its holds sorted by path ([locks](sync.md#locks)). The format also
-  keeps a journal of the last moves of its bookmarks (`moves`) and what was removed from it for
-  good (`obliterated`), which nothing writes yet, as nothing writes a hold of kind `Rule` or the
-  repository's `authority.Uploads` document.
+  with when it moved, its holds sorted by path ([locks](sync.md#locks)) and the journal of the
+  last `MOVES_MAX` (256) moves of its bookmarks, oldest first (`moves`: the bookmark, from, to,
+  who, when and why). The format also keeps what was removed from it for good (`obliterated`),
+  which nothing writes yet, as nothing writes a hold of kind `Rule` or the repository's
+  `authority.Uploads` document.
 - A bookmark moves only from where its mover saw it (`Bookmark_Move` with `expect` and `next`):
   of two publishes at once one holds and the other is told where the bookmark went
   (`a_bookmark_moves_only_from_where_its_mover_saw_it`). A device's head is moved only by that
   device (`Head_Set`), so a backup never races.
+- What is published only moves forward: the server moves a bookmark only to a change that comes
+  from where it is, whoever asks, and refuses anything else as `Diverged` with what to do
+  (`a_bookmark_moves_only_forward_on_the_server`); there is no force and no reset. It answers
+  from a graph of the repository it keeps in memory (`history_step` over `kai.Graph_Index`), which
+  reads from the store only the changes it did not index yet. A device's head has no such rule.
+- Going back is one more move forward ([revert](#revert-and-the-journal)).
 - `repo_bookmarks` (`cook/kai`) lists the shared bookmarks, then the head of every other device
   of the org as `person@device` (`Shared_Bookmark.by`; a device the org no longer lists goes by
   the start of its key), as the server said last. `revision_resolve` takes those names, so
@@ -116,6 +123,38 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   prints both lists.
 - A device's head ends when the device leaves the org or does not move it for `HEAD_DAYS` (90):
   what only it reached leaves the server at a later sweep. What a bookmark reaches stays.
+
+## Revert and the journal
+
+- `mirai kai log --moves [bookmark] [-n N]` (`cook/kai` `moves`; `kai.log` with `moves`) lists
+  the journal as the server said last, newest first: the bookmark, the change it moved to, whether
+  the move published, made the bookmark or reverted, who and when, and the change it was at
+  before.
+- `mirai kai publish [bookmark] --revert <change>` (`revert`; `kai.publish` with `revert`) takes
+  the bookmark back to how it was at a change the journal lists: it writes a new change over
+  where the bookmark is with the tree of that place, uploads it without moving this device's head
+  and moves the bookmark with `why` `Revert`. The server checks the tree is one of a place the
+  journal keeps for that bookmark and records the move as a revert; a change the bookmark was
+  never at is refused with the command that lists them. The working copy stays as it was until a
+  pull takes the revert, and another revert takes the bookmark to what the first left.
+  `a_revert_takes_main_back_in_a_new_change`.
+
+## The org's log
+
+- Every write of the authority that another member sees leaves one line in the org's log: the
+  org made, a member set or removed, a repository set or removed, an invite or a token made,
+  dropped or used, a move of a bookmark. A line is the time in ns, the key of who did it, the
+  repository (`-` for the org itself) and what was done, with changes named by the start of their
+  change ids. A write that is refused or changes nothing leaves none, and a device's own head and
+  its own locks are not in it (`audit_log_records_every_authority_write`).
+- The log is documents of the backing as any other (`kai/authority/audit.odin`), in numbered
+  segments `log/<org hex>/<n>`: the last is written again whole with the next line by
+  compare-and-swap, and past `AUDIT_SEGMENT` (256 KiB) the line begins the next segment, so
+  nothing is appended in place and a full segment never changes. The line is written after the
+  document it tells of, and its failure is the write's error.
+- `mirai kai org audit <org> [-n N]` (`Audit_Read`, `cook/kai` `audit`) prints its last lines,
+  oldest first, with who as `person@device` and the repository by its name: an admin's. A read
+  answers at most `AUDIT_READ_MAX` (512 KiB) of whole lines.
 
 ## Commit and publish
 
@@ -149,7 +188,8 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   `publish_closed` gives what the bookmark moves to: the working change as the publish closes it
   when it changed a file, has a description or merges, or its parent when there is nothing to
   close. The operation log changes only after the server moved the bookmark. There is no
-  `--force`.
+  `--force`: the server refuses a bookmark that would not move forward (`Diverged`) even from a
+  client that skips this check.
   `a_publish_that_would_drop_main_is_refused`,
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`.
 - A publish to a public repository lists first the paths named like secrets (`secret_paths`:

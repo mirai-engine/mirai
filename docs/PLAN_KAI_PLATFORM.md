@@ -233,7 +233,8 @@ nobody wrote it meanwhile, then tried again (`UPDATE_TRIES`):
 | Document | Name | Holds |
 | --- | --- | --- |
 | Org | `org/<org>` | name, cache policy, members (key, role, person, device), who left, repositories (id, name, access, least role, owner, roles), invites and tokens as hashes |
-| Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), moves, what was removed for good |
+| Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), the journal of the last 256 moves (from, to, who, when, why), what was removed for good |
+| Log | `log/<org>/<n>` | one line per write of the authority another member sees (when, who, repository, what), in numbered segments: the last is written again whole by compare-and-swap, a full one never changes |
 | Uploads | `uploads/<org>/<repo>` | declared: the uploads under way (key, since, renewed) |
 
 `Backing` is the one interface under them: `get(name) -> bytes, version`,
@@ -246,7 +247,8 @@ passes who acts (the key its handshake proved), the time and the random bytes.
 Rules it enforces (each has a test, section 8): a change is its role's; an org keeps an admin and
 never lists the server; repository names are one per org; an invite is one device, one time,
 within its time, and ends with the admin that made it; a bookmark moves only from where its mover
-saw it; a device's head is moved by that device; a lock holds until dropped or taken over by an
+saw it, and each move is kept in the journal and in the org's log; a device's head is moved by
+that device; a lock holds until dropped or taken over by an
 admin, and refuses nothing but another lock.
 
 Why one document per org and per repository rather than a record per item: section 1.2, A10. A
@@ -336,7 +338,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Put`, `Put_End` | org, repository, chunks as the store keeps them | at `Put_End`: chunks and bytes kept, or `Full` past the quota |
 | `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
 | `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
-| `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is (another value than `next`: someone moved it) |
+| `Bookmark_Move` | org, repository, expect, next, why, name | objects lacking, where the bookmark is (another value than `next`: someone moved it); `Diverged` when `next` does not come from `expect`: what is published only moves forward, and a revert is a new change with the files of a place the journal keeps |
+| `Audit_Read` | org, limit | the last lines of the org's log, oldest first: an admin's |
 | `Hold_Set` | org, repository, kind, least role, force, path, holders[] | ok, or `Locked` with who holds it |
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
@@ -349,8 +352,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 
 `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
 repository (`kai.CACHE`) is the org's cache. Every refusal is a `Refusal` (`Invalid`,
-`Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`, and
-`Diverged`, `Stale`, `Gone`, `Read_Only` for later work) and a text that says what to do. The
+`Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`,
+`Diverged`, and `Stale`, `Gone`, `Read_Only` for later work) and a text that says what to do. The
 requests declared and not served yet are in [`kai/8`](#kai8-built-and-pending).
 
 ---
@@ -595,8 +598,7 @@ Pending, each declared where that was plain and refused or unused until its incr
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
-- A log of what changes an org (`Audit_Read`), the journal of a bookmark's moves and the list
-  of who left.
+- The list of who left.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
 - Uploads that resume across machines (`Uploads`), a sweep with a horizon, admission before a
   push, and the wait of a commit for its backup.

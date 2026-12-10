@@ -193,8 +193,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - No ref names a history with a hole: before a bookmark or a device's head moves, the server
   checks that it holds whole every object the target reaches beyond what the refs name, and that
   each new change is signed by its author (`history_lacking`).
-- A bookmark moves only from where its mover saw it (compare-and-swap); a device's head moves
-  only by that device.
+- A bookmark moves only from where its mover saw it (compare-and-swap) and only to a change that
+  comes from there: what is published is never taken back, and going back is a revert, a new
+  change with the files of an earlier place. A device's head moves only by that device.
+- Every write of the authority another member sees leaves a line in the org's log, which is
+  documents of the backing and never a file appended in place.
 - A member that brings files is a source, never an authority: it serves only chunks of the
   checkout of the revision the server introduced it for, to the key the server named, each
   checked against its address; what no member brings the server does, so a download is whole
@@ -258,12 +261,14 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - Authority: `only_who_may_changes_an_org`, `an_org_keeps_its_shape`,
   `an_invite_admits_one_device_once_within_its_time`, `a_token_gives_its_scopes_until_it_ends`,
   `a_bookmark_moves_only_from_where_its_mover_saw_it`,
-  `a_write_that_lost_a_race_is_made_again_on_what_won`,
+  `the_journal_keeps_the_last_moves_and_why`, `audit_log_records_every_authority_write`,
+  `hostile_log_lines_are_refused`, `a_write_that_lost_a_race_is_made_again_on_what_won`,
   `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
   `a_lock_holds_until_dropped_or_taken_over` and `hostile_documents_are_refused` in
   `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
+  `a_bookmark_moves_only_forward_on_the_server`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
   `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,
@@ -277,7 +282,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `hub_http_refuses_hostile_requests` in `kai/hub`.
 - Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, a switch
   that brings files, locks, a stale publish, a pull, and with the server stopped a commit and a
-  pull), `a_publish_that_would_drop_main_is_refused`,
+  pull), `a_publish_that_would_drop_main_is_refused`, `a_revert_takes_main_back_in_a_new_change`,
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
