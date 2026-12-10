@@ -92,6 +92,9 @@ answered and closes.
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands for the key |
+| `Cache_Stats` | org | the bytes of the cache's packs and its keys |
+| `Cache_Purge` | org, since | how many keys set or asked for since were forgotten: an admin's |
+| `Org_Policy` | org, policy | ok: who writes the cache (`Cache_Policy`), an admin's |
 | `Watch` | org (zero: every org, a replica's) | ok, then an `Event` whenever a ref, a hold or the org moves |
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
@@ -124,9 +127,8 @@ answered and closes.
   naming the server that takes it, [replicas](server.md#replicas)), and `Stale` and `Gone`,
   which later work answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are
   `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
-- Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
-  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org) and a `Repo_Set` with an
-  owner. A server reads
+- Declared and not served yet: `Obliterate` (org, repository, objects[]) and a `Repo_Set` with
+  an owner. A server reads
   each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
   "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
@@ -369,12 +371,22 @@ holds every chunk and stays the authority; members only add links.
   (32 bytes its user derives from what a build was asked) names an output (an object of the
   store). The first output a key is given stands, so every machine that asks a key takes the same
   bytes (`a_cache_keeps_the_first_output_of_a_key`).
-- `kai/cache` (`Client`, over the team's device key) opens one session the first time it is used
-  and asks one request at a time. `fetch` asks `Cache_Get` for a batch of keys and brings the
-  outputs it names whole (`fetch_objects` in the cache's space); `give` sends what of an output
-  the server lacks (`Missing`, `Put`) and names it with `Cache_Put`, which the server refuses
-  until it holds the output whole and answers with the output that stands. A member reads it;
-  a writer writes it. `client_open_token` opens a client that bears a token instead
+- Its keys' refs are all the server keeps of it: the time of a key's ref is when it was put or
+  last asked for (a hit sets it again at most every `CACHE_TOUCH`, an hour), so retention goes
+  by it, the same after a restart ([sweep](server.md#sweep-and-retention),
+  `cache_eviction_survives_restart`).
+- A member reads it; a writer writes it, unless an admin says tokens alone do (`mirai kai org
+  cache <org> policy writers|tokens-only`, `Org_Policy`). `org cache <org> stats` says its bytes
+  and keys to who reads it, and an admin forgets what was set or asked for in the last days with
+  `org cache <org> purge [--since <days>]` (every key without it; `an_admin_steers_the_cache`).
+- `kai/cache` (`Client`, over the team's device key) keeps one session to ask on and another to
+  give on. `fetch` asks `Cache_Get` for a batch of keys and brings the outputs it names whole
+  (`fetch_objects` in the cache's space), and answers with those that came whole when others did
+  not; `give` queues the output (at most `GIVE_QUEUE`, 256, waiting; one more is dropped and
+  counted) and a thread of the client sends what of it the server lacks (`Missing`, `Put`) and
+  names it with `Cache_Put`, which the server refuses until it holds the output whole and answers
+  with the output that stands. `drain` waits for the queue; `client_close` drains it first.
+  `client_open_token` opens a client that bears a token instead
   (`bearer`): it dials the server the `kait` text names, uses the token (`Token_Use`) and reads
   and writes as its scopes say.
 - `cook/kai/shared.odin` is what a project's imports and cooks take (`cook/cache.Source`): the key
@@ -384,10 +396,12 @@ holds every chunk and stays the authority; members only add links.
   runs one job, as `mirai import` does. A folder that is no workspace of an org shares through the
   token `MIRAI_KAI_TOKEN` gives (`TOKEN_ENV`), or not at all
   (`a_build_machine_bears_a_token_of_the_orgs_cache`).
-- With the server away the first request fails once and the client asks nothing more of it
-  (`away`): every miss is built here
-  (`two_machines_of_an_org_share_derived_data_through_its_cache`). A failed fetch is `Failed` for
-  every key, so its caller builds them.
+- With the server away a request fails once and the client asks nothing more of it for a
+  backoff that doubles from `BACKOFF_MIN` (1 s) to `BACKOFF_MAX` (2 min) while it stays away, then
+  dials again: every miss meanwhile is built here and every give dropped, and the cache is used
+  again once the server is back (`cache_client_recovers_after_outage`,
+  `two_machines_of_an_org_share_derived_data_through_its_cache`). A failed fetch is `Failed` for
+  every key it did not bring, so its caller builds them.
 
 ## With the server away
 

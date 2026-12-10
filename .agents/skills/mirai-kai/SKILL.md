@@ -239,7 +239,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - Only the operator's secret reads every org of a server; a replica changes nothing its primary
   did not, and names no ref before it holds what the ref reaches.
 - The first output of a cache key stands, and a key names an output only once the server holds it
-  whole.
+  whole. Its store refs are all the server keeps of the cache: their times say what retention
+  forgets.
 - A hold stops a publish on the server: a bookmark moves only when no lock of another and no rule
   keeps a path it changes from its mover. A lock has no clock: it ends when its holder publishes
   that path or drops it, or an admin drops it with `--force`; a rule persists across publishes.
@@ -312,7 +313,10 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_bookmark_moves_only_forward_on_the_server`, `a_role_given_up_ends_at_once`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
-  `a_cache_keeps_the_first_output_of_a_key`, `a_lock_stops_another_publish_on_the_server`,
+  `a_cache_keeps_the_first_output_of_a_key`, `an_admin_steers_the_cache`,
+  `cache_eviction_survives_restart`,
+  `open_server_bounds_free_orgs_per_key_and_address_and_caps_quota`,
+  `a_lock_stops_another_publish_on_the_server`,
   `a_chunk_of_one_repository_is_not_served_through_another`,
   `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
@@ -323,8 +327,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_server_killed_at_any_moment_keeps_what_its_refs_reach`,
   `a_server_killed_at_a_point_leaves_main_old_or_new`,
   `a_server_swept_while_it_is_written_keeps_what_its_refs_reach`,
-  `a_ref_moved_during_the_mark_keeps_what_it_reaches`,
-  `an_upload_longer_than_the_grace_completes`,
+  `a_ref_moved_during_the_mark_keeps_what_it_reaches`, `an_upload_longer_than_the_grace_completes`,
   `a_sweep_reclaims_nothing_under_an_unreadable_object`, `an_upload_that_ended_is_reclaimed`,
   `a_cache_key_set_during_a_sweep_names_a_whole_output`,
   `a_web_view_shows_each_one_what_it_may_see`,
@@ -335,8 +338,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_replica_mirrors_writes_passes_verify_and_promotes_cleanly`,
   `client_connects_over_ipv6_loopback` and `hub_http_refuses_hostile_requests` in `kai/hub`;
   `an_address_of_either_family_crosses_the_wire_as_sixteen_bytes` in `kai`;
-  `pipelined_get_fills_high_latency_link`, `hostile_answers_end_the_session` and
-  `a_member_ends_a_meeting_at_a_hostile_frame` in `kai/remote`.
+  `cache_client_recovers_after_outage` in `kai/cache`; `pipelined_get_fills_high_latency_link`,
+  `hostile_answers_end_the_session` and `a_member_ends_a_meeting_at_a_hostile_frame` in
+  `kai/remote`.
 - Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, a switch
   that brings files, locks, a stale publish, a pull, and with the server stopped a commit and a
   pull), `a_publish_that_would_drop_main_is_refused`, `a_revert_takes_main_back_in_a_new_change`,

@@ -21,9 +21,14 @@ deployed. Its options are `hub.SERVE_USAGE`.
   when given, else `--host` and the port; `--public` changes only what is printed) and, unless
   `--open`, `operator: <hex>`. An org is made only by who holds that secret (`mirai kai org new
   <name> --server <server> --operator <operator>`); with `--open` anyone who reaches the server
-  may make one. `--max-orgs` (`ORGS_DEFAULT`, 64) bounds how many it keeps: past it `Org_Create`
-  is `Full`. The org's maker is its first admin; from then on the org's admins run it, and who
-  runs the server only keeps it up.
+  may make one, within what such a server gives freely: one org to a device key,
+  `OPEN_PER_ADDRESS_DAY` (3) a day to an address, and to each `--open-quota` bytes for its
+  repositories (`OPEN_QUOTA`, 5 GiB). The org's document names the device that made it freely
+  (`Org.maker`), so a restart keeps the first two bounds; what an address made is counted from the
+  server's start. An org made with the operator's secret is bound by none of it, and by `--quota`
+  alone (`open_server_bounds_free_orgs_per_key_and_address_and_caps_quota`). `--max-orgs`
+  (`ORGS_DEFAULT`, 64) bounds how many it keeps: past it `Org_Create` is `Full`. The org's maker is
+  its first admin; from then on the org's admins run it, and who runs the server only keeps it up.
 - `--host` is the IPv4 or IPv6 address it binds (every IPv4 interface when empty; `::`, both
   families on one socket, `client_connects_over_ipv6_loopback`), `--port` its TCP port
   (`KAI_PORT`, 7350), `--http` the web view's ([the web view](#the-web-view)), `--key` the file of
@@ -181,7 +186,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
   (`many_watchers_say_what_a_seat_costs`). A connection that watches nothing and asks nothing for
   `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`). The org's
   cache client (`kai/cache`) dials once more when the session it held was closed under it; a
-  server that does not answer a new session is not asked again by that client.
+  server that does not answer a new session is asked again after a backoff
+  ([the cache](sync.md#the-cache)).
 - A watcher's events wait in an outbox of `OUTBOX_BYTES` (64 KiB) that a thread of its own sends,
   so a watcher that reads nothing holds up no other connection; once its socket and its outbox
   are full it is let go (`a_watcher_that_reads_nothing_holds_up_nobody`).
@@ -189,8 +195,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
   `ROLE_SECONDS` (2), with the scopes of the tokens it uses there, so a member removed, a role
   changed or a token dropped or past its end holds for at most that long. A connection uses at most
   `TOKENS_PER_SESSION` (4) tokens ([tokens](org.md#tokens)).
-- `--quota <bytes>` bounds the repositories of each org together and `--cache-quota <bytes>` its
-  cache:
+- `--quota <bytes>` bounds the repositories of each org together (`org_quota`: `--open-quota`
+  for an org made freely) and `--cache-quota <bytes>` its cache:
   each space's packs are measured at most once a minute and what a `Put` writes is counted as it
   comes, and a `Put` while the space holds as much is refused `Full` at its `Put_End`, with the
   text to ask who runs the server for more or to remove repositories. `Missing` answers first
@@ -245,9 +251,10 @@ deployed. Its options are `hub.SERVE_USAGE`.
     not finish; `repos_held`) is removed whole;
   - its cache is swept with its gate exclusive, which `Cache_Put` holds shared from the check that
     the output is whole to the write of its key
-    (`a_cache_key_set_during_a_sweep_names_a_whole_output`): when it holds `--cache-quota` or
-    more, it forgets the half of the keys asked for or given longest ago (what nobody asked for
-    since the server started counts as oldest), then reclaims what no key names. An output on its
+    (`a_cache_key_set_during_a_sweep_names_a_whole_output`): it forgets the keys whose ref is
+    older than `--cache-ttl` days (`CACHE_TTL_DAYS`, 14), and when it holds `--cache-quota` or
+    more, the oldest until what the outputs of the rest read as is `CACHE_LOW` (85) percent of it,
+    then reclaims what no key names (`cache_eviction_survives_restart`). An output on its
     way to its key has no upload to keep it and stays `store.GRACE`.
 - A chunk written within `store.GRACE` stays, and a sweep rewrites only the packs under half
   live. With `--reclaim` (`Server_Options.sweep_reclaim`) the sweeps take what no ref reaches

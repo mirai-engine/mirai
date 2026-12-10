@@ -36,16 +36,17 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
 ## The org
 
 - An org is one document on its server (`authority.Org`, `org/<org hex>`): its id (random, 16
-  bytes), name, who writes its cache (`Cache_Policy`), members sorted by key, the keys that left
-  (`departed`), repositories sorted by id, and the open invites and tokens as hashes. A member is
-  a device key, a role (`kai.Role`: `None`, `Reader`, `Writer`, `Admin`) and the names of its
+  bytes), name, who writes its cache (`Cache_Policy`), the device that made it freely on an open
+  server (`maker`, zero when the operator's secret made it), members sorted by key, the keys that
+  left (`departed`), repositories sorted by id, and the open invites and tokens as hashes. A member
+  is a device key, a role (`kai.Role`: `None`, `Reader`, `Writer`, `Admin`) and the names of its
   person and its machine; the server is no member. A repository is an id, a name, who reads it
-  (`Repo_Access`: `Org`, `Public` or `Listed`), the least role of the org that has its own role
-  in it (`min_role`), the repository it belongs to (`owner_repo`) and the roles it gives members
-  one by one (`roles`, sorted by key, each a member's).
+  (`Repo_Access`: `Org`, `Public` or `Listed`), the least role of the org that has its own role in
+  it (`min_role`), the repository it belongs to (`owner_repo`) and the roles it gives members one by
+  one (`roles`, sorted by key, each a member's).
 - Built today: `access` `Org` and `Public`. A repository of `Listed` access, a least role, an
-  owner, roles of its own, the cache policy and the list of who left are kept by the format and
-  read by `org_repo_role`, and no request sets them yet ([requests](sync.md#requests-and-refusals)).
+  owner, roles of its own and the list of who left are kept by the format and read by
+  `org_repo_role`, and no request sets them yet ([requests](sync.md#requests-and-refusals)).
 - A name is 1 to 64 bytes of UTF-8 without control characters (`name_valid`); a repository's is
   also a folder's on every system, where a pull puts it: no separator, colon or wildcard, not `.`
   or `..`, no dot or space last and no Windows device name (`repo_name_valid`,
@@ -55,7 +56,8 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   leaves or is removed takes the invites and tokens it made with it.
 - `mirai kai org new <name> --server host:port#key [--operator hex]` (`team_org_create`) makes
   the org on that server with this device its first admin, named by the profile. A server not
-  `--open` makes one only for who holds its operator's secret, and keeps at most `--max-orgs`
+  `--open` makes one only for who holds its operator's secret, an open one gives one free org to a
+  device and three a day to an address, and either keeps at most `--max-orgs`
   ([server](server.md#the-server)).
 - `Org_Read` gives an admin the whole document. Anyone else learns of the repositories they read
   alone, with their own role in each, and never the invites and tokens; a member of role `None`

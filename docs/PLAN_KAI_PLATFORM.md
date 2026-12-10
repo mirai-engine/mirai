@@ -144,7 +144,8 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
   function, accepted.
 - **Retention.** Nothing a bookmark reaches is ever dropped by default; a member's head never
   ends by its age, ending once a bookmark reaches it or 30 days after its device left the org; the
-  quota refuses a push before it uploads; the cache evicts by last use.
+  quota refuses a push before it uploads; the cache forgets what nobody asked for in 14 days
+  (`--cache-ttl`) and, at its quota, the least recently used down to 85 percent of it.
 - **Names.** No two repositories of an org share a name, whatever its case (the authority
   refuses it), and `Role.Node` goes: a server is no member.
 - **`mirai share`/`join`** (`cook/share` over `exchange`) is another feature and stays. It is a
@@ -233,7 +234,7 @@ nobody wrote it meanwhile, then tried again (`UPDATE_TRIES`):
 
 | Document | Name | Holds |
 | --- | --- | --- |
-| Org | `org/<org>` | name, cache policy, members (key, role, person, device), who left, repositories (id, name, access, least role, owner, roles), invites and tokens as hashes |
+| Org | `org/<org>` | name, cache policy, the device that made it freely on an open server, members (key, role, person, device), who left, repositories (id, name, access, least role, owner, roles), invites and tokens as hashes |
 | Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), the journal of the last 256 moves (from, to, who, when, why), what was removed for good |
 | Log | `log/<org>/<n>` | one line per write of the authority another member sees (when, who, repository, what), in numbered segments: the last is written again whole by compare-and-swap, a full one never changes |
 | Uploads | `uploads/<org>/<repo>` | the uploads under way (key, since, renewed), which a sweep keeps |
@@ -287,8 +288,8 @@ keeps it through `Blob_Store`, the second seam:
   learns what another holds and the cache's eviction never touches history.
 - Sweep is by pack: none of it live, delete; less than half live, rewrite; else leave. What no
   ref reaches is kept seven days, which covers a push cut midway and a machine that was offline.
-- The cache's map from key to output is derived state on the server's disk with a periodic
-  snapshot to the blob store: losing it empties the cache and breaks nothing.
+- The cache's map from key to output is the store refs of its cache, each with the time it was
+  set or last asked for: losing them empties the cache and breaks nothing.
 
 How the `store` package grows a remote pack layout, or whether the server's packs are a layer of
 `kai/hub` over `Blob_Store`, is decided in increment 5b with its numbers; clients keep `store` as
@@ -485,7 +486,8 @@ loopback only.
 1. **Server address and key.** Is the default server's key a constant of the build, with
    `MIRAI_KAI_SERVER=host:port#key` to override? *Default: yes.*
 2. **Who may make an org on a server.** *Default: an operator credential; `--open` for a server
-   that takes anyone, with `--max-orgs`.*
+   that takes anyone, with `--max-orgs`, one free org a device key, three a day an address and
+   `--open-quota` (5 GiB) for each.*
 3. **Device head retention.** *Default: a member's head never ends by its age; it ends once a
    bookmark reaches it, or 30 days after its device left the org.*
 4. **History retention.** *Default: none; nothing a bookmark reaches is dropped.*
@@ -526,10 +528,11 @@ loopback only.
   and a checkout leaves the files it wrote settled, so the first snapshot after a clone does not
   read them all again. Not done: snapshot on workers, since the first snapshot is bounded by
   reading the files and the later ones take under a second.
-- **Cache eviction.** By last use since the server started, held in memory, by halves when the
-  cache is at `--cache-quota`, rather than a persisted last-use time; a key nobody asked for
-  since the start counts as oldest. Losing the order costs only which half goes first, and the
-  cache is derived data.
+- **Cache eviction.** By the time of each key's store ref, which a hit sets again at most hourly
+  (`CACHE_TOUCH`), so the order of use survives a restart with no file beside the store: a key
+  older than `--cache-ttl` goes, and at `--cache-quota` the oldest go until the outputs of the
+  rest are 85 percent of it, measured by what they read as, since the packs keep what was
+  forgotten until a sweep rewrites them.
 - **The bookmark's expected value.** A publish reads the repository's refs in the same session
   just before it pushes, refuses a working copy that does not hold main as read
   (`publish_descends`), and moves the bookmark from that value, not from where the workspace last
@@ -563,11 +566,12 @@ loopback only.
   `WANT_MAX`, and short when the server holds most of what is asked.
 - **`Cache_Get` and `Cache_Put` take no namespace.** The client derives the key from the
   namespace and the name (`cook/kai.cache_key`), so the server needs none.
-- **The cache has no outbox and no adapter proxy (A8, 5).** `give` sends an output while the
-  import or cook that kept it runs, and a client whose first dial fails (`DIAL_SECONDS`, 5 s)
-  asks nothing more for its life. The server records no writer or time per key, so there is no
-  admin drop of what one writer gave since a date; no HTTP adapter (sccache, Bazel) exists. No
-  built caller needs more than one process's outputs given in order.
+- **The cache's queue is in memory and it has no adapter proxy (A8, 5).** `give` queues an
+  output (at most 256, then dropped) that a thread of the client sends, and `fetch` answers the
+  hits that came whole; a server away is asked again after a backoff of 1 s doubling to 2 min.
+  The server records no writer per key, so an admin's purge forgets what was set or asked for
+  since a date, of anyone; no HTTP adapter (sccache, Bazel) exists. What is queued when its
+  process ends without `client_close` is lost, as derived data may be.
 - **Tokens are the cache's on the client.** A build machine bears one through `MIRAI_KAI_TOKEN`
   for the org's cache; no command pushes or pulls with a token. A build machine is the only
   bearer the plan names (section 2).
@@ -592,12 +596,11 @@ Built:
 - **Records.** `Role` begins at `None`; a tree entry and an object of kind `Mount`
   (`kai/mount.odin`), as a format alone: what lists or compares the files of a tree refuses one
   that holds a mount.
-- **Documents.** `Org` v2 (cache policy, who left, and per repository its access, least role,
-  owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a journal of moves,
-  what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of who
-  reads and writes a repository. A lock is a hold with one holder and no clock; a rule, an
-  admin's, lets its holders or a least role.
-  A backing gets, puts and lists its documents.
+- **Documents.** `Org` v3 (cache policy, who made it freely, who left, and per repository its
+  access, least role, owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a
+  journal of moves, what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of
+  who reads and writes a repository. A lock is a hold with one holder and no clock; a rule, an
+  admin's, lets its holders or a least role. A backing gets, puts and lists its documents.
 - **Server.** A store per repository under `orgs/<org>/repos/<repo>`, the cache apart; the quota
   of an org's repositories together; a repository removed whole; the server's key and operator's
   secret in one file (`serve --key`); its requests served by area, a file each.
@@ -655,7 +658,6 @@ Pending, each declared where that was plain and refused or unused until its incr
 
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
-- The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.
 
