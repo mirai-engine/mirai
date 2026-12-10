@@ -178,20 +178,42 @@ org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
     if !is_admin(o,actor) {return .Unauthorized}
     if member.key=={} || !role_valid(member.role) || !kai.name_valid(member.name) || !kai.name_valid(member.device) {return .Invalid_Argument}
     at,found:=place(o.members[:],member.key)
-    if !found {return insert(&o.members,at,member,MEMBERS_MAX)}
+    if !found {
+        insert(&o.members,at,member,MEMBERS_MAX) or_return
+        departed_forget(o,member.key)
+        return .None
+    }
     if o.members[at].role==.Admin && member.role!=.Admin && admins(o)==1 {return .Last_Admin}
     o.members[at]=member
     return .None
 }
 
+// A device that is a member again is none that left.
+@(private)
+departed_forget :: proc(o:^Org,key:kai.Key) {
+    if at,found:=place(o.departed[:],key);found {ordered_remove(&o.departed,at)}
+}
+
 // Removes the member key, with the invites and the tokens it made and the
-// roles repositories list for it: an admin's, or key's own leaving.
-org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key) -> Error {
+// roles repositories list for it: an admin's, or key's own leaving. The org
+// records that it left at now (ns), so what its heads reach is kept for a
+// time (heads_retire); with as many recorded as it keeps, the one that left
+// longest ago goes.
+org_member_remove :: proc(o:^Org,actor:kai.Key,key:kai.Key,now:i64) -> Error {
     if actor!=key && !is_admin(o,actor) {return .Unauthorized}
     at,found:=place(o.members[:],key)
     if !found {return actor==key?.Unauthorized:.Missing}
     if o.members[at].role==.Admin && admins(o)==1 {return .Last_Admin}
     ordered_remove(&o.members,at)
+    if len(o.departed)>=DEPARTED_MAX {
+        oldest:=0
+        for d,i in o.departed {
+            if d.left_at<o.departed[oldest].left_at {oldest=i}
+        }
+        ordered_remove(&o.departed,oldest)
+    }
+    to,_:=place(o.departed[:],key)
+    insert(&o.departed,to,Departed{key,now},DEPARTED_MAX) or_return
     #reverse for invite,i in o.invites {
         if invite.by==key {ordered_remove(&o.invites,i)}
     }
@@ -301,6 +323,7 @@ org_invite_redeem :: proc(o:^Org,secret:[32]u8,member:Member,now:i64) -> (role:k
     admitted.role=invite.role
     if invite.name!="" {admitted.name=invite.name}
     insert(&o.members,to,admitted,MEMBERS_MAX) or_return
+    departed_forget(o,member.key)
     ordered_remove(&o.invites,at)
     return invite.role,.None
 }
@@ -488,10 +511,10 @@ member_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,member:Member,allocato
     return .Busy
 }
 
-member_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,key:kai.Key,allocator:=context.temp_allocator) -> Error {
+member_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,key:kai.Key,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
-        org_member_remove(&o,actor,key) or_return
+        org_member_remove(&o,actor,key,now) or_return
         if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
     }
     return .Busy

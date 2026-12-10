@@ -142,9 +142,9 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
 - **An org needs a server.** Two machines with no server run `mirai kai serve` on one of them.
   Orgs between machines with no server at all, and derived data shared that way, are lost
   function, accepted.
-- **Retention.** Nothing a bookmark reaches is ever dropped by default; a device's head ends
-  once a bookmark reaches it or its device left the org; the quota refuses writes; the cache evicts
-  by last use.
+- **Retention.** Nothing a bookmark reaches is ever dropped by default; a member's head never
+  ends by its age, ending once a bookmark reaches it or 30 days after its device left the org; the
+  quota refuses a push before it uploads; the cache evicts by last use.
 - **Names.** No two repositories of an org share a name, whatever its case (the authority
   refuses it), and `Role.Node` goes: a server is no member.
 - **`mirai share`/`join`** (`cook/share` over `exchange`) is another feature and stays. It is a
@@ -199,7 +199,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
 | `kai` | 4 | Changes, trees, conflicts, operations, workspaces, drivers; device identity, the Noise handshake, frames, the `Msg` kinds, chunk messages, spans and what a machine was told (`Told`). |
 | `kai/authority` | 5 | The server's control plane as documents with conditional writes over a `Backing`. |
 | `kai/remote` | 6 | The client: the session (requests and answers), push, pull, fetch, publish's bookmark move, locks, watch and notes, the machine's orgs and links (`Team`). |
-| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its accounts. |
+| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its one-use links. |
 | `kai/cache` | 7 | The generic cache client: keys and outputs in batch, as a member or a token's bearer. |
 | `cook/kai` | 7 | What Kai knows of Mirai: drivers, the checkouts a workspace leaves out, the names of secrets, workspace operations, commit, push, publish, pull, switch, undo and redo, resolve, locks, the derived data source. |
 
@@ -315,7 +315,7 @@ costs what is new. Built without marks: the walk stops at what the repository's 
   at a time, in order; a `Put` is not answered, the `Put_End` after it is, so a push sends its
   chunks without waiting.
 - **Scope of a session.** After the handshake the session is the device key's. `Token_Use` adds
-  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Login` and
+  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Link` and
   `Orgs_List` names its org; the server reads the session's role in it, and in the repository it
   asks of, again after `ROLE_SECONDS`.
 
@@ -344,7 +344,7 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
 | `Watch` | org | ok, then an `Event` as things happen: refs or holds of a repository moved, the org changed, a note |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
-| `Web_Login` | name, password | ok |
+| `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 | `Holds` | org, repository, revision, this end's address and port | ok: a member's open editor holds that revision's files whole and meets members from that port |
 | `Sources` | org, repository, revision, this end's address and port | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
 
@@ -404,8 +404,8 @@ and why.
 files of main and its merge into the working copy; with an org and a repository, into a new
 folder) · `switch <change>` (the files of a change come by themselves) ·
 `lock [path...] [--steal]`, `lock --release [path...] [--force]` · `join` ·
-`org new|list|show|me|member|repo|invite|token|web-login` (the last a request over the device's
-connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
+`org new|list|show|me|member|repo|invite|token|web` (the last a one-use link of the web view,
+asked over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
 (`tools/mirai/kai.odin`) and `hub.SERVE_USAGE`.
 
 ---
@@ -561,8 +561,9 @@ loopback only.
   bearer the plan names (section 2).
 - **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2),** and what an
   upload under way sent while it goes on: renewed within 7 days, for 14 at most (`Uploads`). A
-  member's head keeps a pushed change reachable while it names it, and a push cut and resumed
-  after its upload ended sends again what its `Missing` finds lacking.
+  device's head keeps a pushed change reachable while it is a member and `DEPARTED_DAYS` after it
+  left, and a push cut and resumed after its upload ended sends again what its `Missing` finds
+  lacking.
 - **No server key is built in (decision 1).** `MIRAI_KAI_SERVER` alone names the default for
   `mirai kai org new`: no hosted server exists yet whose key a build could carry.
 
@@ -594,11 +595,10 @@ Built:
   one list, `.kaiignore` at the root, versioned, exclusions alone (a name at any depth, a path
   from the root, a folder, `*` within one name), which `mirai new` and `mirai kai init` write. A
   path that comes to be ignored leaves the tree at the next snapshot and stays on disk; no
-  checkout writes or removes one, whichever of the two trees ignores it. `status --ignored`
-  lists what is left out and the rule. A publish to a public repository refuses, before the
-  upload, a path named like a secret that its changes add.
-  Not built: a commit's backup does not ask for secrets, and the list of a tree where it is in
-  conflict gives a checkout no rule.
+  checkout writes or removes one, whichever of the two trees ignores it (including all sides of a
+  conflicted `.kaiignore`). `status --ignored` lists what is left out and the rule. A publish or
+  commit backup to a public repository refuses, before the upload, a path named like a secret that
+  its changes add.
 - **The instrument.** `mirai kai serve --verify` checks a server's folder with no server running
   and is the oracle of the tests of its data; a test stops a server at a named point (`Pauses`);
   a harness kills a server process at any moment and verifies what it left
@@ -613,6 +613,16 @@ Built:
   longer than the grace, an object that does not read) pass; so does the soak, on 2026-12-09 for
   600 s with 2,095 sweeps to their end and every push taken, and the kill harness with reclaim,
   200 deaths and 158 publishes.
+- **Admission and stop.** Devices of no org hold few seats together and fewer from one address,
+  with short frames and nothing kept for chunks until asked; `Missing` says what the quota leaves,
+  so a push that does not fit sends nothing; `Org.departed` records who left, whose heads stay 30
+  days; the server stops clean on a signal, after what it answered for, with each document and
+  its folder synced; a commit waits 2 s for its backup.
+- **Web view.** A browser signs in by a one-use link its device asks for over its own connection
+  (`Web_Link`, `mirai kai org web`), within 5 minutes, into a session of 24 hours that sees what
+  that device's roles let it see; links and sessions live in memory, bounded per device and in
+  all. `SERVER_CONNECTIONS` stays 256 until a
+  Linux server is measured with 1,000 and 4,096 watchers (`many_watchers_say_what_a_seat_costs`).
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
@@ -622,11 +632,8 @@ Pending, each declared where that was plain and refused or unused until its incr
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
-- A log of what changes an org (`Audit_Read`), the journal of a bookmark's moves and the list
-  of who left.
+- A log of what changes an org (`Audit_Read`) and the journal of a bookmark's moves.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
-- Admission before a push, and the wait of a commit for its backup.
-- The web view's sign-in by a one-use link its device signs, in place of a password.
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.
 

@@ -18,7 +18,7 @@ import "mirai:project"
 import "mirai:store"
 
 KAI_USAGE :: "kai init [--reset] | kai status [--ignored] | kai diff [change] [path...] [--stat] | kai log [-n N] [--ops] | kai commit [-m text] [path...] [--offline] | kai commit --amend [change] -m text | kai commit --split <change> <path...> [-m text] | kai switch <change...> [-m text] | kai restore <change> [path...] | kai undo [N] [--to operation] | kai redo [N] | kai resolve [file] [--ours|--theirs|--pick field...|--mark] | kai resolve --all --ours|--theirs | kai bookmark [<name> [change]] [--delete name] | kai sandbox start|reset|stop | kai workspace add|remove <folder> | kai workspace prune [--project P] [--store S]"
-KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--public]] [--retry] | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--steal] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org | kai org repo <org> remove <repository> | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org web-login <server|org> <name> | kai serve [options] [--store S]"
+KAI_TEAM_USAGE :: "kai publish [bookmark] [-m text] [--org O [--public]] [--retry] | kai pull [bookmark|person@device] | kai pull <org> <repository> [folder] | kai lock [path...] [--steal] | kai lock --release [path...] [--force] | kai join <invite> | kai org new <name> [--server host:port#key] [--operator hex] | kai org list | kai org show <org> | kai org me [<name> <device>] | kai org member <org> <member> --role reader|writer|admin | kai org member <org> <member> --remove | kai org repo <org> add public|org | kai org repo <org> remove <repository> | kai org invite <org> [--role R] [--name person] | kai org invite <org> --drop <id> | kai org token <org> [new [--scope read,cache-read,cache-write] [--label text] [--days N] | drop <id>] | kai org web [<org|server>] | kai serve [options] [--store S]"
 
 @(private="file")
 Kai_Flag :: enum u8 {Reset,Stat,Ops,Amend,Offline,Ours,Theirs,Mark,All,Public,Retry,Steal,Release,Force,Remove,Ignored}
@@ -193,7 +193,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
     store_root,rest,store_ok:=store_take(args[1:])
     if !store_ok {fmt.eprintln("mirai kai: --store needs the folder of a store");return 2}
     if verb=="serve" {return kai_serve(store_root,rest)}
-    if verb=="org" && len(rest)>0 && rest[0]=="web-login" {return kai_web_login(store_root,rest[1:])}
+    if verb=="org" && len(rest)>0 && rest[0]=="web" {return kai_web(store_root,rest[1:])}
     a:Kai_Args
     if code:=kai_args(verb,rest,&a);code!=0 {return code}
     if code:=kai_refuse(verb,&a);code!=0 {return code}
@@ -303,7 +303,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         if l,pending,any:=ka.backup_pending(w.repo.s,&t,w.root);any && .Offline not_in a.flags {
             x:Transfer
             transfer_start(&x,"backing up")
-            published,be:=ka.backup(w.repo.s,&t,l,pending,&x.progress)
+            published,be:=ka.backup(w.repo.s,&t,l,pending,&x.progress,within=ka.BACKUP_WAIT)
             transfer_stop(&x)
             #partial switch be {
             case .None: fmt.println(ka.backup_text(published))

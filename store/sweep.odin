@@ -48,13 +48,27 @@ usage :: proc(s:^Store) -> (total:Usage,error:Error) {
     buffer:[PATH_BYTES]u8
     entries:=io_list(s,join(&buffer,s.root,"packs") or_return) or_return
     defer os.file_info_slice_delete(entries,s.state.allocator)
+    return usage_of(entries),.None
+}
+
+// What the packs folder of the store at root holds, asked without opening
+// it: Missing when there is no such store.
+usage_at :: proc(root:string) -> (total:Usage,error:Error) {
+    buffer:[PATH_BYTES]u8
+    entries,e:=os.read_all_directory_by_path(join(&buffer,root,"packs") or_return,context.temp_allocator)
+    if e!=nil {return {},os_error(e)}
+    return usage_of(entries),.None
+}
+
+@(private)
+usage_of :: proc(entries:[]os.File_Info) -> (total:Usage) {
     for e in entries {
         if _,ok:=pack_name_parse(e.name);ok {
             total.bytes+=e.size
             total.packs+=1
         }
     }
-    return total,.None
+    return
 }
 
 @(private)

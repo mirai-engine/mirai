@@ -5,7 +5,9 @@ import "core:net"
 import "core:os"
 import "core:slice"
 import "core:strings"
+import "core:sync"
 import "core:testing"
+import "core:thread"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
@@ -92,6 +94,23 @@ http :: proc(port:int,method,path:string,body:="",cookie:="") -> (status:int,hea
     return status,all[:end],all[end+4:]
 }
 
+// Signs a browser in by the link d asks for: the cookie it then sends.
+@(private="file")
+sign_in :: proc(t:^testing.T,sv:^Server,d:^Device,loc:=#caller_location) -> string {
+    link,e:=remote.web_link(&d.l)
+    if !testing.expectf(t,e==.None,"a link: %v %s",e,d.l.why,loc=loc) {return ""}
+    status,head,_:=http(sv.web.port,"GET",link_path(sv,link))
+    cookie:=cookie_of(head)
+    testing.expectf(t,status==303 && strings.has_prefix(cookie,"kai=") && strings.contains(head,"HttpOnly") && strings.contains(head,"SameSite=Lax"),"the link signs in: %d %s",status,head,loc=loc)
+    return cookie
+}
+
+// The path of a link of the web view of sv.
+@(private="file")
+link_path :: proc(sv:^Server,link:string) -> string {
+    return strings.trim_prefix(link,sv.web.address_text)
+}
+
 @(private="file")
 cookie_of :: proc(head:string) -> string {
     at:=strings.index(head,"Set-Cookie: ")
@@ -114,12 +133,12 @@ ask :: proc(sv:^Server,text:string) -> Out {
     return out
 }
 
-// A member sets its sign-in from its device and nobody else may: not a device
-// of no org, not another device for the same name. The web view shows a
-// public repository to anyone and a private one, the org's members and an org
-// with nothing public only to a member signed in; a change of another
-// repository, a path outside the tree, a wrong password or a forged cookie
-// get nothing.
+// A device of an org of the server asks for a link that signs a browser in
+// as it, and a device of none may not. The web view shows a public repository
+// to anyone and a private one, the org's members and an org with nothing
+// public only to a browser signed in by a member's link, and to each what its
+// device reads now; a change of another repository, a path outside the tree
+// or a forged cookie get nothing.
 @(test)
 a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-web")
@@ -145,19 +164,12 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     _,re:=remote.invite_redeem(&ben.l,org,secret,"ben","laptop")
     testing.expect_value(t,re,kai.Error.None)
 
-    Login :: struct {d:^Device,name,password:string,refusal:kai.Refusal}
-    logins:=[]Login{
-        {&eve,"eve","correct horse",.Unauthorized},
-        {&ben,"Ben","correct horse",.Invalid},
-        {&ben,"ben","short",.Invalid},
-        {&ben,"ben","correct horse",.None},
-        {&ana,"ben","another horse",.Exists},
-        {&ana,"ana","staple battery",.None},
-    }
-    for x in logins {
-        remote.web_login(&x.d.l,x.name,x.password)
-        testing.expectf(t,x.d.l.refusal==x.refusal,"%s: %v, not %v (%s)",x.name,x.d.l.refusal,x.refusal,x.d.l.why)
-    }
+    _,le:=remote.web_link(&eve.l)
+    testing.expectf(t,le==.Unauthorized && strings.contains(eve.l.why,"join one"),"a device of no org gets no link: %v %s",le,eve.l.why)
+
+    lab:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&eve.l,lab,"open lab","eve","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&eve.l,lab,{id=kai.random_id(kai.Repo_Id),name="beacon",access=.Public}),kai.Error.None)
 
     port:=sv.web.port
     status,_,text:=http(port,"GET","/")
@@ -180,18 +192,18 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     status,_,_=http(port,"GET",fmt.tprintf("%s/t/%s/assets/..%%2Fplan.txt",base_path,id_text(revision)))
     testing.expect_value(t,status,404)
     status,_,text=http(port,"GET","/",cookie="kai=0000000000000000000000000000000000000000000000000000000000000000")
-    testing.expect(t,status==200 && strings.contains(text,"Sign in"),"a forged cookie signs in as nobody")
+    testing.expect(t,status==200 && !strings.contains(text,"Sign out"),"a forged cookie signs in as nobody")
 
-    status,_,_=http(port,"POST","/login","name=ben&password=wrong+horse")
-    testing.expect_value(t,status,401)
-    status,_,_=http(port,"POST","/login","name=nobody&password=correct+horse")
-    testing.expect_value(t,status,401)
-    head:string
-    status,head,_=http(port,"POST","/login","name=ben&password=correct+horse")
-    cookie:=cookie_of(head)
-    testing.expect(t,status==303 && strings.has_prefix(cookie,"kai=") && strings.contains(head,"HttpOnly"),"a right password gives a session cookie")
+    // Eve, of another org alone, sees of this one what anyone sees.
+    eves:=sign_in(t,&sv,&eve)
+    status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=eves)
+    testing.expect(t,status==200 && strings.contains(text,"eve@desk") && !strings.contains(text,"Members") && !strings.contains(text,"vault"),"a member of another org sees no more than anyone")
+    status,_,_=http(port,"GET",fmt.tprintf("/%s/%s",id_text(org),id_text(private)),cookie=eves)
+    testing.expect_value(t,status,404)
+    cookie:=sign_in(t,&sv,&ben)
     status,_,text=http(port,"GET","/",cookie=cookie)
-    testing.expect(t,status==200 && strings.contains(text,"Your orgs") && !strings.contains(text,"hidden studio"),"a member sees its orgs, not another's")
+    testing.expect(t,status==200 && strings.contains(text,"ben@laptop") && strings.contains(text,"Your orgs") && !strings.contains(text,"hidden studio"),"a member sees its orgs, not another's")
+    testing.expect(t,strings.contains(text,"beacon") && strings.count(text,"<ul")==2 && strings.count(text,"</ul>")==2,"and what it reads of the others, each list whole")
     status,_,text=http(port,"GET",fmt.tprintf("/%s",id_text(org)),cookie=cookie)
     testing.expect(t,status==200 && strings.contains(text,"Members") && strings.contains(text,"vault"),"a member sees the members and the private repository")
     status,_,text=http(port,"GET",fmt.tprintf("/%s/%s/t/%s/plan.txt",id_text(org),id_text(private),id_text(hidden)),cookie=cookie)
@@ -208,6 +220,54 @@ a_web_view_shows_each_one_what_it_may_see :: proc(t:^testing.T) {
     testing.expect(t,status==200 && !strings.contains(text,"Your orgs"),"a closed session sees what anyone sees")
 }
 
+// The web view says what it cannot show: a repository on its way out is to
+// be asked for again, and a change that moves a mount lists no files rather
+// than none changed.
+@(test)
+the_web_view_says_what_it_cannot_show :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-web-cannot")
+    sv:Server
+    if !web_test_start(t,&sv,folder) {return}
+    defer server_stop(&sv)
+    ana:Device
+    if !device_open(t,&ana,&sv,folder,"ana") {return}
+    defer device_close(&ana)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&ana.l,org,{id=repo,name="lighthouse",access=.Public}),kai.Error.None)
+    first:=change_of(t,&ana.s,&ana.identity,{{"readme.txt","one\n"}})
+    publish(t,&ana,org,repo,first)
+    file,_:=store.put(&ana.s,transmute([]u8)string("one\n"))
+    mount,me:=kai.mount_put(&ana.s,{repo=kai.random_id(kai.Repo_Id),revision=first})
+    testing.expect_value(t,me,kai.Error.None)
+    tree,te:=kai.tree_build(&ana.s,[]kai.File{{path="lib/kit",kind=.Mount,address=mount.address},{path="readme.txt",kind=.File,address=file,size=4}})
+    testing.expect_value(t,te,kai.Error.None)
+    c:=kai.Change{id=kai.random_id(kai.Change_Id),tree=tree,author=ana.identity.key,created=2,written=2,description="mounts the kit",parents={first}}
+    mounted,ce:=kai.change_put(&ana.s,&c,&ana.identity)
+    testing.expect_value(t,ce,kai.Error.None)
+    store.commit(&ana.s)
+    testing.expect_value(t,remote.push_head(&ana.l,&ana.s,org,repo,mounted,{first}),kai.Error.None)
+    m,be:=remote.bookmark_move(&ana.l,org,repo,"main",first,mounted)
+    testing.expect(t,be==.None && m.held==mounted)
+    here:=fmt.tprintf("/%s/%s",id_text(org),id_text(repo))
+    out:=ask(&sv,fmt.tprintf("GET %s/c/%s HTTP/1.1\r\nHost: kai\r\n\r\n",here,id_text(mounted)))
+    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"moves a mount") && !strings.contains(string(out.body[:]),"files changed"),"a change that moves a mount says so")
+    out=ask(&sv,fmt.tprintf("GET %s/c/%s HTTP/1.1\r\nHost: kai\r\n\r\n",here,id_text(first)))
+    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"1 files changed"))
+    // On its way out, it is neither there nor broken.
+    sync.mutex_lock(&sv.lock)
+    sv.orgs[org].repos[repo].closing=true
+    sync.mutex_unlock(&sv.lock)
+    out=ask(&sv,fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n\r\n",here))
+    testing.expect(t,out.status==503 && strings.contains(string(out.headers[:]),"Retry-After"),"a repository being removed is asked for again")
+    sync.mutex_lock(&sv.lock)
+    sv.orgs[org].repos[repo].closing=false
+    sync.mutex_unlock(&sv.lock)
+    out=ask(&sv,fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n\r\n",here))
+    testing.expect_value(t,out.status,200)
+}
+
 // The parser refuses what two readers of one stream could read apart, and
 // what is past its bounds.
 @(test)
@@ -217,10 +277,10 @@ hub_http_refuses_hostile_requests :: proc(t:^testing.T) {
         {"GET / HTTP/1.1\r\nHost: a\r\n\r\n",200},
         {"GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n",400},
         {"GET / HTTP/1.1\r\n\r\n",400},
-        {"POST /login HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n",501},
-        {"POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",400},
-        {"POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: 999999\r\n\r\n",413},
-        {"POST /login HTTP/1.1\r\nHost: a\r\n\r\n",411},
+        {"POST /logout HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n",501},
+        {"POST /logout HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\nContent-Length: 1\r\n\r\nx",400},
+        {"POST /logout HTTP/1.1\r\nHost: a\r\nContent-Length: 999999\r\n\r\n",413},
+        {"POST /logout HTTP/1.1\r\nHost: a\r\n\r\n",411},
         {"GET / HTTP/1.1\r\nHost: a\r\nContent-Length: 1\r\n\r\nx",400},
         {"GET / HTTP/1.1\r\nHost: a\r\n folded\r\n\r\n",400},
         {"GET / HTTP/1.1\nHost: a\n\n",400},
@@ -238,7 +298,7 @@ hub_http_refuses_hostile_requests :: proc(t:^testing.T) {
     Overflow :: struct {text:string,state:Parse_State,status:int}
     overflows:=[]Overflow{
         {"GET / HTTP/1.1\r\nHost: a",.Head,431},
-        {"POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc",.Body,413},
+        {"POST /logout HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\nabc",.Body,413},
     }
     for c in overflows {
         p:=request_parse(transmute([]u8)c.text)
@@ -248,7 +308,7 @@ hub_http_refuses_hostile_requests :: proc(t:^testing.T) {
     }
     // The head's bound holds its blank line: the largest head and body fit
     // HEAD_MAX+BODY_MAX, the connection's input.
-    start:=fmt.tprintf("POST /login HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\nX: ",BODY_MAX)
+    start:=fmt.tprintf("POST /logout HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\nX: ",BODY_MAX)
     pad:=HEAD_MAX-len(start)-4
     largest:=strings.concatenate({start,strings.repeat("p",pad,context.temp_allocator),"\r\n\r\n",strings.repeat("b",BODY_MAX,context.temp_allocator)},context.temp_allocator)
     testing.expect_value(t,len(largest),HEAD_MAX+BODY_MAX)
@@ -257,15 +317,12 @@ hub_http_refuses_hostile_requests :: proc(t:^testing.T) {
     longer:=strings.concatenate({start,strings.repeat("p",pad+1,context.temp_allocator),"\r\n\r\n"},context.temp_allocator)
     refused:=request_parse(transmute([]u8)longer)
     testing.expect_value(t,parse_status(&refused),431)
-    testing.expect_value(t,form_value(transmute([]u8)string("a=1&name=b%2Fc+d"),"name"),"b/c d")
-    testing.expect_value(t,form_value(transmute([]u8)string("name=%zz"),"name"),"")
-    testing.expect(t,!account_name_valid("Ben") && !account_name_valid("") && account_name_valid("ben.k-1"),"account names are lowercase")
 }
 
 // A link names a file percent-encoded and opens it; an escape that is
 // malformed or names a '/' or a NUL opens nothing. A file shows by its
 // object's size, not the size its tree entry claims. A browser's POST from
-// another site is refused before it signs in or out.
+// another site is refused before it signs out.
 @(test)
 the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-web-pages")
@@ -285,8 +342,7 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
     Case :: struct {request:string,status:int,shows,hides:string}
     get:=proc(path:string,extra:="") -> string {return fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n%s\r\n",path,extra)}
     post:=proc(path,extra:string) -> string {
-        body:="name=ben&password=wrong+horse"
-        return fmt.tprintf("POST %s HTTP/1.1\r\nHost: kai\r\n%sContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n%s",path,extra,len(body),body)
+        return fmt.tprintf("POST %s HTTP/1.1\r\nHost: kai\r\n%sContent-Length: 0\r\n\r\n",path,extra)
     }
     cases:=[]Case{
         {get(fmt.tprintf("%s/a%%20b/%%C3%%A9.txt",files)),200,"spaced and accented",""},
@@ -298,13 +354,13 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
         {get(fmt.tprintf("%s/big.txt",files)),200,"too large","xxxxxxxx"},
         {get("/style.css"),200,"--accent",""},
         {get("/healthz"),200,"ok",""},
-        {post("/login","Origin: https://evil.example\r\n"),403,"",""},
-        {post("/login","Origin: null\r\n"),403,"",""},
-        {post("/login","Sec-Fetch-Site: cross-site\r\n"),403,"",""},
+        {post("/logout","Origin: https://evil.example\r\n"),403,"",""},
+        {post("/logout","Origin: null\r\n"),403,"",""},
+        {post("/logout","Sec-Fetch-Site: cross-site\r\n"),403,"",""},
         {post("/logout","Sec-Fetch-Site: same-site\r\n"),403,"",""},
-        {post("/login","Origin: http://kai\r\nSec-Fetch-Site: same-origin\r\n"),401,"",""},
-        {post("/login","Origin: https://kai.example\r\nX-Forwarded-Host: kai.example\r\n"),401,"",""},
-        {post("/login",""),401,"",""},
+        {post("/logout","Origin: http://kai\r\nSec-Fetch-Site: same-origin\r\n"),303,"",""},
+        {post("/logout","Origin: https://kai.example\r\nX-Forwarded-Host: kai.example\r\n"),303,"",""},
+        {post("/logout",""),303,"",""},
         {post("/",""),405,"",""},
     }
     for c in cases {
@@ -316,52 +372,217 @@ the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts :: proc(t:^t
     }
 }
 
-// Setting a password ends the device's sessions; a sign-in while as many
-// passwords derive as the server allows is told to come back; the sessions
-// held stay at SESSIONS_MAX.
+// A link signs a browser in once and only once, and not after LINK_SECONDS;
+// a session signs in until its own time or until it signs out. A device holds
+// LINKS_PER_KEY links and SESSIONS_PER_KEY sessions, its next ending its
+// oldest; the server holds LINKS_MAX links, past which a device is told to
+// come back, and SESSIONS_MAX sessions, past which the oldest ends.
 @(test)
-web_accounts_bound_what_a_crowd_of_sign_ins_takes :: proc(t:^testing.T) {
-    folder:=base.test_folder(t,"kai-web-accounts")
+a_web_link_signs_in_once_within_its_time :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-web-links")
     sv:Server
-    if !web_test_start(t,&sv,folder) {return}
+    if !web_test_start(t,&sv,folder,"127.0.0.1:0") {return}
     defer server_stop(&sv)
-    key:=kai.identity_make().key
-    refusal,_:=account_set(&sv,key,"ben","correct horse")
-    if !testing.expect_value(t,refusal,kai.Refusal.None) {return}
-    token,result:=sign_in(&sv,"ben","correct horse")
-    if !testing.expect_value(t,result,Sign_In.Signed) {return}
-    cookie:=fmt.tprintf("GET / HTTP/1.1\r\nHost: kai\r\nCookie: kai=%s\r\n\r\n",bytes_hex(token[:]))
-    p:=request_parse(transmute([]u8)cookie)
-    _,_,signed:=signed_in(&sv,&p.request)
-    testing.expect(t,signed,"the session signs in")
-
-    sv.web.derivations=DERIVATIONS_MAX
-    body:="name=ben&password=correct+horse"
-    out:=ask(&sv,fmt.tprintf("POST /login HTTP/1.1\r\nHost: kai\r\nContent-Length: %d\r\n\r\n%s",len(body),body))
-    testing.expect_value(t,out.status,503)
-    testing.expect(t,strings.contains(string(out.headers[:]),"Retry-After: "),"a busy sign-in says when to come back")
-    refusal,_=account_set(&sv,key,"ben","another horse")
-    testing.expect_value(t,refusal,kai.Refusal.Busy)
-    sv.web.derivations=0
-
-    refusal,_=account_set(&sv,key,"ben","another horse")
-    testing.expect_value(t,refusal,kai.Refusal.None)
-    _,_,signed=signed_in(&sv,&p.request)
-    testing.expect(t,!signed,"a password changed ends the device's sessions")
-
-    now:=time.now()._nsec
-    for k in 0..<SESSIONS_MAX {
-        filler:[32]u8
-        filler[0],filler[1],filler[31]=u8(k),u8(k>>8),0xff
-        sv.web.sessions[filler]=Web_Session{key=key,expires=now+i64(k+1)*i64(time.Second)}
+    ana:Device
+    if !device_open(t,&ana,&sv,folder,"ana") {return}
+    defer device_close(&ana)
+    org:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&ana.l,org,"studio","ana","desk",{}),kai.Error.None)
+    port:=sv.web.port
+    signed :: proc(port:int,cookie:string) -> bool {
+        status,_,text:=http(port,"GET","/",cookie=cookie)
+        return status==200 && strings.contains(text,"Sign out")
     }
-    _,result=sign_in(&sv,"ben","another horse")
-    testing.expect_value(t,result,Sign_In.Signed)
+    secret_of :: proc(link:string) -> (secret:[32]u8) {
+        kai.hex_parse(link[max(len(link)-64,0):],secret[:])
+        return
+    }
+    link,le:=remote.web_link(&ana.l)
+    testing.expectf(t,le==.None && link==fmt.tprintf("http://127.0.0.1:%d/in/%s",port,link[len(link)-64:]),"a link names the web view and its secret: %v %s",le,link)
+    status,head,_:=http(port,"GET",link_path(&sv,link))
+    cookie:=cookie_of(head)
+    testing.expect(t,status==303 && strings.contains(head,"Cache-Control: no-store") && signed(port,cookie),"a link signs a browser in")
+    text:string
+    status,head,text=http(port,"GET",link_path(&sv,link))
+    testing.expect(t,status==404 && cookie_of(head)=="" && strings.contains(text,"signs in no more"),"and only once")
+    testing.expect(t,signed(port,cookie),"the session it opened stands")
+
+    // Past their time a link and a session sign nobody in.
+    link,_=remote.web_link(&ana.l)
+    secret:=secret_of(link)
+    sync.mutex_lock(&sv.web.lock)
+    waiting:=sv.web.links[secret]
+    waiting.expires=time.now()._nsec-1
+    sv.web.links[secret]=waiting
+    sync.mutex_unlock(&sv.web.lock)
+    status,head,_=http(port,"GET",link_path(&sv,link))
+    testing.expect(t,status==404 && cookie_of(head)=="","a link past its time signs nobody in")
+    testing.expect_value(t,len(sv.web.links),0)
+    token:[32]u8
+    kai.hex_parse(cookie[len("kai="):],token[:])
+    sync.mutex_lock(&sv.web.lock)
+    session:=sv.web.sessions[token]
+    session.expires=time.now()._nsec-1
+    sv.web.sessions[token]=session
+    sync.mutex_unlock(&sv.web.lock)
+    testing.expect(t,!signed(port,cookie),"a session past its time signs nobody in")
+    cookie=sign_in(t,&sv,&ana)
+    status,_,_=http(port,"POST","/logout","",cookie=cookie)
+    testing.expect(t,status==303 && !signed(port,cookie),"one signed out signs nobody in")
+
+    // A device's links and sessions: its next ends its oldest.
+    links:[LINKS_PER_KEY+1]string
+    for &l in links {l,_=remote.web_link(&ana.l)}
+    status,_,_=http(port,"GET",link_path(&sv,links[0]))
+    testing.expect_value(t,status,404)
+    testing.expect_value(t,len(sv.web.links),LINKS_PER_KEY)
+    cookies:[SESSIONS_PER_KEY+1]string
+    for &c in cookies {c=sign_in(t,&sv,&ana)}
+    testing.expect(t,!signed(port,cookies[0]) && signed(port,cookies[1]) && signed(port,cookies[SESSIONS_PER_KEY]),"a device's next session ends its oldest")
+    testing.expect_value(t,len(sv.web.sessions),SESSIONS_PER_KEY)
+
+    // The server's: past them a link is refused, and the oldest session ends.
+    now:=time.now()._nsec
+    filler :: proc(k:int) -> (f:[32]u8) {
+        f[0],f[1],f[31]=u8(k),u8(k>>8),0xff
+        return
+    }
+    sync.mutex_lock(&sv.web.lock)
+    clear(&sv.web.links)
+    clear(&sv.web.sessions)
+    for k in 0..<LINKS_MAX {sv.web.links[filler(k)]=Web_Session{key=kai.Key{0=u8(k),1=u8(k>>8),2=1},expires=now+i64(time.Hour)}}
+    sync.mutex_unlock(&sv.web.lock)
+    _,le=remote.web_link(&ana.l)
+    testing.expectf(t,le!=.None && ana.l.refusal==.Busy,"a link past LINKS_MAX is refused: %v %v",le,ana.l.refusal)
+    sync.mutex_lock(&sv.web.lock)
+    clear(&sv.web.links)
+    for k in 0..<SESSIONS_MAX {sv.web.sessions[filler(k)]=Web_Session{key=kai.Key{0=u8(k),1=u8(k>>8),2=1},expires=now+i64(k+1)*i64(time.Second)}}
+    sync.mutex_unlock(&sv.web.lock)
+    cookie=sign_in(t,&sv,&ana)
     testing.expect_value(t,len(sv.web.sessions),SESSIONS_MAX)
-    oldest:[32]u8
-    oldest[31]=0xff
-    _,kept:=sv.web.sessions[oldest]
-    testing.expect(t,!kept,"the oldest session ends first")
+    _,kept:=sv.web.sessions[filler(0)]
+    testing.expect(t,!kept && signed(port,cookie),"the oldest session ends first")
+}
+
+// What a browser sends of a link or a session is taken only whole and as
+// what it is: a secret cut, lengthened, encoded, followed by more or asked
+// for by another method or path leaves the link as it was; a link's secret
+// is no session and a session's token is no link.
+@(test)
+a_web_link_refuses_hostile_bytes :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-web-hostile")
+    sv:Server
+    if !web_test_start(t,&sv,folder,"127.0.0.1:0") {return}
+    defer server_stop(&sv)
+    ana:Device
+    if !device_open(t,&ana,&sv,folder,"ana") {return}
+    defer device_close(&ana)
+    testing.expect_value(t,remote.org_create(&ana.l,kai.random_id(kai.Org_Id),"studio","ana","desk",{}),kai.Error.None)
+    link,_:=remote.web_link(&ana.l)
+    h:=link[len(link)-64:]
+    get :: proc(path:string,cookie:="") -> string {
+        return fmt.tprintf("GET %s HTTP/1.1\r\nHost: kai\r\n%s\r\n",path,cookie!=""?fmt.tprintf("Cookie: %s\r\n",cookie):"")
+    }
+    Case :: struct {request:string,status:int}
+    cases:=[]Case{
+        {get(fmt.tprintf("/in/%s",h[:63])),404},
+        {get(fmt.tprintf("/in/%s0",h)),404},
+        {get(fmt.tprintf("/in/%szz",h[:62])),404},
+        {get(fmt.tprintf("/in/%s/x",h)),404},
+        {get(fmt.tprintf("/in/%%%02x%s",h[0],h[1:])),404},
+        {get(fmt.tprintf("/in/%s%%00",h)),404},
+        {get(fmt.tprintf("/in?%s",h)),404},
+        {get(fmt.tprintf("/in/?s=%s",h)),404},
+        {get(fmt.tprintf("/IN/%s",h)),404},
+        {get(fmt.tprintf("/in/%s",strings.to_upper(h,context.temp_allocator))),404},
+        {get(fmt.tprintf("//in/%s",h)),404},
+        {get(fmt.tprintf("/x/in/%s",h)),404},
+        {fmt.tprintf("HEAD /in/%s HTTP/1.1\r\nHost: kai\r\n\r\n",h),404},
+        {fmt.tprintf("POST /in/%s HTTP/1.1\r\nHost: kai\r\nContent-Length: 0\r\n\r\n",h),405},
+    }
+    for c in cases {
+        out:=ask(&sv,c.request)
+        testing.expectf(t,out.status==c.status && !strings.contains(string(out.headers[:]),"Set-Cookie"),"%q: %d, not %d",c.request,out.status,c.status)
+    }
+    out:=ask(&sv,get("/",fmt.tprintf("kai=%s",h)))
+    testing.expect(t,out.status==200 && !strings.contains(string(out.body[:]),"Sign out"),"a link's secret is no session")
+    out=ask(&sv,get(link_path(&sv,link)))
+    cookie:=cookie_of(string(out.headers[:]))
+    testing.expect(t,out.status==303 && cookie!="","the link stands after all of them, whole")
+    token:=cookie[len("kai="):]
+    out=ask(&sv,get(fmt.tprintf("/in/%s",token)))
+    testing.expect_value(t,out.status,404)
+    for c in ([]string{
+        fmt.tprintf("kai=%s",token[:63]),
+        fmt.tprintf("kai=%s0",token),
+        fmt.tprintf("kai =%s",token),
+        fmt.tprintf("kai=%s%%00",token[:61]),
+        fmt.tprintf("kai=\"%s\"",token),
+        fmt.tprintf("kai=%s,",token),
+        "kai=",
+    }) {
+        out=ask(&sv,get("/",c))
+        testing.expectf(t,out.status==200 && !strings.contains(string(out.body[:]),"Sign out"),"%q signs nobody in",c)
+    }
+    out=ask(&sv,get("/",cookie))
+    testing.expect(t,out.status==200 && strings.contains(string(out.body[:]),"Sign out"),"the session's own cookie signs in")
+}
+
+// What a machine is told of a link is one address of the web view, of
+// printable ASCII: anything else is the end of its session.
+@(test)
+a_hostile_link_ends_the_session :: proc(t:^testing.T) {
+    sized :: proc(text:string,extra:=0) -> []u8 {
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u16le(len(text)+extra))
+        kai.write_bytes(&w,transmute([]u8)text)
+        return w.data[:]
+    }
+    Case :: struct {answer:[]u8,error:kai.Error}
+    cases:=[]Case{
+        {{},.Corrupt},
+        {{5},.Corrupt},
+        {sized("http://kai/in/ab",4),.Corrupt},
+        {slice.concatenate([][]u8{sized("http://kai/in/ab"),{0}},context.temp_allocator),.Corrupt},
+        {sized("javascript:alert(1)"),.Corrupt},
+        {sized("http://kai/in/a b"),.Corrupt},
+        {sized("http://kai/in/\x1b[2J"),.Corrupt},
+        {sized("http://kai/in/\xc3\xa9"),.Corrupt},
+        {sized("https://kai.example/in/ab"),.None},
+    }
+    Fake :: struct {listener:net.TCP_Socket,identity:kai.Identity,cases:[]Case}
+    listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+    if !testing.expect(t,le==nil,"listens") {return}
+    defer net.close(listener)
+    bound,_:=net.bound_endpoint(listener)
+    fake:=Fake{listener,kai.identity_make(),cases}
+    run:=thread.create_and_start_with_poly_data(&fake,proc(f:^Fake) {
+        defer kai.thread_end()
+        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
+        defer delete(buffer)
+        for c in f.cases {
+            socket,remote,e:=net.accept_tcp(f.listener)
+            if e!=nil {return}
+            conn,ce:=kai.conn_accept(socket,remote,f.identity)
+            if ce!=.None {
+                net.close(socket)
+                continue
+            }
+            if _,body,ok:=kai.conn_receive(conn,buffer);ok && len(body)>=4 {kai.conn_send(conn,.Ok,body[:4],c.answer)}
+            // Until the machine hung up, so what was sent is read.
+            kai.conn_receive(conn,buffer)
+            kai.conn_free(conn)
+        }
+    })
+    for c,i in cases {
+        l:remote.Session
+        if !testing.expect_value(t,remote.session_open(&l,kai.server_text(fmt.tprintf("127.0.0.1:%d",bound.port),fake.identity.key),kai.identity_make()),kai.Error.None) {break}
+        link,e:=remote.web_link(&l)
+        testing.expectf(t,e==c.error && (e!=.None || link=="https://kai.example/in/ab"),"answer %d: %v %q",i,e,link)
+        remote.session_close(&l)
+    }
+    thread.join(run)
+    thread.destroy(run)
 }
 
 // An org id a stranger names makes no folder and opens no store; the server
@@ -409,20 +630,20 @@ the_web_view_answers_100_continue_and_stops_with_idle_clients :: proc(t:^testing
     if !testing.expect(t,e==nil,"a client connects") {return}
     defer net.close(socket)
     net.set_option(socket,.Receive_Timeout,5*time.Second)
-    body:="name=ben&password=wrong+horse"
-    head:=fmt.tprintf("POST /login HTTP/1.1\r\nHost: kai\r\nExpect: 100-continue\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: %d\r\n\r\n",len(body))
+    body:="bye"
+    head:=fmt.tprintf("POST /logout HTTP/1.1\r\nHost: kai\r\nExpect: 100-continue\r\nContent-Length: %d\r\n\r\n",len(body))
     net.send_tcp(socket,transmute([]u8)head)
     buffer:[4096]u8
     n,re:=net.recv_tcp(socket,buffer[:])
     testing.expect(t,re==nil && strings.has_prefix(string(buffer[:max(n,0)]),"HTTP/1.1 100 Continue\r\n\r\n"),"the server asks for the body")
     net.send_tcp(socket,transmute([]u8)body)
     reply:=make([dynamic]u8,context.temp_allocator)
-    for !strings.contains(string(reply[:]),"Unauthorized") {
+    for !strings.contains(string(reply[:]),"See Other") {
         n,re=net.recv_tcp(socket,buffer[:])
         if re!=nil || n<=0 {break}
         append(&reply,..buffer[:n])
     }
-    testing.expect(t,strings.contains(string(reply[:]),"HTTP/1.1 401"),"the body is answered")
+    testing.expect(t,strings.contains(string(reply[:]),"HTTP/1.1 303"),"the body is answered")
 
     slow,se:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,port)
     if !testing.expect(t,se==nil,"a slow client connects") {return}

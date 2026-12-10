@@ -311,6 +311,77 @@ an_end_of_another_wire_is_a_version_mismatch_at_once :: proc(t:^testing.T) {
     }
 }
 
+// Two ends of different wires that meet are each told Version, whichever
+// began and however soon the other closes: neither takes it for a line that
+// carries nothing.
+@(test)
+two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
+    End :: struct {socket:net.TCP_Socket,remote:net.Endpoint,initiator:bool,error:Error}
+    for round in 0..<40 {
+        listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+        if !testing.expect(t,le==nil,"listens") {return}
+        bound,_:=net.bound_endpoint(listener)
+        client,ce:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,bound.port)
+        if !testing.expect(t,ce==nil,"dials") {return}
+        socket,remote,ae:=net.accept_tcp(listener)
+        if !testing.expect(t,ae==nil,"accepts") {return}
+        // The end of the other wire, which closes as soon as it knows.
+        other:=End{socket=socket,remote=remote,initiator=round%2==0}
+        run:=thread.create_and_start_with_poly_data(&other,proc(x:^End) {
+            c:^Conn
+            c,x.error=conn_open(x.socket,x.remote,identity_make(),{},x.initiator,"KAI0009\n")
+            if c!=nil {conn_release(c)}
+            net.close(x.socket)
+        },context)
+        c,e:=conn_open(client,bound,identity_make(),{},!other.initiator)
+        thread.join(run)
+        thread.destroy(run)
+        testing.expectf(t,c==nil && e==.Version && other.error==.Version,"round %d: this end %v, the other %v",round,e,other.error)
+        if c!=nil {conn_release(c)}
+        net.close(client)
+        net.close(listener)
+    }
+}
+
+// An end that says nothing, or that lets its bytes fall one by one, is waited
+// for as long as the caller said from its dial, and no longer.
+@(test)
+a_handshake_ends_by_its_deadline_however_the_other_end_sends :: proc(t:^testing.T) {
+    Other :: struct {listener:net.TCP_Socket,drips:bool}
+    for drips in ([]bool {false,true}) {
+        listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+        if !testing.expect(t,le==nil,"listens") {return}
+        bound,_:=net.bound_endpoint(listener)
+        other:=Other{listener,drips}
+        run:=thread.create_and_start_with_poly_data(&other,proc(x:^Other) {
+            socket,_,e:=net.accept_tcp(x.listener)
+            if e!=nil {return}
+            defer net.close(socket)
+            if !x.drips {
+                // Says nothing until the other end is gone.
+                rest:[256]u8
+                for {
+                    if n,re:=net.recv_tcp(socket,rest[:]);re!=nil || n<=0 {return}
+                }
+            }
+            banner:=WIRE_BANNER
+            net.send_tcp(socket,transmute([]u8)banner)
+            for began:=time.tick_now();time.tick_since(began)<3*time.Second; {
+                if _,se:=net.send_tcp(socket,{0x5a});se!=nil {return}
+                time.sleep(40*time.Millisecond)
+            }
+        },context)
+        began:=time.tick_now()
+        c,e:=conn_dial(fmt.tprintf("127.0.0.1:%d",bound.port),identity_make(),{},nil,400*time.Millisecond)
+        took:=time.tick_since(began)
+        testing.expectf(t,c==nil && e==.Unreachable && took>=300*time.Millisecond && took<1500*time.Millisecond,"drips %v: %v after %v",drips,e,took)
+        if c!=nil {conn_free(c)}
+        thread.join(run)
+        thread.destroy(run)
+        net.close(listener)
+    }
+}
+
 // Two processes that make a machine's key at once end with the same one.
 @(test)
 a_machine_key_made_twice_at_once_is_one :: proc(t:^testing.T) {

@@ -28,6 +28,7 @@ Session :: struct {
     next:u32,             // the id of the next request
     cancel:^bool,         // set by another thread: every wait ends
     refusal:kai.Refusal,  // why the server refused the last call that failed
+    room:u64,             // the bytes the server said the org's quota leaves where it last asked what is missing
     why:string,           // and what it said to do, "" when the failure is not its refusal
     why_bytes:[512]u8,
     holder:kai.Key,       // who holds the path a lock_set was refused for
@@ -63,11 +64,11 @@ Progress :: struct {
 // there. Invalid_Argument when server names no key; Unreachable when nothing
 // answers; Unauthorized when what answers is not that server; Version when
 // it speaks another wire.
-session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator) -> kai.Error {
+session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator,within:time.Duration=0) -> kai.Error {
     l^={cancel=cancel,allocator=allocator}
     address,key,ok:=kai.server_parse(server)
     if !ok {return .Invalid_Argument}
-    c,e:=kai.conn_dial(address,identity,key,cancel)
+    c,e:=kai.conn_dial(address,identity,key,cancel,within)
     if e!=.None {return e}
     session_of(l,c,cancel,allocator) or_return
     se:runtime.Allocator_Error
@@ -364,15 +365,22 @@ secret_of :: proc(l:^Session,answer:[]u8,e:kai.Error) -> (secret:[32]u8,error:ka
     return secret,.None
 }
 
-// Sets the name and password this device signs in with on the server's web
-// view, where it sees what its role in each org of the server lets it see: a
-// member of one of them. The name is the device's that set it first.
-web_login :: proc(l:^Session,name,password:string) -> kai.Error {
+// An address of the server's web view that signs a browser in as this
+// device, once and within minutes, in allocator: there it sees what this
+// device's role in each org of the server lets it see. The device is a member
+// of one of them.
+web_link :: proc(l:^Session,allocator:=context.temp_allocator) -> (link:string,error:kai.Error) {
     w:=kai.writer_make(context.temp_allocator)
-    kai.write_sized(&w,name)
-    kai.write_sized(&w,password)
-    _,e:=send(l,.Web_Login,&w)
-    return e
+    answer:=send(l,.Web_Link,&w) or_return
+    r:=kai.Reader{data=answer}
+    text:=kai.read_sized(&r)
+    // A link is a web address of printable ASCII, so a terminal shows it as it is.
+    web:=strings.has_prefix(text,"http://") || strings.has_prefix(text,"https://")
+    for c in transmute([]u8)text {web&&=c>' ' && c<0x7f}
+    if r.short || r.at!=len(r.data) || !web {return "",session_fail(l,.Corrupt)}
+    clone,ce:=strings.clone(text,allocator)
+    if ce!=nil {return "",.Out_Of_Memory}
+    return clone,.None
 }
 
 // --- Refs and holds ---
@@ -559,6 +567,8 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     event.kind=kai.Event_Kind(bytes[0])
     rest:=bytes[1:]
     #partial switch event.kind {
+    case .Org:
+        if len(rest)!=0 {return {},session_fail(l,.Corrupt)}
     case .Refs:
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
         copy(event.repo[:],rest)

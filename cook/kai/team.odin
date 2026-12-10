@@ -6,6 +6,7 @@ import "core:os"
 import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:time"
 import "mirai:asset"
 import "mirai:cook/install"
 import "mirai:project"
@@ -25,6 +26,7 @@ import "mirai:kai/remote"
 
 // What a project publishes to and is pulled from by default.
 BOOKMARK_DEFAULT :: "main"
+BACKUP_WAIT :: 2*time.Second // how long a commit that is made waits for a server that does not answer before it returns
 
 // The org repository the workspace is.
 project_of :: proc(p:^Project,t:^remote.Team) -> (l:remote.Link,error:vcs.Error) {
@@ -520,10 +522,12 @@ backup_pending :: proc(s:^store.Store,t:^remote.Team,root:string) -> (l:remote.L
 // server away goes with the next. A repository anyone reads takes no commit
 // that adds a path named like a secret, as a publish to it takes none
 // (secrets_refuse). It reads the store alone, so it runs beside whatever
-// works on the project.
-backup :: proc(s:^store.Store,t:^remote.Team,l:remote.Link,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> (published:Published,error:vcs.Error) {
+// works on the project. within, when not zero, is how long a server that
+// does not answer is waited for (BACKUP_WAIT for a command that has its
+// commit made and someone waiting for it to return).
+backup :: proc(s:^store.Store,t:^remote.Team,l:remote.Link,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil,within:time.Duration=0) -> (published:Published,error:vcs.Error) {
     se:remote.Session
-    remote.team_connect(t,l.org,&se,cancel) or_return
+    remote.team_connect(t,l.org,&se,cancel,within) or_return
     defer remote.session_close(&se)
     counted:remote.Progress
     se.progress=progress!=nil?progress:&counted

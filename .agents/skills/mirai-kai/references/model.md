@@ -317,7 +317,7 @@ buttons ask for the methods.
 | `pull` | Brings what the org shares and takes it into the working copy; with an org and a repository, makes a folder a workspace of it. | `kai.pull` |
 | `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |
 | `join` | Redeems an invite: this device becomes a member of the org. | `kai.join` |
-| `org` | The machine's name (`me`), orgs, members, repositories, invites, tokens and the web sign-in. | `kai.org`, `kai.invite`, `kai.token` |
+| `org` | The machine's name (`me`), orgs, members, repositories, invites, tokens and the web view's link. | `kai.org`, `kai.invite`, `kai.token` |
 | `serve` | Runs an org server ([server](server.md)). | none |
 
 `kai.job` reads the transfer that runs (a publish, a pull, a switch or a restore that brings

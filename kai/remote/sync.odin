@@ -1,5 +1,6 @@
 package remote
 
+import "core:fmt"
 import "core:mem"
 import "core:slice"
 import "core:sync"
@@ -25,7 +26,8 @@ progress_start :: proc(l:^Session,total:int) {
 }
 
 // Which of addresses the server lacks in the store of a repository of org, or
-// of its cache (kai.CACHE), in their order, in the temp allocator.
+// of its cache (kai.CACHE), in their order, in the temp allocator. l.room is
+// then what the org's quota leaves to write there.
 missing :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> (lacking:[]store.Hash,error:kai.Error) {
     out:=make([dynamic]store.Hash,context.temp_allocator)
     for at:=0;at<len(addresses);at+=kai.WANT_MAX {
@@ -34,6 +36,7 @@ missing :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Has
         kai.addresses_write(&w,addresses[at:min(len(addresses),at+kai.WANT_MAX)])
         answer:=send(l,.Missing,&w) or_return
         r:=kai.Reader{data=answer}
+        l.room=u64(kai.read_value(&r,u64le))
         part:=kai.addresses_read(&r)
         if r.short || r.at!=len(r.data) {return nil,session_fail(l,.Corrupt)}
         append(&out,..part)
@@ -93,6 +96,18 @@ push :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,target:ka
     }
     send_chunks:=missing(l,org,repo,chunks[:]) or_return
     if len(send_chunks)==0 {return .None}
+    // What the org's quota has no room for is refused here, before a byte of
+    // it goes; the server refuses it again if it came all the same.
+    needs:u64
+    for a in send_chunks {
+        stored,_:=store.chunk_stored(s,a)
+        needs+=u64(stored)
+    }
+    if needs>l.room {
+        l.refusal=.Full
+        l.why=fmt.bprintf(l.why_bytes[:],"this takes %d bytes and the org has %d left on the server: ask who runs it for more, or remove repositories",needs,l.room)
+        return .No_Space
+    }
     return put(l,s,org,repo,send_chunks)
 }
 

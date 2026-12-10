@@ -42,7 +42,6 @@ deployed. Its options are `hub.SERVE_USAGE`.
   - `key`: the seed of its device key, then its operator's secret, 32 bytes each, owner-only and
     made random the first time. `--key <file>` names another file, so the secrets need not live
     under the root; one place reads them (`server_secrets`);
-  - `server/`: its own store, which keeps the web accounts (`kai-web`);
   - `state/`: the documents of `kai/authority`, one file each: `org/<org hex>`, `refs/<org
     hex>/<repo hex>` and `uploads/<org hex>/<repo hex>`, the uploads under way of a repository
     ([sweep](#sweep-and-retention)), removed with the last of them. A document's
@@ -62,6 +61,9 @@ deployed. Its options are `hub.SERVE_USAGE`.
   it goes, then the store and its documents are removed, so one of its id listed again begins
   empty (`repo_drop`, `a_repository_removed_leaves_nothing_behind`). A store opens only for a
   repository its org lists.
+- A document written is synced, then renamed, then its folder and any folder made for it are
+  synced (`base.folder_sync`), as is the file of the server's key: what the server answered for
+  outlives a power cut.
 - The [store](../../mirai-store/SKILL.md) maps its packs and holds file locks; one process
   serves a root.
 
@@ -125,15 +127,36 @@ deployed. Its options are `hub.SERVE_USAGE`.
   is `KAI_SOAK_SECONDS=600 KAI_SOAK_SWEEPS=1000 mirai test kai/hub
   a_server_swept_while_it_is_written_keeps_what_its_refs_reach --no-gpu --timeout 1500`.
 
+## Stopping
+
+- `mirai kai serve` stops clean on SIGTERM or SIGINT (on Windows Ctrl+C, Ctrl+Break, the end of
+  its console, or the event `mirai-kai-stop-<pid>` set by another process; `kai.Stop`) and ends
+  with 0: it admits nobody more, ends what proved no key, lets each connection finish the request
+  it serves and an upload reach its `Put_End`, cuts what still runs after `STOP_SECONDS` (10),
+  then closes every store (`server_stop`,
+  `a_stop_during_an_upload_loses_nothing_it_answered_for`). Its sweep runs on a thread of the
+  server (`Server_Options.sweeps`) and ends at the next repository.
+
 ## Limits and quotas
 
 - At most `SERVER_CONNECTIONS` (256) connections, a thread each. Before a key is proved a
   connection costs a thread and a handshake, so at most `UNPROVED_MAX` (64) of them are open, and
-  `UNPROVED_PER_ADDRESS` (8) from one address; past those a connection is closed at once. A
-  handshake has `HANDSHAKE_SECONDS` (10), and a connection that asks nothing for
-  `FIRST_REQUEST_SECONDS` (10) after it is closed.
+  `UNPROVED_PER_ADDRESS` (8) from one address; past those a connection is closed at once.
+  Banners and handshake together have `HANDSHAKE_SECONDS` (10), and a connection that asks
+  nothing for `FIRST_REQUEST_SECONDS` (10) after it is closed.
 - Once proved, one device key holds at most `CONNECTIONS_PER_KEY` (16) connections; one more is
-  closed after its handshake. A connection that watches nothing and asks nothing for
+  closed after its handshake. A device that is a member of no org is a guest: guests hold at most
+  `GUEST_SEATS` (32) connections together and `GUESTS_PER_ADDRESS` (4) from one address, so
+  strangers never take the seats of members (`server_member`, the members of every org read again
+  at most every `ROLE_SECONDS`). A guest that makes an org, redeems an invite or uses a token
+  holds a member's seat from then on (`caller_admit`), and its message is at most `GUEST_FRAME`
+  (256 KiB) until then (`a_stranger_cannot_take_the_seats_of_members`). What a connection sends
+  from grows with the longest message it sent (`kai.conn_room`, from `SEND_MIN`), and what it
+  takes chunks with is made the first time it asks for them, so a connection that asks little
+  holds little (`a_connection_keeps_what_it_uses`). `SERVER_CONNECTIONS` stays 256 until a Linux
+  server is measured with 1,000 and 4,096 watchers: `KAI_SEATS=<count> mirai test kai/hub
+  seats_test.odin --no-gpu` logs the resident and private bytes and the threads they cost
+  (`many_watchers_say_what_a_seat_costs`). A connection that watches nothing and asks nothing for
   `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`). The org's
   cache client (`kai/cache`) dials once more when the session it held was closed under it; a
   server that does not answer a new session is not asked again by that client.
@@ -148,9 +171,22 @@ deployed. Its options are `hub.SERVE_USAGE`.
   cache:
   each space's packs are measured at most once a minute and what a `Put` writes is counted as it
   comes, and a `Put` while the space holds as much is refused `Full` at its `Put_End`, with the
-  text to ask who runs the server for more or to remove repositories. Nothing already kept is
-  dropped; the sweep makes room in a full cache ([sweep and retention](#sweep-and-retention),
-  `a_quota_refuses_what_passes_it`).
+  text to ask who runs the server for more or to remove repositories. `Missing` answers first
+  the bytes the quota leaves there (`org_room`), so a push that does not fit is refused on the
+  machine before a byte of it goes (`remote.push`, `No_Space` with the bytes it needs and those
+  left; `a_push_over_the_quota_is_refused_before_it_uploads`). What an org holds is asked
+  in one place (`org_holds`), which reads the packs from their folders and opens no store: a
+  repository with no store, or whose store is being removed, holds nothing; while a folder does
+  not read the last measure stands, and with none a `Put` is refused `Failed`. Nothing already
+  kept is dropped; the sweep makes room in a full cache
+  ([sweep and retention](#sweep-and-retention), `a_quota_refuses_what_passes_it`).
+- A store opens the first time a request takes it, outside the server's lock, so a disk that is
+  slow for one repository holds up no other. One removal of a repository runs at a time and
+  waits for the requests that hold it; another that asks meanwhile leaves at once, a request
+  that comes meanwhile is refused `Busy`, and a change to a repository that the org refuses
+  touches nothing of it (`a_repository_is_removed_by_one_of_those_that_ask`,
+  `a_removal_races_requests_and_each_is_answered`,
+  `a_refused_change_to_a_repository_disturbs_none_of_it`).
 
 ## Sweep and retention
 
@@ -180,11 +216,11 @@ deployed. Its options are `hub.SERVE_USAGE`.
     when its walk does not end whole (`a_sweep_reclaims_nothing_under_an_unreadable_object`);
   - then heads end (`authority.heads_retire`): a head the bookmarks reached already at the mark,
     while it still names that change, and the head of a device that is no member of the org once
-    `DEPARTED_DAYS` (30) passed since it left (`Org.departed`), at once when the org does not list
-    it as gone. The head of a member never ends by its age. What only an ended head reached goes
-    at the next sweep;
-  - a repository it lists no more and still has documents of (a removal the server did not
-    finish) is removed whole;
+    `DEPARTED_DAYS` (30) passed since it left (`Org.departed`,
+    `departed_member_heads_survive_30_days`), at once when the org does not list it as gone. The
+    head of a member never ends by its age. What only an ended head reached goes at the next sweep;
+  - a repository it lists no more and still has documents or a store of (a removal the server did
+    not finish; `repos_held`) is removed whole;
   - its cache is swept with its gate exclusive, which `Cache_Put` holds shared from the check that
     the output is whole to the write of its key
     (`a_cache_key_set_during_a_sweep_names_a_whole_output`): when it holds `--cache-quota` or
@@ -204,22 +240,25 @@ deployed. Its options are `hub.SERVE_USAGE`.
 ## The web view
 
 - Off unless `--http host:port` (`Server_Options.http`) is given: plain HTTP/1.1 meant to sit on
-  loopback behind a reverse proxy that gives it TLS (Caddy, Cloudflare, nginx); a session cookie
-  is `Secure` when the proxy says `X-Forwarded-Proto: https`. A thread per connection, at most
+  loopback behind a reverse proxy that gives it TLS (Caddy, Cloudflare, nginx), and `--web
+  <address>` the address a browser opens it at through that proxy (`https://kai.example.com`;
+  `http://<--http>` when not given), which its links name; a session cookie is `Secure` when the
+  proxy says `X-Forwarded-Proto: https`. A thread per connection, at most
   `WEB_CONNECTIONS`, each with `REQUEST_SECONDS` to send a request whole and `SEND_SECONDS` per
   send; a receiving client looks at stopping every `WAKE_SLICE` (50 ms), so `server_stop` ends
   idle and slow clients at once on every OS, Winsock included.
 - Pages are made on the server as HTML with no script; every answer carries a policy of no script,
-  no third party and no framing (`SECURITY_HEADERS`). The routes: `/` (the account's orgs and
-  every public repository), `/login` and `/logout`, `/<org>` (its repositories and, for members,
+  no third party and no framing (`SECURITY_HEADERS`). The routes: `/` (the orgs of the device
+  signed in and the repositories it reads of others), `/in/<secret>` (a link, [signing
+  in](#signing-in)), `/logout`, `/<org>` (its repositories and, for members,
   who is in it), `/<org>/<repo>` (shared bookmarks and the history of main),
   `/<org>/<repo>/c/<rev>` (a change and the files it changed), `/<org>/<repo>/t/<rev>/<path>` (a
   folder or a text file of a change), `/style.css` and `/healthz`.
 - What a page shows is read from the org's documents (`authority.org_read`, `refs_read`) and the
   repository's store on the server, which holds whole every history a bookmark names; `/` lists
   the orgs the backing lists. An org id nobody made opens no store.
-- An account sees the repositories its device reads (`authority.org_repo_role`), and the members
-  of an org when its role there is reader or more.
+- A browser signed in sees the repositories its device reads (`authority.org_repo_role`), and the
+  members of an org when its role there is reader or more.
 - A public repository shows to anyone; a private one and the org's members only to a member. A
   page shows only a revision a shared bookmark of that repository reaches (`reaches`), so an
   address of another repository or org gets nothing. A browser's POST from another site is
@@ -229,22 +268,31 @@ deployed. Its options are `hub.SERVE_USAGE`.
   any `Transfer-Encoding`, more than one `Content-Length`, a body on a GET, folded headers and bare
   line breaks (`hub_http_refuses_hostile_requests`).
 
-## Web accounts
+## Signing in
 
-- A member sets its sign-in from its device: `mirai kai org web-login <server host:port#key | org
-  name> <name>` (password from `KAI_PASSWORD` or stdin), which sends `Msg.Web_Login`
-  (`remote.web_login`) over the device's Noise connection to that server, so the password reaches
-  no other machine. The server takes it only from a device that is a member of one of its orgs.
-- The server keeps the name, the Argon2id of the password (OWASP parameters) and that device's key
-  under `kai-web` refs of its own store; a name belongs to the device that set it first, and
-  setting it again from that device changes the password and ends its sessions. At most
-  `DERIVATIONS_MAX` passwords derive at once; a sign-in past it gets 503 with `Retry-After`.
-- A signed-in account sees what its device's role in each org lets it see, read again on every
-  page: a member removed sees what anyone sees. A session is a random token in a cookie kept in
-  memory for `SESSION_HOURS`, at most `SESSIONS_MAX`: a restart signs everyone out.
-- Why no passkeys and no signing in the browser: the server is trusted with the repositories
-  anyway, so a password set from an authenticated device gives the same guarantee with no script
-  on the page.
+- A browser signs in as a device: `mirai kai org web [<org | server host:port#key>]` (the machine's
+  one org when none is named) asks the server for a link over the device's own Noise connection
+  (`Msg.Web_Link`, `remote.web_link`) and prints it. The server makes one only for a device that is
+  a member of one of its orgs, as the `person@device` the first of them names it by, and answers the
+  address `--web` names with `/in/<secret>`, a random 32 bytes (`kai/hub/links.odin`). The client
+  takes only one address of printable ASCII (`a_hostile_link_ends_the_session`).
+- A link opens once, within `LINK_SECONDS` (300): its first `GET` ends it, whatever comes of it,
+  and gives the browser a session cookie (`HttpOnly`, `SameSite=Lax`, `Cache-Control: no-store`)
+  and a redirect to `/`; a link opened, past its time, cut, lengthened, encoded, in capitals,
+  asked by `HEAD` or `POST`, or sent as a cookie signs nobody in, and a session's token is no link
+  (`a_web_link_signs_in_once_within_its_time`, `a_web_link_refuses_hostile_bytes`).
+- A session sees what its device's role in each org lets it see, read again on every page: a
+  member removed sees what anyone sees (`a_web_view_shows_each_one_what_it_may_see`). It lasts
+  `SESSION_HOURS` (24) or until `/logout`.
+- Links and sessions live in the server's memory alone, bounded: `LINKS_PER_KEY` (4) links and
+  `SESSIONS_PER_KEY` (8) sessions per device, its next ending its oldest; `LINKS_MAX` (1024)
+  links in all, past which a link is refused `Busy`, and `SESSIONS_MAX` (4096) sessions, past
+  which the oldest ends. A restart signs everyone out.
+- Why a link and no password, passkey or signing in the browser: the device is already proved by
+  its key on its own connection, and the server is trusted with the repositories anyway, so a
+  link it hands that device gives the same guarantee with nothing to keep and no script on the
+  page. A link is a bearer secret until opened: who sees it before its owner opens it signs in as
+  that device, so it is printed, never sent, and an app that opens links to preview them uses it.
 
 ## Deployment
 
@@ -269,7 +317,7 @@ Wants=network-online.target
 [Service]
 User=kai
 ExecStart=/opt/kai/mirai-kai-linux-arm64 serve --root /var/lib/kai \
-  --public kai.example.com:7350 --http 127.0.0.1:7351 \
+  --public kai.example.com:7350 --http 127.0.0.1:7351 --web https://kai.example.com \
   --quota 200000000000 --cache-quota 50000000000
 Restart=on-failure
 

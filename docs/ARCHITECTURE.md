@@ -361,9 +361,9 @@ Numbered layers; a package only imports lower layers.
 - **6** `kai/hub`: the Kai server `mirai kai serve`, the one authority of its orgs: `kai/authority`
   over a folder of documents, each org's repositories and cache in stores of its own, the sweep,
   and a web view of plain HTTP on loopback behind a TLS reverse proxy, server-rendered with no
-  script, whose bounded HTTP/1.1 parser has no I/O, with web accounts a member sets from its
-  device. It imports `kai`, `kai/authority`, `store`, `std/base` and `core:` (its tests also
-  `kai/remote`), nothing of the engine and nothing of the editor or `cook/*`.
+  script, whose bounded HTTP/1.1 parser has no I/O, that a member's device signs a browser into
+  with a one-use link. It imports `kai`, `kai/authority`, `store`, `std/base` and `core:` (its tests
+  also `kai/remote`), nothing of the engine and nothing of the editor or `cook/*`.
 - **7** `kai/cache` (package `kai_cache`): the client of an org's build cache, keys to outputs,
   as a member or a token's bearer. It imports `kai`, `kai/remote`, `store` and `core:`.
 - **5** `host`: the application (window, device, renderer, mixer, assets, content, shaders), the

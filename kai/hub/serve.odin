@@ -1,19 +1,20 @@
 package hub
 
 import "core:fmt"
-import "core:net"
 import "core:os"
 import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port [--web <address>]] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>] [--reclaim] | kai serve --verify [--root <folder>]"
 
-// Runs the server until the process ends: what `mirai kai serve` and the
+// Runs the server until the process is asked to stop (kai.Stop), then stops
+// it clean (server_stop) and ends with 0: what `mirai kai serve` and the
 // headless mirai-kai run. Its key and its operator's secret are in the file
 // --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial), the web view's
-// address with --http and the operator's secret, which `mirai kai org new
+// address with --http (--web for the address a browser opens it at, which
+// its links name) and the operator's secret, which `mirai kai org new
 // --operator` takes while the server is not --open. With --verify it starts
 // no server: it checks what one left under the root (server_verify), a line
 // for each problem, and ends with 1 when there is any; it reads the root and
@@ -54,6 +55,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         case "--host": options.host=value
         case "--public": public=value
         case "--http": options.http=value
+        case "--web": options.web=value
         case "--port":
             options.port,ok=strconv.parse_int(value)
             ok&&=options.port>0 && options.port<65536
@@ -70,12 +72,20 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         }
         if !ok {return usage(program)}
     }
+    if options.web!="" && options.http=="" {return usage(program)}
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
     if verify {
         if served {return usage(program)}
         problems:=server_verify(options.root,os.to_writer(os.stdout))
         fmt.printfln("%s kai serve --verify: %d problem%s under %s",program,problems,problems==1?"":"s",options.root)
         return problems>0?1:0
+    }
+    options.sweeps=true
+    // Before any thread starts, so each leaves the stop to the one that waits for it.
+    stop:kai.Stop
+    if !kai.stop_listen(&stop) {
+        fmt.eprintfln("%s kai serve: the system gives no way to hear a stop: nothing was started",program)
+        return 1
     }
     sv:=new(Server)
     why,ok:=server_start(sv,options)
@@ -89,8 +99,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     fmt.printfln("Kai server on TCP %d, its state under %s",sv.port,options.root)
     fmt.printfln("server: %s",server_name(sv,public))
     if options.http!="" {
-        host,_,_:=net.split_port(options.http)
-        fmt.printfln("web view on http://%s:%d (put a TLS reverse proxy before it)",host,sv.web.port)
+        fmt.printfln("web view on TCP %d, opened at %s (put a TLS reverse proxy before it)",sv.web.port,sv.web.address_text)
     }
     if options.open {
         fmt.println("anyone who reaches it may make an org (--open)")
@@ -98,10 +107,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
         fmt.println("an org is made with: mirai kai org new <name> --server <server> --operator <operator>")
     }
-    if options.sweep_reclaim {server_sweep(sv)}
-    for {
-        time.sleep(SWEEP_SECONDS*time.Second)
-        free_all(context.temp_allocator)
-        server_sweep(sv)
-    }
+    for !kai.stop_asked(&stop,time.Hour) {}
+    fmt.println("stopping: nobody more is admitted, and what is in flight ends first")
+    return 0
 }

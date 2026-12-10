@@ -52,7 +52,7 @@ Msg :: enum u8 {
     Token_Drop,    // org, hash
     Refs_Read,     // org, repo -> the repository's refs document: its bookmarks, heads and holds
     Graph,         // org, repo, want, count u16 x have -> Chunks of every change and folder want reaches that no have does
-    Missing,       // org, repo, count u16 x address -> count u16 x address: those the repository's store lacks; a zero repo (CACHE) names the org's cache, here and in Put, Put_End and Get
+    Missing,       // org, repo, count u16 x address -> room u64, count u16 x address: the bytes the org's quota leaves to write there, and those the repository's store lacks; a zero repo (CACHE) names the org's cache, here and in Put, Put_End and Get
     Put,           // org, repo, then a Chunks body: no answer until Put_End
     Put_End,       // org, repo -> chunks u32, bytes u64 kept since the last Put_End, or the first refusal of a Put
     Get,           // org, repo, count u16 x address -> Chunks in order, Lack for those not there
@@ -65,9 +65,9 @@ Msg :: enum u8 {
     Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
     Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
-    Web_Login,     // name, password (no org) -> Ok: the name and password this device signs in with on the server's web view
+    Web_Link,      // (no org) -> Ok: link sized: an address of the server's web view that signs a browser in as this device, once and within minutes
     Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
-    Sources,       // org, repo, revision, ip [4]u8, count u8 x port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at its next port
+    Sources,       // org, repo, revision, ip [4]u8, port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
     // What follows is read whole and refused: no server does it yet.
     Obliterate,    // org, repo, count u16 x object
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy)
@@ -145,8 +145,9 @@ Conn :: struct {
     send:Cipher,
     receive:Cipher,
     send_lock:sync.Mutex,
-    plain:[]u8, // FRAME_MAX bytes, under send_lock
-    out:[]u8,   // FRAME_MAX+NOISE_TAG+4 bytes, under send_lock
+    plain:[]u8, // the message being sent, as long as the longest so far (conn_room); under send_lock
+    out:[]u8,   // its frame, NOISE_TAG+4 bytes longer; under send_lock
+    allocator:runtime.Allocator, // of the connection and of what it sends from
     peer:Key,
     remote:net.Endpoint,
     closed:bool,   // atomic: shut down, so a thread blocked on it wakes
@@ -154,15 +155,28 @@ Conn :: struct {
 
 DIAL_SECONDS :: 5    // a connect that takes longer is given up
 SEND_SECONDS :: 30   // a send the other end takes nothing of for this long ends the connection
-HANDSHAKE_SECONDS :: 10
+HANDSHAKE_SECONDS :: 10 // banners and handshake together, however an end spaces what it sends
 
-// The bytes a connection keeps.
+SEND_MIN :: 4<<10 // bytes a connection sends from at first
+
+// Makes the bytes a connection sends from hold a message of n: they grow with
+// the longest message it sent, so a connection that says little keeps little.
+// Under send_lock.
 @(private)
-conn_buffers :: proc(c:^Conn) -> bool {
-    plain,pe:=make([]u8,FRAME_MAX)
-    out,oe:=make([]u8,FRAME_MAX+NOISE_TAG+4)
+conn_room :: proc(c:^Conn,n:int) -> bool {
+    if n<=len(c.plain) {return true}
+    size:=min(max(2*len(c.plain),n,SEND_MIN),FRAME_MAX)
+    plain,pe:=make([]u8,size,c.allocator)
+    out,oe:=make([]u8,size+NOISE_TAG+4,c.allocator)
+    if pe!=nil || oe!=nil {
+        delete(plain,c.allocator)
+        delete(out,c.allocator)
+        return false
+    }
+    delete(c.plain,c.allocator)
+    delete(c.out,c.allocator)
     c.plain,c.out=plain,out
-    return pe==nil && oe==nil
+    return true
 }
 
 // Frees a connection and closes its socket, once no thread uses it.
@@ -176,9 +190,9 @@ conn_free :: proc(c:^Conn) {
 conn_release :: proc(c:^Conn) {
     crypto.zero_explicit(&c.send,size_of(Cipher))
     crypto.zero_explicit(&c.receive,size_of(Cipher))
-    delete(c.plain)
-    delete(c.out)
-    free(c)
+    delete(c.plain,c.allocator)
+    delete(c.out,c.allocator)
+    free(c,c.allocator)
 }
 
 // Shuts the socket down, so a thread reading or writing it wakes; conn_free
@@ -204,10 +218,10 @@ socket_tune :: proc(socket:net.TCP_Socket) {
     when ODIN_OS==.Darwin {base.socket_option(socket,.No_SIGPIPE_From_EPIPE,1)}
 }
 
-// Connects to address (host:port) within DIAL_SECONDS, sooner given up once
-// cancel is set.
+// Connects to address (host:port) within DIAL_SECONDS, or within when it is
+// not zero, sooner given up once cancel is set.
 @(private)
-socket_dial :: proc(address:string,cancel:^bool) -> (socket:net.TCP_Socket,ok:bool) {
+socket_dial :: proc(address:string,cancel:^bool,within:time.Duration) -> (socket:net.TCP_Socket,ok:bool) {
     endpoint,re:=net.resolve_ip4(address)
     if re!=nil {return}
     any,ce:=net.create_socket(.IP4,.TCP)
@@ -224,7 +238,7 @@ socket_dial :: proc(address:string,cancel:^bool) -> (socket:net.TCP_Socket,ok:bo
     for {
         ready,connected:=wire.socket_connected(net.Socket(socket))
         if ready && connected {break}
-        if ready || time.tick_since(started)>DIAL_SECONDS*time.Second || cancel!=nil && sync.atomic_load(cancel) {
+        if ready || time.tick_since(started)>(within>0?within:DIAL_SECONDS*time.Second) || cancel!=nil && sync.atomic_load(cancel) {
             net.close(socket)
             return {},false
         }
@@ -238,12 +252,16 @@ socket_dial :: proc(address:string,cancel:^bool) -> (socket:net.TCP_Socket,ok:bo
 }
 
 // Dials address (host:port) and runs the handshake as initiator: expect, when
-// not zero, is the key the other end must prove.
-conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil) -> (c:^Conn,error:Error) {
-    socket,dialed:=socket_dial(address,cancel)
+// not zero, is the key the other end must prove. within, when not zero, is
+// how long an end that does not answer is waited for, from the dial to the
+// end of the handshake, in place of DIAL_SECONDS and HANDSHAKE_SECONDS.
+conn_dial :: proc(address:string,identity:Identity,expect:Key,cancel:^bool=nil,within:time.Duration=0) -> (c:^Conn,error:Error) {
+    began:=time.tick_now()
+    socket,dialed:=socket_dial(address,cancel,within)
     if !dialed {return nil,.Unreachable}
     remote,_:=net.peer_endpoint(socket)
-    if c,error=conn_open(socket,remote,identity,expect,true);error!=.None {net.close(socket)}
+    left:=within>0?max(within-time.tick_since(began),time.Millisecond):0
+    if c,error=conn_open(socket,remote,identity,expect,true,within=left);error!=.None {net.close(socket)}
     return
 }
 
@@ -320,17 +338,27 @@ conn_local :: proc(c:^Conn) -> (ip:[4]u8) {
 // fails. expect, when not zero, is the key the other end must prove. The
 // handshake's keys live on this stack and are zeroed before it returns.
 // Version when the other end's first bytes are not this wire's banner.
+// Banners and handshake have HANDSHAKE_SECONDS together, or within when it
+// is not zero. banner: what this end says its wire is, another only where a
+// test stands for another wire.
 @(private)
-conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool) -> (c:^Conn,error:Error) {
+conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,expect:Key,initiator:bool,banner:=WIRE_BANNER,within:time.Duration=0) -> (c:^Conn,error:Error) {
     socket_tune(socket)
     me:runtime.Allocator_Error
     if c,me=new(Conn);me!=nil {return nil,.Out_Of_Memory}
-    c.socket,c.remote=socket,remote
-    if !conn_buffers(c) {
-        conn_release(c)
-        return nil,.Out_Of_Memory
+    c.socket,c.remote,c.allocator=socket,remote,context.allocator
+    ends:=time.tick_add(time.tick_now(),within>0?within:HANDSHAKE_SECONDS*time.Second)
+    // What is left of the handshake's time is how long its next bytes are waited for.
+    receive :: proc(socket:net.TCP_Socket,bytes:[]u8,ends:time.Tick) -> bool {
+        for at:=0;at<len(bytes); {
+            left:=time.tick_diff(time.tick_now(),ends)
+            if left<time.Millisecond || net.set_option(socket,.Receive_Timeout,left)!=nil {return false}
+            n,e:=net.recv_tcp(socket,bytes[at:])
+            if e!=nil || n<=0 {return false}
+            at+=n
+        }
+        return true
     }
-    net.set_option(socket,.Receive_Timeout,HANDSHAKE_SECONDS*time.Second)
     hs:Handshake
     handshake_init(&hs,initiator,identity)
     defer handshake_destroy(&hs)
@@ -338,28 +366,42 @@ conn_open :: proc(socket:net.TCP_Socket,remote:net.Endpoint,identity:Identity,ex
     m2:[NOISE_MSG2]u8
     m3:[NOISE_MSG3]u8
     // carried: every message so far went and came; a handshake that stops for the line, not for a key, is Unreachable.
-    // The initiator sends its first message behind its banner, so an end of another wire answers, or ends, at once.
+    // The initiator sends its first message behind its banner, in one send,
+    // so an end of another wire answers, or ends, at once; what that end
+    // said first is read even when it took none of it, so it is told apart
+    // from a line that carries nothing.
     ok:=false
+    first:[len(WIRE_BANNER)+NOISE_MSG1]u8
+    n:=copy(first[:],banner)
+    wrote:=true
+    if initiator {
+        wrote=handshake_write_1(&hs,first[n:])
+        n=len(first)
+    }
+    carried:=wrote && raw_send(socket,first[:n])
     theirs:[len(WIRE_BANNER)]u8
-    carried:=raw_send(socket,transmute([]u8)string(WIRE_BANNER))
-    if initiator {carried&&=handshake_write_1(&hs,m1[:]) && raw_send(socket,m1[:])}
-    carried&&=raw_receive(socket,theirs[:])
-    if carried && string(theirs[:])!=WIRE_BANNER {
+    said:=receive(socket,theirs[:],ends)
+    if said && string(theirs[:])!=banner {
+        // What an initiator sent behind its banner is taken first: a socket
+        // closed over bytes it never read may cut what the other end has yet
+        // to read, this end's banner.
+        if !initiator {receive(socket,m1[:],ends)}
         conn_release(c)
         return nil,.Version
     }
+    carried&&=said
     if initiator {
-        carried&&=raw_receive(socket,m2[:])
+        carried&&=receive(socket,m2[:],ends)
         ok=carried && handshake_read_2(&hs,m2[:],m3[:],expect)
         if ok {
             carried=raw_send(socket,m3[:])
             ok=carried
         }
     } else {
-        carried&&=raw_receive(socket,m1[:])
+        carried&&=receive(socket,m1[:],ends)
         ok=carried && handshake_read_1(&hs,m1[:],m2[:])
         if ok {
-            carried=raw_send(socket,m2[:]) && raw_receive(socket,m3[:])
+            carried=raw_send(socket,m2[:]) && receive(socket,m3[:],ends)
             ok=carried && handshake_read_3(&hs,m3[:]) && (expect=={} || hs.peer==expect)
         }
     }
@@ -380,7 +422,7 @@ conn_send :: proc(c:^Conn,kind:Msg,body:..[]u8) -> bool {
     defer sync.mutex_unlock(&c.send_lock)
     n:=1
     for b in body {n+=len(b)}
-    if sync.atomic_load(&c.closed) || n>FRAME_MAX {return false}
+    if sync.atomic_load(&c.closed) || n>FRAME_MAX || !conn_room(c,n) {return false}
     c.plain[0]=u8(kind)
     at:=1
     for b in body {
@@ -435,7 +477,7 @@ raw_receive :: proc(socket:net.TCP_Socket,bytes:[]u8,stop:^bool=nil,wait:time.Du
         n,e:=net.recv_tcp(socket,bytes[at:])
         if e==net.TCP_Recv_Error.Timeout || e==net.TCP_Recv_Error.Would_Block {
             if stop!=nil && sync.atomic_load(stop) || wait>0 && time.tick_since(started)>wait {return false}
-            // With neither, a timeout is the handshake's: the other end went quiet.
+            // With neither, the socket's own timeout ends the receive.
             if stop==nil && wait==0 {return false}
             continue
         }

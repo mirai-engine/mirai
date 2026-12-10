@@ -120,9 +120,9 @@ ref_wrote :: proc(se:^Caller,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,target:kai.
 // no bookmark and no device's head of it reaches, and no upload its Uploads
 // keep wrote; then the heads that ended (authority.heads_retire) are roots
 // no more. What is left of a repository the org lists no more goes while the
-// authority keeps a document of it. In its cache, at the cache's quota, the
-// half of the outputs asked for longest ago. A chunk written within
-// store.GRACE stays, unless the server's sweeps reclaim at once
+// authority keeps a document or a store of it. In its cache, at the cache's
+// quota, the half of the outputs asked for longest ago. A chunk written
+// within store.GRACE stays, unless the server's sweeps reclaim at once
 // (Server_Options.sweep_reclaim); the pack the server still writes is sealed
 // by the sweep, so its dead chunks go with the rest.
 server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
@@ -149,8 +149,7 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
 sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
     o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
-    kept,_:=authority.repos_kept(sv.backing,id)
-    for repo in kept {
+    for repo in repos_held(sv,id) {
         if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
     }
     for x in o.repos {
