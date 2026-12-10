@@ -1520,7 +1520,11 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
         rhi.cmd_copy_buffer(list,staging^,at,copy.buffer,copy.offset,u64(len(copy.bytes)))
         at+=u64(len(copy.bytes))
     }
-    for blas in pending {rhi.cmd_build_blas(list,blas)}
+    if len(pending)>0 {
+        builds:=make([]rhi.Blas_Build,len(pending),context.temp_allocator)
+        for blas,k in pending {builds[k]={accel=blas}}
+        rhi.cmd_build_blases(list,builds)
+    }
     if immediate {
         if !rhi.immediate_end(r.device,list) {set_error(r,"geometry publication: %s",rhi.device_error(r.device));return false}
         return true
@@ -3227,6 +3231,7 @@ deformables_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -
 	s := &r.scene
 	if !poses_refit(r, cmd, eyes) {return false}
 	if r.hardware_rt && s.tlas_dirty && s.tlas != 0 {
+		rhi.cmd_timestamp(cmd, "tlas build")
 		instances := tlas_instances_record(r, cmd)
 		if instances >= 0 && rhi.cmd_build_tlas(cmd, s.tlas, s.tlas_instance_buffer, 0, u32(instances)) {
 			s.tlas_dirty = false

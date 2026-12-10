@@ -804,3 +804,43 @@ a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_s
         testing.expect_value(t,w.problems.count,0)
     }
 }
+
+// A streamed Volume with multiple roots whose whole file exceeds
+// Terrain_Settings.samples still builds every root without a terrain.budget
+// problem: roots page one at a time and release their blocks once shown,
+// leaving only the chunks near the viewer in memory.
+@(test)
+streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{323,324}
+    pipeline_source(t,root,.Volume,{257,33,257},16,id)
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    testing.expect(t,jobs.system_init(&app.jobs,{threads=2,allocator=runtime.heap_allocator()}))
+    defer jobs.system_destroy(&app.jobs)
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    defer work_wait(&w.data,nil)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    owner:=pipeline_owner(&w,id,solid=false)
+    // A 257x33x257 Volume has 16 roots whose combined surface blocks exceed
+    // 256 pages, while chunks within 30 m plus one root fit easily.
+    settings:=Terrain_Settings{resident_distance=30,samples=256*PAGE_VALUES}
+    view:=core.VIEW_DEFAULT
+    view.position={0,20,0}
+    source_place(&w,view.position)
+    for _ in 0..<512 {
+        work_wait(&w.data,nil)
+        app.stats.frames+=1
+        test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,{playing=false},{phase=.Fixed},view)
+        test_world_settle(&w.w)
+        if !work_busy(&w.data,nil) && len(resident.sources)>0 && len(resident.sources[0].pending)==0 {break}
+    }
+    if !testing.expect_value(t,len(resident.sources),1) {return}
+    source:=&resident.sources[0]
+    testing.expect_value(t,len(source.pending),0)
+    testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")==nil,"roots should build one at a time without hitting terrain.budget")
+    testing.expect_value(t,w.problems.count,0)
+    testing.expectf(t,int(w.data.samples)<int(settings.samples),"samples settled well below budget: %d of %d",w.data.samples,settings.samples)
+}

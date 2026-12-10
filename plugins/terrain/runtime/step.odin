@@ -223,7 +223,10 @@ piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Residen
     chunk.mesh,chunk.revision,chunk.built,chunk.shown=next.mesh,next.revision,next.built,true
     chunk.maps,chunk.shape,chunk.bare=next.maps,next.shape,next.bare
     // The blocks a node of a Volume read may leave now; one without its levels reads them again.
-    if s.kind==.Volume && index>=source.quad.first[1] && !next.bare {source.leave=true}
+    if s.kind==.Volume && index>=source.quad.first[1] && !next.bare {
+        source.leave=true
+        if source.node_paging==index+1 {source.node_paging=0}
+    }
     if next.bare {source_pending(source,index)}
     if next.mesh!={} {resident.stats.meshes+=1}
     append(&source.changed,u32(index))
@@ -339,6 +342,7 @@ piece_take_empty :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^R
     piece_release(resident,chunk)
     staged_release(resident,chunk)
     chunk.mesh,chunk.revision,chunk.built,chunk.shown,chunk.bare={},data_version(entry,index),chunk.wanted,true,false
+    if source.node_paging==index+1 {source.node_paging=0;source.leave=true}
     append(&source.changed,u32(index))
 }
 
@@ -351,6 +355,7 @@ chunk_evict :: proc(resident:^Terrain_Resident,source:^Resident_Source,index:int
     staged_release(resident,chunk)
     chunk.revision,chunk.built,chunk.shown,chunk.bare=0,{},false,false
     append(&source.changed,u32(index))
+    if source.node_paging==index+1 {source.node_paging=0}
     source.leave=true
     resident.stats.evicted+=1
     resident.cut=true
@@ -581,6 +586,20 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
         near,far:=piece_near(&order.source.chunks[a],order.stream),piece_near(&order.source.chunks[b],order.stream)
         return near<far || near==far && a<b
     })
+    // Validate any Volume node holding the paging turn: if it finished or is no
+    // longer resident, release its turn so pages_leave can free its blocks.
+    if source.node_paging>0 {
+        at:=source.node_paging-1
+        keep_turn:=s.kind==.Volume && source_paged(s) && at>=chunks && at<len(source.chunks)
+        if keep_turn {
+            held:=&source.chunks[at]
+            keep_turn=held.working || held.resident && (!held.shown || held.bare || held.revision!=data_version(entry,at) || held.built!=held.wanted)
+        }
+        if !keep_turn {
+            source.node_paging=0
+            source.leave=true
+        }
+    }
     for index in source.pending {
         i:=int(index)
         chunk:=&source.chunks[i]
@@ -609,6 +628,16 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                     break build
                 }
                 if !room {keep=true;break build}
+                // Paged Volume nodes (above chunks) page one at a time so distant
+                // roots do not simultaneously fill Terrain_Settings.samples and
+                // deadlock before any node finishes and lets its blocks leave.
+                if i>=chunks && source_paged(s) && !urgent {
+                    if source.leave || (source.node_paging!=0 && source.node_paging!=i+1) {
+                        keep=true
+                        break build
+                    }
+                    source.node_paging=i+1
+                }
                 if ready,settled:=pages_ready(data,resident,entry,low,high,urgent,phase,problems,terrains);!ready {
                     if settled {chunk.waits=pages_stamp(data,entry)}
                     keep=true
@@ -683,8 +712,9 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
         for chunk,index in each.chunks {
             switch {
             case index<chunks: if chunk.resident || chunk.working {chunk_pages_mark(s,index)}
-            // A node of a Volume reads the blocks of its chunks until it is built.
-            case s.kind==.Volume: if chunk.working || chunk.resident && (!chunk.shown || chunk.bare || chunk.revision!=data_version(entry,index)) {
+            // A node of a Volume keeps its blocks only while it is building or
+            // holds the active paging turn; other waiting roots release theirs.
+            case s.kind==.Volume: if chunk.working || each.node_paging==index+1 {
                 low,high:=node_pages_region(s,&each.quad,index)
                 region_pages_mark(s,low,high)
             }
@@ -1109,6 +1139,9 @@ terrain_update :: proc(
         resident_bodies(resident,rigids,characters,worlds)
         resident_cut(resident,data,worlds)
         stream:=settings.resident_distance>0
+        // Release pages freed by completed Volume nodes or evicted chunks before
+        // scheduling new reads so the next Volume root reuses their sample budget.
+        for &entry in data.entries {pages_leave(data,resident,&entry)}
         // A piece that is wanted where nothing shows is built in this call.
         for round:=0;;round+=1 {
             urgent_left:=false

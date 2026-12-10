@@ -316,6 +316,7 @@ Resident_Source :: struct {
     pending:[dynamic]u32,    // nodes whose mesh may show something else than what is wanted
     staged:[dynamic]u32,     // nodes whose next build waits to show
     leave:bool,              // a chunk was let go: pages may leave with it
+    node_paging:int,         // 1-based index of the Volume node currently paging/building; 0: none
     override:render.Material_Values, // of its layers
     override_info:Source_Info,         // the layers it was made from
     override_assets:[2]u64,            // and the revision and structure of the assets

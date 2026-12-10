@@ -233,6 +233,8 @@ Pose_Tangent_Job :: struct {
 @(private) SKIN_REFIT_DEPTH :: 64
 // Refits between full hardware BLAS rebuilds to keep SAH quality healthy.
 @(private) SKIN_REBUILD_INTERVAL :: 120
+// Cap on periodic full BLAS rebuilds per frame (fresh BLASes always build).
+@(private) SKIN_REBUILDS_PER_FRAME :: 4
 // Minimum projected sphere height fraction below which off-reach poses skip GPU skinning.
 @(private) SKIN_MIN_SCREEN_SIZE :: f32(0.002)
 
@@ -2232,7 +2234,8 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 	// Determine which poses need ray-structure updates.
 	sw_jobs := make([dynamic]Skin_Job, context.temp_allocator)
 	sw_total: u32
-	hw_any := false
+	hw_builds := make([dynamic]rhi.Blas_Build, context.temp_allocator)
+	periodic_rebuilds := 0
 	for handle in s.pose_active {
 		p := pose_get(s, handle)
 		if p == nil || !p.active_frame || mesh_pending(s, u32(p.source)) {continue}
@@ -2250,10 +2253,11 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 				}
 			}
 			if p.blas != 0 {
-				rebuild := fresh_blas || p.refits >= SKIN_REBUILD_INTERVAL
-				rhi.cmd_build_blas(cmd, p.blas, rebuild)
-				p.refits = 0 if (!fresh_blas && rebuild) else p.refits + 1
-				hw_any = true
+				periodic := !fresh_blas && p.refits >= SKIN_REBUILD_INTERVAL && periodic_rebuilds < SKIN_REBUILDS_PER_FRAME
+				rebuild := fresh_blas || periodic
+				if periodic {periodic_rebuilds += 1}
+				append(&hw_builds, rhi.Blas_Build{accel = p.blas, rebuild = rebuild})
+				p.refits = 0 if periodic else p.refits + 1
 				s.tlas_dirty = true
 			}
 		} else if p.bvh_node_count > 0 && p.triangle_count > 0 {
@@ -2261,7 +2265,10 @@ poses_refit :: proc(r: ^Renderer, cmd: ^rhi.Command_List, eyes: []Vec3) -> bool 
 			sw_total += p.triangle_count
 		}
 	}
-	_ = hw_any
+	if len(hw_builds) > 0 {
+		rhi.cmd_timestamp(cmd, "pose blas")
+		rhi.cmd_build_blases(cmd, hw_builds[:])
+	}
 
 	// Software RT: batched triangle update + bottom-up breadth-first BVH refit.
 	if len(sw_jobs) > 0 {

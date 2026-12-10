@@ -552,6 +552,12 @@ Blas_Desc :: struct {
 	name:           string,
 }
 
+// One entry of cmd_build_blases: a BLAS to build or refit in a single batch.
+Blas_Build :: struct {
+	accel:   Accel,
+	rebuild: bool,
+}
+
 // An instance of a TLAS as cmd_build_tlas reads it from a buffer, the same
 // on every backend: the CPU or a compute of the caller writes it, and the
 // translation of the RHI (tlas_translator_set) makes it native.

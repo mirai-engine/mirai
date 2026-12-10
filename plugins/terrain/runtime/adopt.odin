@@ -181,6 +181,7 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         adopted:=&resident.sources[len(resident.sources)-1]
         copy(adopted.chunks,from.chunks);copy(adopted.deep,from.deep);copy(adopted.join.cuts[:],from.join.cuts[:])
         adopted.leave=false
+        adopted.node_paging=0
         if adopted.table!={} {hold(shares,adopted.table)}
         for &chunk,i in adopted.chunks {
             again:=from.dirty[i] || chunk.working || chunk.next.ready

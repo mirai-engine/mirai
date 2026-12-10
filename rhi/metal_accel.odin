@@ -231,6 +231,12 @@ cmd_build_blas :: proc(c: ^Command_List, accel: Accel, rebuild := false) {
 	if a.blas.compact && !a.blas.deformable {mtl_compact_size_write(c, a)}
 }
 
+// Builds or refits a slice of BLASes, sharing the active Metal acceleration
+// structure encoder and advancing scratch offsets across entries.
+cmd_build_blases :: proc(c: ^Command_List, builds: []Blas_Build) {
+	for entry in builds {cmd_build_blas(c, entry.accel, entry.rebuild)}
+}
+
 // The GPU writes the compacted size of a BLAS it just built into a slot of
 // the table, in an encoder after the build; with every slot waiting, the BLAS
 // stays as it is.

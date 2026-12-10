@@ -135,11 +135,14 @@ blas_create :: proc(d: ^Device, desc: Blas_Desc) -> Accel {
 		return 0
 	}
 	geometries, ranges, geometry_count := vk_blas_geometry(vb, ib, desc)
+	// Deformable BLASes are refitted and rebuilt every few frames: fast build
+	// matches Vulkan/driver guidance without degrading trace noticeably.
+	flags := vk.BuildAccelerationStructureFlagsKHR{.PREFER_FAST_BUILD, .ALLOW_UPDATE} if desc.deformable else vk.BuildAccelerationStructureFlagsKHR{.PREFER_FAST_TRACE}
+	if !desc.deformable && desc.compact {flags += {.ALLOW_COMPACTION}}
 	build := vk.AccelerationStructureBuildGeometryInfoKHR{
 		sType = .ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, type = .BOTTOM_LEVEL,
-		flags = {.PREFER_FAST_TRACE}, mode = .BUILD, geometryCount = geometry_count, pGeometries = &geometries[0],
+		flags = flags, mode = .BUILD, geometryCount = geometry_count, pGeometries = &geometries[0],
 	}
-	if desc.deformable {build.flags+={.ALLOW_UPDATE}} else if desc.compact {build.flags+={.ALLOW_COMPACTION}}
 	sizes := vk.AccelerationStructureBuildSizesInfoKHR{sType = .ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR}
 	counts := [2]u32{ranges[0].primitiveCount, ranges[1].primitiveCount}
 	d.dvk.GetAccelerationStructureBuildSizesKHR(d.handle, .DEVICE, &build, &counts[0], &sizes)
@@ -151,7 +154,7 @@ tlas_create :: proc(d: ^Device, max_instances: u32, name: string = "tlas") -> Ac
 	geometry := vk_tlas_geometry(0)
 	build := vk.AccelerationStructureBuildGeometryInfoKHR{
 		sType = .ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, type = .TOP_LEVEL,
-		flags = {.PREFER_FAST_TRACE}, mode = .BUILD, geometryCount = 1, pGeometries = &geometry,
+		flags = {.PREFER_FAST_BUILD}, mode = .BUILD, geometryCount = 1, pGeometries = &geometry,
 	}
 	sizes := vk.AccelerationStructureBuildSizesInfoKHR{sType = .ACCELERATION_STRUCTURE_BUILD_SIZES_INFO_KHR}
 	count := max(max_instances, 1)
@@ -193,37 +196,105 @@ vk_scratch_address :: proc(d: ^Device, size: u64) -> u64 {
 	return align_up(b.address, d.scratch_alignment)
 }
 
+// Maximum combined scratch bytes per batched CmdBuildAccelerationStructuresKHR
+// call: keeps d.scratch bounded during large initial mesh loads while fitting
+// all active dynamic poses of a frame in a single parallel batch.
+@(private)
+ACCEL_BATCH_SCRATCH_MAX :: u64(32) << 20
+
 // A deformable BLAS already built is refitted over its new positions unless
 // rebuild asks to build it again.
 cmd_build_blas :: proc(c: ^Command_List, accel: Accel, rebuild := false) {
+	one := [1]Blas_Build{{accel = accel, rebuild = rebuild}}
+	cmd_build_blases(c, one[:])
+}
+
+// Builds or refits a slice of BLASes in batched CmdBuildAccelerationStructuresKHR
+// calls with disjoint scratch slices, avoiding per-BLAS pipeline drains.
+cmd_build_blases :: proc(c: ^Command_List, builds: []Blas_Build) {
+	if len(builds) == 0 {return}
 	d := c.device
 	assert(!c.in_render_pass)
-	a := pool_get(&d.accels, base.Handle(accel))
-	if a == nil || a.top_level {return}
-	scratch := vk_scratch_address(d, a.scratch_size)
-	vb := pool_get(&d.buffers, base.Handle(a.blas.vertex_buffer))
-	ib := pool_get(&d.buffers, base.Handle(a.blas.index_buffer))
-	if scratch == 0 || vb == nil || ib == nil {set_error(d, "BLAS build inputs are gone"); return}
-	cmd_barrier_buffer(c, a.blas.vertex_buffer, .Accel_Build_Input)
-	cmd_barrier_buffer(c, a.blas.index_buffer, .Accel_Build_Input)
-	cmd_barrier_buffer(c, d.scratch, .Accel_Build_Write)
-	cmd_barrier_buffer(c, a.buffer, .Accel_Build_Write)
-	vk_flush_barriers(c)
-	geometries, ranges, geometry_count := vk_blas_geometry(vb, ib, a.blas)
-	build := vk.AccelerationStructureBuildGeometryInfoKHR{
-		sType = .ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, type = .BOTTOM_LEVEL,
-		flags = {.PREFER_FAST_TRACE}, mode = .BUILD, geometryCount = geometry_count, pGeometries = &geometries[0],
-		dstAccelerationStructure = a.handle,
+	align := max(d.scratch_alignment, 1)
+	Item :: struct {
+		accel:       ^Vk_Accel,
+		vb, ib:      ^Vk_Buffer,
+		rebuild:     bool,
+		scratch_off: u64,
+		scratch_len: u64,
 	}
-	build.scratchData.deviceAddress = vk.DeviceAddress(scratch)
-	if a.blas.deformable {
-		build.flags+={.ALLOW_UPDATE}
-		if a.built && !rebuild {build.mode=.UPDATE;build.srcAccelerationStructure=a.handle}
-	} else if a.blas.compact {build.flags+={.ALLOW_COMPACTION}}
-	range_list := cast([^]vk.AccelerationStructureBuildRangeInfoKHR)&ranges[0]
-	d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, 1, &build, &range_list)
-	a.built = true
-	if a.blas.compact && !a.blas.deformable {vk_compact_size_write(c, a)}
+	items := make([dynamic]Item, 0, len(builds), context.temp_allocator)
+	for entry in builds {
+		a := pool_get(&d.accels, base.Handle(entry.accel))
+		if a == nil || a.top_level {continue}
+		vb := pool_get(&d.buffers, base.Handle(a.blas.vertex_buffer))
+		ib := pool_get(&d.buffers, base.Handle(a.blas.index_buffer))
+		if vb == nil || ib == nil {set_error(d, "BLAS build inputs are gone"); continue}
+		append(&items, Item{accel = a, vb = vb, ib = ib, rebuild = entry.rebuild, scratch_len = align_up(max(a.scratch_size, 1), align)})
+	}
+	if len(items) == 0 {return}
+	// Partition into chunks that fit within ACCEL_BATCH_SCRATCH_MAX (always at least 1 item).
+	cursor := 0
+	for cursor < len(items) {
+		end := cursor
+		total := u64(0)
+		for end < len(items) {
+			need := items[end].scratch_len
+			if end > cursor && total + need > ACCEL_BATCH_SCRATCH_MAX {break}
+			items[end].scratch_off = total
+			total += need
+			end += 1
+		}
+		batch := items[cursor:end]
+		cursor = end
+		scratch := vk_scratch_address(d, total)
+		if scratch == 0 {set_error(d, "BLAS build scratch is gone"); return}
+		for item in batch {
+			a := item.accel
+			cmd_barrier_buffer(c, a.blas.vertex_buffer, .Accel_Build_Input)
+			cmd_barrier_buffer(c, a.blas.index_buffer, .Accel_Build_Input)
+			cmd_barrier_buffer(c, a.buffer, .Accel_Build_Write)
+		}
+		cmd_barrier_buffer(c, d.scratch, .Accel_Build_Write)
+		vk_flush_barriers(c)
+
+		n := len(batch)
+		geometries := make([][2]vk.AccelerationStructureGeometryKHR, n, context.temp_allocator)
+		ranges := make([][2]vk.AccelerationStructureBuildRangeInfoKHR, n, context.temp_allocator)
+		infos := make([]vk.AccelerationStructureBuildGeometryInfoKHR, n, context.temp_allocator)
+		range_ptrs := make([][^]vk.AccelerationStructureBuildRangeInfoKHR, n, context.temp_allocator)
+		for item, k in batch {
+			a := item.accel
+			geometry_count: u32
+			geometries[k], ranges[k], geometry_count = vk_blas_geometry(item.vb, item.ib, a.blas)
+			flags := vk.BuildAccelerationStructureFlagsKHR{.PREFER_FAST_BUILD, .ALLOW_UPDATE} if a.blas.deformable else vk.BuildAccelerationStructureFlagsKHR{.PREFER_FAST_TRACE}
+			if !a.blas.deformable && a.blas.compact {flags += {.ALLOW_COMPACTION}}
+			mode := vk.BuildAccelerationStructureModeKHR.BUILD
+			src: vk.AccelerationStructureKHR
+			if a.blas.deformable && a.built && !item.rebuild {
+				mode = .UPDATE
+				src = a.handle
+			}
+			infos[k] = {
+				sType = .ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR,
+				type = .BOTTOM_LEVEL,
+				flags = flags,
+				mode = mode,
+				srcAccelerationStructure = src,
+				dstAccelerationStructure = a.handle,
+				geometryCount = geometry_count,
+				pGeometries = &geometries[k][0],
+			}
+			infos[k].scratchData.deviceAddress = vk.DeviceAddress(scratch + item.scratch_off)
+			range_ptrs[k] = cast([^]vk.AccelerationStructureBuildRangeInfoKHR)&ranges[k][0]
+		}
+		d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, u32(n), raw_data(infos), raw_data(range_ptrs))
+		for item in batch {item.accel.built = true}
+		for item in batch {
+			a := item.accel
+			if a.blas.compact && !a.blas.deformable {vk_compact_size_write(c, a)}
+		}
+	}
 }
 
 // The GPU writes the compacted size of a BLAS it just built into a slot of
@@ -369,7 +440,7 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	geometry := vk_tlas_geometry(native.address)
 	build := vk.AccelerationStructureBuildGeometryInfoKHR{
 		sType = .ACCELERATION_STRUCTURE_BUILD_GEOMETRY_INFO_KHR, type = .TOP_LEVEL,
-		flags = {.PREFER_FAST_TRACE}, mode = .BUILD, geometryCount = 1, pGeometries = &geometry,
+		flags = {.PREFER_FAST_BUILD}, mode = .BUILD, geometryCount = 1, pGeometries = &geometry,
 		dstAccelerationStructure = a.handle,
 	}
 	build.scratchData.deviceAddress = vk.DeviceAddress(scratch)
