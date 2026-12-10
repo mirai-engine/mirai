@@ -86,6 +86,7 @@ Server :: struct {
     accept:^thread.Thread,
     sweeper:^thread.Thread, // with options.sweeps
     web:Web,
+    echo:Echo,              // the UDP of live sessions (echo.odin)
     allocator:runtime.Allocator,
 }
 
@@ -123,8 +124,14 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     kai.socket_size(listener)
     sv.listener,sv.port=listener,port
     if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
+    if why,started:=echo_start(sv,address);!started {
+        net.close(listener)
+        return fail(sv,why)
+    }
     if options.http!="" {
         if why,started:=web_start(sv,options.http,options.web);!started {
+            sync.atomic_store(&sv.stopping,true)
+            echo_stop(sv)
             net.close(listener)
             return fail(sv,why)
         }
@@ -132,6 +139,8 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
         web_stop(sv)
+        sync.atomic_store(&sv.stopping,true)
+        echo_stop(sv)
         net.close(listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
@@ -195,6 +204,7 @@ server_stop :: proc(sv:^Server) {
     thread.join(sv.accept)
     thread.destroy(sv.accept)
     net.close(sv.listener)
+    echo_stop(sv)
     // A sweep under way ends at the next repository.
     if sv.sweeper!=nil {
         thread.join(sv.sweeper)
@@ -320,9 +330,11 @@ server_accept_run :: proc(sv:^Server) {
 slot_end :: proc(sv:^Server,slot:int,c:^kai.Conn) {
     sync.mutex_lock(&sv.lock)
     socket:=sv.slots[slot].socket
+    org,hosted:=sv.slots[slot].watch_org,sv.slots[slot].live.repo
     sv.slots[slot]={}
     sync.cond_broadcast(&sv.ended)
     sync.mutex_unlock(&sv.lock)
+    live_ended(sv,org,hosted)
     if c!=nil {
         kai.conn_free(c)
     } else {
@@ -570,6 +582,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
         return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
+    case .Session_Echo_Token,.Session_Open,.Session_Close,.Session_List,.Session_Join: return request_session(se,kind,id,org,r)
     case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_pending(se,kind,id,r)
     }
     return false

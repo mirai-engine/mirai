@@ -537,10 +537,11 @@ cache_put :: proc(l:^Session,org:kai.Org_Id,key,output:store.Hash) -> (stands:st
 // What a server tells a connection that watches an org.
 Event :: struct {
     kind:kai.Event_Kind,
-    repo:kai.Repo_Id, // of Refs
+    repo:kai.Repo_Id, // of Refs and Sessions
     from:kai.Key,     // of a Note
     note:[]u8,        // in the session's buffer until the next call
     meet:Meeting,     // of a Meet
+    guest:Live_Peer,  // of a Session_Meet (collab.odin)
     lost:bool,        // with kind None: events came while the session kept EVENTS_HELD, and were let go
 }
 
@@ -613,9 +614,12 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
     #partial switch event.kind {
     case .Org:
         if len(rest)!=0 {return {},session_fail(l,.Corrupt)}
-    case .Refs:
+    case .Refs,.Sessions:
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
         copy(event.repo[:],rest)
+    case .Session_Meet:
+        if !live_meet_parse(rest,&event.guest) {return {},session_fail(l,.Corrupt)}
+        event.repo=event.guest.repo
     case .Note:
         if len(rest)<size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)
