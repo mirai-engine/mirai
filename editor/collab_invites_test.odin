@@ -5,10 +5,9 @@ import vcs "mirai:kai"
 import "mirai:ui"
 
 @(private="file")
-invite_note :: proc(kind:Collab_Kind,from:u8,id:u64,code:string="CODE",name:string="Ana") -> (n:Collab_Note) {
+invite_note :: proc(kind:Collab_Kind,from:u8,id:u64,name:string="Ana") -> (n:Collab_Note) {
     n.kind,n.id=kind,id
     n.from[0]=from
-    n.code_len=copy(n.code[:],code)
     n.name_len=copy(n.name[:],name)
     n.repo_name_len=copy(n.repo_name[:],"game")
     return
@@ -18,19 +17,18 @@ invite_note :: proc(kind:Collab_Kind,from:u8,id:u64,code:string="CODE",name:stri
 // refused.
 @(test)
 collab_notes_read_back_and_refuse_what_is_none :: proc(t:^testing.T) {
-    buffer:[COLLAB_NOTE_HEAD+COLLAB_CODE_MAX]u8
+    buffer:[COLLAB_NOTE_BYTES]u8
     repo:=vcs.Repo_Id{0=7,15=9}
     org:=vcs.Org_Id{0=3}
     from:=vcs.Key{0=5}
     n:Collab_Note
-    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Offer,repo,0x0102030405060708,"CODE"),org,from,&n),"an offer reads")
-    testing.expect(t,n.kind==.Offer && n.repo==repo && n.org==org && n.from==from && n.id==0x0102030405060708 && string(n.code[:n.code_len])=="CODE","it is what was written")
-    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Decline,repo,9,""),org,from,&n) && n.kind==.Decline && n.id==9,"a decline carries no code")
-    hostile:=[][]u8{{},{1},{9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},collab_note_bytes(buffer[:],.Offer,repo,1,"")}
-    for bytes,i in hostile {testing.expectf(t,!collab_note_read(bytes,org,from,&n),"bytes %d are no note",i)}
-    long:=make([]u8,COLLAB_NOTE_HEAD+COLLAB_CODE_MAX+1,context.temp_allocator)
+    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Offer,repo,0x0102030405060708),org,from,&n),"an offer reads")
+    testing.expect(t,n.kind==.Offer && n.repo==repo && n.org==org && n.from==from && n.id==0x0102030405060708,"it is what was written")
+    testing.expect(t,collab_note_read(collab_note_bytes(buffer[:],.Decline,repo,9),org,from,&n) && n.kind==.Decline && n.id==9,"a decline reads")
+    long:=make([]u8,COLLAB_NOTE_BYTES+1,context.temp_allocator)
     long[0]=u8(Collab_Kind.Offer)
-    testing.expect(t,!collab_note_read(long,org,from,&n),"a code longer than an invitation carries is refused")
+    hostile:=[][]u8{{},{1},{9,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0},buffer[:COLLAB_NOTE_BYTES-1],long}
+    for bytes,i in hostile {testing.expectf(t,!collab_note_read(bytes,org,from,&n),"bytes %d are no note",i)}
 }
 
 // One invitation per sender, the newest; past COLLAB_INVITES the oldest goes.
@@ -40,10 +38,10 @@ collab_notes_read_back_and_refuse_what_is_none :: proc(t:^testing.T) {
 collab_invites_keep_one_offer_per_sender_and_mark_declines :: proc(t:^testing.T) {
     inv:=new(Collab_Invites);defer free(inv)
     testing.expect_value(t,collab_invites_pending(inv),0)
-    collab_invites_receive(inv,{invite_note(.Offer,1,1,"OLD"),invite_note(.Offer,2,2),invite_note(.Offer,1,3,"NEW")})
+    collab_invites_receive(inv,{invite_note(.Offer,1,1),invite_note(.Offer,2,2),invite_note(.Offer,1,3)})
     testing.expect_value(t,collab_invites_pending(inv),2)
     a:=inv.incoming[collab_invite_find(inv,{0=1})]
-    testing.expect(t,a.id==3 && string(a.code[:a.code_len])=="NEW" && collab_invite_find(inv,{0=1})==1,"the sender's newer offer replaces its older one, and goes last")
+    testing.expect(t,a.id==3 && collab_invite_find(inv,{0=1})==1,"the sender's newer offer replaces its older one, and goes last")
     for k in 0..<COLLAB_INVITES {collab_invites_receive(inv,{invite_note(.Offer,u8(10+k),u64(10+k))})}
     testing.expect_value(t,collab_invites_pending(inv),COLLAB_INVITES)
     testing.expect(t,collab_invite_find(inv,{0=1})<0 && collab_invite_find(inv,{0=2})<0 && collab_invite_find(inv,{0=10})==0,"the oldest went")
@@ -51,15 +49,15 @@ collab_invites_keep_one_offer_per_sender_and_mark_declines :: proc(t:^testing.T)
     bo[0]=2
     inv.invited[0]={key=bo,id=5}
     inv.invited_count=1
-    collab_invites_receive(inv,{invite_note(.Decline,2,4,"")})
+    collab_invites_receive(inv,{invite_note(.Decline,2,4)})
     testing.expect(t,!collab_invited_of(inv,bo).declined,"a decline of another offer changes nothing")
-    collab_invites_receive(inv,{invite_note(.Decline,2,5,"")})
+    collab_invites_receive(inv,{invite_note(.Decline,2,5)})
     testing.expect(t,collab_invited_of(inv,bo).declined,"the decline marks the offer it names")
     testing.expect_value(t,collab_invites_pending(inv),COLLAB_INVITES)
 }
 
 // Ignore and Decline drop the invitation, so the dot goes once none waits;
-// Accept hands its code to the join and keeps it when the join refuses. With
+// Accept joins its sender's session and keeps it when the join refuses. With
 // no Kai team no member is listed and no offer outlives the host's session.
 @(test)
 collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
@@ -70,9 +68,9 @@ collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
     c:=collab_of(s)
     if !testing.expect(t,c!=nil) {return}
     inv:=&c.invites
-    collab_invites_receive(inv,{invite_note(.Offer,1,1,"not a code"),invite_note(.Offer,2,2),invite_note(.Offer,3,3)})
+    collab_invites_receive(inv,{invite_note(.Offer,1,1),invite_note(.Offer,2,2),invite_note(.Offer,3,3)})
     from:=[3]vcs.Key{{0=1},{0=2},{0=3}}
-    testing.expect_value(t,collab_invite_answer(s,from[0],.Accept),collab_error_text(.Invite))
+    testing.expect_value(t,collab_invite_answer(s,from[0],.Accept),collab_error_text(.No_Org))
     testing.expect(t,collab_invite_find(inv,from[0])==0 && collab_state(s)==nil,"a refused join keeps the invitation and opens no session")
     testing.expect_value(t,collab_invite_answer(s,from[1],.Ignore),"")
     testing.expect_value(t,collab_invite_answer(s,from[2],.Decline),"")

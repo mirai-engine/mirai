@@ -6,7 +6,6 @@ import "core:mem"
 import "core:strings"
 import "core:testing"
 import "mirai:asset"
-import "mirai:cook/share"
 import "mirai:core"
 import "mirai:editor/api"
 import "mirai:editor/history"
@@ -222,7 +221,7 @@ a_large_message_crosses_a_session_whole_under_loss :: proc(t:^testing.T) {
     for st,i in ([2]^Collab_State{host,guest}) {
         mode:=wire.Mode.Server if i==0 else .Client
         transport:=wire.sim_endpoint_transport(&network,i)
-        testing.expect_value(t,share.host_init(&st.host,mode,transport,{},seed=u64(7+i)),.None)
+        testing.expect_value(t,wire.host_init(&st.host,{mode=mode,transport=transport,seed=u64(7+i),max_connections=COLLAB_PEERS-1,protocol_id=COLLAB_PROTOCOL,version=COLLAB_VERSION,channels=COLLAB_CHANNELS}),.None)
     }
     defer {wire.host_destroy(&host.host);wire.host_destroy(&guest.host)}
     defer {collab_peer_free(&host.peers[1]);collab_peer_free(&guest.peers[0])}
@@ -256,16 +255,4 @@ a_large_message_crosses_a_session_whole_under_loss :: proc(t:^testing.T) {
         if arrived {break}
     }
     testing.expect(t,arrived,"the message arrives")
-}
-
-// The code collab.status returns is the whole code: it decodes to the invitation of the host.
-@(test)
-the_code_collab_status_returns_reads_as_the_invitation :: proc(t:^testing.T) {
-    key,made:=wire.invite_key()
-    if !testing.expect(t,made) {return}
-    invitation:=wire.Invitation{lan=wire.address_ip4(192,168,1,2,COLLAB_PORT),public=wire.address_ip4(203,0,113,9,COLLAB_PORT),key={public=key.public,secret=key.secret}}
-    r:Api_Collab_Status
-    testing.expect(t,base.text_set(r.invite[:],wire.invite_encode(invitation,context.temp_allocator)))
-    got,refused:=wire.invite_decode(base.text_get(r.invite[:]))
-    testing.expect(t,refused==.None && got==invitation)
 }

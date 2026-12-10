@@ -139,8 +139,8 @@ Options :: struct {
     no_api:bool,
     check_api:bool,  // registers project and plugin API methods without opening scenes or assets, then exits
     name:string,     // in a shared session
-    share:int,       // >0: shares the scene on this port; <0: the default one
-    join:string,     // an address: enters the session of another editor
+    share:int,       // >0: hosts a live session of the project's repository on this UDP port; <0: the default one
+    join:string,     // joins the live session of the project's repository its host hosts: a name, name@device or hex digits of its key; "-" the only one
     launcher:bool,   // only the projects of the machine, to open one (projects.odin)
     from_launcher:bool, // a launcher opened it: a Cancel of the shaders it starts with goes back to one
     gpu_turn:uintptr, // the handle of the turn of the GPU the tool gave it (gpu_turn.odin)

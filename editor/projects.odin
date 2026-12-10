@@ -172,8 +172,6 @@ Projects :: struct {
     next_launcher:bool, // next starts the standalone launcher (--launcher) instead of a project
     started:subprocess.Process, // the editor started on it, which this process waits for once it closes
     starts:bool,
-    join:[wire.INVITE_TEXT_BYTES+1]u8, // the session the editor started on this project joins
-    join_name:[COLLAB_NAME_BYTES]u8, // and the name it joins with
 }
 
 // Shows the screen, with the list as the file of the engine has it now.
@@ -791,12 +789,6 @@ projects_start :: proc(s:^Session) -> bool {
         append(&command,"--from-launcher")
     }
     for arg in s.args {append(&command,arg)}
-    if !p.next_launcher {
-        if code:=base.text_get(p.join[:]);code!="" {
-            append(&command,"--join",code)
-            if name:=base.text_get(p.join_name[:]);name!="" {append(&command,"--name",name)}
-        }
-    }
     turn:=gpu_turn_pass(s,&command)
     preferences_save(s)
     started,error:=subprocess.start({command=command[:],stdin=os.stdin,stdout=os.stdout,stderr=os.stderr},inherit=turn)
@@ -841,7 +833,6 @@ projects_return_to_launcher :: proc(s:^Session) {
         return
     }
     base.text_set(p.opening[:],template)
-    p.join[0],p.join_name[0]=0,0
     p.next,p.next_launcher,p.shown=true,true,false
     quit_request(s)
 }

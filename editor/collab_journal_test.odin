@@ -206,7 +206,7 @@ journal_session_open :: proc(t:^testing.T,ends:[]^Journal_End) -> bool {
         end.st.self=u8(i)
         if i>0 {continue}
         end.st.role=.Host
-        for &peer in end.st.peers[:len(ends)] {peer.used,peer.joined=true,true}
+        for &peer in end.st.peers[:len(ends)] {peer.used,peer.joined,peer.admitted,peer.role=true,true,true,.Writer}
     }
     return true
 }

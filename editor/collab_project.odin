@@ -1,460 +1,682 @@
 package editor
 
 import "base:runtime"
+import "core:crypto"
+import "core:crypto/ed25519"
 import "core:fmt"
 import "core:log"
-import "core:mem"
-import "core:os"
 import "core:strings"
 import "core:sync"
 import "core:thread"
 import "core:time"
-import "mirai:cook/share"
+import ka "mirai:cook/kai"
 import vcs "mirai:kai"
-import "mirai:platform"
+import "mirai:kai/authority"
+import "mirai:kai/remote"
 import wire "mirai:net"
-import "mirai:project"
-import "mirai:std/base"
-import "mirai:std/jobs"
 import "mirai:store"
 
-// The project travels with the session, as mirai share and mirai join carry
-// it (cook/share): the host's net host also carries the channels of the
-// exchange, and a node of cook/share over it serves the snapshot of the
-// project. A guest,
-// before it says Hello, brings a folder to that snapshot with the join of
-// cook/share: its open project, by three ways, or a folder it names, which it
-// opens once the join is done and joins the session again from there.
+// A session goes through the org's Kai server of the project: a session is
+// a repository's, the host hosts it at the revision its working copy stands
+// on, and a guest stands its working copy on that revision before it enters.
+// The server keeps the session as long as the host's watching connection,
+// lists it to the members with a role of their own in the repository,
+// introduces each guest and its host (remote.live_join, Session_Meet) with
+// their keys of the session and where each is reached, and checks nothing
+// else: the session goes from one editor to the other over UDP, never
+// through the server.
 //
-// The node is pumped on a thread of its own (Collab_Pump), as mirai join
-// pumps its own, so what it moves does not wait for the editor's frames: an
-// editor behind other windows, at EDITOR_BACKGROUND_FPS, serves and fetches
-// as fast as a focused one. The commands of the session's channels wait in
-// the node, in the order they came, for collab_update on the editor's
-// thread; the editor sends between collab_host_lock and its unlock.
+// One thread of the session's own (Collab_Link) speaks with the server: it
+// backs up the host's working change as its device head and opens the
+// session there, finds and joins the host for a guest, and hears what the
+// server says of the org while the session lasts. The editor's thread reads
+// what it found under its lock.
+//
+// Each end has a key of the session (wire.dh_key); the host's net.Host
+// admits only the keys the server introduced, of a role of their own in the
+// repository, whose claim is the Ed25519 signature of the guest's device
+// key over both keys of the session (collab_claim), so the host records the
+// edits of a guest under a key it proved.
 
-COLLAB_LINES :: 8            // kept and failed lines collab.status gives
-COLLAB_LINE_BYTES :: 200
-// What the host changes during the session reaches the guests: once its files
-// are quiet for COLLAB_OFFER_QUIET it takes the snapshot again, at most once a
-// COLLAB_OFFER_EVERY, and tells the guests in the session when it differs;
-// a guest joins it again as soon as the update it runs ends.
-COLLAB_OFFER_QUIET :: 0.5 // seconds
-COLLAB_OFFER_EVERY :: 2.0 // seconds
-@(private) COLLAB_WATCH_BUDGET :: 512
-@(private) COLLAB_PUMP_SLEEP :: time.Millisecond // between two steps of the node
+COLLAB_PROTOCOL :: 0x4d49434c // of the hosts of sessions: datagrams of any other application are ignored
+COLLAB_CLAIM :: "kai8-collab"
+CONTROL_CHANNEL :: 0
+PRESENCE_CHANNEL :: 1
+CHUNK_CHANNEL :: 2            // the chunks of the files of the session (collab_chunks.odin)
+COLLAB_GUESTS :: 32           // guests the server introduced to a host in one session
+COLLAB_MAPPING_WAIT :: 3.0    // seconds a host waits for its router to map its port before it opens
+COLLAB_PUNCH_EVERY :: 100*time.Millisecond
+COLLAB_PUNCHES :: 5
+COLLAB_REVISION_EVERY :: 2.0  // seconds between two revisions a host offers during a session
+COLLAB_LINK_SLICE :: 100*time.Millisecond
 
-// The thread that pumps the node of a session: it reads only these fields,
-// never the editor's state.
 @(private)
-Collab_Pump :: struct {
-    node:^share.Node,
-    clock:^wire.Host,
-    stop:bool,
+COLLAB_CHANNELS :: []wire.Channel_Desc{
+    {kind=.Reliable,queue_bytes=256<<10},
+    {kind=.Unreliable},
+    {kind=.Reliable,queue_bytes=256<<10},
+}
+
+// What the server introduced to a host: a guest's device key, its role in
+// the repository and the key of its session.
+@(private)
+Collab_Guest :: struct {key:vcs.Key,role:vcs.Role,dh:wire.Key}
+
+// How far the thread of a session is.
+@(private)
+Collab_Step :: enum u8 {
+    Working, // it asks the server
+    Found,   // a guest: the host's session, whose revision the editor stands on next (link.peer.revision)
+    Met,     // a guest: the server introduced the host (link.peer)
+    Open,    // a host: the session is open on the server at link.revision
+    Failed,  // why says why
+}
+
+// The thread of a session that speaks with the org's server.
+@(private)
+Collab_Link :: struct {
+    s:^store.Store,
+    org:vcs.Org_Id,
+    repo:vcs.Repo_Id,
+    host:bool,
+    virtual:bool,        // the network of a test: no echo
+    dh:wire.Key,         // the public key of this end's session
+    own:[vcs.SESSION_CANDIDATES-1]vcs.Session_Candidate,
+    who:[128]u8,         // a guest: the host as asked (a name, or hex digits of its key)
+    who_length:int,
+    lu:^remote.Live_Udp,
+    stop:bool,           // atomic
     thread:^thread.Thread,
-}
-
-// A guest's join: on a thread of its own, which waits for the steps of the node.
-@(private)
-Collab_Join :: struct {
-    desc:share.Join_Desc,
-    progress:share.Join_Progress,
-    report:share.Join_Report,
-    error:string,
-    done:bool,
-    thread:^thread.Thread,
-    arena:mem.Dynamic_Arena,
-    allocator:runtime.Allocator,
-    digits:[64]u8,
-    folder:string,  // where the join writes
-    reopen:bool,    // folder is not the open project: it is opened once the join is done
-    update:bool,    // of a guest in the session, after the host offered a new snapshot
-    opening:bool,   // and its editor library is being built to open it
-    finished:bool,  // the end of the join was taken on the editor's thread
+    lock:sync.Mutex,     // of what follows
+    step:Collab_Step,
+    why:[256]u8,
+    why_length:int,
+    probed:bool,         // the server's echo answered this end's UDP
+    peer:remote.Live_Peer, // a guest: its host
+    host_key:vcs.Key,
+    join_asked:bool,     // a guest: the editor stands on the host's revision, the thread joins
+    revision:vcs.Revision, // a host: what the session is open at
+    offer:vcs.Revision,  // a host: a revision the editor asks the session to be open at; zero: none
+    offered:vcs.Revision, // and the last it backed up and opened at, for the editor to tell the guests
+    guests:[COLLAB_GUESTS]Collab_Guest, // a host: those the server introduced
+    guest_count:int,
+    roles_moved:u64,     // a host: a guest was introduced, or the roles of its guests were read again
+    writes:bool,         // a host: it still writes in the repository
+    punches:[dynamic]wire.Address, // a host: where the guests just introduced are, for a few punches
+    punch_left:int,
 }
 
 @(private)
-Collab_Offer :: struct {
-    node:^share.Node,
-    store:^store.Store,
-    root,store_root:string,
-    secret:u64,
-    cancel,done:bool,
-    thread:^thread.Thread,
-    arena:mem.Dynamic_Arena,
-    result:share.Offer,
-    error:string,
+collab_link_say :: proc(link:^Collab_Link,step:Collab_Step,why:="") {
+    sync.mutex_lock(&link.lock)
+    link.step=step
+    if why!="" {link.why_length=copy(link.why[:],why)}
+    sync.mutex_unlock(&link.lock)
 }
 
-// The node of a session over its host: what this editor serves and fetches.
 @(private)
-collab_node_start :: proc(s:^Session,st:^Collab_State) -> bool {
-    // The exchange reads, hashes and stores on jobs of its own, which this thread owns as it
-    // pumps; on the network of a test they run on the pump, as the tests of the exchange do.
-    worker:=jobs.Worker_Ref{}
-    if !st.virtual {st.node_jobs=new(jobs.Job_System)}
-    if st.node_jobs!=nil && jobs.system_init(st.node_jobs,{threads=jobs.THREADS_AUTO,allocator=runtime.heap_allocator()}) {
-        worker={system=st.node_jobs,worker=jobs.OWNER}
-    } else if st.node_jobs!=nil {
-        free(st.node_jobs)
-        st.node_jobs=nil
+collab_link_step :: proc(link:^Collab_Link) -> (step:Collab_Step,why:string) {
+    sync.mutex_lock(&link.lock)
+    defer sync.mutex_unlock(&link.lock)
+    return link.step,strings.clone(string(link.why[:link.why_length]),context.temp_allocator)
+}
+
+@(private)
+collab_link_start :: proc(link:^Collab_Link) -> bool {
+    c:=runtime.default_context()
+    c.allocator,c.logger=runtime.heap_allocator(),context.logger
+    link.writes=true
+    link.thread=thread.create_and_start_with_poly_data(link,collab_link_run,c)
+    return link.thread!=nil
+}
+
+@(private)
+collab_link_free :: proc(link:^Collab_Link) {
+    sync.atomic_store(&link.stop,true)
+    if link.thread!=nil {
+        thread.join(link.thread)
+        thread.destroy(link.thread)
     }
-    st.node=new(share.Node)
-    if share.node_init(st.node,&s.store,runtime.heap_allocator(),worker,keep_others=true)!=.None {
-        free(st.node)
-        st.node=nil
-        return false
+    delete(link.punches)
+    free(link)
+}
+
+@(private)
+collab_link_run :: proc(link:^Collab_Link) {
+    defer vcs.thread_end()
+    defer free_all(context.temp_allocator)
+    team:remote.Team
+    if remote.team_open(&team,link.s)!=.None {
+        collab_link_say(link,.Failed,"the Kai state of this machine does not open")
+        return
     }
-    share.node_host(st.node,&st.host)
-    // On the network of a test, collab_update pumps on the test's clock.
-    if st.virtual {return true}
-    p:=new(Collab_Pump)
-    p.node,p.clock=st.node,&st.host
-    p.thread=thread.create_and_start_with_poly_data(p,proc(p:^Collab_Pump) {
-        defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
-        for !sync.atomic_load(&p.stop) {
-            share.node_pump(p.node,wire.host_time(p.clock))
-            free_all(context.temp_allocator)
-            time.sleep(COLLAB_PUMP_SLEEP)
+    defer remote.team_close(&team)
+    se:remote.Session
+    defer remote.session_close(&se)
+    if e:=remote.team_connect(&team,link.org,&se,&link.stop);e!=.None {
+        collab_link_say(link,.Failed,fmt.tprintf("the org's server: %s",team.why!=""?team.why:remote.session_why(&se,e)))
+        return
+    }
+    if link.host {collab_link_host(link,&team,&se)} else {collab_link_guest(link,&team,&se)}
+}
+
+// The echo of the server is asked where this end's UDP comes from.
+@(private)
+collab_link_probe :: proc(link:^Collab_Link,se:^remote.Session) {
+    if link.virtual {return}
+    token,e:=remote.echo_token(se,link.org)
+    if e!=.None {return}
+    probed:=remote.live_probe(link.lu,remote.live_echo_address(se),token,&link.stop)
+    sync.mutex_lock(&link.lock)
+    link.probed=probed
+    sync.mutex_unlock(&link.lock)
+}
+
+// A host: backs up the revision as this device's head, opens the session
+// there, then hears the server until the session ends.
+@(private)
+collab_link_host :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session) {
+    if e:=remote.watch(se,link.org);e!=.None {
+        collab_link_say(link,.Failed,fmt.tprintf("the org's server: %s",remote.session_why(se,e)))
+        return
+    }
+    collab_link_probe(link,se)
+    revision:=link.revision
+    if why:=collab_link_open(link,team,se,revision);why!="" {
+        collab_link_say(link,.Failed,why)
+        return
+    }
+    sync.mutex_lock(&link.lock)
+    link.offered=revision
+    sync.mutex_unlock(&link.lock)
+    collab_link_say(link,.Open)
+    punched:=time.tick_now()
+    for !sync.atomic_load(&link.stop) {
+        free_all(context.temp_allocator)
+        sync.mutex_lock(&link.lock)
+        offer:=link.offer
+        link.offer={}
+        punch:=link.punch_left>0 && time.tick_since(punched)>=COLLAB_PUNCH_EVERY
+        if punch {
+            link.punch_left-=1
+            remote.live_punch(link.lu,link.punches[:])
+            punched=time.tick_now()
+            if link.punch_left==0 {clear(&link.punches)}
         }
-    })
-    if p.thread==nil {
-        free(p)
-        return false
-    }
-    st.pump=p
-    return true
-}
-
-@(private)
-collab_pump_stop :: proc(st:^Collab_State) {
-    p:=st.pump
-    if p==nil {return}
-    sync.atomic_store(&p.stop,true)
-    thread.join(p.thread)
-    thread.destroy(p.thread)
-    free(p)
-    st.pump=nil
-}
-
-// Holds the host of the session for the editor's own calls on it while the
-// pump polls it on its thread; without a pump, the editor's thread is the
-// only one that calls it.
-@(private)
-collab_host_lock :: proc(st:^Collab_State) -> ^wire.Host {
-    if st.pump!=nil {sync.mutex_lock(&st.node.hosts_lock)}
-    return &st.host
-}
-
-@(private)
-collab_host_unlock :: proc(st:^Collab_State) {
-    if st.pump!=nil {sync.mutex_unlock(&st.node.hosts_lock)}
-}
-
-// A message of the session on a channel of a connection (wire.message_send).
-@(private)
-collab_send :: proc(st:^Collab_State,connection:wire.Connection,channel:int,data:[]u8,sent:^int=nil) -> wire.Error {
-    h:=collab_host_lock(st)
-    defer collab_host_unlock(st)
-    return wire.message_send(h,connection,channel,data,sent)
-}
-
-@(private)
-collab_disconnect :: proc(st:^Collab_State,connection:wire.Connection,reason:wire.Disconnect_Reason) {
-    h:=collab_host_lock(st)
-    defer collab_host_unlock(st)
-    wire.host_disconnect(h,connection,reason)
-}
-
-@(private)
-collab_offer_run :: proc(o:^Collab_Offer) {
-    defer sync.atomic_store(&o.done,true)
-    defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
-    if sync.atomic_load(&o.cancel) {return}
-    allocator:=mem.dynamic_arena_allocator(&o.arena)
-    if o.store.root=="" {
-        opened,error:=store.open(o.store_root,runtime.heap_allocator())
-        if error!=.None {
-            o.error=fmt.aprintf("the store at %s could not be opened (%v)",
-                o.store_root,error,allocator=allocator)
+        sync.mutex_unlock(&link.lock)
+        if offer!={} {
+            // What the guests switch to comes from the server: the host backs it up first.
+            if why:=collab_link_open(link,team,se,offer);why!="" {
+                collab_link_say(link,.Failed,why)
+                return
+            }
+            sync.mutex_lock(&link.lock)
+            link.offered=offer
+            sync.mutex_unlock(&link.lock)
+        }
+        event,e:=remote.event_wait(se,COLLAB_LINK_SLICE)
+        if e!=.None {
+            collab_link_say(link,.Failed,"the connection to the org's server ended: nobody new joins, and who is in stays")
             return
         }
-        o.store^=opened
-    }
-    js:jobs.Job_System
-    worker:=jobs.Worker_Ref{}
-    threaded:=jobs.system_init(&js,{
-        threads=max(os.get_processor_core_count()-2,0),allocator=runtime.heap_allocator(),
-    })
-    if threaded {worker={system=&js,worker=jobs.OWNER}}
-    result,error:=share.offer(o.node,o.store,o.root,o.secret,worker,allocator,
-        kind=.Live,cancel=&o.cancel)
-    o.result=result
-    o.error=error
-    if threaded {jobs.system_destroy(&js)}
-}
-
-@(private)
-collab_offer_free :: proc(o:^Collab_Offer) {
-    if o.thread!=nil {
-        sync.atomic_store(&o.cancel,true)
-        thread.join(o.thread)
-        thread.destroy(o.thread)
-    }
-    mem.dynamic_arena_destroy(&o.arena)
-    free(o)
-}
-
-// The host offers its project under the token of the session, on a thread of its own.
-@(private)
-collab_offer_start :: proc(s:^Session,st:^Collab_State,now:f64) -> bool {
-    o:=new(Collab_Offer)
-    mem.dynamic_arena_init(&o.arena,runtime.heap_allocator(),runtime.heap_allocator())
-    o.root=strings.clone(s.project_root,mem.dynamic_arena_allocator(&o.arena))
-    o.node,o.secret,o.store,o.store_root=st.node,st.invite.secret,&st.offer_store,s.store.root
-    o.thread=thread.create_and_start_with_poly_data(o,collab_offer_run)
-    if o.thread==nil {
-        collab_offer_free(o)
-        return false
-    }
-    st.offer=o
-    st.changed_at=0
-    st.offered_at=now
-    return true
-}
-
-// The host watches the files of its project; without a platform (a test) it is told with collab_project_touched.
-@(private)
-collab_watch_start :: proc(s:^Session,st:^Collab_State) {
-    if s.app.platform==nil {return}
-    watch,error:=platform.watch_create(s.app.platform,{path=s.project_root,recursive=true,file_capacity=1<<16})
-    if error!=.None {
-        log.warnf("the files of %s are not watched (%v): what changes on this side reaches the guests when they join again",s.project_root,error)
-        return
-    }
-    st.watch,st.watching=watch,true
-}
-
-// A file of the host's project changed: the next quiet moment offers the snapshot again.
-collab_project_touched :: proc(s:^Session) {
-    st:=collab_state(s)
-    if st!=nil && st.role==.Host && st.phase!=.Ended {st.changed_at=max(collab_now(st),1e-9)}
-}
-
-// Publish a completed project snapshot, then start a new one once the files are quiet.
-@(private)
-collab_host_changes :: proc(s:^Session,st:^Collab_State,now:f64) {
-    watch_ready:=true
-    if st.watching {
-        events:[64]platform.Watch_Event
-        count:int
-        count,watch_ready=platform.watch_poll(s.app.platform,st.watch,COLLAB_WATCH_BUDGET,events[:])
-        for e in events[:count] {
-            if !vcs.structural(e.path) {st.changed_at=now;break}
+        #partial switch event.kind {
+        case .Session_Meet:
+            g:=event.guest
+            if g.repo!=link.repo {continue}
+            sync.mutex_lock(&link.lock)
+            at:=-1
+            for x,k in link.guests[:link.guest_count] {
+                if x.key==g.key {at=k}
+            }
+            if at<0 && link.guest_count<COLLAB_GUESTS {
+                at=link.guest_count
+                link.guest_count+=1
+            }
+            if at>=0 {link.guests[at]={key=g.key,role=g.role,dh=g.dh}}
+            link.roles_moved+=1
+            // Datagrams toward the guest open this end's router to what it sends.
+            clear(&link.punches)
+            for c in g.candidates[:g.count] {append(&link.punches,remote.live_address(c))}
+            link.punch_left=COLLAB_PUNCHES
+            sync.mutex_unlock(&link.lock)
+            remote.live_punch(link.lu,link.punches[:])
+            punched=time.tick_now()
+        case .Org:
+            o,_,oe:=remote.org_read(se,link.org)
+            if oe!=.None {continue}
+            sync.mutex_lock(&link.lock)
+            for &x in link.guests[:link.guest_count] {
+                x.role=authority.org_repo_peer(&o,link.repo,x.key)?authority.org_repo_role(&o,link.repo,x.key):.None
+            }
+            link.writes=authority.org_repo_role(&o,link.repo,team.identity.key)>=.Writer
+            link.roles_moved+=1
+            sync.mutex_unlock(&link.lock)
         }
     }
-    first:=st.phase==.Updating
-    if o:=st.offer;o!=nil {
-        if !sync.atomic_load(&o.done) {return}
-        st.offer=nil
-        defer collab_offer_free(o)
-        for line in o.result.taken.skipped {log.warnf("the session does not carry it: %s",line)}
-        if o.error!="" {
-            collab_offer_failed(st,o.error)
-            return
-        }
-        if o.result.address==st.offered {return}
-        st.offered=o.result.address
-        if first {
-            collab_host_ready(s,st)
-            return
-        }
-        st.offers+=1
-        m:=[1]u8{u8(Collab_Message.Project)}
-        for &peer,i in st.peers {
-            if i!=0 && peer.used && peer.joined {collab_queue(&peer,m[:])}
-        }
-        return
-    }
-    // Record the original file times before an initial offer starts reading those files.
-    ready:=watch_ready if first else st.changed_at!=0 && now-st.changed_at>=COLLAB_OFFER_QUIET &&
-        now-st.offered_at>=COLLAB_OFFER_EVERY
-    if ready && !collab_offer_start(s,st,now) {
-        st.offered_at=now
-        st.changed_at=0
-        collab_offer_failed(st,"no thread could be started to read the project")
-    }
+    remote.live_close(se,link.org)
 }
 
+// Backs up revision as this device's head and opens the session there: ""
+// or why not.
 @(private)
-collab_offer_failed :: proc(st:^Collab_State,problem:string) {
-    if st.phase==.Updating {
-        reason:=fmt.tprintf("the project could not be offered: %s",problem)
-        log.error(reason)
-        collab_end(st,reason)
-    } else {
-        log.warnf("the project could not be offered again: %s",problem)
+collab_link_open :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session,revision:vcs.Revision) -> string {
+    if _,e:=ka.backup(link.s,team,{org=link.org,repo=link.repo},revision,cancel=&link.stop);e!=.None {
+        return fmt.tprintf("the working copy did not go up to the org's server: %s",team.why!=""?team.why:vcs.error_text(e))
     }
-}
-
-// A guest told of a new snapshot updates its open project to it, after the update it runs.
-@(private)
-collab_update_request :: proc(st:^Collab_State) {
-    if st.role==.Guest && st.phase==.Joined {st.update_due=true}
-}
-
-// A guest's join of the snapshot the host offers under the token of its invitation, into folder.
-@(private)
-collab_join_start :: proc(s:^Session,st:^Collab_State,folder:string,reopen:bool,update:=false) -> bool {
-    j:=new(Collab_Join)
-    j.update=update
-    mem.dynamic_arena_init(&j.arena,runtime.heap_allocator(),runtime.heap_allocator())
-    j.allocator=mem.dynamic_arena_allocator(&j.arena)
-    j.folder=fmt.aprint(folder,allocator=j.allocator)
-    j.reopen=reopen
-    j.desc={
-        node=st.node,offer=share.offer_name(st.invite.secret,&j.digits),
-        folder=j.folder,progress=&j.progress,connect_seconds=COLLAB_HELLO_TIMEOUT,require_live=true,
+    sync.mutex_lock(&link.lock)
+    own,dh:=link.own,link.dh
+    sync.mutex_unlock(&link.lock)
+    count:=0
+    for c in own {if c.port!=0 {count+=1}}
+    if e:=remote.live_open(se,link.org,link.repo,revision,dh,own[:count]);e!=.None {
+        return fmt.tprintf("the org's server did not open the session: %s",remote.session_why(se,e))
     }
-    st.join=j
-    // With a context of its own: the temp allocator of the editor's is freed every frame.
-    j.thread=thread.create_and_start_with_poly_data(j,proc(j:^Collab_Join) {
-        defer runtime.default_temp_allocator_destroy(&runtime.global_default_temp_allocator_data)
-        report,error:=share.join(j.desc,j.allocator)
-        j.report=report
-        j.error=error
-        sync.atomic_store(&j.done,true)
-    })
-    return j.thread!=nil
-}
-
-// The end of a guest's join taken: the open project relisted and the Hello
-// sent, or the folder opened.
-@(private)
-collab_project_update :: proc(s:^Session,st:^Collab_State,now:f64) {
-    if st.node==nil {return}
-    if st.role==.Host {
-        collab_host_changes(s,st,now)
-        return
-    }
-    j:=st.join
-    if st.update_due && (j==nil || j.finished) {
-        st.update_due=false
-        if j!=nil {collab_join_free(j)}
-        st.join=nil
-        if !collab_join_start(s,st,s.project_root,false,update=true) {
-            log.warn("the project of the host could not be updated: no thread to do it on")
-        }
-        return
-    }
-    if j==nil {return}
-    if j.opening {
-        p:=s.projects
-        if !projects_opening(p) && !p.next {collab_end(st,fmt.tprintf("%s could not be opened: %s",j.folder,string(p.error[:p.error_length])))}
-        return
-    }
-    if j.finished || !sync.atomic_load(&j.done) {return}
-    j.finished=true
-    thread.join(j.thread)
-    thread.destroy(j.thread)
-    j.thread=nil
-    for line in j.report.kept {log.infof("kept: %s",line)}
-    for line in j.report.failed {log.warnf("not written: %s",line)}
-    if j.update {
-        // What changed on disk reloads as any file changed on disk does.
-        if j.error!="" {log.warnf("the project of the host could not be updated: %s",j.error)}
-        st.updates+=1
-        return
-    }
-    if j.error!="" {
-        collab_end(st,fmt.tprintf("the project of the host could not be brought here: %s",j.error))
-        return
-    }
-    if j.reopen {
-        if problem:=projects_open(s,j.folder);problem!="" {
-            collab_end(st,fmt.tprintf("the project of the host is in %s, which could not be opened: %s",j.folder,problem))
-            return
-        }
-        base.text_set(s.projects.join[:],wire.invite_encode(st.invitation,context.temp_allocator))
-        c:=collab_of(s)
-        base.text_set(s.projects.join_name[:],string(c.name[:c.name_length]))
-        j.opening=true
-        return
-    }
-    collab_hello(s,st)
-}
-
-// Stops the pump and the join, which ends at its next wait, and frees the node.
-@(private)
-collab_project_destroy :: proc(s:^Session,st:^Collab_State) {
-    collab_pump_stop(st)
-    if o:=st.offer;o!=nil {
-        collab_offer_free(o)
-        st.offer=nil
-    }
-    if st.node!=nil {share.node_close(st.node)}
-    if st.watching {platform.watch_destroy(s.app.platform,st.watch)}
-    st.watching=false
-    if j:=st.join;j!=nil {
-        collab_join_free(j)
-        st.join=nil
-    }
-    if st.node!=nil {
-        if st.offer_store.root!="" {
-            digits:[64]u8
-            name:=share.offer_name(st.invite.secret,&digits)
-            store.ref_remove(&st.offer_store,share.NAMESPACE,name)
-        }
-        share.node_destroy(st.node)
-        free(st.node)
-        st.node=nil
-    }
-    if st.offer_store.root!="" {store.close(&st.offer_store)}
-    if st.node_jobs!=nil {
-        jobs.system_destroy(st.node_jobs)
-        free(st.node_jobs)
-        st.node_jobs=nil
-    }
-}
-
-@(private)
-collab_join_free :: proc(j:^Collab_Join) {
-    if j.thread!=nil {
-        thread.join(j.thread)
-        thread.destroy(j.thread)
-    }
-    mem.dynamic_arena_destroy(&j.arena)
-    free(j)
-}
-
-// What a phase of a join is doing, as Session says it.
-@(private)
-collab_join_text :: proc(j:^Collab_Join) -> string {
-    state:=share.join_progress_read(&j.progress)
-    if j.opening {return fmt.tprintf("Opening %s...",project_name_of(j.folder))}
-    switch state.phase {
-    case .Connecting: return "Connecting..."
-    case .Snapshot:   return "Asking for the project..."
-    case .Files:
-        left:=state.left>=0?fmt.tprintf(", %s left",share.seconds_text(state.left)):""
-        return fmt.tprintf("Files: %d of %d, %s of %s, %s/s%s",state.files_done,state.files,base.bytes_text(state.bytes_done),base.bytes_text(state.bytes),base.bytes_text(i64(state.rate)),left)
-    case .Done:
-    }
+    sync.mutex_lock(&link.lock)
+    link.revision=revision
+    sync.mutex_unlock(&link.lock)
     return ""
 }
 
+// A guest: finds the host's session, waits for the editor to stand on its
+// revision, then joins it.
 @(private)
-project_name_of :: proc(folder:string) -> string {
-    name:=os.base(folder)
-    return name!=""?name:folder
+collab_link_guest :: proc(link:^Collab_Link,team:^remote.Team,se:^remote.Session) {
+    list,e:=remote.live_list(se,link.org,link.repo)
+    if e!=.None {
+        collab_link_say(link,.Failed,e==.Unauthorized?"the live sessions of a repository are for the members of its org with a role in it: ask an admin for one":fmt.tprintf("the org's server: %s",remote.session_why(se,e)))
+        return
+    }
+    o,_,_:=remote.org_read(se,link.org)
+    who:=string(link.who[:link.who_length])
+    found:=-1
+    matches:=0
+    for x,k in list {
+        if x.host==team.identity.key {continue}
+        if !collab_member_named(&o,x.host,who) {continue}
+        found=k
+        matches+=1
+    }
+    switch {
+    case matches==0 && who=="": collab_link_say(link,.Failed,"nobody hosts a session of this project now")
+    case matches==0: collab_link_say(link,.Failed,fmt.tprintf("%s hosts no session of this project now",who))
+    case matches>1: collab_link_say(link,.Failed,"several members host a session of this project: name the host, by its name or the first hex digits of its key")
+    }
+    if matches!=1 {return}
+    sync.mutex_lock(&link.lock)
+    link.host_key=list[found].host
+    link.peer.revision=list[found].revision
+    link.step=.Found
+    sync.mutex_unlock(&link.lock)
+    // The editor stands on the host's revision first: the punches of both ends meet afterwards.
+    for {
+        if sync.atomic_load(&link.stop) {return}
+        sync.mutex_lock(&link.lock)
+        asked:=link.join_asked
+        sync.mutex_unlock(&link.lock)
+        if asked {break}
+        time.sleep(10*time.Millisecond)
+    }
+    collab_link_probe(link,se)
+    count:=0
+    for c in link.own {if c.port!=0 {count+=1}}
+    peer,je:=remote.live_join(se,link.org,link.repo,link.host_key,link.dh,link.own[:count])
+    if je!=.None {
+        collab_link_say(link,.Failed,fmt.tprintf("the session could not be joined: %s",remote.session_why(se,je)))
+        return
+    }
+    sync.mutex_lock(&link.lock)
+    link.peer=peer
+    link.step=.Met
+    sync.mutex_unlock(&link.lock)
+    // The host punches toward this end as it connects: this one sends first too.
+    addresses:=make([dynamic]wire.Address,context.temp_allocator)
+    for c in peer.candidates[:peer.count] {append(&addresses,remote.live_address(c))}
+    remote.live_punch(link.lu,addresses[:])
 }
 
-// The folder a guest joins into: its open project when folder is empty or
-// names it; another folder is opened once the join is done.
+// Whether the member key is who names: "" anyone, a name, person@device or
+// at least 4 hex digits that begin its key.
 @(private)
-collab_join_folder :: proc(s:^Session,folder:string) -> (target:string,reopen:bool) {
-    if folder=="" {return s.project_root,false}
-    absolute:=project.path_absolute(folder,context.temp_allocator)
-    if s.has_project && project.path_same(absolute,s.project_root) {return s.project_root,false}
-    return absolute,true
+collab_member_named :: proc(o:^authority.Org,key:vcs.Key,who:string) -> bool {
+    if who=="" {return true}
+    digits:[64]u8
+    k:=key
+    hex:=vcs.hex_text(k[:],digits[:])
+    if len(who)>=4 && strings.has_prefix(hex,strings.to_lower(who,context.temp_allocator)) {return true}
+    for m in o.members {
+        if m.key!=key {continue}
+        if who==m.name || who==fmt.tprintf("%s@%s",m.name,m.device) {return true}
+    }
+    return false
+}
+
+// ---------------------------------------------------------------- the keys of a session
+
+// What a guest signs with its device key: the domain and both keys of the session.
+@(private)
+collab_claim_message :: proc(host,guest:wire.Key) -> (message:[len(COLLAB_CLAIM)+64]u8) {
+    h,g:=host,guest
+    copy(message[:],COLLAB_CLAIM)
+    copy(message[len(COLLAB_CLAIM):],h[:])
+    copy(message[len(COLLAB_CLAIM)+32:],g[:])
+    return
+}
+
+// A guest: the claim it presents to its host, signed with the device key of its store.
+@(private)
+collab_claim :: proc(s:^Session,host,guest:wire.Key) -> (claim:[size_of(vcs.Signature)]u8,ok:bool) {
+    identity,e:=ka.identity_load(&s.store)
+    defer crypto.zero_explicit(&identity,size_of(identity))
+    if e!=.None {return}
+    private:ed25519.Private_Key
+    if !ed25519.private_key_set_bytes(&private,identity.seed[:]) {return}
+    defer ed25519.private_key_clear(&private)
+    message:=collab_claim_message(host,guest)
+    ed25519.sign(&private,message[:],claim[:])
+    return claim,true
+}
+
+// Whether claim is key's signature over both keys of the session.
+@(private)
+collab_claim_valid :: proc(key:vcs.Key,host,guest:wire.Key,claim:[]u8) -> bool {
+    public:ed25519.Public_Key
+    k:=key
+    if len(claim)!=size_of(vcs.Signature) || !ed25519.public_key_set_bytes(&public,k[:]) {return false}
+    message:=collab_claim_message(host,guest)
+    return ed25519.verify(&public,message[:],claim)
+}
+
+// The host's net.Host admits the keys the server introduced, of a guest of a
+// role of its own in the repository that proved its device key. On the
+// worker of the host.
+@(private)
+collab_authorize :: proc(data:rawptr,peer:wire.Key,claim:[]u8) -> wire.Authorization {
+    link:=(^Collab_Link)(data)
+    sync.mutex_lock(&link.lock)
+    defer sync.mutex_unlock(&link.lock)
+    for x in link.guests[:link.guest_count] {
+        if x.dh!=peer {continue}
+        if x.role<.Reader || !collab_claim_valid(x.key,link.dh,peer,claim) {return {}}
+        return {verdict=.Accept,class=.Member}
+    }
+    return {}
+}
+
+// The guest the host admitted as dh: its device key and role.
+@(private)
+collab_guest_of :: proc(link:^Collab_Link,dh:[]u8) -> (key:vcs.Key,role:vcs.Role,found:bool) {
+    if len(dh)!=size_of(wire.Key) {return}
+    sync.mutex_lock(&link.lock)
+    defer sync.mutex_unlock(&link.lock)
+    for &x in link.guests[:link.guest_count] {
+        if string(x.dh[:])==string(dh) {return x.key,x.role,true}
+    }
+    return
+}
+
+// ---------------------------------------------------------------- the session and the project
+
+// Where this end is reached besides what the server's echo sees: its
+// network and what its router mapped, or its global IPv6.
+@(private)
+collab_own :: proc(st:^Collab_State) -> (own:[vcs.SESSION_CANDIDATES-1]vcs.Session_Candidate) {
+    if st.virtual {return}
+    own[0]=remote.live_candidate(wire.address_lan(st.port))
+    if st.mapping_on {
+        if status:=wire.mapping_poll(&st.mapping);status.phase==.Mapped {own[1]=remote.live_candidate(status.external)}
+    }
+    if own[1].port==0 {own[1]=remote.live_candidate(wire.address_global6(st.port))}
+    return
+}
+
+// Starts the thread of the session.
+@(private)
+collab_link_begin :: proc(s:^Session,st:^Collab_State,host:bool,who:string) -> bool {
+    link:=st.link
+    link^={s=&s.store,org=st.org,repo=st.repo,host=host,virtual=st.virtual,dh=st.dh.public,lu=&st.lu}
+    link.own=collab_own(st)
+    link.who_length=copy(link.who[:],who)
+    if host {link.revision=st.revision}
+    return collab_link_start(link)
+}
+
+// Each frame of a host: the session opens once its router answered, and
+// what the server says of its guests and of its revision is taken.
+@(private)
+collab_host_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
+    link:=st.link
+    if link.thread==nil && link.step==.Working {
+        if st.mapping_on && wire.mapping_poll(&st.mapping).phase==.Pending && now-st.started<COLLAB_MAPPING_WAIT {return}
+        if !collab_link_begin(s,st,true,"") {collab_end(st,"no thread could be started to speak with the org's server")}
+        return
+    }
+    step,why:=collab_link_step(link)
+    #partial switch step {
+    case .Failed:
+        collab_end(st,why)
+        return
+    case .Open:
+        if st.phase==.Updating {collab_host_ready(s,st)}
+    case:
+        return
+    }
+    sync.mutex_lock(&link.lock)
+    moved,writes,offered:=link.roles_moved,link.writes,link.offered
+    sync.mutex_unlock(&link.lock)
+    if !writes {
+        collab_end(st,"this device writes in the repository no more: the session ended")
+        return
+    }
+    // A guest whose role went is let go at once, one that reads alone writes no more.
+    if moved!=st.roles_seen {
+        st.roles_seen=moved
+        wire.host_authorize(&st.host)
+        for &peer,i in st.peers {
+            if i==0 || !peer.used || !peer.admitted {continue}
+            if key,role,found:=collab_guest_of(link,peer.dh[:]);found {peer.key,peer.role=key,role}
+        }
+    }
+    // What the host changed on disk reaches the guests through the revision it stands on.
+    if offered!=st.revision {
+        st.revision=offered
+        st.offers+=1
+        collab_project_send(st,offered)
+    }
+    collab_host_offer_poll(s,st,now)
+}
+
+// The host's working copy moved, once its files are quiet: the session is
+// opened at its new revision, which the guests switch to.
+@(private)
+collab_host_offer_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
+    if now-st.offered_at<COLLAB_REVISION_EVERY {return}
+    w:=kai_workspace(s)
+    if w==nil {return}
+    working:=vcs.repo_working(&w.repo)
+    if working=={} || working==st.asked {return}
+    st.asked,st.offered_at=working,now
+    sync.mutex_lock(&st.link.lock)
+    st.link.offer=working
+    sync.mutex_unlock(&st.link.lock)
+}
+
+// Tells every guest in the scene the revision the host stands on.
+@(private)
+collab_project_send :: proc(st:^Collab_State,revision:vcs.Revision) {
+    m:[1+size_of(vcs.Revision)]u8
+    m[0]=u8(Collab_Message.Project)
+    r:=revision
+    copy(m[1:],r[:])
+    for &peer,i in st.peers {
+        if i!=0 && peer.used && peer.joined {collab_queue(&peer,m[:])}
+    }
+}
+
+// Each frame of a guest: it finds the host, stands on its revision, then
+// connects to it where the server said it is.
+@(private)
+collab_guest_poll :: proc(s:^Session,st:^Collab_State,now:f64) {
+    link:=st.link
+    step,why:=collab_link_step(link)
+    switch step {
+    case .Working,.Open:
+    case .Failed:
+        collab_end(st,why)
+    case .Found:
+        if st.phase==.Connecting {
+            sync.mutex_lock(&link.lock)
+            st.revision,st.host_key=link.peer.revision,link.host_key
+            sync.mutex_unlock(&link.lock)
+            if why:=collab_switch(s,st,st.revision);why!="" {
+                collab_end(st,why)
+                return
+            }
+            st.phase=.Updating
+        }
+        if st.phase!=.Updating || !collab_switch_done(s,st) {return}
+        st.phase=.Syncing
+        st.peers[0].connected_at=now
+        sync.mutex_lock(&link.lock)
+        link.join_asked=true
+        sync.mutex_unlock(&link.lock)
+    case .Met:
+        if st.connect_asked {return}
+        st.connect_asked=true
+        sync.mutex_lock(&link.lock)
+        peer:=link.peer
+        probed:=link.probed
+        sync.mutex_unlock(&link.lock)
+        st.probed,st.role_in_repo=probed,peer.role
+        addresses:[2]wire.Address
+        n:=0
+        if st.at.kind!=.None {
+            addresses[0]=st.at
+            n=1
+        }
+        for c in peer.candidates[:peer.count] {
+            if n==len(addresses) {break}
+            addresses[n]=remote.live_address(c)
+            n+=1
+        }
+        st.invitation.lan,st.invitation.public=addresses[0],n>1?addresses[1]:{}
+        claim,signed:=collab_claim(s,peer.dh,st.dh.public)
+        if !signed {
+            collab_end(st,"the device key of this machine could not be read: join again")
+            return
+        }
+        if n==0 || wire.host_connect_identity(&st.host,peer.dh,claim[:],..addresses[:n])!=.None {
+            collab_end(st,collab_unreachable(st))
+            return
+        }
+        st.peers[0].connected_at=now
+    }
+}
+
+// A guest: what it edited and did not commit stays in the change it had,
+// which Kai keeps (its undo goes back to it), and its working copy stands on
+// a new change on revision: "" or why not.
+@(private)
+collab_switch :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) -> string {
+    st.switching=true
+    w,message:=kai_prepare(s)
+    if w==nil {
+        st.switching=false
+        return message
+    }
+    working:=vcs.repo_working(&w.repo)
+    if working==revision {
+        st.switching=false
+        return ""
+    }
+    if files,ok:=kai_changed(w,working,context.temp_allocator);ok && len(files)>0 {
+        st.kept=working
+        digits:[64]u8
+        k:=working
+        notify(s,fmt.tprintf("Your local edits stay in change %s: undo in the Kai tab, once out of the session, takes them back",vcs.hex_text(k[:6],digits[:])))
+    }
+    message,_=kai_switch(s,{revision},"")
+    if message!="" {st.switching=false}
+    return message
+}
+
+// Whether the switch of a guest ended: false while its job brings files.
+@(private)
+collab_switch_done :: proc(s:^Session,st:^Collab_State) -> bool {
+    if !st.switching {return true}
+    t:=s.kai.team
+    if t!=nil && kai_job_busy(&t.job) {return false}
+    st.switching=false
+    if t!=nil && t.job.kind==.Switch && t.job.state==.Failed {
+        collab_end(st,fmt.tprintf("the host's revision could not be brought here: %s",string(t.job.why[:t.job.why_length])))
+        return false
+    }
+    return true
+}
+
+// A guest told of a new revision of the host stands on it.
+@(private)
+collab_update_request :: proc(s:^Session,st:^Collab_State,revision:vcs.Revision) {
+    if st.role!=.Guest || st.phase!=.Joined || revision=={} || revision==st.revision {return}
+    st.revision=revision
+    st.update_due=true
+}
+
+// A guest stands its working copy on the host's newest revision, its files
+// from the org's server: what it holds of the session in memory stays.
+@(private)
+collab_guest_update :: proc(s:^Session,st:^Collab_State) {
+    if st.role!=.Guest || st.phase!=.Joined {return}
+    if st.switching && collab_switch_done(s,st) {st.updates+=1}
+    if !st.update_due || st.switching || s.kai==nil || s.kai.team!=nil && kai_job_busy(&s.kai.team.job) {return}
+    st.update_due=false
+    if message:=collab_switch(s,st,st.revision);message!="" {
+        log.warnf("the host's revision was not taken: %s",message)
+        return
+    }
+    if !st.switching {st.updates+=1}
+}
+
+// ---------------------------------------------------------------- asked at the start
+
+COLLAB_ASKED_WAIT :: 30.0 // seconds the editor waits for its project's org before what it was asked fails
+
+// What --share or --join asked, which waits for the project's workspace to
+// know its org: the watch of the team reads it after the first frames.
+@(private)
+Collab_Asked :: struct {
+    role:Collab_Role,
+    port:int,
+    host:[64]u8,
+    host_length:int,
+    name:[COLLAB_NAME_BYTES]u8,
+    name_length:int,
+    since:time.Tick,
+}
+
+@(private)
+collab_start_asked :: proc(s:^Session,role:Collab_Role,port:int,host,name:string) {
+    c:=collab_of(s)
+    if c==nil {return}
+    a:=&c.asked
+    a^={role=role,port=port,since=time.tick_now()}
+    a.host_length=copy(a.host[:],host)
+    a.name_length=copy(a.name[:],name)
+}
+
+// Each frame: what was asked starts once the project's org is known.
+@(private)
+collab_asked_poll :: proc(s:^Session,c:^Collab) {
+    a:=&c.asked
+    if a.role==.None {return}
+    if _,linked:=collab_link(s);!linked {
+        if time.duration_seconds(time.tick_since(a.since))<COLLAB_ASKED_WAIT {return}
+        log.errorf("the session could not start: %s",collab_error_text(.No_Org))
+        a.role=.None
+        return
+    }
+    name:=string(a.name[:a.name_length])
+    error:Collab_Error
+    if a.role==.Host {error=collab_host(s,a.port,name)} else {error=collab_join(s,string(a.host[:a.host_length]),name)}
+    if error!=.None {log.errorf("the session could not start: %s",collab_error_text(error))}
+    a.role=.None
 }

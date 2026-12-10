@@ -82,7 +82,7 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Base,"third_party/stb_vorbis","system"},{.Base,"audio","system"},{.Base,"platform","system"},{.Base,"rhi","system"},
     {.Base,"project","system"},{.Base,"store","system"},{.Base,"core",""},
 
-    {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"exchange",""},{.Engine,"kai",""},{.Engine,"kai/authority",""},{.Engine,"kai/remote",""},{.Engine,"kai/cache",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
+    {.Engine,"asset",""},{.Engine,"net",""},{.Engine,"kai",""},{.Engine,"kai/authority",""},{.Engine,"kai/remote",""},{.Engine,"kai/cache",""},{.Engine,"render/abi","render"},{.Engine,"render","render"},{.Engine,"third_party/freetype","freetype"},
     {.Engine,"ui","ui"},{.Engine,"host",""},{.Engine,"engine/input","engine"},{.Engine,"engine/scene","engine"},{.Engine,"engine/volume","engine"},
     {.Engine,"engine/render","engine"},{.Engine,"engine/audio","engine"},{.Engine,"engine/gui","engine"},{.Engine,"engine/camera","engine"},{.Engine,"engine/save","engine"},
 
@@ -90,7 +90,7 @@ ENGINE_PACKAGES :: [?]Engine_Package{
     {.Cook,"cook/textures","cook"},{.Cook,"cook/image","cook"},{.Cook,"cook/movie","cook"},{.Cook,"cook/rig","cook"},
     {.Cook,"cook/import","cook"},{.Cook,"cook/import/obj","cook"},{.Cook,"cook/import/gltf","cook"},{.Cook,"cook/import/usd","cook"},
     {.Cook,"cook/import/fbx","cook"},{.Cook,"cook/shaders","cook"},{.Cook,"cook/records","cook"},{.Cook,"cook/author","cook"},{.Cook,"cook/prefab","cook"},{.Cook,"cook/import/sources","cook"},{.Cook,"cook/content","cook"},
-    {.Cook,"cook/share","cook"},{.Cook,"cook/build",""},
+    {.Cook,"cook/build",""},
 
     {.Editor,"third_party/sqlite","sqlite"},{.Editor,"editor/api","editor-parts"},{.Editor,"editor/acp","editor-parts"},{.Editor,"editor/ai_store","editor-parts"},
     {.Editor,"editor/history","editor-parts"},{.Editor,"editor/kit","editor-parts"},{.Editor,"editor",""},
@@ -174,7 +174,7 @@ Engine_Paths :: struct {
     stage:string,
     work:string,                      // what the compilers say while a build runs
     editor_program,player_program:string,
-    import_program:string,            // runs cook/import/sources.command, what mirai import does, cook/share.command, mirai share and join, and editor.describe_command, mirai rpc describe with no editor
+    import_program:string,            // runs cook/import/sources.command, what mirai import does, and editor.describe_command, mirai rpc describe with no editor
     author_program:string,            // runs cook/author.command: what mirai ui and mirai scene do
     stamp:string,
     defines:[]string,                 // what the binaries are built with (engine_defines)
@@ -487,12 +487,10 @@ engine_program_sources :: proc(paths:Engine_Paths) -> [4]Engine_Program {
 import "core:os"
 import "mirai:cook/import/sources"
 import ka "mirai:cook/kai"
-import "mirai:cook/share"
 import "mirai:editor"
 
 main :: proc() {
     args:=os.args[1:]
-    if len(args)>0 && (args[0]=="share" || args[0]=="join") {os.exit(share.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr)))}
     if len(args)>0 && args[0]=="describe" {os.exit(editor.describe_command(args[1:],os.to_writer(os.stdout),os.to_writer(os.stderr)))}
     os.exit(sources.command(args,os.to_writer(os.stdout),os.to_writer(os.stderr),editor.import_library,ka.org_cache_open))
 }

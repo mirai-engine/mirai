@@ -6,27 +6,26 @@ import "core:fmt"
 import "core:mem"
 import vcs "mirai:kai"
 import "mirai:kai/remote"
+import "mirai:kai/authority"
 import wire "mirai:net"
 import "mirai:ui"
 
 // Invitations to a session between the members of the project's Kai org. A
-// host offers its code to a member of the org with one click: a note through
-// the org's server (remote.note), which reaches the member's editors that
-// watch the org (kai_watch.odin) and which this editor takes each frame into
-// its own list, shown in the Share popup with a dot on the button while one
-// waits. Accept joins with the code; Decline tells the host and drops it;
-// Ignore drops it and tells nobody. The server passes notes between members
-// of the org alone, and says how many editors of the member took one.
+// host offers its session to a member with a role in its repository with one
+// click: a note through the org's server (remote.note), which reaches the
+// member's editors that watch the org (kai_watch.odin) and which this editor
+// takes each frame into its own list, shown in the Session popup with a dot
+// on the button while one waits. Accept joins the session of the note's
+// sender; Decline tells the host and drops it; Ignore drops it and tells
+// nobody. The server passes notes between members of the org alone, and says
+// how many editors of the member took one.
 
 COLLAB_INVITES :: 8  // invitations kept; a newer one past it replaces the oldest
-COLLAB_MEMBERS :: 32 // members the Share popup lists
-COLLAB_CODE_MAX :: 255 // bytes of a session's code an invitation carries
-
-#assert(wire.INVITE_TEXT_BYTES<=COLLAB_CODE_MAX)
+COLLAB_MEMBERS :: 32 // members the Session popup lists
 
 Collab_Answer :: enum u8 {Accept,Decline,Ignore}
 
-// What one editor tells another of a session: an offer of its code, or the
+// What one editor tells another of a session: an offer to join it, or the
 // decline of an offer.
 Collab_Kind :: enum u8 {Offer=1,Decline=2}
 
@@ -42,8 +41,6 @@ Collab_Note :: struct {
     name_len:int,
     repo_name:[vcs.NAME_MAX]u8,
     repo_name_len:int,
-    code:[COLLAB_CODE_MAX]u8, // an offer's; empty for a decline
-    code_len:int,
 }
 
 // A member of the project's org who may be offered a session.
@@ -74,30 +71,28 @@ Collab_Invites :: struct {
     read:bool,        // they were
 }
 
-// The bytes of a note: kind, repository, the offer's id (little endian) and the code.
-COLLAB_NOTE_HEAD :: 1+size_of(vcs.Repo_Id)+8
+// The bytes of a note: kind, repository and the offer's id (little endian).
+COLLAB_NOTE_BYTES :: 1+size_of(vcs.Repo_Id)+8
 
 // Writes a note into buffer: its bytes.
-collab_note_bytes :: proc(buffer:[]u8,kind:Collab_Kind,repo:vcs.Repo_Id,id:u64,code:string) -> []u8 {
-    assert(len(buffer)>=COLLAB_NOTE_HEAD+len(code) && len(code)<=COLLAB_CODE_MAX)
+collab_note_bytes :: proc(buffer:[]u8,kind:Collab_Kind,repo:vcs.Repo_Id,id:u64) -> []u8 {
+    assert(len(buffer)>=COLLAB_NOTE_BYTES)
     repo:=repo
     buffer[0]=u8(kind)
     copy(buffer[1:],repo[:])
     endian.put_u64(buffer[1+size_of(vcs.Repo_Id):],.Little,id)
-    n:=copy(buffer[COLLAB_NOTE_HEAD:],code)
-    return buffer[:COLLAB_NOTE_HEAD+n]
+    return buffer[:COLLAB_NOTE_BYTES]
 }
 
 // Reads the bytes of a note from a member of org: false for bytes that are
 // none. The names are the caller's.
 collab_note_read :: proc(bytes:[]u8,org:vcs.Org_Id,from:vcs.Key,out:^Collab_Note) -> bool {
-    if len(bytes)<COLLAB_NOTE_HEAD || len(bytes)>COLLAB_NOTE_HEAD+COLLAB_CODE_MAX {return false}
+    if len(bytes)!=COLLAB_NOTE_BYTES {return false}
     if bytes[0]!=u8(Collab_Kind.Offer) && bytes[0]!=u8(Collab_Kind.Decline) {return false}
     out^={kind=Collab_Kind(bytes[0]),from=from,org=org}
     copy(out.repo[:],bytes[1:])
     out.id,_=endian.get_u64(bytes[1+size_of(vcs.Repo_Id):],.Little)
-    out.code_len=copy(out.code[:],bytes[COLLAB_NOTE_HEAD:])
-    return out.kind==.Decline || out.code_len>0
+    return true
 }
 
 // What members sent: an offer replaces the one its sender made before, the
@@ -197,6 +192,8 @@ collab_invites_poll :: proc(s:^Session) {
     if e!=.None {return}
     for m in o.members {
         if m.key==t.team.identity.key || inv.member_count==COLLAB_MEMBERS {continue}
+        // A session is for those with a role of their own in its repository.
+        if !authority.org_repo_peer(&o,link.repo,m.key) {continue}
         x:=&inv.members[inv.member_count]
         inv.member_count+=1
         x^={key=m.key}
@@ -208,12 +205,12 @@ collab_invites_poll :: proc(s:^Session) {
 // The request that sends a note to the member key through the server of
 // link's org, off the frames (kai_requests.odin); its bytes are temporary.
 @(private)
-collab_note_params :: proc(key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64,code:string) -> Kai_Request_Params {
-    buffer:=make([]u8,COLLAB_NOTE_HEAD+COLLAB_CODE_MAX,context.temp_allocator)
-    return {kind=.Note,org=link.org,key=key,note=collab_note_bytes(buffer,kind,link.repo,id,code),offer=kind==.Offer?id:0}
+collab_note_params :: proc(key:vcs.Key,link:remote.Link,kind:Collab_Kind,id:u64) -> Kai_Request_Params {
+    buffer:=make([]u8,COLLAB_NOTE_BYTES,context.temp_allocator)
+    return {kind=.Note,org=link.org,key=key,note=collab_note_bytes(buffer,kind,link.repo,id),offer=kind==.Offer?id:0}
 }
 
-// Offers the host's code to the member key: "" once the org's server is
+// Offers the host's session to the member key: "" once the org's server is
 // asked to carry it, or why not. The member shows as invited once an editor
 // of theirs got it, and a notice says when none did.
 collab_invite_send :: proc(s:^Session,key:vcs.Key) -> string {
@@ -222,23 +219,22 @@ collab_invite_send :: proc(s:^Session,key:vcs.Key) -> string {
     return kai_request_start(s,params,0)
 }
 
-// The request that offers the host's code to the member key, or why there is none.
+// The request that offers the host's session to the member key, or why there is none.
 collab_invite_params :: proc(s:^Session,key:vcs.Key) -> (params:Kai_Request_Params,why:string) {
     c:=collab_of(s)
     st:=collab_state(s)
-    if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined || st.code_length==0 {return {},"Host a session first: its code is what the invitation carries"}
+    if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined {return {},"Host a session first"}
     link,linked:=collab_link(s)
     if !linked {return {},"The project is in no Kai org"}
     inv:=&c.invites
     if collab_invited_of(inv,key)==nil && inv.invited_count==COLLAB_MEMBERS {return {},"This session invited as many members as it keeps"}
-    if st.code_length>COLLAB_CODE_MAX {return {},"The session's code is longer than an invitation carries"}
     id:u64
     when crypto.HAS_RAND_BYTES {
         for id==0 {crypto.rand_bytes(mem.ptr_to_bytes(&id))}
     } else {
         return {},collab_error_text(.No_Random)
     }
-    return collab_note_params(key,link,.Offer,id,string(st.code[:st.code_length])),""
+    return collab_note_params(key,link,.Offer,id),""
 }
 
 // An editor of the member key got the invitation id: its row says so.
@@ -256,8 +252,8 @@ collab_invite_sent :: proc(s:^Session,key:vcs.Key,id:u64) {
 }
 
 // Answers the invitation from key: "" or why not. Accept joins the session
-// with its code into the open project and keeps the invitation when the join
-// is refused; at and transport go to collab_join. Decline tells the sender
+// its sender hosts and keeps the invitation when the join is refused; at and
+// transport go to collab_join. Decline tells the sender
 // when one of its editors is connected, and drops it; Ignore drops it alone.
 collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wire.Address{},transport:=wire.Transport{}) -> string {
     c:=collab_of(s)
@@ -269,10 +265,12 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
     switch answer {
     case .Accept:
         if c.name_length==0 {collab_name_set(c,"Editor")}
-        if error:=collab_join(s,string(n.code[:n.code_len]),string(c.name[:c.name_length]),at=at,transport=transport);error!=.None {return collab_error_text(error)}
+        digits:[64]u8
+        host:=vcs.hex_text(n.from[:],digits[:])
+        if error:=collab_join(s,host,string(c.name[:c.name_length]),at=at,transport=transport);error!=.None {return collab_error_text(error)}
     case .Decline:
         if s.kai!=nil && s.kai.team!=nil && s.kai.team.status!=.Closed {
-            kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id,""),0)
+            kai_request_start(s,collab_note_params(n.from,{org=n.org,repo=n.repo},.Decline,n.id),0)
         }
     case .Ignore:
     }
@@ -280,7 +278,7 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
     return ""
 }
 
-// ---------------------------------------------------------------- the Share popup
+// ---------------------------------------------------------------- the Session popup
 
 @(private)
 share_caption :: proc(ctx:^ui.Context,title:string) {
@@ -318,9 +316,9 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
     ui.spacer(ctx,-1,2)
 }
 
-// The members of the project's org, each with Invite, once the host's code is
-// there: the invitation reaches those whose editor is connected to the org's
-// server, and one that reaches none says so.
+// The members with a role in the project's repository, each with Invite: the
+// invitation reaches those whose editor is connected to the org's server, and
+// one that reaches none says so.
 @(private)
 share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
     if _,linked:=collab_link(s);!linked {return}
@@ -329,7 +327,7 @@ share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
     inv:=&c.invites
     share_caption(ctx,"MEMBERS")
     if inv.member_count==0 {
-        ui.text(ctx,"This project's org has no other member.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
+        ui.text(ctx,"No other member has a role in this repository.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
         return
     }
     for i:=0;i<inv.member_count;i+=1 {
@@ -344,7 +342,7 @@ share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
             invited:=offer!=nil && !offer.declined
             if offer!=nil && offer.declined {ui.label(ctx,"Declined",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))}
             label:=invited?"Invited":"Invite"
-            if ui.button(ctx,ui.id(ctx,"invite"),{label=label,variant="field",width=0,height=24,size=10.5,padding=8,center=true,disabled=invited || st.code_length==0}).clicked {
+            if ui.button(ctx,ui.id(ctx,"invite"),{label=label,variant="field",width=0,height=24,size=10.5,padding=8,center=true,disabled=invited}).clicked {
                 if why:=collab_invite_send(s,m.key);why!="" {notify(s,why)}
             }
         }
