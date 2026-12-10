@@ -25,6 +25,7 @@ HEAD_MAX :: 8<<10      // the request line and the headers
 BODY_MAX :: 8<<10      // the body of a request: a form
 HEADERS_MAX :: 32
 TARGET_MAX :: 2048
+WEB_ADDRESS_MAX :: 256 // bytes of the address a browser opens the web view at (--web)
 REQUESTS_PER_CONNECTION :: 1000
 WEB_CONNECTIONS :: 256
 REQUEST_SECONDS :: 30  // to receive one request whole, the wait before it included
@@ -36,10 +37,11 @@ Web :: struct {
     listener:net.TCP_Socket,
     address:net.IP4_Address,
     port:int,
+    address_text:string, // what a browser opens the web view at, with no '/' at its end (Server_Options.web)
     lock:sync.Mutex,   // of what follows
-    sessions:map[[32]u8]Web_Session,
+    links:map[[32]u8]Web_Session,    // by their secret (links.odin)
+    sessions:map[[32]u8]Web_Session, // by their cookie's token
     clients:[WEB_CONNECTIONS]Client,
-    derivations:int,   // Argon2id derivations running
     ended:sync.Cond,   // a client's slot was freed
     stopping:bool,     // atomic, set once under lock
     accept:^thread.Thread,
@@ -52,23 +54,46 @@ Client :: struct {
     open:bool,
 }
 
-// Listens at http (IPv4 host:port) and starts the web view's thread.
+// Listens at http (IPv4 host:port) and starts the web view's thread; web is
+// the address a browser opens it at, http://<http> when "".
 @(private)
-web_start :: proc(sv:^Server,http:string) -> (why:string,ok:bool) {
+web_start :: proc(sv:^Server,http,web:string) -> (why:string,ok:bool) {
     w:=&sv.web
     host,port,split:=net.split_port(http)
     address,parsed:=net.parse_ip4_address(host)
     if !split || !parsed {return "--http takes an IPv4 host:port, as 127.0.0.1:7351",false}
+    if web!="" && !web_address_valid(web) {return "--web takes the address a browser opens the web view at, as https://kai.example.com",false}
     listener,le:=net.listen_tcp({address,port})
     if le!=nil {return fmt.tprintf("%s is taken: choose another --http",http),false}
     w.listener,w.address,w.port=listener,address,port
     if bound,be:=net.bound_endpoint(listener);be==nil {w.port=bound.port}
+    text:=web!=""?strings.trim_right(web,"/"):fmt.tprintf("http://%s:%d",host,w.port)
+    w.address_text=strings.clone(text,sv.allocator)
     w.accept=thread.create_and_start_with_poly_data(sv,web_accept_run,server_context(sv))
     if w.accept==nil {
         net.close(listener)
         return "the web view's thread does not start: memory ran out",false
     }
     return "",true
+}
+
+// Whether text is an address a browser opens: http:// or https://, a host,
+// maybe a path, of printable ASCII and nothing HTML or a link would read
+// apart.
+web_address_valid :: proc(text:string) -> bool {
+    rest:string
+    switch {
+    case strings.has_prefix(text,"https://"): rest=text[len("https://"):]
+    case strings.has_prefix(text,"http://"): rest=text[len("http://"):]
+    case: return false
+    }
+    if len(text)>WEB_ADDRESS_MAX || len(rest)==0 || rest[0]=='/' {return false}
+    for c in transmute([]u8)text {
+        switch c {
+        case 0..=' ',0x7f..=0xff,'?','#','"','\'','<','>','\\': return false
+        }
+    }
+    return true
 }
 
 // Ends every client of the web view and waits for its threads.

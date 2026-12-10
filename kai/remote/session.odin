@@ -365,15 +365,22 @@ secret_of :: proc(l:^Session,answer:[]u8,e:kai.Error) -> (secret:[32]u8,error:ka
     return secret,.None
 }
 
-// Sets the name and password this device signs in with on the server's web
-// view, where it sees what its role in each org of the server lets it see: a
-// member of one of them. The name is the device's that set it first.
-web_login :: proc(l:^Session,name,password:string) -> kai.Error {
+// An address of the server's web view that signs a browser in as this
+// device, once and within minutes, in allocator: there it sees what this
+// device's role in each org of the server lets it see. The device is a member
+// of one of them.
+web_link :: proc(l:^Session,allocator:=context.temp_allocator) -> (link:string,error:kai.Error) {
     w:=kai.writer_make(context.temp_allocator)
-    kai.write_sized(&w,name)
-    kai.write_sized(&w,password)
-    _,e:=send(l,.Web_Login,&w)
-    return e
+    answer:=send(l,.Web_Link,&w) or_return
+    r:=kai.Reader{data=answer}
+    text:=kai.read_sized(&r)
+    // A link is a web address of printable ASCII, so a terminal shows it as it is.
+    web:=strings.has_prefix(text,"http://") || strings.has_prefix(text,"https://")
+    for c in transmute([]u8)text {web&&=c>' ' && c<0x7f}
+    if r.short || r.at!=len(r.data) || !web {return "",session_fail(l,.Corrupt)}
+    clone,ce:=strings.clone(text,allocator)
+    if ce!=nil {return "",.Out_Of_Memory}
+    return clone,.None
 }
 
 // --- Refs and holds ---

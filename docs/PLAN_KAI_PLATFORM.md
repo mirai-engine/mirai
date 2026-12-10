@@ -199,7 +199,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
 | `kai` | 4 | Changes, trees, conflicts, operations, workspaces, drivers; device identity, the Noise handshake, frames, the `Msg` kinds, chunk messages, spans and what a machine was told (`Told`). |
 | `kai/authority` | 5 | The server's control plane as documents with conditional writes over a `Backing`. |
 | `kai/remote` | 6 | The client: the session (requests and answers), push, pull, fetch, publish's bookmark move, locks, watch and notes, the machine's orgs and links (`Team`). |
-| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its accounts. |
+| `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its one-use links. |
 | `kai/cache` | 7 | The generic cache client: keys and outputs in batch, as a member or a token's bearer. |
 | `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, commit, push, publish, pull, switch, undo and redo, resolve, locks, the derived data source. |
 
@@ -315,7 +315,7 @@ costs what is new. Built without marks: the walk stops at what the repository's 
   at a time, in order; a `Put` is not answered, the `Put_End` after it is, so a push sends its
   chunks without waiting.
 - **Scope of a session.** After the handshake the session is the device key's. `Token_Use` adds
-  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Login` and
+  the scopes of a token (at most `TOKENS_PER_SESSION`). Every request but `Web_Link` and
   `Orgs_List` names its org; the server reads the session's role in it, and in the repository it
   asks of, again after `ROLE_SECONDS`.
 
@@ -344,7 +344,7 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
 | `Watch` | org | ok, then an `Event` as things happen: refs or holds of a repository moved, the org changed, a note |
 | `Note` | org, member, bytes (at most `NOTE_MAX`) | how many connections of the member took it |
-| `Web_Login` | name, password | ok |
+| `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 | `Holds` | org, repository, revision, this end's address and port | ok: a member's open editor holds that revision's files whole and meets members from that port |
 | `Sources` | org, repository, revision, this end's address and port | per member online that holds it: its device key, address and port; each of them gets an `Event` `Meet` with the asker's |
 
@@ -404,8 +404,8 @@ and why.
 files of main and its merge into the working copy; with an org and a repository, into a new
 folder) · `switch <change>` (the files of a change come by themselves) ·
 `lock [path...] [--steal]`, `lock --release [path...] [--force]` · `join` ·
-`org new|list|show|me|member|repo|invite|token|web-login` (the last a request over the device's
-connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
+`org new|list|show|me|member|repo|invite|token|web` (the last a one-use link of the web view,
+asked over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
 (`tools/mirai/kai.odin`) and `hub.SERVE_USAGE`.
 
 ---
@@ -592,7 +592,11 @@ Built:
   with short frames and nothing kept for chunks until asked; `Missing` says what the quota leaves,
   so a push that does not fit sends nothing; `Org.departed` records who left, whose heads stay 30
   days; the server stops clean on a signal, after what it answered for, with each document and
-  its folder synced; a commit waits 2 s for its backup. `SERVER_CONNECTIONS` stays 256 until a
+  its folder synced; a commit waits 2 s for its backup.
+- **Web view.** A browser signs in by a one-use link its device asks for over its own connection
+  (`Web_Link`, `mirai kai org web`), within 5 minutes, into a session of 24 hours that sees what
+  that device's roles let it see; links and sessions live in memory, bounded per device and in
+  all. `SERVER_CONNECTIONS` stays 256 until a
   Linux server is measured with 1,000 and 4,096 watchers (`many_watchers_say_what_a_seat_costs`).
 
 Pending, each declared where that was plain and refused or unused until its increment:
@@ -606,7 +610,6 @@ Pending, each declared where that was plain and refused or unused until its incr
 - A log of what changes an org (`Audit_Read`) and the journal of a bookmark's moves.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
 - Uploads that resume across machines (`Uploads`) and a sweep with a horizon.
-- The web view's sign-in by a one-use link its device signs, in place of a password.
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.
 

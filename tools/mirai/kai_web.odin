@@ -1,67 +1,71 @@
 package main
 
-import "core:bufio"
 import "core:fmt"
-import "core:os"
-import "core:strings"
 import ka "mirai:cook/kai"
 import "mirai:kai"
+import "mirai:kai/hub"
 import "mirai:kai/remote"
 import "mirai:store"
 
-KAI_WEB_USAGE :: "kai org web-login <server host:port#key | org name> <name> [--store S]"
+KAI_WEB_USAGE :: "kai org web [<org | server host:port#key>] [--store S]"
 
-// mirai kai org web-login: sets the name and password this device signs in with
-// on a server's web view, named by the server or by an org of this machine on
-// it. The password comes from KAI_PASSWORD, else a line of stdin.
-kai_web_login :: proc(store_root:string,args:[]string) -> int {
-    if len(args)!=2 {
+// mirai kai org web: prints a link that signs a browser in on a server's web
+// view as this device, once and within minutes, named by the server or by an
+// org of this machine on it (its one org when none is named). There the
+// browser sees what this device's role in each org of that server lets it see.
+kai_web :: proc(store_root:string,args:[]string) -> int {
+    if len(args)>1 {
         fmt.eprintfln("Usage: mirai %s",KAI_WEB_USAGE)
         return 2
     }
     root:=store_root!=""?store_root:store.default_root(context.temp_allocator)
     s,se:=store.open(root)
     if se!=.None {
-        fmt.eprintfln("mirai kai org web-login: the store at %s does not open (%v): give another with --store",root,se)
+        fmt.eprintfln("mirai kai org web: the store at %s does not open (%v): give another with --store",root,se)
         return 1
     }
     defer store.close(&s)
     t:remote.Team
     if remote.team_open(&t,&s)!=.None {
-        fmt.eprintfln("mirai kai org web-login: %s",t.why)
+        fmt.eprintfln("mirai kai org web: %s",t.why)
         return 1
     }
     defer remote.team_close(&t)
-    password,found:=os.lookup_env("KAI_PASSWORD",context.temp_allocator)
-    if !found {
-        fmt.print("Password: ")
-        r:bufio.Reader
-        bufio.reader_init(&r,os.to_stream(os.stdin),allocator=context.temp_allocator)
-        line,_:=bufio.reader_read_string(&r,'\n',context.temp_allocator)
-        password=strings.trim_right(line,"\r\n")
-    }
     l:remote.Session
     defer remote.session_close(&l)
-    if _,_,named:=kai.server_parse(args[0]);named {
-        if e:=remote.session_open(&l,args[0],t.identity);e!=.None {
-            fmt.eprintfln("mirai kai org web-login: %s",remote.session_why(&l,e))
-            return 1
+    if len(args)==1 {
+        if _,_,named:=kai.server_parse(args[0]);named {
+            if e:=remote.session_open(&l,args[0],t.identity);e!=.None {
+                fmt.eprintfln("mirai kai org web: %s",remote.session_why(&l,e))
+                return 1
+            }
         }
-    } else {
-        org,e:=ka.org_find(&t,args[0])
-        if e!=.None {
-            fmt.eprintfln("mirai kai org web-login: %s, or name the server as host:port#key",t.why)
+    }
+    if l.c==nil {
+        org:kai.Org_Id
+        if len(args)==1 {
+            e:kai.Error
+            if org,e=ka.org_find(&t,args[0]);e!=.None {
+                fmt.eprintfln("mirai kai org web: %s, or name the server as host:port#key",t.why)
+                return 1
+            }
+        } else if ids:=remote.team_org_ids(&t);len(ids)==1 {
+            org=ids[0]
+        } else {
+            fmt.eprintfln("mirai kai org web: this machine is in %d orgs: name one (mirai kai org list)",len(ids))
             return 1
         }
         if remote.team_connect(&t,org,&l)!=.None {
-            fmt.eprintfln("mirai kai org web-login: %s",t.why)
+            fmt.eprintfln("mirai kai org web: %s",t.why)
             return 1
         }
     }
-    if e:=remote.web_login(&l,args[1],password);e!=.None {
-        fmt.eprintfln("mirai kai org web-login: %s",remote.session_why(&l,e))
+    link,e:=remote.web_link(&l)
+    if e!=.None {
+        fmt.eprintfln("mirai kai org web: %s",remote.session_why(&l,e))
         return 1
     }
-    fmt.printfln("%s signs in on the server's web view, seeing what this machine's role in each org there lets it see.",args[1])
+    fmt.println(link)
+    fmt.printfln("It signs a browser in once, within %d minutes, as this machine: keep it to yourself.",hub.LINK_SECONDS/60)
     return 0
 }

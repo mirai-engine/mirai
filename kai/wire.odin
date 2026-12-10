@@ -65,7 +65,7 @@ Msg :: enum u8 {
     Watch,         // org -> Ok, then an Event of this id whenever the org or the refs of a repository of it this device reads move
     Note,          // org, to key, bytes (at most NOTE_MAX) -> how many connections of that member, watching the org, it went to
     Event,         // id, kind u8 (Event_Kind), then a repository's id (Refs), nothing (Org), who sent it and its bytes (Note) or who to meet, its ip [4]u8 and port u16, the repository and the revision (Meet)
-    Web_Login,     // name, password (no org) -> Ok: the name and password this device signs in with on the server's web view
+    Web_Link,      // (no org) -> Ok: link sized: an address of the server's web view that signs a browser in as this device, once and within minutes
     Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
     Sources,       // org, repo, revision, ip [4]u8, port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
     // What follows is read whole and refused: no server does it yet.

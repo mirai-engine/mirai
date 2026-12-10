@@ -38,7 +38,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   upload, the history and the files it brings, the members that bring files (`Peers`), and `Team`,
   what the machine keeps of its orgs. It imports `kai`,
   `kai/authority` and `store`.
-- `kai/hub` (layer 6): the server, its sweep, its web accounts and its HTTP pages. It imports
+- `kai/hub` (layer 6): the server, its sweep, its web view's links and its HTTP pages. It imports
   `kai`, `kai/authority`, `store`, `std/*` and `core:`. `tools/kai` is `mirai-kai`, which imports
   `kai/hub` alone so that it links statically for a Linux server.
 - `kai/cache` (layer 7, package `kai_cache`): the client of an org's build cache, over
@@ -85,11 +85,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - The org's build cache (derived data of imports and cooks): [cache](references/sync.md#the-cache).
 - What works and what says why with the server away:
   [server away](references/sync.md#with-the-server-away).
-- The server `mirai kai serve`, its folder, limits, quotas, sweep, web view, accounts and
+- The server `mirai kai serve`, its folder, limits, quotas, sweep, web view, signing in and
   deployment: [server](references/server.md#the-server),
   [state](references/server.md#state-on-disk), [limits](references/server.md#limits-and-quotas),
   [sweep](references/server.md#sweep-and-retention), [stopping](references/server.md#stopping),
-  [web view](references/server.md#the-web-view), [accounts](references/server.md#web-accounts)
+  [web view](references/server.md#the-web-view), [signing in](references/server.md#signing-in)
   and [deployment](references/server.md#deployment).
 - The Kai tab and the editor's part: [editor](../mirai-editor/references/kai.md#working-copy)
   and [team](../mirai-editor/references/kai.md#team); the commands:
@@ -149,9 +149,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
    `--open`, `operator: <hex>`: whoever makes an org there needs both.
 2. On a Linux machine: `mirai build kai --target linux_arm64`, copy `bin/mirai-kai-linux-arm64`
    and follow [deployment](references/server.md#deployment).
-3. For the web view, `--http 127.0.0.1:<port>` behind a TLS proxy; each member sets its sign-in
-   from its device: `mirai kai org web-login <server|org> <name>` (password from `KAI_PASSWORD` or
-   stdin).
+3. For the web view, `--http 127.0.0.1:<port> --web https://<host>` behind a TLS proxy; a
+   member signs a browser in with the one-use link its machine prints: `mirai kai org web
+   [<org>]`.
 
 ### Change Kai
 
@@ -272,7 +272,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
   `a_sweep_frees_what_no_ref_names`, `a_web_view_shows_each_one_what_it_may_see`,
   `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
-  `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,
+  `a_web_link_signs_in_once_within_its_time`, `a_web_link_refuses_hostile_bytes`,
+  `a_hostile_link_ends_the_session`, `an_unknown_org_makes_nothing_on_a_server`,
   `the_web_view_answers_100_continue_and_stops_with_idle_clients` and
   `hub_http_refuses_hostile_requests` in `kai/hub`.
 - Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, a switch

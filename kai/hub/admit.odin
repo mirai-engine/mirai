@@ -1,6 +1,7 @@
 package hub
 
 import "core:crypto"
+import "core:fmt"
 import "core:net"
 import "core:sync"
 import "core:thread"
@@ -193,24 +194,31 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
     }
 }
 
-// Sets the name and password the device signs in with on the web view.
+// A link that signs a browser in on the web view as the device, once
+// (link_make): an address of the web view with the link's secret.
 @(private)
-request_web_login :: proc(se:^Caller,id:u32,r:^kai.Reader) -> bool {
+request_web_link :: proc(se:^Caller,id:u32,r:^kai.Reader) -> bool {
     sv:=se.sv
-    b:=sv.backing
-    name:=kai.read_sized(r)
-    password:=kai.read_sized(r)
     if !whole(r) {return false}
-    member:=false
-    orgs,_:=authority.orgs_list(b)
+    if sv.web.address_text=="" {return refuse(se,id,.Missing,"this server has no web view: who runs it starts it with --http")}
+    // Who the device is, as the first org of the server that lists it says.
+    who:string
+    orgs,_:=authority.orgs_list(sv.backing)
     for org in orgs {
-        o,e:=authority.org_read(b,org)
-        if e==.None {_,member=authority.org_role(&o,se.key)}
-        if member {break}
+        o,e:=authority.org_read(sv.backing,org)
+        if e!=.None {continue}
+        for m in o.members {
+            if m.key==se.key {who=fmt.tprintf("%s@%s",m.name,m.device)}
+        }
+        if who!="" {break}
     }
-    if !member {return refuse(se,id,.Unauthorized,"this device is in no org of this server: join one first")}
-    if refusal,why:=account_set(sv,se.key,name,password);refusal!=.None {return refuse(se,id,refusal,why)}
-    return answer(se,id)
+    if who=="" {return refuse(se,id,.Unauthorized,"this device is in no org of this server: join one first")}
+    secret,refusal:=link_make(sv,se.key,who)
+    if refusal!=.None {return refuse(se,id,refusal,"the server holds as many links as it may: try again in a few minutes")}
+    w:=kai.writer_make(context.temp_allocator)
+    kai.write_sized(&w,fmt.tprintf("%s/in/%s",sv.web.address_text,bytes_hex(secret[:])))
+    crypto.zero_explicit(&secret,size_of(secret))
+    return answer(se,id,w.data[:])
 }
 
 // Serves a request of a session about itself: a token it bears, what it

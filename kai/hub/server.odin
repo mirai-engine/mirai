@@ -59,12 +59,12 @@ Server_Options :: struct {
     guests:int,         // 0: GUEST_SEATS
     guests_per_address:int, // 0: GUESTS_PER_ADDRESS
     http:string,  // IPv4 host:port of the web view, plain HTTP for a TLS proxy before it; "": none
+    web:string,   // the address a browser opens the web view at, through that proxy (https://kai.example.com); "": http://<http>
 }
 
 Server :: struct {
     options:Server_Options,
     root:string,
-    s:store.Store,          // <root>/server: where the web view's accounts are kept
     identity:kai.Identity,
     operator:[32]u8,        // the secret that lets its holder make an org
     folder:Folder,
@@ -97,11 +97,6 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
     me:runtime.Allocator_Error
     if sv.root,me=strings.clone(options.root,allocator);me!=nil {return "memory ran out",false}
-    e:store.Error
-    if sv.s,e=store.open(strings.concatenate({sv.root,"/server"},context.temp_allocator),allocator);e!=.None {
-        delete(sv.root,allocator)
-        return fmt.tprintf("the server's store does not open: %s",store.error_text(e)),false
-    }
     fail :: proc(sv:^Server,why:string) -> (string,bool) {
         server_free(sv)
         return why,false
@@ -125,7 +120,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     sv.listener,sv.port=listener,port
     if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
     if options.http!="" {
-        if why,started:=web_start(sv,options.http);!started {
+        if why,started:=web_start(sv,options.http,options.web);!started {
             net.close(listener)
             return fail(sv,why)
         }
@@ -232,11 +227,12 @@ server_free :: proc(sv:^Server) {
     delete(sv.orgs)
     delete(sv.members)
     delete(sv.slots,sv.allocator)
+    delete(sv.web.links)
     delete(sv.web.sessions)
+    delete(sv.web.address_text,sv.allocator)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
     crypto.zero_explicit(&sv.operator,32)
-    store.close(&sv.s)
     delete(sv.root,sv.allocator)
 }
 
@@ -546,7 +542,7 @@ request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
 // a chunk that is not its address, a send that failed.
 @(private)
 request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
-    if kind==.Web_Login {return request_web_login(se,id,r)}
+    if kind==.Web_Link {return request_web_link(se,id,r)}
     if kind==.Orgs_List {return request_pending(se,kind,id,r)}
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {

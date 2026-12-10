@@ -56,7 +56,7 @@ answered and closes.
 
 ## Requests and refusals
 
-- A request is its kind, a u32 id its asker chose and its body; every one but `Web_Login` and
+- A request is its kind, a u32 id its asker chose and its body; every one but `Web_Link` and
   `Orgs_List` names its org first. The server answers `Ok` (the id, then what it answers) or `Fail`
   (the id, a `Refusal` and a text that says what to do), after the `Chunks` and `Lack` of a `Graph`
   or a `Get`, which carry the id too. A `Put` is not answered: the `Put_End` after it is.
@@ -92,7 +92,7 @@ answered and closes.
 | `Note` | org, member, bytes | how many connections of that member it went to |
 | `Holds` | org, repository, revision, ip, port | ok; on a connection that watches the org |
 | `Sources` | org, repository, revision, ip, port | the members that meet the asker: key, ip, port |
-| `Web_Login` | name, password | ok |
+| `Web_Link` | nothing | a link of the web view that signs a browser in as this device, once |
 
 - `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
   repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.

@@ -11,8 +11,9 @@ import "mirai:std/base"
 import "mirai:store"
 
 // The pages of the web view, made on the server as HTML with no script:
-//   /                       the orgs the account is in, and every public repository
-//   /login, /logout         sign in with a name and password a member set from its device
+//   /                       the orgs the device signed in is in, and every repository it reads of others
+//   /in/<secret>            a link a device asked for (links.odin): it signs the browser in, once
+//   /logout                 ends the session
 //   /<org>                  an org's repositories and, for its members, who is in it
 //   /<org>/<repo>           a repository's shared bookmarks and the history of main
 //   /<org>/<repo>/c/<rev>   a change: what it says and the files it changed
@@ -42,28 +43,25 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
         out.type="text/plain; charset=utf-8"
         append(&out.body,"ok")
         return
-    case path=="/login" && r.method==.POST:
-        name,password:=form_value(r.body,"name"),form_value(r.body,"password")
-        t,result:=sign_in(sv,name,password)
-        if result==.Busy {
-            out.status=503
-            header_add(out,"Retry-After: 1\r\n")
-            return
+    case strings.has_prefix(path,"/in/") && r.method==.GET:
+        secret:[32]u8
+        if kai.hex_parse(path[len("/in/"):],secret[:]) {
+            if t,opened:=link_open(sv,secret);opened {
+                // Lax, so the page it opens next, from a link an app or another site showed, is signed in.
+                header_add(out,fmt.tprintf("Set-Cookie: kai=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax%s\r\nCache-Control: no-store\r\n",bytes_hex(t[:]),SESSION_HOURS*3600,secure(r)))
+                redirect(out,"/")
+                return
+            }
         }
-        if result!=.Signed {
-            login_page(out,"that name and password do not sign in: set them from a member's machine (mirai kai org web-login)")
-            out.status=401
-            return
-        }
-        header_add(out,fmt.tprintf("Set-Cookie: kai=%s; Path=/; HttpOnly; SameSite=Strict%s\r\n",bytes_hex(t[:]),secure(r)))
-        redirect(out,"/")
-        return
-    case path=="/login":
-        login_page(out,"")
+        b:=page_begin(out,"Link",nil)
+        strings.write_string(b,`<h1>This link signs in no more</h1><p class="muted">A link signs a browser in once, within minutes of being asked for. Ask for another on the machine: <code>mirai kai org web</code>.</p>`)
+        page_end(b,out)
+        out.status=404
+        header_add(out,"Cache-Control: no-store\r\n")
         return
     case path=="/logout" && r.method==.POST:
         if signed {sign_out(sv,token)}
-        header_add(out,fmt.tprintf("Set-Cookie: kai=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0%s\r\n",secure(r)))
+        header_add(out,fmt.tprintf("Set-Cookie: kai=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax%s\r\n",secure(r)))
         redirect(out,"/")
         return
     }
@@ -135,7 +133,7 @@ page :: proc(sv:^Server,r:^Request,out:^Out) {
 tree_path :: proc(segments:[]string) -> (path:string,ok:bool) {
     b:=strings.builder_make(context.temp_allocator)
     for segment,k in segments {
-        name:=percent_decode(segment,false) or_return
+        name:=percent_decode(segment) or_return
         if strings.index_byte(name,'/')>=0 || strings.index_byte(name,0)>=0 {return}
         if k>0 {strings.write_byte(&b,'/')}
         strings.write_string(&b,name)
@@ -209,7 +207,7 @@ home_page :: proc(sv:^Server,who:^Web_Session,out:^Out) {
     }
     if strings.builder_len(mine)>0 {fmt.sbprintf(b,"<h2>Your orgs</h2><ul class=\"list\">%s</ul>",strings.to_string(mine))}
     if strings.builder_len(others)>0 {fmt.sbprintf(b,"<h2>Repositories</h2><ul class=\"list\">%s</ul>",strings.to_string(others))}
-    if strings.builder_len(mine)==0 && strings.builder_len(others)==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server sets a web sign-in from its machine: <code>mirai kai org web-login &lt;server&gt; &lt;name&gt;</code>.</p>")}
+    if strings.builder_len(mine)==0 && strings.builder_len(others)==0 {strings.write_string(b,"<p class=\"muted\">Nothing to show yet. A member of an org of this server signs a browser in with the link its machine asks for: <code>mirai kai org web</code>.</p>")}
     page_end(b,out)
 }
 
@@ -404,25 +402,13 @@ reaches :: proc(s:^store.Store,refs:^authority.Refs,revision:kai.Revision) -> bo
 }
 
 @(private)
-login_page :: proc(out:^Out,why:string) {
-    b:=page_begin(out,"Sign in",nil)
-    strings.write_string(b,"<h1>Sign in</h1>")
-    if why!="" {fmt.sbprintf(b,"<p class=\"error\">%s</p>",html(why))}
-    strings.write_string(b,`<form method="post" action="/login" class="form"><label>Name <input name="name" autocomplete="username" required></label><label>Password <input name="password" type="password" autocomplete="current-password" required></label><button>Sign in</button></form>`)
-    strings.write_string(b,`<p class="muted">A member sets a name and password from its machine: <code>mirai kai org web-login &lt;server&gt; &lt;name&gt;</code>. It sees what that machine's role in each org lets it see.</p>`)
-    page_end(b,out)
-}
-
-@(private)
 page_begin :: proc(out:^Out,title:string,who:^Web_Session) -> ^strings.Builder {
     out.type="text/html; charset=utf-8"
     b:=new(strings.Builder,context.temp_allocator)
     b^=strings.builder_make(context.temp_allocator)
     fmt.sbprintf(b,`<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>%s</title><link rel="stylesheet" href="/style.css"></head><body><header><a class="brand" href="/">Kai</a>`,html(title))
     if who!=nil {
-        fmt.sbprintf(b,`<form method="post" action="/logout"><span>%s</span><button class="link">Sign out</button></form>`,html(string(who.name[:who.name_len])))
-    } else {
-        strings.write_string(b,`<a href="/login">Sign in</a>`)
+        fmt.sbprintf(b,`<form method="post" action="/logout"><span>%s</span><button class="link">Sign out</button></form>`,html(string(who.who[:who.who_len])))
     }
     strings.write_string(b,"</header><main>")
     return b
@@ -539,29 +525,14 @@ bytes_hex :: proc(bytes:[]u8) -> string {
     return kai.hex_text(bytes,make([]u8,2*len(bytes),context.temp_allocator))
 }
 
-// The value of name in an application/x-www-form-urlencoded body, decoded,
-// in the temp allocator; "" when absent or malformed.
+// text with each %XX (either case) as its byte, in the temp allocator; false
+// on a '%' not followed by two hex digits.
 @(private)
-form_value :: proc(body:[]u8,name:string) -> string {
-    text:=string(body)
-    for pair in strings.split_iterator(&text,"&") {
-        eq:=strings.index_byte(pair,'=')
-        if eq<0 || pair[:eq]!=name {continue}
-        value,_:=percent_decode(pair[eq+1:],true)
-        return value
-    }
-    return ""
-}
-
-// text with each %XX (either case) as its byte, and each '+' as a space when
-// plus, in the temp allocator; false on a '%' not followed by two hex digits.
-@(private)
-percent_decode :: proc(text:string,plus:bool) -> (decoded:string,ok:bool) {
+percent_decode :: proc(text:string) -> (decoded:string,ok:bool) {
     b:=strings.builder_make(context.temp_allocator)
     for k:=0;k<len(text);k+=1 {
         c:=text[k]
         switch {
-        case c=='+' && plus: strings.write_byte(&b,' ')
         case c=='%':
             if k+2>=len(text) {return}
             escape:=[2]u8{lower(text[k+1]),lower(text[k+2])}
@@ -590,6 +561,5 @@ h1{font-size:24px;margin:8px 0 16px}h2{font-size:16px;margin:24px 0 8px}.muted{c
 table{width:100%;border-collapse:collapse}td,th{text-align:left;padding:6px 8px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--muted);font-weight:500}
 .mark{width:2em;font-family:ui-monospace,monospace}.tag{font-size:12px;border:1px solid var(--line);border-radius:4px;padding:0 6px;color:var(--muted)}
 pre.text{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:12px;overflow:auto;font:13px/1.45 ui-monospace,monospace;white-space:pre-wrap}
-code{font:13px ui-monospace,monospace}.error{color:#c33}.form{display:grid;gap:12px;max-width:320px}
-input{display:block;width:100%;padding:8px;border:1px solid var(--line);border-radius:6px;background:var(--card);color:var(--fg);font:inherit}
-button{padding:8px 14px;border:0;border-radius:6px;background:var(--accent);color:#fff;font:inherit;cursor:pointer}button.link{background:none;color:var(--accent);padding:0}`
+code{font:13px ui-monospace,monospace}
+button.link{border:0;padding:0;background:none;color:var(--accent);font:inherit;cursor:pointer}`
