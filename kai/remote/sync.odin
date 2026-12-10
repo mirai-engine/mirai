@@ -209,10 +209,9 @@ files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={
     span:=kai.span_make()
     for h in held {
         skip:=kai.span_make()
-        if kai.span_checkout(s,&skip,h)!=.None {continue}
-        for list in ([2][]store.Hash{skip.folders[:],skip.files[:]}) {
-            for a in list {span.seen[a]={}}
-        }
+        // A held tree with a hole vouches for nothing.
+        if kai.span_checkout(s,&skip,h)!=.None || len(skip.missing)>0 {continue}
+        for item in skip.seen {span.seen[item]={}}
     }
     kai.span_checkout(s,&span,revision) or_return
     if len(span.missing)>0 {return nil,.Missing}

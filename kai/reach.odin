@@ -95,17 +95,18 @@ walk_kind :: proc "contextless" (kind:Entry_Kind) -> Walk_Kind {
 
 // The objects roots reach: present gets those in the store (whole, when the
 // walk asks it), missing those that are not (what lies under them is not
-// walked).
+// walked). An object is walked once per kind it is named as, so one both a
+// file and a record is listed twice and read as the record.
 @(private)
 walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) {
     stack:=make([dynamic]Walk_Item,context.temp_allocator)
-    seen:=make(map[store.Hash]bool,context.temp_allocator)
+    seen:=make(map[Walk_Item]struct{},context.temp_allocator)
     append(&stack,..roots)
     empty:=empty_address()
     for len(stack)>0 {
         item:=pop(&stack)
-        if item.address=={} || seen[item.address] {continue}
-        seen[item.address]=true
+        if item.address=={} || item in seen {continue}
+        seen[item]={}
         if !(w.whole?object_whole(w.s,item.address,w.scratch):object_present(w.s,item.address)) {
             if item.address!=empty {append(missing,item)}
             continue
@@ -179,7 +180,7 @@ node_whole :: proc(s:^store.Store,address:store.Hash,buffer:[]u8,depth:int) -> b
 // goes with the folders, and what it pins, a revision of another repository,
 // is listed and not walked.
 Span :: struct {
-    seen:map[store.Hash]struct{},
+    seen:map[Walk_Item]struct{}, // by address and kind: bytes walked as a file are still read where an entry names them as a record
     changes:[dynamic]Revision,   // a change before its parents
     folders:[dynamic]store.Hash, // folders, conflicts and mounts, each before what it names
     files:[dynamic]store.Hash,   // files and attachments
@@ -192,7 +193,7 @@ Span :: struct {
 
 span_make :: proc(allocator:=context.temp_allocator) -> Span {
     return {
-        seen=make(map[store.Hash]struct{},allocator=allocator),
+        seen=make(map[Walk_Item]struct{},allocator=allocator),
         changes=make([dynamic]Revision,allocator),folders=make([dynamic]store.Hash,allocator),
         files=make([dynamic]store.Hash,allocator),missing=make([dynamic]store.Hash,allocator),
         mounts=make([dynamic]Mount_Pin,allocator),
@@ -211,8 +212,8 @@ span_skip :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
     append(&changes,..revisions)
     for len(changes)>0 {
         revision:=pop(&changes)
-        if revision in r.seen {continue}
-        r.seen[revision]={}
+        if (Walk_Item{revision,.Change}) in r.seen {continue}
+        r.seen[{revision,.Change}]={}
         if c,e:=change_get(s,revision,context.temp_allocator);e==.None {append(&changes,..c.parents)}
     }
 }
@@ -223,8 +224,8 @@ span_history :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
     append(&changes,..revisions)
     for len(changes)>0 {
         revision:=pop(&changes)
-        if revision=={} || revision in r.seen {continue}
-        r.seen[revision]={}
+        if revision=={} || (Walk_Item{revision,.Change}) in r.seen {continue}
+        r.seen[{revision,.Change}]={}
         c,e:=change_get(s,revision,context.temp_allocator)
         if e!=.None {
             append(&r.missing,revision)
@@ -233,8 +234,8 @@ span_history :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
         append(&r.changes,revision)
         span_tree(s,r,c.tree,true)
         for a in c.attachments {
-            if a.object in r.seen {continue}
-            r.seen[a.object]={}
+            if (Walk_Item{a.object,.File}) in r.seen {continue}
+            r.seen[{a.object,.File}]={}
             append(&r.files,a.object)
         }
         append(&changes,..c.parents)
@@ -255,8 +256,8 @@ span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
     append(&r.stack,Walk_Item{root,.Folder})
     for len(r.stack)>0 {
         item:=pop(&r.stack)
-        if item.address=={} || item.address in r.seen {continue}
-        r.seen[item.address]={}
+        if item.address=={} || item in r.seen {continue}
+        r.seen[item]={}
         #partial switch item.kind {
         case .File:
             if collect && item.address!=empty {append(&r.files,item.address)}
