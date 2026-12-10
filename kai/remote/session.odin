@@ -345,8 +345,10 @@ token_use :: proc(l:^Session,org:kai.Org_Id,secret:[32]u8) -> (scopes:authority.
     kai.write_value(&w,secret)
     answer:=send(l,.Token_Use,&w) or_return
     if len(answer)!=1 {return {},session_fail(l,.Corrupt)}
+    scopes=transmute(authority.Scopes)answer[0]
+    if scopes-authority.SCOPES_ALL!={} {return {},session_fail(l,.Corrupt)}
     l.token_org,l.token=org,secret
-    return transmute(authority.Scopes)answer[0],.None
+    return scopes,.None
 }
 
 token_drop :: proc(l:^Session,org:kai.Org_Id,hash:[32]u8) -> kai.Error {

@@ -268,7 +268,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
-  `a_bookmark_moves_only_forward_on_the_server`,
+  `a_bookmark_moves_only_forward_on_the_server`, `a_role_given_up_ends_at_once`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
   `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,

@@ -301,13 +301,20 @@ refs_save :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,refs:^Refs,expect:Ve
 @(private)
 repo_role :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,need:kai.Role,allocator:runtime.Allocator) -> (role:kai.Role,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
-    if _,listed:=org_repo(&o,repo);!listed {
-        _,member:=org_role(&o,actor)
-        return {},member?.Missing:.Unauthorized
-    }
-    role=org_repo_role(&o,repo,actor)
+    role=repo_seen(&o,repo,actor) or_return
     if role<need {return {},.Unauthorized}
     return role,.None
+}
+
+// The role of who in a repository of o it reads. One it does not read is the
+// same to it whether the org lists it or not: Missing to who reads the org,
+// Unauthorized to anyone else, who so learns nothing of which there are.
+repo_seen :: proc(o:^Org,repo:kai.Repo_Id,who:kai.Key) -> (role:kai.Role,error:Error) {
+    if _,listed:=org_repo(o,repo);listed {
+        if role=org_repo_role(o,repo,who);role>=.Reader {return role,.None}
+    }
+    if own,_:=org_role(o,who);own>=.Reader {return {},.Missing}
+    return {},.Unauthorized
 }
 
 // --- What a server calls, in allocator, which the caller frees at once.
@@ -317,8 +324,11 @@ repo_role :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,need:k
 // vouches for a token that reads the org (scoped).
 refs_read :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,who:kai.Key,scoped:=false,allocator:=context.temp_allocator) -> (refs:Refs,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
-    if _,listed:=org_repo(&o,repo);!listed {return {},.Missing}
-    if !scoped && org_repo_role(&o,repo,who)<.Reader {return {},.Unauthorized}
+    if scoped {
+        if _,listed:=org_repo(&o,repo);!listed {return {},.Missing}
+    } else {
+        _=repo_seen(&o,repo,who) or_return
+    }
     refs,_=refs_load(b,org,repo,allocator) or_return
     return
 }

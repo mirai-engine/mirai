@@ -173,12 +173,21 @@ org_make :: proc(id:kai.Org_Id,name:string,admin:Member,allocator:runtime.Alloca
     return o,.None
 }
 
+// Lists member at its place among the members: a key that left and comes
+// back is no longer among who left.
+@(private)
+member_admit :: proc(o:^Org,at:int,member:Member) -> Error {
+    insert(&o.members,at,member,MEMBERS_MAX) or_return
+    if left,departed:=place(o.departed[:],member.key);departed {ordered_remove(&o.departed,left)}
+    return .None
+}
+
 // Adds member, or changes its role and names: an admin's.
 org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
     if !is_admin(o,actor) {return .Unauthorized}
     if member.key=={} || !role_valid(member.role) || !kai.name_valid(member.name) || !kai.name_valid(member.device) {return .Invalid_Argument}
     at,found:=place(o.members[:],member.key)
-    if !found {return insert(&o.members,at,member,MEMBERS_MAX)}
+    if !found {return member_admit(o,at,member)}
     if o.members[at].role==.Admin && member.role!=.Admin && admins(o)==1 {return .Last_Admin}
     o.members[at]=member
     return .None
@@ -300,7 +309,7 @@ org_invite_redeem :: proc(o:^Org,secret:[32]u8,member:Member,now:i64) -> (role:k
     admitted:=member
     admitted.role=invite.role
     if invite.name!="" {admitted.name=invite.name}
-    insert(&o.members,to,admitted,MEMBERS_MAX) or_return
+    member_admit(o,to,admitted) or_return
     ordered_remove(&o.invites,at)
     return invite.role,.None
 }
@@ -423,10 +432,15 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
         if r.short || roles>REPO_ROLES_MAX {return {},.Corrupt}
         repo.roles=make([dynamic]Repo_Role,allocator)
         for _ in 0..<roles {
-            if _,e:=append(&repo.roles,Repo_Role{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role)});e!=nil {return {},.Out_Of_Memory}
+            own:=Repo_Role{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role)}
+            if r.short {return {},.Corrupt}
+            if _,e:=append(&repo.roles,own);e!=nil {return {},.Out_Of_Memory}
         }
         at,found:=place(o.repos[:],repo.id)
         if r.short || found || at!=len(o.repos) || !repo_valid(&o,&repo) {return {},.Corrupt}
+        for other in o.repos {
+            if strings.equal_fold(other.name,repo.name) {return {},.Corrupt}
+        }
         if _,e:=append(&o.repos,repo);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<invites {
@@ -530,14 +544,16 @@ repo_forget :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context
     for kind in REPO_DOCS {
         name:[DOC_NAME]u8
         doc:=repo_doc(kind,org,repo,name[:])
-        for tries:=0;;tries+=1 {
+        removed:=false
+        for _ in 0..<UPDATE_TRIES {
             _,version,e:=b.get(b.data,doc,allocator)
-            if e==.Missing {break}
-            if e!=.None {return e}
-            if _,e=b.put(b.data,doc,nil,version);e==.None {break}
-            if e!=.Conflict {return e}
-            if tries==UPDATE_TRIES {return .Busy}
+            if e==.None {_,e=b.put(b.data,doc,nil,version)}
+            if e==.Conflict {continue}
+            if e!=.Missing && e!=.None {return e}
+            removed=true
+            break
         }
+        if !removed {return .Busy}
     }
     return .None
 }

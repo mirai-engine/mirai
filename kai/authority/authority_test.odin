@@ -224,6 +224,27 @@ an_org_keeps_its_shape :: proc(t:^testing.T) {
     testing.expect_value(t,len(o.members),3)
     testing.expect_value(t,len(o.repos),1)
     testing.expect(t,o.repos[0].access==.Public && o.repos[0].name=="Game")
+
+    // A key among who left that comes back, set by an admin or admitted by an
+    // invite, is a member and no longer among who left: the document reads.
+    for invited in ([]bool{false,true}) {
+        back:=Member{key=key(50),role=.Reader,name="gil",device="pc"}
+        held,version,le:=org_load(b,ORG,context.temp_allocator)
+        if at,found:=place(held.departed[:],back.key);!found {inject_at(&held.departed,at,Departed{back.key,NOW})}
+        testing.expect(t,le==.None && org_save(b,&held,version,context.temp_allocator)==.None)
+        if invited {
+            testing.expect_value(t,invite_make(b,ORG,admin,secret(9),.Reader,"",NOW,3600),Error.None)
+            _,re:=invite_redeem(b,ORG,secret(9),back,NOW+SECOND)
+            testing.expect_value(t,re,Error.None)
+        } else {
+            testing.expect_value(t,member_set(b,ORG,admin,back,NOW),Error.None)
+        }
+        o,e=org_read(b,ORG)
+        _,member:=org_role(&o,back.key)
+        _,left:=place(o.departed[:],back.key)
+        testing.expectf(t,e==.None && member && !left,"who came back (by an invite: %v) reads: %v",invited,e)
+        testing.expect_value(t,member_remove(b,ORG,admin,back.key,NOW),Error.None)
+    }
 }
 
 // The role of a device in a repository is what the org and the repository
@@ -268,6 +289,11 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
         testing.expectf(t,(read==.None)==(c.expect>=.Reader),"%v reads: %v",c,read)
         wrote:=head_set(b,ORG,repo(GAME),key(c.who),rev(1),NOW)
         testing.expectf(t,(wrote==.None)==(c.expect>=.Writer),"%v writes: %v",c,wrote)
+        // Who does not read it is told what it is told of one the org does not list.
+        if c.expect<.Reader {
+            _,unlisted:=refs_read(b,ORG,repo(8),key(c.who))
+            testing.expectf(t,read==unlisted && wrote==head_set(b,ORG,repo(8),key(c.who),rev(1),NOW),"%v learns the repository is there: %v, and %v of one that is not",c,read,unlisted)
+        }
     }
     o,_:=org_read(b,ORG)
     testing.expect_value(t,org_repo_role(&o,repo(8),admin),kai.Role.None)
@@ -452,6 +478,8 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     testing.expect_value(t,len(refs.heads),1)
 
     _,re=refs_read(b,ORG,repo(GAME),key(STRANGER))
+    testing.expect_value(t,re,Error.Unauthorized)
+    _,re=refs_read(b,ORG,repo(8),key(STRANGER))
     testing.expect_value(t,re,Error.Unauthorized)
     _,re=refs_read(b,ORG,repo(8),key(READER))
     testing.expect_value(t,re,Error.Missing)
@@ -723,6 +751,14 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     m.before_put=busy
     testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(21),role=.Reader,name="eli",device="pc"},NOW),Error.Busy)
     m.before_put=nil
+    // So is the removal of a repository's documents, after as many tries as any write.
+    testing.expect_value(t,repo_remove(b,ORG,key(ADMIN),repo(GAME),NOW),Error.None)
+    tried:=m.conflicts
+    m.before_put=busy
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.Busy)
+    m.before_put=nil
+    testing.expect_value(t,m.conflicts-tried,UPDATE_TRIES)
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
 }
 
 // A lock holds until its holder drops it or an admin takes it over, with no
@@ -904,6 +940,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
         {"a repository of no id",proc(o:^Org) {o.repos[0].id={}}},
         {"its repositories out of order",proc(o:^Org) {slice.swap(o.repos[:],0,1)}},
         {"a repository twice",proc(o:^Org) {o.repos[1].id=o.repos[0].id}},
+        {"two repositories of one name, whatever its case",proc(o:^Org) {o.repos[1].name="GAME"}},
         {"a repository's name no folder has",proc(o:^Org) {o.repos[0].name="con"}},
         {"an access it does not know",proc(o:^Org) {o.repos[0].access=Repo_Access(3)}},
         {"a least role it does not know",proc(o:^Org) {o.repos[0].min_role=kai.Role(4)}},

@@ -38,8 +38,9 @@ meet_place :: proc(of:^kai.Conn,named:[4]u8,port:u16,to:^kai.Conn) -> (ip:[4]u8,
 // it answered the request with.
 @(private)
 repo_hold :: proc(se:^Caller,id:u32,org:kai.Org_Id,repo:kai.Repo_Id) -> (k:^Kept,refused:bool) {
+    // A repository its asker does not read is the same to it listed or not.
     x,_:=session_standing(se,org,repo)
-    if !x.listed {return nil,settle(se,id,x.member?.Missing:.Unauthorized)}
+    if !x.listed || x.repo_role<.Reader {return nil,settle(se,id,x.role>=.Reader?.Missing:.Unauthorized)}
     refusal:kai.Refusal
     if k,refusal=store_take(se.sv,org,repo,false);k==nil {return nil,refuse_store(se,id,refusal)}
     return k,false
@@ -145,13 +146,19 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         m.device=kai.read_sized(r)
         if !whole(r) {return false}
         e:=authority.member_set(b,org,se.key,m,now)
-        if e==.None {server_event(sv,org,.Org,{})}
+        if e==.None {
+            se.standing={}
+            server_event(sv,org,.Org,{})
+        }
         return settle(se,id,e)
     case .Member_Remove:
         key:=kai.read_value(r,kai.Key)
         if !whole(r) {return false}
         e:=authority.member_remove(b,org,se.key,key,now)
-        if e==.None {server_event(sv,org,.Org,{})}
+        if e==.None {
+            se.standing={}
+            server_event(sv,org,.Org,{})
+        }
         return settle(se,id,e)
     case .Repo_Set:
         x:authority.Repo

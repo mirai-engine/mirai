@@ -89,6 +89,8 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   So a member of role `None` reads no repository it was not given
   (`a_member_of_no_role_reads_nothing_it_was_not_given`): it reads, writes, holds and hears of
   nothing but what is public, and uses neither the cache nor other members as sources.
+- A repository its asker does not read is the same to it whether the org lists it or not
+  (`authority.repo_seen`): `Missing` to who reads the org, `Unauthorized` to anyone else.
 - A public repository shows its refs, its history and its files to anyone: a device of no org
   over the wire and a browser on the server's [web view](server.md#the-web-view). Each
   repository has its own store on the server, so whoever reads one is served nothing of another
@@ -230,7 +232,8 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
 
 - A token lets its bearer do what its scopes say with no membership: a build machine, or a tool
   that reads the org or its cache. `Scope` is `Read` (every repository of the org),
-  `Cache_Read` and `Cache_Write`.
+  `Cache_Read`, `Cache_Write` and `Replica` (to follow the server; declared, and no server makes
+  a token of it yet).
 - An admin makes one (`mirai kai org token <org> new [--scope read,cache-read,cache-write]
   [--label text] [--days N]`: read and cache-read for 30 days by default, at most 366), lists
   them (`org token <org>`) and ends one (`org token <org> drop <hash prefix>`). The server keeps its

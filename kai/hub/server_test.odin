@@ -295,6 +295,40 @@ a_push_a_publish_and_a_pull_go_through_the_server :: proc(t:^testing.T) {
     testing.expect(t,me==.None && m.held==merged,"the publish after the pull moves main")
 }
 
+// A role its holder gave up ends with the request that gave it up, on the
+// connection that asked: nothing it was given before is taken for its role.
+@(test)
+a_role_given_up_ends_at_once :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-given-up")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Admin,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    address,pe:=store.put(&a.s,transmute([]u8)string("a chunk of who was a writer"))
+    testing.expect(t,pe==.None && store.commit(&a.s)==.None)
+    for d in ([]^Device{&a,&b}) {
+        lacking,me:=remote.missing(&d.l,org,repo,{address})
+        testing.expect(t,me==.None && len(lacking)==1)
+    }
+    testing.expect_value(t,remote.member_set(&a.l,org,{key=a.identity.key,role=.Reader,name="ana",device="desk"}),kai.Error.None)
+    testing.expect_value(t,remote.put(&a.l,&a.s,org,repo,{address}),kai.Error.Unauthorized)
+    testing.expect_value(t,remote.member_remove(&a.l,org,a.identity.key),kai.Error.None)
+    _,me:=remote.missing(&a.l,org,repo,{address})
+    testing.expect_value(t,me,kai.Error.Unauthorized)
+    lacking,be:=remote.missing(&b.l,org,repo,{address})
+    testing.expect(t,be==.None && len(lacking)==1,"nothing of it was kept")
+}
+
 // A shared bookmark moves only to a change that comes from where it is: to a
 // descendant it moves and to where it is it stays; to an ancestor, a sibling
 // or a change of another history it is refused as Diverged, an admin as a
