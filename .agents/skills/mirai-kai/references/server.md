@@ -64,6 +64,33 @@ deployed. Its options are `hub.SERVE_USAGE`.
 - The [store](../../mirai-store/SKILL.md) maps its packs and holds file locks; one process
   serves a root.
 
+## Checking a server's folder
+
+- `mirai kai serve --verify [--root <folder>]` starts no server: it checks what one left under
+  the root (`server_verify`, `kai/hub/verify.odin`), after a death or before a start, prints one
+  line for each problem, then how many there are, and ends with 1 when there is any. It reads no
+  secret and needs no port.
+- For every org the backing lists (`authority.orgs_list`) its document decodes; for every
+  repository the org lists its refs decode, and every bookmark and device head reaches only
+  objects its store holds whole: changes, folders, conflicts, mount records, files and
+  attachments, each chunk read and checked against its address, since a local read checks none
+  and a scrub leaves out the pack a dead server was writing. Every key of the org's cache names
+  an output held whole. Then the store's own scrub runs over each store, which tombstones what it
+  finds damaged, as any scrub: the same chunk reads as missing from then on.
+- A line names the org, the repository, the ref and the first object that is missing or does not
+  read: `org <hex> repository <hex> ref main: object <hex> is missing`; a device's head is `ref
+  head <key hex>`, an output `org <hex> cache key <hex>`. One walk covers the refs of a
+  repository, so a ref is charged with what the refs before it (bookmarks, then heads) did not
+  reach: no line means every ref is whole, and a line for one ref says nothing of the others.
+- It is the oracle of the tests of the server's data (`verify_clean`,
+  `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`). A test stops the server it
+  starts at a named point with a `Pauses` value in `Server_Options.pauses` (`Pause_Point`: a
+  sweep that read a repository's refs and has not swept its store, a `Put_End` not committed, a
+  ref checked and not written; `pause_arm`, `pause_reached`, `pause_release` in
+  `verify_test.odin`); a server given none pays one nil check there
+  (`a_pause_holds_a_server_at_its_point_until_released`). `Server_Options.sweep_reclaim` makes
+  its sweeps take what no ref reaches off the disk at once, however fresh.
+
 ## Limits and quotas
 
 - At most `SERVER_CONNECTIONS` (256) connections, a thread each. Before a key is proved a

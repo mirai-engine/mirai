@@ -268,6 +268,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         out:struct #packed {lacking:u32le,held:kai.Revision}
         out.lacking=u32le(lacking)
         if lacking==0 {
+            pause(sv,.Ref_Write)
             if kind==.Head_Set {
                 e=authority.head_set(b,org,repo,se.key,target,now)
                 out.held=target

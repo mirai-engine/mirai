@@ -586,6 +586,11 @@ Built:
   secret in one file (`serve --key`); its requests served by area, a file each.
 - **Safe by default.** A member of role `None`, as a device of no org, reads no repository it
   was not given, hears of none and uses no cache.
+- **The instrument.** `mirai kai serve --verify` checks a server's folder with no server running
+  and is the oracle of the tests of its data; a test stops a server at a named point (`Pauses`);
+  a harness kills a server process at any moment and verifies what it left
+  ([checking a server's
+  folder](../.agents/skills/mirai-kai/references/server.md#checking-a-servers-folder)).
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
