@@ -1255,3 +1255,136 @@ a_held_file_moves_only_with_its_holder :: proc(t:^testing.T) {
     testing.expect_value(t,rule_set(&ana.team,org,repo,"art",.None,nil,true),vcs.Error.None)
     testing.expect_value(t,rule_set(&ana.team,org,repo,"art",.None,nil,true),vcs.Error.Missing)
 }
+
+// An admin removes a file from a repository for good: its versions become
+// tombstones of the repository's refs, and no change is rewritten. A file
+// main still has is refused unless main first goes forward without it. What
+// only that file held leaves the server's disk at once and a member's store
+// at its next pull, while what it shares with a file that stays is kept; the
+// server's folder checks clean. Neither a ref that would name it again nor
+// its bytes sent again are taken (Gone), and a switch to a change that had it
+// leaves it off the disk and says so.
+@(test)
+an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-obliterate")
+    if folder=="" {return}
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    stopped:=false
+    defer if !stopped {hub.server_stop(&sv)}
+    ana,bo:Team_Machine
+    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
+    defer team_close(&ana)
+    defer team_close(&bo)
+    // Two files that begin with the same bytes share chunks of the store.
+    bytes_of :: proc(seed:u64,n:int) -> []u8 {
+        out:=make([]u8,n,context.temp_allocator)
+        x:=seed
+        for &b in out {
+            x~=x<<13;x~=x>>7;x~=x<<17
+            b=u8(x)
+        }
+        return out
+    }
+    common:=bytes_of(1,600<<10)
+    secret:=strings.concatenate({string(common),string(bytes_of(2,600<<10))},context.temp_allocator)
+    kept:=strings.concatenate({string(common),string(bytes_of(3,600<<10))},context.temp_allocator)
+    a_root:=strings.concatenate({ana.folder,"/a"},context.temp_allocator)
+    b_root:=strings.concatenate({bo.folder,"/b"},context.temp_allocator)
+    write(t,a_root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
+    write(t,a_root,"art/secret.bin",secret)
+    write(t,a_root,"art/kept.bin",kept)
+    a,b:Project
+    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&a)
+    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
+    first,_,pe:=publish(&a,&ana.team,{closing="first",join=true,org=org},nil)
+    if !testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
+    repo:=a.workspace.repo.id
+    invite,_:=remote.team_invite(&ana.team,org,.Writer,"Bo")
+    if _,je:=remote.team_join(&bo.team,invite);!testing.expectf(t,je==.None,"join: %s",bo.team.why) {return}
+    if !testing.expectf(t,project_clone(&b,&bo.team,b_root,&bo.s,org,repo)==.None,"clone: %s",bo.team.why) {return}
+    defer project_close(&b)
+    if _,pe:=pull(&b,&bo.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.team.why) {return}
+    testing.expect_value(t,read_text(b_root,"art/secret.bin")==secret,true)
+
+    // The chunks of each file: those only the secret holds, and those it shares.
+    object:=[2]store.Hash{store.address_of_bytes(nil),{}}
+    c,_:=vcs.change_get(&ana.s,first,context.temp_allocator)
+    chunks:[2][dynamic]store.Hash
+    for path,i in ([2]string{"art/secret.bin","art/kept.bin"}) {
+        entry,ee:=vcs.tree_entry(&ana.s,c.tree,path)
+        testing.expect_value(t,ee,vcs.Error.None)
+        object[i]=entry.address
+        chunks[i]=make([dynamic]store.Hash,context.temp_allocator)
+        testing.expect_value(t,vcs.object_chunks(&ana.s,entry.address,vcs.scratch_make(),nil,&chunks[i]),vcs.Error.None)
+    }
+    own,shared:=make([dynamic]store.Hash,context.temp_allocator),make([dynamic]store.Hash,context.temp_allocator)
+    for x in chunks[0] {append(slice.contains(chunks[1][:],x)?&shared:&own,x)}
+    if !testing.expectf(t,len(own)>0 && len(shared)>0,"the files share chunks and the secret has its own: %d %d",len(own),len(shared)) {return}
+    held :: proc(s:^store.Store,list:[]store.Hash) -> (n:int) {
+        for x in list {n+=int(store.chunk_here(s,x))}
+        return
+    }
+
+    // A file main still has stays unless main goes forward without it first.
+    _,e:=obliterate(&ana.team,org,repo,"art/secret.bin",{})
+    testing.expectf(t,e==.Invalid_Argument && strings.contains(ana.team.why,"--including-tip"),"%v %s",e,ana.team.why)
+    _,e=obliterate(&bo.team,org,repo,"art/secret.bin",{tip=true})
+    testing.expect_value(t,e,vcs.Error.Unauthorized)
+    done,de:=obliterate(&ana.team,org,repo,"art/secret.bin",{tip=true})
+    if !testing.expectf(t,de==.None && done.objects==1 && done.tip!={},"obliterate: %v %s",de,ana.team.why) {return}
+    refs,_:=remote.team_refs(&ana.team,org,repo)
+    tip,_:=vcs.change_get(&ana.s,done.tip,context.temp_allocator)
+    main:=authority.refs_bookmark(&refs,vcs.BOOKMARK_DEFAULT)
+    testing.expectf(t,main==done.tip && len(tip.parents)==1 && tip.parents[0]==first,"main went forward, its history as it was")
+    testing.expect(t,len(refs.obliterated)==1 && refs.obliterated[0].object==object[0] && refs.moves[len(refs.moves)-1].why==.Obliterate)
+    testing.expectf(t,held(&ana.s,own[:])==0 && held(&ana.s,shared[:])==len(shared),"the admin's store keeps only what is shared: %d %d",held(&ana.s,own[:]),held(&ana.s,shared[:]))
+    again,ae:=obliterate(&ana.team,org,repo,"art/secret.bin",{})
+    testing.expect(t,ae==.None && again.objects==0 && again.tip=={},"what is removed is removed once")
+
+    // Nothing names it again: no ref, and not its bytes.
+    se:remote.Session
+    if !testing.expect_value(t,remote.team_connect(&bo.team,org,&se),vcs.Error.None) {return}
+    _,he:=remote.head_set(&se,org,repo,first)
+    testing.expectf(t,he!=.None && se.refusal==.Gone,"a head on a change that has it: %v %v",he,se.refusal)
+    xs,xe:=store.open(strings.concatenate({folder,"/scratch"},context.temp_allocator))
+    testing.expect_value(t,xe,store.Error.None)
+    defer store.close(&xs)
+    if sent,_:=store.put(&xs,transmute([]u8)secret);testing.expect_value(t,sent,object[0]) {
+        store.commit(&xs)
+        _,me:=remote.missing(&se,org,repo,object[:1])
+        testing.expect(t,me!=.None && se.refusal==.Gone,"a push that would send it again is refused")
+        testing.expect(t,remote.put(&se,&xs,org,repo,object[:1])!=.None && se.refusal==.Gone,"its bytes sent again are refused")
+    }
+    remote.session_close(&se)
+
+    // The member's pull drops it from its store, and from its disk with main.
+    testing.expect_value(t,held(&bo.s,own[:]),len(own))
+    if _,pe:=pull(&b,&bo.team,"",nil);!testing.expectf(t,pe==.None,"pull: %s",bo.team.why) {return}
+    testing.expectf(t,held(&bo.s,own[:])==0 && held(&bo.s,shared[:])==len(shared),"the member's store keeps only what is shared: %d %d",held(&bo.s,own[:]),held(&bo.s,shared[:]))
+    testing.expect_value(t,read_text(b_root,"art/secret.bin"),"<missing>")
+    testing.expect_value(t,read_text(b_root,"art/kept.bin")==kept,true)
+    // A switch to the change that had it writes the rest and leaves it out.
+    if _,se:=switch_to(&b,&bo.team,{first},"",nil);!testing.expectf(t,se==.None,"switch: %v %s",se,bo.team.why) {return}
+    testing.expectf(t,len(b.workspace.left)==1 && b.workspace.left[0]=="art/secret.bin","the switch says what it left out: %v",b.workspace.left)
+    testing.expect_value(t,read_text(b_root,"art/secret.bin"),"<missing>")
+    testing.expect_value(t,read_text(b_root,"art/kept.bin")==kept,true)
+
+    // The server keeps what is shared alone, and its folder checks clean.
+    hub.server_stop(&sv)
+    stopped=true
+    o,r:=org,repo
+    oh,rh:[32]u8
+    server_store:=strings.concatenate({folder,"/server/orgs/",vcs.hex_text(o[:],oh[:]),"/repos/",vcs.hex_text(r[:],rh[:])},context.temp_allocator)
+    ss,sse:=store.open(server_store)
+    if testing.expect_value(t,sse,store.Error.None) {
+        testing.expectf(t,held(&ss,own[:])==0 && held(&ss,shared[:])==len(shared),"the server keeps only what is shared: %d %d",held(&ss,own[:]),held(&ss,shared[:]))
+        store.close(&ss)
+    }
+    out:strings.Builder
+    strings.builder_init(&out,context.temp_allocator)
+    problems:=hub.server_verify(strings.concatenate({folder,"/server"},context.temp_allocator),strings.to_writer(&out))
+    testing.expectf(t,problems==0,"the server's folder checks clean:\n%s",strings.to_string(out))
+}

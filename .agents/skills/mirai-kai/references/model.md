@@ -187,7 +187,9 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   workspace's saved stat index says it holds, settled and still of the row's size, time and
   inode, is cloned without reading it
   where the volume can (APFS `clonefile`, `FICLONE`) and copied where it cannot; any other comes
-  from the store. A snapshot takes its new index into memory only once it is saved.
+  from the store. A snapshot takes its new index into memory only once it is saved. A file the
+  server removed for good (`Workspace.obliterated`) is left off the disk and listed in
+  `Workspace.left` ([removed for good](org.md#removed-for-good)).
 - What a workspace leaves out of its snapshots is [what is not versioned](#what-is-not-versioned):
   rules in code and the project's list, asked of each entry in one place (`folder_scan`).
 - A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai

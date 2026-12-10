@@ -222,6 +222,10 @@ Pulled :: struct {
 // or its files never came.
 pull :: proc(p:^Project,t:^remote.Team,target:string,changed:^[dynamic]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
     l:=project_of(p,t) or_return
+    // What the server removed for good since leaves this machine once main
+    // took it off the disk too.
+    gone:=len(remote.obliterated(t.store,l.org,l.repo))
+    defer gone_reclaim(t,l.org,l.repo,gone)
     name:=target!=""?target:vcs.BOOKMARK_DEFAULT
     se:remote.Session
     if e:=remote.team_connect(t,l.org,&se,cancel);e==.None {
@@ -301,6 +305,7 @@ merge_bases :: proc(r:^vcs.Repo,parents:[]vcs.Revision) -> []vcs.Revision {
 
 @(private)
 files_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision) -> vcs.Error {
+    gone_take(t,w,l) or_return
     e:=remote.fetch_files(se,w.repo.s,l.org,l.repo,revision,held)
     if e!=.None {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
     return e
@@ -312,9 +317,10 @@ files_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.
 // what the server said last and did not send yet. It asks the server nothing
 // when they are here.
 files_ensure :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> vcs.Error {
-    lacking,e:=remote.files_lacking(p.workspace.repo.s,revision,nil)
-    if e!=.Missing && (e!=.None || len(lacking)==0) {return e}
     l,linked:=remote.team_link_of(t,p.workspace.repo.id)
+    if linked {gone_take(t,&p.workspace,l) or_return}
+    lacking,e:=remote.files_lacking(p.workspace.repo.s,revision,nil,p.workspace.obliterated)
+    if e!=.Missing && (e!=.None || len(lacking)==0) {return e}
     if !linked {
         t.why="files of that change are not on this machine, and the project is in no org to bring them from"
         return .Missing

@@ -111,10 +111,14 @@ answered and closes.
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
   `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
-  to what does not come from where it is), and `Stale`, `Gone` and `Read_Only`, which later work
-  answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`, `Full`
-  is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
-- Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
+  to what does not come from where it is), `Gone` (what an admin removed for good: a ref moved to
+  a change whose tree still names it, or an upload of it) and `Stale` and `Read_Only`, which later
+  work answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`,
+  `Full` is `No_Space`, `Busy` is `Unreachable`, `Gone` is `Missing`) and `session_why` gives the
+  server's text.
+- `Obliterate` (org, repository, objects[] up to `OBLITERATED_MAX`) answers how many of them were
+  not removed for good yet: an admin's ([removed for good](org.md#removed-for-good)).
+- Declared and not served yet: `Org_Policy` (org,
   cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List`, a `Repo_Set`
   with an owner, and a `Token_Make` of scope `Replica`. A server reads
   each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with

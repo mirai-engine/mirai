@@ -528,12 +528,6 @@ pending :: proc(se:^Caller,id:u32,what:string) -> bool {
 request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     what:string
     #partial switch kind {
-    case .Obliterate:
-        kai.read_value(r,kai.Repo_Id)
-        count:=int(kai.read_value(r,u16le))
-        if r.short || count>authority.OBLITERATED_MAX {return false}
-        for _ in 0..<count {kai.read_value(r,store.Hash)}
-        what="remove content from a repository for good"
     case .Org_Policy:
         if kai.read_value(r,u8)>u8(max(authority.Cache_Policy)) {return false}
         what="set who writes an org's cache"
@@ -557,7 +551,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     org:=kai.read_value(r,kai.Org_Id)
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
-         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read:
+         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
         served:=request_refs(se,kind,id,org,r)
         // A guest that made an org or redeemed an invite is a member from here on.
         if se.guest && served && (kind==.Org_Create || kind==.Invite_Redeem) {
@@ -570,7 +564,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
         return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
-    case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats: return request_pending(se,kind,id,r)
+    case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_pending(se,kind,id,r)
     }
     return false
 }

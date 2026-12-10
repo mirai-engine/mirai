@@ -140,9 +140,9 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   publish names, each with who moved it and when), the head each device backed up, sorted by key,
   with when it moved, its holds sorted by path ([locks](sync.md#locks)) and the journal of the
   last `MOVES_MAX` (256) moves of its bookmarks, oldest first (`moves`: the bookmark, from, to,
-  who, when and why). The format also keeps what was removed from it for good (`obliterated`),
-  which nothing writes yet. Its `authority.Uploads` document lists the devices that send it objects
-  now ([sweep](server.md#sweep-and-retention)).
+  who, when and why) and what was removed from it for good (`obliterated`,
+  [removed for good](#removed-for-good)). Its `authority.Uploads` document lists the devices that
+  send it objects now ([sweep](server.md#sweep-and-retention)).
 - A bookmark moves only from where its mover saw it (`Bookmark_Move` with `expect` and `next`):
   of two publishes at once one holds and the other is told where the bookmark went
   (`a_bookmark_moves_only_from_where_its_mover_saw_it`), and only when no hold keeps a path it
@@ -180,6 +180,27 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   never at is refused with the command that lists them. The working copy stays as it was until a
   pull takes the revert, and another revert takes the bookmark to what the first left.
   `a_revert_takes_main_back_in_a_new_change`.
+
+## Removed for good
+
+- `mirai kai org repo <org> obliterate <repo> <path> [--change <id>] [--including-tip] --confirm
+  <repo>` (`cook/kai` `obliterate`, `remote.obliterate`, `authority.obliterate`): an admin's. It
+  takes every version of the path the bookmarks and heads reach, or the one of the change whose id
+  begins with `--change`, and the server adds them to `Refs.obliterated` (sorted, at most
+  `OBLITERATED_MAX` (4096)), records a move of `main` with `why` `Obliterate` and from and to the
+  same change, and leaves a line in the org's log. No history is written again and `main` never
+  goes back: a path still in `main` is refused unless `--including-tip`, which first publishes a
+  change over `main` without it. A version removed already counts nothing.
+- What is removed is a declared tombstone, never a hole: the walks of the sweep, of `serve
+  --verify` and of `history_lacking` leave it out (`Span.obliterated`), so a change that names it
+  is whole and its chunks go at the sweep the request runs at once, with `reclaim`. A bookmark or
+  a head moved to a change whose tree still names one is refused `Gone`, and so is an upload of it
+  (`Missing` or `Put` of its root).
+- A member's machine reclaims its store at the end of the next pull that learns of more removed
+  versions (`store_live` with `Tombstones`: the roots of that repository walk with them left
+  out). A switch, an undo or a restore to a change that names one leaves it off the disk and says
+  `<path> was permanently removed by admin` (`Workspace.left`).
+  `an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history`.
 
 ## The org's log
 

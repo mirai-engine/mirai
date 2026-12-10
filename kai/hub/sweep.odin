@@ -165,12 +165,16 @@ sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
 // Sweeps the store of one repository in three steps: it reads the roots with
 // the gate exclusive, marks what they reach with the gate free, and with the
 // gate exclusive again walks the roots written meanwhile and reclaims.
+// reclaim: what no root reaches leaves the disk at once, whatever the
+// server's sweeps do.
 @(private)
-sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Time,swept:^Swept) {
+sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Time,swept:^Swept,reclaim:=false) {
     b:=sv.backing
     g:=&k.gate
     sync.rw_mutex_lock(&g.lock)
     refs,e:=authority.refs_read(b,org,repo,{},true)
+    gone:[]store.Hash
+    if e==.None {gone,e=authority.refs_obliterated(&refs)}
     g.marking=e==.None
     sync.rw_mutex_unlock(&g.lock)
     // A document that does not read keeps everything: nothing is swept.
@@ -178,6 +182,7 @@ sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Ti
     pause(sv,.Sweep_Roots)
     // The bookmarks first: a head they reach already is published.
     span:=kai.span_make()
+    span.obliterated=gone
     for x in refs.bookmarks {kai.span_history(&k.s,&span,{x.target})}
     published:=make([dynamic]authority.Head,context.temp_allocator)
     for h in refs.heads {
@@ -204,7 +209,7 @@ sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Ti
     // goes at the next one, whether or not their end was written.
     retired,_:=authority.heads_retire(b,org,repo,published[:],at._nsec-DEPARTED_DAYS*24*i64(time.Hour))
     swept.heads+=retired
-    options:=store.Sweep_Options{now=at,reclaim=sv.options.sweep_reclaim,wait=true,whole=true}
+    options:=store.Sweep_Options{now=at,reclaim=reclaim || sv.options.sweep_reclaim,wait=true,whole=true}
     since,ue:=authority.uploads_since(b,org,repo,at._nsec)
     if ue!=.None {return}
     if since!=0 {options.since=time.Time{_nsec=since}}

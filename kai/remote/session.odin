@@ -505,6 +505,19 @@ hold_drop :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,paths:[]string,forc
     return int(answer[0])|int(answer[1])<<8,.None
 }
 
+// Removes objects (at most authority.OBLITERATED_MAX) from a repository for
+// good: an admin's. added: how many were not removed before.
+obliterate :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,objects:[]store.Hash) -> (added:int,error:kai.Error) {
+    if len(objects)>authority.OBLITERATED_MAX {return 0,.Too_Large}
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    kai.write_value(&w,u16le(len(objects)))
+    for o in objects {kai.write_value(&w,o)}
+    answer:=send(l,.Obliterate,&w) or_return
+    if len(answer)!=2 {return 0,session_fail(l,.Corrupt)}
+    return int(answer[0])|int(answer[1])<<8,.None
+}
+
 // --- The cache ---
 
 // The output the org's cache keeps for each key, zero for a miss, into outputs.

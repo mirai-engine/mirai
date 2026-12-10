@@ -127,7 +127,6 @@ chunks_take :: proc(s:^store.Store,r:^Reader,raw:[]u8) -> (chunks:int,bytes:i64,
 
 // One chunk as a message carries it: its address, how it is stored, its
 // size raw and its stored bytes.
-@(private)
 chunk_sent :: proc(r:^Reader) -> (address:store.Hash,codec:u8,size:int,stored:[]u8,ok:bool) {
     address=read_value(r,store.Hash)
     codec=read_value(r,u8)

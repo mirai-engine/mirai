@@ -1,5 +1,6 @@
 package kai
 
+import "core:mem"
 import "core:slice"
 import "core:strings"
 import "mirai:store"
@@ -27,13 +28,15 @@ Walk :: struct {
     s:^store.Store,
     whole:bool,   // an object is here only when every chunk of it is, not its root alone
     scratch:[]u8, // of whole
+    seen:map[Walk_Item]struct{}, // across the walks of one Walk
+    skip:[]store.Hash, // sorted: files the next walk does not keep, unless an earlier one did
     tree:[dynamic]Tree_Entry,
     terms:Terms(Term),
 }
 
 @(private)
 walk_make :: proc(s:^store.Store,whole:bool) -> Walk {
-    w:=Walk{s=s,whole=whole,tree=make([dynamic]Tree_Entry,context.temp_allocator),terms=terms_make(Term,context.temp_allocator)}
+    w:=Walk{s=s,whole=whole,seen=make(map[Walk_Item]struct{},allocator=context.temp_allocator),tree=make([dynamic]Tree_Entry,context.temp_allocator),terms=terms_make(Term,context.temp_allocator)}
     if whole {w.scratch=scratch_make()}
     return w
 }
@@ -100,13 +103,12 @@ walk_kind :: proc "contextless" (kind:Entry_Kind) -> Walk_Kind {
 @(private)
 walk_all :: proc(w:^Walk,roots:[]Walk_Item,present,missing:^[dynamic]Walk_Item) {
     stack:=make([dynamic]Walk_Item,context.temp_allocator)
-    seen:=make(map[Walk_Item]struct{},context.temp_allocator)
     append(&stack,..roots)
     empty:=empty_address()
     for len(stack)>0 {
         item:=pop(&stack)
-        if item.address=={} || item in seen {continue}
-        seen[item]={}
+        if item.address=={} || item in w.seen || item.kind==.File && hash_listed(w.skip,item.address) {continue}
+        w.seen[item]={}
         if !(w.whole?object_whole(w.s,item.address,w.scratch):object_present(w.s,item.address)) {
             if item.address!=empty {append(missing,item)}
             continue
@@ -186,6 +188,7 @@ Span :: struct {
     files:[dynamic]store.Hash,   // files and attachments
     missing:[dynamic]store.Hash, // changes, folders, conflicts and mounts that are not here
     mounts:[dynamic]Mount_Pin,   // what the mounts walked pin, each record's once
+    obliterated:[]store.Hash,    // sorted: files removed from the repository for good, which files leaves out; its setter's
     stack:[dynamic]Walk_Item,
     tree:[dynamic]Tree_Entry,
     terms:Terms(Term),
@@ -237,7 +240,7 @@ span_history :: proc(s:^store.Store,r:^Span,revisions:[]Revision) {
         append(&r.changes,revision)
         span_tree(s,r,c.tree,true)
         for a in c.attachments {
-            if (Walk_Item{a.object,.File}) in r.seen {continue}
+            if (Walk_Item{a.object,.File}) in r.seen || hash_listed(r.obliterated,a.object) {continue}
             r.seen[{a.object,.File}]={}
             append(&r.files,a.object)
         }
@@ -263,7 +266,7 @@ span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
         r.seen[item]={}
         #partial switch item.kind {
         case .File:
-            if collect && item.address!=empty {append(&r.files,item.address)}
+            if collect && item.address!=empty && !hash_listed(r.obliterated,item.address) {append(&r.files,item.address)}
         case .Folder:
             clear(&r.tree)
             if _,e:=folder_get(s,item.address,&r.tree,nil,context.temp_allocator);e!=.None {
@@ -351,10 +354,12 @@ node_lacking :: proc(s:^store.Store,bytes:[]u8,nodes,leaves:^[dynamic]store.Hash
 
 // How many objects target reaches, beyond what known reach, are not whole in
 // s: what a server asks before a ref moves to target, so no ref ever names a
-// history with a hole. Unauthorized when a change among them is not signed by
-// its author.
-history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision) -> (lacking:int,error:Error) {
+// history with a hole. A file of obliterated (sorted) is a hole the
+// repository declares, never one that lacks. Unauthorized when a change among
+// them is not signed by its author.
+history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision,obliterated:[]store.Hash=nil) -> (lacking:int,error:Error) {
     r:=span_make()
+    r.obliterated=obliterated
     span_skip(s,&r,known)
     span_history(s,&r,{target})
     lacking=len(r.missing)
@@ -373,6 +378,27 @@ history_lacking :: proc(s:^store.Store,known:[]Revision,target:Revision) -> (lac
         if !object_whole(s,address,scratch) {lacking+=1}
     }
     return lacking,.None
+}
+
+// The first object of gone (sorted) the tree of revision names; zero when
+// none: a ref that would name it again is refused.
+tree_names :: proc(s:^store.Store,revision:Revision,gone:[]store.Hash) -> (object:store.Hash,error:Error) {
+    if len(gone)==0 {return}
+    r:=span_make()
+    span_checkout(s,&r,revision) or_return
+    for a in r.files {
+        if hash_listed(gone,a) {return a,.None}
+    }
+    return
+}
+
+// Whether address is in list, sorted.
+hash_listed :: proc(list:[]store.Hash,address:store.Hash) -> bool {
+    _,found:=slice.binary_search_by(list,address,proc(a,b:store.Hash) -> slice.Ordering {
+        a,b:=a,b
+        return slice.Ordering(mem.compare(a[:],b[:]))
+    })
+    return found
 }
 
 // Writes a prune (repo_prune) at now (ns) into the operation log of every
@@ -397,22 +423,47 @@ store_prune :: proc(s:^store.Store,now:i64) -> Error {
     return store_error(store.commit(s))
 }
 
+// Files removed for good from a repository of a server (its refs' tombstones),
+// as a machine's sweep leaves them: what the workspaces of the repository and
+// what its server said of it reach of them goes, unless a root of another
+// repository of the store reaches the same bytes.
+Tombstones :: struct {
+    locals:[]Repo_Id,     // the local repositories that are workspaces of it
+    told:string,          // the name what its server said of it is kept under (told_set)
+    objects:[]store.Hash, // sorted
+}
+
 // What a sweep of s keeps that no ref names directly, since the sweep follows
 // refs and the chunks of objects, not the links inside Kai records: the
 // operations each repository's log reaches (op_retained) and their views, and
 // everything the refs of every other namespace reach (reach.odin): the
 // versions of each org, the closures of the changes the views and the shared
-// bookmarks name, and every object of the outputs of the derived data kept.
-store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash) -> Error {
+// bookmarks name, and every object of the outputs of the derived data kept;
+// but the files of gone that only the roots of their repository reach.
+store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash,gone:[]Tombstones=nil) -> Error {
     namespaces,e:=store.ref_namespaces(s,context.temp_allocator)
     if e!=.None {return store_error(e)}
-    roots:=make([dynamic]Walk_Item,context.temp_allocator)
+    // The roots of no repository of gone, then those of each of them.
+    groups:=make([][dynamic]Walk_Item,len(gone)+1,context.temp_allocator)
+    for &g in groups {g=make([dynamic]Walk_Item,context.temp_allocator)}
     for namespace in namespaces {
         refs,le:=store.ref_list(s,namespace,context.temp_allocator)
         if le!=.None {continue}
         if !strings.has_prefix(namespace,LOCAL_PREFIX) || len(namespace)!=len(LOCAL_PREFIX)+2*size_of(Repo_Id) {
-            for ref in refs {append(&roots,ref_item(s,ref.hash))}
+            for ref in refs {
+                at:=0
+                for x,i in gone {
+                    if namespace==SERVER_NAMESPACE && ref.name==x.told {at=i+1}
+                }
+                append(&groups[at],ref_item(s,ref.hash))
+            }
             continue
+        }
+        id:Repo_Id
+        hex_parse(namespace[len(LOCAL_PREFIX):],id[:])
+        roots:=&groups[0]
+        for x,i in gone {
+            if slice.contains(x.locals,id) {roots=&groups[i+1]}
         }
         heads:=make([dynamic]store.Hash,context.temp_allocator)
         for ref in refs {
@@ -427,18 +478,21 @@ store_live :: proc(s:^store.Store,live:^[dynamic]store.Hash) -> Error {
             v:View
             view_init(&v,context.temp_allocator)
             if view_get(s,o.view,&v)!=.None {continue}
-            for h in v.heads {append(&roots,Walk_Item{h,.Change})}
-            for x in v.workspaces {append(&roots,Walk_Item{x.revision,.Change})}
+            for h in v.heads {append(roots,Walk_Item{h,.Change})}
+            for x in v.workspaces {append(roots,Walk_Item{x.revision,.Change})}
             for b in v.bookmarks {
-                for r in b.terms.adds {append(&roots,Walk_Item{r,.Change})}
-                for r in b.terms.removes {append(&roots,Walk_Item{r,.Change})}
+                for r in b.terms.adds {append(roots,Walk_Item{r,.Change})}
+                for r in b.terms.removes {append(roots,Walk_Item{r,.Change})}
             }
         }
     }
     w:=walk_make(s,false)
     present:=make([dynamic]Walk_Item,context.temp_allocator)
     missing:=make([dynamic]Walk_Item,context.temp_allocator)
-    walk_all(&w,roots[:],&present,&missing)
+    for g,i in groups {
+        w.skip=i>0?gone[i-1].objects:nil
+        walk_all(&w,g[:],&present,&missing)
+    }
     for x in present {append(live,x.address)}
     return .None
 }

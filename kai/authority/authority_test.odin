@@ -643,6 +643,25 @@ the_journal_keeps_the_last_moves_and_why :: proc(t:^testing.T) {
     if !testing.expect_value(t,len(refs.moves),MOVES_MAX) {return}
     testing.expect(t,refs.moves[0]==Move{"main",place(3),place(4),key(WRITER),NOW+3,.Publish})
     testing.expect(t,refs.moves[MOVES_MAX-1]==Move{"main",place(COUNT-1),place(COUNT),key(WRITER),NOW+COUNT-1,.Revert})
+
+    // An obliterate is an admin's and moves no bookmark: the journal keeps it
+    // where main stands, and each object is removed once, sorted.
+    _,e=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",place(COUNT),place(COUNT+1),NOW,.Obliterate)
+    testing.expect_value(t,e,Error.Invalid_Argument)
+    two,one:=store.Hash{0=2},store.Hash{0=1}
+    _,e=obliterate(b,ORG,repo(GAME),key(WRITER),{one},NOW)
+    testing.expect_value(t,e,Error.Unauthorized)
+    _,e=obliterate(b,ORG,repo(GAME),key(ADMIN),{one,{}},NOW)
+    testing.expect_value(t,e,Error.Invalid_Argument)
+    added,oe:=obliterate(b,ORG,repo(GAME),key(ADMIN),{two,one,two},NOW+1)
+    testing.expect(t,oe==.None && added==2)
+    added,oe=obliterate(b,ORG,repo(GAME),key(ADMIN),{one},NOW+2)
+    testing.expect(t,oe==.None && added==0)
+    refs,re=refs_read(b,ORG,repo(GAME),key(WRITER))
+    testing.expect_value(t,re,Error.None)
+    testing.expect(t,len(refs.obliterated)==2 && refs.obliterated[0]==Obliterated{one,key(ADMIN),NOW+1} && refs.obliterated[1].object==two)
+    testing.expect(t,refs.moves[MOVES_MAX-1]==Move{"main",place(COUNT),place(COUNT),key(ADMIN),NOW+1,.Obliterate})
+    testing.expect_value(t,refs_bookmark(&refs,"main"),place(COUNT))
 }
 
 // The lines of the log of ORG as its admin reads them, oldest first.
@@ -1093,7 +1112,7 @@ sample_refs :: proc() -> (r:Refs) {
     append(&r.bookmarks,Bookmark{"dev",rev(1),key(1),NOW},Bookmark{"main",rev(2),key(2),NOW})
     append(&r.heads,Head{key(1),rev(3),NOW},Head{key(2),rev(4),NOW})
     append(&r.holds,Hold{"a.scene",.Lock,.None,key(1),NOW,slice.clone([]kai.Key{key(1)},a)},Hold{"b",.Rule,.Writer,key(1),NOW,slice.clone([]kai.Key{key(2),key(3)},a)},Hold{"c",.Rule,.Admin,key(1),NOW,nil})
-    append(&r.moves,Move{"main",{},rev(1),key(1),NOW,.Create},Move{"main",rev(1),rev(2),key(2),NOW,.Publish},Move{"dev",rev(1),{},key(2),NOW,.Obliterate})
+    append(&r.moves,Move{"main",{},rev(1),key(1),NOW,.Create},Move{"main",rev(1),rev(2),key(2),NOW,.Publish},Move{"main",rev(2),rev(2),key(1),NOW,.Obliterate})
     append(&r.obliterated,Obliterated{store.Hash{0=1},key(1),NOW},Obliterated{store.Hash{0=2},key(1),NOW})
     return
 }
@@ -1231,6 +1250,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
         {"its holds out of order",proc(r:^Refs) {slice.swap(r.holds[:],1,2)}},
         {"a path held twice",proc(r:^Refs) {r.holds[2].path=r.holds[1].path}},
         {"a move from where it goes",proc(r:^Refs) {r.moves[1].to=r.moves[1].from}},
+        {"an obliterate that moved a bookmark",proc(r:^Refs) {r.moves[2].to=rev(1)}},
         {"a move nobody made",proc(r:^Refs) {r.moves[0].by={}}},
         {"a move of a reason it does not know",proc(r:^Refs) {r.moves[0].why=Move_Why(4)}},
         {"a move of no bookmark",proc(r:^Refs) {r.moves[0].name=""}},

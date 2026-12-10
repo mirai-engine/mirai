@@ -70,8 +70,8 @@ Msg :: enum u8 {
     Holds,         // org, repo, revision, ip [4]u8, port u16, on a connection that watches org: this machine holds the files of revision (zero: of none) and meets a member there
     Sources,       // org, repo, revision, ip [4]u8, port u16 -> count u8 x (key, ip [4]u8, port u16): members online that hold revision's files, each told to meet the asker at that port
     Audit_Read,    // org, limit u16 -> the last lines of the org's log, oldest first (authority.audit_parse reads one): an admin's
+    Obliterate,    // org, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
     // What follows is read whole and refused: no server does it yet.
-    Obliterate,    // org, repo, count u16 x object
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy)
     Cache_Purge,   // org, by key, since i64
     Cache_Stats,   // org
