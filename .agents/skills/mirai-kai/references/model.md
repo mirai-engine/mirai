@@ -216,15 +216,19 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   after a clone writes its files) and operating-system litter (`.DS_Store`, `Thumbs.db`,
   `desktop.ini`). `vcs.structural(path)` is the one answer to "is this the project's own?" that
   the editor's watch, a session copy and `cook/share` ask.
-- **The list** is one file, `.kaiignore` at the root of the project, versioned as any file and
-  never left out itself. It only excludes: no line takes a path back in, there is no list per
+- **The list** is one file, the root entry spelled `.kaiignore` byte for byte on every system,
+  versioned as any file and never left out itself. A root entry that differs from it in case
+  alone (`.KAIIGNORE`) is refused with `Error.Ignore` rather than read on one system and missed on
+  another; a tree's list is its entry of that exact name (`ignore_entry`, `ignore_read`,
+  `ignore_of_tree`). It only excludes: no line takes a path back in, there is no list per
   folder, per machine or per person, and no other file decides what is versioned. `mirai new`,
   `mirai kai init` and the tab's Enable Kai write `IGNORE_DEFAULT` when the project has none
-  (`cook/kai` `ignore_default`: `.env`, `.env.*`, `*.pem`, `*.key`, the folders of editors and of
+  (`cook/kai` `ignore_default`: every name `SECRET_PATTERNS` lists, the folders of editors and of
   package tools); a pull into a new folder writes none, as main brings its own.
-- **Grammar.** One pattern a line; spaces at its ends, blank lines and lines that begin with `#`
-  say nothing. ASCII letters match in either case on every system, so every machine versions the
-  same files.
+  `a_list_spelled_in_another_case_is_refused`.
+- **Grammar.** One pattern a line; spaces at its ends, blank lines, lines that begin with `#` and
+  a byte order mark before the first line say nothing. ASCII letters match in either case on every
+  system, so every machine versions the same files.
 
   | Line | Leaves out |
   | --- | --- |
@@ -234,26 +238,42 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   | `*` | Any run of characters within one name, none included; it never crosses a slash. |
 
   Refused, each by its line: a line that begins with `!`, a `**`, a backslash, an empty name,
-  `.` or `..` between slashes, bytes that are not text, a line of more than `PATH_MAX` bytes, a
-  pattern of `*` alone (it would leave out every file), more than `IGNORE_RULES_MAX` (1024)
-  patterns and a list of more than `IGNORE_BYTES_MAX` (64 KiB). A list with a refused line stops
-  the snapshot (`Error.Ignore`), so nothing it meant to leave out goes in; `cook/kai`
-  `snapshot_why` names the line (`mirai kai status`, the tab, `kai.status`).
+  `.` or `..` between slashes, bytes that are not text, a line of more than `PATH_MAX` bytes and
+  a pattern of `*` alone (it would leave out every file). Refused as a whole list: more than
+  `IGNORE_RULES_MAX` (1024) patterns, more than `IGNORE_BYTES_MAX` (64 KiB), a list that is no
+  file or does not read, a misspelled name. Such a list stops the snapshot (`Error.Ignore`), so
+  nothing it meant to leave out goes in. `vcs.workspace_why` is the one text of an error of a
+  workspace: of `Error.Ignore` the line and what it holds, or what is wrong with the whole list
+  (`ignore_said`); every verb of `mirai kai`, the tab, its jobs and backups and the `kai.*`
+  methods say it, and between frames the editor says a refused snapshot once, until one goes
+  through. The bounds hold for what a snapshot takes; a tree's list, which a conflict may make
+  of several sides, is read whole.
   `a_list_matches_names_paths_folders_and_stars`, `hostile_lists_are_refused_by_line`.
 - **Ignored means out of the tree.** A path a line comes to name leaves the working change at
   the next snapshot, shown as `D`, and stays on disk; a line taken out brings its files back in.
   A snapshot of reported paths reads the folder whole when the list itself changed. Ignored is
   not absent: nothing in the tree or the stat index stands for an ignored path.
   `an_ignored_path_leaves_the_tree_and_stays_on_disk`.
-- **A checkout never writes nor removes an ignored path.** A switch, a pull, an undo and a
-  restore ask the lists of both trees they go between (`ignore_of_tree`, the lines that read):
-  what either leaves out is this machine's file, so standing on an older change that versioned
-  `.env` does not overwrite the one here, and taking a change that ignores it does not delete it.
-  A sandbox's reset and stop leave ignored paths as they are for the same reason.
-  `a_checkout_over_an_ignored_path_leaves_the_file_untouched`.
-- `mirai kai status --ignored` (`kai.status` with `ignored`, `vcs.workspace_ignored`) lists what
-  the walk leaves out, a folder once, with the line of the list or the structural rule that
-  leaves each out; it records nothing.
+- **A checkout never writes nor removes an ignored path.** A switch, a pull, an undo, a redo and
+  a restore ask the lists of both trees they go between, each whole and apart (`checkout_plan`,
+  `ignore_of_tree`): what either leaves out is this machine's file, so standing on an older
+  change that versioned `.env` does not overwrite the one here, and taking a change that ignores
+  it does not delete it. A list in conflict gives the lines of every side. The stat index drops
+  the row of a path it leaves so, and a snapshot of reported paths asks the list of each row too,
+  so nothing left out comes back into a change. A sandbox's reset and stop leave ignored paths as
+  they are for the same reason. `a_checkout_over_an_ignored_path_leaves_the_file_untouched`,
+  `every_checkout_route_keeps_what_a_list_leaves_out`,
+  `a_list_in_conflict_keeps_what_any_side_leaves_out`, `a_checkout_asks_each_list_whole`.
+- **A checkout never removes a folder that holds what is not versioned.** Where the target puts
+  a file and the disk has a folder that a list leaves out, or that holds an ignored path or
+  another version control's folder (litter aside), the checkout refuses with `Error.Blocked`
+  before it writes or removes anything (`checkout_blocked`); its target stays saved, so every
+  snapshot says the same until that folder is moved away, and the next one finishes it.
+  `a_checkout_never_removes_a_folder_that_holds_what_is_not_versioned`.
+- `mirai kai status --ignored` (`vcs.workspace_ignored`) lists instead what the walk leaves out,
+  sorted by path, a folder once, with the line of the list as written or the structural rule
+  that leaves each out; it records nothing. `kai.status` with `ignored` records the files as it
+  always does and lists them too.
 
 ## Surfaces
 

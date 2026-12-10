@@ -62,7 +62,7 @@ Kai_Backup :: struct {
     ended:bool,     // atomic: its thread returned, setting it last
     progress:remote.Progress, // of every backup so far: only added to
     error:vcs.Error,
-    why:[KAI_TEXT]u8,
+    why:[2*KAI_TEXT]u8, // as long as a job's: a refusal names paths
     why_length:int,
     wake:^sync.Sema,
 }
@@ -110,7 +110,7 @@ Kai_Watch :: struct {
     backup_asked:bool,  // a look at whether the newest commit is on the server, asked by a frame
     backup_state:Kai_Backup_State,
     backup_base:i64,    // the bytes of backup.progress before the one that runs
-    backup_why:[KAI_TEXT]u8,
+    backup_why:[2*KAI_TEXT]u8,
     backup_why_length:int,
     servers:[KAI_ORGS]Kai_Server,
     server_count:int,
@@ -388,7 +388,7 @@ kai_backup_run :: proc(b:^Kai_Backup) {
     }
     if e!=.None {
         b.error=e
-        b.why_length=copy(b.why[:],team.why!=""?team.why:vcs.error_text(e))
+        b.why_length=kai_text_put(b.why[:],team.why!=""?team.why:vcs.error_text(e))
     }
     if team.store!=nil {remote.team_close(&team)}
     sync.atomic_store(&b.ended,true)
@@ -400,7 +400,7 @@ kai_watch_backup_said :: proc(w:^Kai_Watch,state:Kai_Backup_State,why:string) {
     sync.mutex_lock(&w.lock)
     changed:=w.backup_state!=state
     w.backup_state=state
-    w.backup_why_length=copy(w.backup_why[:],why)
+    w.backup_why_length=kai_text_put(w.backup_why[:],why)
     sync.mutex_unlock(&w.lock)
     if changed {sync.atomic_add(&w.moved,1)}
 }

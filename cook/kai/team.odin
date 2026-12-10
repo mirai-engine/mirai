@@ -3,7 +3,6 @@ package kai_assets
 import "base:runtime"
 import "core:fmt"
 import "core:os"
-import "core:path/filepath"
 import "core:slice"
 import "core:strings"
 import "core:sync"
@@ -328,7 +327,7 @@ files_ensure :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,progress:^r
 switch_to :: proc(p:^Project,t:^remote.Team,parents:[]vcs.Revision,description:string,changed:^[dynamic]string,progress:^remote.Progress=nil,cancel:^bool=nil) -> (revision:vcs.Revision,error:vcs.Error) {
     for parent in parents {files_ensure(p,t,parent,progress,cancel) or_return}
     for base in merge_bases(&p.workspace.repo,parents) {files_ensure(p,t,base,progress,cancel) or_return}
-    if revision,error=new_change(&p.workspace,parents,description,changed);error!=.None {t.why=vcs.error_text(error)}
+    if revision,error=new_change(&p.workspace,parents,description,changed);error!=.None {t.why=vcs.workspace_why(&p.workspace,error)}
     return
 }
 
@@ -385,6 +384,8 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
             t.why="a reader of that org publishes nothing: an admin of the org makes this device a writer"
             return {},{},.Unauthorized
         }
+        // A repository anyone reads is not made of a history it would refuse.
+        if options.public {secrets_refuse(r.s,&r.graph,t,"the publish",nil,vcs.repo_working(r),vcs.repo_working(r)) or_return}
         project_join(p,t,options.org,options.public) or_return
     }
     l:=project_of(p,t) or_return
@@ -404,7 +405,9 @@ publish :: proc(p:^Project,t:^remote.Team,options:Publish_Options,changed:^[dyna
     se.progress=progress!=nil?progress:&counted
     refs:=refs_sync(t,&se,l) or_return
     publish_descends(p,t,&refs,name,vcs.repo_working(r)) or_return
-    publish_secrets(p,t,l,authority.refs_bookmark(&refs,name)) or_return
+    if public_now(t,&se,l) or_return {
+        secrets_refuse(r.s,&r.graph,t,"the publish",{authority.refs_bookmark(&refs,name)},vcs.repo_working(r),vcs.repo_working(r)) or_return
+    }
     closes:bool
     revision,closes=publish_closed(p,t,options.closing) or_return
     if error=publish_send(p,t,&se,l,&refs,name,revision);error!=.None {return {},{},error}
@@ -514,8 +517,10 @@ backup_pending :: proc(s:^store.Store,t:^remote.Team,root:string) -> (l:remote.L
 // this device's head of it: the org's machines see it, and main does not
 // move. Every commit goes up so by itself when the server answers (the
 // editor after each, mirai kai commit before it returns); one made with the
-// server away goes with the next. It reads the store alone, so it runs
-// beside whatever works on the project.
+// server away goes with the next. A repository anyone reads takes no commit
+// that adds a path named like a secret, as a publish to it takes none
+// (secrets_refuse). It reads the store alone, so it runs beside whatever
+// works on the project.
 backup :: proc(s:^store.Store,t:^remote.Team,l:remote.Link,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> (published:Published,error:vcs.Error) {
     se:remote.Session
     remote.team_connect(t,l.org,&se,cancel) or_return
@@ -523,6 +528,14 @@ backup :: proc(s:^store.Store,t:^remote.Team,l:remote.Link,revision:vcs.Revision
     counted:remote.Progress
     se.progress=progress!=nil?progress:&counted
     refs:=refs_sync(t,&se,l) or_return
+    if public_now(t,&se,l) or_return {
+        g:vcs.Graph_Index
+        vcs.graph_init(&g,context.temp_allocator)
+        held:=make([dynamic]vcs.Revision,context.temp_allocator)
+        for b in refs.bookmarks {append(&held,b.target)}
+        for h in refs.heads {append(&held,h.target)}
+        secrets_refuse(s,&g,t,"the backup of the commit",held[:],revision,{}) or_return
+    }
     push_to(s,t,&se,l,&refs,revision) or_return
     remote.team_refs_sync(t,&se,l.org,l.repo)
     return published_of(t,&se,l.org),.None
@@ -664,26 +677,45 @@ revision_resolve :: proc(p:^Project,t:^remote.Team,text:string) -> (revision:vcs
     return
 }
 
-// Refuses a publish to a repository anyone reads while the changes it would
-// send beyond held, where the bookmark is, add a path named like a secret
-// (secret_paths), before anything goes up: naming the first of them, the
-// commit that added each when it is not the working change, and what to do.
+// Whether anyone reads the repository of l, as its org's server says now:
+// what this machine kept of the org may be from before it was made public.
 @(private)
-publish_secrets :: proc(p:^Project,t:^remote.Team,l:remote.Link,held:vcs.Revision) -> vcs.Error {
-    o,_,e:=remote.team_org(t,l.org)
-    if x,listed:=authority.org_repo(&o,l.repo);e!=.None || !listed || x.access!=.Public {return .None}
-    w:=&p.workspace
-    working:=vcs.repo_working(&w.repo)
-    secrets:=secret_paths(w,held,working) or_return
+public_now :: proc(t:^remote.Team,se:^remote.Session,l:remote.Link) -> (public:bool,error:vcs.Error) {
+    _,server:=remote.team_org(t,l.org) or_return
+    o:=remote.team_org_refresh(t,se,l.org,server) or_return
+    x,listed:=authority.org_repo(&o,l.repo)
+    return listed && x.access==.Public,.None
+}
+
+// Bytes of the text of a refusal that names paths: what the editor keeps of
+// the failure of a job or a backup.
+REFUSAL_BYTES_MAX :: 512
+
+// Refuses what would send revision to a repository anyone reads while the
+// changes none of held reaches add a path named like a secret
+// (secret_paths), before anything goes up: t.why names the first of them,
+// the end of a long one, with the commit that added each when it is not
+// working, and what to do, in at most REFUSAL_BYTES_MAX bytes.
+@(private)
+secrets_refuse :: proc(s:^store.Store,g:^vcs.Graph_Index,t:^remote.Team,what:string,held:[]vcs.Revision,revision,working:vcs.Revision) -> vcs.Error {
+    secrets:=secret_paths(s,g,held,revision) or_return
     if len(secrets)==0 {return .None}
     NAMED :: 3
+    SHOWN :: 48 // bytes of a path it names: three and the rest of the text fit
     names:=make([dynamic]string,context.temp_allocator)
-    for s in secrets {
+    for x in secrets {
         if len(names)==NAMED {append(&names,"...");break}
-        c,_:=vcs.change_get(w.repo.s,s.change,context.temp_allocator)
-        append(&names,s.change==working?s.path:fmt.tprintf("%s (commit %s)",s.path,change_text(c.id)))
+        path:=x.path
+        if len(path)>SHOWN {
+            cut:=len(path)-SHOWN+len("...")
+            for cut<len(path) && path[cut]&0xc0==0x80 {cut+=1}
+            path=strings.concatenate({"...",path[cut:]},context.temp_allocator)
+        }
+        c,_:=vcs.change_get(s,x.change,context.temp_allocator)
+        append(&names,x.change==working?path:fmt.tprintf("%s (commit %s)",path,change_text(c.id)))
     }
-    t.why=fmt.tprintf("this repository is public, and the publish would send %s, named like keys or credentials. A line of %s that names a path takes it out of the working change and leaves it on disk; a commit that added one is taken back with mirai kai undo (mirai kai log --ops lists them); a file that is no secret takes another name. Nothing was sent, and the working change stays open as it was",strings.join(names[:],", ",context.temp_allocator),vcs.IGNORE_FILE)
+    t.why=fmt.tprintf("this repository is public, and %s would send %s, named like keys or credentials. A line of %s that names a path leaves it on disk and out of the next commit; mirai kai undo takes back a commit that added one. Nothing was sent",what,strings.join(names[:],", ",context.temp_allocator),vcs.IGNORE_FILE)
+    t.why=t.why[:base.text_fit(t.why,REFUSAL_BYTES_MAX)]
     return .Invalid_Argument
 }
 

@@ -38,7 +38,7 @@ sandbox_enter :: proc(root:string,s:^store.Store,why:^string=nil,types:^asset.Ty
     if p==nil {return .Out_Of_Memory}
     if e:=workspace_take(p,root,s,why,types);e!=.None {return e}
     defer project_close(p)
-    snapshot(&p.workspace) or_return
+    if _,e:=snapshot(&p.workspace);e!=.None {return refuse(why,e,vcs.workspace_why(&p.workspace,e))}
     op:=p.workspace.repo.op
     digits:[64]u8
     text:=strings.concatenate({store.hex(op,&digits),"\n"},context.temp_allocator)
@@ -60,11 +60,11 @@ sandbox_leave :: proc(root:string,s:^store.Store,stay:bool,why:^string=nil,types
     workspace_take(p,root,s,why,types) or_return
     defer project_close(p)
     w:=&p.workspace
-    snapshot(w) or_return
+    if _,e:=snapshot(w);e!=.None {return nil,refuse(why,e,vcs.workspace_why(w,e))}
     before:=w.state.tree
     if e:=vcs.workspace_reset(w,op);e!=.None {
         if e==.Missing {return nil,refuse(why,e,fmt.tprintf("the operation the sandbox began at is gone from the store (a prune reclaimed it): delete %s to end the sandbox, and mirai kai undo walks back by hand",project.path(root,SANDBOX_FILE,allocator=context.temp_allocator)))}
-        return nil,e
+        return nil,refuse(why,e,vcs.workspace_why(w,e))
     }
     checkouts_read(&p.checkouts,root)
     list:=make([dynamic]string,context.temp_allocator)

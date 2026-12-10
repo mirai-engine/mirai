@@ -235,7 +235,10 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
             }
             if !ka.project_forget(root) {fmt.eprintfln("mirai kai init: the workspace of the other store at %s could not be removed",root);return 1}
         }
-        if e:=ka.project_create(p,root,&s);e!=.None {return kai_failed("init",e)}
+        if e:=ka.project_create(p,root,&s);e!=.None {
+            at:=vcs.Workspace{root=root}
+            return kai_failed("init",e,&at)
+        }
         defer ka.project_close(p)
         fmt.printfln("%s is a Kai workspace: its files are change %s.",root,ka.change_text(working_change(p).id))
         return 0
@@ -259,7 +262,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         e:vcs.Error
         if .Ignored in a.flags {e=vcs.workspace_ignored(w,&ignored)} else {st,e=vcs.workspace_status(w,context.temp_allocator)}
         if e!=.None {
-            fmt.eprintfln("mirai kai status: %s",ka.snapshot_why(w,e))
+            fmt.eprintfln("mirai kai status: %s",vcs.workspace_why(w,e))
             return 1
         }
         if .Ignored in a.flags {
@@ -271,7 +274,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         c:=working_change(p)
         fmt.printfln("Working copy %s %s",ka.change_text(c.id),description_line(c.description))
         rows:=make([dynamic]ka.Changed,context.temp_allocator)
-        if e:=ka.changes(w,st.revision,&rows);e!=.None {return kai_failed(verb,e)}
+        if e:=ka.changes(w,st.revision,&rows);e!=.None {return kai_failed(verb,e,w)}
         changed_print(rows[:],"  ")
         if len(rows)==0 {fmt.println("  no changes")}
         if st.conflicts>0 {fmt.printfln("%s: mirai kai resolve lists and settles what is in conflict",conflicts_text(int(st.conflicts)))}
@@ -286,14 +289,14 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
             target,ok:=change_find(p,&t,verb,len(positionals)==1?positionals[0]:"@")
             if !ok {return 1}
             revision,e:=ka.amend(p,&t,target,a.message)
-            if e!=.None {return kai_why(verb,&t)}
+            if e!=.None {return kai_why(verb,&t,e,w)}
             c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
             fmt.printfln("%s %s",ka.change_text(c.id),description_line(c.description))
             return 0
         }
         if a.change!="" {return kai_split(w,a.change,a.message,positionals)}
         revision,e:=ka.commit(p,&t,a.message,positionals,nil)
-        if e!=.None {return kai_why(verb,&t)}
+        if e!=.None {return kai_why(verb,&t,e,w)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         fmt.println(ka.commit_text(p,&t,ka.change_text(c.id)))
         // The commit stands whatever the server does: it goes up now when it answers.
@@ -302,9 +305,10 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
             transfer_start(&x,"backing up")
             published,be:=ka.backup(w.repo.s,&t,l,pending,&x.progress)
             transfer_stop(&x)
-            if be==.None {
-                fmt.println(ka.backup_text(published))
-            } else {
+            #partial switch be {
+            case .None: fmt.println(ka.backup_text(published))
+            case .Invalid_Argument: fmt.printfln("Not backed up: %s.",t.why)
+            case:
                 fmt.printfln("Not backed up yet: %s. It goes up with the next commit or publish.",t.why)
             }
         }
@@ -315,7 +319,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         e:vcs.Error
         if verb=="redo" {done,e=ka.redo(w,steps,nil)} else {done,e=ka.undo(w,&t,steps,a.to,nil)}
         if e!=.None {
-            fmt.eprintfln("mirai kai %s: %s",verb,ka.undo_why(e,verb=="redo"))
+            fmt.eprintfln("mirai kai %s: %s",verb,ka.undo_why(w,e,verb=="redo"))
             return 1
         }
         word:=verb=="redo"?"Redid":"Undid"
@@ -329,11 +333,11 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
                 if vcs.view_bookmark(&w.repo.view,name)==nil {fmt.eprintfln("mirai kai bookmark: the workspace has no bookmark %q: mirai kai bookmark lists them",name);return 1}
             } else {
                 if !vcs.bookmark_name_valid(name) {fmt.eprintfln("mirai kai bookmark: %q is no bookmark name: letters, digits, - _ . and / of at most %d bytes",name,vcs.BOOKMARK_NAME_MAX);return 2}
-                if _,e:=ka.snapshot(w);e!=.None {return kai_failed(verb,e)}
+                if _,e:=ka.snapshot(w);e!=.None {return kai_failed(verb,e,w)}
                 ok:bool
                 if target,ok=change_find(p,&t,verb,len(positionals)==2?positionals[1]:"@");!ok {return 1}
             }
-            if e:=vcs.bookmark_set(&w.repo,name,target);e!=.None {return kai_failed(verb,e)}
+            if e:=vcs.bookmark_set(&w.repo,name,target);e!=.None {return kai_failed(verb,e,w)}
         }
         for &b in w.repo.view.bookmarks {
             if value,resolved:=vcs.terms_resolved(&b.terms);resolved {
@@ -378,7 +382,7 @@ changed_print :: proc(rows:[]ka.Changed,indent:string) {
 @(private="file")
 kai_log :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     w:=&p.workspace
-    if _,e:=ka.snapshot(w);e!=.None {return kai_failed("log",e)}
+    if _,e:=ka.snapshot(w);e!=.None {return kai_failed("log",e,w)}
     region,_:=timezone.region_load("local",context.temp_allocator)
     if .Ops in a.flags {
         rows:=make([dynamic]vcs.Op_Row,context.temp_allocator)
@@ -390,7 +394,7 @@ kai_log :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
         return 0
     }
     rows:=make([dynamic]ka.Log_Row,context.temp_allocator)
-    if e:=ka.log(w,t,a.limit,&rows);e!=.None {return kai_failed("log",e)}
+    if e:=ka.log(w,t,a.limit,&rows);e!=.None {return kai_failed("log",e,w)}
     columns:=make([dynamic]vcs.Revision,context.temp_allocator)
     for row in rows {
         at,waited:=slice.linear_search(columns[:],row.revision)
@@ -476,7 +480,7 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
         transfer_start(&x,"publishing")
         revision,published,e:=ka.publish(p,t,options,nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return kai_why(verb,t)}
+        if e!=.None {return kai_why(verb,t,e,w)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         fmt.println(ka.publish_text(ka.change_text(c.id),options.name!=""?options.name:ka.BOOKMARK_DEFAULT,published))
     case "pull":
@@ -484,7 +488,7 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
         transfer_start(&x,"pulling")
         pulled,e:=ka.pull(p,t,len(positionals)==1?positionals[0]:"",nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return kai_why(verb,t)}
+        if e!=.None {return kai_why(verb,t,e,w)}
         if pulled.offline {fmt.printfln("The org's server does not answer: this is %s as the last pull brought it.",name)}
         c,_:=vcs.change_get(w.repo.s,pulled.revision,context.temp_allocator)
         switch {
@@ -502,7 +506,7 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
         transfer_start(&x,"bringing files")
         revision,e:=ka.switch_to(p,t,parents[:],a.message,nil,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return kai_why(verb,t)}
+        if e!=.None {return kai_why(verb,t,e,w)}
         c,_:=vcs.change_get(w.repo.s,revision,context.temp_allocator)
         totals,_:=vcs.tree_totals(w.repo.s,c.tree)
         fmt.printf("Working copy %s, a new change on %s",ka.change_text(c.id),len(parents)==1?positionals[0]:fmt.tprintf("the merge of %d changes",len(parents)))
@@ -515,10 +519,10 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
         transfer_start(&x,"bringing files")
         e:=ka.files_ensure(p,t,from,&x.progress)
         transfer_stop(&x)
-        if e!=.None {return kai_why(verb,t)}
+        if e!=.None {return kai_why(verb,t,e,w)}
         changed:=make([dynamic]string,context.temp_allocator)
         refused:string
-        if e:=ka.restore(w,from,paths[:],&changed,&refused);e!=.None {return kai_said("kai restore",e,refused)}
+        if e:=ka.restore(w,from,paths[:],&changed,&refused);e!=.None {return kai_said("kai restore",e,refused,w)}
         fmt.printfln("%d files written as %s has them.",len(changed),positionals[0])
     case "lock":
         paths:=make([dynamic]string,context.temp_allocator)
@@ -550,14 +554,14 @@ kai_server :: proc(verb:string,p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int 
 @(private="file")
 kai_diff :: proc(p:^ka.Project,t:^remote.Team,a:^Kai_Args) -> int {
     w:=&p.workspace
-    if _,e:=ka.snapshot(w);e!=.None {return kai_failed("diff",e)}
+    if _,e:=ka.snapshot(w);e!=.None {return kai_failed("diff",e,w)}
     target:=vcs.repo_working(&w.repo)
     paths:=a.positionals[:]
     if len(paths)>0 {
         if r,e:=ka.revision_resolve(p,t,paths[0]);e==.None {target,paths=r,paths[1:]}
     }
     rows:=make([dynamic]ka.Changed,context.temp_allocator)
-    if e:=ka.changes(w,target,&rows);e!=.None {return kai_failed("diff",e)}
+    if e:=ka.changes(w,target,&rows);e!=.None {return kai_failed("diff",e,w)}
     picks:=make([]string,len(paths),context.temp_allocator)
     for text,i in paths {
         picks[i]=lock_path(p,text)
@@ -701,8 +705,8 @@ kai_sandbox :: proc(verb:string,s:^store.Store,a:^Kai_Args) -> int {
 }
 
 @(private="file")
-kai_said :: proc(command:string,e:vcs.Error,why:string) -> int {
-    fmt.eprintfln("mirai %s: %s",command,why!=""?why:vcs.error_text(e))
+kai_said :: proc(command:string,e:vcs.Error,why:string,w:^vcs.Workspace=nil) -> int {
+    fmt.eprintfln("mirai %s: %s",command,why!=""?why:vcs.workspace_why(w,e))
     return 1
 }
 
@@ -952,7 +956,7 @@ kai_split :: proc(w:^vcs.Workspace,change,message:string,paths:[]string) -> int 
     refused:string
     first,second,e:=ka.split(w,change,paths,description,&refused)
     if e==.Invalid_Argument && refused!="" {fmt.eprintfln("mirai kai commit: %s",refused);return 1}
-    if e!=.None {return kai_failed("commit",e)}
+    if e!=.None {return kai_failed("commit",e,w)}
     a,_:=vcs.change_get(w.repo.s,first,context.temp_allocator)
     b,_:=vcs.change_get(w.repo.s,second,context.temp_allocator)
     fmt.printfln("%s %s keeps %d paths; %s holds the rest.",ka.change_text(a.id),description_line(a.description),len(paths),ka.change_text(b.id))
@@ -973,14 +977,14 @@ kai_prune :: proc(s:^store.Store) -> int {
 }
 
 @(private="file")
-kai_failed :: proc(verb:string,e:vcs.Error) -> int {
-    fmt.eprintfln("mirai kai %s: %s",verb,vcs.error_text(e))
+kai_failed :: proc(verb:string,e:vcs.Error,w:^vcs.Workspace=nil) -> int {
+    fmt.eprintfln("mirai kai %s: %s",verb,vcs.workspace_why(w,e))
     return 1
 }
 
 @(private="file")
-kai_why :: proc(verb:string,t:^remote.Team) -> int {
-    fmt.eprintfln("mirai kai %s: %s",verb,t.why!=""?t.why:"it failed")
+kai_why :: proc(verb:string,t:^remote.Team,e:=vcs.Error.None,w:^vcs.Workspace=nil) -> int {
+    fmt.eprintfln("mirai kai %s: %s",verb,t.why!=""?t.why:e!=.None?vcs.workspace_why(w,e):"it failed")
     return 1
 }
 

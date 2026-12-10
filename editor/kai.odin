@@ -116,6 +116,7 @@ Kai_State :: struct {
     watching:bool,
     touched:bool,          // files changed since the last snapshot
     touched_at:f64,
+    refused:bool,          // the last snapshot between frames failed, and the user was told
     seen_state,seen_epoch:u64, // of the history of the scene, whose steps after are authors
     arena:vmem.Arena,
     view:Kai_View,
@@ -205,7 +206,8 @@ kai_enable :: proc(s:^Session,reset:=false) -> string {
     if ka.project_exists(s.project_root) {return "The project already has a Kai workspace: it opens with the project"}
     if identity,e:=ka.identity_load(&s.store);e==.None {k.key=identity.key}
     if e:=kai_attach(s,true);e!=.None {
-        return fmt.tprintf("The Kai workspace of the project could not be made: %s",vcs.error_text(e))
+        at:=vcs.Workspace{root=s.project_root}
+        return fmt.tprintf("The Kai workspace of the project could not be made: %s",vcs.workspace_why(&at,e))
     }
     log.infof("%s is a Kai workspace now: its files are its first change",s.project_root)
     return ""
@@ -309,7 +311,10 @@ kai_poll :: proc(s:^Session) {
     }
     kai_authors_follow(s)
     if !st.touched || platform.clock_seconds()-st.touched_at<KAI_QUIET || !kai_files_settled(s) {return}
-    kai_snapshot(s)
+    // A snapshot the files refuse is said once, until one goes through: the tab shows what was recorded last.
+    message:=kai_snapshot(s)
+    if message!="" && !st.refused {notify(s,fmt.tprintf("Kai records nothing: %s",message))}
+    st.refused=message!=""
 }
 
 // Whether what the editor holds is on disk: no gesture open, no file held, no game playing.
@@ -372,7 +377,7 @@ kai_snapshot :: proc(s:^Session) -> string {
     }
     _,e:=ka.snapshot_authored(w,keys[:],turns[:])
     kai_read(s)
-    if e!=.None {return ka.snapshot_why(w,e)}
+    if e!=.None {return vcs.workspace_why(w,e)}
     return ""
 }
 
@@ -435,7 +440,7 @@ kai_finish :: proc(s:^Session,e:vcs.Error,changed:[]string) -> string {
     kai_read(s)
     // A commit it made goes up to the org's server by itself.
     if t:=s.kai.team;t!=nil && e==.None {kai_watch_backup_ask(&t.watch)}
-    if e!=.None {return vcs.error_text(e)}
+    if e!=.None {return vcs.workspace_why(kai_workspace(s),e)}
     return ""
 }
 
@@ -595,7 +600,7 @@ kai_undo :: proc(s:^Session,steps:int,to:string,redo:=false) -> (done:ka.Undone,
         t,_:=kai_team_of(s)
         done,e=ka.undo(w,t,steps,to,&changed)
     }
-    if message=kai_finish(s,e,changed[:]);e!=.None {message=ka.undo_why(e,redo)}
+    if message=kai_finish(s,e,changed[:]);e!=.None {message=ka.undo_why(w,e,redo)}
     return
 }
 

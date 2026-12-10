@@ -6,6 +6,7 @@ import "core:slice"
 import "core:strings"
 import "core:testing"
 import "core:time"
+import "core:unicode/utf8"
 import "mirai:project"
 import "mirai:std/base"
 import "mirai:store"
@@ -398,7 +399,7 @@ a_publish_that_is_refused_leaves_the_working_change_as_it_was :: proc(t:^testing
             testing.expect(t,re==.None && resolved==1)
             ben:=authority.Member{key=x.pc.team.identity.key,role=.Reader,name="Ben",device="laptop"}
             testing.expectf(t,remote.team_member_set(&x.mac.team,x.org,ben)==.None,"the admin makes the writer a reader: %s",x.mac.team.why)
-        },.Unauthorized,"writer role"},
+        },.Unauthorized,"a writer of the org"},
     }
     w:=&q.workspace
     for c in cases {
@@ -675,12 +676,12 @@ a_workspace_leaves_out_the_checkouts_of_plugins_from_git :: proc(t:^testing.T) {
     testing.expectf(t,slice.equal(paths[:],[]string{".kaiignore","assets/readme.txt","plugins/mine/plugin.mirai","plugins/unreal_tools/plugin.mirai","project.mirai"}),"the checkout of unreal is left out: %v",paths)
 }
 
-// A publish to a repository anyone reads refuses, before anything goes up, a
-// path named like a secret that its changes add: one the working change adds
-// until a line of the list names it, which leaves it on disk, and one a
-// commit added though a later change removed it, as its bytes go with the
-// history. A repository of the org alone takes it. A new project starts with
-// the list, which leaves .env out.
+// What a repository anyone reads would take is asked of the names of the
+// paths its changes add, on every route up: the first publish refuses before
+// it makes the repository, a publish asks the org's server whether the
+// repository is public now, and the backup of each commit refuses as a
+// publish does. The refusal names the paths and the commits in what the
+// editor keeps of a job's text.
 @(test)
 public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-team-secrets")
@@ -695,7 +696,7 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     if !testing.expectf(t,oe==.None,"the org is made: %s",mac.team.why) {return}
     root:=strings.concatenate({mac.folder,"/game"},context.temp_allocator)
     write(t,root,"project.mirai","{\"name\": \"Lighthouse\"}\n")
-    write(t,root,".env","TOKEN=1\n")
+    write(t,root,vcs.IGNORE_FILE,"# this project leaves nothing out\n")
     write(t,root,"deploy/credentials.json","{}\n")
     p:Project
     if !testing.expect_value(t,project_create(&p,root,&mac.s),vcs.Error.None) {return}
@@ -709,9 +710,19 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
         for f in files {append(&names,f.path)}
         return strings.join(names[:]," ",context.temp_allocator)
     }
-    testing.expect_value(t,read_text(root,vcs.IGNORE_FILE),vcs.IGNORE_DEFAULT)
     testing.expect_value(t,paths(t,w),".kaiignore deploy/credentials.json project.mirai")
+    // The list a new project starts with leaves out every name a public repository refuses.
+    defaults:=vcs.Ignore{rules=make([dynamic]vcs.Ignore_Rule,context.temp_allocator)}
+    _,dw:=vcs.ignore_parse(&defaults,vcs.IGNORE_DEFAULT)
+    testing.expect_value(t,dw,"")
+    for pattern in strings.split_lines(SECRET_PATTERNS,context.temp_allocator) {
+        if pattern=="" {continue}
+        named,_:=strings.replace_all(pattern,"*","x",context.temp_allocator)
+        _,_,hit:=vcs.ignore_path(&defaults,fmt.tprintf("deploy/%s",named))
+        testing.expectf(t,hit,"%s is left out of a new project",pattern)
+    }
 
+    // The first publish to a public repository refuses before the repository is made or linked.
     working:=vcs.repo_working(&w.repo)
     _,_,pe:=publish(&p,&mac.team,{closing="first",join=true,org=org,public=true},nil)
     testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
@@ -719,34 +730,64 @@ public_publish_refuses_secret_paths :: proc(t:^testing.T) {
     testing.expect(t,vcs.repo_working(&w.repo)==working,"the working change stays open as it was")
     v:Org_View
     testing.expect_value(t,org_view(&mac.team,org,&v),vcs.Error.None)
-    testing.expectf(t,len(v.repos)==1 && v.repos[0].public && v.repos[0].main=="","nothing went up: %v",v.repos)
+    testing.expectf(t,len(v.repos)==0,"no repository was made: %v",v.repos)
+    _,linked:=remote.team_link_of(&mac.team,w.repo.id)
+    testing.expect(t,!linked,"the project is in no org")
 
     // A line of the list takes it out of the working change, and the file stays.
-    write(t,root,vcs.IGNORE_FILE,strings.concatenate({vcs.IGNORE_DEFAULT,"credentials.json\n"},context.temp_allocator))
-    _,_,pe=publish(&p,&mac.team,{closing="first"},nil)
+    write(t,root,vcs.IGNORE_FILE,"credentials.json\n")
+    _,_,pe=publish(&p,&mac.team,{closing="first",join=true,org=org,public=true},nil)
     if !testing.expectf(t,pe==.None,"publish: %v %s",pe,mac.team.why) {return}
     testing.expect_value(t,read_text(root,"deploy/credentials.json"),"{}\n")
     testing.expect_value(t,paths(t,w),".kaiignore project.mirai")
 
-    // A commit that added one, and a later change that removed it: the history would carry its bytes.
+    // The backup of a commit that adds one refuses as a publish does: nothing goes up.
+    long:=strings.repeat("\xc3\xb1",40,context.temp_allocator)
     write(t,root,"keys/id_rsa","key\n")
+    for k in 0..<3 {write(t,root,fmt.tprintf("keys/%s/%d/server.pem",long,k),"pem\n")}
     _,ce:=commit(&p,&mac.team,"keys",nil,nil)
-    testing.expectf(t,ce==.None,"commit: %s",mac.team.why)
-    os.remove(strings.concatenate({root,"/keys/id_rsa"},context.temp_allocator))
+    if !testing.expectf(t,ce==.None,"commit: %s",mac.team.why) {return}
+    l,pending,any:=backup_pending(w.repo.s,&mac.team,root)
+    if !testing.expect(t,any,"the commit waits to go up") {return}
+    _,be:=backup(w.repo.s,&mac.team,l,pending)
+    testing.expect_value(t,be,vcs.Error.Invalid_Argument)
+    why:=mac.team.why
+    testing.expectf(t,strings.contains(why,"backup") && strings.contains(why,"(commit ") && strings.contains(why,", ...") && len(why)<=REFUSAL_BYTES_MAX && utf8.valid_string(why),"the refusal names three paths and their commit within a job's text: %d %s",len(why),why)
+    _,_,still:=backup_pending(w.repo.s,&mac.team,root)
+    testing.expect(t,still,"the commit is not on the server")
+
+    // A publish refuses a commit that added one though a later change removed it: the history would carry its bytes.
+    os.remove_all(strings.concatenate({root,"/keys"},context.temp_allocator))
     write(t,root,"assets/a.txt","one\n")
     _,_,pe=publish(&p,&mac.team,{closing="second"},nil)
     testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
     testing.expectf(t,strings.contains(mac.team.why,"keys/id_rsa (commit "),"the refusal names the commit that added it: %s",mac.team.why)
 
-    // A repository of the org alone takes what it is given.
+    // A repository of the org alone takes what it is given, until it is made public: what this machine kept of the org does not decide.
     inner:=strings.concatenate({mac.folder,"/inner"},context.temp_allocator)
     write(t,inner,"project.mirai","{\"name\": \"Inner\"}\n")
+    write(t,inner,vcs.IGNORE_FILE,"# this project leaves nothing out\n")
     write(t,inner,"deploy/credentials.json","{}\n")
     q:Project
     if !testing.expect_value(t,project_create(&q,inner,&mac.s),vcs.Error.None) {return}
     defer project_close(&q)
     _,_,pe=publish(&q,&mac.team,{closing="first",join=true,org=org},nil)
-    testing.expectf(t,pe==.None,"a repository of the org alone publishes it: %v %s",pe,mac.team.why)
+    if !testing.expectf(t,pe==.None,"a repository of the org alone publishes it: %v %s",pe,mac.team.why) {return}
+    hex:[32]u8
+    name:=strings.concatenate({remote.ORG_PREFIX,vcs.org_ref_name(org,&hex)},context.temp_allocator)
+    revisions,doc,te:=vcs.told_get(&mac.s,name)
+    if !testing.expect_value(t,te,vcs.Error.None) {return}
+    ql,_:=remote.team_link_of(&mac.team,q.workspace.repo.id)
+    o,_,_:=remote.team_org(&mac.team,org)
+    x,listed:=authority.org_repo(&o,ql.repo)
+    if !testing.expect(t,listed) {return}
+    x.access=.Public
+    if !testing.expect_value(t,remote.team_repo_set(&mac.team,org,x),vcs.Error.None) {return}
+    testing.expect_value(t,vcs.told_set(&mac.s,name,revisions,doc),vcs.Error.None)
+    write(t,inner,"keys/server.pem","pem\n")
+    _,_,pe=publish(&q,&mac.team,{closing="second"},nil)
+    testing.expect_value(t,pe,vcs.Error.Invalid_Argument)
+    testing.expectf(t,strings.contains(mac.team.why,"keys/server.pem"),"the server says the repository is public now: %s",mac.team.why)
 }
 
 // A workspace the org's main moved past is told so without its lock, and a

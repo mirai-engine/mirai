@@ -281,10 +281,12 @@ server.
 - `removing_a_local_copy_snapshots_it_and_refuses_unsafe_folders` and
   `the_launcher_offers_pull_recovery_and_a_row_menu` (`editor/projects_test.odin`), with
   `a_workspace_behind_main_pulls_and_keeps_its_work` (`cook/kai`).
-- `kai.status` with `ignored` lists also
+- `kai.status` with `ignored` records the files as always and lists also
   [what the workspace does not version](../../mirai-kai/references/model.md#what-is-not-versioned)
-  and the rule that leaves each out. A publish to a public repository that would add a path named
-  like a secret fails as any refused publish does, with the paths in `why`.
+  and the line that leaves each out, as written; a list that does not read fails it with its line.
+  A publish to a public repository that would add a path named like a secret fails as any refused
+  publish does, with the paths in `why`; a backup it refuses waits with them in `backup_why`.
+  `editor_kai_says_what_the_list_leaves_out_and_why_it_refuses`.
 - In a session (`--store` of a temp folder, a server of `mirai kai serve` on 127.0.0.1):
   `kai.status`, `kai.diff`, `kai.log`, `kai.commit`, `kai.switch`, `kai.restore`, `kai.undo`,
   `kai.redo`, `kai.resolve`, `kai.bookmark`, `kai.publish`, `kai.pull`, `kai.job`, `kai.lock` and

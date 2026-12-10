@@ -548,6 +548,22 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     call,_=kai_call(a,api_kai_publish,&unnamed,Api_Kai_Job)
     _,orgs:=kai_call(a,api_kai_org,&Api_Kai_Org_Params{},Api_Kai_Orgs)
     testing.expect(t,call.failed && len(orgs.orgs[0].repositories)==0,"a refused first publish adds no repository to the org")
+    // A first public publish that would send a path named like a secret fails as a job, naming it, and makes no repository.
+    list:=fmt.tprintf("%s/%s",ka_.root,vcs.IGNORE_FILE)
+    defaults,_:=os.read_entire_file(list,context.temp_allocator)
+    kai_write(t,a,list,transmute([]u8)string("# this project leaves nothing out\n"))
+    key:=fmt.tprintf("%s/keys/id_rsa",ka_.root)
+    testing.expect(t,base.make_directory_all(fmt.tprintf("%s/keys",ka_.root))==nil)
+    kai_write(t,a,key,transmute([]u8)string("key\n"))
+    public:=Api_Kai_Publish_Params{org=org,visibility="public"}
+    call,_=kai_call(a,api_kai_publish,&public,Api_Kai_Job)
+    if !kai_ok(t,call,"public publish") {return}
+    refused:=kai_job_wait(a)
+    testing.expectf(t,refused.state=="failed" && strings.contains(refused.why,"keys/id_rsa") && strings.contains(refused.why,"Nothing was sent"),"the publish names the path whole: %v",refused^)
+    _,orgs=kai_call(a,api_kai_org,&Api_Kai_Org_Params{},Api_Kai_Orgs)
+    testing.expect(t,len(orgs.orgs[0].repositories)==0,"a refused public publish adds no repository to the org")
+    testing.expect(t,os.remove(key)==nil)
+    kai_write(t,a,list,defaults)
     kai_write(t,a,fmt.tprintf("%s/a.txt",ka_.root),transmute([]u8)string("a\n"))
     publish:=Api_Kai_Publish_Params{description="the first version",org=org,visibility="org"}
     job:^Api_Kai_Job
@@ -1118,7 +1134,6 @@ editor_kai_is_optional_until_enabled :: proc(t:^testing.T) {
     testing.expect(t,api_entity(edited_world(s),api_entity_id(edited_world(s),made))!=core.NONE,"the edit is made")
     kai_touched(s,notes)
     testing.expect(t,strings.contains(kai_snapshot(s),"does not use version control"))
-    none:Kai_None
     call,_:=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,call.failed && strings.contains(call.error.message,"kai.init"),"%s",call.error.message)
     kai_poll(s)
@@ -1194,7 +1209,6 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     w:=kai_workspace(s)
     if !testing.expect(t,w!=nil) {return}
     origin:=vcs.repo_working(&w.repo)
-    none:Kai_None
 
     // kai.status records a file written behind the editor's back.
     testing.expect_value(t,kai_stand(s,nil,""),"")
@@ -1324,4 +1338,56 @@ editor_kai_methods_record_read_and_settle_the_working_copy :: proc(t:^testing.T)
     testing.expect(t,os.rename(a,fmt.tprintf("%s/b.txt",k.root))==nil)
     call,status=kai_call(s,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && len(status.files)==1 && status.files[0].change=="R" && status.files[0].path=="b.txt" && status.files[0].from=="a.txt","%v",status.files)
+}
+
+// kai.status with ignored lists what the workspace leaves out with each
+// line as written, by path; a list that does not read fails every call that
+// records with its line, and between frames the editor says it once.
+@(test)
+editor_kai_says_what_the_list_leaves_out_and_why_it_refuses :: proc(t:^testing.T) {
+    k:=new(Kai_Fixture);defer free(k)
+    if !kai_fixture_init(t,k,"kai-ignored") {return}
+    defer kai_fixture_destroy(k)
+    s:=&k.s
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))==nil)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/.env",k.root),transmute([]u8)string("TOKEN=1\n"))==nil)
+    testing.expect(t,base.make_directory_all(fmt.tprintf("%s/web/node_modules",k.root))==nil)
+    testing.expect(t,os.write_entire_file(fmt.tprintf("%s/web/node_modules/x.js",k.root),transmute([]u8)string("x\n"))==nil)
+    testing.expect_value(t,kai_enable(s),"")
+    if !testing.expect(t,kai_workspace(s)!=nil) {return}
+
+    call,status:=kai_call(s,api_kai_status,&Api_Kai_Status_Params{ignored=true},Api_Kai_Status)
+    if !kai_ok(t,call,"kai.status with ignored") {return}
+    said:=make([dynamic]string,context.temp_allocator)
+    for x in status.ignored {
+        if x.line>0 {append(&said,fmt.tprintf("%s=%s",x.path,x.rule))}
+    }
+    testing.expect_value(t,strings.join(said[:]," ",context.temp_allocator),".env=.env web/node_modules/=node_modules/")
+    testing.expect(t,status.recorded,"the files are recorded as always")
+
+    list:=fmt.tprintf("%s/%s",k.root,vcs.IGNORE_FILE)
+    testing.expect(t,os.write_entire_file(list,transmute([]u8)string(".env\n!keep.txt\n"))==nil)
+    for ignored in ([2]bool{false,true}) {
+        params:=Api_Kai_Status_Params{ignored=ignored}
+        call,_=kai_call(s,api_kai_status,&params,Api_Kai_Status)
+        testing.expectf(t,call.failed && strings.has_prefix(call.error.message,"line 2 of .kaiignore holds a line that begins with !") && strings.has_suffix(call.error.message,"change that line"),"%v: %s",ignored,call.error.message)
+    }
+    st:=s.kai.state
+    for poll in 0..<2 {
+        s.toast_length=0
+        kai_touched(s,list)
+        st.touched_at=-1e9
+        kai_poll(s)
+        toast:=string(s.toast[:s.toast_length])
+        if poll==0 {
+            testing.expectf(t,strings.has_prefix(toast,"Kai records nothing: line 2 of .kaiignore"),"the editor says why it records nothing: %q",toast)
+        } else {
+            testing.expectf(t,toast=="","it says it once: %q",toast)
+        }
+    }
+    testing.expect(t,os.write_entire_file(list,transmute([]u8)string(".env\n"))==nil)
+    kai_touched(s,list)
+    st.touched_at=-1e9
+    kai_poll(s)
+    testing.expect(t,!st.refused,"a list that reads records again")
 }

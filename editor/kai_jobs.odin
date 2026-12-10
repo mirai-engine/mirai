@@ -9,7 +9,6 @@ import "core:time"
 import "mirai:asset"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
-import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
@@ -179,7 +178,7 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     if j.thread==nil {
         kai_watch_busy(&t.watch,false)
         j.state,j.reason=.Failed,.Other
-        j.why_length=copy(j.why[:],"Kai could not start a thread: memory ran out")
+        j.why_length=kai_text_put(j.why[:],"Kai could not start a thread: memory ran out")
         return string(j.why[:j.why_length])
     }
     return ""
@@ -232,7 +231,7 @@ kai_job_refuse :: proc(s:^Session,kind:Kai_Job_Kind,reason:Kai_Job_Reason,why:st
     kai_job_end(j)
     kai_job_clear(j)
     j^={kind=kind,state=.Failed,reason=reason}
-    j.why_length=copy(j.why[:],why)
+    j.why_length=kai_text_put(j.why[:],why)
 }
 
 // Waits for the job's thread, which its cancel ends within a slice of a wait.
@@ -277,11 +276,11 @@ kai_job_run :: proc(j:^Kai_Job) {
     e:=remote.team_open(&team,j.s)
     if e==.None {
         e=kai_job_work(j,&team)
-        why:=team.why!=""?team.why:vcs.error_text(e)
-        if e!=.None && j.why_length==0 {j.why_length=copy(j.why[:],why)}
+        why:=team.why!=""?team.why:vcs.workspace_why(j.project!=nil?&j.project.workspace:nil,e)
+        if e!=.None && j.why_length==0 {j.why_length=kai_text_put(j.why[:],why)}
         remote.team_close(&team)
     } else {
-        j.why_length=copy(j.why[:],team.why!=""?team.why:vcs.error_text(e))
+        j.why_length=kai_text_put(j.why[:],team.why!=""?team.why:vcs.error_text(e))
     }
     if e!=.None && j.reason==.None {
         #partial switch e {
@@ -331,7 +330,7 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
         ka.files_ensure(p,team,j.revision,progress,cancel) or_return
         refused:string
         if e:=ka.restore(&p.workspace,j.revision,j.paths[:],&changed,&refused);e!=.None {
-            team.why=refused!=""?refused:vcs.error_text(e)
+            team.why=refused!=""?refused:vcs.workspace_why(&p.workspace,e)
             return e
         }
         change:=kai_job_change(j,j.revision)

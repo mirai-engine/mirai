@@ -22,11 +22,11 @@ Api_Kai_File :: struct {
 }
 
 Api_Kai_Status_Params :: struct {
-    ignored:bool `mirai:"optional,label=Lists also what the workspace does not version, with the rule that leaves each out"`,
+    ignored:bool `mirai:"optional,label=Lists also what the workspace does not version, with the rule that leaves each out, after the files are recorded as always"`,
 }
 Api_Kai_Ignored :: struct {
     path:string `mirai:"label=From the folder of the project; a folder ends with a slash and stands for what it holds"`,
-    rule:string `mirai:"label=The pattern of the line of .kaiignore that leaves it out, or what a rule no list changes says"`,
+    rule:string `mirai:"label=The line of .kaiignore that leaves it out, as written, or what a rule no list changes says"`,
     line:int `mirai:"optional,label=The line of .kaiignore; 0: a rule no list changes"`,
 }
 Api_Kai_Status :: struct {
@@ -267,8 +267,13 @@ api_kai_init :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 api_kai_status :: proc(s:^Session,call:^api.Call) {
-    // While a job works on the workspace the files show as last recorded.
+    // While a job works on the workspace the files show as last recorded, and what it leaves out is not walked.
     recorded:=!kai_job_holds_project(s)
+    listed:=api.call_params(call,Api_Kai_Status_Params).ignored
+    if listed && !recorded {
+        api.call_fail(call,api.SERVER_ERROR,kai_missing(s))
+        return
+    }
     if recorded {
         w:=api_kai_workspace(s,call)
         if w==nil {return}
@@ -293,9 +298,13 @@ api_kai_status :: proc(s:^Session,call:^api.Call) {
     r.conflicts=conflicts[:]
     r.operation,r.redo=strings.clone(v.operation,call.allocator),v.redo
     r.recorded=recorded
-    if recorded && api.call_params(call,Api_Kai_Status_Params).ignored {
+    if listed {
+        w:=&s.kai.state.project.workspace
         ignored:=make([dynamic]vcs.Ignored,context.temp_allocator)
-        vcs.workspace_ignored(&s.kai.state.project.workspace,&ignored)
+        if e:=vcs.workspace_ignored(w,&ignored);e!=.None {
+            api.call_fail(call,api.SERVER_ERROR,vcs.workspace_why(w,e))
+            return
+        }
         r.ignored=make([]Api_Kai_Ignored,len(ignored),call.allocator)
         for x,i in ignored {r.ignored[i]={strings.clone(x.path,call.allocator),strings.clone(x.rule,call.allocator),x.line}}
     }

@@ -26,6 +26,11 @@ import "mirai:std/base"
 
 KAI_TEXT :: 256 // bytes of a text the editor keeps of Kai
 
+// Copies what of text fits in buffer, cut before a character it would split: the bytes copied.
+kai_text_put :: proc(buffer:[]u8,text:string) -> int {
+    return copy(buffer,text[:base.text_fit(text,len(buffer))])
+}
+
 // What the Kai tab shows: the working copy and the log, or the team.
 Kai_Tab :: enum u8 {Changes,Team}
 

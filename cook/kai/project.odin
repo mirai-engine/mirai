@@ -139,17 +139,11 @@ snapshot :: proc(w:^vcs.Workspace) -> (report:vcs.Snapshot_Report,error:vcs.Erro
     return vcs.workspace_snapshot(w)
 }
 
-// Why a snapshot failed, as the CLI and the editor say it: of a list that
-// does not read, its line and what it holds.
-snapshot_why :: proc(w:^vcs.Workspace,e:vcs.Error) -> string {
-    return e==.Ignore?vcs.ignore_refusal(w.root):vcs.error_text(e)
-}
-
 // The snapshot of a call that says through t why it failed.
 @(private)
 snapshot_said :: proc(w:^vcs.Workspace,t:^remote.Team) -> vcs.Error {
     _,e:=snapshot(w)
-    if e!=.None {t.why=snapshot_why(w,e)}
+    if e!=.None {t.why=vcs.workspace_why(w,e)}
     return e
 }
 
@@ -458,13 +452,13 @@ op_walk :: proc(w:^vcs.Workspace,steps:int,redo:bool,allocator:runtime.Allocator
 }
 
 // Why an undo or a redo did nothing, as the CLI, the Kai tab and kai.undo say it.
-undo_why :: proc(e:vcs.Error,redo:bool) -> string {
+undo_why :: proc(w:^vcs.Workspace,e:vcs.Error,redo:bool) -> string {
     #partial switch e {
     case .Missing: if redo {return "nothing to redo: no undo stands since the last operation"}
     case .Invalid_Argument: return "nothing earlier to undo: that names no earlier operation of the log"
     case .Pruned: return "the operation log was pruned there: an undo does not go past a prune"
     }
-    return vcs.error_text(e)
+    return vcs.workspace_why(w,e)
 }
 
 // The operation of the log text names by a prefix of at least CHANGE_TEXT_MIN

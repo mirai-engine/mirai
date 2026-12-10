@@ -241,8 +241,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   nothing.
 - One list, exclusions alone: no negation, no `**`, no list per folder, machine or person. An
   ignored path is out of the tree and on disk, and no checkout writes or removes it.
-- A publish to a public repository sends no path named like a secret: it is refused before the
-  upload.
+- Nothing goes up to a public repository, by publish or by backup, that adds a path named like a
+  secret: it is refused before the upload, as the server says the repository is now.
 
 ## Verification
 

@@ -69,14 +69,17 @@ Resolve :: struct {
 resolve :: proc(w:^vcs.Workspace,types:^asset.Types,ask:Resolve,out:^[dynamic]Conflict_View,why:^string,allocator:=context.temp_allocator) -> (resolved:int,error:vcs.Error) {
     held:=false
     for m in w.state.conflicts {held||=m.path==ask.file}
-    snapshot(w) or_return
+    if _,error=snapshot(w);error!=.None {
+        why^=vcs.workspace_why(w,error)
+        return
+    }
     ways:=int(ask.whole!=.Fields)+int(ask.fields || len(ask.theirs)>0)+int(ask.mark)
     if ways>1 || (ask.all && (ask.file!="" || ask.whole==.Fields || ways!=1)) || (ask.file=="" && !ask.all && ways>0) {
         why^="give a file with one way to settle it (a side whole, the fields that take theirs, or mark), all with a side whole, or a file alone or nothing to list what is in conflict"
         return 0,.Invalid_Argument
     }
     if ask.all {
-        if resolved,error=conflicts_take(w,types,ask.whole);error!=.None {why^=resolve_why(error,"a file in conflict")}
+        if resolved,error=conflicts_take(w,types,ask.whole);error!=.None {why^=resolve_why(w,error,"a file in conflict")}
     } else if ask.file!="" {
         listed:=make([dynamic]Conflict_View,context.temp_allocator)
         conflicts(w,types,&listed,allocator) or_return
@@ -98,7 +101,7 @@ resolve :: proc(w:^vcs.Workspace,types:^asset.Types,ask:Resolve,out:^[dynamic]Co
             return 0,.Invalid_Argument
         case: error=conflict_resolve(w,types,ask.file,ask.whole,ask.theirs,why)
         }
-        if error!=.None && why^=="" {why^=resolve_why(error,ask.file)}
+        if error!=.None && why^=="" {why^=resolve_why(w,error,ask.file)}
         resolved=int(error==.None)
     }
     if error!=.None {return}
@@ -106,9 +109,9 @@ resolve :: proc(w:^vcs.Workspace,types:^asset.Types,ask:Resolve,out:^[dynamic]Co
 }
 
 @(private)
-resolve_why :: proc(e:vcs.Error,file:string) -> string {
+resolve_why :: proc(w:^vcs.Workspace,e:vcs.Error,file:string) -> string {
     if e==.Io {return fmt.tprintf("%s could not be written or removed: give this user access to it",file)}
-    return vcs.error_text(e)
+    return vcs.workspace_why(w,e)
 }
 
 // Resolves every conflict of the working copy with one side whole: how many.
