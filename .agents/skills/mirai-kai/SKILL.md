@@ -277,6 +277,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_sweep_frees_what_no_ref_names`, `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,
   `a_pause_holds_a_server_at_its_point_until_released`,
   `a_server_killed_at_any_moment_keeps_what_its_refs_reach`,
+  `a_server_swept_while_it_is_written_keeps_what_its_refs_reach`,
   `a_web_view_shows_each_one_what_it_may_see`,
   `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
   `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,

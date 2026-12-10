@@ -96,6 +96,12 @@ deployed. Its options are `hub.SERVE_USAGE`.
   the last one said. A focal run kills 5; the whole harness is `KAI_KILL_DEATHS=200 mirai test
   kai/hub a_server_killed_at_any_moment_keeps_what_its_refs_reach --no-gpu` (`KAI_KILL_RECLAIM=1`
   makes its sweeps reclaim, `KAI_KILL_SEED` repeats a run).
+- The soak (`kai/hub/soak_test.odin`) has two machines upload and one of them publish while the
+  server sweeps with reclaim, as fast as it can: it passes only when it ran its time with every
+  push taken, the sweep ran to its end at least its count of times and the folder verifies
+  clean. A focal run takes 2 seconds and 3 sweeps; a long one is `KAI_SOAK_SECONDS=600
+  KAI_SOAK_SWEEPS=100 mirai test kai/hub
+  a_server_swept_while_it_is_written_keeps_what_its_refs_reach --no-gpu`.
 
 ## Limits and quotas
 
