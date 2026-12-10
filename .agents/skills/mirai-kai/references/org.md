@@ -152,8 +152,17 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   `--force`.
   `a_publish_that_would_drop_main_is_refused`,
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`.
-- A publish to a public repository lists first the paths named like secrets (`secret_paths`:
-  `.env`, keys, credentials, keystores) so the person removes them.
+- A publish to a public repository refuses, before anything is uploaded, a path named like a
+  secret that its changes add (`publish_secrets`; `SECRET_PATTERNS` in `cook/kai`: `.env`,
+  `.env.*`, SSH keys, `credentials.json`, `.npmrc`, `.netrc`, `*.pem`, `*.key`, `*.p12`, `*.pfx`,
+  `*.keystore`). Every change from where the bookmark is to the working change is asked
+  (`secret_paths`), so a commit that added one is found though a later change removed it, as its
+  bytes would go with the history. The refusal names the paths, the commit that added each when
+  it is not the working change, and what to do: a line of
+  [`.kaiignore`](model.md#what-is-not-versioned) takes a path out of the working change and
+  leaves it on disk, `mirai kai undo` takes back a commit that added one, and a file that is no
+  secret takes another name. A commit's backup is not asked: only a publish.
+  `public_publish_refuses_secret_paths`.
 - A project in no org says its repository id and the command that links it (`link_missing_why`):
   an org of this machine that lists the repository, one with another repository of the project's
   name (pull that one, or publish this one beside it), or the orgs to publish it to.

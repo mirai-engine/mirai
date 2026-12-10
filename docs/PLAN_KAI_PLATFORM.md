@@ -200,7 +200,7 @@ of a cache key stands rather than the last (A8); peers are introduced, not given
 | `kai/remote` | 6 | The client: the session (requests and answers), push, pull, fetch, publish's bookmark move, locks, watch and notes, the machine's orgs and links (`Team`). |
 | `kai/hub` | 6 | The server: accept loop and limits, authority over a folder backing, chunk and cache service, sweep, web view and its accounts. |
 | `kai/cache` | 7 | The generic cache client: keys and outputs in batch, as a member or a token's bearer. |
-| `cook/kai` | 7 | What Kai knows of Mirai: drivers, filter, workspace operations, commit, push, publish, pull, switch, undo and redo, resolve, locks, the derived data source. |
+| `cook/kai` | 7 | What Kai knows of Mirai: drivers, the checkouts a workspace leaves out, the names of secrets, workspace operations, commit, push, publish, pull, switch, undo and redo, resolve, locks, the derived data source. |
 
 - **Identity** is the device's Ed25519 key, proved in the handshake. **Authorization** is the
   server's state. **Tokens** are for bearers with no membership (a build machine): a secret the
@@ -586,6 +586,16 @@ Built:
   secret in one file (`serve --key`); its requests served by area, a file each.
 - **Safe by default.** A member of role `None`, as a device of no org, reads no repository it
   was not given, hears of none and uses no cache.
+- **What is not versioned.** Structural rules in code (`kai/ignore.odin`: `.mirai`, the folders
+  of another version control, the checkouts of plugins from git, operating-system litter) and
+  one list, `.kaiignore` at the root, versioned, exclusions alone (a name at any depth, a path
+  from the root, a folder, `*` within one name), which `mirai new` and `mirai kai init` write. A
+  path that comes to be ignored leaves the tree at the next snapshot and stays on disk; no
+  checkout writes or removes one, whichever of the two trees ignores it. `status --ignored`
+  lists what is left out and the rule. A publish to a public repository refuses, before the
+  upload, a path named like a secret that its changes add.
+  Not built: a commit's backup does not ask for secrets, and the list of a tree where it is in
+  conflict gives a checkout no rule.
 
 Pending, each declared where that was plain and refused or unused until its increment:
 

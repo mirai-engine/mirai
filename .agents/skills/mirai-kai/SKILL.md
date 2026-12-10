@@ -62,6 +62,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - Working copy, snapshots, checkout, what the editor pushes, sibling workspaces and sandboxes:
   [workspaces](references/model.md#workspaces); who calls what:
   [surfaces](references/model.md#surfaces).
+- What a workspace leaves out, `.kaiignore` and its grammar, `status --ignored`:
+  [what is not versioned](references/model.md#what-is-not-versioned).
 - The device key, the profile, what a machine keeps of its orgs (`Told`, links):
   [machine](references/org.md#the-machine).
 - The org's document, its members and repositories, roles:
@@ -104,14 +106,16 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
    `--no-kai` (the editor's New Project dialog: "Version control (Kai)"). A project that has none
    takes `mirai kai init`, or in the editor the tab's Enable Kai or `kai.init`. The editor opens
    a project with `.mirai/kai` as its workspace and never makes one by itself.
-2. Work in the files. `mirai kai status` snapshots and lists what changed and what is in
-   conflict; `diff` shows it by line or by field; `commit` closes the working change `@` (`--amend`
-   describes a change again, `--split` splits one by files); `undo [N]` and `redo [N]` walk the
-   operations `log --ops` lists; `resolve` lists and settles conflicts; `switch <change>` stands
-   the working copy on another change, and with several merges them; `restore <change> [path...]`
-   takes files of one. Agents use Kai by default (`mirai session start --sandbox` or
-   `mirai kai sandbox start`, which `reset` or `stop` takes back in place; `mirai kai workspace
-   add <folder>` for a sibling folder) and never run `publish` unless the owner asks.
+2. Work in the files. A line of `.kaiignore` leaves a file or a folder out of every snapshot
+   and on disk (`mirai kai status --ignored` lists what is left out and why). `mirai kai status`
+   snapshots and lists what changed and what is in conflict; `diff` shows it by line or by field;
+   `commit` closes the working change `@` (`--amend` describes a change again, `--split` splits one
+   by files); `undo [N]` and `redo [N]` walk the operations `log --ops` lists; `resolve` lists and
+   settles conflicts; `switch <change>` stands the working copy on another change, and with several
+   merges them; `restore <change> [path...]` takes files of one. Agents use Kai by default
+   (`mirai session start --sandbox` or `mirai kai sandbox start`, which `reset` or `stop` takes back
+   in place; `mirai kai workspace add <folder>` for a sibling folder) and never run `publish` unless
+   the owner asks.
 
 ### Share it with an org
 
@@ -173,7 +177,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 ## Invariants
 
 - `kai` imports nothing of the engine (`core`, `asset`, `project`, `host`, `engine/*`, `cook/*`,
-  `editor`): Mirai enters as a `Driver` and a `Filter` from `cook/kai`.
+  `editor`): Mirai enters as a `Driver` and the checkouts a workspace leaves out, from
+  `cook/kai`.
 - A record is one object of the store with its kind and version in its meta; hostile bytes are
   `Corrupt`, another version is refused without migration. A change's signature is checked by the
   server before a ref names it, never on a local read.
@@ -224,11 +229,16 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - What clients and browsers send is bounded and refused with a reason, never trusted. The server is
   trusted as a Git host is: it holds the repositories in the clear and its web view decides what
   each account sees by the role of its device.
-- Kai is the only version control of a project that has it: its snapshots track what
-  `project.own_path` accepts (never `.mirai` nor a `.git`, `.hg`, `.svn` or `.jj` at any depth)
-  minus the checkouts `plugins/<name>` of the plugins from git its manifest names (`sources`,
-  `cook/kai` `tracked_path`), and nothing else decides which files are the project's. A project
-  without it records nothing.
+- Kai is the only version control of a project that has it. Its snapshots track every file but
+  what the structural rules leave out (`.mirai`, a `.git`, `.hg`, `.svn` or `.jj` at any depth,
+  the checkouts `plugins/<name>` of the plugins from git its manifest names, operating-system
+  litter) and what a line of `.kaiignore` names; nothing else decides which files are versioned,
+  and each entry is asked in one place (`kai/ignore.odin`). A project without Kai records
+  nothing.
+- One list, exclusions alone: no negation, no `**`, no list per folder, machine or person. An
+  ignored path is out of the tree and on disk, and no checkout writes or removes it.
+- A publish to a public repository sends no path named like a secret: it is refused before the
+  upload.
 
 ## Verification
 
@@ -243,7 +253,10 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `op_heads_of_two_workspaces_merge`, `a_switch_cut_midway_recovers_on_status`,
   `a_change_splits_by_paths_and_undoes_in_one_operation`, `kai_imports_stay_engine_agnostic`,
   `a_checkout_writes_nothing_outside_its_root_or_into_kai`,
-  `a_workspace_added_beside_another_is_forgotten_and_pruned` and
+  `a_workspace_added_beside_another_is_forgotten_and_pruned`,
+  `an_ignored_path_leaves_the_tree_and_stays_on_disk`,
+  `a_checkout_over_an_ignored_path_leaves_the_file_untouched`,
+  `a_list_matches_names_paths_folders_and_stars`, `hostile_lists_are_refused_by_line` and
   `an_unreadable_device_secret_is_kept` in `kai`; `a_sandbox_takes_the_project_back_where_it_began`
   and `a_sibling_workspace_is_added_and_removed` in `cook/kai`; `histogram_diff_and_merge3_cases`
   and `diff_and_merge3_survive_hostile_inputs` in `std/diff`;
@@ -282,7 +295,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
-  `a_project_in_no_org_says_how_to_link_it` and
+  `a_project_in_no_org_says_how_to_link_it`, `public_publish_refuses_secret_paths` and
   `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;
   `two_machines_of_an_org_share_derived_data_through_its_cache` in `cook/import/sources`.
 - Editor: [its focal tests](../mirai-editor/references/kai.md#verification).

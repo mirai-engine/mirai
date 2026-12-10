@@ -281,9 +281,9 @@ PowerShell/cmd/Python. Builds are dev ([release builds](../../../../AGENTS.md#co
 `cook/share` transfers projects peer-to-peer over `net` and
 [exchange](../../mirai-store/references/exchange.md).
 
-- **Snapshot:** Content-chunked store tree of `project.own_path` files (excludes `.mirai` and
-  VCS). Preserves bytes + executable bit only; skips symlinks/special files with a notice.
-  `.mirai/share` caches settled file hashes.
+- **Snapshot:** Content-chunked store tree of the files no structural rule of Kai leaves out
+  (`kai.structural`: `.mirai`, VCS folders, operating-system litter). Preserves bytes + executable
+  bit only; skips symlinks/special files with a notice. `.mirai/share` caches settled file hashes.
 - **Share (`mirai share`):** Maps port, prints invite, serves ref `shares/<hash(secret)>` plus
   snapshots and `cook/cache` under a lease.
 - **Join (`mirai join`):** Fetches offer only from host, validates tree paths/bounds/case-folding

@@ -183,14 +183,8 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   inode, is cloned without reading it
   where the volume can (APFS `clonefile`, `FICLONE`) and copied where it cannot; any other comes
   from the store. A snapshot takes its new index into memory only once it is saved.
-- What a workspace tracks is a `Filter` its owner gives: for a project it is `tracked_path`
-  (`cook/kai`): `project.own_path`, which leaves out the generated folder and the folders of
-  version control, and not the checkouts of the plugins from git the manifest names (read when the
-  workspace opens and after a clone writes its files). Kai has no ignore file: what is not the
-  project's is decided where the project is defined. A file the tree holds that the filter stops
-  tracking stays in the snapshot as it was (`untracked_keep`), as a later ignore leaves a file
-  git tracks; it leaves the changes only with a checked-out tree without it, and a checkout never
-  writes or removes such a path.
+- What a workspace leaves out of its snapshots is [what is not versioned](#what-is-not-versioned):
+  rules in code and the project's list, asked of each entry in one place (`folder_scan`).
 - A sibling workspace (`vcs.workspace_add`, `cook/kai` `project_workspace_add`, `mirai kai
   workspace add <folder> [--project P]`) is another folder of the repository of a project, which an
   editor may hold: it reads that workspace's state without its lock, starts a new change on the
@@ -208,6 +202,55 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   the file. The other workspaces keep their working copies, and a commit the sandbox backed up stays
   this device's head on the server. Refused in a sandbox already, outside one and while another
   process holds the workspace. `a_sandbox_takes_the_project_back_where_it_began`.
+
+## What is not versioned
+
+- **Structural rules** are code (`kai/ignore.odin`, `ignore_entry`) and hold for every workspace,
+  whatever its list says: `.mirai` at the root (what the engine makes on each machine, with
+  Kai's own state), a `.git`, `.hg`, `.svn` or `.jj` at any depth, the checkouts its owner names
+  (`Workspace_Options.checkouts`: for a project, `plugins/<name>` of each plugin from git its
+  manifest lists in `sources`, read by `cook/kai` `checkouts_read` when the workspace opens and
+  after a clone writes its files) and operating-system litter (`.DS_Store`, `Thumbs.db`,
+  `desktop.ini`). `vcs.structural(path)` is the one answer to "is this the project's own?" that
+  the editor's watch, a session copy and `cook/share` ask.
+- **The list** is one file, `.kaiignore` at the root of the project, versioned as any file and
+  never left out itself. It only excludes: no line takes a path back in, there is no list per
+  folder, per machine or per person, and no other file decides what is versioned. `mirai new`,
+  `mirai kai init` and the tab's Enable Kai write `IGNORE_DEFAULT` when the project has none
+  (`cook/kai` `ignore_default`: `.env`, `.env.*`, `*.pem`, `*.key`, the folders of editors and of
+  package tools); a pull into a new folder writes none, as main brings its own.
+- **Grammar.** One pattern a line; spaces at its ends, blank lines and lines that begin with `#`
+  say nothing. ASCII letters match in either case on every system, so every machine versions the
+  same files.
+
+  | Line | Leaves out |
+  | --- | --- |
+  | `name` | A file or a folder of that name at any depth, with what the folder holds. |
+  | `folder/` | The same, a folder alone. |
+  | `a/b`, `/a` | A path from the root: a line with a slash before its end. |
+  | `*` | Any run of characters within one name, none included; it never crosses a slash. |
+
+  Refused, each by its line: a line that begins with `!`, a `**`, a backslash, an empty name,
+  `.` or `..` between slashes, bytes that are not text, a line of more than `PATH_MAX` bytes, a
+  pattern of `*` alone (it would leave out every file), more than `IGNORE_RULES_MAX` (1024)
+  patterns and a list of more than `IGNORE_BYTES_MAX` (64 KiB). A list with a refused line stops
+  the snapshot (`Error.Ignore`), so nothing it meant to leave out goes in; `cook/kai`
+  `snapshot_why` names the line (`mirai kai status`, the tab, `kai.status`).
+  `a_list_matches_names_paths_folders_and_stars`, `hostile_lists_are_refused_by_line`.
+- **Ignored means out of the tree.** A path a line comes to name leaves the working change at
+  the next snapshot, shown as `D`, and stays on disk; a line taken out brings its files back in.
+  A snapshot of reported paths reads the folder whole when the list itself changed. Ignored is
+  not absent: nothing in the tree or the stat index stands for an ignored path.
+  `an_ignored_path_leaves_the_tree_and_stays_on_disk`.
+- **A checkout never writes nor removes an ignored path.** A switch, a pull, an undo and a
+  restore ask the lists of both trees they go between (`ignore_of_tree`, the lines that read):
+  what either leaves out is this machine's file, so standing on an older change that versioned
+  `.env` does not overwrite the one here, and taking a change that ignores it does not delete it.
+  A sandbox's reset and stop leave ignored paths as they are for the same reason.
+  `a_checkout_over_an_ignored_path_leaves_the_file_untouched`.
+- `mirai kai status --ignored` (`kai.status` with `ignored`, `vcs.workspace_ignored`) lists what
+  the walk leaves out, a folder once, with the line of the list or the structural rule that
+  leaves each out; it records nothing.
 
 ## Surfaces
 
@@ -234,7 +277,7 @@ buttons ask for the methods.
 | Verb | What it does | Method |
 | --- | --- | --- |
 | `init` | Makes the workspace of a project's files in the machine's store. | `kai.init` |
-| `status` | Snapshots; lists the changed files (`A`, `M`, `D`, `R` with where it came from, `C` in conflict), where the copy is against main and what an undo and a redo would take. Never "no changes" with a conflict open. | `kai.status` |
+| `status [--ignored]` | Snapshots; lists the changed files (`A`, `M`, `D`, `R` with where it came from, `C` in conflict), where the copy is against main and what an undo and a redo would take. Never "no changes" with a conflict open. `--ignored` lists instead [what is not versioned](#what-is-not-versioned) and the rule that leaves each out. | `kai.status` |
 | `diff` | What a change did (`@` by default), a text by its lines and an asset by the fields its driver tells apart; `--stat` only names. | `kai.diff` |
 | `log` | The changes, newest first, with id, author, local time, description and the shape of the graph; `--ops` the operations instead. | `kai.log` |
 | `commit` | Closes the working change with its description and backs it up; with paths only those files. `--amend` describes a change again; `--split` splits one by whole files. | `kai.commit` |
