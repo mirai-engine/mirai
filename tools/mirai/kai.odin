@@ -288,7 +288,7 @@ cmd_kai :: proc(_:string,args:[]string) -> int {
         if l,pending,any:=ka.backup_pending(w.repo.s,&t,w.root);any && .Offline not_in a.flags {
             x:Transfer
             transfer_start(&x,"backing up")
-            published,be:=ka.backup(w.repo.s,&t,l,pending,&x.progress)
+            published,be:=ka.backup(w.repo.s,&t,l,pending,&x.progress,within=ka.BACKUP_WAIT)
             transfer_stop(&x)
             if be==.None {
                 fmt.println(ka.backup_text(published))

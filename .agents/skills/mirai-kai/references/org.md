@@ -114,8 +114,10 @@ one is `Too_Large` or `Invalid_Argument`, never a cut.
   another machine stands on what a device backed up (`mirai kai switch Ben@laptop`, which brings
   its files) or takes it into its working copy (`mirai kai pull Ben@laptop`). `mirai kai bookmark`
   prints both lists.
-- A device's head ends when the device leaves the org or does not move it for `HEAD_DAYS` (90):
-  what only it reached leaves the server at a later sweep. What a bookmark reaches stays.
+- A member's head never ends by its age. A device that leaves the org is recorded in
+  `Org.departed` with when it left (`DEPARTED_MAX` kept, the oldest goes first; a device that is a
+  member again is taken out), and its head ends `DEPARTED_DAYS` (30) later: what only it reached
+  leaves the server at a later sweep. What a bookmark reaches stays.
 
 ## Commit and publish
 

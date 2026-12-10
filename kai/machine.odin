@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:os"
 import "core:strings"
 import "core:time"
+import "mirai:std/base"
 import "mirai:store"
 
 // What a machine is to Kai, in its store: the device's Ed25519 seed in an
@@ -91,7 +92,9 @@ secret_file :: proc(file:string,out:[]u8) -> Error {
                 n,we:=os.write(f,out)
                 se:=os.sync(f)
                 os.close(f)
-                if we==nil && se==nil && n==len(out) {return .None}
+                // Its name outlives a power cut with it: a server that lost its key would be another to every machine.
+                folder:=file[:max(strings.last_index_any(file,"/\\"),0)]
+                if we==nil && se==nil && n==len(out) && base.folder_sync(folder!=""?folder:".") {return .None}
                 os.remove(file)
                 return .Io
             }

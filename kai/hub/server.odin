@@ -27,6 +27,10 @@ import "mirai:store"
 SERVER_CONNECTIONS :: 256
 UNPROVED_MAX :: 64           // connections that proved no key yet, in all
 UNPROVED_PER_ADDRESS :: 8    // and from one address
+GUEST_SEATS :: 32            // connections of devices that are members of no org, in all
+GUESTS_PER_ADDRESS :: 4      // and from one address
+GUEST_FRAME :: 256<<10       // bytes of the longest message a guest sends: every request but chunks fits
+STOP_SECONDS :: 10           // an upload under way when the server stops has this long to end
 FIRST_REQUEST_SECONDS :: 10  // a connection that asks nothing for this long after its handshake ends
 CONNECTIONS_PER_KEY :: 16    // connections one device key holds once proved
 IDLE_SECONDS :: 300          // a proved connection that watches nothing and asks nothing for this long ends
@@ -49,6 +53,11 @@ Server_Options :: struct {
     cache_quota:i64, // bytes the cache of one org may hold, past which a Put is refused until a sweep forgets the outputs asked for longest ago; 0: no bound
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
+    stop:time.Duration, // 0: STOP_SECONDS
+    sweeps:bool,        // a thread of the server sweeps every SWEEP_SECONDS (server_sweep)
+    connections:int,    // 0: SERVER_CONNECTIONS
+    guests:int,         // 0: GUEST_SEATS
+    guests_per_address:int, // 0: GUESTS_PER_ADDRESS
     http:string,  // IPv4 host:port of the web view, plain HTTP for a TLS proxy before it; "": none
 }
 
@@ -62,13 +71,17 @@ Server :: struct {
     backing:authority.Backing,
     listener:net.TCP_Socket,
     port:int,
+    members_lock:sync.Mutex, // of the two that follow
+    members:map[kai.Key]struct{}, // the devices that are members of an org, as last read (server_member)
+    members_read:time.Tick,
     lock:sync.Mutex,        // of what follows
-    slots:[SERVER_CONNECTIONS]Slot,
+    slots:[]Slot,
     orgs:map[kai.Org_Id]^Org_Stores,
     ended:sync.Cond,        // a slot was freed
     settled:sync.Cond,      // a store ended opening, or a request gave back one that is being removed
     stopping:bool,          // atomic
     accept:^thread.Thread,
+    sweeper:^thread.Thread, // with options.sweeps
     web:Web,
     allocator:runtime.Allocator,
 }
@@ -77,6 +90,10 @@ Server :: struct {
 server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.allocator) -> (why:string,ok:bool) {
     sv^={options=options,allocator=allocator}
     if sv.options.max_orgs<=0 {sv.options.max_orgs=ORGS_DEFAULT}
+    if sv.options.stop<=0 {sv.options.stop=STOP_SECONDS*time.Second}
+    if sv.options.connections<=0 {sv.options.connections=SERVER_CONNECTIONS}
+    if sv.options.guests<=0 {sv.options.guests=GUEST_SEATS}
+    if sv.options.guests_per_address<=0 {sv.options.guests_per_address=GUESTS_PER_ADDRESS}
     if os.make_directory_all(options.root)!=nil && !os.is_dir(options.root) {return fmt.tprintf("%s could not be made: choose a folder this user may write",options.root),false}
     me:runtime.Allocator_Error
     if sv.root,me=strings.clone(options.root,allocator);me!=nil {return "memory ran out",false}
@@ -93,6 +110,8 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
+    sv.members=make(map[kai.Key]struct{},allocator)
+    if sv.slots,me=make([]Slot,sv.options.connections,allocator);me!=nil {return fail(sv,"memory ran out")}
     address:=net.IP4_Any
     if options.host!="" {
         parsed,valid:=net.parse_ip4_address(options.host)
@@ -116,6 +135,19 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         web_stop(sv)
         net.close(listener)
         return fail(sv,"the server's thread does not start: memory ran out")
+    }
+    if sv.options.sweeps {
+        sv.sweeper=thread.create_and_start_with_poly_data(sv,proc(sv:^Server) {
+            defer kai.thread_end()
+            for {
+                for waited:=time.Duration(0);waited<SWEEP_SECONDS*time.Second;waited+=RECEIVE_SLICE {
+                    if sync.atomic_load(&sv.stopping) {return}
+                    time.sleep(RECEIVE_SLICE)
+                }
+                free_all(context.temp_allocator)
+                server_sweep(sv)
+            }
+        },server_context(sv))
     }
     return "",true
 }
@@ -141,24 +173,47 @@ server_secrets :: proc(sv:^Server) -> (why:string) {
     return "the server's key does not read: give this user access to its file (--key)"
 }
 
-// Ends every connection, waits for its thread and closes the stores.
+// Stops the server: it admits nobody more, each connection ends once the
+// request it serves is answered, one that uploads once its Put_End is, and
+// after options.stop what still runs is cut. Then it waits for every thread
+// and closes the stores, which seals what they wrote: nothing the server
+// answered for is lost.
 server_stop :: proc(sv:^Server) {
     web_stop(sv)
     sync.mutex_lock(&sv.lock)
     sync.atomic_store(&sv.stopping,true)
+    // A connection that proved no key yet has nothing in flight.
+    for x in sv.slots {
+        if x.open && x.c==nil {net.shutdown(x.socket,.Both)}
+    }
     sync.mutex_unlock(&sv.lock)
     if s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port);e==nil {net.close(s)}
     thread.join(sv.accept)
     thread.destroy(sv.accept)
+    net.close(sv.listener)
+    // A sweep under way ends at the next repository.
+    if sv.sweeper!=nil {
+        thread.join(sv.sweeper)
+        thread.destroy(sv.sweeper)
+    }
+    began:=time.tick_now()
+    cut:=false
     sync.mutex_lock(&sv.lock)
     for {
         open:=false
         for slot in sv.slots {open||=slot.open}
         if !open {break}
-        sync.cond_wait(&sv.ended,&sv.lock)
+        left:=sv.options.stop-time.tick_since(began)
+        if cut || left>0 {
+            if cut {sync.cond_wait(&sv.ended,&sv.lock)} else {sync.cond_wait_with_timeout(&sv.ended,&sv.lock,left)}
+            continue
+        }
+        cut=true
+        for x in sv.slots {
+            if x.open && x.c!=nil {kai.conn_close(x.c)}
+        }
     }
     sync.mutex_unlock(&sv.lock)
-    net.close(sv.listener)
     server_free(sv)
 }
 
@@ -175,6 +230,8 @@ server_free :: proc(sv:^Server) {
         free(o,sv.allocator)
     }
     delete(sv.orgs)
+    delete(sv.members)
+    delete(sv.slots,sv.allocator)
     delete(sv.web.sessions)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
@@ -282,7 +339,8 @@ Caller :: struct {
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
     outbox:^Outbox,      // once it watches
-    raw:[]u8,            // store.CHUNK_MAX bytes
+    guest:bool,          // its device is a member of no org and used no token: it holds a guest's seat
+    raw:[]u8,            // store.CHUNK_MAX bytes, made with out the first time chunks are asked or sent (caller_chunks)
     out:kai.Chunk_Out,
 }
 
@@ -298,40 +356,106 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
         return
     }
     defer slot_end(sv,slot,c)
-    // Once proved, the limits are the key's: one key holds few connections.
+    // Once proved, the limits are the key's: one key holds few connections,
+    // and the devices that are members of no org hold few seats together and
+    // fewer from one address, so the seats of members are never theirs.
+    member:=server_member(sv,c.peer)
     sync.mutex_lock(&sv.lock)
-    same:=0
+    same,guests,near:=0,0,0
     for x in sv.slots {
-        if x.open && x.c!=nil && x.c.peer==c.peer {same+=1}
+        if !x.open || x.c==nil {continue}
+        if x.c.peer==c.peer {same+=1}
+        if x.guest {
+            guests+=1
+            if x.address==sv.slots[slot].address {near+=1}
+        }
     }
-    if same<CONNECTIONS_PER_KEY {sv.slots[slot].proved,sv.slots[slot].c=true,c}
+    admitted:=same<CONNECTIONS_PER_KEY && (member || guests<sv.options.guests && near<sv.options.guests_per_address)
+    if admitted {sv.slots[slot].proved,sv.slots[slot].c,sv.slots[slot].guest=true,c,!member}
     sync.mutex_unlock(&sv.lock)
-    if same>=CONNECTIONS_PER_KEY {return}
+    if !admitted {return}
     kai.conn_patience(c,RECEIVE_SLICE)
-    buffer,be:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
-    raw,re:=make([]u8,store.CHUNK_MAX)
-    defer delete(buffer)
-    defer delete(raw)
-    if be!=nil || re!=nil {return}
-    se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,raw=raw}
+    se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,guest=!member}
     defer crypto.zero_explicit(&se.tokens,size_of(se.tokens))
     defer watch_end(&se)
-    oe:kai.Error
-    if se.out,oe=kai.chunk_out_make(c,.Chunks,nil);oe!=.None {return}
-    defer kai.chunk_out_destroy(&se.out)
+    defer {
+        delete(se.raw)
+        kai.chunk_out_destroy(&se.out)
+    }
+    buffer:[]u8
+    defer delete(buffer)
     first:=true
     for {
         free_all(context.temp_allocator)
+        // What a connection receives into is its class's: a guest's holds no chunks.
+        if size:=(se.guest?GUEST_FRAME:kai.FRAME_MAX)+kai.NOISE_TAG;len(buffer)!=size {
+            delete(buffer)
+            be:runtime.Allocator_Error
+            if buffer,be=make([]u8,size);be!=nil {return}
+        }
         wait:=sv.options.idle>0?sv.options.idle:IDLE_SECONDS*time.Second
         if first {wait=sv.options.first_request>0?sv.options.first_request:FIRST_REQUEST_SECONDS*time.Second}
         if se.outbox!=nil {wait=0}
-        kind,body,ok:=kai.conn_receive(c,buffer,&sv.stopping,wait)
+        // An upload under way when the server stops goes on to its Put_End (server_stop).
+        kind,body,ok:=kai.conn_receive(c,buffer,se.put_open?nil:&sv.stopping,wait)
         if !ok || len(body)<4 {return}
         first=false
         id:=u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24
         r:=kai.Reader{data=body[4:]}
         if !request(&se,kind,id,&r) {return}
     }
+}
+
+// Whether key is a member of an org of this server, asked as a connection
+// proves it: the members of every org are read again at most every
+// ROLE_SECONDS, so a crowd of keys the server never saw costs it one reading
+// of its orgs.
+@(private)
+server_member :: proc(sv:^Server,key:kai.Key) -> bool {
+    sync.mutex_lock(&sv.members_lock)
+    defer sync.mutex_unlock(&sv.members_lock)
+    if sv.members_read=={} || time.tick_since(sv.members_read)>ROLE_SECONDS*time.Second {
+        clear(&sv.members)
+        orgs,_:=authority.orgs_list(sv.backing)
+        for org in orgs {
+            if o,e:=authority.org_read(sv.backing,org);e==.None {
+                for m in o.members {sv.members[m.key]={}}
+            }
+        }
+        sv.members_read=time.tick_now()
+    }
+    return key in sv.members
+}
+
+// Gives a guest's connection a member's seat: its device is a member of an
+// org, whose next connections are a member's at once, or bears a token of one.
+@(private)
+caller_admit :: proc(se:^Caller,member:bool) {
+    if member {
+        sync.mutex_lock(&se.sv.members_lock)
+        se.sv.members[se.key]={}
+        sync.mutex_unlock(&se.sv.members_lock)
+    }
+    if !se.guest {return}
+    se.guest=false
+    sync.mutex_lock(&se.sv.lock)
+    se.sv.slots[se.slot].guest=false
+    sync.mutex_unlock(&se.sv.lock)
+}
+
+// Makes what a session sends and takes chunks with, the first time it does.
+@(private)
+caller_chunks :: proc(se:^Caller) -> bool {
+    if se.raw!=nil {return true}
+    raw,re:=make([]u8,store.CHUNK_MAX)
+    out,oe:=kai.chunk_out_make(se.c,.Chunks,nil)
+    if re!=nil || oe!=.None {
+        delete(raw)
+        kai.chunk_out_destroy(&out)
+        return false
+    }
+    se.raw,se.out=raw,out
+    return true
 }
 
 // --- Answers ---
@@ -428,9 +552,17 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
          .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources:
-        return request_refs(se,kind,id,org,r)
-    case .Missing,.Put,.Put_End,.Get,.Graph: return request_storage(se,kind,id,org,r)
-    case .Cache_Get,.Cache_Put: return request_cache(se,kind,id,org,r)
+        served:=request_refs(se,kind,id,org,r)
+        // A guest that made an org or redeemed an invite is a member from here on.
+        if se.guest && served && (kind==.Org_Create || kind==.Invite_Redeem) {
+            se.standing={}
+            session_standing(se,org)
+        }
+        return served
+    case .Missing,.Put,.Put_End,.Get,.Graph,.Cache_Get,.Cache_Put:
+        if !caller_chunks(se) {return false}
+        if kind==.Cache_Get || kind==.Cache_Put {return request_cache(se,kind,id,org,r)}
+        return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
     case .Obliterate,.Org_Policy,.Cache_Purge,.Cache_Stats,.Audit_Read: return request_pending(se,kind,id,r)
     }

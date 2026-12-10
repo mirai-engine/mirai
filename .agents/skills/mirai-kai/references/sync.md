@@ -78,7 +78,7 @@ answered and closes.
 | `Token_Use` | org, secret | the scopes this connection gained |
 | `Refs_Read` | org, repository | the repository's refs document, its holds in it |
 | `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does |
-| `Missing` | org, repository, addresses[] | those the server lacks |
+| `Missing` | org, repository, addresses[] | the bytes the org's quota leaves there, then those the server lacks |
 | `Put` | org, repository, chunks | none: the `Put_End` after it answers |
 | `Put_End` | org, repository | chunks and bytes kept, or the first refusal |
 | `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
@@ -129,7 +129,10 @@ inside a publish, before the bookmark moves.
   once per level: the machine holds its own history, so `Span` lists what is new against what the
   server's refs name (`known`), and `Missing` asks which of those objects the server lacks (files
   first, then folders, then changes, each before what names it), then which of their chunks, and
-  `Put` sends those. A push cut midway starts again at `Missing` and repeats nothing.
+  `Put` sends those. A push cut midway starts again at `Missing` and repeats nothing. What the
+  chunks take as the store keeps them is weighed against the room `Missing` said the org's quota
+  leaves (`Session.room`): a push that does not fit sends nothing and is `No_Space` with both
+  numbers.
 - `push_head` then moves this device's head (`Head_Set`). The server checks first that every
   object the target reaches beyond its refs is whole and every new change signed by its author
   (`history_lacking`), commits its store, and only then moves the head: a change nobody signed is
@@ -141,7 +144,9 @@ inside a publish, before the bookmark moves.
   said last, does not hold; none for a reader or a project in no org) as this device's head; it
   is a writer's, reads the store alone so it runs beside whatever works on the project, and with
   the progress of `remote.Progress`, `backup_text` says what it uploaded or that the server had
-  it.
+  it. `mirai kai commit` waits `BACKUP_WAIT` (2 s) for a server that does not answer, from the
+  dial to the end of the handshake (`within`), then returns with the commit made; it goes up with
+  the next one.
 
 ## Publish
 

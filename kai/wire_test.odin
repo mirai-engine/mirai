@@ -343,6 +343,45 @@ two_ends_of_different_wires_are_each_told_so :: proc(t:^testing.T) {
     }
 }
 
+// An end that says nothing, or that lets its bytes fall one by one, is waited
+// for as long as the caller said from its dial, and no longer.
+@(test)
+a_handshake_ends_by_its_deadline_however_the_other_end_sends :: proc(t:^testing.T) {
+    Other :: struct {listener:net.TCP_Socket,drips:bool}
+    for drips in ([]bool {false,true}) {
+        listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+        if !testing.expect(t,le==nil,"listens") {return}
+        bound,_:=net.bound_endpoint(listener)
+        other:=Other{listener,drips}
+        run:=thread.create_and_start_with_poly_data(&other,proc(x:^Other) {
+            socket,_,e:=net.accept_tcp(x.listener)
+            if e!=nil {return}
+            defer net.close(socket)
+            if !x.drips {
+                // Says nothing until the other end is gone.
+                rest:[256]u8
+                for {
+                    if n,re:=net.recv_tcp(socket,rest[:]);re!=nil || n<=0 {return}
+                }
+            }
+            banner:=WIRE_BANNER
+            net.send_tcp(socket,transmute([]u8)banner)
+            for began:=time.tick_now();time.tick_since(began)<3*time.Second; {
+                if _,se:=net.send_tcp(socket,{0x5a});se!=nil {return}
+                time.sleep(40*time.Millisecond)
+            }
+        },context)
+        began:=time.tick_now()
+        c,e:=conn_dial(fmt.tprintf("127.0.0.1:%d",bound.port),identity_make(),{},nil,400*time.Millisecond)
+        took:=time.tick_since(began)
+        testing.expectf(t,c==nil && e==.Unreachable && took>=300*time.Millisecond && took<1500*time.Millisecond,"drips %v: %v after %v",drips,e,took)
+        if c!=nil {conn_free(c)}
+        thread.join(run)
+        thread.destroy(run)
+        net.close(listener)
+    }
+}
+
 // Two processes that make a machine's key at once end with the same one.
 @(test)
 a_machine_key_made_twice_at_once_is_one :: proc(t:^testing.T) {

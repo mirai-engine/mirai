@@ -5,6 +5,7 @@ import "core:crypto"
 import "core:fmt"
 import "core:strings"
 import "core:sync"
+import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
 import "mirai:store"
@@ -175,15 +176,16 @@ team_org_forget :: proc(t:^Team,id:kai.Org_Id) -> kai.Error {
     return kai.store_error(store.commit(t.store))
 }
 
-// Opens a session to the server of an org this machine is in.
-team_connect :: proc(t:^Team,org:kai.Org_Id,l:^Session,cancel:^bool=nil) -> kai.Error {
+// Opens a session to the server of an org this machine is in. within, when
+// not zero, is how long a server that does not answer is waited for.
+team_connect :: proc(t:^Team,org:kai.Org_Id,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
     _,server,e:=team_org(t,org)
     if e!=.None {return team_fail(t,e,"this machine is in no such org: mirai kai org lists its orgs")}
-    return team_dial(t,server,l,cancel)
+    return team_dial(t,server,l,cancel,within)
 }
 
-team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil) -> kai.Error {
-    #partial switch e:=session_open(l,server,t.identity,cancel!=nil?cancel:t.cancel,t.allocator);e {
+team_dial :: proc(t:^Team,server:string,l:^Session,cancel:^bool=nil,within:time.Duration=0) -> kai.Error {
+    #partial switch e:=session_open(l,server,t.identity,cancel!=nil?cancel:t.cancel,t.allocator,within);e {
     case .None: return .None
     case .Invalid_Argument: return team_fail(t,e,"a server is named host:port#key, as mirai kai serve prints it")
     case .Unauthorized: return team_fail(t,e,fmt.tprintf("what answers at %s is not that server: check its name (host:port#key) with who runs it",server_host(server)))

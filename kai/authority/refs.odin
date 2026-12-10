@@ -367,16 +367,18 @@ lock_drop :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:
     return 0,.Busy
 }
 
-// Ends the heads of the devices the org no longer lists and of those that
-// pushed nothing since before (ns): what only they reached leaves the server
-// at a later sweep. What a bookmark reaches stays whoever pushed it.
+// Ends the heads of the devices that left the org before before (ns), or
+// that it has no record of: what only they reached leaves the server at a
+// later sweep. A member's head never ends by its age, and what a bookmark
+// reaches stays whoever pushed it.
 heads_retire :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,before:i64,allocator:=context.temp_allocator) -> (retired:int,error:Error) {
     o,_:=org_load(b,org,allocator) or_return
     for _ in 0..<UPDATE_TRIES {
         refs,version:=refs_load(b,org,repo,allocator) or_return
         retired=0
         #reverse for h,i in refs.heads {
-            if _,member:=org_role(&o,h.key);member && h.moved>=before {continue}
+            if _,member:=org_role(&o,h.key);member {continue}
+            if at,left:=place(o.departed[:],h.key);left && o.departed[at].left_at>=before {continue}
             ordered_remove(&refs.heads,i)
             retired+=1
         }

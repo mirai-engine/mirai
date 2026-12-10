@@ -142,8 +142,9 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
 - **An org needs a server.** Two machines with no server run `mirai kai serve` on one of them.
   Orgs between machines with no server at all, and derived data shared that way, are lost
   function, accepted.
-- **Retention.** Nothing a bookmark reaches is ever dropped by default; a device's head ends
-  after a time unmoved; the quota refuses writes; the cache evicts by last use.
+- **Retention.** Nothing a bookmark reaches is ever dropped by default; a member's head never
+  ends by its age, and that of a device that left its org ends 30 days later; the quota refuses
+  a push before it uploads; the cache evicts by last use.
 - **Names.** No two repositories of an org share a name, whatever its case (the authority
   refuses it), and `Role.Node` goes: a server is no member.
 - **`mirai share`/`join`** (`cook/share` over `exchange`) is another feature and stays. It is a
@@ -558,8 +559,9 @@ loopback only.
   for the org's cache; no command pushes or pulls with a token. A build machine is the only
   bearer the plan names (section 2).
 - **Unreachable chunks are kept `store.GRACE` (an hour), not seven days (3.2).** A device's head
-  keeps a pushed change reachable for `HEAD_DAYS`, and a push cut before its `Head_Set` that
-  resumes later sends again what its `Missing` finds lacking.
+  keeps a pushed change reachable while it is a member and `DEPARTED_DAYS` after it left, and a
+  push cut before its `Head_Set` that resumes later sends again what its `Missing` finds
+  lacking.
 - **No server key is built in (decision 1).** `MIRAI_KAI_SERVER` alone names the default for
   `mirai kai org new`: no hosted server exists yet whose key a build could carry.
 
@@ -586,6 +588,12 @@ Built:
   secret in one file (`serve --key`); its requests served by area, a file each.
 - **Safe by default.** A member of role `None`, as a device of no org, reads no repository it
   was not given, hears of none and uses no cache.
+- **Admission and stop.** Devices of no org hold few seats together and fewer from one address,
+  with short frames and nothing kept for chunks until asked; `Missing` says what the quota leaves,
+  so a push that does not fit sends nothing; `Org.departed` records who left, whose heads stay 30
+  days; the server stops clean on a signal, after what it answered for, with each document and
+  its folder synced; a commit waits 2 s for its backup. `SERVER_CONNECTIONS` stays 256 until a
+  Linux server is measured with 1,000 and 4,096 watchers (`many_watchers_say_what_a_seat_costs`).
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
@@ -595,11 +603,9 @@ Pending, each declared where that was plain and refused or unused until its incr
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
-- A log of what changes an org (`Audit_Read`), the journal of a bookmark's moves and the list
-  of who left.
+- A log of what changes an org (`Audit_Read`) and the journal of a bookmark's moves.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
-- Uploads that resume across machines (`Uploads`), a sweep with a horizon, admission before a
-  push, and the wait of a commit for its backup.
+- Uploads that resume across machines (`Uploads`) and a sweep with a horizon.
 - The web view's sign-in by a one-use link its device signs, in place of a password.
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.

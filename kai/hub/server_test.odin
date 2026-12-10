@@ -48,6 +48,9 @@ test_server :: proc(sv:^Server) -> string {
 test_start :: proc(t:^testing.T,sv:^Server,folder:string,options:=Server_Options{}) -> bool {
     o:=options
     o.root,o.host,o.port=strings.concatenate({folder,"/server"},context.temp_allocator),"127.0.0.1",-1
+    // Every machine of a test comes from one address, a member of an org or
+    // not yet: what bounds those that are of none has a test of its own.
+    if o.guests==0 {o.guests,o.guests_per_address=SERVER_CONNECTIONS,SERVER_CONNECTIONS}
     why,ok:=server_start(sv,o)
     return testing.expectf(t,ok,"the server starts: %s",why)
 }
@@ -814,10 +817,9 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
 }
 
 // A sweep keeps what a bookmark or a device's head of a listed repository
-// reaches, and a push made within the grace of the store; a head that did not
-// move for HEAD_DAYS ends, and what only it reached leaves the disk once its
-// pack is sealed. A cache at its quota forgets the outputs asked for longest
-// ago, and the server forgets when they were asked for.
+// reaches, and a push made within the grace of the store; a member's head
+// never ends by its age. A cache at its quota forgets the outputs asked for
+// longest ago, and the server forgets when they were asked for.
 @(test)
 a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     folder:=base.test_folder(t,"kai-server-sweep")
@@ -839,10 +841,10 @@ a_sweep_frees_what_no_ref_names :: proc(t:^testing.T) {
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,loose,{kept}),kai.Error.None)
     swept:=server_sweep(&sv)
     testing.expectf(t,swept.heads==0 && swept.bytes==0,"a fresh head and a fresh push stay: %v",swept)
-    swept=server_sweep(&sv,time.time_add(time.now(),(HEAD_DAYS+1)*24*time.Hour))
-    testing.expectf(t,swept.heads==1,"a head gone quiet ends: %v",swept)
+    swept=server_sweep(&sv,time.time_add(time.now(),400*24*time.Hour))
+    testing.expectf(t,swept.heads==0,"a member's head never ends by its age: %v",swept)
     refs,_,_:=remote.refs_read(&a.l,org,repo)
-    testing.expect(t,len(refs.heads)==0 && len(refs.bookmarks)==1,"main stays")
+    testing.expect(t,len(refs.heads)==1 && len(refs.bookmarks)==1,"main stays")
     lacking,le:=kai.history_lacking(server_store(&sv,org,repo),nil,kept)
     testing.expect(t,le==.None && lacking==0,"what main reaches is whole on the server")
 
@@ -887,11 +889,20 @@ a_sweep_covers_every_org_on_disk :: proc(t:^testing.T) {
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
     loose:=change_of(t,&a.s,&a.identity,{{"loose.bin",noise_text(1<<20,2)}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,loose,nil),kai.Error.None)
+    // Its head ends once the device left the org long enough ago.
+    secret,_:=remote.invite_make(&a.l,org,.Admin,"bo",3600)
+    other:remote.Session
+    if testing.expect_value(t,remote.session_open(&other,test_server(&sv),kai.identity_make()),kai.Error.None) {
+        _,re:=remote.invite_redeem(&other,org,secret,"bo","laptop")
+        testing.expect_value(t,re,kai.Error.None)
+        testing.expect_value(t,remote.member_remove(&other,org,a.identity.key),kai.Error.None)
+        remote.session_close(&other)
+    }
     device_close(&a)
     server_stop(&sv)
     if !test_start(t,&sv,folder,{open=true}) {return}
     defer server_stop(&sv)
-    swept:=server_sweep(&sv,time.time_add(time.now(),(HEAD_DAYS+1)*24*time.Hour))
+    swept:=server_sweep(&sv,time.time_add(time.now(),(DEPARTED_DAYS+1)*24*time.Hour))
     testing.expectf(t,swept.heads==1 && swept.bytes>0,"an org no request opened is swept: %v",swept)
 }
 
@@ -1505,7 +1516,7 @@ a_removal_races_requests_and_each_is_answered :: proc(t:^testing.T) {
     repo:=kai.random_id(kai.Repo_Id)
     testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
     work:=change_of(t,&a.s,&a.identity,{{"a.bin",noise_text(200<<10,1)}})
-    Asker :: struct {l:remote.Session,s:store.Store,org:kai.Org_Id,repo:kai.Repo_Id,chunks:[]store.Hash,stop:bool,asked,ended:int}
+    Asker :: struct {l:remote.Session,s:store.Store,org:kai.Org_Id,repo:kai.Repo_Id,chunks:[]store.Hash,stop:bool,asked:int}
     askers:[3]Asker
     threads:[3]^thread.Thread
     chunks:=chunks_of(t,&a.s,work)
@@ -1523,10 +1534,6 @@ a_removal_races_requests_and_each_is_answered :: proc(t:^testing.T) {
                 remote.missing(&x.l,x.org,x.repo,x.chunks)
                 remote.get(&x.l,&x.s,x.org,x.repo,x.chunks[:1],&got)
                 x.asked+=1
-                if x.l.c==nil {
-                    x.ended+=1
-                    return
-                }
                 free_all(context.temp_allocator)
             }
         })
@@ -1541,7 +1548,8 @@ a_removal_races_requests_and_each_is_answered :: proc(t:^testing.T) {
         sync.atomic_store(&x.stop,true)
         thread.join(threads[i])
         thread.destroy(threads[i])
-        testing.expectf(t,x.ended==0 && x.asked>0,"asker %d was answered every time: %d asked, %d ended",i,x.asked,x.ended)
+        _,_,oe:=remote.org_read(&x.l,org)
+        testing.expectf(t,oe==.None && x.asked>0,"asker %d was answered every time, and its connection stands: %d asked, %v",i,x.asked,oe)
         remote.session_close(&x.l)
         store.close(&x.s)
     }
@@ -1655,4 +1663,358 @@ an_org_tells_its_members_alone :: proc(t:^testing.T) {
         event,ee=remote.event_wait(&n.l,5*time.Second)
         testing.expectf(t,ee==.None && event.kind==.Org,"a member is told the org moved: %v %v",ee,event.kind)
     }
+}
+
+// The devices that are members of no org hold few seats together and fewer
+// from one address, whatever they ask, and members connect all the same; one
+// that joins an org or bears a token of one holds a member's seat from then
+// on, and leaves a guest's to the next.
+@(test)
+a_stranger_cannot_take_the_seats_of_members :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-guests")
+    // What the server answers a device of no org that it admitted: the org is none it may see.
+    admitted :: proc(l:^remote.Session,org:kai.Org_Id) -> bool {
+        _,_,e:=remote.org_read(l,org)
+        return e==.Missing
+    }
+    guests_held :: proc(sv:^Server) -> (n:int) {
+        sync.mutex_lock(&sv.lock)
+        defer sync.mutex_unlock(&sv.lock)
+        for x in sv.slots {n+=int(x.open && x.guest)}
+        return
+    }
+    for cs in ([]struct {guests,near,seats:int} {{8,3,3},{2,8,2}}) {
+        sv:Server
+        if !test_start(t,&sv,folder,{guests=cs.guests,guests_per_address=cs.near}) {return}
+        defer server_stop(&sv)
+        a:Device
+        if !device_open(t,&a,&sv,fmt.tprintf("%s/%d",folder,cs.guests),"a") {return}
+        defer device_close(&a)
+        org:=kai.random_id(kai.Org_Id)
+        repo:=kai.random_id(kai.Repo_Id)
+        testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",sv.operator),kai.Error.None)
+        testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+        strangers:[12]remote.Session
+        defer for &l in strangers {remote.session_close(&l)}
+        seated:=0
+        for &l in strangers[:8] {
+            if remote.session_open(&l,test_server(&sv),kai.identity_make())==.None && admitted(&l,org) {seated+=1}
+        }
+        testing.expectf(t,seated==cs.seats && guests_held(&sv)==cs.seats,"%d strangers hold a seat, of %d: %d do",seated,cs.seats,guests_held(&sv))
+        // Members take theirs as if no stranger had come.
+        mine:[CONNECTIONS_PER_KEY-1]remote.Session
+        for &l,i in mine {
+            testing.expect_value(t,remote.session_open(&l,test_server(&sv),a.identity),kai.Error.None)
+            _,_,e:=remote.org_read(&l,org)
+            testing.expectf(t,e==.None,"connection %d of a member is served: %v",i,e)
+        }
+        for &l in mine {remote.session_close(&l)}
+        if cs.near>cs.seats {continue}
+        // One that redeems an invite, and one that bears a token, are guests no more.
+        secret,_:=remote.invite_make(&a.l,org,.Reader,"guest",3600)
+        _,re:=remote.invite_redeem(&strangers[0],org,secret,"guest","laptop")
+        testing.expect_value(t,re,kai.Error.None)
+        token,te:=remote.token_make(&a.l,org,{.Read},"ci",3600)
+        testing.expect_value(t,te,kai.Error.None)
+        _,ue:=remote.token_use(&strangers[1],org,token)
+        testing.expect_value(t,ue,kai.Error.None)
+        testing.expect_value(t,guests_held(&sv),cs.seats-2)
+        _,_,oe:=remote.org_read(&strangers[0],org)
+        testing.expect_value(t,oe,kai.Error.None)
+        _,_,fe:=remote.refs_read(&strangers[1],org,repo)
+        testing.expect_value(t,fe,kai.Error.None)
+        for &l,i in strangers[8:] {
+            testing.expect_value(t,remote.session_open(&l,test_server(&sv),kai.identity_make()),kai.Error.None)
+            testing.expectf(t,admitted(&l,org)==(i<2),"stranger %d after two left their seats",i)
+        }
+    }
+}
+
+// What the server keeps for a guest is small until it is asked for more: the
+// bytes a connection sends from and takes chunks with are made when it does.
+@(test)
+a_connection_keeps_what_it_uses :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-lazy")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a:Device
+    if !device_open(t,&a,&sv,folder,"a") {return}
+    defer device_close(&a)
+    held :: proc(sv:^Server,key:kai.Key) -> (bytes:int) {
+        sync.mutex_lock(&sv.lock)
+        defer sync.mutex_unlock(&sv.lock)
+        for x in sv.slots {
+            if x.open && x.c!=nil && x.c.peer==key {bytes+=len(x.c.plain)+len(x.c.out)}
+        }
+        return
+    }
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    _,_,e:=remote.org_read(&a.l,org)
+    testing.expect_value(t,e,kai.Error.Missing)
+    testing.expect(t,held(&sv,a.identity.key)<=2*kai.SEND_MIN+64,"a guest that asked little is kept little for")
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    // A member's frames are as long as the wire lets them: a push goes whole, and comes back.
+    work:=change_of(t,&a.s,&a.identity,{{"a.bin",noise_text(3<<20,1)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,work,nil),kai.Error.None)
+    b:Device
+    if !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&b)
+    secret,_:=remote.invite_make(&a.l,org,.Reader,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    testing.expect_value(t,remote.pull_graph(&b.l,&b.s,org,repo,work,nil),kai.Error.None)
+    lacking:=make([dynamic]store.Hash,context.temp_allocator)
+    testing.expect_value(t,remote.get(&b.l,&b.s,org,repo,chunks_of(t,&a.s,work),&lacking),kai.Error.None)
+    testing.expect_value(t,len(lacking),0)
+    // A guest that sends what only a member may is let go.
+    stranger:remote.Session
+    if !testing.expect_value(t,remote.session_open(&stranger,test_server(&sv),kai.identity_make()),kai.Error.None) {return}
+    defer remote.session_close(&stranger)
+    long:=make([]u8,GUEST_FRAME+1,context.temp_allocator)
+    testing.expect(t,kai.conn_send(stranger.c,.Put,long))
+    _,_,se:=remote.org_read(&stranger,org)
+    testing.expect_value(t,se,kai.Error.Unreachable)
+}
+
+// A push that does not fit what the org's quota leaves is refused on the
+// machine, with nothing sent; one that fits goes, and the server refuses at
+// its Put_End what came all the same.
+@(test)
+a_push_over_the_quota_is_refused_before_it_uploads :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-quota-early")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true,quota=1<<20}) {return}
+    defer server_stop(&sv)
+    a,r:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&r,&sv,folder,"r") {return}
+    defer device_close(&a)
+    defer device_close(&r)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Reader,"ro",3600)
+    _,re:=remote.invite_redeem(&r.l,org,secret,"ro","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    small:=change_of(t,&a.s,&a.identity,{{"small.bin",noise_text(200<<10,1)}})
+    large:=change_of(t,&a.s,&a.identity,{{"large.bin",noise_text(3<<20,2)}})
+    counted:remote.Progress
+    a.l.progress=&counted
+    e:=remote.push_head(&a.l,&a.s,org,repo,large,nil)
+    testing.expectf(t,e==.No_Space && a.l.refusal==.Full && strings.contains(a.l.why,"left on the server"),"a push past the quota is refused: %v %v %s",e,a.l.refusal,a.l.why)
+    testing.expect_value(t,counted.total,0)
+    testing.expect_value(t,counted.chunks,0)
+    chunks:=chunks_of(t,&a.s,large)
+    kept:=0
+    if s:=server_store(&sv,org,repo);s!=nil {
+        for c in chunks {kept+=int(store.chunk_here(s,c))}
+    }
+    testing.expect_value(t,kept,0)
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,small,nil),kai.Error.None)
+    // Who asks is told what is left; whether it may write is its Put's to say.
+    _,me:=remote.missing(&a.l,org,repo,chunks[:1])
+    testing.expectf(t,me==.None && a.l.room>0 && a.l.room<1<<20,"what is left is said: %d",a.l.room)
+    own:=change_of(t,&r.s,&r.identity,{{"r.txt","mine"}})
+    testing.expect_value(t,remote.push_head(&r.l,&r.s,org,repo,own,nil),kai.Error.Unauthorized)
+    // The server stands behind it: the same chunks, sent all the same, are refused at their end.
+    e=remote.put(&a.l,&a.s,org,repo,chunks)
+    testing.expectf(t,e==.No_Space && a.l.refusal==.Full,"what came all the same is refused: %v %v",e,a.l.refusal)
+}
+
+// What a machine is told a store lacks is the room it has, then addresses:
+// an answer that is not is the end of its session.
+@(test)
+a_hostile_answer_to_what_is_missing_ends_the_session :: proc(t:^testing.T) {
+    Fake :: struct {listener:net.TCP_Socket,identity:kai.Identity,answers:[][]u8}
+    address:=store.address_of_bytes({1})
+    room:[8]u8={0,0,16,0,0,0,0,0}
+    answers:=[][]u8{
+        {},
+        room[:7],
+        slice.concatenate([][]u8{room[:],{2,0},address[:]},context.temp_allocator),
+        slice.concatenate([][]u8{room[:],{1,0},address[:],{9}},context.temp_allocator),
+        slice.concatenate([][]u8{{1,0},address[:]},context.temp_allocator),
+    }
+    listener,le:=net.listen_tcp({net.IP4_Loopback,0})
+    if !testing.expect(t,le==nil,"listens") {return}
+    defer net.close(listener)
+    bound,_:=net.bound_endpoint(listener)
+    fake:=Fake{listener,kai.identity_make(),answers}
+    run:=thread.create_and_start_with_poly_data(&fake,proc(f:^Fake) {
+        defer kai.thread_end()
+        buffer:=make([]u8,kai.FRAME_MAX+kai.NOISE_TAG)
+        defer delete(buffer)
+        for answer in f.answers {
+            socket,remote,e:=net.accept_tcp(f.listener)
+            if e!=nil {return}
+            c,ce:=kai.conn_accept(socket,remote,f.identity)
+            if ce!=.None {
+                net.close(socket)
+                continue
+            }
+            if _,body,ok:=kai.conn_receive(c,buffer);ok && len(body)>=4 {kai.conn_send(c,.Ok,body[:4],answer)}
+            // Until the machine hung up, so what was sent is read.
+            kai.conn_receive(c,buffer)
+            kai.conn_free(c)
+        }
+    })
+    for answer,i in answers {
+        l:remote.Session
+        if !testing.expect_value(t,remote.session_open(&l,kai.server_text(fmt.tprintf("127.0.0.1:%d",bound.port),fake.identity.key),kai.identity_make()),kai.Error.None) {break}
+        _,e:=remote.missing(&l,kai.random_id(kai.Org_Id),kai.random_id(kai.Repo_Id),{address})
+        testing.expectf(t,e==.Corrupt,"answer %d (%d bytes): %v",i,len(answer),e)
+        remote.session_close(&l)
+    }
+    thread.join(run)
+    thread.destroy(run)
+}
+
+// The heads of a device that left its org stay for DEPARTED_DAYS, so what
+// only they reach is kept that long; a member's stay whatever their age, and
+// a device that is a member again is none that left.
+@(test)
+departed_member_heads_survive_30_days :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-departed")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    defer server_stop(&sv)
+    a,b:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&b,&sv,folder,"b") {return}
+    defer device_close(&a)
+    defer device_close(&b)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    secret,_:=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    _,re:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    mine:=change_of(t,&a.s,&a.identity,{{"mine.bin",noise_text(300<<10,1)}})
+    theirs:=change_of(t,&b.s,&b.identity,{{"theirs.bin",noise_text(300<<10,2)}})
+    testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,mine,nil),kai.Error.None)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,org,repo,theirs,nil),kai.Error.None)
+    testing.expect_value(t,remote.member_remove(&a.l,org,b.identity.key),kai.Error.None)
+    o,oe:=authority.org_read(sv.backing,org)
+    testing.expect(t,oe==.None && len(o.departed)==1 && o.departed[0].key==b.identity.key && o.departed[0].left_at>0,"the org records who left and when")
+    day:=24*time.Hour
+    heads :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> int {
+        refs,_:=authority.refs_read(sv.backing,org,repo,{},true)
+        return len(refs.heads)
+    }
+    for days in ([]time.Duration{0,DEPARTED_DAYS-1}) {
+        swept:=server_sweep(&sv,time.time_add(time.now(),days*day))
+        testing.expectf(t,swept.heads==0 && heads(&sv,org,repo)==2,"%d days after it left, its head stays: %v",days,swept)
+        lacking,le:=kai.history_lacking(server_store(&sv,org,repo),nil,theirs)
+        testing.expect(t,le==.None && lacking==0,"and what it reaches is whole on the server")
+    }
+    swept:=server_sweep(&sv,time.time_add(time.now(),(DEPARTED_DAYS+1)*day))
+    testing.expectf(t,swept.heads==1 && heads(&sv,org,repo)==1,"past its days the head of who left ends: %v",swept)
+    swept=server_sweep(&sv,time.time_add(time.now(),4000*day))
+    testing.expectf(t,swept.heads==0 && heads(&sv,org,repo)==1,"a member's head stays whatever its age: %v",swept)
+    // Back in the org, it is none that left.
+    secret,_=remote.invite_make(&a.l,org,.Writer,"bo",3600)
+    _,re=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re,kai.Error.None)
+    o,oe=authority.org_read(sv.backing,org)
+    testing.expect(t,oe==.None && len(o.departed)==0 && len(o.members)==2)
+    testing.expect_value(t,remote.push_head(&b.l,&b.s,org,repo,theirs,nil),kai.Error.None)
+    swept=server_sweep(&sv,time.time_add(time.now(),4000*day))
+    testing.expectf(t,swept.heads==0 && heads(&sv,org,repo)==2,"and its head is a member's again: %v",swept)
+}
+
+// A server that stops lets an upload under way reach its Put_End and keeps
+// what it answered for, ends what asks nothing at once and admits nobody
+// more; an upload that does not end is cut when its time is up.
+@(test)
+a_stop_during_an_upload_loses_nothing_it_answered_for :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-server-stop")
+    sv:Server
+    if !test_start(t,&sv,folder,{open=true}) {return}
+    a,idle:Device
+    if !device_open(t,&a,&sv,folder,"a") || !device_open(t,&idle,&sv,folder,"idle") {
+        server_stop(&sv)
+        return
+    }
+    defer device_close(&a)
+    defer device_close(&idle)
+    org:=kai.random_id(kai.Org_Id)
+    repo:=kai.random_id(kai.Repo_Id)
+    testing.expect_value(t,remote.org_create(&a.l,org,"studio","ana","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game"}),kai.Error.None)
+    // A Put of one chunk: its id, org and repository, then the chunk as it is.
+    put :: proc(org:kai.Org_Id,repo:kai.Repo_Id,bytes:[]u8) -> []u8 {
+        w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u32le(1))
+        kai.write_value(&w,org)
+        kai.write_value(&w,repo)
+        kai.write_value(&w,u16le(1))
+        kai.write_value(&w,store.address_of_bytes(bytes))
+        kai.write_value(&w,u8(store.CODEC_NONE))
+        kai.write_value(&w,u32le(len(bytes)))
+        kai.write_value(&w,u32le(len(bytes)))
+        kai.write_bytes(&w,bytes)
+        return w.data[:]
+    }
+    taken :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id,address:store.Hash) -> bool {
+        for started:=time.tick_now();time.tick_since(started)<5*time.Second; {
+            if s:=server_store(sv,org,repo);s!=nil && store.chunk_here(s,address) {return true}
+            time.sleep(5*time.Millisecond)
+        }
+        return false
+    }
+    Stopper :: struct {sv:^Server,ended:bool}
+    stopping :: proc(st:^Stopper) -> ^thread.Thread {
+        return thread.create_and_start_with_poly_data(st,proc(st:^Stopper) {
+            defer kai.thread_end()
+            server_stop(st.sv)
+            sync.atomic_store(&st.ended,true)
+        })
+    }
+    first:=transmute([]u8)string("the first chunk of an upload the server is stopped under")
+    second:=transmute([]u8)string("the chunk that follows it")
+    where_:=kai.writer_make(context.temp_allocator)
+    kai.write_value(&where_,org)
+    kai.write_value(&where_,repo)
+    testing.expect(t,kai.conn_send(a.l.c,.Put,put(org,repo,first)))
+    testing.expect(t,taken(&sv,org,repo,store.address_of_bytes(first)),"the server took the first chunk")
+    st:=Stopper{sv=&sv}
+    began:=time.tick_now()
+    run:=stopping(&st)
+    // Longer than a connection takes to look at the stop.
+    time.sleep(3*RECEIVE_SLICE)
+    testing.expect(t,!sync.atomic_load(&st.ended),"the stop waits for the upload")
+    _,_,ie:=remote.org_read(&idle.l,org)
+    testing.expect_value(t,ie,kai.Error.Unreachable)
+    late:remote.Session
+    testing.expect(t,remote.session_open(&late,test_server(&sv),kai.identity_make(),within=300*time.Millisecond)!=.None,"nobody more is admitted")
+    testing.expect(t,kai.conn_send(a.l.c,.Put,put(org,repo,second)))
+    _,refusal,answered:=raw_ask(&a.l,.Put_End,where_.data[:])
+    testing.expect(t,answered && refusal==.None,"the upload is answered for")
+    thread.join(run)
+    thread.destroy(run)
+    testing.expectf(t,time.tick_since(began)<STOP_SECONDS*time.Second/2,"and the stop ends with it: %v",time.tick_since(began))
+    // What was answered for is there when the server starts again.
+    if !test_start(t,&sv,folder,{open=true,stop=300*time.Millisecond}) {return}
+    s:=server_store(&sv,org,repo)
+    testing.expect(t,s!=nil && store.chunk_has(s,store.address_of_bytes(first)) && store.chunk_has(s,store.address_of_bytes(second)),"both chunks are kept")
+    // An upload that never ends is cut when the stop's time is up.
+    b:Device
+    if !device_open(t,&b,&sv,folder,"b") {
+        server_stop(&sv)
+        return
+    }
+    defer device_close(&b)
+    third:=transmute([]u8)string("a chunk of an upload that never ends")
+    other:=kai.random_id(kai.Org_Id)
+    testing.expect_value(t,remote.org_create(&b.l,other,"lab","bo","desk",{}),kai.Error.None)
+    testing.expect_value(t,remote.repo_set(&b.l,other,{id=repo,name="game"}),kai.Error.None)
+    testing.expect(t,kai.conn_send(b.l.c,.Put,put(other,repo,third)))
+    testing.expect(t,taken(&sv,other,repo,store.address_of_bytes(third)))
+    began=time.tick_now()
+    server_stop(&sv)
+    waited:=time.tick_since(began)
+    testing.expectf(t,waited>=300*time.Millisecond && waited<3*time.Second,"it is cut at its time: %v",waited)
 }

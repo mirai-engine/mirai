@@ -15,6 +15,7 @@ import "mirai:kai/authority"
 @(private)
 Slot :: struct {
     open,proved:bool,
+    guest:bool,        // once proved: its device is a member of no org (Caller.guest)
     address:net.Address,
     socket:net.TCP_Socket,
     c:^kai.Conn,       // once proved
@@ -66,6 +67,7 @@ session_standing :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id={}) -> (x:St
     if e!=.None {return {},false}
     x={org=org,repo=repo,read=time.tick_now()}
     x.role,x.member=authority.org_role(&o,se.key)
+    if x.member {caller_admit(se,true)}
     if repo!={} {
         _,x.listed=authority.org_repo(&o,repo)
         x.repo_role=authority.org_repo_role(&o,repo,se.key)
@@ -232,6 +234,7 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         }
         if place<0 {return refuse(se,id,.Busy,"this connection uses as many tokens as it may: open another")}
         se.tokens[place]={org,secret,scopes}
+        caller_admit(se,false)
         return answer(se,id,{transmute(u8)scopes})
     case .Note:
         to:=kai.read_value(r,kai.Key)

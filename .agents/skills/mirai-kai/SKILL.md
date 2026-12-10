@@ -88,7 +88,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - The server `mirai kai serve`, its folder, limits, quotas, sweep, web view, accounts and
   deployment: [server](references/server.md#the-server),
   [state](references/server.md#state-on-disk), [limits](references/server.md#limits-and-quotas),
-  [sweep](references/server.md#sweep-and-retention),
+  [sweep](references/server.md#sweep-and-retention), [stopping](references/server.md#stopping),
   [web view](references/server.md#the-web-view), [accounts](references/server.md#web-accounts)
   and [deployment](references/server.md#deployment).
 - The Kai tab and the editor's part: [editor](../mirai-editor/references/kai.md#working-copy)

@@ -8,7 +8,7 @@ import "mirai:kai/authority"
 import "mirai:store"
 
 SWEEP_SECONDS :: 3600 // between the sweeps a running server makes
-HEAD_DAYS :: 90       // a device's head that did not move for as long ends
+DEPARTED_DAYS :: 30   // the heads of a device that left its org stay for as long
 
 // What a sweep freed and ended, for whoever logs it.
 Swept :: struct {
@@ -19,8 +19,8 @@ Swept :: struct {
 
 // Reclaims what nothing names any more in the stores of every org on the
 // server's disk: in each repository an org lists, what no bookmark and no
-// device's head of it reaches, after ending the heads of devices that left or
-// went quiet for HEAD_DAYS; what is left of a repository it lists no more
+// device's head of it reaches, after ending the heads of devices that left
+// their org DEPARTED_DAYS ago; what is left of a repository it lists no more
 // while the authority keeps a document of it; in
 // its cache, at the cache's quota, the half of the outputs asked for longest
 // ago. A chunk written within store.GRACE stays, so a push under way loses
@@ -50,7 +50,7 @@ server_sweep :: proc(sv:^Server,now:=time.Time{}) -> (swept:Swept) {
 sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
     o,e:=authority.org_read(sv.backing,id)
     if e!=.None {return}
-    before:=time.to_unix_nanoseconds(at)-HEAD_DAYS*24*i64(time.Hour)
+    before:=time.to_unix_nanoseconds(at)-DEPARTED_DAYS*24*i64(time.Hour)
     for repo in repos_held(sv,id) {
         if _,listed:=authority.org_repo(&o,repo);!listed {repo_drop(sv,id,repo)}
     }

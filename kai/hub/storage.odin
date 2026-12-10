@@ -10,6 +10,7 @@ import "core:sync"
 import "core:time"
 import "mirai:kai"
 import "mirai:kai/authority"
+import "mirai:std/base"
 import "mirai:store"
 
 // What the server keeps on its disk: a store for each repository of an org
@@ -289,16 +290,17 @@ org_holds :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (bytes:i64,known:boo
     return measured,true
 }
 
-// What a space of org has left under its quota (--quota for all its
-// repositories together, --cache-quota for its cache): None with room, Full
-// with none, Failed while what it holds is not known.
+// The bytes a space of org has left under its quota (--quota for all its
+// repositories together, --cache-quota for its cache), as many as there are
+// with no quota: Full with none left, Failed while what it holds is not known.
 @(private)
-server_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> kai.Refusal {
+org_room :: proc(sv:^Server,org:kai.Org_Id,space:Space) -> (room:u64,refusal:kai.Refusal) {
     quota:=space==.Repos?sv.options.quota:sv.options.cache_quota
-    if quota<=0 {return .None}
+    if quota<=0 {return max(u64),.None}
     used,known:=org_holds(sv,org,space)
-    if !known {return .Failed}
-    return used<quota?.None:.Full
+    if !known {return 0,.Failed}
+    if used>=quota {return 0,.Full}
+    return u64(quota-used),.None
 }
 
 // Counts bytes written to a space of org until its next measure.
@@ -329,7 +331,13 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         for a in addresses {
             if !store.chunk_here(&k.s,a) {append(&lacking,a)}
         }
+        // What the org's quota leaves there, so a push that does not fit
+        // sends nothing. Whether the asker may write is its Put's to say, as
+        // is a measure that is not known.
+        room,full:=org_room(sv,org,space)
+        if full==.Failed {room=max(u64)}
         w:=kai.writer_make(context.temp_allocator)
+        kai.write_value(&w,u64le(room))
         kai.addresses_write(&w,lacking[:])
         return answer(se,id,w.data[:])
     case .Put:
@@ -339,7 +347,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         if se.put_open && (org!=se.put_org || repo!=se.put_repo) {return false}
         se.put_org,se.put_repo,se.put_open=org,repo,true
         if se.put_refusal==.None && !session_may(se,org,repo,true) {se.put_refusal=.Unauthorized}
-        if se.put_refusal==.None {se.put_refusal=server_room(sv,org,space)}
+        if se.put_refusal==.None {_,se.put_refusal=org_room(sv,org,space)}
         k:^Kept
         if se.put_refusal==.None {k,se.put_refusal=store_take(sv,org,repo)}
         // What is refused is read whole all the same: a body that is no
@@ -413,7 +421,9 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
 // A folder that keeps the authority's documents, one file each: its version
 // is the SHA-256 of its bytes, and a write lands by a rename, under one lock;
 // a write of no bytes removes the file, and its documents are listed by
-// reading its folders.
+// reading its folders. A write that is answered outlives a power cut: the
+// file is synced before its rename, then the folders the rename and any
+// folder made for it changed (base.folder_sync).
 // One process writes a folder; servers that share their state share a bucket.
 Folder :: struct {
     root:string,
@@ -494,11 +504,15 @@ folder_put :: proc(data:rawptr,name:string,bytes:[]u8,expect:authority.Version) 
     if e!=.None && e!=.Missing {return {},e}
     if held!=expect {return {},.Conflict}
     path:=strings.concatenate({f.root,"/",name},context.temp_allocator)
+    folder:=path[:strings.last_index_byte(path,'/')]
     if len(bytes)==0 {
-        if e==.None && os.remove(path)!=nil {return {},.Io}
+        if e==.None && (os.remove(path)!=nil || !base.folder_sync(folder)) {return {},.Io}
         return {},.None
     }
-    if cut:=strings.last_index_byte(path,'/');cut>0 {os.make_directory_all(path[:cut])}
+    // The folders this write makes, each an entry of the one above it.
+    made:=0
+    for at:=folder;len(at)>len(f.root) && !os.is_dir(at);at=at[:strings.last_index_byte(at,'/')] {made+=1}
+    if made>0 {os.make_directory_all(folder)}
     temp:=strings.concatenate({path,".new"},context.temp_allocator)
     file,oe:=os.open(temp,{.Write,.Create,.Trunc},{.Read_User,.Write_User})
     if oe!=nil {return {},.Io}
@@ -508,6 +522,10 @@ folder_put :: proc(data:rawptr,name:string,bytes:[]u8,expect:authority.Version) 
     if we!=nil || se!=nil || n!=len(bytes) || os.rename(temp,path)!=nil {
         os.remove(temp)
         return {},.Io
+    }
+    for at:=folder;made>=0;at=at[:strings.last_index_byte(at,'/')] {
+        if !base.folder_sync(at) {return {},.Io}
+        made-=1
     }
     hash.hash_bytes_to_buffer(.SHA256,bytes,version[:])
     return version,.None

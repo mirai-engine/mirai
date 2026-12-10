@@ -8,7 +8,8 @@ import "mirai:kai"
 
 SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
 
-// Runs the server until the process ends: what `mirai kai serve` and the
+// Runs the server until the process is asked to stop (kai.Stop), then stops
+// it clean (server_stop) and ends with 0: what `mirai kai serve` and the
 // headless mirai-kai run. Its key and its operator's secret are in the file
 // --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial), the web view's
@@ -53,6 +54,13 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         if !ok {return usage(program)}
     }
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
+    options.sweeps=true
+    // Before any thread starts, so each leaves the stop to the one that waits for it.
+    stop:kai.Stop
+    if !kai.stop_listen(&stop) {
+        fmt.eprintfln("%s kai serve: the system gives no way to hear a stop: nothing was started",program)
+        return 1
+    }
     sv:=new(Server)
     why,ok:=server_start(sv,options)
     if !ok {
@@ -74,9 +82,7 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         fmt.printfln("operator: %s",kai.hex_text(sv.operator[:],secret[:]))
         fmt.println("an org is made with: mirai kai org new <name> --server <server> --operator <operator>")
     }
-    for {
-        time.sleep(SWEEP_SECONDS*time.Second)
-        free_all(context.temp_allocator)
-        server_sweep(sv)
-    }
+    for !kai.stop_asked(&stop,time.Hour) {}
+    fmt.println("stopping: nobody more is admitted, and what is in flight ends first")
+    return 0
 }

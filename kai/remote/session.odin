@@ -28,6 +28,7 @@ Session :: struct {
     next:u32,             // the id of the next request
     cancel:^bool,         // set by another thread: every wait ends
     refusal:kai.Refusal,  // why the server refused the last call that failed
+    room:u64,             // the bytes the server said the org's quota leaves where it last asked what is missing
     why:string,           // and what it said to do, "" when the failure is not its refusal
     why_bytes:[512]u8,
     holder:kai.Key,       // who holds the path a lock_set was refused for
@@ -63,11 +64,11 @@ Progress :: struct {
 // there. Invalid_Argument when server names no key; Unreachable when nothing
 // answers; Unauthorized when what answers is not that server; Version when
 // it speaks another wire.
-session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator) -> kai.Error {
+session_open :: proc(l:^Session,server:string,identity:kai.Identity,cancel:^bool=nil,allocator:=context.allocator,within:time.Duration=0) -> kai.Error {
     l^={cancel=cancel,allocator=allocator}
     address,key,ok:=kai.server_parse(server)
     if !ok {return .Invalid_Argument}
-    c,e:=kai.conn_dial(address,identity,key,cancel)
+    c,e:=kai.conn_dial(address,identity,key,cancel,within)
     if e!=.None {return e}
     session_of(l,c,cancel,allocator) or_return
     se:runtime.Allocator_Error

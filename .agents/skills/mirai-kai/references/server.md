@@ -61,8 +61,21 @@ deployed. Its options are `hub.SERVE_USAGE`.
   it goes, then the store and its documents are removed, so one of its id listed again begins
   empty (`repo_drop`, `a_repository_removed_leaves_nothing_behind`). A store opens only for a
   repository its org lists.
+- A document written is synced, then renamed, then its folder and any folder made for it are
+  synced (`base.folder_sync`), as is the file of the server's key: what the server answered for
+  outlives a power cut.
 - The [store](../../mirai-store/SKILL.md) maps its packs and holds file locks; one process
   serves a root.
+
+## Stopping
+
+- `mirai kai serve` stops clean on SIGTERM or SIGINT (on Windows Ctrl+C, Ctrl+Break, the end of
+  its console, or the event `mirai-kai-stop-<pid>` set by another process; `kai.Stop`) and ends
+  with 0: it admits nobody more, ends what proved no key, lets each connection finish the request
+  it serves and an upload reach its `Put_End`, cuts what still runs after `STOP_SECONDS` (10),
+  then closes every store (`server_stop`,
+  `a_stop_during_an_upload_loses_nothing_it_answered_for`). Its sweep runs on a thread of the
+  server (`Server_Options.sweeps`) and ends at the next repository.
 
 ## Limits and quotas
 
@@ -72,7 +85,18 @@ deployed. Its options are `hub.SERVE_USAGE`.
   Banners and handshake together have `HANDSHAKE_SECONDS` (10), and a connection that asks
   nothing for `FIRST_REQUEST_SECONDS` (10) after it is closed.
 - Once proved, one device key holds at most `CONNECTIONS_PER_KEY` (16) connections; one more is
-  closed after its handshake. A connection that watches nothing and asks nothing for
+  closed after its handshake. A device that is a member of no org is a guest: guests hold at most
+  `GUEST_SEATS` (32) connections together and `GUESTS_PER_ADDRESS` (4) from one address, so
+  strangers never take the seats of members (`server_member`, the members of every org read again
+  at most every `ROLE_SECONDS`). A guest that makes an org, redeems an invite or uses a token
+  holds a member's seat from then on (`caller_admit`), and its message is at most `GUEST_FRAME`
+  (256 KiB) until then (`a_stranger_cannot_take_the_seats_of_members`). What a connection sends
+  from grows with the longest message it sent (`kai.conn_room`, from `SEND_MIN`), and what it
+  takes chunks with is made the first time it asks for them, so a connection that asks little
+  holds little (`a_connection_keeps_what_it_uses`). `SERVER_CONNECTIONS` stays 256 until a Linux
+  server is measured with 1,000 and 4,096 watchers: `KAI_SEATS=<count> mirai test kai/hub
+  seats_test.odin --no-gpu` logs the resident and private bytes and the threads they cost
+  (`many_watchers_say_what_a_seat_costs`). A connection that watches nothing and asks nothing for
   `IDLE_SECONDS` (300) is closed (`a_key_holds_few_connections_and_an_idle_one_ends`). The org's
   cache client (`kai/cache`) dials once more when the session it held was closed under it; a
   server that does not answer a new session is not asked again by that client.
@@ -87,7 +111,10 @@ deployed. Its options are `hub.SERVE_USAGE`.
   cache:
   each space's packs are measured at most once a minute and what a `Put` writes is counted as it
   comes, and a `Put` while the space holds as much is refused `Full` at its `Put_End`, with the
-  text to ask who runs the server for more or to remove repositories. What an org holds is asked
+  text to ask who runs the server for more or to remove repositories. `Missing` answers first
+  the bytes the quota leaves there (`org_room`), so a push that does not fit is refused on the
+  machine before a byte of it goes (`remote.push`, `No_Space` with the bytes it needs and those
+  left; `a_push_over_the_quota_is_refused_before_it_uploads`). What an org holds is asked
   in one place (`org_holds`), which reads the packs from their folders and opens no store: a
   repository with no store, or whose store is being removed, holds nothing; while a folder does
   not read the last measure stands, and with none a `Put` is refused `Failed`. Nothing already
@@ -105,10 +132,11 @@ deployed. Its options are `hub.SERVE_USAGE`.
 
 - Every `SWEEP_SECONDS` (an hour) `mirai kai serve` sweeps the stores of every org its backing
   lists (`server_sweep`, `a_sweep_covers_every_org_on_disk`), each org apart:
-  - in each repository it lists, it first ends the heads of devices that left the org or did not
-    move theirs for `HEAD_DAYS` (90; `authority.heads_retire`), then keeps what a bookmark or a
-    head of that repository reaches, and reclaims the rest. A document that does not read keeps
-    everything;
+  - in each repository it lists, it first ends the heads of devices that left the org
+    `DEPARTED_DAYS` (30) ago or more, or that the org has no record of (`authority.heads_retire`,
+    `Org.departed`); a member's head never ends by its age
+    (`departed_member_heads_survive_30_days`). Then it keeps what a bookmark or a head of that
+    repository reaches, and reclaims the rest. A document that does not read keeps everything;
   - a repository it lists no more and still has documents or a store of (a removal the server
     did not finish; `repos_held`) is removed whole;
   - in its cache, when it holds `--cache-quota` or more, it forgets the half of the keys asked

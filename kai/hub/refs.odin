@@ -109,7 +109,7 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
     case .Member_Remove:
         key:=kai.read_value(r,kai.Key)
         if !whole(r) {return false}
-        e:=authority.member_remove(b,org,se.key,key)
+        e:=authority.member_remove(b,org,se.key,key,now)
         if e==.None {server_event(sv,org,.Org,{})}
         return settle(se,id,e)
     case .Repo_Set:
