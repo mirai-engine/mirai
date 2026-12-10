@@ -140,11 +140,14 @@ team_org :: proc(t:^Team,id:kai.Org_Id,allocator:=context.temp_allocator) -> (o:
     return o,server,.None
 }
 
-// The role of this device in an org, as its server said it last.
-team_role :: proc(t:^Team,id:kai.Org_Id) -> (role:kai.Role,member:bool) {
+// The role of this device in an org, or in the repository repo of it when
+// it names one, as its server said it last.
+team_role :: proc(t:^Team,id:kai.Org_Id,repo:=kai.Repo_Id{}) -> (role:kai.Role,member:bool) {
     o,_,e:=team_org(t,id)
     if e!=.None {return}
-    return authority.org_role(&o,t.identity.key)
+    role,member=authority.org_role(&o,t.identity.key)
+    if repo!={} {role=authority.org_repo_role(&o,repo,t.identity.key)}
+    return
 }
 
 @(private)

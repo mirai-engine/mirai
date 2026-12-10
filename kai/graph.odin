@@ -93,15 +93,26 @@ graph_parents :: proc(g:^Graph_Index,index:u32) -> []u32 {
 
 // Whether a is b or one of its ancestors; both must be indexed.
 graph_is_ancestor :: proc(g:^Graph_Index,a,b:Revision) -> bool {
+    return graph_reaches(g,{b},a)
+}
+
+// Whether a is one of tips or an ancestor of one, in one walk; a tip that is
+// not indexed reaches nothing.
+graph_reaches :: proc(g:^Graph_Index,tips:[]Revision,a:Revision) -> bool {
     ia,fa:=g.lookup[a]
-    ib,fb:=g.lookup[b]
-    if !fa || !fb {return false}
-    if ia==ib {return true}
+    if !fa {return false}
     floor:=g.generation[ia]
     seen,e:=make([]bool,len(g.revisions),context.temp_allocator)
     if e!=nil {return false}
     stack:=make([dynamic]u32,context.temp_allocator)
-    if _,e:=append(&stack,ib);e!=nil {return false}
+    for tip in tips {
+        ib,fb:=g.lookup[tip]
+        if !fb {continue}
+        if ib==ia {return true}
+        if g.generation[ib]<=floor || seen[ib] {continue}
+        seen[ib]=true
+        if _,e:=append(&stack,ib);e!=nil {return false}
+    }
     for len(stack)>0 {
         n:=pop(&stack)
         for p in graph_parents(g,n) {

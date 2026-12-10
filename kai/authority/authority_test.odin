@@ -2,6 +2,7 @@ package authority
 
 import "base:runtime"
 import "core:bytes"
+import "core:fmt"
 import "core:math/rand"
 import "core:slice"
 import "core:strings"
@@ -125,15 +126,26 @@ NOW :: i64(1_000_000_000_000)
 @(private="file")
 SECOND :: i64(1_000_000_000)
 
+// Takes the lock of path for who, checked against main where it is now.
+@(private="file")
+lock :: proc(b:Backing,org:kai.Org_Id,r:kai.Repo_Id,who:kai.Key,path:string,now:i64,force:=false) -> (holder:kai.Key,error:Error) {
+    refs,_,e:=refs_load(b,org,r,context.temp_allocator)
+    if e!=.None {return {},e}
+    stands:Hold
+    stands,error=hold_set(b,org,r,who,{path=path,kind=.Lock,holders={who}},now,force,refs_bookmark(&refs,kai.BOOKMARK_DEFAULT))
+    if stands.by!={} {holder=hold_holder(&stands)}
+    return
+}
+
 // An org with an admin, a writer and a reader, and one private repository.
 @(private="file")
 studio :: proc(t:^testing.T,m:^Memory) -> (b:Backing,ok:bool) {
     m.t=t
     b=memory_backing(m)
-    ok=testing.expect_value(t,org_create(b,ORG,"studio",{key=key(ADMIN),name="ana",device="pc"}),Error.None)
-    ok&&=testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(WRITER),role=.Writer,name="bo",device="mac"}),Error.None)
-    ok&&=testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(READER),role=.Reader,name="cy",device="pc"}),Error.None)
-    ok&&=testing.expect_value(t,repo_set(b,ORG,key(WRITER),{id=repo(GAME),name="game"}),Error.None)
+    ok=testing.expect_value(t,org_create(b,ORG,"studio",{key=key(ADMIN),name="ana",device="pc"},NOW),Error.None)
+    ok&&=testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(WRITER),role=.Writer,name="bo",device="mac"},NOW),Error.None)
+    ok&&=testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(READER),role=.Reader,name="cy",device="pc"},NOW),Error.None)
+    ok&&=testing.expect_value(t,repo_set(b,ORG,key(WRITER),{id=repo(GAME),name="game"},NOW),Error.None)
     return
 }
 
@@ -144,12 +156,12 @@ only_who_may_changes_an_org :: proc(t:^testing.T) {
     try :: proc(b:Backing,actor:u8,act:Act) -> Error {
         who:=key(actor)
         switch act {
-        case .Member_Add: return member_set(b,ORG,who,{key=key(20),role=.Reader,name="dee",device="pc"})
+        case .Member_Add: return member_set(b,ORG,who,{key=key(20),role=.Reader,name="dee",device="pc"},NOW)
         case .Member_Remove: return member_remove(b,ORG,who,key(READER),NOW)
         case .Leave: return member_remove(b,ORG,who,who,NOW)
-        case .Repo_Add: return repo_set(b,ORG,who,{id=repo(2),name="tools"})
-        case .Repo_Rename: return repo_set(b,ORG,who,{id=repo(GAME),name="game2"})
-        case .Repo_Remove: return repo_remove(b,ORG,who,repo(GAME))
+        case .Repo_Add: return repo_set(b,ORG,who,{id=repo(2),name="tools"},NOW)
+        case .Repo_Rename: return repo_set(b,ORG,who,{id=repo(GAME),name="game2"},NOW)
+        case .Repo_Remove: return repo_remove(b,ORG,who,repo(GAME),NOW)
         case .Invite: return invite_make(b,ORG,who,secret(1),.Writer,"",NOW,3600)
         case .Token: return token_make(b,ORG,who,secret(2),{.Cache_Read},"ci",NOW,3600)
         case .Bookmark:
@@ -157,10 +169,10 @@ only_who_may_changes_an_org :: proc(t:^testing.T) {
             return e
         case .Head: return head_set(b,ORG,repo(GAME),who,rev(1),NOW)
         case .Lock:
-            _,e:=lock_set(b,ORG,repo(GAME),who,"a.scene",NOW)
+            _,e:=lock(b,ORG,repo(GAME),who,"a.scene",NOW)
             return e
         case .Take_Over:
-            _,e:=lock_set(b,ORG,repo(GAME),who,"a.scene",NOW,true)
+            _,e:=lock(b,ORG,repo(GAME),who,"a.scene",NOW,true)
             return e
         case .Refs_Read:
             _,e:=refs_read(b,ORG,repo(GAME),who)
@@ -202,27 +214,48 @@ an_org_keeps_its_shape :: proc(t:^testing.T) {
     b,ok:=studio(t,&m)
     if !ok {return}
     admin:=key(ADMIN)
-    testing.expect_value(t,org_create(b,ORG,"again",{key=key(5),name="eve",device="pc"}),Error.Exists)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=admin,role=.Writer,name="ana",device="pc"}),Error.Last_Admin)
+    testing.expect_value(t,org_create(b,ORG,"again",{key=key(5),name="eve",device="pc"},NOW),Error.Exists)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=admin,role=.Writer,name="ana",device="pc"},NOW),Error.Last_Admin)
     testing.expect_value(t,member_remove(b,ORG,admin,admin,NOW),Error.Last_Admin)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=key(WRITER),role=.Admin,name="bo",device="mac"}),Error.None)
-    testing.expect_value(t,member_set(b,ORG,key(WRITER),{key=admin,role=.Reader,name="ana",device="pc"}),Error.None)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(WRITER),role=.Admin,name="bo",device="mac"},NOW),Error.None)
+    testing.expect_value(t,member_set(b,ORG,key(WRITER),{key=admin,role=.Reader,name="ana",device="pc"},NOW),Error.None)
     admin=key(WRITER)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=kai.Role(9),name="srv",device="vm"}),Error.Invalid_Argument)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=.Reader,name="",device="vm"}),Error.Invalid_Argument)
-    testing.expect_value(t,member_set(b,ORG,admin,{role=.Reader,name="zed",device="vm"}),Error.Invalid_Argument)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=kai.Role(9),name="srv",device="vm"},NOW),Error.Invalid_Argument)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(30),role=.Reader,name="",device="vm"},NOW),Error.Invalid_Argument)
+    testing.expect_value(t,member_set(b,ORG,admin,{role=.Reader,name="zed",device="vm"},NOW),Error.Invalid_Argument)
     testing.expect_value(t,member_remove(b,ORG,admin,key(40),NOW),Error.Missing)
-    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(2),name="GAME"}),Error.Exists)
-    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(2),name="con"}),Error.Invalid_Argument)
-    testing.expect_value(t,repo_set(b,ORG,admin,{name="tools"}),Error.Invalid_Argument)
-    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(GAME),name="Game",access=.Public}),Error.None)
-    testing.expect_value(t,repo_remove(b,ORG,admin,repo(8)),Error.Missing)
-    testing.expect_value(t,member_set(b,kai.Org_Id{0=8},admin,{key=key(30),role=.Reader,name="zed",device="vm"}),Error.Missing)
+    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(2),name="GAME"},NOW),Error.Exists)
+    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(2),name="con"},NOW),Error.Invalid_Argument)
+    testing.expect_value(t,repo_set(b,ORG,admin,{name="tools"},NOW),Error.Invalid_Argument)
+    testing.expect_value(t,repo_set(b,ORG,admin,{id=repo(GAME),name="Game",access=.Public},NOW),Error.None)
+    testing.expect_value(t,repo_remove(b,ORG,admin,repo(8),NOW),Error.Missing)
+    testing.expect_value(t,member_set(b,kai.Org_Id{0=8},admin,{key=key(30),role=.Reader,name="zed",device="vm"},NOW),Error.Missing)
     o,e:=org_read(b,ORG)
     testing.expect_value(t,e,Error.None)
     testing.expect_value(t,len(o.members),3)
     testing.expect_value(t,len(o.repos),1)
     testing.expect(t,o.repos[0].access==.Public && o.repos[0].name=="Game")
+
+    // A key among who left that comes back, set by an admin or admitted by an
+    // invite, is a member and no longer among who left: the document reads.
+    for invited in ([]bool{false,true}) {
+        back:=Member{key=key(50),role=.Reader,name="gil",device="pc"}
+        held,version,le:=org_load(b,ORG,context.temp_allocator)
+        if at,found:=place(held.departed[:],back.key);!found {inject_at(&held.departed,at,Departed{back.key,NOW})}
+        testing.expect(t,le==.None && org_save(b,&held,version,context.temp_allocator)==.None)
+        if invited {
+            testing.expect_value(t,invite_make(b,ORG,admin,secret(9),.Reader,"",NOW,3600),Error.None)
+            _,re:=invite_redeem(b,ORG,secret(9),back,NOW+SECOND)
+            testing.expect_value(t,re,Error.None)
+        } else {
+            testing.expect_value(t,member_set(b,ORG,admin,back,NOW),Error.None)
+        }
+        o,e=org_read(b,ORG)
+        _,member:=org_role(&o,back.key)
+        _,left:=place(o.departed[:],back.key)
+        testing.expectf(t,e==.None && member && !left,"who came back (by an invite: %v) reads: %v",invited,e)
+        testing.expect_value(t,member_remove(b,ORG,admin,back.key,NOW),Error.None)
+    }
 }
 
 // The role of a device in a repository is what the org and the repository
@@ -236,7 +269,7 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     b,ok:=studio(t,&m)
     if !ok {return}
     admin:=key(ADMIN)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"}),Error.None)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"},NOW),Error.None)
     Case :: struct {access:Repo_Access,min_role:kai.Role,listed:u8,listed_role:kai.Role,who:u8,expect:kai.Role}
     cases:=[]Case{
         // By the role in the org.
@@ -258,7 +291,7 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     for c in cases {
         x:=Repo{id=repo(GAME),access=c.access,min_role=c.min_role,name="game",roles=make([dynamic]Repo_Role,context.temp_allocator)}
         if c.listed!=0 {append(&x.roles,Repo_Role{key(c.listed),c.listed_role})}
-        if !testing.expect_value(t,repo_set(b,ORG,admin,x),Error.None) {return}
+        if !testing.expect_value(t,repo_set(b,ORG,admin,x,NOW),Error.None) {return}
         o,_:=org_read(b,ORG)
         role:=org_repo_role(&o,repo(GAME),key(c.who))
         testing.expectf(t,role==c.expect,"%v: %v",c,role)
@@ -267,6 +300,19 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
         testing.expectf(t,(read==.None)==(c.expect>=.Reader),"%v reads: %v",c,read)
         wrote:=head_set(b,ORG,repo(GAME),key(c.who),rev(1),NOW)
         testing.expectf(t,(wrote==.None)==(c.expect>=.Writer),"%v writes: %v",c,wrote)
+        // Who does not read it is told what it is told of one the org does not list.
+        if c.expect<.Reader {
+            _,unlisted:=refs_read(b,ORG,repo(8),key(c.who))
+            testing.expectf(t,read==unlisted && wrote==head_set(b,ORG,repo(8),key(c.who),rev(1),NOW),"%v learns the repository is there: %v, and %v of one that is not",c,read,unlisted)
+        }
+        // It works in it, and meets who else does, when it would read it were it not public.
+        works:=org_repo_peer(&o,repo(GAME),key(c.who))
+        if c.access==.Public {
+            x.access=.Org
+            testing.expect_value(t,repo_set(b,ORG,admin,x,NOW),Error.None)
+            o,_=org_read(b,ORG)
+        }
+        testing.expectf(t,works==(org_repo_role(&o,repo(GAME),key(c.who))>=.Reader),"%v works in it: %v",c,works)
     }
     o,_:=org_read(b,ORG)
     testing.expect_value(t,org_repo_role(&o,repo(8),admin),kai.Role.None)
@@ -284,21 +330,39 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     least.min_role=kai.Role(9)
     for x in ([]Repo{listed(Repo_Access(9)),own,least,listed(.Listed,Repo_Role{key(STRANGER),.Reader}),listed(.Listed,Repo_Role{key(READER),kai.Role(9)}),
         listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(WRITER),.Reader}),listed(.Listed,Repo_Role{key(READER),.Reader},Repo_Role{key(READER),.Writer}),listed(.Listed,Repo_Role{{},.Reader})}) {
-        testing.expectf(t,repo_set(b,ORG,admin,x)==.Invalid_Argument,"%v is kept",x)
+        testing.expectf(t,repo_set(b,ORG,admin,x,NOW)==.Invalid_Argument,"%v is kept",x)
     }
-    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Listed,Repo_Role{key(WRITER),.Reader},Repo_Role{key(NOBODY),.Writer})),Error.None)
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Listed,Repo_Role{key(WRITER),.Reader},Repo_Role{key(NOBODY),.Writer}),NOW),Error.None)
     testing.expect_value(t,member_remove(b,ORG,admin,key(NOBODY),NOW),Error.None)
     o,_=org_read(b,ORG)
     testing.expect(t,len(o.repos[0].roles)==1 && o.repos[0].roles[0].key==key(WRITER),"a role outlives its member")
-    testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"}),Error.None)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(NOBODY),role=.None,name="dee",device="pc"},NOW),Error.None)
     o,_=org_read(b,ORG)
     testing.expect_value(t,org_repo_role(&o,repo(GAME),key(NOBODY)),kai.Role.None)
 
+    // Who reads a public repository as anyone does is given what was
+    // published, its bookmarks, and nothing of its members: no head, hold or
+    // journal. Who has a role in it, or bears a token that reads the org,
+    // reads it whole.
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Public),NOW),Error.None)
+    testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(2),NOW),Error.None)
+    _,moved:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1),NOW)
+    _,locked:=lock(b,ORG,repo(GAME),key(WRITER),"a.mesh",NOW)
+    testing.expect(t,moved==.None && locked==.None)
+    for x in ([]struct {who:u8,scoped,whole:bool}{{STRANGER,false,false},{NOBODY,false,false},{0,false,false},{READER,false,true},{ADMIN,false,true},{STRANGER,true,true}}) {
+        published:bool
+        refs,e:=refs_read(b,ORG,repo(GAME),x.who!=0?key(x.who):{},x.scoped,published=&published)
+        testing.expectf(t,e==.None && published!=x.whole && refs_bookmark(&refs,"main")==rev(1),"%v reads the bookmarks: %v",x,e)
+        testing.expectf(t,(len(refs.heads)>0)==x.whole && (len(refs.holds)==1)==x.whole && (len(refs.moves)==1)==x.whole,"%v reads of its members: %d heads, %d holds, %d moves",x,len(refs.heads),len(refs.holds),len(refs.moves))
+    }
+    testing.expect_value(t,repo_remove(b,ORG,admin,repo(GAME),NOW),Error.None)
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
+
     // A repository taken out leaves no document: one of its id listed again begins empty.
-    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org)),Error.None)
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org),NOW),Error.None)
     testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(1),NOW),Error.None)
     testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.Exists)
-    testing.expect_value(t,repo_remove(b,ORG,admin,repo(GAME)),Error.None)
+    testing.expect_value(t,repo_remove(b,ORG,admin,repo(GAME),NOW),Error.None)
     // The backing says which orgs there are and which repositories have documents.
     orgs,oe:=orgs_list(b)
     testing.expect(t,oe==.None && len(orgs)==1 && orgs[0]==ORG)
@@ -306,10 +370,10 @@ a_role_in_a_repository_is_what_the_org_and_the_repository_say :: proc(t:^testing
     testing.expect(t,ke==.None && len(kept)==1 && kept[0]==repo(GAME),"a repository taken out keeps its documents until forgotten")
     testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
     testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
-    testing.expect_value(t,len(m.docs),1)
+    testing.expect_value(t,len(m.docs),2) // the org and its log
     kept,ke=repos_kept(b,ORG)
     testing.expect(t,ke==.None && len(kept)==0)
-    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org)),Error.None)
+    testing.expect_value(t,repo_set(b,ORG,admin,listed(.Org),NOW),Error.None)
     refs,re:=refs_read(b,ORG,repo(GAME),admin)
     testing.expect(t,re==.None && len(refs.heads)==0)
 }
@@ -353,13 +417,13 @@ an_invite_admits_one_device_once_within_its_time :: proc(t:^testing.T) {
     testing.expect_value(t,invite_make(b,ORG,admin,secret(41),.Reader,"",NOW+120*SECOND,60),Error.None)
     o,_=org_read(b,ORG)
     testing.expect_value(t,len(o.invites),1)
-    testing.expect_value(t,invite_drop(b,ORG,key(WRITER),secret_hash(secret(41))),Error.Unauthorized)
-    testing.expect_value(t,invite_drop(b,ORG,admin,secret_hash(secret(41))),Error.None)
-    testing.expect_value(t,invite_drop(b,ORG,admin,secret_hash(secret(41))),Error.Missing)
+    testing.expect_value(t,invite_drop(b,ORG,key(WRITER),secret_hash(secret(41)),NOW),Error.Unauthorized)
+    testing.expect_value(t,invite_drop(b,ORG,admin,secret_hash(secret(41)),NOW),Error.None)
+    testing.expect_value(t,invite_drop(b,ORG,admin,secret_hash(secret(41)),NOW),Error.Missing)
 
     // A second admin's invite and token end when it is removed.
     second:=key(WRITER)
-    testing.expect_value(t,member_set(b,ORG,admin,{key=second,role=.Admin,name="bo",device="mac"}),Error.None)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=second,role=.Admin,name="bo",device="mac"},NOW),Error.None)
     testing.expect_value(t,invite_make(b,ORG,second,secret(50),.Admin,"",NOW,3600),Error.None)
     testing.expect_value(t,token_make(b,ORG,second,secret(51),{.Read},"",NOW,3600),Error.None)
     testing.expect(t,token_allows(b,ORG,secret(51),.Read,NOW+SECOND))
@@ -391,9 +455,9 @@ a_token_gives_its_scopes_until_it_ends :: proc(t:^testing.T) {
     testing.expect(t,!token_allows(b,kai.Org_Id{0=8},secret(1),.Cache_Read,NOW+SECOND))
     held:=secret(1)
     for _,doc in m.docs {testing.expect(t,!bytes.contains(doc,held[:]),"a document holds a token's secret")}
-    testing.expect_value(t,token_drop(b,ORG,admin,secret_hash(secret(1))),Error.None)
+    testing.expect_value(t,token_drop(b,ORG,admin,secret_hash(secret(1)),NOW),Error.None)
     testing.expect(t,!token_allows(b,ORG,secret(1),.Cache_Read,NOW+SECOND))
-    testing.expect_value(t,token_drop(b,ORG,admin,secret_hash(secret(1))),Error.Missing)
+    testing.expect_value(t,token_drop(b,ORG,admin,secret_hash(secret(1)),NOW),Error.Missing)
 }
 
 // A bookmark moves only from where its mover saw it, a device's head only by
@@ -427,6 +491,14 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
     // Who moved it where it is, and when: a move that changes nothing is nobody's.
     _,e=bookmark_move(b,ORG,repo(GAME),key(ADMIN),"main",rev(2),rev(2),NOW+9*SECOND)
     testing.expect_value(t,e,Error.None)
+    // The journal keeps each move that changed something, oldest first: the
+    // one that made a bookmark says so, whatever its mover said.
+    journal,je:=refs_read(b,ORG,repo(GAME),key(READER))
+    moved:=[]Move{
+        {"main",{},rev(1),key(WRITER),NOW+SECOND,.Create},{"main",rev(1),rev(2),key(WRITER),NOW+SECOND,.Publish},
+        {"dev",{},rev(6),key(WRITER),NOW+SECOND,.Create},{"dev",rev(6),{},key(WRITER),NOW+SECOND,.Publish},
+    }
+    testing.expect(t,je==.None && slice.equal(journal.moves[:],moved))
 
     testing.expect_value(t,head_set(b,ORG,repo(GAME),key(WRITER),rev(7),NOW),Error.None)
     testing.expect_value(t,head_set(b,ORG,repo(GAME),key(ADMIN),rev(8),NOW),Error.None)
@@ -444,9 +516,11 @@ a_bookmark_moves_only_from_where_its_mover_saw_it :: proc(t:^testing.T) {
 
     _,re=refs_read(b,ORG,repo(GAME),key(STRANGER))
     testing.expect_value(t,re,Error.Unauthorized)
+    _,re=refs_read(b,ORG,repo(8),key(STRANGER))
+    testing.expect_value(t,re,Error.Unauthorized)
     _,re=refs_read(b,ORG,repo(8),key(READER))
     testing.expect_value(t,re,Error.Missing)
-    testing.expect_value(t,repo_set(b,ORG,key(ADMIN),{id=repo(GAME),name="game",access=.Public}),Error.None)
+    testing.expect_value(t,repo_set(b,ORG,key(ADMIN),{id=repo(GAME),name="game",access=.Public},NOW),Error.None)
     refs,re=refs_read(b,ORG,repo(GAME),{})
     testing.expect(t,re==.None && len(refs.bookmarks)==1)
 }
@@ -544,6 +618,222 @@ an_upload_lives_while_renewed_and_no_longer_than_its_days :: proc(t:^testing.T) 
     testing.expect_value(t,len(m.docs),docs)
 }
 
+// The journal of a repository keeps its last MOVES_MAX moves, the oldest
+// going first, and says of each why it was made: a revert is one more move.
+@(test)
+the_journal_keeps_the_last_moves_and_why :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    place :: proc(n:int) -> (r:kai.Revision) {
+        r[0],r[1]=u8(n),u8(n>>8)
+        return
+    }
+    COUNT :: MOVES_MAX+3
+    for n in 0..<COUNT {
+        _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",place(n),place(n+1),NOW+i64(n),n==COUNT-1?.Revert:.Publish)
+        if !testing.expect_value(t,e,Error.None) {return}
+        free_all(context.temp_allocator)
+    }
+    _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",place(COUNT),place(COUNT+1),NOW,Move_Why(9))
+    testing.expect_value(t,e,Error.Invalid_Argument)
+    refs,re:=refs_read(b,ORG,repo(GAME),key(READER))
+    testing.expect_value(t,re,Error.None)
+    if !testing.expect_value(t,len(refs.moves),MOVES_MAX) {return}
+    testing.expect(t,refs.moves[0]==Move{"main",place(3),place(4),key(WRITER),NOW+3,.Publish})
+    testing.expect(t,refs.moves[MOVES_MAX-1]==Move{"main",place(COUNT-1),place(COUNT),key(WRITER),NOW+COUNT-1,.Revert})
+}
+
+// The lines of the log of ORG as its admin reads them, oldest first.
+@(private="file")
+log_lines :: proc(t:^testing.T,b:Backing) -> []Audit_Entry {
+    text,e:=audit_read(b,ORG,key(ADMIN),int(max(u16)))
+    testing.expect_value(t,e,Error.None)
+    out:=make([dynamic]Audit_Entry,context.temp_allocator)
+    rest:=string(text)
+    for line in strings.split_lines_iterator(&rest) {
+        entry,ok:=audit_parse(line)
+        testing.expectf(t,ok,"a line of the log does not read: %q",line)
+        append(&out,entry)
+    }
+    return out[:]
+}
+
+// Every write of the authority that another member sees leaves one line in
+// the org's log: who did it, when, in which repository and what. A write
+// that is refused or changes nothing leaves none, nor does a device's own
+// head or lock; two writers at once both keep their line; past its bound the
+// log goes on in a new segment and the full one never changes; and only an
+// admin reads it, the last lines first to go when it asks for few.
+@(test)
+audit_log_records_every_authority_write :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    made:=log_lines(t,b)
+    if !testing.expect_value(t,len(made),4) {return}
+    testing.expect(t,made[0]==Audit_Entry{NOW,key(ADMIN),{},"made the org studio"} && made[3].by==key(WRITER) && made[3].repo==repo(GAME))
+
+    Write :: struct {what:string,by,repo:u8,error:Error,run:proc(b:Backing) -> Error}
+    AT :: NOW+5*SECOND
+    writes:=[]Write{
+        {"member dee@laptop (140000000000) is reader",ADMIN,0,.None,proc(b:Backing) -> Error {return member_set(b,ORG,key(ADMIN),{key=key(20),role=.Reader,name="dee",device="laptop"},AT)}},
+        {"",0,0,.Unauthorized,proc(b:Backing) -> Error {return member_set(b,ORG,key(WRITER),{key=key(20),role=.Admin,name="dee",device="laptop"},AT)}},
+        {"member 140000000000 is out of the org",ADMIN,0,.None,proc(b:Backing) -> Error {return member_remove(b,ORG,key(ADMIN),key(20),AT)}},
+        {"repository tools is for the org, least role none",WRITER,2,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(WRITER),{id=repo(2),name="tools"},AT)}},
+        {"",0,0,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(WRITER),{id=repo(2),name="tools"},AT)}},
+        {"repository tools is for anyone to read, least role none",ADMIN,2,.None,proc(b:Backing) -> Error {return repo_set(b,ORG,key(ADMIN),{id=repo(2),name="tools",access=.Public},AT)}},
+        {"repository tools is for those it lists, least role writer; bo@mac (020000000000) reader; cy@pc (030000000000) writer",ADMIN,2,.None,proc(b:Backing) -> Error {
+            x:=Repo{id=repo(2),name="tools",access=.Listed,min_role=.Writer,roles=make([dynamic]Repo_Role,context.temp_allocator)}
+            append(&x.roles,Repo_Role{key(WRITER),.Reader},Repo_Role{key(READER),.Writer})
+            return repo_set(b,ORG,key(ADMIN),x,AT)
+        }},
+        {"repository tools is for those it lists, least role writer; cy@pc (030000000000) none; bo@mac (020000000000) by its role in the org",ADMIN,2,.None,proc(b:Backing) -> Error {
+            x:=Repo{id=repo(2),name="tools",access=.Listed,min_role=.Writer,roles=make([dynamic]Repo_Role,context.temp_allocator)}
+            append(&x.roles,Repo_Role{key(READER),.None})
+            return repo_set(b,ORG,key(ADMIN),x,AT)
+        }},
+        {"repository removed from the org",ADMIN,2,.None,proc(b:Backing) -> Error {return repo_remove(b,ORG,key(ADMIN),repo(2),AT)}},
+        {"",0,0,.Missing,proc(b:Backing) -> Error {return repo_remove(b,ORG,key(ADMIN),repo(2),AT)}},
+        {"invite",ADMIN,0,.None,proc(b:Backing) -> Error {return invite_make(b,ORG,key(ADMIN),secret(1),.Writer,"eli",AT,3600)}},
+        {"invite",21,0,.None,proc(b:Backing) -> Error {
+            _,e:=invite_redeem(b,ORG,secret(1),{key=key(21),name="whoever",device="laptop"},AT)
+            return e
+        }},
+        {"invite",ADMIN,0,.None,proc(b:Backing) -> Error {return invite_make(b,ORG,key(ADMIN),secret(2),.Reader,"",AT,3600)}},
+        {"invite",ADMIN,0,.None,proc(b:Backing) -> Error {return invite_drop(b,ORG,key(ADMIN),secret_hash(secret(2)),AT)}},
+        {"token",ADMIN,0,.None,proc(b:Backing) -> Error {return token_make(b,ORG,key(ADMIN),secret(3),{.Read},"ci",AT,24*3600)}},
+        {"token",ADMIN,0,.None,proc(b:Backing) -> Error {return token_drop(b,ORG,key(ADMIN),secret_hash(secret(3)),AT)}},
+        {"bookmark main made at 0a0000000000",WRITER,GAME,.None,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",{},rev(1),AT,.Publish,{1={0=10}})
+            return e
+        }},
+        {"bookmark main moved from 0a0000000000 to 0b0000000000: revert",ADMIN,GAME,.None,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(ADMIN),"main",rev(1),rev(2),AT,.Revert,{{0=10},{0=11}})
+            return e
+        }},
+        {"bookmark dev made at 0b0000000000",WRITER,GAME,.None,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"dev",{},rev(2),AT,.Revert,{1={0=11}})
+            return e
+        }},
+        {"bookmark dev removed, from 0b0000000000",WRITER,GAME,.None,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"dev",rev(2),{},AT,.Publish,{0={0=11}})
+            return e
+        }},
+        {"",0,0,.None,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",rev(2),rev(2),AT)
+            return e
+        }},
+        {"",0,0,.Moved,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(WRITER),"main",rev(1),rev(3),AT)
+            return e
+        }},
+        {"",0,0,.Unauthorized,proc(b:Backing) -> Error {
+            _,e:=bookmark_move(b,ORG,repo(GAME),key(READER),"main",rev(2),rev(3),AT)
+            return e
+        }},
+        {"",0,0,.None,proc(b:Backing) -> Error {return head_set(b,ORG,repo(GAME),key(WRITER),rev(7),AT)}},
+        {"",0,0,.None,proc(b:Backing) -> Error {
+            _,e:=lock(b,ORG,repo(GAME),key(WRITER),"a.scene",AT)
+            return e
+        }},
+    }
+    count:=len(made)
+    for w,i in writes {
+        testing.expectf(t,w.run(b)==w.error,"write %d: %v",i,w.error)
+        lines:=log_lines(t,b)
+        if w.what=="" {
+            testing.expectf(t,len(lines)==count,"write %d left a line: %q",i,lines[len(lines)-1].what)
+            continue
+        }
+        if !testing.expectf(t,len(lines)==count+1,"write %d left %d lines",i,len(lines)-count) {return}
+        count+=1
+        last:=lines[count-1]
+        testing.expectf(t,last.at==AT && last.by==key(w.by) && last.repo==(w.repo==0?kai.Repo_Id{}:repo(w.repo)) && strings.has_prefix(last.what,w.what),"write %d: %v",i,last)
+        free_all(context.temp_allocator)
+    }
+
+    // Two that write the log at once both keep their line.
+    m.before_put=proc(m:^Memory) {
+        testing.expect_value(m.t,audit(memory_backing(m),ORG,{},key(WRITER),NOW,context.temp_allocator,"the other's"),Error.None)
+    }
+    testing.expect_value(t,audit(b,ORG,{},key(ADMIN),NOW,context.temp_allocator,"a line\nof two\x7f"),Error.None)
+    lines:=log_lines(t,b)
+    testing.expect(t,m.conflicts==1 && len(lines)==count+2 && lines[count].what=="the other's" && lines[count+1].what=="a line of two ")
+    count+=2
+
+    // Past its bound the log goes on in the next segment; the full one stays as it was.
+    filler:=fmt.tprintf("%d %s - filler\n",NOW,strings.repeat("ab",size_of(kai.Key),context.temp_allocator))
+    name:[DOC_NAME]u8
+    first:=strings.clone(audit_doc(ORG,0,name[:]),context.temp_allocator)
+    held,version,ge:=b.get(b.data,first,context.temp_allocator)
+    full:=strings.builder_make(context.temp_allocator)
+    strings.write_bytes(&full,held)
+    for strings.builder_len(full)+len(filler)<=AUDIT_SEGMENT {strings.write_string(&full,filler)}
+    _,pe:=b.put(b.data,first,full.buf[:],version)
+    testing.expect(t,ge==.None && pe==.None)
+    testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(22),role=.Reader,name="fay",device="pc"},AT),Error.None)
+    numbers,_:=audit_segments(b,ORG,context.temp_allocator)
+    testing.expect(t,slice.equal(numbers,[]u32{0,1}) && slice.equal(m.docs[first],full.buf[:]))
+    text,re:=audit_read(b,ORG,key(ADMIN),2)
+    testing.expect(t,re==.None && string(text)==strings.concatenate({filler,fmt.tprintf("%d 01%s - member fay@pc (160000000000) is reader\n",AT,strings.repeat("00",31,context.temp_allocator))},context.temp_allocator))
+
+    // A read answers with whole lines within its bound, the newest ones.
+    for n in 2..=4 {
+        _,se:=b.put(b.data,audit_doc(ORG,u32(n),name[:]),full.buf[len(held):],{})
+        testing.expect_value(t,se,Error.None)
+    }
+    testing.expect_value(t,member_remove(b,ORG,key(ADMIN),key(22),AT),Error.None)
+    lines=log_lines(t,b)
+    text,re=audit_read(b,ORG,key(ADMIN),int(max(u16)))
+    testing.expect(t,re==.None && len(text)<=AUDIT_READ_MAX && len(text)>AUDIT_READ_MAX-len(filler)-128 && lines[len(lines)-1].what=="member 160000000000 is out of the org")
+    numbers,_=audit_segments(b,ORG,context.temp_allocator)
+    testing.expect(t,slice.equal(numbers,[]u32{0,1,2,3,4}))
+
+    _,re=audit_read(b,ORG,key(WRITER),10)
+    testing.expect_value(t,re,Error.Unauthorized)
+    _,re=audit_read(b,ORG,key(STRANGER),10)
+    testing.expect_value(t,re,Error.Unauthorized)
+    _,re=audit_read(b,ORG,key(ADMIN),0)
+    testing.expect_value(t,re,Error.Invalid_Argument)
+    _,re=audit_read(b,kai.Org_Id{0=8},key(ADMIN),10)
+    testing.expect_value(t,re,Error.Missing)
+}
+
+// A line of a log that is not one is no entry: cut, with a field that does
+// not read, with nothing done or with bytes no text has; changed anywhere it
+// is refused or reads as some line, never past its end.
+@(test)
+hostile_log_lines_are_refused :: proc(t:^testing.T) {
+    KEY :: "0100000000000000000000000000000000000000000000000000000000000000"
+    REPO :: "02000000000000000000000000000000"
+    good:="1000 "+KEY+" "+REPO+" bookmark main moved"
+    entry,ok:=audit_parse(good)
+    testing.expect(t,ok && entry==Audit_Entry{1000,key(1),repo(2),"bookmark main moved"})
+    entry,ok=audit_parse("0 "+KEY+" - made the org")
+    testing.expect(t,ok && entry.repo=={} && entry.what=="made the org")
+    for cut in 0..<len(good)-len("bookmark main moved") {
+        _,cut_ok:=audit_parse(good[:cut])
+        testing.expectf(t,!cut_ok,"the line cut at %d reads",cut)
+    }
+    bad:=[]string{
+        "","-","x "+KEY+" - what","-1 "+KEY+" - what","99999999999999999999 "+KEY+" - what","1 "+KEY[2:]+" - what","1 "+KEY+"00 - what",
+        "1 zz"+KEY[2:]+" - what","1 "+KEY+" "+REPO[2:]+" what","1 "+KEY+" zz"+REPO[2:]+" what","1 "+KEY+" -- what","1 "+KEY+"  what",
+        "1 "+KEY+" - ","1 "+KEY+" -","1 "+KEY+" - a\x01b","1 "+KEY+" - a\x7fb","1 "+KEY+" - a\xffb","1 "+KEY+" - a\nb",
+    }
+    for line in bad {
+        _,bad_ok:=audit_parse(line)
+        testing.expectf(t,!bad_ok,"%q reads",line)
+    }
+    for _ in 0..<4000 {
+        changed:=transmute([]u8)strings.clone(good,context.temp_allocator)
+        changed[int(rand.uint32())%len(changed)]=u8(rand.uint32())
+        if x,read:=audit_parse(string(changed));read {testing.expect(t,x.at>=0 && x.what!="" && len(x.what)<=len(changed))}
+    }
+}
+
 // A change written while another wrote the same document is made again on
 // what the other left, so neither is lost; a move or an invite the other
 // took first is refused then, not written over it.
@@ -555,9 +845,9 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     if !ok {return}
 
     m.before_put=proc(m:^Memory) {
-        testing.expect_value(m.t,repo_set(memory_backing(m),ORG,key(WRITER),{id=repo(2),name="tools"}),Error.None)
+        testing.expect_value(m.t,repo_set(memory_backing(m),ORG,key(WRITER),{id=repo(2),name="tools"},NOW),Error.None)
     }
-    testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(20),role=.Reader,name="dee",device="pc"}),Error.None)
+    testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(20),role=.Reader,name="dee",device="pc"},NOW),Error.None)
     testing.expect_value(t,m.conflicts,1)
     o,_:=org_read(b,ORG)
     testing.expect(t,len(o.members)==4 && len(o.repos)==2)
@@ -585,11 +875,11 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
     testing.expect(t,e==.Moved && held==rev(3))
 
     m.before_put=proc(m:^Memory) {
-        _,e:=lock_set(memory_backing(m),ORG,repo(GAME),key(ADMIN),"a.scene",NOW)
+        _,e:=lock(memory_backing(m),ORG,repo(GAME),key(ADMIN),"a.scene",NOW)
         testing.expect_value(m.t,e,Error.None)
     }
     holder:kai.Key
-    holder,e=lock_set(b,ORG,repo(GAME),key(WRITER),"a.scene",NOW)
+    holder,e=lock(b,ORG,repo(GAME),key(WRITER),"a.scene",NOW)
     testing.expect(t,e==.Locked && holder==key(ADMIN))
 
     // A document that never stops changing is given up, not waited on.
@@ -599,12 +889,20 @@ a_write_that_lost_a_race_is_made_again_on_what_won :: proc(t:^testing.T) {
         m.before_put=busy
     }
     m.before_put=busy
-    testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(21),role=.Reader,name="eli",device="pc"}),Error.Busy)
+    testing.expect_value(t,member_set(b,ORG,key(ADMIN),{key=key(21),role=.Reader,name="eli",device="pc"},NOW),Error.Busy)
     m.before_put=nil
+    // So is the removal of a repository's documents, after as many tries as any write.
+    testing.expect_value(t,repo_remove(b,ORG,key(ADMIN),repo(GAME),NOW),Error.None)
+    tried:=m.conflicts
+    m.before_put=busy
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.Busy)
+    m.before_put=nil
+    testing.expect_value(t,m.conflicts-tried,UPDATE_TRIES)
+    testing.expect_value(t,repo_forget(b,ORG,repo(GAME)),Error.None)
 }
 
-// A lock holds until its holder drops it or an admin takes it over, with no
-// time of its own; a publish drops the paths it names that its member holds.
+// A lock holds until its holder drops it, publishes its path or an admin
+// drops or takes it over, with no time of its own.
 @(test)
 a_lock_holds_until_dropped_or_taken_over :: proc(t:^testing.T) {
     m:Memory
@@ -612,43 +910,157 @@ a_lock_holds_until_dropped_or_taken_over :: proc(t:^testing.T) {
     b,ok:=studio(t,&m)
     if !ok {return}
     writer,admin:=key(WRITER),key(ADMIN)
-    held,e:=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW)
+    held,e:=lock(b,ORG,repo(GAME),writer,"levels/a.scene",NOW)
     testing.expect(t,e==.None && held==writer)
-    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+SECOND)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+SECOND)
     testing.expect(t,e==.Locked && held==writer)
     writes:=m.writes
-    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+400*24*3600*SECOND)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+400*24*3600*SECOND)
     testing.expect(t,e==.None && held==writer && m.writes==writes,"its holder has it still, and nothing is written")
-    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+800*24*3600*SECOND)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/a.scene",NOW+800*24*3600*SECOND)
     testing.expect(t,e==.Locked && held==writer,"no time frees it")
-    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+2*SECOND)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels/b.scene",NOW+2*SECOND)
     testing.expect_value(t,e,Error.None)
     refs,re:=refs_read(b,ORG,repo(GAME),key(READER))
     testing.expect(t,re==.None && len(refs.holds)==2 && refs.holds[0].path=="levels/a.scene" && refs.holds[0].kind==.Lock && refs.holds[0].at==NOW)
     testing.expect(t,len(refs.holds[0].holders)==1 && refs.holds[0].holders[0]==writer && refs.holds[0].by==writer && refs.holds[1].at==NOW+2*SECOND)
 
-    dropped,de:=lock_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene","levels/none"})
-    testing.expect(t,de==.None && dropped==0,"a member drops its own alone")
-    dropped,de=lock_drop(b,ORG,repo(GAME),writer,{"levels/a.scene"},true)
+    dropped,de:=hold_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene","levels/none"},NOW)
+    testing.expect(t,de==.None && dropped==0,"an admin drops another's lock only with force")
+    dropped,de=hold_drop(b,ORG,repo(GAME),writer,{"levels/a.scene"},NOW,true)
     testing.expect_value(t,de,Error.Unauthorized)
-    dropped,de=lock_drop(b,ORG,repo(GAME),key(READER),{"levels/a.scene"})
+    dropped,de=hold_drop(b,ORG,repo(GAME),key(READER),{"levels/a.scene"},NOW)
     testing.expect_value(t,de,Error.Unauthorized)
-    dropped,de=lock_drop(b,ORG,repo(GAME),writer,{"levels/a.scene","levels/none"})
+    dropped,de=hold_drop(b,ORG,repo(GAME),writer,{"levels/a.scene","levels/none"},NOW)
     testing.expect(t,de==.None && dropped==1)
-    held,e=lock_set(b,ORG,repo(GAME),admin,"levels/b.scene",NOW+3*SECOND,true)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/b.scene",NOW+3*SECOND,true)
     testing.expect(t,e==.None && held==admin,"an admin takes it over")
-    held,e=lock_set(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+3*SECOND)
-    dropped,de=lock_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene"},true)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels/a.scene",NOW+3*SECOND)
+    lines:=len(log_lines(t,b))
+    dropped,de=hold_drop(b,ORG,repo(GAME),admin,{"levels/a.scene","levels/b.scene"},NOW+4*SECOND,true)
     testing.expect(t,de==.None && dropped==2)
+    logged:=log_lines(t,b)
+    testing.expect(t,len(logged)==lines+1 && logged[lines].what=="lock of levels/a.scene dropped","an admin's drop of another's lock is in the log, of its own not")
     refs,re=refs_read(b,ORG,repo(GAME),writer)
     testing.expect(t,re==.None && len(refs.holds)==0)
 
+    // A lock under another's lock, or over one, is refused.
+    held,e=lock(b,ORG,repo(GAME),writer,"art",NOW)
+    testing.expect(t,e==.None && held==writer)
+    held,e=lock(b,ORG,repo(GAME),admin,"art/hero.mesh",NOW)
+    testing.expect(t,e==.Locked && held==writer,"a folder's lock holds what is under it")
+    held,e=lock(b,ORG,repo(GAME),writer,"art/hero.mesh",NOW)
+    testing.expect(t,e==.None && held==writer)
+    held,e=lock(b,ORG,repo(GAME),admin,"levels/x/a.scene",NOW)
+    held,e=lock(b,ORG,repo(GAME),writer,"levels",NOW)
+    testing.expect(t,e==.Locked && held==admin,"no folder is locked over another's file")
+
     for path in ([]string{"","/a","a/","a//b","a/../b","./a","a\\b","a\x01b"}) {
-        _,e=lock_set(b,ORG,repo(GAME),writer,path,NOW)
+        _,e=lock(b,ORG,repo(GAME),writer,path,NOW)
         testing.expectf(t,e==.Invalid_Argument,"%q: %v",path,e)
     }
-    _,e=lock_set(b,ORG,repo(8),writer,"a",NOW)
+    _,e=lock(b,ORG,repo(8),writer,"a",NOW)
     testing.expect_value(t,e,Error.Missing)
+    // A lock is checked against where main is: one checked against another place is told it moved.
+    _,e=hold_set(b,ORG,repo(GAME),writer,{path="b",kind=.Lock,holders={writer}},NOW,main=rev(5))
+    testing.expect_value(t,e,Error.Moved)
+    // A lock names its taker alone, and no role.
+    for h in ([]Hold{{path="b",kind=.Lock,holders={admin}},{path="b",kind=.Lock},{path="b",kind=.Lock,min_role=.Writer,holders={writer}}}) {
+        _,e=hold_set(b,ORG,repo(GAME),writer,h,NOW)
+        testing.expectf(t,e==.Invalid_Argument,"%v: %v",h,e)
+    }
+}
+
+// What another holds moves only with its holder: a move of a bookmark that
+// changes a path another's lock holds, or that a rule keeps from its mover,
+// is refused with that hold and changes nothing; its holder's move goes, and
+// drops its locks of the paths it changed, and only those.
+@(test)
+a_held_path_moves_only_with_its_holder :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    writer,admin:=key(WRITER),key(ADMIN)
+    _,e:=bookmark_move(b,ORG,repo(GAME),admin,"main",{},rev(1),NOW,changed={"art/hero.mesh"})
+    testing.expect_value(t,e,Error.None)
+    for path in ([]string{"art/hero.mesh","art/tree.mesh","levels/a.scene"}) {
+        _,e=lock(b,ORG,repo(GAME),writer,path,NOW)
+        testing.expect_value(t,e,Error.None)
+    }
+    for x in ([]struct {path:string,against:string} {{"art/hero.mesh","art/hero.mesh"},{"art/tree.mesh/x","art/tree.mesh"}}) {
+        stands:Hold
+        held,me:=bookmark_move(b,ORG,repo(GAME),admin,"main",rev(1),rev(2),NOW,changed={"a.txt",x.path},stands=&stands)
+        testing.expectf(t,me==.Locked && held==rev(1) && stands.path==x.against && hold_holder(&stands)==writer,"%s: %v at %s",x.path,me,stands.path)
+    }
+    refs,_,_:=refs_load(b,ORG,repo(GAME),context.temp_allocator)
+    testing.expect(t,refs_bookmark(&refs,"main")==rev(1) && len(refs.holds)==3,"a refused move changes nothing")
+    // Who changes no held path moves it.
+    _,e=bookmark_move(b,ORG,repo(GAME),admin,"main",rev(1),rev(2),NOW,changed={"a.txt","art"})
+    testing.expect_value(t,e,Error.None)
+    // The holder's publish drops the locks of what it changed, and keeps the rest.
+    _,e=bookmark_move(b,ORG,repo(GAME),writer,"main",rev(2),rev(3),NOW,changed={"art/hero.mesh","b.txt"})
+    testing.expect_value(t,e,Error.None)
+    refs,_,_=refs_load(b,ORG,repo(GAME),context.temp_allocator)
+    if !testing.expect_value(t,len(refs.holds),2) {return}
+    testing.expect(t,refs.holds[0].path=="art/tree.mesh" && refs.holds[1].path=="levels/a.scene","only the paths published are let go")
+    _,e=bookmark_move(b,ORG,repo(GAME),admin,"main",rev(3),rev(4),NOW,changed={"art/hero.mesh"})
+    testing.expect_value(t,e,Error.None)
+}
+
+// A rule is an admin's and says who changes a path, by role or by key, for
+// as long as an admin keeps it: no publish drops it, and a lock under it is
+// taken only by who it lets.
+@(test)
+write_rule_persists_across_publishes :: proc(t:^testing.T) {
+    m:Memory
+    defer memory_destroy(&m)
+    b,ok:=studio(t,&m)
+    if !ok {return}
+    writer,admin,reader:=key(WRITER),key(ADMIN),key(READER)
+    testing.expect_value(t,member_set(b,ORG,admin,{key=key(4),role=.Writer,name="di",device="pc"},NOW),Error.None)
+    rule:=Hold{path="maps",kind=.Rule,min_role=.Admin,holders={writer}}
+    _,e:=hold_set(b,ORG,repo(GAME),writer,rule,NOW)
+    testing.expect_value(t,e,Error.Unauthorized)
+    stands:Hold
+    stands,e=hold_set(b,ORG,repo(GAME),admin,rule,NOW)
+    testing.expect(t,e==.None && stands.by==admin && stands.kind==.Rule)
+    logged:=log_lines(t,b)
+    testing.expect_value(t,logged[len(logged)-1].what,"rule of maps: admins and up, 020000000000")
+    // Its holder publishes under it as often as it likes, and the rule stays.
+    at:=kai.Revision{}
+    for n in u8(1)..=3 {
+        _,e=bookmark_move(b,ORG,repo(GAME),writer,"main",at,rev(n),NOW,changed={"maps/a.scene"})
+        testing.expectf(t,e==.None,"publish %d: %v",n,e)
+        at=rev(n)
+    }
+    _,e=bookmark_move(b,ORG,repo(GAME),admin,"main",at,rev(4),NOW,changed={"maps/b/c.scene"})
+    testing.expect_value(t,e,Error.None)
+    at=rev(4)
+    _,e=bookmark_move(b,ORG,repo(GAME),key(4),"main",at,rev(5),NOW,changed={"maps/a.scene"},stands=&stands)
+    testing.expect(t,e==.Locked && stands.path=="maps" && hold_holder(&stands)==admin,"who the rule does not let is refused")
+    refs,_:=refs_read(b,ORG,repo(GAME),reader)
+    testing.expect(t,len(refs.holds)==1 && refs.holds[0].kind==.Rule,"no publish drops a rule")
+    // A lock under it is its writers' alone, and one on its path nobody's.
+    holder:kai.Key
+    holder,e=lock(b,ORG,repo(GAME),key(4),"maps/a.scene",NOW)
+    testing.expect(t,e==.Locked && holder==admin)
+    holder,e=lock(b,ORG,repo(GAME),writer,"maps/a.scene",NOW)
+    testing.expect(t,e==.None && holder==writer)
+    holder,e=lock(b,ORG,repo(GAME),writer,"maps",NOW)
+    testing.expect(t,e==.Locked && holder==admin)
+    // An admin changes it, or drops it; a writer does not.
+    stands,e=hold_set(b,ORG,repo(GAME),admin,{path="maps",kind=.Rule,min_role=.Writer},NOW+SECOND)
+    testing.expect(t,e==.None && stands.min_role==.Writer && len(stands.holders)==0)
+    count,de:=hold_drop(b,ORG,repo(GAME),writer,{"maps"},NOW)
+    testing.expect(t,de==.None && count==0)
+    count,de=hold_drop(b,ORG,repo(GAME),admin,{"maps"},NOW)
+    testing.expect(t,de==.None && count==1)
+    // Its holders are keys, sorted and each once.
+    for holders in ([][]kai.Key{{key(4),writer},{writer,writer},{{}}}) {
+        _,e=hold_set(b,ORG,repo(GAME),admin,{path="maps",kind=.Rule,holders=holders},NOW)
+        testing.expectf(t,e==.Invalid_Argument,"%v: %v",holders,e)
+    }
 }
 
 // One way a document that reads stops reading.
@@ -782,6 +1194,7 @@ hostile_documents_are_refused :: proc(t:^testing.T) {
         {"a repository of no id",proc(o:^Org) {o.repos[0].id={}}},
         {"its repositories out of order",proc(o:^Org) {slice.swap(o.repos[:],0,1)}},
         {"a repository twice",proc(o:^Org) {o.repos[1].id=o.repos[0].id}},
+        {"two repositories of one name, whatever its case",proc(o:^Org) {o.repos[1].name="GAME"}},
         {"a repository's name no folder has",proc(o:^Org) {o.repos[0].name="con"}},
         {"an access it does not know",proc(o:^Org) {o.repos[0].access=Repo_Access(3)}},
         {"a least role it does not know",proc(o:^Org) {o.repos[0].min_role=kai.Role(4)}},

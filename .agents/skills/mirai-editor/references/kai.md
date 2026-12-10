@@ -28,8 +28,8 @@ locks, the bookmarks and the log) and Team. Each button asks for its `kai.*` met
 between frames as a call of an agent does; typing only changes what the person sees. A row of
 buttons that would cut a label side by side at the tab's width stacks them, and a row of fields
 holds only what fits. A button that cannot act now is disabled and says why on hover (a job runs,
-the server does not answer, main is this copy already, a reader may not publish, files are in
-conflict).
+the server does not answer, main is this copy already, only a writer of the repository publishes,
+files are in conflict).
 
 A file of a change opens in the tab where the view's list was (`editor/kai_detail.odin`), with
 what the change did to it as `ka.file_detail` reads it, the same that `kai.diff` gives with
@@ -151,10 +151,12 @@ server.
   (filtered by the launcher search box) with their server's chip. Clicking a card drills into that
   org's detail view with a Back button.
 - An org's detail (`kai_org_build`) shows its role, its server's chip, `MEMBERS` (admins change
-  other members' roles via dropdown and remove them via trash button, calling `kai.org`),
-  `REPOSITORIES` (public or org only, and whether main is here, on the server or not published
-  yet), for admins `INVITES` and `TOKENS`, and Forget on this machine (`kai.org forget`, after a
-  confirm).
+  other members' roles, None, Reader, Writer or Admin, via dropdown and remove them via trash
+  button, calling `kai.org`; who a repository is for and a member's role in one are `kai.org`
+  with `repository`, which the panel has no gesture for),
+  `REPOSITORIES` (public, org only or listed, and whether main is here, on the server or not
+  published yet), for admins `INVITES` and `TOKENS`, and Forget on this machine (`kai.org forget`,
+  after a confirm).
 - Inside an open project, Kai -> Team (`kai_team_build(s, false)`) shows THIS MACHINE, the job
   strip and this project's linked org (or a 1-line note pointing to Changes or Projects -> Team
   when not in an org yet); New organization, Join and unrelated orgs never appear inside a
@@ -176,14 +178,22 @@ server.
   reason `stale`, or its job fails with reason stale) shows the notice "Someone published
   meanwhile" under the actions instead of a failed strip: Pull and publish again (`retry`),
   Pull, or Dismiss.
+- `kai.log` with `moves` lists the journal of the project's shared bookmarks as the org's server
+  said last, and `kai.publish` with `revert` starts a publish job that takes the bookmark back to
+  a change of that list in a new change
+  ([revert](../../mirai-kai/references/org.md#revert-and-the-journal)); the tab has no gesture
+  for either.
 - Pull (Changes, `kai.pull`) starts a pull job: it brings main and takes it into the working
   copy, local edits and commits staying and a clash becoming a conflict the tab lists.
 - Locks (`kai.lock`: with `files` it takes them, with `release` it gives them up, with neither
-  it lists) are advisory: a publish is not refused by one. A
-  changed file's row has a lock column (`kai_lock_of`): this device's lock in accent releases it,
-  another device's names its holder in danger, and on hover a free file offers Lock. LOCKS lists
-  every lock of the repository with its holder, this device's with release. While the server does
-  not answer, a danger strip says the locks are as it said last.
+  it lists; `force` takes over or drops another's, an admin's) stop a publish that changes a file
+  another holds, on the server ([locks](../../mirai-kai/references/sync.md#locks)). An edited
+  file no driver merges is locked at once (`kai_lock_apart`), unless another holds it. Rules are
+  an admin's, through `kai.org` with `hold`. A changed file's row has a lock column (`kai_lock_of`):
+  this device's lock in accent releases it, another device's names its holder in danger, and on
+  hover a free file offers Lock. LOCKS lists every lock of the repository with its holder, this
+  device's with release. While the server does not answer, a danger strip says the locks are as it
+  said last.
 - BOOKMARKS shows a New branch action (creating a bookmark on `@`), the workspace's bookmarks, the
   repository's shared ones and the newest backed-up commit of each other machine of the org, as
   person@device (each clickable to start a change on it, with no move arrow).
@@ -260,7 +270,8 @@ server.
   two editors with their stores and a `hub.Server` on 127.0.0.1; the first makes an org with the
   operator's secret and publishes through `kai.publish`; the second, a launcher, joins and pulls
   it into a folder through `kai.pull` with its progress and server; a stale publish says so,
-  leaves the working change open and `retry` goes;
+  leaves the working change open and `retry` goes; the journal lists main's moves and two
+  reverts take main back and forth;
   locks through the API with the holder on a changed file; a collab invite delivered by note; a
   commit goes up by itself as this device's head and main stays; with the server stopped a
   commit works, `kai.status` says `backup` waiting with `backup_why`, the server offline and the

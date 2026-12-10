@@ -544,7 +544,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     bad:=Api_Kai_Publish_Params{description="the first version",org="nowhere"}
     call,_=kai_call(a,api_kai_publish,&bad,Api_Kai_Job)
     testing.expect(t,call.failed && st.description_length>0,"a failed publish keeps the description")
-    unnamed:=Api_Kai_Publish_Params{org=org,visibility="org",bookmark="no name\x00"}
+    unnamed:=Api_Kai_Publish_Params{org=org,access="org",bookmark="no name\x00"}
     call,_=kai_call(a,api_kai_publish,&unnamed,Api_Kai_Job)
     _,orgs:=kai_call(a,api_kai_org,&Api_Kai_Org_Params{},Api_Kai_Orgs)
     testing.expect(t,call.failed && len(orgs.orgs[0].repositories)==0,"a refused first publish adds no repository to the org")
@@ -555,7 +555,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     key:=fmt.tprintf("%s/keys/id_rsa",ka_.root)
     testing.expect(t,base.make_directory_all(fmt.tprintf("%s/keys",ka_.root))==nil)
     kai_write(t,a,key,transmute([]u8)string("key\n"))
-    public:=Api_Kai_Publish_Params{org=org,visibility="public"}
+    public:=Api_Kai_Publish_Params{org=org,access="public"}
     call,_=kai_call(a,api_kai_publish,&public,Api_Kai_Job)
     if !kai_ok(t,call,"public publish") {return}
     refused:=kai_job_wait(a)
@@ -565,7 +565,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     testing.expect(t,os.remove(key)==nil)
     kai_write(t,a,list,defaults)
     kai_write(t,a,fmt.tprintf("%s/a.txt",ka_.root),transmute([]u8)string("a\n"))
-    publish:=Api_Kai_Publish_Params{description="the first version",org=org,visibility="org"}
+    publish:=Api_Kai_Publish_Params{description="the first version",org=org,access="org"}
     job:^Api_Kai_Job
     call,job=kai_call(a,api_kai_publish,&publish,Api_Kai_Job)
     if !kai_ok(t,call,"publish") || !testing.expectf(t,job.kind=="publish" && job.state=="running","the publish starts: %v",job^) {return}
@@ -574,12 +574,12 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     if !testing.expectf(t,job.state=="done" && job.change!="" && job.chunks>0 && job.source==fmt.tprintf("server %s",host),"the publish is done and says where it went: %v",job^) {return}
     testing.expect(t,st.description_length==0,"the description went into the change")
     _,orgs=kai_call(a,api_kai_org,&Api_Kai_Org_Params{},Api_Kai_Orgs)
-    if !testing.expectf(t,len(orgs.orgs[0].repositories)==1 && !orgs.orgs[0].repositories[0].public && orgs.orgs[0].repositories[0].main_state=="here","the project is a repository of the org, org only, on main: %v",orgs.orgs[0].repositories) {return}
+    if !testing.expectf(t,len(orgs.orgs[0].repositories)==1 && orgs.orgs[0].repositories[0].access=="org" && orgs.orgs[0].repositories[0].main_state=="here","the project is a repository of the org, org only, on main: %v",orgs.orgs[0].repositories) {return}
     testing.expect_value(t,orgs.orgs[0].server.host,host)
     repository:=strings.clone(orgs.orgs[0].repositories[0].name,context.temp_allocator)
-    again:=Api_Kai_Publish_Params{org=org,visibility="public"}
+    again:=Api_Kai_Publish_Params{org=org,access="public"}
     call,_=kai_call(a,api_kai_publish,&again,Api_Kai_Job)
-    testing.expect(t,call.failed && call.error.code==api.INVALID_PARAMS,"visibility goes only with the first publish")
+    testing.expect(t,call.failed && call.error.code==api.INVALID_PARAMS,"access goes only with the first publish")
     status:^Api_Kai_Status
     call,status=kai_call(a,api_kai_status,&Api_Kai_Status_Params{},Api_Kai_Status)
     testing.expectf(t,!call.failed && (status.sync=="synced" || status.sync=="ahead") && status.main=="here" && status.job.kind=="publish" && status.job.state=="done" && status.server.host==host,"kai.status says where the copy is against main, the job and the server: %v",status^)
@@ -594,6 +594,44 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     if !kai_ok(t,call,"join") || !testing.expect_value(t,joined.name,"studio") {return}
     call,_=kai_call(b,api_kai_join,&join,Api_Kai_Joined)
     testing.expect(t,call.failed,"an invite admits one machine once")
+
+    // An admin says who a repository is for and what a member is in it,
+    // whatever its role in the org; each call gives the org as it is then.
+    steps:=[]struct {p:Api_Kai_Org_Params,access,least:string,roles:int} {
+        {{org="studio",repository=repository,access="listed"},"listed","",0},
+        {{org="studio",repository=repository,member="bo",role="reader"},"listed","",1},
+        {{org="studio",repository=repository,member="bo",remove=true},"listed","",0},
+        {{org="studio",repository=repository,access="org",least="writer"},"org","writer",0},
+        {{org="studio",repository=repository,access="org",least="none"},"org","",0},
+    }
+    for &x in steps {
+        call,orgs=kai_call(a,api_kai_org,&x.p,Api_Kai_Orgs)
+        if !kai_ok(t,call,"a repository's access") {return}
+        r:=orgs.orgs[0].repositories[0]
+        testing.expectf(t,r.access==x.access && r.least==x.least && r.role=="admin" && len(r.roles)==x.roles && (x.roles==0 || (r.roles[0].name=="bo" && r.roles[0].role=="reader")),"%v: %v",x.p,r)
+    }
+    for &x in ([]Api_Kai_Org_Params{{org="studio",repository=repository,access="everyone"},{org="studio",repository=repository,member="bo"},{org="studio",repository=repository,member="bo",role="reader",remove=true},{org="studio",repository=repository,member="bo",access="org"},{org="studio",repository=repository,least="writer"},{org="studio",repository=repository,access="org",remove=true}}) {
+        call,_=kai_call(a,api_kai_org,&x,Api_Kai_Orgs)
+        testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
+    }
+    theirs:=Api_Kai_Org_Params{org="studio",repository=repository,access="public"}
+    call,_=kai_call(b,api_kai_org,&theirs,Api_Kai_Orgs)
+    testing.expectf(t,call.failed,"only an admin says who a repository is for")
+    // An admin sets the rule of who changes a path, and drops it; nobody else does.
+    rules:=[]struct {p:Api_Kai_Org_Params,by:^Session,ok:bool} {
+        {{org="studio",repository=repository,hold="art",least="admin",members={"bo"}},a,true},
+        {{org="studio",repository=repository,hold="art",least="writer"},b,false},
+        {{org="studio",repository=repository,hold="art",remove=true},a,true},
+        {{org="studio",repository=repository,hold="art",remove=true},a,false},
+    }
+    for &x in rules {
+        call,_=kai_call(x.by,api_kai_org,&x.p,Api_Kai_Orgs)
+        testing.expectf(t,call.failed!=x.ok,"%v: %s",x.p,call.error.message)
+    }
+    for &x in ([]Api_Kai_Org_Params{{org="studio",repository=repository,hold="../x"},{org="studio",repository=repository,hold="art",remove=true,least="admin"},{org="studio",repository=repository,members={"bo"}},{org="studio",repository=repository,hold="art",member="bo"},{org="studio",repository=repository,hold="art",least="boss"}}) {
+        call,_=kai_call(a,api_kai_org,&x,Api_Kai_Orgs)
+        testing.expectf(t,call.failed && call.error.code==api.INVALID_PARAMS,"%v",x)
+    }
 
     // An unrelated folder of the repository's name in the location stays:
     // the pull goes to <name>-2.
@@ -644,6 +682,29 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     text,_=os.read_entire_file(fmt.tprintf("%s/b.txt",ka_.root),context.temp_allocator)
     testing.expect_value(t,string(text),"b\n")
 
+    // The journal lists the moves of main, and a revert takes main to a place
+    // of it in a change of its own; another takes it forth, and a pull stands
+    // the working copy on it.
+    _,journal:=kai_call(a,api_kai_log,&Api_Kai_Log_Params{moves=true},Api_Kai_Log)
+    if !testing.expectf(t,len(journal.moves)>=2 && journal.moves[0].why=="publish" && journal.moves[0].bookmark=="main" && journal.moves[0].by=="ana@studio-pc" && journal.moves[0].from==journal.moves[1].change,"%v",journal.moves) {return}
+    latest:=journal.moves[0].change
+    for place in ([]string{journal.moves[1].change,latest}) {
+        call,_=kai_call(a,api_kai_publish,&Api_Kai_Publish_Params{revert=place},Api_Kai_Job)
+        if !kai_ok(t,call,"revert") {return}
+        job=kai_job_wait(a)
+        if !testing.expectf(t,job.state=="done" && strings.contains(job.said,place[:8]),"a revert is a publish of its own: %v",job^) {return}
+    }
+    _,journal=kai_call(a,api_kai_log,&Api_Kai_Log_Params{moves=true,limit=2},Api_Kai_Log)
+    testing.expectf(t,len(journal.moves)==2 && journal.moves[0].why=="revert" && journal.moves[1].why=="revert","%v",journal.moves)
+    call,_=kai_call(a,api_kai_publish,&Api_Kai_Publish_Params{revert=latest,retry=true},Api_Kai_Job)
+    testing.expect(t,call.failed,"a revert takes no retry")
+    call,_=kai_call(a,api_kai_pull,&Api_Kai_Pull_Params{},Api_Kai_Job)
+    if !kai_ok(t,call,"pull after the reverts") {return}
+    job=kai_job_wait(a)
+    testing.expectf(t,job.state=="done","the pull takes the reverts: %v",job^)
+    text,_=os.read_entire_file(fmt.tprintf("%s/b.txt",ka_.root),context.temp_allocator)
+    testing.expect_value(t,string(text),"b\n")
+
     // Locks: taken and listed; one another device holds says who.
     lock:=Api_Kai_Lock_Params{files={"a.txt"}}
     locks:^Api_Kai_Locks
@@ -667,6 +728,19 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     testing.expectf(t,held_by=="bo@laptop" && len(status.locks)==2,"a changed file another device locked shows who holds it: %v",status^)
     call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{release=true},Api_Kai_Locks)
     testing.expectf(t,!call.failed && locks.released==1 && len(locks.locks)==1 && !locks.locks[0].mine,"kai.lock with release releases this device's locks: %v %s",locks^,call.error.message)
+    // A file no driver merges is locked as soon as the editor sees it edited; one a driver merges is not.
+    kai_write(t,a,fmt.tprintf("%s/art.bin",ka_.root),{0,1,2,3})
+    kai_request_wait(a)
+    kai_write(t,a,fmt.tprintf("%s/e.txt",ka_.root),transmute([]u8)string("e\n"))
+    kai_request_wait(a)
+    call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{},Api_Kai_Locks)
+    testing.expectf(t,!call.failed && len(locks.locks)==2 && locks.locks[0].path=="art.bin" && locks.locks[0].mine,"what cannot merge is locked once edited: %v",locks^)
+    call,locks=kai_call(a,api_kai_lock,&Api_Kai_Lock_Params{files={"art.bin"},release=true},Api_Kai_Locks)
+    testing.expectf(t,!call.failed && locks.released==1,"%s",call.error.message)
+    testing.expect(t,os.remove(fmt.tprintf("%s/art.bin",ka_.root))==nil && os.remove(fmt.tprintf("%s/e.txt",ka_.root))==nil)
+    kai_touched(a,fmt.tprintf("%s/art.bin",ka_.root))
+    kai_touched(a,fmt.tprintf("%s/e.txt",ka_.root))
+    testing.expect_value(t,kai_snapshot(a),"")
 
     // A collab invite reaches the second editor as a note through the
     // server, once its watch holds a session to the org.
@@ -692,7 +766,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
     kai_write(t,a,fmt.tprintf("%s/d.txt",ka_.root),transmute([]u8)string("d\n"))
     said,committed:=kai_commit_checked(a,"backed up by itself")
     testing.expectf(t,committed,"commit: %s",said)
-    main_before,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,ka.BOOKMARK_DEFAULT)
+    main_before,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,vcs.BOOKMARK_DEFAULT)
     started=time.tick_now()
     for {
         _,revision,pending:=ka.backup_pending(&a.store,&a.kai.team.team,ka_.root)
@@ -705,7 +779,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if !pending && head==revision && revision!={} {break}
         if !testing.expect(t,kai_tick(a,nil,started),"the commit goes up as this device's head") {return}
     }
-    main_after,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,ka.BOOKMARK_DEFAULT)
+    main_after,_:=remote.team_bookmark(&a.kai.team.team,link.org,link.repo,vcs.BOOKMARK_DEFAULT)
     testing.expect(t,main_after==main_before,"a backup moves main nowhere")
 
     // The server stops: a commit goes on and waits for its backup, kai.status
@@ -841,7 +915,7 @@ editor_kai_team_view_shows_the_org_and_its_controls :: proc(t:^testing.T) {
 
     // Publish the project into "studio": in-project Team now shows "studio" (still no New organization / Join).
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("one\n"))
-    pub:=Api_Kai_Publish_Params{description="first",org="studio",visibility="org"}
+    pub:=Api_Kai_Publish_Params{description="first",org="studio",access="org"}
     call,_=kai_call(s,api_kai_publish,&pub,Api_Kai_Job)
     if !kai_ok(t,call,"publish") {return}
     if job:=kai_job_wait(s);!testing.expectf(t,job.state=="done","the publish is done: %v",job^) {return}
@@ -1019,7 +1093,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_=kai_call(s,api_kai_join,&x,Api_Kai_Joined)
         testing.expectf(t,call.failed,"%q",x.invite)
     }
-    publishes:=[]Api_Kai_Publish_Params{{},{org="studio",visibility="everyone"},{org="studio",bookmark="no name\x00"}}
+    publishes:=[]Api_Kai_Publish_Params{{},{org="studio",access="everyone"},{org="studio",bookmark="no name\x00"}}
     for &x in publishes {
         call,_=kai_call(s,api_kai_publish,&x,Api_Kai_Job)
         testing.expectf(t,call.failed,"%v",x)
@@ -1030,7 +1104,7 @@ editor_kai_team_methods_refuse_hostile_params :: proc(t:^testing.T) {
         call,_=kai_call(s,api_kai_pull,&x,Api_Kai_Job)
         testing.expectf(t,call.failed,"%v",x)
     }
-    locks:=[]Api_Kai_Lock_Params{{force=true},{release=true,steal=true},{release=true},{files={"../x"}},{files={"a\\b"}},{files={"a.txt"}}}
+    locks:=[]Api_Kai_Lock_Params{{force=true},{files={"a.txt"},force=true},{release=true},{files={"../x"}},{files={"a\\b"}},{files={"a.txt"}}}
     for &x in locks {
         call,_=kai_call(s,api_kai_lock,&x,Api_Kai_Locks)
         testing.expectf(t,call.failed,"%v",x)
@@ -1072,7 +1146,7 @@ editor_kai_jobs_and_team_leave_nothing_held :: proc(t:^testing.T) {
     if !kai_test_profile(t,s,"ana","mac") {return}
     if _,made:=kai_test_org(t,s,&sv);!made {return}
     kai_write(t,s,fmt.tprintf("%s/a.txt",k.root),transmute([]u8)string("a\n"))
-    publish:=Api_Kai_Publish_Params{org="studio",visibility="org"}
+    publish:=Api_Kai_Publish_Params{org="studio",access="org"}
     call,_:=kai_call(s,api_kai_publish,&publish,Api_Kai_Job)
     if !kai_ok(t,call,"publish") {return}
     testing.expectf(t,kai_workspace(s)==nil && strings.contains(kai_missing(s),"Publishing"),"while the job runs the workspace is its own: %s",kai_missing(s))

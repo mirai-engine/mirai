@@ -82,6 +82,16 @@ Api_Kai_Init :: struct {
 Api_Kai_Log_Params :: struct {
     limit:int `mirai:"optional,min=1,max=4096,label=Changes listed, newest first; with ops, operations"`,
     ops:bool `mirai:"optional,label=Lists the operations of the repository instead: what kai.undo takes back, one each or down to one with to"`,
+    moves:bool `mirai:"optional,label=Lists the moves of the project's shared bookmarks instead, as the org's server said last: the places kai.publish takes in revert"`,
+}
+Api_Kai_Move :: struct {
+    bookmark:string,
+    change:string `mirai:"label=The change it moved to"`,
+    from:string `mirai:"optional,label=The change it moved from; none: the move made the bookmark"`,
+    by:string `mirai:"label=person@device, as the org names that machine"`,
+    time:string,
+    why:string `mirai:"label=publish, create or revert"`,
+    description:string,
 }
 Api_Kai_Log_Row :: struct {
     change:string,
@@ -105,6 +115,7 @@ Api_Kai_Operation :: struct {
 Api_Kai_Log :: struct {
     changes:[]Api_Kai_Log_Row,
     operations:[]Api_Kai_Operation `mirai:"optional,label=With ops: newest first"`,
+    moves:[]Api_Kai_Move `mirai:"optional,label=With moves: newest first"`,
 }
 
 Api_Kai_Diff_Params :: struct {
@@ -339,7 +350,7 @@ api_kai_status_team :: proc(s:^Session,call:^api.Call,r:^Api_Kai_Status) {
     if server,o,ok:=kai_team_server(k);ok {r.server=api_kai_server_fill(k,server.org,o.server,call)}
     r.locks_stale=k.view.locks_stale
     r.locks=make([]Api_Kai_Lock,len(k.view.locks),call.allocator)
-    for x,i in k.view.locks {r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine}}
+    for x,i in k.view.locks {r.locks[i]={strings.clone(x.path,call.allocator),strings.clone(x.holder,call.allocator),x.mine,x.rule}}
 }
 
 @(private)
@@ -423,8 +434,19 @@ api_kai_log :: proc(s:^Session,call:^api.Call) {
         }
         return
     }
-    rows:=make([dynamic]ka.Log_Row,context.temp_allocator)
     team,_:=kai_team_of(s)
+    if p.moves {
+        list:=make([dynamic]ka.Move_View,context.temp_allocator)
+        if team!=nil {ka.moves(&s.kai.state.project,team,"",&list,call.allocator)}
+        r.moves=make([]Api_Kai_Move,min(len(list),limit),call.allocator)
+        for &m,i in r.moves {
+            x:=list[i]
+            why,_:=strings.to_lower(fmt.tprint(x.why),call.allocator)
+            m={bookmark=x.bookmark,change=x.change,from=x.from,by=x.by,time=ka.when_text(x.at,region,call.allocator),why=why,description=x.description}
+        }
+        return
+    }
+    rows:=make([dynamic]ka.Log_Row,context.temp_allocator)
     if e:=ka.log(w,team,limit,&rows,call.allocator);e!=.None {api.call_fail(call,api.SERVER_ERROR,vcs.error_text(e));return}
     r.changes=make([]Api_Kai_Log_Row,len(rows),call.allocator)
     for row,i in rows {

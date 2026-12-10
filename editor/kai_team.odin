@@ -9,6 +9,7 @@ import "core:sync"
 import "core:time"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:project"
 import "mirai:std/base"
@@ -331,7 +332,7 @@ kai_team_read :: proc(s:^Session) {
         }
         x.repos=make([]Kai_Line,len(o.repos),a)
         for r,k in o.repos {
-            what:=fmt.aprintf("%s · %s",r.public?"public":"org only",kai_repo_state(r),allocator=a)
+            what:=fmt.aprintf("%s · %s",kai_access_label(r.access),kai_repo_state(r),allocator=a)
             if bytes,sized:=r.size.?;sized && r.main_state==.Here {what=fmt.aprintf("%s · %s",what,base.bytes_text(bytes),allocator=a)}
             x.repos[k]={r.name,what}
         }
@@ -353,13 +354,18 @@ kai_team_read :: proc(s:^Session) {
         if o.id!=l.org {continue}
         v.org=i
         for r in o.repos {
-            if r.id==l.repo {v.publish=fmt.aprintf("%s in %s, %s",r.name,o.name,r.public?"public":"org only",allocator=a)}
+            if r.id==l.repo {v.publish=fmt.aprintf("%s in %s, %s",r.name,o.name,kai_access_label(r.access),allocator=a)}
         }
     }
     shared:=make([dynamic]ka.Shared_Bookmark,a)
     ka.repo_bookmarks(&t.team,l.org,l.repo,&shared,a)
     v.shared=shared[:]
     v.locks,v.locks_stale=kai_watch_locks(&t.watch,l,a)
+}
+
+// Who a repository is for, as its rows say it.
+kai_access_label :: proc(access:authority.Repo_Access) -> string {
+    return access==.Org?"org only":ka.access_text(access)
 }
 
 // Where a repository's main is, as its rows say it, in the temp allocator.

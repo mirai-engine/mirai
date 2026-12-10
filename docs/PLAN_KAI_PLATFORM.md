@@ -234,7 +234,8 @@ nobody wrote it meanwhile, then tried again (`UPDATE_TRIES`):
 | Document | Name | Holds |
 | --- | --- | --- |
 | Org | `org/<org>` | name, cache policy, members (key, role, person, device), who left, repositories (id, name, access, least role, owner, roles), invites and tokens as hashes |
-| Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), moves, what was removed for good |
+| Refs | `refs/<org>/<repo>` | bookmarks (name to revision, who moved it), the head each device pushed, holds (path, kind, holders), the journal of the last 256 moves (from, to, who, when, why), what was removed for good |
+| Log | `log/<org>/<n>` | one line per write of the authority another member sees (when, who, repository, what), in numbered segments: the last is written again whole by compare-and-swap, a full one never changes |
 | Uploads | `uploads/<org>/<repo>` | the uploads under way (key, since, renewed), which a sweep keeps |
 
 `Backing` is the one interface under them: `get(name) -> bytes, version`,
@@ -247,8 +248,10 @@ passes who acts (the key its handshake proved), the time and the random bytes.
 Rules it enforces (each has a test, section 8): a change is its role's; an org keeps an admin and
 never lists the server; repository names are one per org; an invite is one device, one time,
 within its time, and ends with the admin that made it; a bookmark moves only from where its mover
-saw it; a device's head is moved by that device; a lock holds until dropped or taken over by an
-admin, and refuses nothing but another lock.
+saw it, and each move is kept in the journal and in the org's log; a device's head is moved by
+that device; a bookmark moves only when no hold keeps a path it changes from its mover; a lock
+has no clock and ends when its holder publishes that path or drops it, or an admin drops or
+takes it over (`--force`); a rule stands across publishes until an admin drops it.
 
 Why one document per org and per repository rather than a record per item: section 1.2, A10. A
 bucket bounds writes per key (about one a second on R2), which bookmarks, heads and locks of one
@@ -331,14 +334,15 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 | `Invite_Drop`, `Token_Drop` | org, hash | ok |
 | `Token_Make` | org, scopes, seconds, label | the token's secret, once |
 | `Token_Use` | org, secret | the scopes this session gained |
-| `Refs_Read` | org, repository | bookmarks, heads, holds |
-| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok |
+| `Refs_Read` | org, repository | bookmarks, heads, holds, the journal; the bookmarks alone to who reads a public repository as anyone does |
+| `Graph` | org, repository, want, have[] | `Chunks` of every change and folder `want` reaches that no `have` does, then ok; to who reads a public repository as anyone does, only of a `want` a bookmark reaches |
 | `Missing` | org, repository, addresses[] | the addresses the server lacks |
 | `Put`, `Put_End` | org, repository, chunks as the store keeps them | at `Put_End`: chunks and bytes kept, or `Full` past the quota |
 | `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
 | `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
-| `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is (another value than `next`: someone moved it) |
-| `Hold_Set` | org, repository, kind, least role, force, path, holders[] | ok, or `Locked` with who holds it |
+| `Bookmark_Move` | org, repository, expect, next, why, name | objects lacking, where the bookmark is (another value than `next`: someone moved it); `Diverged` when `next` does not come from `expect`: what is published only moves forward, and a revert is a new change with the files of a place the journal keeps; `Locked` with the holder and path of a hold that keeps a changed path from its mover |
+| `Audit_Read` | org, limit | the last lines of the org's log, oldest first: an admin's |
+| `Hold_Set` | org, repository, kind, least role, force, base, path, holders[] | ok, `Locked` with who holds it, or `Stale` when main's file is not the locker's `base` |
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands, or `Missing` while the output is not whole |
@@ -350,8 +354,8 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 
 `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
 repository (`kai.CACHE`) is the org's cache. Every refusal is a `Refusal` (`Invalid`,
-`Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`, and
-`Diverged`, `Stale`, `Gone`, `Read_Only` for later work) and a text that says what to do. The
+`Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`,
+`Diverged`, and `Stale`, `Gone`, `Read_Only` for later work) and a text that says what to do. The
 requests declared and not served yet are in [`kai/8`](#kai8-built-and-pending).
 
 ---
@@ -371,15 +375,18 @@ and why.
   nothing.
 - **Publish.** What may refuse is asked first (a conflict, a role, a bookmark that moved), then
   the working change closes, push, then `Bookmark_Move` from where this workspace last took the
-  bookmark. `Moved`: the close is taken back; pull, then publish. On ok the server releases the
-  locks its member holds on the paths the change touched.
+  bookmark. `Moved`: the close is taken back; pull, then publish. The server diffs the trees of
+  `expect` and `next`, refuses `Locked` when a hold keeps a changed path from the mover, and on
+  ok drops the mover's locks of exactly the paths it changed.
 - **Pull.** `Refs_Read`; `Graph` with the heads held; then the client, which now has every
   folder, lists the files of the new checkout and of the merge sides it lacks (A7) and asks
   `Get` in a window, node chunks first, leaves after, skipping chunks it holds (an edited large
   file fetches only its changed chunks). The merge into the working copy then runs locally.
 - **Clone.** A pull into an empty workspace: graph, then the checkout's files.
-- **Lock.** `mirai kai lock <path>` and the editor before it edits an asset no driver merges:
-  `Hold_Set`. Unreachable server: a warning, and the edit goes on.
+- **Lock.** `mirai kai lock <path>` and the editor as soon as an asset no driver merges is
+  edited: `Hold_Set` with the file's address where the working copy meets main, `Stale` when
+  main has another version. Unreachable server: a warning, and the edit goes on. An admin's
+  rule: `mirai kai org repo <org> hold <repository> <path> [--least R] [<member>...]`.
 - **Invite and join.** An admin's `Invite_Make` gives one text (the server's address and key, the
   org, the secret). `mirai kai join <text>` connects to that key and redeems it. The admin's
   machine need not be on.
@@ -403,9 +410,9 @@ and why.
 (upload, then move main; `--org` puts the project in an org first) · `pull` (refs, history, the
 files of main and its merge into the working copy; with an org and a repository, into a new
 folder) · `switch <change>` (the files of a change come by themselves) ·
-`lock [path...] [--steal]`, `lock --release [path...] [--force]` · `join` ·
-`org new|list|show|me|member|repo|invite|token|web` (the last a one-use link of the web view,
-asked over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
+`lock [path...] [--force]`, `lock --release [path...] [--force]` · `join` ·
+`org new|list|show|me|member|repo|audit|invite|token|web` (the last a one-use link of the web
+view, asked over the device's connection) · `serve`. The full forms are `KAI_TEAM_USAGE`
 (`tools/mirai/kai.odin`) and `hub.SERVE_USAGE`.
 
 ---
@@ -442,7 +449,8 @@ loopback only.
   `a_token_gives_its_scopes_until_it_ends`, `a_bookmark_moves_only_from_where_its_mover_saw_it`,
   `a_write_that_lost_a_race_is_made_again_on_what_won`,
   `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
-  `a_lock_holds_until_dropped_or_taken_over`, `hostile_documents_are_refused`.
+  `a_lock_holds_until_dropped_or_taken_over`, `a_held_path_moves_only_with_its_holder`,
+  `write_rule_persists_across_publishes`, `hostile_documents_are_refused`.
 - **Session and server (2):** a connection that proves no key or sends no request ends at its
   deadline and frees its slot; one address cannot hold the server's unproved connections; a
   client refuses a server of another key; every request of the table by every role over
@@ -524,9 +532,10 @@ loopback only.
   (`publish_descends`), and moves the bookmark from that value, not from where the workspace last
   took main. The read is the server's own and costs one request; a publish that loses the race in
   between is `Stale` as planned.
-- **Locks after a publish.** The client releases every lock its device holds in the repository
-  with one `Hold_Drop`, rather than the server releasing the paths the change touched. The
-  server never reads a change's trees to move a ref, and a lock refuses nothing.
+- **Holds on a publish.** The server reads the trees of `expect` and `next` to move a bookmark
+  (a new bookmark off main is diffed against main), and a hold covers its path and everything
+  under it. The client releases nothing after a publish: the move itself drops the mover's locks
+  of the paths it changed, in the same conditional write that checks the holds.
 - **Quota.** Measured at most once a minute from the size of each space's packs, with what each
   `Put` writes counted as it comes, and checked at each `Put`, refused `Full` at `Put_End`, rather
   than at the first `Missing`: no request says ahead how many bytes a push will send, and
@@ -583,7 +592,8 @@ Built:
 - **Documents.** `Org` v2 (cache policy, who left, and per repository its access, least role,
   owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a journal of moves,
   what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of who
-  reads and writes a repository. A lock is a hold with one holder and no time of its own.
+  reads and writes a repository. A lock is a hold with one holder and no clock; a rule, an
+  admin's, lets its holders or a least role.
   A backing gets, puts and lists its documents.
 - **Server.** A store per repository under `orgs/<org>/repos/<repo>`, the cache apart; the quota
   of an org's repositories together; a repository removed whole; the server's key and operator's
@@ -623,16 +633,17 @@ Built:
   that device's roles let it see; links and sessions live in memory, bounded per device and in
   all. `SERVER_CONNECTIONS` stays 256 until a
   Linux server is measured with 1,000 and 4,096 watchers (`many_watchers_say_what_a_seat_costs`).
+- **Roles per repository.** A repository is for the org, for anyone to read or for the members
+  it lists, with a least role and roles of its own, set by an admin's commands (`org repo
+  access`, `org member --role none`, `kai.org`). Everything the server answers goes by the role
+  in the repository; who reads a public one as anyone does is given what was published alone
+  (bookmarks and what they reach: no head, hold or journal), and is introduced to nobody.
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
-- A repository for some of an org's members (`Listed` access, a least role, roles of its own),
-  set through `Repo_Set`, and the commands for it.
-- Rules of who changes a path (`Hold_Set` of kind `Rule`), and a lock that a publish checks.
 - Mounts as a feature: a repository inside another, at a revision.
 - Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - The cache's policy, purge and counts (`Org_Policy`, `Cache_Purge`, `Cache_Stats`).
-- A log of what changes an org (`Audit_Read`) and the journal of a bookmark's moves.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.

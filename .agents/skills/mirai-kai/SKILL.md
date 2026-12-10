@@ -126,9 +126,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 2. `mirai kai org new <name> --server host:port#key [--operator hex]` makes an org on a server
    (`MIRAI_KAI_SERVER` names it when `--server` does not), with this device its admin; the
    operator's secret is what that server printed, unless it runs `--open`.
-3. `mirai kai publish --org <org> [--public]` lists the project's repository in the org, links
-   the workspace to it and publishes main, in one step (the editor's Publish to main, `kai.publish`
-   with `org` and `visibility`). `mirai kai org repo <org> add public|org` only lists and links.
+3. `mirai kai publish --org <org> [--access public|org|listed]` lists the project's repository
+   in the org, links the workspace to it and publishes main, in one step (the editor's Publish to
+   main, `kai.publish` with `org` and `access`). `mirai kai org repo <org> add public|org|listed`
+   only lists and links; `org repo <org> access` changes
+   [who it is for](references/org.md#who-a-repository-is-for).
 4. `mirai kai commit [-m text] [path...]` closes the working change on this machine, then backs
    it up on the org's server as this device's head when the server answers (others see it as
    `person@device`; one made offline goes up with the next commit or publish; `--offline` asks
@@ -139,7 +141,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 
 ### Bring in another device
 
-1. An admin runs `mirai kai org invite <org> [--role reader|writer|admin] [--name person]`: one
+1. An admin runs `mirai kai org invite <org> [--role none|reader|writer|admin] [--name person]`: one
    `kai8...` text that admits one device, once, within 72 hours.
 2. The other machine names itself (`mirai kai org me`), runs `mirai kai join <text>` (the
    editor: Team, Join), then `mirai kai pull <org> <repository> [folder]` (the launcher's All
@@ -208,8 +210,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - No ref names a history with a hole: before a bookmark or a device's head moves, the server
   checks that it holds whole every object the target reaches beyond what the refs name, and that
   each new change is signed by its author (`history_lacking`).
-- A bookmark moves only from where its mover saw it (compare-and-swap); a device's head moves
-  only by that device.
+- A bookmark moves only from where its mover saw it (compare-and-swap) and only to a change that
+  comes from there: what is published is never taken back, and going back is a revert, a new
+  change with the files of an earlier place. A device's head moves only by that device.
+- Every write of the authority another member sees leaves a line in the org's log, which is
+  documents of the backing and never a file appended in place.
 - A member that brings files is a source, never an authority: it serves only chunks of the
   checkout of the revision the server introduced it for, to the key the server named, each
   checked against its address; what no member brings the server does, so a download is whole
@@ -229,11 +234,15 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   another's objects, and evicting the cache never touches history.
 - The first output of a cache key stands, and a key names an output only once the server holds it
   whole.
-- A lock is advice: it refuses no commit and no publish. It is a hold of its repository's refs
-  with one holder and no time of its own: it stands until its holder drops it or publishes.
+- A hold stops a publish on the server: a bookmark moves only when no lock of another and no rule
+  keeps a path it changes from its mover. A lock has no clock: it ends when its holder publishes
+  that path or drops it, or an admin drops it with `--force`; a rule persists across publishes.
 - Each repository of an org has its own store on the server, and a member's role in it is what
   the org and the repository say (`authority.org_repo_role`): a member of role `None` reads no
-  repository it was not given.
+  repository it was not given, and everything the server answers goes by that role.
+- Who reads a public repository as anyone does is given what was published, its bookmarks and
+  what they reach: no device's head, hold or journal, and no history but theirs. The server
+  introduces to one another only those with a role of their own in a repository.
 - A request a server does not serve yet is read whole and refused (`Invalid`, "this server does
   not ... yet"), never dropped or taken for done.
 - A sweep of the server never takes what a ref names or reaches by the time it ends, nor what an
@@ -285,16 +294,19 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - Authority: `only_who_may_changes_an_org`, `an_org_keeps_its_shape`,
   `an_invite_admits_one_device_once_within_its_time`, `a_token_gives_its_scopes_until_it_ends`,
   `a_bookmark_moves_only_from_where_its_mover_saw_it`,
-  `a_write_that_lost_a_race_is_made_again_on_what_won`,
+  `the_journal_keeps_the_last_moves_and_why`, `audit_log_records_every_authority_write`,
+  `hostile_log_lines_are_refused`, `a_write_that_lost_a_race_is_made_again_on_what_won`,
   `a_role_in_a_repository_is_what_the_org_and_the_repository_say`,
-  `a_lock_holds_until_dropped_or_taken_over`, `heads_end_by_what_reaches_them_and_who_left`,
+  `a_lock_holds_until_dropped_or_taken_over`, `a_held_path_moves_only_with_its_holder`,
+  `write_rule_persists_across_publishes`, `heads_end_by_what_reaches_them_and_who_left`,
   `an_upload_lives_while_renewed_and_no_longer_than_its_days` and
   `hostile_documents_are_refused` in `kai/authority`.
 - Server: `an_org_on_a_server_is_made_and_joined_by_who_may`,
   `a_push_a_publish_and_a_pull_go_through_the_server`,
+  `a_bookmark_moves_only_forward_on_the_server`, `a_role_given_up_ends_at_once`,
   `members_bring_the_files_they_hold_and_the_server_the_rest`,
   `a_server_keeps_no_head_it_cannot_stand_behind`, `a_connection_is_the_servers_and_asks_or_ends`,
-  `a_cache_keeps_the_first_output_of_a_key`, `a_lock_on_a_server_says_who_holds_it`,
+  `a_cache_keeps_the_first_output_of_a_key`, `a_lock_stops_another_publish_on_the_server`,
   `a_chunk_of_one_repository_is_not_served_through_another`,
   `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
@@ -317,10 +329,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `hub_http_refuses_hostile_requests` in `kai/hub`.
 - Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, a switch
   that brings files, locks, a stale publish, a pull, and with the server stopped a commit and a
-  pull), `a_publish_that_would_drop_main_is_refused`,
+  pull), `a_publish_that_would_drop_main_is_refused`, `a_revert_takes_main_back_in_a_new_change`,
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
+  `a_held_file_moves_only_with_its_holder`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
   `a_project_in_no_org_says_how_to_link_it`, `public_publish_refuses_secret_paths` and
   `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;

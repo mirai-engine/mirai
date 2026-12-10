@@ -9,6 +9,7 @@ import "core:time"
 import "mirai:asset"
 import ka "mirai:cook/kai"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import "mirai:store"
@@ -67,13 +68,13 @@ Kai_Job_Params :: struct {
     name:string,        // Clone: the repository's name, as the views say it
     org:vcs.Org_Id,     // Clone; Publish when join
     repo:vcs.Repo_Id,   // Clone
-    revision:vcs.Revision, // Restore: the change whose files the working copy takes
+    revision:vcs.Revision, // Restore: the change whose files the working copy takes; Publish: the place the bookmark takes the files of again (a revert), zero for none
     parents:[]vcs.Revision, // Switch: what the new working change goes on
     paths:[]string,     // Restore: only the files at and under them; none: all
     bookmark:string,    // Publish: the shared bookmark; Pull: what it takes; "" main
     description:string, // Publish: describes the working change it closes; Switch: the new one
     join:bool,          // Publish: the project goes into org first
-    public:bool,        // with join: as a public repository
+    access:authority.Repo_Access, // with join: who the repository is for
     retry:bool,         // Publish: a pull first, so a publish that was stale lands
 }
 
@@ -102,7 +103,8 @@ Kai_Job :: struct {
     bookmark_length:int,
     description:[KAI_DESCRIPTION_BYTES]u8,
     description_length:int,
-    join,public,retry:bool,
+    join,retry:bool,
+    access:authority.Repo_Access,
     host:[KAI_HOST]u8,   // the server it moves with, as the views knew it when it started; "" unknown
     host_length:int,
     size:i64,            // bytes it is expected to move, as the org said; 0 unknown
@@ -162,10 +164,10 @@ kai_job_start :: proc(s:^Session,params:Kai_Job_Params) -> string {
     }
     kai_job_end(j)
     kai_job_clear(j)
-    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,org=params.org,repo=params.repo,revision=params.revision,join=params.join,public=params.public,retry=params.retry,started=time.tick_now()}
+    j^={kind=params.kind,state=.Running,s=&s.store,types=kai_types(s),project=project,org=params.org,repo=params.repo,revision=params.revision,join=params.join,access=params.access,retry=params.retry,started=time.tick_now()}
     j.folder_length=copy(j.folder[:],params.folder)
     j.name_length=copy(j.name[:],params.name)
-    j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:ka.BOOKMARK_DEFAULT)
+    j.bookmark_length=copy(j.bookmark[:],params.bookmark!=""?params.bookmark:vcs.BOOKMARK_DEFAULT)
     j.description_length=copy(j.description[:],params.description)
     j.parents_count=copy(j.parents[:],params.parents)
     j.paths=make([dynamic]string,runtime.heap_allocator())
@@ -310,7 +312,13 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     case .None:
     case .Publish:
         bookmark:=string(j.bookmark[:j.bookmark_length])
-        revision,published,e:=ka.publish(p,team,{name=bookmark,closing=string(j.description[:j.description_length]),join=j.join,org=j.org,public=j.public,retry=j.retry},&changed,progress,cancel)
+        if j.revision!={} {
+            _,published:=ka.revert(p,team,bookmark,j.revision,cancel) or_return
+            place:=kai_job_change(j,j.revision)
+            j.said_length=copy(j.said[:],ka.revert_text(bookmark,place[:min(len(place),8)],published))
+            return .None
+        }
+        revision,published,e:=ka.publish(p,team,{name=bookmark,closing=string(j.description[:j.description_length]),join=j.join,org=j.org,access=j.access,retry=j.retry},&changed,progress,cancel)
         j.conflicts=u32(len(p.workspace.state.conflicts))
         if e!=.None {return e}
         change:=kai_job_change(j,revision)
@@ -342,12 +350,12 @@ kai_job_work :: proc(j:^Kai_Job,team:^remote.Team) -> vcs.Error {
     case .Publish_Folder:
         change,published:=ka.project_publish_folder(j.s,team,string(j.folder[:j.folder_length]),j.types,context.temp_allocator,progress,cancel) or_return
         j.change_length=copy(j.change[:],change)
-        j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],ka.BOOKMARK_DEFAULT,published))
+        j.said_length=copy(j.said[:],ka.publish_text(change[:min(len(change),8)],vcs.BOOKMARK_DEFAULT,published))
     case .Pull_Folder:
         folder:=string(j.folder[:j.folder_length])
         pulled:=ka.project_pull_folder(j.s,team,folder,j.types,progress,cancel) or_return
         j.offline,j.conflicts=pulled.offline,pulled.conflicts
-        j.said_length=copy(j.said[:],kai_pulled_text(pulled,ka.BOOKMARK_DEFAULT))
+        j.said_length=copy(j.said[:],kai_pulled_text(pulled,vcs.BOOKMARK_DEFAULT))
     }
     return .None
 }

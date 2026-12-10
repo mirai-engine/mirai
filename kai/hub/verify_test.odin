@@ -394,7 +394,7 @@ a_verify_checks_all_a_server_keeps :: proc(t:^testing.T) {
     // all: its store is gone, its refs stay and still name what it held.
     f:Folder
     testing.expect(t,folder_init(&f,state,context.allocator))
-    testing.expect_value(t,authority.repo_remove(folder_backing(&f),org,actor,out),authority.Error.None)
+    testing.expect_value(t,authority.repo_remove(folder_backing(&f),org,actor,out,time.time_to_unix_nano(time.now())),authority.Error.None)
     folder_destroy(&f)
     testing.expect(t,os.remove_all(roots[1])==nil)
     verify_clean(t,folder)
@@ -446,6 +446,9 @@ a_pause_holds_a_server_at_its_point_until_released :: proc(t:^testing.T) {
     defer machine_close(&a)
     defer machine_close(&b)
     org,repo,_:=rig_org(t,&a)
+    secret,_:=remote.invite_make(&a.l,org,.Reader,"bo",3600)
+    _,re_join:=remote.invite_redeem(&b.l,org,secret,"bo","laptop")
+    testing.expect_value(t,re_join,kai.Error.None)
     testing.expect_value(t,remote.repo_set(&a.l,org,{id=repo,name="game",access=.Public}),kai.Error.None)
     first:=rig_change(t,&a.s,&a.identity,{{"a.txt","one"}})
     testing.expect_value(t,remote.push_head(&a.l,&a.s,org,repo,first,nil),kai.Error.None)

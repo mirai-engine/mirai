@@ -115,6 +115,7 @@ HEADS_MAX :: 1<<16
 WORKSPACES_MAX :: 1024
 BOOKMARKS_MAX :: 1<<16
 BOOKMARK_NAME_MAX :: 255
+BOOKMARK_DEFAULT :: "main"     // what a project publishes to and is pulled from by default, and what a lock is checked against
 REWRITES_MAX :: 1<<20
 OP_PARENTS_MAX :: 255
 RECORD_MAX :: 1<<30           // bytes of one record object

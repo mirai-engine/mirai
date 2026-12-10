@@ -138,6 +138,14 @@ Kai_State :: struct {
     detail:Kai_Detail,     // a file of a change, open in the tab
     tab:Kai_Tab,
     here:map[vcs.Revision]bool, // whether the files of a change of the log are on this machine, by change
+    merges:map[string]Kai_Merge, // by path the working copy changed, its key in the heap: asked of the drivers once
+}
+
+// Whether the drivers merge a file the working copy changed.
+Kai_Merge :: enum u8 {
+    Merges,
+    Apart, // none does: it is locked once edited
+    Asked, // none does, and its lock was asked while it stays changed
 }
 
 // Whether the project's workspace is open.
@@ -267,6 +275,8 @@ kai_close :: proc(s:^Session) {
     kai_checks_reset(st,false)
     delete(st.toggled)
     delete(st.here)
+    for path in st.merges {delete(path)}
+    delete(st.merges)
     free(st)
     k.state=nil
 }
@@ -679,6 +689,37 @@ kai_changed_read :: proc(st:^Kai_State,w:^vcs.Workspace,working:vcs.Revision) {
     if changed,ok:=kai_changed(w,working,a);ok {st.changed,st.changed_of=changed,working}
 }
 
+// Asks the locks of the files the working copy changed that no driver merges
+// and nobody holds, once each while it stays changed: the org sees who edits
+// them before another starts, and the server refuses another's publish of
+// them. Only of a project an org's repository is, while no request runs.
+@(private)
+kai_lock_apart :: proc(s:^Session,st:^Kai_State,files:[]Kai_File) {
+    for path,&m in st.merges {
+        if m!=.Asked {continue}
+        listed:=false
+        for f in files {if f.path==path {listed=true;break}}
+        if !listed {m=.Apart}
+    }
+    t:=s.kai.team
+    if t==nil || t.status==.Closed || kai_request_busy(s) {return}
+    if _,linked:=remote.team_link_of(&t.team,st.project.workspace.repo.id);!linked {return}
+    paths:=make([dynamic]string,context.temp_allocator)
+    for f in files {
+        if f.mark=='D' || f.mark=='C' || f.locked || f.locked_by!="" {continue}
+        m,asked:=st.merges[f.path]
+        if !asked {
+            m=ka.unmergeable(&st.project,f.path)?.Apart:.Merges
+            if key,e:=strings.clone(f.path);e==nil {st.merges[key]=m}
+        }
+        if m==.Apart {append(&paths,f.path)}
+    }
+    if len(paths)==0 || kai_request_start(s,{kind=.Lock,paths=paths[:]},0)!="" {return}
+    for path in paths {
+        if m,kept:=&st.merges[path];kept {m^=.Asked}
+    }
+}
+
 kai_read :: proc(s:^Session) {
     w:=kai_workspace(s)
     if w==nil {return}
@@ -723,6 +764,7 @@ kai_read :: proc(s:^Session) {
         f.locked=mine
         if !mine {f.locked_by=strings.clone(holder,a)}
     }
+    kai_lock_apart(s,st,files[:])
     if t:=s.kai.team;t!=nil && t.status!=.Closed {
         state:=ka.project_sync_state(&s.store,&t.team,s.project_root)
         v.sync,v.main_here=state.sync,state.main_here

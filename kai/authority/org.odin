@@ -135,13 +135,29 @@ org_role :: proc(o:^Org,key:kai.Key) -> (role:kai.Role,ok:bool) {
 org_repo_role :: proc(o:^Org,repo:kai.Repo_Id,key:kai.Key) -> kai.Role {
     listed,ok:=org_repo(o,repo)
     if !ok {return .None}
-    least:=listed.access==.Public?kai.Role.Reader:kai.Role.None
+    return max(repo_own_role(o,&listed,key),listed.access==.Public?kai.Role.Reader:kai.Role.None)
+}
+
+// The role the org and the repository give key there, leaving out what a
+// public one gives anyone.
+@(private)
+repo_own_role :: proc(o:^Org,listed:^Repo,key:kai.Key) -> kai.Role {
     role,member:=org_role(o,key)
-    if !member {return least}
-    if role==.Admin {return .Admin}
-    if at,found:=place(listed.roles[:],key);found {return max(listed.roles[at].role,least)}
-    if role==.None || role<listed.min_role || listed.access==.Listed && listed.min_role==.None {return least}
+    switch {
+    case !member: return .None
+    case role==.Admin: return .Admin
+    }
+    if at,found:=place(listed.roles[:],key);found {return listed.roles[at].role}
+    if role<listed.min_role || listed.access==.Listed && listed.min_role==.None {return .None}
     return role
+}
+
+// Whether key works in the repository repo of o: it has a role there of its
+// own. Those meet one another and know one another's names; who reads a
+// public repository as anyone does meets nobody.
+org_repo_peer :: proc(o:^Org,repo:kai.Repo_Id,key:kai.Key) -> bool {
+    listed,ok:=org_repo(o,repo)
+    return ok && repo_own_role(o,&listed,key)>=.Reader
 }
 
 @(private)
@@ -173,16 +189,21 @@ org_make :: proc(id:kai.Org_Id,name:string,admin:Member,allocator:runtime.Alloca
     return o,.None
 }
 
+// Lists member at its place among the members: a key that left and comes
+// back is no longer among who left.
+@(private)
+member_admit :: proc(o:^Org,at:int,member:Member) -> Error {
+    insert(&o.members,at,member,MEMBERS_MAX) or_return
+    if left,departed:=place(o.departed[:],member.key);departed {ordered_remove(&o.departed,left)}
+    return .None
+}
+
 // Adds member, or changes its role and names: an admin's.
 org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
     if !is_admin(o,actor) {return .Unauthorized}
     if member.key=={} || !role_valid(member.role) || !kai.name_valid(member.name) || !kai.name_valid(member.device) {return .Invalid_Argument}
     at,found:=place(o.members[:],member.key)
-    if !found {
-        insert(&o.members,at,member,MEMBERS_MAX) or_return
-        departed_forget(o,member.key)
-        return .None
-    }
+    if !found {return member_admit(o,at,member)}
     if o.members[at].role==.Admin && member.role!=.Admin && admins(o)==1 {return .Last_Admin}
     o.members[at]=member
     return .None
@@ -245,22 +266,22 @@ repo_same :: proc(a,b:^Repo) -> bool {
 }
 
 // Adds a repository, a writer's; or renames one or changes who it is for, an
-// admin's. No two of an org share a name, whatever its case: a pull puts each
-// in a folder of its name.
-org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> Error {
+// admin's; changed false when it is listed so already. No two of an org share
+// a name, whatever its case: a pull puts each in a folder of its name.
+org_repo_set :: proc(o:^Org,actor:kai.Key,repo:Repo) -> (changed:bool,error:Error) {
     repo:=repo
     role,member:=org_role(o,actor)
-    if !member || role<.Writer {return .Unauthorized}
-    if !repo_valid(o,&repo) {return .Invalid_Argument}
+    if !member || role<.Writer {return false,.Unauthorized}
+    if !repo_valid(o,&repo) {return false,.Invalid_Argument}
     at,found:=place(o.repos[:],repo.id)
-    if found && repo_same(&o.repos[at],&repo) {return .None}
-    if found && role!=.Admin {return .Unauthorized}
+    if found && repo_same(&o.repos[at],&repo) {return false,.None}
+    if found && role!=.Admin {return false,.Unauthorized}
     for other,i in o.repos {
-        if !(found && i==at) && strings.equal_fold(other.name,repo.name) {return .Exists}
+        if !(found && i==at) && strings.equal_fold(other.name,repo.name) {return false,.Exists}
     }
-    if !found {return insert(&o.repos,at,repo,REPOS_MAX)}
+    if !found {return true,insert(&o.repos,at,repo,REPOS_MAX)}
     o.repos[at]=repo
-    return .None
+    return true,.None
 }
 
 // Takes a repository out of the org: an admin's.
@@ -322,8 +343,7 @@ org_invite_redeem :: proc(o:^Org,secret:[32]u8,member:Member,now:i64) -> (role:k
     admitted:=member
     admitted.role=invite.role
     if invite.name!="" {admitted.name=invite.name}
-    insert(&o.members,to,admitted,MEMBERS_MAX) or_return
-    departed_forget(o,member.key)
+    member_admit(o,to,admitted) or_return
     ordered_remove(&o.invites,at)
     return invite.role,.None
 }
@@ -446,10 +466,15 @@ org_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (o:Org,error:Error)
         if r.short || roles>REPO_ROLES_MAX {return {},.Corrupt}
         repo.roles=make([dynamic]Repo_Role,allocator)
         for _ in 0..<roles {
-            if _,e:=append(&repo.roles,Repo_Role{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role)});e!=nil {return {},.Out_Of_Memory}
+            own:=Repo_Role{key=kai.read_value(&r,kai.Key),role=kai.read_value(&r,kai.Role)}
+            if r.short {return {},.Corrupt}
+            if _,e:=append(&repo.roles,own);e!=nil {return {},.Out_Of_Memory}
         }
         at,found:=place(o.repos[:],repo.id)
         if r.short || found || at!=len(o.repos) || !repo_valid(&o,&repo) {return {},.Corrupt}
+        for other in o.repos {
+            if strings.equal_fold(other.name,repo.name) {return {},.Corrupt}
+        }
         if _,e:=append(&o.repos,repo);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<invites {
@@ -486,8 +511,9 @@ org_save :: proc(b:Backing,o:^Org,expect:Version,allocator:runtime.Allocator) ->
     return save(b,org_doc(o.id,name[:]),&w,expect)
 }
 
-// --- What a server calls: each reads the org, changes it and writes it back
-// while nobody else wrote it, in allocator, which the caller frees at once.
+// --- What a server calls: each reads the org, changes it, writes it back
+// while nobody else wrote it and adds its line to the org's log (audit.odin),
+// in allocator, which the caller frees at once.
 
 // The org as the server holds it now.
 org_read :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -> (o:Org,error:Error) {
@@ -496,17 +522,18 @@ org_read :: proc(b:Backing,org:kai.Org_Id,allocator:=context.temp_allocator) -> 
 }
 
 // Makes the org id with admin its one member; Exists when the server has it.
-org_create :: proc(b:Backing,id:kai.Org_Id,name:string,admin:Member,allocator:=context.temp_allocator) -> Error {
+org_create :: proc(b:Backing,id:kai.Org_Id,name:string,admin:Member,now:i64,allocator:=context.temp_allocator) -> Error {
     o:=org_make(id,name,admin,allocator) or_return
     e:=org_save(b,&o,{},allocator)
-    return e==.Conflict?.Exists:e
+    return logged(e==.Conflict?.Exists:e,b,id,{},admin.key,now,allocator,"made the org %s",name)
 }
 
-member_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,member:Member,allocator:=context.temp_allocator) -> Error {
+member_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,member:Member,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_member_set(&o,actor,member) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        key,roles:=member.key,ROLE_WORDS
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"member %s@%s (%s) is %s",member.name,member.device,short(key[:]),roles[member.role])}
     }
     return .Busy
 }
@@ -515,26 +542,30 @@ member_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,key:kai.Key,now:i64
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_member_remove(&o,actor,key,now) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        gone:=key
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"member %s is out of the org",short(gone[:]))}
     }
     return .Busy
 }
 
-repo_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:Repo,allocator:=context.temp_allocator) -> Error {
+repo_set :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:Repo,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
-        org_repo_set(&o,actor,repo) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        was,_:=org_repo(&o,repo.id)
+        changed:=org_repo_set(&o,actor,repo) or_return
+        if !changed {return .None}
+        access,roles:=ACCESS_WORDS,ROLE_WORDS
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,repo.id,actor,now,allocator,"repository %s is for %s, least role %s%s",repo.name,access[repo.access],roles[repo.min_role],roles_changed(&o,was.roles[:],repo.roles[:],allocator))}
     }
     return .Busy
 }
 
 // Takes a repository out of the org. Its documents stay until repo_forget.
-repo_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> Error {
+repo_remove :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,repo:kai.Repo_Id,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_repo_remove(&o,actor,repo) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,repo,actor,now,allocator,"repository removed from the org")}
     }
     return .Busy
 }
@@ -548,14 +579,16 @@ repo_forget :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context
     for kind in REPO_DOCS {
         name:[DOC_NAME]u8
         doc:=repo_doc(kind,org,repo,name[:])
-        for tries:=0;;tries+=1 {
+        removed:=false
+        for _ in 0..<UPDATE_TRIES {
             _,version,e:=b.get(b.data,doc,allocator)
-            if e==.Missing {break}
-            if e!=.None {return e}
-            if _,e=b.put(b.data,doc,nil,version);e==.None {break}
-            if e!=.Conflict {return e}
-            if tries==UPDATE_TRIES {return .Busy}
+            if e==.None {_,e=b.put(b.data,doc,nil,version)}
+            if e==.Conflict {continue}
+            if e!=.Missing && e!=.None {return e}
+            removed=true
+            break
         }
+        if !removed {return .Busy}
     }
     return .None
 }
@@ -565,19 +598,21 @@ repo_forget :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context
 invite_make :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,secret:[32]u8,role:kai.Role,name:string,now:i64,seconds:i64,allocator:=context.temp_allocator) -> Error {
     if seconds<=0 || seconds>INVITE_SECONDS_MAX {return .Invalid_Argument}
     invite:=Invite{hash=secret_hash(secret),role=role,expires=now+seconds*1e9,name=name}
+    roles:=ROLE_WORDS
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_invite_add(&o,actor,invite,now) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"invite %s made: %s for %s",short(invite.hash[:]),roles[role],name!=""?name:"whoever joins")}
     }
     return .Busy
 }
 
-invite_drop :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,hash:[32]u8,allocator:=context.temp_allocator) -> Error {
+invite_drop :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,hash:[32]u8,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_invite_drop(&o,actor,hash) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        dropped:=hash
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"invite %s dropped",short(dropped[:]))}
     }
     return .Busy
 }
@@ -585,10 +620,11 @@ invite_drop :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,hash:[32]u8,allocator
 // Admits member.key by the invite of secret. Of two devices that redeem one
 // invite at once, the write of one holds and the other finds it gone.
 invite_redeem :: proc(b:Backing,org:kai.Org_Id,secret:[32]u8,member:Member,now:i64,allocator:=context.temp_allocator) -> (role:kai.Role,error:Error) {
+    used,roles:=secret_hash(secret),ROLE_WORDS
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         role=org_invite_redeem(&o,secret,member,now) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return role,e}
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return role,logged(e,b,org,{},member.key,now,allocator,"invite %s admitted %s@%s as %s",short(used[:]),member.name,member.device,roles[role])}
     }
     return {},.Busy
 }
@@ -600,16 +636,17 @@ token_make :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,secret:[32]u8,scopes:S
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_token_add(&o,actor,token,now) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"token %s made: %s, for %d days",short(token.hash[:]),label!=""?label:"no label",seconds/(24*3600))}
     }
     return .Busy
 }
 
-token_drop :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,hash:[32]u8,allocator:=context.temp_allocator) -> Error {
+token_drop :: proc(b:Backing,org:kai.Org_Id,actor:kai.Key,hash:[32]u8,now:i64,allocator:=context.temp_allocator) -> Error {
     for _ in 0..<UPDATE_TRIES {
         o,version:=org_load(b,org,allocator) or_return
         org_token_drop(&o,actor,hash) or_return
-        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return e}
+        dropped:=hash
+        if e:=org_save(b,&o,version,allocator);e!=.Conflict {return logged(e,b,org,{},actor,now,allocator,"token %s dropped",short(dropped[:]))}
     }
     return .Busy
 }

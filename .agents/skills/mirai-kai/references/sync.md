@@ -83,8 +83,9 @@ answered and closes.
 | `Put_End` | org, repository | chunks and bytes kept, or the first refusal |
 | `Get` | org, repository, addresses[] | `Chunks` in order, `Lack` for those not there |
 | `Head_Set` | org, repository, target | objects lacking (0: moved), where the head is |
-| `Bookmark_Move` | org, repository, expect, next, name | objects lacking, where the bookmark is |
-| `Hold_Set` | org, repository, kind, least role, force, path, holders[] | ok; `Locked` with who holds it |
+| `Bookmark_Move` | org, repository, expect, next, why, name | objects lacking, where the bookmark is; `Diverged` when next does not come from expect; `Locked` with the hold in the way |
+| `Audit_Read` | org, limit | the last lines of the org's log, oldest first: an admin's |
+| `Hold_Set` | org, repository, kind, least role, force, base, path, holders[] | ok; `Locked` with who holds it; `Stale` when main has another version |
 | `Hold_Drop` | org, repository, force, paths[] | how many it dropped |
 | `Cache_Get` | org, keys[] | an output address per key, zero for a miss |
 | `Cache_Put` | org, key, output | the output that stands for the key |
@@ -97,22 +98,27 @@ answered and closes.
 - `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
   repository (`kai.CACHE`) names the org's cache. The Puts one `Put_End` answers are of one store.
   Address lists go `WANT_MAX` (4096) at a time.
-- `Repo_Set` carries what a repository's entry of the org holds; a server keeps today `access`
-  `Org` or `Public` with no least role, owner or roles. `Hold_Set` of kind `Lock` names its taker
-  as its one holder and no role.
+- `Repo_Set` carries what a repository's entry of the org holds: its access (`Org`, `Public`,
+  `Listed`), its least role and the roles it lists, each a member's, sorted by key; a server
+  keeps none with an owner yet. `Hold_Set` of kind `Lock` names its taker as its one holder and
+  no role; `base` is the address of the file where the locker's working copy meets main (zero:
+  none, and always zero for a `Rule`). `Locked` carries after its code the key behind the hold
+  in the way and the hold's path.
+- `Refs_Read` gives who reads a public repository as anyone does its bookmarks alone, and
+  `Graph` serves it a `want` only when a bookmark reaches it
+  ([roles](org.md#roles)); any other `want` is `Missing`, as a change the server does not hold.
 - `Refusal`: `Invalid` (a body or an argument out of its range), `Unauthorized` (the role does
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
-  `Failed` (the server could not read or write its state), and `Diverged`, `Stale`, `Gone` and
-  `Read_Only`, which later work answers with. The client takes them as `kai.Error` (`Moved` is
-  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's
-  text.
+  `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
+  to what does not come from where it is), and `Stale`, `Gone` and `Read_Only`, which later work
+  answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are `Stale`, `Full`
+  is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
 - Declared and not served yet: `Obliterate` (org, repository, objects[]), `Org_Policy` (org,
-  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Audit_Read` (org, limit),
-  `Orgs_List`, a `Hold_Set` of kind `Rule`, a `Repo_Set` with `Listed` access, a least role, an
-  owner or roles, and a `Token_Make` of scope `Replica`. A server reads each whole (a body that
-  does not parse ends the connection, as any) and refuses it `Invalid` with "this server does not
-  ... yet" (`what_no_server_does_yet_is_refused`).
+  cache policy), `Cache_Purge` (org, key, since), `Cache_Stats` (org), `Orgs_List`, a `Repo_Set`
+  with an owner, and a `Token_Make` of scope `Replica`. A server reads
+  each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
+  "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the
   sender's store keeps it, so nothing is encoded again to be sent, and a message fills up to
   `FRAME_FILL`. The receiver checks each against its address before it keeps it; one its sender
@@ -160,8 +166,11 @@ inside a publish, before the bookmark moves.
 - Only then it writes the working change as the publish closes it to the store alone
   (`publish_closed`, `vcs.change_close`: an object no view names yet), uploads it as this
   device's head ([push](#push)) and moves the bookmark from where it read it to the change
-  (`Bookmark_Move`, a compare-and-swap). The server moves it only from `expect` and only to a
-  history it holds whole, as for a head.
+  (`Bookmark_Move`, a compare-and-swap). The server moves it only from `expect`, only to a
+  history it holds whole, as for a head, only to a change that comes from `expect`
+  ([shared bookmarks](org.md#shared-bookmarks-and-device-heads)) and only when no hold keeps a
+  path the move changes from its mover ([locks](#locks)); `why` says whether the move publishes
+  or reverts, and the journal keeps it.
 - Until the server moved the bookmark, the operation log and the working copy are exactly as
   they were. Whatever fails before that (the upload, the server's refusal, or another machine
   that published between the read and the move: `Stale` with `t.why` "someone published main
@@ -179,10 +188,9 @@ inside a publish, before the bookmark moves.
 - `Publish_Options.retry` (`mirai kai publish [bookmark] --retry`, the tab's Pull and publish
   again) pulls the bookmark it publishes into the working copy first, and stops there when the
   pull left a file in conflict. `a_publish_that_would_drop_main_is_refused`.
-- After the move it reads the refs again, releases every lock this device holds in the repository
-  ([locks](#locks)) and says what went up (`publish_text`). `mirai kai publish` and the other
-  transfers of `mirai kai` redraw a line of MB, chunks and MB/s while they run on a terminal, and
-  print the total at the end.
+- After the move it reads the refs again and says what went up (`publish_text`). `mirai kai publish`
+  and the other transfers of `mirai kai` redraw a line of MB, chunks and MB/s while they run on a
+  terminal, and print the total at the end.
 
 ## Pull
 
@@ -251,7 +259,9 @@ holds every chunk and stays the authority; members only add links.
   server bear the token of a download's session that bears one (`token_use`), and a cancel ends
   the download within `RECEIVE_SLICE`.
 - For `Sources` the server names members that watch the org, hold that revision of that
-  repository and are still members, not the asker. It sends each an `Event` of kind `Meet` and
+  repository and work in it (a role of their own there: `authority.org_repo_peer`), not the
+  asker, and only to an asker that works in it too: `Holds` and `Sources` are `Unauthorized` to
+  who reads a public repository as anyone does. It sends each an `Event` of kind `Meet` and
   gives each end the other's device key, address and port (`meet_place`: the address and port
   the server sees, or the private address and the port the member named when both come from
   one address); a `Holds` serves every meeting while its connection watches.
@@ -284,23 +294,39 @@ holds every chunk and stays the authority; members only add links.
 
 ## Locks
 
-- A lock is a hold in its repository's refs (`authority.Hold` of kind `Lock`): a path relative
-  to the project with `/`, its one holder and when it was set. It has no end of its own: it
-  stands until its holder drops it or publishes, or an admin takes it over. A lock is advice the
-  editor and the CLI show before two people edit what cannot merge: it refuses no commit and no
-  publish.
-- `cook/kai` `lock` (`mirai kai lock <path...> [--steal]`, `kai.lock` with `files`) takes a path
-  (`remote.lock_set`, a `Hold_Set`): a writer's. One another device holds is `Locked` with its
-  holder, named `person@device` (`member_text`; the org is read again when it does not list the
-  holder yet), and `--steal` takes it over, an admin's.
+- A hold is one entry of its repository's refs (`authority.Hold`): a path relative to the project
+  with `/` (a folder's covers everything under it), its kind, who set it and when. A `Lock` names
+  its taker as its one holder; a `Rule` is an admin's standing write rule that lets its holders,
+  or every member of `min_role` or more (`None`: nobody by role). Neither has a clock.
+- The server enforces them: a `Bookmark_Move` reads the trees of `expect` and `next` (a new
+  bookmark off main: main's and `next`'s) and refuses `Locked`, naming the holder and the path,
+  when a hold keeps a changed path from its mover. A commit and a backup are never refused; a
+  publish is (`a_held_path_moves_only_with_its_holder`,
+  `a_lock_stops_another_publish_on_the_server`).
+- A lock ends only when its holder publishes that path (the move drops the mover's locks of the
+  exact paths it changed, the others stay), when its holder releases it, or when an admin drops
+  or takes it over with `--force`. A rule persists across publishes until an admin drops it
+  (`write_rule_persists_across_publishes`).
+- `cook/kai` `lock` (`mirai kai lock <path...> [--force]`, `kai.lock` with `files`) takes a path
+  (`remote.lock_set`, a `Hold_Set`): a writer's. It first brings main's history and sends as
+  `base` the file's address where the working copy meets main (`lock_base`); main with another
+  version is `Stale` ("mirai kai pull takes it, then lock it again"), so nobody locks a file that
+  will not merge into main. One another device holds is `Locked` with its holder, named
+  `person@device` (`member_text`), and `--force` takes it over, an admin's. A publish or a revert
+  refused `Locked` says who holds what and how it ends (`held_why`).
 - A release (`mirai kai lock --release [path...] [--force]`, `kai.lock` with `release`) gives up
   this device's locks of those paths, or all of them in the repository with none
-  (`remote.lock_drop`, a `Hold_Drop`); `--force` releases another's, an admin's. A publish
-  releases every lock its device holds in the repository
-  (`a_lock_holds_until_dropped_or_taken_over`, `a_lock_on_a_server_says_who_holds_it`).
-- With no path (`mirai kai lock`, `kai.lock`) it lists the locks that hold now, read with the
-  repository's refs: a reader's. With the server away nothing can be asked: `Unreachable`, and the
-  work goes on.
+  (`remote.hold_drop`, a `Hold_Drop`); `--force` drops another's lock, an admin's, and an admin's
+  release of a path drops its rule too (`a_held_file_moves_only_with_its_holder`).
+- An admin sets a rule with `mirai kai org repo <org> hold <repository> <path> [--least R]
+  [<member>...]` and drops it with `--remove` (`kai.org` with `hold`, `members` and `least`;
+  `cook/kai` `rule_set`, `remote.rule_set`).
+- The editor locks a file no driver merges as soon as it is edited (`kai_lock_apart`,
+  `ka.unmergeable`: every driver and the text merge refuse it, or it is over
+  `MERGEABLE_BYTES_MAX`, 64 MiB), once per edit, and leaves alone a file another holds.
+- With no path (`mirai kai lock`, `kai.lock`) it lists the locks and rules that hold now, read with
+  the repository's refs: a reader's. With the server away nothing can be asked: `Unreachable`, and
+  the work goes on.
 
 ## Watch and notes
 
