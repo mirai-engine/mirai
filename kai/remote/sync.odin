@@ -31,14 +31,15 @@ progress_start :: proc(l:^Session,total:int) {
 missing :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,addresses:[]store.Hash) -> (lacking:[]store.Hash,error:kai.Error) {
     out:=make([dynamic]store.Hash,context.temp_allocator)
     for at:=0;at<len(addresses);at+=kai.WANT_MAX {
+        asked:=addresses[at:min(len(addresses),at+kai.WANT_MAX)]
         w:=body_make(org)
         kai.write_value(&w,repo)
-        kai.addresses_write(&w,addresses[at:min(len(addresses),at+kai.WANT_MAX)])
+        kai.addresses_write(&w,asked)
         answer:=send(l,.Missing,&w) or_return
         r:=kai.Reader{data=answer}
         l.room=u64(kai.read_value(&r,u64le))
         part:=kai.addresses_read(&r)
-        if r.short || r.at!=len(r.data) {return nil,session_fail(l,.Corrupt)}
+        if r.short || r.at!=len(r.data) || len(part)>len(asked) {return nil,session_fail(l,.Corrupt)}
         append(&out,..part)
     }
     return out[:],.None

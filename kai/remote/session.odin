@@ -49,6 +49,7 @@ Session :: struct {
 // answer, which event_wait gives first, oldest first.
 @(private)
 Held :: struct {
+    id:u32, // of the Watch: each event carries it
     events:[EVENTS_HELD][EVENT_BYTES]u8,
     lengths:[EVENTS_HELD]int,
     first,count:int,
@@ -147,12 +148,13 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
     came:=0
     for {
         kind,bytes,ok:=kai.conn_receive(l.c,l.buffer,l.cancel,l.patience>0?l.patience:REQUEST_SECONDS*time.Second)
-        if !ok || len(bytes)<4 {return nil,session_fail(l,.Unreachable)}
+        if !ok {return nil,session_fail(l,.Unreachable)}
+        if len(bytes)<4 {return nil,session_fail(l,.Corrupt)}
         got:=u32(bytes[0])|u32(bytes[1])<<8|u32(bytes[2])<<16|u32(bytes[3])<<24
         rest:=bytes[4:]
         #partial switch kind {
         case .Event:
-            if !event_keep(l,rest) {return nil,session_fail(l,.Corrupt)}
+            if !event_keep(l,got,rest) {return nil,session_fail(l,.Corrupt)}
         case .Ok:
             if got!=id {return nil,session_fail(l,.Corrupt)}
             l.refusal,l.why=.None,""
@@ -168,7 +170,12 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
                 l.holder_path=string(l.holder_path_bytes[:copy(l.holder_path_bytes[:],path)])
                 l.why=""
             } else {
-                l.why=string(l.why_bytes[:copy(l.why_bytes[:],rest[1:])])
+                // What a server says is shown as it is said, save what would steer a terminal.
+                n:=copy(l.why_bytes[:],rest[1:])
+                for &c in l.why_bytes[:n] {
+                    if c<' ' || c==0x7f {c='?'}
+                }
+                l.why=string(l.why_bytes[:n])
             }
             return nil,refusal_error(l.refusal)
         case .Chunks:
@@ -186,7 +193,8 @@ answer_wait :: proc(l:^Session,id:u32,sink:Sink={}) -> (body:[]u8,error:kai.Erro
             if got!=id || sink.lacking==nil {return nil,session_fail(l,.Corrupt)}
             r:=kai.Reader{data=rest}
             lacking:=kai.addresses_read(&r)
-            if r.short || r.at!=len(r.data) {return nil,session_fail(l,.Corrupt)}
+            came+=len(lacking)
+            if r.short || r.at!=len(r.data) || sink.most>0 && came>sink.most {return nil,session_fail(l,.Corrupt)}
             append(sink.lacking,..lacking)
         case: return nil,session_fail(l,.Corrupt)
         }
@@ -586,16 +594,20 @@ watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
         if l.held,me=new(Held,l.allocator);me!=nil {return .Out_Of_Memory}
     }
     w:=body_make(org)
-    _,e:=send(l,.Watch,&w)
+    if w.failed {return .Out_Of_Memory}
+    id:=ask(l,.Watch,w.data[:]) or_return
+    // Its events may come before its answer.
+    l.held.id=id
+    _,e:=answer_wait(l,id)
     return e
 }
 
-// Keeps an event that came while a request waited: false when the session
-// does not watch or the event is longer than any.
+// Keeps an event of the watch id that came while a request waited: false when
+// the session does not watch, the event is of another or longer than any.
 @(private)
-event_keep :: proc(l:^Session,bytes:[]u8) -> bool {
+event_keep :: proc(l:^Session,id:u32,bytes:[]u8) -> bool {
     h:=l.held
-    if h==nil || len(bytes)>EVENT_BYTES {return false}
+    if h==nil || id!=h.id || len(bytes)>EVENT_BYTES {return false}
     if h.count==EVENTS_HELD {
         h.lost=true
         return true
@@ -626,7 +638,7 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
             if time.tick_since(started)>=wait && !(l.cancel!=nil && sync.atomic_load(l.cancel)) {return {},.None}
             return {},session_fail(l,.Unreachable)
         }
-        if kind!=.Event || len(body)<4 {return {},session_fail(l,.Corrupt)}
+        if kind!=.Event || len(body)<4 || l.held==nil || u32(body[0])|u32(body[1])<<8|u32(body[2])<<16|u32(body[3])<<24!=l.held.id {return {},session_fail(l,.Corrupt)}
         bytes=body[4:]
     }
     if len(bytes)<1+size_of(kai.Org_Id) || bytes[0]==0 || bytes[0]>u8(max(kai.Event_Kind)) {return {},session_fail(l,.Corrupt)}
@@ -640,7 +652,7 @@ event_wait :: proc(l:^Session,wait:time.Duration) -> (event:Event,error:kai.Erro
         if len(rest)!=size_of(kai.Repo_Id) {return {},session_fail(l,.Corrupt)}
         copy(event.repo[:],rest)
     case .Note:
-        if len(rest)<size_of(kai.Key) {return {},session_fail(l,.Corrupt)}
+        if len(rest)<size_of(kai.Key) || len(rest)>size_of(kai.Key)+kai.NOTE_MAX {return {},session_fail(l,.Corrupt)}
         copy(event.from[:],rest)
         event.note=rest[size_of(kai.Key):]
     case .Meet:
