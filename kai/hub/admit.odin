@@ -29,6 +29,7 @@ Slot :: struct {
     holds:kai.Revision,
     meet_ip:kai.Ip,         // where it says a member of its own network meets it
     meet_port:u16,          // the port its connection to the server leaves from; zero: it serves none
+    live:Live,              // the live session it hosts and what its echo saw (sessions.odin)
 }
 
 // The events that wait for one watcher, sent by a thread of its own, so a
@@ -198,8 +199,10 @@ server_event :: proc(sv:^Server,org:kai.Org_Id,kind:kai.Event_Kind,repo:kai.Repo
         if !x.watch_all {
             if _,member:=authority.org_role(&o,x.c.peer);!member {continue}
             if kind==.Refs && authority.org_repo_role(&o,repo,x.c.peer)<.Reader {continue}
+            if kind==.Sessions && !authority.org_repo_peer(&o,repo,x.c.peer) {continue}
         }
-        event_put(&x,org,kind,kind==.Refs?r[:]:nil)
+        if kind==.Sessions && x.watch_all {continue}
+        event_put(&x,org,kind,kind==.Refs || kind==.Sessions?r[:]:nil)
     }
 }
 
@@ -291,10 +294,12 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         }
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
+        ended_org,ended:=x.watch_org,x.live.repo
         x.watching,x.watch_all,x.watch_org,x.watch_id,x.outbox=true,all,org,id,se.outbox
-        // What it held of the org it watched before is not said of this one.
-        x.holds_repo,x.holds,x.meet_ip,x.meet_port={},{},{},0
+        // What it held and hosted of the org it watched before is not said of this one.
+        x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}
         sync.mutex_unlock(&sv.lock)
+        live_ended(sv,ended_org,ended)
         return answer(se,id)
     }
     return false

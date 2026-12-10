@@ -134,6 +134,12 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
 **A9. Pieces the plan does not name.**
 - **Session invitations.** An editor's offer of a live session is a bounded note the server
   passes to the member's open editor.
+- **Live sessions.** A live session of the editor is one of a repository, kept by the server as
+  long as the host's watching connection: members with a role of their own in the repository list
+  and join it, never outsiders. The server introduces host and guest (`Session_Meet`) with their
+  session keys and addresses, its stateless UDP echo (7350/UDP, a token given over TCP) showing
+  each end its own; the session then goes directly between the editors, never relayed. A guest
+  stands its working copy on the host's revision first, its own edits kept in their change.
 - **Notifications.** A moved bookmark, a lock taken and a note reach an open editor over its one
   connection; without one, a client asks.
 - **Who holds what.** The server knows only that a member's open editor holds the files of a
@@ -148,9 +154,6 @@ a network in the clear. Hand-raised version constants in keys stay a cook-side p
   (`--cache-ttl`) and, at its quota, the least recently used down to 85 percent of it.
 - **Names.** No two repositories of an org share a name, whatever its case (the authority
   refuses it), and `Role.Node` goes: a server is no member.
-- **`mirai share`/`join`** (`cook/share` over `exchange`) is another feature and stays. It is a
-  second mover of chunks; folding it onto the core's chunk messages is a candidate for the split,
-  not planned here.
 
 **A10. Hosting: one small process, durable state in a bucket.** The hosting study
 (read after the first draft) reaches the same shape and fixes its
@@ -517,8 +520,8 @@ loopback only.
   ports per destination do not meet, and the server serves them alone. No relay carries their
   chunks.
 - **Batches, not `claims` (7).** A download is cut in batches each source takes whole and
-  gives back what it lacked, rather than the per-chunk claims of `exchange`: the server is a
-  source that has everything, so nothing needs a second claimant.
+  gives back what it lacked, rather than per-chunk claims: the server is a source that has
+  everything, so nothing needs a second claimant.
 - **No `push` command.** The owner's decision of 2026-12-09: a commit is uploaded by itself
   (`cook/kai` `backup`; the editor's watch thread; `mirai kai commit`), so the verbs are
   `commit` and `publish`.

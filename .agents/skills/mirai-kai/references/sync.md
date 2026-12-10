@@ -4,7 +4,8 @@ How a machine and its org's server move history, refs, locks and the cache (`kai
 `kai/wire.odin`, `kai/chunks.odin`, `kai/reach.odin`, `kai/remote`, `kai/cache/cache.odin`,
 `kai/remote/peer.odin`, `kai/hub/server.odin`, `cook/kai/team.odin`, `cook/kai/locks.odin`,
 `cook/kai/shared.odin`), and why. Everything is Odin on `core:crypto` and `core:net`: no C
-library, no HTTP and no UDP. The server never calls a machine: a machine connects, asks, is
+library and no HTTP; the one UDP is the server's echo of live sessions
+([live sessions](#live-sessions)). The server never calls a machine: a machine connects, asks, is
 answered and closes.
 
 ## The connection
@@ -367,6 +368,26 @@ holds every chunk and stays the authority; members only add links.
   shown no other member, sends none a note and is sent none. The editor's invitations to a live
   session ride on notes
   ([collaboration](../../mirai-editor/references/collaboration.md)).
+
+## Live sessions
+
+- The editor's live sessions (`kai/hub/sessions.odin`, `kai/remote/collab.odin`) live on the
+  host's watching connection: `Session_Open` (role `Writer` or more in the repository, a watch of
+  the org first) names the repository, the revision, the host's key of the session and up to
+  `SESSION_CANDIDATES-1` addresses; `Session_Close`, the end of the connection, a new watch or a
+  host that writes no more ends it, and every watcher that may see it gets `Event(.Sessions)`.
+- `Session_List` and `Session_Join` answer only members with a role of their own in the
+  repository (`org_repo_peer`), never outsiders, also on a `Public` repository. A join tells the
+  host `Event(.Session_Meet)` (the guest's device key, role, key of the session and addresses)
+  and answers the guest the host's; neither carries any of the session's traffic.
+- The echo (`kai/hub/echo.odin`): `Session_Echo_Token` gives a member a random token of
+  `ECHO_TOKEN` bytes for `ECHO_SECONDS`; the server's UDP port, the TCP port's number (7350),
+  answers a probe (`ECHO_PROBE` + token) with `ECHO_REPLY` + token, and records the address it
+  came from as a candidate of that connection. Anything else, an unknown or expired token or past
+  `ECHO_RATE` per address gets no answer; the reply is never larger than the probe.
+- Tests: `session_visibility_and_join_enforce_per_repo_roles`,
+  `udp_probe_binds_observed_endpoint_and_ignores_unknown_tokens` and
+  `session_requests_and_meetings_refuse_hostile_bytes` (`kai/hub/sessions_test.odin`).
 
 ## The cache
 

@@ -186,7 +186,6 @@ kai_types :: proc(s:^Session) -> ^asset.Types {
 kai_open :: proc(s:^Session) {
     k:=s.kai
     if k==nil || k.status!=.Untried || !s.has_project || s.store.root=="" || s.frames>0 {return}
-    if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended {return}
     // A project without a workspace makes nothing of Kai, not even this machine's identity.
     if !ka.project_exists(s.project_root) {
         k.status,k.error=.Closed,.Missing
@@ -395,7 +394,7 @@ kai_snapshot :: proc(s:^Session) -> string {
 kai_missing :: proc(s:^Session) -> string {
     if !s.has_project {return "The editor has no project"}
     if s.store.root=="" {return "The editor has no store, where Kai keeps the changes: start it with --store <folder>"}
-    if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended {return "A guest of a session keeps no changes: its host records them"}
+    if st:=collab_state(s);st!=nil && st.role==.Guest && st.phase!=.Ended && !st.switching {return "A guest of a session keeps no changes: its host records them"}
     if kai_job_holds_project(s) {
         doing:=KAI_JOB_DOING
         return fmt.tprintf("%s with the org's server: the workspace is the job's until it ends (kai.job says how far it is, kai.cancel stops it)",doing[s.kai.team.job.kind])
@@ -438,8 +437,11 @@ kai_prepare :: proc(s:^Session) -> (w:^vcs.Workspace,message:string) {
     w=kai_workspace(s)
     if w==nil {return nil,kai_missing(s)}
     if playing(s) {return nil,"Stop the game first"}
-    files_flush(s,true)
-    if !kai_files_settled(s) {return nil,"Finish the edit that is open first"}
+    // A guest that switches to its host's revision keeps what the session gave it in memory.
+    if st:=collab_state(s);st==nil || st.role!=.Guest || !st.switching {
+        files_flush(s,true)
+        if !kai_files_settled(s) {return nil,"Finish the edit that is open first"}
+    }
     if message=kai_snapshot(s);message!="" {return nil,message}
     return w,""
 }

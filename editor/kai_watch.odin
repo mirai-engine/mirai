@@ -41,6 +41,7 @@ KAI_RETRY_MIN :: 1*time.Second
 KAI_RETRY_MAX :: 60*time.Second
 KAI_ORGS :: 32  // orgs whose server status is kept
 KAI_NOTES :: 16 // notes kept until a frame takes them; past it the oldest goes
+KAI_SESSIONS :: 16 // live sessions of the open repository a frame lists
 KAI_HOST :: 128 // bytes of a server's host:port
 KAI_ROOT :: 1024 // bytes of the open project's folder
 
@@ -120,6 +121,8 @@ Kai_Watch :: struct {
     locks_stale:bool,     // its server did not answer since: the locks are as it said last
     notes:[KAI_NOTES]Kai_Note,
     note_count:int,
+    sessions:[KAI_SESSIONS]remote.Live_Session, // the live sessions of target's repository others host
+    session_count:int,
 }
 
 // Starts the thread on the store s: false when no thread could start.
@@ -484,7 +487,10 @@ kai_watch_sync :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchin
         }
         x.state,x.answered=.Connected,time.now()._nsec
         if oe!=.None {x.why_length=copy(x.why[:],team.why)}
-        if id==target.org && oe==.None && target.repo!={} {kai_watch_locks_read(w,team,l,target)}
+        if id==target.org && oe==.None && target.repo!={} {
+            kai_watch_locks_read(w,team,l,target)
+            kai_watch_sessions_read(w,team,l,target)
+        }
     }
     sync.mutex_lock(&w.lock)
     w.servers,w.server_count=servers,count
@@ -517,7 +523,32 @@ kai_watch_event :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchi
         if event.repo==target.repo {kai_watch_locks_read(w,team,watching,target)}
     case .Org:
         if _,server,e:=remote.team_org(team,target.org);e==.None {remote.team_org_refresh(team,watching,target.org,server)}
+        kai_watch_sessions_read(w,team,watching,target)
+    case .Sessions:
+        if event.repo==target.repo {kai_watch_sessions_read(w,team,watching,target)}
     }
+}
+
+// The live sessions of the open project's repository, as the server lists
+// them to this device: none when it may see none.
+@(private="file")
+kai_watch_sessions_read :: proc(w:^Kai_Watch,team:^remote.Team,se:^remote.Session,target:remote.Link) {
+    list,_:=remote.live_list(se,target.org,target.repo)
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    w.session_count=0
+    for x in list {
+        if x.host==team.identity.key || w.session_count==KAI_SESSIONS {continue}
+        w.sessions[w.session_count]=x
+        w.session_count+=1
+    }
+}
+
+// The live sessions others host of the open project's repository.
+kai_watch_sessions :: proc(w:^Kai_Watch,out:[]remote.Live_Session) -> int {
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    return copy(out,w.sessions[:w.session_count])
 }
 
 @(private="file")

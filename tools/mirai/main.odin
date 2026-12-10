@@ -57,8 +57,6 @@ COMMANDS :: [?]Command{
     {"records",RECORDS_USAGE,"Makes, reads, writes and checks the tables of game data of a project (its .records) as the records.* methods do, with no editor",cmd_records},
     {"content",CONTENT_USAGE,"Runs the content tool of a project, which writes the assets it makes from code",cmd_content},
     {"import","import <file>... [--project P] [--folder F] [--rebuild] [--store S] [settings]","Imports models, images, sounds, fonts or prompts manifests from anywhere into the assets of a project as native files, all the files of a command in one process",cmd_import},
-    {"share",SHARE_USAGE,"Serves a project to whoever holds the invitation it prints, peer to peer, with the packages of the machine store, until stopped",cmd_share},
-    {"join",JOIN_USAGE,"Writes the project a share offers into a folder, or updates one joined before, and fetches the builds of its packages from the peers",cmd_join},
 }
 
 main :: proc() {

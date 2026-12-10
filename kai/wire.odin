@@ -22,7 +22,7 @@ import "mirai:store"
 // bound, a frame that does not open or a message that does not parse ends the
 // connection.
 
-KAI_PORT :: 7350 // TCP of a server
+KAI_PORT :: 7350 // TCP of a server, and UDP of its echo
 WIRE_BANNER :: "KAI0008\n" // the wire an end speaks, in the clear before its handshake
 FRAME_MAX :: 1<<20+64<<10 // a message: a reply of chunks fills up to FRAME_FILL
 FRAME_FILL :: 1<<20
@@ -75,6 +75,13 @@ Msg :: enum u8 {
     Cache_Purge,   // org, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
     Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
     Obliterate,    // org, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
+    // A live session of the editor (kai/hub/sessions.odin): what the server keeps of it lives as
+    // long as the watching connection of its host, and no byte of the session goes through it.
+    Session_Echo_Token, // org -> token [16]u8: what this connection sends the server's UDP port (ECHO_PROBE) so it sees where its datagrams come from
+    Session_Open,  // org, repo, revision, dh [32]u8, count u8 x (ip [16]u8, port u16): on a connection that watches org, this device hosts a session of repo at revision, as dh; its own candidates
+    Session_Close, // org: the session this connection hosts ends
+    Session_List,  // org, repo (zero: every one it reads) -> count u8 x (repo, host key, revision): the sessions open where this device has a role of its own
+    Session_Join,  // org, repo, host key, dh [32]u8, count u8 x (ip [16]u8, port u16) -> role u8, revision, dh [32]u8 of the host, count u8 x (ip [16]u8, port u16): the host is told the same of the guest (Session_Meet)
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server
@@ -98,7 +105,19 @@ Refusal :: enum u8 {
     Read_Only,    // this server follows another, which takes the writes
 }
 
-Event_Kind :: enum u8 {None,Refs,Org,Note,Meet}
+// Sessions: a repository's id, whose live sessions opened or ended. Session_Meet, to a host:
+// repo, guest key, role u8, dh [32]u8, count u8 x (ip [16]u8, port u16).
+Event_Kind :: enum u8 {None,Refs,Org,Note,Meet,Sessions,Session_Meet}
+
+SESSION_CANDIDATES :: 3 // addresses of one end of a live session: its network, as the server saw its UDP, another
+ECHO_TOKEN :: 16
+ECHO_BYTES :: 5+ECHO_TOKEN // a datagram of the echo: its kind, then the token
+ECHO_PROBE :: "KAI8P"      // what a machine sends the server's UDP port
+ECHO_REPLY :: "KAI8E"      // and what the server answers to the address it came from
+
+// Where one end of a live session may be reached: an IPv6 address, an IPv4 one as ::ffff:a.b.c.d,
+// and a UDP port; port zero is none.
+Session_Candidate :: struct #packed {ip:[16]u8,port:u16le}
 
 SOURCES_MAX :: 4 // members one download is introduced to
 

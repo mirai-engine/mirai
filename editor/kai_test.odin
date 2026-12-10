@@ -751,7 +751,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         if known && server.watching {break}
         if !testing.expect(t,kai_tick(a,b,started),"the second editor watches the org") {return}
     }
-    testing.expect_value(t,kai_request_start(a,collab_note_params(b.kai.team.team.identity.key,link,.Offer,7,"CODE"),0),"")
+    testing.expect_value(t,kai_request_start(a,collab_note_params(b.kai.team.team.identity.key,link,.Offer,7),0),"")
     kai_request_wait(a)
     inv:=&collab_of(b).invites
     for collab_invites_pending(inv)==0 {
@@ -759,7 +759,7 @@ editor_kai_publishes_through_the_server_and_a_launcher_clones_it :: proc(t:^test
         collab_invites_poll(b)
     }
     n:=&inv.incoming[0]
-    testing.expectf(t,n.kind==.Offer && n.id==7 && string(n.code[:n.code_len])=="CODE" && string(n.name[:n.name_len])=="ana" && string(n.repo_name[:n.repo_name_len])==repository,"the invitation names who sent it and the repository: %v",n^)
+    testing.expectf(t,n.kind==.Offer && n.id==7 && string(n.name[:n.name_len])=="ana" && string(n.repo_name[:n.repo_name_len])==repository,"the invitation names who sent it and the repository: %v",n^)
 
     // A commit goes up to the server by itself, as this device's head: no
     // one asks for it, and main does not move.
