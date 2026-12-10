@@ -211,6 +211,8 @@ Workspace :: struct {
     index:Stat_Index,
     touched:[dynamic]string,  // paths reported changed since the last snapshot
     touch:Touch_Mode,
+    obliterated:[]store.Hash, // sorted: files removed from its repository for good, which a checkout leaves off the disk (workspace_obliterated)
+    left:[dynamic]string,     // the paths the last checkout left off the disk for that
     options:Workspace_Options,
     cut_after:[TEST_ONLY]int, // cuts a checkout after this many files; 0 never
     allocator:runtime.Allocator,
@@ -234,6 +236,7 @@ workspace_init :: proc(w:^Workspace,root:string,options:Workspace_Options,alloca
     w.index.rows=make([dynamic]Stat_Row,allocator)
     w.index.pool=make([dynamic]u8,allocator)
     w.touched=make([dynamic]string,allocator)
+    w.left=make([dynamic]string,allocator)
     folder:=path_join(w.root,STATE_FOLDER)
     if os.make_directory_all(folder)!=nil && !os.is_dir(folder) {return .Io}
     w.lock=lock_take(path_join(w.root,STATE_FOLDER+"/lock")) or_return
@@ -328,9 +331,24 @@ workspace_close :: proc(w:^Workspace) {
     delete(w.index.pool)
     for p in w.touched {delete(p,w.allocator)}
     delete(w.touched)
+    for p in w.left {delete(p,w.allocator)}
+    delete(w.left)
+    delete(w.obliterated,w.allocator)
     lock_release(&w.lock)
     delete(w.root,w.allocator)
     w^={}
+}
+
+// Gives the workspace the files removed from its repository for good, as
+// its server said last: a checkout that would write one leaves its path off
+// the disk and names it in left, so the next snapshot takes it out of the
+// working change.
+workspace_obliterated :: proc(w:^Workspace,objects:[]store.Hash) -> Error {
+    kept,e:=slice.clone(objects,w.allocator)
+    if e!=nil {return .Out_Of_Memory}
+    delete(w.obliterated,w.allocator)
+    w.obliterated=kept
+    return .None
 }
 
 // Records paths an editor changed. complete: every change since the last
@@ -939,6 +957,8 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
     sibling:Stat_Index
     sibling_index(w,&sibling)
     job:=Checkout_Job{w=w,sibling=&sibling,changes=changes[:]}
+    for p in w.left {delete(p,w.allocator)}
+    clear(&w.left)
     // One per change, in the order of the paths; a change that leaves no row keeps its path empty.
     updates,ue:=make([]Index_Update,len(changes),context.temp_allocator)
     writes:=make([dynamic]int,context.temp_allocator)
@@ -955,6 +975,18 @@ checkout :: proc(w:^Workspace,target:store.Hash) -> (error:Error) {
         }
         address:=d.after.address
         relisted||=d.path==IGNORE_FILE
+        // A file removed for good is no file to write: it goes as a removal does.
+        if address!={} && d.after.kind!=.Conflict && hash_listed(w.obliterated,address) {
+            address={}
+            if !plan.left[k] {
+                left,f:=strings.clone(d.path,w.allocator)
+                if f!=nil {return .Out_Of_Memory}
+                if _,g:=append(&w.left,left);g!=nil {
+                    delete(left,w.allocator)
+                    return .Out_Of_Memory
+                }
+            }
+        }
         if plan.left[k] {
             updates[k]={path=d.path,remove=true}
             continue

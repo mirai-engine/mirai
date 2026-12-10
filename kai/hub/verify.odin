@@ -158,6 +158,8 @@ verify_store :: proc(v:^Verify,p:Verify_Place) {
     c:=Checked{s=&s,buffer=kai.scratch_make()}
     c.objects,c.chunks=make(map[store.Hash]Fault,context.temp_allocator),make(map[Checked_Key]Fault,context.temp_allocator)
     span:=kai.span_make()
+    oe:authority.Error
+    if span.obliterated,oe=authority.refs_obliterated(&refs);oe!=.None {problem(v,"%s: %s",what,authority.error_text(oe))}
     for b in refs.bookmarks {verify_ref(v,&c,&span,what,b.name,b.target)}
     for h in refs.heads {verify_ref(v,&c,&span,what,fmt.tprintf("head %s",id_text(h.key)),h.target)}
     if repo==kai.CACHE {

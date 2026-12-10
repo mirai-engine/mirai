@@ -555,22 +555,6 @@ pending :: proc(se:^Caller,id:u32,what:string) -> bool {
     return refuse(se,id,.Invalid,fmt.tprintf("this server does not %s yet",what))
 }
 
-// Reads whole a request no server serves yet and refuses it.
-@(private)
-request_pending :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
-    what:string
-    #partial switch kind {
-    case .Obliterate:
-        kai.read_value(r,kai.Repo_Id)
-        count:=int(kai.read_value(r,u16le))
-        if r.short || count>authority.OBLITERATED_MAX {return false}
-        for _ in 0..<count {kai.read_value(r,store.Hash)}
-        what="remove content from a repository for good"
-    }
-    if !whole(r) {return false}
-    return pending(se,id,what)
-}
-
 // Serves one request; false ends the connection: a body that does not parse,
 // a chunk that is not its address, a send that failed.
 @(private)
@@ -583,7 +567,7 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
     }
     #partial switch kind {
     case .Org_Create,.Org_Read,.Member_Set,.Member_Remove,.Repo_Set,.Repo_Remove,.Invite_Make,.Invite_Redeem,.Invite_Drop,.Token_Make,.Token_Drop,
-         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read:
+         .Refs_Read,.Head_Set,.Bookmark_Move,.Hold_Set,.Hold_Drop,.Holds,.Sources,.Audit_Read,.Obliterate:
         served:=request_refs(se,kind,id,org,r)
         // A guest that made an org or redeemed an invite is a member from here on.
         if se.guest && served && (kind==.Org_Create || kind==.Invite_Redeem) {
@@ -597,7 +581,6 @@ request :: proc(se:^Caller,kind:kai.Msg,id:u32,r:^kai.Reader) -> bool {
         return request_storage(se,kind,id,org,r)
     case .Token_Use,.Watch,.Note: return request_admit(se,kind,id,org,r)
     case .Org_Policy,.Cache_Purge,.Cache_Stats: return request_cache(se,kind,id,org,r)
-    case .Obliterate: return request_pending(se,kind,id,r)
     }
     return false
 }

@@ -357,9 +357,9 @@ costs what is new. Built without marks: the walk stops at what the repository's 
 `Missing`, `Put`, `Put_End` and `Get` name the repository whose store they ask; the zero
 repository (`kai.CACHE`) is the org's cache. Every refusal is a `Refusal` (`Invalid`,
 `Unauthorized`, `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy`, `Full`, `Failed`,
-`Diverged`, `Read_Only` from a replica, naming the server that takes changes, and `Stale`,
-`Gone` for later work) and a text that says what to do. Addresses on the wire are 16 bytes, an
-IPv4 one mapped into IPv6, and a `Get` keeps `GET_WINDOW` (4) address lists in flight. The
+`Diverged`, `Stale`, `Gone`, and `Read_Only` from a replica, naming the server that takes changes)
+and a text that says what to do. Addresses on the wire are 16 bytes, an IPv4 one mapped into IPv6,
+and a `Get` keeps `GET_WINDOW` (4) address lists in flight. The
 requests declared and not served yet are in [`kai/8`](#kai8-built-and-pending).
 
 ---
@@ -634,6 +634,15 @@ Built:
   so a push that does not fit sends nothing; `Org.departed` records who left, whose heads stay 30
   days; the server stops clean on a signal, after what it answered for, with each document and
   its folder synced; a commit waits 2 s for its backup.
+- **Removed for good.** An admin's `org repo obliterate` adds every version of a path to
+  `Refs.obliterated` and records a move with `why` `Obliterate` without writing history again;
+  a path still in `main` first leaves it in a forward change (`--including-tip`). The server's
+  sweep, `serve --verify` and `history_lacking` take those files as tombstones and reclaim them
+  at once; a ref to a tree that names one and an upload of one are `Gone`; a member reclaims at
+  its next pull and a checkout leaves them off the disk with a warning
+  ([removed for good](../.agents/skills/mirai-kai/references/org.md#removed-for-good)). An
+  upload is refused at its root chunk, so leaves of a refused file sent before go at the next
+  sweep.
 - **Web view.** A browser signs in by a one-use link its device asks for over its own connection
   (`Web_Link`, `mirai kai org web`), within 5 minutes, into a session of 24 hours that sees what
   that device's roles let it see; links and sessions live in memory, bounded per device and in
@@ -657,7 +666,6 @@ Built:
 Pending, each declared where that was plain and refused or unused until its increment:
 
 - Mounts as a feature: a repository inside another, at a revision.
-- Removing content from a repository for good (`Obliterate`, `Refs.obliterated`).
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the
   seams it will use.
 

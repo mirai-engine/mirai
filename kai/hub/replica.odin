@@ -161,14 +161,17 @@ replica_repo :: proc(sv:^Server,l:^remote.Session,org:kai.Org_Id,repo:kai.Repo_I
         for x in held.bookmarks {append(&known,x.target)}
         for x in held.heads {append(&known,x.target)}
     }
+    gone,ge:=authority.refs_obliterated(&refs)
+    if ge!=.None {return .Out_Of_Memory}
     targets:=make([dynamic]kai.Revision,context.temp_allocator)
     for x in refs.bookmarks {append(&targets,x.target)}
     for x in refs.heads {append(&targets,x.target)}
     scratch:=kai.scratch_make()
     for target in targets {
-        if lacking,e:=kai.history_lacking(s,known[:],target);e==.None && lacking==0 {continue}
+        if lacking,e:=kai.history_lacking(s,known[:],target,gone);e==.None && lacking==0 {continue}
         remote.pull_graph(l,s,org,repo,target,known[:]) or_return
         span:=kai.span_make()
+        span.obliterated=gone
         kai.span_skip(s,&span,known[:])
         kai.span_history(s,&span,{target})
         if len(span.missing)>0 {return .Missing}
@@ -177,12 +180,18 @@ replica_repo :: proc(sv:^Server,l:^remote.Session,org:kai.Org_Id,repo:kai.Repo_I
             if !kai.object_whole(s,a,scratch) {append(&files,a)}
         }
         remote.fetch_objects(l,s,org,repo,files[:]) or_return
-        if lacking,e:=kai.history_lacking(s,known[:],target);e!=.None || lacking>0 {return .Missing}
+        if lacking,e:=kai.history_lacking(s,known[:],target,gone);e!=.None || lacking>0 {return .Missing}
         append(&known,target)
     }
     if store.commit(s)!=.None {return .Io}
     changed,me:=authority.refs_mirror(sv.backing,org,repo,doc)
     if me!=.None {return .Io}
-    if changed {server_event(sv,org,.Refs,repo)}
+    if changed {
+        if len(gone)>0 {
+            swept:Swept
+            sweep_repo(sv,k,org,repo,time.now(),&swept,true)
+        }
+        server_event(sv,org,.Refs,repo)
+    }
     return .None
 }

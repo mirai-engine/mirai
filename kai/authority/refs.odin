@@ -115,7 +115,7 @@ refs_bookmark :: proc(r:^Refs,name:string) -> kai.Revision {
 // move in the journal, whose oldest goes when it is full: zero expect makes
 // it, zero next removes it. Moved, with where it is, when it is not at expect.
 refs_bookmark_move :: proc(r:^Refs,name:string,expect,next:kai.Revision,by:kai.Key,now:i64,why:=Move_Why.Publish) -> (held:kai.Revision,error:Error) {
-    if !bookmark_valid(name) || by=={} || why>max(Move_Why) {return {},.Invalid_Argument}
+    if !bookmark_valid(name) || by=={} || why>=.Obliterate {return {},.Invalid_Argument}
     at,found:=place_text(r.bookmarks[:],name)
     if found {held=r.bookmarks[at].target}
     if held!=expect {return held,.Moved}
@@ -128,6 +128,14 @@ refs_bookmark_move :: proc(r:^Refs,name:string,expect,next:kai.Revision,by:kai.K
     if len(r.moves)>=MOVES_MAX {ordered_remove(&r.moves,0)}
     if _,e:=append(&r.moves,Move{name,expect,next,by,now,expect=={}?.Create:why});e!=nil {return {},.Out_Of_Memory}
     return next,.None
+}
+
+// The objects removed from r for good, sorted, in allocator.
+refs_obliterated :: proc(r:^Refs,allocator:=context.temp_allocator) -> (objects:[]store.Hash,error:Error) {
+    e:runtime.Allocator_Error
+    if objects,e=make([]store.Hash,len(r.obliterated),allocator);e!=nil {return nil,.Out_Of_Memory}
+    for o,i in r.obliterated {objects[i]=o.object}
+    return
 }
 
 // Sets the head of the device key; zero target removes it.
@@ -322,7 +330,8 @@ refs_decode :: proc(body:[]u8,allocator:runtime.Allocator) -> (refs:Refs,error:E
     }
     for _ in 0..<moves {
         m:=Move{name=kai.read_sized(&r),from=kai.read_value(&r,kai.Revision),to=kai.read_value(&r,kai.Revision),by=kai.read_value(&r,kai.Key),at=i64(kai.read_value(&r,i64le)),why=kai.read_value(&r,Move_Why)}
-        if r.short || m.from==m.to || m.by=={} || m.why>max(Move_Why) || !bookmark_valid(m.name) {return {},.Corrupt}
+        // An obliterate moves no bookmark: it is kept where main stood.
+        if r.short || (m.from==m.to)!=(m.why==.Obliterate) || m.by=={} || m.why>max(Move_Why) || !bookmark_valid(m.name) {return {},.Corrupt}
         if _,e:=append(&refs.moves,m);e!=nil {return {},.Out_Of_Memory}
     }
     for _ in 0..<obliterated {
@@ -486,6 +495,35 @@ hold_drop :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,paths:
             e=logged(e,b,org,repo,actor,now,allocator,"%s of %s dropped",x.kind==.Rule?"rule":"lock",x.path)
         }
         return len(dropped),e
+    }
+    return 0,.Busy
+}
+
+// Removes objects from a repository for good, as actor at now: an admin's.
+// Each one not removed yet becomes a tombstone of refs.obliterated, which no
+// change is rewritten for and no bookmark goes back over: the journal keeps
+// the move why Obliterate of main where it stands, and the org's log a line.
+// added: how many were not removed before; Too_Large past OBLITERATED_MAX.
+obliterate :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,actor:kai.Key,objects:[]store.Hash,now:i64,allocator:=context.temp_allocator) -> (added:int,error:Error) {
+    _=repo_role(b,org,repo,actor,.Admin,allocator) or_return
+    for o in objects {
+        if o=={} {return 0,.Invalid_Argument}
+    }
+    for _ in 0..<UPDATE_TRIES {
+        refs,version:=refs_load(b,org,repo,allocator) or_return
+        added=0
+        for o in objects {
+            at,found:=place(refs.obliterated[:],o)
+            if found {continue}
+            insert(&refs.obliterated,at,Obliterated{o,actor,now},OBLITERATED_MAX) or_return
+            added+=1
+        }
+        if added==0 {return 0,.None}
+        if main:=refs_bookmark(&refs,kai.BOOKMARK_DEFAULT);main!={} {
+            if len(refs.moves)>=MOVES_MAX {ordered_remove(&refs.moves,0)}
+            if _,e:=append(&refs.moves,Move{kai.BOOKMARK_DEFAULT,main,main,actor,now,.Obliterate});e!=nil {return 0,.Out_Of_Memory}
+        }
+        if e:=refs_save(b,org,repo,&refs,version,allocator);e!=.Conflict {return added,logged(e,b,org,repo,actor,now,allocator,"%d objects removed for good",added)}
     }
     return 0,.Busy
 }

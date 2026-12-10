@@ -217,6 +217,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - A bookmark moves only from where its mover saw it (compare-and-swap) and only to a change that
   comes from there: what is published is never taken back, and going back is a revert, a new
   change with the files of an earlier place. A device's head moves only by that device.
+- Removing a file for good writes no history again: it is a tombstone in the refs that every walk
+  leaves out, no ref may move to a tree that still names it and no upload brings it back.
 - Every write of the authority another member sees leaves a line in the org's log, which is
   documents of the backing and never a file appended in place.
 - A member that brings files is a source, never an authority: it serves only chunks of the
@@ -344,6 +346,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - Flows: `a_project_publishes_to_main_and_another_machine_pulls_it` (commit, backup, a switch
   that brings files, locks, a stale publish, a pull, and with the server stopped a commit and a
   pull), `a_publish_that_would_drop_main_is_refused`, `a_revert_takes_main_back_in_a_new_change`,
+  `an_obliterated_file_leaves_server_and_member_stores_without_rewriting_history`,
   `a_publish_that_is_refused_leaves_the_working_change_as_it_was`,
   `each_verb_acts_or_says_why_in_each_state`,
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,

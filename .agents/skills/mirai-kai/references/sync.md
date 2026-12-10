@@ -123,12 +123,15 @@ answered and closes.
   not allow it), `Missing`, `Exists`, `Expired`, `Moved`, `Locked`, `Busy` (a bound, the document
   kept changing or a repository that is being removed: try again), `Full` (the org's quota),
   `Failed` (the server could not read or write its state), `Diverged` (a bookmark asked to move
-  to what does not come from where it is), `Read_Only` (a replica's answer to a change, its text
-  naming the server that takes it, [replicas](server.md#replicas)), and `Stale` and `Gone`,
-  which later work answers with. The client takes them as `kai.Error` (`Moved` and `Diverged` are
-  `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`) and `session_why` gives the server's text.
-- Declared and not served yet: `Obliterate` (org, repository, objects[]) and a `Repo_Set` with
-  an owner. A server reads
+  to what does not come from where it is), `Gone` (what an admin removed for good: a ref moved to
+  a change whose tree still names it, or an upload of it), `Read_Only` (a replica's answer to a
+  change, its text naming the server that takes it, [replicas](server.md#replicas)), and `Stale`
+  (smart lock on another version of a file). The client takes them as `kai.Error` (`Moved` and
+  `Diverged` are `Stale`, `Full` is `No_Space`, `Busy` is `Unreachable`, `Gone` is `Missing`) and
+  `session_why` gives the server's text.
+- `Obliterate` (org, repository, objects[] up to `OBLITERATED_MAX`) answers how many of them were
+  not removed for good yet: an admin's ([removed for good](org.md#removed-for-good)).
+- Declared and not served yet: a `Repo_Set` with an owner. A server reads
   each whole (a body that does not parse ends the connection, as any) and refuses it `Invalid` with
   "this server does not ... yet" (`what_no_server_does_yet_is_refused`).
 - A chunk on the wire (`kai/chunks.odin`) is its address, its codec, its size and its frame as the

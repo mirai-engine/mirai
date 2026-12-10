@@ -74,8 +74,7 @@ Msg :: enum u8 {
     Org_Policy,    // org, cache policy u8 (authority.Cache_Policy) -> Ok: an admin's
     Cache_Purge,   // org, since i64 (ns; 0: ever) -> removed u32: the keys set or asked for since, forgotten; an admin's
     Cache_Stats,   // org -> bytes u64, entries u32: what the org's cache holds
-    // What follows is read whole and refused: no server does it yet.
-    Obliterate,    // org, repo, count u16 x object
+    Obliterate,    // org, repo, count u16 x object -> added u16: an admin's; the objects leave the server's disk at once, and a Put or a ref that names one again is Fail(Gone)
 }
 
 NOTE_MAX :: 1024 // bytes one member sends another through the server

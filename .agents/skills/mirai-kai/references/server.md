@@ -93,7 +93,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
   through by the store's reader, which checks the level of each node, the bytes each entry
   declares and the groups of its root, and each chunk is checked against its address by the level
   it is read as, since a local read checks none; a tree of the highest level a node takes reads
-  (`a_verify_reads_an_object_as_the_store_does`). Every key of the org's cache names an output held
+  (`a_verify_reads_an_object_as_the_store_does`); a file the refs list as removed for good is
+  not walked and is no problem. Every key of the org's cache names an output held
   whole, and keys that do not list are a line. Then the store's own scrub reads what every pack
   of each store committed, sealed or not, and finds no damaged chunk and no pack that does not
   read. It writes no chunk (`store.Scrub_Options.read_only`): a second run over the same folder
@@ -241,7 +242,9 @@ deployed. Its options are `hub.SERVE_USAGE`.
   - an object a root reaches that is missing or does not read hides what is under it, so nothing
     of that repository is reclaimed and the sweep counts it in `Swept.incomplete`; the store's
     own sweep is asked for whole roots (`store.Sweep_Options.whole`) and reclaims nothing either
-    when its walk does not end whole (`a_sweep_reclaims_nothing_under_an_unreadable_object`);
+    when its walk does not end whole (`a_sweep_reclaims_nothing_under_an_unreadable_object`).
+    A file the refs list as removed for good (`Refs.obliterated`) is a tombstone: the walk
+    leaves it out and it is neither missing nor a reason to keep anything;
   - then heads end (`authority.heads_retire`): a head the bookmarks reached already at the mark,
     while it still names that change, and the head of a device that is no member of the org once
     `DEPARTED_DAYS` (30) passed since it left (`Org.departed`,

@@ -6,6 +6,7 @@ import "core:slice"
 import "core:sync"
 import "core:time"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:store"
 
 // How history moves between a machine's store and a server's. A machine
@@ -284,18 +285,43 @@ fetch_objects :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,
 // reads; the members of the org that hold its files bring part of them. held:
 // revisions whose files are here already, whose trees are not looked at again.
 fetch_files :: proc(l:^Session,s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id,revision:kai.Revision,held:[]kai.Revision={}) -> kai.Error {
-    lacking:=files_lacking(s,revision,held) or_return
+    // What an admin removed for good no server has: a checkout leaves it out.
+    lacking:=files_lacking(s,revision,held,obliterated(s,org,repo)) or_return
     if len(lacking)==0 {return .None}
     return fetch_objects(l,s,org,repo,lacking,revision)
 }
 
-// The files of revision's tree that are not whole in s, in the temp
-// allocator: none when a checkout of it reads nothing from a server.
-files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={}) -> (lacking:[]store.Hash,error:kai.Error) {
+// The files removed for good from a repository of org, as its server said
+// last (authority.Refs.obliterated), sorted, in the temp allocator.
+obliterated :: proc(s:^store.Store,org:kai.Org_Id,repo:kai.Repo_Id) -> []store.Hash {
+    _,doc,e:=kai.told_get(s,refs_name(org,repo))
+    if e!=.None {return nil}
+    refs,re:=authority.refs_of_bytes(doc)
+    if re!=.None {return nil}
+    gone,_:=authority.refs_obliterated(&refs)
+    return gone
+}
+
+// Those files as a sweep of the machine's store leaves them out
+// (kai.store_live): what the workspaces of the repository and what its server
+// said of it reach of them, in the temp allocator.
+team_tombstones :: proc(t:^Team,org:kai.Org_Id,repo:kai.Repo_Id) -> kai.Tombstones {
+    locals:=make([dynamic]kai.Repo_Id,context.temp_allocator)
+    for l in team_links(t) {
+        if l.org==org && l.repo==repo {append(&locals,l.local)}
+    }
+    return {locals[:],refs_name(org,repo),obliterated(t.store,org,repo)}
+}
+
+// The files of revision's tree that are not whole in s, but those of gone
+// (sorted), removed for good, in the temp allocator: none when a checkout of
+// it reads nothing from a server.
+files_lacking :: proc(s:^store.Store,revision:kai.Revision,held:[]kai.Revision={},gone:[]store.Hash={}) -> (lacking:[]store.Hash,error:kai.Error) {
     // One read of the root for the pass, not one per file it misses.
     index:=store.read_index(s)
     s:=&index
     span:=kai.span_make()
+    span.obliterated=gone
     for h in held {
         skip:=kai.span_make()
         // A held tree with a hole vouches for nothing.

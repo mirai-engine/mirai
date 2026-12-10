@@ -350,6 +350,19 @@ server_wrote :: proc(sv:^Server,org:kai.Org_Id,space:Space,bytes:i64) {
     if o:=sv.orgs[org];o!=nil {o.used[space]+=bytes}
 }
 
+GONE_WHY :: "an admin removed a file of it from the repository for good: take that file out, commit, and try again"
+
+// The objects removed for good from a repository of org, sorted, in the temp
+// allocator: none of the cache. Failed when its refs do not read.
+@(private)
+repo_gone :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> (gone:[]store.Hash,refusal:kai.Refusal) {
+    if repo==kai.CACHE {return}
+    refs,e:=authority.refs_read(sv.backing,org,repo,{},true)
+    if e==.None {gone,e=authority.refs_obliterated(&refs)}
+    if e!=.None && e!=.Missing {return nil,.Failed}
+    return gone,.None
+}
+
 // Serves a request for the chunks of a repository of an org, or of its cache:
 // which it lacks, those sent to it and those asked of it.
 @(private)
@@ -363,6 +376,11 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         addresses:=kai.addresses_read(r)
         if !whole(r) {return false}
         if !session_may(se,org,repo,false) {return refuse(se,id,.Unauthorized,"this device reads nothing of that repository: ask an admin of the org for a role in it")}
+        gone,refused:=repo_gone(sv,org,repo)
+        if refused!=.None {return refuse(se,id,refused,"the refs of that repository do not read on the server")}
+        for a in addresses {
+            if kai.hash_listed(gone,a) {return refuse(se,id,.Gone,GONE_WHY)}
+        }
         k,refusal:=store_take(sv,org,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
@@ -387,6 +405,18 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         se.put_org,se.put_repo,se.put_open=org,repo,true
         if se.put_refusal==.None && !session_may(se,org,repo,true) {se.put_refusal=.Unauthorized}
         if se.put_refusal==.None {_,se.put_refusal=org_room(sv,org,space)}
+        // An object removed for good is not sent again.
+        if se.put_refusal==.None {
+            gone:[]store.Hash
+            gone,se.put_refusal=repo_gone(sv,org,repo)
+            peek:=r^
+            count:=int(kai.read_value(&peek,u16le))
+            for _ in 0..<count {
+                address,_,_,_,parsed:=kai.chunk_sent(&peek)
+                if !parsed {break}
+                if kai.hash_listed(gone,address) {se.put_refusal=.Gone}
+            }
+        }
         k:^Kept
         if se.put_refusal==.None {k,se.put_refusal=store_take(sv,org,repo)}
         // What is refused is read whole all the same: a body that is no
@@ -422,6 +452,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         case .None: return answer(se,id,mem.ptr_to_bytes(&body))
         case .Unauthorized: return refuse(se,id,refusal,"this device writes nothing there: ask an admin of the org for the writer role")
         case .Full: return refuse(se,id,refusal,"the org's space on the server is full: ask who runs it for more, or remove repositories")
+        case .Gone: return refuse(se,id,refusal,GONE_WHY)
         case .Busy,.Missing: return refuse_store(se,id,refusal)
         }
         return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")

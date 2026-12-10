@@ -688,8 +688,12 @@ a_hostile_frame_ends_its_connection_alone :: proc(t:^testing.T) {
         {"a move of a bookmark with bytes after it",{{.Bookmark_Move,frame(org,repo[:],lying[:],address[:],{0},{4,0},game,{0})}}},
         {"an audit with no limit",{{.Audit_Read,frame(org)}}},
         {"an audit with bytes after it",{{.Audit_Read,frame(org,{9,0,0})}}},
-        // What no server does yet is read whole all the same.
+        // An obliterate: its repository and its objects.
         {"an obliterate with a count past its objects",{{.Obliterate,frame(org,repo[:],{2,0},address[:])}}},
+        {"an obliterate with an object cut short",{{.Obliterate,frame(org,repo[:],{1,0},address[:7])}}},
+        {"an obliterate with bytes after it",{{.Obliterate,frame(org,repo[:],{1,0},address[:],{0})}}},
+        {"an obliterate past its bound",{{.Obliterate,frame(org,repo[:],{0x01,0x10})}}},
+        // What no server does yet is read whole all the same.
         {"a cache policy it does not know",{{.Org_Policy,frame(org,{2})}}},
         {"a cache purge cut short",{{.Cache_Purge,frame(org,key[:],{1,2,3})}}},
         {"cache stats with a body",{{.Cache_Stats,frame(org,{0})}}},
@@ -1018,7 +1022,6 @@ what_no_server_does_yet_is_refused :: proc(t:^testing.T) {
     none:[size_of(kai.Repo_Id)]u8
     game:=transmute([]u8)string("game")
     cases:=[]struct {name:string,kind:kai.Msg,body:[]u8} {
-        {"an obliterate",.Obliterate,body(org[:],repo[:],{1,0},object[:])},
         {"a repository with an owner",.Repo_Set,body(org[:],repo[:],{0,0},object[:size_of(kai.Repo_Id)],{4,0},game,{0,0})},
     }
     for c in cases {

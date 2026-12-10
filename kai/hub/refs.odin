@@ -397,12 +397,16 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         known:=make([dynamic]kai.Revision,context.temp_allocator)
         for x in refs.bookmarks {append(&known,x.target)}
         for x in refs.heads {append(&known,x.target)}
-        lacking,le:=kai.history_lacking(s,known[:],target)
+        gone,ge:=authority.refs_obliterated(&refs)
+        if ge!=.None {return settle(se,id,ge)}
+        lacking,le:=kai.history_lacking(s,known[:],target,gone)
         if le==.Unauthorized {return refuse(se,id,.Unauthorized,"a change of that history is not signed by its author: the server keeps none")}
         if store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the chunks: check its disk")}
         out:struct #packed {lacking:u32le,held:kai.Revision}
         out.lacking=u32le(lacking)
         if lacking==0 {
+            // What an admin removed for good no ref names again.
+            if object,_:=kai.tree_names(s,target,gone);object!={} {return refuse(se,id,.Gone,GONE_WHY)}
             pause(sv,.Ref_Write)
             if kind==.Head_Set {
                 e=authority.head_set(b,org,repo,se.key,target,now)
@@ -438,6 +442,26 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
             if out.held==target {server_event(sv,org,.Refs,repo)}
         }
         return answer(se,id,mem.ptr_to_bytes(&out))
+    case .Obliterate:
+        repo:=kai.read_value(r,kai.Repo_Id)
+        count:=int(kai.read_value(r,u16le))
+        if r.short || count>authority.OBLITERATED_MAX {return false}
+        objects:=make([]store.Hash,count,context.temp_allocator)
+        for &o in objects {o=kai.read_value(r,store.Hash)}
+        if !whole(r) {return false}
+        k,refused:=repo_hold(se,id,org,repo,true)
+        if k==nil {return refused}
+        defer store_done(sv,k)
+        added,e:=authority.obliterate(b,org,repo,se.key,objects,now)
+        if e!=.None {return settle(se,id,e)}
+        // What only those objects held leaves the disk at once.
+        if added>0 {
+            server_event(sv,org,.Refs,repo)
+            swept:Swept
+            sweep_repo(sv,k,org,repo,time.now(),&swept,reclaim=true)
+        }
+        n:=u16le(added)
+        return answer(se,id,mem.ptr_to_bytes(&n))
     case .Audit_Read:
         limit:=int(kai.read_value(r,u16le))
         if !whole(r) {return false}
