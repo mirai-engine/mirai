@@ -305,6 +305,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         // What the Puts before it wrote is made durable; with no Put before
         // it, nothing is.
         if !whole(r) || se.put_open && (org!=se.put_org || repo!=se.put_repo) {return false}
+        pause(sv,.Put_End)
         refusal,wrote:=se.put_refusal,se.put_open
         body:struct #packed {chunks:u32le,bytes:u64le}
         body.chunks,body.bytes=u32le(se.put_chunks),u64le(se.put_bytes)

@@ -6,9 +6,10 @@ import "mirai:store"
 // at one revision of it. The entry names a Mount object, so two trees that
 // pin one revision share it, and the record names the repository and the
 // revision. Only the format is here: every walk carries the record with the
-// folders of its tree (reach.odin), and whatever lists or compares the files
-// of a tree refuses one that holds a mount (tree_files, tree_diff), so no
-// snapshot, checkout or merge ever takes one for a file.
+// folders of its tree (reach.odin), whatever lists or compares the files of
+// a tree refuses one that holds a mount (tree_files, tree_diff), and a merge
+// takes a mount only whole, from the one side that moved it (merge_terms), so
+// no snapshot, checkout or merge ever takes one for a file.
 
 MOUNT_FILE :: u8(1) // the repository holds one file, which stands where the entry is, and not a folder
 

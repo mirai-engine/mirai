@@ -2,21 +2,25 @@ package hub
 
 import "core:fmt"
 import "core:net"
+import "core:os"
 import "core:strconv"
 import "core:time"
 import "mirai:kai"
 
-SERVE_USAGE :: "kai serve [--root <folder>] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
+SERVE_USAGE :: "kai serve [--root <folder>] [--verify] [--key <file>] [--host <IPv4>] [--port N] [--public host:port] [--http host:port] [--open] [--max-orgs N] [--quota <bytes>] [--cache-quota <bytes>]"
 
 // Runs the server until the process ends: what `mirai kai serve` and the
 // headless mirai-kai run. Its key and its operator's secret are in the file
 // --key names, <root>/key with none. It prints the name clients reach it by
 // (host:port#key, with --public for the address they dial), the web view's
 // address with --http and the operator's secret, which `mirai kai org new
-// --operator` takes while the server is not --open.
+// --operator` takes while the server is not --open. With --verify it starts
+// no server: it checks what one left under the root (server_verify), a line
+// for each problem, and ends with 1 when there is any.
 serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     options:Server_Options
     public:string
+    verify:=false
     usage :: proc(program:string) -> int {
         fmt.eprintfln("Usage: %s %s",program,SERVE_USAGE)
         return 2
@@ -24,6 +28,10 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
     for k:=0;k<len(args);k+=1 {
         if args[k]=="--open" {
             options.open=true
+            continue
+        }
+        if args[k]=="--verify" {
+            verify=true
             continue
         }
         if k+1>=len(args) {return usage(program)}
@@ -53,6 +61,11 @@ serve_command :: proc(program:string,args:[]string,store_root:="") -> int {
         if !ok {return usage(program)}
     }
     if options.root=="" {options.root=store_root!=""?store_root:"kai-server"}
+    if verify {
+        problems:=server_verify(options.root,os.to_writer(os.stdout))
+        fmt.printfln("%s kai serve --verify: %d problem%s under %s",program,problems,problems==1?"":"s",options.root)
+        return problems>0?1:0
+    }
     sv:=new(Server)
     why,ok:=server_start(sv,options)
     if !ok {

@@ -87,9 +87,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 - The org's build cache (derived data of imports and cooks): [cache](references/sync.md#the-cache).
 - What works and what says why with the server away:
   [server away](references/sync.md#with-the-server-away).
-- The server `mirai kai serve`, its folder, limits, quotas, sweep, web view, accounts and
-  deployment: [server](references/server.md#the-server),
-  [state](references/server.md#state-on-disk), [limits](references/server.md#limits-and-quotas),
+- The server `mirai kai serve`, its folder, checking it (`--verify`, pauses, the kill harness),
+  limits, quotas, sweep, web view, accounts and deployment:
+  [server](references/server.md#the-server), [state](references/server.md#state-on-disk),
+  [verify](references/server.md#checking-a-servers-folder),
+  [limits](references/server.md#limits-and-quotas),
   [sweep](references/server.md#sweep-and-retention),
   [web view](references/server.md#the-web-view), [accounts](references/server.md#web-accounts)
   and [deployment](references/server.md#deployment).
@@ -156,6 +158,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
 3. For the web view, `--http 127.0.0.1:<port>` behind a TLS proxy; each member sets its sign-in
    from its device: `mirai kai org web-login <server|org> <name>` (password from `KAI_PASSWORD` or
    stdin).
+4. After the server died, or before it starts on a folder that was copied or restored: `mirai kai
+   serve --verify --root <folder>` says whether every ref still reaches what it names.
 
 ### Change Kai
 
@@ -283,7 +287,10 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_chunk_of_one_repository_is_not_served_through_another`,
   `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
-  `a_sweep_frees_what_no_ref_names`, `a_web_view_shows_each_one_what_it_may_see`,
+  `a_sweep_frees_what_no_ref_names`, `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,
+  `a_pause_holds_a_server_at_its_point_until_released`,
+  `a_server_killed_at_any_moment_keeps_what_its_refs_reach`,
+  `a_web_view_shows_each_one_what_it_may_see`,
   `the_web_view_opens_what_its_links_name_and_refuses_cross_site_posts`,
   `web_accounts_bound_what_a_crowd_of_sign_ins_takes`, `an_unknown_org_makes_nothing_on_a_server`,
   `the_web_view_answers_100_continue_and_stops_with_idle_clients` and

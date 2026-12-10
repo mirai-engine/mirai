@@ -12,8 +12,8 @@ and server stores are pushed again.
 
 **Status.** Section 1 is the review of the plan as it was decided. Sections 2 to 6 are the target,
 with the built protocol (section 4), packages (section 2) and commands (section 6). Section 7 is
-the order of work and the status of each increment: 0 to 4 and 6 are built, 5 and 8 partly, 5b
-and 7 not. Section 8 is the test plan, section 9 what the owner still has to decide.
+the order of work and the status of each increment: 0 to 4, 6 and 7 are built, 5 and 8 partly,
+5b not. Section 8 is the test plan, section 9 what the owner still has to decide.
 [Deviations](#deviations-from-the-plan) lists where the build differs from sections 1 to 7 and
 why; [Benchmarks](#benchmarks) holds the measured numbers.
 
@@ -596,6 +596,11 @@ Built:
   upload, a path named like a secret that its changes add.
   Not built: a commit's backup does not ask for secrets, and the list of a tree where it is in
   conflict gives a checkout no rule.
+- **The instrument.** `mirai kai serve --verify` checks a server's folder with no server running
+  and is the oracle of the tests of its data; a test stops a server at a named point (`Pauses`);
+  a harness kills a server process at any moment and verifies what it left
+  ([checking a server's
+  folder](../.agents/skills/mirai-kai/references/server.md#checking-a-servers-folder)).
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
@@ -608,7 +613,7 @@ Pending, each declared where that was plain and refused or unused until its incr
 - A log of what changes an org (`Audit_Read`), the journal of a bookmark's moves and the list
   of who left.
 - Listing a server's orgs (`Orgs_List`) and a server that follows another (`Replica` tokens).
-- Uploads that resume across machines (`Uploads`), a sweep with a horizon, admission before a
+- Uploads a sweep keeps while they go on (`Uploads`), a sweep with a horizon, admission before a
   push, and the wait of a commit for its backup.
 - The web view's sign-in by a one-use link its device signs, in place of a password.
 - Storage behind a bucket: the backing's `list` and the one owner of "this store exists" are the

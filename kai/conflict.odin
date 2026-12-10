@@ -176,6 +176,9 @@ merge_terms :: proc(m:^Merger,t:^Terms(Term),path:string,depth:int) -> (entry:Tr
     for list in ([2][]Term{t.adds[:],t.removes[:]}) {
         for term in list {
             if term.address=={} {continue}
+            // Sides that pin a mount apart: no driver reads its record and a
+            // conflict holds none, so the merge is refused whole.
+            if term.kind==.Mount {return {},false,.Unsupported}
             if term.kind==.Folder {folders+=1} else {files+=1}
         }
     }

@@ -15,6 +15,7 @@ Swept :: struct {
     bytes:i64,   // of the packs removed
     heads:int,   // of devices, ended
     outputs:int, // of the caches, forgotten
+    stores:int,  // swept to their end: one found busy is not
 }
 
 // Reclaims what nothing names any more in the stores of every org on the
@@ -67,6 +68,7 @@ sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
         // A document that does not read keeps everything: nothing is swept.
         refs,re:=authority.refs_read(sv.backing,id,repo,{},true)
         if re!=.None {continue}
+        pause(sv,.Sweep_Roots)
         roots:=make([dynamic]kai.Revision,context.temp_allocator)
         for b in refs.bookmarks {append(&roots,b.target)}
         for h in refs.heads {append(&roots,h.target)}
@@ -76,7 +78,10 @@ sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
         append(&live,..span.changes[:])
         append(&live,..span.folders[:])
         append(&live,..span.files[:])
-        if result,se:=store.sweep(&k.s,live[:],{now=at});se==.None {swept.bytes+=result.bytes}
+        if result,se:=store.sweep(&k.s,live[:],{now=at,reclaim=sv.options.sweep_reclaim});se==.None {
+            swept.bytes+=result.bytes
+            swept.stores+=int(!result.busy)
+        }
     }
 }
 
@@ -112,5 +117,8 @@ sweep_cache :: proc(sv:^Server,o:^Org_Stores,s:^store.Store,at:time.Time,swept:^
         }
         store.commit(s)
     }
-    if result,se:=store.sweep(s,nil,{now=at});se==.None {swept.bytes+=result.bytes}
+    if result,se:=store.sweep(s,nil,{now=at,reclaim=sv.options.sweep_reclaim});se==.None {
+        swept.bytes+=result.bytes
+        swept.stores+=int(!result.busy)
+    }
 }
