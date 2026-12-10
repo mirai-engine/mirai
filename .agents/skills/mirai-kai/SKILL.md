@@ -155,8 +155,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
    from its device: `mirai kai org web-login <server|org> <name>` (password from `KAI_PASSWORD` or
    stdin).
 4. After the server died, or before it starts on a folder that was copied or restored: `mirai kai
-   serve --verify --root <folder>` says whether every ref still reaches what it names; it writes
-   no chunk.
+   serve --verify --root <folder>` says whether every document decodes and every ref still
+   reaches what it names; it writes no chunk.
 5. After something big no ref reaches any more (a backup undone, a device gone),
    `mirai kai serve --reclaim` takes what no ref reaches and no upload under way sent off the disk
    at once, as it starts and at every sweep (what an earlier process wrote within `store.GRACE`
@@ -265,8 +265,9 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `noise_handshake_refuses_steps_out_of_order`,
   `a_failed_handshake_leaves_the_accepted_socket_to_its_caller`,
   `an_end_of_another_wire_is_a_version_mismatch_at_once`,
-  `a_closure_is_whole_only_when_every_chunk_is_here` and `a_machine_key_made_twice_at_once_is_one`
-  in `kai`.
+  `a_closure_is_whole_only_when_every_chunk_is_here`,
+  `an_address_named_as_two_kinds_is_walked_as_each` and `a_machine_key_made_twice_at_once_is_one` in
+  `kai`.
 - Authority: `only_who_may_changes_an_org`, `an_org_keeps_its_shape`,
   `an_invite_admits_one_device_once_within_its_time`, `a_token_gives_its_scopes_until_it_ends`,
   `a_bookmark_moves_only_from_where_its_mover_saw_it`,
@@ -284,8 +285,11 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_member_of_no_role_reads_nothing_it_was_not_given`, `what_no_server_does_yet_is_refused`,
   `a_repository_removed_leaves_nothing_behind`, `a_server_reads_its_secrets_from_one_file`,
   `a_sweep_frees_what_no_ref_names`, `a_verify_names_what_a_server_lost_and_nothing_of_a_whole_one`,
-  `a_pause_holds_a_server_at_its_point_until_released`,
+  `a_verify_reads_an_object_as_the_store_does`, `a_verify_checks_all_a_server_keeps`,
+  `a_verify_takes_the_root_alone`, `a_pause_holds_a_server_at_its_point_until_released`,
+  `a_server_stops_though_a_thread_waits_at_a_point`,
   `a_server_killed_at_any_moment_keeps_what_its_refs_reach`,
+  `a_server_killed_at_a_point_leaves_main_old_or_new`,
   `a_server_swept_while_it_is_written_keeps_what_its_refs_reach`,
   `a_ref_moved_during_the_mark_keeps_what_it_reaches`,
   `an_upload_longer_than_the_grace_completes`,

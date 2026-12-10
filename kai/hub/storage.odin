@@ -89,6 +89,36 @@ store_exists :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {
     return os.is_dir(org_store_root(sv,org,repo))
 }
 
+// A store the server keeps: of a repository of an org, or of its cache (kai.CACHE).
+@(private)
+Store_Place :: struct {org:kai.Org_Id,repo:kai.Repo_Id}
+
+// Every store on the server's disk, whether a document lists it or not, in
+// allocator: with org_store_root and store_exists, all that knows where the
+// stores are kept. whole is false when a folder of them does not list.
+@(private)
+stores_kept :: proc(sv:^Server,allocator:=context.temp_allocator) -> (kept:[]Store_Place,whole:bool) {
+    // The entries of a folder; one that is not there has none.
+    entries :: proc(path:string,whole:^bool) -> []os.File_Info {
+        found,e:=os.read_all_directory_by_path(path,context.temp_allocator)
+        if e!=nil && os.exists(path) {whole^=false}
+        return found
+    }
+    places:=make([dynamic]Store_Place,allocator)
+    whole=true
+    root:=strings.concatenate({sv.root,"/orgs"},context.temp_allocator)
+    for o in entries(root,&whole) {
+        org:kai.Org_Id
+        if !kai.hex_parse(o.name,org[:]) {continue}
+        if store_exists(sv,org,kai.CACHE) {append(&places,Store_Place{org,kai.CACHE})}
+        for r in entries(strings.concatenate({root,"/",o.name,"/repos"},context.temp_allocator),&whole) {
+            repo:kai.Repo_Id
+            if kai.hex_parse(r.name,repo[:]) && repo!=kai.CACHE {append(&places,Store_Place{org,repo})}
+        }
+    }
+    return places[:],whole
+}
+
 // Takes the store of a repository of org, or of its cache (kai.CACHE), for
 // one request, which gives it back with store_done; opened the first time,
 // unless open is not set: then only the repository is held, so it is not

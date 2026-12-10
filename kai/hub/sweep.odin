@@ -182,7 +182,7 @@ sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Ti
     for x in refs.bookmarks {kai.span_history(&k.s,&span,{x.target})}
     published:=make([dynamic]authority.Head,context.temp_allocator)
     for h in refs.heads {
-        if h.target in span.seen {append(&published,h)}
+        if kai.span_reached(&span,h.target) {append(&published,h)}
     }
     for h in refs.heads {kai.span_history(&k.s,&span,{h.target})}
 

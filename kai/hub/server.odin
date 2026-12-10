@@ -51,7 +51,7 @@ Server_Options :: struct {
     idle:time.Duration, // 0: IDLE_SECONDS
     http:string,  // IPv4 host:port of the web view, plain HTTP for a TLS proxy before it; "": none
     sweep_reclaim:bool, // its sweeps take what no ref reaches and no upload under way sent off the disk at once, but what an earlier process wrote within store.GRACE, and one is made as it starts (--reclaim; store.Sweep_Options.reclaim)
-    pauses:^Pauses,     // where a test stops this server (pause); nil but in tests
+    pauses:[kai.TEST_ONLY]^Pauses, // where a test stops this server (pause)
 }
 
 Server :: struct {
@@ -145,6 +145,7 @@ server_stop :: proc(sv:^Server) {
     sync.mutex_lock(&sv.lock)
     sync.atomic_store(&sv.stopping,true)
     sync.mutex_unlock(&sv.lock)
+    pause_stop(sv)
     if s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port);e==nil {net.close(s)}
     thread.join(sv.accept)
     thread.destroy(sv.accept)

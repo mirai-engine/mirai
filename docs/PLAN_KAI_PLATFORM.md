@@ -598,9 +598,11 @@ Built:
   time it ends and what an upload under way sent, reclaims nothing of a repository where a ref
   reaches an object that does not read, and ends heads by what reaches them and who left
   ([sweep and retention](../.agents/skills/mirai-kai/references/server.md#sweep-and-retention)).
-  `serve --reclaim` takes the dead off the disk at once. The soak, the kill harness with reclaim
-  and the tests of three orders of events (a ref moved during the mark, an upload longer than the
-  grace, an object that does not read) pass.
+  `serve --reclaim` takes the dead off the disk at once, but what an earlier process wrote within
+  `store.GRACE`. The tests of three orders of events (a ref moved during the mark, an upload
+  longer than the grace, an object that does not read) pass; so does the soak, on 2026-12-09 for
+  600 s with 2,095 sweeps to their end and every push taken, and the kill harness with reclaim,
+  200 deaths and 158 publishes.
 
 Pending, each declared where that was plain and refused or unused until its increment:
 
