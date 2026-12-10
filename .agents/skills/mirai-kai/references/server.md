@@ -24,7 +24,8 @@ deployed. Its options are `hub.SERVE_USAGE`.
   may make one. `--max-orgs` (`ORGS_DEFAULT`, 64) bounds how many it keeps: past it `Org_Create`
   is `Full`. The org's maker is its first admin; from then on the org's admins run it, and who
   runs the server only keeps it up.
-- `--host` is the IPv4 address it binds (every interface when empty), `--port` its TCP port
+- `--host` is the IPv4 or IPv6 address it binds (every IPv4 interface when empty; `::`, both
+  families on one socket, `client_connects_over_ipv6_loopback`), `--port` its TCP port
   (`KAI_PORT`, 7350), `--http` the web view's ([the web view](#the-web-view)), `--key` the file of
   its key and its operator's secret ([state on disk](#state-on-disk)).
 - The server is trusted as a Git host is: it holds the repositories in the clear and its web view
@@ -136,6 +137,27 @@ deployed. Its options are `hub.SERVE_USAGE`.
   then closes every store (`server_stop`,
   `a_stop_during_an_upload_loses_nothing_it_answered_for`). Its sweep runs on a thread of the
   server (`Server_Options.sweeps`) and ends at the next repository.
+
+## Replicas
+
+- `mirai kai serve --replica-of <host:port#key> --operator <hex> [--root <folder>]` follows another
+  server live (`kai/hub/replica.odin`, a thread of the server, `replica_run`): it proves the
+  primary's operator's secret (`Orgs_List`, which lists every org and lets that session read
+  each whole), watches every org on that connection (a `Watch` of the zero org) and, at once,
+  on each `Org` or `Refs` event, every `REPLICA_ROUND_SECONDS` (600) and after each reconnect
+  (`REPLICA_WAIT_MIN` 1 s doubling to `REPLICA_WAIT_MAX` 30 s), mirrors each org: its document
+  byte for byte (`authority.org_mirror`), a repository the primary no longer lists dropped
+  (`repo_drop`), and for each listed one the history every ref names (`pull_graph`), the files
+  it reaches (`fetch_objects`, `GET_WINDOW` lists in flight) and then its refs document
+  (`authority.refs_mirror`), so its refs never name what it lacks. It tells its own watchers
+  what moved, as any server.
+- A replica serves every read as the primary would and refuses every change `Read_Only`, its
+  text naming the primary (`replica_refuses`); it sweeps and reclaims nothing. It does not follow
+  the org's cache, its audit log or uploads under way.
+- Promotion: stop the primary, stop the replica, start it again without `--replica-of`. Its
+  folder verifies clean (`serve --verify`) and it takes changes at once; it keeps its own key, so
+  members are pointed at its name
+  (`a_replica_mirrors_writes_passes_verify_and_promotes_cleanly`).
 
 ## Limits and quotas
 

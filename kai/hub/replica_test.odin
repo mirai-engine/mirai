@@ -102,8 +102,10 @@ a_replica_mirrors_writes_passes_verify_and_promotes_cleanly :: proc(t:^testing.T
     if !replica_start(t,&replica,root,{replica_of=replica_name(&primary),replica_operator=primary.operator}) {return}
     stopped:=false
     defer if !stopped {server_stop(&replica)}
-    testing.expect(t,replica_until(&replica,proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {return replica_main(sv,org,repo)!={}},org,repo),"the replica takes what was there")
-    testing.expect(t,sync.atomic_load(&replica.replica_rounds)>0,"a whole round ended")
+    testing.expect(t,replica_until(&replica,proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> bool {
+        return sync.atomic_load(&sv.replica_rounds)>0
+    },org,repo),"a whole round ends")
+    testing.expect(t,replica_main(&replica,org,repo)!={},"the replica takes what was there")
     testing.expect(t,store_exists(&replica,org,tools),"each repository is followed")
 
     // What moves on the server is followed as it moves.
