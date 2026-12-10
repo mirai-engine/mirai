@@ -155,10 +155,12 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   what the asset library holds; a server sweeps its own stores
   ([sweep](server.md#sweep-and-retention)).
 - `Span` (`kai/reach.odin`) is the other walk: what some revisions reach that others do not,
-  each object once, by what it is (changes, folders and conflicts, files and attachments, and the
-  changes and folders that are not here). A push, a pull, a server's check of a ref
-  (`history_lacking`) and its sweep walk with it, so their cost follows what is new and not the
-  size of the history.
+  each object once per kind it is named as, by what it is (changes, folders and conflicts, files
+  and attachments, and the changes and folders that are not here): bytes walked as a file are
+  still read where an entry names them as a record
+  (`an_address_named_as_two_kinds_is_walked_as_each`). A push, a pull, a server's check of a ref
+  (`history_lacking`) and its sweep walk with it, so their cost follows what is new and not the size
+  of the history.
 
 ## Workspaces
 

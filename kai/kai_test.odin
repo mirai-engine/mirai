@@ -699,7 +699,7 @@ a_tree_with_a_mount_is_carried_by_the_walks_and_refused_by_a_checkout :: proc(t:
     span:=span_make()
     span_history(&f.s,&span,{revision})
     testing.expect(t,len(span.missing)==0 && slice.contains(span.folders[:],mount.address) && !slice.contains(span.files[:],mount.address),"the record goes with the folders")
-    testing.expect(t,len(span.mounts)==1 && span.mounts[0]==pin && pin.revision not_in span.seen,"what it pins is listed and not walked")
+    testing.expect(t,len(span.mounts)==1 && span.mounts[0]==pin && (Walk_Item{pin.revision,.Change}) not_in span.seen,"what it pins is listed and not walked")
     lacking,le:=history_lacking(&f.s,nil,revision)
     testing.expect(t,le==.None && lacking==0,"a server holds the history whole")
     present,missing:=make([dynamic]store.Hash,context.temp_allocator),make([dynamic]store.Hash,context.temp_allocator)
@@ -745,6 +745,51 @@ a_tree_with_a_mount_is_carried_by_the_walks_and_refused_by_a_checkout :: proc(t:
     hole,_:=change_put(&f.s,&hollow,&identity)
     lacking,le=history_lacking(&f.s,nil,hole)
     testing.expect(t,le==.None && lacking==1,"a record that is not here is lacked")
+}
+
+// An address is walked once per kind it is named as: bytes that went by as a
+// file hide neither the record a later entry names them as nor what that
+// record names, whether the file came with the same tree, with a change's
+// attachments or with what the other end is known to hold.
+@(test)
+an_address_named_as_two_kinds_is_walked_as_each :: proc(t:^testing.T) {
+    f,opened:=fixture(t,"kai-two-kinds")
+    if !opened {return}
+    defer store.close(&f.s)
+    identity:=identity_make()
+    change :: proc(t:^testing.T,s:^store.Store,identity:^Identity,entries:[]Tree_Entry,parents:[]Revision={},attachments:[]Attachment={}) -> Revision {
+        root,fe:=folder_put(s,entries)
+        testing.expect_value(t,fe,Error.None)
+        c:=Change{id=random_id(Change_Id),tree=root.address,author=identity.key,created=1,written=1,parents=parents,attachments=attachments,description="work"}
+        revision,ce:=change_put(s,&c,identity)
+        testing.expect_value(t,ce,Error.None)
+        return revision
+    }
+    text:="alpha"
+    plain,_:=store.put(&f.s,transmute([]u8)text)
+    // A folder whose one file is not here.
+    hollow,he:=folder_put(&f.s,{{name="gone.bin",kind=.File,address={0=5},size=9,files=1}})
+    testing.expect_value(t,he,Error.None)
+    hollow.name="a"
+    file_of :: proc(name:string,address:store.Hash) -> Tree_Entry {return {name=name,kind=.File,address=address,size=1,files=1}}
+    // A walk takes the last entry of a folder first, so `z` goes by before `a`.
+    held:=change(t,&f.s,&identity,{file_of("z",hollow.address)})
+    under:=change(t,&f.s,&identity,{hollow})
+    cases:=[]struct{name:string,known:[]Revision,target:Revision,closure:bool}{
+        {"a file and a folder of one tree",{},change(t,&f.s,&identity,{hollow,file_of("z",hollow.address)}),true},
+        {"an attachment and a folder of a parent",{},change(t,&f.s,&identity,{file_of("z",plain)},{under},{{1,hollow.address}}),true},
+        {"a file the other end holds and a folder",{held},under,false},
+        {"a file named as a folder too",{},change(t,&f.s,&identity,{{name="a",kind=.Folder,address=plain,size=1,files=1},file_of("z",plain)}),false},
+    }
+    testing.expect_value(t,store.commit(&f.s),store.Error.None)
+    for c in cases {
+        lacking,le:=history_lacking(&f.s,c.known,c.target)
+        testing.expectf(t,le==.None && lacking==1,"%s: %d lacking (%v), not the one the record hides",c.name,lacking,le)
+        if !c.closure {continue}
+        missing:=make([dynamic]store.Hash,context.temp_allocator)
+        closure_walk(&f.s,{c.target},nil,&missing)
+        testing.expectf(t,len(missing)==1 && missing[0]==store.Hash{0=5},"%s: a closure misses %d",c.name,len(missing))
+    }
 }
 
 @(test)

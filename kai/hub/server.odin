@@ -50,8 +50,8 @@ Server_Options :: struct {
     first_request:time.Duration, // 0: FIRST_REQUEST_SECONDS
     idle:time.Duration, // 0: IDLE_SECONDS
     http:string,  // IPv4 host:port of the web view, plain HTTP for a TLS proxy before it; "": none
-    sweep_reclaim:bool, // a sweep takes what no ref reaches off the disk at once, however fresh (store.Sweep_Options.reclaim)
-    pauses:^Pauses,     // where a test stops this server (pause); nil but in tests
+    sweep_reclaim:bool, // its sweeps take what no ref reaches and no upload under way sent off the disk at once, but what an earlier process wrote within store.GRACE, and one is made as it starts (--reclaim; store.Sweep_Options.reclaim)
+    pauses:[kai.TEST_ONLY]^Pauses, // where a test stops this server (pause)
 }
 
 Server :: struct {
@@ -67,6 +67,7 @@ Server :: struct {
     lock:sync.Mutex,        // of what follows
     slots:[SERVER_CONNECTIONS]Slot,
     orgs:map[kai.Org_Id]^Org_Stores,
+    senders:map[Sender]int, // connections of a device that send to a repository now (upload_goes_on)
     ended:sync.Cond,        // a slot was freed
     drained:sync.Cond,      // a request gave back a store that is being removed
     stopping:bool,          // atomic
@@ -95,6 +96,7 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
     if !folder_init(&sv.folder,strings.concatenate({sv.root,"/state"},context.temp_allocator),allocator) {return fail(sv,"memory ran out")}
     sv.backing=folder_backing(&sv.folder)
     sv.orgs=make(map[kai.Org_Id]^Org_Stores,allocator)
+    sv.senders=make(map[Sender]int,allocator)
     address:=net.IP4_Any
     if options.host!="" {
         parsed,valid:=net.parse_ip4_address(options.host)
@@ -143,6 +145,7 @@ server_stop :: proc(sv:^Server) {
     sync.mutex_lock(&sv.lock)
     sync.atomic_store(&sv.stopping,true)
     sync.mutex_unlock(&sv.lock)
+    pause_stop(sv)
     if s,e:=net.dial_tcp_from_address_and_port(net.IP4_Loopback,sv.port);e==nil {net.close(s)}
     thread.join(sv.accept)
     thread.destroy(sv.accept)
@@ -171,6 +174,7 @@ server_free :: proc(sv:^Server) {
         free(o,sv.allocator)
     }
     delete(sv.orgs)
+    delete(sv.senders)
     delete(sv.web.sessions)
     folder_destroy(&sv.folder)
     crypto.zero_explicit(&sv.identity,size_of(kai.Identity))
@@ -277,6 +281,7 @@ Caller :: struct {
     put_chunks:u32,      // kept since the last Put_End
     put_bytes:u64,
     put_refusal:kai.Refusal, // the first refusal since the last Put_End
+    upload:Sending,      // what it sends that no ref it wrote names yet
     outbox:^Outbox,      // once it watches
     raw:[]u8,            // store.CHUNK_MAX bytes
     out:kai.Chunk_Out,
@@ -312,6 +317,7 @@ server_connection :: proc(sv:^Server,slot:int,socket:net.TCP_Socket,remote:net.E
     se:=Caller{sv=sv,slot=slot,c=c,key=c.peer,raw=raw}
     defer crypto.zero_explicit(&se.tokens,size_of(se.tokens))
     defer watch_end(&se)
+    defer upload_leave(&se)
     oe:kai.Error
     if se.out,oe=kai.chunk_out_make(c,.Chunks,nil);oe!=.None {return}
     defer kai.chunk_out_destroy(&se.out)

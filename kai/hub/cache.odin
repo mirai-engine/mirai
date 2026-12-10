@@ -50,6 +50,7 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         k,refusal:=store_take(sv,org,kai.CACHE)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
+        gate_enter(k)
         s:=&k.s
         o:=server_org(sv,org)
         // The first output of a key stands: a second writer learns of it.
@@ -58,6 +59,7 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         name:[64]u8
         if held,e:=store.ref_get(s,CACHE_NAMESPACE,store.hex(key,&name));e==.None {return answer(se,id,held[:])}
         if !kai.object_whole(s,output,se.raw) {return refuse(se,id,.Missing,"the server does not hold that output whole: put its chunks first")}
+        pause(sv,.Cache_Write)
         if store.ref_set(s,CACHE_NAMESPACE,store.hex(key,&name),output)!=.None || store.commit(s)!=.None {return refuse(se,id,.Failed,"the server could not keep the output: check its disk")}
         cache_touch(sv,org,{key},{output},now)
         return answer(se,id,output[:])
