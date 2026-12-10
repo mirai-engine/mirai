@@ -208,12 +208,6 @@ org_member_set :: proc(o:^Org,actor:kai.Key,member:Member) -> Error {
     return .None
 }
 
-// A device that is a member again is none that left.
-@(private)
-departed_forget :: proc(o:^Org,key:kai.Key) {
-    if at,found:=place(o.departed[:],key);found {ordered_remove(&o.departed,at)}
-}
-
 // Removes the member key, with the invites and the tokens it made and the
 // roles repositories list for it: an admin's, or key's own leaving. The org
 // records that it left at now (ns), so what its heads reach is kept for a

@@ -155,16 +155,31 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !sv.options.open && !operator {
             return refuse(se,id,.Unauthorized,"this server makes an org only for who holds its operator's secret: ask who runs it")
         }
-        // An org is made only while the server can count those it keeps.
-        orgs,le:=authority.orgs_list(b)
-        if le!=.None {return settle(se,id,le)}
-        if len(orgs)>=sv.options.max_orgs {return refuse(se,id,.Full,"this server keeps as many orgs as it may: ask who runs it")}
+        // Serialize listing, quota/open checks, and creation so concurrent
+        // Org_Create calls cannot bypass --max-orgs or the 1-free-org cap.
         free:=sv.options.open && !operator
-        if free {
-            if allowed,served:=open_begin(se,id,orgs,now);!allowed {return served}
+        refusal:kai.Refusal
+        why:string
+        e:authority.Error
+        {
+            sync.mutex_lock(&sv.open.lock)
+            defer sync.mutex_unlock(&sv.open.lock)
+            orgs,le:=authority.orgs_list(b)
+            switch {
+            case le!=.None: e=le
+            case len(orgs)>=sv.options.max_orgs:
+                refusal,why=.Full,"this server keeps as many orgs as it may: ask who runs it"
+            case:
+                if free {
+                    if denied:=open_check(se,orgs,now);denied!="" {refusal,why=.Unauthorized,denied}
+                }
+                if refusal==.None {
+                    e=authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now,free)
+                    if free && e==.None {append(&sv.open.made,Open_Made{address_of(se.c),now})}
+                }
+            }
         }
-        e:=authority.org_create(b,org,name,{key=se.key,role=.Admin,name=person,device=device},now,free)
-        if free {open_end(se,now,e==.None)}
+        if refusal!=.None {return refuse(se,id,refusal,why)}
         if e==.None {server_event(sv,org,.Org,{})}
         return settle(se,id,e)
     case .Org_Read:
@@ -381,13 +396,15 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         if !whole(r) || target=={} || why>u8(max(authority.Move_Why)) {return false}
         reverts:=authority.Move_Why(why)==.Revert
         if why!=u8(authority.Move_Why.Publish) && !reverts {return refuse(se,id,.Invalid,"a move of a bookmark is a publish or a revert")}
-        refs,e:=authority.refs_read(b,org,repo,se.key)
-        if e!=.None {return settle(se,id,e)}
         if x,_:=session_standing(se,org,repo);x.repo_role<.Writer {return settle(se,id,.Unauthorized)}
         k,refusal:=store_take(sv,org,repo)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)
         gate_enter(k)
+        // Read refs under the gate so tombstones added by a concurrent Obliterate
+        // (which holds the gate exclusive) are never missed before checking tree_names.
+        refs,e:=authority.refs_read(b,org,repo,se.key)
+        if e!=.None {return settle(se,id,e)}
         s:=&k.s
         // No ref names a history with a hole: what target reaches beyond the
         // refs that stand is checked whole first, and made durable.
@@ -449,13 +466,20 @@ request_refs :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reader
         k,refused:=repo_hold(se,id,org,repo,true)
         if k==nil {return refused}
         defer store_done(sv,k)
+        // Hold sweep_lock and gate exclusive across authority.obliterate so no
+        // concurrent Head_Set/Bookmark_Move can publish a ref naming these objects
+        // against a stale tombstone list before sweep_repo reclaims them.
+        sync.mutex_lock(&k.gate.sweep_lock)
+        defer sync.mutex_unlock(&k.gate.sweep_lock)
+        sync.rw_mutex_lock(&k.gate.lock)
         added,e:=authority.obliterate(b,org,repo,se.key,objects,now)
+        sync.rw_mutex_unlock(&k.gate.lock)
         if e!=.None {return settle(se,id,e)}
         // What only those objects held leaves the disk at once.
         if added>0 {
             server_event(sv,org,.Refs,repo)
             swept:Swept
-            sweep_repo(sv,k,org,repo,time.now(),&swept,reclaim=true)
+            sweep_repo_locked(sv,k,org,repo,time.now(),&swept,reclaim=true)
         }
         n:=u16le(added)
         return answer(se,id,mem.ptr_to_bytes(&n))

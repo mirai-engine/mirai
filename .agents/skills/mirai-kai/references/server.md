@@ -80,7 +80,7 @@ deployed. Its options are `hub.SERVE_USAGE`.
   line for each problem, then how many there are, and ends with 1 when there is any. It reads no
   secret, needs no port and takes the root alone: an argument only a running server reads
   (`--port`, `--open`, a quota) is refused with the usage
-  (`a_verify_takes_the_root_alone`). A folder with a server's key or its own store and no
+  (`a_verify_takes_the_root_alone`). A folder with a server's key and no
   document yet, as one no org was made on, is clean; one with nothing of a server is a problem.
 - Every org is looked at, those the backing lists (`authority.orgs_list`) and those a store is
   kept of (`stores_kept`, beside `store_exists`). Its document decodes; one that is gone or does

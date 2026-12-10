@@ -591,10 +591,8 @@ Meeting :: struct #packed {
 
 // Asks the server to tell this connection whenever the refs of a repository
 // it reads or the members of org move, and what its members send this device
-// (note); of no org, on a session that proved the operator's secret
-// (orgs_list), whenever any org or the refs of any of its repositories move.
-// The session keeps up to EVENTS_HELD events that come while a later request
-// waits for its answer, so it asks and watches on one connection.
+// (note). The session keeps up to EVENTS_HELD events that come while a later
+// request waits for its answer, so it asks and watches on one connection.
 watch :: proc(l:^Session,org:kai.Org_Id) -> kai.Error {
     if l.held==nil {
         me:runtime.Allocator_Error

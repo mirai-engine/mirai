@@ -55,7 +55,6 @@ org_naming :: proc(t:^remote.Team,se:^remote.Session,org:vcs.Org_Id,holders:[]vc
 }
 
 // Who a rule lets change its path, in the temp allocator.
-@(private)
 rule_text :: proc(o:^authority.Org,h:^authority.Hold) -> string {
     who:=make([dynamic]string,context.temp_allocator)
     if h.min_role!=.None {append(&who,fmt.tprintf("%ss and up",role_text(h.min_role)))}

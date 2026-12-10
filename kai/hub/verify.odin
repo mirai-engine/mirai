@@ -87,9 +87,9 @@ server_verify :: proc(root:string,out:io.Writer) -> (problems:int) {
     defer mem.dynamic_arena_destroy(&scratch)
     context.temp_allocator=mem.dynamic_arena_allocator(&scratch)
     // A server writes its first document when its first org is made: until
-    // then its folder holds its key and its own store, and nothing to check.
+    // then its folder holds its key, and nothing to check.
     held:=false
-    for part in ([3]string{"state","server",KEY_FILE}) {held||=os.exists(strings.concatenate({root,"/",part},context.temp_allocator))}
+    for part in ([2]string{"state",KEY_FILE}) {held||=os.exists(strings.concatenate({root,"/",part},context.temp_allocator))}
     if !held || !folder_init(&sv.folder,strings.concatenate({root,"/state"},context.temp_allocator),sv.allocator) {
         problem(&v,"%s holds nothing of a Kai server",root)
         return v.problems

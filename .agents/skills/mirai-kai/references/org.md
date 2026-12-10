@@ -261,15 +261,15 @@ The two actions the Kai tab, `mirai kai` and the `kai.*` methods show, with one 
   `credentials.json`, `.npmrc`, `.netrc`), on every route: a publish and the backup of each
   commit (`mirai kai commit`, the editor's backup thread and its retries) ask the org's server
   whether the repository is public now, never what this machine kept of the org, and a first
-  `publish --public` asks before it makes or links the repository. Every change the server's
-  bookmarks and heads do not reach is asked (`secret_paths`, by the names alone, no structural
-  rule), so a commit that added one is found though a later change removed it, as its bytes
-  would go with the history. The refusal names up to three paths, the commit that added each when
-  it is not the working change, and what to do, within `REFUSAL_BYTES_MAX` (what the editor keeps
-  of a job's or a backup's text, cut only between characters): a line of
+  `publish --org <org> --access public` asks before it makes or links the repository. Every change
+  the server's bookmarks and heads do not reach is asked (`secret_paths`, by the names alone, no
+  structural rule), so a commit that added one is found though a later change removed it, as its
+  bytes would go with the history. The refusal names up to three paths, the commit that added each
+  when it is not the working change, and what to do, within `REFUSAL_BYTES_MAX` (what the editor
+  keeps of a job's or a backup's text, cut only between characters): a line of
   [`.kaiignore`](model.md#what-is-not-versioned) takes a path out of the next commit and leaves it
-  on disk, and `mirai kai undo` takes back a commit that added one. A new project's list leaves
-  out every one of those names. `public_publish_refuses_secret_paths`.
+  on disk, and `mirai kai undo` takes back a commit that added one. A new project's list leaves out
+  every one of those names. `public_publish_refuses_secret_paths`.
 - A project in no org says its repository id and the command that links it (`link_missing_why`):
   an org of this machine that lists the repository, one with another repository of the project's
   name (pull that one, or publish this one beside it), or the orgs to publish it to.

@@ -121,8 +121,8 @@ kai_request_start :: proc(s:^Session,params:Kai_Request_Params,ticket:u64) -> st
     #partial switch params.kind {
     case .None: return "No request"
     case .Org_Add,.Lock,.Unlock:
-        if s.kai.state==nil {return kai_missing(s)}
-        w:=&s.kai.state.project.workspace
+        w:=kai_workspace(s)
+        if w==nil {return kai_missing(s)}
         local_repo=w.repo.id
         working=vcs.repo_working(&w.repo)
         root=w.root

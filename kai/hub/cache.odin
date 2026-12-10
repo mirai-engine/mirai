@@ -83,10 +83,7 @@ request_cache :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         key:=kai.read_value(r,store.Hash)
         output:=kai.read_value(r,store.Hash)
         if !whole(r) || output=={} {return false}
-        if !session_may(se,org,kai.CACHE,true) {return refuse(se,id,.Unauthorized,"this device writes nothing in that org's cache: ask an admin of the org for the writer role or a token")}
-        if !session_scope(se,org,.Cache_Write) {
-            if doc,e:=authority.org_read(sv.backing,org);e!=.None || doc.cache_policy==.Tokens_Only {return refuse(se,id,.Unauthorized,"tokens alone write this org's cache: build where a token of it writes")}
-        }
+        if !session_may(se,org,kai.CACHE,true) {return refuse(se,id,.Unauthorized,cache_write_why(se,org))}
         k,refusal:=store_take(sv,org,kai.CACHE)
         if k==nil {return refuse_store(se,id,refusal)}
         defer store_done(sv,k)

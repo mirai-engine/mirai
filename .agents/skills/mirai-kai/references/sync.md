@@ -231,7 +231,7 @@ inside a publish, before the bookmark moves.
 - `fetch_objects` goes down each object level by level, asking only the chunks the store lacks, so
   an edited large file costs what changed of it; what two objects share is asked once; a chunk
   the server lacks is `Missing`.
-- `fetch_files` given the repository passes the revision on (`Origin`), so the members that hold
+- `fetch_files` given the repository passes the revision on, so the members that hold
   its files bring part of a large download ([members as sources](#members-as-sources)).
 - No verb brings the files of a change by themselves: `files_ensure` brings what a change lacks
   on this machine when a switch, a restore or a diff of its contents is about to read it

@@ -44,16 +44,14 @@ address_of :: proc(c:^kai.Conn) -> (a:[16]u8) {
     return
 }
 
-// Begins an Org_Create on an open server for a device that bears no
-// operator's secret, among the orgs the server keeps: allowed with the ledger
-// held until open_end, or refused, and answered with served, when its address
-// made OPEN_PER_ADDRESS_DAY free orgs in the last day or the device made one.
+// Checks whether an Org_Create on an open server without the operator's secret
+// is allowed among orgs: empty why when allowed, else the refusal reason.
+// Caller holds sv.open.lock.
 @(private)
-open_begin :: proc(se:^Caller,id:u32,orgs:[]kai.Org_Id,now:i64) -> (allowed,served:bool) {
+open_check :: proc(se:^Caller,orgs:[]kai.Org_Id,now:i64) -> string {
     sv:=se.sv
     l:=&sv.open
     from:=address_of(se.c)
-    sync.mutex_lock(&l.lock)
     today:=0
     #reverse for x,i in l.made {
         if now-x.at>=DAY_NS {
@@ -63,25 +61,14 @@ open_begin :: proc(se:^Caller,id:u32,orgs:[]kai.Org_Id,now:i64) -> (allowed,serv
         }
     }
     if today>=OPEN_PER_ADDRESS_DAY {
-        sync.mutex_unlock(&l.lock)
-        return false,refuse(se,id,.Unauthorized,"this address made as many free orgs today as the server gives one: try again tomorrow, or ask who runs it for its operator's secret")
+        return "this address made as many free orgs today as the server gives one: try again tomorrow, or ask who runs it for its operator's secret"
     }
     for org in orgs {
         if o,e:=authority.org_read(sv.backing,org);e==.None && o.maker==se.key {
-            sync.mutex_unlock(&l.lock)
-            return false,refuse(se,id,.Unauthorized,"this server gives one free org to a device, and this one has it: ask who runs the server for its operator's secret to make another")
+            return "this server gives one free org to a device, and this one has it: ask who runs the server for its operator's secret to make another"
         }
     }
-    return true,false
-}
-
-// Ends what open_begin allowed: a free org was made, or not, and the ledger
-// is let go.
-@(private)
-open_end :: proc(se:^Caller,now:i64,made:bool) {
-    l:=&se.sv.open
-    if made {append(&l.made,Open_Made{address_of(se.c),now})}
-    sync.mutex_unlock(&l.lock)
+    return ""
 }
 
 // The bytes the repositories of org may hold together: --open-quota for an

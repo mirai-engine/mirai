@@ -267,7 +267,7 @@ build_folder :: proc(s:^store.Store,files:[]File,prefix,depth:int,folders:^[dyna
 // allocator; with out nil, only the folders are read. Every folder is checked
 // against what its parent declares. Each folder read is added to folders;
 // with missing, a folder the store lacks is added to it and what lies under
-// it is left out. A mount is listed as a file of kind Mount.
+// it is left out.
 tree_files :: proc(s:^store.Store,root:store.Hash,out:^[dynamic]File,allocator:=context.allocator,folders:^[dynamic]store.Hash=nil,missing:^[dynamic]store.Hash=nil) -> Error {
     w:=Files_Walk{s,out,folders,missing,allocator}
     return files_walk(&w,root,nil,"",0)
@@ -323,8 +323,7 @@ diff_mark :: proc "contextless" (d:Diff) -> u8 {
 // The files that differ from tree a to tree b, appended to out sorted by
 // path, in allocator; a zero tree is an empty one. Folders of equal address
 // are not read. With missing, a folder the store lacks is appended to it and
-// what lies under it is left out of out. A mount differs as a file of kind
-// Mount does: by its record, never by what it pins.
+// what lies under it is left out of out.
 //
 // Paths are ordered by their bytes wherever Kai assumes an order (a diff, the
 // stat index and its merge, a list a binary search reads): a folder's walk

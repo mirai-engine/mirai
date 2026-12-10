@@ -171,6 +171,12 @@ sweep_repos :: proc(sv:^Server,id:kai.Org_Id,at:time.Time,swept:^Swept) {
 sweep_repo :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Time,swept:^Swept,reclaim:=false) {
     sync.mutex_lock(&k.gate.sweep_lock)
     defer sync.mutex_unlock(&k.gate.sweep_lock)
+    sweep_repo_locked(sv,k,org,repo,at,swept,reclaim)
+}
+
+// Sweeps one repository of org with k.gate.sweep_lock already held.
+@(private)
+sweep_repo_locked :: proc(sv:^Server,k:^Kept,org:kai.Org_Id,repo:kai.Repo_Id,at:time.Time,swept:^Swept,reclaim:=false) {
     m:=Mark{k=k,repo=repo}
     if !sweep_mark(sv,&m,org) {return}
     sweep_reclaim(sv,&m,org,at,swept,reclaim)

@@ -90,7 +90,7 @@ Api_Kai_Move :: struct {
     from:string `mirai:"optional,label=The change it moved from; none: the move made the bookmark"`,
     by:string `mirai:"label=person@device, as the org names that machine"`,
     time:string,
-    why:string `mirai:"label=publish, create or revert"`,
+    why:string `mirai:"label=publish, create, revert or obliterate"`,
     description:string,
 }
 Api_Kai_Log_Row :: struct {

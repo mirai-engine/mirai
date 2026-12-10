@@ -118,20 +118,25 @@ server_start :: proc(sv:^Server,options:Server_Options,allocator:=context.alloca
         if address==nil {return fail(sv,"--host takes an IPv4 or an IPv6 address (:: for both)")}
     }
     port:=options.port==0?kai.KAI_PORT:max(options.port,0)
-    listener,listening:=kai.socket_listen({address,port})
-    if !listening {return fail(sv,fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",port,options.host!=""?options.host:"0.0.0.0"))}
-    kai.socket_size(listener)
-    sv.listener,sv.port=listener,port
-    if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
-    if why,started:=echo_start(sv,address);!started {
+    tries:=options.port<0?8:1
+    why_echo:string
+    started:=false
+    for _ in 0..<tries {
+        listener,listening:=kai.socket_listen({address,port})
+        if !listening {return fail(sv,fmt.tprintf("TCP port %d of %s is taken, or this machine has no such address: choose another --port or --host",port,options.host!=""?options.host:"0.0.0.0"))}
+        kai.socket_size(listener)
+        sv.listener,sv.port=listener,port
+        if bound,be:=net.bound_endpoint(listener);be==nil {sv.port=bound.port}
+        if why_echo,started=echo_start(sv,address);started {break}
         net.close(listener)
-        return fail(sv,why)
+        sv.listener={}
     }
+    if !started {return fail(sv,why_echo)}
     sv.accept=thread.create_and_start_with_poly_data(sv,server_accept_run,server_context(sv))
     if sv.accept==nil {
         sync.atomic_store(&sv.stopping,true)
         echo_stop(sv)
-        net.close(listener)
+        net.close(sv.listener)
         return fail(sv,"the server's thread does not start: memory ran out")
     }
     if sv.options.sweeps {

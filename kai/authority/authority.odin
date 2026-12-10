@@ -167,37 +167,6 @@ uploads_of_bytes :: proc(bytes:[]u8,allocator:=context.temp_allocator) -> (u:Upl
     return uploads_decode(body_of(bytes,.Uploads) or_return,allocator)
 }
 
-// Keeps bytes, the document of org as another server holds it, in place of
-// whatever b holds of it: what a server that follows another writes, the one
-// writer of its documents. changed: b held other bytes. Corrupt when they are
-// no org's document or another org's.
-org_mirror :: proc(b:Backing,org:kai.Org_Id,bytes:[]u8) -> (changed:bool,error:Error) {
-    o:=org_of_bytes(bytes) or_return
-    if o.id!=org || admins(&o)==0 {return false,.Corrupt}
-    name:[DOC_NAME]u8
-    return mirror(b,org_doc(org,name[:]),bytes)
-}
-
-// Keeps bytes, the refs of a repository as another server holds them, as
-// org_mirror keeps an org's.
-refs_mirror :: proc(b:Backing,org:kai.Org_Id,repo:kai.Repo_Id,bytes:[]u8) -> (changed:bool,error:Error) {
-    refs_of_bytes(bytes) or_return
-    name:[DOC_NAME]u8
-    return mirror(b,repo_doc("refs",org,repo,name[:]),bytes)
-}
-
-@(private)
-mirror :: proc(b:Backing,name:string,bytes:[]u8) -> (changed:bool,error:Error) {
-    if len(bytes)>DOCUMENT_MAX {return false,.Too_Large}
-    for _ in 0..<UPDATE_TRIES {
-        was,held,e:=b.get(b.data,name,context.temp_allocator)
-        if e!=.None && e!=.Missing {return false,e}
-        if e==.None && mem.compare(was,bytes)==0 {return false,.None}
-        if _,e=b.put(b.data,name,bytes,held);e!=.Conflict {return e==.None,e}
-    }
-    return false,.Busy
-}
-
 // Writes what w holds as the document name, while it is at expect.
 @(private)
 save :: proc(b:Backing,name:string,w:^kai.Writer,expect:Version) -> Error {

@@ -589,8 +589,13 @@ kai_watch_locks_read :: proc(w:^Kai_Watch,team:^remote.Team,se:^remote.Session,t
     }
     o,_,_:=remote.team_org(team,target.org)
     list:=make([dynamic]ka.Lock_View,0,len(refs.holds),context.temp_allocator)
-    for x in refs.holds {
-        if x.kind==.Lock {append(&list,ka.Lock_View{path=x.path,holder=ka.member_text(&o,x.holders[0]),mine=x.holders[0]==team.identity.key})}
+    for &x in refs.holds {
+        append(&list,ka.Lock_View{
+            path=x.path,
+            holder=x.kind==.Rule?ka.rule_text(&o,&x):ka.member_text(&o,x.holders[0]),
+            mine=x.kind==.Lock && x.holders[0]==team.identity.key,
+            rule=x.kind==.Rule,
+        })
     }
     kai_watch_locks_set(w,target,list[:])
 }

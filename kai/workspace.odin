@@ -363,10 +363,17 @@ workspace_only_of :: proc(root:string,allocator:=context.temp_allocator) -> []st
     if e!=nil {return nil}
     st:=Workspace_State{
         conflicts=make([dynamic]Materialized,context.temp_allocator),
-        only=make([dynamic]string,allocator),
+        only=make([dynamic]string,context.temp_allocator),
     }
-    if state_decode(bytes,&st,allocator)!=.None {return nil}
-    return st.only[:]
+    if state_decode(bytes,&st,context.temp_allocator)!=.None || len(st.only)==0 {return nil}
+    out,ae:=make([]string,len(st.only),allocator)
+    if ae!=nil {return nil}
+    for path,i in st.only {
+        cloned,ce:=strings.clone(path,allocator)
+        if ce!=nil {return nil}
+        out[i]=cloned
+    }
+    return out
 }
 
 // The head of the state of the workspace at root, read without its lock.

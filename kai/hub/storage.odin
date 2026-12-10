@@ -74,6 +74,16 @@ session_may :: proc(se:^Caller,org:kai.Org_Id,repo:kai.Repo_Id,write:bool) -> bo
     return x.repo_role>=.Reader || session_scope(se,org,.Read)
 }
 
+@(private)
+cache_write_why :: proc(se:^Caller,org:kai.Org_Id) -> string {
+    if x,found:=session_standing(se,org,kai.CACHE);found && x.role>=.Writer && !session_scope(se,org,.Cache_Write) {
+        if doc,e:=authority.org_read(se.sv.backing,org);e==.None && doc.cache_policy==.Tokens_Only {
+            return "tokens alone write this org's cache: build where a token of it writes"
+        }
+    }
+    return "this device writes nothing in that org's cache: ask an admin of the org for the writer role or a token"
+}
+
 // Where the store of a repository of org is, or of its cache (kai.CACHE).
 @(private)
 org_store_root :: proc(sv:^Server,org:kai.Org_Id,repo:kai.Repo_Id) -> string {
@@ -455,7 +465,7 @@ request_storage :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         }
         #partial switch refusal {
         case .None: return answer(se,id,mem.ptr_to_bytes(&body))
-        case .Unauthorized: return refuse(se,id,refusal,"this device writes nothing there: ask an admin of the org for the writer role")
+        case .Unauthorized: return refuse(se,id,refusal,repo==kai.CACHE?cache_write_why(se,org):"this device writes nothing there: ask an admin of the org for the writer role")
         case .Full: return refuse(se,id,refusal,"the org's space on the server is full: ask who runs it for more, or remove repositories")
         case .Gone: return refuse(se,id,refusal,GONE_WHY)
         case .Busy,.Missing: return refuse_store(se,id,refusal)

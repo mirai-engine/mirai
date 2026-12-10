@@ -78,8 +78,8 @@ cache_client_recovers_after_outage :: proc(t:^testing.T) {
     dials:=c.ask.dials
     for _ in 0..<20 {fetch(&c,&s,keys[:],outputs[:])}
     testing.expectf(t,c.ask.dials==dials,"within its wait the server is not dialed again: %d dials, then %d",dials,c.ask.dials)
-    queued:=time.tick_now()
     second:=output(&s,2)
+    queued:=time.tick_now()
     testing.expect(t,give(&c,&s,keys[1],second),"what is given while the server is away is queued")
     testing.expectf(t,time.tick_since(queued)<100*time.Millisecond,"a give never waits on the server: %v",time.tick_since(queued))
     drain(&c)

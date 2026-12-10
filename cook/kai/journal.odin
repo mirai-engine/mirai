@@ -128,8 +128,11 @@ audit :: proc(t:^remote.Team,org:vcs.Org_Id,limit:int,out:^[dynamic]Audit_View,a
         view.what=clone(x.what,allocator) or_return
         if x.repo!={} {
             repo:=x.repo
-            view.repository=hex(repo[:4],allocator)
-            if listed,found:=authority.org_repo(&o,x.repo);found {view.repository=clone(listed.name,allocator) or_return}
+            if listed,found:=authority.org_repo(&o,x.repo);found {
+                view.repository=clone(listed.name,allocator) or_return
+            } else {
+                view.repository=hex(repo[:4],allocator)
+            }
         }
         if _,ae:=append(out,view);ae!=nil {return .Out_Of_Memory}
     }
