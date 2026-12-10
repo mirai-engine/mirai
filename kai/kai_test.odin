@@ -665,12 +665,21 @@ hostile_kai_records_are_refused :: proc(t:^testing.T) {
 
     st:=Workspace_State{repo={0=1},id={0=2},op={0=3},tree={0=4},conflicts=make([dynamic]Materialized,context.temp_allocator)}
     append(&st.conflicts,Materialized{path="x/y.txt",conflict={0=5},written={0=6}})
+    st.only=make([dynamic]string,context.temp_allocator)
+    append(&st.only,"assets","levels/one.txt")
     state_bytes,_:=state_encode(&st,context.temp_allocator)
+    back:Workspace_State
+    back.conflicts=make([dynamic]Materialized,context.temp_allocator)
+    back.only=make([dynamic]string,context.temp_allocator)
+    testing.expect_value(t,state_decode(state_bytes,&back,context.temp_allocator),Error.None)
+    testing.expectf(t,len(back.only)==2 && back.only[0]=="assets" && back.only[1]=="levels/one.txt" && len(back.conflicts)==1,"a state keeps its list: %v",back.only[:])
     expect_refused(t,state_bytes,proc(b:[]u8) -> Error {
         st:Workspace_State
         st.conflicts=make([dynamic]Materialized,context.temp_allocator)
+        st.only=make([dynamic]string,context.temp_allocator)
         return state_decode(b,&st,context.temp_allocator)
     },"a workspace state",versioned=true)
+    testing.expect(t,only_holds(back.only[:],"levels/one.txt") && only_holds(back.only[:],"assets/x/y.png") && only_holds(back.only[:],IGNORE_FILE) && !only_holds(back.only[:],"levels/two.txt") && !only_holds(back.only[:],"assetsx") && only_holds(nil,"any"),"what a list holds")
 }
 
 // Copies into to every chunk of what revisions reach in from: what a pull

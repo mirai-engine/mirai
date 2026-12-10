@@ -562,7 +562,7 @@ kai_here :: proc(st:^Kai_State,w:^vcs.Workspace,revision,working:vcs.Revision) -
     if revision==working {return true}
     if here,known:=st.here[revision];known {return here}
     held:=[1]vcs.Revision{working}
-    lacking,e:=remote.files_lacking(w.repo.s,revision,held[:])
+    lacking,e:=remote.files_lacking(w.repo.s,revision,held[:],w.state.only[:])
     here:=e==.None && len(lacking)==0
     st.here[revision]=here
     return here

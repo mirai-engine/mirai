@@ -24,7 +24,7 @@ import "mirai:store"
 
 SETTLED_NANOSECONDS :: 2_000_000_000
 STATE_FOLDER :: ".mirai/kai"
-STATE_VERSION :: 1 // of the state file of a workspace, which is no object of the store
+STATE_VERSION :: 2 // of the state file of a workspace, which is no object of the store
 
 Stat_Row :: struct #packed {
     size:u64,
@@ -134,8 +134,15 @@ State_Head :: struct #packed {
     tree:store.Hash,   // the tree on disk
     target:store.Hash, // the tree a switch under way writes; zero for none
     conflicts:u32,
+    only:u32,
     pool:u32,
-} // + [conflicts]Conflict_Record sorted by path, pool
+} // + [conflicts]Conflict_Record sorted by path, [only]Path_Record sorted by path, pool
+
+Path_Record :: struct #packed {
+    path_at:u32,
+    path_len:u16,
+    reserved:u16,
+}
 
 Conflict_Record :: struct #packed {
     path_at:u32,
@@ -152,21 +159,32 @@ Workspace_State :: struct {
     tree:store.Hash,
     target:store.Hash,
     conflicts:[dynamic]Materialized, // paths in the workspace's allocator
+    // The paths whose files this workspace writes, each a file or a folder,
+    // sorted: none, every file. The others stay absent (STAT_ABSENT) and
+    // their entries as they are; .kaiignore is always written. Paths in the
+    // workspace's allocator.
+    only:[dynamic]string,
 }
 
 state_encode :: proc(st:^Workspace_State,allocator:=context.allocator) -> (bytes:[]u8,error:Error) {
     slice.sort_by(st.conflicts[:],proc(a,b:Materialized) -> bool {return a.path<b.path})
     pool:=0
     for m in st.conflicts {pool+=len(m.path)}
+    for p in st.only {pool+=len(p)}
     w:=writer_make(allocator)
     write_value(&w,State_Head{magic=KAI_MAGIC,version=STATE_VERSION,repo=st.repo,id=st.id,op=st.op,tree=st.tree,target=st.target,
-        conflicts=u32(len(st.conflicts)),pool=u32(pool)})
+        conflicts=u32(len(st.conflicts)),only=u32(len(st.only)),pool=u32(pool)})
     at:=0
     for m in st.conflicts {
         write_value(&w,Conflict_Record{path_at=u32(at),path_len=u16(len(m.path)),conflict=m.conflict,written=m.written})
         at+=len(m.path)
     }
+    for p in st.only {
+        write_value(&w,Path_Record{path_at=u32(at),path_len=u16(len(p))})
+        at+=len(p)
+    }
     for m in st.conflicts {write_string(&w,m.path)}
+    for p in st.only {write_string(&w,p)}
     if w.failed {return nil,.Out_Of_Memory}
     return w.data[:],.None
 }
@@ -175,8 +193,8 @@ state_encode :: proc(st:^Workspace_State,allocator:=context.allocator) -> (bytes
 state_decode :: proc(bytes:[]u8,st:^Workspace_State,allocator:=context.allocator) -> Error {
     r:=Reader{data=bytes}
     head:=read_value(&r,State_Head)
-    if r.short || head.magic!=KAI_MAGIC || head.version!=STATE_VERSION || head.reserved!=0 || head.tree=={} || head.op=={} || head.conflicts>FILES_MAX {return .Corrupt}
-    if u64(len(bytes))!=u64(size_of(State_Head))+u64(head.conflicts)*size_of(Conflict_Record)+u64(head.pool) {return .Corrupt}
+    if r.short || head.magic!=KAI_MAGIC || head.version!=STATE_VERSION || head.reserved!=0 || head.tree=={} || head.op=={} || head.conflicts>FILES_MAX || head.only>FILES_MAX {return .Corrupt}
+    if u64(len(bytes))!=u64(size_of(State_Head))+u64(head.conflicts)*size_of(Conflict_Record)+u64(head.only)*size_of(Path_Record)+u64(head.pool) {return .Corrupt}
     st.repo,st.id,st.op,st.tree,st.target=head.repo,head.id,head.op,head.tree,head.target
     pool:=bytes[len(bytes)-int(head.pool):]
     previous:string
@@ -193,7 +211,29 @@ state_decode :: proc(bytes:[]u8,st:^Workspace_State,allocator:=context.allocator
             return .Out_Of_Memory
         }
     }
+    for k in 0..<int(head.only) {
+        rec:=read_value(&r,Path_Record)
+        if rec.reserved!=0 || u64(rec.path_at)+u64(rec.path_len)>u64(len(pool)) {return .Corrupt}
+        path:=string(pool[rec.path_at:][:rec.path_len])
+        if !path_valid(path) || (k>0 && path<=previous) {return .Corrupt}
+        previous=path
+        cloned,e:=strings.clone(path,allocator)
+        if e!=nil {return .Out_Of_Memory}
+        if _,f:=append(&st.only,cloned);f!=nil {
+            delete(cloned,allocator)
+            return .Out_Of_Memory
+        }
+    }
     return .None
+}
+
+// Whether a workspace whose list is only writes the file at path.
+only_holds :: proc(only:[]string,path:string) -> bool {
+    if len(only)==0 || path==IGNORE_FILE {return true}
+    for p in only {
+        if path_under(path,p) {return true}
+    }
+    return false
 }
 
 Workspace_Options :: struct {
@@ -239,6 +279,7 @@ workspace_init :: proc(w:^Workspace,root:string,options:Workspace_Options,alloca
     if e!=nil {return .Out_Of_Memory}
     w.root=cloned
     w.state.conflicts=make([dynamic]Materialized,allocator)
+    w.state.only=make([dynamic]string,allocator)
     w.index.rows=make([dynamic]Stat_Row,allocator)
     w.index.pool=make([dynamic]u8,allocator)
     w.touched=make([dynamic]string,allocator)
@@ -332,6 +373,8 @@ workspace_close :: proc(w:^Workspace) {
     if w.repo.s!=nil {repo_close(&w.repo)}
     for m in w.state.conflicts {delete(m.path,w.allocator)}
     delete(w.state.conflicts)
+    for p in w.state.only {delete(p,w.allocator)}
+    delete(w.state.only)
     delete(w.index.rows)
     delete(w.index.pool)
     for p in w.touched {delete(p,w.allocator)}
@@ -1022,6 +1065,7 @@ Checkout_Plan :: struct {
     lists:[2]Ignore,            // of the tree on disk and of the target, each whole
     left:[]bool,                // of each change: a list leaves its path out
     mounted:[]bool,             // of each change: a file a mount puts or takes, which no list leaves out; nil when none
+    absent:[]bool,              // of each change: a file outside the workspace's only that is not on disk, which stays so
     rows:[dynamic]Index_Update, // what the mounts and the absent entries leave in the index, over what the files do
 }
 
@@ -1043,9 +1087,13 @@ checkout_plan :: proc(w:^Workspace,target:store.Hash,forced:[]Diff=nil) -> (plan
     }
     made:runtime.Allocator_Error
     if plan.left,made=make([]bool,len(plan.changes),context.temp_allocator);made!=nil {return plan,.Out_Of_Memory}
+    if plan.absent,made=make([]bool,len(plan.changes),context.temp_allocator);made!=nil {return plan,.Out_Of_Memory}
     for d,k in plan.changes {
         if plan.mounted!=nil && plan.mounted[k] {continue}
         _,_,plan.left[k]=ignored_either(&plan.lists,d.path)
+        if plan.left[k] || d.after.address=={} || d.after.kind==.Conflict || only_holds(w.state.only[:],d.path) {continue}
+        row,known:=stat_find(&w.index,d.path)
+        plan.absent[k]=!known || row.flags&STAT_ABSENT!=0
     }
     return
 }
@@ -1068,7 +1116,7 @@ ignored_either :: proc(lists:^[2]Ignore,path:string,folder:=false) -> (rule:stri
 checkout_blocked :: proc(w:^Workspace,plan:^Checkout_Plan) -> (folder:string,held:Ignored,error:Error) {
     above,folders:="\x00",false
     for d,k in plan.changes {
-        if plan.left[k] || d.after.address=={} || d.after.kind==.Conflict {continue}
+        if plan.left[k] || plan.absent[k] || d.after.address=={} || d.after.kind==.Conflict {continue}
         at:=strings.last_index_byte(d.path,'/')
         if here:=at<0?"":d.path[:at];here!=above {
             above,folders=here,false
@@ -1138,6 +1186,10 @@ checkout :: proc(w:^Workspace,target:store.Hash,forced:[]Diff=nil,rows:[]Index_U
         relisted||=d.path==IGNORE_FILE
         if plan.left[k] {
             updates[k]={path=d.path,remove=true}
+            continue
+        }
+        if plan.absent[k] {
+            updates[k]={path=d.path,row={address=address,size=d.after.size,flags=STAT_ABSENT|(d.after.kind==.Executable?STAT_EXECUTABLE:0)}}
             continue
         }
         if address!={} && d.after.kind!=.Conflict {
@@ -1547,4 +1599,62 @@ workspace_reset :: proc(w:^Workspace,op:store.Hash) -> Error {
     tx_commit(&tx,.Restore,"reset to an earlier operation") or_return
     c:=change_get(r.s,revision,context.temp_allocator) or_return
     return checkout(w,c.tree)
+}
+
+// Makes only the list of paths whose files the workspace writes: none, every
+// file. What the list leaves out and is on disk stays there until
+// workspace_drop_unused; what it takes in and is absent comes with
+// workspace_hydrate, once the store holds it.
+workspace_only :: proc(w:^Workspace,only:[]string) -> Error {
+    list:=slice.clone(only,context.temp_allocator)
+    slice.sort(list)
+    if len(list)>FILES_MAX {return .Too_Large}
+    next,made:=make([dynamic]string,0,len(list),w.allocator)
+    if made!=nil {return .Out_Of_Memory}
+    kept:=false
+    defer if !kept {
+        for p in next {delete(p,w.allocator)}
+        delete(next)
+    }
+    for p,k in list {
+        if !path_valid(p) {return .Invalid_Argument}
+        if k>0 && p==list[k-1] {continue}
+        cloned,e:=strings.clone(p,w.allocator)
+        if e!=nil {return .Out_Of_Memory}
+        append(&next,cloned)
+    }
+    st:=w.state
+    st.only=next
+    state_save(w,&st) or_return
+    for p in w.state.only {delete(p,w.allocator)}
+    delete(w.state.only)
+    w.state.only,kept=next,true
+    return .None
+}
+
+// Takes off the disk the files the workspace's only leaves out and that are
+// as the working change has them: their entries stay, absent. dropped: how
+// many left the disk.
+workspace_drop_unused :: proc(w:^Workspace) -> (dropped:int,error:Error) {
+    if len(w.state.only)==0 {return 0,.None}
+    workspace_snapshot(w) or_return
+    updates:=make([dynamic]Index_Update,context.temp_allocator)
+    for row in w.index.rows {
+        if row.flags&(STAT_ABSENT|STAT_MOUNT)!=0 {continue}
+        path:=stat_path(&w.index,row)
+        if only_holds(w.state.only[:],path) {continue}
+        entry:=tree_entry(w.repo.s,w.state.tree,path) or_return
+        if entry.address!=row.address {continue}
+        full:=path_join(w.root,path)
+        if e:=os.remove(full);e!=nil && os.exists(full) {return dropped,.Io}
+        folders_prune(w,path)
+        x:=row
+        x.flags=STAT_ABSENT|(row.flags&STAT_EXECUTABLE)
+        append(&updates,Index_Update{path=strings.clone(path,context.temp_allocator),row=x})
+        dropped+=1
+    }
+    if len(updates)==0 {return 0,.None}
+    index_merge(&w.index,updates[:]) or_return
+    index_save(w,&w.index) or_return
+    return
 }

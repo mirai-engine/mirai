@@ -240,6 +240,17 @@ bounds of every record are constants of `kai/types.odin`; past one is `Too_Large
   the file. The other workspaces keep their working copies, and a commit the sandbox backed up stays
   this device's head on the server. Refused in a sandbox already, outside one and while another
   process holds the workspace. `a_sandbox_takes_the_project_back_where_it_began`.
+- A partial workspace writes only the files of the paths of its list (`Workspace_State.only`,
+  state v2; `kai.only_holds`: a file at or under one, and `.kaiignore` always; `cook/kai` adds the
+  manifest). The rest is absent: a checkout leaves its row `STAT_ABSENT` with the entry's address
+  and writes nothing, every snapshot, commit and publish keeps the entry as it is, and a file put
+  at an absent path is found as any. A mount outside the list is absent as an unreadable one.
+  Only the files of the list come from the server (`fetch_files` and `files_lacking` with `only`,
+  `kai.span_paths`). `mirai kai pull <org> <repository> [folder] --only a,b` starts one;
+  `mirai kai workspace only <path...>` makes the list and writes what it takes in, `--all` takes
+  every file, `--drop-unused` takes off the disk what the list leaves out and nobody changed
+  (`workspace_only`, `workspace_drop_unused`, `cook/kai` `only_set`, `only_drop`).
+  `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`.
 
 ## What is not versioned
 
@@ -345,7 +356,7 @@ buttons ask for the methods.
 | `resolve` | With nothing, or a file alone, lists what is in conflict and the fields of an asset's, and changes nothing; a file with one way takes a side, takes theirs for the fields named, or marks it resolved as edited by hand. One procedure (`cook/kai` `resolve`) for both surfaces. | `kai.resolve` |
 | `bookmark` | Lists the workspace's bookmarks, the org's shared ones and each machine's backed-up head; sets or deletes a local one. | `kai.bookmark` |
 | `sandbox` | A working copy that goes back in place ([workspaces](#workspaces)). | none: `mirai session start --sandbox` |
-| `workspace` | Adds or removes a sibling folder; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
+| `workspace` | Adds or removes a sibling folder; `only` sets the paths a partial workspace writes; `prune` drops old operations and sweeps the store. | `kai.workspace` (prune) |
 | `publish` | Commits, uploads and moves a shared bookmark (main); `--org` puts a project in an org first; `--revert <change>` takes the bookmark back to a place of its journal in a new change. | `kai.publish` |
 | `pull` | Brings what the org shares and takes it into the working copy; with an org and a repository, makes a folder a workspace of it. | `kai.pull` |
 | `lock` | Lists the locks; takes one per path, or releases with `--release`. | `kai.lock` |

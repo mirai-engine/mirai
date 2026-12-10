@@ -1467,3 +1467,91 @@ a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_ol
     _,there=read(b_root,".env")
     testing.expect(t,!there,"and still no .env")
 }
+
+// A pull into a new folder with --only writes, and brings from the server,
+// the files of its paths alone and the manifest; the others stay absent,
+// their entries as they were, through commits, publishes and pulls of other
+// machines' changes. Taking a path in brings and writes it; dropping what
+// the list leaves out takes it off the disk and out of nothing else.
+@(test)
+sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files :: proc(t:^testing.T) {
+    folder:=base.test_folder(t,"kai-team-sparse")
+    sv:hub.Server
+    if !server_open(t,&sv,folder) {return}
+    defer hub.server_stop(&sv)
+    ana,bo:Team_Machine
+    if !team_open(t,&ana,folder,"Ana") || !team_open(t,&bo,folder,"Bo") {return}
+    defer team_close(&ana)
+    defer team_close(&bo)
+    a_root:=strings.concatenate({ana.folder,"/game"},context.temp_allocator)
+    b_root:=strings.concatenate({bo.folder,"/game"},context.temp_allocator)
+    big:=strings.repeat("the big level ",1<<16,context.temp_allocator)
+    write(t,a_root,"project.mirai","{\"name\": \"Game\"}\n")
+    write(t,a_root,"assets/a.txt","one\n")
+    write(t,a_root,"levels/one.txt","level one\n")
+    write(t,a_root,"levels/big.txt",big)
+    a,b:Project
+    if !testing.expect_value(t,project_create(&a,a_root,&ana.s),vcs.Error.None) {return}
+    defer project_close(&a)
+    org,oe:=remote.team_org_create(&ana.team,test_server(&sv),"studio",sv.operator)
+    if !testing.expectf(t,oe==.None,"the org is made: %s",ana.team.why) {return}
+    first,_,pe:=publish(&a,&ana.team,{closing="game",join=true,org=org},nil)
+    if !testing.expectf(t,pe==.None,"publish: %s",ana.team.why) {return}
+    invite,ie:=remote.team_invite(&ana.team,org,.Writer,"Bo")
+    testing.expect_value(t,ie,vcs.Error.None)
+    _,je:=remote.team_join(&bo.team,invite)
+    if !testing.expectf(t,je==.None,"join: %s",bo.team.why) {return}
+
+    _,ce:=project_clone_folder(&bo.s,&bo.team,b_root,org,a.workspace.repo.id,only={"assets/a.txt"})
+    if !testing.expectf(t,ce==.None,"a partial pull: %s",bo.team.why) {return}
+    testing.expect_value(t,read_text(b_root,"assets/a.txt"),"one\n")
+    testing.expect_value(t,read_text(b_root,"project.mirai"),"{\"name\": \"Game\"}\n")
+    _,there:=read(b_root,"levels/one.txt")
+    testing.expect(t,!there,"a path the list leaves out is not written")
+    lacking,le:=remote.files_lacking(&bo.s,first)
+    testing.expectf(t,le==.None && len(lacking)==2,"the files the list leaves out did not come: %v %d",le,len(lacking))
+    if !testing.expect_value(t,project_open(&b,b_root,&bo.s),vcs.Error.None) {return}
+    defer project_close(&b)
+    testing.expectf(t,len(b.workspace.state.only)==2 && b.workspace.state.only[0]=="assets/a.txt" && b.workspace.state.only[1]=="project.mirai","the list stays with the workspace: %v",b.workspace.state.only[:])
+
+    // Its commits and publishes keep what is absent as it was.
+    write(t,b_root,"assets/a.txt","bo's\n")
+    _,_,pe=publish(&b,&bo.team,{closing="from bo"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",bo.team.why)
+    _,pe=pull(&a,&ana.team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",ana.team.why)
+    testing.expect_value(t,read_text(a_root,"assets/a.txt"),"bo's\n")
+    testing.expect_value(t,read_text(a_root,"levels/one.txt"),"level one\n")
+    testing.expect(t,read_text(a_root,"levels/big.txt")==big,"an absent file goes through a publish untouched")
+
+    // Another machine's edit of an absent file moves its entry and nothing on disk.
+    write(t,a_root,"levels/one.txt","level one, again\n")
+    _,_,pe=publish(&a,&ana.team,{closing="level"},nil)
+    testing.expectf(t,pe==.None,"publish: %s",ana.team.why)
+    _,pe=pull(&b,&bo.team,"",nil)
+    testing.expectf(t,pe==.None,"pull: %s",bo.team.why)
+    _,there=read(b_root,"levels/one.txt")
+    testing.expect(t,!there,"still absent")
+    status,se:=vcs.workspace_status(&b.workspace,context.temp_allocator)
+    testing.expectf(t,se==.None && len(status.changes)==0,"an absent file is no change: %v",status.changes)
+
+    // Taken in, it comes as main has it; left out again, it leaves the disk and stays in the tree.
+    written,oe2:=only_set(&b,&bo.team,{"assets/a.txt","levels/one.txt"})
+    testing.expectf(t,oe2==.None && written==1,"the path taken in is written: %v %d %s",oe2,written,bo.team.why)
+    testing.expect_value(t,read_text(b_root,"levels/one.txt"),"level one, again\n")
+    _,there=read(b_root,"levels/big.txt")
+    testing.expect(t,!there,"what the list still leaves out stays absent")
+    _,oe2=only_set(&b,&bo.team,{"assets/a.txt"})
+    testing.expect_value(t,oe2,vcs.Error.None)
+    testing.expect_value(t,read_text(b_root,"levels/one.txt"),"level one, again\n")
+    dropped,de:=only_drop(&b,&bo.team)
+    testing.expectf(t,de==.None && dropped==1,"what the list leaves out and nobody changed leaves the disk: %v %d",de,dropped)
+    _,there=read(b_root,"levels/one.txt")
+    testing.expect(t,!there,"it left the disk")
+    revision,ce2:=commit(&b,&bo.team,"after the drop",nil,nil)
+    testing.expectf(t,ce2==.None,"commit: %s",bo.team.why)
+    c,_:=vcs.change_get(&bo.s,revision,context.temp_allocator)
+    entry,_:=vcs.tree_entry(&bo.s,c.tree,"levels/one.txt")
+    big_entry,_:=vcs.tree_entry(&bo.s,c.tree,"levels/big.txt")
+    testing.expect(t,entry.address!={} && big_entry.address!={},"the commit keeps what is absent")
+}

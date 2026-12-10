@@ -254,9 +254,45 @@ span_checkout :: proc(s:^store.Store,r:^Span,revision:Revision) -> Error {
 
 @(private)
 span_tree :: proc(s:^store.Store,r:^Span,root:store.Hash,collect:bool) {
+    span_item(s,r,{root,.Folder},collect)
+}
+
+// What span_checkout collects of the entries of revision's tree at the paths
+// only holds (only_holds), with the folders on their way.
+span_paths :: proc(s:^store.Store,r:^Span,revision:Revision,only:[]string) -> Error {
+    c:=change_get(s,revision,context.temp_allocator) or_return
+    paths_walk(s,r,c.tree,"",only,0)
+    return .None
+}
+
+@(private)
+paths_walk :: proc(s:^store.Store,r:^Span,address:store.Hash,prefix:string,only:[]string,depth:int) {
+    entries:=make([dynamic]Tree_Entry,context.temp_allocator)
+    if _,e:=folder_get(s,address,&entries,nil,context.temp_allocator);e!=.None || depth>DEPTH_MAX {
+        append(&r.missing,address)
+        return
+    }
+    append(&r.folders,address)
+    for e in entries {
+        path:=prefix==""?e.name:strings.concatenate({prefix,"/",e.name},context.temp_allocator)
+        if only_holds(only,path) {
+            span_item(s,r,{e.address,walk_kind(e.kind)},true)
+            continue
+        }
+        if e.kind!=.Folder {continue}
+        for p in only {
+            if !path_under(p,path) {continue}
+            paths_walk(s,r,e.address,path,only,depth+1)
+            break
+        }
+    }
+}
+
+@(private)
+span_item :: proc(s:^store.Store,r:^Span,root:Walk_Item,collect:bool) {
     empty:=empty_address()
     clear(&r.stack)
-    append(&r.stack,Walk_Item{root,.Folder})
+    append(&r.stack,root)
     for len(r.stack)>0 {
         item:=pop(&r.stack)
         if item.address=={} || item in r.seen {continue}

@@ -267,6 +267,8 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   this device does not read stays absent and kept, never written, dropped or taken for empty. A
   private part of a project is such a mount of a repository the project owns: whoever reads the
   project and not it never receives its bytes.
+- An absent entry (a mount this device does not read, a path a partial workspace's list leaves
+  out) is one row, `STAT_ABSENT`: no checkout writes it and no snapshot changes it.
 
 ## Verification
 
@@ -344,6 +346,7 @@ of the launcher's All projects in the [editor](../mirai-editor/references/kai.md
   `a_workspace_behind_main_pulls_and_keeps_its_work`, `a_pull_of_what_main_holds_is_main`,
   `a_held_file_moves_only_with_its_holder`, `mount_pins_reproduce_history_and_hide_unreadable_repo`,
   `a_private_file_in_a_public_repo_is_invisible_to_outsiders_and_reproducible_at_old_revisions`,
+  `sparse_pull_fetches_only_selected_paths_and_commits_preserve_absent_files`,
   `a_workspace_leaves_out_the_checkouts_of_plugins_from_git`,
   `a_project_in_no_org_says_how_to_link_it`, `public_publish_refuses_secret_paths` and
   `a_build_machine_bears_a_token_of_the_orgs_cache` in `cook/kai`;

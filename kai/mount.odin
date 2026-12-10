@@ -315,7 +315,9 @@ mount_expand :: proc(w:^Workspace,plan:^Checkout_Plan) -> Error {
         update:=Index_Update{path=d.path,remove=true}
         switch {
         case d.after.kind==.Mount:
-            readable:=mount_files(w.repo.s,d.after.address,d.path,&after) or_return
+            // A mount the workspace's only leaves out stays absent, as one it cannot read.
+            readable:=false
+            if only_holds(w.state.only[:],d.path) {readable=mount_files(w.repo.s,d.after.address,d.path,&after) or_return}
             update={path=d.path,row={address=d.after.address,flags=STAT_MOUNT|STAT_RACY|(readable?0:STAT_ABSENT)}}
         case d.after.address!={}:
             append(&after,File{path=d.path,kind=d.after.kind,address=d.after.address,size=d.after.size})
@@ -373,7 +375,7 @@ mount_expand :: proc(w:^Workspace,plan:^Checkout_Plan) -> Error {
 
 // Writes what is absent at or under paths (all of it when nil) and the
 // store holds now: the files of a mount whose revision came since, and the
-// files a partial workspace left out. The entries stay as they are: written:
+// files of the workspace's only list that a partial checkout left out. The entries stay as they are: written:
 // how many of them came to disk.
 workspace_hydrate :: proc(w:^Workspace,paths:[]string) -> (written:int,error:Error) {
     workspace_snapshot(w) or_return
@@ -382,6 +384,7 @@ workspace_hydrate :: proc(w:^Workspace,paths:[]string) -> (written:int,error:Err
     for row in w.index.rows {
         if row.flags&STAT_ABSENT==0 {continue}
         path:=stat_path(&w.index,row)
+        if !only_holds(w.state.only[:],path) {continue}
         if paths!=nil {
             asked:=false
             for p in paths {asked||=path_under(path,p) || p==""}

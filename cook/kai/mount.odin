@@ -154,6 +154,7 @@ pins_of :: proc(s:^store.Store,revisions:[]vcs.Revision) -> []vcs.Mount_At {
 @(private)
 mounts_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revisions:[]vcs.Revision) -> vcs.Error {
     for m in pins_of(w.repo.s,revisions) {
+        if !vcs.only_holds(w.state.only[:],m.path) {continue}
         // The server says who reads it: what this machine last saw of the org may be older.
         ml:=mount_link(l.org,m.pin.repo)
         refs,e:=remote.team_refs_sync(t,se,l.org,m.pin.repo)
@@ -175,8 +176,9 @@ mounts_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote
 // Whether a mount of revision pins what this machine lacks of a repository
 // this device reads in org.
 @(private)
-mounts_lacking :: proc(t:^remote.Team,s:^store.Store,org:vcs.Org_Id,revision:vcs.Revision) -> bool {
+mounts_lacking :: proc(t:^remote.Team,s:^store.Store,org:vcs.Org_Id,revision:vcs.Revision,only:[]string) -> bool {
     for m in pins_of(s,{revision}) {
+        if !vcs.only_holds(only,m.path) {continue}
         if role,_:=remote.team_role(t,org,m.pin.repo);role==.None {continue}
         lacking,e:=remote.files_lacking(s,m.pin.revision,nil)
         if e!=.None || len(lacking)>0 {return true}

@@ -318,7 +318,7 @@ merge_bases :: proc(r:^vcs.Repo,parents:[]vcs.Revision) -> []vcs.Revision {
 
 @(private)
 files_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.Link,revision:vcs.Revision,held:[]vcs.Revision) -> vcs.Error {
-    e:=remote.fetch_files(se,w.repo.s,l.org,l.repo,revision,held)
+    e:=remote.fetch_files(se,w.repo.s,l.org,l.repo,revision,held,w.state.only[:])
     if e!=.None {t.why=strings.clone(remote.session_why(se,e),context.temp_allocator)}
     return e
 }
@@ -330,10 +330,10 @@ files_bring :: proc(t:^remote.Team,se:^remote.Session,w:^vcs.Workspace,l:remote.
 // when they are here.
 files_ensure :: proc(p:^Project,t:^remote.Team,revision:vcs.Revision,progress:^remote.Progress=nil,cancel:^bool=nil) -> vcs.Error {
     s:=p.workspace.repo.s
-    lacking,e:=remote.files_lacking(s,revision,nil)
+    lacking,e:=remote.files_lacking(s,revision,nil,p.workspace.state.only[:])
     if e!=.Missing && e!=.None {return e}
     l,linked:=remote.team_link_of(t,p.workspace.repo.id)
-    mounted:=linked && e==.None && mounts_lacking(t,s,l.org,revision)
+    mounted:=linked && e==.None && mounts_lacking(t,s,l.org,revision,p.workspace.state.only[:])
     if e==.None && len(lacking)==0 && !mounted {return .None}
     if !linked {
         t.why="files of that change are not on this machine, and the project is in no org to bring them from"
@@ -1144,7 +1144,7 @@ integrate :: proc(p:^Project,t:^remote.Team,target:vcs.Revision,name:string,chan
         if revision,e:=close_as(w,target);e!=.Stale {return {revision=revision},e}
     }
     if vcs.graph_is_ancestor(&r.graph,target,working) {return {revision=working,up_to_date=true},.None}
-    if lacking,le:=remote.files_lacking(r.s,target,{working});le!=.None || len(lacking)>0 {
+    if lacking,le:=remote.files_lacking(r.s,target,{working},w.state.only[:]);le!=.None || len(lacking)>0 {
         t.why=fmt.tprintf("the files of %s are not here yet: a pull brings them once the org's server answers",name)
         return {},.Missing
     }
@@ -1245,11 +1245,12 @@ project_publish_folder :: proc(s:^store.Store,t:^remote.Team,root:string,types:^
 
 // Pulls a repository of an org into root, a new or empty folder: makes the
 // workspace, brings main and writes its files. The workspace is closed again.
-project_clone_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil) -> (pulled:Pulled,error:vcs.Error) {
+project_clone_folder :: proc(s:^store.Store,t:^remote.Team,root:string,org:vcs.Org_Id,repo:vcs.Repo_Id,types:^asset.Types=nil,progress:^remote.Progress=nil,cancel:^bool=nil,only:[]string=nil) -> (pulled:Pulled,error:vcs.Error) {
     p:=new(Project,context.temp_allocator)
     if p==nil {return {},.Out_Of_Memory}
     project_clone(p,t,root,s,org,repo,types) or_return
     defer project_close(p)
+    if len(only)>0 {only_list(p,t,only) or_return}
     pulled=pull(p,t,"",nil,progress,cancel) or_return
     if pulled.offline {
         t.why="the org's server does not answer: the repository comes once it does"

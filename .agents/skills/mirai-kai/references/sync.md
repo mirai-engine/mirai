@@ -204,6 +204,9 @@ inside a publish, before the bookmark moves.
   `have`, answered with the chunks of every change and folder in order), then keeps the refs as a
   `Told` record. `orgs_sync` does it for every repository of every org of the machine: what the
   views show is then what the servers hold.
+- A partial workspace brings the files of the paths of its list alone
+  ([partial workspaces](model.md#workspaces)); every other check of what is here asks with that
+  list too.
 - `cook/kai` `pull` (`mirai kai pull [bookmark|person@device]`, `kai.pull`, the tab's Pull) does
   that, brings the files of its target (main with none named; `fetch_files`, skipping the trees
   of the working copy) and, where the target and the working copy both moved, the files of

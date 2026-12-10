@@ -596,6 +596,9 @@ Built:
   server keeps what pins reach, refuses removing a mounted repository without force and verifies
   pins. A private part of a project (`mirai kai private`, `public`) is a mount of a listed
   repository the project owns (`owner_repo`, which the server now keeps).
+- **Partial workspaces.** Workspace state v2 keeps the paths a workspace writes; the rest is
+  absent (`STAT_ABSENT`) and kept, and only the files of those paths come from the server
+  (`pull --only`, `workspace only`).
 - **Documents.** `Org` v2 (cache policy, who left, and per repository its access, least role,
   owner and roles), `Refs` v2 (bookmarks with who moved them, heads, holds, a journal of moves,
   what was removed for good), `Uploads` v1, and `org_repo_role`, the one rule of who
