@@ -253,14 +253,13 @@ pending :: proc "contextless" (counter:^Counter) -> bool {return intrinsics.atom
 // so before anything else, so a frame resolves it.
 wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
     if !pending(counter) {return}
-    // Includes jobs this worker helps with. Their child zones separate them from waiting.
-    base.profile_zone(intrinsics.atomic_load_explicit(&js.profile,.Acquire),worker,"jobs.wait")
     w:=&js.workers[worker]
+    blocked:base.Profile_Scope
     spins:=0
     stuck,released:=false,false
     for intrinsics.atomic_load(&counter.pending)>0 {
         if job,found:=work_find(js,w,counter);found {
-            if stuck {stuck=false;stuck_leave(js,w)}
+            if stuck {base.profile_end(blocked);stuck=false;stuck_leave(js,w)}
             job_execute(js,w,job)
             spins=0
             continue
@@ -268,6 +267,8 @@ wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
         assert(len(js.workers)>1,"jobs.wait: the counter has pending jobs that were never queued")
         if !stuck {
             stuck=true
+            // Exclude work this same thread executes while the dependency is pending.
+            blocked=base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Acquire),worker,WAIT_ZONE)
             if w.holds {w.holds=false;released=true;place_free(js,true)}
             stuck_enter(js,w)
             continue
@@ -286,9 +287,11 @@ wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
         intrinsics.atomic_sub(&js.sleepers,1)
         spins=0
     }
-    if stuck {stuck_leave(js,w)}
+    if stuck {base.profile_end(blocked);stuck_leave(js,w)}
     if released {intrinsics.atomic_add(&js.background_running,1);w.holds=true}
 }
+
+WAIT_ZONE :: "jobs.wait"
 
 // The thread of w found nothing it may run. The last thread of the system to
 // do so wakes the others: now each may run the last job of its own queue.

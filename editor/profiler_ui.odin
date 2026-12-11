@@ -10,6 +10,7 @@ import "mirai:host"
 import gpu "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
+import "mirai:std/jobs"
 import "mirai:ui"
 
 // The Profiler tab of the left panel: the frame as it runs. A history of the
@@ -104,10 +105,11 @@ Profiler_Times :: struct {
     wait_ms:f32,   // of the main thread for a frame slot of the GPU, inside render
     pacing_ms:f32,
     prepare_ms,record_ms,end_ms:f32, // of the renderer, inside render
-    worker_ms:f32, // of the other threads in jobs
+    worker_ms,job_wait_ms:f32,
     fps:f32,
     part_ms:[len(PROFILE_PARTS)]f32,    // in PROFILE_PARTS order
     thread_ms:[PROFILER_WORKERS]f32,    // by ring, the first worker at 0
+    thread_wait_ms:[PROFILER_WORKERS]f32,
     pass_ms:[PROFILER_PASSES]f32,       // by row of Live_Profiler.passes
     zone_self,zone_total:[PROFILER_ZONES]f32, // by row of Live_Profiler.zones
 }
@@ -158,7 +160,7 @@ Profiler_Pass :: struct {
 
 // What the other threads did in a frame, until the main thread closes it.
 @(private)
-Profiler_Work :: struct {number:u32,used:bool,ms:f32,jobs:int,thread_ms:[PROFILER_WORKERS]f32}
+Profiler_Work :: struct {number:u32,used:bool,ms:f32,jobs:int,thread_ms,thread_wait_ms:[PROFILER_WORKERS]f32}
 
 // The row of the breakdown a frozen frame took most over its usual time in.
 Profiler_Notice :: struct {shown,pass:bool,index:int,over_ms,usual_ms:f32}
@@ -243,7 +245,7 @@ profiler_reset :: proc(p:^Live_Profiler) {
 // time of work are said by the same rule for both.
 @(private)
 profiler_record :: proc "contextless" (sample:^Profiler_Sample) -> Profile_Frame_Record {
-    return {ns=i64(f64(sample.frame_ms)*1e6),pacing_ns=i64(f64(sample.pacing_ms)*1e6),wait_ms=sample.wait_ms}
+    return {ns=i64(f64(sample.frame_ms)*1e6),pacing_ns=i64(f64(sample.pacing_ms)*1e6),job_wait_ns=i64(f64(sample.job_wait_ms)*1e6),wait_ms=sample.wait_ms}
 }
 
 profiler_bound :: proc(sample:^Profiler_Sample) -> Profile_Bound {return profile_frame_bound(profiler_record(sample))}
@@ -460,7 +462,8 @@ profiler_sample_finish :: proc(s:^Session,w:core.World_Ref,sample:^Profiler_Samp
 // A job a worker finished, in the frame it ended in.
 @(private)
 profiler_work_zone :: proc(p:^Live_Profiler,zone:base.Profile_Zone) {
-    if zone.depth!=0 || zone.thread==0 {return}
+    waiting:=zone.name==jobs.WAIT_ZONE
+    if zone.depth!=0 && !waiting || zone.thread==0 {return}
     work:^Profiler_Work
     for &slot in p.work {
         if slot.used && slot.number==zone.frame {work=&slot}
@@ -472,8 +475,11 @@ profiler_work_zone :: proc(p:^Live_Profiler,zone:base.Profile_Zone) {
         work^={number=zone.frame,used=true}
     }
     ms:=f32(f64(zone.duration)/1e6)
+    if waiting {
+        if thread:=int(zone.thread)-1;thread<PROFILER_WORKERS {work.thread_wait_ms[thread]+=ms}
+        ms=-ms if zone.depth>0 else 0
+    } else {work.jobs+=1}
     work.ms+=ms
-    work.jobs+=1
     if thread:=int(zone.thread)-1;thread<PROFILER_WORKERS {work.thread_ms[thread]+=ms}
     p.workers=max(p.workers,min(int(zone.thread),PROFILER_WORKERS))
 }
@@ -493,6 +499,7 @@ profiler_main_zone :: proc(s:^Session,w:core.World_Ref,zone:base.Profile_Zone) {
     }
     b:=&p.building
     ms:=f32(f64(zone.duration)/1e6)
+    if zone.name==jobs.WAIT_ZONE {b.job_wait_ms+=ms}
     if part:=profiler_part(zone.name) if zone.depth==1 else -1;part>=0 {
         b.part_ms[part]+=ms
         for &seen,i in p.zone_seen[:p.zone_count] {
@@ -527,7 +534,9 @@ profiler_frame_close :: proc(s:^Session,w:core.World_Ref,zone:base.Profile_Zone)
     b.frame_ms=f32(f64(end-last_end if contiguous else zone.duration)/1e6)
     for &work in p.work {
         if !work.used || work.number!=zone.frame {continue}
-        b.worker_ms,b.jobs,b.thread_ms=work.ms,work.jobs,work.thread_ms
+        b.worker_ms,b.jobs,b.thread_ms=max(work.ms,0),work.jobs,work.thread_ms
+        b.thread_wait_ms=work.thread_wait_ms
+        for &ms in b.thread_ms {ms=max(ms,0)}
         work={}
     }
     profiler_sample_finish(s,w,b)
@@ -662,6 +671,12 @@ profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,counters:Profi
         sample.cpu_ms,sample.gpu_ms=f32(profile_frame_cpu_ms(f)),f.gpu_ms
         sample.prepare_ms,sample.record_ms,sample.end_ms=f.render_prepare_ms,f.render_record_ms,f.render_end_ms
         sample.worker_ms,sample.jobs=f32(f64(f.worker_ns)/1e6),f.jobs
+        sample.job_wait_ms=profile_ms(f64(f.job_wait_ns)/1e6)
+        for worker,k in f.workers[:min(len(f.workers),PROFILER_WORKERS)] {
+            sample.thread_ms[k]=profile_ms(f64(worker.busy_ns)/1e6)
+            sample.thread_wait_ms[k]=profile_ms(f64(worker.wait_ns)/1e6)
+            if worker!={} {p.workers=max(p.workers,k+1)}
+        }
         sample.fps=1000/sample.frame_ms if sample.frame_ms>0 else 0
         sample.memory,sample.allocations,sample.allocated_bytes=f.memory,f.allocations,f.allocated_bytes
         if f.counted {
@@ -696,12 +711,6 @@ profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,counters:Profi
         if sample.frame_ms>p.samples[slowest].frame_ms {slowest=i}
     }
     p.count=last-first
-    // The zones of the other threads follow those of the main one, frame by frame.
-    for zone in c.zones {
-        if zone.thread==0 || zone.depth!=0 || zone.frame<first || zone.frame>=last {continue}
-        if thread:=zone.thread-1;thread<PROFILER_WORKERS {p.samples[zone.frame-first].thread_ms[thread]+=f32(f64(zone.ns)/1e6)}
-        p.workers=max(p.workers,min(zone.thread,PROFILER_WORKERS))
-    }
     p.paused,p.capture=true,c.id
     profiler_usual(p)
     profiler_spread(p)
@@ -1608,6 +1617,7 @@ profiler_worker_rows :: proc(s:^Session) {
     ctx:=s.gui.ctx
     shown:=&p.shown
     kit.section(ctx,"Workers",fmt.tprintf("%s ms in %d jobs",profiler_ms_text(shown.worker_ms),shown.jobs))
+    if shown.job_wait_ms>0 {profiler_row(ctx,0,{name="Main waiting for jobs",value=profiler_ms_text(shown.job_wait_ms)})}
     if p.workers==0 {
         ui.label(ctx,"No job ran on another thread",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
         return
@@ -1615,7 +1625,9 @@ profiler_worker_rows :: proc(s:^Session) {
     largest:=f32(1e-6)
     for ms in shown.thread_ms[:p.workers] {largest=max(largest,ms)}
     for ms,thread in shown.thread_ms[:p.workers] {
-        profiler_row(ctx,0,{name=fmt.tprintf("worker %d",thread+1),value=profiler_ms_text(ms),share=profiler_share_text(ms,shown.frame_ms),bar=ms/largest,color=ui.tone(ctx,"profile_series")})
+        name:=fmt.tprintf("worker %d",thread+1)
+        if wait:=shown.thread_wait_ms[thread];wait>0 {name=fmt.tprintf("%s (wait %s ms)",name,profiler_ms_text(wait))}
+        profiler_row(ctx,0,{name=name,value=profiler_ms_text(ms),share=profiler_share_text(ms,shown.frame_ms),bar=ms/largest,color=ui.tone(ctx,"profile_series")})
     }
 }
 

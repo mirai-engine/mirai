@@ -32,10 +32,10 @@ a_job_served_in_another_steps_wait_keeps_its_submitters_tag :: proc(t:^testing.T
     wait(&js,OWNER,&counter)
     base.profile_end(b)
     zones:[8]base.Profile_Zone
-    if !testing.expect_value(t,base.profile_read(&p,OWNER,zones[:]),4) {return}
-    testing.expect(t,zones[1].name=="job" && zones[1].depth==2 && zones[1].tag==11)
-    testing.expect(t,zones[2].name=="jobs.wait" && zones[2].depth==1 && zones[2].tag==22)
-    testing.expect(t,zones[3].name=="other" && zones[3].depth==0 && zones[3].tag==22)
+    // The owner serviced the counter itself. No time was spent waiting for another worker.
+    if !testing.expect_value(t,base.profile_read(&p,OWNER,zones[:]),3) {return}
+    testing.expect(t,zones[1].name=="job" && zones[1].depth==1 && zones[1].tag==11)
+    testing.expect(t,zones[2].name=="other" && zones[2].depth==0 && zones[2].tag==22)
 }
 
 @(private="file")
@@ -429,6 +429,37 @@ jobs_and_ranges_allocate_nothing_once_the_system_exists :: proc(t:^testing.T) {
     delete(tally.hits)
     system_destroy(&js)
     testing.expect_value(t,len(track.allocation_map),0)
+}
+
+@(test)
+only_time_without_runnable_work_counts_as_waiting_for_a_counter :: proc(t:^testing.T) {
+    when !base.PROFILE_COMPILED {return}
+    testing.set_fail_timeout(t,30*time.Second)
+    js:Job_System
+    if !testing.expect(t,system_init(&js,{threads=1})) {return}
+    defer system_destroy(&js)
+    p:base.Profile
+    if !testing.expect(t,base.profile_init(&p,{threads=2,zones_per_thread=32})) {return}
+    defer base.profile_destroy(&p)
+    system_profile_set(&js,&p)
+    defer system_profile_set(&js,nil)
+    Gate :: struct {js:^Job_System,started:i32}
+    gate:=Gate{js=&js}
+    counter:Counter
+    run(&js,OWNER,.Frame,proc(g:^Gate,worker:int) {
+        intrinsics.atomic_store(&g.started,1)
+        for intrinsics.atomic_load(&g.js.waiters)==0 {intrinsics.cpu_relax()}
+    },&gate,&counter)
+    for intrinsics.atomic_load(&gate.started)==0 {intrinsics.cpu_relax()}
+    wait(&js,OWNER,&counter)
+    wait(&js,OWNER,&counter)
+    out:[32]base.Profile_Zone
+    count,_,lost:=base.profile_read_since(&p,OWNER,0,out[:])
+    testing.expect_value(t,lost,u64(0))
+    if testing.expect_value(t,count,1) {
+        testing.expect_value(t,out[0].name,WAIT_ZONE)
+        testing.expect(t,out[0].duration>0)
+    }
 }
 
 @(test)

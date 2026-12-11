@@ -65,6 +65,27 @@ capture_fixture :: proc(c:^Profile_Capture,id:int,a_ms:i64,preset:="Ultra",manua
 }
 
 @(test)
+capture_shares_worker_intervals_across_frames_without_nested_work_or_idle_gaps :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    frames:=[]Profile_Frame_Record{{ns=4*MS},{start_ns=7*MS,ns=5*MS,job_wait_ns=2*MS}}
+    c:=Profile_Capture{frames=frames,threads=3,names={"job","jobs.wait","range"}}
+    profile_worker_times(&c,{
+        {name=1,thread=1,frame=1,start_ns=3*MS,ns=5*MS,depth=1},
+        {name=2,thread=1,frame=1,start_ns=8*MS,ns=MS,depth=1},
+        {name=0,thread=1,frame=1,start_ns=MS,ns=9*MS},
+        {name=0,thread=2,frame=1,start_ns=7*MS,ns=5*MS},
+    })
+    a,b:=profile_frame_out(&c,0,1,0),profile_frame_out(&c,1,1,0)
+    testing.expect_value(t,a.workers[0],Api_Profile_Worker{2,1})
+    testing.expect_value(t,b.workers[0],Api_Profile_Worker{2,1})
+    testing.expect_value(t,b.workers[1],Api_Profile_Worker{5,0})
+    testing.expect_value(t,b.workers_busy_ms,f32(7))
+    testing.expect_value(t,b.jobs,2)
+    testing.expect_value(t,b.job_wait_ms,f32(2))
+    testing.expect_value(t,b.cpu_ms,f32(3))
+}
+
+@(test)
 profile_uses_the_drawn_view_and_compares_the_same_route_across_builds :: proc(t:^testing.T) {
     c:=Profile_Capture{id=1,state=.Done,requested=2,conditions={render={800,600}}}
     if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}

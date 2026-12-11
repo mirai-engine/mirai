@@ -517,12 +517,19 @@ the_capture_inspector_and_rail_share_the_selected_frame_across_history_windows :
     profiler_details_open(&s,c)
     testing.expect_value(t,g.modal,Modal.None)
     frames:[PROFILER_HISTORY*3]Profile_Frame_Record
-    for &f in frames {f.ns=MS}
+    for &f,i in frames {f.ns,f.start_ns=MS,i64(i)*MS}
     frames[1].ns=30*MS
     c.frames=frames[:]
-    zones:=[]Profile_Zone_Record{{name=0,frame=1,thread=1,ns=MS},{name=0,frame=len(frames)-1,thread=2,ns=2*MS}}
+    last:=len(frames)-1
+    frames[last].ns=2*MS
+    zones:=[]Profile_Zone_Record{{name=0,frame=1,thread=1,start_ns=MS,ns=MS},{name=0,frame=last,thread=2,start_ns=frames[last].start_ns,ns=2*MS}}
     c.names=[]string{"job"}
     c.zones=zones
+    c.threads=3
+    {
+        context.allocator=context.temp_allocator
+        profile_worker_times(c,zones)
+    }
     profiler_details_open(&s,profile_find(&s,0))
     testing.expect_value(t,g.modal,Modal.Profile_Capture)
     testing.expect(t,p.capture==41 && p.details.shown==41 && p.details.frame==1)

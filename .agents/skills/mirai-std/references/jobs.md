@@ -100,8 +100,9 @@ the mode of tests and deterministic runs.
 
 - `system_profile_set` records in a `base.Profile` with a ring per worker, which must outlive the
   system, a `job` zone per task and a `range` zone per range, in the ring of the worker that runs it
-  (the owner is 0). With `nil` it stops recording; without a profile it costs one atomic read per
-  task.
+  (the owner is 0). A `jobs.wait` interval covers a pending counter while the thread cannot
+  help. It ends before running another job. Jobs carry their submitter's profile tag, including
+  jobs run during another step's wait. With `nil` the system stops recording.
 - `system_stats` adds the counters of the workers; `temp_peak` is the most that a single task or
   range requested from temporary memory.
 

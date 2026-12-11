@@ -188,6 +188,8 @@ Api_Profile_Frame :: struct {
     gpu_measured:bool `mirai:"label=Every submission of the frame gave back its GPU times; without them gpu_ms and gpu are partial"`,
     bound:Profile_Bound `mirai:"label=What it waited for"`,
     workers_busy_ms:f32,
+    job_wait_ms:f32 `mirai:"label=Main thread unable to help while waiting for a job counter"`,
+    workers:[]Api_Profile_Worker `mirai:"label=By worker, from worker 1. Completed job intervals overlapping this frame"`,
     jobs:int,
     zones:[]Api_Profile_Tree `mirai:"label=Of the main thread by start"`,
     hidden_zones:int `mirai:"label=Deeper or shorter than asked or past the most listed"`,
@@ -196,6 +198,10 @@ Api_Profile_Frame :: struct {
     drawn:Api_Profile_Drawn `mirai:"optional,label=What the GPU counted of it, when that came back with its passes"`,
     allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in it; a stable frame gives nothing"`,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
+}
+Api_Profile_Worker :: struct {
+    busy_ms:f32 `mirai:"label=Elapsed in jobs outside observed counter waits. Other stalls may be included"`,
+    wait_ms:f32 `mirai:"label=Unable to help while a job counter was pending"`,
 }
 Api_Profile_Frames :: struct {
     id:int,
@@ -696,6 +702,9 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     if c.memory {out.memory={profile_mb(f.memory.world),profile_mb(i64(f.memory.process.private)),profile_mb(i64(f.memory.gpu))}}
     out.bound=profile_frame_bound(f)
     out.workers_busy_ms,out.jobs=profile_ms(f64(f.worker_ns)/1e6),f.jobs
+    out.job_wait_ms=profile_ms(f64(f.job_wait_ns)/1e6)
+    out.workers=make([]Api_Profile_Worker,len(f.workers))
+    for w,i in f.workers {out.workers[i]={profile_ms(f64(w.busy_ns)/1e6),profile_ms(f64(w.wait_ns)/1e6)}}
     zones:=make([dynamic]Api_Profile_Tree)
     for zone in c.zones[f.zone_first:][:f.zone_count] {
         ms:=f64(zone.ns)/1e6

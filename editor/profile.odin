@@ -82,13 +82,16 @@ Profile_Frame_Record :: struct {
     latency_ms:f32,
     zone_first,zone_count:int, // its zones of the main thread, by start
     pass_first,pass_count:int,
-    worker_ns:i64,      // time of the other threads in jobs
+    worker_ns,job_wait_ns:i64, // worker activity and main-thread counter waits
+    workers:[]Profile_Worker,
     jobs:int,
     memory:host.Profile_Memory, // at its end, of a capture with memory
     counted:bool,       // counts came back with its passes
     counts:gpu.Frame_Counts,
     allocations,allocated_bytes:u64, // what the allocator of the application gave in it
 }
+
+Profile_Worker :: struct {busy_ns,wait_ns:i64}
 
 Profile_Zone_Record :: struct {
     name,frame,thread,depth:int,
@@ -304,9 +307,9 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         if zone.thread==0 {
             append(&main,record)
             if zone.depth==1 && zone.name=="pacing" {c.frames[frame].pacing_ns+=zone.duration}
+            if zone.name==jobs.WAIT_ZONE {c.frames[frame].job_wait_ns+=zone.duration}
         } else {
             append(&workers,record)
-            if zone.depth==0 {c.frames[frame].worker_ns+=zone.duration;c.frames[frame].jobs+=1}
         }
     }
     slice.sort_by(main[:],proc(a,b:Profile_Zone_Record) -> bool {
@@ -373,6 +376,40 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         for i in 0..<len(c.frames)-1 {
             record:=&c.frames[i]
             record.between_ns=max(c.frames[i+1].start_ns-(record.start_ns+record.ns),0)
+        }
+    }
+    profile_worker_times(c,workers[:])
+}
+
+// Jobs close on the frame in which they finish. Charge each frame only its overlap,
+// excluding counter waits and the gaps between requests of a manual editor.
+@(private)
+profile_worker_times :: proc(c:^Profile_Capture,zones:[]Profile_Zone_Record) {
+    count:=max(c.threads-1,0)
+    if count==0 {return}
+    times:=make([]Profile_Worker,count*len(c.frames))
+    for &f,i in c.frames {f.workers=times[i*count:][:count]}
+    for z in zones {
+        waiting:=c.names[z.name]==jobs.WAIT_ZONE
+        if z.thread>count || z.thread<=0 || z.depth!=0 && !waiting {continue}
+        if z.depth==0 && !waiting {c.frames[z.frame].jobs+=1}
+        for i:=z.frame;i>=0;i-=1 {
+            f:=&c.frames[i]
+            end:=f.start_ns+f.ns+f.between_ns
+            if end<=z.start_ns {break}
+            ns:=max(min(end,z.start_ns+z.ns)-max(f.start_ns,z.start_ns),0)
+            w:=&f.workers[z.thread-1]
+            if waiting {
+                w.wait_ns+=ns
+                if z.depth>0 {w.busy_ns-=ns}
+            } else {w.busy_ns+=ns}
+        }
+    }
+    for &f in c.frames {
+        for &w in f.workers {
+            // A parent still running at capture stop has no completed zone.
+            w.busy_ns=max(w.busy_ns,0)
+            f.worker_ns+=w.busy_ns
         }
     }
 }
@@ -483,7 +520,7 @@ profile_frame_bound :: proc(f:Profile_Frame_Record) -> Profile_Bound {
 
 // The time of the main thread that was not waiting.
 profile_frame_cpu_ms :: proc(f:Profile_Frame_Record) -> f64 {
-    return max(profile_frame_ms(f)-f64(f.pacing_ns)/1e6-f64(f.wait_ms),0)
+    return max(profile_frame_ms(f)-f64(f.pacing_ns+f.job_wait_ns)/1e6-f64(f.wait_ms),0)
 }
 
 profile_spread :: proc(values:[]f64) -> base.Profile_Times {
