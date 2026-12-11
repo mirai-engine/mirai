@@ -73,10 +73,12 @@ profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^t
     recording:=recording_fixture(4)
     recording.frames[0].load={id=9,frame=3,ready=true,busy={.Navigation},reported={.Physics}}
     recording.frames[0].allocations,recording.frames[0].allocated_bytes=4,103
+    recording.frames[1].waits={submitted=true,submission=1,slot_ns=500000}
     recording.frames[0].lost_passes,recording.lost_passes=1,1
     for &z in recording.zones {
         if z.frame!=5 || z.name!="job" {continue}
         tag:=host.Profile_Origin{.Simulation,2} if z.thread==0 else host.Profile_Origin{.Load,1}
+        z.name="jobs.wait"
         z.own={allocations=1,allocated_bytes=z.thread==0?50:51,tag=transmute(u64)tag}
     }
     c:=Profile_Capture{id=1,state=.Done,requested=2}
@@ -87,6 +89,12 @@ profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^t
         profile_build(&c,recording,app)
     }
     frame:=profile_frame_out(&c,0,1,0)
+    testing.expect_value(t,c.frames[1].waited_frame,0)
+    testing.expect_value(t,c.frames[0].waited_frame,-1)
+    if testing.expect_value(t,len(frame.job_waits),2) {
+        testing.expect(t,frame.job_waits[0].step=="world_tick" && frame.job_waits[0].ns==MS)
+        testing.expect(t,frame.job_waits[1].step=="spawn" && frame.job_waits[1].thread==1)
+    }
     testing.expect_value(t,frame.allocations,Api_Allocations{4,103})
     if !testing.expect_value(t,len(frame.allocation_sources),2) {return}
     a,b:=frame.allocation_sources[0],frame.allocation_sources[1]
@@ -772,7 +780,7 @@ a_frame_names_what_it_took_its_time_in :: proc(t:^testing.T) {
             for &zone in c.zones[profile_main_zones(c):] {zone.ns,zone.self_ns=500*MS,500*MS}
         },.Zone,"a",11,3,true,true,"jobs of other threads do not count"},
         {"frames that cost alike",4,proc(c:^Profile_Capture) {c.frames[0].between_ns=0},.Zone,"a",3,3,false,true,"no outlier"},
-        {"a wait for the GPU",12,proc(c:^Profile_Capture) {c.frames[1].wait_ms=10},.Gpu_Wait,"",10,0.5,true,true,"did not come back"},
+        {"a wait for the GPU",12,proc(c:^Profile_Capture) {c.frames[1].wait_ms=10},.Gpu_Wait,"",10,0.5,true,true,"No individual GPU pass"},
         {"a wait for the display",12,proc(c:^Profile_Capture) {c.frames[1].pacing_ns=8*MS},.Pacing,"",8,2,true,true,"not a cost"},
         {"time no zone covers",12,proc(c:^Profile_Capture) {c.frames[1].between_ns=30*MS},.Unknown,"",31,3,true,false,"Nothing says what ran"},
         {"zones lost",12,proc(c:^Profile_Capture) {c.lost=5},.Zone,"a",11,3,true,false,"A hypothesis: 5 zones were lost"},
@@ -796,7 +804,7 @@ a_frame_names_what_it_took_its_time_in :: proc(t:^testing.T) {
             testing.expectf(t,abs(split.wall-split.work-split.wait-split.unknown)<1e-9 && split.work>=0 && split.wait>=0 && split.unknown>=0,"%s, frame %d: %v",k.name,i,split)
         }
     }
-    // The pass suspected of a wait for the GPU is the one most over its usual time in the frame.
+    // Work submitted after a slot wait cannot have caused it.
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,12)) {return}
     defer profile_capture_free(&c)
@@ -806,9 +814,11 @@ a_frame_names_what_it_took_its_time_in :: proc(t:^testing.T) {
     c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,2,true
     c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured=2,2,true
     c.frames[1].wait_ms=10
+    c.frames[1].waits={slot_ns=9*MS,image_ns=MS,submitted=true,submission=1}
+    c.frames[1].waited_frame=0
     profile_read(&c)
     out:=profile_cause_out(&c,c.reading.cause)
-    testing.expectf(t,out.code==.Gpu_Wait && out.zone=="shadows" && strings.contains(out.evidence,"Suspected, not confirmed"),"%v",out)
+    testing.expectf(t,out.code==.Gpu_Wait && out.zone=="" && strings.contains(out.evidence,"from frame 0") && strings.contains(out.evidence,"Image acquisition"),"%v",out)
 }
 
 // The frames over a budget and the longest run of consecutive ones; a budget

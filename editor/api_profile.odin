@@ -100,7 +100,7 @@ Api_Profile_Block :: struct {
 Api_Profile_Split :: struct {
     wall_ms:f32 `mirai:"label=From the start of a frame to the start of the next"`,
     work_ms:f32 `mirai:"label=Of the main thread inside its zones, without its waits"`,
-    wait_ms:f32 `mirai:"label=Of the main thread for the frame limit or the display and for a frame slot of the GPU"`,
+    wait_ms:f32 `mirai:"label=Main thread waiting for jobs, pacing, a GPU slot or the display"`,
     unknown_ms:f32 `mirai:"label=Of the wall time inside no zone, in the frame outside its parts and between frames: nothing says what ran"`,
     parallel_ms:f32 `mirai:"label=Summed over the other threads in their jobs: it ran beside the wall time, is no part of it and can exceed it"`,
 }
@@ -111,7 +111,7 @@ Api_Profile_Loss :: struct {
 Api_Profile_Cause :: struct {
     frame:int `mirai:"label=The frame it is the cause of, by index in the capture"`,
     code:Profile_Cause_Kind `mirai:"label=Zone: code of the main thread; Gpu_Wait: the main thread waited for a frame slot of the GPU; Pacing: it waited for the frame limit or the display; Unknown: time inside no zone"`,
-    zone:string `mirai:"optional,label=Zone: the zone, a loop function or a part of the frame, whose own time is the most over its usual one. Gpu_Wait: the GPU pass suspected"`,
+    zone:string `mirai:"optional,label=Zone: the zone, a loop function or a part of the frame, whose own time is the most over its usual one"`,
     owner:Profile_Owner `mirai:"optional,label=Who declares the loop function the zone measures; absent on a zone that measures none"`,
     plugin:string `mirai:"optional,label=Of a Plugin owner"`,
     ms:f32 `mirai:"label=What it took in the frame: of a zone its own time, where the zones inside it count in the innermost alone and the jobs of the other threads in none"`,
@@ -235,6 +235,9 @@ Api_Profile_Frame :: struct {
     time:Api_Profile_Split `mirai:"label=Where its wall time went"`,
     cause:Api_Profile_Cause `mirai:"optional,label=What it took its time in"`,
     workers_busy_ms:f32,
+    waits:rhi.Frame_Waits `mirai:"label=GPU slot and image acquisition costs. Submission identifies the previous use of the slot when submitted"`,
+    waited_frame:int `mirai:"label=Capture index of the submission awaited, -1 if unknown or outside the capture"`,
+    job_waits:[]Profile_Job_Wait `mirai:"optional,label=Blocked job counter intervals ending in this frame. An absent step means the caller is unknown"`,
     job_wait_ms:f32 `mirai:"label=Main thread unable to help while waiting for a job counter"`,
     workers:[]Api_Profile_Worker `mirai:"label=By worker, from worker 1. Completed job intervals overlapping this frame"`,
     jobs:int,
@@ -669,8 +672,6 @@ profile_cause_out :: proc(c:^Profile_Capture,cause:Profile_Cause) -> (out:Api_Pr
     case .Zone:
         out.zone=c.names[cause.name]
         if cause.name<len(c.owners) {out.owner,out.plugin=c.owners[cause.name].owner,c.owners[cause.name].plugin}
-    case .Gpu_Wait:
-        if cause.name>=0 {out.zone=c.pass_names[cause.name]}
     }
     out.evidence,out.next=profile_cause_text(c,cause)
     return
@@ -724,6 +725,7 @@ profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out
     out.time=profile_split_out(profile_frame_split(c,index))
     out.cause=profile_cause_out(c,profile_frame_cause(c,index))
     out.workers_busy_ms,out.jobs=profile_ms(f64(f.worker_ns)/1e6),f.jobs
+    out.waits,out.waited_frame,out.job_waits=f.waits,f.waited_frame,f.job_waits
     out.job_wait_ms=profile_ms(f64(f.job_wait_ns)/1e6)
     out.workers=make([]Api_Profile_Worker,len(f.workers))
     for w,i in f.workers {out.workers[i]={profile_ms(f64(w.busy_ns)/1e6),profile_ms(f64(w.wait_ns)/1e6)}}

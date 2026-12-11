@@ -188,7 +188,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   capture is built. `profile.summary`, `profile.frames`, `profile.compare` and the
   [Profiler](../../mirai-editor/references/panels.md#layout) all answer it, so an agent and a
   person name the same frame, cause and losses. Frames go by 0-based index in both.
-  - `losses[]` (`code`, `text`): `No_Frames`, `Stopped`, `Zones_Lost`, `Gpu_Unmeasured` (a drawn
+  - `losses[]` (`code`, `text`): `No_Frames`, `Stopped`, `Zones_Lost`, `Passes_Lost`,
+    `Resized`, `Gpu_Unmeasured` (a drawn
     frame of a device lacks GPU times), `Cold`, `Vsync`, `Frame_Limit`, `Validation`,
     `Stand_Ins`. `comparable` is true only without losses, and each `text` says how to record
     without it. `notes` keep what does not invalidate (build optimization, headless, what bounds
@@ -202,10 +203,18 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     wall time, no part of it, and it can exceed it.
   - `cause` (of the worst frame in the summary, per frame in `profile.frames`): `code` `Zone`
     (the main thread zone whose own time is the most over its median in the capture, with its
-    `owner`), `Gpu_Wait` (`zone` is the pass suspected), `Pacing` or `Unknown` (time no zone
+    `owner`), `Gpu_Wait` (slot or image), `Pacing` or `Unknown` (time no zone
     covers); `ms`, `usual_ms`, `outlier`, `confirmed` (false: a hypothesis, as zones were lost
     or nothing names the time), `evidence` and `next`, the call that confirms or refutes it.
     A nested zone counts in the innermost alone and the jobs of other threads in none.
+  - `profile.frames` separates the job counter waits from useful work each thread did while
+    helping. `job_waits` gives the interval, thread, activity and step when known. `waits` names
+    the previous GPU submission and separates its slot wait from the image or presenter wait.
+    `waited_frame` is its capture index, or -1 outside the recording. A pass submitted after a
+    wait cannot explain it.
+  - `allocation_sources` counts successful requests once, in the innermost zone. A worker
+    inherits its submitter. The per-frame totals can also include unknown requests outside
+    zones. A capture keeps the originating step and plugin across reloads.
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (version 3 keeps the losses,
   p99, worst frame, frames over 16.667 ms and their longest block; an older file is refused, so
   save it again). `profile.compare` takes `base` or `baseline` (not both). On a condition
@@ -218,7 +227,10 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   on one capture a side: `mirai bench compare` alternates pairs to tell a small change from the
   drift between two runs.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
-  `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
+  `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`). `control_frame` is one-based
+  from load start. It requires a drawn game tick with a focused local drive, live collision
+  and ready local sections. Zero means unobserved. An intro can hold control past residency.
+  Match `controlled_body` to `play.player` and the load id and frame in `profile.frames`.
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
   opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,

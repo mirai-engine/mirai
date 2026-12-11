@@ -1283,19 +1283,27 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 }
 
 @(private)
-frame_collect :: proc(d: ^Device, slot: int) -> bool {
+frame_collect :: proc(d: ^Device, slot: int, waits: ^Frame_Waits = nil) -> bool {
 	f := &d.frames[slot]
+	start := present_now_ns()
 	if !vk_wait_timeline(d, f.signal_value) {return false}
+	if waits != nil && f.submitted {
+		waits.slot_ns = present_now_ns() - start
+		waits.submission, waits.submitted = f.number, true
+	}
 	vk_collect_timestamps(d, f)
 	return d.failure == .None
 }
 
 // Begins recording a frame. Without present it takes no image of the
 // swapchain: the frame draws only into textures, for a capture.
-frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
+frame_begin :: proc(
+	d: ^Device, present := true, waits: ^Frame_Waits = nil,
+) -> (cmd: ^Command_List, ok: bool) {
+	if waits != nil {waits^ = {}}
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
 	f := &d.frames[d.slot]
-	if !frame_collect(d, d.slot) {return nil, false}
+	if !frame_collect(d, d.slot, waits) {return nil, false}
 	// Before the deletions: the copy of this slot stops naming what goes.
 	vk_table_take(d, table_copy(false, d.slot))
 	vk_flush_deletions(d, f)
@@ -1311,14 +1319,16 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	f.paced = false
 	f.begun_ns = present_now_ns()
 	if d.has_swapchain && present {
-		paced, ready := present_frame_begin(d)
+		paced, ready := present_frame_begin(d, waits)
 		if !ready {return nil, false}
 		f.paced = paced
 	}
 	if d.has_swapchain && present && !f.paced {
 		sc := &d.swapchain
 		if !swapchain_refresh(d) || sc.handle == 0 {return nil, false}
+		start := present_now_ns()
 		result := d.dvk.AcquireNextImageKHR(d.handle, sc.handle, GPU_WAIT_LIMIT_NS, f.acquire, 0, &f.image_index)
+		if waits != nil {waits.image_ns = present_now_ns() - start}
 		if result == .ERROR_OUT_OF_DATE_KHR {sc.stale = true; return nil, false}
 		if vk_surface_lost(d, result) {return nil, false}
 		// A compositor may hold the images of a hidden window: the frame is skipped, not the device.

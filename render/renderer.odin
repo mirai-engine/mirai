@@ -308,9 +308,10 @@ Stats :: struct {
 	view_ev100_count:  int, // number of active window views recorded in view_ev100
 	exposure_settling: bool, // its auto exposure: nothing of its generation read back yet, or still coming to what it meters
 	timings:           []rhi.Gpu_Timing,
+	waits:             rhi.Frame_Waits, // part of cpu_begin_ms
 	// Time of the calling thread in the parts of the last frame, in ms.
 	cpu_prepare_ms:    f32, // geometry commit, capacities and targets
-	cpu_begin_ms:      f32, // rhi.frame_begin: the wait for a frame slot and for the image
+	cpu_begin_ms:      f32, // all of rhi.frame_begin, including slot cleanup and setup
 	cpu_record_ms:     f32, // uploads and the commands of every pass
 	cpu_end_ms:        f32, // rhi.frame_end: submit and present
 	generated:         bool, // the frame drew an image the window shows before its own (frame generation)

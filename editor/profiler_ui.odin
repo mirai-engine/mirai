@@ -465,7 +465,7 @@ profiler_sample_finish :: proc(s:^Session,w:core.World_Ref,sample:^Profiler_Samp
     if w.data!=nil {sample.counters.entities=core.world_entities(w).alive}
     if r:=app.renderer;r!=nil {
         stats:=gpu.renderer_stats(r)
-        sample.wait_ms,sample.prepare_ms,sample.record_ms,sample.end_ms=stats.cpu_begin_ms,stats.cpu_prepare_ms,stats.cpu_record_ms,stats.cpu_end_ms
+        sample.wait_ms,sample.prepare_ms,sample.record_ms,sample.end_ms=rhi.waits_ms(stats.waits),stats.cpu_prepare_ms,stats.cpu_record_ms,stats.cpu_end_ms
         sample.gpu_ms=stats.gpu_ms
         profiler_counters_read(&sample.counters,stats)
     }
@@ -1373,11 +1373,17 @@ profiler_reading :: proc(s:^Session,c:^Profile_Capture) {
     if over.block_frames>0 {
         profiler_counter(ctx,"Longest block over it",fmt.tprintf("%s ms, %d from index %d",profiler_ms_text(f32(over.block_ms)),over.block_frames,over.block_first),warn)
     }
-    if p.read_frame<len(c.frames) {
+    if p.read_frame>=0 && p.read_frame<len(c.frames) {
         split:=p.split
         profiler_counter(ctx,fmt.tprintf("Index %d, wall time",p.read_frame),fmt.tprintf("%s ms",profiler_ms_text(f32(split.wall))))
         profiler_counter(ctx,"    work in zones",profiler_ms_text(f32(split.work)))
         profiler_counter(ctx,"    waits",profiler_ms_text(f32(split.wait)))
+        f:=&c.frames[p.read_frame]
+        if f.waits.submitted {
+            name:=fmt.tprintf("      GPU slot for frame %d",f.waited_frame) if f.waited_frame>=0 else "      GPU slot (outside capture)"
+            profiler_counter(ctx,name,fmt.tprintf("%.3f ms",f64(f.waits.slot_ns)/1e6))
+        }
+        if f.waits.image_ns>0 {profiler_counter(ctx,"      image",fmt.tprintf("%.3f ms",f64(f.waits.image_ns)/1e6))}
         profiler_counter(ctx,"    unknown",profiler_ms_text(f32(split.unknown)),warn if split.unknown>=max(split.work,PROFILE_CAUSE_MS) else ui.Color{})
         profiler_counter(ctx,"Workers, beside the wall time",fmt.tprintf("%s ms",profiler_ms_text(f32(split.parallel))))
         profiler_cause(s,c)
@@ -1402,12 +1408,7 @@ profiler_cause :: proc(s:^Session,c:^Profile_Capture) {
             if profiler_zone_name(&zone)==name[:min(len(name),PROFILER_NAME)] {row,owner=i,profiler_owner_text(&zone)}
         }
     case .Gpu_Wait:
-        name="GPU wait"
-        if cause.name>=0 {
-            for &pass,i in p.passes[:p.pass_count] {
-                if profiler_pass_name(&pass)==c.pass_names[cause.name] {row=i}
-            }
-        }
+        name="GPU slot or display"
     case .Pacing:  name="pacing"
     case .Unknown: name="unknown"
     case .None:
@@ -1417,10 +1418,7 @@ profiler_cause :: proc(s:^Session,c:^Profile_Capture) {
     if it.clicked {
         profiler_tab_set(s,.Gpu if cause.kind==.Gpu_Wait else .Cpu)
         p.focus,p.focus_all=.None,false
-        switch {
-        case row<0:
-        case cause.kind==.Gpu_Wait: p.category_open+={p.passes[row].category}
-        case:
+        if row>=0 {
             part:=p.zones[row].part
             p.part_open[int(part) if part>=0 else len(PROFILE_PARTS)]=true
         }
@@ -1817,6 +1815,14 @@ profiler_worker_rows :: proc(s:^Session) {
     shown:=&p.shown
     kit.section(ctx,"Workers",fmt.tprintf("%s ms in %d jobs",profiler_ms_text(shown.worker_ms),shown.jobs))
     if shown.job_wait_ms>0 {profiler_row(ctx,0,{name="Main waiting for jobs",value=profiler_ms_text(shown.job_wait_ms)})}
+    if c:=profile_find(s,p.capture);p.capture!=0 && c!=nil && int(shown.number)<len(c.frames) {
+        waits:=c.frames[shown.number].job_waits
+        for w in waits[:min(6,len(waits))] {
+            caller:=w.step if w.step!="" else "unknown step"
+            profiler_counter(ctx,fmt.tprintf("T%d / %s",w.thread,caller),fmt.tprintf("%.3f ms",f64(w.ns)/1e6))
+        }
+        if len(waits)>6 {profiler_counter(ctx,"More counter waits",fmt.tprintf("%d",len(waits)-6))}
+    }
     if p.workers==0 {
         ui.label(ctx,"No job ran on another thread",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
         return

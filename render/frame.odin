@@ -614,8 +614,9 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     if !prepared_ok {return false}
     prepared:=time.tick_now()
-    zone=render_zone_begin(r,"gpu slot")
-    cmd,began:=rhi.frame_begin(d,!frame.offscreen)
+    zone=render_zone_begin(r,"frame begin")
+    waits:rhi.Frame_Waits
+    cmd,began:=rhi.frame_begin(d,!frame.offscreen,&waits)
     base.profile_end(zone)
     if !began {
         gpu_submission_keep(r,false)
@@ -709,6 +710,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
             rhi.cmd_timestamp(cmd,"previews")
             previews_pass(r,cmd,slot)
         }
+        rhi.cmd_timestamp(cmd,"ui")
         compose_views(r,cmd,{ui=frame.ui},slot,&ui_written)
         base.profile_end(zone)
     } else if recorded_ok && !alone && r.view_count==0 {
@@ -783,6 +785,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
 	ended := time.tick_now()
 	r.stats.cpu_prepare_ms = f32(time.duration_milliseconds(time.tick_diff(started, prepared)))
 	r.stats.cpu_begin_ms = f32(time.duration_milliseconds(time.tick_diff(prepared, begun)))
+	r.stats.waits = waits
 	r.stats.cpu_record_ms = f32(time.duration_milliseconds(time.tick_diff(begun, recorded)))
 	r.stats.cpu_end_ms = f32(time.duration_milliseconds(time.tick_diff(recorded, ended)))
 

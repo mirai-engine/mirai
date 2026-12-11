@@ -84,6 +84,9 @@ Profile_Frame_Record :: struct {
     pass_first,pass_count:int,
     worker_ns,job_wait_ns:i64, // worker activity and main-thread counter waits
     workers:[]Profile_Worker,
+    job_waits:[]Profile_Job_Wait,
+    waits:rhi.Frame_Waits,
+    waited_frame:int, // previous submission in this capture, -1 if outside it
     jobs:int,
     memory:host.Profile_Memory, // at its end, of a capture with memory
     counted:bool,       // counts came back with its passes
@@ -92,6 +95,13 @@ Profile_Frame_Record :: struct {
     sources:[]Profile_Allocation,
     load:host.Load_Frame,
     lost_zones,lost_passes:u64,
+}
+
+Profile_Job_Wait :: struct {
+    frame,thread:int,
+    activity:host.Profile_Activity,
+    step:string, // empty when the counter was awaited outside a known step
+    start_ns,ns:i64, // relative to the start of the capture, whole interval
 }
 
 Profile_Worker :: struct {busy_ns,wait_ns:i64}
@@ -313,21 +323,26 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     main:=make([dynamic]Profile_Zone_Record,0,len(recording.zones),context.temp_allocator)
     workers:=make([dynamic]Profile_Zone_Record,0,len(recording.zones),context.temp_allocator)
     sources:=make([dynamic]Profile_Allocation,context.temp_allocator)
+    waits:=make([dynamic]Profile_Job_Wait,context.temp_allocator)
     for zone,i in recording.zones {
         frame,found:=numbers[zone.frame]
         if !found || zone.duration<0 {continue}
-        if zone.allocations!=0 {
+        if zone.allocations!=0 || zone.name==jobs.WAIT_ZONE {
             origin:=host.profile_origin(zone)
-            operation:=name_of(&ids,&names,zone.name)
-            source:=Profile_Allocation{frame=frame,thread=int(zone.thread),activity=origin.activity,
-                operation=names[operation],count=zone.allocations,bytes=zone.allocated_bytes}
+            step,plugin:string
             if app!=nil && app.info!=nil && origin.step_id>0 && int(origin.step_id)<=len(app.info.steps) {
-                step:=app.info.steps[origin.step_id-1]
-                step_name:=name_of(&ids,&names,step.name)
-                source.step=names[step_name]
-                source.plugin=strings.clone(step.plugin)
+                caller:=app.info.steps[origin.step_id-1]
+                at:=name_of(&ids,&names,caller.name)
+                step,plugin=names[at],caller.plugin
             }
-            append(&sources,source)
+            if zone.allocations!=0 {
+                operation:=name_of(&ids,&names,zone.name)
+                append(&sources,Profile_Allocation{frame,int(zone.thread),origin.activity,
+                    names[operation],step,strings.clone(plugin),zone.allocations,zone.allocated_bytes})
+            }
+            if zone.name==jobs.WAIT_ZONE {
+                append(&waits,Profile_Job_Wait{frame,int(zone.thread),origin.activity,step,zone.start-epoch,zone.duration})
+            }
         }
         if zone.thread==0 && zone.depth==0 && zone.name=="frame" {
             c.frames[frame].start_ns,c.frames[frame].ns=zone.start-epoch,zone.duration
@@ -340,6 +355,20 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             if zone.name==jobs.WAIT_ZONE {c.frames[frame].job_wait_ns+=zone.duration}
         } else {
             append(&workers,record)
+        }
+    }
+    // A worker can finish between the drain of its ring and the next frame.
+    if len(waits)>0 {
+        slice.stable_sort_by(waits[:],proc(a,b:Profile_Job_Wait) -> bool {
+            if a.frame!=b.frame {return a.frame<b.frame}
+            if a.thread==0 && b.thread!=0 {return true}
+            if a.thread!=0 && b.thread==0 {return false}
+            return a.ns>b.ns
+        })
+        kept:=slice.clone(waits[:])
+        for wait,i in kept {
+            f:=&c.frames[wait.frame]
+            f.job_waits=kept[i-len(f.job_waits):i+1]
         }
     }
     if len(sources)>0 {
@@ -392,6 +421,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     camera:=recording.first_camera
     c.run.camera={camera.position,camera.forward,camera.up,camera.fov_y}
     sized:=false
+    prior:=0
     for frame,i in recording.frames {
         // The previous frame can belong to another viewport, e.g. on entering Play.
         if frame.drawn && frame.render_width>0 {
@@ -400,6 +430,12 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             if c.conditions.render!=size {c.run.resized=true}
         }
         record:=&c.frames[i]
+        record.waits,record.waited_frame=frame.waits,-1
+        if frame.waits.submitted {
+            n:=frame.waits.submission
+            for prior<i && recording.frames[prior].device_end<=n {prior+=1}
+            if prior<i && recording.frames[prior].device_first<=n {record.waited_frame=prior}
+        }
         record.wait_ms,record.gpu_ms,record.gpu_measured=frame.render_wait_ms,frame.gpu_ms,host.profile_gpu_measured(frame)
         record.render_prepare_ms,record.render_record_ms,record.render_end_ms=frame.render_prepare_ms,frame.render_record_ms,frame.render_end_ms
         record.drawn=frame.drawn

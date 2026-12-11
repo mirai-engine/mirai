@@ -39,9 +39,8 @@ Profile_Cause_Kind :: enum u8 {None,Zone,Gpu_Wait,Pacing,Unknown}
 Profile_Cause :: struct {
     kind:Profile_Cause_Kind,
     frame:int,       // -1: no frame
-    name:int,        // Zone: into the names of the capture; Gpu_Wait: into its pass names, the pass suspected; -1: none
+    name:int,        // Zone index into the names of the capture, -1 without one
     ms,usual_ms:f64, // what it took in the frame, and the median of that over the frames
-    pass_ms,pass_usual_ms:f64, // of the pass suspected
     outlier:bool,    // ms is over usual_ms by PROFILE_CAUSE_MS; else the frame took what its frames take
     confirmed:bool,  // measured inside what it names; else a hypothesis: nothing names the time, or zones were lost
 }
@@ -154,13 +153,6 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
         cause.kind,cause.ms,cause.usual_ms=.Pacing,f64(f.pacing_ns)/1e6,r.usual_pacing
     case .Gpu:
         cause.kind,cause.ms,cause.usual_ms=.Gpu_Wait,profile_sane(f64(f.wait_ms)),r.usual_wait
-        if f.lost_passes>0 || !f.gpu_measured || len(r.usual_pass)!=len(c.pass_names) {break}
-        own:=make([]f64,len(c.pass_names),context.temp_allocator)
-        for pass in c.passes[f.pass_first:][:f.pass_count] {own[pass.name]+=f64(pass.ns)/1e6}
-        for ms,i in own {
-            if ms<=0 || (cause.name>=0 && ms-r.usual_pass[i]<=cause.pass_ms-cause.pass_usual_ms) {continue}
-            cause.name,cause.pass_ms,cause.pass_usual_ms=i,ms,r.usual_pass[i]
-        }
     case .Cpu:
         if len(r.usual_self)!=len(c.names) {break}
         own:=make([]f64,len(c.names),context.temp_allocator)
@@ -214,9 +206,17 @@ profile_cause_text :: proc(c:^Profile_Capture,cause:Profile_Cause) -> (evidence,
         strings.write_string(&b,". The zones inside it and the jobs of other threads do not count in it")
         next=fmt.tprintf(`profile.zone {{"id":%d,"name":"%s"}} lists the zones inside it and the frames where it took the longest; profile.frames {{"id":%d,"first":%d}} shows the frame zone by zone`,c.id,c.names[cause.name],c.id,cause.frame)
     case .Gpu_Wait:
-        fmt.sbprintf(&b,"; its main thread waited %.2f ms for a frame slot of the GPU (usual %.2f), which was still drawing earlier frames",cause.ms,cause.usual_ms)
-        if cause.name>=0 {fmt.sbprintf(&b,". Suspected, not confirmed: the pass %s took %.2f ms in it (usual %.2f)",c.pass_names[cause.name],cause.pass_ms,cause.pass_usual_ms)} else {strings.write_string(&b,". Its GPU times did not come back, so no pass is suspected")}
-        next=fmt.tprintf(`profile.frames {{"id":%d,"first":%d,"count":3}} lists the GPU passes of the frames in flight then; profile.cost counts what the meshes and materials of the view cost`,c.id,max(cause.frame-2,0))
+        f:=&c.frames[cause.frame]
+        fmt.sbprintf(&b,". The main thread waited %.2f ms (usual %.2f)",cause.ms,cause.usual_ms)
+        if f.waits.submitted {
+            fmt.sbprintf(&b,". Frame slot for submission %d took %.2f ms",f.waits.submission,f64(f.waits.slot_ns)/1e6)
+            if f.waited_frame>=0 {fmt.sbprintf(&b," from frame %d",f.waited_frame)}
+        }
+        if f.waits.image_ns>0 {fmt.sbprintf(&b,". Image acquisition took %.2f ms",f64(f.waits.image_ns)/1e6)}
+        strings.write_string(&b,". No individual GPU pass is proven responsible")
+        if f.waited_frame>=0 && f.waits.submitted {
+            next=fmt.tprintf(`profile.frames {{"id":%d,"first":%d,"count":1}} shows the earlier submission's work`,c.id,f.waited_frame)
+        } else {next="Record from earlier in the route and compare with presentation disabled"}
     case .Pacing:
         fmt.sbprintf(&b,"; %.2f of them waited for the frame limit or the display (usual %.2f): its time is the limit, not a cost",cause.ms,cause.usual_ms)
         next="Record without VSync or a frame limit (settings.set), or in a headless editor"

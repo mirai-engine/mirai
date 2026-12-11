@@ -71,6 +71,14 @@ if kind, text := rhi.device_failure(dev); kind != .None { return text }
 
 ## Frames and presentation
 
+- `frame_begin(d, present, &waits)` resets `Frame_Waits` and measures the calling thread.
+  `slot_ns` covers the timeline or command buffer wait for the slot's previous submission.
+  `submitted` makes `submission` valid, including frame zero. An unused slot or one already
+  collected by `frame_timings_take` has no submission to report. `image_ns` covers direct image
+  acquisition or the presenter's existing pair wait, once. It stays zero offscreen. These
+  intervals include call overhead even when ready. They cannot tell how long the GPU ran.
+  `waits_ms` adds both for the profiled draw. The renderer's `cpu_begin_ms` also includes timing
+  collection, table updates, deletions and recording setup. Readbacks follow it.
 - `MAX_FRAMES_IN_FLIGHT` (2) with per-frame upload ring; oversized `frame_alloc` allocates a
   per-frame buffer (capped at `max_storage_range`, `MAX_FRAME_OVERSIZED`).
 - Between frames: `buffer_upload`, `texture_upload`, `texture_upload_levels` and
