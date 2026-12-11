@@ -495,7 +495,7 @@ run_phase :: proc(app:^App,loop:core.Loop,phase:core.Phase,phases:core.Phases,wo
     fixed:base.Profile_Scope
     if loop==.Game && phase==.Fixed {
         fixed=profile_part(app,"fixed",.Simulation)
-        if app.load_profile.loading {app.load_profile.driven,app.load_profile.colliding=core.NONE,core.NONE}
+        if app.load_profile.control_pending && app.played_count==1 {app.load_profile.driven,app.load_profile.colliding=core.NONE,core.NONE}
     }
     run(world,app.shared,editor,app)
     base.profile_end(fixed)

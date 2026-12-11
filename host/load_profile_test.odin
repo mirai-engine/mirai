@@ -74,3 +74,26 @@ load_pipelines_note_says_why_pipelines_compiled :: proc(t:^testing.T) {
         for word in c.words {testing.expectf(t,strings.contains(note,word),"%s: %q says %q",c.name,note,word)}
     }
 }
+
+@(test)
+control_after_an_intro_keeps_the_original_residency :: proc(t:^testing.T) {
+    app:=App{allocator=context.allocator,played_count=1}
+    defer load_profile_destroy(&app)
+    id:=load_open(&app,.Play,"intro")
+    load_ready(&app,.Play,1)
+    app.stats.ticks+=1
+    load_profile_frame(&app,true)
+    first,ok:=load_summary(&app,.Play,0,context.temp_allocator)
+    testing.expect(t,ok && first.state==.Done && first.control_frame==0)
+    app.stats.ticks+=1
+    app.load_profile.colliding=7
+    load_profile_frame(&app,false)
+    app.stats.ticks+=1
+    app.load_profile.colliding=9
+    seen:=load_profile_frame(&app,true)
+    testing.expect(t,seen.id==id && seen.frame==3 && seen.controlled_body==9)
+    last,_:=load_summary(&app,.Play,0,context.temp_allocator)
+    testing.expect(t,last.control_frame==3 && last.controlled_body==9 && last.frames==1)
+    testing.expect(t,last.resident_ms==first.resident_ms && last.control_ms>=last.resident_ms)
+    testing.expect(t,!app.load_profile.control_pending)
+}

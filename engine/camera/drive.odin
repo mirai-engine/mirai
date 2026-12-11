@@ -78,7 +78,7 @@ camera_drive :: proc(
         wish:=input.seat_vector(move_actions,seat,.Move)
         held,stays:=look_held(view.sight.shown,seat)
         if stays {wish={}}
-        if app!=nil && host.load_under_way(app) && !stays && input.seat_local(source) &&
+        if app!=nil && app.load_profile.control_pending && app.played_count==1 && !stays && input.seat_local(source) &&
            seat==input.focused(view.sight.seat_state,view.sight.seats) &&
            input.seat_can_receive(bindings.ptr,move_actions.runtime,seat,input.action_of(move_actions,.Move)) {
             app.load_profile.driven=body

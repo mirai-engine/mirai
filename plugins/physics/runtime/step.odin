@@ -281,7 +281,7 @@ physics_step :: proc(
     if gravities!=nil {gravity_apply(state,gravities,{volumes,worlds,parents,sections,splines},problems)}
     sim.world_step(w,time.dt)
     w.desc.parallel_user=nil
-    if host.load_under_way(app) && !s.resimulating && synced && state.unmade=={} {
+    if app!=nil && app.load_profile.control_pending && app.played_count==1 && !s.resimulating && synced && state.unmade=={} {
         body:=app.load_profile.driven
         if body!=core.NONE && collision_active(state,body) {
             at,placed:=core.get(worlds,body)

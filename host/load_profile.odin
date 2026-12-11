@@ -185,6 +185,8 @@ Load_Profile :: struct {
     records:[Load_Kind]Load_Record,
     current:Load_Kind,
     loading:bool, // records[current] is Loading
+    control_pending:bool, // local input may remain held past residency
+    control_frames:int,
     driven,colliding:core.Entity, // the game tick's candidate and the body confirmed by physics
     next:u64,     // id of the next record
     children:i64, // ns of the assets loaded inside the one that loads at once on the thread of the assets
@@ -215,6 +217,7 @@ load_open :: proc(app:^App,kind:Load_Kind,name:string) -> u64 {
         r.pipelines_from=load_pipelines_now(app)
     }
     p.current,p.loading=kind,true
+    p.control_pending,p.control_frames=false,0
     p.driven,p.colliding=core.NONE,core.NONE
     p.children,p.loaded=0,false
     load_steps_start(app)
@@ -235,6 +238,7 @@ load_ready :: proc(app:^App,kind:Load_Kind,entities:=-1) {
     r.ready=true
     r.ready_ns=time.duration_nanoseconds(time.tick_since(r.started))
     r.ticks=app.stats.ticks
+    p.control_pending=true
     r.first_tick_frame,r.physics_clear_frame=0,0
     r.first_tick_ns,r.physics_clear_ns=0,0
     r.control_frame,r.control_ns,r.controlled_body=0,0,core.NONE
@@ -434,8 +438,21 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     p.reports=p.reports-reported+busy_reported
     loaded:=p.loaded
     p.loaded=false
-    if !p.loading {return}
+    if !p.loading && !p.control_pending {return}
     r:=&p.records[p.current]
+    p.control_frames+=1
+    game_tick:=r.ready && app.played_count>0 && app.stats.ticks>r.ticks
+    r.ticks=app.stats.ticks
+    defer p.colliding=core.NONE
+    if !p.loading && (r.state!=.Done || app.played_count==0) {p.control_pending=false;return}
+    control:=game_tick && drawn && p.control_pending && p.colliding!=core.NONE
+    if !p.loading && !control {return}
+    now:=time.duration_nanoseconds(time.tick_since(r.started))
+    if control {
+        r.control_frame,r.control_ns,r.controlled_body=p.control_frames,now,p.colliding
+        p.control_pending=false
+        if !p.loading {return {r.id,p.control_frames,now,{},reported,r.ready,true,p.colliding}}
+    }
     r.frames+=1
     load_steps_add(app)
     busy:=p.reports
@@ -444,7 +461,6 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     if pending.assets>0 {busy+={.Uploads}}
     if pending.programs+pending.pipelines>0 {busy+={.Pipelines}}
     if load_animations_pending(app) {busy+={.Animations}}
-    now:=time.duration_nanoseconds(time.tick_since(r.started))
     for b in busy {
         w:=&r.waits[b]
         if w.frames==0 {w.first_ns,w.first_frame=now,r.frames}
@@ -454,15 +470,9 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
         w.frames+=1
     }
     r.busy=busy
-    game_tick:=r.ready && app.played_count>0 && app.stats.ticks>r.ticks
-    r.ticks=app.stats.ticks
     seen={r.id,r.frames,now,busy,reported,r.ready,game_tick,core.NONE}
-    defer p.colliding=core.NONE
     if game_tick {
-        seen.controlled_body=p.colliding
-        if r.control_frame==0 && drawn && p.colliding!=core.NONE {
-            r.control_frame,r.control_ns,r.controlled_body=r.frames,now,p.colliding
-        }
+        if control {seen.controlled_body=p.colliding}
         if r.first_tick_frame==0 {r.first_tick_frame,r.first_tick_ns=r.frames,now}
         if r.physics_clear_frame==0 && .Physics in reported && .Physics not_in busy {
             r.physics_clear_frame,r.physics_clear_ns=r.frames,now
@@ -471,6 +481,7 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     // A game loop that runs shows the world once it ticked: what its fixed phase makes comes then.
     ticked:=app.played_count==0 || r.first_tick_frame!=0
     if busy=={} && r.ready && ticked && (drawn || app.renderer==nil) {
+        if app.played_count==0 {p.control_pending=false}
         r.resident_ns=now
         load_close(app,r,.Done)
     }
