@@ -2,10 +2,11 @@ package base
 
 import "base:intrinsics"
 import "base:runtime"
+import "core:sync"
 import "core:time"
 
 // Timed zones recorded into one ring per thread. A zone costs two clock reads
-// and one write to its thread's ring when the Profile is enabled, two
+// and a synchronized write to its ring when the Profile is enabled, two
 // branches when it is disabled, and nothing when the build sets
 // -define:MIRAI_PROFILE=false. On x86-64 the clock is the cycle counter of
 // the processor when it runs at a constant rate, and the system's monotonic
@@ -20,12 +21,22 @@ Profile_Zone :: struct {
     frame:u32,   // profile_frame calls before the zone ended
     depth:u16,   // zones open on its thread when it began
     thread:u16,
+    using own:Profile_Work,
+}
+
+// Exclusive of child zones. tag is the caller's context, inherited until overridden.
+Profile_Work :: struct {
+    allocations,allocated_bytes:u64,
+    tag:u64,
 }
 
 Profile_Thread :: struct #align(64) {
     zones:[]Profile_Zone, // zone number n is at n&mask; the newest overwrite the oldest. Times are in clock units until profile_read converts them
     written:u64,          // zones finished since init or the last clear
     depth:u16,
+    ring:sync.Atomic_Mutex, // prevents overwrite while another thread copies finished zones
+    id:int,               // OS thread id for allocation attribution, zero if unbound
+    own:Profile_Work,
 }
 
 Profile_Desc :: struct {
@@ -53,6 +64,7 @@ Profile_Scope :: struct {
     start:i64, // clock units
     thread:u16,
     depth:u16,
+    outer:Profile_Work,
 }
 
 profile_init :: proc(p:^Profile,desc:Profile_Desc) -> bool {
@@ -86,7 +98,40 @@ profile_frame :: proc "contextless" (p:^Profile) {
 }
 // Forgets the recorded zones. No zone may be open.
 profile_clear :: proc "contextless" (p:^Profile) {
-    for &thread in p.threads {thread.written=0;thread.depth=0}
+    for &thread in p.threads {thread.written=0;thread.depth=0;thread.own={}}
+}
+
+// Called by a measured allocator. A foreign thread has no ring, even when it
+// uses the same allocator as a thread with an open zone.
+profile_allocation :: proc "contextless" (p:^Profile,size:u64) {
+    when PROFILE_COMPILED {
+        if p==nil || !intrinsics.atomic_load_explicit(&p.enabled,.Relaxed) {return}
+        id:=sync.current_thread_id()
+        for &state in p.threads {
+            if state.id!=id {continue}
+            if state.depth!=0 {
+                state.own.allocations+=1
+                state.own.allocated_bytes+=size
+            }
+            return
+        }
+    }
+}
+
+// Only the owner of a ring reads or changes the tag of the open zone.
+profile_tag :: #force_inline proc "contextless" (p:^Profile,thread:int) -> u64 {
+    when PROFILE_COMPILED {
+        if p!=nil && thread>=0 && thread<len(p.threads) {return p.threads[thread].own.tag}
+    }
+    return 0
+}
+
+profile_tag_set :: #force_inline proc "contextless" (scope:Profile_Scope,tag:u64) {
+    when PROFILE_COMPILED {
+        if p:=scope.profile;p!=nil && int(scope.thread)<len(p.threads) {
+            p.threads[scope.thread].own.tag=tag
+        }
+    }
 }
 
 @(private)
@@ -111,7 +156,8 @@ profile_begin :: #force_inline proc "contextless" (p:^Profile,thread:int,name:st
     when PROFILE_COMPILED {
         if p==nil || !intrinsics.atomic_load_explicit(&p.enabled,.Relaxed) || thread<0 || thread>=len(p.threads) {return {}}
         state:=&p.threads[thread]
-        scope:=Profile_Scope{p,name,profile_clock(p),u16(thread),state.depth}
+        scope:=Profile_Scope{p,name,profile_clock(p),u16(thread),state.depth,state.own}
+        state.own={tag=scope.outer.tag}
         state.depth+=1
         return scope
     } else {
@@ -125,8 +171,14 @@ profile_end :: #force_inline proc "contextless" (scope:Profile_Scope) {
         state:=&p.threads[scope.thread]
         state.depth=scope.depth
         frame:=intrinsics.atomic_load_explicit(&p.frame,.Relaxed)
-        #no_bounds_check state.zones[state.written&p.mask]={scope.name,scope.start,profile_clock(p)-scope.start,frame,scope.depth,scope.thread}
+        duration:=profile_clock(p)-scope.start
+        sync.atomic_mutex_lock(&state.ring)
+        state.zones[state.written&p.mask]={
+            scope.name,scope.start,duration,frame,scope.depth,scope.thread,state.own,
+        }
         state.written+=1
+        sync.atomic_mutex_unlock(&state.ring)
+        state.own=scope.outer
     }
 }
 // A zone that lasts until the end of the enclosing block:
@@ -136,47 +188,45 @@ profile_zone :: #force_inline proc "contextless" (p:^Profile,thread:int,name:str
     return profile_begin(p,thread,name)
 }
 
-// Copies the newest zones of a thread, in the order they ended, and returns
-// how many. Call it while that thread records nothing, as between frames.
+// Copies the newest zones of a thread in the order they ended.
 profile_read :: proc "contextless" (p:^Profile,thread:int,out:[]Profile_Zone) -> int {
-    if thread<0 || thread>=len(p.threads) {return 0}
-    state:=&p.threads[thread]
-    count:=min(state.written,u64(len(state.zones)),u64(len(out)))
-    first:=state.written-count
-    scale:=profile_scale(p)
-    for i in 0..<count {
-        zone:=state.zones[(first+i)&p.mask]
-        zone.start=i64(f64(zone.start-p.epoch)*scale)
-        zone.duration=i64(f64(zone.duration)*scale)
-        out[i]=zone
-    }
-    return int(count)
+    count,_,_:=profile_read_since(p,thread,0,out)
+    return count
 }
-// Copies the zones a thread finished from zone number `since` on, oldest
-// first, and returns how many, the number to pass next time, and how many of
-// them were lost: overwritten in the ring or beyond len(out). It writes
-// nothing of the thread, so a thread that keeps recording can be drained from
-// another; a zone written while it is read can come out torn.
-profile_read_since :: proc "contextless" (p:^Profile,thread:int,since:u64,out:[]Profile_Zone) -> (count:int,next:u64,lost:u64) {
+
+// Returns the newest finished zones since the cursor, oldest first, the next
+// cursor, and how many were overwritten or did not fit. The writer can wrap
+// the ring as soon as the raw copy finishes.
+profile_read_since :: proc "contextless" (
+    p:^Profile,thread:int,since:u64,out:[]Profile_Zone,
+) -> (count:int,next:u64,lost:u64) {
     if thread<0 || thread>=len(p.threads) {return 0,since,0}
     state:=&p.threads[thread]
-    written:=intrinsics.atomic_load_explicit(&state.written,.Relaxed)
-    if written<=since {return 0,written,0}
-    first:=since
-    if oldest:=written-min(written,u64(len(state.zones)));first<oldest {lost=oldest-first;first=oldest}
-    if written-first>u64(len(out)) {lost+=written-first-u64(len(out));first=written-u64(len(out))}
+    {
+        sync.atomic_mutex_lock(&state.ring)
+        defer sync.atomic_mutex_unlock(&state.ring)
+        next=state.written
+        if next<=since {return}
+        count=int(min(next-since,u64(len(state.zones)),u64(len(out))))
+        lost=next-since-u64(count)
+        if count==0 {return}
+        at:=(next-u64(count))&p.mask
+        copied:=copy(out[:count],state.zones[at:])
+        copy(out[copied:count],state.zones)
+    }
     scale:=profile_scale(p)
-    for i in 0..<written-first {
-        zone:=state.zones[(first+i)&p.mask]
+    for &zone in out[:count] {
         zone.start=i64(f64(zone.start-p.epoch)*scale)
         zone.duration=i64(f64(zone.duration)*scale)
-        out[i]=zone
     }
-    return int(written-first),written,lost
+    return
 }
+
 // Zones a thread finished that are no longer in its ring.
 profile_lost :: proc "contextless" (p:^Profile,thread:int) -> u64 {
     if thread<0 || thread>=len(p.threads) {return 0}
     state:=&p.threads[thread]
+    sync.atomic_mutex_lock(&state.ring)
+    defer sync.atomic_mutex_unlock(&state.ring)
     return state.written-min(state.written,u64(len(state.zones)))
 }

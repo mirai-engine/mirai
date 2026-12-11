@@ -119,8 +119,20 @@ Load_Tally :: struct {
 }
 
 Load_Wait :: struct {
+    first_ns:i64,
     until_ns:i64, // since it opened: the end of the last frame it was busy
-    frames:int,
+    frames,first_frame,last_frame:int, // observations, then 1-based frames of this load
+    since_ns,longest_ns:i64, // current run start and longest span between consecutive samples
+}
+
+// Observed at frame end. Reported distinguishes an explicit clear from silence.
+// A tick with no physics backlog does not establish collision at a particular position.
+Load_Frame :: struct {
+    id:u64, // zero outside a load
+    frame:int,
+    elapsed_ns:i64,
+    busy,reported:Load_Busy_Set,
+    ready,game_tick:bool,
 }
 
 // The pipelines the device created and what the frames lost to them: counts
@@ -151,7 +163,9 @@ Load_Record :: struct {
     ready_ns:i64,    // since it opened, until it was the document or the world
     resident_ns:i64, // since it opened, until the end of the first frame with all of it resident
     ended_ns:i64,    // since it opened, until it ended in any state
-    ticks:u64,       // App.stats.ticks once ready
+    ticks:u64,       // App.stats.ticks at ready or the last frame end
+    first_tick_frame,physics_clear_frame:int, // after ready, zero until observed
+    first_tick_ns,physics_clear_ns:i64, // frame ends since open, not CPU times
     frames:int,      // frames that ended while it loaded
     entities:int,    // of the world once ready
     busy:Load_Busy_Set, // as the last frame left it
@@ -163,6 +177,7 @@ Load_Record :: struct {
 }
 
 Load_Profile :: struct {
+    zones:^base.Profile, // the application's rings, also for assets loaded on demand
     records:[Load_Kind]Load_Record,
     current:Load_Kind,
     loading:bool, // records[current] is Loading
@@ -214,6 +229,8 @@ load_ready :: proc(app:^App,kind:Load_Kind,entities:=-1) {
     r.ready=true
     r.ready_ns=time.duration_nanoseconds(time.tick_since(r.started))
     r.ticks=app.stats.ticks
+    r.first_tick_frame,r.physics_clear_frame=0,0
+    r.first_tick_ns,r.physics_clear_ns=0,0
     r.entities=entities
     if entities<0 {r.entities=app.info!=nil && app.world!=nil?core.world_entities(app_world_ref(app,app.world)).alive:0}
 }
@@ -240,9 +257,10 @@ Load_Scope :: struct {
 // loop function). Any thread.
 load_phase_begin :: proc "contextless" (app:^App,phase:Load_Phase,worker:=PROFILE_MAIN) -> (scope:Load_Scope) {
     scope.phase=phase
-    if worker!=LOAD_NO_ZONE && profile_active(app) {
+    if worker!=LOAD_NO_ZONE {
         zones:=LOAD_PHASE_ZONES
-        scope.zone=base.profile_begin(&app.profiler.profile,worker,zones[phase])
+        p:=intrinsics.atomic_load(&app.load_profile.zones)
+        scope.zone=profile_activity_begin(p,worker,zones[phase],.Load)
     }
     scope.start=time.tick_now()
     return
@@ -282,13 +300,15 @@ load_current :: proc "contextless" (app:^App) -> ^Load_Tally {
 Load_Asset_Scope :: struct {
     start:time.Tick,
     outer:i64,
+    zone:base.Profile_Scope,
 }
 
 // Around an asset that loads on the thread of the assets: its own time comes
 // without that of the assets it loads inside. p may be nil.
 load_asset_begin :: proc(p:^Load_Profile) -> Load_Asset_Scope {
     if p==nil {return {}}
-    scope:=Load_Asset_Scope{time.tick_now(),p.children}
+    zone:=profile_activity_begin(p.zones,PROFILE_MAIN,"load.asset",.Load)
+    scope:=Load_Asset_Scope{time.tick_now(),p.children,zone}
     p.children=0
     return scope
 }
@@ -299,6 +319,7 @@ load_asset_begin :: proc(p:^Load_Profile) -> Load_Asset_Scope {
 load_asset_end :: proc(p:^Load_Profile,scope:Load_Asset_Scope,id:base.Asset_Id,kind:Load_Asset,bytes:i64,failed:bool,worker_ns:=i64(0),tally:^Load_Tally=nil,loaded:=true) {
     if p==nil {return}
     total:=time.duration_nanoseconds(time.tick_since(scope.start))
+    base.profile_end(scope.zone)
     own:=max(total-p.children,0)
     p.children=scope.outer+total
     if loaded {load_asset_done(p,id,kind,bytes,own,worker_ns,failed,tally)}
@@ -398,7 +419,7 @@ load_section :: proc(app:^App,name:string,started:time.Tick,tally:^Load_Tally,en
 
 // At the end of each frame: what the current load waits for, and its end
 // once a frame drew with all of it resident.
-load_profile_frame :: proc(app:^App,drawn:bool) {
+load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     p:=&app.load_profile
     reported:=transmute(Load_Busy_Set)intrinsics.atomic_exchange(&p.reported,0)
     busy_reported:=transmute(Load_Busy_Set)intrinsics.atomic_exchange(&p.reported_busy,0)
@@ -417,16 +438,30 @@ load_profile_frame :: proc(app:^App,drawn:bool) {
     if load_animations_pending(app) {busy+={.Animations}}
     now:=time.duration_nanoseconds(time.tick_since(r.started))
     for b in busy {
-        r.waits[b].until_ns=now
-        r.waits[b].frames+=1
+        w:=&r.waits[b]
+        if w.frames==0 {w.first_ns,w.first_frame=now,r.frames}
+        if b not_in r.busy {w.since_ns=now}
+        w.until_ns,w.last_frame=now,r.frames
+        w.longest_ns=max(w.longest_ns,now-w.since_ns)
+        w.frames+=1
     }
     r.busy=busy
+    game_tick:=r.ready && app.played_count>0 && app.stats.ticks>r.ticks
+    r.ticks=app.stats.ticks
+    seen={r.id,r.frames,now,busy,reported,r.ready,game_tick}
+    if game_tick {
+        if r.first_tick_frame==0 {r.first_tick_frame,r.first_tick_ns=r.frames,now}
+        if r.physics_clear_frame==0 && .Physics in reported && .Physics not_in busy {
+            r.physics_clear_frame,r.physics_clear_ns=r.frames,now
+        }
+    }
     // A game loop that runs shows the world once it ticked: what its fixed phase makes comes then.
-    ticked:=app.played_count==0 || app.stats.ticks>r.ticks
+    ticked:=app.played_count==0 || r.first_tick_frame!=0
     if busy=={} && r.ready && ticked && (drawn || app.renderer==nil) {
         r.resident_ns=now
         load_close(app,r,.Done)
     }
+    return
 }
 
 @(private="file")
@@ -527,7 +562,11 @@ load_profile_destroy :: proc(app:^App) {
 Load_Phase_Summary :: struct {phase:Load_Phase,ms:f64,count:i64,summed:bool}
 Load_Assets_Summary :: struct {kind:Load_Asset,using totals:Load_Assets,ms:f64}
 Load_Function_Summary :: struct {name:string,ms:f64}
-Load_Wait_Summary :: struct {busy:Load_Busy,until_ms:f64,frames:int}
+Load_Wait_Summary :: struct {
+    busy:Load_Busy,
+    first_ms,until_ms,longest_ms:f64, // sampled wall intervals, never summed worker time
+    frames,first_frame,last_frame:int,
+}
 
 @(private)
 load_pipelines_now :: proc(app:^App) -> Load_Pipelines {
@@ -568,6 +607,8 @@ Load_Summary :: struct {
     name,failure:string,
     ready:bool,
     ready_ms,resident_ms,elapsed_ms:f64,
+    first_tick_frame,physics_clear_frame:int,
+    first_tick_ms,physics_clear_ms:f64,
     frames,entities:int,
     waiting:Load_Busy_Set,
     phases:[]Load_Phase_Summary,
@@ -593,6 +634,8 @@ load_summary :: proc(app:^App,kind:Load_Kind,top:int,allocator:=context.allocato
     out.name=string(r.name[:r.name_length])
     out.failure=string(r.failure[:r.failure_length])
     out.ready,out.ready_ms,out.resident_ms=r.ready,load_ms(r.ready_ns),load_ms(r.resident_ns)
+    out.first_tick_frame,out.physics_clear_frame=r.first_tick_frame,r.physics_clear_frame
+    out.first_tick_ms,out.physics_clear_ms=load_ms(r.first_tick_ns),load_ms(r.physics_clear_ns)
     out.elapsed_ms=load_ms(r.ended_ns if r.state!=.Loading else time.duration_nanoseconds(time.tick_since(r.started)))
     out.frames,out.entities=r.frames,r.entities
     if r.state==.Loading {out.waiting=r.busy}
@@ -623,7 +666,12 @@ load_summary :: proc(app:^App,kind:Load_Kind,top:int,allocator:=context.allocato
     out.functions=functions[:]
     waits:=make([dynamic]Load_Wait_Summary)
     for w,busy in r.waits {
-        if w.frames>0 {append(&waits,Load_Wait_Summary{busy,load_ms(w.until_ns),w.frames})}
+        if w.frames>0 {
+            append(&waits,Load_Wait_Summary{
+                busy,load_ms(w.first_ns),load_ms(w.until_ns),load_ms(w.longest_ns),
+                w.frames,w.first_frame,w.last_frame,
+            })
+        }
     }
     slice.sort_by(waits[:],proc(a,b:Load_Wait_Summary) -> bool {return a.until_ms>b.until_ms})
     out.waits=waits[:]

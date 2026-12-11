@@ -11,6 +11,33 @@ import "mirai:std/base"
 @(private="file")
 TEST_THREADS :: 3
 
+@(test)
+a_job_served_in_another_steps_wait_keeps_its_submitters_tag :: proc(t:^testing.T) {
+    when !base.PROFILE_COMPILED {return}
+    p:base.Profile
+    if !testing.expect(t,base.profile_init(&p,{threads=1,zones_per_thread=8})) {return}
+    defer base.profile_destroy(&p)
+    js:Job_System
+    if !testing.expect(t,system_init(&js,{threads=0})) {return}
+    defer system_destroy(&js)
+    system_profile_set(&js,&p)
+    counter:Counter
+    a:=base.profile_begin(&p,OWNER,"submit")
+    base.profile_tag_set(a,11)
+    run(&js,OWNER,.Frame,proc(_:rawptr,_:int) {},nil,&counter)
+    base.profile_end(a)
+    b:=base.profile_begin(&p,OWNER,"other")
+    base.profile_tag_set(b,22)
+    wait(&js,OWNER,&counter)
+    wait(&js,OWNER,&counter)
+    base.profile_end(b)
+    zones:[8]base.Profile_Zone
+    if !testing.expect_value(t,base.profile_read(&p,OWNER,zones[:]),4) {return}
+    testing.expect(t,zones[1].name=="job" && zones[1].depth==2 && zones[1].tag==11)
+    testing.expect(t,zones[2].name=="jobs.wait" && zones[2].depth==1 && zones[2].tag==22)
+    testing.expect(t,zones[3].name=="other" && zones[3].depth==0 && zones[3].tag==22)
+}
+
 @(private="file")
 Tally :: struct {
     js:^Job_System,

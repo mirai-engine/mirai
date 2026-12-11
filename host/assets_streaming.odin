@@ -53,6 +53,8 @@ Texture_Streaming :: struct {
 app_textures_stream :: proc(app:^App) {
     a,r:=app.assets,app.renderer
     if a==nil || r==nil || len(a.texture_assets)==0 && app_assets_arriving(app)==0 {return}
+    zone:=profile_part(app,"load.streaming",.Load)
+    defer base.profile_end(zone)
     st:=&app.texture_streaming
     start:=time.tick_now()
     for &read in st.reads {
