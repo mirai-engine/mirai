@@ -55,12 +55,11 @@ SHADOW_SPOT_COS_MIN :: f32(0.5)
 SHADOW_LIGHT_SHARE :: f32(0.02)
 SHADOW_LIGHT_KEEP :: f32(0.01)
 // The size of the tiles of a light, a step of abi.SHADOW_TILE_STEPS, follows
-// how many pixels of the view its sphere spans, a texel of a tile about a
-// pixel across where the light is as far as it reaches, and changes only
-// once that passes the step it holds by SHADOW_TILE_SLACK, so that an eye
-// that steps to and fro draws no tile again. The faces of a cube take a step
-// less than a cone at most: six of the largest would fill the cells.
-SHADOW_TILE_PIXELS :: f32(0.75)
+// how many pixels of the view its sphere spans, by the texels of a tile for
+// each (Settings.shadow_tile_pixels), and changes only once that passes the
+// step it holds by SHADOW_TILE_SLACK, so that an eye that steps to and fro
+// draws no tile again. The faces of a cube take a step less than a cone at
+// most: six of the largest would fill the cells.
 SHADOW_TILE_SLACK :: f32(1.25)
 // Metres: the side of the cells of the world the tiles take the eye from to
 // leave out the instances of a batch past its cull distance, as the view
@@ -290,15 +289,16 @@ shadow_cells_fit :: proc "contextless" (cells: ^[abi.SHADOW_TILE_ROWS]u32, l: ^S
 }
 
 // The step of the tiles of a light whose sphere spans `pixels` of the view,
-// of one that holds `held` (-1: none): the step it asks for, once it passes
-// the one held by SHADOW_TILE_SLACK.
+// at `texels` of a tile for each, of one that holds `held` (-1: none): the
+// step it asks for, once it passes the one held by SHADOW_TILE_SLACK.
 @(private)
-shadow_tile_step :: proc "contextless" (pixels: f32, held: int, most: int) -> int {
-	want :: proc "contextless" (pixels: f32, most: int) -> int {
-		return clamp(int(math.ceil(math.log2(max(pixels * SHADOW_TILE_PIXELS / f32(abi.SHADOW_TILE), 1e-6)))), 0, most)
+shadow_tile_step :: proc "contextless" (pixels, texels: f32, held: int, most: int) -> int {
+	want :: proc "contextless" (side: f32, most: int) -> int {
+		return clamp(int(math.ceil(math.log2(max(side / f32(abi.SHADOW_TILE), 1e-6)))), 0, most)
 	}
-	if held < 0 {return want(pixels, most)}
-	return clamp(held, want(pixels / SHADOW_TILE_SLACK, most), want(pixels * SHADOW_TILE_SLACK, most))
+	side := pixels * texels
+	if held < 0 {return want(side, most)}
+	return clamp(held, want(side / SHADOW_TILE_SLACK, most), want(side * SHADOW_TILE_SLACK, most))
 }
 
 // The cell of SHADOW_CULL_STEP of the world that holds an eye relative to the origin.
@@ -383,7 +383,8 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 		return false
 	}
 	for light, i in s.lights {
-		if camera.projection == .Orthographic {break}
+		// Without the shadows of the local lights (Settings.local_shadows) none is chosen, and those chosen give their cells back.
+		if camera.projection == .Orthographic || !r.settings.local_shadows {break}
 		// A light turned off, with no place or without shadows casts none.
 		if s.light_shadowless[i] || !light_placed(light) || !(light.color_intensity.w > 0) || !(max(light.color_intensity.x, light.color_intensity.y, light.color_intensity.z) > 0) {continue}
 		share := shadow_light_share(light, eye, forward, tan_y, aspect, p.frame.frustum)
@@ -431,7 +432,7 @@ shadow_light_tiles :: proc(p: ^Pass, a: ^Shadow_Atlas, plan: ^Shadow_Plan) {
 		l := &a.lights[block]
 		maps, faces := shadow_light_maps(light)
 		cone := faces & (1 << SHADOW_SPOT_FACE) != 0
-		step := shadow_tile_step(math.sqrt(shares[k] * pixels), int(l.step) if l.light != 0 else -1, abi.SHADOW_TILE_STEPS - 1 if cone else abi.SHADOW_TILE_STEPS - 2)
+		step := shadow_tile_step(math.sqrt(shares[k] * pixels), r.settings.shadow_tile_pixels, int(l.step) if l.light != 0 else -1, abi.SHADOW_TILE_STEPS - 1 if cone else abi.SHADOW_TILE_STEPS - 2)
 		if l.light == 0 || l.faces != faces || int(l.step) != step {
 			// Other tiles: one that holds tiles for these faces takes others only
 			// at the step it asks for, and keeps its own where the cells have no

@@ -104,6 +104,10 @@ the_light_tree_holds_every_light_inside_the_bounds_of_its_nodes :: proc(t: ^test
 	alone := 0
 	for n, at in nodes {alone += int(!mixed(n) && (at == 0 || mixed(nodes[parent[at]])))}
 	testing.expectf(t, alone <= len(pairs), "%d subtrees of one reach class for %d classes and kinds", alone, len(pairs))
+	// Without the shadows of the local lights (Settings.local_shadows) every one
+	// is in the tree of those without, and node 0 stands for none.
+	light_tree_build(&nodes, &keys, &leaves, lights[:], unshadowed = true)
+	testing.expect(t, nodes[0] == LIGHT_NODE_NONE && light_tree_shadowless(nodes[:]) == 1 && len(nodes) == 2 * (len(lights) - 1), "every light is in the tree of those without shadows")
 	light_tree_build(&nodes, &keys, &leaves, nil)
 	testing.expect(t, len(nodes) == 0 && len(leaves) == 0)
 }
@@ -164,6 +168,7 @@ a_refit_light_tree_keeps_its_bounds_and_is_the_built_one_where_the_lights_stay :
 the_light_tree_is_refit_while_each_light_keeps_its_kind :: proc(t: ^testing.T) {
 	r:=new(Renderer);defer free(r)
 	r.allocator = context.allocator
+	r.settings = DEFAULT_SETTINGS
 	scene_init(r)
 	defer scene_destroy(r)
 	s := &r.scene

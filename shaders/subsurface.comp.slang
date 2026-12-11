@@ -1,4 +1,6 @@
 #include "native.slang"
+// coarse: half the taps over the same width (Settings.subsurface_coarse).
+//! constant coarse MIRAI_SUBSURFACE_COARSE
 // The subsurface of the opaque scene (OpenPBR subsurface), separable in
 // screen space (Jimenez et al. 2015, "Separable Subsurface Scattering"): the
 // light a white Lambert reflector takes at each pixel with a subsurface
@@ -28,8 +30,9 @@ struct Params_Block { uint vertical; uint pad0; uint pad1; uint pad2; };
 // Across: the light spread, a as spread_in. Down: the image, which takes what each pixel reflects of it.
 [[vk::binding(SLOT_PASS4, 0)]] [[vk::image_format("rgba16f")]] RWTexture2D<float4> spread_out : register(MIRAI_REGISTER(u, SLOT_PASS4), space0);
 
-// Taps on each side of a pixel along the axis of a dispatch, and the widest
-// Gaussian they stand for, pixels: a wider one is drawn as that one.
+// Taps on each side of a pixel along the axis of a dispatch, half that while
+// coarse, and the widest Gaussian they stand for, pixels: a wider one is
+// drawn as that one.
 #define SUBSURFACE_TAPS 12
 #define SUBSURFACE_WIDEST 48.0
 
@@ -54,10 +57,11 @@ void main(uint3 dispatch_id : SV_DispatchThreadID) {
     float3 sum = center.rgb, weight = float3(1.0);
     if (widest > 0.25) {
         int2 axis = vertical ? int2(0, 1) : int2(1, 0);
-        float step = max(1.0, 3.0 * widest / float(SUBSURFACE_TAPS));
+        int taps = MIRAI_SUBSURFACE_COARSE ? SUBSURFACE_TAPS / 2 : SUBSURFACE_TAPS;
+        float step = max(1.0, 3.0 * widest / float(taps));
         float reach = max(l.subsurface_radius, footprint);
         [loop]
-        for (int i = 1; i <= SUBSURFACE_TAPS; i++) {
+        for (int i = 1; i <= taps; i++) {
             int offset = int(round(float(i) * step));
             float3 w = exp(-0.5 * float(offset * offset) / (sigma * sigma));
             for (int side = -1; side <= 1; side += 2) {

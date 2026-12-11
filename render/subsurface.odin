@@ -6,8 +6,9 @@ import "mirai:rhi"
 // with a subsurface is in sight, the direct light and the composite leave the
 // light a white Lambert reflector takes at each of its pixels in
 // t.subsurface[0], spread across the view into t.subsurface[1] and down it
-// into the image. While none is, no pass of it runs and its targets are not
-// made.
+// into the image, with half its taps while Settings.subsurface_coarse. While
+// none is, or Settings.subsurface is off, no pass of it runs and its targets
+// are not made.
 @(private)
 subsurface_targets :: proc(r: ^Renderer, t: ^Targets) -> bool {
 	ok := target(r, nil, &t.subsurface[0], t.width, t.height, .RGBA16_Float, {.Sampled, .Storage}, "subsurface light", shared = true)
@@ -20,7 +21,8 @@ pass_subsurface :: proc(p: ^Pass) {
 	r, cmd, t := p.r, p.cmd, p.t
 	Params :: struct {vertical, pad0, pad1, pad2: u32}
 	rhi.cmd_timestamp(cmd, "subsurface")
-	rhi.cmd_bind_pipeline(cmd, r.pipelines[.Subsurface])
+	coarse := rhi.Shader_Constants{SUBSURFACE_COMP_COARSE} if r.settings.subsurface_coarse else {}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Subsurface, coarse, {SUBSURFACE_COMP_COARSE})^)
 	for vertical in u32(0) ..= 1 {
 		params := Params{vertical = vertical}
 		set_params(cmd, &params)

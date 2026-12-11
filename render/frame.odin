@@ -1042,7 +1042,7 @@ view_begin :: proc(p: ^Pass) -> bool {
 	if r.resolve_counted {f.flags |= FRAME_FLAG_RESOLVE_COUNTED}
 	p.reflectance, p.layered, p.transmits, p.subsurface = reflectance_in_frustum(r, f.frustum)
 	// A mode of inspection shows each pixel as the G-buffer and the lights give it.
-	p.subsurface &&= p.inspection.mode == .None
+	p.subsurface &&= p.inspection.mode == .None && settings.subsurface
 	p.scattered = false
 	// What the surfaces of the Gbuffer stage of extensions need, wherever they are.
 	if stage_asked(r, .Gbuffer) {
@@ -1775,7 +1775,8 @@ pass_direct :: proc(p: ^Pass) -> bool {
 	filter := unlayered + ({} if lights_listed(p.frame) else {DIRECT_FILTER_COMP_UNLISTED}) + ({} if p.subsurface else {DIRECT_FILTER_COMP_UNSCATTERED}) + ({} if p.frame.light_nodes != 0 else {DIRECT_FILTER_COMP_NO_LOCAL})
 	// What lets the sun through takes its shadow from the maps that hold it, unless it traces the detail (Settings.detail_rays).
 	if maps && pass_lets_through(p) && !r.settings.detail_rays {filter += {DIRECT_FILTER_COMP_MAPPED}}
-	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED})^)
+	if !r.settings.contact_shadows {filter += {DIRECT_FILTER_COMP_NO_CONTACT}}
+	rhi.cmd_bind_pipeline(cmd, pipeline_of(r, .Direct_Filter, filter, {DIRECT_FILTER_COMP_UNLAYERED, DIRECT_FILTER_COMP_UNLISTED, DIRECT_FILTER_COMP_UNSCATTERED, DIRECT_FILTER_COMP_NO_LOCAL, DIRECT_FILTER_COMP_MAPPED, DIRECT_FILTER_COMP_NO_CONTACT})^)
 	set_params(cmd, &params)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS0, t.normal)
 	rhi.cmd_bind_texture(cmd, SLOT_PASS1, t.linear_depth)
@@ -1834,13 +1835,15 @@ pass_world_lighting :: proc(p: ^Pass) -> bool {
 }
 
 // The light around each pixel beside the probe volume, which the composition
-// reads at each pixel: its contact occlusion.
+// reads at each pixel: its contact occlusion. Without it (Settings.contact_occlusion)
+// each pixel takes the light of the volume as it is.
 @(private)
 pass_indirect :: proc(p: ^Pass) -> bool {
 	if !p.use_gi {
 		p.gi = p.r.dummy_texture
 		return true
 	}
+	if !p.r.settings.contact_occlusion {return true}
 	return pass_contact(p)
 }
 

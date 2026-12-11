@@ -70,9 +70,6 @@ the_resolution_of_the_settings_is_the_target_of_lines_of_the_renderer :: proc(t:
     g.resolution=720
     s=graphics_render_settings(settings,g,{type=.Discrete})
     testing.expect_value(t,s.resolution,u32(720))
-    testing.expect(t,s.sun_shadows)
-    g.sun_shadows=false
-    testing.expect(t,!graphics_render_settings(settings,g,{type=.Discrete}).sun_shadows)
 }
 
 // What the surface reports of the views of the window: the size the scene is
@@ -164,15 +161,6 @@ the_wind_reaches_as_far_as_the_detail_and_nowhere_off :: proc(t:^testing.T) {
         g.detail,g.wind=c.detail,c.wind
         s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
         testing.expectf(t,s.wind_distance==c.distance,"%v with the wind %v: %v m, not %v",c.detail,c.wind,s.wind_distance,c.distance)
-    }
-    // The shadows of the sun reach as far as the detail, each step twice the one before or more.
-    reach:=f32(0)
-    for detail in Detail {
-        g:=GRAPHICS_SETTINGS_DEFAULT
-        g.detail=detail
-        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-        testing.expectf(t,s.sun_distance>=2*reach && s.sun_distance>0,"%v: the sun casts %v m, the step below %v m",detail,s.sun_distance,reach)
-        reach=s.sun_distance
     }
     testing.expect(t,GRAPHICS_SETTINGS_DEFAULT.wind)
     calm:=GRAPHICS_SETTINGS_DEFAULT
@@ -297,29 +285,110 @@ each_step_of_the_light_probes_costs_more_and_the_grid_goes_back_when_lowered :: 
     }
 }
 
-// Contact occlusion and the sun through what lets light through trace rays
-// at the light probes of the most rays and at none below, whatever the detail
-// of the meshes; the Ultra preset traces them and High does not.
+// Contact occlusion is its own: off it runs no pass, Screen searches the
+// depth of the view alone, and Raytraced traces short rays too, whatever the
+// light probes and the detail; the Ultra preset traces them and High does not.
 @(test)
-the_light_probes_alone_decide_the_rays_of_the_detail_of_light :: proc(t:^testing.T) {
-    cases:=[]struct{probes:Light_Probes,detail:Detail,rays:bool}{
-        {.Low,.Low,false},
-        {.Medium,.Ultra,false},
-        {.High,.Ultra,false},
-        {.High,.Low,false},
-        {.Ultra,.Low,true},
-        {.Ultra,.Ultra,true},
+contact_occlusion_alone_decides_its_pass_and_its_rays :: proc(t:^testing.T) {
+    cases:=[]struct{occlusion:Contact_Occlusion,probes:Light_Probes,detail:Detail,pass,rays:bool}{
+        {.Off,.Ultra,.Ultra,false,false},
+        {.Screen,.Low,.Low,true,false},
+        {.Screen,.Ultra,.Ultra,true,false},
+        {.Raytraced,.Low,.Low,true,true},
+        {.Raytraced,.High,.Ultra,true,true},
     }
     for c in cases {
         g:=GRAPHICS_SETTINGS_DEFAULT
-        g.light_probes,g.detail=c.probes,c.detail
+        g.contact_occlusion,g.light_probes,g.detail=c.occlusion,c.probes,c.detail
         s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
-        testing.expectf(t,s.detail_rays==c.rays,"%v probes, %v detail: rays %v, not %v",c.probes,c.detail,s.detail_rays,c.rays)
+        testing.expectf(t,s.contact_occlusion==c.pass && s.detail_rays==c.rays,"%v with %v probes, %v detail: pass %v rays %v",c.occlusion,c.probes,c.detail,s.contact_occlusion,s.detail_rays)
     }
     for preset in ([]Graphics_Quality{.High,.Ultra}) {
         g:=GRAPHICS_SETTINGS_DEFAULT
         graphics_preset_apply(&g,preset)
         testing.expect_value(t,graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete}).detail_rays,preset==.Ultra)
+    }
+}
+
+// The shadows decide those of the sun and of the local lights together, and
+// nothing else does: Off casts none of either, and each step after reaches
+// twice as far with the sun or more and gives the tiles of the lights as many
+// texels or more, whatever the detail of the meshes.
+@(test)
+the_shadows_decide_those_of_the_sun_and_of_the_lights :: proc(t:^testing.T) {
+    suns,tiles:=GRAPHICS_SUN_DISTANCE,GRAPHICS_SHADOW_TILE_PIXELS
+    reach,texels:=f32(0),f32(0)
+    for shadows in Shadows {
+        for detail in Detail {
+            g:=GRAPHICS_SETTINGS_DEFAULT
+            g.shadows,g.detail=shadows,detail
+            s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+            testing.expectf(t,s.sun_shadows==(shadows!=.Off) && s.local_shadows==(shadows!=.Off),"%v: sun %v, lights %v",shadows,s.sun_shadows,s.local_shadows)
+            testing.expectf(t,s.sun_distance==suns[shadows] && s.shadow_tile_pixels==tiles[shadows],"%v at %v detail: %v m, %v texels",shadows,detail,s.sun_distance,s.shadow_tile_pixels)
+            // A renderer takes every step: none of its values is refused.
+            testing.expectf(t,s.sun_distance>0 && s.shadow_tile_pixels>0,"%v: %v m, %v texels",shadows,s.sun_distance,s.shadow_tile_pixels)
+        }
+        if shadows==.Off {continue}
+        testing.expectf(t,suns[shadows]>=2*reach && tiles[shadows]>=texels,"%v: %v m and %v texels, the step below %v and %v",shadows,suns[shadows],tiles[shadows],reach,texels)
+        reach,texels=suns[shadows],tiles[shadows]
+    }
+    // High draws the tiles at the density the renderer has by default.
+    testing.expect_value(t,GRAPHICS_SHADOW_TILE_PIXELS[.High],gpu.DEFAULT_SETTINGS.shadow_tile_pixels)
+}
+
+// The contact shadows and the subsurface turn their passes, or the share of
+// them, on and off, and nothing else does.
+@(test)
+contact_shadows_and_subsurface_reach_the_renderer :: proc(t:^testing.T) {
+    cases:=[]struct{contact:bool,subsurface:Subsurface,spread,coarse:bool}{
+        {true,.High,true,false},
+        {false,.High,true,false},
+        {true,.Low,true,true},
+        {false,.Off,false,false},
+    }
+    for c in cases {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        g.contact_shadows,g.subsurface=c.contact,c.subsurface
+        s:=graphics_render_settings(gpu.DEFAULT_SETTINGS,g,{type=.Discrete})
+        testing.expectf(t,s.contact_shadows==c.contact && s.subsurface==c.spread && s.subsurface_coarse==c.coarse,"%v: contact %v, subsurface %v coarse %v",c,s.contact_shadows,s.subsurface,s.subsurface_coarse)
+        testing.expect(t,s.sun_shadows && s.local_shadows && s.contact_occlusion)
+    }
+}
+
+// Each preset sets every field of the quality, those of the shadows, the
+// contact shadows and occlusion, the subsurface and the foliage among them,
+// and reads back as itself from any other: what a step down costs comes down
+// with it.
+@(test)
+each_preset_sets_every_field_of_the_quality_and_reads_back :: proc(t:^testing.T) {
+    Case :: struct{preset:Graphics_Quality,occlusion:Contact_Occlusion,subsurface:Subsurface,shadows:Shadows,contact:bool,foliage:Foliage_Quality}
+    cases:=[]Case{
+        {.Low,.Screen,.Low,.Low,false,.Low},
+        {.Medium,.Screen,.High,.Medium,true,.Medium},
+        {.High,.Screen,.High,.High,true,.High},
+        {.Ultra,.Raytraced,.High,.Ultra,true,.Ultra},
+    }
+    for c in cases {
+        for from in Graphics_Quality {
+            g:=GRAPHICS_SETTINGS_DEFAULT
+            graphics_preset_apply(&g,from)
+            g.contact_occlusion,g.subsurface,g.shadows,g.contact_shadows,g.foliage=.Off,.Off,.Off,!c.contact,.Off
+            graphics_preset_apply(&g,c.preset)
+            testing.expectf(t,g.contact_occlusion==c.occlusion && g.subsurface==c.subsurface && g.shadows==c.shadows && g.contact_shadows==c.contact && g.foliage==c.foliage,"%v from %v: %v",c.preset,from,g)
+            testing.expect_value(t,graphics_quality_of(g),c.preset)
+        }
+    }
+    // A field of them changed by hand is of no preset.
+    for change in ([]proc(g:^Graphics_Settings){
+        proc(g:^Graphics_Settings) {g.shadows=.Off},
+        proc(g:^Graphics_Settings) {g.contact_shadows=false},
+        proc(g:^Graphics_Settings) {g.contact_occlusion=.Off},
+        proc(g:^Graphics_Settings) {g.subsurface=.Off},
+        proc(g:^Graphics_Settings) {g.foliage=.Off},
+    }) {
+        g:=GRAPHICS_SETTINGS_DEFAULT
+        change(&g)
+        testing.expect_value(t,graphics_quality_of(g),Graphics_Quality.Custom)
     }
 }
 

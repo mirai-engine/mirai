@@ -20,7 +20,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),14) {return}
+    if !testing.expect_value(t,len(rows),19) {return}
     // The rows of a section follow one another, as their cards show them.
     for row,i in rows[1:] {
         if row.section==rows[i].section {continue}
@@ -35,6 +35,18 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='o',1='f',2='f'}},"Off","Resolution"},
         {"Antialiasing",proc(g:^erender.Graphics_Settings) {g.antialiasing={0='x'}},"TAA","Resolution"},
         {"Light probes",proc(g:^erender.Graphics_Settings) {g.light_probes=.Ultra},"Ultra","Lighting"},
+        {"Contact occlusion",proc(g:^erender.Graphics_Settings) {g.contact_occlusion=.Off},"Off","Lighting"},
+        {"Contact occlusion",proc(g:^erender.Graphics_Settings) {},"Screen","Lighting"},
+        {"Contact occlusion",proc(g:^erender.Graphics_Settings) {g.contact_occlusion=.Raytraced},"Raytraced","Lighting"},
+        {"Subsurface",proc(g:^erender.Graphics_Settings) {g.subsurface=.Low},"Low","Lighting"},
+        {"Subsurface",proc(g:^erender.Graphics_Settings) {g.subsurface=.Off},"Off","Lighting"},
+        {"Shadows",proc(g:^erender.Graphics_Settings) {g.shadows=.Off},"Off","Shadows"},
+        {"Shadows",proc(g:^erender.Graphics_Settings) {},"High","Shadows"},
+        {"Shadows",proc(g:^erender.Graphics_Settings) {g.shadows=.Ultra},"Ultra","Shadows"},
+        {"Contact shadows",proc(g:^erender.Graphics_Settings) {g.contact_shadows=false},"Off","Shadows"},
+        {"Contact shadows",proc(g:^erender.Graphics_Settings) {},"On","Shadows"},
+        {"Foliage",proc(g:^erender.Graphics_Settings) {g.foliage=.Off},"Off","Detail"},
+        {"Foliage",proc(g:^erender.Graphics_Settings) {g.foliage=.Ultra},"Ultra","Detail"},
         {"Light samples",proc(g:^erender.Graphics_Settings) {g.light_samples=31},"31","Lighting"},
         {"Light samples",proc(g:^erender.Graphics_Settings) {g.light_samples=20},"","Lighting"},
         {"Light resolution",proc(g:^erender.Graphics_Settings) {g.light_half_resolution=false},"Full","Lighting"},
@@ -58,6 +70,34 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         }
         testing.expectf(t,found,"a row %s",c.label)
     }
+}
+
+// The setting of the machine of a plugin, as the Fog_Settings of fog are.
+@(private="file")
+Graphics_Test_Fog :: struct {
+    turns:enum u8 {Every_Frame,Every_Fourth} `mirai:"section=Lighting,graphics=Fog updates,choices=Every frame|1 in 4"`,
+}
+
+// A row of a plugin that names a section goes to its card, among the rows of
+// Graphics_Settings there, with the choices it names.
+@(test)
+a_plugin_row_goes_to_the_section_it_names :: proc(t:^testing.T) {
+    storages:=[2]core.Storage_Info{
+        {name="Graphics_Settings",type=erender.Graphics_Settings,info=type_info_of(erender.Graphics_Settings),setting=.Machine},
+        {name="Graphics_Test_Fog",type=Graphics_Test_Fog,info=type_info_of(Graphics_Test_Fog),setting=.Machine},
+    }
+    info:=core.World_Info{storages=storages[:]}
+    s:=Session{info=&info}
+    defer free_all(context.temp_allocator)
+    rows:=graphics_rows_of(&s)
+    if !testing.expect_value(t,len(rows),20) {return}
+    at:=-1
+    for row,i in rows {if row.label=="Fog updates" {at=i}}
+    if !testing.expect(t,at>0,"a row Fog updates") {return}
+    testing.expect(t,rows[at].section=="Lighting" && rows[at-1].section=="Lighting" && rows[at+1].section!="Lighting","after the last row of the Lighting card")
+    testing.expect(t,len(rows[at].choices)==2 && rows[at].choices[0]=="Every frame" && rows[at].choices[1]=="1 in 4")
+    fog:=Graphics_Test_Fog{turns=.Every_Fourth}
+    testing.expect_value(t,graphics_row_choice(&rows[at],&fog),1)
 }
 
 // Under the choices of the Render resolution, the row says what the views of

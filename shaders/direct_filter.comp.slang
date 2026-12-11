@@ -13,6 +13,8 @@
 // no_local: while the scene has no local lights (frame.light_nodes == 0), so
 // specialization drops the back-side direct_lighting ray stack completely.
 //! constant no_local MIRAI_NO_LOCAL_LIGHTS
+// no_contact: while the contact shadows of the sun are off (Settings.contact_shadows).
+//! constant no_contact MIRAI_NO_CONTACT_SHADOWS
 // The last pass of the direct light of a view (direct_samples.slang): each
 // pixel takes what its points hold (direct_points.comp, direct_spread.comp),
 // with a point for each 2x2 pixels from the four around it of its surface.
@@ -243,7 +245,7 @@ void main(uint3 id : SV_DispatchThreadID) {
     Gbuffer_Pixel g = gbuffer_read(p);
     Shading s = gbuffer_shading(g, pixel);
     bool sun_lit = frame.sun_direction.w > 0.5 && frame.sun_direction.w < SUN_UNSHADOWED && (g.bits & MATERIAL_LAYER_UNLIT) == 0u && dot(s.normal, frame.sun_direction.xyz) > 0.0 && sun != 0.0;
-    float sun_contact = sun_lit ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
+    float sun_contact = sun_lit && !MIRAI_NO_CONTACT_SHADOWS ? sun_contact_shadow(p, pixel, depth, normal.xyz) : 1.0;
     if (!MIRAI_NO_SUBSURFACE && (g.layers.bits & MATERIAL_LAYER_SUBSURFACE) != 0u) {
         out_scatter[p] = float4(filter_light(p, pixel, shading_lambert(s), depth, normal.xyz, texel.rgb, saturate(texel.a), sun, sun_contact), 1.0);
         s.diffuse *= 1.0 - g.layers.subsurface;

@@ -298,11 +298,47 @@ micro_foliage_does_nothing_without_a_renderer :: proc(t:^testing.T) {
     {
         context.allocator=mem.tracking_allocator(&tracking)
         for _ in 0..<3 {
-            foliage_micro(&m,core.ref(&f.data),core.ref(&f.grounds),core.ref(&f.generated),core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.zones),core.read(&f.w.ids),micro_where(f),core.ref(&f.sources),{detail=.High},{index=1},&f.app,&problems)
+            foliage_micro(&m,core.ref(&f.data),core.ref(&f.grounds),core.ref(&f.generated),core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.zones),core.read(&f.w.ids),micro_where(f),core.ref(&f.sources),{foliage=.High},{index=1},&f.app,&problems)
         }
     }
     testing.expect_value(t,tracking.total_allocation_count,i64(0))
     testing.expect(t,m.app==nil && len(m.tiles)==0 && len(m.looks)==0 && m.capacity==0)
+}
+
+// With the Foliage of the graphics settings Off the micro foliage lets go of
+// its looks, tiles and buffers at once and keeps nothing after: no tile is
+// chosen, generated or drawn, and a frame after allocates nothing.
+@(test)
+micro_foliage_off_lets_go_of_everything :: proc(t:^testing.T) {
+    f:=new(Micro_Fixture)
+    defer free(f)
+    if !micro_fixture_init(t,f) {return}
+    defer micro_fixture_destroy(f)
+    m:=&f.micro
+    m.inputs,m.capacity,m.stats.generated=7,1<<16,3
+    problems:core.Problems
+    step :: proc(f:^Micro_Fixture,problems:^core.Problems) {
+        foliage_micro(&f.micro,core.ref(&f.data),core.ref(&f.grounds),core.ref(&f.generated),core.read(&f.w.foliages),core.read(&f.w.graphs),core.read(&f.w.zones),core.read(&f.w.ids),micro_where(f),core.ref(&f.sources),{foliage=.Off},{index=1},&f.app,problems)
+    }
+    step(f,&problems)
+    testing.expect(t,len(m.tiles)==0 && len(m.looks)==0 && len(m.blocks)==0 && m.capacity==0 && m.inputs==0 && m.end==0,"nothing is held")
+    testing.expect_value(t,m.stats.generated,u64(3))
+    tracking:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracking,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracking)
+    f.app.allocator=mem.tracking_allocator(&tracking)
+    {
+        context.allocator=mem.tracking_allocator(&tracking)
+        for _ in 0..<3 {step(f,&problems)}
+    }
+    testing.expect_value(t,tracking.total_allocation_count,i64(0))
+    // Of the share of the candidates and of the distances, each step keeps as much or more.
+    details:=FOLIAGE_DETAIL
+    for quality in render.Foliage_Quality.Low..=render.Foliage_Quality.Ultra {
+        below:=details[render.Foliage_Quality(int(quality)-1)]
+        testing.expectf(t,details[quality][0]>=below[0] && details[quality][1]>=below[1] && details[quality][0]>0,"%v keeps less than the step below",quality)
+    }
+    testing.expect(t,details[.Off][0]==0 && details[.Ultra][1]>details[.High][1],"Off keeps no filler, Ultra reaches farther than High")
 }
 
 // Where a look starts to thin out follows how large its mesh shows: farther

@@ -2762,7 +2762,7 @@ scene_lights_settle :: proc(r: ^Renderer) -> bool {
 	if s.light_refits > LIGHT_REFITS_MAX && !s.lights_stale {s.light_tree_cost = light_tree_refit_all(s.light_tree[:], s.lights[:])}
 	s.light_refits = 0
 	if s.lights_stale || s.light_tree_cost > s.light_tree_built * LIGHT_TREE_REFIT_SLACK {
-		if !light_tree_rebuild(s) {set_error(r, "light tree of %d lights: out of memory", len(s.lights));return false}
+		if !light_tree_rebuild(s, !r.settings.local_shadows) {set_error(r, "light tree of %d lights: out of memory", len(s.lights));return false}
 		// An index names the same light only while the set holds.
 		if s.lights_stale {s.light_revision += 1}
 		s.lights_stale, s.lights_dirty = false, true
@@ -2781,10 +2781,11 @@ lights_reserve :: proc(s: ^Scene_State, count: int) -> bool {
 	return reserve(&s.lights, count) == nil && reserve(&s.light_shadowless, count) == nil && light_tree_reserve(&s.light_tree, &s.light_keys, &s.light_leaves, count)
 }
 
-// Builds the tree of the lights again. False without memory: it stays as it was.
+// Builds the tree of the lights again, every one without shadows while
+// unshadowed. False without memory: it stays as it was.
 @(private = "file")
-light_tree_rebuild :: proc(s: ^Scene_State) -> bool {
-	built := light_tree_build(&s.light_tree, &s.light_keys, &s.light_leaves, s.lights[:], s.light_shadowless[:]) or_return
+light_tree_rebuild :: proc(s: ^Scene_State, unshadowed: bool) -> bool {
+	built := light_tree_build(&s.light_tree, &s.light_keys, &s.light_leaves, s.lights[:], s.light_shadowless[:], unshadowed) or_return
 	s.light_tree_built, s.light_tree_cost = built, built
 	return true
 }

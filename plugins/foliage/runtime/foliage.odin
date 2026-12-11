@@ -26,7 +26,7 @@ import physics "plugins:physics/runtime"
 // with an impostor distance has a far form (far.odin), and the wind sways
 // every layer in the vertex hook (wind.odin). A cell is built again when
 // what its graph places there changes, or the band of one of its layers
-// does, and the others keep their batches. The Detail of the graphics
+// does, and the others keep their batches. The Foliage of the graphics
 // settings thins the filler layers, dropping the last points of each cell
 // (filler_kept), and scales the distances; a dense cell gives way to the far
 // forms of its layers sooner (density_band). Taking an instance out or
@@ -44,10 +44,12 @@ Foliage :: struct {
 
 FOLIAGE_DEFAULT :: Foliage{wind=1,shadows=true,rays=true}
 
-// What the Detail of the graphics settings draws of the foliage: the share of
-// the points of the filler layers each cell keeps (the collision is the same
-// at any detail), and of the distances of every layer.
-FOLIAGE_DETAIL :: [render.Detail][2]f32{.Low={0.4,0.6},.Medium={0.8,0.8},.High={1,1},.Ultra={1,1}}
+// What the Foliage of the graphics settings draws of the foliage: the share
+// of the points of the filler layers each cell keeps, and of the candidates
+// of the Micro layers (the collision is the same at any of them), and of the
+// distances of every layer. Off keeps no filler point but those authored, and
+// scatters no Micro layer at all (foliage_micro).
+FOLIAGE_DETAIL :: [render.Foliage_Quality][2]f32{.Off={0,0.6},.Low={0.4,0.6},.Medium={0.8,0.8},.High={1,1},.Ultra={1,1.25}}
 
 // How a cell full of a layer gives way to its far form sooner than one where
 // it stands alone, behind which nothing hides: its distances times
@@ -464,7 +466,7 @@ batch_instance_of :: proc "contextless" (p:pcg.Placed,frame:mm.Transform) -> ren
 // the batches live (render_sync keeps them), so a stable frame changes
 // nothing. The cells are those the graph generated, which it keeps near the
 // streaming sources; in which band each layer of them is is chosen again
-// when the sources move; the Detail of the graphics settings scales the
+// when the sources move; the Foliage of the graphics settings scales the
 // distances and thins the filler (FOLIAGE_DETAIL).
 @(step="late",loops="game editor",stage="end")
 foliage_render :: proc(
@@ -479,7 +481,7 @@ foliage_render :: proc(
     if kinds!=nil {kinds.app=app}
     changed:=false
     details:=FOLIAGE_DETAIL
-    if detail:=details[clamp(graphics.detail,.Low,.Ultra)];detail!=resident.detail {
+    if detail:=details[clamp(graphics.foliage,.Off,.Ultra)];detail!=resident.detail {
         resident.detail=detail
         for &owner in resident.owners {owner.built=false}
     }

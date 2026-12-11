@@ -26,8 +26,11 @@ import pcg "plugins:pcg/runtime"
 // view sees write into it the instances within the distance of the look, in
 // the frustum and kept by the thinning by distance (foliage_micro_fill.comp);
 // the scene draws them like any other batch, bent by the wind and the
-// trampled field through the vertex hook (foliage_vertex.slang). A stable
-// frame generates nothing; without a renderer, nothing at all is done.
+// trampled field through the vertex hook (foliage_vertex.slang). The Foliage
+// of the graphics settings thins the candidates of every Micro layer and
+// scales its distances (FOLIAGE_DETAIL); Off lets go of the tiles, the
+// batches and the buffers, and runs no pass. A stable frame generates
+// nothing; without a renderer, nothing at all is done.
 
 MICRO_SLOTS :: 1024          // tiles a world holds at once
 MICRO_LOOKS :: 64            // Micro layers a world draws
@@ -273,7 +276,7 @@ micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a
     count:=f64(l.density)*f64(cell_size)*f64(cell_size)
     look.side=u32(clamp(math.round(math.sqrt(max(count,0))),0,MICRO_SIDE_MAX))
     look.thin=max(u32)
-    if l.filler && detail[0]<1 {look.thin=u32(clamp(f64(detail[0]),0,1)*f64(max(u32)))}
+    if detail[0]<1 {look.thin=u32(clamp(f64(detail[0]),0,1)*f64(max(u32)))}
     look.cell_size=cell_size
     return look,look.side>0
 }
@@ -299,11 +302,21 @@ foliage_micro :: proc(
     foliages:^core.Table(Foliage,.Read),graphs:^core.Table(pcg.Pcg_Graph,.Read),zones:^core.Table(pcg.Pcg_Zone,.Read),ids:^core.Table(core.Id,.Read),at:volume.Where,
     sources:core.Ref(scene.Streaming_Sources),graphics:render.Graphics_Settings,id:core.World_Id,app:^host.App,problems:^core.Problems,
 ) {
-    if m==nil || app.renderer==nil || app.assets==nil || data.ptr==nil || grounds.ptr==nil || generated.ptr==nil {return}
+    if m==nil {return}
+    // Off: what it held goes once, and no pass runs.
+    if graphics.foliage==.Off {
+        if m.inputs!=0 || m.capacity!=0 || len(m.looks)>0 || len(m.tiles)>0 || len(m.batches)>0 {
+            context.allocator=app.allocator
+            m.app=app
+            foliage_micro_release(m,app)
+        }
+        return
+    }
+    if app.renderer==nil || app.assets==nil || data.ptr==nil || grounds.ptr==nil || generated.ptr==nil {return}
     context.allocator=app.allocator
     m.app,m.world=app,id
     details:=FOLIAGE_DETAIL
-    detail:=details[clamp(graphics.detail,.Low,.Ultra)]
+    detail:=details[clamp(graphics.foliage,.Off,.Ultra)]
     inputs:=micro_inputs(data.ptr,grounds.ptr,generated.ptr,foliages,graphs,at.worlds,sources.ptr,detail,app)
     if inputs!=m.inputs || len(m.looks)==0 && inputs!=0 {
         m.inputs,m.detail=inputs,detail

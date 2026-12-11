@@ -147,7 +147,8 @@ the_tiles_of_the_lights_take_their_cells_whole_and_give_them_back :: proc(t: ^te
 the_step_of_a_tile_changes_only_past_its_slack :: proc(t: ^testing.T) {
 	most := abi.SHADOW_TILE_STEPS - 1
 	// The pixels a step of tiles is asked for up to.
-	top :: proc(step: int) -> f32 {return f32(abi.SHADOW_TILE) * f32(u32(1) << u32(step)) / SHADOW_TILE_PIXELS}
+	texels := DEFAULT_SETTINGS.shadow_tile_pixels
+	top :: proc(step: int) -> f32 {return f32(abi.SHADOW_TILE) * f32(u32(1) << u32(step)) / DEFAULT_SETTINGS.shadow_tile_pixels}
 	cases := []struct {
 		name:   string,
 		pixels: f32,
@@ -164,14 +165,17 @@ the_step_of_a_tile_changes_only_past_its_slack :: proc(t: ^testing.T) {
 		{"held, far under", 0.1 * top(0), 3, 0},
 	}
 	for c in cases {
-		testing.expectf(t, shadow_tile_step(c.pixels, c.held, most) == c.step, "%s: step %d, not %d", c.name, shadow_tile_step(c.pixels, c.held, most), c.step)
+		testing.expectf(t, shadow_tile_step(c.pixels, texels, c.held, most) == c.step, "%s: step %d, not %d", c.name, shadow_tile_step(c.pixels, texels, c.held, most), c.step)
 	}
 	// To and fro across the border of a step, within the slack: the step it held.
-	held := shadow_tile_step(0.98 * top(1), -1, most)
+	held := shadow_tile_step(0.98 * top(1), texels, -1, most)
 	for k in 0 ..< 16 {
-		held = shadow_tile_step((1.1 if k % 2 == 0 else 0.9) * top(1), held, most)
+		held = shadow_tile_step((1.1 if k % 2 == 0 else 0.9) * top(1), texels, held, most)
 		testing.expectf(t, held == 1, "step %d of the eye: the tile took step %d", k, held)
 	}
+	// Twice the texels for each pixel ask for a step more, half for a step less.
+	testing.expect_value(t, shadow_tile_step(0.98 * top(1), 2 * texels, -1, most), 2)
+	testing.expect_value(t, shadow_tile_step(0.98 * top(1), 0.5 * texels, -1, most), 0)
 }
 
 // A light gives a map for each face of the cube around it that it lights

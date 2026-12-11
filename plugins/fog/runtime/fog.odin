@@ -60,15 +60,16 @@ WISP_OCTAVES :: 3
 @(private) WISP_CHANGE :: [WISP_OCTAVES][3]f32{{0,0.015,0.01},{0.04,-0.02,-0.03},{-0.05,0.03,0.06}}
 
 // How often a cell whose light nothing changed is lit: one whose lights,
-// what casts their shadows or the sun moved is lit in that frame.
+// what casts their shadows or the sun moved is lit in that frame. No choice
+// turns a fog off: what it hides and shows is of the scene, as under water.
 Fog_Turns :: enum u8 {
     Every_Frame,
-    Every_Fourth, // one frame in four, by turns, keeping what it had in the others
+    Every_Fourth, // one frame in four, by turns, keeping what it had in the others: about a quarter of the cost of its light
 }
 
 @(storage,setting="machine")
 Fog_Settings :: struct {
-    turns:Fog_Turns,
+    turns:Fog_Turns `mirai:"section=Lighting,graphics=Fog updates,choices=Every frame|1 in 4"`,
 }
 
 FOG_SETTINGS_DEFAULT :: Fog_Settings{turns=.Every_Fourth}

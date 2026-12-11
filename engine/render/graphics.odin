@@ -15,14 +15,37 @@ import "mirai:std/base"
 
 Indirect_Light :: enum u8 {
     Off,
-    Probes, // the probe volume, darkened at contact by the depth of the view, and by short traced rays at Ultra light probes (GRAPHICS_DETAIL_RAYS)
+    Probes, // the probe volume, darkened where surfaces meet as Contact_Occlusion says
 }
 Light_Probes :: enum u8 {Low,Medium,High,Ultra}
+// How the light of the probe volume is darkened where surfaces meet
+// (gpu.Settings.contact_occlusion and detail_rays).
+Contact_Occlusion :: enum u8 {
+    Off,       // each pixel takes the light of the volume as it is, with no pass of its own
+    Screen,    // by the depth of the view (contact.comp), at a cost that does not grow with the scene
+    Raytraced, // and by short traced rays, which see what the view does not show; the sun through what lets light through traces rays too, which take the color of what it crosses
+}
+// The light under a surface with a subsurface, spread across the view
+// (gpu.Settings.subsurface and subsurface_coarse).
+Subsurface :: enum u8 {
+    Off,  // no pass of it runs: the surface is lit as its base
+    Low,  // half the taps over the same width
+    High,
+}
+// The shadows of the sun and of the local lights. Off: none casts one, with
+// no map of the atlas and no shadow ray. Each step after reaches farther from
+// the eye with those of the sun (GRAPHICS_SUN_DISTANCE) and gives the tiles of
+// the lights more texels (GRAPHICS_SHADOW_TILE_PIXELS).
+Shadows :: enum u8 {Off,Low,Medium,High,Ultra}
 // The largest side of a texture: GRAPHICS_TEXTURE_SIZES.
 Textures :: enum u8 {Low,Medium,High,Ultra}
-// How far meshes keep their detail (GRAPHICS_DETAIL_PIXELS), and how far and dense a
-// plugin draws the scattered detail of a scene (foliage).
+// How far meshes keep their detail (GRAPHICS_DETAIL_PIXELS) and the wind moves foliage (GRAPHICS_WIND_DISTANCE).
 Detail :: enum u8 {Low,Medium,High,Ultra}
+// How much of the scattered detail of a scene a plugin draws, and how far
+// (foliage: FOLIAGE_DETAIL). Off: none of what only dresses the ground, such
+// as the layers scattered on the GPU and the filler, at no cost of its own;
+// what collides or stands tall is drawn as at Low.
+Foliage_Quality :: enum u8 {Off,Low,Medium,High,Ultra}
 
 @(storage,shared,setting="machine")
 Graphics_Settings :: struct {
@@ -30,12 +53,16 @@ Graphics_Settings :: struct {
     antialiasing:[gpu.ANTIALIASING_NAME_BYTES]u8 `mirai:"text,graphics=Antialiasing"`, // the technique that resolves the image and takes it from the size it is drawn at to the size it is shown at, with none of its own: "off" (stretched), "taa" or one a plugin offers (antialiasing_offer); one no plugin resolves is the TAA
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
-    sun_shadows:bool,                          // the sun casts shadows; off, it lights everything it faces
+    contact_occlusion:Contact_Occlusion `mirai:"graphics=Contact occlusion"`,
     light_samples:u32 `mirai:"min=1,max=31,graphics=Light samples,choices=7|15|31"`, // samples of the direct light of a pixel, spread over its lights by what each gives it (GRAPHICS_LIGHT_SAMPLES_MAX)
     light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
+    subsurface:Subsurface `mirai:"graphics=Subsurface"`,
+    shadows:Shadows `mirai:"section=Shadows,graphics=Shadows"`,
+    contact_shadows:bool `mirai:"graphics=Contact shadows"`, // the sun is darkened by a short march over the depth of the view toward it, which grounds what the maps and the rays do not hold, such as grass scattered on the GPU (gpu.Settings.contact_shadows)
     textures:Textures `mirai:"section=Detail,graphics=Textures,choices=1K|2K|4K|8K"`,
     detail:Detail `mirai:"graphics=Detail"`,
+    foliage:Foliage_Quality `mirai:"graphics=Foliage"`,
     wind:bool `mirai:"graphics=Wind"`, // the wind moves foliage, as far from the eye as the detail reaches (GRAPHICS_WIND_DISTANCE); off, it stands still and its shadows stay drawn
     frame_limit:u32 `mirai:"section=Frames,graphics=Frame limit,choices=30|60|120|144|240|Off:0"`, // frames per second; 0: none
     vsync:bool `mirai:"graphics=VSync"`,
@@ -48,8 +75,9 @@ Graphics_Settings :: struct {
 // Without a device: the High preset. The views draw a step of lines below
 // those they span (Auto), on any display, and the TAA takes them to it.
 GRAPHICS_SETTINGS_DEFAULT :: Graphics_Settings{
-    antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,
-    sun_shadows=true,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
+    antialiasing={0='t',1='a',2='a'},indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,
+    light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.High,contact_shadows=true,
+    textures=.High,detail=.High,foliage=.High,wind=true,frame_limit=60,vsync=true,frame_generation=true,show_fps=true,
 }
 
 // The presets, in their order, and Custom: none. No setting stores one: a
@@ -60,10 +88,10 @@ Graphics_Quality :: enum u8 {Low,Medium,High,Ultra,Custom}
 // The technique of antialiasing and the resolution are not of them: a preset
 // leaves them where they are.
 GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
-    .Low   ={sun_shadows=true,indirect_light=.Probes,light_probes=.Low,light_samples=7,light_half_resolution=true,glass_layers=1,textures=.Low,detail=.Low},
-    .Medium={sun_shadows=true,indirect_light=.Probes,light_probes=.Medium,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.Medium,detail=.Medium},
-    .High  ={sun_shadows=true,indirect_light=.Probes,light_probes=.High,light_samples=15,light_half_resolution=true,glass_layers=1,textures=.High,detail=.High,frame_generation=true},
-    .Ultra ={sun_shadows=true,indirect_light=.Probes,light_probes=.Ultra,light_samples=31,glass_layers=2,textures=.Ultra,detail=.Ultra,frame_generation=true},
+    .Low   ={indirect_light=.Probes,light_probes=.Low,contact_occlusion=.Screen,light_samples=7,light_half_resolution=true,glass_layers=1,subsurface=.Low,shadows=.Low,textures=.Low,detail=.Low,foliage=.Low},
+    .Medium={indirect_light=.Probes,light_probes=.Medium,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.Medium,contact_shadows=true,textures=.Medium,detail=.Medium,foliage=.Medium},
+    .High  ={indirect_light=.Probes,light_probes=.High,contact_occlusion=.Screen,light_samples=15,light_half_resolution=true,glass_layers=1,subsurface=.High,shadows=.High,contact_shadows=true,textures=.High,detail=.High,foliage=.High,frame_generation=true},
+    .Ultra ={indirect_light=.Probes,light_probes=.Ultra,contact_occlusion=.Raytraced,light_samples=31,glass_layers=2,subsurface=.High,shadows=.Ultra,contact_shadows=true,textures=.Ultra,detail=.Ultra,foliage=.Ultra,frame_generation=true},
 }
 
 // The frames per second of its own a game needs under generated ones (AMD's
@@ -88,11 +116,11 @@ graphics_preset_apply :: proc(g:^Graphics_Settings,preset:Graphics_Quality) {
     if preset==.Custom {return}
     presets:=GRAPHICS_PRESETS
     p:=presets[preset]
-    g.sun_shadows=p.sun_shadows
-    g.indirect_light,g.light_probes=p.indirect_light,p.light_probes
+    g.indirect_light,g.light_probes,g.contact_occlusion=p.indirect_light,p.light_probes,p.contact_occlusion
     g.light_samples,g.glass_layers=p.light_samples,p.glass_layers
-    g.light_half_resolution=p.light_half_resolution
-    g.textures,g.detail=p.textures,p.detail
+    g.light_half_resolution,g.subsurface=p.light_half_resolution,p.subsurface
+    g.shadows,g.contact_shadows=p.shadows,p.contact_shadows
+    g.textures,g.detail,g.foliage=p.textures,p.detail,p.foliage
     g.frame_generation=p.frame_generation
 }
 
@@ -128,15 +156,17 @@ GRAPHICS_DETAIL_PIXELS :: [Detail]f32{.Low=4,.Medium=3,.High=2,.Ultra=1}
 // Metres from the eye the wind moves foliage within, by the detail: past
 // them a plant is too few pixels for its sway to read.
 GRAPHICS_WIND_DISTANCE :: [Detail]f32{.Low=30,.Medium=60,.High=120,.Ultra=250}
-// Metres from the eye the sun casts shadows within, by the detail, each the
+// Metres from the eye the sun casts shadows within, by the shadows, each the
 // half width of a level (render.SHADOW_SUN_FIRST times a power of two): all
 // they hold is drawn again every frame, but a batch draws no farther than its
-// cull distance, so past a few hundred metres a level holds few casters.
-GRAPHICS_SUN_DISTANCE :: [Detail]f32{.Low=128,.Medium=512,.High=1024,.Ultra=2048}
-// The light probes from which contact occlusion and the sun through what lets
-// light through trace rays (gpu.Settings.detail_rays): those of the most rays,
-// whose frames afford rays that grow with what the scene holds.
-GRAPHICS_DETAIL_RAYS :: Light_Probes.Ultra
+// cull distance, so past a few hundred metres a level holds few casters. Off
+// draws no level: it keeps the distance of Low.
+GRAPHICS_SUN_DISTANCE :: [Shadows]f32{.Off=128,.Low=128,.Medium=512,.High=1024,.Ultra=2048}
+// Texels across the tile of a local light for each pixel of the view its
+// sphere spans, by the shadows (gpu.Settings.shadow_tile_pixels): fewer draw
+// smaller tiles, softer and cheaper to draw again when a caster moves. Off
+// draws no tile: it keeps those of Low.
+GRAPHICS_SHADOW_TILE_PIXELS :: [Shadows]f32{.Off=0.375,.Low=0.375,.Medium=0.5,.High=gpu.DEFAULT_SETTINGS.shadow_tile_pixels,.Ultra=1}
 // Of the memory of the device past GRAPHICS_TEXTURE_POOL_RESERVE, what textures
 // take; the rest is for the targets, the scene and its structures.
 GRAPHICS_TEXTURE_POOL_SHARE :: 0.4
@@ -157,7 +187,7 @@ graphics_texture_pool_megabytes :: proc(memory:u64) -> u32 {
 // The settings of the renderer that quality stands for on a device, over the others it has.
 graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings,device:rhi.Device_Info) -> gpu.Settings {
     s:=settings
-    probes,grids,sizes,pixels,winds,suns:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE
+    probes,grids,sizes,pixels,winds,suns,tiles:=GRAPHICS_PROBES,GRAPHICS_PROBE_GRIDS,GRAPHICS_TEXTURE_SIZES,GRAPHICS_DETAIL_PIXELS,GRAPHICS_WIND_DISTANCE,GRAPHICS_SUN_DISTANCE,GRAPHICS_SHADOW_TILE_PIXELS
     s.resolution=quality.resolution
     // A plugin that resolves the technique replaces the Resolve stage, where the TAA runs, in its pipeline.
     technique:=quality.antialiasing
@@ -165,15 +195,18 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.gi_enabled=quality.indirect_light!=.Off
     s.probe_budget,s.probe_rays=probes[quality.light_probes][0],probes[quality.light_probes][1]
     s.probe_grid=grids[quality.light_probes]
-    s.detail_rays=quality.light_probes>=GRAPHICS_DETAIL_RAYS
-    s.sun_shadows=quality.sun_shadows
+    s.contact_occlusion=quality.contact_occlusion!=.Off
+    s.detail_rays=quality.contact_occlusion==.Raytraced
+    s.sun_shadows,s.local_shadows=quality.shadows!=.Off,quality.shadows!=.Off
+    s.sun_distance,s.shadow_tile_pixels=suns[quality.shadows],tiles[quality.shadows]
+    s.contact_shadows=quality.contact_shadows
+    s.subsurface,s.subsurface_coarse=quality.subsurface!=.Off,quality.subsurface==.Low
     s.direct_samples=clamp(quality.light_samples,1,GRAPHICS_LIGHT_SAMPLES_MAX)
     s.direct_half_resolution=quality.light_half_resolution
     s.glass_layers=clamp(quality.glass_layers,1,gpu.GLASS_LAYERS_MAX)
     s.texture_max_size=sizes[quality.textures]
     s.lod_error_pixels=pixels[quality.detail]
     s.wind_distance=winds[quality.detail] if quality.wind else 0
-    s.sun_distance=suns[quality.detail]
     switch {
     case quality.texture_memory>0: s.texture_pool_megabytes=quality.texture_memory
     case device.memory>0:          s.texture_pool_megabytes=graphics_texture_pool_megabytes(device.memory)

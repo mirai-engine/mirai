@@ -73,11 +73,12 @@ light_tree_reserve :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Ligh
 
 // Builds the tree into nodes, with the leaf of each light in leaves, and
 // returns what it costs (light_tree_cost). The lights of shadowless that are
-// true go to a tree of their own after that of the others
-// (light_tree_shadowless), which no traversal from node 0 meets; while all of
-// them cast none, the tree of those that do is LIGHT_NODE_NONE. False without
-// memory for it: the three stay as they were.
-light_tree_build :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Light_Key, leaves: ^[dynamic]u32, lights: []Gpu_Light, shadowless: []bool = nil) -> (cost: f64, ok: bool) {
+// true, or all of them with unshadowed (Settings.local_shadows off), go to a
+// tree of their own after that of the others (light_tree_shadowless), which
+// no traversal from node 0 meets; while all of them cast none, the tree of
+// those that do is LIGHT_NODE_NONE. False without memory for it: the three
+// stay as they were.
+light_tree_build :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Light_Key, leaves: ^[dynamic]u32, lights: []Gpu_Light, shadowless: []bool = nil, unshadowed := false) -> (cost: f64, ok: bool) {
 	if !light_tree_reserve(nodes, keys, leaves, len(lights)) {return 0, false}
 	clear(nodes)
 	clear(keys)
@@ -85,7 +86,7 @@ light_tree_build :: proc(nodes: ^[dynamic]Gpu_Light_Node, keys: ^[dynamic]Light_
 	if resize(leaves, len(lights)) != nil {return 0, false}
 	for &leaf in leaves {leaf = LIGHT_TREE_NONE}
 	for l, i in lights {
-		if light_placed(l) && len(keys) < LIGHTS_MAX {append(keys, Light_Key{light_part(l), u32(i), i < len(shadowless) && shadowless[i]})}
+		if light_placed(l) && len(keys) < LIGHTS_MAX {append(keys, Light_Key{light_part(l), u32(i), unshadowed || i < len(shadowless) && shadowless[i]})}
 	}
 	if len(keys) > 0 {
 		slice.sort_by(keys[:], proc(a, b: Light_Key) -> bool {
