@@ -259,6 +259,12 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
 
     testing.expect(t,profile_summary(&free,4).comparable)
     testing.expect(t,!profile_summary(&limited,4).comparable)
+    other.conditions.vsync=false
+    other.lost=1
+    testing.expect(t,!profile_summary(&other,4).comparable)
+    testing.expect(t,!compare_of(&free,&other).comparable)
+    other.lost=0
+    other.conditions.vsync=true
     // One whose frames drew stand-ins says so in its conditions and its notes.
     free.conditions.pending={pipelines=1}
     drew:=profile_summary(&free,4)
@@ -278,6 +284,7 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
         stepped.after_ns+=gap.after
         profile_cold_count(&stepped)
         cold:=profile_summary(&stepped,4)
+        testing.expect(t,!compare_of(&stepped,&stepped).comparable)
         testing.expectf(t,stepped.cold==1 && !cold.comparable,"%v: %d cold",gap,stepped.cold)
         testing.expect(t,strings.contains(strings.join(cold.notes,"\n",context.temp_allocator),"the GPU idled"))
         stepped.frames[1].start_ns-=gap.frame
@@ -609,12 +616,19 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     names:=profile_baselines(root)
     testing.expect(t,len(names)==1 && names[0]=="before")
 
+    digest.lost_zones=23
+    _,save_error:=profile_baseline_save(root,"before",digest)
+    testing.expect_value(t,save_error,"")
+    incomplete,read_error:=profile_baseline_load(root,"before")
+    testing.expect_value(t,read_error,"")
+    testing.expect(t,!profile_compare(&loaded,&incomplete,8).comparable)
     Case :: struct {text,says:string}
     cases:=[]Case{
-        {`{"version":1,"frames":`,"is not a baseline"},
-        {`{"version":1,"frames":0,"mean_ms":5}`,"is not a baseline"},
-        {`{"version":1,"frames":2,"mean_ms":-1}`,"is not a baseline"},
-        {`{"version":1,"frames":2,"mean_ms":5,"zones":[{"name":"","self_ms":1}]}`,"is not a baseline"},
+        {`{"version":1,"frames":2,"mean_ms":5}`,"format"},
+        {`{"version":2,"frames":`,"is not a baseline"},
+        {`{"version":2,"frames":0,"mean_ms":5}`,"is not a baseline"},
+        {`{"version":2,"frames":2,"mean_ms":-1}`,"is not a baseline"},
+        {`{"version":2,"frames":2,"mean_ms":5,"zones":[{"name":"","self_ms":1}]}`,"is not a baseline"},
         {`{"frames":2,"mean_ms":5}`,"is not a baseline"},
         {`{"version":-1,"frames":2,"mean_ms":5}`,"is not a baseline"},
         {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5}}`,PROFILE_BASELINE_VERSION+1),"format"},

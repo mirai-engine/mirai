@@ -165,6 +165,9 @@ Profiler_Notice :: struct {shown,pass:bool,index:int,over_ms,usual_ms:f32}
 
 @(storage)
 Live_Profiler :: struct {
+    details:Profiler_Details,
+    frames:f64, // requested recording length, zero for the history length
+    timing_only:bool,
     paused:bool,
     selected:int,       // paused: the frame shown, of those kept, the oldest at 0
     capture:int,        // id of the Profile_Capture shown frozen; 0: the live history
@@ -586,7 +589,12 @@ profiler_feed :: proc(s:^Session,w:core.World_Ref) {
 
 // ---------------------------------------------------------------- recording
 
-// Record: a capture of PROFILER_HISTORY frames with their memory, which the
+@(private)
+profiler_frames :: proc(p:^Live_Profiler) -> int {
+    return p.frames==0?PROFILER_HISTORY:clamp(int(p.frames),2,host.PROFILE_FRAMES_MAX)
+}
+
+// Record: a capture shared with the API, which the
 // panel shows frozen when it ends; while one records, it stops it.
 profiler_record_toggle :: proc(s:^Session) {
     p:=s.profiler
@@ -594,7 +602,7 @@ profiler_record_toggle :: proc(s:^Session) {
         host.profile_stop(s.app)
         return
     }
-    c,error:=profile_begin(s,PROFILER_HISTORY,"profiler",memory=true)
+    c,error:=profile_begin(s,profiler_frames(p),"profiler",memory=!p.timing_only)
     if error!="" {
         notify(s,error)
         return
@@ -612,20 +620,41 @@ profiler_record_poll :: proc(s:^Session) {
     c:=profile_find(s,p.recording)
     if c!=nil && c.state==.Recording {return}
     p.recording=0
-    if c==nil {return}
-    counters:Profiler_Counters
-    if r:=s.app.renderer;r!=nil {profiler_counters_read(&counters,gpu.renderer_stats(r))}
-    profiler_capture_show(p,c,counters)
+    if c!=nil {profiler_freeze_capture(s,c)}
 }
 
-// Freezes the panel on a capture: its last PROFILER_HISTORY frames as the
+@(private)
+profiler_freeze_capture :: proc(s:^Session,c:^Profile_Capture) {
+    p:=s.profiler
+    counters:Profiler_Counters
+    if r:=s.app.renderer;r!=nil {profiler_counters_read(&counters,gpu.renderer_stats(r))}
+    slowest:=0
+    for f,i in c.frames {if profile_frame_ms(f)>profile_frame_ms(c.frames[slowest]) {slowest=i}}
+    first:=clamp(slowest-PROFILER_HISTORY/2,0,max(len(c.frames)-PROFILER_HISTORY,0))
+    profiler_capture_show(p,c,counters,first)
+}
+
+// A long recording has a sliding window in the rail. Dragging within that
+// window only changes the selection, without rebuilding the samples.
+@(private)
+profiler_select_capture_frame :: proc(p:^Live_Profiler,c:^Profile_Capture,frame:int) {
+    if frame<0 || frame>=len(c.frames) {return}
+    first:=int(p.samples[0].number)
+    if p.capture!=c.id || frame<first || frame>=first+p.count {
+        first=clamp(frame-PROFILER_HISTORY/2,0,max(len(c.frames)-PROFILER_HISTORY,0))
+        profiler_capture_show(p,c,p.shown.counters,first)
+    }
+    profiler_select(p,frame-first)
+}
+
+// Freezes the panel on a capture: up to PROFILER_HISTORY frames as the
 // history, each with its own zones, GPU passes, memory and counts, on its
 // slowest frame. counters: what a capture does not keep, as it is now.
-profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,counters:Profiler_Counters) {
+profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,counters:Profiler_Counters,first:=0) {
     profiler_reset(p)
-    first:=max(len(c.frames)-PROFILER_HISTORY,0)
+    last:=min(first+PROFILER_HISTORY,len(c.frames))
     slowest:=0
-    for &f,i in c.frames[first:] {
+    for &f,i in c.frames[first:last] {
         sample:=&p.samples[i]
         sample^={number=u32(first+i),counters=counters}
         sample.frame_ms=f32(profile_frame_ms(f))
@@ -666,10 +695,10 @@ profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,counters:Profi
         }
         if sample.frame_ms>p.samples[slowest].frame_ms {slowest=i}
     }
-    p.count=len(c.frames)-first
+    p.count=last-first
     // The zones of the other threads follow those of the main one, frame by frame.
     for zone in c.zones {
-        if zone.thread==0 || zone.depth!=0 || zone.frame<first {continue}
+        if zone.thread==0 || zone.depth!=0 || zone.frame<first || zone.frame>=last {continue}
         if thread:=zone.thread-1;thread<PROFILER_WORKERS {p.samples[zone.frame-first].thread_ms[thread]+=f32(f64(zone.ns)/1e6)}
         p.workers=max(p.workers,min(zone.thread,PROFILER_WORKERS))
     }
@@ -987,10 +1016,22 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
         profiler_budget_menu(s,row,width)
     }
     if ui.scroll_area(ctx,ui.id(ctx,"profiler_scroll"),&p.scroll,{height=ui.fixed(max(room-row-8,40)),gap=8,fade=ui.tone(ctx,"panel")}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row),gap=6,align_y=.Center}) {
+            if p.frames==0 {p.frames=PROFILER_HISTORY}
+            recording:=s.profiles.recording!=0
+            ui.number_field(ctx,ui.id(ctx,"profiler_frames"),&p.frames,{width=ui.fixed(60),decimals=0,speed=1,has_min=true,min=2,has_max=true,max=f64(host.PROFILE_FRAMES_MAX),disabled=recording})
+            ui.label(ctx,"frames",small,ui.tone(ctx,"text_muted"))
+            if ui.button(ctx,ui.id(ctx,"profiler_memory"),{label="Memory",active=!p.timing_only,variant="toggle",size=small,disabled=recording,tip="Sample memory during recording"}).clicked {p.timing_only=!p.timing_only}
+            ui.spacer(ctx)
+            latest:=profile_find(s,0)
+            label:=fmt.tprintf("Inspect #%d",latest.id) if latest!=nil else "Inspect"
+            if ui.button(ctx,ui.id(ctx,"profiler_inspect"),{label=label,size=small,disabled=latest==nil || len(latest.frames)==0 || recording,tip="Inspect the latest capture from Record or the API"}).clicked {profiler_details_open(s,latest)}
+        }
         note:="No frames yet"
         if kept>0 {
             note=fmt.tprintf("frame %d of %d",p.selected+1,kept) if p.paused else fmt.tprintf("%d frames",kept)
         }
+        if c:=profile_find(s,p.capture);p.capture>0 && c!=nil {note=fmt.tprintf("frame %d of %d",p.shown.number+1,len(c.frames))}
         kit.section(ctx,"Frame history",note)
         profiler_history(s)
         if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Grid,columns=2,gap=6}) {
@@ -1026,7 +1067,7 @@ profiler_record_button :: proc(s:^Session,height:f32) {
     recording:=s.profiles.recording!=0
     it:=ui.interact(ctx,id,{.Focusable})
     if it.clicked {profiler_record_toggle(s)}
-    if it.hot {ui.tooltip(ctx,"Stop recording" if recording else fmt.tprintf("Record %d frames and show them frozen",PROFILER_HISTORY))}
+    if it.hot {ui.tooltip(ctx,"Stop recording" if recording else fmt.tprintf("Record %d frames and show them frozen",profiler_frames(s.profiler)))}
     fill,stroke,color:=ui.tone(ctx,"field_hover" if it.hot else "field"),ui.tone(ctx,"border"),ui.tone(ctx,"text")
     if recording {fill,stroke,color=ui.tone(ctx,"danger_surface"),ui.tone(ctx,"danger_stroke"),ui.tone(ctx,"danger_soft")}
     if ui.box(ctx,{id=id,width=ui.fixed(84),height=ui.fixed(height),direction=.Stack,fill=fill,stroke=stroke,radius=ui.metric(ctx,"radius_control")}) {

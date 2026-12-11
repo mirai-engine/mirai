@@ -31,6 +31,11 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   shown. Live it asks `host.profile_request` each frame it shows and reads
   `host.profile_live_passes`; Record runs `profile_begin` and shows the capture frozen. Also
   opened by the toolbar fps readout and View > Profiler (`profiler_panel`).
+  Choose a frame count and toggle memory sampling before recording. Inspect opens the latest
+  completed [capture](../../mirai-agent-api/references/methods.md#profiling), including one made
+  by an agent. Scrub the full recording to move the rail history to the same frame. CPU shows
+  nested zones and workers, GPU shows timed passes and command counts, and Memory tracks world,
+  process and GPU usage. Escape or the cross closes the details and keeps the selected frame.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;

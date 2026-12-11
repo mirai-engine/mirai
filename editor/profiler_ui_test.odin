@@ -505,3 +505,37 @@ the_zones_of_a_frame_become_a_frame_of_the_history_when_its_own_zone_ends :: pro
     profiler_main_zone(&s,{},zone_at("frame",7,0,0,23*MS,9*MS))
     testing.expect(t,profiler_kept(p)==2 && !p.partial)
 }
+
+@(test)
+the_capture_inspector_and_rail_share_the_selected_frame_across_history_windows :: proc(t:^testing.T) {
+    p:=new(Live_Profiler);defer free(p)
+    g:Editor_Ui
+    app:host.App
+    s:=Session{gui=&g,app=&app,profiler=p}
+    c:=&s.profiles.captures[0]
+    c.id,c.state=41,.Done
+    profiler_details_open(&s,c)
+    testing.expect_value(t,g.modal,Modal.None)
+    frames:[PROFILER_HISTORY*3]Profile_Frame_Record
+    for &f in frames {f.ns=MS}
+    frames[1].ns=30*MS
+    c.frames=frames[:]
+    zones:=[]Profile_Zone_Record{{name=0,frame=1,thread=1,ns=MS},{name=0,frame=len(frames)-1,thread=2,ns=2*MS}}
+    c.names=[]string{"job"}
+    c.zones=zones
+    profiler_details_open(&s,profile_find(&s,0))
+    testing.expect_value(t,g.modal,Modal.Profile_Capture)
+    testing.expect(t,p.capture==41 && p.details.shown==41 && p.details.frame==1)
+    testing.expect(t,p.shown.number==1 && p.shown.thread_ms[0]==1)
+    profiler_select_capture_frame(p,c,len(frames)-1)
+    testing.expect(t,p.shown.number==len(frames)-1 && p.shown.thread_ms[1]==2)
+    profiler_details_open(&s,c)
+    testing.expect_value(t,p.details.frame,len(frames)-1)
+    profiler_select_capture_frame(p,c,0)
+    testing.expect_value(t,p.shown.number,u32(0))
+    testing.expect_value(t,profiler_frames(p),int(PROFILER_HISTORY))
+    p.frames=1
+    testing.expect_value(t,profiler_frames(p),2)
+    p.frames=host.PROFILE_FRAMES_MAX+1
+    testing.expect_value(t,profiler_frames(p),int(host.PROFILE_FRAMES_MAX))
+}

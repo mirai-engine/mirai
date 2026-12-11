@@ -127,7 +127,7 @@ Api_Profile_Summary :: struct {
     frames_recorded:int `mirai:"optional"`,
     frames_requested:int,
     conditions:Profile_Conditions `mirai:"optional,label=How it was measured"`,
-    comparable:bool `mirai:"optional,label=Measured without VSync or a frame limit or graphics validation: its frame time is the cost"`,
+    comparable:bool `mirai:"optional,label=No pacing, validation, pending work, cold frames or lost zones"`,
     frame:Api_Profile_Frame_Stats `mirai:"optional"`,
     presentation:Api_Profile_Presentation `mirai:"optional,label=The images given to the display, the generated ones included"`,
     parts:[]Api_Profile_Stat `mirai:"optional,label=The parts of the frame by their mean time; other: what the frame took besides them; between: what ran between frames"`,
@@ -250,7 +250,7 @@ Api_Profile_Difference :: struct {
 Api_Profile_Compare :: struct {
     base,id:int,
     baseline:string `mirai:"optional,label=The baseline base is, instead of a capture"`,
-    comparable:bool `mirai:"label=No blocking difference and neither measured with VSync or a frame limit or graphics validation"`,
+    comparable:bool `mirai:"label=Matching conditions, no measurement limits, cold frames or lost zones"`,
     differences:[]Api_Profile_Difference `mirai:"label=How their conditions differ"`,
     mean_ms:Api_Profile_Delta `mirai:"label=Of the time of a frame"`,
     p95_ms:Api_Profile_Delta,
@@ -449,7 +449,7 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.id,out.label,out.state=c.id,c.label,c.state
     out.frames_recorded,out.frames_requested=len(c.frames),c.requested
     out.conditions=c.conditions
-    out.comparable=profile_limits(c.conditions)=={} && c.cold==0
+    out.comparable=profile_limits(c.conditions)=={} && c.cold==0 && c.lost==0
     out.lost_zones=c.lost
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
@@ -839,7 +839,9 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     apart:=false
     for d in out.differences {if d.blocking {apart=true}}
     limited:=profile_limits(a.conditions)!={} || profile_limits(b.conditions)!={}
-    out.comparable=!apart && !limited
+    lost:=a.lost_zones>0 || b.lost_zones>0
+    cold:=a.cold>0 || b.cold>0
+    out.comparable=!apart && !limited && !lost && !cold
     out.mean_ms,out.p95_ms=delta(a.mean_ms,b.mean_ms),delta(a.p95_ms,b.p95_ms)
     out.cpu_ms,out.gpu_ms=delta(a.cpu_ms,b.cpu_ms),delta(a.gpu_ms,b.gpu_ms)
 
@@ -877,6 +879,8 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     notes:=make([dynamic]string)
     if apart {append(&notes,"Measured in different conditions: a change in time can be the conditions and not the code. Record both alike")}
     if limited {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost; cpu_ms and the zones still compare")}
+    if lost {append(&notes,"A capture lost zones. Record fewer frames before comparing times.")}
+    if cold {append(&notes,"The GPU idled between frames. Record with advance before comparing times.")}
     if a.frames<30 || b.frames<30 {append(&notes,"Fewer than 30 frames in a capture: differences of a few percent are noise")}
     out.notes=notes[:]
     return

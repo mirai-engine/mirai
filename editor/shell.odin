@@ -60,7 +60,7 @@ DOCUMENT_LIBRARY_TABS :: [Document_Type]Library_Tabs{
     .Asset={.Content,.Ai,.Kai},
 }
 Bottom_Tab :: enum u8 {Console,Build}
-Modal :: enum u8 {None,Confirm,Shortcuts,Settings,Delete_Asset}
+Modal :: enum u8 {None,Confirm,Shortcuts,Settings,Delete_Asset,Profile_Capture}
 
 Splitter :: enum u8 {None,Bottom,Right,Left}
 
@@ -1708,6 +1708,7 @@ modal_build :: proc(s:^Session) {
         }
     case .Settings: settings_modal(s)
     case .Delete_Asset: asset_delete_modal(s)
+    case .Profile_Capture: profiler_details(s)
     }
 }
 

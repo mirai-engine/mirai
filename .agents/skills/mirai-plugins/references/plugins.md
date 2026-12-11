@@ -235,8 +235,7 @@ demo enables. How an `editor/` adds steps, panels and tools:
   measured once (`stuck_watch`), for the monitors, `play.observe` and the bot. The game
   template enables it; none of its tools are listed by MCP by default, which the playtester
   agent reaches through `call`.
-- **`profiler`** (`Editor`, development) and **`tracy`** (`Runtime`, development): captures panel
-  of `profile.*` and Tracy GUI client. See [profiling](profiling.md).
+- **`tracy`** (`Runtime`, development): Tracy GUI client. See [profiling](profiling.md).
 - **`vfx`** (`Runtime`, `Editor`, `Shaders`; no dependencies: its particles take the gravity and
   wind of the `engine/volume` volumes): GPU [particles](../../mirai-world/references/vfx.md), their
   `.particle` format, the inspector and document of an effect and the `particle.*` methods.

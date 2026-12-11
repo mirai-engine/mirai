@@ -187,6 +187,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   (`graphics.status` `rendered`).
 - `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
   takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
+  Cold frames and lost zones make both the summary and comparisons non-comparable. Version 2
+  keeps these counts. Record again with fewer frames if zones were lost.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,

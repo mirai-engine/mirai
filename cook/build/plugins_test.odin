@@ -54,7 +54,7 @@ plugin_libraries_follow_the_parts_and_their_dependencies :: proc(t:^testing.T) {
     for lib,i in editor {
         if lib.part==.Editor {testing.expectf(t,i>=runtime_parts,"%s builds after every runtime part",lib.path)}
     }
-    testing.expect(t,index_of(editor,"profiler/editor")>=0)
+    testing.expect(t,index_of(editor,"ui_inspector/editor")>=0)
     // The game of the demo is a library of its own, after the engine plugins it may use.
     game:=editor[len(editor)-1]
     testing.expect(t,game.project && game.path=="game" && slice.contains(game.needs,"animation/runtime") && !slice.contains(game.needs,"previews/editor"),"the game compiles against the runtime parts")

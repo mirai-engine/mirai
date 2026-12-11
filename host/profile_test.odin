@@ -50,6 +50,33 @@ a_recording_adds_its_buffers_to_ready_rings :: proc(t:^testing.T) {
     testing.expect_value(t, len(app.profiler.cursors), 1)
 }
 
+@(test)
+recording_from_inside_a_live_panel_keeps_the_next_frame_at_depth_zero :: proc(t:^testing.T) {
+    app: App
+    app.allocator = context.allocator
+    defer profile_release(&app)
+    if !testing.expect(t, profile_request(&app)) {return}
+    profile_frame_open(&app)
+    panel := profile_part(&app, "panel")
+    if !testing.expect(t, profile_start(&app, 2)) {return}
+    base.profile_end(panel)
+    profile_frame_end(&app, false)
+    testing.expect_value(t, len(profile_recording(&app).frames), 0)
+    for _ in 0 ..< 2 {
+        profile_frame_open(&app)
+        base.profile_end(profile_part(&app, "work"))
+        profile_frame_end(&app, false)
+    }
+    recording := profile_recording(&app)
+    testing.expect(t, recording.complete)
+    if !testing.expect_value(t, len(recording.zones), 4) {return}
+    for frame, i in recording.frames {
+        work, root := recording.zones[2*i], recording.zones[2*i+1]
+        testing.expect(t, work.name == "work" && work.depth == 1)
+        testing.expect(t, root.name == "frame" && root.depth == 0 && root.frame == frame.number)
+    }
+}
+
 // Memory is sampled only by a recording that asks for it, inside the frame:
 // its zone memory is a part of the frame, not time between frames.
 @(test)

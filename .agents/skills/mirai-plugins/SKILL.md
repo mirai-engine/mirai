@@ -3,7 +3,7 @@ name: mirai-plugins
 description: The Mirai plugin system - manifests (`plugin.mirai`), the runtime and editor parts,
   dependencies and order, plugins from git and the catalog (`cook/install`, `mirai plugin`) - and
   the tool, physics add-on and renderer plugins `paint`, `physics_cache`, `ragdoll`, `playtest`,
-  `previews`, `profiler`, `tracy`, `ui_inspector`, `prompts_kenney`, `decals`, `deform`, `cloth`,
+  `previews`, `tracy`, `ui_inspector`, `prompts_kenney`, `decals`, `deform`, `cloth`,
   `hair_strands`, `monitors`, `portals` (also mirrors), `fog`, `fsr` and `lens`.
   Use when creating, changing, splitting, installing or publishing a plugin, when a plugin must
   extend the engine or integrate with the project world, or when working on one of those plugins.
@@ -66,8 +66,7 @@ project world. Layout, manifests and build:
 - `playtest` (`play.observe`, `play.qa.*`, `play.explore`, `play.audit` and
   `.claude/agents/playtester.md`): [plugins.md](references/plugins.md#first-party-plugins) and
   [debugging cheatsheet](../mirai-agent-api/SKILL.md#debugging-and-verification-cheatsheet)
-- `profiler` and `tracy` (development: captures panel and Tracy client in Odin):
-  [profiler in the editor](references/profiling.md#profiler-editor) and
+- `tracy` (development, client in Odin):
   [Tracy at runtime](references/profiling.md#tracy-runtime)
 - `decals`, `deform`, `cloth`, `hair_strands`, `monitors`, `portals` (portals and mirrors), `fog`,
   `fsr`, `lens` and plugins that extend the renderer: [decals](references/render-plugins.md#decals),

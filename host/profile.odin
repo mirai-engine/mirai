@@ -101,6 +101,7 @@ Profiler :: struct {
     rings_ready:bool, // the base.Profile rings, which profile_request needs without the recording buffers
     reserved:bool,    // the recording buffers below
     recording:bool,
+    starting:bool,    // wait for the next frame boundary, even when started inside a live zone
     memory:bool,      // the recording samples the memory at the end of each frame, in the zone memory
     memory_world:rawptr, // the World of the frame that ran last
     late:int,         // >0: the frames asked for were recorded and the recording waits for the GPU times of the last ones, this many frames at most
@@ -145,12 +146,7 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
     p.wanted=min(frames,PROFILE_FRAMES_MAX)
     p.memory=memory
     p.frame_count,p.zone_count,p.pass_count,p.lost,p.gpu_next,p.late=0,0,0,0,0,0
-    p.frame_zone={}
-    if app.device!=nil {p.presented=rhi.present_stats(app.device)}
-    out:[0]base.Profile_Zone
-    for &cursor,thread in p.cursors {_,cursor,_=base.profile_read_since(&p.profile,thread,0,out[:])}
-    p.recording=true
-    base.profile_set_enabled(&p.profile,true)
+    p.recording,p.starting=true,true
     return true
 }
 
@@ -159,7 +155,7 @@ profile_stop :: proc(app:^App) {
     p:=&app.profiler
     if !p.recording {return}
     base.profile_set_enabled(&p.profile,false)
-    p.recording,p.late=false,0
+    p.recording,p.starting,p.late=false,false,0
 }
 
 profile_recording :: proc(app:^App) -> Profile_Recording {
@@ -254,6 +250,14 @@ profile_frame_open :: proc(app:^App) {
     if p.rings_ready {base.profile_set_enabled(&p.profile,active)}
     p.memory_world=nil
     if !active {return}
+    if p.starting {
+        // A live frame may have been open when Record was pressed. Its zones
+        // still close normally and belong to the live view alone.
+        p.starting=false
+        if app.device!=nil {p.presented=rhi.present_stats(app.device)}
+        out:[0]base.Profile_Zone
+        for &cursor,thread in p.cursors {_,cursor,_=base.profile_read_since(&p.profile,thread,0,out[:])}
+    }
     if app.device!=nil {p.device_first=rhi.frame_number(app.device)}
     base.profile_frame(&p.profile)
     p.frame_zone=base.profile_begin(&p.profile,PROFILE_MAIN,"frame")
@@ -279,7 +283,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     p:=&app.profiler
     opened:=p.frame_zone.profile!=nil
     sample:Profile_Memory
-    if opened && p.recording && p.late==0 && p.memory {
+    if opened && p.recording && !p.starting && p.late==0 && p.memory {
         zone:=profile_part(app,"memory")
         sample=profile_memory_sample(app)
         base.profile_end(zone)
@@ -288,7 +292,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     // Asked for or recorded, the passes that came back are kept for whoever reads them live.
     if r:=app.renderer;r!=nil && (p.requested>0 || p.recording) {profile_live_keep(&p.live,render.renderer_gpu_submissions(r))}
     if p.requested>0 {p.requested-=1}
-    if !p.recording {
+    if !p.recording || p.starting {
         if app.renderer!=nil {render.renderer_gpu_clear(app.renderer)}
         return
     }
