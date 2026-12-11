@@ -102,6 +102,7 @@ Flight_Chunk :: struct {
     frames,gpu_frames:int,
     lost_zones:u64,
     conditions:serial.Json,
+    run:serial.Json,
     problem:string,
     notes:[]string,
     gpu:[]Bench_Pass,
@@ -467,7 +468,7 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
     }
     if run.device=="" {run.device=conditions.device}
     problem:=bench_problem(summary,len(events))
-    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.conditions,strings.clone(problem),summary.notes,summary.gpu})
+    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.conditions,summary.run,strings.clone(problem),summary.notes,summary.gpu})
     if problem!="" {run.comparable=false}
     if summary.frames_recorded!=len(events) {
         run.stopped=fmt.aprintf("expected %d frames, recorded %d",len(events),summary.frames_recorded)

@@ -13,7 +13,7 @@ import "mirai:std/serial"
 // compares against it after the captures of this one are gone.
 
 PROFILE_BASELINE_NAME_BYTES :: 32
-PROFILE_BASELINE_VERSION :: 2 // of the file of a baseline: raised when Profile_Digest changes
+PROFILE_BASELINE_VERSION :: 3 // of the file of a baseline: raised when Profile_Digest changes
 PROFILE_BASELINES :: "baselines" // folder of the baselines in the profiles folder of the project
 
 Profile_Digest_Zone :: struct {name:string,worker:bool,self_ms:f64}
@@ -24,6 +24,7 @@ Profile_Digest :: struct {
     id:int,          // of the capture; 0 for a baseline
     baseline:string, // its name; empty for a capture
     conditions:Profile_Conditions,
+    run:Profile_Run,
     frames:int,
     lost_zones:u64,
     cold:int,
@@ -36,6 +37,7 @@ Profile_Digest :: struct {
 profile_digest :: proc(c:^Profile_Capture) -> (d:Profile_Digest) {
     context.allocator=context.temp_allocator
     d.id,d.conditions,d.frames=c.id,c.conditions,len(c.frames)
+    d.run=c.run
     d.lost_zones,d.cold=c.lost,c.cold
     totals,cpu:=make([]f64,len(c.frames)),make([]f64,len(c.frames))
     for f,i in c.frames {totals[i],cpu[i]=profile_frame_ms(f),profile_frame_cpu_ms(f)}

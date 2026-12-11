@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:math"
+import vmem "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -127,6 +128,7 @@ Api_Profile_Summary :: struct {
     frames_recorded:int `mirai:"optional"`,
     frames_requested:int,
     conditions:Profile_Conditions `mirai:"optional,label=How it was measured"`,
+    run:Profile_Run `mirai:"optional,label=Build fingerprints, startup pipeline store, tick before recording and first drawn camera"`,
     comparable:bool `mirai:"optional,label=No pacing, validation, pending work, cold frames or lost zones"`,
     frame:Api_Profile_Frame_Stats `mirai:"optional"`,
     presentation:Api_Profile_Presentation `mirai:"optional,label=The images given to the display, the generated ones included"`,
@@ -277,6 +279,7 @@ Api_Profile_List_Item :: struct {
     frames:int,
     mean_ms,p95_ms:f32,
     mode,optimization,preset,document:string,
+    arena_bytes:uint `mirai:"label=Bytes used in this capture's arena including alignment padding"`,
 }
 Api_Profile_List :: struct {
     recording:int `mirai:"label=The capture that records; 0: none"`,
@@ -428,7 +431,7 @@ api_profile_list :: proc(s:^Session,call:^api.Call) {
         totals:=make([]f64,len(c.frames),context.temp_allocator)
         for f,i in c.frames {totals[i]=profile_frame_ms(f)}
         spread:=profile_spread(totals)
-        append(&list,Api_Profile_List_Item{c.id,c.label,c.state,len(c.frames),profile_ms(spread.mean),profile_ms(spread.p95),c.conditions.mode,c.conditions.optimization,c.conditions.preset,c.conditions.document})
+        append(&list,Api_Profile_List_Item{c.id,c.label,c.state,len(c.frames),profile_ms(spread.mean),profile_ms(spread.p95),c.conditions.mode,c.conditions.optimization,c.conditions.preset,c.conditions.document,vmem.arena_total_used(&c.arena)})
     }
     slice.sort_by(list[:],proc(a,b:Api_Profile_List_Item) -> bool {return a.id<b.id})
     out.captures=list[:]
@@ -449,7 +452,8 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.id,out.label,out.state=c.id,c.label,c.state
     out.frames_recorded,out.frames_requested=len(c.frames),c.requested
     out.conditions=c.conditions
-    out.comparable=profile_limits(c.conditions)=={} && c.cold==0 && c.lost==0
+    out.run=c.run
+    out.comparable=profile_limits(c.conditions)=={} && c.cold==0 && c.lost==0 && !c.run.resized
     out.lost_zones=c.lost
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
@@ -617,6 +621,7 @@ profile_notes :: proc(c:^Profile_Capture,out:Api_Profile_Summary) -> []string {
     }
     if k.write_checks {append(&notes,"MIRAI_CHECK_WRITES is on: every function of the loops checks what it writes")}
     append(&notes,..c.loaded)
+    if c.run.resized {append(&notes,"Render size changed during recording. Keep the viewport size fixed for comparisons.")}
     if k.validation {append(&notes,"Graphics API validation is on: CPU and GPU times are inflated; measure without it")}
     if k.headless && !k.manual {append(&notes,"Headless: no display, so pacing and vsync do not apply")}
     if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}
@@ -835,13 +840,13 @@ api_profile_compare :: proc(s:^Session,call:^api.Call) {
 profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare) {
     context.allocator=context.temp_allocator
     out.base,out.id,out.baseline=a.id,b.id,a.baseline
-    out.differences=profile_differences(a.conditions,b.conditions)
+    out.differences=profile_differences(a.conditions,b.conditions,a.run,b.run)
     apart:=false
     for d in out.differences {if d.blocking {apart=true}}
     limited:=profile_limits(a.conditions)!={} || profile_limits(b.conditions)!={}
     lost:=a.lost_zones>0 || b.lost_zones>0
     cold:=a.cold>0 || b.cold>0
-    out.comparable=!apart && !limited && !lost && !cold
+    out.comparable=!apart && !limited && !lost && !cold && !a.run.resized && !b.run.resized
     out.mean_ms,out.p95_ms=delta(a.mean_ms,b.mean_ms),delta(a.p95_ms,b.p95_ms)
     out.cpu_ms,out.gpu_ms=delta(a.cpu_ms,b.cpu_ms),delta(a.gpu_ms,b.gpu_ms)
 
@@ -880,6 +885,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     if apart {append(&notes,"Measured in different conditions: a change in time can be the conditions and not the code. Record both alike")}
     if limited {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost; cpu_ms and the zones still compare")}
     if lost {append(&notes,"A capture lost zones. Record fewer frames before comparing times.")}
+    if a.run.resized || b.run.resized {append(&notes,"Render size changed during recording. Keep the viewport size fixed for comparisons.")}
     if cold {append(&notes,"The GPU idled between frames. Record with advance before comparing times.")}
     if a.frames<30 || b.frames<30 {append(&notes,"Fewer than 30 frames in a capture: differences of a few percent are noise")}
     out.notes=notes[:]
@@ -898,7 +904,7 @@ difference_check :: proc(list:^[dynamic]Api_Profile_Difference,field:string,x,y:
 
 // How two captures were measured differently. A blocking difference changes
 // the times by itself: the build, the device, the graphics, the scene.
-profile_differences :: proc(a,b:Profile_Conditions) -> []Api_Profile_Difference {
+profile_differences :: proc(a,b:Profile_Conditions,x,y:Profile_Run) -> []Api_Profile_Difference {
     list:=make([dynamic]Api_Profile_Difference)
     difference_check(&list,"optimization",a.optimization,b.optimization,true)
     difference_check(&list,"debug",a.debug,b.debug,true)
@@ -918,6 +924,11 @@ profile_differences :: proc(a,b:Profile_Conditions) -> []Api_Profile_Difference 
     difference_check(&list,"document",a.document,b.document,true)
     difference_check(&list,"entities",a.entities,b.entities,false)
     difference_check(&list,"workers",a.workers,b.workers,false)
+    difference_check(&list,"engine",x.engine,y.engine,false)
+    difference_check(&list,"project",x.project,y.project,false)
+    difference_check(&list,"pipeline_store",x.pipeline_store,y.pipeline_store,true)
+    difference_check(&list,"camera",x.camera,y.camera,true)
+    difference_check(&list,"tick_before",x.tick_before,y.tick_before,true)
     return list[:]
 }
 

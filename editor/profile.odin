@@ -12,6 +12,7 @@ import "mirai:host"
 import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
+import "mirai:std/base"
 import "mirai:std/jobs"
 
 // Captures of frames that the profile.* methods record and answer about. A
@@ -58,6 +59,15 @@ Profile_Conditions :: struct {
     pending:host.App_Pending, // what the frames drew stand-ins for when the recording began or ended (view_pending)
 }
 
+// Identifies the run separately from the settings that must match across builds.
+Profile_Run :: struct {
+    engine,project:string, // fingerprints of the binaries loaded by this session
+    pipeline_store:string, // what the device read at startup, not a hit for each variant
+    camera:Record_Manifest_Camera,
+    tick_before:u64,
+    resized:bool,
+}
+
 Profile_Frame_Record :: struct {
     start_ns,ns:i64,    // the frame zone, since the first frame began
     between_ns:i64,     // from its end to the start of the next one: what runs between frames
@@ -99,6 +109,7 @@ Profile_Capture :: struct {
     requested:int,
     memory:bool, // it sampled the memory at the end of each frame
     conditions:Profile_Conditions,
+    run:Profile_Run,
     frames:[]Profile_Frame_Record,
     zones:[]Profile_Zone_Record, // the main thread frame by frame, then the other threads
     names:[]string,
@@ -171,6 +182,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
     context.allocator=vmem.arena_allocator(&c.arena)
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
+    c.run=profile_run(s)
     if !host.profile_start(s.app,frames,memory) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
@@ -227,6 +239,17 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
     c.document,c.entities=strings.clone(current.document),current.entities
     c.workers=max(jobs.worker_count(&app.jobs)-1,0)
     c.pending=view_pending(s)
+    return
+}
+
+@(private)
+profile_run :: proc(s:^Session) -> (run:Profile_Run) {
+    if s.engine_stamp!="" {run.engine=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.engine_stamp))}
+    if s.library_stamp!="" {run.project=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.library_stamp))}
+    if d:=s.app.device;d!=nil {run.pipeline_store=fmt.aprint(rhi.device_stats(d).pipeline_store)}
+    if r:=run_find(s,0);r!=nil {
+        if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {run.tick_before=t.tick}
+    }
     return
 }
 
@@ -322,9 +345,16 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands}
     }
     c.pass_names=pass_names[:]
+    camera:=recording.first_camera
+    c.run.camera={camera.position,camera.forward,camera.up,camera.fov_y}
+    sized:=false
     for frame,i in recording.frames {
-        // The size the scene was drawn at is known once a frame drew.
-        if c.conditions.render=={} && frame.render_width>0 {c.conditions.render={int(frame.render_width),int(frame.render_height)}}
+        // The previous frame can belong to another viewport, e.g. on entering Play.
+        if frame.drawn && frame.render_width>0 {
+            size:=[2]int{int(frame.render_width),int(frame.render_height)}
+            if !sized {c.conditions.render=size;sized=true}
+            if c.conditions.render!=size {c.run.resized=true}
+        }
         record:=&c.frames[i]
         record.wait_ms,record.gpu_ms,record.gpu_measured=frame.render_wait_ms,frame.gpu_ms,host.profile_gpu_measured(frame)
         record.render_prepare_ms,record.render_record_ms,record.render_end_ms=frame.render_prepare_ms,frame.render_record_ms,frame.render_end_ms
@@ -456,19 +486,8 @@ profile_frame_cpu_ms :: proc(f:Profile_Frame_Record) -> f64 {
     return max(profile_frame_ms(f)-f64(f.pacing_ns)/1e6-f64(f.wait_ms),0)
 }
 
-Profile_Spread :: struct {mean,p50,p95,p99,max,min:f64}
-
-profile_spread :: proc(values:[]f64) -> (s:Profile_Spread) {
-    if len(values)==0 {return}
-    sorted:=slice.clone(values,context.temp_allocator)
-    slice.sort(sorted)
-    total:f64
-    for v in sorted {total+=v}
-    at :: proc(sorted:[]f64,q:f64) -> f64 {return sorted[clamp(int(math.ceil(q*f64(len(sorted))))-1,0,len(sorted)-1)]}
-    s.mean=total/f64(len(sorted))
-    s.p50,s.p95,s.p99=at(sorted,0.5),at(sorted,0.95),at(sorted,0.99)
-    s.max,s.min=sorted[len(sorted)-1],sorted[0]
-    return
+profile_spread :: proc(values:[]f64) -> base.Profile_Times {
+    return base.profile_times(slice.clone(values,context.temp_allocator))
 }
 
 // Rounded to the microsecond, which is what a time in milliseconds needs and keeps the answer short.

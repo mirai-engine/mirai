@@ -65,6 +65,39 @@ capture_fixture :: proc(c:^Profile_Capture,id:int,a_ms:i64,preset:="Ultra",manua
 }
 
 @(test)
+profile_uses_the_drawn_view_and_compares_the_same_route_across_builds :: proc(t:^testing.T) {
+    c:=Profile_Capture{id=1,state=.Done,requested=2,conditions={render={800,600}}}
+    if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+    defer profile_capture_free(&c)
+    recording:=recording_fixture(4)
+    recording.frames[1].gpu_submissions=2
+    recording.first_camera={position={1,2,3},forward={0,0,-1},up={0,1,0},fov_y=55}
+    recording.frames[0].render_width,recording.frames[0].render_height=1280,720
+    recording.frames[1].render_width,recording.frames[1].render_height=960,540
+    {
+        context.allocator=vmem.arena_allocator(&c.arena)
+        profile_build(&c,recording,nil)
+    }
+    out:=profile_summary(&c,5)
+    testing.expect_value(t,out.conditions.render,([2]int{1280,720}))
+    testing.expect_value(t,out.run.camera.position,([3]f32{1,2,3}))
+    testing.expect(t,out.run.resized && !out.comparable)
+    c.run.resized=false
+    a:=profile_digest(&c)
+    for i in 0..<5 {
+        b:=a
+        switch i {
+        case 0: b.run.engine="another"
+        case 1: b.run.camera.position.x+=1
+        case 2: b.run.tick_before+=1
+        case 3: b.run.pipeline_store="Read"
+        case 4: b.run.resized=true
+        }
+        testing.expect_value(t,profile_compare(&a,&b,5).comparable,i==0)
+    }
+}
+
+@(test)
 a_capture_keeps_each_zone_with_its_own_time_and_each_frame_with_its_waits :: proc(t:^testing.T) {
     c:Profile_Capture
     if !testing.expect(t,capture_fixture(&c,1,4)) {return}
@@ -603,12 +636,14 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     defer profile_capture_free(&c)
     context.allocator=context.temp_allocator
     digest:=profile_digest(&c)
+    digest.run={engine="abc",project="123",camera={position={9,8,7},fov_deg=30},tick_before=70}
     path,error:=profile_baseline_save(root,"before",digest)
     if !testing.expect_value(t,error,"") {return}
     _,error=profile_baseline_save(root,"../out",digest)
     testing.expect(t,error!="","a name that is not a file name is refused")
     loaded,load_error:=profile_baseline_load(root,"before")
     if !testing.expect_value(t,load_error,"") {return}
+    testing.expect_value(t,loaded.run,digest.run)
     result:=profile_compare(&loaded,&digest,8)
     testing.expect(t,result.comparable && result.baseline=="before")
     testing.expect_value(t,result.mean_ms.delta,0)
@@ -625,10 +660,11 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     Case :: struct {text,says:string}
     cases:=[]Case{
         {`{"version":1,"frames":2,"mean_ms":5}`,"format"},
-        {`{"version":2,"frames":`,"is not a baseline"},
-        {`{"version":2,"frames":0,"mean_ms":5}`,"is not a baseline"},
-        {`{"version":2,"frames":2,"mean_ms":-1}`,"is not a baseline"},
-        {`{"version":2,"frames":2,"mean_ms":5,"zones":[{"name":"","self_ms":1}]}`,"is not a baseline"},
+        {`{"version":2,"frames":2,"mean_ms":5}`,"format"},
+        {`{"version":3,"frames":`,"is not a baseline"},
+        {`{"version":3,"frames":0,"mean_ms":5}`,"is not a baseline"},
+        {`{"version":3,"frames":2,"mean_ms":-1}`,"is not a baseline"},
+        {`{"version":3,"frames":2,"mean_ms":5,"zones":[{"name":"","self_ms":1}]}`,"is not a baseline"},
         {`{"frames":2,"mean_ms":5}`,"is not a baseline"},
         {`{"version":-1,"frames":2,"mean_ms":5}`,"is not a baseline"},
         {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5}}`,PROFILE_BASELINE_VERSION+1),"format"},

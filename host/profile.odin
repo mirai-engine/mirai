@@ -109,6 +109,8 @@ Profiler :: struct {
     wanted:int,                // frames the recording ends after
     frames:[]Profile_Frame,
     frame_count:int,
+    first_camera:render.Camera, // the primary view on the first drawn frame
+    camera_recorded:bool,
     zones:[]base.Profile_Zone, // in nanoseconds since the Profile was made
     zone_count:int,
     lost:u64,                  // zones overwritten in a ring or that did not fit in zones
@@ -128,6 +130,7 @@ Profiler :: struct {
 // What a recording left, until the next profile_start. Zones of the main
 // thread end in the order of the frame, inner zones before the one around them.
 Profile_Recording :: struct {
+    first_camera:render.Camera,
     frames:[]Profile_Frame,
     zones:[]base.Profile_Zone,
     passes:[]Profile_Pass,
@@ -145,6 +148,8 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
     if !p.reserved && !profile_reserve(app) {return false}
     p.wanted=min(frames,PROFILE_FRAMES_MAX)
     p.memory=memory
+    p.first_camera={}
+    p.camera_recorded=false
     p.frame_count,p.zone_count,p.pass_count,p.lost,p.gpu_next,p.late=0,0,0,0,0,0
     p.recording,p.starting=true,true
     return true
@@ -170,6 +175,7 @@ profile_stop :: proc(app:^App) {
 profile_recording :: proc(app:^App) -> Profile_Recording {
     p:=&app.profiler
     return {
+        first_camera=p.first_camera,
         frames=p.frames[:p.frame_count],zones=p.zones[:p.zone_count],passes=p.passes[:p.pass_count],
         threads=len(p.cursors),lost=p.lost,complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
     }
@@ -306,6 +312,7 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
         return
     }
     if opened && p.late==0 && p.frame_count<len(p.frames) {
+        if drawn && !p.camera_recorded {p.first_camera,p.camera_recorded=app.camera,true}
         frame:=&p.frames[p.frame_count]
         frame^={number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample,allocations=app.stats.allocations,allocated_bytes=app.stats.allocated_bytes}
         if app.device!=nil {

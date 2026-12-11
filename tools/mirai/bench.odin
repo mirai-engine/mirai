@@ -62,6 +62,7 @@ Bench_Summary :: struct {
     lost_zones:u64,
     frame:struct {count,gpu_frames:int,p50_ms,p95_ms,p99_ms,max_ms,cpu_ms,gpu_ms:f64},
     conditions:serial.Json,
+    run:serial.Json,
     notes:[]string,
     parts:[]struct {name:string,mean_ms:f64},
     gpu:[]Bench_Pass,
