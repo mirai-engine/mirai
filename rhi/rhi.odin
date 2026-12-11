@@ -851,6 +851,18 @@ Transient :: struct {
 	size:   u64,
 }
 
+// CPU time inside the wait and acquisition calls of this frame_begin.
+Frame_Waits :: struct {
+	slot_ns:    i64,
+	image_ns:   i64, // swapchain image or presenter pair
+	submission: u64, // prior frame_number in the slot, valid even at zero when submitted
+	submitted:  bool,
+}
+
+waits_ms :: proc(w: Frame_Waits) -> f32 {
+	return f32(f64(w.slot_ns + w.image_ns) / 1e6)
+}
+
 // Timings of the last slot collected by frame_begin or frame_timings_take.
 // Valid until the next collection. A submission is measured at most once.
 frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {

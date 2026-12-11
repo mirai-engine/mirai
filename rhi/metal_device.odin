@@ -946,12 +946,17 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 }
 
 @(private)
-frame_collect :: proc(d: ^Device, slot: int) -> bool {
+frame_collect :: proc(d: ^Device, slot: int, waits: ^Frame_Waits = nil) -> bool {
 	f := &d.frames[slot]
 	d.timing_count = 0
 	d.timing_frame, d.timing_measured, d.timing_commands = f.number, false, {}
 	if f.cmd != nil {
+		start := present_now_ns()
 		if mtl_wait(d, f.cmd, "frame") {
+			if waits != nil && f.submitted {
+				waits.slot_ns = present_now_ns() - start
+				waits.submission, waits.submitted = f.number, true
+			}
 			mtl_collect_timestamps(d, f)
 			d.timing_measured = f.submitted && d.timing_count > 0 && !(f.passes && f.recorded.overflow)
 		}
@@ -964,10 +969,13 @@ frame_collect :: proc(d: ^Device, slot: int) -> bool {
 
 // Begins recording a frame. Without present it takes no image of the
 // swapchain: the frame draws only into textures, for a capture.
-frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
+frame_begin :: proc(
+	d: ^Device, present := true, waits: ^Frame_Waits = nil,
+) -> (cmd: ^Command_List, ok: bool) {
+	if waits != nil {waits^ = {}}
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
 	f := &d.frames[d.slot]
-	if !frame_collect(d, d.slot) {return nil, false}
+	if !frame_collect(d, d.slot, waits) {return nil, false}
 	mtl_table_take(d, table_copy(false, d.slot))
 	mtl_flush_deletions(f)
 	mtl_flush_ranges(d, f)
@@ -976,14 +984,16 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	f.paced = false
 	f.begun_ns = present_now_ns()
 	if d.has_swapchain && present {
-		paced, ready := present_frame_begin(d)
+		paced, ready := present_frame_begin(d, waits)
 		if !ready {mtl_drain_frame_pool(f); return nil, false}
 		f.paced = paced
 	}
 	if d.has_swapchain && present && !f.paced {
 		sc := &d.swapchain
 		if sc.width == 0 || sc.height == 0 {mtl_drain_frame_pool(f); return nil, false}
+		start := present_now_ns()
 		drawable := mtl_acquire_take(&sc.acquire, sc.vsync)
+		if waits != nil {waits.image_ns = present_now_ns() - start}
 		if drawable == nil && sc.vsync {mtl_drain_frame_pool(f); return nil, false}
 		sc.drawable = drawable
 		if drawable != nil {

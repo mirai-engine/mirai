@@ -881,6 +881,32 @@ rhi_timestamps_report_ordered_nanoseconds :: proc(t: ^testing.T) {
 }
 
 @(test)
+rhi_frame_waits_name_only_the_submission_collected_at_begin :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	first := rhi.frame_number(d)
+	testing.expect_value(t, first, 0)
+	for i in 0 ..< 2 * rhi.MAX_FRAMES_IN_FLIGHT {
+		waits := rhi.Frame_Waits{slot_ns = -1, image_ns = -1, submission = 42, submitted = true}
+		start := time.tick_now()
+		cmd, ok := rhi.frame_begin(d, false, &waits)
+		elapsed := time.duration_nanoseconds(time.tick_since(start))
+		if !testing.expect(t, ok, rhi.device_error(d)) {return}
+		if i < rhi.MAX_FRAMES_IN_FLIGHT {
+			testing.expect_value(t, waits, rhi.Frame_Waits{})
+		} else {
+			testing.expect(t, waits.submitted)
+			testing.expect_value(t, waits.submission, first + u64(i - rhi.MAX_FRAMES_IN_FLIGHT))
+			testing.expect(t, waits.slot_ns >= 0 && waits.slot_ns <= elapsed)
+			testing.expect_value(t, waits.image_ns, 0)
+		}
+		if !testing.expect(t, rhi.frame_end(d, cmd), rhi.device_error(d)) {return}
+	}
+	expect_clean(t, d)
+}
+
+@(test)
 rhi_takes_the_last_timings_once_without_advancing_a_frame :: proc(t: ^testing.T) {
 	d := test_device(t)
 	if d == nil {return}
@@ -904,8 +930,10 @@ rhi_takes_the_last_timings_once_without_advancing_a_frame :: proc(t: ^testing.T)
 		testing.expect(t, !again)
 	}
 	testing.expect_value(t, rhi.frame_number(d), end)
-	cmd, ok := rhi.frame_begin(d, false)
+	waits: rhi.Frame_Waits
+	cmd, ok := rhi.frame_begin(d, false, &waits)
 	if !testing.expect(t, ok) {return}
+	testing.expect_value(t, waits, rhi.Frame_Waits{})
 	_, _, measured := rhi.frame_timings(d)
 	testing.expect(t, !measured)
 	testing.expect(t, rhi.frame_end(d, cmd))

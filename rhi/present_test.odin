@@ -2,6 +2,32 @@ package rhi
 
 import "core:testing"
 
+@(test)
+present_frame_uses_the_pair_wait_once_and_keeps_the_slot_wait :: proc(t: ^testing.T) {
+	d := new(Device)
+	defer free(d)
+	d.presenter.wanted, d.presenter.active = true, true
+	waits := Frame_Waits{submitted = true, submission = 7, slot_ns = 900, image_ns = -1}
+	paced, ok := present_frame_begin(d, &waits)
+	testing.expect(t, paced && ok)
+	testing.expect_value(t, waits, Frame_Waits{
+		submitted = true, submission = 7, slot_ns = 900, image_ns = d.presenter.waited_ns,
+	})
+}
+
+@(test)
+frame_waits_sum_slot_and_image_once :: proc(t: ^testing.T) {
+	cases := []struct {waits: Frame_Waits, ms: f32}{
+		{{}, 0},
+		{{image_ns = 250_000}, 0.25},
+		{{submitted = true, slot_ns = 1_500_000}, 1.5},
+		{{submitted = true, slot_ns = 1_500_000, image_ns = 250_000}, 1.75},
+	}
+	for c in cases {
+		testing.expect_value(t, waits_ms(c.waits), c.ms)
+	}
+}
+
 // Frames that wait for their pairs go at the pace of the thread: counted, the
 // interval would grow each frame by what the thread adds to it.
 @(test)

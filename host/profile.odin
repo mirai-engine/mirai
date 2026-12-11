@@ -53,7 +53,8 @@ Profile_Frame :: struct {
     number:u32,       // the frame of base.Profile that the zones of this frame carry
     drawn:bool,
     render_prepare_ms:f32, // of the renderer, when it drew
-    render_wait_ms:f32,    // the wait for a frame slot of the GPU (and for the display with vsync)
+    waits:rhi.Frame_Waits, // of the draw, like the other renderer CPU times
+    render_wait_ms:f32,    // slot and image waits combined
     render_record_ms:f32,
     render_end_ms:f32,
     gpu_ms:f32,            // the sum of its own passes
@@ -379,7 +380,8 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
             frame.generated=stats.generated
             frame.render_width,frame.render_height=stats.render_width,stats.render_height
             if drawn {
-                frame.render_prepare_ms,frame.render_wait_ms=stats.cpu_prepare_ms,stats.cpu_begin_ms
+                frame.render_prepare_ms,frame.waits=stats.cpu_prepare_ms,stats.waits
+                frame.render_wait_ms=rhi.waits_ms(frame.waits)
                 frame.render_record_ms,frame.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
             }
         }

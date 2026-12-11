@@ -111,7 +111,7 @@ present_now_ns :: proc() -> i64 {return time.tick_now()._nsec}
 // as asked, and takes the pair the frame draws into once the thread let it go.
 // pacing: the frame goes through the thread.
 @(private)
-present_frame_begin :: proc(d: ^Device) -> (pacing, ok: bool) {
+present_frame_begin :: proc(d: ^Device, waits: ^Frame_Waits) -> (pacing, ok: bool) {
 	p := &d.presenter
 	p.pair = -1
 	p.begun_ns = present_now_ns()
@@ -144,6 +144,7 @@ present_frame_begin :: proc(d: ^Device) -> (pacing, ok: bool) {
 	p.wait_value = p.pairs[at].released
 	sync.mutex_unlock(&p.mutex)
 	p.waited_ns = present_now_ns() - waiting
+	if waits != nil {waits.image_ns = p.waited_ns}
 	if !free {
 		if d.failure == .None {device_fail(d, .Hung, "the presentation thread did not present in %d s", GPU_WAIT_LIMIT_NS / 1_000_000_000)}
 		return true, false
