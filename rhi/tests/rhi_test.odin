@@ -880,6 +880,38 @@ rhi_timestamps_report_ordered_nanoseconds :: proc(t: ^testing.T) {
 	expect_clean(t, d)
 }
 
+@(test)
+rhi_takes_the_last_timings_once_without_advancing_a_frame :: proc(t: ^testing.T) {
+	d := test_device(t)
+	if d == nil {return}
+	defer rhi.device_destroy(d)
+	if !d.info.features.timestamps {return}
+	first := rhi.frame_number(d)
+	for _ in 0 ..< rhi.MAX_FRAMES_IN_FLIGHT {
+		cmd, ok := rhi.frame_begin(d, false)
+		if !testing.expect(t, ok) {return}
+		_, taken := rhi.frame_timings_take(d, first)
+		testing.expect(t, !taken)
+		testing.expect(t, rhi.frame_end(d, cmd))
+	}
+	end := rhi.frame_number(d)
+	_, future := rhi.frame_timings_take(d, end)
+	testing.expect(t, !future)
+	for n in first ..< end {
+		_, ok := rhi.frame_timings_take(d, n)
+		testing.expect(t, ok)
+		_, again := rhi.frame_timings_take(d, n)
+		testing.expect(t, !again)
+	}
+	testing.expect_value(t, rhi.frame_number(d), end)
+	cmd, ok := rhi.frame_begin(d, false)
+	if !testing.expect(t, ok) {return}
+	_, _, measured := rhi.frame_timings(d)
+	testing.expect(t, !measured)
+	testing.expect(t, rhi.frame_end(d, cmd))
+	expect_clean(t, d)
+}
+
 // Each pass counts the commands it records and the frame counts them all, those
 // before its first pass included; a bind of the pipeline already bound counts nothing.
 @(test)

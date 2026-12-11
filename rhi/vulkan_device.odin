@@ -146,6 +146,7 @@ Vk_Frame :: struct {
 	queries:      vk.QueryPool,
 	passes:       bool, // the frame writes the timestamps of cmd_timestamp: timestamps_want was on when it began
 	query_count:  u32,
+	query_of:     [MAX_TIMESTAMPS]u32, // physical query of each pass boundary
 	recorded:     Frame_Passes, // its cmd_timestamp marks, which name its queries when it has passes
 	image_index:  u32,
 	acquired:     bool,
@@ -1236,7 +1237,7 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	d.timing_frame, d.timing_measured = f.number, f.submitted && f.queries != 0
 	d.timing_commands = f.recorded.total if f.submitted else {}
 	f.submitted = false
-	if f.queries == 0 || count < 2 {return}
+	if f.queries == 0 || count == 0 || (f.passes && f.recorded.count < 2) || (!f.passes && count < 2) {return}
 	values: [MAX_TIMESTAMPS]u64
 	// The timeline passed the slot's submission, so its timestamps are written
 	// unless the GPU was reset under it. A driver may report such a reset
@@ -1265,11 +1266,13 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 		shift := 64 - min(bits, 64)
 		return now + i64(f64(i64((ticks - gpu) << shift) >> shift) * f64(period))
 	}
-	d.timing_count = int(count) - 1
+	d.timing_count = int(f.recorded.count if f.passes else count) - 1
 	present_latency(d, f.begun_ns, f.submitted_ns, i64(f64(values[count - 1] - min(values[0], values[count - 1])) * f64(d.info.timestamp_period_ns)))
 	for i in 0 ..< d.timing_count {
-		start_ns := tick_of(values[i], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns)
-		end_ns := max(tick_of(values[i + 1], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns), start_ns)
+		first, last := i, i + 1
+		if f.passes {first, last = int(f.query_of[i]), int(f.query_of[i + 1])}
+		start_ns := tick_of(values[first], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns)
+		end_ns := max(tick_of(values[last], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns), start_ns)
 		// Without passes the frame is one interval.
 		label := f.recorded.names[i] if f.passes else "frame"
 		name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], label)])
@@ -1278,27 +1281,22 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	}
 }
 
-// The timings the last frame_begin collected and the frame_number of the
-// frame they measured, MAX_FRAMES_IN_FLIGHT before it; measured is false when
-// that slot had submitted nothing since its timings were last collected, or
-// the device could not read its times.
-frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
-	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
+@(private)
+frame_collect :: proc(d: ^Device, slot: int) -> bool {
+	f := &d.frames[slot]
+	if !vk_wait_timeline(d, f.signal_value) {return false}
+	vk_collect_timestamps(d, f)
+	return d.failure == .None
 }
-
-// The commands of the frame frame_timings measured, which its passes split.
-frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
 
 // Begins recording a frame. Without present it takes no image of the
 // swapchain: the frame draws only into textures, for a capture.
 frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
 	f := &d.frames[d.slot]
-	if d.failure != .None || !vk_wait_timeline(d, f.signal_value) {return nil, false}
+	if !frame_collect(d, d.slot) {return nil, false}
 	// Before the deletions: the copy of this slot stops naming what goes.
 	vk_table_take(d, table_copy(false, d.slot))
-	vk_collect_timestamps(d, f)
-	if d.failure != .None {return nil, false}
 	vk_flush_deletions(d, f)
 	// What waited for the uploads sent since the last frame waits for this one, which follows them.
 	if len(d.unframed) > 0 {

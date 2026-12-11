@@ -851,6 +851,27 @@ Transient :: struct {
 	size:   u64,
 }
 
+// Timings of the last slot collected by frame_begin or frame_timings_take.
+// Valid until the next collection. A submission is measured at most once.
+frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
+	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
+}
+
+frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
+
+// Between frames, finish a pending submission without drawing a replacement.
+// Only a capture that ends before the slot comes back needs to wait here.
+frame_timings_take :: proc(d: ^Device, number: u64) -> ([]Gpu_Timing, bool) {
+	if d == nil || d.in_frame || d.failure != .None {return nil, false}
+	slot := int(number % MAX_FRAMES_IN_FLIGHT)
+	f := &d.frames[slot]
+	if !f.submitted || f.number != number {return nil, false}
+	if !frame_collect(d, slot) {return nil, false}
+	timings, frame, measured := frame_timings(d)
+	if d.failure != .None || !measured || frame != number {return nil, false}
+	return timings, true
+}
+
 Gpu_Timing :: struct {
 	name:     string,
 	ms:       f32,

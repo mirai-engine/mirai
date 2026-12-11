@@ -154,6 +154,7 @@ vk_zero_buffer :: proc(c: ^Command_List, buffer: Buffer) {
 	vk_flush_barriers(c)
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	b.fresh = false
+	c.timed_work = true
 	c.device.dvk.CmdFillBuffer(c.cmd, b.handle, 0, vk.DeviceSize(vk.WHOLE_SIZE), VK_FRESH_WORD)
 }
 

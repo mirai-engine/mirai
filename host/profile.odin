@@ -154,6 +154,15 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
 profile_stop :: proc(app:^App) {
     p:=&app.profiler
     if !p.recording {return}
+    // Manual input ends at the last requested frame. Only timestamps remain in flight.
+    if p.late>0 && app.device!=nil && p.frame_count>0 {
+        end:=p.frames[p.frame_count-1].device_end
+        for number in end-min(end,u64(rhi.MAX_FRAMES_IN_FLIGHT))..<end {
+            if timings,ok:=rhi.frame_timings_take(app.device,number);ok {
+                profile_gpu_add(p,{frame=number,timings=timings},profile_epoch_ns(app))
+            }
+        }
+    }
     base.profile_set_enabled(&p.profile,false)
     p.recording,p.starting,p.late=false,false,0
 }

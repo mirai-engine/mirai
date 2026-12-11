@@ -288,6 +288,7 @@ cmd_build_blases :: proc(c: ^Command_List, builds: []Blas_Build) {
 			infos[k].scratchData.deviceAddress = vk.DeviceAddress(scratch + item.scratch_off)
 			range_ptrs[k] = cast([^]vk.AccelerationStructureBuildRangeInfoKHR)&ranges[k][0]
 		}
+		c.timed_work = true
 		d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, u32(n), raw_data(infos), raw_data(range_ptrs))
 		for item in batch {item.accel.built = true}
 		for item in batch {
@@ -348,6 +349,7 @@ cmd_compact_blases :: proc(c: ^Command_List) -> (replaced: int, freed: u64) {
 		cmd_barrier_buffer(c, buffer, .Accel_Build_Write)
 		vk_flush_barriers(c)
 		copy := vk.CopyAccelerationStructureInfoKHR{sType = .COPY_ACCELERATION_STRUCTURE_INFO_KHR, src = a.handle, dst = handle, mode = .COMPACT}
+		c.timed_work = true
 		d.dvk.CmdCopyAccelerationStructureKHR(c.cmd, &copy)
 		vk_defer(d, {accel = a.handle, arena_block = a.block, arena_offset = a.offset, arena_size = a.size})
 		freed += a.size - taken
@@ -446,6 +448,7 @@ cmd_build_tlas :: proc(c: ^Command_List, accel: Accel, instances: Buffer, offset
 	build.scratchData.deviceAddress = vk.DeviceAddress(scratch)
 	range := vk.AccelerationStructureBuildRangeInfoKHR{primitiveCount = count}
 	ranges := cast([^]vk.AccelerationStructureBuildRangeInfoKHR)&range
+	c.timed_work = true
 	d.dvk.CmdBuildAccelerationStructuresKHR(c.cmd, 1, &build, &ranges)
 	a.built = true
 	return true

@@ -842,17 +842,6 @@ mtl_flush_ranges :: proc(d: ^Device, f: ^Mtl_Frame) {
 
 // ---------------------------------------------------------------- frames
 
-// The timings the last frame_begin collected and the frame_number of the
-// frame they measured, MAX_FRAMES_IN_FLIGHT before it; measured is false when
-// that slot had committed nothing since its timings were last collected, or
-// the device could not read its times.
-frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
-	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
-}
-
-// The commands of the frame frame_timings measured, which its passes split.
-frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
-
 // Asks for one timing per cmd_timestamp interval in the frames that begin
 // from now on; without it a frame reports only its whole GPU time.
 timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
@@ -956,11 +945,9 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	}
 }
 
-// Begins recording a frame. Without present it takes no image of the
-// swapchain: the frame draws only into textures, for a capture.
-frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
-	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
-	f := &d.frames[d.slot]
+@(private)
+frame_collect :: proc(d: ^Device, slot: int) -> bool {
+	f := &d.frames[slot]
 	d.timing_count = 0
 	d.timing_frame, d.timing_measured, d.timing_commands = f.number, false, {}
 	if f.cmd != nil {
@@ -972,7 +959,15 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 		mtl_release(f.cmd)
 		f.cmd = nil
 	}
-	if d.failure != .None {return nil, false}
+	return d.failure == .None
+}
+
+// Begins recording a frame. Without present it takes no image of the
+// swapchain: the frame draws only into textures, for a capture.
+frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
+	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
+	f := &d.frames[d.slot]
+	if !frame_collect(d, d.slot) {return nil, false}
 	mtl_table_take(d, table_copy(false, d.slot))
 	mtl_flush_deletions(f)
 	mtl_flush_ranges(d, f)

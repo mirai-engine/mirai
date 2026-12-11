@@ -56,6 +56,7 @@ Command_List :: struct {
 	device:          ^Device,
 	cmd:             vk.CommandBuffer,
 	immediate:       bool,
+	timed_work:      bool, // GPU work since the last timestamp
 	in_render_pass:  bool,
 	pipeline:        Pipeline,
 	slots:           [MAX_BINDING_SLOTS]Slot_Binding,
@@ -79,6 +80,7 @@ Command_List :: struct {
 
 @(private)
 vk_list_reset :: proc(c: ^Command_List) {
+	c.timed_work = false
 	c.in_render_pass = false
 	c.pipeline = 0
 	c.slots = {}
@@ -318,6 +320,7 @@ vk_flush_barriers :: proc(c: ^Command_List) {
 		info.imageMemoryBarrierCount = u32(c.image_count)
 		info.pImageMemoryBarriers = &c.image_barriers[0]
 	}
+	c.timed_work = true
 	c.device.dvk.CmdPipelineBarrier2(c.cmd, &info)
 	c.image_count = 0
 	c.memory_pending = false
@@ -417,6 +420,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		pDepthAttachment = &depth_info if has_depth else nil,
 	}
 	if desc.name != "" {vk_label_push(c, desc.name)}
+	c.timed_work = true
 	d.dvk.CmdBeginRendering(c.cmd, &info)
 	vk_viewport(c, 0, 0, f32(c.pass_extent.x), f32(c.pass_extent.y))
 	vk_scissor(c, 0, 0, c.pass_extent.x, c.pass_extent.y)
@@ -458,6 +462,7 @@ cmd_end_render_pass :: proc(c: ^Command_List) {
 		case .Timestamp:  vk_section(c, command.name)
 		}
 	}
+	c.timed_work = true
 	d.dvk.CmdEndRendering(c.cmd)
 	if desc.name != "" {vk_label_pop(c)}
 }
@@ -859,6 +864,7 @@ cmd_copy_buffer :: proc(c: ^Command_List, src: Buffer, src_offset: u64, dst: Buf
 	cmd_barrier_buffer(c, dst, .Transfer_Write)
 	vk_flush_barriers(c)
 	region := vk.BufferCopy{srcOffset = vk.DeviceSize(src_offset), dstOffset = vk.DeviceSize(dst_offset), size = vk.DeviceSize(size)}
+	c.timed_work = true
 	c.device.dvk.CmdCopyBuffer(c.cmd, s.handle, t.handle, 1, &region)
 }
 
@@ -872,6 +878,7 @@ cmd_fill_buffer :: proc(c: ^Command_List, buffer: Buffer, offset: u64, size: u64
 	if offset % 4 != 0 || size % 4 != 0 {set_error(c.device, "cmd_fill_buffer needs 4-byte aligned offset and size"); return}
 	cmd_barrier_buffer(c, buffer, .Transfer_Write)
 	vk_flush_barriers(c)
+	c.timed_work = true
 	c.device.dvk.CmdFillBuffer(c.cmd, b.handle, vk.DeviceSize(offset), vk.DeviceSize(size), u32(value) * 0x01010101)
 }
 
@@ -894,6 +901,7 @@ cmd_copy_buffer_to_texture :: proc(c: ^Command_List, src: Buffer, src_offset: u6
 		imageOffset = {i32(area.x), i32(area.y), 0},
 		imageExtent = {area.width, area.height, 1},
 	}
+	c.timed_work = true
 	c.device.dvk.CmdCopyBufferToImage(c.cmd, b.handle, t.image, .TRANSFER_DST_OPTIMAL, 1, &region)
 }
 
@@ -912,6 +920,7 @@ cmd_copy_texture_to_buffer :: proc(c: ^Command_List, src: Texture, dst: Buffer, 
 		imageSubresource = {aspectMask = t.aspect, mipLevel = 0, layerCount = 1},
 		imageExtent = {t.desc.width, t.desc.height, max(t.desc.depth, 1)},
 	}
+	c.timed_work = true
 	c.device.dvk.CmdCopyImageToBuffer(c.cmd, t.image, .TRANSFER_SRC_OPTIMAL, b.handle, 1, &region)
 }
 
@@ -937,6 +946,7 @@ cmd_copy_texture :: proc(c: ^Command_List, src: Texture, dst: Texture, src_mip: 
 		to.mipLevel = dst_mip + u32(k)
 		region = {srcSubresource = from, dstSubresource = to, extent = {max(s.desc.width >> from.mipLevel, 1), max(s.desc.height >> from.mipLevel, 1), 1}}
 	}
+	c.timed_work = true
 	d.dvk.CmdCopyImage(c.cmd, s.image, .TRANSFER_SRC_OPTIMAL, t.image, .TRANSFER_DST_OPTIMAL, mips, &regions[0])
 }
 
@@ -976,6 +986,7 @@ cmd_timestamp :: proc(c: ^Command_List, name: string) {
 // Counts a command that reaches the GPU in its frame; a list outside the frames counts nothing.
 @(private)
 vk_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
+	c.timed_work = true
 	if !c.immediate {frame_passes_count(&c.device.frames[c.device.slot].recorded, command, records)}
 }
 
@@ -983,7 +994,12 @@ vk_count :: proc(c: ^Command_List, command: Gpu_Command, records: u32 = 1) {
 vk_section :: proc(c: ^Command_List, name: string) {
 	f := &c.device.frames[c.device.slot]
 	vk_mark(c, .Section, name)
-	if frame_passes_add(&f.recorded, name) && f.passes {vk_timestamp_write(f)}
+	if frame_passes_add(&f.recorded, name) && f.passes {
+		// Adjacent marks share a boundary. Two timestamp writes alone can take a GPU clock tick.
+		if c.timed_work || f.query_count == 0 {vk_timestamp_write(f)}
+		f.query_of[f.recorded.count - 1] = f.query_count - 1
+		c.timed_work = false
+	}
 }
 
 @(private)

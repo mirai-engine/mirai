@@ -18,6 +18,10 @@ without virtual dispatch. `render` never sees native handles.
 
 ## Device
 
+- `frame_begin` collects the previous submission in its slot. Between frames a manual capture
+  can call `frame_timings_take` for a pending frame number to wait and collect it exactly once
+  without drawing another frame. Read the timings before collecting the next slot. Adjacent
+  marks with no GPU work in between share a boundary.
 - **Selection.** Discrete > Integrated > Virtual > CPU (lavapipe); `Device_Desc.preferred_device`
   substring overridden by `MIRAI_GPU=<text>`. With `Device_Desc.surface`, Vulkan requires a
   presenting graphics+compute queue.
