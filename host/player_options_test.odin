@@ -72,6 +72,7 @@ player_reports_frame_numbers_after_the_initial_load :: proc(t:^testing.T) {
     app:=new(App)
     for c in ([]struct {times:[]f64,want:string}{
         {nil,"no frames after startup"},
+        {{18,19,3,24},"longest block 37.00 ms across 2 frames from frame 2"},
         {{1,23,3,23},"worst 23.00 ms at frame 3, 2 over 60 Hz budget"},
     }) {
         got:=player_run_summary(app,c.times,97,1+len(c.times))

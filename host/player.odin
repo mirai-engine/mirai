@@ -288,7 +288,11 @@ player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int) -> s
     measured:="no frames after startup"
     if spread.worst>=0 {
         measured=fmt.tprintf("%d frames, mean frame time %.2f ms, p95 %.2f ms, p99 %.2f ms, worst %.2f ms at frame %d, %d over 60 Hz budget",
-            len(times),spread.mean,spread.p95,spread.p99,spread.max,spread.worst+2,spread.over_budget)
+            len(times),spread.mean,spread.p95,spread.p99,spread.max,spread.worst+2,spread.over.frames)
+        if spread.over.frames>0 {
+            measured=fmt.tprintf("%s, longest block %.2f ms across %d frames from frame %d",measured,
+                spread.over.block_ms,spread.over.block_frames,spread.over.block_first+2)
+        }
     }
     memory:=base.process_memory()
     device:="none"

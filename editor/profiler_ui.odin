@@ -223,7 +223,7 @@ Live_Profiler :: struct {
     // on the budget: read again when the capture, the frame or the budget changes.
     read_capture,read_frame:int,
     read_budget:f32,
-    over:Profile_Over,
+    over:base.Profile_Over,
     split:Profile_Split,
     cause:Profile_Cause,
     loads:[host.Load_Kind]Profiler_Load,

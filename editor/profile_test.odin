@@ -836,7 +836,7 @@ the_frames_over_a_budget_and_their_longest_block :: proc(t:^testing.T) {
         testing.expectf(t,over.frames==k.over && over.block_first==k.first && over.block_frames==k.count && abs(over.block_ms-k.block_ms)<1e-9 && over.budget_ms>0,"%v: %v",k,over)
     }
     c.frames=nil
-    testing.expect_value(t,profile_over(&c,PROFILE_BUDGET_MS),Profile_Over{budget_ms=f64(f32(PROFILE_BUDGET_MS)),block_first=-1})
+    testing.expect_value(t,profile_over(&c,PROFILE_BUDGET_MS),base.Profile_Over{budget_ms=f64(f32(PROFILE_BUDGET_MS)),block_first=-1})
 }
 
 // A capture that lacks something, or was measured under what keeps its times

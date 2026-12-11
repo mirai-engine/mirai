@@ -100,7 +100,8 @@ Flight_Done :: struct {
 // A capture: its frames and the mean of its passes.
 Flight_Chunk :: struct {
     frames,gpu_frames:int,
-    lost_zones:u64,
+    lost_zones,lost_passes:u64,
+    losses:[]Bench_Loss,
     conditions:serial.Json,
     run:serial.Json,
     problem:string,
@@ -248,7 +249,7 @@ flight_label :: proc(s:Flight_Segment) -> string {
 // The figures of some frames: means over them, the GPU over those it measured.
 Flight_Stat :: struct {
     frames:int,
-    mean,p95,p99,worst,gpu,cpu,longest_wait:f64,
+    mean,p95,p99,worst,gpu,cpu,longest_wait,longest_block:f64,
     measured:int,
     over:[len(FLIGHT_THRESHOLDS)]int,
 }
@@ -268,6 +269,7 @@ flight_stat :: proc(frames:[]Flight_Frame) -> (s:Flight_Stat) {
     s.cpu/=f64(s.frames)
     if s.measured>0 {s.gpu/=f64(s.measured)}
     spread:=base.profile_times(times)
+    s.longest_block=spread.over.block_ms
     s.mean,s.worst,s.p95,s.p99=spread.mean,spread.max,spread.p95,spread.p99
     return
 }
@@ -468,7 +470,7 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
     }
     if run.device=="" {run.device=conditions.device}
     problem:=bench_problem(summary,len(events))
-    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.conditions,summary.run,strings.clone(problem),summary.notes,summary.gpu})
+    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.lost_passes,summary.losses,summary.conditions,summary.run,strings.clone(problem),summary.notes,summary.gpu})
     if problem!="" {run.comparable=false}
     if summary.frames_recorded!=len(events) {
         run.stopped=fmt.aprintf("expected %d frames, recorded %d",len(events),summary.frames_recorded)
@@ -690,14 +692,15 @@ flight_markdown :: proc(run:Flight_Run) -> string {
         for c in run.chunks {lost+=c.lost_zones;measured+=c.gpu_frames}
         fmt.sbprintfln(&b,"\nDiagnostic only. Lost %d zones. GPU times cover %d of %d frames. See flight.json for each capture.",lost,measured,len(run.frames))
     }
-    strings.write_string(&b,"\n| Segment | Frames | Mean | p95 | p99 | Worst | GPU | CPU | Longest GPU slot wait |")
+    strings.write_string(&b,"\n| Segment | Frames | Mean | p95 | p99 | Worst | GPU | CPU | Longest GPU or image wait | Longest block over 60 Hz |")
     for limit in thresholds {fmt.sbprintf(&b," > %.2f |",limit)}
-    strings.write_string(&b," Settled in | At its end |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    strings.write_string(&b," Settled in | At its end |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for _ in thresholds {strings.write_string(&b," ---: |")}
     strings.write_string(&b," ---: | --- |\n")
     row :: proc(b:^strings.Builder,label:string,s:Flight_Stat,settled,end:string) {
         has:=s.frames>0
         fmt.sbprintf(b,"| %s | %d | %s | %s | %s | %s | %s | %s | %s |",label,s.frames,flight_ms(s.mean,has),flight_ms(s.p95,has),flight_ms(s.p99,has),flight_ms(s.worst,has),flight_ms(s.gpu,s.measured>0),flight_ms(s.cpu,has),flight_ms(s.longest_wait,has))
+        fmt.sbprintf(b," %s |",flight_ms(s.longest_block,has))
         for count in s.over {fmt.sbprintf(b," %d |",count)}
         fmt.sbprintfln(b," %s | %s |",settled,end)
     }

@@ -55,11 +55,14 @@ BENCH_TITLES :: [Bench_Section]string{
 }
 
 // What the editor answers to profile.capture that the comparison reads.
+Bench_Loss :: struct {code,text:string}
+
 Bench_Summary :: struct {
     state:string,
     comparable:bool,
     frames_requested,frames_recorded:int,
-    lost_zones:u64,
+    lost_zones,lost_passes:u64,
+    losses:[]Bench_Loss,
     frame:struct {count,gpu_frames:int,p50_ms,p95_ms,p99_ms,max_ms,cpu_ms,gpu_ms:f64},
     conditions:serial.Json,
     run:serial.Json,
@@ -75,6 +78,8 @@ Bench_Pass :: struct {name:string,mean_ms:f64}
 bench_problem :: proc(s:Bench_Summary,frames:int) -> string {
     switch {
     case s.lost_zones>0: return fmt.tprintf("%d zones lost",s.lost_zones)
+    case s.lost_passes>0: return fmt.tprintf("%d GPU pass details lost",s.lost_passes)
+    case len(s.losses)>0: return fmt.tprintf("%s: %s",s.losses[0].code,s.losses[0].text)
     case s.state!="Done" || s.frames_requested!=frames || s.frames_recorded!=frames || s.frame.count!=frames:
         return fmt.tprintf("capture %s with %d of %d frames",s.state,s.frames_recorded,frames)
     case s.frame.gpu_frames!=frames: return fmt.tprintf("GPU times for %d of %d frames",s.frame.gpu_frames,frames)

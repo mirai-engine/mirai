@@ -17,7 +17,10 @@ profile_times_keep_the_first_worst_index_before_sorting :: proc(t:^testing.T) {
         testing.expect_value(t,s.p99,f64((99*n+99)/100))
     }
     s:=profile_times({1000.0/60,16.67,16.67})
-    testing.expect_value(t,s.over_budget,2)
+    testing.expect_value(t,s.over.frames,2)
+    testing.expect_value(t,s.over.block_first,1)
+    testing.expect_value(t,s.over.block_frames,2)
+    testing.expect_value(t,s.over.block_ms,2*16.67)
     testing.expect_value(t,s.worst,1)
     for values in ([][]f64{nil,{0,-1},{math.nan_f64()},{max(f64),max(f64)}}) {
         testing.expect_value(t,profile_times(values).worst,-1)

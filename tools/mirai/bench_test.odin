@@ -166,7 +166,7 @@ bench_rejects_partial_or_uncertified_captures :: proc(t:^testing.T) {
     good:=Bench_Summary{state="Done",comparable=true,frames_requested=3,frames_recorded=3,
         frame={count=3,gpu_frames=3},conditions=`{"device":"GPU"}`}
     testing.expect_value(t,bench_problem(good,3),"")
-    for i in 0..<7 {
+    for i in 0..<9 {
         s:=good
         switch i {
         case 0: s.lost_zones=62885
@@ -176,6 +176,8 @@ bench_rejects_partial_or_uncertified_captures :: proc(t:^testing.T) {
         case 4: s.comparable=false
         case 5: s.state="Stopped"
         case 6: s.conditions=""
+        case 7: s.lost_passes=1
+        case 8: s.losses={{"Cold","idle"}}
         }
         testing.expectf(t,bench_problem(s,3)!="","case %d",i)
     }

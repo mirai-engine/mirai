@@ -11,7 +11,7 @@ import "mirai:host"
 // Profiler shows it, so whoever reads an answer and whoever looks at the panel
 // name the same frame, the same cause and the same losses.
 
-PROFILE_BUDGET_MS :: 1000.0/60 // of a frame at 60 fps: frames are told over it when no other budget is asked for
+PROFILE_BUDGET_MS :: base.PROFILE_BUDGET_MS // of a frame at 60 fps: frames are told over it when no other budget is asked for
 PROFILE_CAUSE_MS :: 0.3           // ms over its usual time from which what a frame took is an outlier
 
 // What a capture lacks (frames, zones, GPU times) or was measured under (a GPU
@@ -44,15 +44,6 @@ Profile_Cause :: struct {
     pass_ms,pass_usual_ms:f64, // of the pass suspected
     outlier:bool,    // ms is over usual_ms by PROFILE_CAUSE_MS; else the frame took what its frames take
     confirmed:bool,  // measured inside what it names; else a hypothesis: nothing names the time, or zones were lost
-}
-
-// The frames over a budget, and the longest run of consecutive ones: how long
-// what is shown stayed behind.
-Profile_Over :: struct {
-    budget_ms:f64,
-    frames:int,
-    block_first,block_frames:int, // -1 and 0 when no frame is over
-    block_ms:f64,                 // the wall time of those frames together
 }
 
 Profile_Reading :: struct {
@@ -200,20 +191,12 @@ profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Caus
     return
 }
 
-profile_over :: proc(c:^Profile_Capture,budget_ms:f32) -> (o:Profile_Over) {
-    o.budget_ms=f64(budget_ms if budget_ms>0 else PROFILE_BUDGET_MS)
+profile_over :: proc(c:^Profile_Capture,budget_ms:f32) -> (o:base.Profile_Over) {
+    if budget_ms==PROFILE_BUDGET_MS && c.reading.spread.over.budget_ms>0 {return c.reading.spread.over}
+    o.budget_ms=f64(budget_ms) if budget_ms>0 else PROFILE_BUDGET_MS
     o.block_first=-1
-    first,count:=0,0
-    ms:f64
-    for f,i in c.frames {
-        wall:=profile_frame_ms(f)
-        if !(wall>o.budget_ms) {count,ms=0,0;continue}
-        if count==0 {first=i}
-        count+=1
-        ms+=wall
-        o.frames+=1
-        if ms>o.block_ms {o.block_first,o.block_frames,o.block_ms=first,count,ms}
-    }
+    block:base.Profile_Block
+    for f,i in c.frames {base.profile_over_add(&o,&block,i,profile_frame_ms(f))}
     return
 }
 

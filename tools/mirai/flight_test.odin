@@ -129,6 +129,7 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     for &f,i in ten {f=frame_of(f64(i+1))}
     testing.expect_value(t,flight_stat(ten).p95,19)
     testing.expect_value(t,flight_stat(ten).p99,20)
+    testing.expect_value(t,flight_stat({frame_of(18),frame_of(19),frame_of(1),frame_of(24)}).longest_block,37)
     testing.expect_value(t,s.longest_wait,12)
     testing.expect_value(t,flight_stat({frame_of(16.66),frame_of(16.67)}).over[0],1)
 
