@@ -532,10 +532,7 @@ sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.al
     held,found:=parsed.packages[key]
     if !found {
         own:=make([dynamic]string,parsed.allocator)
-        {
-            context.allocator=parsed.allocator
-            held.name,held.files,held.ok=sources_parse(folder,&own,parsed.allocator,tests)
-        }
+        held.name,held.files,held.ok=sources_parse(folder,&own,parsed.allocator,tests)
         held.errors=own[:]
         key.folder=strings.clone(key.folder,parsed.allocator)
         parsed.packages[key]=held
@@ -546,12 +543,14 @@ sources_read :: proc(folder:string,errors:^[dynamic]string,allocator:=context.al
 
 @(private="file")
 sources_parse :: proc(folder:string,errors:^[dynamic]string,allocator:=context.allocator,tests:=false) -> (name:string,files:[]^ast.File,ok:bool) {
+    // The parser allocates the files and what they hold in the context.
+    context.allocator=allocator
     collected,collected_ok:=parser.collect_package(folder)
     if !collected_ok {
         append(errors,fmt.aprintf("%s: the package could not be read",folder))
         return
     }
-    sorted:=make([dynamic]^ast.File,0,len(collected.files),allocator)
+    sorted:=make([dynamic]^ast.File,0,len(collected.files))
     for path,file in collected.files {
         if (tests || !strings.has_suffix(path,"_test.odin")) && !strings.has_suffix(path,TEST_WORLDS_FILE) {append(&sorted,file)}
     }

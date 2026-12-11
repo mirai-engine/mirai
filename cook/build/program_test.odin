@@ -124,7 +124,9 @@ FIXTURE_REFUSED_LINE :: 26
 // that mirai scene check passes; a scene the game refuses is said with the
 // line of the tool that wrote it; a second run writes nothing; mirai records
 // reads, checks and writes those tables, and the methods, components and
-// actions of the project are described with no editor running. The game names
+// actions of the project are described with no editor running; each program of
+// the engine finds beside itself the libraries of the engine the library of
+// the project links, whether it links them or not. The game names
 // the scene the tool writes by its path: the tool builds while the scene is
 // not there, and a build or a check of the project says where the game names
 // it until the tool has run.
@@ -271,6 +273,9 @@ main :: proc() {
 
     checked,checked_code:=program_output(t,folder,{engine_paths(root,.Dev).author_program,"--project",folder,"--engine",root,"scene","check","arena/crates.scene"},child_environment(root,context.temp_allocator))
     testing.expectf(t,checked_code==0,"mirai scene check of what the tool wrote:\n%s",checked)
+    // The player links less of the engine than the library of the project does, as the author program above.
+    played,played_code:=program_output(t,folder,{engine_paths(root,.Dev).player_program,"--project",folder,"--no-gpu","--frames","1"},child_environment(root,context.temp_allocator))
+    testing.expectf(t,played_code==0,"the player with the library of the project:\n%s",played)
 
     // mirai records reads, checks and writes what the tool wrote, through the author program.
     author:=[]string{engine_paths(root,.Dev).author_program,"--project",folder,"--engine",root,"records"}

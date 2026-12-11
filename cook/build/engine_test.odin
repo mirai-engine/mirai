@@ -972,25 +972,3 @@ a_loaded_file_is_part_of_what_loads_it :: proc(t:^testing.T) {
         was=now
     }
 }
-
-@(test)
-development_player_resolves_indirect_engine_libraries :: proc(t:^testing.T) {
-    context.allocator=context.temp_allocator
-    root:=base.test_folder(t,"player-environment")
-    if root=="" {return}
-    paths:=engine_paths(root,.Dev)
-    env:=player_environment(root,paths.player_program)
-    when ODIN_OS==.Linux {
-        loader:="LD_LIBRARY_PATH="
-        count:=0
-        for entry in env {
-            if !strings.has_prefix(entry,loader) {continue}
-            folders:=strings.split(entry[len(loader):],":")
-            testing.expect_value(t,folders[0],paths.folder)
-            count+=1
-        }
-        testing.expect_value(t,count,1)
-    } else {
-        testing.expect_value(t,len(env),0)
-    }
-}

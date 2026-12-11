@@ -27,9 +27,13 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
 
 ## Flags and environment
 
-- On Linux `player_environment` supplies the directory of the running engine to the development
-  player's loader. The project and its plugin libraries can depend on engine libraries that
-  the player does not link directly. A shipped game has its own libraries and environment.
+- **Run paths (Linux):** `platform_flags` links every binary with `-Wl,--disable-new-dtags`, so
+  each `-rpath` is a `DT_RPATH`. The loader searches the program's `DT_RPATH` (`$ORIGIN`, the
+  engine folder) for the dependencies of every library it loads, as `@rpath` does on macOS. The
+  project and plugin libraries link engine libraries that `mirai-player` and `mirai-author` do
+  not; a default `DT_RUNPATH` covers only the direct dependencies of its own binary. No launcher
+  sets `LD_LIBRARY_PATH` for a program in the engine folder; executables elsewhere (`Test`,
+  `Program`) run with `program_environment`.
 - All targets/checks/tests apply manifest `defines` (engine libs take only `#config` ones),
   `platform_flags`, `MIRAI_ODIN_FLAGS`, `Desc.flags`, and `platform_environment`. SDL3 resolves from
   `.deps/linux-amd64/sdl3` (Linux), `.deps/macos-arm64/sdl3` or Homebrew (macOS), or compiler
