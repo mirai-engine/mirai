@@ -230,13 +230,13 @@ two_captures_compare_zone_by_zone_and_say_when_they_were_measured_apart :: proc(
 // lift each.
 @(test)
 a_capture_refuses_what_keeps_the_frame_time_from_being_the_cost :: proc(t:^testing.T) {
-    testing.expect_value(t,profile_limits({vsync=true,frame_limit=60}),Profile_Limits{.Vsync,.Frame_Limit})
-    testing.expect_value(t,profile_limits({headless=true,vsync=true,frame_limit=60}),Profile_Limits{})
-    testing.expect_value(t,profile_limits({headless=true,validation=true}),Profile_Limits{.Validation})
+    testing.expect_value(t,profile_limits({vsync=true,frame_limit=60}),Profile_Losses{.Vsync,.Frame_Limit})
+    testing.expect_value(t,profile_limits({headless=true,vsync=true,frame_limit=60}),Profile_Losses{})
+    testing.expect_value(t,profile_limits({headless=true,validation=true}),Profile_Losses{.Validation})
     for pending in ([]host.App_Pending{{programs=1},{pipelines=2},{assets=3}}) {
-        testing.expect_value(t,profile_limits({headless=true,pending=pending}),Profile_Limits{.Pending})
+        testing.expect_value(t,profile_limits({headless=true,pending=pending}),Profile_Losses{.Stand_Ins})
     }
-    refusal:=profile_refusal({.Vsync,.Frame_Limit,.Validation,.Pending})
+    refusal:=profile_refusal({.Vsync,.Frame_Limit,.Validation,.Stand_Ins})
     testing.expect(t,strings.contains(refusal,`"vsync":false`),refusal)
     testing.expect(t,strings.contains(refusal,`"frame_limit":0`),refusal)
     testing.expect(t,strings.contains(refusal,"--validation"),refusal)
@@ -256,21 +256,26 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
     if !testing.expect(t,capture_fixture(&other,3,4)) {return}
     defer profile_capture_free(&other)
     limited.conditions.vsync,other.conditions.vsync=true,true
+    profile_read(&limited)
 
     testing.expect(t,profile_summary(&free,4).comparable)
     testing.expect(t,!profile_summary(&limited,4).comparable)
     other.conditions.vsync=false
     other.lost=1
+    profile_read(&other)
     testing.expect(t,!profile_summary(&other,4).comparable)
     testing.expect(t,!compare_of(&free,&other).comparable)
     other.lost=0
     other.conditions.vsync=true
-    // One whose frames drew stand-ins says so in its conditions and its notes.
+    profile_read(&other)
+    // One whose frames drew stand-ins says so in its conditions and its losses.
     free.conditions.pending={pipelines=1}
+    profile_read(&free)
     drew:=profile_summary(&free,4)
     testing.expect(t,!drew.comparable && drew.conditions.pending.pipelines==1)
-    testing.expect(t,strings.contains(strings.join(drew.notes,"\n",context.temp_allocator),"stand-ins"))
+    testing.expect(t,len(drew.losses)==1 && drew.losses[0].code==.Stand_Ins && strings.contains(drew.losses[0].text,"stand-ins"))
     free.conditions.pending={}
+    profile_read(&free)
     // Frames a manual editor ran call by call, apart by more than the GPU keeps its clock.
     stepped:Profile_Capture
     if !testing.expect(t,capture_fixture(&stepped,4,4,manual=true)) {return}
@@ -283,10 +288,11 @@ a_capture_measured_with_limits_is_not_comparable :: proc(t:^testing.T) {
         stepped.frames[1].start_ns+=gap.frame
         stepped.after_ns+=gap.after
         profile_cold_count(&stepped)
+        profile_read(&stepped)
         cold:=profile_summary(&stepped,4)
         testing.expect(t,!compare_of(&stepped,&stepped).comparable)
         testing.expectf(t,stepped.cold==1 && !cold.comparable,"%v: %d cold",gap,stepped.cold)
-        testing.expect(t,strings.contains(strings.join(cold.notes,"\n",context.temp_allocator),"the GPU idled"))
+        testing.expect(t,len(cold.losses)==1 && cold.losses[0].code==.Cold && strings.contains(cold.losses[0].text,"the GPU idled"))
         stepped.frames[1].start_ns-=gap.frame
         stepped.after_ns-=gap.after
     }
@@ -408,6 +414,7 @@ the_answers_of_the_profile_methods_have_the_shape_they_declare :: proc(t:^testin
     empty:=&s.profiles.captures[2]
     if !testing.expect(t,vmem.arena_init_growing(&empty.arena)==nil) {return}
     empty.id,empty.requested,empty.state,empty.conditions=3,5,.Stopped,{optimization="Speed",mode="Edit"}
+    profile_read(empty)
 
     for id in 1..=3 {
         summary:=Api_Profile_Id_Params{id=id,top=12}
@@ -616,28 +623,239 @@ a_baseline_keeps_what_compare_reads_and_refuses_another_file :: proc(t:^testing.
     names:=profile_baselines(root)
     testing.expect(t,len(names)==1 && names[0]=="before")
 
-    digest.lost_zones=23
+    digest.losses={.Zones_Lost,.Stand_Ins}
     _,save_error:=profile_baseline_save(root,"before",digest)
     testing.expect_value(t,save_error,"")
     incomplete,read_error:=profile_baseline_load(root,"before")
     testing.expect_value(t,read_error,"")
+    testing.expect_value(t,incomplete.losses,digest.losses)
     testing.expect(t,!profile_compare(&loaded,&incomplete,8).comparable)
     Case :: struct {text,says:string}
+    v:=PROFILE_BASELINE_VERSION
     cases:=[]Case{
-        {`{"version":1,"frames":2,"mean_ms":5}`,"format"},
-        {`{"version":2,"frames":`,"is not a baseline"},
-        {`{"version":2,"frames":0,"mean_ms":5}`,"is not a baseline"},
-        {`{"version":2,"frames":2,"mean_ms":-1}`,"is not a baseline"},
-        {`{"version":2,"frames":2,"mean_ms":5,"zones":[{"name":"","self_ms":1}]}`,"is not a baseline"},
+        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5}}`,v-1),"format"},
+        {fmt.tprintf(`{{"version":%d,"frames":`,v),"is not a baseline"},
+        {fmt.tprintf(`{{"version":%d,"frames":0,"mean_ms":5}}`,v),"is not a baseline"},
+        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":-1}}`,v),"is not a baseline"},
+        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5,"zones":[{{"name":"","self_ms":1}}]}}`,v),"is not a baseline"},
+        // More frames over the budget than frames, and a loss this editor does not know.
+        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5,"over_budget":3}}`,v),"is not a baseline"},
+        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5,"losses":32768}}`,v),"is not a baseline"},
         {`{"frames":2,"mean_ms":5}`,"is not a baseline"},
         {`{"version":-1,"frames":2,"mean_ms":5}`,"is not a baseline"},
-        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5}}`,PROFILE_BASELINE_VERSION+1),"format"},
+        {fmt.tprintf(`{{"version":%d,"frames":2,"mean_ms":5}}`,v+1),"format"},
         // A later format may rename or drop the fields this one reads.
-        {fmt.tprintf(`{{"version":%d,"frames":{{"count":2}},"zones":"elsewhere"}}`,PROFILE_BASELINE_VERSION+1),"format"},
+        {fmt.tprintf(`{{"version":%d,"frames":{{"count":2}},"zones":"elsewhere"}}`,v+1),"format"},
     }
     for kase in cases {
         testing.expect(t,os.write_entire_file(path,transmute([]u8)kase.text)==nil)
         _,refused:=profile_baseline_load(root,"before")
         testing.expectf(t,strings.contains(refused,kase.says) && strings.contains(refused,"profile.save"),"%s: %q",kase.text,refused)
+    }
+}
+
+// A capture whose frame 1 takes the function a 12 ms, a job nested in it and
+// a job of a worker beside it: the reading of the capture names what that
+// frame took its time in. A nested zone counts in the innermost alone, and
+// what another thread ran in none.
+@(test)
+a_frame_names_what_it_took_its_time_in :: proc(t:^testing.T) {
+    Case :: struct {
+        name:string,
+        a_ms:i64,
+        change:proc(c:^Profile_Capture),
+        kind:Profile_Cause_Kind,
+        zone:string,
+        ms,usual_ms:f64,
+        outlier,confirmed:bool,
+        says:string, // in its evidence
+    }
+    cases:=[]Case{
+        {"the function that took longer",12,nil,.Zone,"a",11,3,true,true,"8.00 over its usual 3.00"},
+        {"a worker that ran half a second beside it",12,proc(c:^Profile_Capture) {
+            c.frames[1].worker_ns=500*MS
+            for &zone in c.zones[profile_main_zones(c):] {zone.ns,zone.self_ns=500*MS,500*MS}
+        },.Zone,"a",11,3,true,true,"jobs of other threads do not count"},
+        {"frames that cost alike",4,proc(c:^Profile_Capture) {c.frames[0].between_ns=0},.Zone,"a",3,3,false,true,"no outlier"},
+        {"a wait for the GPU",12,proc(c:^Profile_Capture) {c.frames[1].wait_ms=10},.Gpu_Wait,"",10,0.5,true,true,"did not come back"},
+        {"a wait for the display",12,proc(c:^Profile_Capture) {c.frames[1].pacing_ns=8*MS},.Pacing,"",8,2,true,true,"not a cost"},
+        {"time no zone covers",12,proc(c:^Profile_Capture) {c.frames[1].between_ns=30*MS},.Unknown,"",31,3,true,false,"Nothing says what ran"},
+        {"zones lost",12,proc(c:^Profile_Capture) {c.lost=5},.Zone,"a",11,3,true,false,"A hypothesis: 5 zones were lost"},
+    }
+    for k in cases {
+        c:Profile_Capture
+        if !testing.expect(t,capture_fixture(&c,1,k.a_ms)) {return}
+        defer profile_capture_free(&c)
+        if k.change!=nil {
+            k.change(&c)
+            profile_read(&c)
+        }
+        cause:=c.reading.cause
+        testing.expectf(t,cause.frame==c.reading.worst && cause.kind==k.kind && cause.outlier==k.outlier && cause.confirmed==k.confirmed,"%s: %v",k.name,cause)
+        testing.expectf(t,abs(cause.ms-k.ms)<1e-9 && abs(cause.usual_ms-k.usual_ms)<1e-9,"%s: %v ms, usual %v",k.name,cause.ms,cause.usual_ms)
+        out:=profile_cause_out(&c,cause)
+        testing.expectf(t,out.zone==k.zone && strings.contains(out.evidence,k.says) && out.next!="","%s: %q %q",k.name,out.zone,out.evidence)
+        // The wall time of every frame is its work, its waits and what nothing covers; the workers are beside it.
+        for _,i in c.frames {
+            split:=profile_frame_split(&c,i)
+            testing.expectf(t,abs(split.wall-split.work-split.wait-split.unknown)<1e-9 && split.work>=0 && split.wait>=0 && split.unknown>=0,"%s, frame %d: %v",k.name,i,split)
+        }
+    }
+    // The pass suspected of a wait for the GPU is the one most over its usual time in the frame.
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    context.allocator=context.temp_allocator
+    c.pass_names=[]string{"cull","shadows"}
+    c.passes=[]Profile_Pass_Record{{name=0,ns=MS},{name=1,ns=MS},{name=0,ns=2*MS},{name=1,ns=9*MS}}
+    c.frames[0].pass_first,c.frames[0].pass_count,c.frames[0].gpu_measured=0,2,true
+    c.frames[1].pass_first,c.frames[1].pass_count,c.frames[1].gpu_measured=2,2,true
+    c.frames[1].wait_ms=10
+    profile_read(&c)
+    out:=profile_cause_out(&c,c.reading.cause)
+    testing.expectf(t,out.code==.Gpu_Wait && out.zone=="shadows" && strings.contains(out.evidence,"Suspected, not confirmed"),"%v",out)
+}
+
+// The frames over a budget and the longest run of consecutive ones; a budget
+// that is none is that of 60 frames a second.
+@(test)
+the_frames_over_a_budget_and_their_longest_block :: proc(t:^testing.T) {
+    c:Profile_Capture
+    ms:=[]i64{10,20,20,10,30,10,18,18,18}
+    frames:=make([]Profile_Frame_Record,len(ms),context.temp_allocator)
+    for &f,i in frames {f.ns=ms[i]*MS}
+    c.frames=frames
+    nan:=f32(0)
+    nan/=nan
+    Case :: struct {budget:f32,over,first,count:int,block_ms:f64}
+    cases:=[]Case{
+        {PROFILE_BUDGET_MS,6,6,3,54},
+        {25,1,4,1,30},
+        {100,0,-1,0,0},
+        {0,6,6,3,54},
+        {-5,6,6,3,54},
+        {nan,6,6,3,54},
+    }
+    for k in cases {
+        over:=profile_over(&c,k.budget)
+        testing.expectf(t,over.frames==k.over && over.block_first==k.first && over.block_frames==k.count && abs(over.block_ms-k.block_ms)<1e-9 && over.budget_ms>0,"%v: %v",k,over)
+    }
+    c.frames=nil
+    testing.expect_value(t,profile_over(&c,PROFILE_BUDGET_MS),Profile_Over{budget_ms=f64(f32(PROFILE_BUDGET_MS)),block_first=-1})
+}
+
+// A capture that lacks something, or was measured under what keeps its times
+// from being a cost, says which, is not comparable, and a comparison with it
+// gives no change in time.
+@(test)
+a_capture_that_lacks_something_says_what_and_compares_with_none :: proc(t:^testing.T) {
+    whole:Profile_Capture
+    if !testing.expect(t,capture_fixture(&whole,1,4)) {return}
+    defer profile_capture_free(&whole)
+    Case :: struct {loss:Profile_Loss,change:proc(c:^Profile_Capture),says:string}
+    cases:=[]Case{
+        {.No_Frames,proc(c:^Profile_Capture) {c.frames,c.zones=nil,nil},"No frame was recorded"},
+        {.Stopped,proc(c:^Profile_Capture) {c.state=.Stopped},"Stopped after 2 of 2"},
+        {.Zones_Lost,proc(c:^Profile_Capture) {c.lost=62885},"62885 zones were lost"},
+        {.Gpu_Unmeasured,proc(c:^Profile_Capture) {c.conditions.backend="Vulkan"},"1 drawn frames lack GPU times"},
+        {.Cold,proc(c:^Profile_Capture) {c.cold=1},"the GPU idled"},
+        {.Vsync,proc(c:^Profile_Capture) {c.conditions.vsync=true},`"vsync":false`},
+        {.Frame_Limit,proc(c:^Profile_Capture) {c.conditions.frame_limit=60},`"frame_limit":0`},
+        {.Validation,proc(c:^Profile_Capture) {c.conditions.validation=true},"--validation"},
+        {.Stand_Ins,proc(c:^Profile_Capture) {c.conditions.pending={assets=2}},"stand-ins"},
+    }
+    for k in cases {
+        c:Profile_Capture
+        if !testing.expect(t,capture_fixture(&c,2,12)) {return}
+        defer profile_capture_free(&c)
+        k.change(&c)
+        profile_read(&c)
+        summary:=profile_summary(&c,4)
+        testing.expectf(t,c.reading.losses==Profile_Losses{k.loss} && !summary.comparable,"%v: %v",k.loss,c.reading.losses)
+        testing.expectf(t,len(summary.losses)==1 && summary.losses[0].code==k.loss && strings.contains(summary.losses[0].text,k.says),"%v: %v",k.loss,summary.losses)
+        // Against it, and it against another: the losses and no change.
+        for result,side in ([2]Api_Profile_Compare{compare_of(&whole,&c),compare_of(&c,&whole)}) {
+            testing.expectf(t,!result.comparable && result.verdict==.Invalid && result.mean_ms=={} && result.max_ms=={} && len(result.zones)==0 && len(result.gpu)==0,"%v: %v",k.loss,result)
+            testing.expectf(t,len(result.losses)==1 && result.losses[0].code==k.loss && result.losses[0].capture==(side==0?"id":"base"),"%v: %v",k.loss,result.losses)
+            testing.expectf(t,strings.contains(strings.join(result.notes,"\n",context.temp_allocator),"No change in time"),"%v: %v",k.loss,result.notes)
+        }
+    }
+}
+
+// A saving is a shorter mean frame whose hitches are no worse: one that
+// shortens the mean and lengthens them is none.
+@(test)
+a_comparison_says_a_saving_only_when_no_hitch_is_worse :: proc(t:^testing.T) {
+    digest :: proc(mean,p99,worst,block:f64) -> Profile_Digest {
+        return {frames=120,mean_ms=mean,p95_ms=mean,p99_ms=p99,max_ms=worst,block_ms=block,cpu_ms=mean,gpu_ms=mean}
+    }
+    Case :: struct {name:string,base,id:Profile_Digest,verdict:Profile_Verdict}
+    cases:=[]Case{
+        {"shorter, hitches alike",digest(10,12,14,0),digest(8,12,14,0),.Saving},
+        {"shorter and no hitch longer",digest(10,12,20,40),digest(8,11,15,0),.Saving},
+        {"shorter with a worse worst frame",digest(10,12,14,0),digest(8,12,40,40),.Mixed},
+        {"shorter with a worse worst frame within the budget",digest(10,12,13,0),digest(8,12,16,0),.Saving},
+        {"shorter with a longer block",digest(10,18,20,40),digest(8,18,20,90),.Mixed},
+        {"longer",digest(10,12,14,0),digest(12,12,14,0),.Regression},
+        {"alike with a worse p99",digest(10,12,14,0),digest(10,17,14,0),.Regression},
+        {"within the noise",digest(10,12,14,0),digest(10.2,12.2,13.8,0),.Unchanged},
+    }
+    for k in cases {
+        base,id:=k.base,k.id
+        result:=profile_compare(&base,&id,4)
+        testing.expectf(t,result.comparable && result.verdict==k.verdict,"%s: %v",k.name,result.verdict)
+        notes:=strings.join(result.notes,"\n",context.temp_allocator)
+        testing.expectf(t,(k.verdict==.Mixed)==strings.contains(notes,"no saving") && (k.verdict!=.Unchanged)==strings.contains(notes,"one capture a side"),"%s: %v",k.name,result.notes)
+    }
+}
+
+// What a recorder or a file can hand over that is no time: the reading stays
+// in its bounds and names no cause it cannot.
+@(test)
+a_reading_of_hostile_frames_stays_in_bounds :: proc(t:^testing.T) {
+    nan:=f32(0)
+    nan/=nan
+    Case :: struct {name:string,change:proc(c:^Profile_Capture,nan:f32)}
+    cases:=[]Case{
+        {"a wait that is no number",proc(c:^Profile_Capture,nan:f32) {c.frames[1].wait_ms=nan}},
+        {"a negative wait",proc(c:^Profile_Capture,nan:f32) {c.frames[0].wait_ms=-40}},
+        {"a wait longer than the frame",proc(c:^Profile_Capture,nan:f32) {c.frames[1].wait_ms=1e30}},
+        {"a pacing longer than the frame",proc(c:^Profile_Capture,nan:f32) {c.frames[1].pacing_ns=900*MS}},
+        {"zones longer than their frame",proc(c:^Profile_Capture,nan:f32) {for &zone in c.zones {zone.ns,zone.self_ns=5000*MS,5000*MS}}},
+        {"frames without their own zone",proc(c:^Profile_Capture,nan:f32) {for &f in c.frames {f.ns,f.between_ns=0,0}}},
+        {"no zone at all",proc(c:^Profile_Capture,nan:f32) {
+            c.zones,c.names=nil,nil
+            for &f in c.frames {f.zone_first,f.zone_count=0,0}
+        }},
+        {"no frame",proc(c:^Profile_Capture,nan:f32) {c.frames,c.zones=nil,nil}},
+    }
+    for k in cases {
+        c:Profile_Capture
+        if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+        defer profile_capture_free(&c)
+        k.change(&c,nan)
+        profile_read(&c)
+        r:=&c.reading
+        testing.expectf(t,r.worst>=-1 && r.worst<len(c.frames) && (r.worst<0)==(len(c.frames)==0) && r.cause.frame==r.worst,"%s: worst %d, cause %v",k.name,r.worst,r.cause)
+        for _,i in c.frames {
+            split:=profile_frame_split(&c,i)
+            cause:=profile_frame_cause(&c,i)
+            testing.expectf(t,abs(split.wall-split.work-split.wait-split.unknown)<=1e-9*max(split.wall,1) && split.work>=0 && split.wait>=0 && split.unknown>=0,"%s, frame %d: %v",k.name,i,split)
+            testing.expectf(t,cause.ms>=0 && cause.usual_ms>=0 && (cause.kind!=.Zone || (cause.name>=0 && cause.name<len(c.names))),"%s, frame %d: %v",k.name,i,cause)
+        }
+        // The answers of a capture read so have their shape.
+        context.allocator=context.temp_allocator
+        summary:=profile_summary(&c,4)
+        _,encoded:=serial.text_encode(summary,.Line,context.temp_allocator,sparse=true)
+        testing.expectf(t,encoded && summary.frame.over_budget<=len(c.frames),"%s",k.name)
+    }
+    // A frame the capture does not have has no cause, and no text.
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c,1,12)) {return}
+    defer profile_capture_free(&c)
+    for index in ([]int{-1,2,max(int),min(int)}) {
+        cause:=profile_frame_cause(&c,index)
+        evidence,next:=profile_cause_text(&c,cause)
+        testing.expectf(t,cause.kind==.None && cause.frame==-1 && evidence=="" && next=="","%d: %v",index,cause)
     }
 }

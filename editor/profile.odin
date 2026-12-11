@@ -112,6 +112,7 @@ Profile_Capture :: struct {
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
     after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
+    reading:Profile_Reading, // what it says, read once it is built (profile_read)
 }
 
 Profile_Sample :: struct {end:time.Tick,ms,gpu_ms:f32} // a frame the API ran
@@ -345,6 +346,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             record.between_ns=max(c.frames[i+1].start_ns-(record.start_ns+record.ns),0)
         }
     }
+    profile_read(c)
 }
 
 // Counts in c.cold the frames that began more than PROFILE_SETTLE_GAP after
@@ -464,11 +466,16 @@ profile_spread :: proc(values:[]f64) -> (s:Profile_Spread) {
     slice.sort(sorted)
     total:f64
     for v in sorted {total+=v}
-    at :: proc(sorted:[]f64,q:f64) -> f64 {return sorted[clamp(int(math.ceil(q*f64(len(sorted))))-1,0,len(sorted)-1)]}
     s.mean=total/f64(len(sorted))
-    s.p50,s.p95,s.p99=at(sorted,0.5),at(sorted,0.95),at(sorted,0.99)
+    s.p50,s.p95,s.p99=profile_quantile(sorted,0.5),profile_quantile(sorted,0.95),profile_quantile(sorted,0.99)
     s.max,s.min=sorted[len(sorted)-1],sorted[0]
     return
+}
+
+// The value a fraction q of the sorted values are at or under; 0 without values.
+profile_quantile :: proc "contextless" (sorted:[]f64,q:f64) -> f64 {
+    if len(sorted)==0 {return 0}
+    return sorted[clamp(int(math.ceil(q*f64(len(sorted))))-1,0,len(sorted)-1)]
 }
 
 // Rounded to the microsecond, which is what a time in milliseconds needs and keeps the answer short.

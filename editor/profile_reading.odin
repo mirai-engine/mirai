@@ -1,0 +1,346 @@
+package editor
+
+import "core:fmt"
+import vmem "core:mem/virtual"
+import "core:slice"
+import "core:strings"
+import "mirai:host"
+
+// The reading of a capture: what its frames say, made once when the capture is
+// built and kept in its arena. The profile.* methods answer it and the
+// Profiler shows it, so whoever reads an answer and whoever looks at the panel
+// name the same frame, the same cause and the same losses.
+
+PROFILE_BUDGET_MS :: 1000.0/60 // of a frame at 60 fps: frames are told over it when no other budget is asked for
+PROFILE_CAUSE_MS :: 0.3           // ms over its usual time from which what a frame took is an outlier
+
+// What a capture lacks (frames, zones, GPU times) or was measured under (a GPU
+// that idled, a wait for the display, a graphics API that checks every call,
+// frames that drew stand-ins) that keeps its times from being the cost of its
+// frames. With any of them it is not comparable.
+Profile_Loss :: enum u8 {No_Frames,Stopped,Zones_Lost,Gpu_Unmeasured,Cold,Vsync,Frame_Limit,Validation,Stand_Ins}
+Profile_Losses :: bit_set[Profile_Loss;u16]
+
+// Where the wall time of a frame went, in ms: wall = work + wait + unknown.
+Profile_Split :: struct {
+    wall:f64,     // from its start to the start of the next frame
+    work:f64,     // of the main thread inside its zones, without its waits
+    wait:f64,     // of the main thread for the pacing and for a frame slot of the GPU
+    unknown:f64,  // inside no zone: in the frame outside its parts, and between frames
+    parallel:f64, // summed over the other threads in their jobs: beside the wall time, no part of it
+}
+
+Profile_Cause_Kind :: enum u8 {None,Zone,Gpu_Wait,Pacing,Unknown}
+
+// What a frame took its time in: the zone of the main thread whose own time
+// is the most over its usual one, or what the frame waited for, or the time
+// no zone covers. Zones nested in another count in the innermost alone, and
+// the jobs of the other threads in none.
+Profile_Cause :: struct {
+    kind:Profile_Cause_Kind,
+    frame:int,       // -1: no frame
+    name:int,        // Zone: into the names of the capture; Gpu_Wait: into its pass names, the pass suspected; -1: none
+    ms,usual_ms:f64, // what it took in the frame, and the median of that over the frames
+    pass_ms,pass_usual_ms:f64, // of the pass suspected
+    outlier:bool,    // ms is over usual_ms by PROFILE_CAUSE_MS; else the frame took what its frames take
+    confirmed:bool,  // measured inside what it names; else a hypothesis: nothing names the time, or zones were lost
+}
+
+// The frames over a budget, and the longest run of consecutive ones: how long
+// what is shown stayed behind.
+Profile_Over :: struct {
+    budget_ms:f64,
+    frames:int,
+    block_first,block_frames:int, // -1 and 0 when no frame is over
+    block_ms:f64,                 // the wall time of those frames together
+}
+
+Profile_Reading :: struct {
+    losses:Profile_Losses,
+    loss_texts:[]string, // of each loss in losses, in the order of Profile_Loss
+    notes:[]string,      // what else to know before reading the numbers
+    spread:Profile_Spread, // of the wall time of a frame
+    worst:int,           // the slowest frame, the first of those that tie; -1 without frames
+    bound:[Profile_Bound]int, // frames by what they waited for
+    spikes:int,          // frames over twice the median
+    gpu_frames:int,      // frames whose GPU times came back
+    gpu_unmeasured:int,  // drawn frames of a device whose GPU times did not
+    split:Profile_Split, // the mean of the frames
+    usual_self:[]f64,    // by name: the median over the frames of the own time of its zones of the main thread
+    usual_pass:[]f64,    // by pass name: the median over the frames whose GPU times came back
+    usual_wait,usual_pacing,usual_unknown:f64,
+    cause:Profile_Cause, // of the worst frame
+}
+
+// Reads the capture again: after it is built, or changed by hand.
+profile_read :: proc(c:^Profile_Capture) {
+    context.allocator=vmem.arena_allocator(&c.arena)
+    r:=&c.reading
+    r^={worst=-1,cause={frame=-1,name=-1}}
+    n:=len(c.frames)
+    r.losses=profile_limits(c.conditions)
+    if n==0 {r.losses+={.No_Frames}}
+    if c.state==.Stopped {r.losses+={.Stopped}}
+    if c.lost>0 {r.losses+={.Zones_Lost}}
+    if c.cold>0 {r.losses+={.Cold}}
+    drawn:=0
+    for f in c.frames {
+        if f.drawn {drawn+=1}
+        if f.gpu_measured {r.gpu_frames+=1}
+        r.bound[profile_frame_bound(f)]+=1
+    }
+    if c.conditions.backend!="" && r.gpu_frames<drawn {
+        r.gpu_unmeasured=drawn-r.gpu_frames
+        r.losses+={.Gpu_Unmeasured}
+    }
+    r.usual_self=make([]f64,len(c.names))
+    r.usual_pass=make([]f64,len(c.pass_names))
+    if n>0 {
+        walls,wait,pacing,unknown:=make([]f64,n,context.temp_allocator),make([]f64,n,context.temp_allocator),make([]f64,n,context.temp_allocator),make([]f64,n,context.temp_allocator)
+        for f,i in c.frames {
+            split:=profile_frame_split(c,i)
+            walls[i],unknown[i]=split.wall,split.unknown
+            wait[i],pacing[i]=profile_sane(f64(f.wait_ms)),f64(f.pacing_ns)/1e6
+            r.split.wall+=split.wall/f64(n)
+            r.split.work+=split.work/f64(n)
+            r.split.wait+=split.wait/f64(n)
+            r.split.unknown+=split.unknown/f64(n)
+            r.split.parallel+=split.parallel/f64(n)
+            if r.worst<0 || split.wall>walls[r.worst] {r.worst=i}
+        }
+        r.spread=profile_spread(walls)
+        for wall in walls {if wall>2*r.spread.p50 {r.spikes+=1}}
+        r.usual_wait,r.usual_pacing,r.usual_unknown=profile_spread(wait).p50,profile_spread(pacing).p50,profile_spread(unknown).p50
+        // By name and then by frame: each row sorts in place for its median.
+        if names:=len(c.names);names>0 {
+            own:=make([]f64,names*n,context.temp_allocator)
+            for zone in c.zones[:profile_main_zones(c)] {own[zone.name*n+zone.frame]+=f64(zone.self_ns)/1e6}
+            for &usual,name in r.usual_self {
+                row:=own[name*n:][:n]
+                slice.sort(row)
+                usual=profile_quantile(row,0.5)
+            }
+        }
+        for values,i in profile_passes_by_name(c) {r.usual_pass[i]=profile_spread(values).p50}
+        r.cause=profile_frame_cause(c,r.worst)
+    }
+    reading_texts(c)
+}
+
+// The zones of the main thread come first in a capture, frame by frame.
+profile_main_zones :: proc(c:^Profile_Capture) -> (count:int) {
+    for f in c.frames {count+=f.zone_count}
+    return min(count,len(c.zones))
+}
+
+// A time a recorder gave, or zero when it is none.
+@(private)
+profile_sane :: proc "contextless" (ms:f64) -> f64 {return ms if ms>=0 && ms<1e12 else 0}
+
+profile_frame_split :: proc(c:^Profile_Capture,index:int) -> (s:Profile_Split) {
+    f:=c.frames[index]
+    covered:i64
+    for zone in c.zones[f.zone_first:][:f.zone_count] {
+        if zone.depth==1 {covered+=zone.ns}
+    }
+    s.wall=profile_frame_ms(f)
+    s.wait=clamp(f64(f.pacing_ns)/1e6+profile_sane(f64(f.wait_ms)),0,s.wall)
+    s.work=max(f64(clamp(covered,0,f.ns))/1e6-s.wait,0)
+    s.unknown=max(s.wall-s.work-s.wait,0)
+    s.parallel=f64(f.worker_ns)/1e6
+    return
+}
+
+profile_frame_cause :: proc(c:^Profile_Capture,index:int) -> (cause:Profile_Cause) {
+    r:=&c.reading
+    cause={frame=index,name=-1}
+    if index<0 || index>=len(c.frames) {cause.frame=-1;return}
+    f:=c.frames[index]
+    cause.confirmed=c.lost==0
+    switch profile_frame_bound(f) {
+    case .Paced:
+        cause.kind,cause.ms,cause.usual_ms=.Pacing,f64(f.pacing_ns)/1e6,r.usual_pacing
+    case .Gpu:
+        cause.kind,cause.ms,cause.usual_ms=.Gpu_Wait,profile_sane(f64(f.wait_ms)),r.usual_wait
+        if !f.gpu_measured || len(r.usual_pass)!=len(c.pass_names) {break}
+        own:=make([]f64,len(c.pass_names),context.temp_allocator)
+        for pass in c.passes[f.pass_first:][:f.pass_count] {own[pass.name]+=f64(pass.ns)/1e6}
+        for ms,i in own {
+            if ms<=0 || (cause.name>=0 && ms-r.usual_pass[i]<=cause.pass_ms-cause.pass_usual_ms) {continue}
+            cause.name,cause.pass_ms,cause.pass_usual_ms=i,ms,r.usual_pass[i]
+        }
+    case .Cpu:
+        if len(r.usual_self)!=len(c.names) {break}
+        own:=make([]f64,len(c.names),context.temp_allocator)
+        for zone in c.zones[f.zone_first:][:f.zone_count] {own[zone.name]+=f64(zone.self_ns)/1e6}
+        over,most:=-1,-1
+        for ms,i in own {
+            if ms<=0 || c.names[i]=="pacing" {continue}
+            if over<0 || ms-r.usual_self[i]>own[over]-r.usual_self[over] {over=i}
+            if most<0 || ms>own[most] {most=i}
+        }
+        unknown:=profile_frame_split(c,index).unknown
+        zone:=over
+        if over<0 || max(own[over]-r.usual_self[over],unknown-r.usual_unknown)<PROFILE_CAUSE_MS {
+            // No outlier: what took the most of the frame.
+            zone=most
+            if most>=0 && own[most]>=unknown {unknown=0}
+        } else if own[over]-r.usual_self[over]>=unknown-r.usual_unknown {
+            unknown=0
+        }
+        switch {
+        case unknown>0:
+            cause.kind,cause.ms,cause.usual_ms,cause.confirmed=.Unknown,unknown,r.usual_unknown,false
+        case zone>=0:
+            cause.kind,cause.name,cause.ms,cause.usual_ms=.Zone,zone,own[zone],r.usual_self[zone]
+        }
+    }
+    cause.outlier=cause.ms-cause.usual_ms>=PROFILE_CAUSE_MS
+    return
+}
+
+profile_over :: proc(c:^Profile_Capture,budget_ms:f32) -> (o:Profile_Over) {
+    o.budget_ms=f64(budget_ms if budget_ms>0 else PROFILE_BUDGET_MS)
+    o.block_first=-1
+    first,count:=0,0
+    ms:f64
+    for f,i in c.frames {
+        wall:=profile_frame_ms(f)
+        if !(wall>o.budget_ms) {count,ms=0,0;continue}
+        if count==0 {first=i}
+        count+=1
+        ms+=wall
+        o.frames+=1
+        if ms>o.block_ms {o.block_first,o.block_frames,o.block_ms=first,count,ms}
+    }
+    return
+}
+
+// The numbers a cause rests on and the call that confirms or refutes it, in
+// the temporary allocator.
+profile_cause_text :: proc(c:^Profile_Capture,cause:Profile_Cause) -> (evidence,next:string) {
+    if cause.frame<0 || cause.frame>=len(c.frames) || cause.kind==.None {return}
+    wall:=profile_frame_ms(c.frames[cause.frame])
+    b:=strings.builder_make(context.temp_allocator)
+    fmt.sbprintf(&b,"Frame %d took %.2f ms",cause.frame,wall)
+    switch cause.kind {
+    case .Zone:
+        fmt.sbprintf(&b,"; %s took %.2f ms of its own in it",c.names[cause.name],cause.ms)
+        if cause.outlier {fmt.sbprintf(&b,", %.2f over its usual %.2f",cause.ms-cause.usual_ms,cause.usual_ms)} else {fmt.sbprintf(&b,", as it usually does (%.2f): the frame is no outlier",cause.usual_ms)}
+        strings.write_string(&b,". The zones inside it and the jobs of other threads do not count in it")
+        next=fmt.tprintf(`profile.zone {{"id":%d,"name":"%s"}} lists the zones inside it and the frames where it took the longest; profile.frames {{"id":%d,"first":%d}} shows the frame zone by zone`,c.id,c.names[cause.name],c.id,cause.frame)
+    case .Gpu_Wait:
+        fmt.sbprintf(&b,"; its main thread waited %.2f ms for a frame slot of the GPU (usual %.2f), which was still drawing earlier frames",cause.ms,cause.usual_ms)
+        if cause.name>=0 {fmt.sbprintf(&b,". Suspected, not confirmed: the pass %s took %.2f ms in it (usual %.2f)",c.pass_names[cause.name],cause.pass_ms,cause.pass_usual_ms)} else {strings.write_string(&b,". Its GPU times did not come back, so no pass is suspected")}
+        next=fmt.tprintf(`profile.frames {{"id":%d,"first":%d,"count":3}} lists the GPU passes of the frames in flight then; profile.cost counts what the meshes and materials of the view cost`,c.id,max(cause.frame-2,0))
+    case .Pacing:
+        fmt.sbprintf(&b,"; %.2f of them waited for the frame limit or the display (usual %.2f): its time is the limit, not a cost",cause.ms,cause.usual_ms)
+        next="Record without VSync or a frame limit (settings.set), or in a headless editor"
+    case .Unknown:
+        fmt.sbprintf(&b,"; %.2f of them ran inside no zone (usual %.2f): in the frame outside its parts, or between frames. Nothing says what ran",cause.ms,cause.usual_ms)
+        next=fmt.tprintf(`profile.export {{"id":%d}} writes the trace to read around that frame; the tracy plugin records the zones as they happen`,c.id)
+    case .None:
+    }
+    if c.lost>0 {
+        fmt.sbprintf(&b,". A hypothesis: %d zones were lost, and the time of a lost zone counts in the one around it or in none",c.lost)
+        next="Record fewer frames so that no zone is lost, and read the cause again"
+    }
+    return strings.to_string(b),next
+}
+
+// What keeps the frame time of a capture from being the cost of its frames:
+// waiting for the display or for a limit, a graphics API that checks every
+// call, or frames that draw stand-ins. A window paces its frames as the
+// graphics settings say; a headless editor does not pace them.
+profile_limits :: proc(k:Profile_Conditions) -> (limits:Profile_Losses) {
+    if !k.headless && k.vsync {limits+={.Vsync}}
+    if !k.headless && k.frame_limit>0 {limits+={.Frame_Limit}}
+    if k.validation {limits+={.Validation}}
+    if k.pending!={} {limits+={.Stand_Ins}}
+    return
+}
+
+@(private="file") LIFT_VSYNC :: `settings.set {"settings":{"Graphics_Settings":{"vsync":false}}} turns it off`
+@(private="file") LIFT_FRAME_LIMIT :: `settings.set {"settings":{"Graphics_Settings":{"frame_limit":0}}} lifts the limit`
+
+// Why profile.capture does not measure with limits, and how to lift each; "" without them.
+profile_refusal :: proc(limits:Profile_Losses) -> string {
+    if limits=={} {return ""}
+    lifts:=make([dynamic]string,context.temp_allocator)
+    if .Vsync in limits {append(&lifts,"VSync is on: " + LIFT_VSYNC)}
+    if .Frame_Limit in limits {append(&lifts,"frames are limited: " + LIFT_FRAME_LIMIT)}
+    if .Validation in limits {append(&lifts,"graphics API validation is on: open the editor without --validation")}
+    if .Stand_Ins in limits {append(&lifts,"the frames draw stand-ins for what is still being made, the pending of engine.status: advance waits for it, or wait until it is 0")}
+    return fmt.tprintf("The frame time would not be the cost of the frame: %s. A headless editor (mirai session start) paces nothing; allow_limited:true measures anyway, with comparable:false",strings.join(lifts[:],"; ",context.temp_allocator))
+}
+
+// What a loss of the capture says and how to record without it, in the allocator of the context.
+@(private="file")
+loss_text :: proc(c:^Profile_Capture,loss:Profile_Loss) -> string {
+    k:=c.conditions
+    switch loss {
+    case .No_Frames: return "No frame was recorded: in a manual editor frames only run when asked to (advance, engine.step, editor.input)"
+    case .Stopped: return fmt.aprintf("Stopped after %d of %d frames: what the rest would have said is missing; record again and let it end",len(c.frames),c.requested)
+    case .Zones_Lost: return fmt.aprintf("%d zones were lost: their time counts in the zone around them or in none, so no cause is confirmed; record fewer frames",c.lost)
+    case .Gpu_Unmeasured: return fmt.aprintf("%d drawn frames lack GPU times (a submission did not come back): gpu_ms and gpu leave them out",c.reading.gpu_unmeasured)
+    case .Cold: return fmt.aprintf("%d of %d frames began more than %v after the one before, as calls run them one at a time: the GPU idled and lowered its clock, so their GPU times are inflated; profile.capture with advance runs the frames back to back after warming the GPU",c.cold,len(c.frames),PROFILE_SETTLE_GAP)
+    case .Vsync: return "VSync was on: the frame time includes the wait for the display; " + LIFT_VSYNC
+    case .Frame_Limit: return fmt.aprintf("Frames were limited to %d a second: the frame time is the limit, not the cost; %s",k.frame_limit,LIFT_FRAME_LIMIT)
+    case .Validation: return "Graphics API validation was on: CPU and GPU times are inflated; open the editor without --validation"
+    case .Stand_Ins: return fmt.aprintf("The frames drew stand-ins for %s: neither the times nor what was drawn are those of the scene; advance waits for it",api_pending_text(k.pending))
+    }
+    return ""
+}
+
+// The losses of the capture and what else to know before reading its numbers.
+@(private="file")
+reading_texts :: proc(c:^Profile_Capture) {
+    r:=&c.reading
+    k:=c.conditions
+    frames:=len(c.frames)
+    losses:=make([dynamic]string)
+    for loss in Profile_Loss {
+        if loss in r.losses {append(&losses,loss_text(c,loss))}
+    }
+    r.loss_texts=losses[:]
+    notes:=make([dynamic]string)
+    if k.optimization!="Speed" && k.optimization!="Aggressive" {
+        append(&notes,fmt.aprintf("The engine is built with -o:%s: times are not those of a release; mirai build engine --release builds it at Speed before measuring",strings.to_lower(k.optimization,context.temp_allocator)))
+    }
+    if k.write_checks {append(&notes,"MIRAI_CHECK_WRITES is on: every function of the loops checks what it writes")}
+    append(&notes,..c.loaded)
+    if k.headless && !k.manual {append(&notes,"Headless: no display, so pacing and vsync do not apply")}
+    if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}
+    if k.backend=="" {append(&notes,"No GPU: render and gpu are empty")}
+    if c.unsettled {
+        append(&notes,fmt.aprintf("The frames were still getting faster after %d frames (%v) run to let the GPU reach its clock: another program loads it or the scene gets cheaper as it runs; a second capture says whether the time holds",c.warmup,PROFILE_SETTLE_MAX))
+    } else if c.warmup>0 {
+        append(&notes,fmt.aprintf("%d frames ran before recording, until they stopped getting faster: a GPU that idled starts at a lower clock",c.warmup))
+    }
+    if frames>0 && r.bound[.Paced]*2>=frames {
+        append(&notes,fmt.aprintf("%d of %d frames wait for pacing (frame_limit %d, vsync %v): the frame time is the limit, not the cost; read cpu_ms, or lift the limit with settings.set",r.bound[.Paced],frames,k.frame_limit,k.vsync))
+    } else if frames>0 && r.bound[.Gpu]*2>=frames {
+        append(&notes,fmt.aprintf("%d of %d frames wait for the GPU (wait_ms): CPU savings will not shorten them; the gpu passes say where the GPU goes",r.bound[.Gpu],frames))
+        if k.vsync {append(&notes,"vsync is on: the wait for a frame slot includes the display; with VSync off (settings.set) it is only the GPU")}
+    }
+    if len(c.pass_names)==1 && c.pass_names[0]=="frame" {append(&notes,"The GPU of this backend is measured per frame, not per pass: gpu has the whole frame only")}
+    if r.spikes>0 {append(&notes,fmt.aprintf("%d frames took more than twice the median: profile.frames shows the worst with their zones",r.spikes))}
+    if frames>0 && frames<30 {append(&notes,"Fewer than 30 frames: percentiles are rough")}
+    r.notes=notes[:]
+}
+
+// ---------------------------------------------------------------- loads
+
+// What the Profiler shows of a load beside the notes profile.load gives of it.
+Profile_Load_Reading :: struct {
+    ready_ms,resident_ms,elapsed_ms:f64, // wall time since it began
+    summed_ms:f64, // of the phases timed on several job workers at once: beside the wall time, no part of it
+}
+
+profile_load_reading :: proc(l:host.Load_Summary) -> (r:Profile_Load_Reading) {
+    r.ready_ms,r.resident_ms,r.elapsed_ms=l.ready_ms,l.resident_ms,l.elapsed_ms
+    for phase in l.phases {
+        if phase.summed {r.summed_ms+=phase.ms}
+    }
+    return
+}
