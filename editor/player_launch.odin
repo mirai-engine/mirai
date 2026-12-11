@@ -109,6 +109,7 @@ player_launch_open :: proc(s:^Session) -> string {
     l:=&s.processes.launch
     command:=make([dynamic]string,context.temp_allocator)
     folder:=s.project_root
+    env:[]string
     if l.shipped {
         game:=player_launch_game(s)
         if game=="" {return "There is no shipped game: build.start with target game builds it"}
@@ -117,12 +118,13 @@ player_launch_open :: proc(s:^Session) -> string {
     } else {
         player:=engine_program_here(s,"mirai-player")
         if !os.is_file(player) {return "The player program is missing next to the editor"}
+        env=build.player_environment(s.engine_root,player,context.temp_allocator)
         append(&command,player,"--attached","--project",s.project_root)
     }
     if scene:=base.text_get(l.scene[:]);scene!="" {append(&command,"--scene",scene)}
     if l.players>0 {append(&command,"--players",fmt.tprintf("%d",l.players))}
     append(&command,..strings.fields(base.text_get(l.arguments[:]),context.temp_allocator))
-    process,error:=subprocess.start({command=command[:],working_dir=folder},pipes=.Merged)
+    process,error:=subprocess.start({command=command[:],working_dir=folder,env=env},pipes=.Merged)
     if error!=nil {return fmt.tprintf("The game could not be started: %v",error)}
     l.process={handle=process}
     log.infof("the game runs: %s",strings.join(command[:]," ",context.temp_allocator))

@@ -2,6 +2,7 @@ package build
 
 import "base:runtime"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 import "mirai:cook/workspace"
 import "mirai:std/subprocess"
@@ -88,6 +89,17 @@ platform_environment :: proc(engine_root:string,allocator:=context.allocator) ->
         if sdl,_:=macos_sdl(engine_root);os.is_dir(sdl) {search_path_prepend(&variables,"LIBRARY_PATH",sdl,allocator)}
     }
     return variables[:]
+}
+
+// The development player opens the project's editor library. On Linux the program's
+// RUNPATH only resolves direct dependencies, so the project and its plugins also
+// need the matching engine directory when the loader resolves their dependencies.
+player_environment :: proc(engine_root,player:string,allocator:=context.allocator) -> []string {
+    when ODIN_OS==.Linux {
+        return child_environment(engine_root,allocator,{filepath.dir(player)})
+    } else {
+        return nil
+    }
 }
 
 // The whole environment of a child that needs platform_environment, with

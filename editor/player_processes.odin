@@ -6,6 +6,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "mirai:cook/build"
 import "mirai:host"
 import "mirai:platform"
 import "mirai:project"
@@ -83,9 +84,10 @@ player_processes_open :: proc(s:^Session,commands:[][]string,focus:bool) -> stri
     if !os.is_file(player) {return "The player program is missing"}
     p.embedded=s.app.device!=nil && rhi.device_shares_textures(s.app.device) && s.gui.ctx!=nil
     display,tiled:=platform.display_usable(s.app.platform)
+    env:=build.player_environment(s.engine_root,player,context.temp_allocator)
     for args,k in commands[:min(len(commands),p.count)] {
         command:=player_process_command(s,player,args,k,display,tiled)
-        process,error:=subprocess.start({command=command,working_dir=s.project_root},pipes=.Merged)
+        process,error:=subprocess.start({command=command,working_dir=s.project_root,env=env},pipes=.Merged)
         if error!=nil {
             player_processes_close(s)
             return "A player could not be started"

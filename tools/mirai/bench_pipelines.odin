@@ -5,6 +5,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
+import "mirai:cook/build"
 import "mirai:cook/workspace"
 import "mirai:project"
 import "mirai:std/subprocess"
@@ -158,9 +159,10 @@ bench_pipelines :: proc(root:string,args:[]string) -> int {
     measurement:=measure_lock(root,"bench pipelines")
     defer workspace.lock_release(&measurement)
     measure_load_say("bench pipelines","at the start")
+    env:=build.player_environment(root,command[0],context.temp_allocator)
     for &run,i in runs {
         fmt.printfln("mirai bench: %s start of %s (%d frames)…",names[i],o.folder,o.frames)
-        state,stdout,stderr,run_error:=subprocess.exec({command=command[:],working_dir=root},context.temp_allocator)
+        state,stdout,stderr,run_error:=subprocess.exec({command=command[:],working_dir=root,env=env},context.temp_allocator)
         if run_error!=nil || state.exit_code!=0 {
             fmt.eprintfln("mirai bench: the %s start failed (exit %d %v):\n%s",names[i],state.exit_code,run_error,string(stderr))
             return 1

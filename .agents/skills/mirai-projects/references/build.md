@@ -27,6 +27,9 @@ assets, and assembles shipped games. See [engine binaries](projects.md#engine-bi
 
 ## Flags and environment
 
+- On Linux `player_environment` supplies the directory of the running engine to the development
+  player's loader. The project and its plugin libraries can depend on engine libraries that
+  the player does not link directly. A shipped game has its own libraries and environment.
 - All targets/checks/tests apply manifest `defines` (engine libs take only `#config` ones),
   `platform_flags`, `MIRAI_ODIN_FLAGS`, `Desc.flags`, and `platform_environment`. SDL3 resolves from
   `.deps/linux-amd64/sdl3` (Linux), `.deps/macos-arm64/sdl3` or Homebrew (macOS), or compiler
