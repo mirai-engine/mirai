@@ -37,6 +37,10 @@ requested design, implemented behavior and validation coverage. A worktree uses 
   recipes ([core](.agents/skills/mirai-core/SKILL.md)), type rules live in generator attributes.
   Keep complexity inside the engine (`core`, `host`, `engine/*`, `std`, `ui`, `asset`), with no game
   rules in engine. Plugins extend rendering via `engine/render`, never `render` or `rhi`.
+- **Automate by default.** Minimize manual work and complexity for users and agents. Let them
+  express intent and have the engine derive what it can reliably infer. Add a setting or manual
+  step only when it gives meaningful control or resolves genuine ambiguity. Respect explicit
+  choices and make automatic decisions easy to inspect and understand.
 - **Physics & networking** are first-party plugins (`physics`, `multiplayer`: fixed step,
   authoritative server, prediction/rollback, no lockstep). `net` stays in engine for collaboration.
 - **UI.** Own Odin layout (`ui`); [typography](.agents/skills/mirai-ui/SKILL.md); US-ASCII editable
