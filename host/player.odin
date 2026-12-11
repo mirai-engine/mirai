@@ -88,7 +88,7 @@ PLAYER_USAGE_TEXT :: `Usage: [--project <folder>] [--scene <path>] [--headless] 
   --no-gpu      no window or renderer: only simulates
   --dedicated   a server nobody plays on: no window, renderer, audio or local players, at the pace of its
                 ticks and without the phases ui and render; the plugin of the network serves the game
-  --frames      exits after n frames, saying the mean frame time and the player options that applied; no window
+  --frames      exits after n frames, reporting startup separately from frame times and memory; no window
   --capture     writes the last frame as a PNG on exit; no window
   --validation  enables graphics API validation; exits with code 6 if there are errors
   --input       input script: lines "<first frame> <last frame> <what>...", with keys (W, Space),
@@ -117,7 +117,7 @@ player_options :: proc(args:[]string) -> (options:Player_Options,ok:bool) {
         case "--frames":
             text:=value(args,&i) or_return
             options.frames=strconv.parse_int(text,10) or_return
-            if options.frames<=0 {return options,false}
+            if options.frames<=0 || options.frames-1>max(int)/size_of(f64) {return options,false}
         case "--headless":   options.headless=true
         case "--no-gpu":     options.no_gpu=true
         case "--show-window": options.show_window=true
@@ -277,21 +277,30 @@ player_capture_problem :: proc(app:^App,path:string) -> string {
 // size it drew at, with the file of the player's options when one applied, so
 // that a run those options changed shows at once.
 @(private)
-player_run_summary :: proc(app:^App,frames:int,seconds:f64) -> string {
+player_run_summary :: proc(app:^App,times:[]f64,first_ms:f64,requested:int) -> string {
     size:[2]f32
     if app.world!=nil {
         if view:=core.world_storage_of(app_world_ref(app,app.world),core.View);view!=nil {size=view.size}
     }
     file:=project.settings_file(.Player,app.root,app.engine_root,context.temp_allocator,player=app.options)
     applied:=file!="" && os.exists(file)?fmt.tprintf(", player options %s",file):", no player options"
-    mean:=frames>0?1000*seconds/f64(frames):0
+    spread:=base.profile_times(times)
+    measured:="no frames after startup"
+    if spread.worst>=0 {
+        measured=fmt.tprintf("%d frames, mean frame time %.2f ms, p95 %.2f ms, p99 %.2f ms, worst %.2f ms at frame %d, %d over 60 Hz budget",
+            len(times),spread.mean,spread.p95,spread.p99,spread.max,spread.worst+2,spread.over_budget)
+    }
+    memory:=base.process_memory()
+    device:="none"
+    if app.device!=nil {device=rhi.device_info(app.device).name}
     pipelines:=""
     if app.renderer!=nil {
         s:=rhi.device_stats(app.renderer.device)
         pipelines=fmt.tprintf("\n  pipelines: %d made (%d kept), %.0f ms in the driver, longest %.1f ms, store %v; %d frames late",
             s.pipelines_made,s.pipelines_kept,f64(s.pipeline_ns)/1e6,f64(s.pipeline_longest_ns)/1e6,s.pipeline_store,render.renderer_pipelines_late(app.renderer))
     }
-    return fmt.tprintf("mirai: %d frames, mean frame time %.2f ms, drawn at %vx%v%s%s",frames,mean,int(size.x),int(size.y),applied,pipelines)
+    return fmt.tprintf("mirai: player %v on %s, requested %d frames, first frame %.2f ms, %s, drawn at %vx%v%s, private %d bytes, resident %d bytes%s",
+        ODIN_OPTIMIZATION_MODE,device,requested,first_ms,measured,int(size.x),int(size.y),applied,memory.private,memory.resident,pipelines)
 }
 
 // The icon of the window: a PNG, read as 8 bits per channel with alpha.
@@ -455,7 +464,15 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
 
     code:=PLAYER_OK
     scripted:=0
-    // Timed from the end of the first frame, which pays the load of the scene.
+    times:[]f64
+    if options.frames>1 {
+        // Only scripted runs collect timings. Allocate before measuring the first frame.
+        err:runtime.Allocator_Error
+        times,err=make([]f64,options.frames-1)
+        if err!=nil {fmt.eprintln(PLAYER_MEMORY_TEXT);return PLAYER_FAILED}
+    }
+    defer delete(times)
+    first_ms:f64
     timed_from:=time.tick_now()
     timed:=0
     for frame:=1;;frame+=1 {
@@ -491,11 +508,16 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
                 fmt.eprintln(PLAYER_USAGE_TEXT)
                 return PLAYER_USAGE
             }
-            timed_from=time.tick_now()
-        } else {timed+=1}
+        }
+        if options.frames>0 {
+            now:=time.tick_now()
+            ms:=time.duration_milliseconds(time.tick_diff(timed_from,now))
+            if frame==1 {first_ms=ms} else {times[timed]=ms;timed+=1}
+            timed_from=now
+        }
         if options.frames>0 && frame>=options.frames {break}
     }
-    if options.frames>0 {fmt.println(player_run_summary(app,timed,time.duration_seconds(time.tick_since(timed_from))))}
+    if options.frames>0 {fmt.println(player_run_summary(app,times[:timed],first_ms,options.frames))}
     if code==PLAYER_OK && options.capture!="" {
         path:=project.path_absolute(options.capture,context.temp_allocator)
         if !app_capture(app,path) {

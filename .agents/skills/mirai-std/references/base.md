@@ -81,6 +81,9 @@ shorter than `items` they do not sort. `sort_key_*` give keys that sort like the
 
 ## Profile zones (`profile.odin`)
 
+- `profile_times` consumes a scratch slice of milliseconds in place. It reports nearest-rank
+  percentiles, the first worst index in the original order and the count over 1000/60 ms.
+  An empty slice, a negative or nonfinite duration or an overflowing total gives `worst = -1`.
 - Each thread that records uses its own ring. The name of a zone is not copied: it must be a
   literal.
 - `profile_read` copies the zones of a thread while that thread is not recording.
