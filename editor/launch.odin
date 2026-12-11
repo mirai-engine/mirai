@@ -31,5 +31,7 @@ launch :: proc(args:[]string,frame:proc(s:^Session) -> bool) -> int {
         return 2
     }
     defer host.project_library_unload(&library)
-    return run(&library.info,args,frame)
+    // Same-layout reloads replace this view in place. The load keeps its own lists.
+    info:=library.info
+    return run(&info,args,frame)
 }

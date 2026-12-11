@@ -27,6 +27,20 @@ import "mirai:std/serial"
 // engine that would move, or a struct past the room it has. Libraries stay loaded until the
 // editor ends: what a world holds can point into them.
 
+Reloaded_Project :: struct {
+    library:host.Project_Library,
+    layout:^core.World_Info, // stable view shared by all worlds until the layout changes
+}
+
+@(private)
+libraries_free :: proc(libraries:[dynamic]Reloaded_Project) {
+    for &p in libraries {
+        free(p.layout,libraries.allocator)
+        host.project_library_unload(&p.library,libraries.allocator)
+    }
+    delete(libraries)
+}
+
 Library_Reload :: enum u8 {
     Reloaded,
     Wait,    // something runs that the migration cannot move: a call of the API, a load
@@ -47,16 +61,20 @@ library_reload :: proc(s:^Session) -> Library_Reload {
     tool_preview_cancel(s)
     path:=project.project_library(s.project_root,"editor")
     s.library_generation+=1
+    if reserve(&s.libraries,len(s.libraries)+1)!=nil {return .Restart}
+    context.allocator=s.libraries.allocator
     library,error:=host.project_library_load(path)
     if error!=.None {
         log.errorf("%s",host.library_error_text(error,path))
         return .Restart
     }
+    project_load:=Reloaded_Project{library=library}
     if core.world_layout_hash(&library.info)!=core.world_layout_hash(s.info) {
         if outcome:=library_migrate(s,&library);outcome!=.Reloaded {
             host.project_library_unload(&library)
             return outcome
         }
+        project_load.layout=s.info
     } else {
         s.info^=library.info
     }
@@ -64,7 +82,7 @@ library_reload :: proc(s:^Session) -> Library_Reload {
         delete(s.app.step_ns,s.app.allocator)
         s.app.step_ns=make([]u64,len(s.info.steps),s.app.allocator)
     }
-    append(&s.libraries,library)
+    append(&s.libraries,project_load)
     delete(s.library_stamp)
     s.library_stamp=strings.clone(stamp)
     log.infof("code reloaded from %s",path)
@@ -91,7 +109,8 @@ engine_take :: proc(s:^Session) -> (taken,goes_on:bool) {
             restart=host.library_error_text(error,library.file)
             break
         }
-        append(&s.libraries,loaded)
+        // Engine procedures may still run on a stack through shutdown.
+        delete(loaded.copy)
         fmt.sbprintf(&names,"%s%s",strings.builder_len(names)>0?", ":"",library.file)
     }
     if restart!="" {
@@ -174,7 +193,8 @@ library_busy :: proc(s:^Session) -> bool {
 // the open documents hold rows of a component library leaves out.
 @(private)
 library_migrate :: proc(s:^Session,library:^host.Project_Library) -> Library_Reload {
-    info:=new(core.World_Info)
+    info,error:=new(core.World_Info)
+    if error!=nil {return .Restart}
     info^=library.info
     m:core.World_Migration
     if !core.world_migration_make(&m,s.info,info) {

@@ -152,7 +152,7 @@ Options :: struct {
 Session :: struct {
     app:^host.App,
     info:^core.World_Info,
-    libraries:[dynamic]host.Project_Library, // loaded by Builds after the first: they stay until the editor ends
+    libraries:[dynamic]Reloaded_Project, // loaded by Builds after the first: they stay until the editor ends
     library_generation:int,
     cards:[CARD_CAPACITY]Card,                   // of cards(): those of the editor and of the plugins of the library in use
     card_tables:[CARD_CAPACITY]^core.Table_Info, // of the component each one is the icon of
@@ -482,6 +482,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         host.app_destroy(app)
         return nil,EDITOR_FAILED
     }
+    // Libraries outlive app_destroy, including the allocation counter inside App.
+    s.libraries.allocator=context.allocator
     s.project_root=strings.clone(root)
     s.engine_root=strings.clone(engine)
     s.import_gpu.engine_root=s.engine_root
@@ -642,6 +644,10 @@ close :: proc(s:^Session) -> int {
     services_close(s)
     events_close(s)
     app,edit_world,editor_world:=s.app,s.edit_world,s.editor_world
+    // World destruction still calls into each loaded generation.
+    libraries:=s.libraries
+    s.libraries=nil
+    defer libraries_free(libraries)
     session_destroy(s)
     host.app_world_free(app,edit_world)
     host.app_editor_free(app,editor_world)
@@ -1256,6 +1262,8 @@ session_bind :: proc(s:^Session) -> bool {
 session_free :: proc(s:^Session) {
     profiles_destroy(s)
     settings_engine_free(s)
+    libraries_free(s.libraries)
+    s.libraries=nil
     core.value_free(s,type_info_of(Session))
 }
 
