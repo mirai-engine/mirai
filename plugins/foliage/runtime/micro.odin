@@ -260,8 +260,8 @@ micro_look_make :: proc(l:^pcg.Pcg_Layer,f:Foliage,cell_size:f32,detail:[2]f32,a
     look.row.scale={l.scale[0],l.scale[1],l.height[0],l.height[1]}
     look.row.turn={l.yaw,l.tilt,l.align,1}
     look.row.offset={l.offset[0],l.offset[1],0,0}
-    fade,cull:=l.fade_distance*detail[1],l.cull_distance*detail[1]
-    look.row.distance={min(fade,cull>0?cull:fade),cull,0,0}
+    look.row.distance={fade_start(l.fade_distance,l.cull_distance)*detail[1],l.cull_distance*detail[1],0,0}
+    cull:=look.row.distance.y
     look.row.frame={0,0,0,1}
     // Swayed by the hook as the batches of the mesh layers are; the shrinking
     // with distance and the thinning are its own (foliage_micro_fill.comp).

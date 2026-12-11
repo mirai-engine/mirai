@@ -2,14 +2,15 @@
 // How a vertex of an instance of a batch of foliage moves (params.y 1; the
 // batches of anything else are left alone): bent about the place of its
 // instance by the lean of the whole plant, by the red of its vertex color,
-// and its leaves fluttering on top, by the red and the green. The lean is
-// that of the wind where it stands with the phase of the gust wave there, by
-// the sway of its type (params.x: Batch_Desc.vertex), and that of the field
-// of trampled foliage, which leans every batch of foliage away from where
-// bodies passed (foliage.Foliage_Trample); the flutter, that of the wind by
-// the flutter of its type (params.z). What the whole plant does is the part
-// of each instance; each vertex only places itself by it. What the wind does
-// fades out with the distance from the eye (foliage_wind_fade).
+// stirring on its own by as much as its plant leans, and its leaves
+// fluttering on top, by the red and the green. The lean is that of the wind
+// where it stands in the waves of its gusts, by the sway of its type
+// (params.x: Batch_Desc.vertex), and that of the field of trampled foliage,
+// which leans every batch of foliage away from where bodies passed
+// (foliage.Foliage_Trample); the flutter, that of the wind by the flutter of
+// its type (params.z). What the whole plant does is the part of each
+// instance; each vertex only places itself by it. What the wind does fades
+// out with the distance from the eye (foliage_wind_fade).
 // The maps of the shadows near the eye place a swaying caster through it too;
 // no ray meets it swaying.
 #include "foliage_sway.slang"
@@ -34,25 +35,33 @@ float2 foliage_trampled(float3 pivot, float time) {
     return v.xy * (edge * near);
 }
 
-// The lean of a plant at time, radians along x and z of the world, in xy,
-// and how its leaves flutter (foliage_wind_flutter) in zw.
+// The lean of a plant at time, radians along x and z of the world, in xy;
+// the metres its leaves flutter in z (foliage_wind_flutter), and in w the
+// beat its leaves and blades stir at (foliage_beat), which runs wherever a
+// wind moves something of it. All zero: it rests.
 float4 foliage_lean(float3 pivot, float4 params, float time) {
     if (!(params.y > 0.0)) return float4(0.0);
     float2 lean = foliage_trampled(pivot, time);
     float2 flutter = float2(0.0);
-    float fade = params.x > 0.0 || params.z > 0.0 ? foliage_wind_fade(pivot) : 0.0;
-    if (fade > 0.0) {
+    bool sways = params.x > 0.0 || params.z > 0.0;
+    float fade = sways ? foliage_wind_fade(pivot) : 0.0;
+    // What is trampled past the reach of the wind stirs on as it did within it.
+    if (fade > 0.0 || (sways && any(lean != 0.0))) {
         float4 wind = wind_at(frame.foliage_wind.wind, pivot);
-        float phase = foliage_wave(pivot, frame.origin.xyz);
-        lean += foliage_wind_lean(wind.xyz, wind.w, fade, params.x, phase, time);
-        if (params.z > 0.0) flutter = foliage_wind_flutter(wind.xyz, wind.w, params.z, phase, time) * float2(fade, 1.0);
+        if (dot(wind.xz, wind.xz) > 0.0) {
+            Foliage_Wave wave = foliage_wave(pivot, frame.origin.xyz);
+            float2 gust = foliage_gust(wind.w, wave, time);
+            lean += foliage_wind_lean(wind.xyz, gust, fade, params.x);
+            flutter = float2(foliage_wind_flutter(wind.xyz, gust, params.z) * fade, foliage_beat(wave, time));
+        }
     }
     return float4(lean, flutter);
 }
 
 float3 foliage_sway(float3 world, float3 pivot, float4 color, float4 lean) {
     float3 rest = world - pivot;
-    float3 p = pivot + foliage_bend(rest, lean.xy * color.r);
+    float2 bent = lean.xy * color.r;
+    float3 p = pivot + foliage_bend(rest, bent) + foliage_turbulence(rest, bent, lean.w);
     if (lean.z > 0.0) p += foliage_flutter(rest, lean.xy, float2(lean.z * color.r * color.g, lean.w));
     return p;
 }

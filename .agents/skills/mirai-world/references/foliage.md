@@ -39,6 +39,9 @@ the foliage keeps no source, ground cache, scatterer or per-instance overrides.
 - **Filler budget**: graphics `detail` (`FOLIAGE_DETAIL`) scales distances and keeps the first
   `span*thin` point indices of each cell of a `filler` layer (`filler_kept`), dropping tail ids.
   Collision never thins.
+- **Fade band**: a layer with a cull distance and no fade distance before it (0, or >= cull)
+  fades from `FADE_START` of its cull distance (`fade_start`: mesh layers, impostor fade-out and
+  Micro looks), never cut whole at once; `0 < fade < cull` is kept as set.
 - **Density-modulated LOD**: each cell picks, once when built, a `density_band` per layer from its
   instance count over `expected`; full cells give way to impostors at `DENSITY_LOD_MIN` of the
   distances (`band_scale` on mesh fade/cull and the band's impostor row; `DENSITY_BANDS` rows per
@@ -90,7 +93,9 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
   quarter; its box the union of its tiles' boxes). In the `Instances` stage of each view the CPU
   keeps the tiles whose box it sees within the look's cull distance (`micro_box_seen`), and
   `foliage_micro_fill.comp` (a group row per tile) drops what is past the cull distance, outside
-  the frustum or thinned before placing the rest whole, shrinks it between fade and cull and
+  the frustum or thinned before placing the rest whole, shrinks it between fade and cull
+  (`micro_kept`: smooth, each instance starting and ending at a distance of its own within
+  `MICRO_SHRINK_APART` of the band, never past the cull distance, so no ring shrinks together) and
   writes it into the batch a wave at a time. The scene's cull, two-phase occlusion, depth buckets,
   visibility raster (masked cards tested, sub-pixel clusters by software) and resolve draw it;
   wind and trampling are the vertex hook of the batches (`hook_vertex`). Micro meshes are not in
@@ -112,6 +117,18 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
 - `volume.Wind` bends plants about instance origin in the [vertex hook][hook]
   (`foliage_vertex.slang`, `foliage_sway.slang`): vertex color R weights bend (`sway_amount`), R×G
   weights leaf flutter (`flutter_amount`).
+- **Gusts** (`foliage_gust`): two crossing waves and slow lulls over the ground, each plant up to
+  a quarter cycle apart from its neighbours and swung across the wind by up to
+  `FOLIAGE_GUST_ACROSS`; never more than the whole lean, so `hook_reach` holds it. Spatial phases
+  go through `origin_phase` and are read in whole turns only.
+- **Shape**: `foliage_bend` turns a point by `FOLIAGE_BEND_ROOT` of the lean at the ground up to
+  all of it from `FOLIAGE_BEND_WHOLE` m, so blades arc and trees (and their impostors) lean whole.
+  `foliage_turbulence` stirs each vertex on its own along, across and up, by `SWAY_TURBULENCE` of
+  the lean (wind or trample) and its height, bounded by `turbulence_reach` (centimetres, within
+  `hook_reach` and `shadow_sway`); nothing moves at or under the pivot's height.
+- **Time**: the per-instance `float4` is lean (xy), flutter metres (z) and the plant's beat (w,
+  `foliage_beat`, set while a wind moves it). The hook gets no time of its own: everything
+  per-vertex reads whole multiples of the beat, so motion vectors use the same functions.
 - **Distance**: `foliage_wind_fade` fades lean, flutter and impostor lean to none over the last
   quarter of `Settings.wind_distance` (frame `cut.z`), set by `Graphics_Settings.wind` and `detail`
   (`GRAPHICS_WIND_DISTANCE`: 30/60/120/250 m). Wind off: 0, and `foliage_wind` gives every zone a

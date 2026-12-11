@@ -81,10 +81,24 @@ type_far :: proc "contextless" (t:Look) -> bool {
     return t.impostor_distance>0 && (t.cull_distance<=0 || t.impostor_distance<t.cull_distance)
 }
 
+// Of the cull distance of a layer: where it starts to fade out when its fade
+// distance leaves it no band to fade across (fade_start).
+FADE_START :: f32(0.65)
+
+// Where what is gone `cull` metres from the eye starts to fade out: at its
+// fade distance when that is before it, or FADE_START of the way to it, as a
+// fade distance of 0 or past the cull distance would cut it whole at once.
+// What is never gone (cull 0) keeps its fade distance.
+fade_start :: proc "contextless" (fade,cull:f32) -> f32 {
+    if cull>0 && !(fade>0 && fade<cull) {return FADE_START*cull}
+    return fade
+}
+
 // Where the mesh of a layer starts to fade out and where it is gone: those of
-// the layer, or with a far form, the impostor distance and IMPOSTOR_BLEND past it.
+// the layer (fade_start), or with a far form, the impostor distance and
+// IMPOSTOR_BLEND past it.
 mesh_distances :: proc "contextless" (t:Look,far:bool) -> (fade,cull:f32) {
-    if !far {return t.fade_distance,t.cull_distance}
+    if !far {return fade_start(t.fade_distance,t.cull_distance),t.cull_distance}
     fade,cull=t.impostor_distance,t.impostor_distance*(1+IMPOSTOR_BLEND)
     if t.cull_distance>0 {cull=min(cull,t.cull_distance)}
     return
@@ -518,7 +532,7 @@ impostor_row :: proc(resident:^Foliage_Resident,t:^Look,key:Kind_Key,band:u8) ->
     row.low={kind.low.x,kind.low.y,kind.low.z,fade*scale}
     row.high={kind.high.x,kind.high.y,kind.high.z,cull*scale}
     row.frames={render.texture_index(kind.color),render.texture_index(kind.normal),render.texture_index(kind.surface),IMPOSTOR_GRID | key.frame<<16}
-    row.far={t.fade_distance*distance,t.cull_distance*distance,sway_amount(t^),0}
+    row.far={fade_start(t.fade_distance,t.cull_distance)*distance,t.cull_distance*distance,sway_amount(t^),0}
     row.transmission={kind.transmission.x,kind.transmission.y,kind.transmission.z,0}
     return
 }

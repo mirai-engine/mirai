@@ -118,7 +118,7 @@ bool impostor_shape(Impostor_Instance inst, Impostor_Row row, out Impostor_Shape
     float fade = row.far.z > 0.0 ? foliage_wind_fade(pivot) : 0.0;
     if (fade > 0.0) {
         float4 wind = wind_at(frame.foliage_wind.wind, pivot);
-        lean = foliage_wind_lean(wind.xyz, wind.w, fade, row.far.z, foliage_wave(pivot, frame.origin.xyz), frame.time.x);
+        lean = foliage_wind_lean(wind.xyz, foliage_gust(wind.w, foliage_wave(pivot, frame.origin.xyz), frame.time.x), fade, row.far.z);
         impostor_lean(lean, s.world, s.inverse);
     }
     s.center = transform_point(s.world, row.sphere.xyz);

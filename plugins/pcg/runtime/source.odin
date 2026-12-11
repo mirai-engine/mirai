@@ -117,7 +117,7 @@ Pcg_Layer_Params :: struct {
     align:f32 `mirai:"min=0,max=1"`, // how much it leans with the ground under it
     offset:[2]f32 `mirai:"unit=m"`, // along its y, at random: lowest and highest
     cull_distance:f32 `mirai:"min=0,unit=m"`,     // from the sources, where it is gone; 0: never
-    fade_distance:f32 `mirai:"min=0,unit=m"`,     // where it starts to fade out
+    fade_distance:f32 `mirai:"min=0,unit=m"`,     // where it starts to fade out; 0 or not before cull_distance: at 0.65 of it
     impostor_distance:f32 `mirai:"min=0,unit=m"`, // where its mesh gives way to its impostor; 0: none
     filler:bool,          // what a lower quality thins first
     collides:bool,

@@ -13,10 +13,12 @@ import mm "mirai:std/math"
 // Every layer sways in the vertex hook of its batches (foliage_vertex.slang),
 // with the wind where each instance stands and the phase of the gust wave
 // there, so that gusts cross a forest as they cross its grass; both bend
-// about where the plant stands as foliage_sway.slang says, and the hook bends
-// every batch of foliage where bodies trampled it (Foliage_Trample). On top,
-// the leaves of a layer that flutters loop on their own, apart from the leaves
-// a hand away: foliage whose leaves move reads as alive. A layer
+// about where the plant stands as foliage_sway.slang says, in an arc from a
+// root that holds, and the hook bends every batch of foliage where bodies
+// trampled it (Foliage_Trample). What leans stirs on its own on top, each
+// blade of a tuft apart from the next (SWAY_TURBULENCE), and the leaves of a
+// layer that flutters loop on their own, apart from the leaves a hand away:
+// foliage whose leaves move reads as alive. A layer
 // that casts shadows and stands at least SHADOW_SWAY_HEIGHT casts them
 // swaying (Batch_Desc.sway) in the maps near the eye, as long as the wind of
 // the zone its cell stands in blows (wind_zone_at, render.batches_wind), so a
@@ -26,6 +28,14 @@ import mm "mirai:std/math"
 WIND_SPEED_MAX :: f32(20) // m/s: the strongest wind foliage sways with
 FOLIAGE_SWAY :: f32(0.08) // metres a plant leans per m/s of wind and 10 metres of height, before its layer
 FOLIAGE_FLUTTER :: f32(0.005) // metres a leaf flutters per m/s of wind, before its layer
+// How a point of a plant that leans stirs on its own (foliage_turbulence of
+// foliage_sway.slang): metres per radian its plant leans and metre of its
+// height, for a lean up to SWAY_TURBULENCE_LEAN radians and a height that
+// comes near SWAY_TURBULENCE_HEIGHT metres however high it stands, so a blade
+// of grass stirs a quarter of what it sways and a trunk a few centimetres.
+SWAY_TURBULENCE :: 0.35
+SWAY_TURBULENCE_LEAN :: 0.5
+SWAY_TURBULENCE_HEIGHT :: 0.6
 // Metres from where the largest instance of a layer stands to its farthest
 // point below which its shadow stands at rest, whatever its wind: the shadow
 // of a small plant is small detail whose motion reads as noise on the
@@ -83,10 +93,19 @@ Gpu_Wind_Frame :: struct {
     textures:[4]u32, // x: of the field, y: of the frame before
 }
 
+// Metres a point `height` metres over the place of a plant that leans `lean`
+// radians stirs on its own at most.
+turbulence_reach :: proc "contextless" (lean,height:f32) -> f32 {
+    return SWAY_TURBULENCE*min(max(lean,0),SWAY_TURBULENCE_LEAN)*min(max(height,0),SWAY_TURBULENCE_HEIGHT)
+}
+
 // Metres a point of a layer moves at most, `height` metres over its place:
-// along the strongest wind with its leaves fluttering, and leaned by a
-// bender. What spreads level does not move (foliage_bend).
-hook_reach :: proc "contextless" (t:Look,height:f32) -> f32 {return height*(WIND_SPEED_MAX*sway_amount(t)+BEND_LEAN_MAX)+WIND_SPEED_MAX*flutter_amount(t)}
+// along the strongest wind, stirring, with its leaves fluttering, and leaned
+// by a bender. What spreads level does not move (foliage_bend).
+hook_reach :: proc "contextless" (t:Look,height:f32) -> f32 {
+    lean:=WIND_SPEED_MAX*sway_amount(t)+BEND_LEAN_MAX
+    return height*lean+turbulence_reach(lean,height)+WIND_SPEED_MAX*flutter_amount(t)
+}
 
 // Metres a point of a layer moves per m/s of wind and metre of its height:
 // what its batches give the hook (Batch_Desc.vertex.x).
@@ -102,11 +121,13 @@ hook_vertex :: proc "contextless" (t:Look) -> [4]f32 {return {sway_amount(t),1,f
 // Metres in the space of a part of a layer, `top` metres of it the highest
 // over its place, its farthest point `size` metres from where its largest
 // instance stands, that its shadow sways at most (Batch_Desc.sway): the most
-// a point moves at WIND_SPEED_MAX, its leaves fluttering; 0 for a layer that
-// casts none, does not sway, or stands lower than SHADOW_SWAY_HEIGHT.
+// a point moves at WIND_SPEED_MAX, stirring and its leaves fluttering; 0 for
+// a layer that casts none, does not sway, or stands lower than
+// SHADOW_SWAY_HEIGHT.
 shadow_sway :: proc "contextless" (t:Look,top,size:f32) -> f32 {
     if !t.casts_shadow || !(t.wind>0) || size<SHADOW_SWAY_HEIGHT {return 0}
-    return WIND_SPEED_MAX*(sway_amount(t)*max(top,0)+flutter_amount(t))
+    lean:=WIND_SPEED_MAX*sway_amount(t)
+    return lean*max(top,0)+turbulence_reach(lean,top)+WIND_SPEED_MAX*flutter_amount(t)
 }
 
 // A zone of wind cells that cast swaying shadows stand in, and a place of

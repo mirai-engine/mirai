@@ -5,9 +5,10 @@
 // (micro.odin keeps those it does not out), a thread an instance it holds.
 // What is past the cull distance of its look, outside the frustum or thinned
 // away by distance (micro_thin) goes before it is placed whole; the
-// rest shrinks into the ground between the fade and the cull distances,
-// grows from it at the edge of the thinning, widens where its neighbours
-// thinned, and goes to the batch a wave at a time.
+// rest shrinks into the ground between the fade and the cull distances, each
+// at a distance of its own (micro_kept), grows from it at the edge of the
+// thinning, widens where its neighbours thinned, and goes to the batch a wave
+// at a time.
 #include "foliage_micro.slang"
 #include "batch_instance.slang"
 #define MIRAI_GROUP_X 64
@@ -54,8 +55,8 @@ void main(uint3 dispatch_id : SV_DispatchThreadID, uint3 group_id : SV_GroupID) 
         return;
     }
     Micro_Place m = micro_place(inst, slot, look, local);
-    // Far away it shrinks into the ground where it stands.
-    float kept = look.distance.y > 0.0 ? saturate((look.distance.y - distance) / max(look.distance.y - look.distance.x, 1e-3)) : 1.0;
+    // Far away it shrinks into the ground where it stands, apart from those beside it.
+    float kept = micro_kept(distance, look.distance.xy, micro_shrink_units(inst, slot));
     float3 size = m.size * (kept * thin.grow) * float3(thin.widen, 1.0, thin.widen);
     if (!(size.y > 1e-3)) return;
     if (thin.grow < 1.0) InterlockedAdd(counters[3], 1u);

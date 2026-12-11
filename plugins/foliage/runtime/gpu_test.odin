@@ -213,6 +213,11 @@ sheets_mesh :: proc(t: ^testing.T, f: ^Gpu_Fixture, sheets: []Sheet) -> (mesh: g
 	return gpu.mesh_add_geometry(&f.renderer, g, {0})
 }
 
+// How much of its lean along the wind a plant standing at the origin takes
+// at time 0, where it swings nothing across it (foliage_gust).
+@(private = "file")
+gust_at_origin :: proc() -> f32 {return (0.58 + 0.39 * 0.3 * math.sin(f32(1.7))) * 0.88}
+
 // The batch of a kind that sways and casts swaying shadows, of a mesh with
 // its farthest point `size` metres from where it stands, by the plugin's rules.
 @(private = "file")
@@ -263,8 +268,8 @@ a_swaying_wall_casts_its_shadow_where_it_leans :: proc(t: ^testing.T) {
 	defer gpu_fixture_destroy(f)
 	wall, made := sheets_mesh(t, f, {{corner = {-0.2, 0, 0}, across = {0.4, 0, 0}, up = {0, 3, 0}, cells = 24}})
 	if !made {return}
-	// Wind 3.5: a lean of 14.4 times its sway_amount at the phase the wave has at the origin, 0.4 rad.
-	desc := swaying_desc(f, wall, 3.5, 3)
+	// A wind that leans it 0.4 rad where the waves of the gusts are at the origin.
+	desc := swaying_desc(f, wall, 0.4 / (20 * gust_at_origin() * sway_amount({wind = 1})), 3)
 	if !testing.expect(t, desc.sway > 0, "a wall of 3 m casts swaying shadows") {return}
 	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
 	if !testing.expect(t, problem == "", problem) {return}
@@ -319,9 +324,10 @@ a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
 	canopy_grow(canopy)
 	mesh, made := sheets_mesh(t, f, canopy.sheets[:])
 	if !made {return}
-	// Wind 1.3: a lean of 0.15 rad in the wind of the cases, the leaves 3 m
-	// up move some 45 cm, farther than they lie apart.
-	desc := swaying_desc(f, mesh, 1.3, 4.2)
+	// A lean of 0.15 rad in the wind of the cases: the leaves 3 m up move some
+	// 45 cm, farther than they lie apart.
+	wind := 0.15 / (20 * gust_at_origin() * sway_amount({wind = 1}))
+	desc := swaying_desc(f, mesh, wind, 4.2)
 	desc.material = 1
 	if !testing.expect(t, desc.sway > 0, "the canopy casts swaying shadows") {return}
 	_, problem := render.batch_set(&f.renderer, f.resident.world, 0, desc, {render.batch_instance({0, 0, 0}, 1, 1)})
@@ -339,7 +345,7 @@ a_swaying_canopy_is_shaded_as_it_is_at_rest :: proc(t: ^testing.T) {
 		{"probes", near, 0, 32},
 	}
 	sun := [3]f32{-1, -0.6, -0.4}
-	lean := 20 * sway_amount({wind = 1.3}) * (0.6 + 0.4 * 0.3 * math.sin(f32(1.7)))
+	lean := 20 * sway_amount({wind = wind}) * gust_at_origin()
 	for c in cases {
 		lights: [2][CANOPY_LEAVES]i32
 		for speed, k in ([2]f32{0, 20}) {
@@ -418,11 +424,18 @@ canopy_grow :: proc(c: ^Canopy) {
 	}
 }
 
-// Where the hook puts a point of the plant standing at the origin under a
-// wind along -x that leans it `lean` radians (foliage_bend).
+// Where the hook puts a vertex of the plant standing at the origin, high
+// enough to turn by its whole lean, under a wind along -x that leans it
+// `lean` radians (foliage_bend), stirring on its own as it does at time 0,
+// a whole turn into its beat (foliage_turbulence).
 @(private = "file")
 canopy_swayed :: proc(p: [3]f32, lean: f32) -> [3]f32 {
-	return p + [3]f32{-math.sin(lean), math.cos(lean) - 1, 0} * max(p.y, 0)
+	height := max(p.y, 0)
+	stir := SWAY_TURBULENCE * min(lean, SWAY_TURBULENCE_LEAN) * height / (1 + height / SWAY_TURBULENCE_HEIGHT)
+	along := 0.5 * math.sin(linalg.dot(p, [3]f32{23, 3.1, 11})) + 0.2 * math.sin(linalg.dot(p, [3]f32{-31, 5.3, 14}) + 2.7)
+	across := 0.6 * math.sin(linalg.dot(p, [3]f32{-9, 2.3, 27}) + 1.3)
+	up := 0.3 * math.sin(linalg.dot(p, [3]f32{17, 4.7, -19}) + 4.1)
+	return p + [3]f32{-math.sin(lean), math.cos(lean) - 1, 0} * height + [3]f32{-along, up, -across} * stir
 }
 
 // The light of each leaf of a canopy swayed `lean` radians as a camera sees
@@ -436,8 +449,12 @@ canopy_seen :: proc(t: ^testing.T, f: ^Gpu_Fixture, pixels: []u8, camera: gpu.Ca
 	if !testing.expect(t, rhi.texture_read(f.device, f.renderer.targets.linear_depth, slice.to_bytes(depths))) {return false}
 	for center, k in c.centers {
 		sum, seen := i32(0), i32(0)
+		// Its corners sway, each stirring on its own, and its two triangles span them.
+		sheet := c.sheets[k]
+		low, right, top, high := canopy_swayed(sheet.corner, lean), canopy_swayed(sheet.corner + sheet.across, lean), canopy_swayed(sheet.corner + sheet.up, lean), canopy_swayed(sheet.corner + sheet.across + sheet.up, lean)
 		for i in 0 ..< 9 {
-			p := canopy_swayed(center + (f32(i % 3) - 1) * 0.3 * c.sheets[k].across + (f32(i / 3) - 1) * 0.3 * c.sheets[k].up, lean)
+			u, v := 0.5 + (f32(i % 3) - 1) * 0.3, 0.5 + (f32(i / 3) - 1) * 0.3
+			p := low + u * (right - low) + v * (top - low) if u + v <= 1 else high + (1 - u) * (top - high) + (1 - v) * (right - high)
 			x, y, depth, inside := projected(camera, p, width, height)
 			if !inside || abs(depths[y * width + x] - depth) > 0.03 {continue}
 			sum += seen_at(f, pixels, camera, p)

@@ -89,7 +89,48 @@ a_type_casts_swaying_shadows_by_its_size :: proc(t:^testing.T) {
         k:=Look{wind=c.wind,casts_shadow=c.shadow,scale={1,1},height={1,1}}
         sway:=shadow_sway(k,c.size,c.size)
         testing.expectf(t,(sway>0)==c.sways,"%s of %v m: its shadow sways %v m",c.name,c.size,sway)
-        if c.sways {testing.expectf(t,abs(sway-c.size*sway_amount(k)*WIND_SPEED_MAX)<1e-4,"%s sways %v m at its tip",c.name,sway)}
+        lean:=sway_amount(k)*WIND_SPEED_MAX
+        if c.sways {testing.expectf(t,abs(sway-(c.size*lean+turbulence_reach(lean,c.size)))<1e-4,"%s sways %v m at its tip",c.name,sway)}
+    }
+}
+
+// What stirs on its own in a plant moves no farther than its lean and its
+// height allow, both held to their limits, and the box the views cull a
+// layer by holds it on top of its sway.
+@(test)
+what_stirs_in_a_plant_stays_within_its_reach :: proc(t:^testing.T) {
+    cases:=[?]struct{lean,height,reach:f32}{
+        {0,1,0},{0.2,0,0},{-1,1,0},{0.2,-1,0},
+        {0.2,0.3,SWAY_TURBULENCE*0.2*0.3},
+        {0.2,10,SWAY_TURBULENCE*0.2*SWAY_TURBULENCE_HEIGHT},
+        {3,0.3,SWAY_TURBULENCE*SWAY_TURBULENCE_LEAN*0.3},
+        {3,10,SWAY_TURBULENCE*SWAY_TURBULENCE_LEAN*SWAY_TURBULENCE_HEIGHT},
+    }
+    for c in cases {testing.expectf(t,abs(turbulence_reach(c.lean,c.height)-c.reach)<1e-6,"a lean of %v rad %v m up stirs %v m",c.lean,c.height,turbulence_reach(c.lean,c.height))}
+    grass:=Look{wind=5,flutter=2}
+    lean:=WIND_SPEED_MAX*sway_amount(grass)+BEND_LEAN_MAX
+    testing.expect(t,abs(hook_reach(grass,0.4)-(0.4*lean+turbulence_reach(lean,0.4)+WIND_SPEED_MAX*flutter_amount(grass)))<1e-5)
+    testing.expect(t,hook_reach(grass,0.4)>0.4*lean+WIND_SPEED_MAX*flutter_amount(grass))
+}
+
+// A layer that is gone at a distance fades out across a band before it,
+// never cut whole at once: its own, from its fade distance, when that is
+// before its cull distance and kept as it is, else from FADE_START of its
+// cull distance. One never gone keeps its fade distance. The mesh of a layer
+// without a far form takes it.
+@(test)
+a_layer_with_no_band_to_fade_across_is_given_one :: proc(t:^testing.T) {
+    cases:=[?]struct{fade,cull,start:f32}{
+        {100,100,FADE_START*100},{0,100,FADE_START*100},{-5,100,FADE_START*100},{180,100,FADE_START*100},
+        {0,0.5,FADE_START*0.5},
+        {55,100,55},{99.5,100,99.5},{0.001,100,0.001},{180,200,180},
+        {0,0,0},{50,0,50},
+    }
+    for c in cases {
+        testing.expectf(t,fade_start(c.fade,c.cull)==c.start,"fade %v, cull %v: it starts to fade at %v, not %v",c.fade,c.cull,fade_start(c.fade,c.cull),c.start)
+        fade,cull:=mesh_distances(Look{fade_distance=c.fade,cull_distance=c.cull},false)
+        testing.expectf(t,fade==c.start && cull==c.cull,"fade %v, cull %v: its mesh fades from %v to %v",c.fade,c.cull,fade,cull)
+        if c.cull>0 {testing.expectf(t,fade>0 && fade<cull,"fade %v, cull %v: a band from %v to %v",c.fade,c.cull,fade,cull)}
     }
 }
 
