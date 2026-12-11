@@ -996,7 +996,7 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
     l:=&g.layout
     // What the panel takes of the frame shows in its own tree, under the editor.
     zone:base.Profile_Scope
-    if host.profile_active(s.app) {zone=base.profile_begin(&s.app.profiler.profile,host.PROFILE_MAIN,"profiler panel")}
+    if host.profile_active(s.app) {zone=host.profile_activity_begin(&s.app.profiler.profile,host.PROFILE_MAIN,"profiler panel",.Measurement)}
     defer base.profile_end(zone)
     budgets:=PROFILER_BUDGET_MS
     p.budget_ms=budgets[l.profiler_budget]
@@ -1640,6 +1640,19 @@ profiler_allocation_rows :: proc(s:^Session) {
     warn:=ui.tone(ctx,"profile_warn") if shown.allocations>0 else ui.Color{}
     profiler_counter(ctx,"Allocations in the frame",fmt.tprintf("%d",shown.allocations),warn)
     profiler_counter(ctx,"Bytes in the frame",profiler_bytes_text(shown.allocated_bytes),warn)
+    if s.profiler.capture==0 {return}
+    c:=profile_find(s,s.profiler.capture)
+    if c==nil || int(shown.number)>=len(c.frames) {return}
+    f:=&c.frames[shown.number]
+    for source in f.sources[:min(len(f.sources),8)] {
+        name:=source.step if source.step!="" else source.operation
+        profiler_counter(ctx,fmt.tprintf("%v / %s (T%d)",source.activity,name,source.thread),
+            fmt.tprintf("%d / %s",source.count,profiler_bytes_text(source.bytes)))
+    }
+    if len(f.sources)>8 {profiler_counter(ctx,"More allocating zones",fmt.tprintf("%d",len(f.sources)-8))}
+    if f.lost_zones+f.lost_passes>0 {
+        profiler_counter(ctx,"Lost zones / GPU passes",fmt.tprintf("%d / %d",f.lost_zones,f.lost_passes),warn)
+    }
 }
 
 @(private)

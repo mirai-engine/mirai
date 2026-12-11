@@ -138,6 +138,9 @@ Api_Profile_Summary :: struct {
     workers:Api_Profile_Workers `mirai:"optional"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
+    lost_passes:u64 `mirai:"optional,label=GPU pass details omitted from the recording"`,
+    allocation_sources:[]Profile_Allocation `mirai:"optional,label=First top allocating zones by frame, largest first within a frame. profile.frames gives the breakdown"`,
+    hidden_allocation_sources:int,
     allocating_frames:int `mirai:"optional,label=Frames whose code allocated from the allocator of the application; a stable frame allocates nothing (profile.frames says how much)"`,
     notes:[]string `mirai:"optional,label=What to know before reading the numbers"`,
 }
@@ -197,6 +200,9 @@ Api_Profile_Frame :: struct {
     commands:rhi.Pass_Commands `mirai:"label=Of all its passes: draws, indirect draws and their records, dispatches and pipeline binds"`,
     drawn:Api_Profile_Drawn `mirai:"optional,label=What the GPU counted of it, when that came back with its passes"`,
     allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in it; a stable frame gives nothing"`,
+    allocation_sources:[]Profile_Allocation `mirai:"optional,label=Exclusive requests of zones ending in this frame. Unmatched totals have unknown origin"`,
+    load:host.Load_Frame `mirai:"optional,label=Load sample. Reported systems gave fresh evidence and busy can include earlier observations"`,
+    lost_zones,lost_passes:u64,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
 }
 Api_Profile_Worker :: struct {
@@ -459,8 +465,11 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     out.frames_recorded,out.frames_requested=len(c.frames),c.requested
     out.conditions=c.conditions
     out.run=c.run
-    out.comparable=profile_limits(c.conditions)=={} && c.cold==0 && c.lost==0 && !c.run.resized
+    out.comparable=profile_limits(c.conditions)=={} && c.cold==0 && c.lost==0 && c.lost_passes==0 && !c.run.resized
     out.lost_zones=c.lost
+    out.lost_passes=c.lost_passes
+    out.allocation_sources=c.sources[:clamp(top,0,len(c.sources))]
+    out.hidden_allocation_sources=len(c.sources)-len(out.allocation_sources)
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
     if n==0 {
@@ -653,6 +662,7 @@ profile_notes :: proc(c:^Profile_Capture,out:Api_Profile_Summary) -> []string {
     if len(c.pass_names)==1 && c.pass_names[0]=="frame" {append(&notes,"The GPU of this backend is measured per frame, not per pass: gpu has the whole frame only")}
     if out.frame.spikes>0 {append(&notes,fmt.tprintf("%d frames took more than twice the median: profile.frames shows the worst with their zones",out.frame.spikes))}
     if c.lost>0 {append(&notes,fmt.tprintf("%d zones were lost: record fewer frames for an exact count",c.lost))}
+    if c.lost_passes>0 {append(&notes,fmt.tprintf("%d GPU pass details lost. Record fewer frames.",c.lost_passes))}
     if c.state==.Stopped {append(&notes,fmt.tprintf("Stopped after %d of %d frames",len(c.frames),c.requested))}
     if len(c.frames)<30 {append(&notes,"Fewer than 30 frames: percentiles are rough")}
     return notes[:]
@@ -696,6 +706,8 @@ profile_memory :: proc(c:^Profile_Capture) -> (out:Api_Profile_Memory) {
 profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out:Api_Profile_Frame) {
     f:=c.frames[index]
     out.index=index
+    out.allocation_sources,out.load=f.sources,f.load
+    out.lost_zones,out.lost_passes=f.lost_zones,f.lost_passes
     out.ms,out.cpu_ms,out.wait_ms=profile_ms(profile_frame_ms(f)),profile_ms(profile_frame_cpu_ms(f)),profile_ms(f64(f.wait_ms))
     out.pacing_ms,out.between_ms,out.gpu_ms=profile_ms(f64(f.pacing_ns)/1e6),profile_ms(f64(f.between_ns)/1e6),profile_ms(f64(f.gpu_ms))
     out.gpu_measured=f.gpu_measured
@@ -853,7 +865,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     apart:=false
     for d in out.differences {if d.blocking {apart=true}}
     limited:=profile_limits(a.conditions)!={} || profile_limits(b.conditions)!={}
-    lost:=a.lost_zones>0 || b.lost_zones>0
+    lost:=a.lost_zones>0 || b.lost_zones>0 || a.lost_passes>0 || b.lost_passes>0
     cold:=a.cold>0 || b.cold>0
     out.comparable=!apart && !limited && !lost && !cold && !a.run.resized && !b.run.resized
     out.mean_ms,out.p95_ms=delta(a.mean_ms,b.mean_ms),delta(a.p95_ms,b.p95_ms)
@@ -893,7 +905,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     notes:=make([dynamic]string)
     if apart {append(&notes,"Measured in different conditions: a change in time can be the conditions and not the code. Record both alike")}
     if limited {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost; cpu_ms and the zones still compare")}
-    if lost {append(&notes,"A capture lost zones. Record fewer frames before comparing times.")}
+    if lost {append(&notes,"A capture lost zones or GPU pass details. Record fewer frames before comparing times.")}
     if a.run.resized || b.run.resized {append(&notes,"Render size changed during recording. Keep the viewport size fixed for comparisons.")}
     if cold {append(&notes,"The GPU idled between frames. Record with advance before comparing times.")}
     if a.frames<30 || b.frames<30 {append(&notes,"Fewer than 30 frames in a capture: differences of a few percent are noise")}

@@ -65,6 +65,44 @@ capture_fixture :: proc(c:^Profile_Capture,id:int,a_ms:i64,preset:="Ultra",manua
 }
 
 @(test)
+profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    app:=new(host.App)
+    app.info=new(core.World_Info)
+    app.info.steps={{name="spawn",plugin="spawn"},{name="world_tick",game=true}}
+    recording:=recording_fixture(4)
+    recording.frames[0].load={id=9,frame=3,ready=true,busy={.Navigation},reported={.Physics}}
+    recording.frames[0].allocations,recording.frames[0].allocated_bytes=4,103
+    recording.frames[0].lost_passes,recording.lost_passes=1,1
+    for &z in recording.zones {
+        if z.frame!=5 || z.name!="job" {continue}
+        tag:=host.Profile_Origin{.Simulation,2} if z.thread==0 else host.Profile_Origin{.Load,1}
+        z.own={allocations=1,allocated_bytes=z.thread==0?50:51,tag=transmute(u64)tag}
+    }
+    c:=Profile_Capture{id=1,state=.Done,requested=2}
+    if !testing.expect(t,vmem.arena_init_growing(&c.arena)==nil) {return}
+    defer profile_capture_free(&c)
+    {
+        context.allocator=vmem.arena_allocator(&c.arena)
+        profile_build(&c,recording,app)
+    }
+    frame:=profile_frame_out(&c,0,1,0)
+    testing.expect_value(t,frame.allocations,Api_Allocations{4,103})
+    if !testing.expect_value(t,len(frame.allocation_sources),2) {return}
+    a,b:=frame.allocation_sources[0],frame.allocation_sources[1]
+    testing.expect(t,a.thread==1 && a.step=="spawn" && a.plugin=="spawn" && a.activity==.Load && a.bytes==51)
+    testing.expect(t,b.thread==0 && b.step=="world_tick" && b.activity==.Simulation && b.bytes==50)
+    testing.expect_value(t,len(c.frames[1].sources),0)
+    summary:=profile_summary(&c,1)
+    testing.expect(t,!summary.comparable && summary.lost_passes==1 && summary.hidden_allocation_sources==1)
+    testing.expect_value(t,summary.allocation_sources[0],a)
+    l:=profile_load_out(nil,{id=9,kind=.Play,first_tick_frame=2,physics_clear_frame=3,
+        waits={{busy=.Navigation,first_frame=2,last_frame=3,frames=2,first_ms=24,until_ms=31,longest_ms=7}}},true)
+    testing.expect(t,frame.load.id==l.id && l.first_tick_frame==2 && l.physics_clear_frame==frame.load.frame)
+    testing.expect(t,l.waits[0].longest_ms==7 && l.waits[0].first_frame==2 && l.waits[0].last_frame==3)
+}
+
+@(test)
 capture_shares_worker_intervals_across_frames_without_nested_work_or_idle_gaps :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
     frames:=[]Profile_Frame_Record{{ns=4*MS},{start_ns=7*MS,ns=5*MS,job_wait_ns=2*MS}}

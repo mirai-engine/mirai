@@ -26,7 +26,7 @@ Profile_Digest :: struct {
     conditions:Profile_Conditions,
     run:Profile_Run,
     frames:int,
-    lost_zones:u64,
+    lost_zones,lost_passes:u64,
     cold:int,
     mean_ms,p95_ms,cpu_ms,gpu_ms:f64,
     zones:[]Profile_Digest_Zone,  // own time per frame
@@ -39,6 +39,7 @@ profile_digest :: proc(c:^Profile_Capture) -> (d:Profile_Digest) {
     d.id,d.conditions,d.frames=c.id,c.conditions,len(c.frames)
     d.run=c.run
     d.lost_zones,d.cold=c.lost,c.cold
+    d.lost_passes=c.lost_passes
     totals,cpu:=make([]f64,len(c.frames)),make([]f64,len(c.frames))
     for f,i in c.frames {totals[i],cpu[i]=profile_frame_ms(f),profile_frame_cpu_ms(f)}
     frame:=profile_spread(totals)

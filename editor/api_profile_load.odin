@@ -44,6 +44,9 @@ Api_Profile_Load_Function :: struct {
 }
 Api_Profile_Load_Wait :: struct {
     what:host.Load_Busy,
+    first_ms:f32 `mirai:"label=First positive observation since open"`,
+    longest_ms:f32 `mirai:"label=Longest continuous wall span between positive samples, zero for an isolated sample"`,
+    first_frame,last_frame:int,
     until_ms:f32 `mirai:"label=Since it began: the end of the last frame it was busy"`,
     frames:int `mirai:"label=Frames it was busy"`,
 }
@@ -55,11 +58,15 @@ Api_Profile_Load_Pipelines :: struct {
     store:rhi.Pipeline_Store_State `mirai:"label=What the device found of the kept pipelines: Missing on a first start, Other_Device after an update of the driver"`,
 }
 Api_Profile_Load :: struct {
+    id:u64 `mirai:"label=Matches the load in profile.frames"`,
     kind:host.Load_Kind,
     state:host.Load_State `mirai:"label=Loading: not resident yet, ask again; Interrupted: another load began first"`,
     name:string `mirai:"label=Path of the scene"`,
     failure:string `mirai:"label=Why it failed"`,
     ready_ms:f32 `mirai:"label=Since it began, until it was the document or the world; 0 while not"`,
+    first_tick_ms,physics_clear_ms:f32,
+    first_tick_frame:int `mirai:"label=First frame with a game tick after ready, zero until observed"`,
+    physics_clear_frame:int `mirai:"label=First tick frame reporting no pending physics. Local collision requires a separate check"`,
     resident_ms:f32 `mirai:"label=Since it began, until the end of the first frame after it was ready that drew with nothing busy"`,
     elapsed_ms:f32 `mirai:"label=Since it began, until it ended or now"`,
     frames:int `mirai:"label=Frames while it loaded"`,
@@ -110,6 +117,9 @@ api_profile_load :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 profile_load_out :: proc(s:^Session,l:host.Load_Summary,manual:bool) -> (out:Api_Profile_Load) {
+    out.id=l.id
+    out.first_tick_frame,out.physics_clear_frame=l.first_tick_frame,l.physics_clear_frame
+    out.first_tick_ms,out.physics_clear_ms=profile_ms(l.first_tick_ms),profile_ms(l.physics_clear_ms)
     out.kind,out.state,out.name,out.failure=l.kind,l.state,strings.clone(l.name),strings.clone(l.failure)
     out.ready_ms,out.resident_ms,out.elapsed_ms=f32(l.ready_ms),f32(l.resident_ms),f32(l.elapsed_ms)
     out.frames,out.entities,out.waiting=l.frames,l.entities,l.waiting
@@ -125,7 +135,10 @@ profile_load_out :: proc(s:^Session,l:host.Load_Summary,manual:bool) -> (out:Api
     out.functions=make([]Api_Profile_Load_Function,len(l.functions))
     for f,i in l.functions {out.functions[i]={strings.clone(f.name),f32(f.ms)}}
     out.waits=make([]Api_Profile_Load_Wait,len(l.waits))
-    for w,i in l.waits {out.waits[i]={w.busy,f32(w.until_ms),w.frames}}
+    for w,i in l.waits {
+        out.waits[i]={what=w.busy,first_ms=profile_ms(w.first_ms),until_ms=profile_ms(w.until_ms),
+            longest_ms=profile_ms(w.longest_ms),first_frame=w.first_frame,last_frame=w.last_frame,frames=w.frames}
+    }
     out.pipelines={
         made=l.pipelines.made,compiled=l.pipelines.made-l.pipelines.kept,
         driver_ms=f32(host.load_ms(l.pipelines.ns)),late_frames=int(l.pipelines.late),store=l.store,

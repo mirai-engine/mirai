@@ -89,9 +89,21 @@ Profile_Frame_Record :: struct {
     counted:bool,       // counts came back with its passes
     counts:gpu.Frame_Counts,
     allocations,allocated_bytes:u64, // what the allocator of the application gave in it
+    sources:[]Profile_Allocation,
+    load:host.Load_Frame,
+    lost_zones,lost_passes:u64,
 }
 
 Profile_Worker :: struct {busy_ns,wait_ns:i64}
+
+// Exclusive requests of a finished zone. A worker's step is its submitter, even when
+// another step waited for that job. The frame is the one in which the zone closed.
+Profile_Allocation :: struct {
+    frame,thread:int,
+    activity:host.Profile_Activity,
+    operation,step,plugin:string,
+    count,bytes:u64,
+}
 
 Profile_Zone_Record :: struct {
     name,frame,thread,depth:int,
@@ -121,6 +133,8 @@ Profile_Capture :: struct {
     pass_names:[]string,
     threads:int,
     lost:u64,
+    lost_passes:u64,
+    sources:[]Profile_Allocation,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
@@ -260,6 +274,7 @@ profile_run :: proc(s:^Session) -> (run:Profile_Run) {
 @(private)
 profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^host.App) {
     c.threads,c.lost=recording.threads,recording.lost
+    c.lost_passes=recording.lost_passes
     numbers:=make(map[u32]int,len(recording.frames),context.temp_allocator)
     for frame,i in recording.frames {numbers[frame.number]=i}
     c.frames=make([]Profile_Frame_Record,len(recording.frames))
@@ -296,9 +311,23 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     }
     main:=make([dynamic]Profile_Zone_Record,0,len(recording.zones),context.temp_allocator)
     workers:=make([dynamic]Profile_Zone_Record,0,len(recording.zones),context.temp_allocator)
+    sources:=make([dynamic]Profile_Allocation,context.temp_allocator)
     for zone,i in recording.zones {
         frame,found:=numbers[zone.frame]
         if !found || zone.duration<0 {continue}
+        if zone.allocations!=0 {
+            origin:=host.profile_origin(zone)
+            operation:=name_of(&ids,&names,zone.name)
+            source:=Profile_Allocation{frame=frame,thread=int(zone.thread),activity=origin.activity,
+                operation=names[operation],count=zone.allocations,bytes=zone.allocated_bytes}
+            if app!=nil && app.info!=nil && origin.step_id>0 && int(origin.step_id)<=len(app.info.steps) {
+                step:=app.info.steps[origin.step_id-1]
+                step_name:=name_of(&ids,&names,step.name)
+                source.step=names[step_name]
+                source.plugin=strings.clone(step.plugin)
+            }
+            append(&sources,source)
+        }
         if zone.thread==0 && zone.depth==0 && zone.name=="frame" {
             c.frames[frame].start_ns,c.frames[frame].ns=zone.start-epoch,zone.duration
             continue
@@ -310,6 +339,17 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             if zone.name==jobs.WAIT_ZONE {c.frames[frame].job_wait_ns+=zone.duration}
         } else {
             append(&workers,record)
+        }
+    }
+    if len(sources)>0 {
+        slice.stable_sort_by(sources[:],proc(a,b:Profile_Allocation) -> bool {
+            if a.frame!=b.frame {return a.frame<b.frame}
+            return a.bytes>b.bytes
+        })
+        c.sources=slice.clone(sources[:])
+        for source,i in c.sources {
+            f:=&c.frames[source.frame]
+            f.sources=c.sources[i-len(f.sources):i+1]
         }
     }
     slice.sort_by(main[:],proc(a,b:Profile_Zone_Record) -> bool {
@@ -366,6 +406,8 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.interval_total_ms,record.interval_square,record.latency_ms=frame.interval_total_ms,frame.interval_square,frame.latency_ms
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
+        record.load=frame.load
+        record.lost_zones,record.lost_passes=frame.lost_zones,frame.lost_passes
         record.counted=frame.counted
         record.counts=frame.counts
         record.allocations,record.allocated_bytes=frame.allocations,frame.allocated_bytes
