@@ -120,9 +120,11 @@ scatters them on the GPU through `engine/render` alone (`Foliage_Micro`, `host, 
   levels of the sun where they sway more than their texels show (`shadow_sway`, per-cell
   `wind_zone_at`). Rays always meet foliage at rest
   ([what sways][sway]).
-- **Swaying mesh entities**: `Foliage_Sway` on a `Mesh_Renderer` draws a 1-instance batch via the
-  same hook (`foliage_sway_render`, `Drawn_Elsewhere`); on a prefab root it is also how a layer that
-  places the prefab sways.
+- **Swaying mesh entities**: `Foliage_Sway` on a `Mesh_Renderer` draws an instance of a batch via
+  the same hook (`foliage_sway_render`, `Drawn_Elsewhere`), shared by those of one look and wind in
+  a 64 m square (`SWAY_CELL`); a scale no instance holds (mirrored, <= 0, past a half float) gets a
+  batch of its own with `Batch_Desc.basis`. On a prefab root it is also how a layer that places the
+  prefab sways.
 - **Trampling**: `Foliage_Bender` stamps `Foliage_Trample` around the first streaming source.
 
 [hook]: ../../mirai-rendering/references/views.md#extension-hooks-and-constants

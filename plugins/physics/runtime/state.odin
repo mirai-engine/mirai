@@ -54,13 +54,14 @@ Physics_State :: struct {
     pass:u32,
     epoch:u32, // invalidates host caches when simulation storage is replaced
     synced:u64, // the versions of the tables and assets the bodies were last made from
-    rows_seen:[5]core.Seen, // of Rigid_Body, Collider, Character, Volume and Spline, at the end of the last sync that reached every body
-    sealed_key:u64, // what a sync reads besides the Transform values, at the last one; 0 makes the next whole
+    rows_seen:[8]core.Seen, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent and Carried, at the end of the last sync that left every body as its rows
+    assets_seen:[2]u64, // Assets.structure and Assets.revision at the end of that sync
+    sealed_key:u64, // what a sync reads besides the rows and the assets it finds the changes of, at the last one; 0 makes the next whole
     transforms_seen:core.Seen, // of Transform, at the end of the last tick that left the bodies as their rows
     // The bodies, characters and shapes in use after the last whole sync if it left one of them unmade, else
     // zero: with fewer in use there may be room for it, and the next sync is whole.
     unmade:[3]i32,
-    sealed:[dynamic]Sealed_Body, // scratch of sealed_sync, as long as the rows of the bodies
+    sealed:[dynamic]Sealed_Body, // scratch of changed_sync, as long as the rows of the bodies
     visited:[dynamic]u32, // scratch of a sync, by link: the pass that synced it
     proxies:[dynamic]core.Entity, // the entities of the Proxy links
     held:core.Entity_Map(Held), // what a manipulation or a pose target steers
@@ -88,7 +89,7 @@ Physics_Stats :: struct {
 @(private)
 Link_Kind :: enum u8 {None,Body,Compound,Character,Proxy}
 
-// An entity a sync of the sealed Transform rows goes through, by where a whole sync reaches it.
+// An entity a sync of the changed rows goes through, by where a whole sync reaches it; SEALED_GONE: its link goes.
 @(private)
 Sealed_Body :: struct {order:u64,entity:core.Entity}
 

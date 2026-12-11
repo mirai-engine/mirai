@@ -543,11 +543,13 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
     return true
 }
 
-// picking keeps the triangles on the CPU without a collider: the editor picks
-// a chunk far from the view by them. levels: as chunk_render_prepare made it.
+// picking keeps the triangles on the CPU, with or without a collider: the
+// editor picks a chunk far from the view by them. levels: as chunk_render_prepare made it.
 chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,collision:=true,picking:=false,levels:=false) -> (id:base.Asset_Id,ok:bool) {
     if len(mesh.geometry.indices)==0 {return {},true}
-    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=collision || picking,disabled_edges=mesh.disabled_edges[:],label="terrain chunk",kind=.Terrain}
+    // A Heightfield collides by its heights alone: the triangles stay on the CPU only for the picks of the editor.
+    field:=mesh.grid && collision && mesh.columns>0
+    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=picking || collision && !field,disabled_edges=mesh.disabled_edges[:],label="terrain chunk",kind=.Terrain}
     if mesh.render_ready {
         options.render_geometry=&mesh.render
     } else if mesh.grid {
@@ -556,7 +558,7 @@ chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,collision:=true,picking:=f
         options.tangents=tangents
     }
     heightfield:host.Assets_Heightfield
-    if mesh.grid && collision && mesh.columns>0 {
+    if field {
         // In the space of the chunk, whose first sample is its origin.
         heightfield={heights=mesh.heights[:],columns=mesh.columns,rows=mesh.rows,cell=mesh.cell,disabled_borders=mesh.disabled_borders[:],holes=mesh.holes[:],materials=mesh.materials[:],surfaces=mesh.surfaces[:]}
         options.heightfield=&heightfield

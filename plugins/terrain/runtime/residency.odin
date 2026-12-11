@@ -473,7 +473,7 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             chunk.visible=node.visible
             needed:=node.cut && node.collide && (node.ground<=GROUND_REACH || body_over(resident,&entry.source,&owner.quad,&bodies,i))
             // Where a coarser piece still shows with its collider, or empty, the ground is there meanwhile: what replaces it comes from jobs.
-            held:=needed && !chunk.shown && piece_stands_over(&owner,source,i)
+            held:=needed && piece_stands_over(&owner,source,i)
             switch {
             case chunk.shown:
             case held:

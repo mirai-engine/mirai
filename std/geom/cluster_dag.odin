@@ -537,7 +537,9 @@ cluster_level_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,rang
     if len(ranges)==0 {return .None}
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD(ignore=temp_is(allocator))
     scratch:=context.temp_allocator
-    points:=make([dynamic]Vec3,scratch)
+    corners:=0
+    for r in ranges {corners+=int(r.index_count)}
+    points:=make([dynamic]Vec3,0,corners,scratch)
     for r in ranges {
         for index in indices[r.first_index:][:r.index_count] {append(&points,positions[index])}
     }
@@ -553,7 +555,7 @@ cluster_level_build :: proc(dag:^Cluster_Dag,positions:[]Vec3,indices:[]u32,rang
     b.meshlet_vertices=make([dynamic]u32,scratch)
     b.meshlet_triangles=make([dynamic]u8,scratch)
     clusters:=make([dynamic]Pending,scratch)
-    cluster_indices:=make([dynamic]u32,scratch)
+    cluster_indices:=make([dynamic]u32,0,corners,scratch)
     work:runtime.Arena
     defer runtime.arena_destroy(&work)
     for r in ranges {

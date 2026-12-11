@@ -187,6 +187,7 @@ Foliage_Resident :: struct {
     work:Build_Work,
     stats:Foliage_Resident_Stats,
     sways:core.Entity_Map(Resident_Sway), // the mesh entities that sway (Foliage_Sway), by entity
+    sway_groups:Sway_Groups,              // the batches they share
     sway_seen:Sway_Seen,
     sway_epoch,sway_structure,sway_zones:u64, // the batches_epoch, assets structure and zones_revision they were drawn at
     sway_outlines:Sway_Outlines,

@@ -1065,7 +1065,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
         }
     }
     render.mesh_ahead_destroy(&out.ahead)
-    mem.dynamic_arena_free_all(&out.arena)
+    mem.dynamic_arena_reset(&out.arena)
     allocator:=mem.dynamic_arena_allocator(&out.arena)
     out.geometry={}
     out.ahead={}

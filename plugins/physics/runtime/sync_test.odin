@@ -114,6 +114,173 @@ a_sync_of_the_sealed_rows_gives_what_a_sync_of_every_body_gives :: proc(t:^testi
     testing.expect_value(t,hulls,2)
 }
 
+// A sync of the rows that changed gives the simulation and the rows a sync of
+// every body gives, and goes only through what they reach: a piece of terrain
+// that comes, shows another mesh, loses its Collider and goes among meshes
+// that only show, a collider that hangs from another entity or from none, a
+// body that rides and gets off, a Rigid_Body taken from over its colliders,
+// and generated meshes that come and go. An asset that changes where it is
+// has every body looked at.
+@(test)
+a_sync_of_the_changed_rows_gives_what_a_sync_of_every_body_gives :: proc(t:^testing.T) {
+    tests:=new([2]Physics_Test)
+    defer free(tests)
+    changed,whole:=&tests[0],&tests[1]
+    if !physics_test_init(t,changed) {return}
+    defer physics_test_destroy(changed)
+    if !physics_test_init(t,whole) {return}
+    defer physics_test_destroy(whole)
+    whole.whole=true
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root="assets",capacity=64})) {return}
+    defer host.assets_destroy(&assets)
+    corners:[16]geom.Vec3
+    for &p,i in corners {p={f32(i&1)*(i<8?0.4:0.2),f32(i>>1&1)*0.2+(i<8?0:0.2),f32(i>>2&1)*0.4}}
+    sizes:=[2]u32{8,8}
+    triangle:=[3]geom.Vec3{{0,0,0},{1,0,0},{0,0,1}}
+    order:=[3]u32{0,2,1}
+    pieces,made:=host.assets_mesh_generate(&assets,{positions=triangle[:],indices=order[:]},options={no_lods=true,hull_points=corners[:],hull_sizes=sizes[:]})
+    if !testing.expect(t,made) {return}
+    // A piece of terrain: the mesh it shows, with the heights its Heightfield collider takes.
+    ground :: proc(assets:^host.Assets,height:f32) -> base.Asset_Id {
+        positions:=[4]geom.Vec3{{0,height,0},{1,height,0},{0,height,1},{1,height,1}}
+        indices:=[6]u32{0,2,1,1,2,3}
+        heights:=[4]f32{height,height,height,height}
+        field:=host.Assets_Heightfield{heights=heights[:],columns=2,rows=2,cell={1,1,1}}
+        id,_:=host.assets_mesh_generate(assets,{positions=positions[:],indices=indices[:]},options={no_lods=true,heightfield=&field})
+        return id
+    }
+    scenes:[2]Sync_Scene
+    Extra :: struct {pieces:[4]core.Entity,shown:[32]core.Entity,compound,part:core.Entity}
+    extras:[2]Extra
+    meshes:=[5]base.Asset_Id{ground(&assets,0),ground(&assets,0.25),ground(&assets,0.5),ground(&assets,0.75),ground(&assets,1)}
+    for f,at in ([2]^Physics_Test{changed,whole}) {
+        scenes[at]=sync_scene(f,&assets,pieces)
+        f.settings={bodies=64,shapes=128,contacts=256,characters=2,heightfields=16}
+        extra:=&extras[at]
+        for &e,i in extra.pieces[:3] {
+            e=core.create(&f.entities)
+            core.add(&f.transforms,e,core.Transform{{20+f32(i)*2,0,20},1,{1,1,1}})
+            core.add(&f.statics,e,render.Mesh_Renderer{mesh=meshes[i]})
+            core.add(&f.colliders,e,collider_heightfield())
+        }
+        for &e,i in extra.shown {
+            e=core.create(&f.entities)
+            core.add(&f.transforms,e,core.Transform{{f32(i),0,-20},1,{1,1,1}})
+            core.add(&f.statics,e,render.Mesh_Renderer{mesh=pieces})
+        }
+        extra.compound=physics_test_box(f,{-12,0.4,0},{0.4,0.4,0.4},RIGID_BODY_DYNAMIC)
+        extra.part=physics_test_box(f,{0,0,1},{0.4,0.4,0.4})
+        core.add(&f.parents,extra.part,core.Parent{extra.compound,0})
+        physics_test_settle(f)
+    }
+    if !testing.expect(t,scenes[0]==scenes[1] && extras[0]==extras[1]) {return}
+    scene,extra:=scenes[0],&extras[0]
+    MARK :: Sealed_Body{order=77}
+    // Each step: what it writes, and how many entities with a body and links that go the sync goes through; below 0, every body.
+    Step :: struct {name:string,write:proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets),bodies,gone:int}
+    steps:=[?]Step{
+        {"nothing is written",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {},-2,0},
+        {"a piece of terrain comes among meshes that are shown again",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            e:=core.create(&f.entities)
+            extra.pieces[3]=e
+            core.add(&f.transforms,e,core.Transform{{26,0,20},1,{1,1,1}})
+            core.add(&f.statics,e,render.Mesh_Renderer{mesh=meshes[3]})
+            core.add(&f.colliders,e,collider_heightfield())
+            for shown in extra.shown {core.edit(&f.statics,shown).shadows=false}
+        },1,0},
+        {"a piece shows another mesh",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.edit(&f.statics,extra.pieces[0]).mesh=meshes[4]
+        },1,0},
+        {"a piece loses its Collider and another goes",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.remove(&f.colliders,extra.pieces[1])
+            core.destroy(&f.entities,extra.pieces[2])
+        },0,2},
+        {"a generated mesh no body shows comes and goes",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            // Once for both worlds: they share the assets.
+            if f.whole {return}
+            triangle:=[3]geom.Vec3{{0,0,0},{1,0,0},{0,0,1}}
+            order:=[3]u32{0,2,1}
+            id,_:=host.assets_mesh_generate(assets,{positions=triangle[:],indices=order[:]},options={no_lods=true})
+            host.assets_mesh_release(assets,id)
+        },0,0},
+        {"a collider hangs from nothing",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.remove(&f.parents,scene.wall)
+        },1,0},
+        {"a collider hangs from a body",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.add(&f.parents,scene.wall,core.Parent{extra.compound,0})
+        },1,0},
+        {"a body rides, with what hangs from it",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.add(&f.carried,extra.compound,core.Carried{by=scene.holder})
+        },3,3},
+        {"it gets off",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.remove(&f.carried,extra.compound)
+        },3,0},
+        {"a Rigid_Body goes from over its colliders",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.remove(&f.rigids,extra.compound)
+        },3,0},
+        {"a parent moves",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.edit(&f.transforms,extra.compound).position.y=3
+        },3,0},
+        {"an asset changes where it is",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            if f.whole {return}
+            assets.revision+=1
+            assets.structure+=1
+        },-1,0},
+        {"a piece of terrain comes after it",proc(f:^Physics_Test,scene:Sync_Scene,extra:^Extra,meshes:[]base.Asset_Id,assets:^host.Assets) {
+            core.add(&f.colliders,extra.pieces[1],collider_heightfield())
+        },1,0},
+    }
+    for _ in 0..<3 {
+        physics_test_step(changed,0)
+        physics_test_step(whole,0)
+    }
+    for step in steps {
+        for f,at in ([2]^Physics_Test{changed,whole}) {step.write(f,scene,&extras[at],meshes[:],&assets)}
+        clear(&changed.state.sealed)
+        if !testing.expect(t,cap(changed.state.sealed)>0) {return}
+        append(&changed.state.sealed,MARK)
+        physics_test_step(changed,0)
+        physics_test_step(whole,0)
+        if !testing.expectf(t,sim.world_hash(&changed.state.world)==sim.world_hash(&whole.state.world),"the simulations differ once %s",step.name) {return}
+        testing.expect_value(t,changed.state.stats,whole.state.stats)
+        testing.expect_value(t,len(changed.state.links.values),len(whole.state.links.values))
+        for row in 0..<core.count(&whole.transforms) {
+            e:=core.entity_at(&whole.transforms,row)
+            pose,_:=core.get(&changed.transforms,e)
+            if !testing.expectf(t,pose==whole.transforms.values[row],"entity %v differs once %s",e,step.name) {return}
+        }
+        sealed:=changed.state.sealed[:]
+        untouched:=len(sealed)==1 && sealed[0]==MARK
+        if step.bodies<0 {
+            testing.expectf(t,untouched,"once %s the sync went through %d entities, not every body or none",step.name,len(sealed))
+            continue
+        }
+        if !testing.expectf(t,!untouched,"once %s the sync went through every body",step.name) {continue}
+        bodies,gone:=0,0
+        for body,i in sealed {
+            again:=false
+            for before in sealed[:i] {again||=before.entity==body.entity && (before.order>=SEALED_GONE)==(body.order>=SEALED_GONE)}
+            if again {continue}
+            if body.order>=SEALED_GONE {gone+=1} else {bodies+=1}
+        }
+        testing.expectf(t,bodies==step.bodies && gone==step.gone,"once %s the sync went through %d bodies and %d links that go, not %d and %d",step.name,bodies,gone,step.bodies,step.gone)
+    }
+    testing.expect_value(t,changed.problems.count,whole.problems.count)
+    testing.expect_value(t,changed.problems.count,0)
+    // And while it plays.
+    for tick in 0..<30 {
+        for f in ([2]^Physics_Test{changed,whole}) {
+            if tick==10 {core.add(&f.rigids,extra.compound,RIGID_BODY_DYNAMIC)}
+            if tick==20 {core.destroy(&f.entities,extra.pieces[3])}
+        }
+        physics_test_step(changed)
+        physics_test_step(whole)
+        if !testing.expectf(t,sim.world_hash(&changed.state.world)==sim.world_hash(&whole.state.world),"the simulations differ at tick %v of play",tick) {return}
+        testing.expect_value(t,changed.state.stats,whole.state.stats)
+    }
+}
+
 @(private="file")
 Back_Scene :: struct {stack:[3]core.Entity,kicked,rider,placed,wall,carried,ghost:core.Entity}
 

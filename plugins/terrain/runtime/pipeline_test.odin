@@ -805,6 +805,67 @@ a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_s
     }
 }
 
+// A body over a chunk that is built, while the root of its Heightfield still
+// shows with its collider in place of the chunks that are not: the root is
+// its ground meanwhile, and no call builds the rest of the terrain to show
+// the chunk. They come from jobs, as where the chunk is not built yet.
+@(test)
+a_built_chunk_under_a_body_waits_for_its_neighbors_while_the_root_collides :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{325,326}
+    pipeline_source(t,root,.Heightfield,{129,1,129},16,id)
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    testing.expect(t,jobs.system_init(&app.jobs,{threads=2,allocator=runtime.heap_allocator()}))
+    defer jobs.system_destroy(&app.jobs)
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    defer work_wait(&w.data,nil)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    pipeline_owner(&w,id)
+    body:=[3]f32{-50,0,-50}
+    settings:=Terrain_Settings{resident_distance=10000}
+    view:=core.VIEW_DEFAULT
+    view.position,view.size=body,{64,64}
+    pipeline_tick(&w,&resident,&app,settings,view)
+    if !testing.expect_value(t,len(resident.sources),1) || !testing.expect_value(t,len(resident.owners),1) {return}
+    source,owner:=&resident.sources[0],&resident.owners[0]
+    q:=&source.quad
+    chunks,roots:=q.first[1],q.first[q.depth]
+    testing.expect_value(t,chunks,64)
+    under:=-1
+    entry:=data_find(&w.data,id)
+    for i in 0..<chunks {
+        low,high:=chunk_box(&entry.source,source_origin(&entry.source),i,{})
+        if body.x>=low.x && body.x<high.x && body.z>=low.z && body.z<high.z {under=i}
+    }
+    if !testing.expect(t,under>=0,"the body is over a chunk") {return}
+    // The call that finds the body builds its root and the chunks within GROUND_REACH of it: nothing to show them.
+    near:=0
+    for node in owner.nodes[:chunks] {if node.cut && node.collide && node.ground<=GROUND_REACH {near+=1}}
+    testing.expect(t,near>0 && near<chunks/2 && source.chunks[under].shown && source.chunks[roots].shown)
+    testing.expect_value(t,resident.stats.built,u64(1+near))
+    held,idle:=0,0
+    for _ in 0..<256 {
+        work_wait(&w.data,nil)
+        built:=source.chunks[under].shown && !owner.nodes[under].visible
+        pipeline_tick(&w,&resident,&app,settings,view)
+        if built {
+            held+=1
+            for chunk,i in source.chunks[:roots] {testing.expectf(t,!chunk.urgent,"piece %d is built in the call that wants the chunk under the body to show",i)}
+            for slot in w.data.work {testing.expect(t,slot.kind==.None || !slot.urgent,"a job the call waits for")}
+        }
+        if !work_busy(&w.data,nil) && len(source.pending)==0 && len(source.staged)==0 {idle+=1} else {idle=0}
+        if idle>4 {break}
+    }
+    testing.expectf(t,held>0,"the chunk under the body was built while the root still showed over it")
+    testing.expect(t,owner.nodes[under].visible,"the chunk shows once its neighbors are built")
+    hit,ok:=phys.raycast({&w.state},body+{0,20,0},{0,-1,0})
+    testing.expect(t,ok && abs(hit.point.y)<1e-3)
+    testing.expect_value(t,w.problems.count,0)
+}
+
 // A streamed Volume with multiple roots whose whole file exceeds
 // Terrain_Settings.samples still builds every root without a terrain.budget
 // problem: roots page one at a time and release their blocks once shown,

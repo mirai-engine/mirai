@@ -694,11 +694,13 @@ Sway_World :: struct {
 	highlights: core.Table(render.Highlight),
 	outlines:   core.Table(render.Outline),
 	colliders:  core.Table(phys.Collider),
+	disabled:   core.Table(core.Disabled), // the settle keeps the Hierarchy of a world that has it
+	hierarchy:  core.Hierarchy,
 }
 
 @(private = "file")
 sway_step :: proc(f: ^Gpu_Fixture, w: ^Sway_World, problems: ^core.Problems) {
-	foliage_sway_render(&f.resident, core.read(&w.sways), core.read(&w.meshes), core.read(&w.slots), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.commands(w, test_world_info(w)), f.resident.world, &f.app, problems)
+	foliage_sway_render(&f.resident, core.read(&w.sways), core.read(&w.meshes), core.read(&w.slots), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.ref(&w.hierarchy), core.commands(w, test_world_info(w)), f.resident.world, &f.app, problems)
 	test_world_settle(w)
 }
 
@@ -808,8 +810,8 @@ a_mesh_entity_that_sways_is_drawn_once_as_it_stands_and_casts_its_swaying_shadow
 
 // A world that runs a copy of the edited one (Play) draws the swaying
 // entities it copied with their Drawn_Elsewhere, each once; what it destroys
-// takes its batch, what it spawns gets one, and freeing it leaves only the
-// batches of the edited world, one for each swaying entity there is.
+// leaves its batch, what it spawns joins one, and freeing it leaves only the
+// batch of the edited world, with an instance for each swaying entity there is.
 @(test)
 a_world_copied_for_play_draws_its_swaying_entities_once_and_leaves_nothing :: proc(t: ^testing.T) {
 	f := new(Gpu_Fixture)
@@ -832,19 +834,20 @@ a_world_copied_for_play_draws_its_swaying_entities_once_and_leaves_nothing :: pr
 		test_world_settle(w)
 		return e
 	}
-	count :: proc(f: ^Gpu_Fixture) -> int {batches, _ := gpu.batch_count(&f.renderer);return batches}
+	// The instances of every batch, and the batches: those of a world that stand near share one.
+	count :: proc(f: ^Gpu_Fixture) -> [2]int {batches, instances := gpu.batch_count(&f.renderer);return {instances, batches}}
 	tree, bush := sway_add(&w, 0), sway_add(&w, 3)
 	sway_step(f, &w, problems)
-	testing.expect_value(t, count(f), 2)
+	testing.expect_value(t, count(f), [2]int{2, 1})
 	play := new(Foliage_Resident)
 	defer free(play)
 	play.app, play.world = &f.app, {index = 2}
 	step :: proc(f: ^Gpu_Fixture, w: ^Sway_World, r: ^Foliage_Resident, problems: ^core.Problems) {
-		foliage_sway_render(r, core.read(&w.sways), core.read(&w.meshes), core.read(&w.slots), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.commands(w, test_world_info(w)), r.world, &f.app, problems)
+		foliage_sway_render(r, core.read(&w.sways), core.read(&w.meshes), core.read(&w.slots), core.read(&w.values), core.read(&w.worlds), core.read(&w.hidden), core.read(&w.parents), core.read(&w.layers), core.read(&w.elsewhere), core.read(&w.highlights), core.read(&w.outlines), core.ref(&w.hierarchy), core.commands(w, test_world_info(w)), r.world, &f.app, problems)
 		test_world_settle(w)
 	}
 	step(f, &w, play, problems)
-	testing.expectf(t, count(f) == 4 && len(play.sways.entities) == 2, "the copy draws both it copied with their Drawn_Elsewhere: %d batches", count(f))
+	testing.expectf(t, count(f) == {4, 2} && len(play.sways.entities) == 2, "the copy draws both it copied with their Drawn_Elsewhere: %v instances and batches", count(f))
 	core.destroy(&w.entities, bush)
 	test_world_settle(&w)
 	flower := sway_add(&w, 6)
@@ -854,7 +857,7 @@ a_world_copied_for_play_draws_its_swaying_entities_once_and_leaves_nothing :: pr
 	app := f.app
 	foliage_release(play, &app)
 	sway_step(f, &w, problems)
-	testing.expectf(t, count(f) == 2 && len(f.resident.sways.entities) == 2, "freed, the copy leaves the batches of the edited world alone, one each: %d", count(f))
+	testing.expectf(t, count(f) == {2, 1} && len(f.resident.sways.entities) == 2, "freed, the copy leaves the batch of the edited world alone, an instance each: %v", count(f))
 	testing.expect_value(t, problems.count, 0)
 }
 

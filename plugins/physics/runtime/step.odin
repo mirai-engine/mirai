@@ -68,7 +68,7 @@ Sync :: struct {
     character_states:^core.Table(Character_State),
     jumps:^core.Jumps, // nil for whoever steps the simulation by hand
     problems:^core.Problems,
-    changes:[5]core.Changes, // of Rigid_Body, Collider, Character, Volume and Spline since Physics_State.rows_seen
+    changes:[8]core.Changes, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent and Carried since Physics_State.rows_seen
     written:core.Changes,    // of Transform since the last tick: what another function wrote
     budget:int,   // what the tick may still make or let go
     waiting:bool, // something waits for the next tick
@@ -158,15 +158,20 @@ physics_step :: proc(
         }
     }
     seen,transforms_seen:=state.rows_seen,state.transforms_seen
-    s.changes={core.changes(rigids,&seen[0]),core.changes(colliders,&seen[1]),core.changes(characters,&seen[2]),volumes!=nil?core.changes(volumes,&seen[3]):{},splines!=nil?core.changes(splines,&seen[4]):{}}
+    s.changes={
+        core.changes(rigids,&seen[0]),core.changes(colliders,&seen[1]),core.changes(characters,&seen[2]),
+        volumes!=nil?core.changes(volumes,&seen[3]):{},splines!=nil?core.changes(splines,&seen[4]):{},
+        core.changes(statics,&seen[5]),core.changes(parents,&seen[6]),carried!=nil?core.changes(carried,&seen[7]):{},
+    }
     s.written=core.changes(s.transforms,&transforms_seen)
     // Nothing the bodies are made from was written: they are as they were.
     structure:=sync_structure(&s)
     synced:=sync_seen(&s,structure)==state.synced && !unmade_room(state)
     ran:=!synced
-    // Only Transform values were written: what hangs from the rows sealed since is all that moved.
-    if !synced {synced=sealed_sync(&s,structure)}
-    if !synced {
+    // What the rows written since reach is all that changed, where they say what that is.
+    whole:=ran && !changed_sync(&s)
+    if ran && !whole {synced=!s.waiting}
+    if whole {
         syncing:=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)
         defer host.load_phase_end(app,syncing,BODIES_PER_TICK-s.budget)
         collider_meshes_prune(meshes,app.assets)
@@ -204,23 +209,26 @@ physics_step :: proc(
             for row in 0..<core.count(characters) {entity_sync(&s,core.entity_at(characters,row))}
             synced=!s.waiting
             state.unmade=s.unmade?{w.body_count,w.character_count,w.shape_count}:{}
-            // Without them sealed_sync and poses_write have no room and every tick looks at all the bodies.
+            // Without them changed_sync and poses_write have no room and every tick looks at all the bodies.
             if reserve(&state.sealed,core.count(rigids)+core.count(colliders)+core.count(characters)+(volumes!=nil?core.count(volumes):0))!=nil || reserve(&state.touched,2*len(state.links.values))!=nil {
                 memory_problem(problems,core.NONE,"the bodies whose Transform changes, so every tick looks at all of them")
             }
         } else {memory_problem(problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")}
     }
+    // What waits has every body looked at in the next tick.
     if !synced {state.sealed_key=0}
     // What the tick writes itself, the poses of its bodies, is not a change to them.
     defer if synced {
-        structure=sync_structure(&s)
-        state.synced=sync_seen(&s,structure)
-        if ran {state.sealed_key=sealed_key(&s,structure)}
+        state.synced=sync_seen(&s,sync_structure(&s))
+        if ran {state.sealed_key=sealed_key(&s)}
         state.rows_seen=seen
+        state.assets_seen=app.assets!=nil?{app.assets.structure,app.assets.revision}:{}
         _=core.changes(s.transforms,&state.transforms_seen)
     }
 
-    if ran {
+    // Only a Character or a Collider that came or went leaves a row of theirs without its owner.
+    owners:=s.changes[1].written || len(s.changes[1].gone)>0 || s.changes[2].written || len(s.changes[2].gone)>0
+    if whole || ran && owners {
         for row in 0..<core.count(moves) {
             e:=core.entity_at(moves,row)
             if !character_owner(characters,colliders,e) {core.remove(moves,e)}
@@ -338,48 +346,142 @@ sync_structure :: proc(s:^Sync) -> u64 {
     return seen+u64(s.state.epoch)+(s.app.assets!=nil?s.app.assets.structure:0)
 }
 
-// What else a whole sync reads of every body: whether it steps, the rows it
-// gives them, the bodies of the simulation and the revision of the assets.
+// What a sync reads of every body besides the rows and the assets it finds
+// the changes of: whether it steps, the rows it gives them and the bodies of
+// the simulation.
 @(private)
-sealed_key :: proc(s:^Sync,structure:u64) -> u64 {
-    key:=structure
-    revision:=s.app.assets!=nil?s.app.assets.revision:0
-    for value in ([5]u64{u64(s.playing),core.layout(s.motions),core.layout(s.character_states),u64(s.state.world.body_count),revision}) {
+sealed_key :: proc(s:^Sync) -> u64 {
+    key:=u64(s.state.epoch)
+    for value in ([4]u64{u64(s.playing),core.layout(s.motions),core.layout(s.character_states),u64(s.state.world.body_count)}) {
         key=base.hash_mix(key,value)
     }
     return key
 }
 
-// Syncs only the bodies whose world pose another function changed: those of
-// the Transform rows sealed since the last tick, and what hangs from them, in
-// the order a whole sync reaches them. A whole sync leaves every other body as
-// it is, so both give the same simulation. False when the sync has to be
-// whole: something besides the Transform values changed, the hierarchy has a
-// cycle, an unmade body may have room now (unmade_room), or the rows were not seen.
+// The order of a link that goes, with where it is: after every body, the last link first as a whole sync.
+@(private) SEALED_GONE :: u64(1)<<63
+// Meshes of files that came or went since a sync, past which the next is whole.
+@(private) CHANGED_MESHES :: 16
+
+// Syncs only what the rows written since the last sync reach, in the order a
+// whole sync reaches it, after letting go of what has no body any more: an
+// entity whose Rigid_Body, Collider, Character, Volume, Spline or
+// Mesh_Renderer changed; what hangs from one whose Transform, Parent, Carried
+// or Rigid_Body did, as a collider is where those above it put it, on the
+// body of the nearest; and what shows a mesh of a file that came or went. A
+// generated mesh is another asset each time it is made: who shows it had its
+// Mesh_Renderer written. A whole sync leaves every other body as it is, so
+// both give the same simulation. False when the sync has to be whole: the
+// hierarchy has a cycle, an unmade body may have room now (unmade_room), the
+// last sync waited, the settings or what sealed_key reads changed, the
+// changes of a table or of the assets were not kept, or what it let go left
+// room for a body a whole sync left unmade; a whole sync goes on from there.
 @(private)
-sealed_sync :: proc(s:^Sync,structure:u64) -> bool {
+changed_sync :: proc(s:^Sync) -> bool {
     state:=s.state
     h:=s.hierarchy
-    if h.ptr==nil || len(h.cut)>0 || unmade_room(state) || s.collision_changed || sealed_key(s,structure)!=state.sealed_key {return false}
-    seen:=state.transforms_seen
-    c:=core.changes(s.transforms,&seen)
-    if c.all {return false}
-    clear(&state.sealed)
-    for row in core.each_changed(s.transforms,&c) {
-        root:=core.entity_at(s.transforms,row)
-        if sealed_above(s.transforms,h,root,c) {continue}
-        for at:=root;at!=core.NONE;at=core.subtree_next(h,root,at) {
-            order,body:=sync_order(s,at)
-            if !body {continue}
-            if len(state.sealed)==cap(state.sealed) {return false}
-            l:=link_find(state,at)
-            if l==nil || l.kind==.Body && !sim.body_valid(&state.world,l.body) || l.kind==.Character && !sim.character_valid(&state.world,l.character) {return false}
-            append(&state.sealed,Sealed_Body{order,at})
+    if h.ptr==nil || len(h.cut)>0 || unmade_room(state) || s.collision_changed || s.written.all || sealed_key(s)!=state.sealed_key {return false}
+    for c in s.changes {if c.all {return false}}
+    files:[CHANGED_MESHES]base.Asset_Id
+    count:=0
+    if assets:=s.app.assets;assets!=nil && state.assets_seen!={assets.structure,assets.revision} {
+        // An asset reloaded where it is names no id: a generated mesh that goes, as every other change, does.
+        changes,complete:=host.assets_structure_changes(assets,state.assets_seen[0])
+        if !complete || len(changes)==0 {return false}
+        for change in changes {
+            if change.id=={} {return false}
+            if _,file:=asset.registry_find(&assets.registry,change.id);!file || slice.contains(files[:count],change.id) {continue}
+            if count==len(files) {return false}
+            files[count]=change.id
+            count+=1
         }
     }
+    clear(&state.sealed)
+    changed_rows(s,s.rigids,s.changes[0],true) or_return
+    changed_rows(s,s.colliders,s.changes[1],false) or_return
+    changed_rows(s,s.characters,s.changes[2],false) or_return
+    if s.volumes!=nil {changed_rows(s,s.volumes,s.changes[3],false) or_return}
+    if s.splines!=nil {changed_rows(s,s.splines,s.changes[4],false) or_return}
+    changed_rows(s,s.statics,s.changes[5],false) or_return
+    changed_rows(s,s.parents,s.changes[6],true) or_return
+    if s.carried!=nil {changed_rows(s,s.carried,s.changes[7],true) or_return}
+    written:=s.written
+    for row in core.each_changed(s.transforms,&written) {
+        root:=core.entity_at(s.transforms,row)
+        if !sealed_above(s.transforms,h,root,s.written) {changed_add(s,root,true) or_return}
+    }
+    for e in s.written.gone {changed_add(s,e,true) or_return}
+    if count>0 {
+        for row in 0..<core.count(s.statics) {
+            if slice.contains(files[:count],core.at(s.statics,row).mesh) {changed_add(s,core.entity_at(s.statics,row),false) or_return}
+        }
+    }
+    collider_meshes_prune(s.meshes,s.app.assets)
     slice.sort_by(state.sealed[:],proc(a,b:Sealed_Body) -> bool {return a.order<b.order})
-    for body in state.sealed {entity_sync(s,body.entity)}
-    return !s.waiting
+    most,bodies:=0,0
+    #reverse for body in state.sealed {
+        e:=body.entity
+        if body.order<SEALED_GONE {
+            most=max(most,core.entity_index(e))
+            bodies+=1
+            continue
+        }
+        l:=link_find(state,e)
+        if l==nil {continue}
+        if l.kind!=.None {
+            if s.budget==0 {
+                s.waiting=true
+                continue
+            }
+            s.budget-=1
+        }
+        if link_moves(s,l) && !body_off(s,e) {motion_stop(s,e)}
+        link_release(s,l)
+        links_remove_at(state,link_index(state,l))
+    }
+    // What went left room for what a whole sync left unmade: it is made in this tick.
+    if unmade_room(state) {return false}
+    // A link for each, and for the body one hangs from: no pointer to one is lost while they sync.
+    if !links_room(state,len(state.links.values)+2*bodies,most+1) || resize(&state.visited,cap(state.links.values))!=nil {
+        memory_problem(s.problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")
+        s.waiting=true
+        return true
+    }
+    for body in state.sealed {
+        if body.order<SEALED_GONE {entity_sync(s,body.entity)}
+    }
+    if unmade_room(state) {return false}
+    w:=&state.world
+    if s.unmade {state.unmade={w.body_count,w.character_count,w.shape_count}}
+    return true
+}
+
+// The entities of the rows of a table among its changes, and of those that left it. under: with what hangs
+// from each. False without room for them.
+@(private)
+changed_rows :: proc(s:^Sync,t:^core.Table($T,.Read),c:core.Changes,under:bool) -> bool {
+    c:=c
+    for row in core.each_changed(t,&c) {changed_add(s,core.entity_at(t,row),under) or_return}
+    for e in c.gone {changed_add(s,e,under) or_return}
+    return true
+}
+
+// Has changed_sync go through root, and with under through what hangs from it: where a whole sync reaches
+// each that has a body, and before any, each whose link a whole sync lets go. False without room.
+@(private)
+changed_add :: proc(s:^Sync,root:core.Entity,under:bool) -> bool {
+    state:=s.state
+    for at:=root;at!=core.NONE;at=under?core.subtree_next(s.hierarchy,root,at):core.NONE {
+        order,body:=sync_order(s,at)
+        if l:=link_find(state,at);l!=nil && l.kind!=.Proxy && (!body || core.carried_under(s.carried,s.parents,at)) {
+            if len(state.sealed)==cap(state.sealed) {return false}
+            append(&state.sealed,Sealed_Body{SEALED_GONE|u64(link_index(state,l)),at})
+        }
+        if !body {continue}
+        if len(state.sealed)==cap(state.sealed) {return false}
+        append(&state.sealed,Sealed_Body{order,at})
+    }
+    return true
 }
 
 // Whether a body, a character or a shape was let go since a whole sync left one unmade: the next sync is
