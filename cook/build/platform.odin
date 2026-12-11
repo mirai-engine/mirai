@@ -123,12 +123,10 @@ child_environment :: proc(engine_root:string,allocator:runtime.Allocator,librari
         variables[at]=strings.concatenate({loader,"=",folder,separator,variables[at][len(loader)+1:]},allocator)
     }
     if len(variables)==0 {return nil}
-    inherited,_:=os.environ(allocator)
+    inherited,_:=subprocess.inherited_environment(allocator)
+    defer delete(inherited)
     list:=make([dynamic]string,0,len(inherited)+len(variables),allocator)
     outer: for entry in inherited {
-        // Odin ends the environment of Linux with an empty entry (odin-lang/Odin#7964),
-        // which std/subprocess refuses (ODIN_WORKAROUNDS).
-        if entry=="" {continue}
         if cut:=strings.index_byte(entry,'=');cut>0 {
             for variable in variables {
                 if strings.has_prefix(variable,entry[:cut+1]) {continue outer}

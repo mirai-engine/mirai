@@ -528,12 +528,7 @@ git :: proc(working:string,args:..string) -> (out:string,failure:string) {
     command:=make([dynamic]string,context.temp_allocator)
     append(&command,"git")
     append(&command,..args)
-    inherited,_:=os.environ(context.temp_allocator)
-    environment:=make([dynamic]string,context.temp_allocator)
-    for entry in inherited {
-        // core:os can hand an empty entry, which no process takes.
-        if len(entry)>1 && strings.index_byte(entry[1:],'=')>=0 {append(&environment,entry)}
-    }
+    environment,_:=subprocess.inherited_environment()
     append(&environment,"GIT_TERMINAL_PROMPT=0","LC_ALL=C")
     state,stdout,stderr,error:=subprocess.exec({command=command[:],working_dir=working,env=environment[:]},context.temp_allocator)
     if error!=nil {return "",fmt.tprintf("git could not be started (%v): is it installed?",error)}

@@ -187,6 +187,12 @@ the_environment_given_replaces_the_one_of_this_process :: proc(t:^testing.T) {
     _,stdout,_,error:=exec({command=probe_command("env","MIRAI_SUBPROCESS_VALUE"),env=env},context.temp_allocator)
     testing.expectf(t,error==nil,"exec: %v",error)
     testing.expect_value(t,string(stdout),"second")
+    inherited,read_error:=inherited_environment()
+    if !testing.expect_value(t,read_error,nil) {return}
+    append(&inherited,"MIRAI_SUBPROCESS_VALUE=last")
+    _,stdout,_,error=exec({command=probe_command("env","MIRAI_SUBPROCESS_VALUE"),env=inherited[:]},context.temp_allocator)
+    testing.expect_value(t,error,nil)
+    testing.expect_value(t,string(stdout),"last")
 }
 
 @(test)

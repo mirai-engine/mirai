@@ -115,7 +115,10 @@ spawn :: proc(desc:os.Process_Desc,limits:Limits,detached:bool,inherit:[]uintptr
     arguments:=make([]cstring,len(desc.command)+1,scratch) or_return
     for argument,i in desc.command {arguments[i]=strings.clone_to_cstring(argument,scratch) or_return}
     env:=desc.env
-    if env==nil {env=os.environ(scratch) or_return}
+    if env==nil {
+        inherited:=inherited_environment(scratch) or_return
+        env=inherited[:]
+    }
     entries:=make([dynamic]cstring,0,len(env)+1,scratch) or_return
     for entry,i in env {
         if desc.env==nil || variable_last(env,i) {append(&entries,strings.clone_to_cstring(entry,scratch) or_return) or_return}
