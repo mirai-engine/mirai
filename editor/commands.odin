@@ -603,6 +603,7 @@ commands_register :: proc(s:^Session,st:^Api_State) {
         {name="inspector_panel",preference=LAYOUT,on=`"right_open":true`,off=`"right_open":false`,label="Details",icon=user(.Graphics),menu=.View,group=2},
         {name="console_panel",preference=LAYOUT,on=`"bottom_open":true,"bottom_tab":"Console"`,off=`"bottom_open":false`,label="Console",icon=user(.Terminal),shortcut=key(.Grave,{.Primary}),menu=.View,group=2},
         {name="build_panel",preference=LAYOUT,on=`"bottom_open":true,"bottom_tab":"Build"`,off=`"bottom_open":false`,label="Build output",icon=user(.Hammer),menu=.View,group=2},
+        {name="profiler_panel",view=profiler_toggle,label="Profiler",icon=user(.Profiler),menu=.View,group=2,state=state_profiler_panel},
         {name="library_panel",preference=LAYOUT,on=`"left_open":true`,off=`"left_open":false`,label="Content Browser",icon=.Layers,shortcut=key(.Tab)},
         {name="hierarchy_panel",view=proc(s:^Session) {library_select(s,.Editor if state_hierarchy_panel(s,nil).checked else .Hierarchy)},label="Hierarchy",icon=user(.List),state=state_hierarchy_panel},
         {name="kai",view=proc(s:^Session) {library_select(s,.Content if state_kai_tab(s,nil).checked else .Kai)},label="Kai",icon=user(.Branch),state=state_kai_tab},
@@ -714,6 +715,11 @@ state_redo :: proc(s:^Session,b:^Binding) -> (state:Command_State) {
 state_graphics :: proc(s:^Session,b:^Binding) -> Command_State {
     if d:=asset_document_active(s);d!=nil && asset_document_flat(s,d.kind) {return {disabled=true}}
     return {checked=ui.popup_is_open(s.gui.ctx,graphics_popup(s.gui))}
+}
+
+@(private="file")
+state_profiler_panel :: proc(s:^Session,b:^Binding) -> Command_State {
+    return {checked=profiler_shown(s),disabled=.Profiler not_in library_tabs(s)}
 }
 
 // ---------------------------------------------------------------- what only changes what the person sees, or asks them first

@@ -24,6 +24,7 @@ import "mirai:ui"
 @(private) TOOLBAR_BUTTON :: f32(28) // side of a button of the toolbar
 @(private) RAIL_WIDTH :: f32(44)
 @(private) RAIL_BUTTON :: f32(32)
+@(private) RAIL_DOT :: f32(7) // on the tab of the Profiler while it records
 @(private) LEFT_UNDER :: f32(16) // of the left panel, what the scene runs under: its rounded corners show the scene
 @(private) LEFT_RADIUS :: f32(12)
 @(private) DETAILS_MARGIN :: f32(8)
@@ -34,13 +35,15 @@ import "mirai:ui"
 @(private) NAMED_CAPACITY :: 96
 
 Panel_Width :: struct {fraction,min,max:f32}
-LEFT_WIDTH :: Panel_Width{0,320,320}
+LEFT_WIDTH :: Panel_Width{0,320,440} // the least and the most its edge is dragged to
+LEFT_DEFAULT :: f32(320)
+LEFT_SNAP :: f32(14) // how near its default a dragged left panel takes it, and how far a drag that starts on it pulls before it leaves it
 RIGHT_WIDTH :: Panel_Width{0,312,312}
 BOTTOM_HEIGHT :: f32(220)
 BOTTOM_MIN :: f32(120)
 
-Library_Tab :: enum u8 {Editor,Content,Ai,Hierarchy,Kai,World}
-LIBRARY_TAB_NAMES :: [Library_Tab]string{.Editor="Create",.Content="Content Browser",.Ai="AI",.Hierarchy="Hierarchy",.Kai="Version Control (Kai)",.World="World"}
+Library_Tab :: enum u8 {Editor,Content,Ai,Hierarchy,Kai,World,Profiler}
+LIBRARY_TAB_NAMES :: [Library_Tab]string{.Editor="Create",.Content="Content Browser",.Ai="AI",.Hierarchy="Hierarchy",.Kai="Version Control (Kai)",.World="World",.Profiler="Profiler"}
 Library_Tabs :: bit_set[Library_Tab]
 
 // The sections of Keyboard shortcuts, each a run of the entries of the editor from its first to its
@@ -52,14 +55,14 @@ SHORTCUTS_WIDTH :: f32(640)
 // The tabs of the left panel each type of document has: what can be shown
 // beside it. An asset document has Hierarchy too when its plugin builds one.
 DOCUMENT_LIBRARY_TABS :: [Document_Type]Library_Tabs{
-    .Scene={.Editor,.Content,.Hierarchy,.World,.Ai,.Kai},
-    .Prefab={.Editor,.Content,.Hierarchy,.Ai,.Kai},
+    .Scene={.Editor,.Content,.Hierarchy,.World,.Ai,.Kai,.Profiler},
+    .Prefab={.Editor,.Content,.Hierarchy,.Ai,.Kai,.Profiler},
     .Asset={.Content,.Ai,.Kai},
 }
 Bottom_Tab :: enum u8 {Console,Build}
 Modal :: enum u8 {None,Confirm,Shortcuts,Settings,Delete_Asset}
 
-Splitter :: enum u8 {None,Bottom,Right}
+Splitter :: enum u8 {None,Bottom,Right,Left}
 
 // How the right panel sits: over the scene, or docked to the edge of the window
 // for its whole height, with the scene beside it, smaller.
@@ -68,7 +71,7 @@ Panel_Mode :: enum u8 {Floating,Docked}
 Panel_Choice :: enum u8 {Global,Floating,Docked}
 Document_Type :: enum u8 {Scene,Prefab,Asset}
 
-// A bottom height of 0 uses the default, and so does a docked width of 0.
+// A bottom height of 0 uses the default, and so do a docked width and a left width of 0.
 Layout :: struct {
     left_open,right_open,bottom_open:bool,
     library_tab,previous_library_tab:Library_Tab,
@@ -79,6 +82,9 @@ Layout :: struct {
     right_mode:Panel_Mode,
     right_modes:[Document_Type]Panel_Choice,
     right_width:f32, // docked, as its edge was dragged
+    left_width:f32,  // of the left panel, as its edge was dragged
+    profiler_budget:Profiler_Budget, // the frame time the Profiler marks frames against
+    profiler_tab:Profiler_Tab,       // of its breakdown
 }
 
 LAYOUT_DEFAULT :: Layout{left_open=true,right_open=true,library_tab=.Content,previous_library_tab=.Content}
@@ -191,9 +197,10 @@ User_Icon :: enum u8 {
     Cut,           // scissors
     Paste,         // a clipboard
     Lock,          // a padlock: a file of the org someone holds
+    Profiler,      // a pulse: the times of the frames
 }
 
-DRAWING_CAPACITY :: 8 // areas plugins draw in one frame
+DRAWING_CAPACITY :: 16 // areas plugins draw in one frame
 
 // What a plugin draws in an area of its panel, called while the frame is painted.
 Drawing_Proc :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr)
@@ -537,6 +544,10 @@ draw_user :: proc(user:rawptr,ctx:^ui.Context,node:ui.Draw_Node) {
         ui.draw_polyline(ctx,shackle[:],1.3*s,color)
         ui.draw_line(ctx,c+[2]f32{-2.8,-3.6}*s,c+[2]f32{-2.8,-1}*s,1.3*s,color)
         ui.draw_line(ctx,c+[2]f32{2.8,-3.6}*s,c+[2]f32{2.8,-1}*s,1.3*s,color)
+    case .Profiler:
+        pulse:=[6][2]f32{{-6.33,0.33},{-3.67,0.33},{-2,-4.33},{1,4.67},{2.67,0.33},{6.33,0.33}}
+        for &p in pulse {p=c+p*s}
+        ui.draw_polyline(ctx,pulse[:],1.3*s,color)
     case .Back:
         chevron:=[3][2]f32{{2.5,-5},{-2.5,0},{2.5,5}}
         for &p in chevron {p=c+p*s}
@@ -670,7 +681,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
     // A docked panel takes its edge of the window for the whole height under
     // the bars, and the scene what is left between them.
     _,right_dock:=dock_widths(s)
-    left_width:=width_of(LEFT_WIDTH,ctx.size.x)
+    left_width:=left_panel_width(s)
     right_width:=right_dock>0?right_dock:width_of(RIGHT_WIDTH,ctx.size.x)
     bottom_height:=clamp(l.bottom_height>0?l.bottom_height:BOTTOM_HEIGHT,BOTTOM_MIN,max(ctx.size.y*0.6,BOTTOM_MIN))
     g.rects.left,g.rects.right,g.rects.bottom={},{},{}
@@ -690,7 +701,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
         rail_build(s,shown_tab,bars)
         g.rects.left={0,bars,RAIL_WIDTH,ctx.size.y-bars}
     }
-    if (panels && l.left_open || play && s.play_chat_open) && !s.viewport.pick.active {
+    if (panels && l.left_open || play_panel_shown(s)) && !s.viewport.pick.active {
         height:=max(ctx.size.y-bars,80)
         id:=shell_id(g,"left")
         style:=ui.Panel_Float{width=ui.fixed(left_width),height=ui.fixed(height),padding=ui.padding_all(PANEL_PADDING),gap=8,anchor=.Top_Left,pivot=.Top_Left,offset={RAIL_WIDTH,bars},docked=true,corners={0,LEFT_RADIUS,LEFT_RADIUS,0}}
@@ -711,6 +722,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
                     case .Content:
                         content_create_button(s,shell_id(g,"content_create_open"),PANEL_HEADER)
                         content_settings_button(s,shell_id(g,"content_settings_open"),PANEL_HEADER)
+                    case .Profiler: profiler_header_state(s)
                     }
                 }
             }
@@ -726,6 +738,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
             case .Content: content_build(s,w,room,left_width-2*PANEL_PADDING)
             case .World: world_map_build(s,w,left_width-2*PANEL_PADDING,room)
             case .Kai: kai_panel_build(s,left_width-2*PANEL_PADDING,room)
+            case .Profiler: profiler_build(s,w,left_width-2*PANEL_PADDING,room)
             case .Ai:
                 if expanded {ai_chat_expanded_build(s,left_width,height)}
                 else {ai_chat_content_build(s,left_width-2*PANEL_PADDING,room)}
@@ -738,6 +751,7 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
             if !play {content_settings_build(s,shown_tab==.Content)}
         }
         if rect,found:=ui.widget_rect(ctx,id);found {g.rects.left=rect}
+        if !expanded {left_edge(s,left_width,bars,height)}
     }
     if panels && l.bottom_open && !expanded {
         x0:=RAIL_WIDTH+(l.left_open?left_width:0)+ui.metric(ctx,"margin")
@@ -811,8 +825,8 @@ shell_build :: proc(s:^Session,w:core.World_Ref) {
 }
 
 // The tabs of the left panel, at its side, whether it is open or not: a click
-// on the one shown folds it and on another shows that one. In the pause of a
-// game, the chat alone.
+// on the one shown folds it and on another shows that one. Over a game, the
+// Profiler, and in its pause the chat too.
 @(private)
 rail_build :: proc(s:^Session,shown_tab:Library_Tab,bars:f32) {
     g:=s.gui
@@ -820,15 +834,27 @@ rail_build :: proc(s:^Session,shown_tab:Library_Tab,bars:f32) {
     l:=&g.layout
     play:=play_shown(s)
     tabs:=library_tabs(s)
-    icons:=[Library_Tab]ui.Icon{.Editor=.Cube,.Content=ui.icon_user(u8(User_Icon.Folder)),.Hierarchy=ui.icon_user(u8(User_Icon.List)),.World=.Layers,.Ai=.Sparkle,.Kai=ui.icon_user(u8(User_Icon.Branch))}
+    icons:=[Library_Tab]ui.Icon{.Editor=.Cube,.Content=ui.icon_user(u8(User_Icon.Folder)),.Hierarchy=ui.icon_user(u8(User_Icon.List)),.World=.Layers,.Ai=.Sparkle,.Kai=ui.icon_user(u8(User_Icon.Branch)),.Profiler=ui.icon_user(u8(User_Icon.Profiler))}
     tips:=LIBRARY_TAB_NAMES
     if ui.box(ctx,{id=shell_id(g,"rail"),width=ui.fixed(RAIL_WIDTH),height=ui.fixed(max(ctx.size.y-bars,1)),padding={0,8,0,8},gap=4,direction=.Column,align_x=.Center,float={to=.Surface,offset={0,bars},layer=ui.LAYER_BAR},fill=ui.tone(ctx,"bar_top"),block=true}) {
-        for tab in ([]Library_Tab{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai}) {
+        for tab in ([]Library_Tab{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai,.Profiler}) {
             if tab not_in tabs {continue}
-            shown:=play?tab==.Ai && s.play_chat_open:l.left_open && shown_tab==tab
+            shown:=l.left_open && shown_tab==tab
+            if play {shown=play_panel_shown(s) && shown_tab==tab}
             color:=shown?ui.tone(ctx,"text"):ui.tone(ctx,"text_muted")
-            if !ui.button(ctx,shell_id(g,"library_tab",int(tab)+1),{icon=icons[tab],tip=tips[tab],variant="toggle",active=shown,icon_color=color,width=RAIL_BUTTON,height=RAIL_BUTTON,icon_size=17,disabled=play && (tab!=.Ai || s.mode==.Play)}).clicked {continue}
+            // While the game plays the Profiler alone opens; in its pause, the chat too.
+            disabled:=play && tab!=.Profiler && (tab!=.Ai || s.mode==.Play)
+            clicked:bool
+            if ui.box(ctx,{width=ui.fixed(RAIL_BUTTON),height=ui.fixed(RAIL_BUTTON)}) {
+                clicked=ui.button(ctx,shell_id(g,"library_tab",int(tab)+1),{icon=icons[tab],tip=tips[tab],variant="toggle",active=shown,icon_color=color,width=RAIL_BUTTON,height=RAIL_BUTTON,icon_size=17,disabled=disabled}).clicked
+                // A recording shows on its tab while it runs, whatever the panel shows.
+                if tab==.Profiler && s.profiles.recording!=0 {
+                    if ui.box(ctx,{width=ui.fixed(RAIL_DOT),height=ui.fixed(RAIL_DOT),fill=ui.tone(ctx,"danger"),radius=RAIL_DOT/2,float={to=.Parent,anchor=.Top_Right,pivot=.Top_Right,offset={-3,3}}}) {}
+                }
+            }
+            if !clicked {continue}
             switch {
+            case play && tab==.Profiler: play_profiler_set(s,!shown)
             case play:  play_chat_set(s,!s.play_chat_open)
             case shown: l.left_open=false
             case:       library_select(s,tab)
@@ -942,7 +968,72 @@ dock_scene_left :: proc(s:^Session) -> f32 {
     g:=s.gui
     if left<=0 || !g.layout.left_open || play_shown(s) {return left}
     density:=s.app!=nil && s.app.density>0?s.app.density:1
-    return math.round((RAIL_WIDTH+width_of(LEFT_WIDTH,g.ctx.size.x)-LEFT_UNDER)*density)/density
+    return math.round((RAIL_WIDTH+left_panel_width(s)-LEFT_UNDER)*density)/density
+}
+
+// The width of the left panel, in points on whole pixels: its default, or
+// where its edge was dragged to, as far as the window leaves it.
+left_panel_width :: proc(s:^Session) -> f32 {
+    g:=s.gui
+    density:=s.app!=nil && s.app.density>0?s.app.density:1
+    value:=g.layout.left_width>0?g.layout.left_width:LEFT_DEFAULT
+    value=clamp(value,LEFT_WIDTH.min,max(min(LEFT_WIDTH.max,g.ctx.size.x*0.4),LEFT_WIDTH.min))
+    return math.round(value*density)/density
+}
+
+// The width a drag of the edge of the left panel asks for, as the panel takes
+// it: its default while the drag is within LEFT_SNAP of it, so that one that
+// ends near the default lands on it and one that starts on it leaves it only
+// past that pull; else what was asked, between the least and the most.
+left_width_snap :: proc "contextless" (asked:f32) -> f32 {
+    if abs(asked-LEFT_DEFAULT)<=LEFT_SNAP {return LEFT_DEFAULT}
+    return clamp(asked,LEFT_WIDTH.min,LEFT_WIDTH.max)
+}
+
+// The right edge of the left panel, which a drag moves to widen or narrow
+// it. The layout keeps no width while the panel is at its default.
+@(private)
+left_edge :: proc(s:^Session,width,top,height:f32) {
+    g:=s.gui
+    x:=RAIL_WIDTH+width
+    // Clear of the rounded corners of the panel.
+    if value,changed:=splitter(s,.Left,{x-SPLITTER_WIDTH/2,top+LEFT_RADIUS,SPLITTER_WIDTH,max(height-2*LEFT_RADIUS,1)},width,1);changed {
+        snapped:=left_width_snap(value)
+        g.layout.left_width=snapped==LEFT_DEFAULT?0:snapped
+    }
+}
+
+// Whether the left panel shows over a game: its chat in the pause, or the
+// Profiler, which stays through a Play it was open at the start of.
+play_panel_shown :: proc(s:^Session) -> bool {
+    l:=&s.gui.layout
+    return play_shown(s) && l.left_open && (s.play_chat_open || library_tab_shown(s)==.Profiler)
+}
+
+// Shows or folds the Profiler over a game; the chat of the pause closes for it.
+play_profiler_set :: proc(s:^Session,open:bool) {
+    if !play_shown(s) {return}
+    play_chat_set(s,false)
+    l:=&s.gui.layout
+    if open {l.library_tab=.Profiler}
+    l.left_open=open
+}
+
+// Whether the left panel shows the Profiler.
+profiler_shown :: proc(s:^Session) -> bool {
+    g:=s.gui
+    if g==nil || !g.layout.left_open || library_tab_shown(s)!=.Profiler || s.viewport!=nil && s.viewport.pick.active {return false}
+    return play_shown(s)?play_panel_shown(s):!player_processes_view(s)
+}
+
+// The entry of the Profiler: it shows its tab, or folds the panel that shows it.
+profiler_toggle :: proc(s:^Session) {
+    shown:=profiler_shown(s)
+    switch {
+    case play_shown(s): play_profiler_set(s,!shown)
+    case shown:         s.gui.layout.left_open=false
+    case:               library_select(s,.Profiler)
+    }
 }
 
 // What the rail and a docked right panel take of the window, in points on
@@ -1143,8 +1234,13 @@ bar_build :: proc(s:^Session,w:core.World_Ref) {
                     }
                 }
                 // The rate of the frame goes with Graphics, where it is turned on.
+                // A click on it shows the Profiler, or folds it.
                 if graphics:=graphics_settings(s);graphics!=nil && graphics.show_fps {
-                    if ui.box(ctx,{id=shell_id(g,"fps"),width=ui.fixed(54),height=ui.fixed(ui.metric(ctx,"control")),align_x=.End,align_y=.Center,track=true}) {ui.label(ctx,fmt.tprintf("%.0f fps",s.app.stats.fps),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))}
+                    fps:=shell_id(g,"fps")
+                    it:=ui.interact(ctx,fps,{.Disabled} if .Profiler not_in library_tabs(s) else {})
+                    if it.hot {ui.tooltip(ctx,"Profiler")}
+                    if it.clicked {command_run(s,"profiler_panel")}
+                    if ui.box(ctx,{id=fps,width=ui.fixed(54),height=ui.fixed(ui.metric(ctx,"control")),align_x=.End,align_y=.Center}) {ui.label(ctx,fmt.tprintf("%.0f fps",s.app.stats.fps),ui.metric(ctx,"font_small"),ui.tone(ctx,it.hot?"text":"text_muted"))}
                 }
                 graphics:=shell_id(g,"graphics")
                 if ui.button(ctx,graphics,{icon=ui.icon_user(u8(User_Icon.Graphics)),tip="Graphics",variant="ghost",width=TOOLBAR_BUTTON,height=TOOLBAR_BUTTON,active=ui.popup_is_open(ctx,graphics_popup(g))}).clicked {command_run(s,"graphics")}

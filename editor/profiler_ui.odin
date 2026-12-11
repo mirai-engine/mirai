@@ -1,0 +1,1654 @@
+package editor
+
+import "core:fmt"
+import "core:math"
+import "core:slice"
+import "core:strings"
+import "mirai:core"
+import "mirai:editor/kit"
+import "mirai:host"
+import gpu "mirai:render"
+import "mirai:rhi"
+import "mirai:std/base"
+import "mirai:ui"
+
+// The Profiler tab of the left panel: the frame as it runs. A history of the
+// last frames, six cards with what a frame took and held, and under them what
+// the GPU passes, the zones of the main thread and the counters of the
+// renderer say of the frame shown. Live it reads the zones and the GPU passes
+// the host keeps on while asked (host.profile_request), paused it shows one
+// frame of the history, and Record makes a capture of the profile.* methods
+// and shows it frozen. Shown, it takes a frame a frame; hidden, nothing.
+
+PROFILER_HISTORY :: 120 // frames of the history, and those Record asks for
+PROFILER_PASSES :: 96   // GPU passes by name; the last one takes those past them
+PROFILER_ZONES :: 128   // zones of the main thread by name; those past them count in their part alone
+PROFILER_WORKERS :: 16  // threads of the job system with a row of their own
+PROFILER_THREADS :: 64  // rings read
+PROFILER_NAME :: 40     // bytes kept of the name of a zone
+PROFILER_MEMORY_EVERY :: 15 // frames between two samples of the memory, which ask the system and the driver
+PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown live, so that they can be read
+PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
+PROFILER_NOTICE_MS :: f32(0.3) // the least a zone or a pass takes over its usual time to be named
+PROFILER_ROW :: f32(22)       // of a row of the breakdown
+PROFILER_GRAPH :: f32(28)     // of the graph of a card
+PROFILER_STRIP :: f32(58)     // of the history
+
+Profiler_Card :: enum u8 {None,Frame,Cpu,Gpu,Memory,Scene,Workers}
+Profiler_Tab :: enum u8 {Gpu,Cpu,Counters}
+Profiler_Budget :: enum u8 {Fps_60,Fps_120}
+PROFILER_BUDGET_MS :: [Profiler_Budget]f32{.Fps_60=1000.0/60,.Fps_120=1000.0/120}
+PROFILER_BUDGET_NAMES :: [Profiler_Budget]string{.Fps_60="60 fps · 16.6 ms",.Fps_120="120 fps · 8.3 ms"}
+PROFILER_BUDGET_SHORT :: [Profiler_Budget]string{.Fps_60="16.6 ms",.Fps_120="8.3 ms"}
+
+// The sections of the breakdown, each in one tab but Allocations, which the
+// zones and the counters both show.
+Profiler_Section :: enum u8 {Passes,Frame_Bar,Main,Workers,Allocations,Gpu_Memory,Process,Scene,Draw}
+Profiler_Sections :: bit_set[Profiler_Section;u16]
+PROFILER_TAB_SECTIONS :: [Profiler_Tab]Profiler_Sections{.Gpu={.Passes},.Cpu={.Frame_Bar,.Main,.Workers,.Allocations},.Counters={.Gpu_Memory,.Process,.Scene,.Draw,.Allocations}}
+PROFILER_TAB_NAMES :: [Profiler_Tab]string{.Gpu="GPU Passes",.Cpu="CPU Zones",.Counters="Memory & Counters"}
+
+// What a card brings into view when it is chosen: its tab and the sections of it that are about the card.
+Profiler_Focus :: struct {tab:Profiler_Tab,sections:Profiler_Sections}
+PROFILER_FOCUS :: [Profiler_Card]Profiler_Focus{
+    .None={},
+    .Frame={.Cpu,{.Frame_Bar,.Main,.Workers}},
+    .Cpu={.Cpu,{.Frame_Bar,.Main}},
+    .Gpu={.Gpu,{.Passes}},
+    .Memory={.Counters,{.Gpu_Memory,.Process,.Allocations}},
+    .Scene={.Counters,{.Scene,.Draw}},
+    .Workers={.Cpu,{.Workers,.Allocations}},
+}
+PROFILER_CARD_NAMES :: [Profiler_Card]string{.None="",.Frame="Frame",.Cpu="CPU",.Gpu="GPU",.Memory="Memory",.Scene="Scene",.Workers="Workers"}
+
+// What the GPU passes are grouped by, from their names. Other takes every
+// pass no rule names: one a plugin adds tomorrow shows there.
+Profiler_Category :: enum u8 {Shadow,Visibility,Direct,Contact,Probes,Subsurface,Foliage,Volumes,Antialias,Post,Other}
+PROFILER_CATEGORY_NAMES :: [Profiler_Category]string{
+    .Shadow="Shadow Atlas",.Visibility="G-Buffer / Visibility",.Direct="Direct Light",.Contact="Contact Occlusion",.Probes="DDGI Probes",
+    .Subsurface="Subsurface",.Foliage="Foliage Micro",.Volumes="Fog / Water",.Antialias="TAA / FSR",.Post="Post / UI",.Other="Other",
+}
+// They tell the categories apart beside their names, and say nothing by themselves.
+PROFILER_CATEGORY_COLORS :: [Profiler_Category]ui.Color{
+    .Shadow={148,124,236,255},.Visibility={90,140,240,255},.Direct={255,214,120,255},.Contact={236,150,96,255},.Probes={110,210,200,255},
+    .Subsurface={238,128,160,255},.Foliage={122,204,120,255},.Volumes={96,188,236,255},.Antialias={175,165,230,255},.Post={184,184,194,255},.Other={126,126,138,255},
+}
+
+@(private)
+profiler_category :: proc(name:string) -> Profiler_Category {
+    Rule :: struct {prefix:string,category:Profiler_Category}
+    rules:=[?]Rule{
+        {"shadow",.Shadow},{"cull",.Visibility},{"visib",.Visibility},{"depth pyramid",.Visibility},{"resolve",.Visibility},
+        {"light ",.Direct},{"direct",.Direct},{"contact",.Contact},{"occlusion",.Contact},{"ddgi",.Probes},{"subsurface",.Subsurface},
+        {"foliage micro",.Foliage},{"fog",.Volumes},{"water",.Volumes},{"taa",.Antialias},{"fsr",.Antialias},
+        {"exposure",.Post},{"lens",.Post},{"tonemap",.Post},{"postprocess",.Post},{"ui",.Post},{"display",.Post},{"composite",.Post},{"highlight",.Post},{"overlays",.Post},
+    }
+    for rule in rules {if strings.has_prefix(name,rule.prefix) {return rule.category}}
+    return .Other
+}
+
+// The parts of the frame the cards and the frame bar name.
+@(private) PROFILER_PART_PLATFORM :: 0
+@(private) PROFILER_PART_WATCH :: 1
+@(private) PROFILER_PART_GAME :: 2
+@(private) PROFILER_PART_EDITOR :: 3
+@(private) PROFILER_PART_RENDER :: 5
+@(private) PROFILER_PART_PACING :: 6
+#assert(PROFILE_PARTS[PROFILER_PART_PLATFORM]=="platform" && PROFILE_PARTS[PROFILER_PART_WATCH]=="watch" && PROFILE_PARTS[PROFILER_PART_GAME]=="game")
+#assert(PROFILE_PARTS[PROFILER_PART_EDITOR]=="editor" && PROFILE_PARTS[PROFILER_PART_RENDER]=="render" && PROFILE_PARTS[PROFILER_PART_PACING]=="pacing")
+
+// The times of a frame, in ms but fps: every field an f32, so that they are
+// smoothed and their medians taken as one array.
+Profiler_Times :: struct {
+    frame_ms,cpu_ms,gpu_ms:f32,
+    wait_ms:f32,   // of the main thread for a frame slot of the GPU, inside render
+    pacing_ms:f32,
+    prepare_ms,record_ms,end_ms:f32, // of the renderer, inside render
+    worker_ms:f32, // of the other threads in jobs
+    fps:f32,
+    part_ms:[len(PROFILE_PARTS)]f32,    // in PROFILE_PARTS order
+    thread_ms:[PROFILER_WORKERS]f32,    // by ring, the first worker at 0
+    pass_ms:[PROFILER_PASSES]f32,       // by row of Live_Profiler.passes
+    zone_self,zone_total:[PROFILER_ZONES]f32, // by row of Live_Profiler.zones
+}
+@(private) PROFILER_TIMES :: size_of(Profiler_Times)/size_of(f32)
+#assert(size_of(Profiler_Times)%size_of(f32)==0)
+
+// What the renderer and the world held in a frame.
+Profiler_Counters :: struct {
+    texture_bytes,geometry_bytes,geometry_free,geometry_free_largest,ray_bytes,view_target_bytes,transient_bytes,transient_ring_bytes:u64,
+    textures,textures_pending,textures_reduced,pages_resident,page_slots:u32,
+    host_memory:int,
+    entities:int,
+    instances,visible_instances,culled_instances,occluded_instances,visible_clusters,lights,probes,probes_traced:u32,
+    visible:[gpu.Draw_Kind]gpu.Visible_Kind,
+    rastered:[gpu.Draw_Kind]u32,
+    commands:rhi.Pass_Commands,
+    shadow_maps,shadow_triangles:u32,
+    render_width,render_height:u32,
+}
+
+// One frame as the panel shows it.
+Profiler_Sample :: struct {
+    number:u32, // of the frame as its zones count it; of a capture, its place in it
+    using times:Profiler_Times,
+    jobs:int,
+    memory:host.Profile_Memory,
+    counters:Profiler_Counters,
+    allocations,allocated_bytes:u64,
+}
+
+Profiler_Zone :: struct {
+    name:[PROFILER_NAME]u8,
+    length:u8,
+    hash:u32,
+    depth:u8,
+    part:i8, // of PROFILE_PARTS it ran under; -1: none of them
+    owner:Profile_Owner,
+    plugin:[24]u8,
+    plugin_length:u8,
+}
+
+Profiler_Pass :: struct {
+    name:[host.PROFILE_PASS_NAME_BYTES]u8,
+    length:u8,
+    category:Profiler_Category,
+    commands:rhi.Pass_Commands, // of the last frame that ran it; of a capture, the most a frame recorded
+}
+
+// What the other threads did in a frame, until the main thread closes it.
+@(private)
+Profiler_Work :: struct {number:u32,used:bool,ms:f32,jobs:int,thread_ms:[PROFILER_WORKERS]f32}
+
+// The row of the breakdown a frozen frame took most over its usual time in.
+Profiler_Notice :: struct {shown,pass:bool,index:int,over_ms,usual_ms:f32}
+
+@(storage)
+Live_Profiler :: struct {
+    paused:bool,
+    selected:int,       // paused: the frame shown, of those kept, the oldest at 0
+    capture:int,        // id of the Profile_Capture shown frozen; 0: the live history
+    recording:int,      // id of the capture Record started and waits for; 0: none
+    focus:Profiler_Card,
+    focus_all:bool,     // the sections the focus hides are shown anyway
+    scroll:[2]f32,
+    budget_ms:f32,      // of the Layout, for what draws
+    samples:[PROFILER_HISTORY]Profiler_Sample, // a ring, the newest at (count-1)%PROFILER_HISTORY
+    count:int,
+    smooth:Profiler_Times, // live: the frames as they came, smoothed
+    shown:Profiler_Sample, // what the numbers say: live the smoothed times, paused the frame selected
+    shown_at:f64,          // ui time shown last changed
+    usual:Profiler_Times,  // the median of the history when it froze
+    p95_ms,peak_ms:f32,    // of the frames kept, when shown last changed
+    notice:Profiler_Notice,
+    passes:[PROFILER_PASSES]Profiler_Pass,
+    pass_count:int,
+    zones:[PROFILER_ZONES]Profiler_Zone,
+    zone_count:int,
+    zone_seen:[PROFILER_ZONES]bool, // it ended since the last part did: that part is its own
+    part_open:[len(PROFILE_PARTS)+1]bool, // the last one: the zones under no part
+    category_open:bit_set[Profiler_Category;u16],
+    workers:int,           // threads that ran jobs in the frames kept
+    // The live feed.
+    cursors:[PROFILER_THREADS]u64, // of host.profile_read, one per ring
+    child_ns:[PROFILE_DEPTH_MAX]i64, // of the main thread: what the zones inside an open one took, by depth
+    building:Profiler_Sample,      // the frame the main thread has not closed yet
+    partial:bool,                  // it began before the feed did: it is left out
+    work:[2]Profiler_Work,
+    fed:u64,                       // host frames, plus one, when it was fed last; 0: never
+    last_end_ns:i64,
+    last_number:u32,
+    memory:host.Profile_Memory,
+    memory_age:int,
+}
+
+// ---------------------------------------------------------------- the frames kept
+
+@(private)
+profiler_kept :: proc "contextless" (p:^Live_Profiler) -> int {return min(p.count,PROFILER_HISTORY)}
+
+// The frame i of those kept, the oldest at 0.
+@(private)
+profiler_sample_at :: proc "contextless" (p:^Live_Profiler,i:int) -> ^Profiler_Sample {
+    kept:=profiler_kept(p)
+    return &p.samples[(p.count-kept+clamp(i,0,max(kept-1,0)))%PROFILER_HISTORY]
+}
+
+@(private)
+profiler_times_values :: proc "contextless" (t:^Profiler_Times) -> []f32 {return ([^]f32)(t)[:PROFILER_TIMES]}
+
+profiler_push :: proc(p:^Live_Profiler,sample:^Profiler_Sample) {
+    p.samples[p.count%PROFILER_HISTORY]=sample^
+    if p.count==0 {
+        p.smooth=sample.times
+    } else {
+        to:=profiler_times_values(&sample.times)
+        for &value,i in profiler_times_values(&p.smooth) {value+=(to[i]-value)*PROFILER_SMOOTH}
+    }
+    p.count+=1
+}
+
+// Forgets the frames and the names of their zones and passes.
+@(private)
+profiler_reset :: proc(p:^Live_Profiler) {
+    p.count,p.selected,p.capture,p.pass_count,p.zone_count,p.workers=0,0,0,0,0,0
+    p.zone_seen,p.notice,p.shown,p.shown_at={},{},{},0
+    p.fed=0
+}
+
+// A frame as the analysis of the captures reads one: what bounds it and its
+// time of work are said by the same rule for both.
+@(private)
+profiler_record :: proc "contextless" (sample:^Profiler_Sample) -> Profile_Frame_Record {
+    return {ns=i64(f64(sample.frame_ms)*1e6),pacing_ns=i64(f64(sample.pacing_ms)*1e6),wait_ms=sample.wait_ms}
+}
+
+profiler_bound :: proc(sample:^Profiler_Sample) -> Profile_Bound {return profile_frame_bound(profiler_record(sample))}
+
+// The median of every time over the frames kept: what a frame usually takes.
+@(private)
+profiler_usual :: proc(p:^Live_Profiler) {
+    kept:=profiler_kept(p)
+    p.usual={}
+    if kept==0 {return}
+    usual:=profiler_times_values(&p.usual)
+    values:[PROFILER_HISTORY]f32
+    for field in 0..<PROFILER_TIMES {
+        any:=false
+        for i in 0..<kept {
+            values[i]=profiler_times_values(&profiler_sample_at(p,i).times)[field]
+            any||=values[i]!=0
+        }
+        if !any {continue}
+        slice.sort(values[:kept])
+        usual[field]=values[kept/2]
+    }
+}
+
+// The 95th percentile and the most of the frame times kept.
+@(private)
+profiler_spread :: proc(p:^Live_Profiler) {
+    kept:=profiler_kept(p)
+    p.p95_ms,p.peak_ms=0,0
+    if kept==0 {return}
+    values:[PROFILER_HISTORY]f32
+    for i in 0..<kept {values[i]=profiler_sample_at(p,i).frame_ms}
+    slice.sort(values[:kept])
+    p.p95_ms,p.peak_ms=values[clamp(int(math.ceil(0.95*f32(kept)))-1,0,kept-1)],values[kept-1]
+}
+
+// What the frame shown took most over its usual time in, among the GPU passes
+// and the zones of the main thread, when it is over the budget.
+@(private)
+profiler_notice_find :: proc(p:^Live_Profiler) {
+    p.notice={}
+    if !p.paused || profiler_kept(p)==0 || p.shown.frame_ms<=p.budget_ms {return}
+    best:=PROFILER_NOTICE_MS
+    for i in 0..<p.pass_count {
+        if over:=p.shown.pass_ms[i]-p.usual.pass_ms[i];over>best {best=over;p.notice={true,true,i,over,p.usual.pass_ms[i]}}
+    }
+    for i in 0..<p.zone_count {
+        if over:=p.shown.zone_self[i]-p.usual.zone_self[i];over>best {best=over;p.notice={true,false,i,over,p.usual.zone_self[i]}}
+    }
+}
+
+// Live again, or frozen on the newest frame. Going live from a capture starts the history over.
+profiler_live_set :: proc(p:^Live_Profiler,live:bool) {
+    if live {
+        if p.capture!=0 {profiler_reset(p)}
+        p.paused,p.notice=false,{}
+        return
+    }
+    if p.paused {return}
+    p.paused=true
+    p.selected=max(profiler_kept(p)-1,0)
+    profiler_usual(p)
+    profiler_spread(p)
+    profiler_select(p,p.selected)
+}
+
+// Freezes on a frame of those kept.
+profiler_select :: proc(p:^Live_Profiler,index:int) {
+    if !p.paused {profiler_live_set(p,false)}
+    kept:=profiler_kept(p)
+    p.selected=clamp(index,0,max(kept-1,0))
+    if kept>0 {p.shown=profiler_sample_at(p,p.selected)^}
+    profiler_notice_find(p)
+}
+
+// The frame of the history under a point of its strip, of those kept.
+@(private)
+profiler_history_index :: proc "contextless" (p:^Live_Profiler,rect:ui.Rect,x:f32) -> int {
+    kept:=profiler_kept(p)
+    inner:=ui.rect_inset(rect,3)
+    if kept==0 || inner.w<=0 {return 0}
+    slot:=int(math.floor((x-inner.x)/inner.w*PROFILER_HISTORY))
+    return clamp(slot-(PROFILER_HISTORY-kept),0,kept-1)
+}
+
+// A card chosen: its tab and its sections come into view; chosen again, all of them.
+profiler_focus_set :: proc(s:^Session,card:Profiler_Card) {
+    p:=s.profiler
+    p.focus,p.focus_all=card,false
+    focus:=PROFILER_FOCUS
+    if card!=.None {s.gui.layout.profiler_tab=focus[card].tab}
+}
+
+// A tab chosen: one the focus is not of clears the focus.
+profiler_tab_set :: proc(s:^Session,tab:Profiler_Tab) {
+    p:=s.profiler
+    s.gui.layout.profiler_tab=tab
+    focus:=PROFILER_FOCUS
+    if p.focus!=.None && focus[p.focus].tab!=tab {p.focus,p.focus_all=.None,false}
+}
+
+// The sections the breakdown shows, of those of its tab.
+@(private)
+profiler_sections :: proc(p:^Live_Profiler,tab:Profiler_Tab) -> (shown:Profiler_Sections,hidden:int) {
+    tabs:=PROFILER_TAB_SECTIONS
+    focus:=PROFILER_FOCUS
+    shown=tabs[tab]
+    if p.focus==.None || focus[p.focus].tab!=tab {return}
+    for section in shown-focus[p.focus].sections {hidden+=1}
+    if !p.focus_all {shown&=focus[p.focus].sections}
+    return
+}
+
+// ---------------------------------------------------------------- names
+
+@(private)
+profiler_hash :: proc "contextless" (name:string) -> (h:u32) {
+    h=2166136261
+    for i in 0..<len(name) {h=(h~u32(name[i]))*16777619}
+    return
+}
+
+@(private)
+profiler_zone_name :: proc "contextless" (z:^Profiler_Zone) -> string {return string(z.name[:z.length])}
+
+@(private)
+profiler_pass_name :: proc "contextless" (pass:^Profiler_Pass) -> string {return string(pass.name[:pass.length])}
+
+// The row of a zone of the main thread by its name, made the first time it is seen; -1 when no row is left.
+@(private)
+profiler_zone_index :: proc(p:^Live_Profiler,name:string,depth:int,owner:Profile_Zone_Owner) -> int {
+    name:=name[:min(len(name),PROFILER_NAME)]
+    hash:=profiler_hash(name)
+    for &zone,i in p.zones[:p.zone_count] {
+        if zone.hash==hash && profiler_zone_name(&zone)==name {
+            zone.depth=min(zone.depth,u8(min(depth,255)))
+            return i
+        }
+    }
+    if p.zone_count>=PROFILER_ZONES {return -1}
+    zone:=&p.zones[p.zone_count]
+    zone^={hash=hash,depth=u8(min(depth,255)),part=-1,owner=owner.owner}
+    zone.length=u8(copy(zone.name[:],name))
+    zone.plugin_length=u8(copy(zone.plugin[:],owner.plugin))
+    p.zone_count+=1
+    return p.zone_count-1
+}
+
+// The row of a GPU pass by its name; the last one takes those past the capacity.
+@(private)
+profiler_pass_index :: proc(p:^Live_Profiler,name:string) -> int {
+    name:=name[:min(len(name),host.PROFILE_PASS_NAME_BYTES)]
+    for &pass,i in p.passes[:p.pass_count] {
+        if profiler_pass_name(&pass)==name {return i}
+    }
+    if p.pass_count>=PROFILER_PASSES {return PROFILER_PASSES-1}
+    pass:=&p.passes[p.pass_count]
+    pass^={}
+    pass.length=u8(copy(pass.name[:],"other" if p.pass_count==PROFILER_PASSES-1 else name))
+    pass.category=profiler_category(profiler_pass_name(pass))
+    p.pass_count+=1
+    return p.pass_count-1
+}
+
+@(private)
+profiler_part :: proc "contextless" (name:string) -> int {
+    parts:=PROFILE_PARTS
+    for part,i in parts {if part==name {return i}}
+    return -1
+}
+
+// ---------------------------------------------------------------- the live feed
+
+@(private)
+profiler_counters_read :: proc(c:^Profiler_Counters,stats:^gpu.Stats) {
+    c.texture_bytes,c.geometry_bytes,c.geometry_free,c.geometry_free_largest=stats.texture_bytes,stats.geometry_bytes,stats.geometry_free,stats.geometry_free_largest
+    c.ray_bytes,c.view_target_bytes,c.transient_bytes,c.transient_ring_bytes=stats.ray_bytes,stats.view_target_bytes,stats.transient_bytes,stats.transient_ring_bytes
+    c.textures,c.textures_pending,c.textures_reduced,c.pages_resident,c.page_slots=stats.textures,stats.textures_pending,stats.textures_reduced,stats.pages_resident,stats.page_slots
+    c.host_memory=stats.host_memory
+    c.instances,c.visible_instances,c.culled_instances,c.occluded_instances=stats.instances,stats.visible_instances,stats.culled_instances,stats.occluded_instances
+    c.visible_clusters,c.lights,c.probes,c.probes_traced=stats.visible_clusters,stats.lights,stats.probes,stats.probes_traced
+    c.visible,c.rastered,c.commands=stats.visible_kinds,stats.rastered_triangles,stats.commands
+    c.shadow_maps,c.shadow_triangles=stats.shadow.maps,stats.shadow.triangles
+    c.render_width,c.render_height=stats.render_width,stats.render_height
+}
+
+// What the zones of a frame do not carry: the times of the renderer, the GPU
+// passes that came back last, the memory and the counters.
+@(private)
+profiler_sample_finish :: proc(s:^Session,w:core.World_Ref,sample:^Profiler_Sample) {
+    p,app:=s.profiler,s.app
+    sample.fps=app.stats.fps
+    sample.allocations,sample.allocated_bytes=app.stats.allocations,app.stats.allocated_bytes
+    sample.memory=p.memory
+    if w.data!=nil {sample.counters.entities=core.world_entities(w).alive}
+    if r:=app.renderer;r!=nil {
+        stats:=gpu.renderer_stats(r)
+        sample.wait_ms,sample.prepare_ms,sample.record_ms,sample.end_ms=stats.cpu_begin_ms,stats.cpu_prepare_ms,stats.cpu_record_ms,stats.cpu_end_ms
+        sample.gpu_ms=stats.gpu_ms
+        profiler_counters_read(&sample.counters,stats)
+    }
+    if passes,gpu_ms,serial:=host.profile_live_passes(app);serial!=0 {
+        sample.gpu_ms=gpu_ms
+        for &pass in passes {
+            at:=profiler_pass_index(p,host.profile_live_pass_name(&pass))
+            sample.pass_ms[at]+=pass.ms
+            p.passes[at].commands=pass.commands
+        }
+    }
+    sample.pacing_ms=sample.part_ms[PROFILER_PART_PACING]
+    sample.cpu_ms=f32(profile_frame_cpu_ms(profiler_record(sample)))
+}
+
+// A job a worker finished, in the frame it ended in.
+@(private)
+profiler_work_zone :: proc(p:^Live_Profiler,zone:base.Profile_Zone) {
+    if zone.depth!=0 || zone.thread==0 {return}
+    work:^Profiler_Work
+    for &slot in p.work {
+        if slot.used && slot.number==zone.frame {work=&slot}
+    }
+    if work==nil {
+        // The slot that is free, or that of the older frame.
+        work=&p.work[0]
+        if work.used && (!p.work[1].used || p.work[1].number<work.number) {work=&p.work[1]}
+        work^={number=zone.frame,used=true}
+    }
+    ms:=f32(f64(zone.duration)/1e6)
+    work.ms+=ms
+    work.jobs+=1
+    if thread:=int(zone.thread)-1;thread<PROFILER_WORKERS {work.thread_ms[thread]+=ms}
+    p.workers=max(p.workers,min(int(zone.thread),PROFILER_WORKERS))
+}
+
+// A zone the main thread finished: zones end inner first, so what the ones
+// inside it took is known when it does, and the zone of the frame ends last.
+@(private)
+profiler_main_zone :: proc(s:^Session,w:core.World_Ref,zone:base.Profile_Zone) {
+    p:=s.profiler
+    depth:=min(int(zone.depth),PROFILE_DEPTH_MAX-2)
+    self:=max(zone.duration-p.child_ns[depth+1],0)
+    p.child_ns[depth+1]=0
+    p.child_ns[depth]+=zone.duration
+    if zone.depth==0 {
+        if zone.name=="frame" {profiler_frame_close(s,w,zone)}
+        return
+    }
+    b:=&p.building
+    ms:=f32(f64(zone.duration)/1e6)
+    if part:=profiler_part(zone.name) if zone.depth==1 else -1;part>=0 {
+        b.part_ms[part]+=ms
+        for &seen,i in p.zone_seen[:p.zone_count] {
+            if seen {p.zones[i].part,seen=i8(part),false}
+        }
+        return
+    }
+    steps:=s.app.info.steps if s.app.info!=nil else nil
+    at:=profiler_zone_index(p,zone.name,depth,profile_zone_owner(steps,zone.name) if p.zone_count<PROFILER_ZONES else {})
+    if at<0 {return}
+    b.zone_total[at]+=ms
+    b.zone_self[at]+=f32(f64(self)/1e6)
+    p.zone_seen[at]=zone.depth>1
+}
+
+@(private)
+profiler_frame_close :: proc(s:^Session,w:core.World_Ref,zone:base.Profile_Zone) {
+    p:=s.profiler
+    b:=&p.building
+    defer b^={}
+    p.child_ns={}
+    end:=zone.start+zone.duration
+    contiguous:=p.last_end_ns>0 && zone.frame==p.last_number+1
+    last_end:=p.last_end_ns
+    p.last_end_ns,p.last_number=end,zone.frame
+    if p.partial {
+        p.partial=false
+        return
+    }
+    b.number=zone.frame
+    // As whoever plays sees it: with what ran since the frame before ended.
+    b.frame_ms=f32(f64(end-last_end if contiguous else zone.duration)/1e6)
+    for &work in p.work {
+        if !work.used || work.number!=zone.frame {continue}
+        b.worker_ms,b.jobs,b.thread_ms=work.ms,work.jobs,work.thread_ms
+        work={}
+    }
+    profiler_sample_finish(s,w,b)
+    profiler_push(p,b)
+}
+
+// Takes the frames that ended since it was last fed: once a frame while the
+// panel shows live. The zones of a frame are whole once its own zone ended,
+// on every thread, and each becomes a frame of the history then. Without
+// zones (a build without them, no memory for their rings) a frame is what the
+// application measured of its last one.
+@(private)
+profiler_feed :: proc(s:^Session,w:core.World_Ref) {
+    p,app:=s.profiler,s.app
+    profiler_record_poll(s)
+    if p.paused {
+        p.fed=0
+        return
+    }
+    // An application that owns no allocator reserves no rings.
+    zones:=base.PROFILE_COMPILED && app.allocator.procedure!=nil && host.profile_request(app)
+    frame:=app.stats.frames+1
+    resumed:=p.fed+1!=frame
+    p.fed=frame
+    if p.memory_age==0 {p.memory=host.profile_memory_sample(app)}
+    p.memory_age=(p.memory_age+1)%PROFILER_MEMORY_EVERY
+    if !zones {
+        if resumed && p.count>0 && app.stats.frames==0 {return}
+        sample:=&p.building
+        sample^={number=u32(app.stats.frames)}
+        sample.frame_ms=app.stats.frame_ms
+        sample.part_ms[PROFILER_PART_PLATFORM],sample.part_ms[PROFILER_PART_WATCH]=app.stats.platform_ms,app.stats.watch_ms
+        sample.part_ms[PROFILER_PART_GAME],sample.part_ms[PROFILER_PART_EDITOR],sample.part_ms[PROFILER_PART_RENDER]=app.stats.game_ms,app.stats.editor_ms,app.stats.render_ms
+        profiler_sample_finish(s,w,sample)
+        profiler_push(p,sample)
+        return
+    }
+    threads:=min(host.profile_threads(app),PROFILER_THREADS)
+    if resumed {
+        // What the rings hold began before the feed: it starts at the next whole frame.
+        for thread in 0..<threads {_,p.cursors[thread],_=host.profile_read(app,thread,max(u64),nil)}
+        p.partial,p.building,p.work,p.child_ns,p.last_end_ns=true,{},{},{},0
+        return
+    }
+    // The other threads first: their jobs of a frame are in when the main thread closes it.
+    for thread:=threads-1;thread>=0;thread-=1 {
+        _,written,_:=host.profile_read(app,thread,max(u64),nil)
+        pending:=int(min(written-min(written,p.cursors[thread]),host.PROFILE_RING))
+        if pending==0 {continue}
+        // A few more than were pending: the workers go on finishing zones.
+        read:=make([]base.Profile_Zone,pending+(thread==0?0:64),context.temp_allocator)
+        count,next,_:=host.profile_read(app,thread,p.cursors[thread],read)
+        p.cursors[thread]=next
+        for zone in read[:count] {
+            if thread==0 {profiler_main_zone(s,w,zone)} else {profiler_work_zone(p,zone)}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- recording
+
+// Record: a capture of PROFILER_HISTORY frames with their memory, which the
+// panel shows frozen when it ends; while one records, it stops it.
+profiler_record_toggle :: proc(s:^Session) {
+    p:=s.profiler
+    if s.profiles.recording!=0 {
+        host.profile_stop(s.app)
+        return
+    }
+    c,error:=profile_begin(s,PROFILER_HISTORY,"profiler",memory=true)
+    if error!="" {
+        notify(s,error)
+        return
+    }
+    p.recording=c.id
+    profiler_live_set(p,true)
+}
+
+// The capture Record started, once it ended, is what the panel shows.
+@(private)
+profiler_record_poll :: proc(s:^Session) {
+    p:=s.profiler
+    if p.recording==0 {return}
+    profile_collect(s)
+    c:=profile_find(s,p.recording)
+    if c!=nil && c.state==.Recording {return}
+    p.recording=0
+    if c==nil {return}
+    counters:Profiler_Counters
+    if r:=s.app.renderer;r!=nil {profiler_counters_read(&counters,gpu.renderer_stats(r))}
+    profiler_capture_show(p,c,counters)
+}
+
+// Freezes the panel on a capture: its last PROFILER_HISTORY frames as the
+// history, each with its own zones, GPU passes, memory and counts, on its
+// slowest frame. counters: what a capture does not keep, as it is now.
+profiler_capture_show :: proc(p:^Live_Profiler,c:^Profile_Capture,counters:Profiler_Counters) {
+    profiler_reset(p)
+    first:=max(len(c.frames)-PROFILER_HISTORY,0)
+    slowest:=0
+    for &f,i in c.frames[first:] {
+        sample:=&p.samples[i]
+        sample^={number=u32(first+i),counters=counters}
+        sample.frame_ms=f32(profile_frame_ms(f))
+        sample.pacing_ms,sample.wait_ms=f32(f64(f.pacing_ns)/1e6),f.wait_ms
+        sample.cpu_ms,sample.gpu_ms=f32(profile_frame_cpu_ms(f)),f.gpu_ms
+        sample.prepare_ms,sample.record_ms,sample.end_ms=f.render_prepare_ms,f.render_record_ms,f.render_end_ms
+        sample.worker_ms,sample.jobs=f32(f64(f.worker_ns)/1e6),f.jobs
+        sample.fps=1000/sample.frame_ms if sample.frame_ms>0 else 0
+        sample.memory,sample.allocations,sample.allocated_bytes=f.memory,f.allocations,f.allocated_bytes
+        if f.counted {
+            sample.counters.visible,sample.counters.rastered=f.counts.visible,f.counts.rastered_triangles
+            sample.counters.culled_instances,sample.counters.occluded_instances=f.counts.culled_instances,f.counts.occluded_instances
+            sample.counters.shadow_maps,sample.counters.shadow_triangles=f.counts.shadow.maps,f.counts.shadow.triangles
+        }
+        // By start: a part comes before the zones inside it.
+        part:=-1
+        for zone in c.zones[f.zone_first:][:f.zone_count] {
+            name:=c.names[zone.name]
+            ms:=f32(f64(zone.ns)/1e6)
+            if zone.depth==1 {
+                part=profiler_part(name)
+                if part>=0 {
+                    sample.part_ms[part]+=ms
+                    continue
+                }
+            }
+            owner:=c.owners[zone.name] if zone.name<len(c.owners) else Profile_Zone_Owner{}
+            at:=profiler_zone_index(p,name,zone.depth,owner)
+            if at<0 {continue}
+            sample.zone_total[at]+=ms
+            sample.zone_self[at]+=f32(f64(zone.self_ns)/1e6)
+            if zone.depth>1 {p.zones[at].part=i8(part)}
+        }
+        for pass in c.passes[f.pass_first:][:f.pass_count] {
+            at:=profiler_pass_index(p,c.pass_names[pass.name])
+            sample.pass_ms[at]+=f32(f64(pass.ns)/1e6)
+            p.passes[at].commands=profile_commands_add(p.passes[at].commands,pass.commands,most=true)
+        }
+        if sample.frame_ms>p.samples[slowest].frame_ms {slowest=i}
+    }
+    p.count=len(c.frames)-first
+    // The zones of the other threads follow those of the main one, frame by frame.
+    for zone in c.zones {
+        if zone.thread==0 || zone.depth!=0 || zone.frame<first {continue}
+        if thread:=zone.thread-1;thread<PROFILER_WORKERS {p.samples[zone.frame-first].thread_ms[thread]+=f32(f64(zone.ns)/1e6)}
+        p.workers=max(p.workers,min(zone.thread,PROFILER_WORKERS))
+    }
+    p.paused,p.capture=true,c.id
+    profiler_usual(p)
+    profiler_spread(p)
+    profiler_select(p,slowest)
+}
+
+// ---------------------------------------------------------------- text
+
+@(private)
+profiler_ms_text :: proc(ms:f32) -> string {return fmt.tprintf("%.1f" if ms>=10 else "%.2f",ms)}
+
+@(private)
+profiler_bytes_text :: proc(bytes:u64) -> string {
+    switch {
+    case bytes>=1<<30: return fmt.tprintf("%.2f GB",f64(bytes)/f64(1<<30))
+    case bytes>=1<<20: return fmt.tprintf("%.0f MB",f64(bytes)/f64(1<<20))
+    case bytes>=1<<10: return fmt.tprintf("%.0f KB",f64(bytes)/f64(1<<10))
+    }
+    return fmt.tprintf("%d B",bytes)
+}
+
+@(private)
+profiler_count_text :: proc(count:u64) -> string {
+    switch {
+    case count>=10_000_000: return fmt.tprintf("%.1fM",f64(count)/1e6)
+    case count>=1_000_000:  return fmt.tprintf("%.2fM",f64(count)/1e6)
+    case count>=10_000:     return fmt.tprintf("%.1fk",f64(count)/1e3)
+    }
+    return fmt.tprintf("%d",count)
+}
+
+@(private)
+profiler_bound_text :: proc "contextless" (bound:Profile_Bound) -> string {
+    switch bound {
+    case .Gpu:   return "GPU-bound"
+    case .Paced: return "Frame limit"
+    case .Cpu:
+    }
+    return "CPU-bound"
+}
+
+@(private)
+profiler_triangles :: proc "contextless" (c:^Profiler_Counters) -> (total:u64) {
+    for count in c.rastered {total+=u64(count)}
+    return
+}
+
+// ---------------------------------------------------------------- drawing
+
+@(private)
+profiler_mix :: proc "contextless" (a,b:ui.Color,k:f32) -> (c:ui.Color) {
+    for i in 0..<4 {c[i]=u8(f32(a[i])+(f32(b[i])-f32(a[i]))*k)}
+    return
+}
+
+// What a frame of the history is drawn in: over the budget or twice it, else what bounds it.
+@(private)
+profiler_frame_color :: proc(ctx:^ui.Context,p:^Live_Profiler,sample:^Profiler_Sample) -> ui.Color {
+    switch {
+    case sample.frame_ms>2*p.budget_ms: return ui.tone(ctx,"danger")
+    case sample.frame_ms>p.budget_ms:   return ui.tone(ctx,"profile_warn")
+    }
+    switch profiler_bound(sample) {
+    case .Gpu:   return ui.tone(ctx,"profile_gpu")
+    case .Paced: return ui.tone(ctx,"text_faint")
+    case .Cpu:
+    }
+    return ui.tone(ctx,"profile_cpu")
+}
+
+// A line across an area at a height, as dashes.
+@(private)
+profiler_dashes :: proc(ctx:^ui.Context,rect:ui.Rect,y:f32,color:ui.Color) {
+    for x:=rect.x;x<rect.x+rect.w;x+=6 {ui.draw_rect(ctx,{x,y,min(3,rect.x+rect.w-x),1},color)}
+}
+
+// The history: a bar a frame, the newest at the right edge whatever it holds,
+// with no gap between bars and their edges on whole pixels, the budget as a
+// line across them and the frame shown marked.
+@(private)
+profiler_history_draw :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    p:=(^Live_Profiler)(user)
+    radius:=ui.metric(ctx,"radius_control")
+    ui.draw_rounded(ctx,rect,radius,ui.tone(ctx,"well"))
+    ui.draw_rounded_stroke(ctx,rect,radius,1,ui.tone(ctx,"well_stroke"))
+    kept:=profiler_kept(p)
+    inner:=ui.rect_inset(rect,3)
+    if kept==0 || inner.w<=0 || inner.h<=0 || p.budget_ms<=0 {return}
+    // A hitch does not flatten the rest: the top is four budgets at most, and what passes it is cut.
+    high:=p.budget_ms*1.3
+    for i in 0..<kept {high=max(high,profiler_sample_at(p,i).frame_ms)}
+    high=min(high,p.budget_ms*4)*1.05
+    ppu:=ctx.draw.ppu if ctx.draw.ppu>0 else 1
+    edge :: proc "contextless" (inner:ui.Rect,slot:int,ppu:f32) -> f32 {return math.round((inner.x+inner.w*f32(slot)/PROFILER_HISTORY)*ppu)/ppu}
+    for i in 0..<kept {
+        sample:=profiler_sample_at(p,i)
+        slot:=i+PROFILER_HISTORY-kept
+        x0,x1:=edge(inner,slot,ppu),edge(inner,slot+1,ppu)
+        height:=max(clamp(sample.frame_ms/high,0,1)*inner.h,1)
+        color:=profiler_frame_color(ctx,p,sample)
+        if p.paused && i==p.selected {ui.draw_rect(ctx,{x0,inner.y,x1-x0,inner.h},ui.color_alpha(ui.tone(ctx,"text"),40))}
+        if p.paused && i!=p.selected {color=ui.color_alpha(color,150)}
+        ui.draw_rect(ctx,{x0,inner.y+inner.h-height,x1-x0,height},color)
+    }
+    profiler_dashes(ctx,inner,math.round(inner.y+inner.h-p.budget_ms/high*inner.h),ui.color_alpha(ui.tone(ctx,"text"),90))
+}
+
+@(private) profiler_value_frame :: proc(s:^Profiler_Sample) -> f32 {return s.frame_ms}
+@(private) profiler_value_gpu :: proc(s:^Profiler_Sample) -> f32 {return s.gpu_ms}
+@(private) profiler_value_memory :: proc(s:^Profiler_Sample) -> f32 {return f32(f64(s.memory.gpu)/f64(1<<20))}
+@(private) profiler_value_triangles :: proc(s:^Profiler_Sample) -> f32 {return f32(profiler_triangles(&s.counters))}
+@(private) profiler_value_workers :: proc(s:^Profiler_Sample) -> f32 {return s.worker_ms}
+
+// Where the frames kept fall in the graph of a card, the newest at its right
+// edge: the place of each along it, and the range of value over them.
+@(private)
+profiler_graph_x :: proc "contextless" (rect:ui.Rect,kept,i:int) -> f32 {
+    return rect.x+(f32(i+PROFILER_HISTORY-kept)+0.5)*rect.w/PROFILER_HISTORY
+}
+
+// The line of a value over the frames kept, filled under it, with the frame
+// shown marked. own: the graph spans the range of the value instead of
+// starting at zero. budget: the line of the budget crosses it, and what is
+// over the budget is drawn as the history draws it.
+@(private)
+profiler_line_draw :: proc(ctx:^ui.Context,rect:ui.Rect,p:^Live_Profiler,value:proc(s:^Profiler_Sample) -> f32,color:ui.Color,own:=false,budget:=false) {
+    kept:=profiler_kept(p)
+    if kept<2 || rect.w<=0 || rect.h<=3 {return}
+    low,high:=max(f32),f32(0)
+    for i in 0..<kept {
+        v:=value(profiler_sample_at(p,i))
+        low,high=min(low,v),max(high,v)
+    }
+    if !own {low=0}
+    if budget {high=min(max(high,p.budget_ms*1.3),p.budget_ms*4)}
+    span:=max(high-low,1e-6)*1.08
+    points:[PROFILER_HISTORY][2]f32
+    bottom:=rect.y+rect.h-1
+    for i in 0..<kept {
+        v:=clamp((value(profiler_sample_at(p,i))-low)/span,0,1)
+        points[i]={profiler_graph_x(rect,kept,i),bottom-v*(rect.h-3)}
+    }
+    under,clear:=ui.color_alpha(color,34),ui.color_alpha(color,0)
+    for i in 0..<kept-1 {
+        a,b:=points[i],points[i+1]
+        ui.draw_quad_colors(ctx,{a,b,{b.x,bottom},{a.x,bottom}},{under,under,clear,clear})
+    }
+    if budget {
+        profiler_dashes(ctx,rect,math.round(bottom-(p.budget_ms-low)/span*(rect.h-3)),ui.tone(ctx,"rule"))
+        for i in 0..<kept-1 {
+            worst:=profiler_sample_at(p,i) if value(profiler_sample_at(p,i))>=value(profiler_sample_at(p,i+1)) else profiler_sample_at(p,i+1)
+            ui.draw_line(ctx,points[i],points[i+1],1.25,profiler_frame_color(ctx,p,worst) if worst.frame_ms>p.budget_ms else color)
+        }
+    } else {
+        ui.draw_polyline(ctx,points[:kept],1.25,color)
+    }
+    if p.paused {
+        x:=math.round(profiler_graph_x(rect,kept,p.selected))
+        ui.draw_rect(ctx,{x,rect.y,1,rect.h},ui.color_alpha(ui.tone(ctx,"text"),200))
+    }
+}
+
+@(private)
+profiler_frame_graph :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    profiler_line_draw(ctx,rect,(^Live_Profiler)(user),profiler_value_frame,ui.tone(ctx,"text_body"),budget=true)
+}
+
+@(private)
+profiler_gpu_graph :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    profiler_line_draw(ctx,rect,(^Live_Profiler)(user),profiler_value_gpu,ui.tone(ctx,"profile_gpu"))
+}
+
+@(private)
+profiler_memory_graph :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    profiler_line_draw(ctx,rect,(^Live_Profiler)(user),profiler_value_memory,ui.tone(ctx,"profile_series"),own=true)
+}
+
+@(private)
+profiler_scene_graph :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    profiler_line_draw(ctx,rect,(^Live_Profiler)(user),profiler_value_triangles,ui.tone(ctx,"profile_warn"))
+}
+
+// The layers of the CPU card, from the bottom: the game, the renderer without
+// its wait for the GPU, the editor, and the rest of the frame.
+@(private)
+profiler_cpu_layers :: proc "contextless" (s:^Profiler_Sample) -> [4]f32 {
+    game,editor:=s.part_ms[PROFILER_PART_GAME],s.part_ms[PROFILER_PART_EDITOR]
+    render:=max(s.part_ms[PROFILER_PART_RENDER]-s.wait_ms,0)
+    return {game,render,editor,max(s.cpu_ms-game-render-editor,0)}
+}
+
+@(private)
+profiler_cpu_colors :: proc(ctx:^ui.Context) -> [4]ui.Color {
+    return {ui.tone(ctx,"profile_cpu"),ui.tone(ctx,"profile_gpu"),ui.tone(ctx,"profile_series"),ui.tone(ctx,"text_faint")}
+}
+
+@(private)
+profiler_cpu_graph :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    p:=(^Live_Profiler)(user)
+    kept:=profiler_kept(p)
+    if kept<2 || rect.w<=0 || rect.h<=3 {return}
+    high:=f32(1e-6)
+    for i in 0..<kept {
+        total:f32
+        for layer in profiler_cpu_layers(profiler_sample_at(p,i)) {total+=layer}
+        high=max(high,total)
+    }
+    high*=1.08
+    colors:=profiler_cpu_colors(ctx)
+    bottom:=rect.y+rect.h-1
+    before:[5]f32
+    for i in 0..<kept {
+        layers:=profiler_cpu_layers(profiler_sample_at(p,i))
+        tops:[5]f32
+        tops[0]=bottom
+        for layer,k in layers {tops[k+1]=tops[k]-layer/high*(rect.h-3)}
+        if i>0 {
+            x0,x1:=profiler_graph_x(rect,kept,i-1),profiler_graph_x(rect,kept,i)
+            for k in 0..<4 {
+                fill:=ui.color_alpha(colors[k],170)
+                ui.draw_quad_colors(ctx,{{x0,before[k+1]},{x1,tops[k+1]},{x1,tops[k]},{x0,before[k]}},{fill,fill,fill,fill})
+            }
+        }
+        before=tops
+    }
+    if p.paused {
+        x:=math.round(profiler_graph_x(rect,kept,p.selected))
+        ui.draw_rect(ctx,{x,rect.y,1,rect.h},ui.color_alpha(ui.tone(ctx,"text"),200))
+    }
+}
+
+// The Workers card: a bar a frame for what the allocator gave in it, as high
+// as the square root of its count so that a few show, and the time of the jobs over them.
+@(private)
+profiler_workers_graph :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
+    p:=(^Live_Profiler)(user)
+    kept:=profiler_kept(p)
+    if kept<2 || rect.w<=0 || rect.h<=3 {return}
+    most:=f32(1)
+    for i in 0..<kept {most=max(most,math.sqrt(f32(profiler_sample_at(p,i).allocations)))}
+    bar:=ui.color_alpha(ui.tone(ctx,"profile_warn"),150)
+    width:=max(rect.w/PROFILER_HISTORY-0.5,1)
+    for i in 0..<kept {
+        allocations:=profiler_sample_at(p,i).allocations
+        if allocations==0 {continue}
+        height:=max(math.sqrt(f32(allocations))/most*(rect.h-3),1)
+        ui.draw_rect(ctx,{profiler_graph_x(rect,kept,i)-width*0.5,rect.y+rect.h-1-height,width,height},bar)
+    }
+    profiler_line_draw(ctx,rect,p,profiler_value_workers,ui.tone(ctx,"profile_series"))
+}
+
+// ---------------------------------------------------------------- the panel
+
+// The state of the Profiler at the right of the name of its tab.
+@(private)
+profiler_header_state :: proc(s:^Session) {
+    p:=s.profiler
+    if p==nil {return}
+    ctx:=s.gui.ctx
+    text,color:="Live",ui.tone(ctx,"success")
+    switch {
+    case s.profiles.recording!=0:
+        recording:=host.profile_recording(s.app)
+        text,color=fmt.tprintf("Recording %d / %d",len(recording.frames),s.app.profiler.wanted),ui.tone(ctx,"danger")
+    case p.capture!=0:
+        text,color=fmt.tprintf("Capture %d",p.capture),ui.tone(ctx,"text_faint")
+        if c:=profile_find(s,p.capture);c!=nil && c.state==.Stopped {text=fmt.tprintf("Capture %d, stopped",p.capture)}
+    case p.paused:
+        text,color="Paused",ui.tone(ctx,"text_faint")
+    }
+    if ui.box(ctx,{width=ui.FIT,height=ui.GROW,gap=6,padding={0,0,4,0},align_y=.Center}) {
+        if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=color,radius=3.5}) {}
+        ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+    }
+}
+
+@(private)
+profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
+    p:=s.profiler
+    if p==nil || s.app==nil {return}
+    g:=s.gui
+    ctx:=g.ctx
+    l:=&g.layout
+    // What the panel takes of the frame shows in its own tree, under the editor.
+    zone:base.Profile_Scope
+    if host.profile_active(s.app) {zone=base.profile_begin(&s.app.profiler.profile,host.PROFILE_MAIN,"profiler panel")}
+    defer base.profile_end(zone)
+    budgets:=PROFILER_BUDGET_MS
+    p.budget_ms=budgets[l.profiler_budget]
+    profiler_feed(s,w)
+    kept:=profiler_kept(p)
+    // Live, the numbers change a few times a second; frozen, they are those of the frame.
+    if !p.paused && kept>0 && (p.shown_at==0 || ctx.time<p.shown_at || ctx.time-p.shown_at>=PROFILER_TEXT_SECONDS) {
+        p.shown=profiler_sample_at(p,kept-1)^
+        p.shown.times=p.smooth
+        p.shown_at=ctx.time
+        profiler_spread(p)
+    }
+    row:=ui.metric(ctx,"row")
+    small:=ui.metric(ctx,"font_small")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row),gap=6,align_y=.Center}) {
+        if kit.segments(ctx,ui.FIT,row) {
+            look:=ui.Button{variant="tab",height=row-4,size=small,center=true}
+            live,pause:=look,look
+            live.label,live.active="Live",!p.paused
+            pause.label,pause.active="Pause",p.paused
+            if ui.button(ctx,ui.id(ctx,"profiler_live"),live).clicked {profiler_live_set(p,true)}
+            if ui.button(ctx,ui.id(ctx,"profiler_pause"),pause).clicked {profiler_live_set(p,false)}
+        }
+        profiler_record_button(s,row)
+        ui.spacer(ctx)
+        profiler_budget_menu(s,row,width)
+    }
+    if ui.scroll_area(ctx,ui.id(ctx,"profiler_scroll"),&p.scroll,{height=ui.fixed(max(room-row-8,40)),gap=8,fade=ui.tone(ctx,"panel")}) {
+        note:="No frames yet"
+        if kept>0 {
+            note=fmt.tprintf("frame %d of %d",p.selected+1,kept) if p.paused else fmt.tprintf("%d frames",kept)
+        }
+        kit.section(ctx,"Frame history",note)
+        profiler_history(s)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Grid,columns=2,gap=6}) {
+            // What a card has inside its padding once the list scrolls and its bar takes its room.
+            room:=math.floor((width-ui.SCROLL_GUTTER-6)/2)-16
+            for card in Profiler_Card {
+                if card!=.None {profiler_card(s,card,room)}
+            }
+        }
+        profiler_notice(s)
+        profiler_tabs(s,width)
+        shown,hidden:=profiler_sections(p,l.profiler_tab)
+        profiler_focus_row(s,hidden)
+        if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Column,gap=1,padding={0,0,0,10}}) {
+            if .Passes in shown {profiler_gpu_rows(s)}
+            if .Frame_Bar in shown {profiler_frame_bar(s)}
+            if .Main in shown {profiler_zone_rows(s)}
+            if .Workers in shown {profiler_worker_rows(s)}
+            if .Gpu_Memory in shown {profiler_memory_rows(s)}
+            if .Process in shown {profiler_process_rows(s)}
+            if .Scene in shown {profiler_scene_rows(s)}
+            if .Draw in shown {profiler_draw_rows(s)}
+            if .Allocations in shown {profiler_allocation_rows(s)}
+        }
+    }
+}
+
+// Record, and while it records how far it is, behind what stops it.
+@(private)
+profiler_record_button :: proc(s:^Session,height:f32) {
+    ctx:=s.gui.ctx
+    id:=ui.id(ctx,"profiler_record")
+    recording:=s.profiles.recording!=0
+    it:=ui.interact(ctx,id,{.Focusable})
+    if it.clicked {profiler_record_toggle(s)}
+    if it.hot {ui.tooltip(ctx,"Stop recording" if recording else fmt.tprintf("Record %d frames and show them frozen",PROFILER_HISTORY))}
+    fill,stroke,color:=ui.tone(ctx,"field_hover" if it.hot else "field"),ui.tone(ctx,"border"),ui.tone(ctx,"text")
+    if recording {fill,stroke,color=ui.tone(ctx,"danger_surface"),ui.tone(ctx,"danger_stroke"),ui.tone(ctx,"danger_soft")}
+    if ui.box(ctx,{id=id,width=ui.fixed(84),height=ui.fixed(height),direction=.Stack,fill=fill,stroke=stroke,radius=ui.metric(ctx,"radius_control")}) {
+        text:="Record"
+        if recording {
+            frames,wanted:=len(host.profile_recording(s.app).frames),max(s.app.profiler.wanted,1)
+            ui.progress(ctx,{value=clamp(f32(frames)/f32(wanted),0,1),width=ui.GROW,height=ui.GROW,fill=ui.color_alpha(ui.tone(ctx,"danger"),48),radius=ui.metric(ctx,"radius_control")})
+            text=fmt.tprintf("%d / %d",frames,wanted)
+        }
+        if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=6,align_x=.Center,align_y=.Center}) {
+            // A dot records, a square stops.
+            if ui.box(ctx,{width=ui.fixed(8),height=ui.fixed(8),fill=ui.tone(ctx,"danger"),radius=1.5 if recording else 4}) {}
+            ui.label(ctx,text,ui.metric(ctx,"font_small"),color)
+        }
+    }
+}
+
+// The budget frames are marked against: its time alone while the panel is narrow.
+@(private)
+profiler_budget_menu :: proc(s:^Session,height,width:f32) {
+    g:=s.gui
+    ctx:=g.ctx
+    l:=&g.layout
+    id,popup:=ui.id(ctx,"profiler_budget"),ui.id(ctx,"profiler_budget_popup")
+    names,short:=PROFILER_BUDGET_NAMES,PROFILER_BUDGET_SHORT
+    label:=names[l.profiler_budget] if width>=350 else short[l.profiler_budget]
+    if ui.button(ctx,id,{label=label,tip="Frame budget",variant="well",height=height,size=ui.metric(ctx,"font_small"),active=ui.popup_is_open(ctx,popup),icon=.Chevron_Down,icon_size=13,icon_after=true,icon_color=ui.tone(ctx,"text_muted"),padding=7}).clicked {
+        anchor,_:=ui.widget_rect(ctx,id)
+        ui.popup_open(ctx,popup,anchor)
+    }
+    if ui.popup(ctx,popup,{min_width=160,align_right=true}) {
+        for budget in Profiler_Budget {
+            if ui.menu_item(ctx,ui.id(ctx,"profiler_budget_choice",int(budget)+1),names[budget],{checked=l.profiler_budget==budget}) {l.profiler_budget=budget}
+        }
+    }
+}
+
+// The history: a press on it freezes the panel on the frame under the
+// pointer, and a drag follows the pointer.
+@(private)
+profiler_history :: proc(s:^Session) {
+    p:=s.profiler
+    g:=s.gui
+    ctx:=g.ctx
+    id:=ui.id(ctx,"profiler_history")
+    it:=drawing(g,id,ui.GROW,ui.fixed(PROFILER_STRIP),profiler_history_draw,p)
+    rect,found:=ui.widget_rect(ctx,id)
+    kept:=profiler_kept(p)
+    if found && kept>0 {
+        index:=profiler_history_index(p,rect,ctx.pointer.x)
+        if it.pressed || it.active {profiler_select(p,index)}
+        if it.hot {
+            g.cursor=.Crosshair
+            sample:=profiler_sample_at(p,index)
+            ui.tooltip(ctx,fmt.tprintf("Frame %d: %s ms, CPU %s, GPU %s, %s",index+1,profiler_ms_text(sample.frame_ms),profiler_ms_text(sample.cpu_ms),profiler_ms_text(sample.gpu_ms),profiler_bound_text(profiler_bound(sample))))
+        }
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(14),gap=10,align_y=.Center}) {
+        key :: proc(ctx:^ui.Context,color:ui.Color,text:string) {
+            if ui.box(ctx,{width=ui.FIT,height=ui.FIT,gap=4,align_y=.Center}) {
+                if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=color,radius=1.5}) {}
+                ui.label(ctx,text,ui.metric(ctx,"font_axis"),ui.tone(ctx,"text_faint"))
+            }
+        }
+        key(ctx,ui.tone(ctx,"profile_cpu"),"CPU")
+        key(ctx,ui.tone(ctx,"profile_gpu"),"GPU")
+        key(ctx,ui.tone(ctx,"text_faint"),"Limit")
+        key(ctx,ui.tone(ctx,"profile_warn"),"Over budget")
+        key(ctx,ui.tone(ctx,"danger"),"Over 2×")
+    }
+}
+
+// A card: what it measures, its number as the frame shown has it, its graph
+// over the frames kept and a line under it. A click focuses the breakdown on it.
+// room: the width it has for what it shows.
+@(private)
+profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32) {
+    p:=s.profiler
+    g:=s.gui
+    ctx:=g.ctx
+    id:=ui.id(ctx,"profiler_card",int(card))
+    it:=ui.interact(ctx,id,{.Focusable})
+    on:=p.focus==card
+    if it.clicked {profiler_focus_set(s,.None if on else card)}
+    fill,stroke:=ui.tone(ctx,"well"),ui.tone(ctx,"well_stroke_hover" if it.hot else "well_stroke")
+    if on {fill,stroke=profiler_mix(fill,ui.tone(ctx,"toggle_on"),0.5),ui.tone(ctx,"accent")}
+    shown:=&p.shown
+    names:=PROFILER_CARD_NAMES
+    small,caption,axis:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption"),ui.metric(ctx,"font_axis")
+    faint,muted:=ui.tone(ctx,"text_faint"),ui.tone(ctx,"text_muted")
+    value,unit,meta,foot:string
+    color:=ui.tone(ctx,"text")
+    graph:Drawing_Proc
+    #partial switch card {
+    case .Frame:
+        value,unit,meta=profiler_ms_text(shown.frame_ms),"ms",fmt.tprintf("%.0f fps",shown.fps)
+        if shown.frame_ms>2*p.budget_ms {color=ui.tone(ctx,"danger")} else if shown.frame_ms>p.budget_ms {color=ui.tone(ctx,"profile_warn")}
+        foot=fmt.tprintf("p95 %s · max %s",profiler_ms_text(p.p95_ms),profiler_ms_text(p.peak_ms))
+        graph=profiler_frame_graph
+    case .Cpu:
+        value,unit,meta=profiler_ms_text(shown.cpu_ms),"ms",fmt.tprintf("+%s wait",profiler_ms_text(shown.wait_ms))
+        graph=profiler_cpu_graph
+    case .Gpu:
+        value,unit=profiler_ms_text(shown.gpu_ms),"ms"
+        foot=fmt.tprintf("%d × %d",shown.counters.render_width,shown.counters.render_height)
+        graph=profiler_gpu_graph
+    case .Memory:
+        value,unit="0",""
+        if shown.memory.gpu>0 {value,unit=fmt.tprintf("%.2f",f64(shown.memory.gpu)/f64(1<<30)),"GB VRAM"}
+        meta=profiler_bytes_text(shown.memory.process.resident)
+        graph=profiler_memory_graph
+    case .Scene:
+        value,unit=profiler_count_text(u64(shown.counters.visible_instances)),fmt.tprintf("/ %s",profiler_count_text(u64(shown.counters.instances)))
+        meta=fmt.tprintf("%d maps",shown.counters.shadow_maps)
+        foot=fmt.tprintf("%s triangles",profiler_count_text(profiler_triangles(&shown.counters)))
+        graph=profiler_scene_graph
+    case .Workers:
+        value,unit,meta=profiler_ms_text(shown.worker_ms),"ms",fmt.tprintf("%d jobs",shown.jobs)
+        foot="no allocations" if shown.allocations==0 else fmt.tprintf("%s allocations",profiler_count_text(shown.allocations))
+        graph=profiler_workers_graph
+    }
+    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.FIT,direction=.Column,padding={8,6,8,6},fill=fill,stroke=stroke,radius=ui.metric(ctx,"radius_control")}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(16),gap=6,align_y=.Center}) {
+            ui.label(ctx,names[card],small,muted)
+            ui.spacer(ctx)
+            if card==.Gpu {
+                // What bounds the frame: the GPU, the main thread, or the limit of the frames.
+                bound:=profiler_bound(shown)
+                dot:=ui.tone(ctx,"profile_gpu" if bound==.Gpu else "profile_cpu" if bound==.Cpu else "text_faint")
+                if ui.box(ctx,{width=ui.FIT,height=ui.fixed(15),gap=4,padding={4,0,5,0},align_y=.Center,fill=ui.tone(ctx,"chip_on"),radius=3}) {
+                    if ui.box(ctx,{width=ui.fixed(6),height=ui.fixed(6),fill=dot,radius=3}) {}
+                    ui.label(ctx,profiler_bound_text(bound),axis,muted)
+                }
+            } else {
+                ui.label(ctx,meta,caption,faint,font=ui.FONT_MONO)
+            }
+        }
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=5,align_y=.Baseline}) {
+            ui.label(ctx,value,ui.metric(ctx,"font_title"),color,font=ui.FONT_SEMIBOLD)
+            ui.label(ctx,unit,caption,faint,font=ui.FONT_MONO)
+        }
+        ui.spacer(ctx,-1,3)
+        if card==.Memory {
+            // Under a shorter graph, what the memory of the GPU and of the process is of.
+            drawing(g,ui.id(ctx,"profiler_graph",int(card)),ui.GROW,ui.fixed(PROFILER_GRAPH-9),graph,p,{.Passive})
+            pools:=[3]u64{shown.counters.texture_bytes,shown.counters.geometry_bytes,shown.memory.process.private}
+            colors:=[3]ui.Color{ui.tone(ctx,"profile_gpu"),ui.tone(ctx,"profile_cpu"),ui.tone(ctx,"profile_series")}
+            total:=f32(max(pools[0]+pools[1]+pools[2],1))
+            ui.spacer(ctx,-1,5)
+            if ui.box(ctx,{width=ui.GROW,height=ui.fixed(4),gap=1}) {
+                for pool,k in pools {
+                    if ui.box(ctx,{width=ui.percent(f32(pool)/total*0.98),height=ui.GROW,fill=colors[k],radius=1}) {}
+                }
+            }
+            profiler_card_keys(ctx,colors[:],{"tex","geo","cpu"},room)
+        } else {
+            drawing(g,ui.id(ctx,"profiler_graph",int(card)),ui.GROW,ui.fixed(PROFILER_GRAPH),graph,p,{.Passive})
+            if card==.Cpu {
+                colors:=profiler_cpu_colors(ctx)
+                profiler_card_keys(ctx,colors[:],{"game","render","editor","rest"},room)
+            } else {
+                ui.spacer(ctx,-1,4)
+                ui.label(ctx,foot,axis,faint,0,font=ui.FONT_MONO)
+            }
+        }
+    }
+}
+
+// The colors of a graph and what they are of, under it: as many as the card has room for.
+@(private)
+profiler_card_keys :: proc(ctx:^ui.Context,colors:[]ui.Color,names:[]string,room:f32) {
+    count,used:=0,f32(0)
+    for name in names {
+        used+=9+math.ceil(ui.text_width(&ctx.font,name,ui.metric(ctx,"font_axis")))+(7 if count>0 else 0)
+        if used>room {break}
+        count+=1
+    }
+    ui.spacer(ctx,-1,4)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(14),gap=7,align_y=.Center}) {
+        for name,k in names[:count] {
+            if ui.box(ctx,{width=ui.FIT,height=ui.FIT,gap=3,align_y=.Center}) {
+                if ui.box(ctx,{width=ui.fixed(6),height=ui.fixed(6),fill=colors[k],radius=1.5}) {}
+                ui.label(ctx,name,ui.metric(ctx,"font_axis"),ui.tone(ctx,"text_faint"))
+            }
+        }
+    }
+}
+
+// What a frozen frame over the budget took most over its usual time in: a
+// click shows its tab with its group open.
+@(private)
+profiler_notice :: proc(s:^Session) {
+    p:=s.profiler
+    n:=p.notice
+    if !n.shown {return}
+    ctx:=s.gui.ctx
+    id:=ui.id(ctx,"profiler_notice")
+    it:=ui.interact(ctx,id,{.Focusable})
+    name:=profiler_pass_name(&p.passes[n.index]) if n.pass else profiler_zone_name(&p.zones[n.index])
+    if it.clicked {
+        profiler_tab_set(s,.Gpu if n.pass else .Cpu)
+        p.focus,p.focus_all=.None,false
+        if n.pass {
+            p.category_open+={p.passes[n.index].category}
+        } else {
+            part:=p.zones[n.index].part
+            p.part_open[int(part) if part>=0 else len(PROFILE_PARTS)]=true
+        }
+    }
+    bad:=p.shown.frame_ms>2*p.budget_ms
+    warn:=ui.tone(ctx,"profile_warn")
+    fill,stroke:=ui.color_alpha(warn,18),ui.color_alpha(warn,56)
+    if bad {fill,stroke=ui.tone(ctx,"danger_surface"),ui.tone(ctx,"danger_stroke")}
+    if it.hot {stroke=ui.color_alpha(stroke,150)}
+    small:=ui.metric(ctx,"font_small")
+    if ui.box(ctx,{id=id,width=ui.GROW,height=ui.fixed(ui.metric(ctx,"row")),gap=7,padding={8,0,8,0},align_y=.Center,fill=fill,stroke=stroke,radius=ui.metric(ctx,"radius_control")}) {
+        ui.label(ctx,fmt.tprintf("+%s ms",profiler_ms_text(n.over_ms)),ui.metric(ctx,"font_caption"),ui.tone(ctx,"danger_soft") if bad else warn,font=ui.FONT_MONO)
+        ui.label(ctx,name,small,ui.tone(ctx,"text"),0,fade=true)
+        ui.label(ctx,fmt.tprintf("usual %s",profiler_ms_text(n.usual_ms)),ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_faint"),font=ui.FONT_MONO)
+    }
+}
+
+// The tabs of the breakdown, the last one wider for its longer name.
+@(private)
+profiler_tabs :: proc(s:^Session,width:f32) {
+    ctx:=s.gui.ctx
+    names:=PROFILER_TAB_NAMES
+    tab:=s.gui.layout.profiler_tab
+    if kit.segments(ctx,ui.GROW,28) {
+        for candidate in Profiler_Tab {
+            look:=ui.Layout{width=ui.grow(),height=ui.fixed(24)}
+            if candidate==.Counters {look.width=ui.percent(0.44)}
+            if ui.button(ctx,ui.id(ctx,"profiler_tab",int(candidate)+1),{label=names[candidate],variant="tab",active=tab==candidate,size=ui.metric(ctx,"font_small"),center=true,layout=&look}).clicked {profiler_tab_set(s,candidate)}
+        }
+    }
+}
+
+// The card the breakdown is focused on, which a click frees it of, and what the focus hides.
+@(private)
+profiler_focus_row :: proc(s:^Session,hidden:int) {
+    p:=s.profiler
+    focus:=PROFILER_FOCUS
+    if p.focus==.None || focus[p.focus].tab!=s.gui.layout.profiler_tab {return}
+    ctx:=s.gui.ctx
+    names:=PROFILER_CARD_NAMES
+    caption:=ui.metric(ctx,"font_caption")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=6,align_y=.Center}) {
+        ui.label(ctx,"Focus",caption,ui.tone(ctx,"text_faint"))
+        if ui.button(ctx,ui.id(ctx,"profiler_focus_clear"),{label=names[p.focus],icon=.Cross,icon_after=true,icon_size=10,variant="toggle",active=true,height=20,size=caption}).clicked {profiler_focus_set(s,.None)}
+        ui.spacer(ctx)
+        if hidden>0 {
+            label:="Hide the others" if p.focus_all else fmt.tprintf("%d more %s",hidden,"section" if hidden==1 else "sections")
+            if ui.button(ctx,ui.id(ctx,"profiler_focus_all"),{label=label,variant="ghost",height=20,size=caption}).clicked {p.focus_all=!p.focus_all}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- rows of the breakdown
+
+Profiler_Row :: struct {
+    name:string,
+    note:string,     // after the name, fainter: who owns a zone, what a pass sent
+    value,share:string,
+    bar:f32,         // 0 to 1 of the row
+    color:ui.Color,  // of its bar, and of its swatch when it has one
+    swatch:bool,
+    indent:int,
+    idle:bool,       // a wait, not work: its name and its bar say so
+    foldable,open:bool,
+    over:string,     // frozen: what it took over its usual time; "": nothing to say
+}
+
+// A row of the breakdown: a bar from its left edge behind its name and its
+// numbers, so that the bars of the rows compare. Returns true when it was clicked.
+@(private)
+profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) {
+    hot:bool
+    if r.foldable {
+        it:=ui.interact(ctx,id,{.Focusable})
+        clicked,hot=it.clicked,it.hot
+    }
+    small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
+    if ui.box(ctx,{id=id if r.foldable else 0,width=ui.GROW,height=ui.fixed(PROFILER_ROW),direction=.Stack,fill=ui.tone(ctx,"chip") if hot else {},radius=4}) {
+        if r.bar>0 {
+            if ui.box(ctx,{width=ui.percent(clamp(r.bar,0.01,1)),height=ui.fixed(PROFILER_ROW-8),self_y=.Center,fill=ui.color_alpha(ui.tone(ctx,"text_faint") if r.idle else r.color,44),radius=3}) {}
+        }
+        if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=6,padding={6+f32(r.indent)*10,0,6,0},align_y=.Center}) {
+            if r.foldable {ui.icon(ctx,.Chevron_Down if r.open else .Chevron_Right,ui.tone(ctx,"text_faint"),10)} else if r.indent==0 {ui.spacer(ctx,10,0)}
+            if r.swatch {
+                if ui.box(ctx,{width=ui.fixed(8),height=ui.fixed(8),fill=r.color,radius=2}) {}
+            }
+            ui.label(ctx,r.name,small,ui.tone(ctx,"text_faint" if r.idle else "text_body"),0,font=ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR,fade=true)
+            if r.note!="" {ui.label(ctx,r.note,caption,ui.tone(ctx,"text_faint"))}
+            if r.over!="" {ui.label(ctx,r.over,caption,ui.tone(ctx,"profile_warn"),font=ui.FONT_MONO)}
+            ui.label(ctx,r.value,small,ui.tone(ctx,"text"),44,font=ui.FONT_MONO)
+            if r.share!="" {ui.label(ctx,r.share,caption,ui.tone(ctx,"text_faint"),34,font=ui.FONT_MONO)}
+        }
+    }
+    return
+}
+
+// The head of the columns of a list of rows.
+@(private)
+profiler_columns :: proc(ctx:^ui.Context,name,value,share:string) {
+    caption:=ui.metric(ctx,"font_caption")
+    faint:=ui.tone(ctx,"text_faint")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=6,padding={22,0,6,0},align_y=.Center}) {
+        ui.label(ctx,name,caption,faint,0)
+        ui.label(ctx,value,caption,faint,44)
+        if share!="" {ui.label(ctx,share,caption,faint,34)}
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"row_rule")}) {}
+}
+
+// A counter: its name and what it counts.
+@(private)
+profiler_counter :: proc(ctx:^ui.Context,name,value:string,color:ui.Color={}) {
+    small:=ui.metric(ctx,"font_small")
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(PROFILER_ROW),gap=8,padding={6,0,6,0},align_y=.Center}) {
+        ui.label(ctx,name,small,color if color!={} else ui.tone(ctx,"text_muted"),0,fade=true)
+        ui.label(ctx,value,small,color if color!={} else ui.tone(ctx,"text"),font=ui.FONT_MONO)
+    }
+}
+
+// A counter with what it has of its room, which turns to a warning past nine tenths.
+@(private)
+profiler_meter :: proc(ctx:^ui.Context,name,value:string,part:f32) {
+    profiler_counter(ctx,name,value)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(6),padding={6,0,6,2}}) {
+        ui.progress(ctx,{value=clamp(part,0,1),width=ui.GROW,height=ui.fixed(4),fill=ui.tone(ctx,"profile_warn" if part>0.9 else "profile_gpu"),track=ui.tone(ctx,"chip_on"),radius=2})
+    }
+}
+
+@(private)
+profiler_over_text :: proc(p:^Live_Profiler,shown,usual:f32) -> string {
+    if !p.paused || shown-usual<PROFILER_NOTICE_MS {return ""}
+    return fmt.tprintf("+%s",profiler_ms_text(shown-usual))
+}
+
+@(private)
+profiler_share_text :: proc(part,whole:f32) -> string {
+    if whole<=0 {return ""}
+    return fmt.tprintf("%.0f%%",clamp(part/whole,0,9.99)*100)
+}
+
+// What a pass sent to the GPU: its draws, or its dispatches.
+@(private)
+profiler_commands_text :: proc(c:rhi.Pass_Commands) -> string {
+    draws,dispatches:=c.draws+c.indirect_draws,c.dispatches+c.indirect_dispatches
+    switch {
+    case draws>0 && dispatches>0: return fmt.tprintf("%d draws, %d dispatches",draws,dispatches)
+    case draws>0:      return fmt.tprintf("%d %s",draws,"draw" if draws==1 else "draws")
+    case dispatches>0: return fmt.tprintf("%d %s",dispatches,"dispatch" if dispatches==1 else "dispatches")
+    }
+    return ""
+}
+
+// The GPU passes of the frame shown: a row a category, the one that took
+// most first, which opens into its passes.
+@(private)
+profiler_gpu_rows :: proc(s:^Session) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    shown:=&p.shown
+    totals,usual:[Profiler_Category]f32
+    counts:[Profiler_Category]int
+    for &pass,i in p.passes[:p.pass_count] {
+        totals[pass.category]+=shown.pass_ms[i]
+        usual[pass.category]+=p.usual.pass_ms[i]
+        counts[pass.category]+=1
+    }
+    kit.section(ctx,"GPU passes",fmt.tprintf("%s ms",profiler_ms_text(shown.gpu_ms)))
+    if p.pass_count==0 {
+        ui.label(ctx,"The GPU reported no passes yet",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        return
+    }
+    order:[len(Profiler_Category)]Profiler_Category
+    count:=0
+    for category in Profiler_Category {
+        if counts[category]==0 {continue}
+        at:=count
+        for at>0 && totals[order[at-1]]<totals[category] {order[at]=order[at-1];at-=1}
+        order[at]=category
+        count+=1
+    }
+    largest:=max(totals[order[0]],1e-6)
+    names,colors:=PROFILER_CATEGORY_NAMES,PROFILER_CATEGORY_COLORS
+    profiler_columns(ctx,"Pass","ms","GPU")
+    for category in order[:count] {
+        open:=category in p.category_open
+        if profiler_row(ctx,ui.id(ctx,"profiler_category",int(category)+1),{name=names[category],value=profiler_ms_text(totals[category]),share=profiler_share_text(totals[category],shown.gpu_ms),
+            bar=totals[category]/largest,color=colors[category],swatch=true,foldable=true,open=open,over=profiler_over_text(p,totals[category],usual[category])}) {
+            p.category_open~={category}
+        }
+        if !open {continue}
+        passes:[PROFILER_PASSES]int
+        listed:=0
+        for &pass,i in p.passes[:p.pass_count] {
+            if pass.category!=category {continue}
+            at:=listed
+            for at>0 && shown.pass_ms[passes[at-1]]<shown.pass_ms[i] {passes[at]=passes[at-1];at-=1}
+            passes[at]=i
+            listed+=1
+        }
+        for i in passes[:listed] {
+            pass:=&p.passes[i]
+            profiler_row(ctx,0,{name=profiler_pass_name(pass),note=profiler_commands_text(pass.commands),value=profiler_ms_text(shown.pass_ms[i]),share=profiler_share_text(shown.pass_ms[i],shown.gpu_ms),
+                bar=shown.pass_ms[i]/largest,color=colors[category],indent=2,over=profiler_over_text(p,shown.pass_ms[i],p.usual.pass_ms[i])})
+        }
+    }
+}
+
+// The frame as one bar: what the main thread worked on, then what it waited
+// for, with the budget marked across it.
+@(private)
+profiler_frame_bar :: proc(s:^Session) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    shown:=&p.shown
+    kit.section(ctx,"Frame",fmt.tprintf("%s of %s ms",profiler_ms_text(shown.frame_ms),profiler_ms_text(p.budget_ms)))
+    layers:=profiler_cpu_layers(shown)
+    colors:=profiler_cpu_colors(ctx)
+    idle:=ui.color_alpha(ui.tone(ctx,"text_faint"),90)
+    parts:=[6]f32{layers[0],layers[1],layers[2],layers[3],shown.wait_ms,shown.pacing_ms}
+    fills:=[6]ui.Color{colors[0],colors[1],colors[2],colors[3],idle,ui.color_alpha(idle,50)}
+    names:=[6]string{"Game","Render","Editor","Rest","GPU wait","Pacing"}
+    total:f32
+    for part in parts {total+=part}
+    scale:=max(total,p.budget_ms*1.1,1e-6)
+    if ui.box(ctx,{width=ui.GROW,height=ui.fixed(16),direction=.Stack,padding={6,0,6,0}}) {
+        if ui.box(ctx,{width=ui.GROW,height=ui.fixed(10),self_y=.Center,fill=ui.tone(ctx,"well"),radius=2,clip_x=true}) {
+            for part,k in parts {
+                if part<=0 {continue}
+                if ui.box(ctx,{width=ui.percent(part/scale),height=ui.GROW,fill=fills[k]}) {}
+            }
+        }
+        if ui.box(ctx,{width=ui.GROW,height=ui.GROW}) {
+            if ui.box(ctx,{width=ui.percent(clamp(p.budget_ms/scale,0,1)),height=ui.GROW}) {}
+            if ui.box(ctx,{width=ui.fixed(1),height=ui.GROW,fill=ui.tone(ctx,"text")}) {}
+        }
+    }
+    if ui.box(ctx,{width=ui.GROW,height=ui.FIT,direction=.Wrap,gap=8,padding={6,2,6,4}}) {
+        for name,k in names {
+            if ui.box(ctx,{width=ui.FIT,height=ui.fixed(16),gap=4,align_y=.Center}) {
+                if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=fills[k],radius=1.5}) {}
+                ui.label(ctx,name,ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_faint"))
+                ui.label(ctx,profiler_ms_text(parts[k]),ui.metric(ctx,"font_caption"),ui.tone(ctx,"text_muted"),font=ui.FONT_MONO)
+            }
+        }
+    }
+}
+
+// Who declares the function a zone measures.
+@(private)
+profiler_owner_text :: proc "contextless" (zone:^Profiler_Zone) -> string {
+    switch zone.owner {
+    case .Game:   return "game"
+    case .Engine: return "engine"
+    case .Plugin: return string(zone.plugin[:zone.plugin_length])
+    }
+    return ""
+}
+
+// The main thread: the parts of the frame, the one that took most first, each
+// opening into the zones that ran under it. The waits of the frame are not
+// work, and say what they wait for.
+@(private)
+profiler_zone_rows :: proc(s:^Session) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    shown:=&p.shown
+    kit.section(ctx,"Main thread",fmt.tprintf("%s ms of work",profiler_ms_text(shown.cpu_ms)))
+    parts:=PROFILE_PARTS
+    order:[len(PROFILE_PARTS)]int
+    for &part,i in order {part=i}
+    for i in 1..<len(order) {
+        for at:=i;at>0 && shown.part_ms[order[at-1]]<shown.part_ms[order[at]];at-=1 {order[at-1],order[at]=order[at],order[at-1]}
+    }
+    largest:=max(shown.part_ms[order[0]],1e-6)
+    profiler_columns(ctx,"Zone","Self","Total")
+    cpu,series:=ui.tone(ctx,"profile_cpu"),ui.tone(ctx,"profile_series")
+    for part in order {
+        total:=shown.part_ms[part]
+        children:=part==PROFILER_PART_RENDER
+        for &zone in p.zones[:p.zone_count] {children||=int(zone.part)==part}
+        if total<=0 && !children {continue}
+        open:=p.part_open[part]
+        pacing:=part==PROFILER_PART_PACING
+        if profiler_row(ctx,ui.id(ctx,"profiler_part",part+1),{name=parts[part],note="the frame limit or the display" if pacing else "",value="",share=profiler_ms_text(total),bar=total/largest,color=cpu,idle=pacing,
+            foldable=children,open=open,over=profiler_over_text(p,total,p.usual.part_ms[part])}) {
+            p.part_open[part]=!open
+        }
+        if !open || !children {continue}
+        if part==PROFILER_PART_RENDER {
+            // Not zones: what the renderer measures of its own frame.
+            profiler_row(ctx,0,{name="prepare",value="",share=profiler_ms_text(shown.prepare_ms),bar=shown.prepare_ms/largest,color=series,indent=2})
+            profiler_row(ctx,0,{name="gpu wait",note="a frame slot of the GPU",value="",share=profiler_ms_text(shown.wait_ms),bar=shown.wait_ms/largest,color=series,indent=2,idle=true})
+            profiler_row(ctx,0,{name="record",value="",share=profiler_ms_text(shown.record_ms),bar=shown.record_ms/largest,color=series,indent=2})
+            profiler_row(ctx,0,{name="submit",value="",share=profiler_ms_text(shown.end_ms),bar=shown.end_ms/largest,color=series,indent=2})
+        }
+        profiler_zones_of(p,ctx,part,largest)
+    }
+    // The zones under none of the parts.
+    stray:=false
+    for &zone,i in p.zones[:p.zone_count] {stray||=zone.part<0 && shown.zone_total[i]>0}
+    if stray {
+        open:=p.part_open[len(PROFILE_PARTS)]
+        if profiler_row(ctx,ui.id(ctx,"profiler_part",len(PROFILE_PARTS)+1),{name="other",value="",share="",color=cpu,foldable=true,open=open}) {p.part_open[len(PROFILE_PARTS)]=!open}
+        if open {profiler_zones_of(p,ctx,-1,largest)}
+    }
+}
+
+// The zones that ran under a part in the frame shown, the one that took most first.
+@(private)
+profiler_zones_of :: proc(p:^Live_Profiler,ctx:^ui.Context,part:int,largest:f32) {
+    shown:=&p.shown
+    zones:[PROFILER_ZONES]int
+    listed:=0
+    for &zone,i in p.zones[:p.zone_count] {
+        if int(zone.part)!=part || shown.zone_total[i]<=0 {continue}
+        at:=listed
+        for at>0 && shown.zone_total[zones[at-1]]<shown.zone_total[i] {zones[at]=zones[at-1];at-=1}
+        zones[at]=i
+        listed+=1
+    }
+    series:=ui.tone(ctx,"profile_series")
+    for i in zones[:listed] {
+        zone:=&p.zones[i]
+        profiler_row(ctx,0,{name=profiler_zone_name(zone),note=profiler_owner_text(zone),value=profiler_ms_text(shown.zone_self[i]),share=profiler_ms_text(shown.zone_total[i]),
+            bar=shown.zone_total[i]/largest,color=series,indent=2+clamp(int(zone.depth)-2,0,2),over=profiler_over_text(p,shown.zone_self[i],p.usual.zone_self[i])})
+    }
+}
+
+// The other threads of the job system: what each spent in jobs in the frame shown.
+@(private)
+profiler_worker_rows :: proc(s:^Session) {
+    p:=s.profiler
+    ctx:=s.gui.ctx
+    shown:=&p.shown
+    kit.section(ctx,"Workers",fmt.tprintf("%s ms in %d jobs",profiler_ms_text(shown.worker_ms),shown.jobs))
+    if p.workers==0 {
+        ui.label(ctx,"No job ran on another thread",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_faint"))
+        return
+    }
+    largest:=f32(1e-6)
+    for ms in shown.thread_ms[:p.workers] {largest=max(largest,ms)}
+    for ms,thread in shown.thread_ms[:p.workers] {
+        profiler_row(ctx,0,{name=fmt.tprintf("worker %d",thread+1),value=profiler_ms_text(ms),share=profiler_share_text(ms,shown.frame_ms),bar=ms/largest,color=ui.tone(ctx,"profile_series")})
+    }
+}
+
+// What the allocator of the application gave in the frame shown: a stable frame gives nothing.
+@(private)
+profiler_allocation_rows :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    shown:=&s.profiler.shown
+    kit.section(ctx,"Allocations",)
+    warn:=ui.tone(ctx,"profile_warn") if shown.allocations>0 else ui.Color{}
+    profiler_counter(ctx,"Allocations in the frame",fmt.tprintf("%d",shown.allocations),warn)
+    profiler_counter(ctx,"Bytes in the frame",profiler_bytes_text(shown.allocated_bytes),warn)
+}
+
+@(private)
+profiler_memory_rows :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    shown:=&s.profiler.shown
+    c:=&shown.counters
+    kit.section(ctx,"GPU memory",profiler_bytes_text(shown.memory.gpu))
+    // Device memory that was full sends resources to system memory, which slows every frame.
+    if c.host_memory>0 {profiler_counter(ctx,"Resources in system memory",fmt.tprintf("%d",c.host_memory),ui.tone(ctx,"danger"))}
+    profiler_counter(ctx,"Texture pool",fmt.tprintf("%s in %d",profiler_bytes_text(c.texture_bytes),c.textures))
+    if c.textures_pending+c.textures_reduced>0 {profiler_counter(ctx,"Textures pending, reduced",fmt.tprintf("%d, %d",c.textures_pending,c.textures_reduced))}
+    if c.geometry_bytes>0 {
+        used:=c.geometry_bytes-min(c.geometry_free,c.geometry_bytes)
+        profiler_meter(ctx,"Geometry pool",fmt.tprintf("%s of %s",profiler_bytes_text(used),profiler_bytes_text(c.geometry_bytes)),f32(f64(used)/f64(c.geometry_bytes)))
+        profiler_counter(ctx,"Largest free range",profiler_bytes_text(c.geometry_free_largest))
+    }
+    if c.page_slots>0 {profiler_meter(ctx,"Geometry pages",fmt.tprintf("%d of %d",c.pages_resident,c.page_slots),f32(c.pages_resident)/f32(c.page_slots))}
+    if c.transient_ring_bytes>0 {
+        profiler_meter(ctx,"Transient ring",fmt.tprintf("%s of %s",profiler_bytes_text(c.transient_bytes),profiler_bytes_text(c.transient_ring_bytes)),f32(f64(c.transient_bytes)/f64(c.transient_ring_bytes)))
+    }
+    profiler_counter(ctx,"Ray structures",profiler_bytes_text(c.ray_bytes))
+    profiler_counter(ctx,"View targets",profiler_bytes_text(c.view_target_bytes))
+}
+
+@(private)
+profiler_process_rows :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    memory:=&s.profiler.shown.memory
+    kit.section(ctx,"Process")
+    profiler_counter(ctx,"Resident",profiler_bytes_text(memory.process.resident))
+    profiler_counter(ctx,"Private",profiler_bytes_text(memory.process.private))
+    profiler_counter(ctx,"World",profiler_bytes_text(u64(max(memory.world,0))))
+}
+
+@(private)
+profiler_scene_rows :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    c:=&s.profiler.shown.counters
+    kit.section(ctx,"Scene")
+    profiler_counter(ctx,"Entities alive",fmt.tprintf("%d",c.entities))
+    profiler_meter(ctx,"Instances visible",fmt.tprintf("%d of %d",c.visible_instances,c.instances),f32(c.visible_instances)/f32(max(c.instances,1))*0.9)
+    profiler_counter(ctx,"Culled, occluded",fmt.tprintf("%d, %d",c.culled_instances,c.occluded_instances))
+    profiler_counter(ctx,"Visible clusters",profiler_count_text(u64(c.visible_clusters)))
+    profiler_counter(ctx,"Rastered triangles",profiler_count_text(profiler_triangles(c)))
+    for kind in gpu.Draw_Kind {
+        if c.visible[kind].instances==0 && c.rastered[kind]==0 {continue}
+        profiler_counter(ctx,fmt.tprintf("    %v",kind),fmt.tprintf("%d, %s tris",c.visible[kind].instances,profiler_count_text(u64(c.rastered[kind]))))
+    }
+    profiler_counter(ctx,"Lights",fmt.tprintf("%d",c.lights))
+    profiler_counter(ctx,"Probes traced",fmt.tprintf("%d of %d",c.probes_traced,c.probes))
+}
+
+@(private)
+profiler_draw_rows :: proc(s:^Session) {
+    ctx:=s.gui.ctx
+    c:=&s.profiler.shown.counters
+    kit.section(ctx,"Draw")
+    profiler_counter(ctx,"Draws",fmt.tprintf("%d",c.commands.draws))
+    profiler_counter(ctx,"Indirect draws, records",fmt.tprintf("%d, %d",c.commands.indirect_draws,c.commands.indirect_records))
+    profiler_counter(ctx,"Dispatches",fmt.tprintf("%d",c.commands.dispatches+c.commands.indirect_dispatches))
+    profiler_counter(ctx,"Pipeline binds",fmt.tprintf("%d",c.commands.pipeline_binds))
+    profiler_counter(ctx,"Shadow maps",fmt.tprintf("%d",c.shadow_maps))
+    profiler_counter(ctx,"Shadow triangles",profiler_count_text(u64(c.shadow_triangles)))
+}

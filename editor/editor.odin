@@ -184,6 +184,7 @@ Session :: struct {
     camera_run:Camera_Preview_Run,
     edit_layout:Layout,
     edit_chat_open,play_chat_open,play_chat_input_released:bool,
+    play_chat_over_profiler:bool, // the chat of a pause opened over the Profiler, which comes back when it closes
     requests:Requests,
     project_root:string, // absolute, with forward slashes
     engine_root:string,  // empty when unknown: Build cannot run
@@ -271,6 +272,7 @@ Session :: struct {
     projects:^Projects,
     api:^Api,
     profiles:Profiles,
+    profiler:^Live_Profiler,
 }
 
 // The World the editor shows and edits this frame: that of the run of the
@@ -972,9 +974,10 @@ play_view_enter :: proc(s:^Session,simulate:bool) {
     if !simulate {
         s.edit_layout=s.gui.layout
         s.edit_chat_open=ai_chat_open(s.ai)
-        s.gui.layout.left_open=false
+        // The game takes the place of the panels, but of the Profiler: open, it stays to measure the game.
+        s.gui.layout.left_open=s.gui.layout.left_open && library_tab_shown(s)==.Profiler
         ai_chat_show(s.ai,false);ai_chat_focus(s.ai,false)
-        s.play_chat_open,s.play_chat_input_released=false,false
+        s.play_chat_open,s.play_chat_input_released,s.play_chat_over_profiler=false,false,false
         if s.gui.ctx!=nil {s.gui.ctx.edit={};ui.popup_close(s.gui.ctx)}
     }
     s.app.has_script_input,s.app.script_input,s.app.script_frame_input=false,{},{}
@@ -1105,9 +1108,12 @@ play_heir :: proc(s:^Session) -> int {
 play_view_restore :: proc(s:^Session) {
     if s.mode==.Edit {return}
     if !simulating(s) {
+        // The panels come back as editing left them, at the width the left one was dragged to meanwhile.
+        left_width:=s.gui.layout.left_width
         s.gui.layout=s.edit_layout
+        s.gui.layout.left_width=left_width
         ai_chat_show(s.ai,s.edit_chat_open);ai_chat_focus(s.ai,false)
-        s.play_chat_open,s.play_chat_input_released=false,false
+        s.play_chat_open,s.play_chat_input_released,s.play_chat_over_profiler=false,false,false
         if s.gui.ctx!=nil {s.gui.ctx.edit={};ui.popup_close(s.gui.ctx)}
     }
     tools_release(s)
@@ -1240,7 +1246,8 @@ session_bind :: proc(s:^Session) -> bool {
     s.kai_authorship=core.world_storage_of(ref,Kai_Authorship)
     s.projects=core.world_storage_of(ref,Projects)
     s.api=core.world_storage_of(ref,Api)
-    return !(s.selection==nil || s.edits==nil || s.document==nil || s.viewport==nil || s.gui==nil || s.console==nil || s.build==nil || s.outliner==nil || s.inspector==nil || s.content==nil || s.materials==nil || s.thumbnails==nil || s.graphics==nil || s.preferences==nil || s.importer==nil || s.finder==nil || s.ai==nil || s.play_players==nil || s.play_history==nil || s.processes==nil || s.view_modes==nil || s.panels==nil || s.kai==nil || s.kai_authorship==nil || s.projects==nil)
+    s.profiler=core.world_storage_of(ref,Live_Profiler)
+    return !(s.profiler==nil || s.selection==nil || s.edits==nil || s.document==nil || s.viewport==nil || s.gui==nil || s.console==nil || s.build==nil || s.outliner==nil || s.inspector==nil || s.content==nil || s.materials==nil || s.thumbnails==nil || s.graphics==nil || s.preferences==nil || s.importer==nil || s.finder==nil || s.ai==nil || s.play_players==nil || s.play_history==nil || s.processes==nil || s.view_modes==nil || s.panels==nil || s.kai==nil || s.kai_authorship==nil || s.projects==nil)
 }
 
 // What Session holds that core.value_free cannot free: the arenas of the

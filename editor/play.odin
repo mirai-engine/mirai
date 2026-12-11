@@ -27,11 +27,15 @@ play_chat_set :: proc(s:^Session,open:bool) {
     ai_chat_show(s.ai,open)
     if s.play_chat_open==open {return}
     s.play_chat_open=open
+    l:=&s.gui.layout
     if open {
         s.play_chat_input_released,s.play_input_released=s.play_input_released,true
+        s.play_chat_over_profiler=l.left_open && library_tab_shown(s)==.Profiler
         library_select(s,.Ai)
     } else {
-        s.gui.layout.left_open=false
+        // The Profiler the chat opened over comes back; else the panel folds.
+        if s.play_chat_over_profiler {l.library_tab=.Profiler} else {l.left_open=false}
+        s.play_chat_over_profiler=false
         ai_chat_focus(s.ai,false)
         if s.gui.ctx!=nil {s.gui.ctx.edit={};ui.popup_close(s.gui.ctx)}
         s.play_input_released=s.play_chat_input_released

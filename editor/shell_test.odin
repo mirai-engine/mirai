@@ -84,7 +84,7 @@ the_editor_shell_keeps_the_compact_create_and_details_panels :: proc(t:^testing.
         testing.expect(t,found)
         testing.expect_value(t,left.x,RAIL_WIDTH)
         testing.expect_value(t,left.y,ui.metric(&ctx,"bar_height")+DOCUMENT_TOOLBAR_HEIGHT)
-        testing.expect_value(t,left.w,LEFT_WIDTH.max)
+        testing.expect_value(t,left.w,LEFT_DEFAULT)
         testing.expect_value(t,left.h,size.y-(ui.metric(&ctx,"bar_height")+DOCUMENT_TOOLBAR_HEIGHT))
         rail,rail_shown:=ui.widget_rect(&ctx,shell_id(&g,"rail"))
         testing.expect(t,rail_shown && rail.x==0 && rail.y==left.y && rail.w==RAIL_WIDTH && rail.h==left.h)

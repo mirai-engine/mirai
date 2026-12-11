@@ -18,10 +18,19 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   omit scene graphics and add variants/Preview sunlight; Watch hides edit tools.
   `Graphics_Settings.show_fps` sits beside Graphics (top-right in standalone).
 - **Rail (44 pt) & left panel (320 pt):** Create, Content Browser (startup default), Hierarchy
-  (scene outliner or `Asset_Document_Provider.hierarchy`), World, AI, [Kai](kai.md#working-copy).
-  Scene draws 16 pt behind rounded right corners. `DOCUMENT_LIBRARY_TABS` filters tabs per document
-  type (prefab omits World; asset doc keeps Content/AI/Kai + optional Hierarchy). In Play the panel
-  minimizes (only AI opens when paused).
+  (scene outliner or `Asset_Document_Provider.hierarchy`), World, AI, [Kai](kai.md#working-copy),
+  Profiler. Scene draws 16 pt behind rounded right corners. `DOCUMENT_LIBRARY_TABS` filters tabs
+  per document type (prefab omits World; asset doc keeps Content/AI/Kai + optional Hierarchy and
+  has no Profiler). The right edge drags the panel between `LEFT_WIDTH` 320 and 440 pt
+  (`Layout.left_width`, 0 = default); `left_width_snap` holds the default within `LEFT_SNAP`.
+  In Play the panel minimizes and overlays the game when shown: AI opens only when paused, the
+  Profiler stays open if it was at Play start and its rail button works throughout
+  (`play_panel_shown`).
+- **Profiler tab** (`editor/profiler_ui.odin`, storage `Live_Profiler`): 120-frame history
+  (press/drag freezes on a frame), six cards, and GPU passes / CPU zones / counters of the frame
+  shown. Live it asks `host.profile_request` each frame it shows and reads
+  `host.profile_live_passes`; Record runs `profile_begin` and shows the capture frozen. Also
+  opened by the toolbar fps readout and View > Profiler (`profiler_panel`).
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;

@@ -17,7 +17,7 @@ the_rail_and_a_docked_details_take_their_edges_and_the_left_panel_does_not_move_
     l:=&g.layout
     left,right:=dock_widths(&s)
     testing.expect(t,left==RAIL_WIDTH && right==0,"the view is the same with the left panel, and Details floats over it")
-    testing.expect_value(t,dock_scene_left(&s),RAIL_WIDTH+LEFT_WIDTH.max-LEFT_UNDER)
+    testing.expect_value(t,dock_scene_left(&s),RAIL_WIDTH+LEFT_DEFAULT-LEFT_UNDER)
     l.right_mode=.Docked
     _,right=dock_widths(&s)
     testing.expect(t,right==width_of(RIGHT_WIDTH,1600),"Docked as the global mode docks a scene")
@@ -54,8 +54,8 @@ an_asset_document_fills_the_window_from_under_the_left_panel :: proc(t:^testing.
     g:=Editor_Ui{ctx=&ctx,layout=LAYOUT_DEFAULT}
     s:=Session{gui=&g}
     bars:=ui.metric(&ctx,"bar_height")+toolbar_height(&g)
-    g.rects.left={RAIL_WIDTH,bars,LEFT_WIDTH.max,900-bars}
-    x0:=RAIL_WIDTH+LEFT_WIDTH.max-LEFT_UNDER
+    g.rects.left={RAIL_WIDTH,bars,LEFT_DEFAULT,900-bars}
+    x0:=RAIL_WIDTH+LEFT_DEFAULT-LEFT_UNDER
     testing.expect_value(t,asset_workspace_rect(&g),ui.Rect{x0,bars,1600-x0,900-bars})
     testing.expect_value(t,asset_workspace(&g).padding,[4]f32{LEFT_UNDER,0,0,0})
     document,details,_:=asset_workspace_details(&s)
@@ -111,7 +111,7 @@ each_type_of_document_has_its_tabs_of_the_left_panel :: proc(t:^testing.T) {
     g:=Editor_Ui{ctx=&ctx,layout=LAYOUT_DEFAULT}
     m:=new(Ai);defer free(m)
     s:=Session{gui=&g,ai=m}
-    testing.expect_value(t,library_tabs(&s),Library_Tabs{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai})
+    testing.expect_value(t,library_tabs(&s),Library_Tabs{.Editor,.Content,.Hierarchy,.World,.Ai,.Kai,.Profiler})
     g.layout.library_tab=.Hierarchy
     testing.expect_value(t,library_tab_shown(&s),Library_Tab.Hierarchy)
     // An asset document in front has no Hierarchy of the scene: the first tab it has shows.

@@ -30,6 +30,7 @@ PROFILE_PASS_NAMES :: 128      // the last one names every pass that did not fit
 PROFILE_PASS_NAME_BYTES :: 32
 PROFILE_MAIN :: jobs.OWNER     // the ring of the main thread, worker 0 of the job system
 PROFILE_GPU_LATE :: rhi.MAX_FRAMES_IN_FLIGHT+2 // frames a recording runs past its last one for the GPU times of that one
+PROFILE_LIVE_PASSES :: 128     // GPU passes of one frame kept by name for whoever reads them as they happen; the last one takes those that did not fit
 
 Profile_Frame :: struct {
     number:u32,       // the frame of base.Profile that the zones of this frame carry
@@ -69,6 +70,27 @@ Profile_Pass :: struct {
     commands:rhi.Pass_Commands,
 }
 
+// A GPU pass of the frames whose timings came back last, by name: the sum of
+// the passes of that name.
+Profile_Live_Pass :: struct {
+    name:[PROFILE_PASS_NAME_BYTES]u8,
+    name_length:u8,
+    ms:f32,
+    commands:rhi.Pass_Commands,
+}
+
+// The GPU passes of the submissions that came back in the last frame that got
+// any, for whoever shows them as they happen (profile_request) without a
+// recording: kept in place, so a frame that keeps them allocates nothing.
+Profile_Live :: struct {
+    serial:u64,   // frames that kept passes: one that differs from the last one read has new passes
+    gpu_ms:f32,   // the sum of the passes
+    passes:[PROFILE_LIVE_PASSES]Profile_Live_Pass,
+    count:int,
+    counted:bool, // counts came back with the passes
+    counts:render.Frame_Counts,
+}
+
 // Whether every submission of the frame gave back its GPU passes.
 profile_gpu_measured :: proc "contextless" (f:Profile_Frame) -> bool {
     return f.device_end>f.device_first && u64(f.gpu_submissions)==f.device_end-f.device_first
@@ -99,6 +121,7 @@ Profiler :: struct {
     pass_name_count:int,
     frame_zone:base.Profile_Scope,
     presented:rhi.Present_Stats, // as the frame before left them
+    live:Profile_Live,
 }
 
 // What a recording left, until the next profile_start. Zones of the main
@@ -180,6 +203,23 @@ profile_epoch_ns :: proc(app:^App) -> i64 {
     return time.duration_nanoseconds(time.tick_diff({},app.profiler.profile.epoch_tick))
 }
 
+// The GPU passes of the last frame whose timings came back while
+// profile_request or a recording kept them on, summed by name in the order
+// the frame ran them, with their sum. serial changes when they do. They stay
+// until the end of the next frame.
+profile_live_passes :: proc(app:^App) -> (passes:[]Profile_Live_Pass,gpu_ms:f32,serial:u64) {
+    live:=&app.profiler.live
+    return live.passes[:live.count],live.gpu_ms,live.serial
+}
+
+// What the GPU counted of that frame; false when its counts did not come back with its passes.
+profile_live_counts :: proc(app:^App) -> (counts:render.Frame_Counts,counted:bool) {
+    live:=&app.profiler.live
+    return live.counts,live.counted
+}
+
+profile_live_pass_name :: proc "contextless" (pass:^Profile_Live_Pass) -> string {return string(pass.name[:pass.name_length])}
+
 profile_pass_name :: proc(app:^App,index:int) -> string {
     p:=&app.profiler
     if index<0 || index>=p.pass_name_count {return ""}
@@ -245,6 +285,8 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
         base.profile_end(zone)
     }
     if opened {profile_frame_close(app)}
+    // Asked for or recorded, the passes that came back are kept for whoever reads them live.
+    if r:=app.renderer;r!=nil && (p.requested>0 || p.recording) {profile_live_keep(&p.live,render.renderer_gpu_submissions(r))}
     if p.requested>0 {p.requested-=1}
     if !p.recording {
         if app.renderer!=nil {render.renderer_gpu_clear(app.renderer)}
@@ -302,7 +344,43 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     p.late+=1
 }
 
-@(private)
+// Keeps the GPU passes of the submissions of a frame, summed by name. A
+// frame none came back in leaves those of the one before.
+profile_live_keep :: proc "contextless" (live:^Profile_Live,submissions:[]render.Gpu_Submission) {
+    if len(submissions)==0 {return}
+    live.serial+=1
+    live.count,live.gpu_ms,live.counted=0,0,false
+    for submission in submissions {
+        if submission.counted {live.counted,live.counts=true,submission.counts}
+        for timing in submission.timings {
+            live.gpu_ms+=timing.ms
+            name:=timing.name[:min(len(timing.name),PROFILE_PASS_NAME_BYTES)]
+            at:=-1
+            for &pass,i in live.passes[:live.count] {
+                if string(pass.name[:pass.name_length])==name {at=i;break}
+            }
+            if at<0 {
+                // The last one takes every pass that does not fit.
+                at=min(live.count,PROFILE_LIVE_PASSES-1)
+                if at==live.count {
+                    live.count+=1
+                    live.passes[at]={}
+                    live.passes[at].name_length=u8(copy(live.passes[at].name[:],"other" if at==PROFILE_LIVE_PASSES-1 else name))
+                }
+            }
+            pass:=&live.passes[at]
+            pass.ms+=timing.ms
+            a,b:=transmute([6]u32)pass.commands,transmute([6]u32)timing.commands
+            for &v,i in a {v+=b[i]}
+            pass.commands=transmute(rhi.Pass_Commands)a
+        }
+    }
+}
+#assert(size_of(rhi.Pass_Commands)==6*size_of(u32))
+
+// The memory now: of the World that ran last in the frame, of the process and
+// of the device. It reads the process and asks the driver, so whoever shows
+// it live samples it every few frames, not every one.
 profile_memory_sample :: proc(app:^App) -> (m:Profile_Memory) {
     if world:=app.profiler.memory_world;world!=nil && app.info!=nil {
         m.world=i64(core.world_memory(app.info,world))
