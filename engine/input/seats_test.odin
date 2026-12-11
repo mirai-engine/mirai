@@ -236,7 +236,6 @@ steady_input_keeps_the_authored_seats_clean_without_allocating :: proc(t:^testin
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
     context.allocator=mem.tracking_allocator(&tracker)
-    context.temp_allocator=context.allocator
     w:Test_Seats
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
@@ -272,6 +271,7 @@ steady_input_keeps_the_authored_seats_clean_without_allocating :: proc(t:^testin
     }
     tick(&w,&contexts,&run,&bindings,&network,&frame,&problems,{},&views)
     version:=core.version(&w.seats)
+    context.temp_allocator=context.allocator
     allocated:=tracker.total_memory_allocated
     drive(&w.seat_requests,first,body)
     hold(&w.hold_requests,first,TEST_JUMP,{1,0})

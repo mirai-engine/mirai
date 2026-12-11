@@ -264,6 +264,7 @@ all_projects_discovers_siblings_and_skips_temporary_copies :: proc(t:^testing.T)
     project.recent_add(&p.recent,project.path(siblings,"gone",allocator=context.temp_allocator),50)
     project.recent_add(&p.recent,p_zeta,100)
     s:=Session{projects=p,engine_root=engine}
+    defer projects_cancel(&s)
 
     // Recent view shows only what is in recent; its count beside the tabs is that of All projects,
     // without the recent projects that are gone.
