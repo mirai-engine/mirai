@@ -36,6 +36,14 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   by an agent. Scrub the full recording to move the rail history to the same frame. CPU shows
   nested zones and workers, GPU shows timed passes and command counts, and Memory tracks world,
   process and GPU usage. Escape or the cross closes the details and keeps the selected frame.
+  A capture shows its **Reading** in the rail and in the details (`profiler_reading`): its
+  losses, p95/p99, the worst frame, the frames over the budget and their longest block, where
+  the wall time of the frame shown went (work, waits, unknown; workers beside it) and what that
+  frame took its time in, measured or a hypothesis, with its evidence and the next call. It is
+  the [reading](../../mirai-agent-api/references/methods.md#profiling) `profile.summary` and
+  `profile.frames` answer, never a second analysis; frames go by their index in the capture.
+  A live paused frame keeps the notice against the 120-frame window. CPU ends with **Loads**:
+  the last document, Play and section load with the notes of `profile.load`.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;

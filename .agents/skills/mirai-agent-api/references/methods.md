@@ -178,17 +178,45 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   for `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped
   frames (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the
   previous one, the first after the frame before the capture included (calls step them, the GPU
-  idles), make it `comparable:false` with a note. So a manual editor's `advance:false` capture
-  is never comparable. `engine.status` and `profile.frames` carry `cold:true` for such frames:
-  their times are no measurement. Refuses
-  validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
-  skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
-  Its `conditions` carry `window` (drawable pixels) and `render`, what the views draw the scene at
-  (`graphics.status` `rendered`).
-- `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
-  takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
-  Cold frames and lost zones make both the summary and comparisons non-comparable. Version 2
-  keeps these counts. Record again with fewer frames if zones were lost.
+  idles), make it `comparable:false` with the loss `Cold`. So a manual editor's `advance:false`
+  capture is never comparable. `engine.status` and `profile.frames` carry `cold:true` for such
+  frames: their times are no measurement. Refuses validation, VSync or frame limits unless
+  `allow_limited:true` (marks `comparable:false`); headless skips display pacing. `memory:true`
+  samples world/process/GPU memory (leave off for timing). Its `conditions` carry `window` (drawable
+  pixels) and `render`, what the views draw the scene at (`graphics.status` `rendered`).
+- **One reading per capture** (`Profile_Reading`, `editor/profile_reading.odin`), made when the
+  capture is built. `profile.summary`, `profile.frames`, `profile.compare` and the
+  [Profiler](../../mirai-editor/references/panels.md#layout) all answer it, so an agent and a
+  person name the same frame, cause and losses. Frames go by 0-based index in both.
+  - `losses[]` (`code`, `text`): `No_Frames`, `Stopped`, `Zones_Lost`, `Gpu_Unmeasured` (a drawn
+    frame of a device lacks GPU times), `Cold`, `Vsync`, `Frame_Limit`, `Validation`,
+    `Stand_Ins`. `comparable` is true only without losses, and each `text` says how to record
+    without it. `notes` keep what does not invalidate (build optimization, headless, what bounds
+    the frames, spikes, few frames).
+  - `frame`: `p95_ms`, `p99_ms`, `max_ms` (of `worst[0]`) and, against `budget_ms` (a parameter
+    of `profile.capture` and `profile.summary`, 16.667 by default), `over_budget` and
+    `longest_block` (`first`, `frames`, `ms`): the run of consecutive frames over the budget
+    that took the most wall time together.
+  - `time` (the mean in the summary, per frame in `profile.frames`): `wall_ms` = `work_ms` +
+    `wait_ms` + `unknown_ms`. `parallel_ms` is the job time of the other threads: beside the
+    wall time, no part of it, and it can exceed it.
+  - `cause` (of the worst frame in the summary, per frame in `profile.frames`): `code` `Zone`
+    (the main thread zone whose own time is the most over its median in the capture, with its
+    `owner`), `Gpu_Wait` (`zone` is the pass suspected), `Pacing` or `Unknown` (time no zone
+    covers); `ms`, `usual_ms`, `outlier`, `confirmed` (false: a hypothesis, as zones were lost
+    or nothing names the time), `evidence` and `next`, the call that confirms or refutes it.
+    A nested zone counts in the innermost alone and the jobs of other threads in none.
+- `profile.save` writes baselines to `.mirai/profiles/baselines` (version 3 keeps the losses,
+  p99, worst frame, frames over 16.667 ms and their longest block; an older file is refused, so
+  save it again). `profile.compare` takes `base` or `baseline` (not both). On a condition
+  mismatch or a loss in either it answers `comparable:false`, `verdict:"Invalid"`, the
+  `differences` and `losses`, and no change in time: a saving only counts between two captures
+  that compare. Otherwise `verdict` is `Saving` (the mean frame is shorter and no hitch is
+  worse), `Mixed` (the mean is shorter but a hitch is worse: no saving), `Regression` or
+  `Unchanged` (within `PROFILE_SETTLE_TOLERANCE`). A hitch is p99 or the worst frame over
+  16.667 ms, or the longest block over it; a frame within the budget is none. The verdict rests
+  on one capture a side: `mirai bench compare` alternates pairs to tell a small change from the
+  drift between two runs.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
   `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,

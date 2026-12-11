@@ -140,6 +140,7 @@ Profile_Capture :: struct {
     cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
     after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
+    reading:Profile_Reading, // what it says, read once it is built (profile_read)
 }
 
 Profile_Sample :: struct {end:time.Tick,ms,gpu_ms:f32} // a frame the API ran
@@ -421,6 +422,7 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         }
     }
     profile_worker_times(c,workers[:])
+    profile_read(c)
 }
 
 // Jobs close on the frame in which they finish. Charge each frame only its overlap,

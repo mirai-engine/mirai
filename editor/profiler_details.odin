@@ -43,7 +43,7 @@ Profiler_Details :: struct {
     pass_count: int,
     tab:     int,
     memory_range: [3][2]f64, // of the World, the private memory and the GPU, in MB: the lowest and highest of the capture
-    mean,p95,gpu_mean:f64,
+    gpu_mean:f64,
     capture: ^Profile_Capture, // the one shown, for the drawings of this frame
 }
 
@@ -79,9 +79,9 @@ profiler_details :: proc(s:^Session) {
         ui.id_push(ctx,id)
         defer ui.id_pop(ctx)
         small:=ui.metric(ctx,"font_small")
-        ui.label(ctx,fmt.tprintf("Capture %d  ·  %d frames  ·  %.2f ms mean  ·  %.2f ms p95  ·  GPU %.2f ms",c.id,len(c.frames),p.mean,p.p95,p.gpu_mean),small,ui.tone(ctx,"text"))
+        ui.label(ctx,fmt.tprintf("Capture %d  ·  %d frames  ·  %.2f ms mean  ·  GPU %.2f ms",c.id,len(c.frames),c.reading.spread.mean,p.gpu_mean),small,ui.tone(ctx,"text"))
         ui.label(ctx,fmt.tprintf("%s  ·  %s",c.conditions.backend,c.conditions.device),small,ui.tone(ctx,"text_muted"))
-        if c.lost>0 {ui.label(ctx,fmt.tprintf("%d zones lost. Record fewer frames for exact timings.",c.lost),small,ui.tone(ctx,"danger"))}
+        profiler_reading(s,c)
         graph:=drawing(g,ui.id(ctx,"frames"),ui.GROW,ui.fixed(GRAPH),frames_draw,p)
         if graph.pressed || graph.active {
             if r,found:=ui.widget_rect(ctx,ui.id(ctx,"frames"));found && len(c.frames)>0 {
@@ -151,14 +151,10 @@ profiler_show :: proc(p:^Profiler_Details,c:^Profile_Capture) {
             p.pass_count=min(p.pass_count+1,TOP_ZONES)
         }
     }
-    frame:=make([]f64,len(c.frames),context.temp_allocator)
-    for f,i in c.frames {
-        p.workers+=f.zone_count
-        frame[i]=profile_frame_ms(f)
-    }
-    spread,gpu_spread:=profile_spread(frame),profile_spread(profile_gpu_ms(c))
-    p.mean,p.p95,p.gpu_mean=spread.mean,spread.p95,gpu_spread.mean
-    p.graph_ms=max(spread.p95,gpu_spread.p95,0.001)*1.5
+    p.workers=profile_main_zones(c)
+    gpu_spread:=profile_spread(profile_gpu_ms(c))
+    p.gpu_mean=gpu_spread.mean
+    p.graph_ms=max(c.reading.spread.p95,gpu_spread.p95,0.001)*1.5
     for zone in c.zones[:p.workers] {p.depth=max(p.depth,zone.depth)}
     used:[256]bool
     for zone in c.zones[p.workers:] {
@@ -193,24 +189,24 @@ profiler_frame_text :: proc(p:^Profiler_Details,c:^Profile_Capture) -> string {
     if p.frame>=len(c.frames) {return ""}
     f:=c.frames[p.frame]
     bounds:=[Profile_Bound]string{.Cpu="CPU",.Gpu="GPU",.Paced="pacing"}
-    return fmt.tprintf("Frame %d  ·  %.2f ms  ·  CPU %.2f ms  ·  waits for %s",
-        p.frame+1,profile_frame_ms(f),profile_frame_cpu_ms(f),bounds[profile_frame_bound(f)])
+    return fmt.tprintf("Index %d  ·  %.2f ms  ·  CPU %.2f ms  ·  waits for %s",
+        p.frame,profile_frame_ms(f),profile_frame_cpu_ms(f),bounds[profile_frame_bound(f)])
 }
 
 @(private="file")
 gpu_frame_text :: proc(p:^Profiler_Details,c:^Profile_Capture) -> string {
     if p.frame>=len(c.frames) {return ""}
     f:=c.frames[p.frame]
-    if !f.gpu_measured {return fmt.tprintf("Frame %d  ·  GPU not measured: a submission of the frame did not come back",p.frame+1)}
-    return fmt.tprintf("Frame %d  ·  GPU %.2f ms  ·  %d passes",p.frame+1,f.gpu_ms,f.pass_count)
+    if !f.gpu_measured {return fmt.tprintf("Index %d  ·  GPU not measured: a submission of the frame did not come back",p.frame)}
+    return fmt.tprintf("Index %d  ·  GPU %.2f ms  ·  %d passes",p.frame,f.gpu_ms,f.pass_count)
 }
 
 @(private="file")
 memory_frame_text :: proc(p:^Profiler_Details,c:^Profile_Capture) -> string {
     if p.frame>=len(c.frames) {return ""}
     m:=c.frames[p.frame].memory
-    return fmt.tprintf("Frame %d  ·  World %.1f MB  ·  process private %.1f MB, resident %.1f MB  ·  GPU %.1f MB",
-        p.frame+1,mb(m.world),mb(i64(m.process.private)),mb(i64(m.process.resident)),mb(i64(m.gpu)))
+    return fmt.tprintf("Index %d  ·  World %.1f MB  ·  process private %.1f MB, resident %.1f MB  ·  GPU %.1f MB",
+        p.frame,mb(m.world),mb(i64(m.process.private)),mb(i64(m.process.resident)),mb(i64(m.gpu)))
 }
 
 @(private="file")

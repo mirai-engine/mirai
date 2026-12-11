@@ -9,6 +9,7 @@ import "mirai:host"
 import "mirai:platform"
 import "mirai:std/base"
 import "mirai:ui"
+import "core:strings"
 
 @(private="file")
 MS :: i64(1_000_000)
@@ -191,12 +192,12 @@ a_card_focuses_the_breakdown_on_what_it_measures :: proc(t:^testing.T) {
     s:=Session{gui=&g,profiler=p}
     Case :: struct {card:Profiler_Card,tab:Profiler_Tab,shown:Profiler_Sections,hidden:int}
     cases:=[]Case{
-        {.Frame,.Cpu,{.Frame_Bar,.Main,.Workers},1},
-        {.Cpu,.Cpu,{.Frame_Bar,.Main},2},
+        {.Frame,.Cpu,{.Frame_Bar,.Main,.Workers,.Loads},1},
+        {.Cpu,.Cpu,{.Frame_Bar,.Main},3},
         {.Gpu,.Gpu,{.Passes},0},
         {.Memory,.Counters,{.Gpu_Memory,.Process,.Allocations},2},
         {.Scene,.Counters,{.Scene,.Draw},3},
-        {.Workers,.Cpu,{.Workers,.Allocations},2},
+        {.Workers,.Cpu,{.Workers,.Allocations},3},
     }
     for c in cases {
         profiler_focus_set(&s,c.card)
@@ -288,6 +289,7 @@ a_capture_shows_frozen_on_its_slowest_frame :: proc(t:^testing.T) {
     c.frames[0].pass_first,c.frames[0].pass_count=0,2
     c.frames[1].pass_first,c.frames[1].pass_count=2,1
     c.frames[2].pass_first,c.frames[2].pass_count=3,1
+    profile_read(&c)
     p:=new(Live_Profiler);defer free(p)
     budgets:=PROFILER_BUDGET_MS
     p.budget_ms=budgets[.Fps_60]
@@ -311,12 +313,14 @@ a_capture_shows_frozen_on_its_slowest_frame :: proc(t:^testing.T) {
     testing.expect_value(t,shown.pass_ms[tonemap],f32(0))
     testing.expect_value(t,p.passes[shadows].commands.indirect_draws,u32(9))
     testing.expect(t,p.passes[shadows].category==.Shadow && p.passes[tonemap].category==.Post)
-    // The slow frame names what it took over the usual frame of the capture.
-    testing.expect(t,p.notice.shown && !p.notice.pass && p.notice.index==a)
-    testing.expect_value(t,p.notice.over_ms,f32(16))
-    profiler_select(p,0)
+    // The slow frame names what it took over the usual frame of the capture, as its reading does.
+    testing.expect(t,p.cause==c.reading.cause && !p.notice.shown)
+    testing.expect(t,p.cause.kind==.Zone && c.names[p.cause.name]=="a" && p.cause.outlier && p.cause.confirmed)
+    testing.expect_value(t,p.cause.ms-p.cause.usual_ms,16.0)
+    testing.expect_value(t,p.usual.zone_self[a],f32(4))
+    profiler_select_capture_frame(p,&c,0)
     testing.expect_value(t,p.shown.pass_ms[tonemap],f32(1))
-    testing.expect(t,!p.notice.shown)
+    testing.expect(t,p.cause.frame==0 && !p.cause.outlier)
     // Live starts the history over: the frames of a capture are not the frames that run.
     profiler_live_set(p,true)
     testing.expect(t,!p.paused && p.capture==0 && profiler_kept(p)==0 && p.pass_count==0 && p.zone_count==0)
@@ -530,6 +534,8 @@ the_capture_inspector_and_rail_share_the_selected_frame_across_history_windows :
         context.allocator=context.temp_allocator
         profile_worker_times(c,zones)
     }
+    defer vmem.arena_destroy(&c.arena)
+    profile_read(c)
     profiler_details_open(&s,profile_find(&s,0))
     testing.expect_value(t,g.modal,Modal.Profile_Capture)
     testing.expect(t,p.capture==41 && p.details.shown==41 && p.details.frame==1)
@@ -545,4 +551,79 @@ the_capture_inspector_and_rail_share_the_selected_frame_across_history_windows :
     testing.expect_value(t,profiler_frames(p),2)
     p.frames=host.PROFILE_FRAMES_MAX+1
     testing.expect_value(t,profiler_frames(p),int(host.PROFILE_FRAMES_MAX))
+}
+
+// Whoever reads profile.summary and profile.frames and whoever looks at the
+// panel name the same frame, the same cause, the same numbers against the
+// budget and the same losses: both read the reading of the capture.
+@(test)
+the_panel_and_the_answers_say_the_same_frame_cause_and_losses :: proc(t:^testing.T) {
+    c:Profile_Capture
+    if !testing.expect(t,capture_fixture(&c)) {return}
+    defer profile_capture_free(&c)
+    p:=new(Live_Profiler);defer free(p)
+    budgets:=PROFILER_BUDGET_MS
+    context.allocator=context.temp_allocator
+    Case :: struct {name:string,lost:u64,state:Profile_State,budget:Profiler_Budget}
+    cases:=[]Case{
+        {"whole",0,.Done,.Fps_60},
+        {"whole, at the other budget",0,.Done,.Fps_120},
+        {"zones lost",7,.Done,.Fps_60},
+        {"stopped",0,.Stopped,.Fps_60},
+    }
+    for k in cases {
+        c.lost,c.state=k.lost,k.state
+        profile_read(&c)
+        p.budget_ms=budgets[k.budget]
+        profiler_capture_show(p,&c,{})
+        summary:=profile_summary(&c,4,p.budget_ms)
+        // The frame, and what it took its time in.
+        testing.expectf(t,int(p.shown.number)==summary.frame.worst[0] && summary.cause.frame==summary.frame.worst[0],"%s: the panel froze on %d, the summary says %v",k.name,p.shown.number,summary.frame.worst)
+        testing.expectf(t,profile_cause_out(&c,p.cause)==summary.cause,"%s: %v and %v",k.name,p.cause,summary.cause)
+        testing.expectf(t,summary.cause.confirmed==(k.lost==0) && summary.cause.zone=="a","%s: %v",k.name,summary.cause)
+        // The numbers against the budget, and those of the whole capture.
+        testing.expectf(t,p.over.frames==summary.frame.over_budget && p.over.block_first==summary.frame.longest_block.first && p.over.block_frames==summary.frame.longest_block.frames,"%s: %v and %v",k.name,p.over,summary.frame)
+        testing.expectf(t,profile_ms(f64(p.p95_ms))==summary.frame.p95_ms && profile_ms(f64(p.peak_ms))==summary.frame.max_ms,"%s",k.name)
+        // The losses, word for word.
+        testing.expectf(t,summary.comparable==(c.reading.losses=={}) && len(summary.losses)==len(c.reading.loss_texts),"%s: %v",k.name,summary.losses)
+        for loss,i in summary.losses {testing.expectf(t,loss.code in c.reading.losses && loss.text==c.reading.loss_texts[i],"%s: %v",k.name,loss)}
+        // Any other frame the panel shows, as profile.frames answers it.
+        for index in 0..<len(c.frames) {
+            profiler_select_capture_frame(p,&c,index)
+            frame:=profile_frame_out(&c,index,3,0)
+            testing.expectf(t,profile_cause_out(&c,p.cause)==frame.cause && profile_split_out(p.split)==frame.time,"%s, frame %d: %v and %v",k.name,index,p.cause,frame.cause)
+        }
+    }
+    // Only the one that is whole compares.
+    testing.expect_value(t,c.reading.losses,Profile_Losses{.Stopped})
+}
+
+// The loads the panel shows are those profile.load answers, with its notes.
+@(test)
+the_panel_shows_a_load_with_the_notes_profile_load_gives :: proc(t:^testing.T) {
+    app:host.App
+    defer host.load_profile_destroy(&app)
+    ctx:ui.Context
+    g:=Editor_Ui{ctx=&ctx}
+    p:=new(Live_Profiler);defer free(p)
+    s:=Session{app=&app,gui=&g,profiler=p}
+    profiler_loads_read(&s)
+    testing.expect_value(t,p.loads[.Play].state,host.Load_State.None)
+    host.load_open(&app,.Play,"scenes/lab.scene")
+    host.load_phase_add(&app,.World_Copy,4e6,12)
+    host.load_phase_add(&app,.Nav_Tiles,9e6,3)
+    host.load_ready(&app,.Play,12)
+    host.load_profile_frame(&app,true)
+    host.load_profile_frame(&app,true)
+    profiler_loads_read(&s)
+    context.allocator=context.temp_allocator
+    summary,found:=host.load_summary(&app,.Play,PROFILE_LOAD_TOP)
+    if !testing.expect(t,found) {return}
+    slot:=&p.loads[.Play]
+    testing.expect(t,slot.state==summary.state && slot.reading.ready_ms==summary.ready_ms && slot.reading.resident_ms==summary.resident_ms)
+    // What the job workers summed is beside the wall time, not in it.
+    testing.expect_value(t,slot.reading.summed_ms,9.0)
+    notes:=profile_load_notes(summary,false)
+    testing.expect_value(t,string(slot.text[:slot.length]),strings.concatenate({strings.join(notes,"\n"),"\n"}))
+    testing.expect(t,len(notes)>0 && slot.hidden==0)
 }

@@ -26,9 +26,10 @@ Profile_Digest :: struct {
     conditions:Profile_Conditions,
     run:Profile_Run,
     frames:int,
-    lost_zones,lost_passes:u64,
-    cold:int,
-    mean_ms,p95_ms,cpu_ms,gpu_ms:f64,
+    losses:Profile_Losses, // of the capture: with any, nothing compares against it
+    mean_ms,p95_ms,p99_ms,max_ms,cpu_ms,gpu_ms:f64,
+    over_budget:int, // frames over PROFILE_BUDGET_MS
+    block_ms:f64,    // the wall time of the longest run of them
     zones:[]Profile_Digest_Zone,  // own time per frame
     passes:[]Profile_Digest_Pass, // per frame whose GPU times came back
 }
@@ -38,12 +39,13 @@ profile_digest :: proc(c:^Profile_Capture) -> (d:Profile_Digest) {
     context.allocator=context.temp_allocator
     d.id,d.conditions,d.frames=c.id,c.conditions,len(c.frames)
     d.run=c.run
-    d.lost_zones,d.cold=c.lost,c.cold
-    d.lost_passes=c.lost_passes
-    totals,cpu:=make([]f64,len(c.frames)),make([]f64,len(c.frames))
-    for f,i in c.frames {totals[i],cpu[i]=profile_frame_ms(f),profile_frame_cpu_ms(f)}
-    frame:=profile_spread(totals)
-    d.mean_ms,d.p95_ms,d.cpu_ms=frame.mean,frame.p95,profile_spread(cpu).mean
+    d.losses=c.reading.losses
+    cpu:=make([]f64,len(c.frames))
+    for f,i in c.frames {cpu[i]=profile_frame_cpu_ms(f)}
+    frame:=c.reading.spread
+    d.mean_ms,d.p95_ms,d.p99_ms,d.max_ms,d.cpu_ms=frame.mean,frame.p95,frame.p99,frame.max,profile_spread(cpu).mean
+    over:=profile_over(c,PROFILE_BUDGET_MS)
+    d.over_budget,d.block_ms=over.frames,over.block_ms
     d.gpu_ms=profile_spread(profile_gpu_ms(c)).mean
     aggregates:=profile_aggregate(c)
     zones:=make([]Profile_Digest_Zone,len(aggregates))
@@ -115,7 +117,10 @@ not_a_baseline :: proc(path:string) -> string {
 @(private="file")
 digest_valid :: proc(d:Profile_Digest) -> bool {
     ms :: proc(v:f64) -> bool {return v>=0 && v<1e9}
-    if d.frames<=0 || !ms(d.mean_ms) || !ms(d.p95_ms) || !ms(d.cpu_ms) || !ms(d.gpu_ms) {return false}
+    if d.frames<=0 || !ms(d.mean_ms) || !ms(d.p95_ms) || !ms(d.p99_ms) || !ms(d.max_ms) || !ms(d.cpu_ms) || !ms(d.gpu_ms) || !ms(d.block_ms) {return false}
+    known:Profile_Losses
+    for loss in Profile_Loss {known+={loss}}
+    if d.over_budget<0 || d.over_budget>d.frames || d.losses-known!={} {return false}
     for z in d.zones {if z.name=="" || !ms(z.self_ms) {return false}}
     for p in d.passes {if p.name=="" || !ms(p.ms) {return false}}
     return true
