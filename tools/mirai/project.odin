@@ -347,7 +347,7 @@ cmd_play :: proc(root:string,args:[]string) -> int {
     command:=make([dynamic]string)
     append(&command,project_engine_paths(root,folder,mode).player_program,"--project",absolute)
     append(&command,..play_arguments(rest))
-    return run_with(root,command[:],os.stdout,env=build.player_environment(root,command[0],context.temp_allocator))
+    return run(root,command[:])
 }
 
 // Whether the player runs these arguments without a window: asked for, or

@@ -152,8 +152,8 @@ run_compiler :: proc(root:string,command:[]string,what:string) -> int {
     return state.exit_code
 }
 
-run_with :: proc(root:string,command:[]string,stdout:^os.File,limits:=subprocess.Limits{},env:[]string=nil) -> int {
-    process,error:=subprocess.start({working_dir=root,command=command,env=env,stdin=os.stdin,stdout=stdout,stderr=os.stderr},limits)
+run_with :: proc(root:string,command:[]string,stdout:^os.File,limits:=subprocess.Limits{}) -> int {
+    process,error:=subprocess.start({working_dir=root,command=command,stdin=os.stdin,stdout=stdout,stderr=os.stderr},limits)
     if error!=nil {fmt.eprintfln("mirai: could not run %s: %v",command[0],error);return 127}
     state,wait_error:=subprocess.wait(&process)
     if wait_error!=nil {fmt.eprintfln("mirai: %s: %v",command[0],wait_error);return 127}
