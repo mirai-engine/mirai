@@ -1,8 +1,10 @@
 package editor
 
 import "core:fmt"
+import "core:math"
 import "core:mem"
 import "core:reflect"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "mirai:core"
@@ -25,6 +27,8 @@ import "mirai:ui"
 
 GRAPHICS_WIDTH :: f32(420)
 GRAPHICS_LABEL_GAP :: f32(16) // from the widest name of a row to its choices
+GRAPHICS_CHOICE_PAD :: f32(6) // room a choice keeps on each side of its label
+GRAPHICS_ROW_GAP :: f32(8)
 GRAPHICS_QUALITY_LABELS :: [erender.Graphics_Quality]string{.Low="Low",.Medium="Medium",.High="High",.Ultra="Ultra",.Custom="Custom"}
 // The rows graphics.status reports, at most.
 GRAPHICS_ROWS_CAPACITY :: 32
@@ -115,21 +119,24 @@ graphics_build :: proc(s:^Session) {
     changed:=false
     preset_labels:=GRAPHICS_QUALITY_LABELS
     shown:=erender.graphics_quality_of(current^)
+    font_small:=ui.metric(ctx,"font_small")
     label_width:=ui.metric(ctx,"label_width")
-    label_width=max(label_width,ui.text_width(&ctx.font,"Preset",ui.metric(ctx,"font_small"))+GRAPHICS_LABEL_GAP)
-    for each in rows {label_width=max(label_width,ui.text_width(&ctx.font,each.label,ui.metric(ctx,"font_small"))+GRAPHICS_LABEL_GAP)}
+    label_width=max(label_width,ui.text_width(&ctx.font,"Preset",font_small)+GRAPHICS_LABEL_GAP)
+    for each in rows {label_width=max(label_width,ui.text_width(&ctx.font,each.label,font_small)+GRAPHICS_LABEL_GAP)}
+    views_text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer))
+    popup_width,choices_room:=graphics_popup_width(ctx,rows,label_width,views_text)
     row_height:=ui.metric(ctx,"row")
-    row:=ui.Box{width=ui.GROW,height=ui.fixed(row_height),gap=8,align_y=.Center}
-    segment:=ui.Button{variant="tab",width=-1,height=ui.metric(ctx,"row")-4,size=ui.metric(ctx,"font_small"),center=true,padding=2}
-    if ui.popup(ctx,popup,{width=GRAPHICS_WIDTH,align_right=true,flush=true}) {
+    row:=ui.Box{width=ui.GROW,height=ui.fixed(row_height),gap=GRAPHICS_ROW_GAP,align_y=.Center}
+    segment:=ui.Button{variant="tab",height=row_height-4,size=font_small,center=true}
+    if ui.popup(ctx,popup,{width=popup_width,align_right=true,flush=true}) {
         ui.id_push(ctx,popup)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"bar_height")),padding={BAND_INSET,0,BAND_INSET,0},gap=12,align_y=.Center}) {
             ui.label(ctx,"Graphics",ui.metric(ctx,"font"),ui.tone(ctx,"text"),font=ui.FONT_SEMIBOLD)
             ui.spacer(ctx)
-            ui.label(ctx,fmt.tprintf("%.0f fps",s.app.stats.fps),ui.metric(ctx,"font_small"),ui.tone(ctx,"text"),font=ui.FONT_MEDIUM)
+            ui.label(ctx,fmt.tprintf("%.0f fps",s.app.stats.fps),font_small,ui.tone(ctx,"text"),font=ui.FONT_MEDIUM)
             gpu_ms:=f32(0)
             if s.app.renderer!=nil {gpu_ms=gpu.renderer_stats(s.app.renderer).gpu_ms}
-            ui.label(ctx,fmt.tprintf("GPU %.1f ms",gpu_ms),ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+            ui.label(ctx,fmt.tprintf("GPU %.1f ms",gpu_ms),font_small,ui.tone(ctx,"text_muted"))
         }
         if ui.scroll_area(ctx,ui.id(ctx,"rows"),&gs.scroll,{height=ui.FIT,max_height=max(ctx.size.y-ui.metric(ctx,"bar_height")-row_height-80,row_height),gap=0,fade=ui.tone(ctx,"popup")}) {
             // The sections, each under its band that folds it; the preset is over the
@@ -141,31 +148,36 @@ graphics_build :: proc(s:^Session) {
                     if first==0 {
                         ui.box_begin(ctx,row)
                         defer ui.box_end(ctx,{})
-                        ui.label(ctx,"Preset",ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),label_width)
-                        if kit.segments(ctx,ui.GROW,ui.metric(ctx,"row")) {
+                        ui.label(ctx,"Preset",font_small,ui.tone(ctx,"text_label"),label_width)
+                        if kit.segments(ctx,ui.GROW,row_height) {
+                            scale:=graphics_choice_scale(&ctx.font,slice.enumerated_array(&preset_labels),font_small,choices_room)
                             for candidate in erender.Graphics_Quality {
                                 if candidate==.Custom {continue}
+                                label:=preset_labels[candidate]
+                                layout:=ui.Layout{width=ui.grow(graphics_choice_width(&ctx.font,label,font_small)*scale),height=ui.fixed(segment.height)}
                                 button:=segment
-                                button.label,button.active=preset_labels[candidate],shown==candidate
+                                button.label,button.active,button.layout=label,shown==candidate,&layout
                                 if ui.button(ctx,ui.id(ctx,"preset",int(candidate)+1),button).clicked {
                                     erender.graphics_preset_apply(&next,candidate)
                                     changed=true
                                 }
                             }
+                            custom_label:=preset_labels[.Custom]
+                            custom_layout:=ui.Layout{width=ui.grow(graphics_choice_width(&ctx.font,custom_label,font_small)*scale),height=ui.fixed(segment.height)}
                             custom:=segment
-                            custom.label,custom.active=preset_labels[.Custom],shown==.Custom
+                            custom.label,custom.active,custom.layout=custom_label,shown==.Custom,&custom_layout
                             ui.button(ctx,ui.id(ctx,"preset_custom"),custom)
                         }
                         ui.spacer(ctx,REVERT_SIDE,1)
                     }
                     for &each,r in rows[first:last] {
-                        graphics_row(s,&each,first+r,row,segment,label_width)
+                        graphics_row(s,&each,first+r,row,segment,label_width,choices_room)
                         if !graphics_row_is_resolution(s,&each) {continue}
                         // Under its choices, what they give now: read only.
-                        if text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer));text!="" {
+                        if views_text!="" {
                             if ui.box(ctx,row) {
                                 ui.spacer(ctx,label_width,1)
-                                ui.label(ctx,text,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_muted"))
+                                ui.label(ctx,views_text,font_small,ui.tone(ctx,"text_muted"),width=0,fade=true)
                             }
                         }
                     }
@@ -176,6 +188,51 @@ graphics_build :: proc(s:^Session) {
         ui.id_pop(ctx)
     }
     if changed {graphics_commit(s,next)}
+}
+
+// Minimum width of one segmented choice: its label plus side padding.
+@(private)
+graphics_choice_width :: proc(font:^ui.Font,label:string,size:f32) -> f32 {
+    return ui.text_width(font,label,size,ui.FONT_MEDIUM)+2*GRAPHICS_CHOICE_PAD+1
+}
+
+// Least width of a kit.segments well holding labels without clipping any of them.
+@(private)
+graphics_choices_width :: proc(font:^ui.Font,labels:[]string,size:f32) -> f32 {
+    if len(labels)==0 {return 0}
+    // kit.segments uses padding_all(2) and gap=2.
+    width:=f32(4)+f32(max(len(labels)-1,0))*2
+    for label in labels {width+=graphics_choice_width(font,label,size)}
+    return width
+}
+
+// Scale factor (0..1) applied to each choice's minimum width so a segmented row
+// never pushes past choices_room when the surface is narrower than the popup wants.
+@(private)
+graphics_choice_scale :: proc(font:^ui.Font,labels:[]string,size,choices_room:f32) -> f32 {
+    gaps:=f32(4)+f32(max(len(labels)-1,0))*2
+    min_sum:=graphics_choices_width(font,labels,size)-gaps
+    if min_sum<=0 {return 0}
+    return clamp((choices_room-gaps)/min_sum,0,1)
+}
+
+// Width of the Graphics popup and the width left inside each row for its
+// kit.segments well, sized so no choice label or resolution summary overflows.
+@(private)
+graphics_popup_width :: proc(ctx:^ui.Context,rows:[]Graphics_Row,label_width:f32,views_text:string) -> (popup_width,choices_room:f32) {
+    font_small:=ui.metric(ctx,"font_small")
+    preset_labels:=GRAPHICS_QUALITY_LABELS
+    card_inset:=2*BAND_INSET+SECTION_INDENT
+    row_chrome:=card_inset+label_width+2*GRAPHICS_ROW_GAP+REVERT_SIDE
+    needed_choices:=graphics_choices_width(&ctx.font,slice.enumerated_array(&preset_labels),font_small)
+    for each in rows {needed_choices=max(needed_choices,graphics_choices_width(&ctx.font,each.choices,font_small))}
+    views_width:=f32(0)
+    if views_text!="" {views_width=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,views_text,font_small)+1}
+    desired:=math.ceil(max(GRAPHICS_WIDTH,row_chrome+needed_choices,views_width))
+    most:=max(ui.surface_size(ctx).x-2*ui.metric(ctx,"margin"),0)
+    popup_width=min(desired,most) if most>0 else desired
+    choices_room=max(popup_width-row_chrome,0)
+    return
 }
 
 // Whether a row is the Render resolution of Graphics_Settings.
@@ -354,7 +411,7 @@ graphics_row_commit :: proc(s:^Session,row:^Graphics_Row,choice:int) -> bool {
 }
 
 @(private="file")
-graphics_row :: proc(s:^Session,row:^Graphics_Row,r:int,box:ui.Box,segment:ui.Button,label_width:f32) {
+graphics_row :: proc(s:^Session,row:^Graphics_Row,r:int,box:ui.Box,segment:ui.Button,label_width,choices_room:f32) {
     ctx:=s.gui.ctx
     info:=&s.info.storages[row.storage]
     current:=graphics_row_choice(row,graphics_setting_of(s,info))
@@ -364,11 +421,13 @@ graphics_row :: proc(s:^Session,row:^Graphics_Row,r:int,box:ui.Box,segment:ui.Bu
     }
     base_choice:=graphics_row_choice(row,&defaults[0])
     if ui.box(ctx,box) {
-        ui.label(ctx,row.label,ui.metric(ctx,"font_small"),ui.tone(ctx,"text_label"),label_width)
+        ui.label(ctx,row.label,segment.size,ui.tone(ctx,"text_label"),label_width)
         if kit.segments(ctx,ui.GROW,ui.metric(ctx,"row")) {
+            scale:=graphics_choice_scale(&ctx.font,row.choices,segment.size,choices_room)
             for label,choice in row.choices {
+                layout:=ui.Layout{width=ui.grow(graphics_choice_width(&ctx.font,label,segment.size)*scale),height=ui.fixed(segment.height)}
                 button:=segment
-                button.label,button.active=label,current==choice
+                button.label,button.active,button.layout=label,current==choice,&layout
                 if ui.button(ctx,ui.id(ctx,"graphics_choice",r*16+choice+1),button).clicked {graphics_row_commit(s,row,choice)}
             }
         }

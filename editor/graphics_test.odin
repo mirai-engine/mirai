@@ -9,6 +9,7 @@ import "mirai:host"
 import "mirai:project"
 import gpu "mirai:render"
 import "mirai:std/base"
+import "mirai:ui"
 
 // The rows of the Graphics popup come from the tags of the fields of the
 // settings of the machine, and each one names the choice a value is at.
@@ -117,4 +118,95 @@ a_graphics_choice_wins_over_the_project :: proc(t:^testing.T) {
     testing.expect(t,graphics_commit(&s,next))
     settings_load(&s)
     testing.expect_value(t,world.graphics.resolution,720)
+}
+
+// The Graphics popup widens to fit its segmented choices (such as "Native" and
+// "Custom") and the resolution summary without clipping labels or letting
+// section bands stick out past the popup border, even on a narrow surface.
+@(test)
+the_graphics_popup_fits_all_choices_and_never_overflows_sections :: proc(t:^testing.T) {
+    ctx:ui.Context
+    if !testing.expect(t,test_ui_init(&ctx,{})) {return}
+    defer ui.context_destroy(&ctx)
+    defer free_all(context.temp_allocator)
+    world:Shell_Test_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    g:=Editor_Ui{ctx=&ctx}
+    app:host.App
+    ins:Inspector
+    gs:Graphics
+    s:=Session{info=test_world_info(&world),edit_world=&world,app=&app,gui=&g,inspector=&ins,graphics=&gs}
+
+    popup:=graphics_popup(&g)
+    ui.popup_open(&ctx,popup,{1100,0,40,32})
+    for _ in 0..<2 {
+        ui.frame_begin(&ctx,{size={1280,800},pointer_absent=true})
+        graphics_build(&s)
+        ui.frame_end(&ctx)
+    }
+
+    popup_rect,ok:=ui.widget_rect(&ctx,popup)
+    if !testing.expect(t,ok) {return}
+    font_small:=ui.metric(&ctx,"font_small")
+    rows:=graphics_rows_of(&s)
+    preset_labels:=GRAPHICS_QUALITY_LABELS
+
+    // Every Preset button fits its full label plus side padding inside the popup.
+    for candidate in erender.Graphics_Quality {
+        id:=ui.id_derive(&ctx,popup,"preset_custom") if candidate==.Custom else ui.id_derive(&ctx,popup,"preset",int(candidate)+1)
+        r,found:=ui.widget_rect(&ctx,id)
+        if !testing.expectf(t,found,"preset %s",preset_labels[candidate]) {continue}
+        need:=ui.text_width(&ctx.font,preset_labels[candidate],font_small,ui.FONT_MEDIUM)+2*GRAPHICS_CHOICE_PAD
+        testing.expectf(t,r.w+0.5>=need,"preset %s width %.1f < %.1f",preset_labels[candidate],r.w,need)
+        testing.expectf(t,r.x+r.w<=popup_rect.x+popup_rect.w+0.5,"preset %s overflows popup",preset_labels[candidate])
+    }
+
+    // Every section band and every row choice (including Resolution's "Native") fits inside the popup.
+    for first:=0;first<len(rows); {
+        section,last:=rows[first].section,first
+        for last<len(rows) && rows[last].section==section {last+=1}
+        card,card_ok:=ui.widget_rect(&ctx,ui.id_derive(&ctx,popup,"graphics_section",first+1))
+        if testing.expectf(t,card_ok,"section %s",section) {
+            testing.expectf(t,card.x+card.w<=popup_rect.x+popup_rect.w+0.5,"section %s overflows popup (%.1f > %.1f)",section,card.x+card.w,popup_rect.x+popup_rect.w)
+        }
+        for each,r in rows[first:last] {
+            for label,choice in each.choices {
+                btn,btn_ok:=ui.widget_rect(&ctx,ui.id_derive(&ctx,popup,"graphics_choice",(first+r)*16+choice+1))
+                if !testing.expectf(t,btn_ok,"%s choice %s",each.label,label) {continue}
+                need:=ui.text_width(&ctx.font,label,font_small,ui.FONT_MEDIUM)+2*GRAPHICS_CHOICE_PAD
+                testing.expectf(t,btn.w+0.5>=need,"%s choice %s width %.1f < %.1f",each.label,label,btn.w,need)
+                testing.expectf(t,btn.x+btn.w<=popup_rect.x+popup_rect.w+0.5,"%s choice %s overflows popup",each.label,label)
+            }
+        }
+        first=last
+    }
+
+    // Long resolution summary lines fit cleanly without overflowing the computed popup width.
+    label_width:=ui.metric(&ctx,"label_width")
+    for each in rows {label_width=max(label_width,ui.text_width(&ctx.font,each.label,font_small)+GRAPHICS_LABEL_GAP)}
+    card_inset:=2*BAND_INSET+SECTION_INDENT
+    for summary in ([]string{
+        "Renders 1134x720, shown at 2970x1885 by TAA",
+        "Renders 1920x1080, shown at 3840x2160 by FSR 3.1",
+    }) {
+        pw,_:=graphics_popup_width(&ctx,rows,label_width,summary)
+        need:=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,summary,font_small)+1
+        testing.expectf(t,pw>=need,"popup width %.1f < summary need %.1f for %q",pw,need,summary)
+    }
+
+    // On a narrow surface, the popup clamps and section cards still do not protrude past its right edge.
+    for _ in 0..<2 {
+        ui.frame_begin(&ctx,{size={420,600},pointer_absent=true})
+        graphics_build(&s)
+        ui.frame_end(&ctx)
+    }
+    narrow,narrow_ok:=ui.widget_rect(&ctx,popup)
+    if testing.expect(t,narrow_ok) {
+        testing.expectf(t,narrow.w<=420,"narrow popup %.1f > 420",narrow.w)
+        card,card_ok:=ui.widget_rect(&ctx,ui.id_derive(&ctx,popup,"graphics_section",1))
+        if testing.expect(t,card_ok) {
+            testing.expectf(t,card.x+card.w<=narrow.x+narrow.w+0.5,"narrow section overflows popup (%.1f > %.1f)",card.x+card.w,narrow.x+narrow.w)
+        }
+    }
 }
