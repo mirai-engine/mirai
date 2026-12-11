@@ -3,6 +3,7 @@ package camera
 import "core:math"
 import "core:math/linalg"
 import "mirai:core"
+import "mirai:host"
 import input "mirai:engine/input"
 import render "mirai:engine/render"
 import scene "mirai:engine/scene"
@@ -49,7 +50,7 @@ Drive_View :: struct {
 camera_drive :: proc(
     moves:^core.Table(input.Move_Input),move_actions:input.Input_Of(input.Move_Action),
     look_actions:input.Input_Of(input.Look_Action),bindings:core.Ref(input.Input_Map),
-    view:Drive_View,remotes:^core.Table(core.Remote,.Read),problems:^core.Problems,
+    view:Drive_View,remotes:^core.Table(core.Remote,.Read),problems:^core.Problems,app:^host.App,
 ) {
     axes:=input.input_map_has(bindings.ptr,input.action_of(move_actions,.Move),.Axis2) && input.input_map_has(bindings.ptr,input.action_of(look_actions,.Look),.Axis2)
     for row in 0..<core.count(view.sight.seats) {
@@ -77,6 +78,11 @@ camera_drive :: proc(
         wish:=input.seat_vector(move_actions,seat,.Move)
         held,stays:=look_held(view.sight.shown,seat)
         if stays {wish={}}
+        if app!=nil && host.load_under_way(app) && !stays && input.seat_local(source) &&
+           seat==input.focused(view.sight.seat_state,view.sight.seats) &&
+           input.seat_can_receive(bindings.ptr,move_actions.runtime,seat,input.action_of(move_actions,.Move)) {
+            app.load_profile.driven=body
+        }
         seen:=input.seat_view(move_actions.runtime,seat)
         camera,_:=camera_selected(view.sight.shown,view.sight.seats,view.sight.cameras,view.sight.hierarchy,view.sight.carried,seat)
         follow,follows_it:=core.get(view.follows,camera)

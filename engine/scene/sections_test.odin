@@ -441,6 +441,11 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{6,7,8,9})
     held(t,&f,body,true,"held while its cell loads")
     testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}),"its cell is not ready")
+    pending:=core.edit(&w.references,cells[9])
+    pending.failed=pending.scene
+    testing.expect(t,ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}))
+    testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0},allow_failed=false))
+    pending.failed={}
     frame(&f)
     reference,_:=core.get(&w.references,cells[9])
     testing.expect_value(t,reference.loaded,CELL)

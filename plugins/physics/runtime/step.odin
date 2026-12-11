@@ -281,6 +281,13 @@ physics_step :: proc(
     if gravities!=nil {gravity_apply(state,gravities,{volumes,worlds,parents,sections,splines},problems)}
     sim.world_step(w,time.dt)
     w.desc.parallel_user=nil
+    if host.load_under_way(app) && !s.resimulating && synced && state.unmade=={} {
+        body:=app.load_profile.driven
+        if body!=core.NONE && collision_active(state,body) {
+            at,placed:=core.get(worlds,body)
+            if placed && scene.ready_at(sections,worlds,at.position,allow_failed=false) {app.load_profile.colliding=body}
+        }
+    }
     strains_apply(w,asked)
     step_followed(state)
     // A manipulation that asked to let go does once its body reaches the pose.
@@ -309,6 +316,25 @@ physics_step :: proc(
     events_forward(&s,events,&state.forwarded)
     joints_events(&s,events,joint_states)
     if sync_check.ptr!=nil && sync_check.on {simulation_hash.value=sim.world_hash(w)}
+}
+
+@(private)
+collision_active :: proc(state:^Physics_State,body:core.Entity) -> bool {
+    l:=link_find(state,body)
+    if l==nil || !link_made(state,l) {return false}
+    if h:=held_of(state,body);h!=nil && held_kinematic(h^) {return false}
+    w:=&state.world
+    filter:sim.Filter
+    #partial switch l.kind {
+    case .Character:
+        if .Ghosted in sim.character_move(w,l.character).flags {return false}
+        filter=sim.character_desc(w,l.character).filter
+    case .Body:
+        if sim.body_type(w,l.body)==.Static || !sim.shape_valid(w,l.shape) {return false}
+        filter=sim.shape_filter(w,l.shape)
+    case: return false
+    }
+    return filter.layers!=0 && filter.block!=0
 }
 
 // The vertical of every character, for what reads it outside physics: the

@@ -694,6 +694,23 @@ input_map_compile :: proc "contextless" (m:^Input_Map) {
     }
 }
 
+@(private)
+binding_active :: #force_inline proc(m:^Input_Map,i:int,layers:[CONTEXT_CAPACITY]u8,higher:[CONTEXT_CAPACITY]u16) -> bool {
+    c:=m.actions[m.compiled.bindings[i].action].input_context
+    return int(c)<CONTEXT_CAPACITY && layers[c]!=0 && m.compiled.clashes[i]&higher[c]==0
+}
+
+// A load probes the focused seat before the user presses a key.
+seat_can_receive :: proc(m:^Input_Map,states:core.Ref(Seat_States),seat:core.Entity,a:Action) -> bool {
+    s:=seat_runtime(states,seat)
+    if s==nil || m==nil || int(a)>=ACTION_CAPACITY || (s.blocked|s.rearm)&action_bit(a)!=0 {return false}
+    layers,higher:=context_levels(&s.fed)
+    for binding,i in m.compiled.bindings[:m.compiled.count] {
+        if binding.action==u16(a) && binding_active(m,i,layers,higher) {return true}
+    }
+    return false
+}
+
 // The states of a map in one tick or frame, using the transitions stored by its caller.
 actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,contexts:^Context_Stack=nil,holds:[]Action_Hold=nil) {
     count:=action_end(m)
@@ -703,11 +720,8 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
     stacked:[COMPILED_CAPACITY/64]u64
     if contexts!=nil && contexts.count>0 {
         enabled=stacked[:]
-        for &binding,i in compiled.bindings[:compiled.count] {
-            c:=m.actions[binding.action].input_context
-            if int(c)<CONTEXT_CAPACITY && layers[c]!=0 && compiled.clashes[i]&higher[c]==0 {
-                base.bits_set(enabled,i)
-            }
+        for i in 0..<compiled.count {
+            if binding_active(m,i,layers,higher) {base.bits_set(enabled,i)}
         }
     }
     down,latched:[ACTION_CODES/64]u64

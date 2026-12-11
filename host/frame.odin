@@ -493,7 +493,10 @@ run_phase :: proc(app:^App,loop:core.Loop,phase:core.Phase,phases:core.Phases,wo
     if f:=core.world_storage_of(ref,core.Frame_Time);f!=nil {f.phase=phase}
     if phase==.Render {frame_view(app,ref)}
     fixed:base.Profile_Scope
-    if loop==.Game && phase==.Fixed {fixed=profile_part(app,"fixed",.Simulation)}
+    if loop==.Game && phase==.Fixed {
+        fixed=profile_part(app,"fixed",.Simulation)
+        if app.load_profile.loading {app.load_profile.driven,app.load_profile.colliding=core.NONE,core.NONE}
+    }
     run(world,app.shared,editor,app)
     base.profile_end(fixed)
 }

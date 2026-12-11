@@ -58,7 +58,7 @@ view_net_fixed :: proc(world,shared,editor,application:rawptr) {
         core.ref(&w.bindings),
         {sight={shown=core.ref(&w.shown),seats=seats,seat_state=core.ref(&w.seat_state),cameras=core.read(&w.cameras),hierarchy=core.ref(&w.hierarchy),worlds=core.read(&w.worlds)},
          follows=core.read(&w.follows),parents=core.read(&w.parents),locals=core.read(&w.transforms),verticals=core.read(&w.verticals)},
-        core.read(&w.remotes),sh.session.problems)
+        core.read(&w.remotes),sh.session.problems,app)
     core.settle(sh.info,w,nil)
     remote_look(core.ref(sh.session),&w.remote,seats,core.read(&w.nets),&w.move_inputs,w.time)
     for row in 0..<core.count(&w.move_inputs) {

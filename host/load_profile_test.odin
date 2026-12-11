@@ -16,6 +16,8 @@ load_samples_distinguish_readiness_ticks_explicit_reports_and_residency :: proc(
         profile_frame_open(&app)
         if i==2 || i==4 {app.stats.ticks+=1}
         if i==2 {load_report(&app,.Physics,true)}
+        if i==3 {app.load_profile.colliding=7}
+        if i==4 {app.load_profile.colliding=9}
         if i==3 || i==4 {load_report(&app,.Physics,false)}
         load_report(&app,.Sections,i==1 || i==2 || i==4 || i==5)
         if i==3 {load_report(&app,.Navigation,true)}
@@ -34,6 +36,8 @@ load_samples_distinguish_readiness_ticks_explicit_reports_and_residency :: proc(
     testing.expect(t,ok && summary.state==.Done)
     testing.expect_value(t,summary.first_tick_frame,2)
     testing.expect_value(t,summary.physics_clear_frame,4)
+    testing.expect(t,summary.control_frame==4 && summary.controlled_body==9)
+    testing.expect(t,summary.control_ms==summary.physics_clear_ms && recording.frames[3].load.controlled_body==9)
     testing.expect(t,summary.ready_ms<=summary.first_tick_ms)
     testing.expect(t,summary.first_tick_ms<=summary.physics_clear_ms)
     testing.expect(t,summary.physics_clear_ms<=summary.resident_ms)

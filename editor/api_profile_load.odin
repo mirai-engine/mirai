@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import "mirai:core"
 import "mirai:editor/api"
 import "mirai:host"
 import "mirai:rhi"
@@ -65,6 +66,9 @@ Api_Profile_Load :: struct {
     failure:string `mirai:"label=Why it failed"`,
     ready_ms:f32 `mirai:"label=Since it began, until it was the document or the world; 0 while not"`,
     first_tick_ms,physics_clear_ms:f32,
+    control_frame:int `mirai:"label=First drawn frame with a focused local drive and confirmed physical collision, zero if unobserved"`,
+    control_ms:f32,
+    controlled_body:core.Entity,
     first_tick_frame:int `mirai:"label=First frame with a game tick after ready, zero until observed"`,
     physics_clear_frame:int `mirai:"label=First tick frame reporting no pending physics. Local collision requires a separate check"`,
     resident_ms:f32 `mirai:"label=Since it began, until the end of the first frame after it was ready that drew with nothing busy"`,
@@ -118,6 +122,7 @@ api_profile_load :: proc(s:^Session,call:^api.Call) {
 @(private)
 profile_load_out :: proc(s:^Session,l:host.Load_Summary,manual:bool) -> (out:Api_Profile_Load) {
     out.id=l.id
+    out.control_frame,out.control_ms,out.controlled_body=l.control_frame,profile_ms(l.control_ms),l.controlled_body
     out.first_tick_frame,out.physics_clear_frame=l.first_tick_frame,l.physics_clear_frame
     out.first_tick_ms,out.physics_clear_ms=profile_ms(l.first_tick_ms),profile_ms(l.physics_clear_ms)
     out.kind,out.state,out.name,out.failure=l.kind,l.state,strings.clone(l.name),strings.clone(l.failure)

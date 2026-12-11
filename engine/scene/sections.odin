@@ -307,10 +307,10 @@ load_whole :: proc(job:^Load_Job) {
 // Whether the sections to load whose boxes hold a point of the world are
 // loaded, or did not load: what a loading screen, a lift or a vehicle that
 // slows before what is not there waits for.
-ready_at :: proc(references:^core.Table(Scene_Reference,$A),worlds:^core.Table(core.World_Transform,$B),point:[3]f32) -> bool {
+ready_at :: proc(references:^core.Table(Scene_Reference,$A),worlds:^core.Table(core.World_Transform,$B),point:[3]f32,allow_failed:=true) -> bool {
     for row in 0..<core.count(references) {
         r:=core.at(references,row)
-        if section_state(r)==.Unloaded || r.scene=={} || r.loaded==r.scene || r.failed==r.scene {continue}
+        if section_state(r)==.Unloaded || r.scene=={} || r.loaded==r.scene || allow_failed && r.failed==r.scene {continue}
         if pose,placed:=core.get(worlds,core.entity_at(references,row));placed && section_holds(r,pose.transform,point) {return false}
     }
     return true

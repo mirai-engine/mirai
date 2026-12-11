@@ -100,7 +100,7 @@ drive_run :: proc(w:^Drive_World,problems:^core.Problems) {
                 hierarchy=core.ref(&w.hierarchy),carried=core.read(&w.carried),worlds=core.read(&w.worlds)},
          follows=core.read(&w.follows),parents=core.read(&w.parents),
          locals=core.read(&w.transforms),verticals=core.read(&w.verticals)},
-        core.read(&w.remotes),problems,
+        core.read(&w.remotes),problems,nil,
     )
 }
 

@@ -133,6 +133,7 @@ Load_Frame :: struct {
     elapsed_ns:i64,
     busy,reported:Load_Busy_Set,
     ready,game_tick:bool,
+    controlled_body:core.Entity, // focused seat with an enabled drive and physical collision this tick
 }
 
 // The pipelines the device created and what the frames lost to them: counts
@@ -166,6 +167,9 @@ Load_Record :: struct {
     ticks:u64,       // App.stats.ticks at ready or the last frame end
     first_tick_frame,physics_clear_frame:int, // after ready, zero until observed
     first_tick_ns,physics_clear_ns:i64, // frame ends since open, not CPU times
+    control_frame:int,
+    control_ns:i64,
+    controlled_body:core.Entity,
     frames:int,      // frames that ended while it loaded
     entities:int,    // of the world once ready
     busy:Load_Busy_Set, // as the last frame left it
@@ -181,6 +185,7 @@ Load_Profile :: struct {
     records:[Load_Kind]Load_Record,
     current:Load_Kind,
     loading:bool, // records[current] is Loading
+    driven,colliding:core.Entity, // the game tick's candidate and the body confirmed by physics
     next:u64,     // id of the next record
     children:i64, // ns of the assets loaded inside the one that loads at once on the thread of the assets
     loaded:bool,  // an asset loaded in the frame
@@ -210,6 +215,7 @@ load_open :: proc(app:^App,kind:Load_Kind,name:string) -> u64 {
         r.pipelines_from=load_pipelines_now(app)
     }
     p.current,p.loading=kind,true
+    p.driven,p.colliding=core.NONE,core.NONE
     p.children,p.loaded=0,false
     load_steps_start(app)
     // A scene or a Play of one: the lists of the renderer follow its marks.
@@ -231,6 +237,8 @@ load_ready :: proc(app:^App,kind:Load_Kind,entities:=-1) {
     r.ticks=app.stats.ticks
     r.first_tick_frame,r.physics_clear_frame=0,0
     r.first_tick_ns,r.physics_clear_ns=0,0
+    r.control_frame,r.control_ns,r.controlled_body=0,0,core.NONE
+    p.driven,p.colliding=core.NONE,core.NONE
     r.entities=entities
     if entities<0 {r.entities=app.info!=nil && app.world!=nil?core.world_entities(app_world_ref(app,app.world)).alive:0}
 }
@@ -448,8 +456,13 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     r.busy=busy
     game_tick:=r.ready && app.played_count>0 && app.stats.ticks>r.ticks
     r.ticks=app.stats.ticks
-    seen={r.id,r.frames,now,busy,reported,r.ready,game_tick}
+    seen={r.id,r.frames,now,busy,reported,r.ready,game_tick,core.NONE}
+    defer p.colliding=core.NONE
     if game_tick {
+        seen.controlled_body=p.colliding
+        if r.control_frame==0 && drawn && p.colliding!=core.NONE {
+            r.control_frame,r.control_ns,r.controlled_body=r.frames,now,p.colliding
+        }
         if r.first_tick_frame==0 {r.first_tick_frame,r.first_tick_ns=r.frames,now}
         if r.physics_clear_frame==0 && .Physics in reported && .Physics not_in busy {
             r.physics_clear_frame,r.physics_clear_ns=r.frames,now
@@ -609,6 +622,9 @@ Load_Summary :: struct {
     ready_ms,resident_ms,elapsed_ms:f64,
     first_tick_frame,physics_clear_frame:int,
     first_tick_ms,physics_clear_ms:f64,
+    control_frame:int,
+    control_ms:f64,
+    controlled_body:core.Entity,
     frames,entities:int,
     waiting:Load_Busy_Set,
     phases:[]Load_Phase_Summary,
@@ -636,6 +652,7 @@ load_summary :: proc(app:^App,kind:Load_Kind,top:int,allocator:=context.allocato
     out.ready,out.ready_ms,out.resident_ms=r.ready,load_ms(r.ready_ns),load_ms(r.resident_ns)
     out.first_tick_frame,out.physics_clear_frame=r.first_tick_frame,r.physics_clear_frame
     out.first_tick_ms,out.physics_clear_ms=load_ms(r.first_tick_ns),load_ms(r.physics_clear_ns)
+    out.control_frame,out.control_ms,out.controlled_body=r.control_frame,load_ms(r.control_ns),r.controlled_body
     out.elapsed_ms=load_ms(r.ended_ns if r.state!=.Loading else time.duration_nanoseconds(time.tick_since(r.started)))
     out.frames,out.entities=r.frames,r.entities
     if r.state==.Loading {out.waiting=r.busy}
@@ -696,6 +713,9 @@ load_profile_text :: proc(app:^App,top:int,allocator:=context.allocator) -> stri
         case .Failed:      fmt.sbprintf(&b,"mirai: load %v %s failed after %.0f ms: %s\n",s.kind,name,s.elapsed_ms,s.failure)
         case .Interrupted: fmt.sbprintf(&b,"mirai: load %v %s interrupted after %.0f ms\n",s.kind,name,s.elapsed_ms)
         case .None,.Loading:
+        }
+        if s.control_frame>0 {
+            fmt.sbprintf(&b,"  local control with collision at %.0f ms, load frame %d, body %v\n",s.control_ms,s.control_frame,s.controlled_body)
         }
         if len(s.phases)>0 {
             strings.write_string(&b,"  phases:")
