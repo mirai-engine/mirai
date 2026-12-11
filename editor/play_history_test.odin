@@ -38,7 +38,9 @@ a_run_goes_to_any_frame_it_played_and_plays_on_from_there :: proc(t:^testing.T) 
     defer play_test_close(f)
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
+    testing.expect_value(t,PLAY_HISTORY_DEFAULT.on,ODIN_OPTIMIZATION_MODE>=.Speed)
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     testing.expect(t,play_start(s,false,7))
     r:=run_find(s,7)
@@ -88,6 +90,7 @@ a_frame_changed_from_outside_its_input_while_it_plays_does_not_match_when_played
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     // Not paused, a frame of the window is six ticks.
     testing.expect(t,play_start(s))
@@ -164,7 +167,9 @@ an_edit_where_a_run_went_back_is_kept_as_a_keyframe_and_drops_the_frames_after_i
     defer play_test_close(f)
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
+    testing.expect_value(t,PLAY_HISTORY_DEFAULT.on,ODIN_OPTIMIZATION_MODE>=.Speed)
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     testing.expect(t,play_start(s,false,7))
     r:=run_find(s,7)
@@ -203,6 +208,7 @@ content_loaded_again_while_a_run_plays_is_kept_as_a_keyframe_of_an_edit :: proc(
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     testing.expect(t,play_start(s))
     r:=run_find(s,0)
@@ -231,6 +237,7 @@ a_paused_play_resumes_from_its_newest_frame_or_from_where_it_went_back :: proc(t
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     testing.expect(t,play_start(s))
     play_pause(s,true)
@@ -287,6 +294,7 @@ the_strip_plays_the_past_again_at_the_pace_of_the_clock_with_the_game_paused :: 
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     testing.expect(t,play_start(s))
     play_pause(s,true)
@@ -320,6 +328,7 @@ space_plays_and_stops_the_strip_of_the_past_unless_a_text_field_takes_it :: proc
     s:=&f.s
     f.info.loops[.Game][.Fixed]=history_test_tick
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     s.play_history=&settings
     ctx:ui.Context
     testing.expect(t,test_ui_init(&ctx,{draw_user=draw_user}))

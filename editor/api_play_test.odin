@@ -1025,6 +1025,7 @@ the_history_reads_what_a_live_trace_read_and_a_rewound_run_steps_the_same_again 
     if !probe_open(t,f) {return}
     defer probe_close(f)
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     f.s.play_history=&settings
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
@@ -1100,6 +1101,7 @@ play_events_reads_what_a_storage_reported_now_and_in_the_history :: proc(t:^test
     if !probe_open(t,f) {return}
     defer probe_close(f)
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     f.s.play_history=&settings
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world
@@ -1161,6 +1163,7 @@ the_last_play_keeps_its_history_after_stop_until_the_next_play :: proc(t:^testin
     if !probe_open(t,f) {return}
     defer probe_close(f)
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     f.s.play_history=&settings
     id:=run_find(&f.s,0).id
     testing.expect(t,probe_steps(f,1))
@@ -1196,6 +1199,7 @@ verify_says_the_first_tick_and_field_where_playing_the_past_again_differs :: pro
     if !probe_open(t,f) {return}
     defer probe_close(f)
     settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
     f.s.play_history=&settings
     r:=run_find(&f.s,0)
     running:=cast(^Probe_World)r.world

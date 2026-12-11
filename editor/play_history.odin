@@ -28,7 +28,9 @@ Play_History :: struct {
     seconds:f32,   // of the past a run keeps
     megabytes:int, // the copies of a run take at most
 }
-PLAY_HISTORY_DEFAULT :: Play_History{on=true,seconds=10,megabytes=256}
+// Enabled by default only in optimized (release) builds: in dev builds
+// (-o:minimal), periodic World keyframe copies still add ~4 ms per snapshot.
+PLAY_HISTORY_DEFAULT :: Play_History{on=ODIN_OPTIMIZATION_MODE>=.Speed,seconds=10,megabytes=256}
 
 // Frames a second the ring of frames holds room for, at most.
 @(private) HISTORY_FRAME_RATE :: 240
