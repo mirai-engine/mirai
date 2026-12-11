@@ -95,7 +95,7 @@ World :: struct {
     static_log:Static_Log,
     stats:Stats,
     profile:Profile,
-    kept:bool, // made by world_kept_init: its pools are smaller than desc says
+    kept:bool, // made by world_kept_init: its pools are smaller than desc says, and it has nothing a step works in
     // Of the chunks of each pool, the revision of their last write (base.chunk_stamp). lineage: the
     // timeline those stamps are of, which world_state_copy compares and moves with revision. source:
     // the timeline of the kept world it last took whole, until it steps (world_succeed).
@@ -134,8 +134,14 @@ Event_Buffers :: struct {
     counts:[9]int,
 }
 
-world_init :: proc(w:^World,desc:World_Desc) -> bool {
+world_init :: proc(w:^World,desc:World_Desc) -> bool {return world_make(w,desc,false)}
+
+// kept: a world only kept (world_kept_init), which is never stepped: it has the pools of the state and
+// the slots of the geometry, and none of what a step works in.
+@(private)
+world_make :: proc(w:^World,desc:World_Desc,kept:bool) -> bool {
     w^={}
+    w.kept=kept
     d:=desc
     if d.allocator.procedure==nil {d.allocator=context.allocator}
     if d.body_capacity<=0 || d.shape_capacity<=0 || d.contact_capacity<=0 || d.joint_capacity<0 {return false}
@@ -182,20 +188,22 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     w.characters=alloc(Character,d.character_capacity,a,&ok)
     w.fluids=alloc(Fluid,d.fluid_capacity,a,&ok)
     w.fluid_paths=alloc([FLUID_PATH_POINTS]Path_Point,d.fluid_capacity,a,&ok)
-    w.events.hit=alloc(Contact_Hit_Event,d.event_capacity,a,&ok)
     w.hulls=alloc(Hull_Slot,d.hull_capacity,a,&ok)
     w.meshes=alloc(Mesh_Slot,d.mesh_capacity,a,&ok)
     w.heightfields=alloc(Heightfield_Slot,d.heightfield_capacity,a,&ok)
-    w.manifolds=alloc(Manifold,d.contact_capacity,a,&ok)
-    w.extra_manifolds=alloc([EXTRA_MANIFOLDS]Manifold,d.contact_capacity/4,a,&ok)
-    w.events.contact_begin=alloc(Contact_Begin_Event,d.event_capacity,a,&ok)
-    w.events.contact_end=alloc(Contact_End_Event,d.event_capacity,a,&ok)
-    w.events.overlap_begin=alloc(Overlap_Event,d.event_capacity,a,&ok)
-    w.events.overlap_end=alloc(Overlap_Event,d.event_capacity,a,&ok)
-    w.events.joint_break=alloc(Joint_Break_Event,d.event_capacity,a,&ok)
-    w.events.sleep=alloc(Body_Event,d.event_capacity,a,&ok)
-    w.events.wake=alloc(Body_Event,d.event_capacity,a,&ok)
-    w.static_log.boxes=alloc(Aabb,d.static_change_capacity,a,&ok)
+    if !kept {
+        w.manifolds=alloc(Manifold,d.contact_capacity,a,&ok)
+        w.extra_manifolds=alloc([EXTRA_MANIFOLDS]Manifold,d.contact_capacity/4,a,&ok)
+        w.events.hit=alloc(Contact_Hit_Event,d.event_capacity,a,&ok)
+        w.events.contact_begin=alloc(Contact_Begin_Event,d.event_capacity,a,&ok)
+        w.events.contact_end=alloc(Contact_End_Event,d.event_capacity,a,&ok)
+        w.events.overlap_begin=alloc(Overlap_Event,d.event_capacity,a,&ok)
+        w.events.overlap_end=alloc(Overlap_Event,d.event_capacity,a,&ok)
+        w.events.joint_break=alloc(Joint_Break_Event,d.event_capacity,a,&ok)
+        w.events.sleep=alloc(Body_Event,d.event_capacity,a,&ok)
+        w.events.wake=alloc(Body_Event,d.event_capacity,a,&ok)
+        w.static_log.boxes=alloc(Aabb,d.static_change_capacity,a,&ok)
+    }
     chunks:=#partial [Pool]int{
         .Bodies=d.body_capacity,.Shapes=d.shape_capacity,.Contacts=d.contact_capacity,.Joints=d.joint_capacity,.Tire_Joints=d.tire_joint_capacity,
         .Blocks=d.contact_capacity/4,.Characters=d.character_capacity,.Islands=d.body_capacity,.Fluids=d.fluid_capacity,
@@ -207,7 +215,7 @@ world_init :: proc(w:^World,desc:World_Desc) -> bool {
     for &tree in w.trees {
         ok&&=spatial.dynamic_tree_init(&tree,{proxy_capacity=d.shape_capacity,margin=AABB_MARGIN,allocator=a})
     }
-    ok&&=step_init(&w.step,d,a)
+    if !kept {ok&&=step_init(&w.step,d,a)}
     if !ok {world_destroy(w);return false}
     return true
 }

@@ -18,8 +18,9 @@ import "mirai:std/base"
 // no frame: a paused run that plays on after one keeps its World as a
 // keyframe first. The frames span Play_History.seconds and
 // the keyframes fit in Play_History.megabytes: what their copies take is
-// counted, and they are spaced so that those that fit span that time. A run
-// on the network keeps none: its past belongs to its server.
+// counted, and they are spaced so that those that fit span that time, at
+// least HISTORY_KEY_TICKS apart. A run on the network keeps none: its past
+// belongs to its server.
 
 @(storage)
 Play_History :: struct {
@@ -31,6 +32,12 @@ PLAY_HISTORY_DEFAULT :: Play_History{on=true,seconds=10,megabytes=256}
 
 // Frames a second the ring of frames holds room for, at most.
 @(private) HISTORY_FRAME_RATE :: 240
+// Ticks from one keyframe to the next at least: a run pays a copy of what
+// changed in its World that often at most, and going to a frame plays again
+// fewer ticks than these. A history too short for HISTORY_KEYS_LEAST
+// keyframes that far apart spaces them closer.
+@(private) HISTORY_KEY_TICKS :: 30
+@(private) HISTORY_KEYS_LEAST :: 8
 
 Run_History :: struct {
     frames:[]History_Frame,
@@ -40,10 +47,9 @@ Run_History :: struct {
     keys:[]History_Slot,
     first,count:int, // the oldest keyframe and how many are kept
     limit:int,       // the keyframes the budget leaves; len(keys) until it is reached
-    interval:u64,    // ticks from one keyframe to the next
-    measured:bool,   // the first keyframe said what one takes, and so the interval
+    interval:u64,    // ticks from one keyframe to the next: it grows with what a keyframe takes
     budget:i64,      // bytes of the keyframes
-    tracker:mem.Tracking_Allocator, // of every keyframe: what they take
+    counted:base.Counted, // the allocator of every keyframe: what they take
     failed:bool,     // a copy found no memory: the ring keeps what it has
     fingerprint:u64, // of the tables of the World as the frame it is at left them
     held:bool,       // paused since the last frame: an edit may have changed it
@@ -67,7 +73,7 @@ History_Slot :: struct {
 }
 
 @(private)
-history_bytes :: proc(h:^Run_History) -> i64 {return h.tracker.current_memory_allocated}
+history_bytes :: proc(h:^Run_History) -> i64 {return base.counted_bytes(&h.counted)}
 
 // The ring of a run, made the first time it keeps a frame; nil when the run
 // keeps none.
@@ -90,11 +96,11 @@ history_of :: proc(s:^Session,r:^Run) -> ^Run_History {
         r.history_off=true
         return nil
     }
-    h.limit,h.interval=keys,1
+    h.limit,h.interval=keys,u64(clamp(keys/HISTORY_KEYS_LEAST,1,HISTORY_KEY_TICKS))
     // A run paused before its first frame, as play.step pauses it, holds from then on.
     h.held=play_paused(s)
     h.budget=i64(max(p.megabytes,1))*1024*1024
-    mem.tracking_allocator_init(&h.tracker,s.app.allocator,s.app.allocator)
+    base.counted_init(&h.counted,s.app.allocator)
     r.history=h
     return h
 }
@@ -105,7 +111,6 @@ history_free :: proc(s:^Session,r:^Run) {
     for &slot in h.keys {history_slot_free(s,h,&slot)}
     delete(h.keys,s.app.allocator)
     delete(h.frames,s.app.allocator)
-    mem.tracking_allocator_destroy(&h.tracker)
     free(h,s.app.allocator)
     r.history=nil
 }
@@ -114,9 +119,9 @@ history_free :: proc(s:^Session,r:^Run) {
 history_slot_free :: proc(s:^Session,h:^Run_History,slot:^History_Slot) {
     if slot.world!=nil {
         core.world_destroy(s.info,.World,slot.world)
-        mem.free(slot.world,mem.tracking_allocator(&h.tracker))
+        mem.free(slot.world,base.counted_allocator(&h.counted))
     }
-    delete(slot.marks,mem.tracking_allocator(&h.tracker))
+    delete(slot.marks,base.counted_allocator(&h.counted))
     slot^={}
 }
 
@@ -263,7 +268,7 @@ history_key :: proc(s:^Session,h:^Run_History,w:core.World_Ref,t:^core.Time,edit
     zone:base.Profile_Scope
     if host.profile_active(s.app) {zone=base.profile_begin(&s.app.profiler.profile,host.PROFILE_MAIN,"history")}
     defer base.profile_end(zone)
-    allocator:=mem.tracking_allocator(&h.tracker)
+    allocator:=base.counted_allocator(&h.counted)
     if h.count==h.limit {
         // The oldest copy becomes the newest: its World is copied over again.
         oldest:=history_at(h,0)
@@ -298,21 +303,19 @@ history_key :: proc(s:^Session,h:^Run_History,w:core.World_Ref,t:^core.Time,edit
     slot.frame,slot.tick,slot.seconds,slot.edited=h.serial,t.tick,t.seconds,edited
     if f:=core.world_storage_of(w,core.Frame_Time);f!=nil {slot.accumulator=f.accumulator}
     h.count+=1
-    if !h.measured {
-        // The keyframes the budget holds span the time asked for, spaced as they must.
-        h.measured=true
-        fit:=max(int(h.budget/max(history_bytes(h),1)),2)
-        if fit<len(h.keys) {
-            h.interval=u64((len(h.keys)+fit-1)/fit)
-            h.limit=fit
-        }
-    }
     // Over the budget, the oldest copies go and their slots stay empty.
     for history_bytes(h)>h.budget && h.count>1 {
         history_slot_free(s,h,history_at(h,0))
         h.first=(h.first+1)%len(h.keys)
         h.count-=1
         h.limit=h.count
+    }
+    // The keyframes the budget holds span the time asked for: as what one takes grows with its World,
+    // they are spaced further.
+    fit:=max(int(h.budget/max(history_bytes(h)/i64(h.count),1)),2)
+    if fit<len(h.keys) {
+        h.interval=max(h.interval,u64((len(h.keys)+fit-1)/fit))
+        h.limit=min(h.limit,fit)
     }
 }
 
@@ -348,8 +351,8 @@ History_Seek :: struct {
 }
 
 // The World of a run goes to the frame serial: from where it is when that is
-// at or before it and after the keyframe that leads there, or else from that
-// keyframe, playing the frames between again. Not ok when the frame cannot
+// at or before it and after the keyframe that leads there, as the frame it is
+// at left it, or else from that keyframe, playing the frames between again. Not ok when the frame cannot
 // be reached, or without memory for the copy: then the run stays as it was.
 history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     h:=r.history
@@ -359,8 +362,10 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
         if slot:=history_at(h,n);slot.frame<=serial {key=slot;break}
     }
     if key==nil {return}
-    if (h.at<key.frame || h.at>serial) && !history_load(s,r,key) {return}
     w:=run_ref(s,r)
+    // A World an edit changed since the frame it is at leads to no other frame: the keyframe does.
+    edited:=h.at!=serial && history_fingerprint(w)!=h.fingerprint
+    if (edited || h.at<key.frame || h.at>serial) && !history_load(s,r,key) {return}
     kept:=extras_mark(s.app)
     for h.at<serial {
         f:=history_frame_of(h,h.at+1)
@@ -376,12 +381,13 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     return
 }
 
-// The World of a run becomes the keyframe; false without memory, and then it stays as it was.
+// The World of a run becomes the keyframe: only what it changed since that copy is brought back
+// (core.world_restore). False without memory, and then it stays as it was.
 @(private)
 history_load :: proc(s:^Session,r:^Run,key:^History_Slot) -> bool {
     h:=r.history
     w:=run_ref(s,r)
-    if !host.app_world_replace(s.app,r.world,key.world) {return false}
+    if !host.app_world_replace(s.app,r.world,key.world,key.marks) {return false}
     for n in 0..<h.count {
         if other:=history_at(h,n);other!=key {core.copy_marks_follow(w,key.marks,other.marks)}
     }

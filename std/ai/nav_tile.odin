@@ -1,5 +1,6 @@
 package ai
 
+import "base:intrinsics"
 import "base:runtime"
 import math "mirai:std/math"
 
@@ -63,15 +64,55 @@ Nav_Tile_Data :: struct {
     detail_vertices:[]math.Vec3,
     detail_triangles:[]Nav_Detail_Triangle,
     bv:[]Nav_Bv,
-    poly_links:[]u32,            // one per polygon, zero: the mesh keeps here the first connection of each polygon once the tile is added
+    poly_links:[]u32,            // one per polygon, zero: the mesh the tile is added to keeps here the first connection of each polygon (Nav_Tile.links)
     hash:u64,                    // what the tile was built from; the builder leaves it to the caller
     block:[]byte,                // owns every slice above
     allocator:runtime.Allocator,
+    share:^Nav_Share,            // nil while one holds the block
 }
 
+// How many hold the block of a tile or of a zone, once a copy of its mesh or
+// volume does besides the one it was built for: none writes it, but for the
+// poly_links of a tile, which are of the mesh it was added to alone, and the
+// last to let go frees it. Atomic, because two copies can let go in two
+// threads. It comes from the allocator of the block, which has to outlive
+// every holder.
+Nav_Share :: struct {holders:i32}
+
+@(private)
+nav_share_hold :: proc(share:^^Nav_Share,allocator:runtime.Allocator) -> bool {
+    if share^==nil {
+        made,error:=new(Nav_Share,allocator)
+        if error!=nil {return false}
+        made.holders=1
+        share^=made
+    }
+    intrinsics.atomic_add(&share^.holders,1)
+    return true
+}
+
+// A holder lets go: whether it was the last, which frees the block.
+@(private)
+nav_share_release :: proc(share:^^Nav_Share,allocator:runtime.Allocator) -> bool {
+    held:=share^
+    share^=nil
+    if held==nil {return true}
+    if intrinsics.atomic_sub(&held.holders,1)!=1 {return false}
+    free(held,allocator)
+    return true
+}
+
+// A holder of the data of a tile lets go of it; the last frees it.
 nav_tile_data_free :: proc(data:^Nav_Tile_Data) {
-    if data.allocator.procedure!=nil {delete(data.block,data.allocator)}
+    if data.allocator.procedure!=nil && nav_share_release(&data.share,data.allocator) {delete(data.block,data.allocator)}
     data^={}
+}
+
+// One more holder of the data of a tile: the same block, to give back with
+// nav_tile_data_free. False without memory to count them.
+nav_tile_data_hold :: proc(data:^Nav_Tile_Data) -> (held:Nav_Tile_Data,ok:bool) {
+    if len(data.block)==0 || data.allocator.procedure==nil || !nav_share_hold(&data.share,data.allocator) {return}
+    return data^,true
 }
 
 // How a tile is built, in world units. The agent fields describe the class

@@ -429,7 +429,12 @@ suppressed_points_are_pages_that_copy_and_roll_back_with_the_world :: proc(t:^te
     defer test_destroy(&copied)
     testing.expect(t,test_world_copy(&copied.w,&f.w))
     testing.expect_value(t,core.count(&copied.suppressed),2)
-    testing.expect(t,len(copied.data.entries)==1 && len(copied.data.entries[0].source.compiled)==len(copied.data.entries[0].source.layers),"the copy compiles its source again")
+    testing.expect(t,len(copied.data.entries)==1 && len(copied.data.entries[0].source.compiled)==len(copied.data.entries[0].source.layers),"the copy holds the programs of its source")
+    // The copy holds the source of the entry it came from, and copying again holds it no more times.
+    held,from:=&copied.data.entries[0],&f.data.entries[0]
+    testing.expect(t,held.shared!=nil && held.shared==from.shared && raw_data(held.source.cells)==raw_data(from.source.cells) && raw_data(held.source.compiled)==raw_data(from.source.compiled),"one source for both")
+    testing.expect(t,pcg_data_copy(&copied.data,&f.data) && pcg_data_copy(&copied.data,&f.data))
+    testing.expect_value(t,from.shared.holders,2)
     test_step(&copied)
     test_step(&copied)
     copy_shown,_,copy_ok:=pcg_cell(&copied.generated,graph,{0,0})

@@ -1,5 +1,6 @@
 package pcg
 
+import "base:intrinsics"
 import "base:runtime"
 import "core:math"
 import "core:math/linalg"
@@ -863,7 +864,46 @@ Pcg_Data_Entry :: struct {
     epoch:u64,            // of this entry
     loads:u32,            // raised each time it is read: what is generated from it compares it
     issue:Pcg_Issue,      // of the last read; the source is the last valid one, or empty
+    // Never written once read: a read replaces it whole. The copies of the entry in other Worlds hold
+    // the same one, layers, cells and programs (shared).
     source:Pcg_Source,
+    shared:^Source_Share, // nil while no copy holds the source
+}
+
+// How many entries hold a source, atomic because a copy in another World can let go of it in another
+// thread. It comes from the allocator of the source, which has to outlive every holder (that of the
+// application).
+@(private)
+Source_Share :: struct {
+    holders:i32,
+    allocator:runtime.Allocator,
+}
+
+// The entry lets go of its source: the last that held it frees it.
+@(private)
+entry_source_release :: proc(entry:^Pcg_Data_Entry) {
+    share:=entry.shared
+    entry.shared=nil
+    if share!=nil {
+        if intrinsics.atomic_sub(&share.holders,1)!=1 {entry.source={};return}
+        free(share,share.allocator)
+    }
+    source_destroy(&entry.source)
+}
+
+// One more holder of the source of an entry, which to gets; false without memory for what counts them.
+@(private)
+entry_source_hold :: proc(to,entry:^Pcg_Data_Entry) -> bool {
+    // An entry never read holds nothing behind its source.
+    if entry.shared==nil && entry.source.allocator.procedure!=nil {
+        share,error:=new(Source_Share,entry.source.allocator)
+        if error!=nil {return false}
+        share^={holders=1,allocator=entry.source.allocator}
+        entry.shared=share
+    }
+    if entry.shared!=nil {intrinsics.atomic_add(&entry.shared.holders,1)}
+    to.source,to.shared=entry.source,entry.shared
+    return true
 }
 
 data_find :: proc "contextless" (data:^Pcg_Data,id:base.Asset_Id) -> ^Pcg_Data_Entry {
@@ -873,23 +913,25 @@ data_find :: proc "contextless" (data:^Pcg_Data,id:base.Asset_Id) -> ^Pcg_Data_E
 }
 
 pcg_data_free :: proc(data:^Pcg_Data) {
-    for &entry in data.entries {source_destroy(&entry.source)}
+    for &entry in data.entries {entry_source_release(&entry)}
     delete(data.entries)
     data^={}
 }
 
-// A copy of the sources, their programs compiled again: what a world copy
-// gives the new world. False without memory.
+// The sources of src in dst, each held by both: what a world copy gives the
+// new world, without copying or compiling any. An entry of dst that holds
+// that source already keeps it. False without memory.
 pcg_data_copy :: proc(dst,src:^Pcg_Data) -> bool {
     if dst==src {return true}
-    for &entry in dst.entries {source_destroy(&entry.source)}
-    clear(&dst.entries)
-    if reserve(&dst.entries,len(src.entries))!=nil {return false}
-    for &entry in src.entries {
-        held:=entry
-        held.source={}
-        if !source_copy(&held.source,&entry.source) {return false}
-        append(&dst.entries,held)
+    for &entry in dst.entries[min(len(dst.entries),len(src.entries)):] {entry_source_release(&entry)}
+    if resize(&dst.entries,len(src.entries))!=nil {return false}
+    for &entry,i in src.entries {
+        to:=&dst.entries[i]
+        if to.shared==nil || to.shared!=entry.shared {
+            entry_source_release(to)
+            if !entry_source_hold(to,&entry) {return false}
+        }
+        to.id,to.stamp,to.epoch,to.loads,to.issue=entry.id,entry.stamp,entry.epoch,entry.loads,entry.issue
     }
     dst.registry,dst.made,dst.stats=src.registry,src.made,src.stats
     return true
@@ -952,7 +994,7 @@ pcg_load :: proc(data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,.Read),assets:^host
             for row in 0..<core.count(graphs) {if core.at(graphs,row).source==entry.id {source_problem(problems,core.entity_at(graphs,row),a,entry.id,entry.issue)}}
             continue
         }
-        source_destroy(&entry.source)
+        entry_source_release(&entry)
         entry.source=next
         entry.loads+=1
         data.stats.loads+=1
@@ -979,7 +1021,7 @@ pcg_load :: proc(data:^Pcg_Data,graphs:^core.Table(Pcg_Graph,.Read),assets:^host
         used:=false
         for row in 0..<core.count(graphs) {if core.at(graphs,row).source==data.entries[i].id {used=true;break}}
         if used {continue}
-        source_destroy(&data.entries[i].source)
+        entry_source_release(&data.entries[i])
         unordered_remove(&data.entries,i)
     }
 }

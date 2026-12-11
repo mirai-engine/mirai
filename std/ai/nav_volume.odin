@@ -39,11 +39,20 @@ Nav_Volume_Data :: struct {
     hash:u64,                            // what the zone was built from; the builder leaves it to the caller
     block:[]byte,
     allocator:runtime.Allocator,
+    share:^Nav_Share,                    // nil while one holds the block
 }
 
+// A holder of the data of a zone lets go of it; the last frees it.
 nav_volume_data_free :: proc(data:^Nav_Volume_Data) {
-    if data.allocator.procedure!=nil {delete(data.block,data.allocator)}
+    if data.allocator.procedure!=nil && nav_share_release(&data.share,data.allocator) {delete(data.block,data.allocator)}
     data^={}
+}
+
+// One more holder of the data of a zone, which none writes: the same block, to give back with
+// nav_volume_data_free. False without memory to count them.
+nav_volume_data_hold :: proc(data:^Nav_Volume_Data) -> (held:Nav_Volume_Data,ok:bool) {
+    if len(data.block)==0 || data.allocator.procedure==nil || !nav_share_hold(&data.share,data.allocator) {return}
+    return data^,true
 }
 
 // A zone of that many nodes and voxel blocks, zeroed, in one block.
@@ -68,7 +77,7 @@ nav_volume_data_clone :: proc(data:^Nav_Volume_Data,allocator:=context.allocator
         return ([^]E)(rawptr(uintptr(raw_data(to))+offset))[:len(slice)]
     }
     copy_of=data^
-    copy_of.block,copy_of.allocator=block,allocator
+    copy_of.block,copy_of.allocator,copy_of.share=block,allocator,nil
     copy_of.nodes=moved(data.nodes,data.block,block)
     copy_of.voxels=moved(data.voxels,data.block,block)
     return copy_of,true
@@ -237,23 +246,38 @@ nav_volume_remove_zone :: proc(volume:^Nav_Volume,coord:[3]i32) -> bool {
 }
 
 // Makes dst a copy of src, every zone in its slot: references into src are
-// valid in dst. A transaction: false without memory, leaving dst empty.
+// valid in dst. The zones are held with src, not copied
+// (nav_volume_data_hold), and a dst of the same room keeps the zones it
+// already holds with it: copying again costs what changed. A transaction:
+// false without memory, leaving dst empty.
 nav_volume_copy :: proc(dst,src:^Nav_Volume,allocator:=context.allocator) -> bool {
-    nav_volume_destroy(dst)
-    if len(src.zones)==0 {return true}
-    if !nav_volume_init(dst,{origin=src.origin,voxel=src.voxel,layers=int(src.layers),max_zones=len(src.zones),allocator=allocator}) {return false}
+    if dst==src {return true}
+    if len(src.zones)==0 {nav_volume_destroy(dst);return true}
+    if len(dst.zones)!=len(src.zones) || len(dst.lookup.keys)!=len(src.lookup.keys) {
+        nav_volume_destroy(dst)
+        if !nav_volume_init(dst,{origin=src.origin,voxel=src.voxel,layers=int(src.layers),max_zones=len(src.zones),allocator=allocator}) {return false}
+    }
+    dst.origin,dst.voxel,dst.layers,dst.zone_size=src.origin,src.voxel,src.layers,src.zone_size
     dst.free_zone,dst.revision=src.free_zone,src.revision
+    copy(dst.lookup.keys,src.lookup.keys);copy(dst.lookup.values,src.lookup.values)
+    dst.lookup.usage,dst.lookup.has_zero=src.lookup.usage,src.lookup.has_zero
     for &zone,i in src.zones {
-        dst.zones[i]=zone
-        dst.zones[i].data={}
+        to:=&dst.zones[i]
+        if zone.used && to.used && to.data.share!=nil && to.data.share==zone.data.share {
+            to.salt,to.next_free=zone.salt,zone.next_free
+            continue
+        }
+        if to.used {nav_volume_data_free(&to.data)}
+        to^=zone
+        to.data={}
         if !zone.used {continue}
-        data,ok:=nav_volume_data_clone(&zone.data,allocator)
-        if !ok || !base.hash_map_set(&dst.lookup,nav_volume_key(zone.data.coord),u32(i)) {
-            dst.zones[i].used=false
+        data,ok:=nav_volume_data_hold(&zone.data)
+        if !ok {
+            to.used=false
             nav_volume_destroy(dst)
             return false
         }
-        dst.zones[i].data=data
+        to.data=data
     }
     return true
 }

@@ -45,17 +45,18 @@ hull_create :: proc(w:^World,desc:Hull_Desc,convex_radius:f32=0) -> (Hull_Handle
 // Builds the hull again from desc under the same handle while no shape uses it: whoever repeats what
 // made it gets the same handle. A snapshot whose shapes name the hull as it was is refused afterwards.
 // The old geometry stays when desc is not valid. A hull of as many vertices, faces and half edges as the
-// one it holds, as repeating what made it gives, is built over its memory without allocating.
+// one it holds, as repeating what made it gives, is built over its memory without allocating, unless a
+// copy of the world holds that memory too: then it stays as the copy took it.
 hull_rebuild :: proc(w:^World,h:Hull_Handle,desc:Hull_Desc) -> bool {
     slot,_:=hull_slot(w,h)
     if slot==nil || slot.refs>0 {return false}
     old:=&slot.hull
-    if old.core==nil && len(old.vertices)==len(desc.vertices) && len(old.planes)==len(desc.face_counts) && len(old.edges)==len(desc.face_indices) {
+    if old.core==nil && share_alone(old.share) && len(old.vertices)==len(desc.vertices) && len(old.planes)==len(desc.face_counts) && len(old.edges)==len(desc.face_indices) {
         runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
         next:Hull
         if !hull_init(&next,desc,context.temp_allocator) {return false}
         copy(old.vertices,next.vertices);copy(old.planes,next.planes);copy(old.face_edges,next.face_edges);copy(old.edges,next.edges)
-        next.vertices,next.planes,next.face_edges,next.edges=old.vertices,old.planes,old.face_edges,old.edges
+        next.vertices,next.planes,next.face_edges,next.edges,next.share=old.vertices,old.planes,old.face_edges,old.edges,old.share
         old^=next
     } else {
         next:Hull

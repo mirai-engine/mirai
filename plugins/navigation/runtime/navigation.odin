@@ -326,15 +326,26 @@ class_marks_init :: proc(c:^Class_Mesh,tiles:int) -> bool {
     return true
 }
 
+// The tiles and the zones are held with src, never copied, and what dst
+// already holds of them stays (ai.nav_mesh_copy, ai.nav_volume_copy): a
+// copy over a copy costs the tiles that changed. Of one Navigation at two
+// revisions (meshes_of), a mesh or a volume whose own revision did not move
+// is not looked at.
 navigation_copy :: proc(dst,src:^Navigation) -> bool {
-    of:=meshes_of(src)
-    navigation_free(dst)
+    if dst==src {return true}
+    of,held:=meshes_of(src),meshes_of(dst)
+    same:=of[0]!=0 && held[0]==of[0] && dst.made==src.made && dst.count==src.count
+    classes:=dst.classes
     dst^=src^
+    dst.classes=classes
     dst.uid,dst.kept=0,of[0]!=0?{of[0],of[1],src.revision}:{}
-    for &c in dst.classes {c={}}
+    for &c in dst.classes[src.count:] {class_free(&c)}
     for i in 0..<src.count {
         from,to:=&src.classes[i],&dst.classes[i]
-        if !ai.nav_mesh_copy(&to.mesh,&from.mesh) || !ai.nav_volume_copy(&to.volume,&from.volume) || !ai.nav_coarse_copy(&to.coarse,&from.coarse) || !class_copy(to,from) {
+        mesh_same:=same && to.mesh.revision==from.mesh.revision && len(to.mesh.tiles)==len(from.mesh.tiles)
+        volume_same:=same && to.volume.revision==from.volume.revision && len(to.volume.zones)==len(from.volume.zones)
+        if !mesh_same && !ai.nav_mesh_copy(&to.mesh,&from.mesh) || !volume_same && !ai.nav_volume_copy(&to.volume,&from.volume) ||
+           !ai.nav_coarse_copy(&to.coarse,&from.coarse) || !class_copy(to,from) {
             navigation_free(dst)
             return false
         }
@@ -355,10 +366,11 @@ meshes_of :: proc "contextless" (n:^Navigation) -> [2]u64 {
 }
 
 // The copy a history keeps. The meshes, the volumes and the coarse graphs
-// are copied again only when dst holds those of another Navigation or of
+// are looked at again only when dst holds those of another Navigation or of
 // another revision (meshes_of): also after the world went back to a copy and
-// built nothing since. What the looks change without a build (the marks of
-// the tiles, the settings, the counts) is copied every time.
+// built nothing since; then the tiles that changed are held, and none is
+// copied (navigation_copy). What the looks change without a build (the marks
+// of the tiles, the settings, the counts) is copied every time.
 navigation_copy_kept :: proc(dst,src:^Navigation) -> bool {
     if dst==src {return true}
     of:=meshes_of(src)
@@ -407,16 +419,18 @@ class_copy :: proc(to,from:^Class_Mesh) -> bool {
     }
     return true
 }
+@(private)
+class_free :: proc(c:^Class_Mesh) {
+    ai.nav_mesh_destroy(&c.mesh)
+    ai.nav_volume_destroy(&c.volume)
+    ai.nav_coarse_destroy(&c.coarse)
+    base.hash_map_destroy(&c.marks)
+    delete(c.ready_keys)
+    delete(c.loading_keys)
+    c^={}
+}
 navigation_free :: proc(n:^Navigation) {
-    for &c in n.classes {
-        ai.nav_mesh_destroy(&c.mesh)
-        ai.nav_volume_destroy(&c.volume)
-        ai.nav_coarse_destroy(&c.coarse)
-        base.hash_map_destroy(&c.marks)
-        delete(c.ready_keys)
-        delete(c.loading_keys)
-        c={}
-    }
+    for &c in n.classes {class_free(&c)}
     n^={}
 }
 

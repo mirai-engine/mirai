@@ -58,15 +58,16 @@ nav_coarse_destroy :: proc(c:^Nav_Coarse) {
     c^={}
 }
 
-// Makes dst a copy of src. A transaction: false without memory, leaving dst empty.
+// Makes dst a copy of src, in the memory dst has when it fits. A transaction: false without memory,
+// leaving dst empty.
 nav_coarse_copy :: proc(dst,src:^Nav_Coarse,allocator:=context.allocator) -> bool {
-    nav_coarse_destroy(dst)
-    if len(src.regions)==0 {return true}
-    e1,e2,e3,e4:runtime.Allocator_Error
-    dst.regions,e1=make([dynamic]Nav_Coarse_Region,len(src.regions),allocator)
-    dst.portals,e2=make([dynamic]Nav_Portal,len(src.portals),allocator)
-    dst.edges,e3=make([dynamic]Nav_Coarse_Edge,len(src.edges),allocator)
-    dst.corners,e4=make([dynamic]math.Vec3,len(src.corners),allocator)
+    if dst==src {return true}
+    if len(src.regions)==0 {nav_coarse_destroy(dst);return true}
+    if dst.regions.allocator.procedure==nil {
+        dst.regions.allocator,dst.portals.allocator,dst.edges.allocator,dst.corners.allocator=allocator,allocator,allocator,allocator
+    }
+    e1,e2:=non_zero_resize(&dst.regions,len(src.regions)),non_zero_resize(&dst.portals,len(src.portals))
+    e3,e4:=non_zero_resize(&dst.edges,len(src.edges)),non_zero_resize(&dst.corners,len(src.corners))
     if e1!=nil || e2!=nil || e3!=nil || e4!=nil {nav_coarse_destroy(dst);return false}
     copy(dst.regions[:],src.regions[:]);copy(dst.portals[:],src.portals[:]);copy(dst.edges[:],src.edges[:]);copy(dst.corners[:],src.corners[:])
     return true

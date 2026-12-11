@@ -93,6 +93,9 @@ a_frame_changed_from_outside_its_input_while_it_plays_does_not_match_when_played
     testing.expect(t,play_start(s))
     r:=run_find(s,0)
     history_step(f,r,false)
+    // Ten seconds of ticks hold more keyframes than HISTORY_KEYS_LEAST that far apart.
+    testing.expect(t,len(r.history.keys)>=HISTORY_KEYS_LEAST*HISTORY_KEY_TICKS)
+    testing.expect_value(t,r.history.interval,u64(HISTORY_KEY_TICKS))
     r.history.interval=100
     history_step(f,r,false)
     // An edit between frames of a game that plays is not in what the frames gave the World.

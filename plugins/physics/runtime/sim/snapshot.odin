@@ -153,28 +153,45 @@ world_state_fits :: proc(dst,src:^World) -> bool {
     return true
 }
 
+// The slots of each pool of src in use, and of the proxies of its trees: what a world kept for it has to hold.
+@(private)
+kept_used :: proc "contextless" (src:^World) -> (used:[Pool]i32,proxies:i32) {
+    nodes:=max(src.trees[STATIC_TREE].node_high,src.trees[DYNAMIC_TREE].node_high)
+    proxies=(nodes+1)/2
+    bodies,contacts:=max(src.body_high,src.island_high),max(src.contact_high,4*src.block_high)
+    used={
+        .Bodies=bodies,.Islands=bodies,.Shapes=max(src.shape_high,proxies),.Contacts=contacts,.Blocks=(contacts+3)/4,
+        .Joints=src.joint_high,.Tire_Joints=src.tire_joint_high,.Characters=src.character_high,.Fluids=src.fluid_high,
+        .Breakables=src.breakable_high,.Pieces=max(src.piece_high,src.piece_hull_high),.Bonds=src.bond_high,
+    }
+    return
+}
+
+// The slots a pool of a kept world is given for those in use: with room to grow, within its capacity.
+@(private)
+kept_room :: proc "contextless" (used:i32,capacity:int) -> int {return clamp(int(used)+int(used)/2+16,1,max(capacity,1))}
+
 // Makes w a world only kept, to copy src into it with world_state_copy and
-// back out of it later: its pools hold what src uses, with room to grow, and
-// its desc is that of src, which a world copied back from it is made with.
-// It has no events nor log of static changes, and is never stepped.
+// back out of it later: its pools hold what src uses, with room to grow
+// (world_kept_fit gives them more), and its desc is that of src, which a
+// world copied back from it is made with. It has no events, no log of static
+// changes and nothing a step works in, and is never stepped.
 world_kept_init :: proc(w,src:^World,allocator:mem.Allocator) -> bool {
-    room :: proc(used:i32,capacity:int) -> int {return clamp(int(used)+int(used)/2+16,1,max(capacity,1))}
+    used,_:=kept_used(src)
     d:=src.desc
     d.allocator=allocator
-    nodes:=max(src.trees[STATIC_TREE].node_high,src.trees[DYNAMIC_TREE].node_high)
-    d.body_capacity=room(max(src.body_high,src.island_high),d.body_capacity)
-    d.shape_capacity=room(max(src.shape_high,(nodes+1)/2),d.shape_capacity)
-    d.contact_capacity=room(max(src.contact_high,4*src.block_high),d.contact_capacity)
-    d.joint_capacity=room(src.joint_high,d.joint_capacity)
-    d.tire_joint_capacity=room(src.tire_joint_high,d.tire_joint_capacity)
-    d.character_capacity=room(src.character_high,d.character_capacity)
-    d.fluid_capacity=room(src.fluid_high,d.fluid_capacity)
-    d.breakable_capacity=room(src.breakable_high,d.breakable_capacity)
-    d.piece_capacity=room(max(src.piece_high,src.piece_hull_high),d.piece_capacity)
-    d.bond_capacity=room(src.bond_high,d.bond_capacity)
+    d.body_capacity=kept_room(used[.Bodies],d.body_capacity)
+    d.shape_capacity=kept_room(used[.Shapes],d.shape_capacity)
+    d.contact_capacity=kept_room(used[.Contacts],d.contact_capacity)
+    d.joint_capacity=kept_room(used[.Joints],d.joint_capacity)
+    d.tire_joint_capacity=kept_room(used[.Tire_Joints],d.tire_joint_capacity)
+    d.character_capacity=kept_room(used[.Characters],d.character_capacity)
+    d.fluid_capacity=kept_room(used[.Fluids],d.fluid_capacity)
+    d.breakable_capacity=kept_room(used[.Breakables],d.breakable_capacity)
+    d.piece_capacity=kept_room(used[.Pieces],d.piece_capacity)
+    d.bond_capacity=kept_room(used[.Bonds],d.bond_capacity)
     d.event_capacity,d.static_change_capacity=0,0
-    if !world_init(w,d) {return false}
-    w.kept=true
+    if !world_make(w,d,true) {return false}
     if (src.breaking.made && !breakables_make(w)) || (src.rippled && !ripples_room(w)) {
         world_destroy(w)
         return false
@@ -182,8 +199,75 @@ world_kept_init :: proc(w,src:^World,allocator:mem.Allocator) -> bool {
     if src.rippled {ripples_start(w)}
     w.desc=src.desc
     w.desc.allocator=allocator
-    w.kept=true
     return true
+}
+
+// Gives the pools and trees of a kept world the room they lack for what src uses now, as a world that
+// streams its ground in asks of the copies kept for it: each one grows with what it holds, and the rest
+// of the world, with its geometry, stays. False without memory, with w still a kept world of the pools
+// that grew.
+world_kept_fit :: proc(w,src:^World) -> bool {
+    if world_state_fits(w,src) {return true}
+    grown :: proc(items:^[]$T,count:int,a:mem.Allocator) -> bool {
+        if count<=len(items) {return true}
+        next,error:=make([]T,count,a)
+        if error!=nil {return false}
+        copy(next,items^)
+        delete(items^,a)
+        items^=next
+        return true
+    }
+    a:=w.allocator
+    d:=src.desc
+    used,proxies:=kept_used(src)
+    if src.breaking.made && !w.breaking.made {
+        // Its pools of what breaks, as world_kept_init makes them: as large as its desc says while they are made.
+        full:=w.desc
+        w.desc.breakable_capacity=kept_room(used[.Breakables],d.breakable_capacity)
+        w.desc.piece_capacity=kept_room(used[.Pieces],d.piece_capacity)
+        w.desc.bond_capacity=kept_room(used[.Bonds],d.bond_capacity)
+        made:=breakables_make(w)
+        w.desc=full
+        if !made {return false}
+    }
+    capacity:=[Pool]int{
+        .Bodies=d.body_capacity,.Islands=d.body_capacity,.Shapes=d.shape_capacity,.Contacts=d.contact_capacity,.Blocks=d.contact_capacity/4,
+        .Joints=d.joint_capacity,.Tire_Joints=d.tire_joint_capacity,.Characters=d.character_capacity,.Fluids=d.fluid_capacity,
+        .Breakables=d.breakable_capacity,.Pieces=d.piece_capacity,.Bonds=d.bond_capacity,
+    }
+    had:=[Pool]int{
+        .Bodies=len(w.bodies),.Islands=len(w.islands),.Shapes=len(w.shapes),.Contacts=len(w.contacts),.Blocks=len(w.blocks),
+        .Joints=len(w.joints),.Tire_Joints=len(w.tire_joints),.Characters=len(w.characters),.Fluids=len(w.fluids),
+        .Breakables=len(w.breakables),.Pieces=len(w.pieces),.Bonds=len(w.bonds),
+    }
+    slots:=had
+    for pool in Pool {
+        if int(used[pool])>had[pool] {slots[pool]=max(kept_room(used[pool],capacity[pool]),int(used[pool]))}
+    }
+    // The bodies with their islands and the contacts with their blocks are of one capacity.
+    slots[.Bodies]=max(slots[.Bodies],slots[.Islands]);slots[.Islands]=slots[.Bodies]
+    slots[.Contacts]=max(slots[.Contacts],4*slots[.Blocks]);slots[.Blocks]=max(slots[.Blocks],slots[.Contacts]/4)
+    ok:=grown(&w.bodies,slots[.Bodies],a) && grown(&w.islands,slots[.Islands],a) && grown(&w.shapes,slots[.Shapes],a) &&
+        grown(&w.contacts,slots[.Contacts],a) && grown(&w.blocks,slots[.Blocks],a) &&
+        grown(&w.joints,slots[.Joints],a) && grown(&w.joint_axes,slots[.Joints],a) && grown(&w.tire_joints,slots[.Tire_Joints],a) &&
+        grown(&w.characters,slots[.Characters],a) && grown(&w.fluids,slots[.Fluids],a) && grown(&w.fluid_paths,slots[.Fluids],a)
+    if ok && w.fluid_ripples!=nil {ok=grown(&w.fluid_ripples,slots[.Fluids],a) && grown(&w.ripple_kernels,slots[.Fluids],a)}
+    if ok && w.breaking.made {
+        ok=grown(&w.breakables,slots[.Breakables],a) && grown(&w.pieces,slots[.Pieces],a) && grown(&w.bonds,slots[.Bonds],a) &&
+           grown(&w.piece_hulls,slots[.Pieces],a) && grown(&w.piece_origins,slots[.Pieces],a)
+    }
+    if !ok {return false}
+    for pool in Pool {
+        if slots[pool]<=had[pool] || pool>=.Breakables && !w.breaking.made {continue}
+        if !grown(&w.stamps[pool],base.chunks_of(slots[pool]),a) {return false}
+        // The chunk the pool ended in held some of its slots only: the next copy takes it whole.
+        if had[pool]%base.CHUNK!=0 {w.stamps[pool][had[pool]>>base.CHUNK_BITS]=0}
+    }
+    for &tree,i in w.trees {
+        if int(src.trees[i].node_high)<=len(tree.nodes) {continue}
+        if !spatial.dynamic_tree_reserve(&tree,max(kept_room(max(src.shape_high,proxies),d.shape_capacity),int(src.trees[i].node_high+1)/2)) {return false}
+    }
+    return world_state_fits(w,src)
 }
 
 // A shape that is not live, or whose geometry is registered in w.

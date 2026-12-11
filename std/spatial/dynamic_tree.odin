@@ -37,6 +37,26 @@ dynamic_tree_init :: proc(tree:^Dynamic_Tree, desc:Dynamic_Tree_Desc) -> bool {
     tree^={nodes=nodes,root=NULL_NODE,free_list=NULL_NODE,margin=max(desc.margin,0),allocator=allocator,stamps=stamps,revision=1}
     return true
 }
+// Gives the tree room for proxy_capacity proxies when it has less: its nodes stay where they are in it.
+// False without memory, the tree as it was.
+dynamic_tree_reserve :: proc(tree:^Dynamic_Tree, proxy_capacity:int) -> bool {
+    if proxy_capacity<=0||proxy_capacity>int(max(i32))/2 {return false}
+    count,had:=2*proxy_capacity-1,len(tree.nodes)
+    if count<=had {return true}
+    nodes,error:=mem.make_aligned([]Tree_Node,count,64,tree.allocator)
+    if error!=nil||len(nodes)!=count {return false}
+    stamps,stamps_error:=make([]u64,base.chunks_of(count),tree.allocator)
+    if stamps_error!=nil {
+        delete(nodes,tree.allocator)
+        return false
+    }
+    copy(nodes,tree.nodes);copy(stamps,tree.stamps)
+    // The chunk the nodes ended in held some of its slots only: a copy takes it whole.
+    if had%base.CHUNK!=0 {stamps[had>>base.CHUNK_BITS]=0}
+    delete(tree.nodes,tree.allocator);delete(tree.stamps,tree.allocator)
+    tree.nodes,tree.stamps=nodes,stamps
+    return true
+}
 dynamic_tree_destroy :: proc(tree:^Dynamic_Tree) {
     delete(tree.nodes,tree.allocator)
     delete(tree.stamps,tree.allocator)

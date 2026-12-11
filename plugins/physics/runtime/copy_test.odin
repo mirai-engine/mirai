@@ -89,7 +89,7 @@ warm_physics_copies_and_swaps_allocate_nothing_keep_custom_modes_and_invalidate_
     context.temp_allocator=runtime.nil_allocator()
     for _ in 0..<16 {testing.expect(t,state_copy(&destination,&source))}
     testing.expect_value(t,failure.requests,before)
-    testing.expect(t,raw_data(destination.world.meshes[0].mesh.vertices)!=raw_data(source.world.meshes[0].mesh.vertices))
+    testing.expect(t,raw_data(destination.world.meshes[0].mesh.vertices)==raw_data(source.world.meshes[0].mesh.vertices),"a copy holds the geometry of its source")
     source.epoch=1000
     hash:=sim.world_hash(&source.world)
     state_swap(&source,&destination)
@@ -137,15 +137,48 @@ what_a_copy_marks_on_its_source_stays_in_the_allocator_of_the_source :: proc(t:^
     tracker:mem.Tracking_Allocator
     mem.tracking_allocator_init(&tracker,context.allocator);defer mem.tracking_allocator_destroy(&tracker)
     source,kept:Physics_State
-    if !testing.expect(t,sim.world_init(&source.world,sim.world_desc_default())) {return}
-    source.ready=true
+    if !testing.expect(t,physics_copy_fixture(&source)) {return}
     defer state_destroy(&source);defer state_destroy(&kept)
     {
         context.allocator=mem.tracking_allocator(&tracker)
         if !testing.expect(t,state_copy_kept(&kept,&source)) {return}
     }
-    testing.expect(t,len(source.geometry)>0)
-    testing.expect(t,source.geometry.allocator.data!=rawptr(&tracker),"the source would be freed by an allocator that its copy took with it")
+    for share in ([3]^sim.Geometry_Share{source.world.hulls[0].hull.share,source.world.meshes[0].mesh.share,source.world.heightfields[0].field.share}) {
+        if !testing.expect(t,share!=nil) {return}
+        testing.expect(t,share.allocator.data!=rawptr(&tracker),"the source would be freed by an allocator that its copy took with it")
+        testing.expect_value(t,share.holders,2)
+    }
+}
+
+// The copies of a world hold its hulls, its meshes with their trees and its heightfields, and copy
+// none: a copy kept still has those its world destroyed since, gives them back, and the last to let
+// go frees them.
+@(test)
+the_copies_of_a_world_hold_its_geometry_past_the_world_that_made_it :: proc(t:^testing.T) {
+    kept_tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&kept_tracker,context.allocator);defer mem.tracking_allocator_destroy(&kept_tracker)
+    source,kept,back:Physics_State
+    if !testing.expect(t,physics_copy_fixture(&source)) {return}
+    defer state_destroy(&back);defer state_destroy(&kept)
+    hash:=sim.world_hash(&source.world)
+    mesh,hull,field:=&source.world.meshes[0].mesh,&source.world.hulls[0].hull,&source.world.heightfields[0].field
+    vertices,nodes,planes,heights:=raw_data(mesh.vertices),raw_data(mesh.bvh.nodes),raw_data(hull.planes),raw_data(field.heights)
+    {
+        context.allocator=mem.tracking_allocator(&kept_tracker)
+        if !testing.expect(t,state_copy_kept(&kept,&source)) {return}
+        geometry:=kept_tracker.current_memory_allocated
+        for _ in 0..<4 {testing.expect(t,state_copy_kept(&kept,&source))}
+        testing.expect_value(t,kept_tracker.current_memory_allocated,geometry)
+    }
+    testing.expect(t,raw_data(kept.world.meshes[0].mesh.vertices)==vertices && raw_data(kept.world.meshes[0].mesh.bvh.nodes)==nodes && raw_data(kept.world.hulls[0].hull.planes)==planes && raw_data(kept.world.heightfields[0].field.heights)==heights,"a kept copy clones no geometry")
+    testing.expect(t,len(kept.world.manifolds)==0 && len(kept.world.step.bodies)==0 && len(kept.world.step.awake)==0,"a kept world has nothing a step works in")
+    // The world that made the geometry goes: the copy still holds it, and a world copied back from it too.
+    state_destroy(&source)
+    if !testing.expect(t,state_copy(&back,&kept)) {return}
+    testing.expect_value(t,sim.world_hash(&back.world),hash)
+    testing.expect(t,raw_data(back.world.meshes[0].mesh.vertices)==vertices && back.world.meshes[0].mesh.share.holders==2)
+    _,hit:=sim.ray_cast_closest(&back.world,{0.2,0.2,5},{0,0,-10})
+    testing.expect(t,hit,"the mesh it holds collides")
 }
 
 @(test)
@@ -182,13 +215,17 @@ a_kept_copy_takes_what_the_simulation_uses_and_copies_back_to_the_same_steps :: 
         sim.world_step(&back.world,1.0/60)
     }
     testing.expect_value(t,sim.world_hash(&back.world),sim.world_hash(&source.world))
-    // A source that outgrows the kept pools makes them again, larger.
+    // A source that outgrows the kept pools makes those it outgrew larger, with what they hold: the world
+    // kept is not made again.
     physics_kept_drop(&source.world,80)
     for _ in 0..<5 {sim.world_step(&source.world,1.0/60)}
+    bodies,joints,allocations:=len(kept.world.bodies),raw_data(kept.world.joints),kept_tracker.total_allocation_count
     {
         context.allocator=mem.tracking_allocator(&kept_tracker)
         testing.expect(t,state_copy_kept(&kept,&source))
     }
+    testing.expect(t,len(kept.world.bodies)>bodies && raw_data(kept.world.joints)==joints,"the pools that fit stay where they are")
+    testing.expectf(t,kept_tracker.total_allocation_count-allocations<24,"%d allocations to grow the pools of a kept world",kept_tracker.total_allocation_count-allocations)
     testing.expect(t,state_copy(&back,&kept))
     testing.expect_value(t,sim.world_hash(&back.world),sim.world_hash(&source.world))
     // A kept world is never stepped.

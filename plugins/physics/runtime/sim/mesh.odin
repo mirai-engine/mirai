@@ -14,6 +14,7 @@ Mesh :: struct {
     flags:[]u8, // bit i: the edge from vertex i to the next can be hit; flat and concave inner edges cannot
     bvh:spatial.Bvh,
     aabb:Aabb,
+    share:^Geometry_Share, // nil while one holds it
 }
 Mesh_Desc :: struct {
     vertices:[]Vec3,
@@ -35,6 +36,7 @@ Heightfield :: struct {
     holes:[]u8,            // one per cell, row after row, or none: 1 where the cell has no surface
     surfaces:[]Surface,    // what its cells show; none: the surface of the shape
     cell_surfaces:[]u8,    // one per cell, row after row, its index in surfaces; none: every cell shows the first
+    share:^Geometry_Share, // nil while one holds it
 }
 Heightfield_Desc :: struct {heights:[]f32,columns,rows:int,cell:Vec3,disabled_borders:[]u8,holes:[]u8,surfaces:[]Surface,cell_surfaces:[]u8}
 
@@ -175,11 +177,21 @@ mesh_sanitize :: proc(desc:Mesh_Desc,allocator:mem.Allocator) -> (indices:[]u32,
     return
 }
 
-// Frees what mesh_build made, with the allocator it was given.
+// A holder of what mesh_build made lets go of it; the last frees it. allocator: the one it was built
+// with, for a mesh never held twice.
 mesh_release :: proc(mesh:^Mesh,allocator:mem.Allocator) {
-    delete(mesh.vertices,allocator);delete(mesh.triangles,allocator);delete(mesh.flags,allocator)
-    spatial.bvh_destroy(&mesh.bvh)
+    if a,last:=share_release(&mesh.share,allocator);last {
+        delete(mesh.vertices,a);delete(mesh.triangles,a);delete(mesh.flags,a)
+        spatial.bvh_destroy(&mesh.bvh)
+    }
     mesh^={}
+}
+
+// One more holder of a mesh built with allocator: the same triangles and tree, which none of them
+// writes, to give back with mesh_release. False without memory to count them.
+mesh_hold :: proc(mesh:^Mesh,allocator:mem.Allocator) -> (held:Mesh,ok:bool) {
+    if !share_hold(&mesh.share,allocator) {return}
+    return mesh^,true
 }
 
 // Registers a triangle mesh that shapes can share. Allocates and builds a BVH: do it when loading.
@@ -195,26 +207,15 @@ mesh_create :: proc(w:^World,desc:Mesh_Desc) -> (Mesh_Handle,bool) {
     return {},false
 }
 
-// Registers a copy of a built mesh: nothing is computed again, its triangles
-// and its tree are copied. The source is not kept.
-mesh_create_copy :: proc(w:^World,source:^Mesh) -> (Mesh_Handle,bool) {
+// Registers a built mesh, held with its source: nothing is computed or
+// copied, and its triangles and its tree live until both let go.
+mesh_create_held :: proc(w:^World,source:^Mesh) -> (Mesh_Handle,bool) {
     if len(source.triangles)==0 || len(source.bvh.nodes)==0 {return {},false}
     for &slot,index in w.meshes {
         if slot.generation&1!=0 {continue}
-        mesh:=&slot.mesh
-        mesh^={aabb=source.aabb}
-        errors:[5]mem.Allocator_Error
-        mesh.vertices,errors[0]=make([]Vec3,len(source.vertices),w.allocator)
-        mesh.triangles,errors[1]=make([][3]u32,len(source.triangles),w.allocator)
-        mesh.flags,errors[2]=make([]u8,len(source.flags),w.allocator)
-        mesh.bvh.nodes,errors[3]=mem.make_aligned([]spatial.Bvh_Node,len(source.bvh.nodes),64,w.allocator)
-        mesh.bvh.order,errors[4]=make([]u32,len(source.bvh.order),w.allocator)
-        mesh.bvh.allocator=w.allocator
-        for error in errors {
-            if error!=nil {mesh_release(mesh,w.allocator);return {},false}
-        }
-        copy(mesh.vertices,source.vertices);copy(mesh.triangles,source.triangles);copy(mesh.flags,source.flags)
-        copy(mesh.bvh.nodes,source.bvh.nodes);copy(mesh.bvh.order,source.bvh.order)
+        held,ok:=mesh_hold(source,source.bvh.allocator)
+        if !ok {return {},false}
+        slot.mesh=held
         slot.generation+=1
         slot.refs=0
         return Mesh_Handle(base.handle_make(u32(index),slot.generation)),true
@@ -243,14 +244,24 @@ heightfield_geometry :: proc(w:^World,h:Heightfield_Handle) -> ^Heightfield {
     return slot!=nil?&slot.field:nil
 }
 
-// Frees what a heightfield made outside a world holds, as heightfield_destroy does inside one.
+// A holder of a heightfield lets go of it, as heightfield_destroy does inside a world; the last frees
+// it. allocator: the one it was made with, for a heightfield never held twice.
 heightfield_free :: proc(field:^Heightfield,allocator:mem.Allocator) {
-    delete(field.heights,allocator)
-    delete(field.disabled_borders,allocator)
-    delete(field.holes,allocator)
-    delete(field.surfaces,allocator)
-    delete(field.cell_surfaces,allocator)
+    if a,last:=share_release(&field.share,allocator);last {
+        delete(field.heights,a)
+        delete(field.disabled_borders,a)
+        delete(field.holes,a)
+        delete(field.surfaces,a)
+        delete(field.cell_surfaces,a)
+    }
     field^={}
+}
+
+// One more holder of a heightfield made with allocator, to give back with heightfield_free. False
+// without memory to count them.
+heightfield_hold :: proc(field:^Heightfield,allocator:mem.Allocator) -> (held:Heightfield,ok:bool) {
+    if !share_hold(&field.share,allocator) {return}
+    return field^,true
 }
 
 // Registers a heightfield that shapes can share. `heights` has columns*rows samples, row after row.

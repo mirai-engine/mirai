@@ -205,3 +205,32 @@ test_fuzz_edit :: proc(w:^World,seed:u64,tick:int) {
         }
     }
 }
+
+// A hull is built again over its memory only while no other holds that memory: held with a copy, the
+// one of the world is made apart, and the copy reads what it took.
+@(test)
+a_hull_held_by_another_is_not_rebuilt_over_what_that_one_reads :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    corners:=[8]Vec3{{-1,-1,-1},{1,-1,-1},{-1,1,-1},{1,1,-1},{-1,-1,1},{1,-1,1},{-1,1,1},{1,1,1}}
+    counts,indices:=BOX_FACE_COUNTS,BOX_FACE_INDICES
+    handle,made:=hull_create(&w,{corners[:],counts[:],indices[:]})
+    testing.expect(t,made)
+    hull:=hull_get(&w,handle)
+    alone:=raw_data(hull.vertices)
+    for &corner in corners {corner*=2}
+    testing.expect(t,hull_rebuild(&w,handle,{corners[:],counts[:],indices[:]}))
+    testing.expect(t,raw_data(hull.vertices)==alone && hull.vertices[7]==Vec3{2,2,2},"alone, it is built over its memory")
+    held,ok:=hull_hold(hull,w.allocator)
+    testing.expect(t,ok && raw_data(held.vertices)==alone)
+    for &corner in corners {corner*=2}
+    testing.expect(t,hull_rebuild(&w,handle,{corners[:],counts[:],indices[:]}))
+    testing.expect(t,raw_data(hull.vertices)!=alone && hull.vertices[7]==Vec3{4,4,4} && held.vertices[7]==Vec3{2,2,2},"held, the copy keeps what it took")
+    hull_free(&held,context.allocator)
+    // The last to let go frees it: the world first, then who held it.
+    again,held_again:=hull_hold(hull,w.allocator)
+    testing.expect(t,held_again && hull_destroy(&w,handle))
+    testing.expect_value(t,again.vertices[7],Vec3{4,4,4})
+    hull_free(&again,context.allocator)
+}

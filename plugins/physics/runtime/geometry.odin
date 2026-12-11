@@ -715,7 +715,7 @@ collider_geometry_make :: proc(s:^Sync,l:^Link,kind:Collider_Kind,static:render.
         return l.heightfield,.None
     }
     if built,_:=mesh_cached(s,static.mesh,static.shape,scale);built!=nil {
-        l.mesh,made=sim.mesh_create_copy(w,built)
+        l.mesh,made=sim.mesh_create_held(w,built)
         if !made {return {},.Geometry_Budget}
         return l.mesh,.None
     }

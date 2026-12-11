@@ -50,6 +50,11 @@ Nav_Tile :: struct {
     next_free:i32,
     link_head:u32, // endpoint index plus one
     used:bool,
+    // The first connection of each polygon, index+1; 0: none. Of this mesh alone: the poly_links of its
+    // data for the mesh the tile was added to, memory of the mesh (links_own) for a copy that holds the
+    // data with it.
+    links:[]u32,
+    links_own:bool,
 }
 
 NAV_CONNECTION_LINK :: u8(0xff)
@@ -158,9 +163,17 @@ nav_mesh_init :: proc(mesh:^Nav_Mesh,desc:Nav_Mesh_Desc) -> bool {
     mesh.free_connection=1 if len(mesh.connections)>0 else 0
     return true
 }
+// Lets go of the data of a tile, with the links a copy keeps apart from it.
+@(private)
+nav_tile_free :: proc(mesh:^Nav_Mesh,tile:^Nav_Tile) {
+    if tile.links_own {delete(tile.links,mesh.allocator)}
+    tile.links,tile.links_own=nil,false
+    nav_tile_data_free(&tile.data)
+}
+
 nav_mesh_destroy :: proc(mesh:^Nav_Mesh) {
     if mesh.allocator.procedure!=nil {
-        for &tile in mesh.tiles {if tile.used {nav_tile_data_free(&tile.data)}}
+        for &tile in mesh.tiles {if tile.used {nav_tile_free(mesh,&tile)}}
         delete(mesh.tiles,mesh.allocator);delete(mesh.links,mesh.allocator);delete(mesh.connections,mesh.allocator)
         base.hash_map_destroy(&mesh.lookup)
         base.hash_map_destroy(&mesh.link_owners)
@@ -256,7 +269,7 @@ nav_connection_give :: proc "contextless" (mesh:^Nav_Mesh,index:u32) {
 nav_connect :: proc "contextless" (mesh:^Nav_Mesh,tile:^Nav_Tile,poly:int,c:Nav_Connection) -> u32 {
     index:=nav_connection_take(mesh)
     if index==0 {return 0}
-    head:=&tile.data.poly_links[poly]
+    head:=&tile.links[poly]
     mesh.connections[index-1]=c
     mesh.connections[index-1].next=head^
     if head^!=0 {mesh.connections[head^-1].prev=index}
@@ -272,7 +285,7 @@ nav_connection_unlink :: proc "contextless" (mesh:^Nav_Mesh,head:^u32,index:u32)
 }
 @(private)
 nav_disconnect_tile :: proc "contextless" (mesh:^Nav_Mesh,tile:^Nav_Tile,slot:u32) {
-    for &head in tile.data.poly_links {
+    for &head in tile.links {
         for index:=head;index!=0; {
             c:=mesh.connections[index-1]
             if !nav_ref_is_link(c.to) && nav_ref_slot(c.to)==slot {
@@ -312,7 +325,8 @@ nav_mesh_add_tile :: proc(mesh:^Nav_Mesh,data:Nav_Tile_Data) -> bool {
     tile.data=data
     tile.used=true
     tile.next_free=-1
-    for &head in tile.data.poly_links {head=0}
+    tile.links,tile.links_own=tile.data.poly_links,false
+    for &head in tile.links {head=0}
     offsets:=NAV_SIDE_OFFSET
     for side in Nav_Side {
         other:=nav_mesh_tile_at(mesh,data.coord+offsets[side])
@@ -343,7 +357,7 @@ nav_mesh_remove_tile :: proc(mesh:^Nav_Mesh,coord:[2]i32) -> bool {
         if other!=nil {nav_disconnect_tile(mesh,other,slot)}
     }
     for tile.link_head!=0 {nav_link_lift(mesh,(tile.link_head-1)/2)}
-    for &head in tile.data.poly_links {
+    for &head in tile.links {
         for head!=0 {
             index:=head
             head=mesh.connections[index-1].next
@@ -351,7 +365,7 @@ nav_mesh_remove_tile :: proc(mesh:^Nav_Mesh,coord:[2]i32) -> bool {
         }
     }
     base.hash_map_remove(&mesh.lookup,nav_coord_key(coord))
-    nav_tile_data_free(&tile.data)
+    nav_tile_free(mesh,tile)
     tile.used=false
     tile.salt=(tile.salt+1)&NAV_SALT_MASK
     if tile.salt==0 {tile.salt=1}
@@ -550,7 +564,7 @@ nav_link_lift :: proc "contextless" (mesh:^Nav_Mesh,slot:u32) {
         tile:=&mesh.tiles[nav_ref_slot(ref)]
         end:=&link.ends[side]
         if end.connection!=0 {
-            nav_connection_unlink(mesh,&tile.data.poly_links[nav_ref_index(ref)],end.connection)
+            nav_connection_unlink(mesh,&tile.links[nav_ref_index(ref)],end.connection)
             end.connection=0
         }
         if end.tile_next!=0 {nav_link_end_index(mesh,end.tile_next).tile_prev=end.tile_prev}
@@ -608,7 +622,7 @@ nav_steps :: proc "contextless" (mesh:^Nav_Mesh,from:Nav_Ref,arrivals:=false) ->
     if nav_ref_is_link(from) {return}
     it.tile,it.poly=nav_poly_of(mesh,from)
     if it.poly==nil {it.done=true;return}
-    it.chain=it.tile.data.poly_links[nav_ref_index(from)]
+    it.chain=it.tile.links[nav_ref_index(from)]
     return
 }
 nav_steps_next :: proc "contextless" (it:^Nav_Steps) -> (step:Nav_Step,ok:bool) {
@@ -965,7 +979,7 @@ nav_tile_data_clone :: proc(data:^Nav_Tile_Data,allocator:=context.allocator) ->
         return ([^]E)(rawptr(uintptr(raw_data(to))+offset))[:len(slice)]
     }
     copy_of=data^
-    copy_of.block,copy_of.allocator=block,allocator
+    copy_of.block,copy_of.allocator,copy_of.share=block,allocator,nil
     copy_of.vertices=moved(data.vertices,data.block,block)
     copy_of.polys=moved(data.polys,data.block,block)
     copy_of.details=moved(data.details,data.block,block)
@@ -977,20 +991,27 @@ nav_tile_data_clone :: proc(data:^Nav_Tile_Data,allocator:=context.allocator) ->
 }
 
 // Makes dst a copy of src, with every tile, link and connection where it
-// was: references into src are valid in dst. A transaction: false without
-// memory, leaving dst empty.
+// was: references into src are valid in dst. The data of the tiles is held
+// with src, not copied (nav_tile_data_hold), each tile with links of its
+// own, and a dst of the same room keeps the tiles it already holds with it:
+// copying again costs what changed. A transaction: false without memory,
+// leaving dst empty.
 nav_mesh_copy :: proc(dst,src:^Nav_Mesh,allocator:=context.allocator) -> bool {
     if dst==src {return true}
-    nav_mesh_destroy(dst)
-    if len(src.tiles)==0 {return true}
-    if !nav_mesh_init(dst,{origin=src.origin,tile_width=src.tile_width,climb=src.climb,max_tiles=len(src.tiles),max_links=len(src.links),max_connections=len(src.connections),allocator=allocator}) {return false}
+    if len(src.tiles)==0 {nav_mesh_destroy(dst);return true}
+    if len(dst.tiles)!=len(src.tiles) || len(dst.links)!=len(src.links) || len(dst.connections)!=len(src.connections) || len(dst.lookup.keys)!=len(src.lookup.keys) {
+        nav_mesh_destroy(dst)
+        if !nav_mesh_init(dst,{origin=src.origin,tile_width=src.tile_width,climb=src.climb,max_tiles=len(src.tiles),max_links=len(src.links),max_connections=len(src.connections),allocator=allocator}) {return false}
+    }
+    dst.origin,dst.tile_width,dst.climb=src.origin,src.tile_width,src.climb
     if len(src.links)>0 {
         nodes,stamps:=dst.link_reaches.nodes,dst.link_reaches.stamps
         copy(nodes,src.link_reaches.nodes)
         copy(stamps,src.link_reaches.stamps)
+        owner:=dst.link_reaches.allocator
         dst.link_reaches=src.link_reaches
         dst.link_reaches.nodes,dst.link_reaches.stamps=nodes,stamps
-        dst.link_reaches.allocator=allocator
+        dst.link_reaches.allocator=owner
         copy(dst.link_owners.keys,src.link_owners.keys)
         copy(dst.link_owners.values,src.link_owners.values)
         dst.link_owners.usage=src.link_owners.usage
@@ -998,19 +1019,33 @@ nav_mesh_copy :: proc(dst,src:^Nav_Mesh,allocator:=context.allocator) -> bool {
     }
     copy(dst.links,src.links)
     copy(dst.connections,src.connections)
+    copy(dst.lookup.keys,src.lookup.keys);copy(dst.lookup.values,src.lookup.values)
+    dst.lookup.usage,dst.lookup.has_zero=src.lookup.usage,src.lookup.has_zero
     dst.free_tile,dst.free_link,dst.free_connection=src.free_tile,src.free_link,src.free_connection
     dst.revision,dst.failed=src.revision,src.failed
     for &tile,i in src.tiles {
-        dst.tiles[i]=tile
-        dst.tiles[i].data={}
+        to:=&dst.tiles[i]
+        if tile.used && to.used && to.data.share!=nil && to.data.share==tile.data.share {
+            // The same data: only where its polygons lead may differ.
+            copy(to.links,tile.links)
+            to.salt,to.next_free,to.link_head=tile.salt,tile.next_free,tile.link_head
+            continue
+        }
+        if to.used {nav_tile_free(dst,to)}
+        to^=tile
+        to.data,to.links,to.links_own={},nil,false
         if !tile.used {continue}
-        data,ok:=nav_tile_data_clone(&tile.data,allocator)
-        if !ok || !base.hash_map_set(&dst.lookup,nav_coord_key(tile.data.coord),u32(i)) {
-            dst.tiles[i].used=false
+        links,error:=make([]u32,len(tile.links),dst.allocator)
+        data,ok:=nav_tile_data_hold(&tile.data)
+        if error!=nil || !ok {
+            delete(links,dst.allocator)
+            if ok {nav_tile_data_free(&data)}
+            to.used=false
             nav_mesh_destroy(dst)
             return false
         }
-        dst.tiles[i].data=data
+        copy(links,tile.links)
+        to.data,to.links,to.links_own=data,links,true
     }
     return true
 }

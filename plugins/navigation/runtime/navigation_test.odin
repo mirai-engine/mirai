@@ -2149,7 +2149,16 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
     copies(t,&f,&tracking,&kept,&whole,"tiles marked")
     nav_test_settled(t,&f)
     testing.expect(t,f.nav.revision>revision)
-    testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"tiles built")>0)
+    built:=copies(t,&f,&tracking,&kept,&whole,"tiles built")
+    // The tiles are held with the world, none copied: the copy takes links of its own for those that changed.
+    tiles,held:=0,0
+    for &tile,i in f.nav.classes[0].mesh.tiles {
+        if !tile.used {continue}
+        tiles+=1
+        other:=&kept.classes[0].mesh.tiles[i]
+        if other.used && raw_data(other.data.block)==raw_data(tile.data.block) && other.links_own && raw_data(other.links)!=raw_data(tile.links) {held+=1}
+    }
+    testing.expectf(t,tiles>0 && held==tiles && built>0 && int(built)<=tiles,"%d of %d tiles held, %d allocations",held,tiles,built)
     testing.expect_value(t,copies(t,&f,&tracking,&kept,&whole,"the same tiles"),0)
     // Other settings make every mesh again, for the same uid: the revision goes on, and the copy takes them.
     f.nav_settings.classes[0].radius+=0.1
@@ -2158,7 +2167,7 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
     testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"meshes of other settings")>0)
     // The world goes back to its first copy, before any build looks at it: the copy of that tick
     // holds its meshes already, and the one of the last tick takes them.
-    built:=f.nav.revision
+    built_revision:=f.nav.revision
     f.nav_settings.classes[0].radius-=0.1
     testing.expect(t,navigation_copy(&f.nav,&first))
     testing.expect_value(t,f.nav.uid,u64(0))
@@ -2168,7 +2177,7 @@ a_kept_navigation_copies_its_meshes_again_only_when_a_build_changed_them :: proc
     // From there it builds the wall again, under another uid: other meshes, whatever the revision.
     nav_test_settled(t,&f)
     testing.expect(t,f.nav.uid!=0 && f.nav.uid!=first.kept[0] && f.nav.revision!=first.revision)
-    f.nav.revision=built
+    f.nav.revision=built_revision
     testing.expect(t,copies(t,&f,&tracking,&kept,&whole,"other meshes at the same revision")>0)
     testing.expect(t,copies(t,&f,&tracking,&early,&early_whole,"other meshes than those of the first tick")>0)
 }

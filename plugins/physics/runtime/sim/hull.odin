@@ -30,6 +30,7 @@ Hull :: struct {
     // they are and the edges are rounded. The rest (bounds, mass, debug lines) is the hull as given.
     convex_radius:f32,
     core:^Hull, // nil without a convex radius
+    share:^Geometry_Share, // nil while one holds it; that of its core stays nil
 }
 
 // Faces are loops of vertex indices, counter-clockwise seen from outside: face i has face_counts[i]
@@ -206,14 +207,25 @@ hull_core_build :: proc(hull:^Hull,radius:f32,allocator:mem.Allocator) -> bool {
     return true
 }
 
+// A holder of a hull lets go of it; the last frees it. allocator: the one it was made with, for a hull
+// never held twice.
 hull_free :: proc(hull:^Hull,allocator:mem.Allocator) {
-    delete(hull.vertices,allocator);delete(hull.planes,allocator)
-    delete(hull.face_edges,allocator);delete(hull.edges,allocator)
-    if hull.core!=nil {
-        hull_free(hull.core,allocator)
-        free(hull.core,allocator)
+    if a,last:=share_release(&hull.share,allocator);last {
+        delete(hull.vertices,a);delete(hull.planes,a)
+        delete(hull.face_edges,a);delete(hull.edges,a)
+        if hull.core!=nil {
+            hull_free(hull.core,a)
+            free(hull.core,a)
+        }
     }
     hull^={}
+}
+
+// One more holder of a hull made with allocator, to give back with hull_free. False without memory to
+// count them.
+hull_hold :: proc(hull:^Hull,allocator:mem.Allocator) -> (held:Hull,ok:bool) {
+    if !share_hold(&hull.share,allocator) {return}
+    return hull^,true
 }
 
 // What collisions see of a hull: its core, or the hull itself without a convex radius.

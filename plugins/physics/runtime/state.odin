@@ -1,7 +1,6 @@
 package physics
 
 import "core:fmt"
-import "core:hash/xxhash"
 import "core:math/linalg"
 import "core:mem"
 import "mirai:core"
@@ -30,8 +29,10 @@ Physics_Settings :: struct {
 
 // The what of the simulation of a world: the sim.World and the links from
 // entities to what was made for them. Copied state by state, with the
-// geometry its bodies need: what a slot of geometry holds is known by a hash
-// of it, so a copy into a world that has it already does not compare it.
+// geometry its bodies need, which a copy holds with the world it came from
+// and never copies (sim.Geometry_Share): the hulls, the meshes with their
+// trees and the heightfields live until the last world that names them lets
+// go, so a copy kept still has those its world dropped since.
 @(storage,copy="state_copy",copy_kept="state_copy_kept",swap="state_swap",diff="state_diff",free="state_destroy",shared,reset="state_reset")
 Physics_State :: struct {
     ready:bool,
@@ -46,7 +47,6 @@ Physics_State :: struct {
     // The static body of the world: it carries the shapes of every Collider without a body of its own, and
     // joints to the world or to such a Collider hold on to it.
     world_body:sim.Body_Handle,
-    geometry:[dynamic]Geometry_Mark, // by slot of the hulls, then the meshes, then the heightfields of the world
     sources:[dynamic]Geometry_Source, // by slot as geometry: what it was made from, to share it
     source_stamps:[dynamic]u64, // of the chunks of sources, as link_stamps
     pieces:[dynamic]Piece, // runs of Link.pieces; a zero entry is free
@@ -92,9 +92,6 @@ Link_Kind :: enum u8 {None,Body,Compound,Character,Proxy}
 @(private)
 Sealed_Body :: struct {order:u64,entity:core.Entity}
 
-// What a slot of geometry holds: the generation it was hashed at and the hash.
-@(private)
-Geometry_Mark :: struct {generation,revision:u32,hash:u64} // revision: of a hull rebuilt under its handle
 
 // A convex piece of a Hull collider whose mesh has several, after the first: its own hull and shape on the
 // body of the link.
@@ -650,14 +647,13 @@ state_copy_as :: proc(dst,src:^Physics_State,kept:bool) -> (written:int,ok:bool)
         have:=dst.world.desc
         have.parallel_user=nil
         have.allocator=wanted.allocator
-        if have!=wanted || dst.world.kept!=kept || kept && !sim.world_state_fits(&dst.world,&src.world) {
+        if have!=wanted || dst.world.kept!=kept {
             sim.world_destroy(&dst.world)
             dst.ready=false
-        }
+        } else if kept && !sim.world_kept_fit(&dst.world,&src.world) {return}
     }
     remade:=!dst.ready
     if remade {
-        clear(&dst.geometry)
         if !(kept?sim.world_kept_init(&dst.world,&src.world,wanted.allocator):sim.world_init(&dst.world,wanted)) {
             return
         }
@@ -741,7 +737,7 @@ state_diff :: proc(a,b:^Physics_State,buf:[]byte) -> string {
 // Frees the simulation of a world.
 state_destroy :: proc(state:^Physics_State) {
     if state.ready {sim.world_destroy(&state.world)}
-    core.entity_map_destroy(&state.links);core.entity_map_destroy(&state.joints);core.entity_map_destroy(&state.fluids);delete(state.geometry);delete(state.sources);delete(state.pieces)
+    core.entity_map_destroy(&state.links);core.entity_map_destroy(&state.joints);core.entity_map_destroy(&state.fluids);delete(state.sources);delete(state.pieces)
     delete(state.sealed);delete(state.proxies);delete(state.touched);delete(state.owned);core.entity_map_destroy(&state.held);delete(state.visited)
     delete(state.link_stamps);delete(state.source_stamps);delete(state.owned_stamps)
     volume.index_destroy(&state.gravity.index)
@@ -752,7 +748,6 @@ state_destroy :: proc(state:^Physics_State) {
 state_reset :: proc(state:^Physics_State) {
     if state.ready {sim.world_destroy(&state.world)}
     state.ready=false
-    clear(&state.geometry)
     clear(&state.sources);clear(&state.source_stamps)
     clear(&state.pieces)
     clear(&state.proxies)
@@ -766,97 +761,42 @@ state_reset :: proc(state:^Physics_State) {
     state.epoch+=1
 }
 
-// Shared geometry of src, slot by slot, in dst. The state copy does not hold
-// it. A slot is copied when what it holds differs: by its generation and the
-// hash of its geometry, each taken once per generation in its own world. The
-// shapes that use a slot are counted by the state copy that follows.
+// The geometry of src, slot by slot, in dst, which holds it with src and copies none: a slot that
+// already holds what that of src does stays, the others let go of theirs. The shapes that use a slot
+// are counted by the state copy that follows.
 @(private)
 geometry_copy :: proc(dst_state,src_state:^Physics_State) -> bool {
     dst,src:=&dst_state.world,&src_state.world
-    if !geometry_marks(src_state) || !geometry_marks(dst_state) {return false}
-    a:=dst.allocator
-    hulls,meshes:=len(src.hulls),len(src.meshes)
+    // What two slots hold is the same when all of it is: the pointers, with what counts their holders.
+    same :: #force_inline proc "contextless" (a,b:^$T) -> bool {return mem.compare_ptrs(a,b,size_of(T))==0}
     for i in 0..<min(len(src.hulls),len(dst.hulls)) {
         s,d:=&src.hulls[i],&dst.hulls[i]
         live:=s.generation&1!=0
-        if live && d.generation==s.generation && dst_state.geometry[i]==src_state.geometry[i] {continue}
+        if d.generation==s.generation && d.revision==s.revision && (!live || s.hull.share!=nil && same(&d.hull,&s.hull)) {continue}
         next:sim.Hull
-        if live {ok:bool;next,ok=hull_clone(s.hull,a);if !ok {return false}}
-        if d.generation&1!=0 {sim.hull_free(&d.hull,a)}
-        d.generation,d.revision=s.generation,s.revision
-        d.hull=next
-        dst_state.geometry[i]=src_state.geometry[i]
+        if live {next=sim.hull_hold(&s.hull,src.allocator) or_return}
+        if d.generation&1!=0 {sim.hull_free(&d.hull,dst.allocator)}
+        d.generation,d.revision,d.hull=s.generation,s.revision,next
     }
     for i in 0..<min(len(src.meshes),len(dst.meshes)) {
         s,d:=&src.meshes[i],&dst.meshes[i]
         live:=s.generation&1!=0
-        if live && d.generation==s.generation && dst_state.geometry[len(dst.hulls)+i]==src_state.geometry[hulls+i] {continue}
+        if d.generation==s.generation && (!live || s.mesh.share!=nil && same(&d.mesh,&s.mesh)) {continue}
         next:sim.Mesh
-        if live {ok:bool;next,ok=mesh_clone(s.mesh,a);if !ok {return false}}
-        if d.generation&1!=0 {sim.mesh_release(&d.mesh,a)}
-        d.generation=s.generation
-        d.mesh=next
-        dst_state.geometry[len(dst.hulls)+i]=src_state.geometry[hulls+i]
+        if live {next=sim.mesh_hold(&s.mesh,src.allocator) or_return}
+        if d.generation&1!=0 {sim.mesh_release(&d.mesh,dst.allocator)}
+        d.generation,d.mesh=s.generation,next
     }
     for i in 0..<min(len(src.heightfields),len(dst.heightfields)) {
         s,d:=&src.heightfields[i],&dst.heightfields[i]
         live:=s.generation&1!=0
-        if live && d.generation==s.generation && dst_state.geometry[len(dst.hulls)+len(dst.meshes)+i]==src_state.geometry[hulls+meshes+i] {continue}
+        if d.generation==s.generation && (!live || s.field.share!=nil && same(&d.field,&s.field)) {continue}
         next:sim.Heightfield
-        if live {
-            next=s.field;next.heights=nil;next.disabled_borders=nil;next.holes=nil;next.surfaces=nil;next.cell_surfaces=nil
-            ok:bool
-            next.heights,ok=cloned(s.field.heights,a)
-            if ok {next.disabled_borders,ok=cloned(s.field.disabled_borders,a)}
-            if ok {next.holes,ok=cloned(s.field.holes,a)}
-            if ok {next.surfaces,ok=cloned(s.field.surfaces,a)}
-            if ok {next.cell_surfaces,ok=cloned(s.field.cell_surfaces,a)}
-            if !ok {sim.heightfield_free(&next,a);return false}
-        }
-        sim.heightfield_free(&d.field,a)
-        d.field=next
-        d.generation=s.generation
-        dst_state.geometry[len(dst.hulls)+len(dst.meshes)+i]=src_state.geometry[hulls+meshes+i]
+        if live {next=sim.heightfield_hold(&s.field,src.allocator) or_return}
+        if d.generation&1!=0 {sim.heightfield_free(&d.field,dst.allocator)}
+        d.generation,d.field=s.generation,next
     }
     return true
-}
-
-// The marks of every slot of geometry, hashing again only the slots whose generation changed.
-@(private)
-geometry_marks :: proc(state:^Physics_State) -> bool {
-    w:=&state.world
-    total:=len(w.hulls)+len(w.meshes)+len(w.heightfields)
-    // A copy marks its source too: what the source keeps is the source's, not the copier's.
-    if state.geometry.allocator.procedure==nil {state.geometry.allocator=w.allocator}
-    if len(state.geometry)!=total && resize(&state.geometry,total)!=nil {return false}
-    for &slot,i in w.hulls {
-        mark:=&state.geometry[i]
-        if slot.generation&1==0 {mark^={};continue}
-        if mark.generation==slot.generation && mark.revision==slot.revision {continue}
-        h:=&slot.hull
-        mark^={slot.generation,slot.revision,geometry_hash(h.vertices,geometry_hash(h.planes,geometry_hash(h.face_edges,geometry_hash(h.edges,0))))}
-    }
-    for &slot,i in w.meshes {
-        mark:=&state.geometry[len(w.hulls)+i]
-        if slot.generation&1==0 {mark^={};continue}
-        if mark.generation==slot.generation {continue}
-        m:=&slot.mesh
-        mark^={generation=slot.generation,hash=geometry_hash(m.vertices,geometry_hash(m.triangles,geometry_hash(m.flags,0)))}
-    }
-    for &slot,i in w.heightfields {
-        mark:=&state.geometry[len(w.hulls)+len(w.meshes)+i]
-        if slot.generation&1==0 {mark^={};continue}
-        if mark.generation==slot.generation {continue}
-        f:=&slot.field
-        shape:=[5]i64{i64(f.columns),i64(f.rows),i64(transmute(u32)f.cell.x),i64(transmute(u32)f.cell.y),i64(transmute(u32)f.cell.z)}
-        mark^={generation=slot.generation,hash=geometry_hash(f.heights,geometry_hash(f.disabled_borders,geometry_hash(f.holes,geometry_hash(f.surfaces,geometry_hash(f.cell_surfaces,geometry_hash(shape[:],0))))))}
-    }
-    return true
-}
-
-@(private)
-geometry_hash :: proc(values:[]$T,seed:u64) -> u64 {
-    return len(values)==0?seed:xxhash.XXH3_64_with_seed(mem.slice_to_bytes(values),seed)
 }
 
 // dst as long as src with its values, reusing its memory.
@@ -871,42 +811,6 @@ array_copy :: proc(dst:^[dynamic]$T,src:[]T) -> bool {
 sliced_equal :: proc(a,b:[]$T) -> bool {
     if len(a)!=len(b) {return false}
     return mem.compare(mem.slice_to_bytes(a),mem.slice_to_bytes(b))==0
-}
-
-@(private)
-cloned :: proc(source:[]$T,a:mem.Allocator) -> ([]T,bool) {
-    out,error:=make([]T,len(source),a)
-    if error!=nil {return nil,false}
-    copy(out,source)
-    return out,true
-}
-
-@(private)
-hull_clone :: proc(h:sim.Hull,a:mem.Allocator) -> (out:sim.Hull,ok:bool) {
-    out=h
-    out.vertices,out.planes,out.face_edges,out.edges=nil,nil,nil,nil
-    defer if !ok {sim.hull_free(&out,a)}
-    out.vertices,ok=cloned(h.vertices,a);if !ok {return}
-    out.planes,ok=cloned(h.planes,a);if !ok {return}
-    out.face_edges,ok=cloned(h.face_edges,a);if !ok {return}
-    out.edges,ok=cloned(h.edges,a)
-    return
-}
-
-@(private)
-mesh_clone :: proc(m:sim.Mesh,a:mem.Allocator) -> (out:sim.Mesh,ok:bool) {
-    out=m
-    out.vertices,out.triangles,out.flags=nil,nil,nil
-    out.bvh={allocator=a}
-    defer if !ok {sim.mesh_release(&out,a)}
-    out.vertices,ok=cloned(m.vertices,a);if !ok {return}
-    out.triangles,ok=cloned(m.triangles,a);if !ok {return}
-    out.flags,ok=cloned(m.flags,a);if !ok {return}
-    error:mem.Allocator_Error
-    out.bvh.nodes,error=mem.make_aligned([]spatial.Bvh_Node,len(m.bvh.nodes),64,a);if error!=nil {ok=false;return}
-    copy(out.bvh.nodes,m.bvh.nodes)
-    out.bvh.order,ok=cloned(m.bvh.order,a)
-    return
 }
 
 @(private)
@@ -929,7 +833,6 @@ state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^j
     desc.event_capacity,desc.substeps=int(made.events),int(made.substeps)
     desc.worker_count=jobs_workers(job_system)
     desc.parallel_for=physics_parallel_for
-    clear(&state.geometry)
     clear(&state.sources);clear(&state.source_stamps)
     clear(&state.owned);clear(&state.owned_stamps)
     if !sim.world_init(&state.world,desc) {
