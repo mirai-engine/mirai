@@ -11,6 +11,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:project"
 import "mirai:rhi"
+import "mirai:std/base"
 import "mirai:std/input"
 import "mirai:std/serial"
 import "mirai:std/subprocess"
@@ -39,7 +40,7 @@ FLIGHT_CHUNK :: 100        // frames of a capture while flying or still; editor.
 FLIGHT_SETTLE_CHUNK :: 10  // frames between two looks at what is pending while a view settles
 FLIGHT_PAGE :: 16          // frames profile.frames gives at once
 FLIGHT_TOP :: 64           // passes of a summary
-FLIGHT_THRESHOLDS :: [?]f64{16.7,33.3,50,100} // ms: 60 fps, 30 fps and two sizes of hitch
+FLIGHT_THRESHOLDS :: [?]f64{1000.0/60,1000.0/30,50,100} // ms
 FLIGHT_SINCE :: [?]int{10,100} // frames since a jump where the counts split: 0-9, 10-99 and 100 or more
 FLIGHT_WORST :: 10
 FLIGHT_PASSES :: 12        // in the table of the passes
@@ -50,6 +51,7 @@ FLIGHT_WATCHDOG :: "rhi: GPU watchdog:"
 // A flight as its file holds it; the first segment places the camera.
 Flight :: struct {
     scene:string, // relative to the assets folder of the project
+    preset:string, // absent keeps the project's settings
     segments:[]Flight_Segment,
 }
 
@@ -67,10 +69,10 @@ Flight_Segment :: struct {
 
 Flight_Zone :: struct {name:string,depth:int,ms:f64}
 Flight_Pass :: struct {name:string,ms:f64}
-Flight_Mean :: struct {name:string,mean_ms:f64}
 
 // A frame as profile.frames gives it, with the parts of the frame.
 Flight_Frame :: struct {
+    index:int, // within the chunk
     ms,cpu_ms,wait_ms,gpu_ms:f64,
     gpu_measured:bool,
     bound:string,
@@ -97,14 +99,22 @@ Flight_Done :: struct {
 
 // A capture: its frames and the mean of its passes.
 Flight_Chunk :: struct {
-    frames:int,
-    gpu:[]Flight_Mean,
+    frames,gpu_frames:int,
+    lost_zones:u64,
+    conditions:serial.Json,
+    problem:string,
+    notes:[]string,
+    gpu:[]Bench_Pass,
 }
 
 Flight_Run :: struct {
     project,flight,scene,commit,device,date:string,
     size:[2]int,
     release:bool,
+    route:[]Flight_Segment, // including the poses resolved from named cameras
+    preset:string,
+    load:serial.Json,
+    comparable:bool,
     limit:f64, // ms; 0: none
     segments:[dynamic]Flight_Done,
     frames:[dynamic]Flight_Frame,
@@ -237,7 +247,8 @@ flight_label :: proc(s:Flight_Segment) -> string {
 // The figures of some frames: means over them, the GPU over those it measured.
 Flight_Stat :: struct {
     frames:int,
-    mean,p95,worst,gpu,cpu:f64,
+    mean,p95,p99,worst,gpu,cpu,longest_wait:f64,
+    measured:int,
     over:[len(FLIGHT_THRESHOLDS)]int,
 }
 
@@ -245,23 +256,18 @@ flight_stat :: proc(frames:[]Flight_Frame) -> (s:Flight_Stat) {
     s.frames=len(frames)
     if s.frames==0 {return}
     times:=make([]f64,len(frames),context.temp_allocator)
-    measured:=0
     thresholds:=FLIGHT_THRESHOLDS
     for f,i in frames {
         times[i]=f.ms
-        s.mean+=f.ms
         s.cpu+=f.cpu_ms
-        if f.gpu_measured {s.gpu+=f.gpu_ms;measured+=1}
+        s.longest_wait=max(s.longest_wait,f.wait_ms)
+        if f.gpu_measured {s.gpu+=f.gpu_ms;s.measured+=1}
         for limit,k in thresholds {if f.ms>limit {s.over[k]+=1}}
     }
-    s.mean/=f64(s.frames)
     s.cpu/=f64(s.frames)
-    if measured>0 {s.gpu/=f64(measured)}
-    slice.sort(times)
-    s.worst=times[len(times)-1]
-    // The nearest rank: the time 95 % of the frames do not pass.
-    rank:=(95*len(times)+99)/100
-    s.p95=times[max(rank,1)-1]
+    if s.measured>0 {s.gpu/=f64(s.measured)}
+    spread:=base.profile_times(times)
+    s.mean,s.worst,s.p95,s.p99=spread.mean,spread.max,spread.p95,spread.p99
     return
 }
 
@@ -315,17 +321,17 @@ flight_worst :: proc(frames:[]Flight_Frame,count:int) -> []int {
 }
 
 // The mean of each pass over every frame of the captures, the costliest first.
-flight_passes :: proc(chunks:[]Flight_Chunk) -> []Flight_Mean {
+flight_passes :: proc(chunks:[]Flight_Chunk) -> []Bench_Pass {
     total:=0
     sums:=make(map[string]f64,context.temp_allocator)
     for c in chunks {
-        total+=c.frames
-        for pass in c.gpu {sums[pass.name]+=pass.mean_ms*f64(c.frames)}
+        total+=c.gpu_frames
+        for pass in c.gpu {sums[pass.name]+=pass.mean_ms*f64(c.gpu_frames)}
     }
-    means:=make([dynamic]Flight_Mean,0,len(sums),context.temp_allocator)
+    means:=make([dynamic]Bench_Pass,0,len(sums),context.temp_allocator)
     if total==0 {return means[:]}
-    for name,sum in sums {append(&means,Flight_Mean{name,sum/f64(total)})}
-    slice.sort_by(means[:],proc(a,b:Flight_Mean) -> bool {return a.mean_ms>b.mean_ms || a.mean_ms==b.mean_ms && a.name<b.name})
+    for name,sum in sums {append(&means,Bench_Pass{name,sum/f64(total)})}
+    slice.sort_by(means[:],proc(a,b:Bench_Pass) -> bool {return a.mean_ms>b.mean_ms || a.mean_ms==b.mean_ms && a.name<b.name})
     return means[:]
 }
 
@@ -434,25 +440,40 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
     Capture :: struct {frames:int,advance,allow_limited:bool,label:string,top:int}
     if _,ok:=flight_call(e,run,"profile.capture",Capture{len(events),false,true,"flight",FLIGHT_TOP});!ok {return false}
     if _,ok:=flight_call(e,run,"editor.input",struct {events:[]Flight_Event}{events});!ok {return false}
-    Summary :: struct {
-        frames_recorded:int,
-        conditions:struct {device:string,validation:bool},
-        gpu:[]Flight_Mean,
-    }
-    // A capture past its frames still waits for the GPU times of the last ones,
-    // and the next cannot begin meanwhile: it ends here, so that every frame of
-    // the flight is recorded, and those frames go without GPU times.
+    // Stop collects pending GPU timestamps without inserting idle frames into the route.
     list_text,listed:=flight_call(e,run,"profile.list",struct {}{})
     if !listed {return false}
     list:struct {recording:int}
-    _=serial.text_decode(list_text,&list,skip_unknown=true)
+    if problem:=serial.text_decode(list_text,&list,skip_unknown=true);problem!="" {
+        run.stopped=fmt.aprintf("unreadable profile.list: %s",problem)
+        e.code=1
+        return false
+    }
     text,ok:=flight_call(e,run,list.recording!=0?"profile.stop":"profile.summary",struct {top:int}{FLIGHT_TOP})
     if !ok {return false}
-    summary:Summary
-    _=serial.text_decode(text,&summary,skip_unknown=true)
-    if run.device=="" {run.device=summary.conditions.device}
-    if summary.conditions.validation && len(run.chunks)==0 {append(&run.warnings,"the editor validated the graphics API: the times are inflated")}
-    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.gpu})
+    summary:Bench_Summary
+    if problem:=serial.text_decode(text,&summary,skip_unknown=true);problem!="" {
+        run.stopped=fmt.aprintf("unreadable capture: %s",problem)
+        e.code=1
+        return false
+    }
+    conditions:struct {device,preset:string,render:[2]int}
+    if serial.text_decode(string(summary.conditions),&conditions,skip_unknown=true)!="" ||
+       conditions.device=="" || conditions.render!=run.size ||
+       run.preset!="" && !strings.equal_fold(run.preset,conditions.preset) {
+        run.stopped=fmt.aprintf("requested %s %v, measured %s %v on %s",run.preset,run.size,conditions.preset,conditions.render,conditions.device)
+        e.code=1
+        return false
+    }
+    if run.device=="" {run.device=conditions.device}
+    problem:=bench_problem(summary,len(events))
+    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.conditions,strings.clone(problem),summary.notes,summary.gpu})
+    if problem!="" {run.comparable=false}
+    if summary.frames_recorded!=len(events) {
+        run.stopped=fmt.aprintf("expected %d frames, recorded %d",len(events),summary.frames_recorded)
+        e.code=1
+        return false
+    }
     Frames :: struct {first,count,depth:int}
     Page :: struct {frames:[]Flight_Frame}
     for first:=0;first<summary.frames_recorded;first+=FLIGHT_PAGE {
@@ -464,8 +485,19 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
             e.code=1
             return false
         }
+        if !flight_page_valid(page.frames,first,min(FLIGHT_PAGE,summary.frames_recorded-first)) {
+            run.stopped=fmt.aprintf("missing or out-of-order frames at capture index %d",first)
+            e.code=1
+            return false
+        }
         append(&run.frames,..page.frames)
     }
+    return true
+}
+
+flight_page_valid :: proc(frames:[]Flight_Frame,first,count:int) -> bool {
+    if len(frames)!=count {return false}
+    for f,i in frames {if f.index!=first+i {return false}}
     return true
 }
 
@@ -539,6 +571,9 @@ flight_segment :: proc(e:^Flight_Editor,run:^Flight_Run,s:Flight_Segment) -> boo
 
 @(private="file")
 flight_fly :: proc(e:^Flight_Editor,run:^Flight_Run,flight:Flight) -> bool {
+    if flight.preset!="" {
+        if _,ok:=flight_call(e,run,"settings.set",struct {graphics_preset:string}{flight.preset});!ok {return false}
+    }
     if _,ok:=flight_call(e,run,"scene.open",struct {path:string}{flight.scene});!ok {return false}
     Rects :: struct {window:struct {size:[2]f64},layout:struct {bar,left,right,bottom:[4]f64}}
     rects:Rects
@@ -550,7 +585,9 @@ flight_fly :: proc(e:^Flight_Editor,run:^Flight_Run,flight:Flight) -> bool {
     for s in flight.segments {
         if !flight_segment(e,run,s) {return false}
     }
-    return true
+    load,loaded:=flight_call(e,run,"profile.load",struct {}{})
+    if loaded {run.load=serial.Json(load)}
+    return loaded
 }
 
 bench_flight :: proc(root:string,args:[]string) -> int {
@@ -604,7 +641,10 @@ bench_flight :: proc(root:string,args:[]string) -> int {
     workspace.gpu_load(&load.warnings,{file.pid},"at the start",true)
     fmt.eprintfln("mirai bench: flying %s in a copy of %s at %dx%d (pid %d)",path,relative,size.x,size.y,file.pid)
     e:=Flight_Editor{port=file.port,pid=file.pid,log=session_log_path(copy)}
-    _=flight_fly(&e,&run,flight)
+    run.route=flight.segments
+    run.preset=flight.preset
+    run.comparable=true
+    if !flight_fly(&e,&run,flight) {run.comparable=false}
     workspace.gpu_load(&load.warnings,{file.pid},"at the end",true)
     workspace.lock_release(&measure)
     session_close(copy,file,true,"bench flight")
@@ -644,14 +684,19 @@ flight_markdown :: proc(run:Flight_Run) -> string {
     device:=run.device!=""?run.device:"an unnamed GPU"
     bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until nothing is pending and no shadow page waits, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),FLIGHT_SETTLE_CHUNK),BENCH_LINE)
 
-    strings.write_string(&b,"\n| Segment | Frames | Mean | p95 | Worst | GPU | CPU |")
-    for limit in thresholds {fmt.sbprintf(&b," > %g |",limit)}
-    strings.write_string(&b," Settled in | At its end |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: |")
+    if !run.comparable {
+        lost,measured:=u64(0),0
+        for c in run.chunks {lost+=c.lost_zones;measured+=c.gpu_frames}
+        fmt.sbprintfln(&b,"\nDiagnostic only. Lost %d zones. GPU times cover %d of %d frames. See flight.json for each capture.",lost,measured,len(run.frames))
+    }
+    strings.write_string(&b,"\n| Segment | Frames | Mean | p95 | p99 | Worst | GPU | CPU | Longest GPU slot wait |")
+    for limit in thresholds {fmt.sbprintf(&b," > %.2f |",limit)}
+    strings.write_string(&b," Settled in | At its end |\n| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     for _ in thresholds {strings.write_string(&b," ---: |")}
     strings.write_string(&b," ---: | --- |\n")
     row :: proc(b:^strings.Builder,label:string,s:Flight_Stat,settled,end:string) {
         has:=s.frames>0
-        fmt.sbprintf(b,"| %s | %d | %s | %s | %s | %s | %s |",label,s.frames,flight_ms(s.mean,has),flight_ms(s.p95,has),flight_ms(s.worst,has),flight_ms(s.gpu,has),flight_ms(s.cpu,has))
+        fmt.sbprintf(b,"| %s | %d | %s | %s | %s | %s | %s | %s | %s |",label,s.frames,flight_ms(s.mean,has),flight_ms(s.p95,has),flight_ms(s.p99,has),flight_ms(s.worst,has),flight_ms(s.gpu,s.measured>0),flight_ms(s.cpu,has),flight_ms(s.longest_wait,has))
         for count in s.over {fmt.sbprintf(b," %d |",count)}
         fmt.sbprintfln(b," %s | %s |",settled,end)
     }
@@ -670,7 +715,7 @@ flight_markdown :: proc(run:Flight_Run) -> string {
     row(&b,"Flight",flight_stat(run.frames[:]),"—","—")
 
     strings.write_string(&b,"\n| Frames after a jump |")
-    for limit in thresholds {fmt.sbprintf(&b," > %g |",limit)}
+    for limit in thresholds {fmt.sbprintf(&b," > %.2f |",limit)}
     strings.write_string(&b,"\n| --- |")
     for _ in thresholds {strings.write_string(&b," ---: |")}
     strings.write_byte(&b,'\n')

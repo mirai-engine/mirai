@@ -128,6 +128,9 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     ten:=make([]Flight_Frame,20,context.temp_allocator)
     for &f,i in ten {f=frame_of(f64(i+1))}
     testing.expect_value(t,flight_stat(ten).p95,19)
+    testing.expect_value(t,flight_stat(ten).p99,20)
+    testing.expect_value(t,s.longest_wait,12)
+    testing.expect_value(t,flight_stat({frame_of(16.66),frame_of(16.67)}).over[0],1)
 
     testing.expect_value(t,flight_since(run.segments[:],3),3)
     testing.expect_value(t,flight_since(run.segments[:],14),14)
@@ -147,7 +150,7 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     testing.expect_value(t,flight_over(run.frames[:],4,0),-1)
     testing.expect_value(t,flight_over(run.frames[:],15,60),-1)
 
-    chunks:=[]Flight_Chunk{{frames=10,gpu={{"resolve",2},{"shadows",1}}},{frames=30,gpu={{"resolve",4}}}}
+    chunks:=[]Flight_Chunk{{frames=15,gpu_frames=10,gpu={{"resolve",2},{"shadows",1}}},{frames=30,gpu_frames=30,gpu={{"resolve",4}}}}
     means:=flight_passes(chunks)
     testing.expect(t,len(means)==2 && means[0].name=="resolve" && means[0].mean_ms==3.5 && means[1].mean_ms==0.25,fmt.tprint(means))
 
@@ -157,9 +160,19 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     run.project,run.flight,run.scene,run.commit="demo","demo/tests/flights/raft.mirai","raft_oceanography/raft.scene","abc"
     run.segments[0].label="settle"
     table:=flight_markdown(run)
-    for text in ([]string{"flight `raft`","| 1 settle | 4 | 47.5 | 120.0 | 120.0 |","| 0-9 | 4 | 3 | 2 | 1 |","| 10-99 | 1 | 1 | 1 | 0 |","| 100 or more |"}) {
+    for text in ([]string{"flight `raft`","Diagnostic only","| 1 settle | 4 | 47.5 | 120.0 | 120.0 | 120.0 |","| 0-9 | 4 | 3 | 2 | 1 |","| 10-99 | 1 | 1 | 1 | 0 |","| 100 or more |"}) {
         testing.expectf(t,strings.contains(table,text),"%q is not in:\n%s",text,table)
     }
+}
+
+@(test)
+flight_preserves_capture_indices_across_pages :: proc(t:^testing.T) {
+    page:=[]Flight_Frame{{index=16},{index=17}}
+    testing.expect(t,flight_page_valid(page,16,2))
+    testing.expect(t,!flight_page_valid(page[:1],16,2))
+    testing.expect(t,!flight_page_valid(page,0,2))
+    page[1].index=16
+    testing.expect(t,!flight_page_valid(page,16,2))
 }
 
 // The log of an editor the watchdog ended names the pass the GPU stopped in,

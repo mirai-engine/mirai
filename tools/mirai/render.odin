@@ -967,13 +967,9 @@ render_measure :: proc(e:^Render_Editor,plan:Render_Plan,view:Render_View,size:[
     if !e.run.quality {
         text,profiled:=render_call(e,"profile.capture",Profile_Capture{plan.frames,true,view.name,max(min(plan.frames/2,64),1)})
         if !profiled {m.failure="profile.capture failed";return}
-        Summary :: struct {
-            frame:struct {p50_ms,p95_ms,cpu_ms,gpu_ms:f64},
-            gpu:[]struct {name:string,mean_ms:f64},
-            conditions:serial.Json,
-        }
-        summary:Summary
+        summary:Bench_Summary
         if serial.text_decode(text,&summary,skip_unknown=true)!="" {m.failure="profile.capture gave no summary";return}
+        if problem:=bench_problem(summary,plan.frames);problem!="" {m.failure=strings.clone(problem);return}
         m.frame_ms,m.frame_p95_ms,m.gpu_ms,m.cpu_ms=summary.frame.p50_ms,summary.frame.p95_ms,summary.frame.gpu_ms,summary.frame.cpu_ms
         passes:=make([]Render_Pass,len(summary.gpu))
         for pass,i in summary.gpu {passes[i]={pass.name,pass.mean_ms}}

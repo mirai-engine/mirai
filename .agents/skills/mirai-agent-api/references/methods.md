@@ -218,10 +218,15 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     base's own version there. `--size` (default 1920x1080) is what the views render
     ([sizes](api.md#sessions)); the table header states what each editor read back, and it fails
     when they differ or are not the size asked. Built alike, it acquires `measure.lock`,
-    alternates `--pairs` captures and prints a Markdown table (JSON in `--out`).
+    alternates `--pairs` captures and prints a Markdown table (JSON in `--out`). Partial CPU or GPU
+    coverage, rejected captures or mismatched conditions invalidate the comparison. Exit 1 keeps
+    the raw captures and omits deltas.
   - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
     `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
-    hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
+    hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang). Optional
+    `preset` applies to the copy and is checked against each capture. `flight.json` keeps resolved
+    poses, input segments, load data, capture conditions, notes, losses and GPU coverage.
+    A flight with a rejected chunk is diagnostic only. Compare only complete, matched chunks.
   - `mirai bench pipelines [project]`: cold/warm player runs checking pipeline cache hits.
 
 ## History

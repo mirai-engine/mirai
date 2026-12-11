@@ -56,11 +56,31 @@ BENCH_TITLES :: [Bench_Section]string{
 
 // What the editor answers to profile.capture that the comparison reads.
 Bench_Summary :: struct {
-    frame:struct {p50_ms,p95_ms,cpu_ms,gpu_ms:f64},
+    state:string,
+    comparable:bool,
+    frames_requested,frames_recorded:int,
+    lost_zones:u64,
+    frame:struct {count,gpu_frames:int,p50_ms,p95_ms,p99_ms,max_ms,cpu_ms,gpu_ms:f64},
     conditions:serial.Json,
+    notes:[]string,
     parts:[]struct {name:string,mean_ms:f64},
-    gpu:[]struct {name:string,mean_ms:f64},
+    gpu:[]Bench_Pass,
     zones:[]struct {name,thread:string,self_ms:f64},
+}
+
+Bench_Pass :: struct {name:string,mean_ms:f64}
+
+// Read the verdict of the capture owner. A missing verdict cannot certify a comparison.
+bench_problem :: proc(s:Bench_Summary,frames:int) -> string {
+    switch {
+    case s.lost_zones>0: return fmt.tprintf("%d zones lost",s.lost_zones)
+    case s.state!="Done" || s.frames_requested!=frames || s.frames_recorded!=frames || s.frame.count!=frames:
+        return fmt.tprintf("capture %s with %d of %d frames",s.state,s.frames_recorded,frames)
+    case s.frame.gpu_frames!=frames: return fmt.tprintf("GPU times for %d of %d frames",s.frame.gpu_frames,frames)
+    case !s.comparable: return "the profiler marked the capture non-comparable (see its notes)"
+    case s.conditions=="": return "missing measurement conditions"
+    }
+    return ""
 }
 
 // One measure across the captures: of head and of base, one per pair; NaN
@@ -105,6 +125,7 @@ Bench_Report :: struct {
     rendered:[2][2]int, // what head and base said their view rendered once they settled
     pairs,frames,warmup:int,
     captures:[dynamic]Bench_Capture, // in the order they were measured
+    comparable:bool,
     lines:[]Bench_Line,
     warnings:[dynamic]string,
 }
@@ -268,7 +289,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     }
     if problem:=bench_sizes_problem(o.size,report.rendered);problem!="" {fmt.eprintfln("mirai bench: %s",problem);return 1}
     summaries:[2][dynamic]Bench_Summary
-    conditions:[2]serial.Json
+    report.comparable=true
     for run,k in bench_order(o.pairs) {
         name,pair:=report.runs[run].name,k/2+1
         text,ok:=bench_capture(&editors[run],o,fmt.tprintf("%s %d",name,pair))
@@ -277,7 +298,13 @@ bench_compare :: proc(root:string,args:[]string) -> int {
         if serial.text_decode(text,&summary,skip_unknown=true)!="" {fmt.eprintfln("mirai bench: %s: profile.capture gave no summary",name);return 1}
         append(&report.captures,Bench_Capture{name,pair,serial.Json(text)})
         append(&summaries[run],summary)
-        if conditions[run]=="" {conditions[run]=summary.conditions}
+        if problem:=bench_problem(summary,o.frames);problem!="" {
+            report.comparable=false
+            append(&report.warnings,fmt.aprintf("%s pair %d: %s",name,pair,problem))
+        }
+        if len(summaries[0])>0 && k>0 {
+            bench_conditions(&report,{summaries[0][0].conditions,summary.conditions},fmt.tprintf("%s pair %d",name,pair))
+        }
         fmt.eprintfln("mirai bench: %s %d/%d: frame %.3f ms, CPU %.3f ms, GPU %.3f ms",name,pair,o.pairs,summary.frame.p50_ms,summary.frame.cpu_ms,summary.frame.gpu_ms)
     }
     workspace.gpu_load(&load.warnings,own,"at the end",true)
@@ -285,8 +312,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     workspace.lock_release(&measure)
     if workspace.builds_since(root,measured) {append(&load.warnings,"a build ran at low priority while it measured: the CPU cost may be noisy")}
     append(&report.warnings,..load.warnings[:])
-    bench_conditions(&report,conditions)
-    report.lines=bench_lines(bench_rows(summaries[0][:],summaries[1][:]))
+    if report.comparable {report.lines=bench_lines(bench_rows(summaries[0][:],summaries[1][:]))}
 
     markdown:=bench_markdown(report)
     json_path,markdown_path:=join(out,"bench.json"),join(out,"bench.md")
@@ -297,6 +323,7 @@ bench_compare :: proc(root:string,args:[]string) -> int {
     fmt.println()
     fmt.printfln("Table: %s",markdown_path)
     fmt.printfln("Captures: %s",json_path)
+    if !report.comparable {fmt.eprintln("mirai bench: comparison rejected, see the capture warnings");return 1}
     return 0
 }
 
@@ -353,16 +380,24 @@ bench_capture :: proc(e:^Headless_Editor,o:Bench_Options,label:string) -> (text:
 }
 
 // What tells the two runs apart besides the code: the conditions of their
-// first captures but the entities, which the code may change, and the
+// captures but the entities, which the code may change, and the
 // threads; a build that validates. Two builds of different modes differ in
 // their optimization, which is one of the conditions.
-bench_conditions :: proc(report:^Bench_Report,conditions:[2]serial.Json) {
+bench_conditions :: proc(report:^Bench_Report,conditions:[2]serial.Json,other:="base") {
     values:[2]map[string]string
     for &run,i in values {
         run=make(map[string]string,context.temp_allocator)
-        members,_:=api.json_members(string(conditions[i]))
+        members,ok:=api.json_members(string(conditions[i]))
+        if !ok || len(members)==0 {
+            report.comparable=false
+            append(&report.warnings,"missing or unreadable capture conditions")
+            return
+        }
         for member in members {run[member.name]=api.json_compact(member.value)}
-        if run["validation"]=="true" {append(&report.warnings,fmt.aprintf("%s measured with the validation of the graphics API: the times are inflated",report.runs[i].name))}
+        if run["validation"]=="true" {
+            report.comparable=false
+            append(&report.warnings,fmt.aprintf("%s measured with the validation of the graphics API: the times are inflated",i==0?"head":other))
+        }
     }
     report.device,_=api.json_string(values[0]["device"])
     keys:=make([dynamic]string,context.temp_allocator)
@@ -371,7 +406,8 @@ bench_conditions :: proc(report:^Bench_Report,conditions:[2]serial.Json) {
     slice.sort(keys[:])
     for key in keys {
         if key=="entities" || key=="workers" || values[0][key]==values[1][key] {continue}
-        append(&report.warnings,fmt.aprintf("head and base were not measured alike: %s is %s in head and %s in base",key,values[0][key],values[1][key]))
+        report.comparable=false
+        append(&report.warnings,fmt.aprintf("%s differs from head pair 1: %s changed from %s to %s",other,key,values[0][key],values[1][key]))
     }
 }
 
@@ -400,6 +436,8 @@ bench_rows :: proc(head,base:[]Bench_Summary) -> []Bench_Row {
         for s,pair in summaries {
             put(&rows,&index,pairs,.Frame,"frame p50","",run,pair,s.frame.p50_ms)
             put(&rows,&index,pairs,.Frame,"frame p95","",run,pair,s.frame.p95_ms)
+            put(&rows,&index,pairs,.Frame,"frame p99","",run,pair,s.frame.p99_ms)
+            put(&rows,&index,pairs,.Frame,"worst frame","",run,pair,s.frame.max_ms)
             put(&rows,&index,pairs,.Frame,"CPU of the main thread","",run,pair,s.frame.cpu_ms)
             put(&rows,&index,pairs,.Frame,"GPU","",run,pair,s.frame.gpu_ms)
             for part in s.parts {put(&rows,&index,pairs,.Parts,part.name,"",run,pair,part.mean_ms)}

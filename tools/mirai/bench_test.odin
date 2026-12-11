@@ -160,27 +160,52 @@ bench_markdown_is_a_table_for_the_benchmarks :: proc(t:^testing.T) {
     }
 }
 
-// Conditions that differ between the builds are warned about, but the
+@(test)
+bench_rejects_partial_or_uncertified_captures :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    good:=Bench_Summary{state="Done",comparable=true,frames_requested=3,frames_recorded=3,
+        frame={count=3,gpu_frames=3},conditions=`{"device":"GPU"}`}
+    testing.expect_value(t,bench_problem(good,3),"")
+    for i in 0..<7 {
+        s:=good
+        switch i {
+        case 0: s.lost_zones=62885
+        case 1: s.frames_recorded-=1
+        case 2: s.frames_requested+=1
+        case 3: s.frame.gpu_frames-=1
+        case 4: s.comparable=false
+        case 5: s.state="Stopped"
+        case 6: s.conditions=""
+        }
+        testing.expectf(t,bench_problem(s,3)!="","case %d",i)
+    }
+}
+
+// Conditions that differ between the builds invalidate the report, except the
 // entities, which the change may add, and the threads.
 @(test)
 bench_conditions_warn_when_the_builds_were_measured_apart :: proc(t:^testing.T) {
     context.allocator=context.temp_allocator
-    report:Bench_Report
+    report:=Bench_Report{comparable=true}
     report.runs={{name="head"},{name="base"}}
     bench_conditions(&report,{
         `{"optimization":"Speed","device":"GPU","preset":"Ultra","entities":10,"workers":7,"validation":false}`,
         `{"optimization":"Minimal","device":"GPU","preset":"High","entities":12,"workers":7,"validation":true}`,
     })
     testing.expect_value(t,report.device,"GPU")
+    testing.expect(t,!report.comparable)
     joined:=strings.join(report.warnings[:],"\n")
     testing.expect(t,strings.contains(joined,"preset"),joined)
     testing.expect(t,strings.contains(joined,"optimization"),joined)
     testing.expect(t,strings.contains(joined,"base measured with the validation"),joined)
     testing.expect(t,!strings.contains(joined,"entities"),joined)
-    two_dev:Bench_Report
+    two_dev:=Bench_Report{comparable=true}
     two_dev.runs={{name="head"},{name="base"}}
     bench_conditions(&two_dev,{`{"optimization":"Minimal","validation":false}`,`{"optimization":"Minimal","validation":false}`})
     testing.expect_value(t,len(two_dev.warnings),0)
+    testing.expect(t,two_dev.comparable)
+    bench_conditions(&two_dev,{`{"preset":"High"}`,`{"preset":"Low"}`},"head pair 2")
+    testing.expect(t,!two_dev.comparable && strings.contains(two_dev.warnings[0],"head pair 2"))
 }
 
 // A project outside the engine is measured in a copy per engine checkout,
