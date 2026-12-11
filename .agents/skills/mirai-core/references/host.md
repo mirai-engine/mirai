@@ -102,14 +102,19 @@ app_frame_end     mixer, drawing, pacing
   `app_views_set`, `app_player_rect` (`app.player_tiles`), `app.scene` viewport sub-rect.
 - **Profiling (`profile.odin`):** `profile_start(app, frames, memory)` captures main/worker
   zones, renderer stats, and per-pass GPU timestamps (completed `rhi.MAX_FRAMES_IN_FLIGHT`
-  submissions later; zero-alloc after first reserve; overflow in `lost`). Live readers call
+  submissions later). On stop it collects outstanding submissions without drawing extra frames.
+  Frame roots survive overflow. `lost` counts CPU zones and `lost_passes` counts GPU details.
+  `profile_origin` names the submitting step and activity of a zone. Each allocation belongs to
+  its innermost zone on that thread. Live readers call
   `profile_request` each frame. Optional `memory` samples `core.world_memory` (container
   capacities, not string bytes or non-storage allocs), `base.process_memory`, and device
   memory ([`profile.*`](../../mirai-agent-api/references/methods.md#profiling)).
 - **Load profiling (`load_profile.odin`):** always-on last load per kind (`load_open`,
   `load_ready`, `load_report`, `Load_Tally`, `LOAD_NO_ZONE`). Resident after first drawn frame
   with no asset/pipeline/anim/library work busy (+1 game tick if game loop ran). Player logs
-  `Startup` and loads to stderr.
+  `Startup` and loads to stderr. Local control is timed separately from residency. A drawn
+  game tick needs a focused drive and a body whose collision and local sections are ready.
+  The player reports this once even if an intro held input beyond residency.
 
 ## The player
 
@@ -168,8 +173,8 @@ process (editor), reads input from stdin, mutes audio when unfocused, and exits 
 
 `host/library.odin` loads project dynamic libraries exporting `mirai_project_info`:
 
-- `project_library_load(path, generation)` copies to `<name>-live-<pid>-<generation>` so
-  rebuilds never lock the output (gen 0 cleans dead PID copies). `project_library_unload` is
+- `project_library_load(path, allocator)` copies to `<name>-live-<pid>-<random>` so
+  rebuilds never lock the output. Dead PID copies are cleaned at load. `project_library_unload` is
   only safe once no `World_Info` pointers remain in use (editor keeps old libs until exit,
   [reload](../../mirai-editor/references/editor.md#build-and-reload)).
 - `World`/`Shared`/`Editor` reserve `WORLD_RESERVE` virtual space; `app_worlds_migrate(app, m,

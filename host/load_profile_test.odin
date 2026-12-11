@@ -85,6 +85,8 @@ control_after_an_intro_keeps_the_original_residency :: proc(t:^testing.T) {
     load_profile_frame(&app,true)
     first,ok:=load_summary(&app,.Play,0,context.temp_allocator)
     testing.expect(t,ok && first.state==.Done && first.control_frame==0)
+    report:=load_profile_text(&app,1,context.temp_allocator)
+    testing.expect(t,strings.contains(report,"resident") && !strings.contains(report,"local control"))
     app.stats.ticks+=1
     app.load_profile.colliding=7
     load_profile_frame(&app,false)
@@ -96,4 +98,7 @@ control_after_an_intro_keeps_the_original_residency :: proc(t:^testing.T) {
     testing.expect(t,last.control_frame==3 && last.controlled_body==9 && last.frames==1)
     testing.expect(t,last.resident_ms==first.resident_ms && last.control_ms>=last.resident_ms)
     testing.expect(t,!app.load_profile.control_pending)
+    late:=load_profile_text(&app,1,context.temp_allocator)
+    testing.expect(t,strings.contains(late,"load frame 3") && !strings.contains(late,"resident"))
+    testing.expect_value(t,load_profile_text(&app,1,context.temp_allocator),"")
 }

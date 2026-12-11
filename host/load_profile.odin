@@ -161,6 +161,7 @@ Load_Record :: struct {
     failure_length:int,
     started:time.Tick,
     ready:bool,
+    logged,control_logged:bool, // first control can follow the load report
     ready_ns:i64,    // since it opened, until it was the document or the world
     resident_ns:i64, // since it opened, until the end of the first frame with all of it resident
     ended_ns:i64,    // since it opened, until it ended in any state
@@ -197,7 +198,6 @@ Load_Profile :: struct {
     // What the loop functions took while the current record loaded, by index of App.info.steps.
     steps_seen:[]u64,
     steps_spent:[]u64,
-    logged:[Load_Kind]u64, // the records load_profile_text gave already
 }
 
 // Opens the record of a load of kind, which becomes the current one: one of
@@ -715,8 +715,14 @@ load_profile_text :: proc(app:^App,top:int,allocator:=context.allocator) -> stri
     b:=strings.builder_make(allocator)
     for kind in Load_Kind {
         r:=&p.records[kind]
-        if r.state==.None || r.state==.Loading || p.logged[kind]==r.id {continue}
-        p.logged[kind]=r.id
+        if r.state==.None || r.state==.Loading {continue}
+        if r.control_frame>0 && !r.control_logged {
+            fmt.sbprintf(&b,"mirai: %v local control with collision at %.0f ms, load frame %d, body %v\n",
+                r.kind,load_ms(r.control_ns),r.control_frame,r.controlled_body)
+            r.control_logged=true
+        }
+        if r.logged {continue}
+        r.logged=true
         s,_:=load_summary(app,kind,top,context.temp_allocator)
         name:=s.name if s.name!="" else "(unnamed)"
         switch s.state {
@@ -724,9 +730,6 @@ load_profile_text :: proc(app:^App,top:int,allocator:=context.allocator) -> stri
         case .Failed:      fmt.sbprintf(&b,"mirai: load %v %s failed after %.0f ms: %s\n",s.kind,name,s.elapsed_ms,s.failure)
         case .Interrupted: fmt.sbprintf(&b,"mirai: load %v %s interrupted after %.0f ms\n",s.kind,name,s.elapsed_ms)
         case .None,.Loading:
-        }
-        if s.control_frame>0 {
-            fmt.sbprintf(&b,"  local control with collision at %.0f ms, load frame %d, body %v\n",s.control_ms,s.control_frame,s.controlled_body)
         }
         if len(s.phases)>0 {
             strings.write_string(&b,"  phases:")
