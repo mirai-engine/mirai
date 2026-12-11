@@ -4,6 +4,51 @@ import "core:strings"
 import "core:testing"
 import "mirai:rhi"
 
+@(test)
+load_samples_distinguish_readiness_ticks_explicit_reports_and_residency :: proc(t:^testing.T) {
+    app:=App{allocator=context.allocator,played_count=1}
+    defer load_profile_destroy(&app)
+    defer profile_release(&app)
+    id:=load_open(&app,.Play,"level")
+    load_ready(&app,.Play,1)
+    if !testing.expect(t,profile_start(&app,6)) {return}
+    for i in 1..=6 {
+        profile_frame_open(&app)
+        if i==2 || i==4 {app.stats.ticks+=1}
+        if i==2 {load_report(&app,.Physics,true)}
+        if i==3 || i==4 {load_report(&app,.Physics,false)}
+        load_report(&app,.Sections,i==1 || i==2 || i==4 || i==5)
+        if i==3 {load_report(&app,.Navigation,true)}
+        if i==4 {load_report(&app,.Navigation,false)}
+        profile_frame_end(&app,true)
+    }
+    recording:=profile_recording(&app)
+    if !testing.expect(t,recording.complete && len(recording.frames)==6) {return}
+    for frame,i in recording.frames {
+        f:=frame.load
+        testing.expect(t,f.id==id && f.frame==i+1 && f.ready)
+        testing.expect_value(t,f.game_tick,i==1 || i==3)
+        testing.expect_value(t,.Physics in f.reported,i>=1 && i<=3)
+    }
+    summary,ok:=load_summary(&app,.Play,0,context.temp_allocator)
+    testing.expect(t,ok && summary.state==.Done)
+    testing.expect_value(t,summary.first_tick_frame,2)
+    testing.expect_value(t,summary.physics_clear_frame,4)
+    testing.expect(t,summary.ready_ms<=summary.first_tick_ms)
+    testing.expect(t,summary.first_tick_ms<=summary.physics_clear_ms)
+    testing.expect(t,summary.physics_clear_ms<=summary.resident_ms)
+    if !testing.expect_value(t,len(summary.waits),3) {return}
+    sections:=summary.waits[0]
+    testing.expect(t,sections.busy==.Sections && sections.frames==4)
+    testing.expect(t,sections.first_frame==1 && sections.last_frame==5)
+    frames:=recording.frames
+    longest:=max(frames[1].load.elapsed_ns-frames[0].load.elapsed_ns,
+                 frames[4].load.elapsed_ns-frames[3].load.elapsed_ns)
+    testing.expect_value(t,sections.longest_ms,load_ms(longest))
+    testing.expect_value(t,sections.first_ms,load_ms(frames[0].load.elapsed_ns))
+    testing.expect_value(t,sections.until_ms,load_ms(frames[4].load.elapsed_ns))
+}
+
 // A load says nothing of pipelines it did not compile, and of those it did,
 // why: a first start, an update of the driver, or a start that read the kept
 // pipelines and still compiled (keys that changed).

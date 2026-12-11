@@ -271,7 +271,7 @@ app_frame_begin :: proc(app:^App) -> bool {
 app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=f64(-1),record:^Frame_Record=nil,replay:^Frame_Record=nil) {
     started:=time.tick_now()
     defer app.stats.game_ms=f32(time.duration_milliseconds(time.tick_since(started)))
-    zone:=profile_part(app,"game")
+    zone:=profile_part(app,"game",.Game)
     defer base.profile_end(zone)
     app.profiler.memory_world=world
     loop:=core.Loop.Game
@@ -436,7 +436,7 @@ app_tick_replay :: proc(app:^App,world:rawptr,content:u32) {
 app_editor_frame :: proc(app:^App,world,editor:rawptr,played:=false) {
     started:=time.tick_now()
     defer app.stats.editor_ms=f32(time.duration_milliseconds(time.tick_since(started)))
-    zone:=profile_part(app,"editor")
+    zone:=profile_part(app,"editor",.Editor)
     if !played && app.profiler.memory_world==nil {app.profiler.memory_world=world}
     defer base.profile_end(zone)
     loop:=core.Loop.Editor
@@ -492,7 +492,10 @@ run_phase :: proc(app:^App,loop:core.Loop,phase:core.Phase,phases:core.Phases,wo
     ref:=app_world_ref(app,world)
     if f:=core.world_storage_of(ref,core.Frame_Time);f!=nil {f.phase=phase}
     if phase==.Render {frame_view(app,ref)}
+    fixed:base.Profile_Scope
+    if loop==.Game && phase==.Fixed {fixed=profile_part(app,"fixed",.Simulation)}
     run(world,app.shared,editor,app)
+    base.profile_end(fixed)
 }
 
 // The camera and the time the frame is drawn with: those of the View, the
@@ -555,8 +558,6 @@ app_frame_end :: proc(app:^App) {
     platform.frame_end(app.platform,drawn || app.renderer==nil,images)
     base.profile_end(zone)
     app.stats.frame_ms=app.stats.platform_ms+app.stats.watch_ms+app.stats.game_ms+app.stats.editor_ms+f32(time.duration_milliseconds(time.tick_since(started)))
-    app.stats.allocations=sync.atomic_load(&app.counter.count)-app.counted[0]
-    app.stats.allocated_bytes=sync.atomic_load(&app.counter.bytes)-app.counted[1]
     profile_frame_end(app,drawn)
 }
 
