@@ -1234,10 +1234,11 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	count := f.query_count
 	f.query_count = 0
 	d.timing_count = 0
-	d.timing_frame, d.timing_measured = f.number, f.submitted && f.queries != 0
+	d.timing_frame, d.timing_measured = f.number, false
 	d.timing_commands = f.recorded.total if f.submitted else {}
+	submitted := f.submitted
 	f.submitted = false
-	if f.queries == 0 || count == 0 || (f.passes && f.recorded.count < 2) || (!f.passes && count < 2) {return}
+	if !submitted || f.queries == 0 || count == 0 || (f.passes && (f.recorded.count < 2 || f.recorded.overflow)) || (!f.passes && count < 2) {return}
 	values: [MAX_TIMESTAMPS]u64
 	// The timeline passed the slot's submission, so its timestamps are written
 	// unless the GPU was reset under it. A driver may report such a reset
@@ -1245,13 +1246,13 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	// detection and recovery): a WAIT for them would not return.
 	result := d.dvk.GetQueryPoolResults(d.handle, f.queries, 0, count, size_of(values), &values, size_of(u64), {._64})
 	if result == .NOT_READY {
-		d.timing_measured = false
 		stopped_buffer: [256]u8
 		stopped := vk_stopped(d, stopped_buffer[:])
 		device_fail(d, .Lost, "frame %d ended without the work it was given: the GPU was reset under it%s%s", f.number, "; the GPU stopped in " if stopped != "" else "", stopped)
 		return
 	}
-	if result != .SUCCESS {d.timing_measured = false; vk_lost(d, result, "vkGetQueryPoolResults"); return}
+	if result != .SUCCESS {vk_lost(d, result, "vkGetQueryPoolResults"); return}
+	d.timing_measured = true
 	gpu, now := values[count - 1], time.duration_nanoseconds(time.tick_diff({}, time.tick_now()))
 	if d.calibrate != nil {
 		infos := [2]vk.CalibratedTimestampInfoKHR{{sType = .CALIBRATED_TIMESTAMP_INFO_KHR, timeDomain = .DEVICE}, {sType = .CALIBRATED_TIMESTAMP_INFO_KHR, timeDomain = VK_HOST_TIME_DOMAIN}}
@@ -1333,7 +1334,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	d.dvk.BeginCommandBuffer(f.cmd, &begin)
 	vk_list_reset(&f.list)
 	f.marks.serial, f.marks.sent, f.marks.count, f.marks.named = u32(d.frame_number) + 1, false, 0, 0
-	f.recorded.count, f.recorded.total = 0, {}
+	f.recorded.count, f.recorded.total, f.recorded.overflow = 0, {}, false
 	f.passes = false
 	if f.queries != 0 {
 		d.dvk.CmdResetQueryPool(f.cmd, f.queries, 0, MAX_TIMESTAMPS)

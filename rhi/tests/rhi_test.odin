@@ -909,6 +909,17 @@ rhi_takes_the_last_timings_once_without_advancing_a_frame :: proc(t: ^testing.T)
 	_, _, measured := rhi.frame_timings(d)
 	testing.expect(t, !measured)
 	testing.expect(t, rhi.frame_end(d, cmd))
+	rhi.timestamps_want(d, true)
+	defer rhi.timestamps_want(d, false)
+	for extra in 0 ..< 2 {
+		number := rhi.frame_number(d)
+		list, began := rhi.frame_begin(d, false)
+		if !testing.expect(t, began) {return}
+		for _ in 0 ..< rhi.MAX_TIMESTAMPS + extra {rhi.cmd_timestamp(list, "boundary")}
+		testing.expect(t, rhi.frame_end(d, list))
+		_, valid := rhi.frame_timings_take(d, number)
+		testing.expect_value(t, valid, extra == 0)
+	}
 	expect_clean(t, d)
 }
 

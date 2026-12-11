@@ -953,7 +953,7 @@ frame_collect :: proc(d: ^Device, slot: int) -> bool {
 	if f.cmd != nil {
 		if mtl_wait(d, f.cmd, "frame") {
 			mtl_collect_timestamps(d, f)
-			d.timing_measured = f.submitted
+			d.timing_measured = f.submitted && d.timing_count > 0 && !(f.passes && f.recorded.overflow)
 		}
 		f.submitted = false
 		mtl_release(f.cmd)
@@ -1009,6 +1009,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	mtl_retain(f.cmd)
 	mtl_list_reset(&f.list, f.cmd)
 	f.passes = d.timestamps_wanted && f.queries != nil
+	f.recorded.overflow = false
 	d.in_frame = true
 	return &f.list, true
 }

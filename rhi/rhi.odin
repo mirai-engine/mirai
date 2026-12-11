@@ -905,6 +905,7 @@ Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeli
 @(private)
 Frame_Passes :: struct {
 	count:    u32,
+	overflow: bool, // a truncated set of intervals cannot measure the submission
 	names:    [MAX_TIMESTAMPS]string,
 	bytes:    [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
 	commands: [MAX_TIMESTAMPS]Pass_Commands, // what each pass recorded
@@ -914,7 +915,7 @@ Frame_Passes :: struct {
 // Records the next pass of a frame; false past MAX_TIMESTAMPS.
 @(private)
 frame_passes_add :: proc(p: ^Frame_Passes, name: string) -> bool {
-	if p.count >= MAX_TIMESTAMPS {return false}
+	if p.count >= MAX_TIMESTAMPS {p.overflow = true; return false}
 	p.names[p.count] = string(p.bytes[p.count][:copy(p.bytes[p.count][:], name)])
 	p.commands[p.count] = {}
 	p.count += 1
