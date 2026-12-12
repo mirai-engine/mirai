@@ -852,12 +852,7 @@ pass_skin_bones_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
 // Binds a pipeline of stage_pipeline for what the pass draws or dispatches next.
 pass_pipeline :: proc(s: ^Stage_Pass, pipeline: rhi.Pipeline) {
 	rhi.cmd_bind_pipeline(s.pass.cmd, pipeline)
-	if s.stage == .Geometry {
-		scene := &s.pass.r.scene
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_VERTICES, scene.vertex_buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_INDICES, scene.index_buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_MESHES, scene.mesh_buffer)
-	}
+	if s.stage == .Geometry {bind_scene_geometry(s.pass)}
 }
 
 // The parameters of the next draw or dispatch, at SLOT_PARAMS. False when the

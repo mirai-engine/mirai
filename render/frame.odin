@@ -121,6 +121,16 @@ or_dummy :: proc(r: ^Renderer, b: rhi.Buffer) -> rhi.Buffer {return b if b != 0 
 @(private)
 texture_or_dummy :: proc(r: ^Renderer, t: rhi.Texture) -> rhi.Texture {return t if t != 0 else r.dummy_texture}
 
+// A geometry stage can run before the first mesh arrives.
+@(private)
+bind_scene_geometry :: proc(p: ^Pass) {
+	r, cmd := p.r, p.cmd
+	s := &r.scene
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, or_dummy(r, s.mesh_buffer))
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, or_dummy(r, s.vertex_buffer))
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, or_dummy(r, s.index_buffer))
+}
+
 // Binds the tables of the scene and the constants of the view. Public for
 // the pass of an extension that bound other constants.
 bind_scene_table :: proc(p: ^Pass) {
@@ -131,9 +141,7 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_sampler(cmd, SLOT_POINT_SAMPLER, r.point_sampler)
 	rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
 	rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, or_dummy(r, s.instance_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, or_dummy(r, s.mesh_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, or_dummy(r, s.vertex_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, or_dummy(r, s.index_buffer))
+	bind_scene_geometry(p)
 	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, or_dummy(r, s.material_buffer))
 	rhi.cmd_bind_texture(cmd, SLOT_SURFACE, texture_or_dummy(r, p.t.surface))
 	rhi.cmd_bind_texture(cmd, SLOT_VIEWS, p.t.views if p.t.views != 0 else r.dummy_views)
