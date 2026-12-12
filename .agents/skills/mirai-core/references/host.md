@@ -95,7 +95,8 @@ app_frame_end     mixer, drawing, pacing
 - With asynchronous pipelines, local play waits for a draw with the requested material programs,
   pipelines and arriving meshes and textures in place. Finer texture levels may keep streaming.
   In a standalone run the fixed clock stops during this wait. UI and frame work continue.
-  A library can set `Frame_Input.preparing` for a frame to finish the setup for the first tick.
+  Libraries may only raise `Frame_Input.preparing` while finishing setup for the first tick.
+  The host alone clears it before each frame and writes the device state.
   Explicit steps and network clocks keep advancing. Replays take their recorded tick counts.
   `Frame_Input.view_ready` belongs to the world on screen.
   `app_scene_replaced` resets it after a root swap. Section changes and rollback leave it alone.

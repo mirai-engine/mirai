@@ -348,6 +348,23 @@ scene_holds :: proc(
     }
 }
 
+// In late, both the holds and releases from this frame have settled. A seat
+// may have changed hands without moving the body.
+@(step="late",loops="game")
+scene_opening :: proc(
+    frame:^core.Frame_Input,seats:^core.Table(input.Seat,.Read),
+    marks:^core.Table(Section_Held,.Read),remotes:^core.Table(core.Remote,.Read),
+) {
+    if !frame.awaiting_view || frame.preparing || core.count(marks)==0 {return}
+    for row in 0..<core.count(seats) {
+        seat:=core.at(seats,row)
+        if input.seat_local(seat) && core.has(marks,seat.body) && core.owned(remotes,seat.body) {
+            frame.preparing=true
+            return
+        }
+    }
+}
+
 // A section that did not load says why, and is not tried again until it is
 // asked again; one whose scene is inside itself names the scenes around it.
 @(private)
