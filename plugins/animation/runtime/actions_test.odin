@@ -254,7 +254,7 @@ actions_segment_sections_and_windows_copy_state_and_obey_cancellation_without_st
     play(&requests,entity,"attack")
     initial_request:=requests.plays.items[0];initial_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
     prepared:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=initial_context;app.allocator=initial_context.allocator;actions.allocator=initial_context.allocator
+    context=initial_context;app.allocator=initial_context.allocator
     testing.expect(t,!prepared && len(requests.plays.items)==1 && requests.plays.items[0]==initial_request && len(actions.states)==0 && len(events.items)==0)
     testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil))
     // It tells it started when it plays, in the sample of the tick.
@@ -280,7 +280,7 @@ actions_segment_sections_and_windows_copy_state_and_obey_cancellation_without_st
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
     okay:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
     stack_asks(&actions,&state,description,&content);actions_sample(&actions,&state,description,.5,nil,&content,&playback,&events,1);layers_advance(&playback,&state,&content,description,&events,.5,nil);actions_layer_finish(&actions,&state)
-    context=saved;cache.allocator=saved.allocator;actions.allocator=saved.allocator
+    context=saved;cache.allocator=saved.allocator
     testing.expect(t,okay && actions.states[0].slots[0].finishing && count(&events,.Interrupted)==1 && count(&events,.Ended)==0)
     play(nil,entity,"attack");play(&requests,core.NONE,"attack");stop(&requests,entity,"")
     testing.expect_value(t,requests.plays.refused,2)
@@ -288,7 +288,7 @@ actions_segment_sections_and_windows_copy_state_and_obey_cancellation_without_st
     before:=actions.states[0].slots[0];revision:=actions.plans[0].revision
     saved=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator();app.allocator=context.allocator
     okay=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;cache.allocator=saved.allocator;actions.allocator=saved.allocator;app.allocator=saved.allocator
+    context=saved;cache.allocator=saved.allocator;app.allocator=saved.allocator
     testing.expect(t,okay && len(actions.states)==1 && actions.states[0].slots[0]==before && actions.plans[0].revision==revision)
     cache.contents[0].revision=revision
     clear(&requests.plays.items);for _ in 0..=cap(requests.plays.items) {play(&requests,entity,"attack")};testing.expect_value(t,requests.plays.dropped,1)
@@ -407,7 +407,7 @@ action_root_motion_uses_section_segments_and_its_weight_from_its_start_and_expos
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.asset={1,2}
     action_test_spans(&content);defer action_test_spans_free(&content)
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    actions:=Action_Runtime{allocator=context.allocator};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.75
     profile.actions[1].root_motion=.In_Place
     action_test_plan(&actions,Action_Plan{asset={3,4},profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
@@ -442,7 +442,7 @@ root_actions_can_start_over_an_idle_clip_without_root_channels :: proc(t:^testin
     base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
     state.asset,state.clip={1,2},1
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place
-    actions:=Action_Runtime{allocator=context.allocator};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
     action_test_plan(&actions,Action_Plan{profile=profile});action_test_add_state(&actions,{entity=state.entity,plan=0})
     actions.states[0].slots[0]={active=true,starting=true,seeking=true,action=0,section=-1}
     description:=ANIMATION_DEFAULT;description.asset=state.asset;description.root_motion=.In_Place
@@ -457,7 +457,7 @@ action_root_projection_preserves_each_base_and_action_contribution_and_validates
     content:host.Content_Animation;state:=layer_fixture(t,&content);defer lib.library_destroy(&content.lib);defer playing_free(&state);state.asset={1,2}
     action_test_spans(&content);defer action_test_spans_free(&content)
     content.roots=make([]asset.Animation_Root,3);defer delete(content.roots);base.text_set(content.roots[0].bone[:],"hip");content.roots[0].translation=true
-    actions:=Action_Runtime{allocator=context.allocator};defer actions_runtime_free(&actions)
+    actions:=Action_Runtime{};defer actions_runtime_free(&actions)
     profile:=action_test_profile();profile.actions[0].root_motion=.In_Place;profile.actions[0].weight=.5;action_test_layered(&profile,1);profile.actions[1].root_motion=.Extract;base.text_set(profile.actions[1].clip[:],"run")
     action_test_plan(&actions,Action_Plan{profile=profile});action_test_add_state(&actions,Action_State{entity=state.entity,plan=0})
     playback:Playback;defer playback_free(&playback);testing.expect(t,tracks_bind(&playback,&state,&content));events:Animation_Events;defer delete(events.items)
@@ -510,7 +510,7 @@ actions_preserve_the_previous_asset_state_when_appending_a_replacement_plan_fail
     core.free(&w.descriptions,entity).asset={5,6};failure.remaining,failure.calls=2,0;app.allocator=failing
     problems:core.Problems
     prepared:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,&problems)
-    app.allocator=failure.owner;actions.allocator=failure.owner
+    app.allocator=failure.owner
     testing.expect(t,prepared && failure.calls==3 && core.problem_find(&problems,entity,"animation.memory")!=nil && len(actions.plans)==1 && len(actions.states)==1)
     testing.expect(t,actions.states[0].plan==0 && actions.states[0].slots==previous && actions.states[0].seen==actions.frame && actions.plans[0].asset==previous_plan.asset && actions.plans[0].revision==previous_plan.revision && raw_data(actions.plans[0].profile.actions)==raw_data(previous_plan.profile.actions) && len(events.items)==0)
     failure.remaining=100
@@ -575,14 +575,14 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     reserve(&events.items,EVENT_BATCH)
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     empty:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;app.allocator=saved.allocator;actions.allocator=saved.allocator
+    context=saved;app.allocator=saved.allocator
     testing.expect(t,empty && len(actions.states)==0 && len(events.items)==0)
     core.edit(&w.descriptions,first).asset={3,4};core.edit(&w.descriptions,second).asset={5,6}
     play(&requests,first,"attack")
     observed:=actions.animations_seen
     context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;app.allocator=saved.allocator;actions.allocator=saved.allocator
+    context=saved;app.allocator=saved.allocator
     testing.expect(t,!prepared && len(requests.plays.items)==1 && len(actions.states)==0 && actions.animations_seen==observed)
     testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil) && len(actions.states)==2 && action_state(&actions,first).slots[0].active)
     copied:Action_Runtime;core.value_copy(&copied,&actions,type_info_of(Action_Runtime));defer actions_runtime_free(&copied)
@@ -592,7 +592,7 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     core.edit(&w.descriptions,plain).weight=.4
     context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;app.allocator=saved.allocator;actions.allocator=saved.allocator;cache.allocator=saved.allocator
+    context=saved;app.allocator=saved.allocator;cache.allocator=saved.allocator
     testing.expect(t,prepared && actions.plans[action_state(&actions,first).plan].asset==base.Asset_Id{5,6} && len(actions.states)==2)
     core.remove(&w.descriptions,first);test_world_settle(&w)
     testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil) && action_state(&actions,first)==nil && action_state(&actions,second)!=nil && len(actions.states)==1)
@@ -601,7 +601,7 @@ actions_discover_changed_components_retry_requests_and_compact_generational_rows
     second=core.create(&w.entities);core.add(&w.descriptions,second,Animation{asset={3,4}});test_world_settle(&w)
     context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;app.allocator=saved.allocator;actions.allocator=saved.allocator;cache.allocator=saved.allocator
+    context=saved;app.allocator=saved.allocator;cache.allocator=saved.allocator
     testing.expect(t,prepared && core.entity_index(second)==index && second!=old && action_state(&actions,old)==nil && action_state(&actions,second)!=nil && len(actions.states)==1)
 }
 
@@ -623,7 +623,7 @@ actions_retry_a_first_fire_when_profile_preparation_has_no_memory :: proc(t:^tes
     play(&requests,entity,"attack")
     saved:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=context.allocator;app.allocator=context.allocator
     prepared:=prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil)
-    context=saved;app.allocator=saved.allocator;actions.allocator=saved.allocator;cache.allocator=saved.allocator
+    context=saved;app.allocator=saved.allocator;cache.allocator=saved.allocator
     testing.expect(t,prepared && len(requests.plays.items)==1 && len(actions.plans)==0 && !action_state(&actions,entity).slots[0].active)
     testing.expect(t,prepare(&actions,&requests,&cache,&w.descriptions,&playback,&events,&app,nil) && len(requests.plays.items)==0 && action_state(&actions,entity).slots[0].active)
 }
@@ -942,4 +942,22 @@ large_action_profiles_bind_only_the_rows_they_author :: proc(t:^testing.T) {
         testing.expect_value(t,len(plan.sections),0)
         testing.expect_value(t,plan.names[size-1].name,base.name_hash(base.text_get(definitions[size-1].name[:])))
     }
+}
+
+// A history keyframe clones the profile slices into its own counted allocator. Destroying
+// it under the application allocator must release them through the owner of the copy.
+@(test)
+action_plans_in_a_keyframe_are_freed_by_the_keyframe :: proc(t:^testing.T) {
+    live,saved:Action_Runtime
+    defer actions_runtime_free(&live)
+    append(&live.plans,Action_Plan{profile=action_test_profile()})
+    counted:base.Counted
+    base.counted_init(&counted,context.allocator)
+    {
+        context.allocator=base.counted_allocator(&counted)
+        testing.expect(t,core.value_copy(&saved,&live,type_info_of(Action_Runtime)))
+    }
+    testing.expect(t,base.counted_bytes(&counted)>0)
+    actions_runtime_free(&saved)
+    testing.expect_value(t,base.counted_bytes(&counted),i64(0))
 }

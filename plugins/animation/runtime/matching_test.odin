@@ -564,7 +564,7 @@ a_whole_body_action_blends_in_from_the_pose_and_stable_ticks_do_not_allocate :: 
             if tick==30 {play(&f.requests,f.rig,"Vault half")}
             stable &&=match_step(&f,dt,GROUND)
         }
-        context=saved;f.app.allocator,f.graphs.allocator,f.actions.allocator=saved.allocator,saved.allocator,saved.allocator
+        context=saved;f.app.allocator,f.graphs.allocator=saved.allocator,saved.allocator
         value,_:=animation_match(core.ref(&f.playback),f.rig)
         testing.expect(t,stable && !value.forced && f.problems.count==0,"actions, their blends and the matching after them do not allocate")
     }

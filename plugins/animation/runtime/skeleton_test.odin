@@ -727,7 +727,7 @@ layers_play_over_a_region_of_the_body_without_stable_allocations :: proc(t:^test
         previous_allocator:=app.allocator
         if iteration>1 {context.allocator={runtime_failure_allocator,&failure};context.temp_allocator=context.allocator;app.allocator=context.allocator}
         rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-        context=previous_context;app.allocator=previous_allocator;w.cache.allocator,w.characters.allocator,w.actions.allocator=previous_allocator,previous_allocator,previous_allocator
+        context=previous_context;app.allocator=previous_allocator;w.cache.allocator,w.characters.allocator=previous_allocator,previous_allocator
         if iteration>1 {testing.expect_value(t,failure.calls,0)}
         if !testing.expect_value(t,len(w.playback.states),1) {return}
         state:=&w.playback.states[0]
