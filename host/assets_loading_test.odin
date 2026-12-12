@@ -286,6 +286,18 @@ a_texture_is_read_from_the_level_asked_for :: proc(t:^testing.T) {
     testing.expect(t,first==1 && levels==2,"only the levels missing from the resident texture")
     first,_,source=read(t,&a,&types,0,true)
     testing.expect(t,SIZE>>uint(first)==render.TEXTURE_TAIL && source=={SIZE,SIZE},"far away, from the side of the tail")
+    for i in first-1..=first {
+        prepared:=Assets_Prepared{level=i}
+        found:bool
+        prepared.source,found=assets_source(&a,ID,context.allocator)
+        if !testing.expect(t,found) {return}
+        defer assets_prepared_free(&prepared)
+        assets_prepare(&prepared,{renderer=true,texture={max_size=4096,blocks=true}},&types)
+        if !testing.expect(t,prepared.ok) {return}
+        data:=prepared.levels.data
+        testing.expect_value(t,data.fields,i<first && .Fields in prepared.texture.flags)
+        testing.expect_value(t,len(data.levels),len(mips)-i)
+    }
 }
 
 // A texture whose levels take more than the bytes of a frame splits when a
