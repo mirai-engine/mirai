@@ -263,6 +263,7 @@ frame_mesh_whole :: proc(renderer:^Renderer,mesh:Mesh_Handle) {
 }
 pass_gbuffer_pipeline :: gpu.pass_gbuffer_pipeline
 pass_material_program :: gpu.pass_material_program
+material_program :: gpu.material_program
 pass_stage_pipeline :: gpu.pass_stage_pipeline
 pass_mesh_programs :: gpu.pass_mesh_programs
 pass_blend_begin :: gpu.pass_blend_begin
