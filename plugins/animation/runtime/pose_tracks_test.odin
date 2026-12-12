@@ -172,3 +172,10 @@ poses_by_track_match_the_pose_each_track_gives_by_name :: proc(t:^testing.T) {
     testing.expect(t,layered,"the component cross-fades under its three layers")
     testing.expect(t,playing_pose(&state,.Local)[4].position!=state.rest[4].position && playing_pose(&state,.Local)[5].position!=state.rest[5].position,"bindings of one target are both moved")
 }
+
+@(private)
+pose_sample :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,transforms:^core.Table(core.Transform,.Read),worker:=0) -> (faults:Pose_Faults) {
+    if len(state.bindings)==0 {return}
+    if !pose_base(playback,state,content,animation,transforms,state.fader,playing_pose(state,.Local),worker) {faults.memory=true;return}
+    return pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
+}

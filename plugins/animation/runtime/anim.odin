@@ -402,6 +402,8 @@ animation_tick :: proc(
     if !time.playing {tick_dt=frame.dt if finite(frame.dt) && frame.dt>0 else 0}
     if core.touched(parents,&playback.hierarchy_seen[0]) | core.touched(names,&playback.hierarchy_seen[1]) | core.touched(targets,&playback.hierarchy_seen[2]) | core.reshaped(transforms,&playback.hierarchy_shapes[0]) | core.reshaped(animations,&playback.hierarchy_shapes[1]) {playback.hierarchy_stamp+=1}
     stamp:=playback.hierarchy_stamp+playback.rigs_stamp+1
+    zone:=host.profile_part(app,"animation.clocks")
+    defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources) {return}
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
@@ -599,7 +601,11 @@ animation_tick :: proc(
         if !state.lod.skip {copy(playing_pose(state,.Local),playing_topology(state).rest[:])}
         if root,ok:=core.get(transforms,state.entity);ok {playing_pose(state,.Local)[0]=core.to_math(root)}
     }
-    pose_rows_run(playback,transforms,&app.jobs if budget.parallel else nil,int(budget.job_grain))
+    base.profile_end(zone)
+    zone=host.profile_part(app,"animation.poses")
+    pose_rows_run(playback,transforms,&app.jobs if budget.parallel else nil,int(budget.job_grain),zone.profile)
+    base.profile_end(zone)
+    zone=host.profile_part(app,"animation.root")
     for &row in playback.work.rows {
         state:=&playback.states[row.state]
         e:=state.entity
@@ -1174,13 +1180,6 @@ stack_root :: proc(state:^Playing,content:^host.Content_Animation,animation:Anim
     }
     if !(moving>0) {state.body_motion={}}
     return
-}
-
-@(private)
-pose_sample :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,transforms:^core.Table(core.Transform,.Read),worker:=0) -> (faults:Pose_Faults) {
-    if len(state.bindings)==0 {return}
-    if !pose_base(playback,state,content,animation,transforms,state.fader,playing_pose(state,.Local),worker) {faults.memory=true;return}
-    return pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
 }
 
 // The pose of the clip of the component that fader plays into local, which holds what each binding

@@ -815,8 +815,20 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
         animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,{},nil)
         animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
+    // Record the last three batches under the same tag, including the two ticks without
+    // allocators. Every range writes its own worker ring, even when the owner helps.
+    profile:=&app.profiler.profile
+    if !testing.expect(t,base.profile_init(profile,{threads=jobs.worker_count(&app.jobs),zones_per_thread=512})) {return}
+    defer base.profile_destroy(profile)
+    defer jobs.system_profile_set(&app.jobs,nil)
+    outer:=base.profile_begin(profile,jobs.OWNER,"test")
+    base.profile_tag_set(outer,42)
     same,moved:=true,false
     for tick in 0..<10 {
+        if tick==7 {
+            app.profiler.rings_ready,app.profiler.requested=true,1
+            jobs.system_profile_set(&app.jobs,profile)
+        }
         saved:=context
         // The clip of some changes at the fourth tick, so they cross-fade; the last ticks are stable.
         if tick==4 {for &w in worlds {for rig,i in rigs {if i%4==1 {play_clip(&w.requests,rig,names[(i+1)%3],fade=.1)}}}}
@@ -832,6 +844,23 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
                 same&&=other!=nil && slice.equal(playing_pose(other,.Sampled),playing_pose(owner,.Sampled)) && slice.equal(playing_pose(other,.Local),playing_pose(owner,.Local)) && other.motion==owner.motion
             }
         }
+    }
+    base.profile_end(outer)
+    when base.PROFILE_COMPILED {
+        samples,blends:=0,0
+        for thread in 0..<jobs.worker_count(&app.jobs) {
+            zones:[512]base.Profile_Zone
+            count,_,lost:=base.profile_read_since(profile,thread,0,zones[:])
+            testing.expect_value(t,lost,u64(0))
+            for zone in zones[:count] {
+                if zone.name=="animation.pose.sample" {samples+=1}
+                else if zone.name=="animation.pose.blend" {blends+=1}
+                else {continue}
+                testing.expect(t,int(zone.thread)==thread && zone.tag==42)
+            }
+        }
+        testing.expect_value(t,samples,3*(1+RIGS+(RIGS+4)/5))
+        testing.expect_value(t,blends,samples)
     }
     testing.expect(t,same && moved,"a rig posed in a job takes the pose it takes on the owner thread")
     testing.expect(t,len(worlds[0].playback.work.jobs)==1 && len(worlds[1].playback.work.jobs)==jobs.worker_count(&app.jobs) && len(worlds[0].playback.track_maps)==1,"the rigs of one skeleton and content share one map, and only jobs take scratch of their own")

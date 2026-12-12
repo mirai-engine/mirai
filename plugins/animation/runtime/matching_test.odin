@@ -19,6 +19,15 @@ import "mirai:std/base"
 import mm "mirai:std/math"
 import "mirai:std/serial"
 
+@(private="file")
+match_test_pose :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,
+    animation:Animation,dt:f32,transforms:^core.Table(core.Transform,.Read)) -> Pose_Faults {
+    row:=Pose_Row{animation=animation,programmed=true,dt=dt}
+    pose_sample_base(playback,state,&row,content,transforms,0)
+    if !row.faults.program {pose_blend(playback,state,&row,content,transforms,0)}
+    return row.faults
+}
+
 // The walk of the demo Mirai (its Walk and turn) and the modes of a Character, without the physics.
 @(private="file") MIRAI_AVATAR_WALK_SPEED :: 2.9154
 @(private="file") MIRAI_AVATAR_ACCELERATION :: 20.48
@@ -127,7 +136,7 @@ mirai_avatar_walk :: proc(t:^testing.T,app:^host.App,skeletons:^Skeleton_Assets,
             log.errorf("tick %d: %v",tick,state.program.error);return
         }
         playback.frame+=1
-        if pose_compose(&playback,&state,content,animation,true,dt,core.read(&w.transforms),0).program {return}
+        if match_test_pose(&playback,&state,content,animation,dt,core.read(&w.transforms)).program {return}
         if tick==0 {metrics.load=f64(time.duration_nanoseconds(time.tick_since(start)))} else {metrics.nanoseconds+=f64(time.duration_nanoseconds(time.tick_since(start)))}
         walked:=state.program.match.speed*state.program.match.rate
         mirai_avatar_body_step(&body,wish,jump,dt)
@@ -385,7 +394,7 @@ match_step :: proc(f:^Match_Fixture,dt:f32,mode:u16,velocity:=mm.Vec3{},desired:
     actions_layer_finish(&f.actions,f.state)
     stack_parameters_check(f.state,&f.problems)
     if !stack_inertia_prepare(f.state) {return false}
-    faults:=pose_compose(&f.playback,f.state,content,f.animation,true,dt,core.read(&f.transforms),0)
+    faults:=match_test_pose(&f.playback,f.state,content,f.animation,dt,core.read(&f.transforms))
     if faults.program {return false}
     pose_faults_report(&f.problems,f.rig,faults,&f.actions)
     f.state.seen=f.playback.frame
