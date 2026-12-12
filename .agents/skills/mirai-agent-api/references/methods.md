@@ -237,7 +237,9 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   and ready local sections. Zero means unobserved. An intro can hold control past residency.
   Match `controlled_body` to `play.player` and the load id and frame in `profile.frames`.
   `pipelines` adds what the frames lost to them: `blocked_ms` (wall time the thread of the
-  frames waited for the driver, overlaps once), `waited`, `late` and `missing_ms` (pipelines
+  frames waited for the driver, counting overlaps once). The first player load includes
+  renderer startup. Use the variant asker to distinguish startup from scene requests.
+  It also reports `waited`, `late` and `missing_ms` (pipelines
   that went in place after a frame needed them, and the longest), `ahead` / `ahead_idle`
   (asked ahead, and of them taken by no pass yet) and `missing_at_control` (pipelines and
   programs missing then). Check `control_frame` before interpreting a zero. A variant that only

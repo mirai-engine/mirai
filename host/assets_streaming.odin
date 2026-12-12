@@ -53,7 +53,10 @@ Texture_Streaming :: struct {
 // next. Nothing without assets or renderer, or while nothing changes.
 app_textures_stream :: proc(app:^App) {
     a,r:=app.assets,app.renderer
-    if a==nil || r==nil || len(a.texture_assets)==0 && app_assets_arriving(app)==0 {return}
+    if a==nil || r==nil {return}
+    // A section may need the slots of a completed split mesh even without texture reads.
+    if app_assets_uploading(app) {render.geometry_uploads_retire(r)}
+    if len(a.texture_assets)==0 && app_assets_arriving(app)==0 {return}
     zone:=profile_part(app,"load.streaming",.Load)
     defer base.profile_end(zone)
     st:=&app.texture_streaming
@@ -64,8 +67,6 @@ app_textures_stream :: proc(app:^App) {
         read={}
     }
     if texture_reads_ready(st) {
-        // Otherwise a full queue only releases its slots after the loader has tried them.
-        if app_assets_uploading(app) {render.geometry_uploads_retire(r)}
         if st.load==0 {st.load=assets_load_open(a)}
         // A scene not resident yet waits for what arrives: it has the frames.
         assets_load_follow(a,st.load,load_under_way(app))

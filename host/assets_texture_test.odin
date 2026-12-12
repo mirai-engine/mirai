@@ -334,13 +334,17 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     testing.expect_value(t,assets_take(&a,&prepared,over_frames=true),Assets_Take.Wait)
     testing.expect(t,prepared.opened && prepared.waiting!={} && !assets_loaded(&a,id))
     for slot in slots {testing.expect(t,render.mesh_remove(r,slot))}
-    if !testing.expect_value(t,assets_take(&a,&prepared,over_frames=true),Assets_Take.Uploading) {return}
+    app:=App{allocator=context.allocator,assets=&a,renderer=r}
+    defer app_assets_releases_stop(&app)
+    if !testing.expect(t,app_assets_take(&app,&prepared,over_frames=true)) {return}
+    if !testing.expect_value(t,len(app.asset_releases.uploading),1) {return}
+    request:=app.asset_releases.uploading[0].mesh_upload
     r.transfers=nil
     admitted:=false
     cancelled:=0
     for event in events[:report.count] {
         if event.kind==.Mesh_Cancelled {cancelled+=1}
-        if event.kind==.Queue_Admitted {admitted=event.serial==prepared.mesh_upload.serial}
+        if event.kind==.Queue_Admitted {admitted=event.serial==request.serial}
     }
     testing.expect(t,admitted && events[0].kind==.Queue_Full)
     testing.expect_value(t,cancelled,len(slots))
@@ -348,7 +352,7 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     mesh:=assets_mesh(&a,id)
     if !testing.expect(t,mesh!=nil && !mesh.failed) {return}
     handle:=mesh.handle
-    testing.expect(t,render.mesh_uploading(r,handle) && render.mesh_upload_pending(r,prepared.mesh_upload))
+    testing.expect(t,render.mesh_uploading(r,handle) && render.mesh_upload_pending(r,request))
 
     camera:=render.Camera{position={5,5,8},forward={0,0,-1},up={0,1,0},fov_y=60,near=0.05,exposure=render.UNIT_EXPOSURE}
     // The statistics of a frame come back MAX_FRAMES_IN_FLIGHT frames after it.
@@ -360,11 +364,16 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     render.scene_update(r,0,instances[:],true)
     drawn :: proc(r:^render.Renderer) -> bool {return r.scene.instances[0].meta.w&render.INSTANCE_FLAG_HIDDEN==0}
     frames:=0
-    for ;frames<64 && render.mesh_upload_pending(r,prepared.mesh_upload);frames+=1 {
+    for ;frames<64 && render.mesh_upload_pending(r,request);frames+=1 {
         testing.expect(t,!drawn(r),"not drawn before all of it went")
         testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
+        testing.expect(t,!drawn(r),"a split mesh waits until its final copy is retired")
+        // A section with no texture reads must recover its slot before the next draw.
+        app_textures_stream(&app)
+        app_assets_releases_step(&app)
     }
-    testing.expectf(t,frames>1 && !render.mesh_upload_pending(r,prepared.mesh_upload),"over frames, and it went (%d frames)",frames)
+    testing.expect(t,!app_assets_uploading(&app) && drawn(r))
+    testing.expectf(t,frames>1 && !render.mesh_upload_pending(r,request),"over frames, and it went (%d frames)",frames)
     testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
     testing.expect(t,drawn(r),"drawn at once once it went")
     settle(t,r,camera)

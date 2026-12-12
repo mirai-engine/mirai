@@ -1400,7 +1400,7 @@ pipelines_destroy :: proc(r: ^Renderer) {
 	for p in r.pipelines {if p != 0 {rhi.pipeline_destroy(r.device, p)}}
 	for v in r.variants[:r.variant_count] {if v.pipeline != 0 {rhi.pipeline_destroy(r.device, v.pipeline)}}
 	r.pipelines, r.variant_count, r.pipeline_problem = {}, 0, ""
-	r.features_ready, r.features_tried, r.features_making = {}, {}, {}
+	r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
 }
 
 @(private)
@@ -1995,7 +1995,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if hardware != r.hardware_rt {
 		r.hardware_rt = hardware
 		// The features are asked for again with the pipelines of the other tracer.
-		r.features_ready, r.features_tried, r.features_making = {}, {}, {}
+		r.features_ready, r.features_tried, r.features_making, r.features_short = {}, {}, {}, {}
 		// The poses refit only the structures the rays use: those of the others are as old as the switch.
 		// The tables of the batches list the instances of a native TLAS only while rays are traced by hardware.
 		for handle in r.scene.pose_active {if p := pose_get(&r.scene, handle); p != nil {p.dirty, p.retrace = true, true}}

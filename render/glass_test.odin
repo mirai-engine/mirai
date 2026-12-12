@@ -549,8 +549,10 @@ glass_asked_of_the_threads_follows_a_change_of_tracer :: proc(t: ^testing.T) {
 	testing.expect(t, renderer_apply_settings(r, settings) && r.hardware_rt, "a change of other settings keeps the rays traced by hardware")
 	testing.expect_value(t, r.hardware_rt_note, "")
 
+	r.features_short += {.Glass}
 	settings.trace_mode = .Software
 	testing.expect(t, renderer_apply_settings(r, settings) && !r.hardware_rt, r.error)
+	testing.expect(t, r.features_short == {})
 	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = above}), r.error)}
 	testing.expectf(t, renderer_pipelines_pending(r) == glass - traced, "rays traced by software, the frames are short of %d pipelines, not of the %d both tracers draw the glass with", renderer_pipelines_pending(r), glass - traced)
 	testing.expect(t, .Glass not_in r.features_ready, "the glass is not made yet")

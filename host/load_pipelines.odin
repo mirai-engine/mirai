@@ -59,8 +59,8 @@ load_pipeline_waits_note :: proc(s:Load_Summary) -> string {
         fmt.sbprintf(b,format,..args)
     }
     if v.waited>0 {
-        sentence(&b,"The thread of the frames waited %.0f ms for the driver to make %d pipelines (wall time; the driver took %.0f ms over its threads)",
-            time.duration_milliseconds(v.blocked),v.waited,time.duration_milliseconds(v.driver))
+        sentence(&b,"The main thread waited %.0f ms for %d pipelines. Driver threads spent %.0f ms across all %d pipelines",
+            time.duration_milliseconds(v.blocked),v.waited,time.duration_milliseconds(v.driver),v.asked)
     }
     if v.late>0 {
         sentence(&b,"%d pipelines went in place after a frame needed them, which drew without them for up to %.0f ms",v.late,time.duration_milliseconds(v.without))

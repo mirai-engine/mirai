@@ -97,7 +97,7 @@ load_pipeline_waits_note_says_what_the_frames_lost :: proc(t:^testing.T) {
     cases:=[]Case{
         {"nothing asked",{},0,0,0,nil},
         {"made without a wait",{asked=4,compiled=2},0,0,0,nil},
-        {"a frame waited",{asked=3,waited=3,blocked=250*time.Millisecond,driver=900*time.Millisecond},0,0,0,{"waited 250 ms","make 3 pipelines","900 ms over its threads"}},
+        {"only part of the driver work blocked the main thread",{asked=5,waited=3,blocked=250*time.Millisecond,driver=900*time.Millisecond},0,0,0,{"waited 250 ms","for 3 pipelines","900 ms across all 5 pipelines"}},
         {"in place late",{asked=2,late=2,without=1500*time.Millisecond},0,0,0,{"2 pipelines went in place after a frame needed them","up to 1500 ms"}},
         {"asked ahead",{asked=5,ahead=5,ahead_idle=2},0,0,0,{"5 were asked ahead of the frames","2 of them taken by no pass yet"}},
         {"still being made",{asked=2,pending=2},0,0,0,{"2 are still being made"}},
