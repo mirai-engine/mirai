@@ -87,6 +87,10 @@ control_after_an_intro_keeps_the_original_residency :: proc(t:^testing.T) {
     testing.expect(t,ok && first.state==.Done && first.control_frame==0)
     report:=load_profile_text(&app,1,context.temp_allocator)
     testing.expect(t,strings.contains(report,"resident") && !strings.contains(report,"local control"))
+    app.played_count=0
+    load_profile_frame(&app,true)
+    testing.expect(t,app.load_profile.control_pending && app.load_profile.control_frames==1)
+    app.played_count=1
     app.stats.ticks+=1
     app.load_profile.colliding=7
     load_profile_frame(&app,false)
@@ -101,4 +105,22 @@ control_after_an_intro_keeps_the_original_residency :: proc(t:^testing.T) {
     late:=load_profile_text(&app,1,context.temp_allocator)
     testing.expect(t,strings.contains(late,"load frame 3") && !strings.contains(late,"resident"))
     testing.expect_value(t,load_profile_text(&app,1,context.temp_allocator),"")
+}
+
+@(test)
+only_the_run_that_started_a_play_load_can_end_it :: proc(t:^testing.T) {
+    app:=App{allocator=context.allocator}
+    defer load_profile_destroy(&app)
+    old:=load_open(&app,.Play,"first")
+    id:=load_open(&app,.Play,"next")
+    load_ready(&app,.Play,1)
+    load_play_end(&app,old)
+    testing.expect(t,app.load_profile.control_pending && app.load_profile.loading)
+    load_profile_frame(&app,true)
+    testing.expect(t,app.load_profile.control_pending && !app.load_profile.loading)
+    load_play_end(&app,id)
+    testing.expect(t,!app.load_profile.control_pending && app.load_profile.records[.Play].state==.Done)
+    loading:=load_open(&app,.Play,"loading")
+    load_play_end(&app,loading)
+    testing.expect(t,!app.load_profile.loading && app.load_profile.records[.Play].state==.Interrupted)
 }

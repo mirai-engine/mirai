@@ -317,6 +317,7 @@ run_tell_focus :: proc(s:^Session,r:^Run,slot:int) {
 
 @(private)
 run_tell_ended :: proc(s:^Session,r:^Run) {
+    host.load_play_end(s.app,r.load_id)
     p:=providers(s)
     for &each in p.runs[:p.run_count] {if each.ended!=nil {each.ended(s,r)}}
 }

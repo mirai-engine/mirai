@@ -255,6 +255,17 @@ load_fail :: proc(app:^App,kind:Load_Kind,why:string) {
     load_close(app,r,.Failed)
 }
 
+// A paused run still owns its measurement. Only the run that opened it may end it.
+load_play_end :: proc(app:^App,id:u64) {
+    if id==0 {return}
+    p:=&app.load_profile
+    r:=&p.records[.Play]
+    if p.current!=.Play || r.id!=id {return}
+    p.control_pending=false
+    p.driven,p.colliding=core.NONE,core.NONE
+    if p.loading {load_close(app,r,.Interrupted)}
+}
+
 // The player measured how long it took to start before its first frame.
 load_startup :: proc(app:^App,ns:i64) {app.load_profile.startup_ns=ns}
 
@@ -440,11 +451,11 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     p.loaded=false
     if !p.loading && !p.control_pending {return}
     r:=&p.records[p.current]
+    defer p.colliding=core.NONE
+    if !p.loading && app.played_count==0 {return}
     p.control_frames+=1
     game_tick:=r.ready && app.played_count>0 && app.stats.ticks>r.ticks
     r.ticks=app.stats.ticks
-    defer p.colliding=core.NONE
-    if !p.loading && (r.state!=.Done || app.played_count==0) {p.control_pending=false;return}
     control:=game_tick && drawn && p.control_pending && p.colliding!=core.NONE
     if !p.loading && !control {return}
     now:=time.duration_nanoseconds(time.tick_since(r.started))
@@ -481,7 +492,7 @@ load_profile_frame :: proc(app:^App,drawn:bool) -> (seen:Load_Frame) {
     // A game loop that runs shows the world once it ticked: what its fixed phase makes comes then.
     ticked:=app.played_count==0 || r.first_tick_frame!=0
     if busy=={} && r.ready && ticked && (drawn || app.renderer==nil) {
-        if app.played_count==0 {p.control_pending=false}
+        if r.kind!=.Play && app.played_count==0 {p.control_pending=false}
         r.resident_ns=now
         load_close(app,r,.Done)
     }
@@ -504,6 +515,7 @@ load_close :: proc(app:^App,r:^Load_Record,state:Load_State) {
     r.pipelines=load_pipelines_since(app,r.pipelines_from)
     if p.loading && &p.records[p.current]==r {
         p.loading=false
+        if state!=.Done {p.control_pending=false}
         load_steps_add(app)
         load_functions_keep(app,r)
     }

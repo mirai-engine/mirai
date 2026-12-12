@@ -77,6 +77,7 @@ EDITOR_RUNS :: 1+AI_WORKER_CAPACITY*PLAYER_PROCESSES
 // advances one tick for each step it asks for, with only the input it gives.
 Run :: struct {
     world:rawptr,               // nil: the place is free
+    load_id:u64,                // Play measurement owned by this run
     id:u64,                     // what play.history and play.seek take as run; from 1, never reused in a session
     player:int,                 // 0: the run of its owner; more: another player of its game on the network, a client of the first (an agent's)
     owner:int,                  // the AI task that keeps it alive; 0: the user
@@ -921,7 +922,7 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
     asked:=owner==0 && !simulate?s.play_asked:{}
     if owner==0 {s.play_asked={}}
     if run_find(s,owner)!=nil {return owner!=0}
-    host.load_open(s.app,.Play,document_path(s.document))
+    load_id:=host.load_open(s.app,.Play,document_path(s.document))
     stopping:=host.load_phase_begin(s.app,.Editor)
     if owner==0 && s.mode==.Watch {watch_stop(s)}
     if owner==0 && !simulate {replay_free(s)}
@@ -940,6 +941,7 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
         host.load_fail(s.app,.Play,"the document could not be copied: no room for another run, an edit was refused, or no memory")
         return false
     }
+    r.load_id=load_id
     defer host.load_ready(s.app,.Play,entities)
     if owner!=0 {
         log.info("Play of an agent")
