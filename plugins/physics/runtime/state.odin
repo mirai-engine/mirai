@@ -62,6 +62,7 @@ Physics_State :: struct {
     // The bodies, characters and shapes in use after the last whole sync if it left one of them unmade, else
     // zero: with fewer in use there may be room for it, and the next sync is whole.
     unmade:[3]i32,
+    pending_links:bool, // retry empty links along with changed rows
     sealed:[dynamic]Sealed_Body, // scratch of changed_sync, as long as the rows of the bodies
     visited:[dynamic]u32, // scratch of a sync, by link: the pass that synced it
     proxies:[dynamic]core.Entity, // the entities of the Proxy links
@@ -676,7 +677,7 @@ state_copy_as :: proc(dst,src:^Physics_State,kept:bool) -> (written:int,ok:bool)
     pools,copied:=sim.world_state_copy(&dst.world,&src.world)
     if !copied {return}
     dst.synced,dst.fluids_synced=src.synced,src.fluids_synced
-    dst.sealed_key,dst.transforms_seen,dst.unmade=0,{},src.unmade
+    dst.sealed_key,dst.transforms_seen,dst.unmade,dst.pending_links=0,{},src.unmade,false
     dst.epoch=max(dst.epoch,src.epoch)+1;if dst.epoch==0 {dst.epoch=1}
     return written+pools,true
 }
@@ -849,7 +850,7 @@ state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^j
     }
     state.ready=true
     state.synced,state.fluids_synced,state.pushes_set,state.own_gravity=0,0,false,false
-    state.sealed_key,state.unmade=0,{}
+    state.sealed_key,state.unmade,state.pending_links=0,{},false
     state.touched_all=true
     return true
 }

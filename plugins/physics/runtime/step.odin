@@ -72,6 +72,7 @@ Sync :: struct {
     written:core.Changes,    // of Transform since the last tick: what another function wrote
     budget:int,   // what the tick may still make or let go
     waiting:bool, // something waits for the next tick
+    retry_all:bool, // a pending change cannot be recovered from the empty links
     resimulating:bool, // the tick ran before: what a job prepares is waited for here (Collider_Meshes)
     unmade:bool,  // a body, a character or a shape found no room
 }
@@ -168,16 +169,16 @@ physics_step :: proc(
     s.written=core.changes(s.transforms,&transforms_seen)
     // Nothing the bodies are made from was written: they are as they were.
     structure:=sync_structure(&s)
-    synced:=sync_seen(&s,structure)==state.synced && !unmade_room(state)
+    synced:=state.sealed_key!=0 && !state.pending_links && sync_seen(&s,structure)==state.synced && !unmade_room(state)
     ran:=!synced
     // What the rows written since reach is all that changed, where they say what that is.
+    syncing:host.Load_Scope
+    if ran {syncing=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)}
     whole:=ran && !changed_sync(&s)
     if ran && !whole {synced=!s.waiting}
     if whole {
         scope:=host.profile_part(app,"physics full sync")
         defer base.profile_end(scope)
-        syncing:=host.load_phase_begin(app,.Physics,host.LOAD_NO_ZONE)
-        defer host.load_phase_end(app,syncing,BODIES_PER_TICK-s.budget)
         collider_meshes_prune(meshes,app.assets)
         state.touched_all=true
         #reverse for &link,at in state.links.values {
@@ -185,7 +186,7 @@ physics_step :: proc(
             if link.kind==.Proxy || !core.carried_under(carried,parents,e) && (core.has(rigids,e) || core.has(colliders,e) || core.has(characters,e) || zone_collider(&s,e).kind!=.External) {continue}
             if link.kind!=.None {
                 if s.budget==0 {
-                    s.waiting=true
+                    s.waiting,s.retry_all=true,true
                     continue
                 }
                 s.budget-=1
@@ -221,10 +222,13 @@ physics_step :: proc(
             }
         } else {memory_problem(problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")}
     }
-    // What waits has every body looked at in the next tick.
-    if !synced {state.sealed_key=0}
+    if ran {host.load_phase_end(app,syncing,BODIES_PER_TICK-s.budget)}
+    // A creation that waits for its mesh or its turn already has an empty link.
+    // A deferred removal or edit still needs the original row stamps on retry.
+    state.pending_links=s.waiting && !s.retry_all && state.unmade=={}
+    if !synced && !state.pending_links {state.sealed_key=0}
     // What the tick writes itself, the poses of its bodies, is not a change to them.
-    defer if synced {
+    defer if synced || state.pending_links {
         state.synced=sync_seen(&s,sync_structure(&s))
         if ran {state.sealed_key=sealed_key(&s)}
         state.rows_seen=seen
@@ -424,7 +428,7 @@ require_full_sync :: proc(s:^Sync,reason:Full_Sync_Reason) -> bool {
 // Mesh_Renderer written. A whole sync leaves every other body as it is, so
 // both give the same simulation. False when the sync has to be whole: the
 // hierarchy has a cycle, an unmade body may have room now (unmade_room), the
-// last sync waited, the settings or what sealed_key reads changed, the
+// last sync deferred a removal or edit, the settings or what sealed_key reads changed, the
 // changes of a table or of the assets were not kept, or what it let go left
 // room for a body a whole sync left unmade; a whole sync goes on from there.
 @(private)
@@ -456,6 +460,11 @@ changed_sync :: proc(s:^Sync) -> bool {
         }
     }
     clear(&state.sealed)
+    if state.pending_links {
+        for &link,i in state.links.values {
+            if link.kind==.None {changed_add(s,state.links.entities[i],false) or_return}
+        }
+    }
     changed_rows(s,s.rigids,s.changes[0],true) or_return
     changed_rows(s,s.colliders,s.changes[1],false) or_return
     changed_rows(s,s.characters,s.changes[2],false) or_return
@@ -492,7 +501,7 @@ changed_sync :: proc(s:^Sync) -> bool {
         if l==nil {continue}
         if l.kind!=.None {
             if s.budget==0 {
-                s.waiting=true
+                s.waiting,s.retry_all=true,true
                 continue
             }
             s.budget-=1
@@ -509,7 +518,7 @@ changed_sync :: proc(s:^Sync) -> bool {
     // A link for each, and for the body one hangs from: no pointer to one is lost while they sync.
     if !links_room(state,len(state.links.values)+2*bodies,most+1) || resize(&state.visited,cap(state.links.values))!=nil {
         memory_problem(s.problems,core.NONE,"the links from entities to the simulation, so no body changes in this tick")
-        s.waiting=true
+        s.waiting,s.retry_all=true,true
         return true
     }
     for body in state.sealed {
@@ -573,10 +582,10 @@ sync_order :: proc(s:^Sync,e:core.Entity) -> (order:u64,body:bool) {
     switch {
     case collider>=0 && rigid<0 && character<0:             return u64(collider),true
     case rigid>=0 && core.at(s.rigids,rigid).type==.Static: return 1<<32|u64(rigid),true
-    case rigid>=0:                                          return 2<<32|u64(rigid),true
-    case collider>=0:                                       return 3<<32|u64(collider),true
-    case character>=0:                                      return 4<<32|u64(character),true
-    case zone_collider(s,e).kind!=.External:                return 5<<32|u64(core.row_of(s.volumes,e)),true
+    case rigid>=0:                                          return 3<<32|u64(rigid),true
+    case collider>=0:                                       return 4<<32|u64(collider),true
+    case character>=0:                                      return 5<<32|u64(character),true
+    case zone_collider(s,e).kind!=.External:                return 2<<32|u64(core.row_of(s.volumes,e)),true
     }
     return
 }
@@ -771,6 +780,7 @@ entity_sync :: proc(s:^Sync,e:core.Entity) {
         if held,on:=core.get(s.rigids,owner);owner!=core.NONE && on {moving=held.type!=.Static}
         kind,waiting:=auto_kind(s,e,moving)
         if waiting {
+            s.retry_all||=l.kind!=.None
             s.waiting=true
             return
         }
@@ -832,6 +842,7 @@ body_sync :: proc(s:^Sync,e:core.Entity,l:^Link,rigid:Rigid_Body,has_rigid,rigid
     scale:=world.scale
     // Its shape waits for its geometry: the body stays as it is until then.
     if has_collider && collider_geometry_waits(s,e,collider,scale) {
+        s.retry_all||=l.kind!=.None
         s.waiting=true
         return
     }
@@ -1012,6 +1023,7 @@ compound_sync :: proc(s:^Sync,e:core.Entity,l:^Link,collider:Collider,owner:core
     relative,sheared:=compound_relative(s,e,owner)
     scale:=relative.scale
     if collider_geometry_waits(s,e,collider,scale) {
+        s.retry_all||=l.kind!=.None
         s.waiting=true
         return
     }

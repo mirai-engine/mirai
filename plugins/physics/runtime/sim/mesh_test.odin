@@ -361,6 +361,14 @@ heightfields_are_validated :: proc(t:^testing.T) {
     testing.expect(t,test_world(&w))
     defer world_destroy(&w)
     heights:=[6]f32{0,0,0,0,0,0}
+    for bad in ([4]f32{cmath.nan_f32(),cmath.inf_f32(1),cmath.inf_f32(-1),max(f32)}) {
+        for &sample in heights {
+            sample=bad
+            _,accepted:=heightfield_create(&w,{heights=heights[:],columns=3,rows=2,cell={1,2,1}})
+            testing.expect(t,!accepted)
+            sample=0
+        }
+    }
     _,wrong_count:=heightfield_create(&w,{heights=heights[:],columns=3,rows=3,cell={1,1,1}})
     testing.expect(t,!wrong_count)
     _,flat_cell:=heightfield_create(&w,{heights=heights[:],columns=3,rows=2,cell={1,1,0}})
@@ -377,6 +385,27 @@ heightfields_are_validated :: proc(t:^testing.T) {
     testing.expect(t,!heightfield_destroy(&w,field))
     body_destroy(&w,body)
     testing.expect(t,heightfield_destroy(&w,field))
+}
+
+@(test)
+scaled_heightfield_bounds_include_every_sample_and_preserve_the_source :: proc(t:^testing.T) {
+    w:World
+    testing.expect(t,test_world(&w))
+    defer world_destroy(&w)
+    for side in 2..=7 {
+        samples:=make([]f32,side*side,context.temp_allocator)
+        for i in 0..<len(samples) {
+            opposite:=(i+1)%len(samples)
+            samples[i],samples[opposite]=-2,3
+            field,ok:=heightfield_create(&w,{heights=samples,columns=side,rows=side,cell={1,2,1}})
+            if !testing.expect(t,ok) {return}
+            actual:=heightfield_geometry(&w,field)
+            testing.expect(t,actual.aabb.min.y== -4 && actual.aabb.max.y==6)
+            testing.expect(t,actual.heights[i]== -2 && actual.heights[opposite]==3)
+            testing.expect(t,heightfield_destroy(&w,field))
+            samples[i],samples[opposite]=0,0
+        }
+    }
 }
 
 @(test)
