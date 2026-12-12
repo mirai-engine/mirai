@@ -554,7 +554,7 @@ a_generated_mesh_keeps_the_object_and_appearance_of_the_rows_it_replaces :: proc
     before:=given(t,s);defer delete(before)
     core.remove(&w.meshes,e)
     core.remove(&w.values,e)
-    core.add(&w.generated,e,Generated_Mesh{MESH_RENDERER_DEFAULT,look})
+    core.add(&w.generated,e,Generated_Mesh{renderer=MESH_RENDERER_DEFAULT,values=look})
     sync_frame(f)
     after:=given(t,s);defer delete(after)
     same(t,before,after,"the generated drawing replaces the authored one")

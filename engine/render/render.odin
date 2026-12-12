@@ -350,6 +350,7 @@ Material_Values :: struct {
 Generated_Mesh :: struct {
     renderer:Mesh_Renderer `mirai:"transient"`,
     values:Material_Values `mirai:"transient"`,
+    origin:[3]f32 `mirai:"transient"`, // mesh origin in local space, in metres
 }
 
 // Inspection can see a drawing under an inactive parent. A row turned off
