@@ -198,7 +198,8 @@ next_point :: proc(points:^core.Table(Spawn_Point,.Read),next:^u32,players,needs
 @(step="frame",loops="game",before="scene_sources")
 spawn_opening :: proc(
     app:^host.App,frame:core.Ref(core.Frame_Input),network:core.Ref(core.Network),run:core.Ref(input.Run_Players),
-    seats:^core.Table(input.Seat,.Read),points:^core.Table(Spawn_Point,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    free:core.Ref(cam.Free_Camera),seats:^core.Table(input.Seat,.Read),points:^core.Table(Spawn_Point,.Read),
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     spawning:core.Ref(Spawning),settings:core.Ref(Spawn_Settings),origin:core.Ref(scene.Play_Origin),
     opening:^scene.Opening_Sources,
 ) {
@@ -207,9 +208,11 @@ spawn_opening :: proc(
     needs_prefab:=settings.prefab=={}
     if needs_prefab && core.count(points)==0 {return}
     next:=spawning.next[1]
-    count:=clamp(run.count==0?app.launch.players:run.count,1,input.LOCAL_CAPACITY)
+    count:=run.count
+    if count==0 && app!=nil {count=app.launch.players}
+    count=clamp(count,1,input.LOCAL_CAPACITY)
     for slot in 0..<count {
-        if input.body_of(seats,input.local_seat(seats,slot))!=core.NONE {continue}
+        if body:=input.body_of(seats,input.local_seat(seats,slot));body!=core.NONE && body!=free.entity {continue}
         asked:=slot==0 && origin.asked && !spawning.asked_given
         point:=core.NONE
         if !asked || needs_prefab {point=next_point(points,&next,true,needs_prefab)}
@@ -217,7 +220,7 @@ spawn_opening :: proc(
             if !origin.set || needs_prefab && point==core.NONE {continue}
             opening.positions[opening.count]=origin.position
         } else {
-            at,placed:=core.get(worlds,point)
+            at,placed:=core.world_of(transforms,parents,point)
             if !placed {continue}
             opening.positions[opening.count]=at.position
         }
