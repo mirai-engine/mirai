@@ -168,10 +168,14 @@ watch_end :: proc(se:^Caller) {
     sv:=se.sv
     sync.mutex_lock(&sv.lock)
     x:=&sv.slots[se.slot]
+    // A watcher let go with a full outbox stopped watching already: it is gone all the same.
+    org:=x.watch_org
     x.watching,x.outbox=false,nil
+    last:=org!={} && watchers_of(sv,org,se.key)==0
     ob.ended=true
     sync.cond_signal(&ob.ready)
     sync.mutex_unlock(&sv.lock)
+    if last {presence_moved(sv,org,se.key)}
     // A send to a watcher that reads nothing waits no longer.
     kai.conn_close(se.c)
     thread.join(ob.thread)
@@ -228,11 +232,9 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         bytes:=r.data[r.at:]
         o,e:=authority.org_read(b,org)
         if e!=.None {return settle(se,id,e)}
-        // Between two that may know each other: a member of role None is
-        // shown no other member, so it sends none a note and is sent none.
-        from_role,_:=authority.org_role(&o,se.key)
-        to_role,_:=authority.org_role(&o,to)
-        if from_role<.Reader || to_role<.Reader {return settle(se,id,.Unauthorized)}
+        // Between two that know each other: a member of role None knows
+        // only those it works with in a repository (member_knows).
+        if !member_knows(&o,se.key,to) || !member_knows(&o,to,se.key) {return settle(se,id,.Unauthorized)}
         from:=se.key
         delivered:u8
         sync.mutex_lock(&sv.lock)
@@ -259,11 +261,16 @@ request_admit :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Reade
         sync.mutex_lock(&sv.lock)
         x:=&sv.slots[se.slot]
         ended_org,ended:=x.watch_org,x.live.repo
+        left:=x.watching && ended_org!=org?ended_org:{}
+        first:=x.watching && ended_org==org?false:watchers_of(sv,org,se.key)==0
         x.watching,x.watch_org,x.watch_id,x.outbox=true,org,id,se.outbox
         // What it held and hosted of the org it watched before is not said of this one.
         x.holds_repo,x.holds,x.meet_ip,x.meet_port,x.live.repo={},{},{},0,{}
+        last:=left!={} && watchers_of(sv,left,se.key)==0
         sync.mutex_unlock(&sv.lock)
         live_ended(sv,ended_org,ended)
+        if last {presence_moved(sv,left,se.key)}
+        if first {presence_moved(sv,org,se.key)}
         return answer(se,id)
     }
     return false

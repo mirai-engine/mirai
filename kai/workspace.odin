@@ -897,11 +897,13 @@ temp_path :: proc(path:string) -> string {
 // Writes the object at address to path: in place when nothing is there, else
 // whole through a temporary file and a rename; a folder there goes first. A
 // sibling workspace's file is cloned when its index says it holds the same
-// bytes. path's folder is there. buffer: READ_BYTES.
+// bytes. A nil index is a fresh export: never replace anything, even on a
+// case-insensitive volume. path's folder is there. buffer: READ_BYTES.
 @(private)
 file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,path:string,relative:string,executable:bool,buffer:[]u8) -> Error {
-    temp:=temp_path(path)
-    if sibling_clone(w,sibling,relative,address,executable,temp) {
+    temp:string
+    if sibling!=nil {temp=temp_path(path)}
+    if sibling!=nil && sibling_clone(w,sibling,relative,address,executable,temp) {
         if file_rename(temp,path) {return .None}
         os.remove(temp)
     }
@@ -921,6 +923,7 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
     if e==nil {
         temp=path
     } else {
+        if sibling==nil {return .Io}
         info,f:=os.lstat(path,context.temp_allocator)
         if f!=nil {return .Io}
         if info.type==.Directory {
@@ -941,6 +944,37 @@ file_write_object :: proc(w:^Workspace,sibling:^Stat_Index,address:store.Hash,pa
     if failed==.None && temp!=path && !file_rename(temp,path) {failed=.Io}
     if failed!=.None {os.remove(temp)}
     return failed
+}
+
+// Writes a complete, conflict-free tree into an empty private directory.
+// No repository, locks or refs are made. The caller owns the directory even
+// on failure and removes it after use.
+tree_export :: proc(s:^store.Store,tree:store.Hash,root:string,obliterated:[]store.Hash=nil,stop:^bool=nil) -> Error {
+    if s==nil || root=="" || tree=={} {return .Invalid_Argument}
+    info,e:=os.lstat(root,context.temp_allocator)
+    if e!=nil || info.type!=.Directory {return .Invalid_Argument}
+    entries,read:=os.read_all_directory_by_path(root,context.temp_allocator)
+    if read!=nil || len(entries)!=0 {return .Invalid_Argument}
+    files:=make([dynamic]File,context.temp_allocator)
+    tree_files(s,tree,&files,context.temp_allocator) or_return
+    for f in files {
+        if !path_valid(f.path) || structural(f.path) || f.kind==.Conflict {return .Invalid_Argument}
+        rest:=f.path
+        first,_:=strings.split_iterator(&rest,"/")
+        if glob(".kai",first) {return .Invalid_Argument}
+        if hash_listed(obliterated,f.address) {return .Missing}
+    }
+    w:=Workspace{root=root,repo={s=s}}
+    buffer,made:=make([]u8,READ_BYTES,context.temp_allocator)
+    if made!=nil {return .Out_Of_Memory}
+    for f in files {
+        if stop!=nil && sync.atomic_load(stop) {return .Unreachable}
+        folder_make(&w,f.path) or_return
+        path,pe:=path_join(root,f.path)
+        if pe!=nil {return .Out_Of_Memory}
+        file_write_object(&w,nil,f.address,path,f.path,f.kind==.Executable,buffer) or_return
+    }
+    return .None
 }
 
 // The stat index the sibling workspace last saved, when it is one of this repository.

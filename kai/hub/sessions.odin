@@ -13,7 +13,8 @@ import "mirai:kai/authority"
 // their repository, and introduces a guest to the host and the host to the
 // guest (Session_Meet) with the addresses each named and the one its UDP came
 // from (echo.odin): the session itself goes from one to the other, never
-// through the server.
+// through the server. Presence is the same memory: a member is online in an
+// org while a connection of its device watches the org, however many do.
 
 ECHO_SECONDS :: 15 // a token of the echo answers for this long
 
@@ -180,4 +181,70 @@ request_session :: proc(se:^Caller,kind:kai.Msg,id:u32,org:kai.Org_Id,r:^kai.Rea
         return answer(se,id,out.data[:])
     }
     return false
+}
+
+// --- Presence ---
+
+// Whether a's device may know of b's in o: a member of role Reader or more
+// knows every member, one of role None those it works with in a repository
+// (as Org_Read shows them).
+@(private)
+member_knows :: proc(o:^authority.Org,a,b:kai.Key) -> bool {
+    role,member:=authority.org_role(o,a)
+    if _,other:=authority.org_role(o,b);!member || !other {return false}
+    if role>=.Reader || a==b {return true}
+    for x in o.repos {
+        if authority.org_repo_peer(o,x.id,a) && authority.org_repo_peer(o,x.id,b) {return true}
+    }
+    return false
+}
+
+// The connections of key that watch org now. Under the server's lock.
+@(private)
+watchers_of :: proc(sv:^Server,org:kai.Org_Id,key:kai.Key) -> (count:int) {
+    for &x in sv.slots {
+        if x.open && x.watching && x.watch_org==org && x.c!=nil && x.c.peer==key {count+=1}
+    }
+    return
+}
+
+// Tells the watchers of org that know key that it went online or offline:
+// its first connection began to watch, or its last one ended.
+@(private)
+presence_moved :: proc(sv:^Server,org:kai.Org_Id,key:kai.Key) {
+    if org=={} {return}
+    o,e:=authority.org_read(sv.backing,org)
+    if e!=.None {return}
+    k:=key
+    sync.mutex_lock(&sv.lock)
+    defer sync.mutex_unlock(&sv.lock)
+    for &x in sv.slots {
+        if x.c==nil || x.watch_org!=org || x.c.peer==key || !member_knows(&o,x.c.peer,key) {continue}
+        event_put(&x,org,.Presence,k[:])
+    }
+}
+
+// Serves Presence: the members with a role of their own in a repository, and
+// how many connections of each watch its org, for who has one there too.
+@(private)
+request_presence :: proc(se:^Caller,id:u32,org:kai.Org_Id,r:^kai.Reader) -> bool {
+    sv:=se.sv
+    repo:=kai.read_value(r,kai.Repo_Id)
+    if !whole(r) {return false}
+    if repo=={} {return refuse(se,id,.Invalid,"presence names a repository of the org")}
+    o,e:=authority.org_read(sv.backing,org)
+    if e!=.None {return settle(se,id,e)}
+    if !authority.org_repo_peer(&o,repo,se.key) {
+        return refuse(se,id,.Unauthorized,"who is online in a repository is shown to the members with a role of their own in it: ask an admin for one")
+    }
+    Listed :: struct #packed {key:kai.Key,connections:u8}
+    list:=make([dynamic]Listed,0,len(o.members),context.temp_allocator)
+    for m in o.members {
+        if m.key!=se.key && authority.org_repo_peer(&o,repo,m.key) && len(list)<int(max(u16)) {append(&list,Listed{key=m.key})}
+    }
+    sync.mutex_lock(&sv.lock)
+    for &x in list {x.connections=u8(min(watchers_of(sv,org,x.key),255))}
+    sync.mutex_unlock(&sv.lock)
+    count:=transmute([2]u8)u16le(len(list))
+    return answer(se,id,count[:],mem.slice_to_bytes(list[:]))
 }

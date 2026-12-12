@@ -9,6 +9,7 @@ import "core:testing"
 import "core:thread"
 import "core:time"
 import "mirai:kai"
+import "mirai:kai/authority"
 import "mirai:kai/remote"
 import "mirai:std/base"
 import wire "mirai:net"
@@ -134,6 +135,94 @@ session_visibility_and_join_enforce_per_repo_roles :: proc(t:^testing.T) {
     testing.expect(t,seen,"a writer is told the session ended")
     list,le=remote.live_list(&x.ben.l,x.org,x.repo)
     testing.expect(t,le==.None && len(list)==0,"no session is left")
+}
+
+// The connections of key that watch the org, as presence lists them to l; -1 when it lists no key.
+@(private="file")
+online :: proc(t:^testing.T,l:^remote.Session,x:^Live_Org,key:kai.Key,loc:=#caller_location) -> int {
+    list,e:=remote.presence(l,x.org,x.repo)
+    if !testing.expect_value(t,e,kai.Error.None,loc) {return -1}
+    for p in list {
+        if p.key==key {return int(p.connections)}
+    }
+    return -1
+}
+
+// The next Presence event about key, within a few seconds.
+@(private="file")
+presence_event :: proc(l:^remote.Session,key:kai.Key) -> bool {
+    started:=time.tick_now()
+    for time.tick_since(started)<5*time.Second {
+        e,error:=remote.event_wait(l,100*time.Millisecond)
+        if error!=.None {return false}
+        if e.kind==.Presence && e.from==key {return true}
+    }
+    return false
+}
+
+@(test)
+presence_follows_every_connection_of_a_device_and_roles_in_the_repository :: proc(t:^testing.T) {
+    x:=new(Live_Org)
+    defer free(x)
+    ok:=live_org(t,x,"kai-live-presence")
+    defer live_org_close(x)
+    if !ok {return}
+    testing.expect_value(t,remote.watch(&x.cai.l,x.org),kai.Error.None)
+
+    // Who has a role of its own in the repository is listed, offline until it watches; nobody else asks.
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ana.identity.key),0)
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),0)
+    testing.expect_value(t,online(t,&x.cai.l,x,x.dan.identity.key),-1)
+    testing.expect_value(t,online(t,&x.cai.l,x,x.cai.identity.key),-1)
+    _,de:=remote.presence(&x.dan.l,x.org,x.repo)
+    testing.expect_value(t,de,kai.Error.Unauthorized)
+    _,ee:=remote.presence(&x.eve.l,x.org,x.repo)
+    testing.expect_value(t,ee,kai.Error.Unauthorized)
+    _,ze:=remote.presence(&x.cai.l,x.org,{})
+    testing.expect_value(t,ze,kai.Error.Invalid_Argument)
+
+    // A device is online from its first watching connection to its last.
+    second:remote.Session
+    defer remote.session_close(&second)
+    testing.expect_value(t,remote.session_open(&second,server_name(&x.sv,fmt.tprintf("127.0.0.1:%d",x.sv.port)),x.ben.identity),kai.Error.None)
+    testing.expect_value(t,remote.watch(&x.ben.l,x.org),kai.Error.None)
+    testing.expect(t,presence_event(&x.cai.l,x.ben.identity.key),"a watcher is told the device went online")
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),1)
+    testing.expect_value(t,remote.watch(&second,x.org),kai.Error.None)
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),2)
+    remote.session_close(&x.ben.l)
+    for k:=0;k<100 && online(t,&x.cai.l,x,x.ben.identity.key)!=1;k+=1 {time.sleep(10*time.Millisecond)}
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),1)
+    remote.session_close(&second)
+    testing.expect(t,presence_event(&x.cai.l,x.ben.identity.key),"a watcher is told the device went offline with its last connection")
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),0)
+
+    // It comes back online as it connects again.
+    if !live_device_again(t,&x.ben,&x.sv) {return}
+    testing.expect_value(t,remote.watch(&x.ben.l,x.org),kai.Error.None)
+    testing.expect(t,presence_event(&x.cai.l,x.ben.identity.key),"a device that connects again is online")
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),1)
+
+    // A role of its own in the repository lists a member of no role in the org, who may then be sent a note; a role
+    // the repository takes away leaves it out.
+    testing.expect_value(t,remote.watch(&x.dan.l,x.org),kai.Error.None)
+    _,ne:=remote.note(&x.cai.l,x.org,x.dan.identity.key,{1})
+    testing.expect_value(t,ne,kai.Error.Unauthorized)
+    roles:=make([dynamic]authority.Repo_Role,context.temp_allocator)
+    append(&roles,authority.Repo_Role{x.dan.identity.key,.Writer})
+    testing.expect_value(t,remote.repo_set(&x.ana.l,x.org,{id=x.repo,name="demo",access=.Public,roles=roles}),kai.Error.None)
+    testing.expect_value(t,online(t,&x.cai.l,x,x.dan.identity.key),1)
+    delivered,ne2:=remote.note(&x.cai.l,x.org,x.dan.identity.key,{1})
+    testing.expect(t,ne2==.None && delivered==1,"a member who works in a repository of the sender takes its note")
+    testing.expect_value(t,online(t,&x.dan.l,x,x.cai.identity.key),1)
+    testing.expect_value(t,remote.member_set(&x.ana.l,x.org,{key=x.ben.identity.key,role=.None,name="ben",device="pc"}),kai.Error.None)
+    testing.expect_value(t,online(t,&x.cai.l,x,x.ben.identity.key),-1)
+}
+
+// Opens d's session again with the identity it has.
+@(private="file")
+live_device_again :: proc(t:^testing.T,d:^Live_Device,sv:^Server,loc:=#caller_location) -> bool {
+    return testing.expect_value(t,remote.session_open(&d.l,server_name(sv,fmt.tprintf("127.0.0.1:%d",sv.port)),d.identity),kai.Error.None,loc)
 }
 
 // A datagram to the echo and its answer, if one came within wait.

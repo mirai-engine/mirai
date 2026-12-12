@@ -84,6 +84,29 @@ live_list :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.
     return out,.None
 }
 
+// A member with a role of its own in a repository, as Presence says it.
+Presence :: struct #packed {
+    key:kai.Key,
+    connections:u8, // of its device that watch the org now; 0: offline
+}
+
+// The members with a role of their own in repo but this device, and how many
+// connections of each watch org now, in allocator: Unauthorized when this
+// device has no role of its own there. A watching session is told when one
+// goes online or offline (Event Presence) and reads this again.
+presence :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,allocator:=context.temp_allocator) -> (list:[]Presence,error:kai.Error) {
+    w:=body_make(org)
+    kai.write_value(&w,repo)
+    answer:=send(l,.Presence,&w) or_return
+    if len(answer)<2 {return nil,session_fail(l,.Corrupt)}
+    count:=int(answer[0])|int(answer[1])<<8
+    if len(answer)!=2+count*size_of(Presence) {return nil,session_fail(l,.Corrupt)}
+    out,me:=make([]Presence,count,allocator)
+    if me!=nil {return nil,.Out_Of_Memory}
+    copy(mem.slice_to_bytes(out),answer[2:])
+    return out,.None
+}
+
 // Joins the session host keeps in repo as dh: the server tells the host of
 // this machine (Session_Meet), and this machine of the host.
 live_join :: proc(l:^Session,org:kai.Org_Id,repo:kai.Repo_Id,host:kai.Key,dh:[32]u8,own:[]kai.Session_Candidate) -> (p:Live_Peer,error:kai.Error) {
