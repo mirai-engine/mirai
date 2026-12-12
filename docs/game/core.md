@@ -15,7 +15,7 @@ reads `game/` and the active plugins; `mirai generate` lists its errors.
   its phase: [Functions](#functions), [Phases](#phases). Waits: [waiting.md](core/waiting.md).
 - Order, asking a library, telling the rest what happened: [wiring.md](core/wiring.md).
 - [Prefabs](core/prefabs.md) and [gameplay helpers](core/gameplay.md).
-- Catalogs as rows: [records.md](core/records.md). Saves, state of a run: [saves.md](core/saves.md).
+- [Records](core/records.md), [inventory and crafting](core/inventory.md), [saves](core/saves.md).
 - Characters: [character](character.md); scenes, light: [world](world.md); ids: [assets](assets.md).
 
 ## Layout
