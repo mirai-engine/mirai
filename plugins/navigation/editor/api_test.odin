@@ -25,11 +25,11 @@ Agent_World :: struct {
 }
 
 @(private)
-Agent_Shared :: struct {run:core.By_World(nav.Navigation_Agents),problems:core.By_World(core.Problems)}
+Agent_Shared :: struct {run:core.By_World(nav.Navigation_Agents),problems:core.By_World(core.Problems),builds:core.By_World(nav.Navigation_Builds)}
 
 // What the application keeps for the world of a test: its agents' routes and its problems.
 @(private)
-Agent_App :: struct {app:host.App,shared:Agent_Shared,run:nav.Navigation_Agents,problems:core.Problems}
+Agent_App :: struct {app:host.App,shared:Agent_Shared,run:nav.Navigation_Agents,problems:core.Problems,builds:nav.Navigation_Builds}
 
 @(private)
 agent_app_open :: proc(a:^Agent_App,world:^Agent_World) {
@@ -37,6 +37,7 @@ agent_app_open :: proc(a:^Agent_App,world:^Agent_World) {
     append(&a.app.worlds,host.World_Slot{data=world,generation=1})
     append(&a.shared.run.entries,core.By_World_Entry(nav.Navigation_Agents){world={0,1},value=&a.run})
     append(&a.shared.problems.entries,core.By_World_Entry(core.Problems){world={0,1},value=&a.problems})
+    append(&a.shared.builds.entries,core.By_World_Entry(nav.Navigation_Builds){world={0,1},value=&a.builds})
 }
 
 @(private)
@@ -44,7 +45,45 @@ agent_app_close :: proc(a:^Agent_App) {
     core.entity_map_destroy(&a.run.routes)
     delete(a.shared.run.entries)
     delete(a.shared.problems.entries)
+    delete(a.shared.builds.entries)
     delete(a.app.worlds)
+}
+
+// nav.status tells who asks for the meshes of each class and asks for nothing itself; a method
+// that reads the meshes asks for them, which the builds take in their next tick.
+@(test)
+nav_status_lists_who_asks_and_reading_the_meshes_asks_for_them :: proc(t:^testing.T) {
+    world:Agent_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    a:=new(Agent_App);defer free(a)
+    agent_app_open(a,&world)
+    defer agent_app_close(a)
+    session:=editor.Session{info=test_world_info(&world),edit_world=&world,app=&a.app}
+    world.navigation.ready,world.navigation.count=true,2
+    world.navigation.classes[0].class=nav.NAVIGATION_SETTINGS_DEFAULT.classes[0]
+    world.navigation.classes[1].class=nav.NAVIGATION_SETTINGS_DEFAULT.classes[1]
+    a.builds.demand[.Surface]={.Agents,.Tools}
+    asked :: proc(t:^testing.T,session:^editor.Session) -> Nav_Status_Result {
+        result:Nav_Status_Result
+        method:=api.Method{result_id=Nav_Status_Result}
+        call:=api.Call{method=&method,result=&result,allocator=context.temp_allocator}
+        status(session,&call)
+        testing.expect(t,!call.failed,call.error.message)
+        return result
+    }
+    result:=asked(t,&session)
+    if !testing.expect_value(t,len(result.classes),2) {return}
+    testing.expectf(t,len(result.classes[0].demand)==2 && result.classes[0].demand[0]=="Agents" && result.classes[0].demand[1]=="Tools","%v",result.classes[0].demand)
+    testing.expect_value(t,len(result.classes[1].demand),0)
+    testing.expect(t,!a.builds.tools)
+    params:=Inspect_Params{limit=16}
+    inspected:Nav_Inspect_Result
+    method:=api.Method{params_id=Inspect_Params,result_id=Nav_Inspect_Result}
+    call:=api.Call{method=&method,params=&params,result=&inspected,allocator=context.temp_allocator}
+    inspect(&session,&call)
+    testing.expect(t,!call.failed,call.error.message)
+    testing.expect(t,a.builds.tools)
 }
 
 // An agent far from the players is off, with its rows: nav.agent finds it,
