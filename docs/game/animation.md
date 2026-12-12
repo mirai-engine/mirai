@@ -13,7 +13,7 @@ plus requests queued from a `fixed` step; what is invalid or full shows in `engi
 
 ## Map
 
-- Walk, jump, swim, fall: [Locomotion](#locomotion).
+- [Locomotion](#locomotion) and [clip selection](animation/actions.md#inspect-locomotion).
 - Vault, hit, death, reload, wave, aim, look, and reacting to them: [Four calls](#four-calls)
   and [One event loop](#one-event-loop). Sound and particles at a marker: [cues](audio/cues.md).
 - The layers and actions of the set, sections and windows: [actions.md](animation/actions.md).

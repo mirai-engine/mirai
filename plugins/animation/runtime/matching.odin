@@ -248,7 +248,13 @@ Match_Playing :: struct {
 // It searched mode m for the bit m of request.modes. match_searched_candidates searches it again
 // to note its candidates; the tick does not. It is diagnostics, kept in Playback.searches and not
 // carried by copies of the world.
-Match_Searched :: struct {request:lib.Match_Request,row:i32,whole:bool,span:f32,recent:lib.Match_Recent,search:u32}
+Match_Searched :: struct {
+    request:lib.Match_Request,row:i32,whole:bool,span:f32,recent:lib.Match_Recent,search:u32,
+    outcome:Match_Outcome,
+    // The goal of this tick can change between searches.
+    has_goal:bool,mode:u16,desired:mm.Vec3,
+}
+Match_Outcome :: enum u8 {Unknown,Selected,Continued,No_Alternative,Missing_Mode,No_Candidate}
 
 // The candidates of the last search of matching, searched again as it was made in db.
 match_searched_candidates :: proc "contextless" (db:^lib.Match_Database,searched:Match_Searched) -> (candidates:lib.Match_Candidates) {
@@ -475,6 +481,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             }
         }
     }
+    if noted!=nil && (db==nil || m.searches==0 || m.swapped) {noted^={}}
     previous:=m.clip
     start:=f32(-1);fade:=info.blend
     // The root of the pose follows the body by a spring: a change of velocity the body makes at
@@ -626,8 +633,18 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
                 best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent)
             }
             m.searches+=1;m.cost=min(cost,playing_on)
-            if noted!=nil {noted^={request=searched,row=i32(row),whole=whole,span=info.reselect,recent=m.recent,search=m.searches}}
-            if best>=0 && (forced && !passed || playing_on==max(f32) || cost<playing_on-info.bias) {
+            jump:=best>=0 && (forced && !passed || playing_on==max(f32) || cost<playing_on-info.bias)
+            if noted!=nil {
+                noted^={request=searched,row=i32(row),whole=whole,span=info.reselect,recent=m.recent,search=m.searches}
+                switch {
+                case jump: noted.outcome=.Selected
+                case best>=0: noted.outcome=.Continued
+                case playing_on<max(f32): noted.outcome=.No_Alternative
+                case !lib.match_serves(db,bit,false): noted.outcome=.Missing_Mode
+                case: noted.outcome=.No_Candidate
+                }
+            }
+            if jump {
                 m.phase=.Landing if landing else .Matching
                 range:=lib.match_range_of(db,best)
                 if row>=0 {lib.match_recent_leave(&m.recent,row)}
@@ -641,6 +658,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             }
         }
     }
+    if noted!=nil {noted.has_goal,noted.mode,noted.desired=has_goal,mode,goal.desired}
     // After a swap of library with nothing of its mode to search, the clip it played may not be in
     // the new one: it starts over from the first.
     if m.range<0 && m.clip!=0 && lib.clip_find(&library.lib,m.clip)==0 {m.clip=0}

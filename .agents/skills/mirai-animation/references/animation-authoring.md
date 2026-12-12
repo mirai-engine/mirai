@@ -118,7 +118,15 @@ mirai rpc --project . capture '{
 - `animation.inspect` reads parts (`Rig`, `Match`, `Modifiers`, `Actions`, `Motion`, `Morphs`,
   `Pose`, plus `diagnostics`). In Play/Simulate, pass hex handle for spawned entities. Unsupported
   parts return `{available:false, code, reason}`; broken sets return `Program_Error`.
-- `Match` lists database clips, candidate per-feature costs, and why excluded clips were rejected.
+- In paused Play, Details > Animation, `animation.inspect` part `Match`, preview and history read
+  the same decision. `requested.mode` and `requested.desired` (world axes, m/s) follow the goal each
+  tick, even between searches. `clip` and `mode` describe the base under any full-body action
+  (`forced`). The last search can have a different mode. A snapshot omits diagnostics until they run
+  again.
+- `outcome` distinguishes a jump (`Selected`), keeping the clip over a challenger (`Continued`),
+  keeping it with no alternative (`No_Alternative`), no clips for the mode (`Missing_Mode`) and
+  every candidate rejected (`No_Candidate`). `search.candidates` gives per-feature costs and
+  rejection reasons. Its best challenger can lose to continuing. Read `clip` for the result.
 - `Pose` returns `Finished` or `Sampled` world/local transforms for named bones (`path`, unique
   name, or `@body_part`) and sockets (unknown name fails).
 - `animation.history` replays Play history without mutating the run, reporting `searched`/`jumped`.
