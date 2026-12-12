@@ -589,13 +589,16 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	pools_ok := true
 	if r.device != nil {
 		words := int(min(rhi.device_info(r.device).max_storage_range / 4, u64(max(u32))))
-		v, i: bool
+		v, i, n: bool
 		s.vertices, v = base.region_dynamic(&s.pool_regions[.Vertex], u32, words)
 		s.indices, i = base.region_dynamic(&s.pool_regions[.Index], u32, words)
-		pools_ok = v && i
+		nodes := words * size_of(u32) / size_of(Gpu_Bvh_Node)
+		s.blas_nodes, n = base.region_dynamic(&s.pool_regions[.Node], Gpu_Bvh_Node, nodes)
+		pools_ok = v && i && n
 	} else {
 		s.vertices = make([dynamic]u32, a)
 		s.indices = make([dynamic]u32, a)
+		s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	}
 	s.meshes = make([dynamic]Mesh_Record, a)
 	s.poses = make([dynamic]Pose_Slot, a)
@@ -607,7 +610,6 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	skin_pool_init(&s.morph_deltas, a)
 	skin_pool_init(&s.morph_weights, a)
 	skin_pool_init(&s.tangent_welds, a)
-	s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
 	s.colors = make([dynamic]Pool_Range,a)
@@ -3119,6 +3121,60 @@ renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity
 	r.scene.mesh_draws_wanted = min(marks.mesh_draws, CULL_MARK_MAX)
 }
 
+// Keep the active TLAS if either allocation for a replacement fails.
+@(private)
+tlas_room :: proc(r: ^Renderer, extra: int) -> bool {
+	s, d := &r.scene, r.device
+	count := max(len(s.instances) + s.batch.hw_count + extra, 1)
+	if count <= int(s.tlas_capacity) {return true}
+	capacity := max(count + count / 2, 64)
+	tlas := rhi.tlas_create(d, u32(capacity), "scene tlas")
+	if tlas == 0 {return false}
+	buffer := rhi.buffer_create(d, {size = u64(capacity) * size_of(rhi.Tlas_Instance),
+	                              usage = {.Storage}, name = "tlas instances"})
+	if buffer == 0 {rhi.accel_destroy(d, tlas);return false}
+	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
+	if s.tlas_instance_buffer != 0 {rhi.buffer_destroy(d, s.tlas_instance_buffer)}
+	s.tlas, s.tlas_instance_buffer, s.tlas_capacity = tlas, buffer, u32(capacity)
+	s.tlas_dirty = true
+	return true
+}
+
+// Allocate first so a refused reservation leaves the previous draw intact.
+@(private)
+scene_table_room :: proc(r: ^Renderer, buffer: ^rhi.Buffer, held: ^int, count, stride: int,
+                         name: string, minimum := 64, dirty: ^bool = nil) -> bool {
+	if count <= held^ && buffer^ != 0 {return true}
+	capacity := max(count + count / 2, minimum)
+	next := rhi.buffer_create(r.device, {size = u64(capacity * stride), usage = {.Storage}, name = name})
+	if next == 0 {return false}
+	if buffer^ != 0 {rhi.buffer_destroy(r.device, buffer^)}
+	buffer^, held^ = next, capacity
+	if dirty != nil {dirty^ = true}
+	return true
+}
+
+// A staged block needs a row, a candidate per slot and per group, and at
+// most one leaf of the software TLAS. Only a draw writes the rows.
+@(private)
+instance_tables_room :: proc(r: ^Renderer, preparing: bool) -> bool {
+	s, b := &r.scene, &r.scene.batch
+	rows := len(b.records) - len(b.free) if preparing else len(b.rows)
+	count := len(s.instances) + rows
+	candidates := len(s.instances) + int(b.slots) + int(b.slots) / BATCH_GROUP
+	if !scene_table_room(r, &s.instance_buffer, &s.instance_capacity, count, size_of(Gpu_Instance),
+	                     "instances", dirty = &s.instances_dirty) ||
+	   !scene_table_room(r, &s.candidate_buffer, &s.candidate_capacity, candidates, size_of(u32),
+	                     "occlusion candidates") {return false}
+	if r.hardware_rt {return true}
+	nodes, refs := len(s.tlas_nodes), len(s.tlas_refs)
+	if preparing {nodes, refs = max(nodes, 2 * count), max(refs, count)}
+	return scene_table_room(r, &s.tlas_node_buffer, &s.tlas_node_capacity, nodes,
+	                        size_of(Gpu_Bvh_Node), "tlas nodes", 128, &s.instances_dirty) &&
+	       scene_table_room(r, &s.tlas_ref_buffer, &s.tlas_ref_capacity, refs,
+	                        size_of(u32), "tlas refs", 128, &s.instances_dirty)
+}
+
 // Ensures GPU capacity for the current instance/light sets (between frames).
 @(private)
 ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
@@ -3135,14 +3191,9 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.material_capacity = capacity
 		s.materials_dirty = true
 	}
-	// The rows of the batches drawn follow the instances in the table.
-	count := max(len(s.instances) + len(s.batch.rows), 1)
-	if count > s.instance_capacity || s.instance_buffer == 0 {
-		capacity := max(count + count / 2, 64)
-		if s.instance_buffer != 0 {rhi.buffer_destroy(d, s.instance_buffer)}
-		s.instance_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(Gpu_Instance)), usage = {.Storage}, name = "instances"})
-		s.instance_capacity = capacity
-		s.instances_dirty = true
+	if !instance_tables_room(r, false) {
+		set_error(r, "instance tables: %s", rhi.device_error(d))
+		return false
 	}
 	// The lists of the cull of a view: what passes their capacity is dropped
 	// and counted, and they grow to what the frame that dropped asked for.
@@ -3203,14 +3254,6 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		// What they held goes with them: the meshes listed are written again.
 		for &m in s.meshes {m.draw_written = false}
 	}
-	// And the groups of slots of the batches the cull lists (cull.comp).
-	candidates := max(len(s.instances) + int(s.batch.slots) + int(s.batch.slots) / BATCH_GROUP, 1)
-	if candidates > s.candidate_capacity || s.candidate_buffer == 0 {
-		capacity := max(candidates + candidates / 2, 64)
-		if s.candidate_buffer != 0 {rhi.buffer_destroy(d, s.candidate_buffer)}
-		s.candidate_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(u32)), usage = {.Storage}, name = "occlusion candidates"})
-		s.candidate_capacity = capacity
-	}
 	// The blended instances of the scene and of the batches drawn (batches_blended).
 	blended := len(s.translucent) + s.batch.blended
 	if blended > s.translucent_draws_capacity || s.translucent_draws == 0 {
@@ -3238,33 +3281,8 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.translucent_entries_capacity = capacity if s.translucent_entries != 0 else 0
 	}
 	// The native TLAS holds the instances and those of the batches rays meet.
-	if tlas_count := max(len(s.instances) + s.batch.hw_count, 1); r.hardware_rt && (u32(tlas_count) > s.tlas_capacity || s.tlas == 0) {
-		capacity := max(tlas_count + tlas_count / 2, 64)
-		if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
-		s.tlas = rhi.tlas_create(d, u32(capacity), "scene tlas")
-		if s.tlas_instance_buffer != 0 {rhi.buffer_destroy(d, s.tlas_instance_buffer)}
-		s.tlas_instance_buffer = rhi.buffer_create(d, {size = u64(capacity) * size_of(rhi.Tlas_Instance), usage = {.Storage}, name = "tlas instances"})
-		s.tlas_capacity = u32(capacity) if s.tlas != 0 && s.tlas_instance_buffer != 0 else 0
-		s.tlas_dirty = true
-	}
-	// Only rays traced by software walk the tree of instances on the GPU.
-	nodes := max(len(s.tlas_nodes), 1)
-	if !r.hardware_rt && (nodes > s.tlas_node_capacity || s.tlas_node_buffer == 0) {
-		capacity := max(nodes + nodes / 2, 128)
-		if s.tlas_node_buffer != 0 {rhi.buffer_destroy(d, s.tlas_node_buffer)}
-		s.tlas_node_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(Gpu_Bvh_Node)), usage = {.Storage}, name = "tlas nodes"})
-		s.tlas_node_capacity = capacity
-		s.instances_dirty = true
-	}
-	// One reference per instance, independent of the node count (leaves may
-	// hold several instances).
-	refs := max(len(s.tlas_refs), 1)
-	if !r.hardware_rt && (refs > s.tlas_ref_capacity || s.tlas_ref_buffer == 0) {
-		capacity := max(refs + refs / 2, 128)
-		if s.tlas_ref_buffer != 0 {rhi.buffer_destroy(d, s.tlas_ref_buffer)}
-		s.tlas_ref_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(u32)), usage = {.Storage}, name = "tlas refs"})
-		s.tlas_ref_capacity = capacity
-		s.instances_dirty = true
+	if r.hardware_rt && !tlas_room(r, s.batch.reserved_rays) && s.batch.reserved_rays > 0 {
+		tlas_room(r, 0)
 	}
 	lights := max(len(s.lights), 1)
 	// The lights extensions write on the GPU keep the tail, after a header: it grows and stays.
@@ -3285,7 +3303,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.instance_buffer != 0 && s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && (r.hardware_rt || s.tlas_node_buffer != 0 && s.tlas_ref_buffer != 0) && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3518,7 +3536,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.poses)
 	delete(s.free_poses)
 	delete(s.pose_active)
-	delete(s.blas_nodes)
+	if s.pool_regions[.Node].data != nil {base.region_release(&s.pool_regions[.Node])} else {delete(s.blas_nodes)}
 	delete(s.blas_triangles)
 	delete(s.free_meshes);delete(s.mesh_dirty);delete(s.colors)
 	for ranges in s.pool_free {delete(ranges)}

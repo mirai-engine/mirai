@@ -120,6 +120,19 @@ G-buffer and rays with scene instances.
   distances or `Rays_Only` without ray flags; set to what it holds, `batch_holds`, it changes
   nothing: no light, table or revision), `batch_remove` (generational), `batch_count`,
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
+- **Coherent replacements.** `batch_stage` takes one nonempty CPU block in the real world.
+  The producer limits work per update. Instances, colors, custom values, material values and
+  software trees upload as immediate dirty ranges with geometry. Reserve groups and native
+  TLAS room while the old version still draws. A hidden block retains materials but has no
+  draw row, shadow, light change, pick or entry in either tracer. `batch_status` can return
+  `Ready` immediately. The frame copies even the last block before drawing, just like `batch_set`.
+  A streaming mesh keeps it `Pending`. A replacement waits for the mandatory native BLAS too.
+  Only when there is no old version, pass `initial = true` to both status and publish. This
+  permits a fully loaded mesh to build that BLAS in the draw's command list. A removed mesh,
+  expired handle, refused mandatory cut or lost device gives `Failed`. On failure or cancellation
+  remove every new block with `batch_remove`. Once all are `Ready`, call `batch_publish` for each
+  and remove the old blocks between frames. The next draw writes compact rows and group words,
+  uses the current wind and rebuilds the scene TLAS. Status queries are for staged handles only.
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
   optional `batch_color(tint, wet)`. A scale of 0 on an axis (`-0` too) hides that instance
@@ -217,8 +230,9 @@ batch that casts shadows.
   Uses host `rhi.Memory.Staging` per flight + immediate; failed reservation keeps dirty ranges.
 - **Pools (`render/pools.odin`).** `pool_room`/`pool_reserve` grow with slack and GPU-copy old
   contents. OOM skips the request, sets `Stats.problem`, and blocks retries of that size until
-  equal bytes are freed. The CPU vertex and index mirrors reserve virtual address space up to
-  the device storage range, commit pages as needed and decommit them on `meshes_clear`.
+  equal bytes are freed. The CPU mirrors of vertices, indices and software BVH nodes reserve
+  virtual address space up to the device storage range, commit pages on demand and decommit
+  them on `meshes_clear`.
   Native BLAS refinements share a `BLAS_INPUT_TRIANGLES` target. Immediate geometry includes
   the mandatory cut in its submission. After a refusal the mesh keeps its pooled source, releases
   its upload slot and waits for at least `POOL_RETRY_BYTES` to go. Other meshes can proceed.
