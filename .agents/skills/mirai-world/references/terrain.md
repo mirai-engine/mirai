@@ -19,11 +19,12 @@ together in one derived `Generated_Mesh` row. Inspect it with `include_runtime`.
 Reloads follow the registry's `terrain_stamp`. Changing
 `Terrain.source` retires old children. Local edits keep unaffected chunk entities.
 
-A Heightfield reserves child handles in origin order for the union of its opening and current
-target cuts. A coarser piece shares the first chunk's origin. The `Terrain_Chunk` row stays off
-while nothing shows there. Its `first` records the opening depth plus one for restore, or zero
-outside that cut. A branch opened later keeps its covering mesh while split so it can close
-immediately. Job completion changes drawings without choosing the next entity handle.
+In Play a Heightfield reserves up to twice `Terrain_Settings.chunks` children in its first
+fixed call, capped at its leaf count. The opening and current cuts can coexist. A branch opened
+later keeps its covering mesh while split so it can close immediately. The drawing reuses a
+child by changing `Generated_Mesh.origin` relative to the child's transform. Unused children
+have their `Terrain_Chunk` row off. A restore reattaches the World's own rows. Neither the
+camera nor job completion chooses the next entity handle.
 
 ## Joining a Volume with a Heightfield
 

@@ -584,10 +584,9 @@ heightfield_visual_completion_does_not_choose_the_next_body :: proc(t:^testing.T
     }
 }
 
-// While it plays a Heightfield holds the entity of every origin from its first
-// fixed call on, whatever its views want: a jump can close a branch before
-// its coarser mesh has ever shown, jobs end when they end, and another camera
-// wants other pieces, and what is made after takes the same handle.
+// A camera jump can close a branch before its coarser mesh has ever
+// shown. Different views and delayed jobs must keep covering the terrain
+// and leave the same handles for the simulation.
 @(test)
 heightfield_streaming_bounds_draw_slots_and_preserves_spawn_handles_while_branches_close :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
