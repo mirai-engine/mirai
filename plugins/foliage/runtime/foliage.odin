@@ -359,6 +359,7 @@ Build_Work :: struct {
     spent:int, // instances it cost so far
     cells:[dynamic]Resident_Cell,
     builds:[dynamic]scene.Resident_Order, // the cells to build, by index, nearest first
+    cell_size:f32,
     bands:[dynamic]scene.Sources_Near,    // by look: the sources as far as its mesh reaches
     cell_band:scene.Sources_Near,         // the sources as far as the crowns of instances reach
     crowns:[dynamic]Crown_Triangles,      // by look: those of its far form, while a cell crown is made
@@ -906,8 +907,8 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     owner.sources=sources!=nil?sources.revision:0
     rezone:=owner.zones!=resident.zones_revision && owner.sways
     owner.zones=resident.zones_revision
-    cell_size:=entry.source.info.cell_size
     work:=&resident.work
+    work.cell_size=entry.source.info.cell_size
     owner.pending,owner.waits,owner.verify=false,false,false
     changed=true
     if retype {
@@ -977,7 +978,7 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
     for &held,k in owner.cells {
         cell:=pcg.generated_cell(gen,held.coord)
         if cell==nil {cell_next_cancel(resident,&held);continue}
-        low,high:=cell_box(cell_size,held.coord)
+        low,high:=cell_box(work.cell_size,held.coord)
         // Each layer with a far form draws its mesh within its reach of a source, and its crown past it.
         banded:=len(held.near)!=len(owner.types) || len(held.bands)!=len(owner.types)
         if banded && (resize(&held.near,len(owner.types))!=nil || resize(&held.bands,len(owner.types))!=nil) {
@@ -1106,7 +1107,17 @@ cell_prepare :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,held:^Resi
             memory_problem(problems,owner.entity,"a cell of this Foliage, which keeps what it showed")
             return cell_next_refuse(resident,held)
         }
-        for &band,i in held.bands {band=density_band(int(work.counts[i]),owner.looks[i].expected)}
+        // The graph can change density while the sources stand still. Choose
+        // the form at the same distance as the fade of this version.
+        for &band,i in held.bands {
+            current:=density_band(int(work.counts[i]),owner.looks[i].expected)
+            if current==band {continue}
+            band=current
+            if owner.types[i].far && !owner.far_only {
+                low,high:=cell_box(work.cell_size,held.coord)
+                held.near[i]=scene.resident(scene.box_near(&work.bands[i],low,high)/band_scale(band),held.built && held.near[i])
+            }
+        }
         // Its zone of wind is the one at the middle of its instances.
         next.at=held.at
         if len(placed)>0 {

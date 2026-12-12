@@ -646,3 +646,23 @@ the_impostors_of_a_version_go_whole_when_it_shows_and_cost_the_frame :: proc(t:^
     testing.expect(t,d.whole && d.count==0 && cell.impostors==0,"the buffer takes all of it again")
     testing.expect_value(t,f.problems.count,0)
 }
+
+// At 117 m a full layer is past even its keep distance, and a sparse one
+// is within its admission distance. The source need not move to switch.
+@(test)
+the_first_block_uses_the_density_of_the_points_it_draws :: proc(t:^testing.T) {
+    f:=new(Big_Fixture);defer free(f)
+    if !big_init(t,f) {return}
+    defer big_destroy(f)
+    owner:=&f.resident.owners[0]
+    owner.looks[0].expected=12
+    big_source(f,{32,0,181})
+    for count in ([?]int{12,1,12}) {
+        big_place(f,points=count)
+        if !testing.expect_value(t,big_settle(f),1) {return}
+        held:=&owner.cells[0]
+        near:=count==1
+        testing.expectf(t,held.near[0]==near && held.batches[0].role==(near?ROLE_MESH:ROLE_CROWN),"wrong form at %d points",count)
+    }
+    testing.expect_value(t,f.problems.count,0)
+}
