@@ -38,29 +38,43 @@ streaming_sections :: proc(sources:core.Ref(scene.Streaming_Sources),references:
     s:=settings.ptr!=nil?settings.ptr^:STREAMING_SETTINGS_DEFAULT
     if sources.ptr==nil || s.load<=0 {return}
     moved:=core.changes(worlds,&seen.worlds)
-    all:=core.touched(references,&seen.references)
-    all||=moved.all || sources.ptr.revision!=seen.sources || s!=seen.settings
-    if !all && !moved.written {return}
+    edited:=core.changes(references,&seen.references)
+    all:=edited.all || moved.all || sources.ptr.revision!=seen.sources || s!=seen.settings
+    if !all && !moved.written && !edited.written {return}
+    keep:=scene.RESIDENT_KEEP*max(1,s.active/s.load)
     seen.sources,seen.settings=sources.ptr.revision,s
     for row in 0..<core.count(references) {
         reference:=core.at(references,row)
         if reference.rule!=.Spatial {continue}
         e:=core.entity_at(references,row)
         at:=core.row_of(worlds,e)
-        if at<0 || !all && !core.changed(worlds,moved,at) {continue}
+        if at<0 || !all && !core.changed(references,edited,row) && !core.changed(worlds,moved,at) {continue}
         pose:=core.at(worlds,at).transform
         load:=reference.distance>0?reference.distance:s.load
-        // How near the sources come to its box, in loads.
-        near:=scene.sources_near(sources.ptr,mm.transform_matrix({pose.position,pose.rotation,{1,1,1}}),load)
         half:=reference.extents*linalg.abs(pose.scale)
-        nearest:=scene.box_near(&near,-half,half)
         want:=scene.Section_State.Unloaded
-        switch {
-        case s.active>0 && scene.resident(nearest*s.load/s.active,reference.streamed==.Active): want=.Active
-        case scene.resident(nearest,reference.streamed!=.Unloaded):                             want=.Loaded
+        if within_reach(sources.ptr,pose.position,linalg.length(half),load,keep) {
+            near:=scene.sources_near(sources.ptr,mm.transform_matrix({pose.position,pose.rotation,{1,1,1}}),load)
+            nearest:=scene.box_near(&near,-half,half)
+            switch {
+            case s.active>0 && scene.resident(nearest*s.load/s.active,reference.streamed==.Active): want=.Active
+            case scene.resident(nearest,reference.streamed!=.Unloaded):                             want=.Loaded
+            }
         }
         if want!=reference.streamed {scene.section_stream(requests,e,want)}
     }
+}
+
+// Outside the enclosing sphere even at the larger keep distance, neither
+// the current point nor the prediction can keep the oriented box resident.
+@(private)
+within_reach :: proc "contextless" (sources:^scene.Streaming_Sources,center:[3]f32,radius,load,keep:f32) -> bool {
+    for source in sources.items[:clamp(sources.count,0,scene.SOURCES_MAX)] {
+        reach:=radius+keep*(source.distance>0?source.distance:load)
+        a,b:=center-source.position,center-source.ahead
+        if min(linalg.dot(a,a),linalg.dot(b,b))<=reach*reach {return true}
+    }
+    return false
 }
 
 // Where each entity that moves was last found to hang, and what it looked at.

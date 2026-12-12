@@ -44,8 +44,8 @@ Singleton `Sky`/`Sun` arrive disabled in sections/prefabs.
 - **Rules & states:** `With_Document`, `Manual`, or `Spatial`; states `Active`, `Loaded` (mounted
   under `Disabled` + `Section_Held`), or `Unloaded`. `section_request` queues `Section_Requests`;
   `scene_sections` runs up to `SECTION_LOADS` concurrent loads prioritized by source containment/
-  distance (cancels unneeded loads; cycles -> `Cycle` + `section_path`; `Section_Views` overrides
-  editor view only).
+  distance (cancels stale reads before joining; cycles -> `Cycle` + `section_path`; `Section_Views`
+  overrides editor view only).
 - **Hold & dormant (`scene_holds`, `dormant.odin`):** seats entering an unloaded section get
   `Section_Held` (kinematic hold unless `Section_Settings.wait == .Free`). Unloading retains
   modified/added entities as `Dormant` (`Disabled`), deleted ones as `Tombstone`, `Roaming` under
@@ -69,7 +69,10 @@ navmesh and foliage collision.
 ## Plugin `streaming`
 
 - `streaming_sections` (`frame`) drives `Spatial` sections from `Streaming_Sources` (`load`/`active`
-  distances, `RESIDENT_ADMIT`/`RESIDENT_KEEP` hysteresis). `streaming_crossings` (`fixed`)
+  distances, `RESIDENT_ADMIT`/`RESIDENT_KEEP` hysteresis). A sphere around the scaled box rejects
+  sources past both keep distances before the exact box test. Leaving the sphere still requests
+  an unload. A changed source checks every section, a changed box just that section.
+  `streaming_crossings` (`fixed`)
   reparents awake bodies crossing `Section_Boxes` (keeps world pose/velocity via `core.Places`;
   needs matching scales; re-attaches `Roaming` entities). It runs after `inp.input_mounts` (stage
   `intent`, reads `core.Carried`) and never touches a carried entity, whose `Parent` is the mount
