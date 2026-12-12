@@ -516,7 +516,7 @@ string_value :: proc(allocator:runtime.Allocator,text:string) -> (value:string,o
 describe_register :: proc(s:^Server) -> bool {
     return method_register(s,{
         name="engine.describe",
-        summary="A short index of the methods and the plugins of the project; methods gives the JSON Schema of the params and the result of those it names, plugin or prefix the summaries of an area.",
+        summary="A short index of the methods and the plugins of the project; methods gives the JSON Schema of the params and the result of those it names, plugin or prefix the summaries of an area; plugin also says, of a plugin active or not, what it gives a scene, why it is active or what activates it, what it costs and its problems.",
         params=type_info_of(Describe_Params),result=type_info_of(Describe_Result),writes_result=true,handler=describe_handler,flags={.Read_Only,.Idempotent,.Core},
     })==.None
 }
@@ -536,6 +536,7 @@ Describe_Params :: struct {
 Describe_Result :: struct {
     server:struct {name,version:[MAX_NAME]u8 `mirai:"text"`},
     methods:[]Describe_Method `mirai:"optional,label=With methods; prefix or plugin"`,
+    card:[][2048]u8 `mirai:"text,optional,label=With plugin, a line each: whether it is active and why or how it becomes so, the components it gives with their rows in the scene, its presets, what its functions cost and its problems"`,
     guides:[][8192]u8 `mirai:"text,optional,label=How to use the methods given: read before using them"`,
     core:[]Describe_Brief `mirai:"optional,label=Without params: the methods used most and what each is for"`,
     others:[]Describe_Group `mirai:"optional,label=Without params: the names of the other methods by plugin"`,
@@ -613,13 +614,15 @@ describe_handler :: proc(call:^Call) {
     plugin:=base.text_get(p.plugin[:])
     if count>0 && (prefix!="" || plugin!="") {call_fail(call,INVALID_PARAMS,"methods names the methods: pass them without prefix and plugin");return}
     if strings.builder_len(unknown)>0 {call_failf(call,INVALID_PARAMS,"unknown methods %s; engine.describe without params lists them all",strings.to_string(unknown));return}
-    if plugin!="" && !describe_plugin_known(s,plugin) {describe_plugin_fail(call,plugin);return}
+    card:[]string
+    if plugin!="" && s.plugin_card!=nil {card=s.plugin_card(s,plugin,call.allocator)}
+    if plugin!="" && len(card)==0 && !describe_plugin_known(s,plugin) {describe_plugin_fail(call,plugin);return}
     matched:=0
     for &method in s.methods[:s.method_count] {
         if describe_listed(&method,names,prefix,plugin) {matched+=1}
     }
-    if matched==0 && plugin!="" {call_failf(call,INVALID_PARAMS,"no method of plugin %q starts with %q",plugin,prefix);return}
-    if matched==0 {call_failf(call,INVALID_PARAMS,"no method starts with %q; engine.describe without params lists them all",prefix);return}
+    if matched==0 && plugin!="" && (prefix!="" || len(card)==0) {call_failf(call,INVALID_PARAMS,"no method of plugin %q starts with %q",plugin,prefix);return}
+    if matched==0 && len(card)==0 {call_failf(call,INVALID_PARAMS,"no method starts with %q; engine.describe without params lists them all",prefix);return}
     if count==0 && prefix=="" && plugin=="" {describe_index_write(call);return}
     schemas:=count>0 || matched==1
     raw(w,`{"server":{"name":`);serial.text_write_string(w,s.name)
@@ -646,6 +649,11 @@ describe_handler :: proc(call:^Call) {
         raw(w,"}")
     }
     raw(w,"]")
+    for line,i in card {
+        raw(w,i==0?`,"card":[`:",")
+        serial.text_write_string(w,line)
+    }
+    if len(card)>0 {raw(w,"]")}
     listed:=false
     for &guide in s.guides {
         about:=guide.topic==plugin
@@ -752,7 +760,7 @@ describe_plugin_known :: proc(s:^Server,plugin:string) -> bool {
     return false
 }
 
-// A plugin without methods fails with why, and with the plugins that have them.
+// A plugin without methods and with nothing said of it fails with why, and with the plugins that have them.
 @(private)
 describe_plugin_fail :: proc(call:^Call,plugin:string) {
     s:=call.server

@@ -1,6 +1,8 @@
 package mirai_render
 
 import "core:math"
+import "core:fmt"
+import "core:time"
 import "core:mem"
 import "core:testing"
 import "mirai:asset"
@@ -56,6 +58,29 @@ gpu_a_coarser_ray_cut_is_built_while_an_instance_wants_it :: proc(t: ^testing.T)
 	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	testing.expect(t, m.rays[cut].blas == 0, "and lets it go after RAY_CUT_KEEP frames")
 	testing.expect(t, m.rays[0].blas != 0, "level 0 keeps its BLAS")
+
+	// A view can first request an optional cut after the whole mesh has
+	// reserved its turn. Only the mandatory build belongs to that turn.
+	meshes_clear(r)
+	ahead, made := mesh_ahead_make(g, 1, false, context.allocator)
+	defer mesh_ahead_destroy(&ahead)
+	if !testing.expect(t, made) {return}
+	arrival, upload, accepted := mesh_add_over_frames(r, g, nil, &ahead)
+	if !testing.expect(t, accepted && scene_given(r, {
+		{object_id = 1, mesh = arrival, transform = far, tint = 1},
+	}, nil, {}, {})) {return}
+	report: Transfer_Report
+	r.transfers = &report
+	drawn := renderer_frame(r, {camera = camera})
+	r.transfers = nil
+	if !testing.expect(t, drawn, r.error) {return}
+	m = &r.scene.meshes[arrival]
+	testing.expect(t, !mesh_upload_pending(r, upload) && r.scene.hidden_count == 0)
+	testing.expect_value(t, report.blases, 1)
+	testing.expect_value(t, report.deferred_bytes, u64(mesh_add_bytes(g, 1, &ahead.rays, true) + size_of(Gpu_Mesh)))
+	testing.expect(t, m.rays[0].blas != 0 && m.rays[cut].blas == 0)
+	for _ in 0..<3 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	testing.expect(t, m.rays[cut].blas != 0)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
 }
 
@@ -84,13 +109,22 @@ gpu_what_phase_1_rescues_is_drawn_once :: proc(t: ^testing.T) {
 	N :: 30
 	field := make([]Batch_Instance, N * N, context.temp_allocator)
 	for &b, i in field {b = batch_instance({f32(i % N) - N / 2, f32(i / N) * 0.7 - 10, 20}, 1, {0.5, 0.5, 0.5})}
-	_, error := batch_set(r, 0, r.world_key, {mesh = cube, tint = 1, kind = .Grass}, field)
+	desc := Batch_Desc{mesh = cube, tint = 1, kind = .Grass}
+	old, error := batch_set(r, 0, r.world_key, desc, field)
+	testing.expect_value(t, error, "")
+	next: [2]Batch_Handle
+	next[0], error = batch_stage(r, r.world_key, desc, field[:N*N/2])
 	testing.expect_value(t, error, "")
 	camera := Camera{position = {0, 0, -10}, forward = {0, 0, 1}, up = {0, 1, 0}, fov_y = 60, near = 0.1, far = 200, exposure = UNIT_EXPOSURE}
 	for _ in 0 ..< 6 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
 	testing.expectf(t, r.stats.visible_kinds[.Grass].clusters == 0 && r.stats.tested_kinds[.Grass].instances == N * N, "behind the wall the field is hidden: %v of %v", r.stats.visible_kinds[.Grass], r.stats.tested_kinds[.Grass])
 	testing.expectf(t, r.stats.visible_kinds[.Terrain].instances == 1 && r.stats.visible_late.instances == 0, "the wall is drawn in phase 0 and hides the instance behind it: %v, late %v", r.stats.visible_kinds[.Terrain], r.stats.visible_late)
 	testing.expectf(t, r.stats.visible_kinds[.Static].instances == 0 && r.stats.tested_kinds[.Static].instances == 1, "the instance behind it is tested and hidden: %v", r.stats.tested_kinds[.Static])
+	next[1], error = batch_stage(r, r.world_key, desc, field[N*N/2:])
+	testing.expect_value(t, error, "")
+	for handle in next {if !testing.expect_value(t, batch_status(r, handle), .Ready) {return}}
+	for handle in next {batch_publish(r, handle)}
+	testing.expect(t, batch_remove(r, old))
 	// The wall goes: the pyramid of the frame before still hides the field, phase 1 draws it.
 	scene_given(r, nil, nil, {}, {})
 	most: u32
@@ -487,4 +521,197 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 	testing.expectf(t, own > 0 && chosen > 0 && chosen < own, "from far the cut is coarser: %d clusters, %d from its own eye", chosen, own)
 	testing.expect_value(t, again, own)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// Compare the first visible frame with both an empty scene and the same
+// geometry published atomically. Readback time is part of this diagnostic.
+@(test)
+gpu_deferred_geometry_draws_and_traces_together :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	g, built := uploads_grid(384)
+	small, tiny := uploads_grid(2)
+	if !testing.expect(t, built && tiny) {return}
+	sun := Sun_Desc{direction = {0.05, 1, 0.02}, color = 1, illuminance = 3, enabled = true}
+	sky := Environment{sky = {0.1, 0.3, 0.7}}
+	camera := Camera{position = {192, 440, 192}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 60, near = 0.1, far = 1000, exposure = UNIT_EXPOSURE}
+	for mode in ([]Trace_Mode{.Auto, .Software, .Hardware}) {
+		if !fixture_traces(r, mode) {continue}
+		settings.trace_mode = mode
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		scene_given(r, nil, nil, sun, sky)
+		meshes_clear(r)
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		testing.expect_value(t, r.hardware_rt, mode != .Software && r.hardware_rt_verified)
+		empty, _, _, blank := golden_capture(r)
+		defer delete(empty)
+		ahead, made := mesh_ahead_make(g, 1, !r.hardware_rt, context.allocator, generated = true)
+		defer mesh_ahead_destroy(&ahead)
+		if !testing.expect(t, blank && made) {return}
+		start := time.tick_now()
+		mesh, request, ok := mesh_add_over_frames(r, g, nil, &ahead)
+		if !testing.expectf(t, ok && upload_bytes(&r.scene.uploads.entries[0]) > UPLOAD_FRAME_BYTES, "%v: %d bytes, %s", mode, upload_bytes(&r.scene.uploads.entries[0]), r.error) {return}
+		desc := Instance_Desc{object_id = 1, mesh = mesh, transform = 1, tint = {1, 0.1, 0.05}}
+		if !testing.expect(t, scene_given(r, {desc}, nil, sun, sky), r.error) {return}
+		// One cancelled transfer, seven other meshes and a retry in the same burst.
+		gone, old, queued := mesh_add_over_frames(r, small, nil)
+		if !testing.expect(t, queued) {return}
+		for _ in 2..<GEOMETRY_UPLOADS {
+			_, _, queued = mesh_add_over_frames(r, small, nil)
+			if !testing.expect(t, queued) {return}
+		}
+		_, _, full := mesh_add_over_frames(r, small, nil)
+		testing.expect(t, !full && mesh_remove(r, gone) && !mesh_upload_pending(r, old))
+		again, fresh, retry := mesh_add_over_frames(r, small, nil)
+		if !testing.expect(t, retry && again == gone && old != fresh) {return}
+		// Uneven rows must wait instead of borrowing bytes from geometry.
+		texture := Texture_Data{format = .RGBA8_Unorm, width = 1031, height = 2049,
+			source = {1031, 2049}, levels = make([dynamic][]u8, context.allocator)}
+		defer texture_data_destroy(&texture)
+		for mip in 0..<5 {
+			append(&texture.levels, make([]u8, (1031 >> uint(mip)) * (2049 >> uint(mip)) * 4))
+		}
+		a, one, result := texture_add_over_frames(r, &texture, "cancel")
+		if !testing.expect_value(t, result, Texture_Levels_Result.Set) {return}
+		b, two, other := texture_add_over_frames(r, &texture, "sibling")
+		if !testing.expect_value(t, other, Texture_Levels_Result.Set) {return}
+		first := 0
+		total, peak: u64
+		for i in 1..=32 {
+			report: Transfer_Report
+			r.transfers = &report
+			drawn := renderer_frame(r, {camera = camera})
+			r.transfers = nil
+			if !testing.expect(t, drawn, r.error) {return}
+			peak = max(peak, report.deferred_bytes + report.levels_bytes)
+			total += report.deferred_bytes
+			if !testing.expect(t, peak <= UPLOAD_FRAME_BYTES) {return}
+			if i <= 2 {
+				slot := &r.textures.residency.uploads[i - 1]
+				testing.expect(t, slot.row > 0 && report.levels_bytes <= UPLOAD_FRAME_BYTES / 2)
+				testing.expect(t, report.deferred_bytes > 0)
+			}
+			if i == 2 {
+				testing.expect(t, texture_upload_pending(r, one) && texture_remove(r, a))
+				testing.expect(t, !texture_upload_pending(r, one) && texture_upload_pending(r, two))
+			}
+			image, _, _, captured := golden_capture(r)
+			defer delete(image)
+			if !testing.expect(t, captured) {return}
+			if mesh_upload_pending(r, request) {
+				testing.expect(t, mem.compare(image, empty) == 0)
+				continue
+			}
+			first = i
+			elapsed := time.duration_milliseconds(time.tick_since(start))
+			fmt.printfln("upload %v first frame %d, %.3f ms with readback, %d bytes, peak %d",
+				mode, first, elapsed, total, peak)
+			m := r.scene.meshes[mesh]
+			testing.expect(t, ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt))
+			testing.expect(t, mem.compare(image, empty) != 0)
+			reference, added := mesh_add_geometry(r, g, nil, &ahead)
+			if !testing.expect(t, added) {return}
+			if r.hardware_rt {
+				ray := r.scene.meshes[reference].rays[0]
+				testing.expect(t, ray.input_vertices > 0 && ray.input_vertices < ray.table_count * 9)
+			}
+			desc.mesh = reference
+			scene_given(r, {desc}, nil, sun, sky)
+			if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+			direct := r.scene.meshes[reference]
+			testing.expect(t, ray_cut_traceable(direct, ray_cut_always(direct), r.hardware_rt))
+			expected, _, _, ready := golden_capture(r)
+			defer delete(expected)
+			testing.expect(t, ready && mem.compare(image, expected) == 0)
+			break
+		}
+		testing.expect(t, first > 2 && !mesh_upload_pending(r, fresh))
+		testing.expect(t, texture_remove(r, b) && !texture_upload_pending(r, two))
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s",
+		rhi.device_validation_message(f.device))
+}
+
+// One setting change starts the migration. The old tracer covers every frame
+// until the entire set is ready, including a turn away and back.
+@(test)
+gpu_native_migration_keeps_software_coverage_and_can_reverse :: proc(t: ^testing.T) {
+	if !SOFTWARE_TRACER {return}
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.trace_mode, settings.gi_enabled, settings.taa = .Software, false, false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	if !r.hardware_rt_verified {return}
+	g, built := uploads_grid(84)
+	if !testing.expect(t, built) {return}
+	COUNT :: 32
+	instances: [COUNT]Instance_Desc
+	for &desc, i in instances {
+		mesh, ok := mesh_add_geometry(r, g, nil)
+		if !testing.expect(t, ok) {return}
+		desc = {object_id = u64(i+1), mesh = mesh, transform = 1, tint = {1, 0.1, 0.05}}
+		desc.transform[0, 3] = f32(i * 100)
+	}
+	sun := Sun_Desc{direction = {0.05, 1, 0.02}, color = 1, illuminance = 3, enabled = true}
+	camera := Camera{position = {42, 90, 42}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 60, near = 0.1, far = 1000, exposure = UNIT_EXPOSURE}
+	if !testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0.1, 0.3, 0.7}})) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	reference, _, _, captured := renderer_capture(r, context.allocator)
+	defer delete(reference)
+	if !testing.expect(t, captured) {return}
+	for reverse in ([]bool{true, false}) {
+		settings.trace_mode = .Hardware if reverse else .Auto
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		testing.expect_value(t, r.settings.trace_mode, settings.trace_mode)
+		testing.expect(t, !hardware_ray_tracing_active(r) && r.hardware_rt_note != "")
+		if !reverse {r.scene.pool_bytes_max = 4096}
+		peak, total, frames := 0, 0, 0
+		peak_bytes: u64
+		variant := camera
+		start := time.tick_now()
+		for i in 1..=24 {
+			report: Transfer_Report
+			r.transfers = &report
+			if i == 2 {variant.forward = {0, 1, 0}} else {variant = camera}
+			ok := renderer_frame(r, {camera = variant, camera_cut = true})
+			r.transfers = nil
+			if !testing.expect(t, ok, r.error) {return}
+			frames = i
+			total += report.blases
+			peak = max(peak, report.blases)
+			peak_bytes = max(peak_bytes, report.geometry_bytes)
+			testing.expect(t, report.geometry_bytes <= UPLOAD_FRAME_BYTES)
+			testing.expect(t, report.deferred_bytes <= UPLOAD_FRAME_BYTES)
+			testing.expect_value(t, r.scene.hidden_count, 0)
+			for &m in r.scene.meshes {
+				testing.expect(t, ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt))
+			}
+			pixels, _, _, read := renderer_capture(r, context.allocator)
+			defer delete(pixels)
+			testing.expect(t, read && (mem.compare(pixels, reference) == 0) == (i != 2))
+			if !reverse && i == 2 {
+				testing.expect(t, !r.hardware_rt && total == 0 && r.scene.refused.blases > 0)
+				r.scene.pool_bytes_max = 0
+				geometry_released(&r.scene, 1 << 30)
+			}
+			if reverse && i == 1 {
+				settings.trace_mode = .Software
+				testing.expect(t, renderer_apply_settings(r, settings), r.error)
+				testing.expect(t, !geometry_uploads_left(&r.scene))
+			}
+			if reverse && i == 3 || !reverse && r.hardware_rt {break}
+		}
+		fmt.printfln("switch reverse=%v frames=%d builds=%d peak=%d bytes=%d with readback %.3f ms",
+			reverse, frames, total, peak, peak_bytes, time.duration_milliseconds(time.tick_since(start)))
+		testing.expect(t, frames >= 3 && peak <= GEOMETRY_UPLOADS && total > 0)
+		testing.expect_value(t, hardware_ray_tracing_active(r), !reverse)
+	}
 }

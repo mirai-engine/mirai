@@ -1,6 +1,53 @@
 package base
 
+import "core:sync"
 import "core:testing"
+import "core:thread"
+
+@(test)
+a_concurrent_drain_keeps_whole_zones_and_only_the_bound_threads_allocations :: proc(t:^testing.T) {
+    when !PROFILE_COMPILED {return}
+    p:Profile
+    if !testing.expect(t,profile_init(&p,{threads=2,zones_per_thread=8})) {return}
+    defer profile_destroy(&p)
+    N :: 10_000
+    producer :: proc(th:^thread.Thread) {
+        p:=cast(^Profile)th.data
+        // Before binding this thread no allocation may reach the open main zone.
+        profile_allocation(p,99)
+        p.thread_ids[1]=sync.current_thread_id()
+        for i in 1..=N {
+            scope:=profile_begin(p,1,"work")
+            profile_tag_set(scope,u64(i))
+            profile_allocation(p,u64(i)*3)
+            profile_end(scope)
+        }
+    }
+    p.thread_ids[0]=sync.current_thread_id()
+    root:=profile_begin(&p,0,"main")
+    th:=thread.create(producer)
+    if !testing.expect(t,th!=nil) {return}
+    th.data=&p
+    thread.start(th)
+    cursor:u64
+    out:[4]Profile_Zone
+    for {
+        done:=thread.is_done(th)
+        n,next,lost:=profile_read_since(&p,1,cursor,out[:])
+        testing.expect_value(t,cursor+lost+u64(n),next)
+        for z,i in out[:n] {
+            expected:=next-u64(n-i-1)
+            testing.expect(t,z.tag==expected && z.allocations==1 && z.allocated_bytes==expected*3)
+        }
+        cursor=next
+        if done {break}
+        thread.yield()
+    }
+    thread.destroy(th)
+    profile_end(root)
+    testing.expect_value(t,cursor,u64(N))
+    testing.expect(t,profile_read(&p,0,out[:])==1 && out[0].allocations==0)
+}
 
 @(test)
 profile_read_since_drains_each_zone_once_and_counts_what_was_lost :: proc(t:^testing.T) {

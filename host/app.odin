@@ -15,6 +15,7 @@ import "mirai:project"
 import render "mirai:render"
 import "mirai:rhi"
 import "mirai:ui"
+import "mirai:std/base"
 import "mirai:std/jobs"
 
 // The application: the platform, the job system, the GPU device and the
@@ -151,22 +152,27 @@ App_Stats :: struct {
     allocated_bytes:u64,
 }
 
-// Counts what an allocator gives, from any thread: an atomic add on each
-// allocation and resize, the rest passed through.
+// Counts successful nonempty allocations and resizes on every thread.
+// Bytes are requested sizes, including the full new size of a resize.
 Allocation_Counter :: struct {
     inner:runtime.Allocator,
     count,bytes:u64,
+    profile:^base.Profile, // published once the rings are bound to their threads
 }
 
 allocation_counter_proc :: proc(data:rawptr,mode:runtime.Allocator_Mode,size,alignment:int,old_memory:rawptr,old_size:int,loc:=#caller_location) -> ([]byte,runtime.Allocator_Error) {
     c:=(^Allocation_Counter)(data)
     inner:=c.inner
+    memory,error:=inner.procedure(inner.data,mode,size,alignment,old_memory,old_size,loc)
     #partial switch mode {
     case .Alloc,.Alloc_Non_Zeroed,.Resize,.Resize_Non_Zeroed:
-        sync.atomic_add(&c.count,1)
-        sync.atomic_add(&c.bytes,u64(size))
+        if error==nil && size>0 {
+            sync.atomic_add(&c.count,1)
+            sync.atomic_add(&c.bytes,u64(size))
+            base.profile_allocation(sync.atomic_load(&c.profile),u64(size))
+        }
     }
-    return inner.procedure(inner.data,mode,size,alignment,old_memory,old_size,loc)
+    return memory,error
 }
 
 App :: struct {
@@ -211,6 +217,7 @@ App :: struct {
     // only its own functions in those phases.
     played:[GAME_FRAMES_KEPT]Played_World,
     played_count:int,
+    first_view:core.World_Id, // world waiting for this frame's draw before local play
 
     device:^rhi.Device,
     gpu_failure:[GPU_FAILURE_TEXT]u8, // what app_gpu_failure says once the device failed
@@ -334,9 +341,13 @@ app_create :: proc(desc:App_Desc) -> (app:^App,error:App_Error,cause:string) {
         app_destroy(app)
         return nil,.Platform_Failed,fmt.tprintf("the platform did not start: %v",platform_error)
     }
-    if !jobs.system_init(&app.jobs,{threads=desc.threads,allocator=allocator}) {
-        app_destroy(app)
-        return nil,.Jobs_Failed,"the job threads did not start"
+    {
+        // Workers inherit the caller's context for their jobs.
+        context.allocator=app.allocator
+        if !jobs.system_init(&app.jobs,{threads=desc.threads,allocator=allocator}) {
+            app_destroy(app)
+            return nil,.Jobs_Failed,"the job threads did not start"
+        }
     }
     if len(desc.ui_font_sizes)>0 {
         if app.ui_font_sizes,allocation_error=make([]i32,len(desc.ui_font_sizes),allocator);allocation_error!=nil {
@@ -388,7 +399,6 @@ app_destroy :: proc(app:^App) {
     delete(app.worlds)
     delete(app.reserved)
     delete(app.step_ns,app.allocator)
-    load_profile_destroy(app)
     delete(app.ui_font_sizes,app.allocator)
     ui.font_destroy(&app.ui_font)
     if app.mixer!=nil {
@@ -402,13 +412,14 @@ app_destroy :: proc(app:^App) {
     app_assets_destroy(app)
     app_gpu_destroy(app)
     if jobs.worker_count(&app.jobs)>0 {jobs.system_destroy(&app.jobs)}
+    load_profile_destroy(app)
     profile_release(app)
     if app.platform!=nil {platform.destroy(app.platform)}
     delete(app.root,app.allocator);delete(app.engine_root,app.allocator);delete(app.options,app.allocator)
     delete(app.animation_cache,app.allocator)
     delete(app.collision_cache,app.allocator)
     extras_free(&app.extras)
-    free(app,app.allocator)
+    free(app,app.counter.inner)
 }
 
 // A World of the project, initialized, with its id: the player's, the
@@ -442,6 +453,7 @@ tick_rate_follow :: proc(app:^App) {
 app_world_free :: proc(app:^App,data:rawptr) {
     if data==nil {return}
     run_phase(app,.Game,.Release,{.Release},data,nil)
+    if app.profiler.memory_world==data {app.profiler.memory_world=nil}
     world_unregister(app,data)
     world_free(app,data,.World)
 }

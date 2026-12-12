@@ -128,6 +128,8 @@ mesh_release :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 || s.meshes[handle].retired {return false}
 	// Hide unposed instances immediately; posed instances keep referencing this mesh until their Pose_Slots go.
 	if s.meshes[handle].pose_refs > 0 {
+		// Its poses outlive the owner of any borrowed upload source.
+		mesh_filled(s, u32(handle))
 		s.meshes[handle].retired = true
 		for index := s.meshes[handle].first_instance; index >= 0; index = s.instance_next[index] {
 			if int(index) < len(s.instance_pose) && s.instance_pose[index] != 0 {continue}
@@ -164,7 +166,7 @@ mesh_release_final :: proc(r: ^Renderer, handle: Mesh_Handle) -> bool {
 		if ray.blas != 0 {freed += u64(ray.table_count) * BLAS_TRIANGLE_BYTES}
 	}
 	geometry_released(s, freed)
-	geometry_uploads_cancel(s, i64(handle))
+	geometry_uploads_cancel(r, i64(handle))
 	skin_binding_release(r, removed.skin_binding)
 	if removed.tangent_weld_count > 0 {skin_pool_free(&s.tangent_welds, removed.tangent_weld_first, removed.tangent_weld_count)}
 	if removed.stream != nil {mesh_stream_remove(r, u32(handle), removed.stream)}
@@ -230,6 +232,9 @@ texture_remove :: proc(r: ^Renderer, handle: Texture_Handle) -> bool {
 	state := &r.textures
 	index := int(handle) - 1
 	if index < 0 || index >= state.count || state.textures[index] == 0 {return false}
+	for &upload in state.residency.uploads {
+		if upload.active && upload.request.handle == handle {texture_upload_drop(r, &upload)}
+	}
 	materials_texture_gone(r, texture_entry(index))
 	rhi.texture_table_set(r.device, texture_entry(index), 0)
 	rhi.texture_destroy(r.device, state.textures[index])

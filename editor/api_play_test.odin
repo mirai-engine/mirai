@@ -21,7 +21,7 @@ import "mirai:ui"
 
 @(private) Probe_Health :: struct {points:f32,target:core.Entity}
 @(private) Probe_State :: enum u8 {Waiting,Playing,Won}
-@(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen}
+@(private) Probe_Score :: struct {points:int,state:Probe_State,seen:core.Seen,shapes:[2]core.Shape}
 @(private) Probe_Ping :: struct {entity:core.Entity,amount:int}
 @(private) Probe_Pings :: struct {queue:core.Queue(Probe_Ping)}
 @(private) Probe_Ping_Events :: struct {queue:core.Events(Probe_Ping)}
@@ -249,7 +249,7 @@ the_game_that_plays_is_changed_and_read_by_its_storages_and_conditions :: proc(t
     // Storages of the game, by name.
     error,text:=probe_call(f,"scene.inspect",`{"world":"Game","storage":"Probe_*","limit":1}`)
     testing.expect_value(t,error.code,0)
-    testing.expect(t,strings.contains(text,`"storages": {"Probe_Score": {"points": 0, "state": "Waiting", "seen": {"version": 0, "gone": 0}}`),text)
+    testing.expect(t,strings.contains(text,`"storages": {"Probe_Score": {"points": 0, "state": "Waiting", "seen": {"version": 0, "gone": 0}, "shapes": [0, 0]}`),text)
     testing.expect(t,strings.contains(text,`"entities": []`) && strings.contains(text,`"matched": 0`) && strings.contains(text,`"left_out"`),"a storage named answers no entities")
     error,text=probe_call(f,"scene.inspect",`{"world":"Game","storage":"Probe_*","name":"Hero"}`)
     testing.expect_value(t,error.code,0)
@@ -1092,6 +1092,38 @@ the_history_reads_what_a_live_trace_read_and_a_rewound_run_steps_the_same_again 
     }
 }
 
+// The viewport can take the camera between steps. A fixed tick, for instance
+// one that anticipates terrain, sees that view before the next camera update.
+@(test)
+history_repeats_the_view_the_editor_gave_a_tick :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
+    f.s.play_history=&settings
+    r:=run_find(&f.s,0)
+    f.info.loops[.Game][.Fixed]=proc(data,shared,editor,app:rawptr) {
+        w:=cast(^Probe_World)data
+        core.edit_at(&w.transforms,0).position=w.view.position
+        w.view={camera=core.entity_at(&w.transforms,0),position={0,1,2}}
+    }
+    testing.expect(t,probe_steps(f,1))
+    r.history.interval=4
+    f.s.play_camera_held=true
+    for x in 1..=2 {
+        f.viewport.orbit.target.x=f32(x*20)
+        view_write(&f.s,run_ref(&f.s,r))
+        testing.expect(t,probe_steps(f,1))
+        w:=cast(^Probe_World)r.world
+        testing.expect_value(t,core.at(&w.transforms,0).position,orbit_position(f.viewport.orbit))
+    }
+    testing.expect(t,probe_steps(f,3))
+    error,text:=probe_call(f,"play.history",`{"verify":true}`)
+    testing.expect_value(t,error.code,0)
+    testing.expect(t,strings.contains(text,`"diverged": false`),text)
+}
+
 // What a storage of events reported: in the last frame, or in each frame of the history read by
 // playing it again, those that hold an entity when one is named, at most limit; a storage that
 // reports nothing, or none, says which ones do.
@@ -1211,7 +1243,7 @@ verify_says_the_first_tick_and_field_where_playing_the_past_again_differs :: pro
         ran:=(cast(^host.App)app).stats.ticks
         if w.time.tick==6 {w.score.points+=int(ran)}
         // A change cursor, which reads otherwise in a World restored from a copy, is no difference.
-        if w.time.tick==3 {w.score.seen.gone=u64(ran)}
+        if w.time.tick==3 {w.score.seen.gone=u64(ran);w.score.shapes[0]=core.Shape(ran)}
         if w.time.tick==10 {core.edit_at(&w.transforms,0).position.x+=f32(ran)}
     }
     testing.expect(t,probe_steps(f,1))
@@ -1598,4 +1630,28 @@ step_draw_requires_a_renderer_and_leaves_cpu_steps_available :: proc(t:^testing.
     }
     error,text:=probe_call(f,"play.step",`{"for":2,"draw":false}`)
     testing.expectf(t,error.code==0 && api.json_member(text,"ran")=="2" && api.json_member(text,"tick")=="2","%v %s",error,text)
+}
+
+@(test)
+history_replays_requests_between_ticks_once_without_copying_on_inspection :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
+    f.s.play_history=&settings
+    r:=run_find(&f.s,0)
+    running:=cast(^Probe_World)r.world
+    testing.expect(t,probe_steps(f,4))
+    error,text:=probe_call(f,"play.push",`{"storage":"Probe_Pings","items":[{"amount":9}]}`)
+    testing.expectf(t,error.code==0,"%s %v",text,error)
+    testing.expect(t,probe_steps(f,3))
+    testing.expect_value(t,running.score.points,16)
+    testing.expect_value(t,r.history.count,2)
+    core.world_storage_of(run_ref(&f.s,r),Probe_Pings)
+    testing.expect(t,probe_steps(f,1))
+    testing.expect_value(t,r.history.count,2)
+    error,text=probe_call(f,"play.history",`{"trace":{"storage":"Probe_Score","fields":["points"]},"verify":true}`)
+    testing.expectf(t,error.code==0 && strings.contains(api.json_compact(text),`{"tick":5,"values":[14]}`) && strings.contains(api.json_compact(text),`{"tick":8,"values":[17]}`),"%s %v",text,error)
+    testing.expect_value(t,running.score.points,17)
 }

@@ -3,6 +3,7 @@ package terrain
 import "base:runtime"
 import "core:math/linalg"
 import "core:slice"
+import "core:time"
 import "mirai:asset"
 import "mirai:core"
 import render "mirai:engine/render"
@@ -31,14 +32,26 @@ Terrain_Chunk :: struct {
     joined:bool `mirai:"transient"`,   // built from a join: a Heightfield chunk with cells a Volume takes, or a Volume chunk in its band; neither displaced nor replaced by a preview
 }
 
+// What a terrain collides with, apart from what it shows: a node of a
+// Heightfield, with the heights a Collider_Field of the physics names
+// (collision.odin), or of a Volume, with the triangles it names
+// (volume_collision.odin).
+@(component,derived)
+Terrain_Collider :: struct {
+    owner:core.Entity `mirai:"transient"`,
+    node:u32 `mirai:"transient"`,     // of the quadtree of its terrain: a chunk, or a node above them
+    revision:u32 `mirai:"transient"`, // the change of its node its heights or triangles were read at
+    exact:bool `mirai:"transient"`,   // a Heightfield: every sample of a chunk; else the coarse grid over its region
+}
+
 @(storage,setting)
 Terrain_Settings :: struct {
     sources:u32 `mirai:"advanced"`,
     chunks:u32 `mirai:"advanced"`, // pieces the terrains show, chunks and nodes of their quadtrees: past it, the farthest show coarser nodes
     samples:u32 `mirai:"advanced"`,
     requests:u32 `mirai:"advanced"`, // edits, layer changes and saves a tick can ask for, and digs it reports; past it they are dropped and reported
-    collision_distance:f32 `mirai:"unit=m"`, // chunks farther from the view have no collider; whatever it is, only the nearest that Physics_Settings has room for collide; 0: no distance
-    resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh, collider and pages, and nodes of the quadtree show in their place; 0: every chunk stays
+    collision_distance:f32 `mirai:"unit=m"`, // a terrain collides only within it of a simulation source (scene.Simulation_Sources) and under its bodies; whatever it is, only what Physics_Settings has room for collides; 0: no distance
+    resident_distance:f32 `mirai:"unit=m"`,  // chunks farther from every streaming source (scene.Streaming_Sources) let go of their mesh and pages, and nodes of the quadtree show in their place; a terrain collides with its chunks around its simulation sources and its bodies, and with nodes over the rest; 0: every chunk stays
     displacement_distance:f32 `mirai:"unit=m"`, // Heightfield chunks at level 0 within it of the view raise the heights of the textures of their layers (Terrain_Layer.displacement); 0: none
     displacement_detail:u32 `mirai:"max=4,advanced"`, // times a cell of a displaced chunk splits in two along each side
 }
@@ -66,6 +79,10 @@ Terrain_Data :: struct {
     // its serial then: the World of a copy shows what it built (resident_sync).
     link:^Resident_Link,
     link_serial:u64,
+    // Where the call of terrain_update that runs counts what it waits for and
+    // takes, and of it the calls of its phase; nil outside it.
+    counts:^Terrain_Resident_Stats,
+    phase:^Terrain_Phase_Stats,
 }
 
 // A source read in a job (data_load_begin): its file, its coarse grid and
@@ -80,6 +97,7 @@ Source_Load :: struct {
     js:^jobs.Job_System,
     ok:bool,
     counter:jobs.Counter,
+    timing:Work_Timing,
 }
 Terrain_Data_Stats :: struct {loads,edits,saves,pages_read,pages_left:u64}
 Data_Source :: struct {
@@ -90,10 +108,11 @@ Data_Source :: struct {
     versions:[]u32, // of each chunk: the change it last took
     quad:Quad,
     nodes:[]u32,     // of each node of the quadtree above the chunks: the last change of a chunk it covers
+    edits:[]u32,     // by chunk and node: how many times its samples changed (an edit, a layer, another reading of its file), whatever pages came: what collides there was read at one
     dirty:[]bool,    // by chunk and node
     pending:[dynamic]u32,
     ground:Ground_Marks, // where the ground it gives changed since terrain_update last announced it
-    allocator:runtime.Allocator, // of versions, nodes and dirty
+    allocator:runtime.Allocator, // of versions, nodes, edits and dirty
 }
 
 // Where the editor brushes a source, in its space: the chunks of its terrains
@@ -254,10 +273,11 @@ Terrain_Resident :: struct {
     stats:Terrain_Resident_Stats,
     lod_views:[LOD_VIEWS][3]f32, // where the views were at the last evaluation of levels
     lod_view_count:int,
+    looked:bool, // at least one view had a viewport at the last evaluation
     lod_stamp:[3]u64, // the revision of the streaming sources, the count of owners, marks
     lod_simulation:[scene.SOURCES_MAX]scene.Source, // the simulation sources at the last evaluation
     lod_simulation_count:int,
-    lod_seen:[2]core.Seen, // the transforms and the colliders
+    lod_seen:core.Seen,    // the transforms
     marks:u64,        // advances when what the levels or the unloaded ground are chosen from changes: a page, a source, an owner, a chunk that empties, fills or goes
     lod_distances:[2]f32, // collision and resident of Terrain_Settings then
     focus:Terrain_Focus,  // then
@@ -267,28 +287,77 @@ Terrain_Resident :: struct {
     places:[dynamic]Lod_Place, // of each owner: what resident_lod sees it from, empty outside it, whose sources may go after it
     lod_pass:u32,           // the evaluations of levels so far: the one that last looked at a node (Owner_Node.visit)
     stack:[dynamic]u32,     // the nodes an owner's walk is still to look at
-    near:[dynamic]Lod_Near, // the pieces the walk for colliders is still to look at, nearest first
+    moves:[dynamic]Volume_Move, // what takes the Volumes to what the simulation wants of them, in the call that chose it (volume_cover)
+    targets:[dynamic]u32,   // the nodes one of them builds
     bodies:[dynamic][3]f32, // where the bodies that move and the characters are, in the world, at the last call
     border:Piece_Border,    // of a node, while its pages are looked for
-    picking:bool,           // chunks without a collider keep their triangles on the CPU: while the world does not play, for the picking of the editor
-    group:u32,              // the groups pieces_show has gathered so far
-    members:[dynamic]u32,   // of the group it gathers
+    picking:bool,           // chunks keep their triangles on the CPU: while the world does not play, for the picking of the editor
+    group:u64,              // the groups pieces_show has gathered so far
+    members:[dynamic]Draw_Member,   // of the group it gathers
+    grounds_full:bool,      // the entities that collide are taken again from the World (grounds_recover)
+    covered:u32,            // the call that last chose what collides (grounds_update): the marks of its Ground_Pieces are of it
+    grounds_seen:[2]core.Seen, // Terrain_Collider and Collider_Field as grounds_update left them: written by someone else since, the same
+    ground_heights:[dynamic]f32, // of the coarse ground of a node, while it goes to the assets
+    ground_holes:[dynamic]u8,    // and the cells it leaves out
     link:^Resident_Link,    // what the data it builds for names it by (resident_sync)
     shares:^Piece_Shares,   // of the meshes and textures it shows with residents it adopted from or that adopted from it; nil: none
 }
-// stale: results of jobs whose chunk changed while they ran; starved: chunks
-// shown without the collider Physics_Settings had no slot for.
+// stale: results of jobs whose chunk changed while they ran; starved: nodes
+// under the simulation left without the collider Physics_Settings had no
+// slot for.
 // visited: the nodes the last evaluation of levels looked at.
-Terrain_Resident_Stats :: struct {built,reused,released,stale,starved,evicted:u64,meshes,visited:u32}
+Terrain_Resident_Stats :: struct {
+    built,reused,released,stale,starved,evicted:u64,meshes,visited:u32,
+    fixed,visual:Terrain_Phase_Stats, // the calls of the fixed phase, which the simulation reads, and of the others
+    builds,levels,pages,loads,grounds:Terrain_Job_Stats, // the jobs taken: the builds of pieces, the cluster levels of those shown before them, the pages read, the sources read, the ground of chunks read
+    pending:Terrain_Pending,
+}
+// What the calls of terrain_update of a phase did. Times are of the clock of
+// the main thread and only told: nothing is chosen from them.
+Terrain_Phase_Stats :: struct {
+    calls:u64,
+    chosen:u64,   // calls that chose again what each terrain wants and shows (resident_lod)
+    rounds:u64,   // urgent rounds that took a build
+    urgent:u64,   // builds made and taken by the same call: roots, the ground the simulation needs
+    waited:u64,   // jobs a call stood waiting for: those builds, what collides under the simulation or changed, what reads a source that changes, a source that loads
+    wait_ns:u64,  // how long, blocked or running the job itself: never the sum of what the threads ran
+    pages:u64,    // regions of pages a call read itself, for a build that could not wait
+    taken:u64,    // builds that only show, taken once their jobs ended
+    left:u64,     // of those, the times one stayed for a later call: PUBLISH_VERTICES, PUBLISH_TIME
+    meshes:u64,   // meshes published to the assets
+    vertices,indices:u64, // of them
+    colliders:u64, // colliders given to the nodes that collide
+    exact,coarse:u64, // heights given to that ground: every sample of a chunk, the coarse grid over a node
+}
+// What the jobs of a kind cost, counted when a call takes them. Each ran on a
+// thread of its own: the times add up over jobs that ran at once, and are the
+// wait of no call (Terrain_Phase_Stats.wait_ns).
+Terrain_Job_Stats :: struct {
+    count:u64,
+    queued_ns:u64,  // from asked for to begun: a thread for it
+    ran_ns:u64,
+    held_ns:u64,    // from ended to taken: the call of its phase, the bound of a call
+    longest_ns:u64, // the longest of them ran
+}
+// The pieces that waited when the last call that started jobs ended, by what
+// for: each waits for one thing.
+Terrain_Pending :: struct {
+    working:u32, // the job that builds it
+    staged:u32,  // built: the pieces beside it that show with it (pieces_show)
+    pages:u32,   // its pages, read in jobs or past Terrain_Settings.samples
+    slots:u32,   // a free slot: half stay for what cannot wait, and background builds share the workers
+    turn:u32,    // a node of a Volume: its turn to read pages
+}
 Resident_Chunk :: struct {
     mesh:base.Asset_Id,
     revision:u32,
+    edits:u32,              // data_edits at publication, independent of page arrivals
     built,wanted:Chunk_Key, // what the mesh shows, and what the owners ask for
     distance:f32,           // to the nearest view of its owners, at the last evaluation
     reach:f32,              // its distance over the resident distance of the nearest viewer: resident up to 1
     resident:bool,          // a piece an owner wants, or a root of a streamed source: wanted with a mesh
     visible:bool,           // an owner shows it
-    urgent:bool,            // built in the call that wants it (resident_cut): a root where nothing shows, or ground near a simulation source that nothing shown above collides for
+    urgent:bool,            // built in the call that wants it (resident_cut): a root where nothing shows
     shown:bool,             // what it built is published: a mesh, or none for an empty chunk
     bare:bool,              // its mesh shows without its levels (piece_levels): built in a call that waited for it, it is built again with them
     working:bool,           // a job builds it
@@ -296,20 +365,43 @@ Resident_Chunk :: struct {
     shape:Piece_Shape,
     next:Staged_Piece,      // a build published to the assets that waits to show (pieces_show)
     listed:bool,            // in Resident_Source.staged
-    group:u32,              // Terrain_Resident.group when pieces_show last looked at it
+    group:u64,              // Terrain_Resident.group when pieces_show last looked at it
     waits:u64,              // pages_stamp when its pages were last found absent and not to be started: looked at again once it changes (terrain_schedule)
+}
+// What a node collides with, whatever piece shows there: of a Heightfield
+// its entity and the heights it takes (collision.odin); of a Volume its
+// entity and its triangles, or the triangles built for a move that waits
+// (volume_collision.odin).
+Ground_Piece :: struct {
+    entity:core.Entity, // none: it does not collide
+    mesh:base.Asset_Id, // its heights alone (host.assets_heightfield_generate), or its triangles alone (host.assets_collision_generate)
+    revision:u32,       // data_edits of its node when they were read
+    join:u64,           // wanted then
+    wanted:u64,         // a key of what it reads past its samples (ground_key, volume_ground_key), in the last call that looked at it
+    exact:bool,         // a Heightfield: every sample of a chunk; else the coarse grid over its region
+    empty:bool,         // a Volume: its region held no triangle at revision and join
+    failed:u32,         // a Volume: the call (Terrain_Resident.pass) in which its job could not build it
+    seen:u32,           // the last call (Terrain_Resident.pass) that looked at it: marks are of that call
+    marks:bit_set[Cover_Mark;u8],
 }
 // A build of a piece published to the assets, until it shows with the
 // neighbors whose shared edges change with it.
 Staged_Piece :: struct {mesh:base.Asset_Id,maps:Piece_Maps,shape:Piece_Shape,revision:u32,built:Chunk_Key,ready:bool,shared:bool,bare:bool} // shared: maps are those the piece shows; bare: as Resident_Chunk.bare
-// A piece is built again when its level, its border or its collider changes.
+// A piece is built again when its level, its border or what it joins changes.
 // border: a hash of the levels of the border of a node (Piece_Border).
-Chunk_Key :: struct {lod:Chunk_Lod,collision:bool,border:u64,join:u64} // join: what it builds from its joins (join_cut_key, Terrain_Join.hash), 0 none
+Chunk_Key :: struct {
+    lod:Chunk_Lod,
+    preview:bool, // temporary coverage until the chunks arrive, without cluster levels
+    border:u64,
+    tiles:u64,    // page-sized tiles of source samples in a Heightfield node
+    join:u64,     // what it builds from its joins (join_cut_key, Terrain_Join.hash), 0 none
+}
 Resident_Source :: struct {
     id:base.Asset_Id,
     owner:core.Entity,       // the terrain whose pieces these are
     quad:Quad,
     chunks:[]Resident_Chunk, // by node: the chunks, then the nodes of the quadtree
+    grounds:[]Ground_Piece,  // by node: what it collides with there
     deep:[]bool,             // by chunk: it shows well within the reach of a viewer
     changed:[dynamic]u32,    // nodes published or let go since the owner last showed them
     dirty:[]bool,            // by node: in pending
@@ -328,7 +420,7 @@ Resident_Owner :: struct {
     entity:core.Entity,
     source:base.Asset_Id,
     quad:Quad,
-    chunks:[]core.Entity, // by node: the entity that shows it, NONE while it does not
+    chunks:[]core.Entity, // drawing entity by origin, shared by the pieces that start there
     nodes:[]Owner_Node,   // by node: what this terrain wants and shows of it
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
@@ -340,6 +432,9 @@ Resident_Owner :: struct {
     solid:bool,
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
     pass:u32,
+    started:bool, // the first visual cut is known
+    reserved:bool, // Play has acquired the drawing slots of this terrain
+    spare:[dynamic]core.Entity, // unused drawing slots; active slots are in chunks by origin
     full:bool, // shows every chunk again, not only the changed ones
 }
 // A node as one terrain sees it. The pieces it wants (cut) cover its source
@@ -348,16 +443,18 @@ Resident_Owner :: struct {
 // until all that replaces it is.
 Owner_Node :: struct {
     distance,reach:f32, // from its views and viewers, as Resident_Chunk
-    ground:f32,         // from the nearest simulation source, in chunk widths: its collider is built at once within GROUND_REACH
-    resident:bool,      // a chunk it needs as a chunk: near its viewers, or with a collider (resident_needed)
+    ground:f32,         // from the nearest simulation source, in chunk widths
+    resident:bool,      // a chunk it needs as a chunk: near its viewers, or every one of a terrain that does not stream (resident_needed)
     want:bool,          // a node that would open: a chunk under it is resident
+    preview:bool,       // part of the first visible cut while the chunks arrive
     open:bool,          // its children are wanted in its place
+    initial:bool,       // open in the first cut
     cut:bool,           // wanted as a piece
     visible:bool,       // shown
+    blocked:bool,       // an ancestor has no mesh yet to close with
     covering:bool,      // it or a node above it is shown
     covered:bool,       // what it covers is shown
     can:bool,           // what it covers can show as wanted
-    collide:bool,       // a chunk that takes a collider
     pass:u32,           // of the call that last showed it: once a call
     visit:u32,          // of the evaluation of levels that last looked at it (Terrain_Resident.lod_pass)
 }
@@ -442,7 +539,7 @@ data_find :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Data_Source {
 data_entry_free :: proc(entry:^Data_Source) {
     source_destroy(&entry.source)
     allocator:=entry.allocator if entry.allocator.procedure!=nil else context.allocator
-    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.dirty,allocator);delete(entry.pending)
+    delete(entry.versions,allocator);delete(entry.nodes,allocator);delete(entry.edits,allocator);delete(entry.dirty,allocator);delete(entry.pending)
     entry^={}
 }
 terrain_data_free :: proc(data:^Terrain_Data) {
@@ -508,6 +605,8 @@ data_chunks_allocate :: proc(entry:^Data_Source,allocator:runtime.Allocator,js:^
     if error!=nil {return false}
     entry.nodes,error=make([]u32,total-chunks,allocator)
     if error!=nil {return false}
+    entry.edits,error=make([]u32,total,allocator)
+    if error!=nil {return false}
     entry.dirty,error=make([]bool,total,allocator)
     if error!=nil {return false}
     entry.pending,error=make([dynamic]u32,0,total,allocator)
@@ -539,6 +638,7 @@ data_load_begin :: proc(data:^Terrain_Data,a:^host.Assets,id:base.Asset_Id) -> ^
         data_load_free(load)
         return nil
     }
+    load.timing.asked=time.tick_now()
     if data.jobs!=nil {jobs.run(data.jobs,jobs.OWNER,.Background,source_load_job,load,&load.counter)} else {source_load_job(load,jobs.OWNER)}
     return load
 }
@@ -553,20 +653,29 @@ data_loading :: proc(data:^Terrain_Data,id:base.Asset_Id) -> ^Source_Load {
 @(private)
 source_load_job :: proc(load:^Source_Load,worker:int) {
     context.allocator=runtime.heap_allocator()
+    work_timing_begin(&load.timing)
+    defer work_timing_end(&load.timing)
+    zone:=work_zone(load.js,worker,"terrain source read")
     front:asset.Asset
-    if asset.asset_load_front(&front,load.path,context.allocator)!=.None {return}
-    defer asset.asset_close(&front)
-    id,read:=source_read(&load.entry.source,&front,&load.types,context.allocator,load.path,coarse=true)
+    opened:=asset.asset_load_front(&front,load.path,context.allocator)==.None
+    defer if opened {asset.asset_close(&front)}
+    id:base.Asset_Id
+    read:=false
+    if opened {id,read=source_read(&load.entry.source,&front,&load.types,context.allocator,load.path,coarse=true)}
+    base.profile_end(zone)
     if !read || id!=load.id {return}
     load.entry.id,load.entry.stamp,load.entry.change=load.id,load.stamp,1
+    zone=work_zone(load.js,worker,"terrain source pieces")
     load.ok=data_chunks_allocate(&load.entry,context.allocator,load.js,worker)
+    base.profile_end(zone)
 }
 
 // Puts what a load read among the sources, waiting for its job; nil when it
 // could not be read or does not fit. Frees the load.
 @(private)
 data_load_end :: proc(data:^Terrain_Data,load:^Source_Load,a:^host.Assets,problems:^core.Problems,terrains:^core.Table(Terrain)) -> (entry:^Data_Source) {
-    if jobs.pending(&load.counter) {jobs.wait(load.js,jobs.OWNER,&load.counter)}
+    work_await(data,load.js,&load.counter)
+    if data.counts!=nil {work_timing_count(&data.counts.loads,load.timing)}
     for held,i in data.loads {if held==load {ordered_remove(&data.loads,i);break}}
     defer data_load_free(load)
     e:=source_owner(terrains,load.id)
@@ -610,6 +719,11 @@ data_version :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u
     return i<chunks?entry.versions[i]:entry.nodes[i-chunks]
 }
 
+// How many times the samples of node i of entry changed: what collides
+// there is read again when it differs, and not when a page comes.
+@(private)
+data_edits :: #force_inline proc "contextless" (entry:^Data_Source,i:int) -> u32 {return i<len(entry.edits)?entry.edits[i]:0}
+
 @(private)
 data_ready :: proc(data:^Terrain_Data,settings:Terrain_Settings,allocator:=context.allocator) -> bool {
     if data.ready {return true}
@@ -631,7 +745,11 @@ data_mark :: proc(entry:^Data_Source,change:Change) {
     if change.changed {data_ground_mark(entry,change.low,change.high)}
     low,high:=chunk_range(&entry.source,change)
     for z in low.z..=high.z {for y in low.y..=high.y {for x in low.x..=high.x {
-        if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {data_mark_chunk(entry,index);data_mark_nodes(entry,index)}
+        if index:=chunk_index(&entry.source,{i32(x),i32(y),i32(z)});index>=0 {
+            data_mark_chunk(entry,index)
+            data_mark_nodes(entry,index)
+            for at:=index;at>=0;at=quad_parent(&entry.quad,at) {entry.edits[at]+=1}
+        }
     }}}
 }
 // A chunk takes the change of the source: a page that came into memory marks
@@ -798,12 +916,12 @@ terrain_resident_free :: proc(resident:^Terrain_Resident) {
 resident_pieces_free :: proc(resident:^Terrain_Resident) {
     for &source in resident.sources {resident_source_free(resident,&source)}
     for &owner in resident.owners {resident_owner_free(&owner)}
-    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.near);delete(resident.bodies);delete(resident.members)
+    delete(resident.sources);delete(resident.owners);delete(resident.splits);delete(resident.places);delete(resident.stack);delete(resident.moves);delete(resident.targets);delete(resident.bodies);delete(resident.members);delete(resident.ground_heights);delete(resident.ground_holes)
     piece_border_destroy(&resident.border)
 }
 @(private)
 resident_owner_free :: proc(owner:^Resident_Owner) {
-    delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
+    delete(owner.spare);delete(owner.chunks);delete(owner.nodes);delete(owner.changed);delete(owner.visit);delete(owner.kept)
 }
 @(private)
 resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source) {
@@ -813,8 +931,9 @@ resident_source_free :: proc(resident:^Terrain_Resident,source:^Resident_Source)
         piece_release(resident,&chunk)
         staged_release(resident,&chunk)
     }
+    for &ground in source.grounds {resident_mesh_release(resident,ground.mesh)}
     resident_texture_release(resident,source.table)
-    delete(source.chunks);delete(source.deep);delete(source.changed);delete(source.dirty);delete(source.pending);delete(source.staged)
+    delete(source.chunks);delete(source.grounds);delete(source.deep);delete(source.changed);delete(source.dirty);delete(source.pending);delete(source.staged)
     delete(source.join.cuts)
     source^={}
 }
@@ -827,20 +946,20 @@ resident_source :: proc(resident:^Terrain_Resident,entry:^Data_Source,e:core.Ent
     if found!=nil && found.quad==entry.quad && len(found.chunks)==count {return found}
     next:=Resident_Source{id=entry.id,owner=e,quad=entry.quad}
     allocator:=resident.assets.allocator
-    e0,e2,e3,e4,e5,e6:runtime.Allocator_Error
+    e0,e1,e2,e3,e4,e5,e6:runtime.Allocator_Error
     next.chunks,e0=make([]Resident_Chunk,count,allocator)
+    next.grounds,e1=make([]Ground_Piece,count,allocator)
     next.deep,e2=make([]bool,chunks,allocator)
     next.changed,e3=make([dynamic]u32,0,count,allocator)
     next.dirty,e4=make([]bool,count,allocator)
     next.pending,e5=make([dynamic]u32,0,count,allocator)
     next.staged,e6=make([dynamic]u32,0,count,allocator)
-    if e0!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || found==nil && append(&resident.sources,Resident_Source{})!=1 {
-        delete(next.chunks,allocator);delete(next.deep,allocator);delete(next.changed)
+    if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || found==nil && append(&resident.sources,Resident_Source{})!=1 {
+        delete(next.chunks,allocator);delete(next.grounds,allocator);delete(next.deep,allocator);delete(next.changed)
         delete(next.dirty,allocator);delete(next.pending);delete(next.staged)
         source_memory(problems,e,resident.assets,entry.id)
         return nil
     }
-    for &chunk in next.chunks[:chunks] {chunk.wanted.collision=true}
     for i in 0..<count {next.dirty[i]=true;append(&next.pending,u32(i))}
     if found==nil {found=&resident.sources[len(resident.sources)-1]} else {resident_source_free(resident,found)}
     found^=next

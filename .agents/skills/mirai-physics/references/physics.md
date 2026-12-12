@@ -118,12 +118,17 @@ poses -> bullets -> tree -> char ground -> events -> broken joints -> sleep -> h
 
 - **Broad phase:** static + moving fattened AABB trees; pair dedup on shorter body contact list;
   parallel batch buffer (`contact_capacity`, deterministic serial fallback on overflow);
-  `world_rebuild_static` rebuilds static tree at 50% dirty (tracked in tree state).
+  `world_rebuild_static` rebuilds the static tree at 50% dirty (tracked in tree state).
+  `world_stats` reports `body_insertions`, `static_insertions` (shape proxies entering that tree)
+  and `static_rebuilds` (successful builds of at least three leaves) since world creation.
+  These measurements stay outside the state hash and snapshots.
 - **Narrow phase:** closed forms, 15-axis box-box SAT, Gauss-map + axis-cache hull SAT
   (`Contact.sat`, `LINEAR_SLOP`), GJK+SAT/EPA (`collide_convex`, `CONVEX_MARGIN` for cylinders),
   rounded core SAT + GJK fallback; `MANIFOLD_MAX_POINTS`; carried manifolds (`Contact.relative`,
   `Stats.carried_contacts`; bypassed for overlaps/one-way/chars/twins/cuts); meshes group into
-  `Manifold_Block`s; warm start by feature id or `MATCH_DISTANCE`.
+  `Manifold_Block`s; warm start by feature id or `MATCH_DISTANCE`. Meshes and heightfields reduce
+  a full group of triangle contacts to its support points before adding more. The first support
+  compares relative projections so translating the patch preserves the choice.
 - **Soft-step solver:** per substep: velocity integrate (implicit gyroscopic) -> warm start ->
   biased solve -> position integrate -> unbiased relaxation (2D CoP friction + torsion).
   `contact_hertz` capped at quarter substep freq; restitution applied once at end (no deep-
@@ -167,7 +172,8 @@ Analytic water volumes in snapshot (drawn by [`water`](../../mirai-world/referen
   twin). Public queries: `fluid_sample`, `fluids_overlap`, `fluid_bounds`, `fluid_surface`,
   `fluid_holds`. Integration `Fluid_Waves` generates Pierson-Moskowitz waves from `Wind`; a river
   takes only its ripples (`physics.fluid_waves` without a `ripple_cell`); overlapping fluids report
-  `physics.fluid_overlap` (`fluids_meet`).
+  `physics.fluid_overlap` (`fluids_meet`), dry boxes excepted. `Fluid.fill` shortens a dry box from
+  its floor up (`fluids_sync`; whole at 1: no sim fluid), which the `modular` plugin writes.
 - **Spectral waves (`model = Fourier`, `fluid_spectrum.odin`):** a gaussian field of the Phillips
   spectrum by inverse FFT over `SPECTRUM_CASCADES` patches, with choppy displacement and its
   Jacobian (Tessendorf 2004, eq. 36-47; design and every choice in
@@ -291,7 +297,9 @@ deterministic order.
 `world_debug_draw(&w, &out, flags, region, layers)` writes `Debug_Draw{lines, points}`
 (`Shapes`/`Bounds`/`Contacts`/`Joints`/`Centers`/`Fluids`, zero-alloc, renderer-independent;
 `Debug_Line` with `Debug_Kind`, `Debug_Point`, `lines_dropped`/`points_dropped`). `region` at
-zero draws whole world; rounded shapes draw unrounded. `shape_debug_draw` draws one shape
+zero draws whole world; rounded shapes draw unrounded. `Debug_Draw.place` can place the shapes
+by their user data for a capture between ticks. Contacts and bounds stay in simulation space.
+`shape_debug_draw` draws one shape
 (`false` on stale handle).
 
 ## Known limits

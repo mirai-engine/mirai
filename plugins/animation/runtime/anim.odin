@@ -105,8 +105,9 @@ Animation_Progress :: struct {
 }
 
 // Everything a game asks of the animation of its entities: one storage for every rig.
-@(storage,queue)
+@(storage,queue,copy="animation_requests_copy")
 Animation_Requests :: struct {
+    preview:bool, // requests in the editing world belong to that world
     timeline:core.Queue(Animation_Command), // timeline.odin
     match_goals:core.Queue(Match_Goal),
     plays:core.Queue(Play_Request),
@@ -115,6 +116,13 @@ Animation_Requests :: struct {
     warps:core.Queue(Motion_Target_Request),
     locomotion:core.Queue(Motion_Locomotion),
     attaches:core.Queue(Attach_Request), // attach: the sockets Bone_Attachments are asked to be at
+}
+
+// A preview or Play can enqueue its own requests on the copy before the first Input.
+animation_requests_copy :: proc(dst,src:^Animation_Requests) -> bool {
+    if dst==src {return true}
+    empty:Animation_Requests
+    return core.value_copy(dst,&empty if src.preview else src,type_info_of(Animation_Requests))
 }
 
 // What the animation of an entity tells in a tick. Marker: a playing Animation crossed a marker of
@@ -287,7 +295,6 @@ Playing :: struct {
 // not share the finished pose of another of that skeleton through Pose_Source:
 // it poses that skeleton. One whose Pose_Source names another rig takes its
 // pose: leader is that rig.
-// skeleton none: its mesh still arrives, and the rig waits for it, without a pose.
 Rig :: struct {entity:core.Entity,skeleton:base.Asset_Id,leader,attachment:core.Entity}
 // A rig that follows another, and how many leaders are above it (max: it is in a loop).
 Rig_Follow :: struct {entity:core.Entity,depth:u32}
@@ -311,8 +318,7 @@ Playback :: struct {
     follow_order:[dynamic]Rig_Follow, // the rigs that follow another, each after the rig it follows
     rigs_stamp:u64,
     rigs_seen:[3]core.Seen, // the meshes and the pose sources the rigs were made from
-    rigs_assets,rigs_structure:u64, // the stamp of the assets and their structure then
-    rigs_looked:u64, // moves when what the rigs show may have changed
+    rigs_registry:u64, // revision of the mesh and skeleton dependencies
     hierarchy_seen:[3]core.Seen, // the parents, names and targets the bones of the rigs were bound with
     hierarchy_shapes:[2]core.Shape, // and the rows of the transforms and the animations
     hierarchy_stamp:u64, // moves when any of them does
@@ -402,6 +408,8 @@ animation_tick :: proc(
     if !time.playing {tick_dt=frame.dt if finite(frame.dt) && frame.dt>0 else 0}
     if core.touched(parents,&playback.hierarchy_seen[0]) | core.touched(names,&playback.hierarchy_seen[1]) | core.touched(targets,&playback.hierarchy_seen[2]) | core.reshaped(transforms,&playback.hierarchy_shapes[0]) | core.reshaped(animations,&playback.hierarchy_shapes[1]) {playback.hierarchy_stamp+=1}
     stamp:=playback.hierarchy_stamp+playback.rigs_stamp+1
+    zone:=host.profile_part(app,"animation.clocks")
+    defer {base.profile_end(zone)}
     if !actions_prepare(actions,requests,characters,animations,playback,events,app,remotes,played,time,problems,sources) {return}
     for value in core.take(&requests.values) {
         state:=constraint_playing(core.ref(playback),value.entity)
@@ -427,11 +435,6 @@ animation_tick :: proc(
         skeletal:=row<rig_count
         e:=playback.rigs[row].entity if skeletal else core.entity_at(animations,row-rig_count)
         if !skeletal && rig_find(playback,e)>=0 {continue}
-        if skeletal && playback.rigs[row].skeleton=={} {
-            // What is asked of a rig that waits for its mesh waits with it.
-            for &asked in entity_requests(commands,e) {asked.pending=true}
-            continue
-        }
         // An entity with a pace of its own advances by its own time.
         pace:=core.pace_of(clock,paces,e) if time.playing else 1
         dt:=tick_dt*pace
@@ -481,16 +484,35 @@ animation_tick :: proc(
             name:[base.ASSET_ID_TEXT]u8
             core.report(problems,e,"animation.asset","Animation.asset names %s, which cannot be played: it is missing, is not an .anim or a .character, or is damaged; asset_errors of engine.diagnostics says which, and importing it again fixes a damaged one",host.assets_name(app.assets,animation.asset,&name))
         }
-        facing:=mm.FORWARD;placed:=mm.TRANSFORM_IDENTITY
-        if state.program.matched {if world,ok:=constraint_world(transforms,parents,nil,e);ok {placed=world;facing=mm.quat_rotate(world.rotation,facing)}}
+        // Matching needs the bones and rest pose even on a rig's first tick.
+        content_id:=content.id if content!=nil else animation.asset
+        generation:=content.generation if content!=nil else 0
+        changed:=state.asset!=content_id || state.generation!=generation
+        if skeletal {
+            state.leader=playback.rigs[row].leader
+            skeleton:=playback.rigs[row].skeleton
+            definition:=skeleton_content(skeleton_assets,app.assets,app.allocator,skeleton)
+            if definition==nil {
+                if skeleton_assets!=nil {asset_problem(problems,e,app.assets,"animation.skeleton","the mesh of its Mesh_Renderer",skeleton,content_error(skeleton_assets.contents[:],skeleton))}
+                continue
+            }
+            if changed || state.skeleton!=definition.id || state.skeleton_revision!=definition.revision || len(state.bindings)==0 || content!=nil && state.tracks==0 {
+                if !skeleton_bind(playback,state,definition,content,transforms) {memory_problem(problems,e,"the pose of its skeleton");continue}
+            }
+        }
         rig_goals:=entity_requests(match_goals,e)
+        facing:=mm.FORWARD;placed:=mm.TRANSFORM_IDENTITY
+        if state.program.matched || len(rig_goals)>0 {
+            if world,ok:=constraint_world(transforms,parents,nil,e);ok {
+                placed=world;facing=mm.quat_rotate(world.rotation,facing)
+            }
+        }
         program,programmed,program_valid:=program_resolve(state,animation,app,characters,dt,events,playback,content,problems,rig_goals,facing)
         if !program_valid {program_problem(problems,e,app.assets,animation,state.program.error);continue}
         if programmed {match_prebuild(state,animation,app,characters,sources,extras)}
         if programmed && state.clip_event.clip!=0 {
             clip_lifecycle(playback,events,&state.clip_event,.Interrupted,state.time,problems)
         }
-        content_id:=program.asset if programmed else content.id if content!=nil else animation.asset
         if !skeletal && content==nil {continue}
         sought:=edit.seek
         if programmed && edit.restart && sought<0 {sought=0}
@@ -499,8 +521,6 @@ animation_tick :: proc(
         previewing:=!time.playing && animation.playing
         if !time.playing && state.previewed && !previewing {sought=0}
         state.previewed=previewing
-        generation:=content.generation if content!=nil else 0
-        changed:=state.asset!=content_id || state.generation!=generation
         if changed {
             // A join can change clip handles. Remap the active clock by source and name.
             mapped:=lib.Clip(0)
@@ -532,18 +552,7 @@ animation_tick :: proc(
             mem.zero_slice(state.program.players[:])
             if !skeletal {state.hierarchy_stamp=0}
         }
-        if skeletal {
-            state.leader=playback.rigs[row].leader
-            skeleton:=playback.rigs[row].skeleton
-            definition:=skeleton_content(skeleton_assets,app.assets,app.allocator,skeleton)
-            if definition==nil {
-                if skeleton_assets!=nil {asset_problem(problems,e,app.assets,"animation.skeleton","the mesh of its Mesh_Renderer",skeleton,content_error(skeleton_assets.contents[:],skeleton))}
-                continue
-            }
-            if changed || state.skeleton!=definition.id || state.skeleton_revision!=definition.revision || len(state.bindings)==0 || content!=nil && state.tracks==0 {
-                if !skeleton_bind(playback,state,definition,content,transforms) {memory_problem(problems,e,"the pose of its skeleton");continue}
-            }
-        } else if state.skeleton!={} || state.hierarchy_stamp!=stamp || state.tracks==0 {
+        if !skeletal && (state.skeleton!={} || state.hierarchy_stamp!=stamp || state.tracks==0) {
             state.leader=core.NONE
             if !bind(playback,state,content,hierarchy,transforms,names,targets,animations,problems) {
                 core.report(problems,e,"animation.bind","the entities below this animated entity could not be bound: memory ran out; free memory, or animate fewer entities below it")
@@ -599,7 +608,11 @@ animation_tick :: proc(
         if !state.lod.skip {copy(playing_pose(state,.Local),playing_topology(state).rest[:])}
         if root,ok:=core.get(transforms,state.entity);ok {playing_pose(state,.Local)[0]=core.to_math(root)}
     }
-    pose_rows_run(playback,transforms,&app.jobs if budget.parallel else nil,int(budget.job_grain))
+    base.profile_end(zone)
+    zone=host.profile_part(app,"animation.poses")
+    pose_rows_run(playback,transforms,&app.jobs if budget.parallel else nil,int(budget.job_grain),zone.profile)
+    base.profile_end(zone)
+    zone=host.profile_part(app,"animation.root")
     for &row in playback.work.rows {
         state:=&playback.states[row.state]
         e:=state.entity
@@ -715,39 +728,41 @@ animation_valid :: proc "contextless" (animation:Animation) -> bool {
 
 // The rigs of the world, found again when its meshes or skins change. A mesh
 // with a Pose_Source shares the finished pose of its rig when both
-// have one skeleton; otherwise it is a rig that takes the pose of that one. A
-// mesh that still arrives is a rig that waits: whether it is skinned is not
-// known yet, and animating it as entities without bones would pose it wrong.
+// have one skeleton; otherwise it is a rig that takes the pose of that one.
+// The registry knows the skeleton before geometry streams in. The timing
+// of a draw must not decide the first tick of a clip.
 @(private)
 rigs_update :: proc(playback:^Playback,meshes:^core.Table(erender.Mesh_Renderer,$A),skins:^core.Table(Pose_Source,$B),assets:^host.Assets,attachments:^core.Table(Bone_Attachment,.Read)=nil) -> bool {
-    if meshes==nil {if len(playback.rigs)>0 {clear(&playback.rigs);clear(&playback.follow_order);playback.rigs_stamp+=1};playback.rigs_seen,playback.rigs_assets,playback.rigs_structure={},0,0;return true}
+    if meshes==nil {
+        if len(playback.rigs)>0 {
+            clear(&playback.rigs);clear(&playback.follow_order);playback.rigs_stamp+=1
+        }
+        playback.rigs_seen,playback.rigs_registry={},0
+        return true
+    }
     // Kept only when the rigs were made: without memory they are made again.
-    seen,loaded:=playback.rigs_seen,assets_stamp(assets)
+    seen:=playback.rigs_seen
     moved:=core.touched(meshes,&seen[0])
     if skins!=nil {moved|=core.touched(skins,&seen[1])} else {moved|=seen[1]!={};seen[1]={}}
     if attachments!=nil {moved|=core.touched(attachments,&seen[2])} else {moved|=seen[2]!={};seen[2]={}}
-    if !moved && loaded==playback.rigs_assets {
-        if assets.structure==playback.rigs_structure {return true}
-        // Pieces of what is generated, as of a terrain, come and go: those no entity of the world shows are not of a rig.
-        if !meshes_concerned(meshes,assets,playback.rigs_structure) {playback.rigs_structure=assets.structure;return true}
-    }
-    skeleton_of :: proc(meshes:^core.Table(erender.Mesh_Renderer,$A),assets:^host.Assets,e:core.Entity) -> (skeleton:base.Asset_Id,arriving:bool) {
+    if !moved && assets.registry.revision==playback.rigs_registry {return true}
+    skeleton_of :: proc(meshes:^core.Table(erender.Mesh_Renderer,$A),assets:^host.Assets,
+        e:core.Entity) -> base.Asset_Id {
         static,has:=core.get(meshes,e)
-        if !has || static.mesh=={} {return}
-        mesh:=host.assets_mesh_shown(assets,static.mesh)
-        if mesh==nil || mesh.arriving {return {},true}
-        return mesh.skeleton if !mesh.failed else {},false
+        if !has || static.mesh=={} {return {}}
+        file,found:=asset.registry_find(&assets.registry,static.mesh)
+        if !found || file.kind!=asset.KIND_MESH {return {}}
+        return asset.registry_skeleton(&assets.registry,file)
     }
     rig_of :: proc(meshes:^core.Table(erender.Mesh_Renderer,$A),skins:^core.Table(Pose_Source,$B),assets:^host.Assets,attachments:^core.Table(Bone_Attachment,.Read),row:int) -> (rig:Rig,ok:bool) {
         e:=core.entity_at(meshes,row)
-        skeleton,arriving:=skeleton_of(meshes,assets,e)
-        if arriving {return {entity=e},true}
+        skeleton:=skeleton_of(meshes,assets,e)
         if skeleton=={} {return}
         rig={entity=e,skeleton=skeleton}
         if attachments!=nil {if attachment,has:=core.get(attachments,e);has && attachment.enabled {rig.attachment=attachment.rig}}
         if skins!=nil {
             if source,has:=core.get(skins,e);has {
-                leader,_:=skeleton_of(meshes,assets,source.rig)
+                leader:=skeleton_of(meshes,assets,source.rig)
                 if leader=={} || leader==skeleton || source.rig==e {return}
                 rig.leader=source.rig
             }
@@ -774,22 +789,8 @@ rigs_update :: proc(playback:^Playback,meshes:^core.Table(erender.Mesh_Renderer,
         if !follow_order_update(playback) {playback.rigs=previous;delete(next);return false}
         delete(previous);playback.rigs_stamp+=1
     }
-    playback.rigs_seen,playback.rigs_assets,playback.rigs_structure=seen,loaded,assets.structure
-    playback.rigs_looked+=1
+    playback.rigs_seen,playback.rigs_registry=seen,assets.registry.revision
     return true
-}
-
-// Whether a change of the structure of the assets since `seen` is of a mesh that is shown.
-@(private)
-meshes_concerned :: proc(meshes:^core.Table(erender.Mesh_Renderer,$A),assets:^host.Assets,seen:u64) -> bool {
-    changes,complete:=host.assets_structure_changes(assets,seen)
-    if !complete {return true}
-    for change in changes {if change.id=={} {return true}}
-    for row in 0..<core.count(meshes) {
-        mesh:=core.at(meshes,row).mesh
-        for change in changes {if change.id==mesh {return true}}
-    }
-    return false
 }
 
 // The rigs that follow another, by how many leaders are above them, so that
@@ -1176,13 +1177,6 @@ stack_root :: proc(state:^Playing,content:^host.Content_Animation,animation:Anim
     return
 }
 
-@(private)
-pose_sample :: proc(playback:^Playback,state:^Playing,content:^host.Content_Animation,animation:Animation,transforms:^core.Table(core.Transform,.Read),worker:=0) -> (faults:Pose_Faults) {
-    if len(state.bindings)==0 {return}
-    if !pose_base(playback,state,content,animation,transforms,state.fader,playing_pose(state,.Local),worker) {faults.memory=true;return}
-    return pose_layers(playback,state,content,animation,playing_pose(state,.Local),transforms,worker)
-}
-
 // The pose of the clip of the component that fader plays into local, which holds what each binding
 // starts from. False without room to blend.
 @(private)
@@ -1489,29 +1483,62 @@ Animation_Settings :: struct {
 }
 ANIMATION_SETTINGS_DEFAULT :: Animation_Settings{requests=256,match_goals=4096}
 
+// Keep the bindings (including the rest of animated entities) and the room for sampling.
+// A preview pose is neither a starting pose for inertia nor a query for the first search.
+@(private)
+playing_start :: proc(state:^Playing) {
+    stack:=state.stack
+    if stack!=nil {
+        mem.zero_slice(stack.clips[:])
+        mem.zero_slice(stack.layers[:])
+        stack.parameters,stack.suppressions,stack.suppression={},{},NO_SUPPRESSION
+        stack.slots,stack.blend=0,{}
+        inertia:=&stack.inertia
+        inertia^={poses=inertia.poses,history=inertia.history,bones=inertia.bones,curves=inertia.curves}
+    }
+    clear(&state.curves)
+    clear(&state.program.players)
+    state^={
+        entity=state.entity,clip=-1,stack=stack,program={players=state.program.players},
+        asset=state.asset,generation=state.generation,curves=state.curves,
+        bindings=state.bindings,tracks=state.tracks,bound=state.bound,
+        hierarchy_stamp=state.hierarchy_stamp,owned_topology=state.owned_topology,
+        shared_topology=state.shared_topology,skeleton=state.skeleton,
+        skeleton_revision=state.skeleton_revision,mirror_plane=state.mirror_plane,body=state.body,
+        pose_slab=state.pose_slab,pose_count=state.pose_count,follow=state.follow,
+    }
+    if state.skeleton=={} {copy(playing_pose(state,.Local),playing_topology(state).rest[:])}
+}
+
 // The room of the requests of a tick, and what did not fit or was invalid in them. What the editor
 // played while the world did not play is its preview (a scrubbed timeline, the actions it drove):
 // on the first tick that plays, as in the copy Play starts from, the clips start again from their
 // components, no action plays and what the editor asked is dropped, so none of it reaches the game.
 @(step="input fixed",loops="game editor",stage="begin")
-animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time) {
+animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation_Settings,
+    problems:^core.Problems,playback:^Playback,actions:^Action_Runtime,time:core.Time,
+    events:^Animation_Events,modifiers:^Modifier_Runtime,characters:core.Ref(Character_Assets),
+    motion:^Motion_Runtime) {
     if time.playing && playback.previewed {
-        for &state in playback.states {
-            state.asset={}
-            state.clip_event={}
-            if stack:=state.stack;stack!=nil {
-                mem.zero_slice(stack.clips[:]);stack.suppressions={};stack.suppression=NO_SUPPRESSION
-            }
-            state.restore_time=nil
-            state.started=false
+        // A copy already dropped Edit's queues and may have accepted game requests.
+        // Only an in-place start still owns the preview queues.
+        if requests.preview {
+            empty:Animation_Requests
+            core.value_copy(requests,&empty,type_info_of(Animation_Requests))
         }
+        for &state in playback.states {playing_start(&state)}
+        clear(&playback.searches)
         for &state in actions.states {
             state.slots={}
             for &windows in state.windows {clear(&windows)}
         }
-        clear(&requests.timeline.items);clear(&requests.plays.items)
+        // Only the events aged at the end of the editor frame belong to the preview.
+        core.log_drop(&events.log,events.kept)
+        events.kept=0
+        for &instance in motion.instances {motion_restart(&instance,instance.entity)}
+        modifiers_start(modifiers,characters.ptr,problems)
     }
-    playback.previewed=!time.playing
+    playback.previewed,requests.preview=!time.playing,!time.playing
     code,capacity,setting:="animation.requests",int(settings.requests),"Animation_Settings.requests"
     if !program_array_reserve(&playback.work.request_order,max(capacity,int(settings.match_goals))) {
         memory_problem(problems,core.NONE,"the ordering of animation requests")
@@ -1663,15 +1690,13 @@ playback_searched :: proc(playback:^Playback,state:^Playing) -> ^Match_Searched 
     return &playback.searches[row]
 }
 
-// The last search of the matching of a rig, as inspection replays it; none in a copy of the world
-// until it searches again.
-match_searched :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (searched:Match_Searched,ok:bool) {
-    if playback.ptr==nil {return}
-    state:=constraint_playing(playback,entity)
+// The inspected state and its diagnostic record. A copy starts without a search.
+match_inspection :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (state:^Playing,searched:Match_Searched) {
+    state=constraint_playing(playback,entity)
     if state==nil {return}
     row:=mem.ptr_sub(state,&playback.states[0])
-    if row<0 || row>=len(playback.searches) {return}
-    return playback.searches[row],playback.searches[row].search!=0
+    if row>=0 && row<len(playback.searches) {searched=playback.searches[row]}
+    return
 }
 
 // The poses of a state: Local, Sampled and Previous are its local poses, which Playback keeps and a

@@ -316,8 +316,11 @@ fade), and drops unrequested effects.
   (`Emitter_Clock.program_until` -> `Gpu_Emitter.birth_limit`; none before it starts), and its
   effect says `max_particles` (`particle_program_check` refuses it otherwise).
 - Each active program supplies emit, simulate, and stage pipelines (`_hw` when tracing); sprite and
-  mesh vertex pipelines are shared. Editor [debugging](vfx-editor.md#debugging) reads
-  `emitter_ranges`.
+  mesh vertex pipelines are shared. `particles_frame` asks for the shared stages, those of
+  every program in use (`programs_find`) and the blend stage of each sprite emitter's material
+  program (`blend_stage`) in the same frame, so with a window the driver compiles them
+  together and the particles appear once, with their materials. Editor
+  [debugging](vfx-editor.md#debugging) reads `emitter_ranges`.
 
 [vfx-domain]: ../../mirai-rendering/references/shaders.md#programs
 

@@ -685,7 +685,8 @@ job_test_start :: proc(job:^Job) -> ^Job {
     job.test_build=test_build_plan(job.engine_root,job.compiler,job.package_folder,executable,probe_flags(job),a,tests=!program)
     job.started=time.now()
     job.testing=true
-    if !test_build_start(&job.test_build,child_environment(job.engine_root,context.temp_allocator)) {
+    // Linking the tool needs the same transitive engine and plugin dependencies as running it.
+    if !test_build_start(&job.test_build,program_environment(job,context.temp_allocator)) {
         job.result.text=job.test_build.said
         return job_fail(job,.Compiler_Failed)
     }

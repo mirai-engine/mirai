@@ -2,6 +2,7 @@ package editor
 
 import "core:fmt"
 import "core:math"
+import vmem "core:mem/virtual"
 import "core:os"
 import "core:slice"
 import "core:strings"
@@ -10,6 +11,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:host"
 import "mirai:project"
+import renderer "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -32,12 +34,15 @@ Api_Profile_Capture_Params :: struct {
     wait:int `mirai:"optional,min=0,max=900,unit=s,label=With advance: how long to queue for a compilation or another measurement that runs and for what the frames draw to be made (the pending of engine.status); past it the call fails"`,
     memory:bool `mirai:"optional,label=Also sample the memory at the end of each frame, in a zone memory of the frame: what the tables and storages of the World hold (the one Play runs, else the scene's), the process and the GPU"`,
     allow_limited:bool `mirai:"optional,label=Measure with VSync or a frame limit or graphics validation on, or without advance while the frames draw stand-ins for what is being made; the call refuses otherwise and says how to turn them off. The summary says comparable:false"`,
+    budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
 Api_Profile_Id_Params :: struct {
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     top:int `mirai:"optional,min=1,max=64,clamp,label=Zones and GPU passes in the summary"`,
+    budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
 Api_Profile_Frames_Params :: struct {
+    transfers:bool `mirai:"optional,label=Include upload bytes, resource events and queue latency for each frame"`,
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     worst:int `mirai:"optional,min=1,max=16,clamp,label=The slowest frames when first is not given"`,
     first:int `mirai:"optional,min=-1,max=3599,label=First frame of a range by index in the capture; -1 takes the worst"`,
@@ -65,21 +70,58 @@ Api_Profile_Stat :: struct {
     name:string,
     mean_ms,p95_ms,max_ms:f32,
 }
-Api_Profile_Bounds :: struct {cpu,gpu,paced:int}
+Api_Profile_Bounds :: struct {cpu,gpu,paced,jobs:int}
 Api_Profile_Frame_Stats :: struct {
     count:int,
     mean_ms:f32 `mirai:"label=Of the time of a frame: from its start to the start of the next"`,
-    p50_ms,p95_ms,p99_ms,max_ms,min_ms:f32,
+    p50_ms:f32,
+    p95_ms:f32 `mirai:"label=19 frames of 20 took this or less"`,
+    p99_ms:f32 `mirai:"label=99 frames of 100 took this or less"`,
+    max_ms:f32 `mirai:"label=Of the worst frame, worst[0]"`,
+    min_ms:f32,
     fps:f32,
     cpu_ms:f32 `mirai:"label=Mean of the main thread when it was not waiting"`,
-    wait_ms:f32 `mirai:"label=Mean wait for a frame slot of the GPU"`,
+    wait_ms:f32 `mirai:"label=Mean wait for a frame slot or image acquisition"`,
     pacing_ms:f32 `mirai:"label=Mean wait for the frame limit or VSync"`,
     between_ms:f32 `mirai:"label=Mean from the end of a frame to the start of the next"`,
     gpu_ms:f32 `mirai:"label=Mean of the GPU over the frames whose GPU times came back"`,
     gpu_frames:int `mirai:"label=Frames whose every submission gave back its GPU times: gpu_ms and gpu count only them"`,
     bound:Api_Profile_Bounds `mirai:"label=Frames by what they waited for"`,
     spikes:int `mirai:"label=Frames over twice the median"`,
-    worst:[]int `mirai:"label=The slowest frames by index; the slowest first"`,
+    worst:[]int `mirai:"label=The slowest frames by index; the slowest first, and of those that tie the earliest"`,
+    budget_ms:f32 `mirai:"label=What a frame may take, as asked"`,
+    over_budget:int `mirai:"label=Frames that took more than budget_ms"`,
+    longest_block:Api_Profile_Block `mirai:"label=The longest run of consecutive frames over budget_ms by the wall time they took together: how long what is shown stayed behind"`,
+}
+Api_Profile_Block :: struct {
+    first:int `mirai:"label=Its first frame by index; -1 when no frame is over the budget"`,
+    frames:int,
+    ms:f32 `mirai:"label=The wall time of those frames together"`,
+}
+// wall_ms = work_ms + wait_ms + unknown_ms; parallel_ms is beside them.
+Api_Profile_Split :: struct {
+    wall_ms:f32 `mirai:"label=From the start of a frame to the start of the next"`,
+    work_ms:f32 `mirai:"label=Of the main thread inside its zones, without its waits"`,
+    wait_ms:f32 `mirai:"label=Main thread waiting for jobs, pacing, a GPU slot or the display"`,
+    unknown_ms:f32 `mirai:"label=Of the wall time inside no zone, in the frame outside its parts and between frames: nothing says what ran"`,
+    parallel_ms:f32 `mirai:"label=Summed over the other threads in their jobs: it ran beside the wall time, is no part of it and can exceed it"`,
+}
+Api_Profile_Loss :: struct {
+    code:Profile_Loss,
+    text:string `mirai:"label=What is missing and how to record without it"`,
+}
+Api_Profile_Cause :: struct {
+    frame:int `mirai:"label=The frame it is the cause of, by index in the capture"`,
+    code:Profile_Cause_Kind `mirai:"label=Zone: code of the main thread; Gpu_Wait: frame slot or image acquisition; Job_Wait: main thread waiting for jobs; Pacing: it waited for the frame limit or the display; Unknown: time inside no zone"`,
+    zone:string `mirai:"optional,label=Zone with the largest self time increase or the step with the longest Job_Wait when known"`,
+    owner:Profile_Owner `mirai:"optional,label=Who declares the loop function the zone measures; absent on a zone that measures none"`,
+    plugin:string `mirai:"optional,label=Of a Plugin owner"`,
+    ms:f32 `mirai:"label=What it took in the frame: of a zone its own time, where the zones inside it count in the innermost alone and the jobs of the other threads in none"`,
+    usual_ms:f32 `mirai:"label=The median of that over the frames of the capture"`,
+    outlier:bool `mirai:"label=ms is over usual_ms; false: the frame took what its frames usually take"`,
+    confirmed:bool `mirai:"label=Measured inside what it names; false: a hypothesis, as nothing names the time or zones were lost, which next settles"`,
+    evidence:string `mirai:"label=The numbers it rests on"`,
+    next:string `mirai:"label=The call that confirms or refutes it"`,
 }
 Api_Profile_Zone :: struct {
     name:string,
@@ -127,8 +169,12 @@ Api_Profile_Summary :: struct {
     frames_recorded:int `mirai:"optional"`,
     frames_requested:int,
     conditions:Profile_Conditions `mirai:"optional,label=How it was measured"`,
-    comparable:bool `mirai:"optional,label=Measured without VSync or a frame limit or graphics validation: its frame time is the cost"`,
+    run:Profile_Run `mirai:"optional,label=Build fingerprints, startup pipeline store, tick before recording and first drawn camera"`,
+    comparable:bool `mirai:"optional,label=Without losses: whole and measured so that its times are the cost of its frames"`,
+    losses:[]Api_Profile_Loss `mirai:"optional,label=What it lacks or was measured under that keeps it from comparing; the Profiler shows the same"`,
     frame:Api_Profile_Frame_Stats `mirai:"optional"`,
+    time:Api_Profile_Split `mirai:"optional,label=Where the wall time went, as the mean of the frames"`,
+    cause:Api_Profile_Cause `mirai:"optional,label=What the worst frame took its time in; profile.frames says it of any frame, and the Profiler of the frame it shows"`,
     presentation:Api_Profile_Presentation `mirai:"optional,label=The images given to the display, the generated ones included"`,
     parts:[]Api_Profile_Stat `mirai:"optional,label=The parts of the frame by their mean time; other: what the frame took besides them; between: what ran between frames"`,
     zones:[]Api_Profile_Zone `mirai:"optional,label=The other zones that cost the most by their own time"`,
@@ -136,6 +182,10 @@ Api_Profile_Summary :: struct {
     workers:Api_Profile_Workers `mirai:"optional"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
+    lost_transfers:int `mirai:"optional,label=Transfer events omitted across the capture"`,
+    lost_passes:u64 `mirai:"optional,label=GPU pass details omitted from the recording"`,
+    allocation_sources:[]Profile_Allocation `mirai:"optional,label=Largest exclusive allocations across all frames, by bytes. profile.frames gives the full breakdown"`,
+    hidden_allocation_sources:int,
     allocating_frames:int `mirai:"optional,label=Frames whose code allocated from the allocator of the application; a stable frame allocates nothing (profile.frames says how much)"`,
     notes:[]string `mirai:"optional,label=What to know before reading the numbers"`,
 }
@@ -185,7 +235,14 @@ Api_Profile_Frame :: struct {
     gpu_ms:f32 `mirai:"label=Of its own submissions"`,
     gpu_measured:bool `mirai:"label=Every submission of the frame gave back its GPU times; without them gpu_ms and gpu are partial"`,
     bound:Profile_Bound `mirai:"label=What it waited for"`,
+    time:Api_Profile_Split `mirai:"label=Where its wall time went"`,
+    cause:Api_Profile_Cause `mirai:"optional,label=What it took its time in"`,
     workers_busy_ms:f32,
+    waits:rhi.Frame_Waits `mirai:"label=GPU slot and image acquisition costs. Submission identifies the previous use of the slot when submitted"`,
+    waited_frame:int `mirai:"label=Capture index of the submission awaited, -1 if unknown or outside the capture"`,
+    job_waits:[]Profile_Job_Wait `mirai:"optional,label=Blocked job counter intervals ending in this frame. An absent step means the caller is unknown"`,
+    job_wait_ms:f32 `mirai:"label=Main thread unable to help while waiting for a job counter"`,
+    workers:[]Api_Profile_Worker `mirai:"label=By worker, from worker 1. Completed job intervals overlapping this frame"`,
     jobs:int,
     zones:[]Api_Profile_Tree `mirai:"label=Of the main thread by start"`,
     hidden_zones:int `mirai:"label=Deeper or shorter than asked or past the most listed"`,
@@ -193,11 +250,19 @@ Api_Profile_Frame :: struct {
     commands:rhi.Pass_Commands `mirai:"label=Of all its passes: draws, indirect draws and their records, dispatches and pipeline binds"`,
     drawn:Api_Profile_Drawn `mirai:"optional,label=What the GPU counted of it, when that came back with its passes"`,
     allocations:Api_Allocations `mirai:"label=What the allocator of the application gave in it; a stable frame gives nothing"`,
+    allocation_sources:[]Profile_Allocation `mirai:"optional,label=Exclusive requests of zones ending in this frame. Unmatched totals have unknown origin"`,
+    load:host.Load_Frame `mirai:"optional,label=Load sample. Reported systems gave fresh evidence and busy can include earlier observations"`,
+    lost_zones,lost_passes:u64,
+    transfers:renderer.Transfer_Report `mirai:"optional,label=Transfers recorded across submissions. Ready means installed, independent of visibility. Lost counts missing events"`,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
+}
+Api_Profile_Worker :: struct {
+    busy_ms:f32 `mirai:"label=Elapsed in jobs outside observed counter waits. Other stalls may be included"`,
+    wait_ms:f32 `mirai:"label=Unable to help while a job counter was pending"`,
 }
 Api_Profile_Frames :: struct {
     id:int,
-    cold:bool `mirai:"label=Some frames began on a GPU that idled and lowered its clock: their times read high and are no measurement; profile.capture with advance warms it"`,
+    cold:bool `mirai:"label=Long gaps between frames may affect GPU timings. Use profile.capture with advance before comparing"`,
     frames:[]Api_Profile_Frame,
 }
 
@@ -247,19 +312,30 @@ Api_Profile_Difference :: struct {
     id:string `mirai:"label=Its value in id as text"`,
     blocking:bool `mirai:"label=It changes the times by itself"`,
 }
+Api_Profile_Compare_Loss :: struct {
+    capture:string `mirai:"label=base or id"`,
+    code:Profile_Loss,
+}
+Profile_Verdict :: enum u8 {Invalid,Saving,Mixed,Regression,Unchanged}
 Api_Profile_Compare :: struct {
     base,id:int,
     baseline:string `mirai:"optional,label=The baseline base is, instead of a capture"`,
-    comparable:bool `mirai:"label=No blocking difference and neither measured with VSync or a frame limit or graphics validation"`,
+    comparable:bool `mirai:"label=Matching conditions and no losses in either: what follows compares. false: only differences and losses and notes are given, and no change in time"`,
+    verdict:Profile_Verdict `mirai:"label=Invalid for unequal frame counts, blocking differences or losses. Saving for improvements only, Regression for worsening only, Mixed for both, Unchanged for neither. Checks the mean, frames over 16.667 ms, their longest block and p99 or worst frame above budget"`,
     differences:[]Api_Profile_Difference `mirai:"label=How their conditions differ"`,
-    mean_ms:Api_Profile_Delta `mirai:"label=Of the time of a frame"`,
-    p95_ms:Api_Profile_Delta,
-    cpu_ms:Api_Profile_Delta `mirai:"label=Mean of the main thread when it was not waiting"`,
-    gpu_ms:Api_Profile_Delta `mirai:"label=Mean of the GPU"`,
-    zones:[]Api_Profile_Change `mirai:"label=Own time per frame of the zones both have; the largest change first"`,
-    gpu:[]Api_Profile_Change `mirai:"label=The GPU passes both have; the largest change first"`,
-    only_in_base:[]string `mirai:"label=Zones only base has"`,
-    only_in_id:[]string `mirai:"label=Zones only id has"`,
+    losses:[]Api_Profile_Compare_Loss `mirai:"optional,label=What either lacks or was measured under that keeps them from comparing"`,
+    mean_ms:Api_Profile_Delta `mirai:"optional,label=Of the time of a frame"`,
+    p95_ms:Api_Profile_Delta `mirai:"optional"`,
+    p99_ms:Api_Profile_Delta `mirai:"optional"`,
+    max_ms:Api_Profile_Delta `mirai:"optional,label=Of the worst frame"`,
+    over_budget:Api_Profile_Delta `mirai:"optional,label=Frames over 16.667 ms, 60 frames a second"`,
+    longest_block_ms:Api_Profile_Delta `mirai:"optional,label=The wall time of the longest run of consecutive frames over 16.667 ms"`,
+    cpu_ms:Api_Profile_Delta `mirai:"optional,label=Mean of the main thread when it was not waiting"`,
+    gpu_ms:Api_Profile_Delta `mirai:"optional,label=Mean of the GPU"`,
+    zones:[]Api_Profile_Change `mirai:"optional,label=Own time per frame of the zones both have; the largest change first"`,
+    gpu:[]Api_Profile_Change `mirai:"optional,label=The GPU passes both have; the largest change first"`,
+    only_in_base:[]string `mirai:"optional,label=Zones only base has"`,
+    only_in_id:[]string `mirai:"optional,label=Zones only id has"`,
     notes:[]string `mirai:"label=What to know before reading the changes"`,
 }
 
@@ -277,6 +353,7 @@ Api_Profile_List_Item :: struct {
     frames:int,
     mean_ms,p95_ms:f32,
     mode,optimization,preset,document:string,
+    arena_bytes:uint `mirai:"label=Bytes used in this capture's arena including alignment padding"`,
 }
 Api_Profile_List :: struct {
     recording:int `mirai:"label=The capture that records; 0: none"`,
@@ -295,17 +372,17 @@ Api_Profile_Saved :: struct {
 
 @(private)
 profile_api_register :: proc(s:^Session,st:^Api_State) {
-    capture_default:=Api_Profile_Capture_Params{frames=120,advance=true,dt=HEADLESS_DT,top=12,wait=PROFILE_WAIT}
-    id_default:=Api_Profile_Id_Params{top=12}
+    capture_default:=Api_Profile_Capture_Params{frames=120,advance=true,dt=HEADLESS_DT,top=12,wait=PROFILE_WAIT,budget_ms=PROFILE_BUDGET_MS}
+    id_default:=Api_Profile_Id_Params{top=12,budget_ms=PROFILE_BUDGET_MS}
     frames_default:=Api_Profile_Frames_Params{worst=5,first=-1,count=1,depth=3,min_ms=0.02}
     compare_default:=Api_Profile_Compare_Params{top=12}
     api_register(s,st,{name="profile.capture",summary="Records frames to see where their time goes: a zone per part of the frame, per function of the loops and per job, the waits of the renderer and the GPU passes.",params=type_info_of(Api_Profile_Capture_Params),result=type_info_of(Api_Profile_Summary),defaults=&capture_default,run=api_profile_capture})
     api_register(s,st,{name="profile.stop",summary="Ends the capture that is recording before its frames are done; it keeps those it recorded.",params=type_info_of(Api_Profile_Id_Params),result=type_info_of(Api_Profile_Summary),defaults=&id_default,run=api_profile_stop})
     api_register(s,st,{name="profile.list",summary="The captures kept in memory and the one that is recording.",result=type_info_of(Api_Profile_List),flags={.Read_Only},run=api_profile_list})
-    api_register(s,st,{name="profile.summary",summary="What a capture says: where the time of its frames went and what bounds them, with notes on how to read it.",params=type_info_of(Api_Profile_Id_Params),result=type_info_of(Api_Profile_Summary),defaults=&id_default,flags={.Read_Only},run=api_profile_summary})
+    api_register(s,st,{name="profile.summary",summary="What a capture says: where the time of its frames went and what bounds them, what the worst frame took its time in, what the capture lacks and notes on how to read it.",params=type_info_of(Api_Profile_Id_Params),result=type_info_of(Api_Profile_Summary),defaults=&id_default,flags={.Read_Only},run=api_profile_summary})
     api_register(s,st,{name="profile.frames",summary="The slowest frames of a capture, or a range of them, zone by zone with their GPU passes: where a spike went.",params=type_info_of(Api_Profile_Frames_Params),result=type_info_of(Api_Profile_Frames),defaults=&frames_default,flags={.Read_Only},run=api_profile_frames})
     api_register(s,st,{name="profile.zone",summary="One zone across a capture: how its time spreads with and without what runs inside it, the zones around and inside it and the frames where it took the longest.",params=type_info_of(Api_Profile_Zone_Params),result=type_info_of(Api_Profile_Zone_Detail),flags={.Read_Only},run=api_profile_zone})
-    api_register(s,st,{name="profile.compare",summary="Two captures: whether they were measured alike and, zone by zone and pass by pass, what changed the most.",params=type_info_of(Api_Profile_Compare_Params),result=type_info_of(Api_Profile_Compare),defaults=&compare_default,flags={.Read_Only},run=api_profile_compare})
+    api_register(s,st,{name="profile.compare",summary="Two captures: whether they compare and, when they do, whether the later one saves time, with what changed the most zone by zone and pass by pass.",params=type_info_of(Api_Profile_Compare_Params),result=type_info_of(Api_Profile_Compare),defaults=&compare_default,flags={.Read_Only},run=api_profile_compare})
     api_register(s,st,{name="profile.save",summary="Keeps what profile.compare reads of a capture in the project as a baseline of that name, which profile.compare takes in a later session.",params=type_info_of(Api_Profile_Save_Params),result=type_info_of(Api_Profile_Saved),run=api_profile_save})
     load_default:=Api_Profile_Load_Params{top=PROFILE_LOAD_TOP}
     api_register(s,st,{name="profile.load",summary="Where the seconds of the last load of the document, of Play and of a section went: phase by phase, by kind of asset with the slowest, the loop functions meanwhile and what it waited for until a frame drew with all of it resident; Loading until then.",params=type_info_of(Api_Profile_Load_Params),result=type_info_of(Api_Profile_Loads),defaults=&load_default,flags={.Read_Only},run=api_profile_load})
@@ -344,7 +421,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
         }
         limits:=profile_limits(conditions)
         // What is being made is waited for below.
-        if p.advance {limits-={.Pending}}
+        if p.advance {limits-={.Stand_Ins}}
         if refusal:=profile_refusal(limits);refusal!="" {api.call_fail(call,api.SERVER_ERROR,refusal);return}
     }
     // The frames that settle draw as any call that draws: not while another
@@ -402,7 +479,7 @@ api_profile_capture :: proc(s:^Session,call:^api.Call) {
     for late:=0;s.app.profiler.recording && late<host.PROFILE_GPU_LATE;late+=1 {api_frames(s,1,p.dt)}
     host.profile_stop(s.app)
     profile_collect(s)
-    api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top)
+    api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms)
 }
 
 @(private)
@@ -411,7 +488,7 @@ api_profile_stop :: proc(s:^Session,call:^api.Call) {
     id:=s.profiles.recording
     if id==0 {api.call_fail(call,api.SERVER_ERROR,"Nothing is recording");return}
     host.profile_stop(s.app)
-    if c:=api_profile_get(s,call,id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top)}
+    if c:=api_profile_get(s,call,id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms)}
 }
 
 @(private)
@@ -425,10 +502,8 @@ api_profile_list :: proc(s:^Session,call:^api.Call) {
     list:=make([dynamic]Api_Profile_List_Item,call.allocator)
     for &c in s.profiles.captures {
         if c.id==0 || c.state==.Recording {continue}
-        totals:=make([]f64,len(c.frames),context.temp_allocator)
-        for f,i in c.frames {totals[i]=profile_frame_ms(f)}
-        spread:=profile_spread(totals)
-        append(&list,Api_Profile_List_Item{c.id,c.label,c.state,len(c.frames),profile_ms(spread.mean),profile_ms(spread.p95),c.conditions.mode,c.conditions.optimization,c.conditions.preset,c.conditions.document})
+        spread:=c.reading.spread
+        append(&list,Api_Profile_List_Item{c.id,c.label,c.state,len(c.frames),profile_ms(spread.mean),profile_ms(spread.p95),c.conditions.mode,c.conditions.optimization,c.conditions.preset,c.conditions.document,vmem.arena_total_used(&c.arena)})
     }
     slice.sort_by(list[:],proc(a,b:Api_Profile_List_Item) -> bool {return a.id<b.id})
     out.captures=list[:]
@@ -439,47 +514,50 @@ api_profile_list :: proc(s:^Session,call:^api.Call) {
 @(private)
 api_profile_summary :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Profile_Id_Params)
-    if c:=api_profile_get(s,call,p.id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top)}
+    if c:=api_profile_get(s,call,p.id);c!=nil {api.call_result(call,Api_Profile_Summary)^=profile_summary(c,p.top,p.budget_ms)}
 }
 
 // ---------------------------------------------------------------- summary
 
-profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary) {
+profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_MS) -> (out:Api_Profile_Summary) {
     context.allocator=context.temp_allocator
+    r:=&c.reading
     out.id,out.label,out.state=c.id,c.label,c.state
     out.frames_recorded,out.frames_requested=len(c.frames),c.requested
     out.conditions=c.conditions
-    out.comparable=profile_limits(c.conditions)=={} && c.cold==0
+    out.run=c.run
+    out.comparable=r.losses=={}
+    out.losses=profile_losses_out(r)
+    out.notes=r.notes
     out.lost_zones=c.lost
+    out.lost_passes=c.lost_passes
+    out.lost_transfers=r.lost_transfers
+    out.allocation_sources=c.largest_sources[:clamp(top,0,len(c.largest_sources))]
+    out.hidden_allocation_sources=c.source_count-len(out.allocation_sources)
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
     n:=len(c.frames)
-    if n==0 {
-        notes:=make([]string,1)
-        notes[0]="No frame was recorded: in a manual editor frames only run when asked to (advance, engine.step, editor.input)"
-        out.notes=notes
-        return
-    }
-    totals,cpu,wait,pacing,between:=make([]f64,n),make([]f64,n),make([]f64,n),make([]f64,n),make([]f64,n)
+    if n==0 {return}
+    cpu,wait,pacing,between:=make([]f64,n),make([]f64,n),make([]f64,n),make([]f64,n)
     for f,i in c.frames {
-        totals[i],cpu[i],wait[i]=profile_frame_ms(f),profile_frame_cpu_ms(f),f64(f.wait_ms)
+        cpu[i],wait[i]=profile_frame_cpu_ms(f),f64(f.wait_ms)
         pacing[i],between[i]=f64(f.pacing_ns)/1e6,f64(f.between_ns)/1e6
-        switch profile_frame_bound(f) {
-        case .Cpu: out.frame.bound.cpu+=1
-        case .Gpu: out.frame.bound.gpu+=1
-        case .Paced: out.frame.bound.paced+=1
-        }
     }
-    spread:=profile_spread(totals)
+    spread:=r.spread
+    out.frame.bound={r.bound[.Cpu],r.bound[.Gpu],r.bound[.Paced],r.bound[.Jobs]}
     out.frame.count=n
     out.frame.mean_ms,out.frame.p50_ms,out.frame.p95_ms=profile_ms(spread.mean),profile_ms(spread.p50),profile_ms(spread.p95)
     out.frame.p99_ms,out.frame.max_ms,out.frame.min_ms=profile_ms(spread.p99),profile_ms(spread.max),profile_ms(spread.min)
     if spread.mean>0 {out.frame.fps=profile_ms(1000/spread.mean)}
     out.frame.cpu_ms,out.frame.wait_ms=profile_ms(profile_spread(cpu).mean),profile_ms(profile_spread(wait).mean)
     out.frame.pacing_ms,out.frame.between_ms=profile_ms(profile_spread(pacing).mean),profile_ms(profile_spread(between).mean)
-    gpu:=profile_gpu_ms(c)
-    out.frame.gpu_ms,out.frame.gpu_frames=profile_ms(profile_spread(gpu).mean),len(gpu)
-    for t in totals {if t>2*spread.p50 {out.frame.spikes+=1}}
+    out.frame.gpu_ms,out.frame.gpu_frames=profile_ms(profile_spread(profile_gpu_ms(c)).mean),r.gpu_frames
+    out.frame.spikes=r.spikes
     out.frame.worst=profile_worst(c,min(3,n))
+    over:=profile_over(c,budget_ms)
+    out.frame.budget_ms,out.frame.over_budget=profile_ms(over.budget_ms),over.frames
+    out.frame.longest_block={over.block_first,over.block_frames,profile_ms(over.block_ms)}
+    out.time=profile_split_out(r.split)
+    out.cause=profile_cause_out(c,r.cause)
     out.presentation=profile_presentation(c,spread.mean*f64(n))
     if c.memory {out.memory=profile_memory(c)}
 
@@ -529,7 +607,6 @@ profile_summary :: proc(c:^Profile_Capture,top:int) -> (out:Api_Profile_Summary)
     for f in c.frames {busy+=f64(f.worker_ns)/1e6;jobs+=f64(f.jobs)}
     out.workers.busy_ms,out.workers.jobs_per_frame=profile_ms(busy/f64(n)),profile_ms(jobs/f64(n))
     if out.workers.threads>0 && spread.mean>0 {out.workers.utilization=profile_ms(busy/f64(n)/(f64(out.workers.threads)*spread.mean))}
-    out.notes=profile_notes(c,out)
     return
 }
 
@@ -555,13 +632,7 @@ profile_worst :: proc(c:^Profile_Capture,count:int) -> []int {
     return profile_largest(totals,count)
 }
 
-Profile_Limit :: enum u8 {Vsync,Frame_Limit,Validation,Pending}
-Profile_Limits :: bit_set[Profile_Limit;u8]
-
-// What keeps the frame time of a capture from being the cost of its frames:
-// waiting for the display or for a limit, or a graphics API that checks every
-// call. A window paces its frames as the graphics settings say; a headless
-// editor does not pace them.
+// The images the frames gave to the display, and how evenly.
 profile_presentation :: proc(c:^Profile_Capture,total_ms:f64) -> (out:Api_Profile_Presentation) {
     intervals:=0
     sum,square:f64
@@ -587,64 +658,27 @@ profile_presentation :: proc(c:^Profile_Capture,total_ms:f64) -> (out:Api_Profil
     return
 }
 
-profile_limits :: proc(k:Profile_Conditions) -> (limits:Profile_Limits) {
-    if !k.headless && k.vsync {limits+={.Vsync}}
-    if !k.headless && k.frame_limit>0 {limits+={.Frame_Limit}}
-    if k.validation {limits+={.Validation}}
-    if k.pending!={} {limits+={.Pending}}
+profile_losses_out :: proc(r:^Profile_Reading) -> []Api_Profile_Loss {
+    out:=make([dynamic]Api_Profile_Loss,context.temp_allocator)
+    for loss in Profile_Loss {
+        if loss in r.losses && len(out)<len(r.loss_texts) {append(&out,Api_Profile_Loss{loss,r.loss_texts[len(out)]})}
+    }
+    return out[:]
+}
+
+profile_split_out :: proc(s:Profile_Split) -> Api_Profile_Split {
+    return {profile_ms(s.wall),profile_ms(s.work),profile_ms(s.wait),profile_ms(s.unknown),profile_ms(s.parallel)}
+}
+
+profile_cause_out :: proc(c:^Profile_Capture,cause:Profile_Cause) -> (out:Api_Profile_Cause) {
+    out.frame,out.code=cause.frame,cause.kind
+    out.ms,out.usual_ms,out.outlier,out.confirmed=profile_ms(cause.ms),profile_ms(cause.usual_ms),cause.outlier,cause.confirmed
+    if cause.name>=0 && cause.name<len(c.names) && (cause.kind==.Zone || cause.kind==.Job_Wait) {
+        out.zone=c.names[cause.name]
+        if cause.name<len(c.owners) {out.owner,out.plugin=c.owners[cause.name].owner,c.owners[cause.name].plugin}
+    }
+    out.evidence,out.next=profile_cause_text(c,cause)
     return
-}
-
-// Why profile.capture does not measure with limits, and how to lift each; "" without them.
-profile_refusal :: proc(limits:Profile_Limits) -> string {
-    if limits=={} {return ""}
-    lifts:=make([dynamic]string,context.temp_allocator)
-    if .Vsync in limits {append(&lifts,`VSync is on: settings.set {"settings":{"Graphics_Settings":{"vsync":false}}} turns it off`)}
-    if .Frame_Limit in limits {append(&lifts,`frames are limited: settings.set {"settings":{"Graphics_Settings":{"frame_limit":0}}} lifts the limit`)}
-    if .Validation in limits {append(&lifts,"graphics API validation is on: open the editor without --validation")}
-    if .Pending in limits {append(&lifts,"the frames draw stand-ins for what is still being made, the pending of engine.status: advance waits for it, or wait until it is 0")}
-    return fmt.tprintf("The frame time would not be the cost of the frame: %s. A headless editor (mirai session start) paces nothing; allow_limited:true measures anyway, with comparable:false",strings.join(lifts[:],"; ",context.temp_allocator))
-}
-
-// What an agent should know before it reads the numbers.
-@(private)
-profile_notes :: proc(c:^Profile_Capture,out:Api_Profile_Summary) -> []string {
-    notes:=make([dynamic]string)
-    k:=c.conditions
-    n:=f64(out.frame.count)
-    if k.optimization!="Speed" && k.optimization!="Aggressive" {
-        append(&notes,fmt.tprintf("The engine is built with -o:%s: times are not those of a release; mirai build engine --release builds it at Speed before measuring",strings.to_lower(k.optimization)))
-    }
-    if k.write_checks {append(&notes,"MIRAI_CHECK_WRITES is on: every function of the loops checks what it writes")}
-    append(&notes,..c.loaded)
-    if k.validation {append(&notes,"Graphics API validation is on: CPU and GPU times are inflated; measure without it")}
-    if k.headless && !k.manual {append(&notes,"Headless: no display, so pacing and vsync do not apply")}
-    if k.manual {append(&notes,"Manual editor: frames run on request, so the wait between them is left out and a frame time is the work of that frame")}
-    if k.backend=="" {append(&notes,"No GPU: render and gpu are empty")}
-    if k.pending!={} {append(&notes,fmt.tprintf("The frames drew stand-ins for %s: neither the times nor what was drawn are those of the scene",api_pending_text(k.pending)))}
-    if c.cold>0 {
-        append(&notes,fmt.tprintf("%d of %d frames began more than %v after the one before, as calls run them one at a time: the GPU idled and lowered its clock, so their GPU times are inflated and the capture is not comparable; profile.capture with advance runs the frames back to back after warming the GPU",c.cold,len(c.frames),PROFILE_SETTLE_GAP))
-    }
-    if c.unsettled {
-        append(&notes,fmt.tprintf("The frames were still getting faster after %d frames (%v) run to let the GPU reach its clock: another program loads it or the scene gets cheaper as it runs; a second capture says whether the time holds",c.warmup,PROFILE_SETTLE_MAX))
-    } else if c.warmup>0 {
-        append(&notes,fmt.tprintf("%d frames ran before recording, until they stopped getting faster: a GPU that idled starts at a lower clock",c.warmup))
-    }
-    if f64(out.frame.bound.paced)>=n/2 {
-        append(&notes,fmt.tprintf("%d of %d frames wait for pacing (frame_limit %d, vsync %v): the frame time is the limit, not the cost; read cpu_ms, or lift the limit with settings.set",out.frame.bound.paced,out.frame.count,k.frame_limit,k.vsync))
-    } else if f64(out.frame.bound.gpu)>=n/2 {
-        append(&notes,fmt.tprintf("%d of %d frames wait for the GPU (wait_ms): CPU savings will not shorten them; the gpu passes say where the GPU goes",out.frame.bound.gpu,out.frame.count))
-        if k.vsync {append(&notes,"vsync is on: the wait for a frame slot includes the display; with VSync off (settings.set) it is only the GPU")}
-    }
-    drawn:=0
-    for f in c.frames {if f.drawn {drawn+=1}}
-    if k.backend!="" && out.frame.gpu_frames<drawn {append(&notes,fmt.tprintf("%d of %d drawn frames lack GPU times (a submission did not come back): gpu_ms and gpu leave them out",drawn-out.frame.gpu_frames,drawn))}
-    if len(c.pass_names)==1 && c.pass_names[0]=="frame" {append(&notes,"The GPU of this backend is measured per frame, not per pass: gpu has the whole frame only")}
-    if out.frame.spikes>0 {append(&notes,fmt.tprintf("%d frames took more than twice the median: profile.frames shows the worst with their zones",out.frame.spikes))}
-    if c.lost>0 {append(&notes,fmt.tprintf("%d zones were lost: record fewer frames for an exact count",c.lost))}
-    if c.state==.Stopped {append(&notes,fmt.tprintf("Stopped after %d of %d frames",len(c.frames),c.requested))}
-    if len(c.frames)<30 {append(&notes,"Fewer than 30 frames: percentiles are rough")}
-    return notes[:]
 }
 
 // ---------------------------------------------------------------- frames
@@ -665,7 +699,10 @@ api_profile_frames :: proc(s:^Session,call:^api.Call) {
         indices=profile_worst(c,p.worst)
     }
     out:=Api_Profile_Frames{id=c.id,cold=c.cold>0,frames=make([]Api_Profile_Frame,len(indices))}
-    for index,k in indices {out.frames[k]=profile_frame_out(c,index,p.depth,f64(p.min_ms))}
+    for index,k in indices {
+        out.frames[k]=profile_frame_out(c,index,p.depth,f64(p.min_ms))
+        if p.transfers {out.frames[k].transfers=c.frames[index].transfers}
+    }
     api.call_result(call,Api_Profile_Frames)^=out
 }
 
@@ -685,12 +722,20 @@ profile_memory :: proc(c:^Profile_Capture) -> (out:Api_Profile_Memory) {
 profile_frame_out :: proc(c:^Profile_Capture,index,depth:int,min_ms:f64) -> (out:Api_Profile_Frame) {
     f:=c.frames[index]
     out.index=index
+    out.allocation_sources,out.load=f.sources,f.load
+    out.lost_zones,out.lost_passes=f.lost_zones,f.lost_passes
     out.ms,out.cpu_ms,out.wait_ms=profile_ms(profile_frame_ms(f)),profile_ms(profile_frame_cpu_ms(f)),profile_ms(f64(f.wait_ms))
     out.pacing_ms,out.between_ms,out.gpu_ms=profile_ms(f64(f.pacing_ns)/1e6),profile_ms(f64(f.between_ns)/1e6),profile_ms(f64(f.gpu_ms))
     out.gpu_measured=f.gpu_measured
     if c.memory {out.memory={profile_mb(f.memory.world),profile_mb(i64(f.memory.process.private)),profile_mb(i64(f.memory.gpu))}}
     out.bound=profile_frame_bound(f)
+    out.time=profile_split_out(profile_frame_split(c,index))
+    out.cause=profile_cause_out(c,profile_frame_cause(c,index))
     out.workers_busy_ms,out.jobs=profile_ms(f64(f.worker_ns)/1e6),f.jobs
+    out.waits,out.waited_frame,out.job_waits=f.waits,f.waited_frame,f.job_waits
+    out.job_wait_ms=profile_ms(f64(f.job_wait_ns)/1e6)
+    out.workers=make([]Api_Profile_Worker,len(f.workers))
+    for w,i in f.workers {out.workers[i]={profile_ms(f64(w.busy_ns)/1e6),profile_ms(f64(w.wait_ns)/1e6)}}
     zones:=make([dynamic]Api_Profile_Tree)
     for zone in c.zones[f.zone_first:][:f.zone_count] {
         ms:=f64(zone.ns)/1e6
@@ -835,13 +880,56 @@ api_profile_compare :: proc(s:^Session,call:^api.Call) {
 profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare) {
     context.allocator=context.temp_allocator
     out.base,out.id,out.baseline=a.id,b.id,a.baseline
-    out.differences=profile_differences(a.conditions,b.conditions)
+    out.differences=profile_differences(a,b)
     apart:=false
     for d in out.differences {if d.blocking {apart=true}}
-    limited:=profile_limits(a.conditions)!={} || profile_limits(b.conditions)!={}
-    out.comparable=!apart && !limited
-    out.mean_ms,out.p95_ms=delta(a.mean_ms,b.mean_ms),delta(a.p95_ms,b.p95_ms)
+    losses:=make([dynamic]Api_Profile_Compare_Loss)
+    for loss in Profile_Loss {
+        if loss in a.losses {append(&losses,Api_Profile_Compare_Loss{"base",loss})}
+        if loss in b.losses {append(&losses,Api_Profile_Compare_Loss{"id",loss})}
+    }
+    out.losses=losses[:]
+    out.comparable=!apart && len(losses)==0
+    notes:=make([dynamic]string)
+    if apart {append(&notes,"Measured in different conditions: a change in time can be the conditions and not the code. Record both alike")}
+    either:=a.losses+b.losses
+    if either&{.Vsync,.Frame_Limit,.Validation,.Stand_Ins}!={} {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost")}
+    if .Resized in either {append(&notes,"Render size changed during recording. Keep the viewport size fixed.")}
+    if either&{.Passes_Lost,.Transfers_Lost,.Zones_Lost,.Stopped,.No_Frames,.Gpu_Unmeasured}!={} {append(&notes,"A capture is not whole: it lost zones, passes, transfers or GPU times, or stopped before its frames. Record it again; profile.summary says what it lacks")}
+    if .Cold in either {append(&notes,"Gaps between frames may affect GPU timings. Record with advance before comparing times.")}
+    if !out.comparable {
+        append(&notes,"No change in time is given: a saving only counts between two captures that compare")
+        out.notes=notes[:]
+        return
+    }
+    out.mean_ms,out.p95_ms,out.p99_ms,out.max_ms=delta(a.mean_ms,b.mean_ms),delta(a.p95_ms,b.p95_ms),delta(a.p99_ms,b.p99_ms),delta(a.max_ms,b.max_ms)
+    out.over_budget,out.longest_block_ms=delta(f64(a.over_budget),f64(b.over_budget)),delta(a.block_ms,b.block_ms)
     out.cpu_ms,out.gpu_ms=delta(a.cpu_ms,b.cpu_ms),delta(a.gpu_ms,b.gpu_ms)
+    // A change within what two runs of the same frames differ by is none.
+    changed :: proc(x,y:f64) -> int {
+        if abs(y-x)<=max(x,y)*PROFILE_SETTLE_TOLERANCE {return 0}
+        return -1 if y<x else 1
+    }
+    // A frame within the budget is no hitch, however much longer than it was.
+    hitch_changed :: proc(x,y:f64) -> int {return changed(x,y) if max(x,y)>PROFILE_BUDGET_MS else 0}
+    // Counts are exact over equal-length captures. A flat metric cannot erase an improvement.
+    better,worse:=b.over_budget<a.over_budget,b.over_budget>a.over_budget
+    for change in ([?]int{
+        changed(a.mean_ms,b.mean_ms),changed(a.block_ms,b.block_ms),
+        hitch_changed(a.p99_ms,b.p99_ms),hitch_changed(a.max_ms,b.max_ms),
+    }) {
+        better||=change<0
+        worse||=change>0
+    }
+    switch {
+    case better && worse:
+        out.verdict=.Mixed
+        append(&notes,"Some measures improved and others worsened. Count no saving. Check mean_ms, over_budget, longest_block_ms, p99_ms and max_ms")
+    case better: out.verdict=.Saving
+    case worse:  out.verdict=.Regression
+    case:        out.verdict=.Unchanged
+    }
+    if out.verdict!=.Unchanged {append(&notes,"The verdict rests on one capture a side, and two runs of the same code differ too, more on a busy machine: record both again, or let mirai bench compare alternate pairs, before counting on it")}
 
     Key :: struct {name:string,worker:bool}
     mb:=make(map[Key]f64)
@@ -873,10 +961,6 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     }
     slice.sort_by(gpu_changes[:],proc(x,y:Api_Profile_Change) -> bool {return abs(x.delta_ms)>abs(y.delta_ms)})
     out.gpu=gpu_changes[:min(len(gpu_changes),top)]
-
-    notes:=make([dynamic]string)
-    if apart {append(&notes,"Measured in different conditions: a change in time can be the conditions and not the code. Record both alike")}
-    if limited {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost; cpu_ms and the zones still compare")}
     if a.frames<30 || b.frames<30 {append(&notes,"Fewer than 30 frames in a capture: differences of a few percent are noise")}
     out.notes=notes[:]
     return
@@ -894,26 +978,39 @@ difference_check :: proc(list:^[dynamic]Api_Profile_Difference,field:string,x,y:
 
 // How two captures were measured differently. A blocking difference changes
 // the times by itself: the build, the device, the graphics, the scene.
-profile_differences :: proc(a,b:Profile_Conditions) -> []Api_Profile_Difference {
+profile_differences :: proc(before,after:^Profile_Digest) -> []Api_Profile_Difference {
+    a,b:=before.conditions,after.conditions
+    x,y:=before.run,after.run
     list:=make([dynamic]Api_Profile_Difference)
+    difference_check(&list,"frames",before.frames,after.frames,true)
+    difference_check(&list,"memory",before.memory,after.memory,true)
     difference_check(&list,"optimization",a.optimization,b.optimization,true)
     difference_check(&list,"debug",a.debug,b.debug,true)
     difference_check(&list,"write_checks",a.write_checks,b.write_checks,true)
     difference_check(&list,"validation",a.validation,b.validation,true)
     difference_check(&list,"backend",a.backend,b.backend,true)
     difference_check(&list,"device",a.device,b.device,true)
+    difference_check(&list,"device_type",a.device_type,b.device_type,true)
     difference_check(&list,"mode",a.mode,b.mode,true)
     difference_check(&list,"headless",a.headless,b.headless,true)
     difference_check(&list,"manual",a.manual,b.manual,true)
     difference_check(&list,"window",a.window,b.window,true)
     difference_check(&list,"render",a.render,b.render,true)
     difference_check(&list,"preset",a.preset,b.preset,true)
+    difference_check(&list,"ray_tracing",a.ray_tracing,b.ray_tracing,true)
     difference_check(&list,"resolution",a.resolution,b.resolution,true)
     difference_check(&list,"vsync",a.vsync,b.vsync,true)
     difference_check(&list,"frame_limit",a.frame_limit,b.frame_limit,true)
+    difference_check(&list,"refresh_hz",a.refresh_hz,b.refresh_hz,true)
     difference_check(&list,"document",a.document,b.document,true)
     difference_check(&list,"entities",a.entities,b.entities,false)
     difference_check(&list,"workers",a.workers,b.workers,false)
+    difference_check(&list,"engine",x.engine,y.engine,false)
+    difference_check(&list,"project",x.project,y.project,false)
+    difference_check(&list,"pipeline_store",x.pipeline_store,y.pipeline_store,true)
+    difference_check(&list,"camera",x.camera,y.camera,true)
+    difference_check(&list,"tick_before",x.tick_before,y.tick_before,true)
+    difference_check(&list,"resized",x.resized,y.resized,true)
     return list[:]
 }
 

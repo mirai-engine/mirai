@@ -213,7 +213,7 @@ mirai rpc --port 17940 engine.diagnostics '{}' --select problems
 
 1. Open with `mirai edit` (window/manual) or headless with `mirai session start [project]` (free
    port, never 7940 unless `--api-port`). `mirai rpc --project <p>` and `mirai mcp` auto-start one.
-   Use Kai by default for experiments (`mirai session start --sandbox [project]` isolates edits in
+   Use Kai by default for experiments (`mirai session start [project] --sandbox` isolates edits in
    place and `mirai session stop` restores every file without publishing; `mirai kai workspace add`
    opens a sibling workspace when another editor holds the project; `stop --orphans` cleans killed
    runs and sessions whose agent ended). Never publish to main unless the owner asks.
@@ -306,7 +306,7 @@ mirai rpc --port 17940 engine.diagnostics '{}' --select problems
   `host/capture_test.odin`, `editor/api_viewport_gpu_test.odin` (GPU), `editor/api/mcp_test.odin`.
 - Profiling & editor methods: `editor/api_<topic>_test.odin`, `editor/profile_test.odin`,
   `std/base`, `std/jobs`, `engine/scene/loading_test.odin`.
-- Live check: `mirai session start --sandbox <project>` (Kai sandbox by default, never publishing),
+- Live check: `mirai session start <project> --sandbox` (Kai sandbox by default, never publishing),
   verify touched methods with `mirai rpc`, `scene.inspect`, `history.undo`, `capture` /
   `play.audit`, and `mirai session stop`.
 - Live AI attribution: two MCP turns with distinct headers; `ai.status.running` is an array;

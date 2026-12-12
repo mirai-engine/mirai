@@ -91,6 +91,7 @@ Page_Block :: struct {
     hash:u64,    // XXH3 of the block
     own:[]u8,    // the block in memory, in place of the one in the file; shared as the values of a page, and never written
     edited:bool, // its values in memory were written since they came from the block
+    returning:bool, // evicted for room while its Heightfield meshes can still be in use
 }
 
 // A part of a grid in blocks in its directory: every sample under it holds

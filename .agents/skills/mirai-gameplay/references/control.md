@@ -23,6 +23,9 @@ A **seat** (`Seat{slot, remote, body}`) is a player — local (`seat_local`) or 
 - **State**: `Seat` replicates with game children (`peer`, `player`, `body` stay `local`).
   `Seat_States` holds tick state (`seat_feed` local, `seat_receive` remote); `Frame_Actions`
   holds per-slot presentation actions.
+- While [the first view](../../mirai-core/references/host.md#the-frame) is pending, local
+  `Input_Of` and `Frame_Input_Of` actions are blocked. UI reads the devices and its own actions.
+  Remote seats keep their received actions. Held buttons wait for release when control starts.
 - **Holds**: `inp.hold(r, seat, action, value, ticks)` / `inp.let_go` in `^inp.Hold_Requests`
   inject action input by action id (tests, `play.input`). `input_holds` (`fixed`, `begin`)
   applies them for whole ticks before devices; they obey contexts/blocks/re-arming, skip
@@ -158,6 +161,9 @@ point `prefab` -> `Spawn_Settings.prefab` (seats only).
 - Seat bodies are `transient` + `Seat_Body` (auto-destroyed by `spawn_seat_bodies` when seat
   leaves); game spawns (`seat=NONE`) keep `Id`. Auto-spawn runs whenever `Spawn_Settings.prefab`
   or any player point names a prefab (retrying after `SPAWN_RETRY`).
+- During a standalone opening, `spawn_opening` previews the local slots' automatic destinations
+  for streaming. It reads the round-robin without advancing it. Seats with bodies already stream
+  from their own positions. Only the first fixed tick creates the missing players.
 - **Editor Play**: with no player point, spawns at `scene.Play_Origin`; `Play_Origin.asked` places
   player 1's first body there (`Spawning.asked_given`) and emits `Spawned_At_Origin`
   (`spawn_physics` rests collider on ground).
@@ -214,6 +220,10 @@ to driven ancestor/root/focused player; writing its transform elsewhere triggers
 
 `Camera_Follow.frame`: offset, orbit and look in the target's vertical (`Vertical`), also its
 heading (`Heading`, behind a hull that turns) or its whole rotation (`Rotation`, a turret).
+
+An Orbit uses `World_Query.sweep_drawn` at the frame's alpha for both legs, pivot to shoulder and
+the resulting shoulder to camera. They ignore only the target body. Other bodies, including
+the one carrying the target, can shorten either leg.
 
 - **Modifiers**: `camera_modifier`/`camera_modifier_release` (`Camera_Modifiers`, by `id`, up to
   `CAMERA_MODIFIERS` a camera) add `fov`, `distance`, `offset`, `shoulder` and `roll` by their

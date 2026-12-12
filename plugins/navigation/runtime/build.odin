@@ -92,6 +92,14 @@ Navigation_Builds :: struct {
     fields:[dynamic]Tile_Field, // the heightfields kept, at most NAV_FIELDS: the one unused longest gives its place
     fields_clock:u64,
     looked:u64,           // rows, marks and builds the build went through so far: a tick with nothing to do adds none
+    // Who asks for the meshes of each space (demand_update): the classes of a space nothing asks
+    // for keep their marks and start no build, and what they have built stays.
+    demand:[Nav_Space]Nav_Demands,
+    demand_agents:bit_set[Nav_Space;u8], // the spaces the Nav_Agent rows move in, at the last look
+    demand_shapes:[5]core.Shape,         // the rows that look was made of
+    asked_until:[Nav_Space]u64,          // in ticks, per space: the game (nav_want, nav_rebuild) asks until then
+    tools_until:u64,                     // in ticks: the tools (builds_want) ask until then
+    tools:bool,                          // a tool asked since the last tick
     ticks:u64,            // that published: the clock of Build.due
     // Each build is published in its due tick whatever the threads: one whose job is not done
     // then is waited for, which runs it on the calling thread when it is still queued. For
@@ -513,11 +521,97 @@ tile_inside :: proc "contextless" (c:^Class_Mesh,coord:[2]i32,limits:[]mm.Aabb) 
     return false
 }
 
+// Who asks for the meshes of a space. Agents: a Nav_Agent that moves in it, on or off (one far,
+// one disabled). Authored: a Nav_Bounds, Nav_Area, Nav_Link or Nav_Obstacle, with which a scene
+// is made for agents that come later (a horde it spawns). Sources: a Nav_Source, which says so
+// where nothing else does. Bakes: a Navigation_Bake, whose file follows the meshes. Asked: the
+// game, with nav_want or nav_rebuild. Tools: the editor, with a view of the meshes or a method
+// that reads or builds them.
+Nav_Demand :: enum u8 {Agents,Authored,Sources,Bakes,Asked,Tools}
+Nav_Demands :: bit_set[Nav_Demand;u8]
+
+// Ticks the game and the tools keep asking past their last request and past the last build.
+NAV_WANT_TICKS :: 600
+
+// A tool asks for the meshes of the world of these builds, from any thread between ticks: the
+// builds take it in their next tick.
+builds_want :: proc "contextless" (b:^Navigation_Builds) {if b!=nil {b.tools=true}}
+
+// Whether a tile or zone of class is within the resident reach of the builds
+// (or there is no reach limit): the same gate navigation_build applies before
+// starting a dirty mark.
+builds_in_reach :: proc "contextless" (n:^Navigation,b:^Navigation_Builds,class:int,key:u64) -> bool {
+    if b==nil || b.resident.count==0 {return true}
+    c:=&n.classes[class]
+    mark:=base.hash_map_ptr(&c.marks,key)
+    if mark!=nil && (mark.wanted || mark.instant) {return true}
+    return mark_distance(c,key,class_in_volume(n,class),&b.resident)==0
+}
+
+// Who asks for the meshes of each space now. The agents are read again only when the rows of
+// their tables are others: an agent without a Character walks the surface, one with it flies the
+// air with a Fly, swims the water with a Swim and walks the surface with a Walk or with neither.
+// What the game and the tools ask lasts NAV_WANT_TICKS, and while builds run. True when a space
+// that nothing asked for is asked for now.
+@(private)
+demand_update :: proc(
+    b:^Navigation_Builds,asked:Nav_Spaces,agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),
+    walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
+    nav_sources:^core.Table(Nav_Source,.Read),bakes:^core.Table(Navigation_Bake,.Read),
+    bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),
+) -> (gained:bool) {
+    reshaped:=core.reshaped(agents,&b.demand_shapes[0])
+    reshaped|=core.reshaped(characters,&b.demand_shapes[1])
+    reshaped|=core.reshaped(walks,&b.demand_shapes[2])
+    reshaped|=core.reshaped(flights,&b.demand_shapes[3])
+    reshaped|=core.reshaped(swims,&b.demand_shapes[4])
+    if reshaped {
+        b.demand_agents={}
+        b.looked+=u64(len(agents.entities))
+        for e in agents.entities {
+            if core.raw_row(core.raw(characters),e)<0 {
+                b.demand_agents+={.Surface}
+                continue
+            }
+            flies:=core.raw_row(core.raw(flights),e)>=0
+            swims:=core.raw_row(core.raw(swims),e)>=0
+            if flies {b.demand_agents+={.Air}}
+            if swims {b.demand_agents+={.Water}}
+            if !flies && !swims || core.raw_row(core.raw(walks),e)>=0 {b.demand_agents+={.Surface}}
+        }
+    }
+    building:=false
+    for build in b.builds {building||=build.busy}
+    for space in asked {b.asked_until[space]=b.ticks+NAV_WANT_TICKS}
+    if b.tools {b.tools_until=b.ticks+NAV_WANT_TICKS}
+    b.tools=false
+    everywhere:Nav_Demands
+    if core.count(bounds)+core.count(areas)+core.count(links)+core.count(obstacles)>0 {everywhere+={.Authored}}
+    if core.count(nav_sources)>0 {everywhere+={.Sources}}
+    if core.count(bakes)>0 {everywhere+={.Bakes}}
+    if b.ticks<b.tools_until {
+        everywhere+={.Tools}
+        if building {b.tools_until=b.ticks+NAV_WANT_TICKS}
+    }
+    for space in Nav_Space {
+        demand:=everywhere
+        if b.ticks<b.asked_until[space] {
+            demand+={.Asked}
+            if building {b.asked_until[space]=b.ticks+NAV_WANT_TICKS}
+        }
+        if space in b.demand_agents {demand+={.Agents}}
+        gained||=b.demand[space]=={} && demand!={}
+        b.demand[space]=demand
+    }
+    return
+}
+
 @(step="fixed",loops="game editor",stage="react",server)
 navigation_build :: proc(
     n:^Navigation,b:^Navigation_Builds,settings:core.Ref(Navigation_Settings),bakes:^core.Table(Navigation_Bake,.Read),physics:core.Ref(phys.Physics_State),requests:^Nav_Build_Requests,
     bounds:^core.Table(Nav_Bounds,.Read),areas:^core.Table(Nav_Area,.Read),links:^core.Table(Nav_Link,.Read),obstacles:^core.Table(Nav_Obstacle,.Read),colliders:^core.Table(phys.Collider,.Read),volumes:^core.Table(volume.Volume,.Read),splines:^core.Table(volume.Spline,.Read),time:core.Time,transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
     ground:core.Ref(core.Ground_Queries),sources:core.Ref(scene.Simulation_Sources),nav_sources:^core.Table(Nav_Source,.Read),paths:^core.Table(Nav_Path,.Read),world:core.World_Ref,references:^core.Table(scene.Scene_Reference,.Read),worlds:^core.Table(core.World_Transform,.Read),ids:^core.Table(core.Id,.Read),app:^host.App,problems:^core.Problems,
+    agents:^core.Table(Nav_Agent,.Read),characters:^core.Table(phys.Character,.Read),walks:^core.Table(locomotion.Walk,.Read),flights:^core.Table(locomotion.Fly,.Read),swims:^core.Table(locomotion.Swim,.Read),
 ) {
     if ground.ptr!=nil && len(ground.unloaded.items)>0 {b.unloaded+=1}
     if physics.ptr==nil || !physics.ready || settings.ptr==nil {return}
@@ -557,6 +651,7 @@ navigation_build :: proc(
         core.entity_map_clear(&b.obstacles)
         for build in b.builds {if build.busy {build.uid=0}}
         b.idle.looked=false
+        b.demand_shapes,b.demand_agents={},{}
         fields_clear(b)
         b.region_busy=false
         // A copy has the meshes of the bakes of its world already.
@@ -564,6 +659,7 @@ navigation_build :: proc(
         b.bakes_seen={}
         fresh=true
         if copied {copied=static_resume(n,b,physics)}
+        if !copied {b.asked_until,b.tools_until,b.demand={},0,{}}
     }
     bakes_update(n,b,bakes,app,problems,fresh && !reset)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])
@@ -575,7 +671,10 @@ navigation_build :: proc(
     }
     areas_update(n,b,areas,volumes,splines,transforms,parents,limits,fresh,problems)
     obstacles_update(n,b,obstacles,colliders,volumes,splines,transforms,parents,physics,limits,time,fresh,problems)
+    requested:Nav_Spaces
     for asked in core.take(&requests.queue) {
+        requested+=asked.spaces if asked.want && asked.spaces!={} else {.Surface,.Air,.Water}
+        if asked.want {continue}
         if asked.box=={} {
             for limit in limits.surface {mark_box(n,limit,limits,true)}
             for limit in limits.air {mark_box(n,limit,limits,true)}
@@ -606,6 +705,8 @@ navigation_build :: proc(
     published,spent:=builds_publish(n,b,problems,wait=b.lockstep)
     if published>0 {host.load_phase_add(app,.Nav_Tiles,spent,published)}
     residency_gather(b,settings.ptr,sources.ptr,nav_sources,worlds,time.playing,problems)
+    // A look that found nothing to build saw only the classes asked for then.
+    if demand_update(b,requested,agents,characters,walks,flights,swims,nav_sources,bakes,bounds,areas,links,obstacles) {b.idle.looked=false}
     instant,carve_ns:=builds_start(n,b,physics,limits,gone,time.playing,sources.ptr,
                                        paths,worlds,&app.jobs,problems)
     if instant>0 {host.load_phase_add(app,.Nav_Tiles,carve_ns,instant)}
@@ -861,6 +962,9 @@ residency_gather :: proc(b:^Navigation_Builds,settings:^Navigation_Settings,sour
 @(private)
 builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Physics_State),limits:Limits,unloaded:Unloaded,playing:bool,sources:^scene.Simulation_Sources,paths:^core.Table(Nav_Path,.Read),worlds:^core.Table(core.World_Transform,.Read),job_system:^jobs.Job_System,problems:^core.Problems) -> (carved:int,ns:i64) {
     b.jobs=job_system
+    asked:Nav_Demands
+    for demand in b.demand {asked+=demand}
+    if asked=={} {return}
     per_tick:=int(n.settings.builds) if n.settings.builds>0 else 4
     for len(b.builds)<per_tick*NAV_BUILD_TICKS {
         build,error:=new(Build)
@@ -901,6 +1005,7 @@ builds_start :: proc(n:^Navigation,b:^Navigation_Builds,physics:core.Ref(phys.Ph
                 build_mark_load(n,b,i,key,volume,unloaded,paging,look)
             }
         }
+        if b.demand[c.class.space]=={} {continue}
         #reverse for key in c.ready_keys[:c.ready] {
             b.looked+=1
             mark:=base.hash_map_ptr(&c.marks,key)

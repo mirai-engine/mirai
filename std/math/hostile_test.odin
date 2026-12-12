@@ -122,6 +122,18 @@ same :: proc(a,b:f32) -> bool {return a==b || (a!=a && b!=b)}
 hostile_scalars :: proc(n:^Hostile_Numbers) -> string {
     a,b,c,d,e:=number(n),number(n),number(n),number(n),number(n)
     v,w:=vec3(n),vec3(n)
+    samples:=[5]f32{a,b,c,d,e}
+    for count in 0..=len(samples) {
+        part:=samples[:count]
+        low,high,valid:=scaled_range(part,v.x)
+        least,greatest,ok:=max(f32),min(f32),count>0
+        for x in part {
+            product:=x*v.x
+            if !finite(product) {ok=false;break}
+            least,greatest=min(least,product),max(greatest,product)
+        }
+        if valid!=ok || ok && (least!=low || greatest!=high) {return "scaled extrema differ from the finite products"}
+    }
     velocity:f32
     velocity3:Vec3
     step:=abs(c)

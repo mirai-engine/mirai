@@ -1,6 +1,7 @@
 package physics
 
 import "mirai:core"
+import "mirai:std/base"
 import sim "plugins:physics/runtime/sim"
 import mm "mirai:std/math"
 
@@ -75,6 +76,17 @@ Collider :: struct {
     surface_speed:[3]f32 `mirai:"unit=m/s,section=Motion"`, // in the frame of the entity: how the surface moves under what it carries, a conveyor
     one_way:bool,                       // blocks only what comes from the side the +Y of the entity faces
     dominance:i8,                       // a dynamic body pushes one of less dominance as if it had infinite mass, and is not pushed back
+}
+
+// What a Heightfield or a Mesh collider takes its shape from where its
+// entity shows no mesh of it: a generated mesh that is only heights
+// (host.assets_heightfield_generate) or only triangles
+// (host.assets_collision_generate), named at run time by whoever owns the
+// ground, as the terrain does for what collides apart from what it draws.
+// Writing it alone makes the shape again, in that tick.
+@(component,derived,description="The heights or triangles a Heightfield or Mesh collider takes when its entity draws no mesh of them. Written by the terrain at run time.")
+Collider_Field :: struct {
+    mesh:base.Asset_Id `mirai:"transient,readonly"`,
 }
 
 COLLIDER_DEFAULT :: Collider{size={0.5,0.5,0.5},friction=0.6,density=1000,belongs=1,collides=COLLISION_LAYERS_ALL}

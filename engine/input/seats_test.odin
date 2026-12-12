@@ -44,6 +44,57 @@ devices_reach_each_local_player :: proc(t:^testing.T) {
 }
 
 @(test)
+waiting_for_the_view_blocks_local_actions_but_keeps_screens_and_remote_seats :: proc(t:^testing.T) {
+    w:Test_Seats
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    first,other,remote:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    screen:=core.create(&w.entities)
+    core.add(&w.seats,first,Seat{})
+    core.add(&w.seats,other,Seat{slot=1})
+    core.add(&w.seats,remote,Seat{remote=true})
+    test_world_settle(&w)
+    bindings:=test_bindings()
+    input_map_action(&bindings,1,.Axis2)
+    input_map_bind(&bindings,1,binding_mouse_delta())
+    input_map_compile(&bindings)
+    state,runtime:=core.ref(&w.seat_state),core.ref(&w.runtime)
+    seats:=core.read(&w.seats)
+    frame:Frame_Actions
+    view:=Frame_Input_Of(Seat_Test_Action){
+        actions=core.ref(&frame),state=state,runtime=runtime,seats=seats,
+    }
+    run:=Run_Players{count=2}
+    network:=core.Network{role=.Server}
+    delivered:=seat_runtime_edit(&w.runtime,remote)
+    seat_receive(delivered,&bindings,{down=action_bit(TEST_JUMP)},1.0/60)
+    second:=seat_runtime_edit(&w.runtime,other)
+    second.holds[0]={action=TEST_MOVE,value={1,0}}
+    second.hold_count=1
+    w.seat_state.local_count=2
+    w.seat_state.blocks[0]={owner=screen,seat=other,mask=action_bit(TEST_JUMP),active=true}
+    for waiting,i in ([3]bool{true,true,false}) {
+        device:=core.Input{keys_down={.W,.Space},mouse_delta={3,0},awaiting_view=waiting}
+        input_frame_actions_update(core.ref(&bindings),&frame,{input=device},state,seats,runtime,{dt=1.0/60})
+        testing.expect(t,action(&frame.slots[0],TEST_JUMP).down,"the UI reads the frame")
+        if waiting {testing.expect(t,vector(view,.Look)=={},"even before a fixed tick")}
+        input_seats({entities=&w.entities},nil,&w.seats,&w.seat_state,&run,&w.runtime,device,{},
+                    core.ref(&bindings),core.ref(&network),nil,{dt=1.0/60})
+        sent,ok:=seat_remote(runtime,first,core.ref(&bindings))
+        testing.expect(t,ok && (sent.down==0)==waiting,"before input_drive the client sends only allowed actions")
+        blocks_apply(&w.seats,&w.seat_state,&w.runtime)
+        testing.expect(t,seat_can_receive(&bindings,runtime,first,TEST_MOVE)!=waiting)
+        testing.expect(t,(seat_action(runtime,first,TEST_MOVE).vector=={0,1})!=waiting)
+        testing.expect(t,(seat_action(runtime,other,TEST_MOVE).vector=={1,0})!=waiting)
+        testing.expect(t,(vector(view,.Look).x==3)!=waiting)
+        testing.expect(t,seat_buttons(runtime,first,core.ref(&bindings))==0,"a held button waits for release")
+        testing.expect(t,seat_action(runtime,remote,TEST_JUMP).down)
+        testing.expect(t,!seat_can_receive(&bindings,runtime,other,TEST_JUMP),"the screen still owns its block")
+        if i==0 {testing.expect(t,seat_action_for(state,runtime,seats,first,TEST_JUMP,screen).pressed)}
+    }
+}
+
+@(test)
 focus_and_driving_wait_for_held_buttons :: proc(t:^testing.T) {
     w:Test_Seats
     if !test_world_init(t,&w) {return}
@@ -236,7 +287,6 @@ steady_input_keeps_the_authored_seats_clean_without_allocating :: proc(t:^testin
     mem.tracking_allocator_init(&tracker,context.allocator)
     defer mem.tracking_allocator_destroy(&tracker)
     context.allocator=mem.tracking_allocator(&tracker)
-    context.temp_allocator=context.allocator
     w:Test_Seats
     if !test_world_init(t,&w) {return}
     defer test_world_destroy(&w)
@@ -272,6 +322,7 @@ steady_input_keeps_the_authored_seats_clean_without_allocating :: proc(t:^testin
     }
     tick(&w,&contexts,&run,&bindings,&network,&frame,&problems,{},&views)
     version:=core.version(&w.seats)
+    context.temp_allocator=context.allocator
     allocated:=tracker.total_memory_allocated
     drive(&w.seat_requests,first,body)
     hold(&w.hold_requests,first,TEST_JUMP,{1,0})

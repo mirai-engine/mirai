@@ -115,7 +115,7 @@ source_surface :: proc(s:^Source,out:^geom.Mesh_Buffer) -> bool {
     counts:=chunk_counts(s)
     for i in 0..<counts.x*counts.y*counts.z {
         coord:=chunk_coord(s,i)
-        if !chunk_build_terrain(s,coord,&part,false) {return false}
+        if !chunk_build_terrain(s,coord,&part) {return false}
         g:=&part.geometry
         if len(g.indices)==0 {continue}
         first:=u32(len(merged.positions))

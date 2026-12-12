@@ -83,6 +83,25 @@ inspectors_read_every_definition_kind_and_the_parts_of_an_instance :: proc(t:^te
     text=api.json_compact(string(serial_bytes(a)))
     for needle in ([]string{`"name":"@hand_r","kind":"Bone"`,`"world":{"position":[10.7,1.45,0]`,`"entity":{"position":[0.7,1.45,0]`,`"name":"baton","kind":"Socket"`,`"entity":{"position":[0,1,0]`}) {testing.expectf(t,strings.contains(text,needle),"pose lacks %s in %s",needle,text)}
     testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")
+
+    // A capture between ticks interpolates both the rig and the bones in its local pose.
+    core.add(&f.world.worlds,f.rig,{previous=mm.TRANSFORM_IDENTITY,
+        transform={position={10,0,0},rotation=1,scale=1}})
+    core.settle(&f.info,&f.world,nil)
+    previous,current:=anim.playing_pose(&state,.Previous),anim.playing_pose(&state,.Local)
+    copy(previous,current)
+    previous[1].position.x=-2
+    current[1].position.x=2
+    f.world.playback.states[0].changed=f.world.playback.frame
+    for alpha in ([3]f32{0,0.25,1}) {
+        f.world.frame.alpha=alpha
+        vertices:[256]erender.Debug_Vertex
+        lines:=erender.debug_lines_make(vertices[:])
+        skeleton_capture_draw(&a.session,core.world_ref(&f.world,&f.info),&lines)
+        if !testing.expect(t,lines.count>=2) {return}
+        center:=(vertices[0].position+vertices[1].position)*0.5
+        testing.expect_value(t,center.x,14*alpha-2)
+    }
 }
 
 @(test)
@@ -104,7 +123,8 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     testing.expectf(t,missing.code==api.INVALID_PARAMS && strings.contains(missing.message,"names no entity of the scene"),"%s",missing.message)
     a.session.mode=.Play
     world:=core.world_ref(&f.world,&f.info)
-    for _ in 0..<6 {
+    // At 60 Hz the sixth tick is still inside the 0.1 s hold. The seventh searches again.
+    for _ in 0..<5 {
         anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={0,0,-1},facing={0,0,-1},acceleration=10,braking=10})
         testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
     }
@@ -146,4 +166,31 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     // The past, three points ahead and where it faces at each: seven lines of two vertices.
     testing.expect_value(t,query,14)
     testing.expect_value(t,candidate,14)
+    // The request can turn between searches. The last search still describes the old input.
+    anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={1,0,0}})
+    testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
+    moving,ok:=preview_match(world,&a.app,f.rig)
+    testing.expect(t,ok)
+    testing.expect_value(t,moving.result.requested.desired,mm.Vec3{1,0,0})
+    testing.expect_value(t,moving.result.searches,1)
+    testing.expect(t,moving.result.outcome==.Selected)
+    anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={1,0,0}})
+    testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
+    turned,found:=preview_match(world,&a.app,f.rig)
+    testing.expect(t,found && turned.result.searches==2 && turned.result.requested.desired==mm.Vec3{1,0,0})
+    // The set has no swimming clip. The walk still plays, even though it lost eligibility.
+    anim.match_goal(&f.world.requests,{rig=f.rig,mode=3,desired={0,0,-2}})
+    testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
+    details,available:=preview_match(world,&a.app,f.rig)
+    testing.expect(t,available && details.result.outcome==.Missing_Mode &&
+        base.text_get(details.result.requested.mode[:])=="SWIMMING" &&
+        base.text_get(details.result.clip[:])=="Walk")
+    result=authoring_test_execute(a,"instance",fmt.tprintf(`{{"entity":"%s","parts":["Match"]}}`,handle))
+    if !testing.expect_value(t,result.code,0) {return}
+    text=api.json_compact(string(serial_bytes(a)))
+    for needle in ([]string{`"requested":{"mode":"SWIMMING","desired":[0,0,-2]}`,
+        `"outcome":"Missing_Mode"`,`"clip":"Walk","mode":"WALKING"`,`"reason":"Mode"`}) {
+        testing.expectf(t,strings.contains(text,needle),"inspect lacks %s in %s",needle,text)
+    }
+    testing.expect_value(t,result_shape_mismatch(Instance_Inspect_Result,text),"")
 }

@@ -1,5 +1,6 @@
 package editor
 
+import "core:fmt"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -22,12 +23,13 @@ api_test_execute :: proc(state:^Api_State,out:^serial.Writer,name,params:string)
 }
 
 @(private="file")
-plugin_folder_write :: proc(root,name,dependency:string) {
+plugin_folder_write :: proc(root,name,dependency:string,parts:=project.Plugin_Parts{}) {
     folder:=project.path(root,"plugins",name,allocator=context.temp_allocator)
     _=os.make_directory_all(folder)
     m:project.Plugin_Manifest
     base.text_set(m.name[:],name)
     base.text_set(m.version[:],"1.0.0")
+    m.parts=parts
     if dependency!="" {base.text_set(m.dependencies[0][:],dependency)}
     project.plugin_write(project.path(folder,project.PLUGIN_FILE,allocator=context.temp_allocator),&m)
 }
@@ -45,7 +47,7 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
     file:=project.path(root,project.PROJECT_FILE,allocator=context.temp_allocator)
     testing.expect_value(t,project.manifest_write(file,&m).code,project.Error_Code.None)
     plugin_folder_write(root,"alpha","")
-    plugin_folder_write(root,"beta","alpha")
+    plugin_folder_write(root,"beta","alpha",{.Runtime})
     testing.expect(t,os.write_entire_file(project.path(root,"assets/scenes/main.scene",allocator=context.temp_allocator),"")==nil)
     testing.expect(t,os.write_entire_file(project.path(root,"icon.png",allocator=context.temp_allocator),"")==nil)
 
@@ -75,9 +77,18 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
         return m
     }
 
-    error:=api_test_execute(state,&out,"project.set",`{"version":"1.2.3","identifier":"com.studio.game","icon":"icon.png","start_scene":"scenes/main.scene","window":{"mode":"Fullscreen"},"plugins":{"beta":true}}`)
+    // engine.describe says of a plugin that is off what it would give a scene, from its sources, and what turns it on.
+    testing.expect(t,base.make_directory_all(project.path(root,"plugins/beta/runtime",allocator=context.temp_allocator))==nil)
+    testing.expect(t,os.write_entire_file(project.path(root,"plugins/beta/runtime/data.odin",allocator=context.temp_allocator),"package beta\n@(component,description=\"What it is.\")\nThing :: struct {}\n")==nil)
+    error:=api_test_execute(state,&out,"engine.describe",`{"plugin":"beta"}`)
     testing.expect_value(t,error.code,0)
     text:=strings.clone(string(serial.writer_bytes(&out)),context.temp_allocator)
+    testing.expect(t,strings.contains(text,"beta: not active; mirai rpc project.set") && strings.contains(text,"activates it with alpha and builds the editor") && strings.contains(text,"  Thing: What it is."),text)
+    testing.expect_value(t,api_test_execute(state,&out,"engine.describe",`{"plugin":"gamma"}`).code,api.INVALID_PARAMS)
+
+    error=api_test_execute(state,&out,"project.set",`{"version":"1.2.3","identifier":"com.studio.game","icon":"icon.png","start_scene":"scenes/main.scene","window":{"mode":"Fullscreen"},"plugins":{"beta":true}}`)
+    testing.expect_value(t,error.code,0)
+    text=strings.clone(string(serial.writer_bytes(&out)),context.temp_allocator)
     api_result_shape_expect(t,text,Api_Project_Changed)
     testing.expect(t,strings.contains(text,`"building": false`) && strings.contains(text,`"beta"`) && !strings.contains(text,"manifest"),text)
     written:=read(file)
@@ -91,6 +102,11 @@ project_set_writes_project_mirai_only_when_all_of_it_is_valid :: proc(t:^testing
     text=strings.clone(string(serial.writer_bytes(&out)),context.temp_allocator)
     api_result_shape_expect(t,text,Api_Project)
     testing.expect(t,strings.contains(text,`"name": "alpha", "active": true, "named": false, "needed_by": "beta"`),text)
+    // And of one that is on, why.
+    for why in ([2][2]string{{"beta","beta: active (project.mirai names it)"},{"alpha","alpha: active (beta needs it)"}}) {
+        error=api_test_execute(state,&out,"engine.describe",fmt.tprintf(`{{"plugin":%q}}`,why[0]))
+        testing.expect(t,error.code==0 && strings.contains(string(serial.writer_bytes(&out)),why[1]),string(serial.writer_bytes(&out)))
+    }
 
     // Each of these is refused with what is wrong and how to fix it, and leaves the file as it is.
     refusals:=[?]struct{params,says:string}{

@@ -201,6 +201,9 @@ choices ([`fsr`](../../mirai-plugins/references/render-plugins.md#fsr)).
   (`swapchain_generated_texture`, `swapchain_texture`).
 - Controlled by `Graphics_Settings.frame_generation` (High/Ultra on; disabled by
   `graphics_generates` if VSync or cap drops base FPS below `FRAME_GENERATION_BASE_MIN`).
+  `graphics_effective` says whether the last frame generated one and, when asked for and not,
+  why: the frame limit, VSync on the refresh of the display, an antialiasing that generates
+  none, or no window that shows them.
 
 ## Extension stages
 
@@ -280,7 +283,7 @@ my_lit_record :: proc(pass: ^erender.Pass, user: rawptr) {
 | Frame rows | `pass_rows_upload` / `pass_rows` | Uploaded once per `Pass.frame` into frame memory. |
 | Counters | `pass_counters` / `erender.counters` (`EXTENSION_COUNTER_CAPACITY` = 16) | 4x `u32` zeroed per frame; read 2 frames later (`Stats.counters`). |
 | Readbacks | `pass_readback` / `erender.readback` (`EXTENSION_READBACK_CAPACITY`) | Async end-of-frame copy; presentation-only (never `fixed`); `readback_release`. |
-| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (`STAGE_PIPELINE_CAPACITY` = 64) | Request each frame (0 if missing); tracing compute needs `//! variant hw`; graphics program variant needs `//! per surface program`. |
+| Stage pipeline | `stage_pipeline` / `pass_stage_pipeline` (`STAGE_PIPELINE_CAPACITY` = 64) | Request each frame (0 if missing, or with a window while the pipeline threads compile it); tracing compute needs `//! variant hw`; graphics program variant needs `//! per surface program`. |
 
 ## Extension hooks and constants
 
@@ -326,7 +329,8 @@ struct My_Frame { float4 params; };
 ## Batches
 
 `engine/render` exposes [instance batches](scene.md#instance-batches) (`batch_set`,
-`batch_reserve`, `batch_remove`, `batches_epoch`, `batch_desc`, `batch_instance`) scoped by
+`batch_stage`, `batch_status`, `batch_publish`, `batch_reserve`,
+`batch_remove`, `batches_epoch`, `batch_desc`, `batch_instance`) scoped by
 `core.World_Id`. Store handles in a `by_world` storage and call `batch_remove` in `release`
 (re-create if `batches_epoch` changes). A batch the GPU fills (`batch_reserve`: room and a box,
 no flags) draws what an `Instances` pass of each view writes into it, nothing without one: the

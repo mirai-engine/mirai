@@ -167,6 +167,7 @@ Seats :: struct {
     local_count:int,      // players at this machine
     focus:int,            // the local slot the keyboard and the mouse go to
     keyboard:int,         // the slot that had them last tick, plus one; 0: none
+    awaiting_view:bool,
     blocks:[BLOCK_CAPACITY]Block,
     drivers:core.Entity_Map(core.Entity),
     riders:core.Entity_Map(Rider), // the seat of each rider of a Mount (mounts.odin)
@@ -354,13 +355,20 @@ input_seats :: proc(
             if keeps!=nil {core.add(keeps,seat,core.Keep{})}
         }
     }
+    opening:=state.awaiting_view && !device.awaiting_view
+    state.awaiting_view=device.awaiting_view
     for &seat,row in seats.values[:core.count(seats)] {
         if !seat_local(seat) {continue}
         slot:=int(seat.slot)
         own:=slot<count?slot_input(device,slot,count,state.focus):core.Input{}
-        fed:=seat_runtime_edit(states,core.entity_at(seats,row))
+        e:=core.entity_at(seats,row)
+        fed:=seat_runtime_edit(states,e)
+        if fed==nil {continue}
+        // The network takes the local sample before input_drive applies this tick's requests.
+        if opening {fed.rearm|=fed.held}
+        if opening || state.awaiting_view {fed.blocked=seat_blocks(state,e,true)}
         seat_feed(fed,&own,bindings.ptr,slot<count && slot==state.focus && state.keyboard!=0 && state.keyboard!=slot+1,time.dt)
-        if fed!=nil {fed.view=slot<count && views.ptr!=nil?views.views[slot]:{}}
+        fed.view=slot<count && views.ptr!=nil?views.views[slot]:{}
     }
     state.keyboard=count>0?state.focus+1:0
 }
@@ -446,13 +454,19 @@ input_drive :: proc(
 blocks_apply :: proc(seats:^core.Table(Seat),state:^Seats,states:^Seat_States) {
     for row in 0..<core.count(seats) {
         e:=core.entity_at(seats,row)
-        mask:Action_Mask
-        local:=seat_local(seats.values[row])
-        for block in state.blocks {
-            if block.active && (block.seat==e || block.seat==core.NONE && local) {mask|=block.mask}
+        if source:=seat_runtime(core.ref(states),e);source!=nil {
+            source.blocked=seat_blocks(state,e,seat_local(seats.values[row]))
         }
-        if source:=seat_runtime(core.ref(states),e);source!=nil {source.blocked=mask}
     }
+}
+
+@(private)
+seat_blocks :: proc(state:^Seats,e:core.Entity,local:bool) -> (mask:Action_Mask) {
+    if local && state.awaiting_view {return ALL_ACTIONS}
+    for block in state.blocks {
+        if block.active && (block.seat==e || block.seat==core.NONE && local) {mask|=block.mask}
+    }
+    return
 }
 
 @(private)

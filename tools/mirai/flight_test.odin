@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 import "mirai:std/base"
+import "mirai:std/serial"
 
 @(private="file")
 CAMERAS :: `{"size":[1440,900],"frames":600,"views":[
@@ -85,6 +86,8 @@ flight_options_name_the_flight_and_the_limit :: proc(t:^testing.T) {
     o,problem:=flight_options({"demo","raft","--limit","50","--out","bin/x"})
     testing.expect_value(t,problem,"")
     testing.expect(t,o.folder=="demo" && o.flight=="raft" && o.limit==50 && o.out=="bin/x" && !o.release,fmt.tprint(o))
+    o,problem=flight_options({"raft","--timings-only"})
+    testing.expect(t,problem=="" && o.timings_only)
     o,problem=flight_options({"raft","--release"})
     testing.expect(t,problem=="" && o.folder=="." && o.release,problem)
     Case :: struct {args:[]string,problem:string}
@@ -101,7 +104,7 @@ frame_of :: proc(ms:f64,gpu:=0.0,bound:="Gpu",pass:="resolve",part:="render") ->
     passes:=make([]Flight_Pass,2,context.temp_allocator)
     passes[0],passes[1]={"tonemap",0.1},{pass,gpu*0.5}
     zones:=make([]Flight_Zone,2,context.temp_allocator)
-    zones[0],zones[1]={"editor",1,0.2},{part,1,ms*0.6}
+    zones[0],zones[1]={"editor",1,0.2,0.2},{part,1,ms*0.6,ms*0.5}
     return {ms=ms,cpu_ms=ms*0.7,wait_ms=ms*0.1,gpu_ms=gpu,gpu_measured=true,bound=bound,zones=zones,gpu=passes}
 }
 
@@ -128,6 +131,10 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     ten:=make([]Flight_Frame,20,context.temp_allocator)
     for &f,i in ten {f=frame_of(f64(i+1))}
     testing.expect_value(t,flight_stat(ten).p95,19)
+    testing.expect_value(t,flight_stat(ten).p99,20)
+    testing.expect_value(t,flight_stat({frame_of(18),frame_of(19),frame_of(1),frame_of(24)}).longest_block,37)
+    testing.expect_value(t,s.longest_wait,12)
+    testing.expect_value(t,flight_stat({frame_of(16.66),frame_of(16.67)}).over[0],1)
 
     testing.expect_value(t,flight_since(run.segments[:],3),3)
     testing.expect_value(t,flight_since(run.segments[:],14),14)
@@ -147,7 +154,7 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     testing.expect_value(t,flight_over(run.frames[:],4,0),-1)
     testing.expect_value(t,flight_over(run.frames[:],15,60),-1)
 
-    chunks:=[]Flight_Chunk{{frames=10,gpu={{"resolve",2},{"shadows",1}}},{frames=30,gpu={{"resolve",4}}}}
+    chunks:=[]Flight_Chunk{{frames=15,gpu_frames=10,gpu={{"resolve",2},{"shadows",1}}},{frames=30,gpu_frames=30,gpu={{"resolve",4}}}}
     means:=flight_passes(chunks)
     testing.expect(t,len(means)==2 && means[0].name=="resolve" && means[0].mean_ms==3.5 && means[1].mean_ms==0.25,fmt.tprint(means))
 
@@ -157,9 +164,122 @@ the_report_counts_hitches_by_frames_after_a_jump :: proc(t:^testing.T) {
     run.project,run.flight,run.scene,run.commit="demo","demo/tests/flights/raft.mirai","raft_oceanography/raft.scene","abc"
     run.segments[0].label="settle"
     table:=flight_markdown(run)
-    for text in ([]string{"flight `raft`","| 1 settle | 4 | 47.5 | 120.0 | 120.0 |","| 0-9 | 4 | 3 | 2 | 1 |","| 10-99 | 1 | 1 | 1 | 0 |","| 100 or more |"}) {
+    for text in ([]string{"flight `raft`","Diagnostic only","| 1 settle | 4 | 47.5 | 120.0 | 120.0 | 120.0 |","| 0-9 | 4 | 3 | 2 | 1 |","| 10-99 | 1 | 1 | 1 | 0 |","| 100 or more |"}) {
         testing.expectf(t,strings.contains(table,text),"%q is not in:\n%s",text,table)
     }
+}
+
+@(test)
+flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    run:=Flight_Run{route={{frames=1},{frames=2},{frames=1}}}
+    page:struct {frames:[]Flight_Frame}
+    text:=`{"frames":[
+        {"memory":{"world_mb":20,"private_mb":300,"gpu_mb":400}},
+        {"memory":{"world_mb":60,"private_mb":350,"gpu_mb":900},"transfers":{"events":[{"kind":"Mesh","bytes":771}]}},
+        {"memory":{"world_mb":45,"private_mb":800,"gpu_mb":700}},
+        {"memory":{"world_mb":21,"private_mb":290,"gpu_mb":420}}]}`
+    testing.expect_value(t,serial.text_decode(text,&page),"")
+    append(&run.frames,..page.frames)
+    home:=serial.Json(`{"camera":{"position":[529,-96,-478],
+        "forward":[0,0,-1],"up":[0,1,0],"fov_deg":58.72}}`)
+    away:=serial.Json(`{"camera":{"position":[278,-35,-41],
+        "forward":[0,0,-1],"up":[0,1,0],"fov_deg":58.72}}`)
+    append(&run.chunks,
+        Flight_Chunk{run=home,frames=1,gpu_frames=1,losses={{"Cold","idle"},{"Stand_Ins","pending"}}},
+        Flight_Chunk{run=away,frames=2,gpu_frames=2,lost_passes=3,losses={{"Passes_Lost","lost"}}},
+        Flight_Chunk{run=home,frames=1,gpu_frames=1,losses={{"Cold","idle"}}})
+    flight_memory(&run)
+    testing.expect_value(t,run.memory,Flight_Memory{
+        start={20,300,400},peak={60,800,900},end={21,290,420},change={1,-10,20},returned=true,origin_frame=-1,
+    })
+    table:=flight_markdown(run)
+    for line in ([]string{
+        "Diagnostic only. Cold, Stand_Ins, Passes_Lost. Lost 0 zones and 3 GPU pass details.",
+        "| First frame | 20.00 | 300.00 | 400.00 |",
+        "| Peak | 60.00 | 800.00 | 900.00 |",
+        "| Return to opening view | 21.00 | 290.00 | 420.00 |",
+        "| Change from first frame | 1.00 | -10.00 | 20.00 |",
+    }) {testing.expect(t,strings.contains(table,line),table)}
+    bytes,ok:=serial.text_encode(run,.Line)
+    testing.expect(t,ok)
+    saved:Flight_Run
+    testing.expect_value(t,serial.text_decode(string(bytes),&saved),"")
+    testing.expect_value(t,saved.memory,run.memory)
+    testing.expect_value(t,saved.frames[1].memory,run.frames[1].memory)
+    testing.expect_value(t,string(saved.frames[1].transfers),`{"events":[{"kind":"Mesh","bytes":771}]}`)
+
+    // No confirmed return if interrupted, still moving, or the drawn view did not come back.
+    for i in 0..<3 {
+        run.stopped=i==0?"limit":""
+        run.route[2].turn=i==1?[2]f64{18,0}:[2]f64{}
+        run.chunks[2].run=i==2?away:home
+        flight_memory(&run)
+        testing.expect(t,!run.memory.returned && strings.contains(flight_markdown(run),"Last frame"))
+    }
+    // The first chunk was cold. Compare against the last clean view before moving.
+    run.route={{frames=1},{frames=1},{keys={"W"},frames=1},{frames=1}}
+    run.chunks[0].problem="Cold"
+    run.chunks[1]=Flight_Chunk{run=home,frames=1,gpu_frames=1}
+    run.chunks[2]=Flight_Chunk{run=away,frames=1,gpu_frames=1}
+    append(&run.chunks,Flight_Chunk{run=home,frames=1,gpu_frames=1})
+    for i in 0..<4 {append(&run.segments,Flight_Done{first=i,count=1})}
+    flight_memory(&run)
+    testing.expect_value(t,run.memory.origin_frame,1)
+    testing.expect_value(t,run.memory.origin,run.frames[1].memory)
+    testing.expect_value(t,run.memory.from_origin,Bench_Memory{-39,-60,-480})
+    testing.expect(t,strings.contains(flight_markdown(run),"| Return vs settled origin | -39.00 | -60.00 | -480.00 |"))
+    for i in 0..<8 {
+        run.segments[1].status.textures.pending=i==6?1:0
+        run.segments[1].status.pending.assets=i==0?1:0
+        run.segments[3].status.pending.pipelines=i==1?1:0
+        run.chunks[1].problem=i==2?"Stand_Ins":""
+        run.chunks[3].problem=i==7?"Stand_Ins":""
+        run.route[1].turn=i==3?[2]f64{1,0}:{}
+        run.chunks[1].run=i==4?away:home
+        run.segments[1].settle=i==5?90:0
+        run.segments[1].settled=-1
+        flight_memory(&run)
+        testing.expect(t,run.memory.returned && run.memory.origin_frame<0)
+        testing.expect(t,!strings.contains(flight_markdown(run),"Return vs settled origin"))
+    }
+    run.chunks[0].lost_transfers=37
+    testing.expect(t,strings.contains(flight_markdown(run),"Lost 37 transfer events."))
+    run.timings_only=true
+    flight_memory(&run)
+    testing.expect(t,run.memory=={} && len(run.warnings)==0 && strings.contains(flight_markdown(run),"No memory sampling"))
+    run.timings_only=false
+    run.frames[1].memory={}
+    run.memory={}
+    run.comparable=true
+    flight_memory(&run)
+    testing.expect(t,!run.comparable && run.memory=={} && len(run.warnings)==1)
+}
+
+@(test)
+flight_keeps_variant_detail_and_rejects_lost_records :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    for text,i in ([]string{
+        `{"loads":[{"kind":"Scene","variants":{"lost":0,"list":[{"name":"glass"}]}}]}`,
+        `{"loads":[{"kind":"Scene","variants":{"lost":1}},{"kind":"Section","variants":{"lost":0}}]}`,
+        `{"loads":[]}`,
+    }) {
+        run:=Flight_Run{comparable=true}
+        flight_load(&run,text)
+        testing.expect_value(t,string(run.load),text)
+        testing.expect_value(t,run.comparable,i==0)
+        testing.expect_value(t,len(run.warnings),0 if i==0 else 1)
+    }
+}
+
+@(test)
+flight_preserves_capture_indices_across_pages :: proc(t:^testing.T) {
+    page:=[]Flight_Frame{{index=16},{index=17}}
+    testing.expect(t,flight_page_valid(page,16,2))
+    testing.expect(t,!flight_page_valid(page[:1],16,2))
+    testing.expect(t,!flight_page_valid(page,0,2))
+    page[1].index=16
+    testing.expect(t,!flight_page_valid(page,16,2))
 }
 
 // The log of an editor the watchdog ended names the pass the GPU stopped in,

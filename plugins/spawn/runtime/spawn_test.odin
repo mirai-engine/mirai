@@ -2,6 +2,7 @@ package spawn
 
 import "core:testing"
 import "mirai:core"
+import cam "mirai:engine/camera"
 import input "mirai:engine/input"
 import scene "mirai:engine/scene"
 
@@ -160,4 +161,55 @@ a_respawned_body_is_placed_at_rest_at_its_point :: proc(t:^testing.T) {
     asked:=w.places.queue.items[:]
     testing.expect(t,len(asked)==1 && asked[0].entity==body && asked[0].position==[3]f32{1,2,3} && asked[0].at_rest,"it is placed at its point at rest")
     testing.expect_value(t,problems.count,0)
+}
+
+
+@(test)
+opening_streams_the_next_local_spawns_without_using_their_turn :: proc(t:^testing.T) {
+    w:Spawn_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    parent:=core.create(&w.entities)
+    core.add(&w.transforms,parent,core.Transform{position={10,0,0},rotation=1,scale=1})
+    for i in 0..<4 {
+        e:=core.create(&w.entities)
+        point:=Spawn_Point{players=i!=1}
+        if i!=0 {point.prefab={1,1}}
+        core.add(&w.points,e,point)
+        core.add(&w.transforms,e,core.Transform{position={f32(i)*100,0,0},rotation=1,scale=1})
+        core.add(&w.parents,e,core.Parent{entity=parent})
+    }
+    test_world_settle(&w)
+    frame:=core.Frame_Input{}
+    frame.awaiting_view=true
+    state:Spawning
+    settings:Spawn_Settings
+    origin:scene.Play_Origin
+    players:=input.Run_Players{count=2}
+    opening:scene.Opening_Sources
+    network:core.Network
+    free:cam.Free_Camera
+    for i in 0..<9 {
+        switch i {
+        case 1: state.next[1]=3
+        case 2: origin={set=true,asked=true,position={50,0,0}}
+        case 3:
+            settings.prefab={2,1}
+            core.add(&w.seats,core.create(&w.entities),input.Seat{slot=0,body=core.entity_at(&w.points,0)})
+            test_world_settle(&w)
+        case 4: free.entity=core.entity_at(&w.points,0)
+        case 5: players.count=0;origin={}
+        case 6: network.role=.Client
+        case 7: network.role=.Server
+        case 8: network.role=.Standalone;frame.awaiting_view=false
+        }
+        saved:=state
+        spawn_opening(nil,core.ref(&frame),core.ref(&network),core.ref(&players),core.ref(&free),core.read(&w.seats),
+                      core.read(&w.points),core.read(&w.transforms),core.read(&w.parents),
+                      core.ref(&state),core.ref(&settings),core.ref(&origin),&opening)
+        testing.expect_value(t,state,saved)
+        want:=[9][]f32{{210,310},{310,210},{50,210},{310},{50,310},{310},{},{},{}}
+        testing.expect_value(t,opening.count,len(want[i]))
+        for x,j in want[i] {testing.expect_value(t,opening.positions[j].x,x)}
+    }
 }

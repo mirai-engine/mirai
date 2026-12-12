@@ -170,8 +170,12 @@ a_character_its_section_holds_stays_where_it_is_and_a_place_moves_it :: proc(t:^
         physics_test_step(f)
     }
     step(&f)
+    at,active:=collision_position(&f.state,e)
+    testing.expect(t,active && at==physics_test_pose(&f,e).position && !core.has(&f.worlds,e))
     core.add(&f.section_held,e,scene.Section_Held{})
     step(&f)
+    _,active=collision_position(&f.state,e)
+    testing.expect(t,!active)
     held:=physics_test_pose(&f,e).position
     for _ in 0..<30 {step(&f)}
     testing.expect_value(t,physics_test_pose(&f,e).position,held)
@@ -202,6 +206,10 @@ a_ghosted_character_collides_with_nothing_and_a_ray_still_hits_it :: proc(t:^tes
     box:=physics_test_box(&f,{0,3,0},{0.2,0.2,0.2},RIGID_BODY_DYNAMIC)
     for _ in 0..<120 {physics_test_step(&f)}
     fell:=physics_test_pose(&f,box).position.y
+    _,active:=collision_position(&f.state,ghost)
+    testing.expect(t,!active)
+    at,solid_box:=collision_position(&f.state,box)
+    testing.expect(t,solid_box && at.y==fell)
     testing.expectf(t,abs(fell-0.2)<0.05,"the box falls through the ghost onto the floor: at %v",fell)
     hit,met:=raycast(core.ref(&f.state),{0,5,0},{0,-1,0},10)
     testing.expectf(t,met && hit.entity==ghost && abs(hit.point.y-1.8)<0.05,"the ray hits the ghost: %v at %v",hit.entity,hit.point)
@@ -213,5 +221,7 @@ a_ghosted_character_collides_with_nothing_and_a_ray_still_hits_it :: proc(t:^tes
     core.add(&f.moves,ghost,Character_Move{})
     physics_test_step(&f)
     again,_:=raycast(core.ref(&f.state),{0,5,0},{0,-1,0},10,filter=solid)
+    _,active=collision_position(&f.state,ghost)
+    testing.expect(t,active)
     testing.expectf(t,again.entity==ghost,"walking, the query of a move meets it: %v",again.entity)
 }

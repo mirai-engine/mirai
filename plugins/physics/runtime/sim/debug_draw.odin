@@ -32,6 +32,8 @@ Debug_Draw :: struct {
     points:[]Debug_Point,
     line_count,point_count:int,
     lines_dropped,points_dropped:int,
+    place:proc(user:rawptr,shape_data:u64,world:Transform) -> Transform,
+    user:rawptr,
 }
 
 @(private) DEBUG_SEGMENTS :: 16
@@ -237,6 +239,7 @@ debug_hull :: proc "contextless" (out:^Debug_Draw,hull:^Hull,xf:Transform,kind:D
 @(private)
 debug_shape :: proc(w:^World,out:^Debug_Draw,shape:^Shape,body:^Body,kind:Debug_Kind,region:Aabb,everywhere:bool) #no_bounds_check {
     xf:=xf_mul(body_transform_of(body),shape.local)
+    if out.place!=nil {xf=out.place(out.user,shape.user_data,xf)}
     switch shape.type {
     case .Sphere:
         r:=shape.size.x

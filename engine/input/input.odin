@@ -226,7 +226,10 @@ Actions :: struct {
 // Presentation actions of each local slot: edges and deltas last one frame,
 // not one fixed tick.
 @(storage,keep)
-Frame_Actions :: struct {slots:[LOCAL_CAPACITY]Actions}
+Frame_Actions :: struct {
+    slots:[LOCAL_CAPACITY]Actions,
+    awaiting_view:bool,
+}
 
 // What a step reads of the actions of an enum @(actions) E: those of the
 // focused local seat for the tick, and those of each seat. A step receives it
@@ -272,7 +275,7 @@ frame_state :: proc(input:Frame_Input_Of($E),a:E) -> Action_State {return slot_f
 body_state :: proc(input:Input_Of($E),body:core.Entity,a:E) -> Action_State {return body_action(input.state,input.runtime,body,action_of(input,a))}
 // The state of an action of a local slot this frame.
 slot_frame_state :: proc(input:Frame_Input_Of($E),slot:int,a:E) -> Action_State {
-    if slot<0 || slot>=LOCAL_CAPACITY {return {}}
+    if slot<0 || slot>=LOCAL_CAPACITY || input.actions.awaiting_view {return {}}
     if seat:=seat_runtime(input.runtime,local_seat(input.seats,slot));seat!=nil && seat.blocked&action_bit(action_of(input,a))!=0 {return {}}
     return action(&input.actions.ptr.slots[slot],action_of(input,a))
 }
@@ -325,6 +328,7 @@ input_map_build :: proc(bindings:^Input_Map,settings:core.Ref(Input_Settings),wr
 // The actions of each local slot for the frame, in the contexts of its seat.
 @(step="input",stage="end")
 input_frame_actions_update :: proc(bindings:core.Ref(Input_Map),actions:^Frame_Actions,input:core.Frame_Input,state:core.Ref(Seats),seats:^core.Table(Seat,.Read),states:core.Ref(Seat_States),frame:core.Frame_Time) {
+    actions.awaiting_view=input.awaiting_view
     count:=state.local_count
     for slot in 0..<LOCAL_CAPACITY {
         if slot>=count {
@@ -694,6 +698,23 @@ input_map_compile :: proc "contextless" (m:^Input_Map) {
     }
 }
 
+@(private)
+binding_active :: #force_inline proc(m:^Input_Map,i:int,layers:[CONTEXT_CAPACITY]u8,higher:[CONTEXT_CAPACITY]u16) -> bool {
+    c:=m.actions[m.compiled.bindings[i].action].input_context
+    return int(c)<CONTEXT_CAPACITY && layers[c]!=0 && m.compiled.clashes[i]&higher[c]==0
+}
+
+// A load probes the focused seat before the user presses a key.
+seat_can_receive :: proc(m:^Input_Map,states:core.Ref(Seat_States),seat:core.Entity,a:Action) -> bool {
+    s:=seat_runtime(states,seat)
+    if s==nil || m==nil || int(a)>=ACTION_CAPACITY || (s.blocked|s.rearm)&action_bit(a)!=0 {return false}
+    layers,higher:=context_levels(&s.fed)
+    for binding,i in m.compiled.bindings[:m.compiled.count] {
+        if binding.action==u16(a) && binding_active(m,i,layers,higher) {return true}
+    }
+    return false
+}
+
 // The states of a map in one tick or frame, using the transitions stored by its caller.
 actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,contexts:^Context_Stack=nil,holds:[]Action_Hold=nil) {
     count:=action_end(m)
@@ -703,11 +724,8 @@ actions_update :: proc(actions:^Actions,m:^Input_Map,input:^core.Input,dt:f32,co
     stacked:[COMPILED_CAPACITY/64]u64
     if contexts!=nil && contexts.count>0 {
         enabled=stacked[:]
-        for &binding,i in compiled.bindings[:compiled.count] {
-            c:=m.actions[binding.action].input_context
-            if int(c)<CONTEXT_CAPACITY && layers[c]!=0 && compiled.clashes[i]&higher[c]==0 {
-                base.bits_set(enabled,i)
-            }
+        for i in 0..<compiled.count {
+            if binding_active(m,i,layers,higher) {base.bits_set(enabled,i)}
         }
     }
     down,latched:[ACTION_CODES/64]u64

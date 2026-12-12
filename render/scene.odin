@@ -5,6 +5,7 @@ import "core:fmt"
 import "core:math"
 import "core:math/linalg"
 import "core:mem"
+import "core:mem/virtual"
 import "core:slice"
 import "mirai:asset"
 import "mirai:rhi"
@@ -391,6 +392,7 @@ Scene_State :: struct {
 	blas_triangles:       [dynamic]Gpu_Bvh_Triangle,
 	free_meshes:          [dynamic]u32,
 	colors:               [dynamic]Pool_Range, // of the vertex pool, by Colors_Handle - 1; a count of 0 is free
+	pool_regions:        [Mesh_Pool]base.Region, // CPU mirrors, committed with pool_room
 	pool_free:           [Mesh_Pool][dynamic]Pool_Range,
 	pool_dirty:          [Mesh_Pool][dynamic]Pool_Range,
 	mesh_dirty:          [dynamic]Pool_Range,
@@ -416,7 +418,7 @@ Scene_State :: struct {
 	pool_moves:           [Mesh_Pool]Pool_Move,
 	pool_refused:         [Mesh_Pool]Pool_Refusal,
 	pools_grown:          bit_set[Mesh_Pool], // since the last publication
-	blas_refused:         Pool_Refusal, // a BLAS the GPU had no memory for: bytes, its size, while one is refused
+	migrating:            bool, // building native cuts while the software tracer still draws
 	released:             u64, // bytes of meshes, batches, BLASes and textures let go: what the GPU refused may fit after
 	refused:              Geometry_Refused,
 	pool_bytes_max:       u64, // what the buffer of a pool may take, as if the GPU had no more; 0: what the GPU gives
@@ -442,6 +444,7 @@ Scene_State :: struct {
 	active_programs_dirty:  bool, // an instance shows other rows, values or mesh, or is hidden or shown: a move alone leaves the sets
 	programs_used:        u32, // ids with rows there
 	programs_arrived:     bool, // a program got its first row: the next frame asks for its pipelines (programs_ask)
+	glass_arrived:        bool, // an instance with glass came: the next frame asks ahead for the pipelines of glass left for later (feature_ahead)
 	programmed_rows:      u32, // rows with a Surface program
 	materials_dirty:      bool,                      // the whole table goes to the GPU
 	material_ranges:      [dynamic]Pool_Range,       // else the rows that changed since the last upload
@@ -581,8 +584,22 @@ Scene_State :: struct {
 scene_init :: proc(r: ^Renderer) -> bool {
 	s := &r.scene
 	a := r.allocator
-	s.vertices = make([dynamic]u32, a)
-	s.indices = make([dynamic]u32, a)
+	// A GPU pool can grow to one storage binding. Its mirror grows in place,
+	// without moving a scene worth of words for the inputs of one BLAS.
+	pools_ok := true
+	if r.device != nil {
+		words := int(min(rhi.device_info(r.device).max_storage_range / 4, u64(max(u32))))
+		v, i, n: bool
+		s.vertices, v = base.region_dynamic(&s.pool_regions[.Vertex], u32, words)
+		s.indices, i = base.region_dynamic(&s.pool_regions[.Index], u32, words)
+		nodes := words * size_of(u32) / size_of(Gpu_Bvh_Node)
+		s.blas_nodes, n = base.region_dynamic(&s.pool_regions[.Node], Gpu_Bvh_Node, nodes)
+		pools_ok = v && i && n
+	} else {
+		s.vertices = make([dynamic]u32, a)
+		s.indices = make([dynamic]u32, a)
+		s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
+	}
 	s.meshes = make([dynamic]Mesh_Record, a)
 	s.poses = make([dynamic]Pose_Slot, a)
 	s.free_poses = make([dynamic]u32, a)
@@ -593,7 +610,6 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	skin_pool_init(&s.morph_deltas, a)
 	skin_pool_init(&s.morph_weights, a)
 	skin_pool_init(&s.tangent_welds, a)
-	s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
 	s.colors = make([dynamic]Pool_Range,a)
@@ -637,7 +653,7 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	// A refit adds a path of the tree before the ranges are counted.
 	s.light_ranges, errors[1] = make([dynamic]Pool_Range, 0, LIGHT_RANGES_MAX + LIGHT_TREE_DEPTH + 1, a)
 	s.light_node_ranges, errors[2] = make([dynamic]Pool_Range, 0, LIGHT_RANGES_MAX + LIGHT_TREE_DEPTH + 1, a)
-	return errors == {}
+	return pools_ok && errors == {}
 }
 
 // ---------------------------------------------------------------- materials
@@ -1020,7 +1036,10 @@ instances_classify :: proc(s: ^Scene_State) {
 			s.instances_dirty = true
 			s.tlas_dirty = true
 		}
-		if a.blended && flags & INSTANCE_FLAG_HIDDEN == 0 {append(&s.translucent, a.translucent)}
+		if a.blended && flags & INSTANCE_FLAG_HIDDEN == 0 {
+			append(&s.translucent, a.translucent)
+			s.glass_arrived ||= a.translucent.glass
+		}
 	}
 	overlay_count_update(s)
 	tlas_refs_classify(s)
@@ -1289,6 +1308,7 @@ meshes_clear :: proc(r: ^Renderer) {
 	}
 	clear(&s.pose_active)
 	for &m in s.meshes {
+		mesh_stream_free(m.stream)
 		skin_binding_release(r, m.skin_binding)
 		for ray in m.rays[:m.ray_count] {if ray.blas != 0 {rhi.accel_destroy(r.device, ray.blas)}}
 	}
@@ -1298,8 +1318,19 @@ meshes_clear :: proc(r: ^Renderer) {
 	skin_pool_clear(&s.morph_deltas)
 	skin_pool_clear(&s.morph_weights)
 	skin_pool_clear(&s.tangent_welds)
+	scene_instances_clear(s)
+	jobs := s.pages.jobs
+	pages_destroy(r)
+	s.pages.jobs = jobs
+	s.pages.streamed = make([dynamic]u32, r.allocator)
 	clear(&s.vertices)
 	clear(&s.indices)
+	for &region in s.pool_regions {
+		if region.committed == 0 {continue}
+		virtual.decommit(raw_data(region.data), uint(region.committed))
+		region.committed = 0
+	}
+	s.pool_refused, s.refused = {}, {}
 	clear(&s.meshes)
 	clear(&s.displaced)
 	clear(&s.blas_nodes)
@@ -1309,8 +1340,7 @@ meshes_clear :: proc(r: ^Renderer) {
 	for &ranges in s.pool_free {clear(&ranges)}
 	for &ranges in s.pool_dirty {clear(&ranges)}
 	clear(&s.mesh_dirty)
-	geometry_uploads_cancel(s)
-	scene_instances_clear(s)
+	geometry_uploads_cancel(r)
 	batches_clear(s)
 	s.triangle_total = 0
 	s.geometry_dirty = true
@@ -1375,46 +1405,132 @@ geometry_blases_discard :: proc(r:^Renderer,pending:[]rhi.Accel) {
     }
 }
 
-// The inputs of the BLAS of the cuts that lack one, in the pools before they
-// are published: what geometry_blases_prepare builds them from. In a frame,
-// those of a mesh larger than a frame uploads go with the uploads of the
-// frames. Whether cuts are left for the publications after it.
+// A large switch keeps drawing with the software trees until all live meshes
+// have native coverage. Small switches still fit the next publication.
 @(private)
-geometry_blas_inputs :: proc(r:^Renderer,frame:bool) -> (left:bool) {
-    if !r.hardware_rt {return}
-    s:=&r.scene
-    // After a BLAS the GPU had no memory for, none is made until enough goes.
-    if s.blas_refused.bytes!=0 && s.released-s.blas_refused.released<max(s.blas_refused.bytes,POOL_RETRY_BYTES) {return}
-    s.blas_refused={}
-    triangles:=0
-    // Room for what a frame adds, grown by doubling: blas_inputs_add makes room for each mesh, and
-    // one pool made again for each would copy it whole each time. Without memory for it each mesh
-    // still asks for its own room, and waits when there is none.
-    grow :: proc(pool:^[dynamic]u32,more:int) -> bool {return len(pool)+more<=cap(pool) || reserve(pool,max(len(pool)+more,2*cap(pool)))==nil}
-    _=grow(&s.vertices,BLAS_INPUT_TRIANGLES*9)
-    _=grow(&s.indices,BLAS_INPUT_TRIANGLES*3)
-    for &m,index in s.meshes {
-        // The BLAS of a mesh whose geometry goes over frames is built once it went.
-        if m.vertex_count==0 || mesh_pending(s,u32(index)) {continue}
-        missing:=false
-        for ray,k in m.rays[:m.ray_count] {missing||=ray.blas==0 && ray.input_indices==0 && ray_cut_wanted(r,m,k)}
-        if !missing {continue}
-        // A frame takes the inputs of BLAS_INPUT_TRIANGLES at most, the first mesh whatever it has: the
-        // others wait for the frames that follow. A mesh without its tables yet counts its triangles.
-        tables:=m.rays[0].table_count>0
-        cost:=blas_inputs_cost(r,&m) if tables else int(m.triangle_count)
-        if tables && cost==0 {continue}
-        if triangles>0 && triangles+cost>BLAS_INPUT_TRIANGLES {left=true;continue}
-        if !tables && !mesh_rays_complete(r,u32(index)) {continue}
-        queued:=frame && blas_inputs_over(r,&m)
-        if queued && !mesh_upload_room(r) {left=true;continue}
-        // The pools have no room: the next publication after enough goes tries again.
-        if _,ok:=blas_inputs_add(r,&m,queued);!ok {s.blas_refused={u64(max(cost,1))*BLAS_TRIANGLE_BYTES,0,s.released};break}
-        if queued {blas_inputs_queue(r,u32(index))}
-        triangles+=max(cost,1)
-        range_add(&s.mesh_dirty,{u32(index),1})
-    }
-    return
+geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
+	s := &r.scene
+	if !hardware {
+		if s.migrating || r.hardware_rt {
+			for &e in s.uploads.entries {
+				if !e.active || !e.inputs {continue}
+				if e.refinement {
+					transfer_event(r, .Mesh_Cancelled, u32(e.request.mesh), 0, e.request.serial, e.start)
+					e = {}
+					continue
+				}
+				// A joined transfer can still have geometry ahead of the native inputs.
+				for range, i in e.ranges[:e.count] {
+					if range.fill == .Inputs {e.count = i;break}
+				}
+				e.inputs, e.done = false, e.at >= e.count
+			}
+			shown := false
+			for &m, index in s.meshes {
+				for &ray in m.rays[:m.ray_count] {blas_input_free(s, &ray)}
+				if m.blas_retry == 0 {continue}
+				m.blas_retry = 0
+				if mesh_shown(r, u32(index)) {shown = true}
+			}
+			if shown {mesh_visibility_changed(r)}
+			s.refused.blases = 0
+			if s.migrating {r.hardware_rt_note = ""}
+			s.migrating = false
+		}
+		return false
+	}
+	if r.hardware_rt {return true}
+	missing, bytes := 0, 0
+	for &m, index in s.meshes {
+		if m.vertex_count == 0 || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
+		missing += 1
+		// A primitive word and twelve input words per triangle. Existing
+		// tables may still be partial after a cancelled migration.
+		bytes += int(m.triangle_count) * 13 * size_of(u32) + size_of(Gpu_Mesh)
+		if s.migrating || m.rays[0].table_count > 0 || mesh_transfer(s, u32(index)) != nil ||
+		   missing > GEOMETRY_UPLOADS || bytes > UPLOAD_FRAME_BYTES {
+			s.migrating, s.geometry_dirty = true, true
+			r.hardware_rt_note = "building native ray structures while tracing by software"
+			return false
+		}
+	}
+	s.migrating = false
+	return true
+}
+
+// A refusal belongs to this mesh. Another, smaller build can still fit.
+@(private)
+blas_refuse :: proc(s: ^Scene_State, m: ^Mesh_Record, triangles: int) {
+	m.blas_retry = s.released + max(u64(triangles) * BLAS_TRIANGLE_BYTES, POOL_RETRY_BYTES)
+}
+
+// Reserve the native inputs before the pools are published. A deferred mesh
+// keeps streaming its inputs in the same slot. Large refinements can stream
+// too, since the mandatory cut covers them. Whether another publication is due.
+@(private)
+geometry_blas_inputs :: proc(r: ^Renderer, frame: bool) -> (left: bool) {
+	s := &r.scene
+	if !r.hardware_rt && !s.migrating {return}
+	if s.migrating && !frame {return true}
+	render_zone(r, "ray inputs")
+	triangles := 0
+	room := geometry_upload_budget(s)
+	for &e in s.uploads.entries {
+		if e.draw {room -= min(room, first_draw_bytes(r, &e) + size_of(Gpu_Mesh))}
+	}
+	for &m, index in s.meshes {
+		if m.vertex_count == 0 || m.blas_retry > s.released {continue}
+		staged := mesh_transfer(s, u32(index))
+		if staged != nil && !staged.done && !staged.draw {
+			if frame {
+				if staged.at != 0 || staged.sent != 0 || s.migrating {continue}
+				bytes := upload_bytes(staged) + u64(blas_inputs_cost(r, &m)) * BLAS_INPUT_BYTES + size_of(Gpu_Mesh)
+				if bytes > room {continue}
+				room -= bytes
+			}
+			mesh_filled(s, u32(index))
+		}
+		missing := false
+		for ray, k in m.rays[:m.ray_count] {
+			missing ||= ray.blas == 0 && ray.input_indices == 0 && ray_cut_wanted(r, m, k)
+		}
+		if !missing || inputs_queued(s, u32(index)) {continue}
+		required := !ray_cut_traceable(m, ray_cut_always(m), true)
+		tables := m.rays[0].table_count > 0
+		cost := blas_inputs_cost(r, &m) if tables else int(m.triangle_count)
+		if tables && cost == 0 {continue}
+		if frame && (!required || s.migrating) && triangles > 0 &&
+		   triangles + cost > BLAS_INPUT_TRIANGLES {left = true;continue}
+		queued := frame && (staged != nil || s.migrating || m.blas_retry != 0 || !required)
+		if queued && staged == nil && !mesh_upload_room(r) {left = true;continue}
+		if !tables && !mesh_rays_complete(r, u32(index), false) {
+			blas_refuse(s, &m, cost)
+			continue
+		}
+		// A first draw can request new optional cuts after its reservation.
+		mandatory := staged != nil && staged.draw
+		words, ok := blas_inputs_add(r, &m, queued, mandatory = mandatory)
+		if mandatory && ok && words / 12 < cost {left = true}
+		if !ok {
+			// Keep new tables on the CPU until the migration can queue their inputs.
+			if s.migrating && !tables {
+				for ray in m.rays[:m.ray_count] {
+					range_remove(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})
+				}
+			}
+			blas_refuse(s, &m, cost)
+			continue
+		}
+		serial: u64
+		if queued {serial = blas_inputs_queue(r, u32(index), staged, !tables || s.migrating)}
+		if t := r.transfers; t != nil {
+			t.input_triangles += words / 12
+			transfer_event(r, .Inputs_Queued if queued else .Inputs, u32(index), u64(words) * 4, serial)
+		}
+		triangles += max(words / 12, 1)
+		range_add(&s.mesh_dirty, {u32(index), 1})
+	}
+	return
 }
 
 BLAS_INPUT_TRIANGLES :: 1<<18 // of the meshes whose native BLAS a frame builds, before the next mesh waits
@@ -1442,10 +1558,9 @@ meshes_tested_update :: proc(r:^Renderer) {
                 ray.blas=0
                 geometry_released(s,u64(ray.table_count)*BLAS_TRIANGLE_BYTES)
             }
-            if ray.input_vertices>0 {pool_release(&s.vertices,&s.pool_free[.Vertex],ray.input_vertex,ray.input_vertices)}
-            if ray.input_indices>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.input_index,ray.input_indices)}
+            blas_input_free(s,&ray)
             if ray.posed_index_count>0 {pool_release(&s.indices,&s.pool_free[.Index],ray.posed_index_word,ray.posed_index_count)}
-            ray.input_vertex,ray.input_vertices,ray.input_index,ray.input_indices,ray.posed_index_word,ray.posed_index_count=0,0,0,0,0,0
+            ray.posed_index_word,ray.posed_index_count=0,0
         }
         poses_source_tested_changed(r, Mesh_Handle(index))
         range_add(&s.mesh_dirty,{u32(index),1})
@@ -1457,27 +1572,93 @@ meshes_tested_update :: proc(r:^Renderer) {
     s.ray_cuts_stale,s.tlas_dirty=true,true
 }
 
+// A skipped frame can lose its reservation. A refused native cut
+// can also withdraw geometry already included in the scene.
 @(private)
-geometry_blases_prepare :: proc(r:^Renderer,pending:^[dynamic]rhi.Accel) -> bool {
-    if !r.hardware_rt {return true}
-    s:=&r.scene
-    for &m,index in s.meshes {
-        if m.vertex_count==0 || inputs_queued(s,u32(index)) {continue}
-        for &ray in m.rays[:m.ray_count] {
-            if ray.blas!=0 || ray.input_indices==0 {continue}
-            blas:=rhi.blas_create(r.device,blas_desc(r,m,ray))
-            if blas==0 {
-                // Its inputs wait in the pools, and the mesh is drawn without being traced.
-                s.blas_refused={u64(ray.table_count)*BLAS_TRIANGLE_BYTES,0,s.released}
-                return true
-            }
-            if _,error:=append(pending,blas);error!=nil {rhi.accel_destroy(r.device,blas);set_error(r,"geometry BLAS list allocation failed");return false}
-            ray.blas=blas
-            // The instances that wait for this cut take it.
-            if ray.error>0 {s.ray_cuts_stale=true}
-        }
-    }
-    return true
+mesh_hide :: proc(s: ^Scene_State, m: ^Mesh_Record) -> (changed: bool) {
+	for at := m.first_instance; at >= 0; at = s.instance_next[at] {
+		inst := &s.instances[at]
+		if inst.meta.w & INSTANCE_FLAG_HIDDEN != 0 {
+			if inst.meta.w & INSTANCE_FLAG_OUTLINE_ONLY == 0 {continue}
+		} else {
+			s.hidden_count += 1
+		}
+		before := inst^
+		inst.meta.w |= INSTANCE_FLAG_HIDDEN | INSTANCE_FLAG_COLLAPSED
+		occluder_moved(s, u32(at), before, inst^)
+		s.hw_instances[at].mask_flags = 0
+		instance_touch(s, u32(at))
+		changed = true
+	}
+	return
+}
+
+@(private)
+geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> bool {
+	s := &r.scene
+	// Late changes to unrelated mesh rows may have used the last
+	// bytes. No incomplete upload can participate in this draw.
+	changed, withdrawn := false, false
+	for &e in s.uploads.entries {
+		if !e.draw || e.done {continue}
+		e.draw, withdrawn = false, true
+		if mesh_hide(s, &s.meshes[e.request.mesh]) {changed = true}
+	}
+	if changed {mesh_visibility_changed(r)}
+	if withdrawn {
+		s.batch.built = false
+		batches_build(r)
+	}
+	if !r.hardware_rt && !s.migrating {return true}
+	render_zone(r, "BLAS create")
+	s.refused.blases = 0
+	changed = false
+	for &m, index in s.meshes {
+		if m.vertex_count == 0 || inputs_queued(s, u32(index)) {continue}
+		for &ray in m.rays[:m.ray_count] {
+			if ray.blas != 0 || ray.input_indices == 0 || m.blas_retry > s.released {continue}
+			blas: rhi.Accel
+			if s.pool_bytes_max == 0 || u64(ray.table_count) * BLAS_TRIANGLE_BYTES <= s.pool_bytes_max {
+				blas = rhi.blas_create(r.device, blas_desc(r, m, ray))
+			}
+			if blas == 0 {
+				blas_refuse(s, &m, int(ray.table_count))
+				continue
+			}
+			if _, error := append(pending, blas); error != nil {
+				rhi.accel_destroy(r.device, blas)
+				set_error(r, "geometry BLAS list allocation failed")
+				return false
+			}
+			ray.blas = blas
+			transfer_event(r, .Blas, u32(index), u64(ray.input_indices + ray.input_vertices) * 4)
+			s.ray_cuts_stale = true
+		}
+		if m.blas_retry == 0 {continue}
+		missing := 0
+		for ray, k in m.rays[:m.ray_count] {
+			if ray.blas == 0 && ray_cut_wanted(r, m, k) {missing += 1}
+		}
+		s.refused.blases += missing
+		if missing == 0 {
+			m.blas_retry = 0
+			if !mesh_pending(s, u32(index)) && mesh_shown(r, u32(index)) {changed = true}
+			continue
+		}
+		if !r.hardware_rt || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
+		if mesh_hide(s, &m) {changed = true}
+	}
+	if changed {mesh_visibility_changed(r)}
+	if s.refused.blases > 0 {
+		for at in s.batch.drawn {
+			if mesh_pending(s, u32(s.batch.records[at].desc.mesh)) {
+				s.batch.built = false
+				batches_build(r)
+				break
+			}
+		}
+	}
+	return true
 }
 
 // Copies the ranges through the staging buffer of the slot and builds the
@@ -1499,7 +1680,9 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
     // host, and goes once a publication needs a quarter of it.
     if staging^!=0 && rhi.buffer_size(r.device,staging^)>max(4*required,GEOMETRY_STAGING_KEPT) {rhi.buffer_destroy(r.device,staging^);staging^=0}
     if required>0 {
-        if ok,_:=ensure_buffer(r,staging,required,{.Transfer_Src},"geometry staging",.Staging);!ok {set_error(r,"geometry staging: %s",rhi.device_error(r.device));return false}
+        before:=rhi.buffer_size(r.device,staging^) if staging^!=0 else 0
+        if ok,grown:=ensure_buffer(r,staging,required,{.Transfer_Src},"geometry staging",.Staging);!ok {set_error(r,"geometry staging: %s",rhi.device_error(r.device));return false} else if grown && r.transfers!=nil {r.transfers.staging_growth+=rhi.buffer_size(r.device,staging^)-before}
+        render_zone(r,"geometry staging")
         mapped:=rhi.buffer_mapped(r.device,staging^)
         if mapped==nil {set_error(r,"geometry staging is not mapped");return false}
         at:u64
@@ -1513,7 +1696,12 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
     immediate:=cmd==nil
     list:=immediate?rhi.immediate_begin(r.device):cmd
     if list==nil {set_error(r,"geometry publication: %s",rhi.device_error(r.device));return false}
-    pool_moves_record(r,list)
+    render_zone(r,"geometry commands")
+    if pool_moves_pending(s) {
+        rhi.cmd_timestamp(list,"pool moves")
+        pool_moves_record(r,list)
+    }
+    if len(copies)>0 {rhi.cmd_timestamp(list,"geometry copies")}
     at:u64
     for copy in copies {
         at=(at+15)&~u64(15)
@@ -1521,11 +1709,18 @@ geometry_copies_commit :: proc(r:^Renderer,copies:[]Geometry_Copy,pending:[]rhi.
         at+=u64(len(copy.bytes))
     }
     if len(pending)>0 {
+        rhi.cmd_timestamp(list,"BLAS build")
         builds:=make([]rhi.Blas_Build,len(pending),context.temp_allocator)
         for blas,k in pending {builds[k]={accel=blas}}
         rhi.cmd_build_blases(list,builds)
     }
+    if t:=r.transfers;t!=nil {
+        t.geometry_copies+=len(copies)
+        t.blases+=len(pending)
+        for c in copies {t.geometry_bytes+=u64(len(c.bytes))}
+    }
     if immediate {
+        render_zone(r,"geometry submit and wait")
         if !rhi.immediate_end(r.device,list) {set_error(r,"geometry publication: %s",rhi.device_error(r.device));return false}
         return true
     }
@@ -1551,10 +1746,14 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	for ranges in s.pool_dirty {written ||= len(ranges) > 0}
 	if !dirty && !written && !geometry_uploads_left(s) {return true}
 	d := r.device
-	blas_inputs_release(r)
-	meshes_tested_update(r)
-	poses_blas_inputs_ensure(r)
+	{
+		render_zone(r, "ray changes")
+		blas_inputs_release(r)
+		meshes_tested_update(r)
+		poses_blas_inputs_ensure(r)
+	}
 	left := geometry_blas_inputs(r, cmd != nil)
+	zone := render_zone_begin(r, "geometry buffers")
 	held: [Mesh_Pool]int
 	for pool in Mesh_Pool {
 		pool_room(r, pool, 0)
@@ -1562,6 +1761,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 		held[pool] = min(count, int(rhi.buffer_size(d, buffer^) / u64(element))) if buffer^ != 0 else 0
 	}
 	ok, new_meshes := ensure_buffer(r, &s.mesh_buffer, u64(len(s.meshes) * size_of(Gpu_Mesh)), {.Storage}, "meshes")
+	base.profile_end(zone)
 	if !ok {set_error(r, "geometry buffers: %s", rhi.device_error(d)); return false}
 	if new_meshes {clear(&s.mesh_dirty);range_add(&s.mesh_dirty,{0,u32(len(s.meshes))})}
 	grown := s.pools_grown
@@ -1585,17 +1785,42 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	   !skin_pool_copies_add(r,&copies,&s.morph_ranges,"morph ranges") ||
 	   !skin_pool_copies_add(r,&copies,&s.morph_deltas,"morph deltas") ||
 	   !skin_pool_copies_add(r,&copies,&s.tangent_welds,"tangent welds") {return false}
-	queued:=s.uploads.entries
-	if geometry_uploads_left(s) {
+	queued: Geometry_Uploads = ---
+	sending:=geometry_uploads_left(s)
+	if sending {
+		queued=s.uploads
 		budget:=geometry_upload_budget(s) if cmd!=nil else max(u64)
-		if _,taken:=geometry_uploads_take(r,&copies,held,budget);!taken {s.uploads.entries=queued;return false}
+		// The mesh table was staged above. Leave room for every copied row,
+		// charging just the rows of this queue to streamed geometry.
+		rows: u64
+		for range in s.mesh_dirty {
+			budget -= min(budget, u64(range.count) * size_of(Gpu_Mesh))
+			for &e in s.uploads.entries {
+				if !e.active {continue}
+				at := u32(e.request.mesh)
+				if at >= range.first && at - range.first < range.count {rows += size_of(Gpu_Mesh)}
+			}
+		}
+		spent,taken:=geometry_uploads_take(r,&copies,held,budget)
+		if !taken {s.uploads=queued;return false}
+		if r.transfers!=nil {r.transfers.deferred_bytes+=spent+rows}
 	}
 	s.uploads.textures_spent=0
 	pending:=make([dynamic]rhi.Accel,context.temp_allocator)
 	if !geometry_blases_prepare(r,&pending) || !geometry_copies_commit(r,copies[:],pending[:],cmd,slot) {
 		geometry_blases_discard(r,pending[:])
-		s.uploads.entries=queued
+		if sending {s.uploads=queued}
 		return false
+	}
+	if s.refused.blases > 0 {
+		// The submission owns its staging copy now. A failed submission above
+		// restores the upload cursor and still needs these same input ranges.
+		for &m, index in s.meshes {
+			if m.blas_retry == 0 || inputs_queued(s, u32(index)) {continue}
+			for &ray in m.rays[:m.ray_count] {
+				if ray.blas == 0 {blas_input_free(s, &ray)}
+			}
+		}
 	}
 	clear(&s.mesh_dirty)
 	for &ranges, pool in s.pool_dirty {
@@ -1607,7 +1832,7 @@ renderer_commit_geometry :: proc(r: ^Renderer, cmd: ^rhi.Command_List = nil, slo
 	s.geometry_dirty = left
 	// What goes over frames alone is of meshes nothing draws yet.
 	if dirty {s.tlas_dirty = true}
-	if cmd == nil {geometry_uploads_install(r)}
+	if sending || cmd == nil {geometry_uploads_retire(r, drawing = cmd != nil)}
 	return true
 }
 
@@ -1767,7 +1992,11 @@ scene_move :: proc(r: ^Renderer, descs: []u32, transforms: []Mat4, anchors: []Ve
 		world := rows_3x4(transform)
 		if inst.world == world {continue}
 		mesh := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-		inverse, bmin, bmax, invertible := instance_placement(transform, mesh.bounds_min, mesh.bounds_max)
+		low, high := mesh.bounds_min, mesh.bounds_max
+		if inst.pose_slot != GPU_NONE {
+			low, high = pose_bounds_of(s, mesh^, s.instance_pose[index])
+		}
+		inverse, bmin, bmax, invertible := instance_placement(transform, low, high)
 		before := inst^
 		inst.prev_world = inst.world
 		inst.world = world
@@ -1820,7 +2049,7 @@ instance_uncollapse :: proc(s: ^Scene_State, index: u32) -> bool {
 // instances, as a move shows one whose transform has an inverse again, and
 // its batches, which are built again. The light changes around them.
 @(private)
-mesh_shown :: proc(r: ^Renderer, handle: u32) {
+mesh_shown :: proc(r: ^Renderer, handle: u32) -> (shown: bool) {
 	s := &r.scene
 	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return}
 	m := &s.meshes[handle]
@@ -1833,9 +2062,8 @@ mesh_shown :: proc(r: ^Renderer, handle: u32) {
 	// An instance whose programs move its vertices takes its pose once its mesh is there.
 	s.displaced_stale = true
 	s.batch.built = false
-	// Its native BLAS is built with the next publication.
+	// The next publication can recycle the native build inputs.
 	s.geometry_dirty = true
-	shown := false
 	for index := m.first_instance; index >= 0; index = s.instance_next[index] {
 		inst := &s.instances[index]
 		before := inst^
@@ -1845,11 +2073,16 @@ mesh_shown :: proc(r: ^Renderer, handle: u32) {
 		instance_touch(s, u32(index))
 		shown = true
 	}
-	if shown {
-		instances_classify(s)
-		instances_moved(s)
-		s.ray_cuts_stale = true
-	}
+	return
+}
+
+// Classify the scene and refit its tree once for all meshes published together.
+@(private)
+mesh_visibility_changed :: proc(r: ^Renderer) {
+	render_zone(r, "mesh visibility")
+	instances_classify(&r.scene)
+	instances_moved(&r.scene)
+	r.scene.ray_cuts_stale = true
 }
 
 // The bounds of the scene and the tree of the instances once some instances
@@ -2187,6 +2420,8 @@ instance_material_values_release :: proc(s: ^Scene_State, inst: ^Gpu_Instance) {
 scene_instance_was :: proc(r: ^Renderer, descriptor, from: u32) -> bool {
 	s := &r.scene
 	if int(descriptor) >= len(s.instances) || int(from) >= len(s.instances) {return false}
+	// A replacement published while closing the gap has no history to inherit.
+	if s.instance_keys[descriptor] != s.instance_keys[from] {return true}
 	was, inst := s.instances[from], &s.instances[descriptor]
 	inst.prev_world, inst.wet = was.world, was.wet
 	if was.color_count == s.meshes[inst.meta.x & INSTANCE_MESH_MASK].vertex_count {inst.colors, inst.color_count = was.colors, was.color_count}
@@ -2351,7 +2586,10 @@ instance_write :: proc(r:^Renderer,index:u32,desc:Instance_Desc,previous:Mat4,gi
 		s.instances[index].meta.x |= instance_word_flags(a)
 		s.instances[index].meta.w, s.instances[index].tested = flags, a.tested
 		if a.reflectance && !hidden {append(&s.reflective, Reflective_Instance{index, a.layered, a.transmits, a.subsurface})}
-		if a.blended && !hidden {append(&s.translucent, a.translucent)}
+		if a.blended && !hidden {
+			append(&s.translucent, a.translucent)
+			s.glass_arrived ||= a.translucent.glass
+		}
 		head:=s.meshes[desc.mesh].first_instance
 		s.instance_next[index],s.instance_prev[index]=head,-1
 		if head>=0 {s.instance_prev[head]=i32(index)}
@@ -2883,6 +3121,60 @@ renderer_capacity_marks_set :: proc "contextless" (r: ^Renderer, marks: Capacity
 	r.scene.mesh_draws_wanted = min(marks.mesh_draws, CULL_MARK_MAX)
 }
 
+// Keep the active TLAS if either allocation for a replacement fails.
+@(private)
+tlas_room :: proc(r: ^Renderer, extra: int) -> bool {
+	s, d := &r.scene, r.device
+	count := max(len(s.instances) + s.batch.hw_count + extra, 1)
+	if count <= int(s.tlas_capacity) {return true}
+	capacity := max(count + count / 2, 64)
+	tlas := rhi.tlas_create(d, u32(capacity), "scene tlas")
+	if tlas == 0 {return false}
+	buffer := rhi.buffer_create(d, {size = u64(capacity) * size_of(rhi.Tlas_Instance),
+	                              usage = {.Storage}, name = "tlas instances"})
+	if buffer == 0 {rhi.accel_destroy(d, tlas);return false}
+	if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
+	if s.tlas_instance_buffer != 0 {rhi.buffer_destroy(d, s.tlas_instance_buffer)}
+	s.tlas, s.tlas_instance_buffer, s.tlas_capacity = tlas, buffer, u32(capacity)
+	s.tlas_dirty = true
+	return true
+}
+
+// Allocate first so a refused reservation leaves the previous draw intact.
+@(private)
+scene_table_room :: proc(r: ^Renderer, buffer: ^rhi.Buffer, held: ^int, count, stride: int,
+                         name: string, minimum := 64, dirty: ^bool = nil) -> bool {
+	if count <= held^ && buffer^ != 0 {return true}
+	capacity := max(count + count / 2, minimum)
+	next := rhi.buffer_create(r.device, {size = u64(capacity * stride), usage = {.Storage}, name = name})
+	if next == 0 {return false}
+	if buffer^ != 0 {rhi.buffer_destroy(r.device, buffer^)}
+	buffer^, held^ = next, capacity
+	if dirty != nil {dirty^ = true}
+	return true
+}
+
+// A staged block needs a row, a candidate per slot and per group, and at
+// most one leaf of the software TLAS. Only a draw writes the rows.
+@(private)
+instance_tables_room :: proc(r: ^Renderer, preparing: bool) -> bool {
+	s, b := &r.scene, &r.scene.batch
+	rows := len(b.records) - len(b.free) if preparing else len(b.rows)
+	count := len(s.instances) + rows
+	candidates := len(s.instances) + int(b.slots) + int(b.slots) / BATCH_GROUP
+	if !scene_table_room(r, &s.instance_buffer, &s.instance_capacity, count, size_of(Gpu_Instance),
+	                     "instances", dirty = &s.instances_dirty) ||
+	   !scene_table_room(r, &s.candidate_buffer, &s.candidate_capacity, candidates, size_of(u32),
+	                     "occlusion candidates") {return false}
+	if r.hardware_rt {return true}
+	nodes, refs := len(s.tlas_nodes), len(s.tlas_refs)
+	if preparing {nodes, refs = max(nodes, 2 * count), max(refs, count)}
+	return scene_table_room(r, &s.tlas_node_buffer, &s.tlas_node_capacity, nodes,
+	                        size_of(Gpu_Bvh_Node), "tlas nodes", 128, &s.instances_dirty) &&
+	       scene_table_room(r, &s.tlas_ref_buffer, &s.tlas_ref_capacity, refs,
+	                        size_of(u32), "tlas refs", 128, &s.instances_dirty)
+}
+
 // Ensures GPU capacity for the current instance/light sets (between frames).
 @(private)
 ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
@@ -2899,14 +3191,9 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.material_capacity = capacity
 		s.materials_dirty = true
 	}
-	// The rows of the batches drawn follow the instances in the table.
-	count := max(len(s.instances) + len(s.batch.rows), 1)
-	if count > s.instance_capacity || s.instance_buffer == 0 {
-		capacity := max(count + count / 2, 64)
-		if s.instance_buffer != 0 {rhi.buffer_destroy(d, s.instance_buffer)}
-		s.instance_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(Gpu_Instance)), usage = {.Storage}, name = "instances"})
-		s.instance_capacity = capacity
-		s.instances_dirty = true
+	if !instance_tables_room(r, false) {
+		set_error(r, "instance tables: %s", rhi.device_error(d))
+		return false
 	}
 	// The lists of the cull of a view: what passes their capacity is dropped
 	// and counted, and they grow to what the frame that dropped asked for.
@@ -2967,14 +3254,6 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		// What they held goes with them: the meshes listed are written again.
 		for &m in s.meshes {m.draw_written = false}
 	}
-	// And the groups of slots of the batches the cull lists (cull.comp).
-	candidates := max(len(s.instances) + int(s.batch.slots) + int(s.batch.slots) / BATCH_GROUP, 1)
-	if candidates > s.candidate_capacity || s.candidate_buffer == 0 {
-		capacity := max(candidates + candidates / 2, 64)
-		if s.candidate_buffer != 0 {rhi.buffer_destroy(d, s.candidate_buffer)}
-		s.candidate_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(u32)), usage = {.Storage}, name = "occlusion candidates"})
-		s.candidate_capacity = capacity
-	}
 	// The blended instances of the scene and of the batches drawn (batches_blended).
 	blended := len(s.translucent) + s.batch.blended
 	if blended > s.translucent_draws_capacity || s.translucent_draws == 0 {
@@ -3002,33 +3281,8 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.translucent_entries_capacity = capacity if s.translucent_entries != 0 else 0
 	}
 	// The native TLAS holds the instances and those of the batches rays meet.
-	if tlas_count := max(len(s.instances) + s.batch.hw_count, 1); r.hardware_rt && (u32(tlas_count) > s.tlas_capacity || s.tlas == 0) {
-		capacity := max(tlas_count + tlas_count / 2, 64)
-		if s.tlas != 0 {rhi.accel_destroy(d, s.tlas)}
-		s.tlas = rhi.tlas_create(d, u32(capacity), "scene tlas")
-		if s.tlas_instance_buffer != 0 {rhi.buffer_destroy(d, s.tlas_instance_buffer)}
-		s.tlas_instance_buffer = rhi.buffer_create(d, {size = u64(capacity) * size_of(rhi.Tlas_Instance), usage = {.Storage}, name = "tlas instances"})
-		s.tlas_capacity = u32(capacity) if s.tlas != 0 && s.tlas_instance_buffer != 0 else 0
-		s.tlas_dirty = true
-	}
-	// Only rays traced by software walk the tree of instances on the GPU.
-	nodes := max(len(s.tlas_nodes), 1)
-	if !r.hardware_rt && (nodes > s.tlas_node_capacity || s.tlas_node_buffer == 0) {
-		capacity := max(nodes + nodes / 2, 128)
-		if s.tlas_node_buffer != 0 {rhi.buffer_destroy(d, s.tlas_node_buffer)}
-		s.tlas_node_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(Gpu_Bvh_Node)), usage = {.Storage}, name = "tlas nodes"})
-		s.tlas_node_capacity = capacity
-		s.instances_dirty = true
-	}
-	// One reference per instance, independent of the node count (leaves may
-	// hold several instances).
-	refs := max(len(s.tlas_refs), 1)
-	if !r.hardware_rt && (refs > s.tlas_ref_capacity || s.tlas_ref_buffer == 0) {
-		capacity := max(refs + refs / 2, 128)
-		if s.tlas_ref_buffer != 0 {rhi.buffer_destroy(d, s.tlas_ref_buffer)}
-		s.tlas_ref_buffer = rhi.buffer_create(d, {size = u64(capacity * size_of(u32)), usage = {.Storage}, name = "tlas refs"})
-		s.tlas_ref_capacity = capacity
-		s.instances_dirty = true
+	if r.hardware_rt && !tlas_room(r, s.batch.reserved_rays) && s.batch.reserved_rays > 0 {
+		tlas_room(r, 0)
 	}
 	lights := max(len(s.lights), 1)
 	// The lights extensions write on the GPU keep the tail, after a header: it grows and stays.
@@ -3049,7 +3303,7 @@ ensure_scene_capacity :: proc(r: ^Renderer) -> bool {
 		s.light_tree_capacity = capacity
 		s.lights_dirty = true
 	}
-	ok := s.instance_buffer != 0 && s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && (r.hardware_rt || s.tlas_node_buffer != 0 && s.tlas_ref_buffer != 0) && s.light_buffer != 0 && s.light_tree_buffer != 0
+	ok := s.material_buffer != 0 && s.cull_state_buffer != 0 && s.chunk_buffer != 0 && s.visible_buffer != 0 && s.listed_buffer != 0 && s.raster_entries != 0 && s.visible_moved != 0 && s.program_entries != 0 && s.raster_vertices != 0 && s.raster_indices != 0 && s.raster_ids != 0 && s.mesh_draws != 0 && s.depth_buckets != 0 && s.program_draws != 0 && s.cluster_candidate_buffer != 0 && s.translucent_draws_capacity > 0 && s.translucent_entries != 0 && s.light_buffer != 0 && s.light_tree_buffer != 0
 	if !ok {set_error(r, "scene buffers: %s", rhi.device_error(d))}
 	return ok
 }
@@ -3276,13 +3530,13 @@ scene_destroy :: proc(r: ^Renderer) {
 	for b in ([]rhi.Buffer{s.vertex_buffer, s.index_buffer, s.mesh_buffer, s.blas_node_buffer, s.blas_triangle_buffer, s.instance_buffer, s.material_buffer, s.tlas_node_buffer, s.tlas_ref_buffer, s.viewmodel_list, s.cull_state_buffer, s.chunk_buffer, s.visible_buffer, s.listed_buffer, s.raster_entries, s.visible_moved, s.raster_vertices, s.raster_indices, s.raster_ids, s.mesh_draws, s.depth_buckets, s.cluster_candidate_buffer, s.program_draws, s.shadow_groups, s.shadow_chunks, s.shadow_entries, s.shadow_raster_entries, s.program_entries, s.shadow_program_entries, s.candidate_buffer, s.translucent_draws, s.translucent_cell_jobs, s.translucent_entries, s.decal_entries, s.decal_draws, s.light_buffer, s.light_tree_buffer, s.light_grid_buffer, s.tlas_instance_buffer}) {
 		if b != 0 {rhi.buffer_destroy(d, b)}
 	}
-	delete(s.vertices)
-	delete(s.indices)
+	if s.pool_regions[.Vertex].data != nil {base.region_release(&s.pool_regions[.Vertex])} else {delete(s.vertices)}
+	if s.pool_regions[.Index].data != nil {base.region_release(&s.pool_regions[.Index])} else {delete(s.indices)}
 	delete(s.meshes)
 	delete(s.poses)
 	delete(s.free_poses)
 	delete(s.pose_active)
-	delete(s.blas_nodes)
+	if s.pool_regions[.Node].data != nil {base.region_release(&s.pool_regions[.Node])} else {delete(s.blas_nodes)}
 	delete(s.blas_triangles)
 	delete(s.free_meshes);delete(s.mesh_dirty);delete(s.colors)
 	for ranges in s.pool_free {delete(ranges)}

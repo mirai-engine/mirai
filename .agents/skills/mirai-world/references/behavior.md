@@ -127,14 +127,18 @@ what it perceives; `think` only reads and proposes, and the actions write.
 ## Influence maps
 
 - Set `Behavior_Settings.influence_enabled` to use influence and cover maps. Disabling it frees
-  the grids and skips cover rays. The cell size, map size and center place the grid in the world.
+  the grid and skips cover rays. Its center, size and cell width define a fixed footprint. Place
+  it over the areas queries need, including both groups if they can be far apart. The map stays
+  active without minds or observers. Plain steps, place queries, `behavior.query` and
+  `behavior.influence` can still read it. Replacing the scene starts the map empty.
 - One layer for each of the first `INFLUENCE_TEAMS` teams: each pass stamps its `Perceivable`s
   and the influence spreads `influence_falloff` less per meter. `influence_cells` cells are
   processed per tick.
 - Cover is measured with physics rays, `influence_rays` per tick: the ground of each cell from
   above and eight directions at the height of a body; first around each `Perceivable`, in turns,
   and then over the whole map. `Behavior_Settings.sight_layers` selects the blockers for both
-  the ground and cover rays.
+  the ground and cover rays. Without ready physics or room for a whole cell (nine rays), cover
+  becomes unknown until measured again. The team layers keep spreading.
 - `influence_at(maps, point, teams)` is the threat (the teams the agent fears) or the allies
   (its own); `cover_at` says how covered a point is from another. Place queries measure them with
   `Influence` and `Cover`.
@@ -159,16 +163,22 @@ what it perceives; `think` only reads and proposes, and the actions write.
   Memory lowers confidence until forgetting, only on the perceiver's turn: what it could not look
   at it does not forget before looking at it again. A destroyed subject is forgotten at once.
 - Each perceiver looks only at the `Perceivable`s around it: those of the tick are put in a
-  [grid](../../mirai-std/references/spatial.md#grid-uniform-grid-and-spatial-hash) over the ground
-  (`Sight`, of the application) and each takes those within its range, in the order of their table,
-  so the turns of the rays and what a full memory keeps do not depend on the grid. The grid and
-  candidate scratch are reserved together at the perceivable table's capacity.
+  [grid](../../mirai-std/references/spatial.md#grid-uniform-grid-and-spatial-hash) at the height
+  of the aim point. Each eye searches across floors up to the wider range, then tests candidates
+  in table order. Only teams an observer can notice this tick enter this private grid. Other
+  readers still see the whole table. The grid and candidate scratch are reserved together at
+  the perceivable table's capacity. After the last ray, only observers hearing noises need
+  further work that tick.
 - With nobody to look at or hear and nothing remembered, the tick looks at no perceiver. The same
   holds for the place queries without a request and for the smart objects whose tables did not
   change.
 - A far perceiver (`nav.Nav_Far`) perceives when its mind decides: what is in its cone and range,
   enabled or far as well, without rays (the collision there is not loaded), and the noises of
-  that tick.
+  that tick. Only a component disabled with its entity takes part in far sight. Turning it off
+  explicitly excludes it and clears that observer's memory. With all slots at full confidence
+  only known subjects can refresh them. A far scan can also stop once every slot was refreshed.
+  Local observers still take their ray turns. `behavior_row` and `far_of` also serve the editor
+  when it reads disabled rows. Memory and the ray cursor restart on loading a saved game.
 - `Perception_Events` reports what was noticed and what was forgotten in the tick.
 
 ## Places
@@ -194,10 +204,28 @@ what it perceives; `think` only reads and proposes, and the actions write.
 - A query whose center or one of whose tests measures from an entity that no longer exists finds
   no places (`Empty`), and that of one who was destroyed while waiting is not answered. Of
   several queries of an agent that wait, only the last is answered.
-- `places_run` (`fixed`, `react`, `server`) resolves in arrival order and is the sole writer of
-  `Place_Result`. An action that needs its places now runs its query itself with `place_pick`
-  (`Place_World`): the two share `Behavior_Settings.queries` per tick (`Places.spent`), and a pick
-  past them answers `Waiting`, to ask again at the next tick.
+- `places_run` (`fixed`, `react`, `server`, after `navigation_build`) resolves in arrival order
+  and is the sole writer of `Place_Result`. An action that needs its places now runs its query
+  itself with `place_pick` (`Place_World`): the two share `Behavior_Settings.queries` per tick
+  (`Places.spent`), and a pick past them answers `Waiting`, to ask again at the next tick.
+- **Meshes on demand** (`place_waits`, inferred, no setting): a query needs no `Nav_Agent`, and
+  the meshes it reads build only on [demand](navigation.md#meshes). With no lasting asker of
+  the space of its class (`Agents`, `Authored`, `Sources`, `Bakes`) the query asks:
+  `Places.want`, which `places_run` turns into one `nav.nav_want` a tick (`Asked`, every space,
+  taken by the next build) and `behavior.query` into `nav.builds_want` (`Tools`). An agent
+  already served asks for nothing. The query is `Waiting`, with nothing measured, while a tile
+  or zone it reads builds or waits for a build that comes; a `place_query` then goes behind
+  those that arrived after it, so each waiting one takes one of the tick's queries and holds
+  back none. With a lasting asker the meshes are kept current: only a tile never built under
+  the center or the origins of the `Path` tests is waited for (a late agent, as its path
+  waits), a tile built before is read while it builds again, as agents walk it, and candidates
+  on tiles still to come are off the mesh as before. With none, what is marked may have waited
+  for long (a second query after the 600 ticks of `NAV_WANT_TICKS` and a change): every tile
+  read, also under the candidates (for `Mesh`, within `outer`, at most `PLACE_MESH_TILES` each
+  way), is read once built again, so `Empty` means no place: off the mesh, vetoed or no path.
+  Tiles that wait for their collision to load hold no query, nor do, in a run with a navmesh
+  reach, those past it: there a query waits only while builds run. Without
+  `navigation.ready` (no physics) candidates stay unfiltered as before.
 
 ## Game steps
 
@@ -222,6 +250,13 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 ## API
 
+- Start with `behavior.inspect {"entity":"Guard","subject":"Visitor"}`. Compare what the guard
+  remembers and why it sees the visitor with the action it chose and the alternatives it scored.
+  Without a subject it still lists the memories. A mind can act without a perceiver.
+  `navigation.ready` comes from `nav.status`. A `Waiting` path can still follow an old route.
+  `wall_against_motion` means the character is touching a wall opposing the requested velocity.
+  Use `nav.agent` for corners and failures. A far agent has no live wall contact.
+  `behavior.history` gives the same path state and memory count alongside decisions by tick.
 - `behavior.minds` (names, actions and agents of each one), `behavior.inspect` (the action and
   step they run, their stage and since when, the commit, the best proposals of the last decision
   with their scores, the latest exits with the seconds since each, the cause and what interrupted
@@ -232,7 +267,8 @@ what it perceives; `think` only reads and proposes, and the actions write.
   replayed without changing the run).
 - Why, on request and never recorded: `behavior.perception` with `subject` says why it sees that
   one or not at this tick (`sight_why`, over the same `sight_reach` its turns use: range, cone or
-  `aware`, team, the entity a ray hits first, no rays); `behavior.query` with `explain` gives every
+  `aware`, team, the entity a ray hits first, no rays); `behavior.query` answers `Waiting` with a
+  `note` while the meshes it reads build (call again), and with `explain` gives every
   candidate with each test's input and response, its fate and the vetoing test, the first that
   scored 0 (`place_run` fills a `Place_Explain` only when given one). What was decided at an
   earlier tick is asked after `play.seek`.
@@ -257,7 +293,10 @@ what it perceives; `think` only reads and proposes, and the actions write.
   the grid whom they would
   among every perceivable, why a subject is seen or not (`sight_why_names_what_hides_a_subject`), a
   tick with nothing to do that goes through no row, places by budget, from the navmesh, from
-  entities, from memory and from offers, rays only where they change the answer, the explanation of
+  entities, from memory and from offers, queries that ask for their meshes and wait for them
+  (`places_meshes_test.odin`: collision only, one that waits holding back no other, no way, a
+  second query after the lapse and a change, a served agent that asks nothing, a reach), rays
+  only where they change the answer, the explanation of
   each candidate (`a_query_explains_each_candidate_and_the_test_that_vetoed_it`), a place target
   that is destroyed, the offers by team, ability, capacity, uses and cooldown, the way in and the
   facing of `offer_act` and the claim of a higher priority before use, and the opt-in influence,
@@ -268,6 +307,9 @@ what it perceives; `think` only reads and proposes, and the actions write.
   action it plays played on the client within the delay it shows the server by, and the snapshot
   of the server world. The wiring of `@(mind)` and its
   errors: `mirai test cook/build` (`minds_test.odin`).
+- `crowd_test.odin` checks local and far crowds under a saturated ray budget at 60 and 30 Hz
+  tick-for-tick with zero steady allocations, save/restore parity for far groups, and full-scan
+  equivalence on team switches.
 - In the demo, the [AI arenas](../../mirai-gameplay/references/demo.md#ai-arenas) in Play, with
   `behavior.minds`, `behavior.inspect`, `behavior.offers`, `behavior.influence`, `nav.agent` and
   `engine.diagnostics`.

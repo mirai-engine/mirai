@@ -15,10 +15,10 @@ import "mirai:std/jobs"
 
 // One call of terrain_update in a phase, and the physics that follows it.
 @(private="file")
-pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true) {
+pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true,tick:=u64(0)) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
     if view.size.x>0 && view.size.y>0 {source_place(w,view.position)}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing},{phase=phase},view)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,tick=tick},{phase=phase},view,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -28,7 +28,7 @@ pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host
 // wants is built: the first shows its roots and the ground near bodies, the
 // others what comes from the jobs.
 @(private="file")
-pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},ticks:=64) {
+pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},ticks:=192) {
     for _ in 0..<ticks {
         work_wait(&w.data,nil)
         pipeline_tick(w,resident,app,settings,view)
@@ -42,7 +42,7 @@ pipeline_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^ho
 // wants is built and shows, and collides: a tick that asks for the tree of a
 // mesh makes its body in the next.
 @(private="file")
-pipeline_built :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,ticks:=128) {
+pipeline_built :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,ticks:=192) {
     for _ in 0..<ticks {
         work_wait(&w.data,nil)
         trees:=w.collision_meshes.built
@@ -78,8 +78,11 @@ pipeline_meshes :: proc(resident:^Terrain_Resident,out:[]base.Asset_Id) {
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if i<len(out) {out[i]=chunk.mesh}}
 }
 
+// The ground of a Heightfield takes an edit in the tick of the edit, whatever
+// the threads: the call reads its samples again. What shows it comes from a
+// job no tick waits for.
 @(test)
-rebuilt_chunks_show_in_the_next_tick_whatever_the_threads_and_stale_results_are_let_go :: proc(t:^testing.T) {
+an_edit_collides_in_its_tick_whatever_the_threads_and_shows_once_rebuilt_and_stale_results_are_let_go :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{301,302}
     pipeline_source(t,root,.Heightfield,{33,1,33},8,id)
@@ -106,12 +109,28 @@ rebuilt_chunks_show_in_the_next_tick_whatever_the_threads_and_stale_results_are_
         now:[16]base.Asset_Id;pipeline_meshes(&resident,now[:])
         testing.expect(t,now==before,"the tick of the edit keeps what every chunk showed")
         hit,ok:=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
-        testing.expect(t,ok && abs(hit.point.y)<1e-4)
-        pipeline_tick(&w,&resident,&app)
+        testing.expectf(t,ok && abs(hit.point.y-1)<1e-4,"the ground has the edit in its tick (%d threads): %v",threads,hit.point)
+        // The intervening draw can queue levels on workers without taking the
+        // new mesh out of the fixed phase. With no workers it does no build.
+        work_wait(&w.data,nil)
+        pipeline_tick(&w,&resident,&app,phase=.Frame)
+        queued:=0
+        for slot in w.data.work {
+            if slot.kind==.Build && slot.patient && !slot.reads {queued+=1}
+        }
+        testing.expect_value(t,queued,threads>0?1:0)
         pipeline_meshes(&resident,now[:])
+        testing.expect_value(t,now,before)
         changed:=0
-        for mesh,i in now {if mesh!=before[i] {changed+=1}}
-        testing.expectf(t,changed==1,"the next tick shows the rebuilt chunk (%d threads)",threads)
+        for _ in 0..<4 {
+            work_wait(&w.data,nil)
+            pipeline_tick(&w,&resident,&app)
+            pipeline_meshes(&resident,now[:])
+            changed=0
+            for mesh,i in now {if mesh!=before[i] {changed+=1}}
+            if changed>0 {break}
+        }
+        testing.expectf(t,changed==1,"a tick after its jobs ended shows the rebuilt chunk (%d threads)",threads)
         hit,ok=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
         testing.expect(t,ok && abs(hit.point.y-1)<1e-4)
         pipeline_settle(&w,&resident,&app)
@@ -127,11 +146,11 @@ rebuilt_chunks_show_in_the_next_tick_whatever_the_threads_and_stale_results_are_
         for _ in 0..<2 {work_wait(&w.data,nil);pipeline_tick(&w,&resident,&app,playing=false)}
         hit,ok=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
         testing.expect(t,ok && abs(hit.point.y-3)<1e-4,"the chunk shows both edits once its stale build is done again")
-        calls,built,version:=counter.requests,resident.stats.built,w.statics.version
+        calls,built,version:=counter.requests,resident.stats.built,w.generated.version
         for _ in 0..<10 {pipeline_tick(&w,&resident,&app)}
         testing.expect_value(t,counter.requests,calls)
         testing.expect_value(t,resident.stats.built,built)
-        testing.expect_value(t,w.statics.version,version)
+        testing.expect_value(t,w.generated.version,version)
         testing.expect_value(t,w.problems.count,0)
     }
 }
@@ -324,7 +343,7 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
     view.position,view.size={-14,5,-14},{64,64}
     pipeline_settle(&w,&resident,&app,view=view)
     // Every chunk shows its ground; Physics_Settings has room for six colliders: the nearest take them.
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),6)
     s:=&w.data.entries[0].source
     farthest_with:=f32(0)
@@ -333,11 +352,11 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
         low,high:=chunk_box(s,source_origin(s),i,{-1,1})
         distance:=scene_distance(low,high,view.position)
         e:=resident.owners[0].chunks[i]
-        testing.expect(t,core.has(&w.statics,e),"no chunk waits for its collider to show its ground")
-        if core.has(&w.colliders,e) {farthest_with=max(farthest_with,distance)} else {nearest_without=min(nearest_without,distance)}
+        testing.expect(t,core.has(&w.generated,e),"no chunk waits for its collider to show its ground")
+        if resident.sources[0].grounds[i].entity!=core.NONE {farthest_with=max(farthest_with,distance)} else {nearest_without=min(nearest_without,distance)}
         _=chunk
     }
-    testing.expect(t,farthest_with<=nearest_without,"the colliders go to the nearest chunks")
+    testing.expect(t,farthest_with>0 && farthest_with<=nearest_without,"the colliders go to the nearest chunks")
     testing.expect(t,core.problem_find(&w.problems,owner,"terrain.collider_budget")==nil,"without a collision distance, the nearest that fit collide")
     hit,ok:=phys.raycast({&w.state},{-14,20,-14},{0,-1,0})
     testing.expect(t,ok && abs(hit.point.y)<1e-4)
@@ -347,20 +366,20 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
     core.add(&w.colliders,holder,phys.collider_heightfield())
     test_world_settle(&w.w)
     for _ in 0..<3 {pipeline_tick(&w,&resident,&app,view=view)}
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),6)
     // A terrain that does not collide shows all of it.
     core.remove(&w.colliders,holder);test_world_settle(&w.w)
     core.edit(&w.terrains,owner).solid=false
     for _ in 0..<2 {pipeline_tick(&w,&resident,&app,view=view)}
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),0)
 
     // A collision distance past what the slots admit takes no more: the nearest still collide.
     core.edit(&w.terrains,owner).solid=true
     problems:=w.problems.count
     for _ in 0..<4 {pipeline_tick(&w,&resident,&app,Terrain_Settings{collision_distance=1000},view)}
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),6)
     testing.expect_value(t,w.problems.count,problems)
     hit,ok=phys.raycast({&w.state},{-14,20,-14},{0,-1,0})
@@ -411,7 +430,8 @@ letting_go_of_an_excavated_zone_and_reading_it_again_keeps_its_edits :: proc(t:^
         pipeline_built(&w,&resident,&app,settings)
         s:=&w.data.entries[0].source
         testing.expect(t,source_paged(s),"a Heightfield on disk is read by pages")
-        resident_chunks:=len(w.chunks.values)
+        resident_chunks:=0
+        for node in resident.owners[0].nodes[:64] {if node.resident {resident_chunks+=1}}
         testing.expect(t,resident_chunks>0 && resident_chunks<64,"only the chunks near the viewer are resident")
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE*PAGE,"only the pages they read are in memory")
         testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their pages in jobs")
@@ -495,14 +515,15 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         }
         s:=&w.data.entries[0].source
         testing.expect(t,source_paged(s),"a Volume on disk is read by blocks")
-        resident_chunks:=len(w.chunks.values)
-        testing.expect(t,resident_chunks>0 && resident_chunks<32,"only the chunks near the viewer are resident")
+        resident_chunks:=core.count(&w.chunks)
+        // At most the 4 by 2 by 4 chunks within reach of it, of 128.
+        testing.expectf(t,resident_chunks>0 && resident_chunks<=32,"only the chunks near the viewer are resident: %d",resident_chunks)
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE_VALUES/4,"only the blocks they read are in memory")
         testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their blocks in jobs")
         hit,ok:=phys.raycast({&w.state},near+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && abs(hit.point.y)<1e-3,"the top of the box: %v",hit.point)
-        _,ok=phys.raycast({&w.state},{50,20,50},{0,-1,0})
-        testing.expect(t,!ok,"far from the viewer there is no collider")
+        hit,ok=phys.raycast({&w.state},{50,20,50},{0,-1,0})
+        testing.expect(t,ok && piece_depth(&w,hit)>0,"far from the viewer a node collides, read by blocks that went")
         // Excavate near the viewer, once what it reads there came and is built.
         pipeline_built(&w,&resident,&app,settings)
         dig(&w.terrain_requests,{kind=.Carve,center=near,radius=2,amount=1},owner)
@@ -527,16 +548,16 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         // What is far shows as a node of the octree: one mesh for the surface of its chunks, with the excavation.
         zone:=core.NONE
         for chunk,row in w.chunks.values[:core.count(&w.chunks)] {
-            if chunk.depth>0 && chunk.coord=={0,0,0} && core.has(&w.statics,w.chunks.entities[row]) {zone=w.chunks.entities[row]}
+            if chunk.depth>0 && chunk.coord=={0,0,0} && core.has(&w.generated,w.chunks.entities[row]) {zone=w.chunks.entities[row]}
             testing.expect(t,chunk.depth>0 || chunk.coord.x>=4 || chunk.coord.z>=4,"no chunk of the zone stays")
         }
         if testing.expect(t,zone!=core.NONE,"a node shows the zone the viewer left") {
             // A dig there, far from every viewer, shows on the node.
-            before:=core.at(&w.statics,core.row_of(&w.statics,zone)).mesh
+            before:=core.at(&w.generated,core.row_of(&w.generated,zone)).renderer.mesh
             dig(&w.terrain_requests,{kind=.Carve,center=near+{20,0,20},radius=3,amount=1},owner)
             pipeline_built(&w,&resident,&app,settings)
-            shown,still:=core.get(&w.statics,zone)
-            testing.expect(t,still && shown.mesh!={} && shown.mesh!=before,"the node is built again with what was dug under it")
+            shown,still:=core.get(&w.generated,zone)
+            testing.expect(t,still && shown.renderer.mesh!={} && shown.renderer.mesh!=before,"the node is built again with what was dug under it")
             // Far from every viewer its block may be in the file: it is read to be looked at.
             testing.expect(t,source_region_read(s,{34,14,34},{34,14,34}))
             testing.expect(t,(source_value(s,{34,14,34}) or_else 0)>0)
@@ -762,12 +783,13 @@ jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing
     testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
 }
 
-// A body that moves over a streamed Volume never makes a call wait: the
-// chunks it comes near are built in jobs no call waits for, their pages read
-// in jobs, while the node shown over them keeps colliding under it; they
-// collide once built.
+// A body that moves over a streamed Volume stands on its chunks in the call
+// that finds it there, whatever shows: that call builds what collides within
+// GROUND_REACH of it and waits for those jobs alone. No piece that shows is
+// built in it, and what collides under the body is the same entity once the
+// pieces that show there come.
 @(test)
-a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_showed :: proc(t:^testing.T) {
+a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows_there :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{321,322}
     pipeline_source(t,root,.Volume,{129,33,129},16,id)
@@ -789,81 +811,243 @@ a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_s
         hit,ok:=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
         if !testing.expectf(t,ok && piece_depth(&w,hit)>0,"far from the body a node collides (%d threads)",threads) {return}
         built:=resident.stats.built
-        // The body goes where only a node shows: no piece there is urgent, and no job is waited for.
+        // The body goes where only a node shows: no piece there is urgent, and no job that shows is waited for.
         source_place(&w,far)
         pipeline_tick(&w,&resident,&app,settings)
-        for slot in w.data.work {testing.expectf(t,slot.kind==.None || !slot.urgent && !slot.waits,"%d threads: a %v job the next call would wait for",threads,slot.kind)}
+        for slot in w.data.work {testing.expectf(t,slot.kind==.None || !slot.urgent,"%d threads: a %v job the next call would wait for",threads,slot.kind)}
         for chunk in resident.sources[0].chunks {testing.expect(t,!chunk.urgent,"no piece is built in the call that wants it")}
         testing.expect_value(t,resident.stats.built,built)
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        testing.expectf(t,ok && piece_depth(&w,hit)>0 && abs(hit.point.y)<1.5,"the node goes on colliding under the body: %v",hit.point)
-        // What the jobs build shows and collides in the calls after.
+        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides in the call that finds it there (%d threads): %v",threads,hit.point)
+        under:=hit.entity
+        // What the jobs build shows in the calls after, and changes nothing under the body.
         pipeline_built(&w,&resident,&app,settings)
+        testing.expect(t,resident.stats.built>built,"the pieces near the body come from jobs")
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides once built (%d threads): %v",threads,hit.point)
+        testing.expectf(t,ok && hit.entity==under && abs(hit.point.y)<1e-3,"the same chunk collides under the body once what shows there is built (%d threads): %v",threads,hit.point)
         testing.expect_value(t,w.problems.count,0)
     }
 }
 
-// A body over a chunk that is built, while the root of its Heightfield still
-// shows with its collider in place of the chunks that are not: the root is
-// its ground meanwhile, and no call builds the rest of the terrain to show
-// the chunk. They come from jobs, as where the chunk is not built yet.
+// A body over a Heightfield that opens: the call that finds it takes every
+// sample of the chunks within GROUND_REACH of it for what they collide with,
+// and the coarse grid for the rest, so the ground under the body is the one
+// of its samples from that call on, whatever the threads. The view opens
+// one branch to depth one. The chunks come from jobs.
 @(test)
-a_built_chunk_under_a_body_waits_for_its_neighbors_while_the_root_collides :: proc(t:^testing.T) {
+a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urgent :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{325,326}
-    pipeline_source(t,root,.Heightfield,{129,1,129},16,id)
-    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
-    app:=host.App{assets=&assets,allocator=context.allocator}
-    testing.expect(t,jobs.system_init(&app.jobs,{threads=2,allocator=runtime.heap_allocator()}))
-    defer jobs.system_destroy(&app.jobs)
-    w:Terrain_Test_World
-    if !terrain_test_world_init(t,&w) {return}
-    defer terrain_test_world_free(&w)
-    defer work_wait(&w.data,nil)
-    resident:Terrain_Resident;defer terrain_resident_free(&resident)
-    pipeline_owner(&w,id)
-    body:=[3]f32{-50,0,-50}
-    settings:=Terrain_Settings{resident_distance=10000}
-    view:=core.VIEW_DEFAULT
-    view.position,view.size=body,{64,64}
-    pipeline_tick(&w,&resident,&app,settings,view)
-    if !testing.expect_value(t,len(resident.sources),1) || !testing.expect_value(t,len(resident.owners),1) {return}
-    source,owner:=&resident.sources[0],&resident.owners[0]
-    q:=&source.quad
-    chunks,roots:=q.first[1],q.first[q.depth]
-    testing.expect_value(t,chunks,64)
-    under:=-1
-    entry:=data_find(&w.data,id)
-    for i in 0..<chunks {
-        low,high:=chunk_box(&entry.source,source_origin(&entry.source),i,{})
-        if body.x>=low.x && body.x<high.x && body.z>=low.z && body.z<high.z {under=i}
-    }
-    if !testing.expect(t,under>=0,"the body is over a chunk") {return}
-    // The call that finds the body builds its root and the chunks within GROUND_REACH of it: nothing to show them.
-    near:=0
-    for node in owner.nodes[:chunks] {if node.cut && node.collide && node.ground<=GROUND_REACH {near+=1}}
-    testing.expect(t,near>0 && near<chunks/2 && source.chunks[under].shown && source.chunks[roots].shown)
-    testing.expect_value(t,resident.stats.built,u64(1+near))
-    held,idle:=0,0
-    for _ in 0..<256 {
-        work_wait(&w.data,nil)
-        built:=source.chunks[under].shown && !owner.nodes[under].visible
+    pipeline_source(t,root,.Heightfield,{129,1,129},16,id,bumpy=true)
+    for threads in ([2]int{0,2}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads,allocator=runtime.heap_allocator()}))}
+        defer if threads>0 {jobs.system_destroy(&app.jobs)}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data,nil)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        pipeline_owner(&w,id)
+        body:=[3]f32{-50,0,-50}
+        settings:=Terrain_Settings{resident_distance=10000}
+        view:=core.VIEW_DEFAULT
+        view.position,view.size=body,{64,64}
         pipeline_tick(&w,&resident,&app,settings,view)
-        if built {
-            held+=1
-            for chunk,i in source.chunks[:roots] {testing.expectf(t,!chunk.urgent,"piece %d is built in the call that wants the chunk under the body to show",i)}
-            for slot in w.data.work {testing.expect(t,slot.kind==.None || !slot.urgent,"a job the call waits for")}
+        if !testing.expect_value(t,len(resident.sources),1) || !testing.expect_value(t,len(resident.owners),1) {return}
+        source,owner:=&resident.sources[0],&resident.owners[0]
+        q:=&source.quad
+        chunks,roots:=q.first[1],q.first[q.depth]
+        testing.expect_value(t,chunks,64)
+        entry:=data_find(&w.data,id)
+        s:=&entry.source
+        under:=-1
+        for i in 0..<chunks {
+            low,high:=chunk_box(s,source_origin(s),i,{})
+            if body.x>=low.x && body.x<high.x && body.z>=low.z && body.z<high.z {under=i}
         }
-        if !work_busy(&w.data,nil) && len(source.pending)==0 && len(source.staged)==0 {idle+=1} else {idle=0}
-        if idle>4 {break}
+        if !testing.expect(t,under>=0,"the body is over a chunk") {return}
+        near,exact,covered:=0,0,0
+        for ground,i in source.grounds[:chunks] {
+            if .Near in ground.marks {
+                near+=1
+                testing.expectf(t,ground.exact,"%d threads: chunk %d near the body collides without every sample",threads,i)
+            }
+            if ground.exact {exact+=1}
+            if ground.entity!=core.NONE {covered+=1}
+        }
+        // And of the others the nearest to the simulation, in the tick of its turn.
+        testing.expectf(t,near>0 && near<chunks/2 && exact==near+1 && covered==chunks,"%d threads: %d chunks near, %d with every sample, %d that collide",threads,near,exact,covered)
+        support:=quad_parent(q,under)
+        testing.expect(t,owner.nodes[support].visible && source.chunks[support].built.tiles!=0)
+        for chunk in source.chunks[:chunks] {testing.expect(t,!chunk.shown)}
+        testing.expect_value(t,resident.stats.built,7) // Four children and the three siblings of their parent.
+        testing.expect_value(t,resident.stats.fixed.exact,u64(near+1))
+        // Where the body is, the samples: not the coarse grid, which is off there by more.
+        probe:=body+{3,0,2}
+        height:=source_height(s,probe.x,probe.z)
+        hit,ok:=phys.raycast({&w.state},probe+{0,20,0},{0,-1,0})
+        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-height)<1e-3,"%d threads: the ground under the body in the first call: %v, its samples %v",threads,hit.point.y,height)
+        // One more every GROUND_TURN ticks, whatever the jobs that read ahead did by then.
+        for tick in 1..=3*GROUND_TURN {
+            pipeline_tick(&w,&resident,&app,settings,view,tick=u64(tick))
+            exact=0
+            for ground in source.grounds[:chunks] {if ground.exact {exact+=1}}
+            if !testing.expectf(t,exact==near+1+tick/GROUND_TURN,"%d threads, tick %d: %d chunks with every sample, %d near",threads,tick,exact,near) {break}
+        }
+        if threads==0 {
+            // Hold stale reads over the tick between turns. They still own slots
+            // that a Volume may need before another call can collect them.
+            stale:=0
+            for slot in w.data.work {
+                if slot.kind!=.Ground {continue}
+                slot.version+=1
+                slot.counter.pending=1
+                stale+=1
+            }
+            pipeline_tick(&w,&resident,&app,settings,view,tick=u64(3*GROUND_TURN+1))
+            held:=0
+            for slot in w.data.work {
+                if slot.kind!=.Ground {continue}
+                slot.counter.pending=0
+                held+=1
+            }
+            testing.expectf(t,stale>0 && held<=1+GROUND_AHEAD,"%d stale reads, %d ground slots held",stale,held)
+        }
+        for _ in 0..<256 {
+            work_wait(&w.data,nil)
+            pipeline_tick(&w,&resident,&app,settings,view)
+            for chunk,i in source.chunks[:roots] {testing.expectf(t,!chunk.urgent,"piece %d is built in the call that wants it",i)}
+            for slot in w.data.work {testing.expect(t,slot.kind==.None || !slot.urgent,"a job the call waits for")}
+            if !work_busy(&w.data,nil) && len(source.pending)==0 && len(source.staged)==0 {break}
+        }
+        testing.expect(t,owner.nodes[under].visible,"the chunk shows once the jobs built it")
+        for ground,i in source.grounds[:chunks] {testing.expectf(t,ground.exact,"chunk %d never took every sample",i)}
+        hit,ok=phys.raycast({&w.state},probe+{0,20,0},{0,-1,0})
+        testing.expect(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-height)<1e-3)
+        testing.expect_value(t,w.problems.count,0)
     }
-    testing.expectf(t,held>0,"the chunk under the body was built while the root still showed over it")
-    testing.expect(t,owner.nodes[under].visible,"the chunk shows once its neighbors are built")
-    hit,ok:=phys.raycast({&w.state},body+{0,20,0},{0,-1,0})
-    testing.expect(t,ok && abs(hit.point.y)<1e-3)
-    testing.expect_value(t,w.problems.count,0)
+}
+
+// What a call counts and the zones it opens, by its phase. The fixed call
+// that finds a body builds its root and reads the ground near it before it
+// ends (urgent builds in rounds, the jobs it stood waiting for, the meshes it
+// published, the colliders it gave and the heights they took); the frame call
+// of the same frame does
+// none of it again. The main thread opens one zone for the call and one for
+// each of its parts, however many pieces show; the jobs name theirs on the
+// ring of the thread that ran them, and the sum of what they ran is not the
+// time the call waited.
+@(test)
+a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{327,328}
+    pipeline_source(t,root,.Heightfield,{129,1,129},16,id)
+    for threads in ([2]int{0,2}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        // After the job system stopped: no worker records any more.
+        defer if app.profiler.rings_ready {base.profile_destroy(&app.profiler.profile)}
+        if threads>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=threads,allocator=runtime.heap_allocator()}))}
+        defer if threads>0 {jobs.system_destroy(&app.jobs)}
+        if !testing.expect(t,host.profile_request(&app)) {return}
+        base.profile_set_enabled(&app.profiler.profile,true)
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        defer work_wait(&w.data,nil)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        pipeline_owner(&w,id)
+        settings:=Terrain_Settings{resident_distance=10000}
+        view:=core.VIEW_DEFAULT
+        view.position,view.size={-50,0,-50},{64,64}
+        zones:[512]base.Profile_Zone
+        // The zones of the main thread since the cursor: how many carry each name of a part, and those that are none.
+        // builds: what the main thread ran of the jobs it waited for. The zones of the job system are no part of the call.
+        Parts :: struct {whole,take,sources,edits,choose,colliders,schedule,urgent,show,ground,commit,builds,other:int}
+        parts :: proc(app:^host.App,cursor:^u64,zones:[]base.Profile_Zone,whole:string) -> (found:Parts) {
+            count,next,_:=host.profile_read(app,host.PROFILE_MAIN,cursor^,zones)
+            cursor^=next
+            for zone in zones[:count] {
+                switch zone.name {
+                case whole:found.whole+=1
+                case "terrain take":found.take+=1
+                case "terrain sources":found.sources+=1
+                case "terrain edits":found.edits+=1
+                case "terrain choose":found.choose+=1
+                case "terrain colliders":found.colliders+=1
+                case "terrain schedule":found.schedule+=1
+                case "terrain urgent":found.urgent+=1
+                case "terrain show":found.show+=1
+                case "terrain ground":found.ground+=1
+                case "terrain commit":found.commit+=1
+                case "terrain chunk build","terrain node build","terrain ground build","terrain render geometry","terrain page","terrain levels","terrain source read","terrain source pieces":found.builds+=1
+                // Of the terrain, with a name that is none of its parts: what else ran on the main thread is not its own.
+                case:if len(zone.name)>8 && zone.name[:8]=="terrain " {found.other+=1}
+                }
+            }
+            return
+        }
+        cursor:u64
+        pipeline_tick(&w,&resident,&app,settings,view)
+        if !testing.expect_value(t,len(resident.sources),1) {return}
+        fixed,visual:=resident.stats.fixed,resident.stats.visual
+        testing.expect_value(t,fixed.calls,1)
+        testing.expect_value(t,visual,Terrain_Phase_Stats{})
+        testing.expectf(t,fixed.urgent>0 && fixed.rounds>0 && fixed.rounds<=fixed.urgent,"%d threads: %d urgent builds in %d rounds",threads,fixed.urgent,fixed.rounds)
+        testing.expect_value(t,fixed.meshes,resident.stats.built)
+        testing.expect_value(t,fixed.urgent,resident.stats.built)
+        testing.expect(t,fixed.vertices>0 && fixed.indices>0)
+        testing.expect_value(t,fixed.colliders,u64(len(w.colliders.values)))
+        testing.expectf(t,fixed.exact>0 && fixed.coarse>0 && fixed.exact+fixed.coarse==fixed.colliders,"%d threads: %d colliders took every sample and %d the coarse grid, of %d",threads,fixed.exact,fixed.coarse,fixed.colliders)
+        testing.expect_value(t,resident.stats.grounds.count,fixed.exact)
+        testing.expect_value(t,fixed.taken+fixed.left,0)
+        // With workers the call stood waiting; alone it ran every build where it asked for it.
+        testing.expectf(t,(fixed.waited>0)==(threads>0) && (fixed.wait_ns>0)==(threads>0),"%d threads: waited %d jobs, %d ns",threads,fixed.waited,fixed.wait_ns)
+        builds:=resident.stats.builds
+        testing.expect_value(t,builds.count,fixed.urgent)
+        testing.expect(t,builds.ran_ns>0 && builds.longest_ns<=builds.ran_ns && builds.longest_ns>0)
+        found:=parts(&app,&cursor,zones[:],"terrain fixed")
+        testing.expect_value(t,found.other,0)
+        testing.expect_value(t,[10]int{found.whole,found.take,found.sources,found.edits,found.choose,found.colliders,found.show,found.ground,found.commit,found.urgent},[10]int{1,1,1,1,1,1,1,1,1,int(fixed.rounds)})
+        testing.expect_value(t,found.schedule,int(fixed.rounds)+1)
+        if threads>0 {
+            // Every build is a zone on the ring of the thread that ran it, the main one included; those no call waits for run meanwhile.
+            named:=0
+            for thread in 0..<host.profile_threads(&app) {
+                since:u64
+                count,_,_:=host.profile_read(&app,thread,since,zones[:])
+                for zone in zones[:count] {if zone.name=="terrain chunk build" || zone.name=="terrain node build" || zone.name=="terrain ground build" {named+=1}}
+            }
+            testing.expectf(t,named>=int(builds.count+resident.stats.grounds.count) && found.builds>0,"%d builds named on the rings of %d taken, %d zones of them on the main thread",named,builds.count,found.builds)
+        }
+        // The frame call of the same frame: nothing chosen, built, waited for or given again.
+        pipeline_tick(&w,&resident,&app,settings,view,phase=.Frame)
+        testing.expect_value(t,resident.stats.fixed,fixed)
+        visual=resident.stats.visual
+        testing.expect_value(t,visual,Terrain_Phase_Stats{calls=1})
+        found=parts(&app,&cursor,zones[:],"terrain visual")
+        testing.expect_value(t,found,Parts{whole=1,take=1,sources=1,ground=1,commit=1})
+        // Until it settles: what the jobs made is taken by the calls after, never waited for.
+        waited:=resident.stats.fixed.waited
+        for _ in 0..<256 {
+            // Between calls: no call counts it.
+            work_wait(&w.data,nil)
+            pipeline_tick(&w,&resident,&app,settings,view)
+            idle:=!work_busy(&w.data,nil)
+            for &source in resident.sources {if len(source.pending)>0 || len(source.staged)>0 {idle=false}}
+            if idle {break}
+        }
+        fixed=resident.stats.fixed
+        testing.expectf(t,fixed.waited==waited,"%d threads: later calls waited for %d jobs",threads,fixed.waited-waited)
+        testing.expect_value(t,fixed.meshes,resident.stats.built)
+        testing.expect_value(t,fixed.colliders>=64,true)
+        testing.expect_value(t,resident.stats.pending,Terrain_Pending{slots=resident.stats.pending.slots})
+        found=parts(&app,&cursor,zones[:],"terrain fixed")
+        testing.expect_value(t,found.other,0)
+        testing.expect_value(t,w.problems.count,0)
+    }
 }
 
 // A streamed Volume with multiple roots whose whole file exceeds
@@ -904,4 +1088,31 @@ streamed_volume_roots_page_one_at_a_time_without_exceeding_sample_budget :: proc
     testing.expect(t,core.problem_find(&w.problems,owner,"terrain.budget")==nil,"roots should build one at a time without hitting terrain.budget")
     testing.expect_value(t,w.problems.count,0)
     testing.expectf(t,int(w.data.samples)<int(settings.samples),"samples settled well below budget: %d of %d",w.data.samples,settings.samples)
+}
+
+// With no workers in Edit every build finishes before the next is queued.
+// It still holds its slot until taken, including when a floor needs one.
+@(test)
+completed_volume_builds_leave_slots_for_the_ground_under_bodies :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{342,343}
+    pipeline_source(t,root,.Volume,{257,17,129},16,id)
+    assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    resident:Terrain_Resident;defer terrain_resident_free(&resident)
+    pipeline_owner(&w,id)
+    peak:=0
+    for tick in 0..<16 {
+        pipeline_tick(&w,&resident,&app,playing=false,tick=u64(tick))
+        held:=0
+        for slot in w.data.work {
+            if slot.kind==.Solid {held+=1;testing.expect(t,!jobs.pending(&slot.counter))}
+        }
+        peak=max(peak,held)
+    }
+    testing.expectf(t,peak>0 && peak<=VOLUME_AHEAD_JOBS,"completed builds took %d of %d ground slots",peak,GROUND_SLOTS)
+    testing.expect_value(t,w.problems.count,0)
 }

@@ -30,6 +30,9 @@ MACOS_SDL :: "libSDL3.0.dylib"
 // names its folder.
 platform_flags :: proc(engine_root:string,out:^[dynamic]string,shipped:=false,allocator:=context.allocator) {
     when ODIN_OS==.Linux {
+        // RUNPATH on a project or plugin also hides the engine program's transitive
+        // search path. All links in that chain need RPATH. A game is self-contained.
+        if !shipped {linker_flags_append(out,"-Wl,--disable-new-dtags",allocator)}
         sdl:=strings.concatenate({linux_deps(engine_root),"/sdl3/lib"},context.temp_allocator)
         if os.is_dir(sdl) {
             linker_flags_append(out,strings.concatenate({`-L"`,sdl,`" -Wl,-rpath,"`,shipped?`\$ORIGIN`:sdl,`"`},context.temp_allocator),allocator)
@@ -111,12 +114,10 @@ child_environment :: proc(engine_root:string,allocator:runtime.Allocator,librari
         variables[at]=strings.concatenate({loader,"=",folder,separator,variables[at][len(loader)+1:]},allocator)
     }
     if len(variables)==0 {return nil}
-    inherited,_:=os.environ(allocator)
+    inherited,_:=subprocess.inherited_environment(allocator)
+    defer delete(inherited)
     list:=make([dynamic]string,0,len(inherited)+len(variables),allocator)
     outer: for entry in inherited {
-        // Odin ends the environment of Linux with an empty entry (odin-lang/Odin#7964),
-        // which std/subprocess refuses (ODIN_WORKAROUNDS).
-        if entry=="" {continue}
         if cut:=strings.index_byte(entry,'=');cut>0 {
             for variable in variables {
                 if strings.has_prefix(variable,entry[:cut+1]) {continue outer}

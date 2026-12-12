@@ -728,6 +728,7 @@ Device_Failure :: enum u8 {
 	None,
 	Lost, // the API reported the device lost: the GPU was reset (its watchdog, a fault such as an access out of bounds) or removed
 	Hung, // work given to the GPU did not finish: a wait passed GPU_WAIT_LIMIT_NS, or the watchdog of Metal stopped it
+	Submission, // accepted resources could not reach the queue and cannot be used safely
 }
 
 // Nanoseconds a wait for the GPU lasts before its work counts as hung. Above
@@ -851,6 +852,39 @@ Transient :: struct {
 	size:   u64,
 }
 
+// CPU time inside the wait and acquisition calls of this frame_begin.
+Frame_Waits :: struct {
+	slot_ns:    i64,
+	image_ns:   i64, // swapchain image or presenter pair
+	submission: u64, // prior frame_number in the slot, valid even at zero when submitted
+	submitted:  bool,
+}
+
+waits_ms :: proc(w: Frame_Waits) -> f32 {
+	return f32(f64(w.slot_ns + w.image_ns) / 1e6)
+}
+
+// Timings of the last slot collected by frame_begin or frame_timings_take.
+// Valid until the next collection. A submission is measured at most once.
+frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
+	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
+}
+
+frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
+
+// Between frames, finish a pending submission without drawing a replacement.
+// Only a capture that ends before the slot comes back needs to wait here.
+frame_timings_take :: proc(d: ^Device, number: u64) -> ([]Gpu_Timing, bool) {
+	if d == nil || d.in_frame || d.failure != .None {return nil, false}
+	slot := int(number % MAX_FRAMES_IN_FLIGHT)
+	f := &d.frames[slot]
+	if !f.submitted || f.number != number {return nil, false}
+	if !frame_collect(d, slot) {return nil, false}
+	timings, frame, measured := frame_timings(d)
+	if d.failure != .None || !measured || frame != number {return nil, false}
+	return timings, true
+}
+
 Gpu_Timing :: struct {
 	name:     string,
 	ms:       f32,
@@ -884,6 +918,7 @@ Gpu_Command :: enum u8 {Draw, Indirect_Draw, Dispatch, Indirect_Dispatch, Pipeli
 @(private)
 Frame_Passes :: struct {
 	count:    u32,
+	overflow: bool, // a truncated set of intervals cannot measure the submission
 	names:    [MAX_TIMESTAMPS]string,
 	bytes:    [MAX_TIMESTAMPS][MAX_TIMESTAMP_NAME_BYTES]u8, // the names, which a caller may build in the frame
 	commands: [MAX_TIMESTAMPS]Pass_Commands, // what each pass recorded
@@ -893,7 +928,7 @@ Frame_Passes :: struct {
 // Records the next pass of a frame; false past MAX_TIMESTAMPS.
 @(private)
 frame_passes_add :: proc(p: ^Frame_Passes, name: string) -> bool {
-	if p.count >= MAX_TIMESTAMPS {return false}
+	if p.count >= MAX_TIMESTAMPS {p.overflow = true; return false}
 	p.names[p.count] = string(p.bytes[p.count][:copy(p.bytes[p.count][:], name)])
 	p.commands[p.count] = {}
 	p.count += 1
@@ -979,6 +1014,22 @@ texture_level_bytes :: proc(desc: Texture_Desc, mip: u32) -> u64 {
 	area, _ := texture_region_resolve(desc, mip, {})
 	row, rows := format_rows(desc.format, area.width, area.height)
 	return row * rows * u64(max(desc.layers, 1))
+}
+
+// Validate the whole chain before reserving staging or recording a copy.
+@(private)
+texture_upload_size :: proc(d: ^Device, desc: Texture_Desc, levels: [][]u8) -> (total: u64) {
+	if desc.depth > 1 {set_error(d, "texture_upload_levels: a 3D texture is written by shaders"); return 0}
+	if len(levels) == 0 || len(levels) > int(desc.mip_levels) {
+		set_error(d, "texture_upload_levels: %d levels for %d mips", len(levels), desc.mip_levels)
+		return 0
+	}
+	for level, mip in levels {
+		size := texture_level_bytes(desc, u32(mip))
+		if u64(len(level)) < size {set_error(d, "texture_upload_levels: %d bytes do not cover mip %d", len(level), mip); return 0}
+		total = align_up(total, 16) + size
+	}
+	return
 }
 
 // The bytes of every mip of a texture, tightly packed, of all its layers and slices.

@@ -77,10 +77,13 @@ saves camera/selection. Nothing writes to disk during Play
   unshown run extras are dropped (`extras_mark`/`extras_drop`). All runs end on document change
   (`runs_stop`).
 - **History & recording (`editor/play_history.odin`, non-networked):** `Run_History` records
-  `host.Frame_Record` + `Transform` hash + `copy_changed` keyframes (`Play_History.seconds`,
-  `megabytes`). `play.seek` replays from prior keyframe with `Time.resimulating` (no audio/net/
-  duplicate problems) between frames (`play_history_seek`), returning `matches`. Paused edits or
-  reloaded content (`host.content_reloaded_after`) update that keyframe and drop later history
+  `host.Frame_Record`, any viewport override between game frames, a `Transform` hash and
+  `copy_changed` keyframes (`Play_History.seconds`, `megabytes`). History reads replay in a
+  temporary registered World with independent plugin resources and leave the live World's
+  copy marks intact. `play.seek` replays from a keyframe with `Time.resimulating` (no audio/net/
+  duplicate problems) between frames (`play_history_seek`), returning `matches`. Paused edits,
+  requests appended to a World queue between steps and reloaded content
+  (`host.content_reloaded_after`) update that keyframe and drop later history
   (`history_before`). Resume jumps to newest unless `here` (`play.pause` `here`, Play from here).
   Right-clicking a time strip (`timeline_strip`) sets `Ai_Range` for Copy range / AI chip
   ([ranges](ai-tasks.md#assets-of-a-message)). Stop retains `Session.replay` for `play.history` /

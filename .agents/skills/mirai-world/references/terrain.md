@@ -12,9 +12,20 @@ depth > 0 = `2^depth` node; no `core.Id`, not saved). Each chunk sits at `chunk_
 (`chunk_place`) so kilometer-scale worlds keep f32 precision. Empty resident chunks retain their
 entity for edits.
 Children share the source's material slot and inherit owner `Material_Values` color/emission.
-`terrain_update` writes `Terrain_Chunk`, `Mesh_Renderer`, `Material_Values`, `Collider`, and emits
-new chunk `Transform`/`Parent` via `core.Commands`. Reloads trigger on registry `terrain_stamp`
-change; changing `Terrain.source` retires old children; local edits keep unaffected chunk entities.
+`terrain_update` writes `Terrain_Chunk`, `Collider`, `Terrain_Collider` and `phys.Collider_Field`.
+It emits new chunk `Transform` and `Parent` via `core.Commands`. Edit uses `Mesh_Renderer`
+and `Material_Values`. Play publishes both together in one derived `Generated_Mesh` row.
+Inspect it with `include_runtime`.
+Reloads follow the registry's `terrain_stamp`. Changing
+`Terrain.source` retires old children. Local edits keep unaffected chunk entities.
+
+On the first fixed call of Play each terrain reserves up to twice `Terrain_Settings.chunks`
+children, capped at its leaf count. If even the roots exceed the budget they still get one
+slot each and a diagnostic reports the shortfall. The opening and current cuts can coexist.
+A branch opened later keeps its covering mesh so it can close immediately. A drawing reuses a
+child by changing `Generated_Mesh.origin` relative to the child's transform. Unused children
+have their `Terrain_Chunk` row off. A restore reattaches the World's own rows. Neither the
+camera nor job completion chooses the next entity handle.
 
 ## Joining a Volume with a Heightfield
 
@@ -50,19 +61,101 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
 
 - **Heightfield:** one vertex per sample, two triangles matching collider diagonal, full-source
   normals; holed cells omit triangles/picking/collision (nodes use masked `LAYERS_HOLED_MATERIAL`).
-- **Volume:** marching tetrahedra with exact vertex welding and `Mesh` collider; far Volume nodes
+- **Volume:** marching tetrahedra with exact vertex welding; far Volume nodes
   extract once at node depth (`VOLUME_NODE_CELLS` window) with full-resolution shared faces so
   neighbors stay crack-free, without building a cluster LOD tree.
 - **LODs & stitching:** Heightfield pieces publish renderer cluster levels (chunk borders locked via
   `Chunk_Mesh.locked`), reading `coarse` at `>= node_lod_min` with `Border_Levels` stitching and
-  shared boundary normals. Urgent/runtime collider rebuilds publish `bare` first and add cluster
-  levels in background.
-- **Collision & picking:** every solid piece collides (chunks prioritized over nodes within
-  `Physics_Settings` slots and `Terrain_Settings.collision_distance`; overflow reports
-  `terrain.collider_budget` while rendering continues). Heightfield collider cells pick dominant
-  material for `Collision_Settings.surfaces` friction/restitution. In Edit, all chunks retain CPU
-  triangles for picking; in Play only colliders do. `chunk_build` + immutable `chunk_publish` serve
-  preview and runtime.
+  shared boundary normals. Urgent builds publish `bare` first and add cluster levels in
+  background.
+- **Collision & picking:** solid terrain collides through a collision cover of its own entities,
+  apart from what it shows, within `Physics_Settings` slots and
+  `Terrain_Settings.collision_distance`; no piece that shows carries a collider. Heightfield
+  collider cells pick dominant material for `Collision_Settings.surfaces` friction/restitution.
+  In Edit, all chunks retain CPU triangles for picking; in Play none does. `chunk_build` +
+  immutable `chunk_publish` serve preview and runtime.
+- **Heightfield collision cover (`collision.odin`).** What a Heightfield collides with is apart
+  from what it shows and is chosen in each fixed call from the World alone
+  (`scene.Simulation_Sources`, bodies, `Terrain_Collider` rows, `Time.tick`, settings): no view,
+  `Streaming_Sources`, frame cadence, job timing or thread count changes it. Out of Play the
+  sources the editor streams around stand for the simulation sources.
+  - *Which nodes* (`grounds_cover`, they cover the terrain once): every chunk of a terrain that
+    does not stream, whatever `Terrain_Settings.chunks` shows there; of one that streams, the
+    chunks a simulation source keeps (`scene.resident` from its `Terrain_Collider` row) or within
+    `GROUND_REACH` of a body, and quadtree nodes over the rest. `collision_distance` keeps only
+    what a simulation source has within it (`LOD_HYSTERESIS`) plus the ground under bodies;
+    without simulation sources it filters nothing. Past the `Physics_Settings` slots
+    (`grounds_room`) the ground under the simulation stays first, then the chunks nearest to a
+    simulation source, then nodes; `terrain.collider_budget` reports only ground lost under a
+    body or source.
+  - *What each takes:* one entity with `Terrain_Collider{owner, node, revision, exact}`, a
+    `Heightfield` `Collider` and a `phys.Collider_Field` naming a generated geometry-less asset
+    (`host.assets_heightfield_generate`); visual Heightfield pieces carry no collider and no body
+    makes a visual build urgent. Nodes above chunks resample the coarse grid over their region
+    (`ground_coarse`, minus coarse holes and Volume join cuts). A chunk takes every sample, holes,
+    cell materials and neighbor borders with no triangle (`chunk_ground_build`, a `Ground` job in
+    `GROUND_SLOTS` reserved slots), and the coarse grid until then, so nothing is ever uncovered.
+    A node takes heights at most once a call: exact takes first, the coarse grid last.
+  - *When* a chunk turns exact: in the same fixed call (which waits for its jobs, `GROUND_SLOTS`
+    at a time) for chunks within `GROUND_REACH` of a moving body, character or simulation source
+    and for exact chunks an edit changed (a hole drops a sleeping body in that tick;
+    `Data_Source.edits` counts edits per chunk and node, unlike `versions`, which page arrivals
+    also bump); of the rest of *all* terrains, the nearest to a simulation source (ties by
+    terrain row, then node) every `GROUND_TURN` ticks of `Time.tick`. It and the `GROUND_AHEAD`
+    after it are read ahead, at most `1+GROUND_AHEAD` jobs, so urgent ground keeps the other
+    slots; a reading stays for its chunk while it waits for those samples, even when another
+    chunk passes it in the turn. Out of Play it is taken once read and no call waits.
+  - *Pages:* each chunk reads its samples, the halo for material rules and the cells it
+    needs across shared borders. Jobs read ahead when there is room. On the tick the ground is
+    due, `ground_pages` completes the reads in batches, counting actual page extents including
+    jobs in flight against `Terrain_Settings.samples`. Under pressure, `pages_reclaim` releases
+    reloadable pages until this chunk fits, keeping the regions it already holds. It tries idle
+    sources first, then waits for readers if needed. Meshes and completed colliders own their
+    results. No draw publication or cluster level has to finish. If a single chunk and its
+    borders cannot fit alongside the resident source data, the ground stays coarse and reports
+    `terrain.ground_budget`. Interior pages leave first. Reloading one advances the ground probe
+    change without invalidating unchanged meshes. Edges and Volume joins still notify meshes
+    because a neighboring build may have used provisional samples while a page was absent.
+  - The rows decide: `grounds_recover` reconciles the resident with `Terrain_Collider` rows after
+    a World copy, rollback or foreign write (a missing mesh is read again in that call), so a
+    World that goes back collides with the same nodes.
+- **Volume collision cover (`volume_collision.odin`).** A Volume collides as a Heightfield does:
+  apart from what it shows, chosen in each fixed call from the same inputs of the World, with
+  the same nodes wanted (`volume_cover`).
+  - *What each takes:* one entity with `Terrain_Collider`, a `Mesh` `Collider` and a
+    `phys.Collider_Field` naming a collision-only generated asset
+    (`host.assets_collision_generate`: triangles on the CPU, nothing for the renderer). A `Solid`
+    job in the `GROUND_SLOTS` slots extracts them (`volume_ground_build`: a chunk every sample
+    with its disabled edges, a node above them at its level; above chunks a joined band reads
+    the coarse grid of its Heightfield, `Chunk_Join.coarse`) and builds their tree
+    (`phys.collider_tree_build`), which the physics takes ready (`phys.collider_tree_give`): the
+    shape exists in the tick that names the mesh, whatever the threads. A region without
+    surface has no entity (`Ground_Piece.empty`).
+  - *Moves:* a Volume has no coarse grid to stand in at once, so what collides reaches what is
+    wanted by moves that each leave it covered once (`Volume_Move`: `Fill`, `Split`, `Merge`,
+    `Rebuild`). The fixed call makes, waiting for their jobs: holes, with the coarsest node that
+    holds no chunk the simulation stands on (rays have ground from the first tick); splits down
+    to the chunks within `GROUND_REACH` of a body or simulation source (a body that reaches a
+    coarse node stands on chunks in that call); and rebuilds of what collides and an edit
+    changed (a carve drops a sleeping body in its tick). Of the rest the nearest to a
+    simulation source, one every `GROUND_TURN` ticks, built ahead with the `GROUND_AHEAD` after
+    it (its jobs hold at most `VOLUME_AHEAD_JOBS` of the shared slots, taken or not, so a due
+    job of either kind finds one). Out of Play no call waits and each is made once built. A split
+    without `Physics_Settings.meshes` room keeps the coarse node and reports
+    `terrain.collider_budget` under the simulation.
+  - *Copies:* Play adopts the cover of the edited World with its meshes (`resident_adopt`);
+    after a rollback `grounds_recover` keeps the entities and the call builds again the
+    triangles the resident no longer holds, so the World that goes back collides the same.
+  - Cost (dev, 129x33x129 samples, chunks of 16 cells, ~960 triangles each): a chunk extracts
+    in ~4.7 ms and its tree builds in ~1.0 ms on a worker (a node of ~4350 triangles: 10.6 ms +
+    5.4 ms), beside ~3.6 ms for the piece that shows there. The extraction is not shared:
+    neither may wait for the other, and it never runs on the main thread unless a call waits.
+    A body crossing at 40 m/s with 3 threads made 4 of 259 fixed calls wait, for up to 15 jobs
+    and 38.8 ms; the first call of a Volume that does not stream waited 310 ms, 66 jobs of
+    what collides beside its 128 urgent pieces.
+  - Cost (dev, 2041^2 samples, 64 chunks of 255 cells): a chunk reads in ~10 ms on a worker and
+    holds ~327 KB (heights + cell materials), 20.9 MB when all 64 are exact; the coarse grid
+    stands up to 22 m from the samples, which is why near ground is exact at once.
 
 ## Materials and layers
 
@@ -176,13 +269,34 @@ automatic `terrain_multiplayer` bridge syncs edits over an operation journal per
 
 `chunk_build` runs in `std/jobs` (`work.odin`) reading live COW sources (mutations wait for active
 readers; stale results drop by `Data_Source.change`).
-- Runtime dig/edit colliders wait and publish deterministically on the next tick; non-urgent visuals
-  and streamed pieces publish nearest-first within `PUBLISH_VERTICES` and `PUBLISH_TIME` without
-  stalling the main thread, showing Heightfield neighbors together (`pieces_show`) without cracks.
-- Urgent synchronous builds cover only uncovered ground within `GROUND_REACH` of
+- What a terrain collides with takes an edit in its tick (collision covers) and shows it once
+  rebuilt; non-urgent visuals and streamed pieces publish nearest-first within `PUBLISH_VERTICES`
+  and `PUBLISH_TIME` without stalling the main thread, showing Heightfield neighbors together
+  (`pieces_show`) without cracks. A stroke spanning visible pieces, including a shared edge
+  between terrains, keeps their old surfaces until the touching edits can show together.
+  Page arrivals alone do not group edits. Once workers finish reading the source, either phase
+  can queue the cluster levels. The phase that requested a mesh still publishes it.
+- Urgent synchronous builds cover only uncovered Volume ground within `GROUND_REACH` of
   `Simulation_Sources`/moving bodies (skipping spots already covered by a colliding or empty coarser
-  piece) plus unbuilt Heightfield roots; background builds cap at `WORK_BACKGROUND_SHARE`.
+  piece) and the initial Heightfield cut. Background builds cap at `WORK_BACKGROUND_SHARE`.
 - Section loads wait for `data_load_begin` via `scene.Load_Waits` so sections join ready.
+- **Measuring.** `Terrain_Resident.stats` counts, per phase (`fixed`, `visual`:
+  `Terrain_Phase_Stats`), the calls, the urgent builds and their rounds, the jobs the main thread
+  stood waiting for (`waited`, `wait_ns`: wall time), the regions of pages read in the call, the
+  results taken or left for the next call, the meshes, vertices, indices and colliders
+  published, and the heights given to Heightfield ground (`exact` chunks, `coarse` pieces). Per
+  kind of job (`builds`, `levels`, `pages`, `loads`, `grounds`: `Terrain_Job_Stats`) it sums
+  the time queued, run and held until taken over every thread: a parallel sum, never a wait.
+  `pending` is what the last call left waiting. The main thread opens one zone per call and part,
+  never per piece: `terrain fixed`/`terrain visual` over `terrain take`, `sources`, `edits`,
+  `choose`, `colliders`, `schedule`, `urgent` (once per round), `show`, `ground` and `commit`.
+  Jobs record `terrain chunk build`, `terrain node build`, `terrain ground build`,
+  `terrain render geometry`, `terrain levels`, `terrain page`, `terrain source read` and
+  `terrain source pieces` on the ring of the thread that ran them, the main one when it waits.
+  Opening that Heightfield in Play with a body on it costs a 353 ms first fixed call in dev: 250 ms
+  the urgent visual root (`terrain node build` 58 + `terrain render geometry` 191), 80 ms
+  `terrain colliders` (four chunks near the body and the first turn exact, 59 coarse) and 21 ms
+  `terrain schedule`; later fixed calls take ~0.24 ms and wait for no job.
 
 ## Tree and nodes
 
@@ -190,9 +304,20 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 (`quad.odin`). `Terrain` is `@(component,far)`: unloaded sections keep far nodes without colliders
 (`scene.Far_Kept`). Traversal opens nearest chunks within `Terrain_Settings.chunks` (root overflow
 -> `terrain.chunks_full`), keeping old coverage until replacements finish.
+- **Opening a Heightfield.** The first visible cut follows views, simulation sources and bodies
+  present at entry down to the nodes directly above the requested chunks. Siblings cover the
+  rest. Each of these nodes can read page-sized tiles at full resolution. The footprint spans
+  two coarse cells on each side of a source and can cross tile and node boundaries. Where the
+  piece budget and streaming reach allow the chunks, the tiles keep their heights, diagonal and
+  holes. Their maps sample the original materials and normals at node spacing. Shared edges still
+  follow `Piece_Border`. The first cut skips cluster levels and takes one job per piece. While
+  it shows, new tiles and chunks load in the background. A point that jumps beyond prepared
+  ground can see the old cut until the jobs finish. Each branch gives way independently once
+  its children can show. The final chunks keep all their samples and cluster levels.
 - **Streaming residency:** with `resident_distance > 0`, chunks and disk pages (`terrain_read`
-  `paged=true`, `scene.resident` hysteresis) stream around `scene.Streaming_Sources`. Edited pages
-  spill to in-memory coded blocks on evict and restore on reload.
+  `paged=true`, `scene.resident` hysteresis) stream around `scene.Streaming_Sources`; what a
+  terrain collides with streams around `scene.Simulation_Sources` instead (collision covers).
+  Edited pages spill to in-memory coded blocks on evict and restore on reload.
 - Plugin read API (`core.Ref(Terrain_Data)`): `terrain_source`, `chunk_counts`/`index`/`box`,
   `terrain_height`, `source_height_held`, `terrain_change`.
 
@@ -209,9 +334,13 @@ Heightfields use a quadtree (1 root); Volumes use an octree bounded at `VOLUME_N
 - Runtime CPU: `mirai test plugins/terrain/runtime` (`intent_test.odin`, `volume_tree_test.odin`,
   `edits_test.odin`, `region_test.odin`, `layers_test.odin`, `holes_test.odin`, `shading_test.odin`,
   `shape_test.odin`, `brush_options_test.odin`, `blocks_test.odin`, `page_code_test.odin`,
-  `join_test.odin`, `pipeline_test.odin`, `quad_test.odin`, `quad_pipeline_test.odin`).
+  `join_test.odin`, `pipeline_test.odin`, `quad_test.odin`, `quad_pipeline_test.odin`,
+  `collision_test.odin`, `volume_collision_test.odin`).
 - Benchmarks (`-define:TERRAIN_BENCH=true` / `-define:MIRAI_BENCH=true`): `bench_terrain_levels`,
-  `bench_terrain_volume_memory`, `bench_terrain_update_while_a_brush_edits`.
+  `bench_terrain_volume_memory`, `bench_terrain_update_while_a_brush_edits`, and
+  `bench_terrain_open` (`-define:TERRAIN_LANDSCAPE=<file.terrain>`: the calls that open one
+  Heightfield, their zones and counters until it settles; `-define:TERRAIN_BENCH_BODY=true` sets
+  a body on its middle, `-define:TERRAIN_BENCH_PLAY=true` runs it in Play, a tick a frame).
 - Network & debris: `mirai test plugins/terrain_multiplayer/runtime`,
   `mirai test plugins/terrain_debris/runtime`.
 - Editor CPU: `mirai test plugins/terrain/editor`.

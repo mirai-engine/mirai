@@ -342,21 +342,34 @@ tree_focus_group :: proc(ctx:^Context,node:^Node,node_id:Id) {
 
 DRAG_DISTANCE :: f32(6) // layout units the pointer moves with the button down before a drag starts
 
-// A node the pointer can drag: past DRAG_DISTANCE from where it was pressed
-// on it, it is dragged with its tag and the tree reports Dragged.
+// A node that can be dragged, with its tag: the tree reports Dragged. The
+// pointer drags it past DRAG_DISTANCE from where it was pressed on it. Where
+// the keys and the gamepad navigate, Accept on the Drop that holds it, or on
+// it when none does, has the focus carry it until Accept comes again.
 @(private)
 tree_drag_source :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,item:i32) {
     if b.desc.passive {return}
-    it:=interact(ctx,node_id,{})
-    if !it.active || ctx.drag.id!=0 {return}
+    stop:=b.drop==0 || .Drop in node.flags
+    it:=interact(ctx,node_id,{.Focusable} if stop && ctx.navigation else {})
+    if ctx.drag.id!=0 {return}
+    carried:=ctx.activate!=0 && ctx.activate==(node_id if stop else b.drop)
     d:=ctx.pointer-ctx.press
-    if d.x*d.x+d.y*d.y<DRAG_DISTANCE*DRAG_DISTANCE {return}
+    if !carried && (!it.active || d.x*d.x+d.y*d.y<DRAG_DISTANCE*DRAG_DISTANCE) {return}
     r,_:=widget_rect(ctx,node_id)
-    ctx.drag={id=node_id,name=node.name,tag=node.tag,item=item,owner=ctx.owner,node=i32(index),offset=ctx.press-{r.x,r.y},rect=r}
+    ctx.drag={id=node_id,name=node.name,tag=node.tag,item=item,owner=ctx.owner,node=i32(index),offset={r.w,r.h}*0.5 if carried else ctx.press-{r.x,r.y},rect=r,carried=carried}
     tree_emit(b,{name=node.name,node=i32(index),kind=.Dragged,item=item})
 }
 
-// What follows the pointer while the node is dragged, built where the node
+// Where what is dragged is: the pointer that drags it, or the middle of what
+// the focus that carries it is on.
+@(private)
+tree_drag_point :: proc(ctx:^Context) -> (point:[2]f32,found:bool) {
+    if !ctx.drag.carried {return ctx.pointer,true}
+    r:=widget_rect(ctx,ctx.focus) or_return
+    return rect_center(r),true
+}
+
+// What follows the pointer or the focus while the node is dragged, built where the node
 // is built: the node its ghost names, as it is even where the tree hides it,
 // or a copy of the node at 80% of its opacity.
 @(private)
@@ -373,7 +386,9 @@ tree_drag_ghost :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:
         if built<index || built>index+int(node.subtree) {at,at_copy,at_item=raw_data(b.instance.values),0,-1}
     }
     ghost:=id(ctx,"drag")
-    offset:=ctx.pointer-ctx.drag.offset
+    point,placed:=tree_drag_point(ctx)
+    if !placed {return}
+    offset:=point-ctx.drag.offset
     box:=Box{id=ghost,float={to=.Surface,offset=offset,layer=LAYER_TOOLTIP+1}}
     if node.ghost==0 {box.layout={width=fixed(ctx.drag.rect.w),height=fixed(ctx.drag.rect.h)};box.layer={enabled=true,opacity=0.8}}
     box_begin(ctx,box)
@@ -388,24 +403,29 @@ tree_drag_ghost :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:
     box_end(ctx,{id=ghost,float={to=.Surface}})
 }
 
+// Whether what is dragged is over the node.
+@(private)
+tree_drag_at :: proc(ctx:^Context,node_id:Id) -> bool {
+    r,found:=widget_rect(ctx,node_id)
+    point,placed:=tree_drag_point(ctx)
+    return found && placed && rect_contains(r,point)
+}
+
 // Whether something dragged that the node accepts is over it.
 @(private)
 tree_drag_over :: proc(ctx:^Context,node:^Node,node_id:Id) -> bool {
     if ctx.drag.id==0 || ctx.drag.dropped || ctx.drag.id==node_id || node.accepts!=0 && node.accepts!=ctx.drag.tag {return false}
-    r,found:=widget_rect(ctx,node_id)
-    return found && rect_contains(r,ctx.pointer)
+    return tree_drag_at(ctx,node_id)
 }
 
-// A node that takes what is let go over it, when it accepts its tag, reports
-// Dropped with what it was.
+// A node that takes what is let go over it reports Dropped with what it was
+// when it accepts its tag, and Drop_Refused when it does not.
 @(private)
 tree_drop_target :: proc(ctx:^Context,b:^Tree_Build,node:^Node,index:int,node_id:Id,item:i32) {
-    if .Drop not_in node.flags || ctx.drag.id==0 || !ctx.drag.dropped || ctx.drag.id==node_id {return}
-    if node.accepts!=0 && node.accepts!=ctx.drag.tag {return}
-    r,found:=widget_rect(ctx,node_id)
-    if !found || !rect_contains(r,ctx.pointer) {return}
-    tree_emit(b,{name=node.name,node=i32(index),kind=.Dropped,item=item,from=ctx.drag.name,from_item=ctx.drag.item,from_owner=ctx.drag.owner})
-    // The innermost target takes it: it is built before those that hold it.
+    if .Drop not_in node.flags || ctx.drag.id==0 || !ctx.drag.dropped || ctx.drag.id==node_id || !tree_drag_at(ctx,node_id) {return}
+    taken:=node.accepts==0 || node.accepts==ctx.drag.tag
+    tree_emit(b,{name=node.name,node=i32(index),kind=.Dropped if taken else .Drop_Refused,item=item,from=ctx.drag.name,from_item=ctx.drag.item,from_owner=ctx.drag.owner})
+    // The innermost target consumes the release so an ancestor Drop never doubles it.
     ctx.drag.id=0
 }
 

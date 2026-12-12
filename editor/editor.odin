@@ -77,6 +77,7 @@ EDITOR_RUNS :: 1+AI_WORKER_CAPACITY*PLAYER_PROCESSES
 // advances one tick for each step it asks for, with only the input it gives.
 Run :: struct {
     world:rawptr,               // nil: the place is free
+    load_id:u64,                // Play measurement owned by this run
     id:u64,                     // what play.history and play.seek take as run; from 1, never reused in a session
     player:int,                 // 0: the run of its owner; more: another player of its game on the network, a client of the first (an agent's)
     owner:int,                  // the AI task that keeps it alive; 0: the user
@@ -152,7 +153,7 @@ Options :: struct {
 Session :: struct {
     app:^host.App,
     info:^core.World_Info,
-    libraries:[dynamic]host.Project_Library, // loaded by Builds after the first: they stay until the editor ends
+    libraries:[dynamic]Reloaded_Project, // loaded by Builds after the first: they stay until the editor ends
     library_generation:int,
     cards:[CARD_CAPACITY]Card,                   // of cards(): those of the editor and of the plugins of the library in use
     card_tables:[CARD_CAPACITY]^core.Table_Info, // of the component each one is the icon of
@@ -430,6 +431,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         }
     }
     if !os.is_dir(assets) {_=os.make_directory_all(assets)}
+    // Read-only session copies link the assets folder. Resolve it once, as scene_file does.
+    assets=project.path_absolute(assets,context.temp_allocator)
 
     window:=platform.Window_Desc{
         title="Mirai",chrome=.Custom,size={i32(options.width),i32(options.height)},hidden=options.hidden,density=options.density,
@@ -482,6 +485,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         host.app_destroy(app)
         return nil,EDITOR_FAILED
     }
+    // Libraries outlive app_destroy, including the allocation counter inside App.
+    s.libraries.allocator=context.allocator
     s.project_root=strings.clone(root)
     s.engine_root=strings.clone(engine)
     s.import_gpu.engine_root=s.engine_root
@@ -642,6 +647,10 @@ close :: proc(s:^Session) -> int {
     services_close(s)
     events_close(s)
     app,edit_world,editor_world:=s.app,s.edit_world,s.editor_world
+    // World destruction still calls into each loaded generation.
+    libraries:=s.libraries
+    s.libraries=nil
+    defer libraries_free(libraries)
     session_destroy(s)
     host.app_world_free(app,edit_world)
     host.app_editor_free(app,editor_world)
@@ -913,7 +922,7 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
     asked:=owner==0 && !simulate?s.play_asked:{}
     if owner==0 {s.play_asked={}}
     if run_find(s,owner)!=nil {return owner!=0}
-    host.load_open(s.app,.Play,document_path(s.document))
+    load_id:=host.load_open(s.app,.Play,document_path(s.document))
     stopping:=host.load_phase_begin(s.app,.Editor)
     if owner==0 && s.mode==.Watch {watch_stop(s)}
     if owner==0 && !simulate {replay_free(s)}
@@ -932,6 +941,7 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
         host.load_fail(s.app,.Play,"the document could not be copied: no room for another run, an edit was refused, or no memory")
         return false
     }
+    r.load_id=load_id
     defer host.load_ready(s.app,.Play,entities)
     if owner!=0 {
         log.info("Play of an agent")
@@ -954,8 +964,8 @@ play_start :: proc(s:^Session,simulate:=false,owner:int=0) -> bool {
 }
 
 // The .anim the edited world can play, directly or through its prefabs and other assets, start
-// their first load; with wait, Play waits for them so that no entity of its world holds a rest
-// pose while its .anim compresses (once per input: later ones come from the project cache).
+// their first load. Play waits for these libraries, including edits still being compressed,
+// before the first tick can use their clips.
 play_animations_load :: proc(s:^Session,wait:bool) {
     ids:=make([dynamic]base.Asset_Id,context.temp_allocator)
     host.world_asset_ids(edited_world(s),&ids)
@@ -1256,6 +1266,8 @@ session_bind :: proc(s:^Session) -> bool {
 session_free :: proc(s:^Session) {
     profiles_destroy(s)
     settings_engine_free(s)
+    libraries_free(s.libraries)
+    s.libraries=nil
     core.value_free(s,type_info_of(Session))
 }
 

@@ -41,9 +41,7 @@ two_projects_build_side_by_side :: proc(t:^testing.T) {
     for made in ([3]string{engine,a,b}) {
         if !testing.expect(t,base.make_directory_all(made)==nil) {return}
     }
-    inherited,_:=os.environ(context.temp_allocator)
-    environment:=make([dynamic]string,context.temp_allocator)
-    for entry in inherited {if entry!="" {append(&environment,entry)}}
+    environment,_:=subprocess.inherited_environment()
     append(&environment,strings.concatenate({LOCK_TEST_HELPER,"=",folder},context.temp_allocator))
     process,error:=subprocess.start({command={os.args[0],"-tests:lock_helper_holds_the_build_of_a_project"},env=environment[:]},{},.Merged)
     if !testing.expect_value(t,error,nil) {return}

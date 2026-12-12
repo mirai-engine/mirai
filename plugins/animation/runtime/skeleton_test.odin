@@ -80,10 +80,10 @@ rig_test_settle :: proc(f:^Rig_Test) {
 @(private="file")
 rig_test_sample :: proc(f:^Rig_Test,app:^host.App,time:core.Time,frame:core.Frame_Time={}) {
     if app.assets!=nil {rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))}
-    animation_tick(core.read(&f.animations),&f.transforms,core.read(&f.parents),{},core.read(&f.labels),&f.requests,&f.events,core.read(&f.targets),&f.playback,app,time,frame,&f.cache,&f.problems,&f.characters,&f.actions,&f.motion,&f.sources,core.read(&f.remotes),&f.played,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT)
+    animation_tick(core.read(&f.animations),&f.transforms,core.read(&f.parents),{},core.read(&f.labels),&f.requests,&f.events,core.read(&f.targets),&f.playback,app,time,frame,&f.cache,&f.problems,&f.characters,&f.actions,&f.motion,&f.sources,core.read(&f.remotes),&f.played,{},core.CLOCK_DEFAULT,ANIMATION_BUDGET_CONFIG_DEFAULT,core.read(&f.progress))
     if core.count(&f.attachments)>0 {
         modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,app.assets,
-            app.allocator,&f.problems,core.read(&f.meshes))
+            app.allocator,&f.problems)
     }
 }
 
@@ -198,6 +198,8 @@ skeleton_discovery_preserves_logical_rigs_on_unrelated_changes_and_retries_alloc
     core.add(&w.meshes,second,{mesh=mesh_id});core.add(&w.meshes,first,{mesh=mesh_id});rig_test_settle(&w)
     testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),app.assets))
     stamp:=w.playback.rigs_stamp;pointer:=raw_data(w.playback.rigs)
+    testing.expect(t,!host.assets_loaded(&assets,mesh_id) && !host.assets_arriving(&assets,mesh_id),
+        "discovering skeletons does not load geometry")
     testing.expect(t,rig_find(&w.playback,first)>=0 && rig_find(&w.playback,second)>=0 && rig_find(&w.playback,third)<0)
     assets.revision+=1;core.edit(&w.meshes,first).material={0xab,0xcd}
     saved_context:=context;context.allocator=runtime.nil_allocator();context.temp_allocator=runtime.nil_allocator()
@@ -215,27 +217,49 @@ skeleton_discovery_preserves_logical_rigs_on_unrelated_changes_and_retries_alloc
     testing.expect(t,rig_find(&w.playback,core.entity_make(core.entity_index(first),core.entity_generation(first)+1))<0)
 }
 
-// A mesh that still arrives is a rig that waits, without a skeleton or a pose: until it arrives,
-// what it shows is not known, and animating it as entities without bones poses it wrong.
+// Play and replay see the same rig even when only the replay has the geometry at tick zero.
 @(test)
-a_rig_whose_mesh_arrives_waits_for_its_skeleton :: proc(t:^testing.T) {
+a_rig_plays_from_the_first_tick_while_its_mesh_arrives :: proc(t:^testing.T) {
     directory:=base.test_folder(t,"rig-arriving")
-    skeleton_id,mesh_id,_,saved:=rig_assets(t,directory);if !saved {return}
+    skeleton_id,mesh_id,clips,saved:=rig_assets(t,directory);if !saved {return}
     assets:host.Assets;if !testing.expect(t,host.assets_init(&assets,{root=directory})) {return};defer host.assets_destroy(&assets)
-    w:Rig_Test;if !rig_test_init(t,&w) {return};defer rig_test_destroy(&w)
-    e:=core.create(&w.entities)
-    core.add(&w.meshes,e,{mesh=mesh_id});rig_test_settle(&w)
-    if !testing.expect(t,host.assets_mesh(&assets,mesh_id)!=nil) {return}
-    entry:=&assets.meshes[assets.index[mesh_id].index]
-    entry.arriving=true;assets.structure+=1
-    testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),&assets))
-    testing.expect(t,rig_find(&w.playback,e)>=0 && animation_rig_waits(core.ref(&w.playback),e),"an arriving mesh is a rig that waits")
-    entry.arriving=false;assets.structure+=1
-    testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),&assets))
-    row:=rig_find(&w.playback,e)
-    testing.expect(t,row>=0 && w.playback.rigs[row].skeleton==skeleton_id,"once it arrives the rig has its skeleton")
-    testing.expect(t,animation_rig_waits(core.ref(&w.playback),e),"a rig waits until it poses")
-    testing.expect(t,!animation_rig_waits(core.ref(&w.playback),core.create(&w.entities)),"an entity that is no rig does not wait")
+    app:=host.App{assets=&assets,allocator=context.allocator};defer host.app_content_destroy(&app)
+    mesh:=host.assets_mesh(&assets,mesh_id)
+    if !testing.expect(t,mesh!=nil && !mesh.failed) {return}
+    ready:=mesh^
+    poses:[4][4]mm.Transform
+    for delay in ([2]int{2,0}) {
+        w:Rig_Test;if !rig_test_init(t,&w) {return};defer rig_test_destroy(&w)
+        e:=core.create(&w.entities)
+        core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
+        core.add(&w.meshes,e,{mesh=mesh_id})
+        animation:=ANIMATION_DEFAULT;animation.asset=clips
+        core.add(&w.animations,e,animation)
+        rig_test_settle(&w)
+        if delay>0 {mesh^={arriving=true,handle=host.ASSETS_MESH_NONE}}
+        testing.expect(t,rigs_update(&w.playback,core.read(&w.meshes),core.read(&w.skins),&assets))
+        testing.expect(t,animation_rig_waits(core.ref(&w.playback),e),"a rig waits until it poses")
+        testing.expect(t,!animation_rig_waits(core.ref(&w.playback),core.create(&w.entities)))
+        stamp:=w.playback.rigs_stamp
+        play_clip(&w.requests,e,"lift",fade=0,loop=false)
+        for &pose,i in poses {
+            if i==delay {mesh^=ready;assets.structure+=1}
+            rig_test_advance(&w,&app,{tick=u64(i),dt=.25,playing=true})
+            testing.expect_value(t,mesh.arriving,i<delay)
+            testing.expect_value(t,w.playback.rigs_stamp,stamp)
+            time,_,_,playing:=animation_progress(core.ref(&w.playback),e)
+            if !testing.expect(t,playing && time==f32(i+1)*.25) {continue}
+            state:=constraint_playing(core.ref(&w.playback),e)
+            testing.expect(t,state.skeleton==skeleton_id &&
+                !animation_rig_waits(core.ref(&w.playback),e))
+            local:=playing_pose(state,.Local)
+            if delay>0 {copy(pose[:],local)} else {testing.expect(t,slice.equal(pose[:],local))}
+            testing.expect_value(t,len(w.events.items),2 if i==3 else 1)
+        }
+        testing.expect(t,len(w.events.items)==2 && w.events.items[0].kind==.Started &&
+            w.events.items[1].kind==.Ended)
+        testing.expect_value(t,w.problems.count,0)
+    }
 }
 
 @(test)
@@ -320,6 +344,128 @@ skeleton_without_clips_evaluates_named_ik_and_pose_requests_without_bone_entitie
     }
 }
 
+// A request can reach the new world before Input. Only what Edit left on its queues and in
+// its event log belongs to the preview. A snapshot taken in Play keeps the game's changes.
+@(test)
+first_input_keeps_game_requests_events_and_controls_through_rollback :: proc(t:^testing.T) {
+    edit,game,kept:Rig_World
+    for w in ([3]^Rig_World{&edit,&game,&kept}) {
+        if !test_world_init(t,w) {return}
+    }
+    defer test_world_destroy(&edit)
+    defer test_world_destroy(&game)
+    defer test_world_destroy(&kept)
+    cache:Character_Assets
+    defer character_assets_free(&cache)
+    begin :: proc(w:^Rig_World,cache:^Character_Assets,time:core.Time) {
+        animation_requests_serve(&w.requests,{},nil,&w.playback,&w.actions,time,
+            &w.events,&w.modifiers,core.ref(cache),&w.motion)
+    }
+    rig:=core.create(&edit.entities)
+    head:=LOOK_CONSTRAINT_DEFAULT
+    head.bone=bone_ref("head")
+    ground:=FOOT_GROUNDING_DEFAULT
+    ground.legs={GROUNDED_LEG_DEFAULT}
+    prepared:=test_modifier_profile(&edit.modifiers,&cache,rig,{look={head},grounding=ground})
+    prepared.grounding[0].record.initialized=true
+    begin(&edit,&cache,{})
+    modifier(&edit.requests,{rig=rig,kind=.Look,weight=.2,enabled=true},"head")
+    modifier_take(&edit.modifiers,&cache,&edit.requests,nil,0)
+    animation_command(&edit.requests,rig,.Seek,.5)
+    play_at(&edit.requests,rig,"scrub",.5,true)
+    set(&edit.requests,rig,"axis",.25)
+    append(&edit.motion.instances,Motion_Instance{entity=rig,warp={1,2}})
+    core.events_push(&edit.events.queue,{entity=rig,kind=.Ended})
+    core.events_age(&edit.events.queue)
+    if !testing.expect(t,test_world_copy(&game,&edit)) {return}
+    animation_command(&game.requests,rig,.Seek,.1)
+    play(&game.requests,rig,"wave")
+    modifier(&game.requests,{rig=rig,kind=.Look,weight=.75,enabled=true},"head")
+    core.events_push(&game.events.queue,{entity=rig,kind=.Started})
+    begin(&game,&cache,{playing=true})
+    testing.expect_value(t,test_modifier_weight(&edit.modifiers,rig,.Look,"head"),f32(.2))
+    testing.expect_value(t,test_modifier_weight(&game.modifiers,rig,.Look,"head"),head.weight)
+    testing.expect(t,!game.modifiers.rigs[0].grounding[0].record.initialized)
+    testing.expect(t,game.motion.instances[0].warp=={} && len(game.requests.values.items)==0)
+    modifier_take(&game.modifiers,&cache,&game.requests,nil,0)
+    state:=state_get(&game.playback,rig)
+    state.time,state.started=.25,true
+    state.program.match.searches=7
+    game.motion.instances[0].warp={3,4}
+    if !testing.expect(t,test_world_copy(&kept,&game)) {return}
+    state.time=0
+    test_world_swap(&game,&kept)
+    begin(&game,&cache,{playing=true,resimulating=true})
+    state=constraint_playing(core.ref(&game.playback),rig)
+    testing.expect(t,state.time==.25 && state.started && state.program.match.searches==7)
+    testing.expect_value(t,test_modifier_weight(&game.modifiers,rig,.Look,"head"),f32(.75))
+    testing.expect(t,game.motion.instances[0].warp=={3,4})
+    testing.expect(t,len(game.events.items)==1 && game.events.items[0].kind==.Started)
+    testing.expect(t,len(game.requests.timeline.items)==1 &&
+        game.requests.timeline.items[0].time.?==f32(.1))
+    testing.expect(t,len(game.requests.plays.items)==1 &&
+        base.text_get(game.requests.plays.items[0].action[:])=="wave")
+}
+
+// The game starts from the same components with no Edit ticks, a still preview or one that
+// has already chosen and advanced a clip. Geometry may arrive after those ticks.
+@(test)
+a_play_matches_from_its_first_tick_independently_of_preview :: proc(t:^testing.T) {
+    root,found:=os.lookup_env("MIRAI_ROOT",context.temp_allocator)
+    if !testing.expect(t,found) {return}
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=fmt.tprintf("%s/demo",root),capacity=512})) {return}
+    defer host.assets_destroy(&assets)
+    app:=host.App{assets=&assets,allocator=context.allocator}
+    defer host.app_content_destroy(&app)
+    mesh,mesh_ok:=asset.registry_find_path(&assets.registry,"assets/characters/mirai/output_unwrapped.mesh")
+    set,set_ok:=asset.registry_find_path(&assets.registry,"assets/characters/mirai/mirai_matching.character")
+    if !testing.expect(t,mesh_ok && set_ok) {return}
+    Step :: struct {match:Animation_Match,feet:[2]mm.Transform,motion:Root_Delta}
+    expected:[32]Step
+    dt:=f32(1.0/60)
+    for frames,run in ([4]int{0,1,19,32}) {
+        edit,game:Rig_Test
+        if !rig_test_init(t,&edit) {return}
+        defer rig_test_destroy(&edit)
+        if !rig_test_init(t,&game) {return}
+        defer rig_test_destroy(&game)
+        rig:=core.create(&edit.entities)
+        core.add(&edit.transforms,rig,core.TRANSFORM_IDENTITY)
+        core.add(&edit.meshes,rig,{mesh=mesh.id})
+        animation:=ANIMATION_DEFAULT
+        animation.asset,animation.preview=set.id,frames==32
+        core.add(&edit.animations,rig,animation)
+        rig_test_settle(&edit)
+        for _ in 0..<frames {
+            animation_requests_serve(&edit.requests,{},nil,&edit.playback,&edit.actions,{},
+                &edit.events,&edit.modifiers,core.ref(&edit.characters),&edit.motion)
+            rig_test_advance(&edit,&app,{},{dt=dt})
+        }
+        if !testing.expect(t,test_world_copy(&game.w,&edit.w)) {return}
+        for &want,i in expected {
+            time:=core.Time{playing=true,tick=u64(i),dt=dt}
+            animation_requests_serve(&game.requests,{},nil,&game.playback,&game.actions,time,
+                &game.events,&game.modifiers,core.ref(&game.characters),&game.motion)
+            wish:=mm.Vec3{0,0,-2} if i>=8 else mm.Vec3{}
+            match_goal(&game.requests,{rig=rig,mode=1 if i>=8 else 0,velocity=wish,desired=wish})
+            rig_test_advance(&game,&app,time)
+            matched,ok:=animation_match(core.ref(&game.playback),rig)
+            if !testing.expect(t,ok) {return}
+            state:=constraint_playing(core.ref(&game.playback),rig)
+            pose:=playing_pose(state,.Local)
+            got:=Step{matched,{pose[state.body[.Foot_L]],pose[state.body[.Foot_R]]},state.motion}
+            if run==0 {
+                want=got
+                if i==0 {testing.expect(t,matched.searches==1 && matched.clip==base.name_hash("fall"))}
+            } else if !testing.expectf(t,got==want,"after %d Edit frames at tick %d: %v vs %v",
+                frames,i,got.match,want.match) {break}
+        }
+        testing.expect(t,game.problems.count==0 && edit.problems.count==0)
+        testing.expect_value(t,edit.playback.frame,u64(frames))
+    }
+}
+
 @(test)
 preview_plays_the_clip_in_the_editor_and_returns_to_its_start_when_it_stops :: proc(t:^testing.T) {
     directory:=base.test_folder(t,"preview")
@@ -349,8 +495,27 @@ preview_plays_the_clip_in_the_editor_and_returns_to_its_start_when_it_stops :: p
     core.edit(&w.animations,rig).preview=false
     rig_test_advance(&w,&app,editor,preview)
     testing.expect(t,time(&w,rig)==0 && mm.quat_angle(playing_pose(&w.playback.states[0],.Local)[1].rotation,upper)<0.0001)
-    rig_test_advance(&w,&app,{dt=0.25,playing=true})
-    testing.expect(t,abs(time(&w,rig)-0.25)<0.0001)
+    animation_requests_serve(&w.requests,{},nil,&w.playback,&w.actions,editor,
+        &w.events,&w.modifiers,core.ref(&w.characters),&w.motion)
+    for saved in ([2]bool{false,true}) {
+        game:Rig_Test
+        if !rig_test_init(t,&game) {return}
+        defer rig_test_destroy(&game)
+        if !testing.expect(t,test_world_copy(&game.w,&w.w)) {return}
+        if saved {
+            core.add(&game.progress,rig,{time=.75,speed=1,selection={clip=base.name_hash("lift")}})
+            rig_test_settle(&game)
+        }
+        for i in 1..=2 {
+            playing:=core.Time{dt=.25,playing=true}
+            animation_requests_serve(&game.requests,{},nil,&game.playback,&game.actions,playing,
+                &game.events,&game.modifiers,core.ref(&game.characters),&game.motion)
+            rig_test_advance(&game,&app,playing)
+            testing.expect_value(t,time(&game,rig),f32(.75) if saved else f32(i)*.25)
+            testing.expect_value(t,animation_playing(core.ref(&game.playback),rig),!saved)
+        }
+        testing.expect_value(t,game.problems.count,0)
+    }
     testing.expect_value(t,w.problems.count,0)
 }
 
@@ -727,7 +892,7 @@ layers_play_over_a_region_of_the_body_without_stable_allocations :: proc(t:^test
         previous_allocator:=app.allocator
         if iteration>1 {context.allocator={runtime_failure_allocator,&failure};context.temp_allocator=context.allocator;app.allocator=context.allocator}
         rig_test_advance(&w,&app,{dt=1.0/60,playing=true})
-        context=previous_context;app.allocator=previous_allocator;w.cache.allocator,w.characters.allocator,w.actions.allocator=previous_allocator,previous_allocator,previous_allocator
+        context=previous_context;app.allocator=previous_allocator;w.cache.allocator,w.characters.allocator=previous_allocator,previous_allocator
         if iteration>1 {testing.expect_value(t,failure.calls,0)}
         if !testing.expect_value(t,len(w.playback.states),1) {return}
         state:=&w.playback.states[0]
@@ -815,8 +980,20 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
         animation_constraints(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.requests,&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,{},nil)
         animation_place(&w.transforms,core.read(&w.parents),core.read(&w.worlds),&w.modifiers,&w.playback,&w.poses,{},{},{dt=1.0/60,playing=true},&w.problems,&w.motion,&w.characters,{},{},core.CLOCK_DEFAULT,nil,{},nil,{})
     }
+    // Record the last three batches under the same tag, including the two ticks without
+    // allocators. Every range writes its own worker ring, even when the owner helps.
+    profile:=&app.profiler.profile
+    if !testing.expect(t,base.profile_init(profile,{threads=jobs.worker_count(&app.jobs),zones_per_thread=512})) {return}
+    defer base.profile_destroy(profile)
+    defer jobs.system_profile_set(&app.jobs,nil)
+    outer:=base.profile_begin(profile,jobs.OWNER,"test")
+    base.profile_tag_set(outer,42)
     same,moved:=true,false
     for tick in 0..<10 {
+        if tick==7 {
+            app.profiler.rings_ready,app.profiler.requested=true,1
+            jobs.system_profile_set(&app.jobs,profile)
+        }
         saved:=context
         // The clip of some changes at the fourth tick, so they cross-fade; the last ticks are stable.
         if tick==4 {for &w in worlds {for rig,i in rigs {if i%4==1 {play_clip(&w.requests,rig,names[(i+1)%3],fade=.1)}}}}
@@ -832,6 +1009,23 @@ rig_poses_do_not_depend_on_how_their_jobs_are_split :: proc(t:^testing.T) {
                 same&&=other!=nil && slice.equal(playing_pose(other,.Sampled),playing_pose(owner,.Sampled)) && slice.equal(playing_pose(other,.Local),playing_pose(owner,.Local)) && other.motion==owner.motion
             }
         }
+    }
+    base.profile_end(outer)
+    when base.PROFILE_COMPILED {
+        samples,blends:=0,0
+        for thread in 0..<jobs.worker_count(&app.jobs) {
+            zones:[512]base.Profile_Zone
+            count,_,lost:=base.profile_read_since(profile,thread,0,zones[:])
+            testing.expect_value(t,lost,u64(0))
+            for zone in zones[:count] {
+                if zone.name=="animation.pose.sample" {samples+=1}
+                else if zone.name=="animation.pose.blend" {blends+=1}
+                else {continue}
+                testing.expect(t,int(zone.thread)==thread && zone.tag==42)
+            }
+        }
+        testing.expect_value(t,samples,3*(1+RIGS+(RIGS+4)/5))
+        testing.expect_value(t,blends,samples)
     }
     testing.expect(t,same && moved,"a rig posed in a job takes the pose it takes on the owner thread")
     testing.expect(t,len(worlds[0].playback.work.jobs)==1 && len(worlds[1].playback.work.jobs)==jobs.worker_count(&app.jobs) && len(worlds[0].playback.track_maps)==1,"the rigs of one skeleton and content share one map, and only jobs take scratch of their own")

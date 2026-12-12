@@ -540,3 +540,35 @@ the_world_place_of_a_viewmodel_point_is_on_the_ray_of_its_pixel :: proc(t:^testi
     testing.expect(t,linalg.length(pixel(world,view.fov)-pixel(eye,viewmodel.fov))<1e-5,"the same pixel")
     testing.expect(t,abs(world.z-eye.z)<1e-6,"the same depth")
 }
+
+@(test)
+a_generated_mesh_keeps_the_object_and_appearance_of_the_rows_it_replaces :: proc(t:^testing.T) {
+    f:=new(Sync_Fixture);defer free(f)
+    if !sync_fixture_init(t,f) {return}
+    defer sync_fixture_destroy(f)
+    w,s:=&f.world,&f.renderer.scene
+    e:=sync_cube(f,2)
+    look:=Material_Values{color={0,1,0,1},emission={2,0,0}}
+    core.add(&w.values,e,look)
+    sync_frame(f)
+    before:=given(t,s);defer delete(before)
+    core.remove(&w.meshes,e)
+    core.remove(&w.values,e)
+    core.add(&w.generated,e,Generated_Mesh{renderer=MESH_RENDERER_DEFAULT,values=look})
+    sync_frame(f)
+    after:=given(t,s);defer delete(after)
+    same(t,before,after,"the generated drawing replaces the authored one")
+    testing.expect_value(t,sync_frame(f),0)
+    core.edit(&w.generated,e).renderer.shadows=false
+    testing.expect_value(t,sync_frame(f),1)
+    testing.expect(t,s.instances[0].meta.x&gpu.INSTANCE_UNSHADOWED!=0)
+    core.disable(&w.generated,e)
+    sync_frame(f)
+    testing.expect_value(t,len(s.instances),0)
+    core.enable(&w.generated,e)
+    sync_frame(f)
+    testing.expect_value(t,len(s.instances),1)
+    core.remove(&w.generated,e)
+    sync_frame(f)
+    testing.expect_value(t,len(s.instances),0)
+}

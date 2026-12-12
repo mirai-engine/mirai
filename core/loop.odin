@@ -189,12 +189,17 @@ Input :: struct {
     gamepads:[GAMEPAD_CAPACITY]Gamepad,
     window_size:[2]f32,
     device:Device, // used last
+    awaiting_view:bool, // local gameplay waits for the first complete view, UI still reads devices
 }
 
 // Presentation input for this frame, independent of the fixed tick
 // accumulator. Of the frame, like Frame_Time: never copied with the world.
-@(storage,copy=false)
-Frame_Input :: struct {using input:Input}
+@(storage,shared,copy=false)
+Frame_Input :: struct {
+    using input:Input,
+    view_ready:bool, // the scene has been drawn with the pipelines it needs
+    preparing:bool, // a library needs another frame before the first local tick
+}
 
 key_down :: #force_inline proc "contextless" (input:Input,key:Key) -> bool {return key in input.keys_down}
 key_pressed :: #force_inline proc "contextless" (input:Input,key:Key) -> bool {return key in input.keys_pressed}

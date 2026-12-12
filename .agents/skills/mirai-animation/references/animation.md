@@ -24,10 +24,12 @@ or animation graph ([what replaces them](#what-replaces-the-state-machine)).
 | `Hit_Zone_Set` | Names a `Hit_Zones` row (`assets/hit_zones.records`): up to 16 capsules, spheres or boxes on bones (or `@head`) with an offset, a size and the `scene.Tags` a hit there takes |
 | `Hit_Zone_Pose` | Derived: where those zones are in the world, placed on the finished pose of each tick by `animation_hit_zones` |
 
-- **Rigs.** Entity with skinned `Mesh_Renderer` and no same-skeleton `Pose_Source`; needs no
-  `Animation` for procedural poses. Each rig owns its pose; prefabs create no bone entities. Rig
-  list revision advances only when rig entities or skeletons change (unrelated reloads keep
-  constraints and bone dynamics).
+- **Rigs.** An entity with a skinned `Mesh_Renderer` and no same-skeleton `Pose_Source` owns its
+  pose. Procedural poses need no `Animation`. Prefabs create no bone entities. During fixed
+  preparation, `rigs_update` reads the mesh's skeleton dependency from the asset registry.
+  Clocks, events and poses can start on the first tick while the geometry streams in.
+  Only `animation_skin` needs the geometry to draw the pose. Its arrival leaves rig order,
+  constraints and bone dynamics unchanged.
 - **`.character` set.** Shared per body: locomotion (`Match_Profile`), layer stack, actions +
   sections, aim/additive spaces, warp windows, and modifiers (`Pose_Profile`: IK, Look,
   limits, [grounding](animation-grounding.md), [rigs](animation-rigs.md)). Limbs/pelvis come from
@@ -89,8 +91,17 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   normal, and `time_to_land`. An animated entity with `core.Motion` and no `Character` or
   `Rigid_Body` walks by its Motion (`motion_goal`). With physics, `animation_physics` feeds it
   automatically (model faces `-Z`, [facing](../../mirai-physics/SKILL.md#library-invariants)) and
-  drives `mantle` warp/root motion. Optional spring `lag`/`lag_half_life` offsets root up to `lag`
-  (never into wall; closes only while moving at `<= MATCH_LAG_CLOSE * clip_speed`).
+  drives `mantle` warp/root motion. Matching and stride warping use velocity relative to the
+  standing contact point when walking or crouching, and to the current when swimming in fluid.
+  A jump keeps the takeoff velocity of the support as its inertial frame until physics lands.
+  On contact, measured motion uses the new support even before locomotion leaves the air mode.
+  The takeoff wish is already relative. Later air control gives a world velocity, so the bridge
+  subtracts the inherited motion across the character's up. A fall without a jump uses world
+  motion. A probe below a detached character never chooses its frame. `Match_Goal.reference`
+  records the frame velocity in world axes. `animation_match` returns it through rollback.
+  Optional spring
+  `lag`/`lag_half_life` offsets root up to `lag` (never into wall; closes only while moving at
+  `<= MATCH_LAG_CLOSE * clip_speed`).
 - **Search & transitions.** Every `interval`, picks lowest-cost row scaled within
   `min_rate`..`max_rate` if saving `bias` past `hold`, skipping `reselect` window (or whole loop
   with `keep_loop_phase`). `spans`: `Exclude` forbids search and forces immediate re-search;
@@ -145,8 +156,13 @@ Small clip sets work too: run `skeleton.body.detect` (or `skeleton.body.set`), t
 
 - Direct `.anim` with empty `clip` plays clip 0 (`ANIMATION_DEFAULT`). `library` overrides clips
   of a `.character` by name (absent clip: `Missing_Clip`); ignored on direct `.anim`.
-- **Edit vs Play.** Editor previews/scrubbing stay in derived storages, never in components. First
-  Play tick restarts from component state and drops queued preview requests.
+- **Edit vs Play.** Copying Edit leaves its animation requests behind. Starting on the same
+  world drops those queues at the first playing Input or Fixed step. The first playing step
+  discards preview clocks, matching history, actions, solver state and aged events. Requests
+  and events already sent to the new world stay. Playback starts from components, including
+  saved progress. A paused game or a restored Play snapshot keeps its simulation state.
+- Bind a ready skeleton before resolving the program so matching can search on the first tick,
+  even when the editor never sampled the rig.
 
 ```odin
 // Drive motion matching (without animation_physics), play actions, set params, query outputs.
@@ -196,8 +212,8 @@ rebuilding only on asset change. Inspect via `animation_playing_content`, `sourc
   with layers, actions or locomotion, a `play_clip` in a slot, `set`) and kept; a prop or timeline
   playing one clip has none.
 - **Copies carry simulation only.** `playback_copy` (Play, rollback snapshots) copies states,
-  stacks, rigs and track maps; each copy keeps its own `Playback.work`, `Stack_Playing.scratch` and
-  `Playing.scratch` (sized by the next tick, so copying back into a world that played allocates
+  stacks, rigs and track maps. Each copy keeps its own `Playback.work` and `Stack_Playing.scratch`
+  (sized by the next tick, so copying back into a world that played allocates
   nothing) and drops `Playback.searches`, the last search of matching kept only for inspection.
 - Names a tick compares are hashed when bound, never per tick: action, clip, exit marker and
   section names in `Action_Plan`, warp windows in `Motion_Instance`, `Morph_Weights.path` per row
@@ -326,6 +342,9 @@ Run `mirai test plugins/animation/runtime` (CPU; GPU skinning needs validation +
   `an_animation_that_compresses_in_a_job_plays_once_it_is_ready_without_problems`,
   `a_library_that_compresses_in_a_job_keeps_what_plays_until_it_is_ready`.
 - Blending & body (`runtime_test.odin`, `skeleton_test.odin`):
+  `a_play_matches_from_its_first_tick_independently_of_preview`,
+  `first_input_keeps_game_requests_events_and_controls_through_rollback`,
+  `preview_plays_the_clip_in_the_editor_and_returns_to_its_start_when_it_stops`,
   `direct_clip_weights_preserve_zero_full_and_partial_trs_without_allocations`,
   `body_labels_name_the_parts_and_regions_the_skeleton_keeps`,
   `layers_play_over_a_region_of_the_body_without_stable_allocations`,

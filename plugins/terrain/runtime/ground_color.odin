@@ -33,12 +33,12 @@ Terrain_Ground_Color :: struct {
 @(step="render",loops="game editor",after="render_sync")
 terrain_ground_color :: proc(
     g:^Terrain_Ground_Color,data:core.Ref(Terrain_Data),terrains:^core.Table(Terrain,.Read),chunks:^core.Table(Terrain_Chunk,.Read),worlds:^core.Table(core.World_Transform,.Read),
-    looks:^core.Table(render.Material_Values,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),synced:core.Ref(render.Render_Sync),renderer:^render.Renderer,view:core.View,
+    looks:^core.Table(render.Material_Values,.Read),meshes:^core.Table(render.Mesh_Renderer,.Read),generated:^core.Table(render.Generated_Mesh,.Read),synced:core.Ref(render.Render_Sync),renderer:^render.Renderer,view:core.View,
 ) {
     if renderer==nil || synced.ptr==nil || data.ptr==nil {return}
     sync:=synced.ptr
     stood:=[2]i32{i32(math.floor(view.position.x/GROUND_VIEW_STEP)),i32(math.floor(view.position.z/GROUND_VIEW_STEP))}
-    given:=[4]u64{core.version(chunks)+core.layout(chunks),core.version(looks)+core.layout(looks),render.instance_revision(renderer)+u64(render.instance_count(renderer)),base.hash64(mem.ptr_to_bytes(&stood))}
+    given:=[4]u64{core.version(chunks)+core.layout(chunks),core.version(looks)+core.layout(looks)+core.version(generated)+core.layout(generated),render.instance_revision(renderer)+u64(render.instance_count(renderer)),base.hash64(mem.ptr_to_bytes(&stood))}
     for row in 0..<core.count(terrains) {
         if world,placed:=core.get(worlds,core.entity_at(terrains,row));placed {given[3]+=base.hash64(mem.ptr_to_bytes(&world.transform))}
     }
@@ -55,14 +55,16 @@ terrain_ground_color :: proc(
         marker,found:=core.get(terrains,chunk.owner)
         entry:=found?data_find(data.ptr,marker.source):nil
         world,placed:=core.get(worlds,e)
-        look,_:=core.get(looks,e)
-        mesh,drawn:=core.get(meshes,e)
+        look:=render.appearance_of(looks,generated,e)
+        origin:[3]f32
+        mesh,drawn:=render.mesh_of(meshes,generated,e,origin=&origin)
         index:=render.instance_of(sync,e)
         if chunk.depth!=0 || entry==nil || entry.source.kind!=.Heightfield || !placed || !drawn || index<0 {continue}
         if abs(world.rotation.w)<0.99999 || world.scale.x!=world.scale.z {continue}
         revision:=base.hash64(mem.ptr_to_bytes(&look),base.hash64(mem.ptr_to_bytes(&mesh.material),u64(chunk.revision)))
         size:=f32(entry.source.chunk_cells)*entry.source.cell*world.scale.x
-        low:=[2]f32{world.position.x,world.position.z}
+        placed_at:=render.mesh_transform(world.transform,origin)
+        low:=[2]f32{placed_at.position.x,placed_at.position.z}
         append(&wanted,Wanted{{instance=u32(index),low=low,size=size,revision=revision},away(low,size,view)})
     }
     slice.sort_by(wanted[:],proc(a,b:Wanted) -> bool {return a.away<b.away})

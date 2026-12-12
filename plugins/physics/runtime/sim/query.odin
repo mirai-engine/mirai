@@ -460,21 +460,49 @@ shape_cast_local :: proc(w:^World,shape:^Shape,proxy:Proxy,xf:Transform,translat
     return visit.best,visit.surface
 }
 
+// The tree holds tick bounds. Padding covers the displacement of any point
+// on a moving body from its tick pose to its sampled pose.
+Cast_Sample :: struct {
+    user:rawptr,
+    pose:proc(user:rawptr,data:u64) -> (Transform,bool),
+    padding:f32,
+}
+
+cast_displacement :: proc(w:^World,h:Body_Handle,pose:Transform) -> f32 {
+    body,_:=body_read(w,h)
+    if body==nil || body.type==.Static {return 0}
+    // The chord swept by a point at radius r is 2r sin(angle/2).
+    dq:=pose.q*conj(body.rotation)
+    turn:=2*length(Vec3{dq.x,dq.y,dq.z})*(body.max_extent+length(body.local_center))
+    return length(pose.p-body.position)+turn
+}
+
 @(private)
-shape_cast :: proc(w:^World,geometry:Geometry,transform:Transform,translation:Vec3,filter:Query_Filter,all:bool,hits:[]Ray_Hit) -> int {
+shape_cast :: proc(
+    w:^World,geometry:Geometry,transform:Transform,translation:Vec3,
+    filter:Query_Filter,all:bool,hits:[]Ray_Hit,sample:=Cast_Sample{},
+) -> int {
     storage:[8]Vec3=---
     proxy,ok:=query_proxy(w,geometry,&storage)
     if !ok || len(hits)==0 {return 0}
     start:=Transform{transform.p,q_normalize(transform.q)}
     box:=proxy_aabb(proxy,start)
     count:=0
-    for &tree in w.trees {
-        sweep:=spatial.dynamic_tree_sweep(&tree,box,translation,!all && count>0?hits[0].fraction:1)
+    for &tree,i in w.trees {
+        sampled:=i==DYNAMIC_TREE && sample.pose!=nil
+        bounds:=sampled?math.aabb_expand(box,sample.padding):box
+        limit:=!all && count>0?hits[0].fraction:1
+        sweep:=spatial.dynamic_tree_sweep(&tree,bounds,translation,limit)
         for _,user in spatial.tree_sweep_next(&sweep) {
             shape:=&w.shapes[user]
             response:=query_response(w,shape,filter)
             if response==.Ignore || response==.Overlap && !all {continue}
-            xf:=shape_transform_of(w,shape)
+            body:=&w.bodies[shape.body]
+            pose:=body_transform_of(body)
+            if sampled {
+                if at,ok:=sample.pose(sample.user,body.user_data);ok {pose=at}
+            }
+            xf:=shape_transform_at(w,shape,pose)
             out,surface:=shape_cast_local(w,shape,proxy,xf_inv_mul(xf,start),q_inv_rotate(xf.q,translation),all?1:sweep.max_fraction)
             if !out.hit || (w.cut_count>0 || .Twin in shape.flags) && point_cut(w,i32(user),shape,xf_point(xf,out.point)) {continue}
             result:=Ray_Hit{shape_handle(w,i32(user)),body_handle(w,shape.body),xf_point(xf,out.point),q_rotate(xf.q,out.normal),out.fraction,response==.Overlap,surface}
@@ -494,9 +522,12 @@ shape_cast :: proc(w:^World,geometry:Geometry,transform:Transform,translation:Ve
 
 // First shape touched by a sphere, capsule, box, cylinder or hull that moves by `translation` without rotating.
 // `point` is the point of first contact and `fraction` how much of the translation was covered.
-shape_cast_closest :: proc(w:^World,geometry:Geometry,transform:Transform,translation:Vec3,filter:=QUERY_FILTER_DEFAULT) -> (Ray_Hit,bool) {
+shape_cast_closest :: proc(
+    w:^World,geometry:Geometry,transform:Transform,translation:Vec3,
+    filter:=QUERY_FILTER_DEFAULT,sample:=Cast_Sample{},
+) -> (Ray_Hit,bool) {
     hit:[1]Ray_Hit
-    found:=shape_cast(w,geometry,transform,translation,filter,false,hit[:])
+    found:=shape_cast(w,geometry,transform,translation,filter,false,hit[:],sample)
     return hit[0],found>0
 }
 // The shapes touched along the way, nearest first, as ray_cast_all; returns how many were written.

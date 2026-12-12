@@ -469,7 +469,9 @@ mesh_encode :: proc(source:Mesh_Source,clusters:[]Cluster_Source,indices:[]u32,o
     if !mesh_levels_count(&g,clusters,allocator) || !mesh_morphs_follow(&g,source,origins[:],allocator) {return false}
     whole:=whole || len(source.skin)>0 || len(source.morphs)>0
     if !mesh_pages_assign(&g,clusters,whole,allocator) {return false}
-    if mesh_closed(g) {g.flags+={.Closed}}
+    closed,checked:=mesh_closed(g)
+    if !checked {return false}
+    if closed {g.flags+={.Closed}}
     if origins_out!=nil {
         if resize(origins_out,len(origins))!=nil {return false}
         copy(origins_out^[:],origins[:])
@@ -677,37 +679,69 @@ mesh_morphs_follow :: proc(g:^Mesh_Geometry,source:Mesh_Source,origins:[]u32,all
 
 // Whether level 0 is closed: welded by place, every edge of a triangle is
 // the edge of one other, which runs it the other way.
-@(private="file")
-mesh_closed :: proc(g:Mesh_Geometry) -> bool {
-    if len(g.levels)==0 {return false}
-    Place :: [3]i32
-    Edge :: [2]u32
-    ids:=make(map[Place]u32,context.temp_allocator)
-    edges:=make(map[Edge]i32,context.temp_allocator)
+@(private)
+mesh_closed :: proc(g:Mesh_Geometry) -> (closed,ok:bool) {
+    if len(g.levels)==0 || g.levels[0].cluster_count==0 {return false,true}
     range:=g.levels[0]
-    for c in g.clusters[range.first_cluster:][:range.cluster_count] {
+    clusters:=g.clusters[range.first_cluster:][:range.cluster_count]
+    // On a closed surface each directed edge cancels its reverse in the
+    // sum of twice the oriented areas. Differences need only the local
+    // 16-bit grid, so cluster origins drop out. Even modulo 2^64 a nonzero
+    // sum proves an unmatched edge. Repeated corners contribute zero.
+    area:[3]u64
+    for c in clusters {
+        for t in 0..<cluster_triangle_count(c) {
+            p:[3][3]u64
+            for corner,k in cluster_triangle(g.triangles,c,t) {
+                v:=g.vertices[c.vertex_first+corner]
+                p[k]={u64(v.xy&0xffff),u64(v.xy>>16),u64(v.z_u&0xffff)}
+            }
+            area+=linalg.cross(p[1]-p[0],p[2]-p[0])
+        }
+    }
+    if area!={} {return false,true}
+
+    // A zero sum is inconclusive. Weld once per cluster vertex and
+    // remember the first direction of each edge until its mate arrives.
+    ids:=make(map[[3]i32]u32,context.temp_allocator)
+    edges:=make(map[[2]u32]i8,context.temp_allocator)
+    limit:=int(range.triangle_count)*3/2
+    last:=clusters[len(clusters)-1]
+    vertices:=int(last.vertex_first)+int(cluster_vertex_count(last))
+    if reserve(&ids,vertices)!=nil || reserve(&edges,limit+1)!=nil {return false,false}
+    unmatched:=0
+    for c in clusters {
+        local:[CLUSTER_VERTICES]u32
+        for v,k in g.vertices[c.vertex_first:][:cluster_vertex_count(c)] {
+            place:=c.position+{i32(v.xy&0xffff),i32(v.xy>>16),i32(v.z_u&0xffff)}
+            _,id,added,err:=map_entry(&ids,place)
+            if err!=nil {return false,false}
+            if added {id^=u32(len(ids)-1)}
+            local[k]=id^
+        }
         for t in 0..<cluster_triangle_count(c) {
             corners:=cluster_triangle(g.triangles,c,t)
-            welded:[3]u32
-            for corner,k in corners {
-                v:=g.vertices[c.vertex_first+corner]
-                place:=c.position+{i32(v.xy&0xffff),i32(v.xy>>16),i32(v.z_u&0xffff)}
-                id,known:=ids[place]
-                if !known {id=u32(len(ids));ids[place]=id}
-                welded[k]=id
-            }
-            if welded[0]==welded[1] || welded[1]==welded[2] || welded[0]==welded[2] {continue}
-            for k in 0..<3 {
-                edge:=Edge{welded[k],welded[(k+1)%3]}
-                edges[edge]+=1
+            a,b,d:=local[corners[0]],local[corners[1]],local[corners[2]]
+            if a==b || b==d || d==a {continue}
+            for edge in ([3][2]u32{{a,b},{b,d},{d,a}}) {
+                edge:=edge
+                direction:=i8(1)
+                if edge.x>edge.y {edge=edge.yx;direction=-1}
+                _,first,added,err:=map_entry(&edges,edge)
+                if err!=nil {return false,false}
+                if added {
+                    if len(edges)>limit {return false,true}
+                    first^=direction
+                    unmatched+=1
+                } else {
+                    if first^!=(-direction) {return false,true}
+                    first^=0
+                    unmatched-=1
+                }
             }
         }
     }
-    if len(edges)==0 {return false}
-    for edge,uses in edges {
-        if uses!=1 || edges[{edge[1],edge[0]}]!=1 {return false}
-    }
-    return true
+    return len(edges)>0 && unmatched==0,true
 }
 
 // The cuts of the DAG of a mesh rays trace far away: the first whose

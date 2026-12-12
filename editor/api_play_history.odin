@@ -395,12 +395,12 @@ api_history_differs :: proc(s:^Session,recorded,replayed:core.World_Ref,out:^Api
     return false
 }
 
-// Zeroes the change cursors (core.Seen) inside a value: where a reader was in a table depends on
+// Zeroes change and layout cursors in a value. Where a reader was in a table depends on
 // the versions of the copy of the World it was restored from, not on what the game did.
 @(private)
 api_history_cursors_clear :: proc(info:^runtime.Type_Info,data:rawptr) {
     if info==nil {return}
-    if info.id==core.Seen {mem.zero(data,size_of(core.Seen));return}
+    if info.id==core.Seen || info.id==core.Shape {mem.zero(data,info.size);return}
     #partial switch v in runtime.type_info_base(info).variant {
     case ^runtime.Type_Info_Struct:
         for k in 0..<int(v.field_count) {api_history_cursors_clear(v.types[k],rawptr(uintptr(data)+v.offsets[k]))}

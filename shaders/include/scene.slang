@@ -15,6 +15,15 @@ import air;
 
 [[vk::binding(SLOT_FRAME, 0)]] ConstantBuffer<Frame_Data> frame : register(MIRAI_REGISTER(b, SLOT_FRAME), space0);
 
+bool frustum_visible(float3 bmin, float3 bmax) {
+    for (int i = 0; i < 6; i++) {
+        float4 plane = frame.frustum[i];
+        float3 positive = lerp(bmin, bmax, step(float3(0.0), plane.xyz));
+        if (dot(plane.xyz, positive) + plane.w < 0.0) return false;
+    }
+    return true;
+}
+
 // Whether an instance, by its flags (Instance.meta.w), is of the own body of the view (frame.own).
 bool view_owns(uint flags) {
     uint slot = frame.own & 0xffu;

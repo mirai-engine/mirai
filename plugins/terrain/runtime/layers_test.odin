@@ -235,8 +235,8 @@ a_piece_shows_the_weights_and_normals_of_every_sample_at_any_level :: proc(t:^te
     fine,coarse:Chunk_Mesh
     chunk_mesh_init(&fine);defer chunk_mesh_destroy(&fine)
     chunk_mesh_init(&coarse);defer chunk_mesh_destroy(&coarse)
-    testing.expect(t,chunk_build(&height,{0,0,0},&fine,false))
-    testing.expect(t,chunk_build(&height,{0,0,0},&coarse,false,{level=2,sides={2,2,2,2},corners={2,2,2,2}}))
+    testing.expect(t,chunk_build(&height,{0,0,0},&fine))
+    testing.expect(t,chunk_build(&height,{0,0,0},&coarse,{level=2,sides={2,2,2,2},corners={2,2,2,2}}))
     testing.expect(t,len(coarse.geometry.positions)<len(fine.geometry.positions))
     testing.expect_value(t,coarse.maps.size,[2]int{9,9})
     testing.expect(t,fine.maps.size==coarse.maps.size && slice_equal(fine.maps.control[:],coarse.maps.control[:]) && slice_equal(fine.maps.normal[:],coarse.maps.normal[:]),"the maps do not follow the level")
@@ -253,7 +253,7 @@ a_piece_shows_the_weights_and_normals_of_every_sample_at_any_level :: proc(t:^te
     steep.auto={enabled=true,slope={0.6,math.PI/2},height={-100,100},softness={0,0}}
     testing.expect(t,source_layer_set(&height,2,steep))
     for x in 0..<9 {for z in 0..<9 {source_set(&height,{x,0,z},f32(x)*3)}}
-    testing.expect(t,chunk_build(&height,{0,0,0},&fine,false))
+    testing.expect(t,chunk_build(&height,{0,0,0},&fine))
     testing.expect(t,weights_float(Weights(fine.maps.control[3*9+3]))[2]>0.99)
 }
 
@@ -272,7 +272,7 @@ color_and_roughness_painted_over_the_layers_reach_the_maps_and_the_file :: proc(
     testing.expect_value(t,source_edit(&s,{kind=.Tint,center={},radius=2,amount=1,color={2,0,0}}).error,Edit_Error.Color)
     testing.expect_value(t,source_edit(&s,{kind=.Roughness,center={},radius=2,amount=1,target=-1}).error,Edit_Error.Target)
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&s,{1,0,1},&mesh,false))
+    testing.expect(t,chunk_build(&s,{1,0,1},&mesh))
     testing.expect_value(t,mesh.maps.paint[0],Paint{255,0,0,0})
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     path:=fmt.tprintf("%s/paint.terrain",base.test_folder(t,"terrain"))
@@ -301,7 +301,7 @@ each_collider_cell_shows_the_material_that_covers_most_of_it :: proc(t:^testing.
     testing.expect(t,grid_prepare(&height.weights,{0,0,0},{1,0,1},height.allocator))
     for x in 0..=1 {for z in 0..=1 {grid_set(&height.weights,x,z,weights_pack({1,0,2},{105,75,75}))}}
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&height,{0,0,0},&mesh,true))
+    testing.expect(t,chunk_ground_build(&height,{0,0,0},&mesh))
     if !testing.expect(t,len(mesh.materials)==2 && mesh.materials[0]=={} && mesh.materials[1]==rock && len(mesh.surfaces)==8*8) {return}
     testing.expect(t,mesh.surfaces[4*8+4]==1 && mesh.surfaces[3*8+3]==1)
     testing.expect_value(t,mesh.surfaces[0],u8(0))
@@ -309,7 +309,7 @@ each_collider_cell_shows_the_material_that_covers_most_of_it :: proc(t:^testing.
     // One material: the cells name none.
     fresh:Source;defer source_destroy(&fresh)
     testing.expect(t,source_make(&fresh,.Heightfield,{9,1,9},1,8))
-    testing.expect(t,chunk_build(&fresh,{0,0,0},&mesh,true))
+    testing.expect(t,chunk_ground_build(&fresh,{0,0,0},&mesh))
     testing.expect(t,len(mesh.materials)==1 && len(mesh.surfaces)==0)
 }
 
@@ -367,10 +367,10 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     test_world_settle(&w.w)
     terrain_test_update(&w,&resident,&app)
     // A new source shows its one layer in every chunk.
-    testing.expect(t,core.count(&w.statics)>0)
+    testing.expect(t,core.count(&w.generated)>0)
     testing.expect_value(t,layered_chunks(&w),16)
-    for row in 0..<core.count(&w.statics) {
-        if w.statics.entities[row]!=owner {testing.expect_value(t,w.statics.values[row].material,LAYERS_MATERIAL)}
+    for row in 0..<core.count(&w.generated) {
+        if w.generated.entities[row]!=owner {testing.expect_value(t,w.generated.values[row].renderer.material,LAYERS_MATERIAL)}
     }
     grass,rock:=LAYER_DEFAULT,LAYER_DEFAULT
     rock.tiling=8
@@ -386,12 +386,12 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     testing.expect_value(t,w.data.entries[0].source.layer_count,u32(2))
     testing.expect_value(t,w.data.entries[0].source.layers[0],grass)
     testing.expect_value(t,layered_chunks(&w),16)
-    for row in 0..<core.count(&w.statics) {
-        e:=w.statics.entities[row]
+    for row in 0..<core.count(&w.generated) {
+        e:=w.generated.entities[row]
         if e==owner {continue}
-        shown:=w.statics.values[row]
+        shown:=w.generated.values[row].renderer
         testing.expect_value(t,shown.material,LAYERS_MATERIAL)
-        look,_:=core.get(&w.looks,e)
+        look:=w.generated.values[row].values
         control,has:=render.material_texture_of(&look,0,base.name_hash("control"))
         testing.expect(t,has && control!={},"each chunk shows its maps")
     }
@@ -402,10 +402,10 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     changed:=0
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
-    calls,temps,version:=allocator.requests,temporary.requests,w.statics.version
+    calls,temps,version:=allocator.requests,temporary.requests,w.generated.version
     for _ in 0..<10 {terrain_test_update(&w,&resident,&app)}
     testing.expect_value(t,allocator.requests,calls);testing.expect_value(t,temporary.requests,temps)
-    testing.expect_value(t,w.statics.version,version)
+    testing.expect_value(t,w.generated.version,version)
     // The last layer stays.
     core.problems_clear(&w.problems)
     request_layer_remove(&w.terrain_requests,owner,0)
@@ -447,8 +447,8 @@ a_program_of_the_source_blends_its_layers_in_place_of_terrain_layers :: proc(t:^
     core.add(&w.terrains,owner,Terrain{source=id,solid=true})
     test_world_settle(&w.w)
     terrain_test_update(&w,&resident,&app)
-    testing.expect(t,core.count(&w.statics)>0)
-    for row in 0..<core.count(&w.statics) {testing.expect_value(t,w.statics.values[row].material,blend)}
+    testing.expect(t,core.count(&w.generated)>0)
+    for row in 0..<core.count(&w.generated) {testing.expect_value(t,w.generated.values[row].renderer.material,blend)}
     testing.expect_value(t,layered_chunks(&w),0)
     // Without it, the layers blend their materials again.
     read.layers_material={}

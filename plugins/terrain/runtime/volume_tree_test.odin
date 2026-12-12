@@ -51,7 +51,7 @@ a_volume_node_is_its_surface_at_its_level_and_meets_its_neighbors_on_the_sides_t
     low,high:=quad_chunks3(&q,first)
     triangles,children:=0,0
     for z in low.z..<high.z {for y in low.y..<high.y {for x in low.x..<high.x {
-        testing.expect(t,chunk_build(&s,{i32(x),i32(y),i32(z)},&piece,false))
+        testing.expect(t,chunk_build(&s,{i32(x),i32(y),i32(z)},&piece))
         triangles+=len(piece.geometry.indices)/3
         children+=1
     }}}
@@ -73,7 +73,7 @@ a_volume_node_is_its_surface_at_its_level_and_meets_its_neighbors_on_the_sides_t
     if !testing.expect(t,node_build(&s,&q,first+1,{},nil,&other)) {return}
     on_face(&other,face,&theirs)
     beside:=[3]i32{i32(high.x),0,0}
-    testing.expect(t,chunk_build(&s,beside,&piece,false))
+    testing.expect(t,chunk_build(&s,beside,&piece))
     on_face(&piece,face,&chunk_side)
     testing.expectf(t,len(mine)>0 && len(mine)==len(theirs),"depth %d: %d vertices on the side, %d on the node beside",c.depth,len(mine),len(theirs))
     for p in mine {
@@ -148,7 +148,7 @@ a_cave_deeper_than_the_old_limit_is_dug_saved_read_by_pages_and_dug_again :: pro
     deep:=[3]i32{0,i32((256-180)/32),0}
     region_low,region_high,_:=chunk_pages_region(&paged,chunk_index(&paged,deep))
     testing.expect(t,source_region_read(&paged,region_low,region_high))
-    testing.expect(t,chunk_build(&paged,deep,&mesh,true) && len(mesh.geometry.indices)>0,"the walls of the room")
+    testing.expect(t,chunk_build(&paged,deep,&mesh) && len(mesh.geometry.indices)>0,"the walls of the room")
 }
 
 // A Volume far past the old limit costs the blocks its surfaces cross: the

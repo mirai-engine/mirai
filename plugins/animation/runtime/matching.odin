@@ -170,14 +170,15 @@ Match_Span_Fault :: struct {kind:enum u8 {None,Unknown,Whole},span,clip:i32}
 // wall, the normal of what blocks it, out of that (zero: nothing), which neither its trajectory
 // nor the root of its pose go into; time_to_land, the seconds until a body in the air lands (0:
 // none known), which the landing marker of the .character plays toward. World axes, m/s. The rig faces
-// -Z of its transform.
-Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
+// -Z of its transform. reference is the velocity of the frame both velocities are relative to,
+// kept for the next goal even when the source of that frame is out of reach.
+Match_Goal :: struct {rig:core.Entity,mode:u16,velocity,desired,facing,wall,reference:mm.Vec3,acceleration,braking,turn_rate,time_to_land:f32}
 
 // Tells the matching of a rig what its body does in this tick.
 match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
     if requests==nil {return}
     valid:=goal.rig!=core.NONE && goal.mode<=31
-    for v in ([4]mm.Vec3{goal.velocity,goal.desired,goal.facing,goal.wall}) {valid&&=finite(v.x) && finite(v.y) && finite(v.z)}
+    for v in ([5]mm.Vec3{goal.velocity,goal.desired,goal.facing,goal.wall,goal.reference}) {valid&&=finite(v.x) && finite(v.y) && finite(v.z)}
     for value in ([4]f32{goal.acceleration,goal.braking,goal.turn_rate,goal.time_to_land}) {valid&&=finite(value) && value>=0}
     if !valid {core.refuse(&requests.match_goals);return}
     core.offer(&requests.match_goals,goal)
@@ -189,7 +190,7 @@ match_goal :: proc(requests:^Animation_Requests,goal:Match_Goal) {
 // axes. landing_modes: bit m for each mode m whose clips play toward the landing marker, which
 // match_goal.time_to_land times.
 // travel: the direction its clip moves in, rig axes (unit; zero for one that stands or that an action plays).
-Animation_Match :: struct {clip:u64,time,rate,speed,cost:f32,mode:u16,forced:bool,searches,jumps:u32,velocity,lag,travel:mm.Vec3,landing_modes:u32}
+Animation_Match :: struct {clip:u64,time,rate,speed,cost:f32,mode:u16,forced:bool,searches,jumps:u32,velocity,lag,travel,reference:mm.Vec3,landing_modes:u32}
 // Whether a whole-body action covers the pose of a rig.
 @(private)
 match_covered :: proc "contextless" (state:^Playing) -> bool {return stack_slots(state)>0 && state.stack.layers[0].weight>0}
@@ -208,7 +209,7 @@ animation_match :: proc(playback:core.Ref(Playback),entity:core.Entity) -> (valu
     state:=constraint_playing(playback,entity)
     if state==nil || !state.program.matched || !state.program.ready {return}
     m:=state.program.match
-    return {clip=m.clip,time=state.time,rate=m.rate,speed=m.speed*m.rate,cost=m.cost,mode=m.mode,forced=match_covered(state),searches=m.searches,jumps=m.jumps,velocity=m.body+m.lag_velocity,lag=m.lag,travel=m.travel,landing_modes=m.landing_modes},true
+    return {clip=m.clip,time=state.time,rate=m.rate,speed=m.speed*m.rate,cost=m.cost,mode=m.mode,forced=match_covered(state),searches=m.searches,jumps=m.jumps,velocity=m.body+m.lag_velocity,lag=m.lag,travel=m.travel,reference=m.reference,landing_modes=m.landing_modes},true
 }
 
 // What the clip of a rig plays for: matching; one toward its landing marker, at the rate that
@@ -234,6 +235,7 @@ Match_Playing :: struct {
     landing_modes:u32, // event_modes of its database
     recent:lib.Match_Recent, // rows it left
     trail:lib.Match_Trail,   // where the root of the pose went
+    reference:mm.Vec3,       // velocity of the frame of the last goal
     body:mm.Vec3,            // horizontal velocity of the body in the last tick
     lag,lag_velocity:mm.Vec3, // of the root of the pose from the body, world axes
     told:bool,               // body holds a velocity
@@ -248,7 +250,13 @@ Match_Playing :: struct {
 // It searched mode m for the bit m of request.modes. match_searched_candidates searches it again
 // to note its candidates; the tick does not. It is diagnostics, kept in Playback.searches and not
 // carried by copies of the world.
-Match_Searched :: struct {request:lib.Match_Request,row:i32,whole:bool,span:f32,recent:lib.Match_Recent,search:u32}
+Match_Searched :: struct {
+    request:lib.Match_Request,row:i32,whole:bool,span:f32,recent:lib.Match_Recent,search:u32,
+    outcome:Match_Outcome,
+    // The goal of this tick can change between searches.
+    has_goal:bool,mode:u16,desired:mm.Vec3,
+}
+Match_Outcome :: enum u8 {Unknown,Selected,Continued,No_Alternative,Missing_Mode,No_Candidate}
 
 // The candidates of the last search of matching, searched again as it was made in db.
 match_searched_candidates :: proc "contextless" (db:^lib.Match_Database,searched:Match_Searched) -> (candidates:lib.Match_Candidates) {
@@ -430,6 +438,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
     runtime:=&state.program;m:=&runtime.match;info:=content.set.match.info
     goal:Match_Goal;has_goal:=len(goals)>0
     if has_goal {goal=goals[len(goals)-1]}
+    m.reference=goal.reference
     mode:=goal.mode if has_goal else m.mode
     db,built,fault,span_fault,turned:=match_database(content,library,state,source,allocator)
     if db!=nil && turned!=nil && turned.count>0 {
@@ -456,7 +465,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             core.report(problems,state.entity,"animation.match_span","%s excludes every row of the clip %s with its Exclude spans, so the search never plays it; shorten those spans, or take the clip out of the clips of the set",path,base.text_get(label[:]))
         }
     }
-    // A rig binds its skeleton after its first program: until then it plays the first clip.
+    // Without a skeleton there is no pose to match: play the first clip.
     if db==nil && len(playing_topology(state).parents)>=2 {
         name:[base.ASSET_ID_TEXT]u8;path:=host.assets_name(assets,content.id,&name)
         names:[MATCH_BLEND]string
@@ -475,6 +484,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             }
         }
     }
+    if noted!=nil && (db==nil || m.searches==0 || m.swapped) {noted^={}}
     previous:=m.clip
     start:=f32(-1);fade:=info.blend
     // The root of the pose follows the body by a spring: a change of velocity the body makes at
@@ -623,11 +633,22 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             if !landing && m.phase!=.Landing {
                 if row>=0 && !entering && !ending && !excluded {query,weights,_:=lib.match_query(db,request,current);playing_on=lib.match_cost(db,row,query,weights)}
                 searched=request
-                best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent)
+                cutoff:=playing_on-info.bias if !forced && playing_on<max(f32) else max(f32)
+                best,cost,_=lib.match_search(db,request,row,whole,info.reselect,&m.recent,max_cost=cutoff)
             }
             m.searches+=1;m.cost=min(cost,playing_on)
-            if noted!=nil {noted^={request=searched,row=i32(row),whole=whole,span=info.reselect,recent=m.recent,search=m.searches}}
-            if best>=0 && (forced && !passed || playing_on==max(f32) || cost<playing_on-info.bias) {
+            jump:=best>=0 && (forced && !passed || playing_on==max(f32) || cost<playing_on-info.bias)
+            if noted!=nil {
+                noted^={request=searched,row=i32(row),whole=whole,span=info.reselect,recent=m.recent,search=m.searches}
+                switch {
+                case jump: noted.outcome=.Selected
+                case best>=0 || !landing && m.phase!=.Landing && !forced && playing_on<max(f32): noted.outcome=.Continued
+                case playing_on<max(f32): noted.outcome=.No_Alternative
+                case !lib.match_serves(db,bit,false): noted.outcome=.Missing_Mode
+                case: noted.outcome=.No_Candidate
+                }
+            }
+            if jump {
                 m.phase=.Landing if landing else .Matching
                 range:=lib.match_range_of(db,best)
                 if row>=0 {lib.match_recent_leave(&m.recent,row)}
@@ -641,6 +662,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
             }
         }
     }
+    if noted!=nil {noted.has_goal,noted.mode,noted.desired=has_goal,mode,goal.desired}
     // After a swap of library with nothing of its mode to search, the clip it played may not be in
     // the new one: it starts over from the first.
     if m.range<0 && m.clip!=0 && lib.clip_find(&library.lib,m.clip)==0 {m.clip=0}
@@ -669,7 +691,7 @@ match_output :: proc(state:^Playing,output:^Program_Output,content:^Character_Co
         m.travel=travel_turn(m.travel_from,m.travel_to,lib.inertial_remaining(m.travel_age,info.blend))
         if m.travel_age<info.blend {m.travel_age+=dt}
     }
-    output^={asset=source,count=1,mirror=db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].mirror}
+    output^={count=1,mirror=db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].mirror}
     output.leaves[0]={clip=m.clip,weight=1,speed=m.rate,loop=m.loop,start=max(start,0)}
     if db!=nil && m.range>=0 && int(m.range)<len(db.ranges) && db.ranges[m.range].weights!={0=1} {
         r:=db.ranges[m.range]

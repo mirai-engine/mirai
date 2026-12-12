@@ -22,6 +22,23 @@ depends on `physics`). Core algorithms live in
     `core.Ground_Query.unloaded` or far sections stay `unloaded` (keep existing/baked data). In
     Play, fully covered columns/zones drop (`dropped`) and reload from `Navigation_Bake` `.navmesh`
     in one read when back; editor keeps all tiles.
+  - **Demand** (`Navigation_Builds.demand`, by `Nav_Space`, inferred, no setting): the classes of
+    a space build only while something asks for its meshes. `Agents`: a `Nav_Agent` that moves in
+    it, on or off (far, disabled): surface without a `Character`, with a `Walk`, or with neither
+    `Fly` nor `Swim`; air with `Fly`; water with `Swim`; read again only when the rows of those
+    tables change. `Authored`: any `Nav_Bounds`, `Nav_Area`, `Nav_Link` or `Nav_Obstacle`, with
+    which a scene is made for agents that come later (a horde it spawns). `Sources`: any
+    `Nav_Source`, which says so where nothing else does. `Bakes`: any `Navigation_Bake`. `Asked`:
+    the game, with `nav_want` or `nav_rebuild`, and the [place queries](behavior.md#places) of a
+    class none of the former asks for. `Tools`: `builds_want`, called by the view
+    modes, `nav.inspect`, `nav.path`, `nav.bake`, the debug capture overlay and the `play.step`
+    `drive`. `Asked` and `Tools` last `NAV_WANT_TICKS` (600) past the last request and the last
+    build. With nothing asking, changes still mark tiles (none is lost) but nothing is gathered,
+    hashed or built (120 m bench world, no agents: 76 tiles and 15 ms worst tick before, none
+    after); built tiles stay, and whoever asks next builds only what is marked. The first agent
+    of a scene with none of those waits for the tiles on its way (62 ticks for 100 agents at 4
+    builds a tick, 5 more than with the tiles near the player begun before). Prefabs still to
+    spawn are not read.
   - **Jobs & carving**: order-independent triangle hash skips unchanged tiles; empty tiles skip
     jobs. Queue priority: cached gate carves > waiting agents > nearest [simulation sources][src],
     `NAV_TICK_TRIANGLES` of input a tick.
@@ -79,8 +96,20 @@ depends on `physics`). Core algorithms live in
   derived `Nav_Path` (navigation sole writer) and
   `Nav_Events` report status; removing `Nav_Agent` cleans route/path/drive. Volume and coarse
   scratch allocate lazily.
-- **Shared follow**: 2+ matching walkers following one target share a reverse `Follow_Tree` search;
-  target excluded from ORCA; corridor end slides with target until blocked.
+- **Group paths**. Walkers with the same class and filter going to the same projected point
+  (polygon and position) or following the same entity share a reverse `Follow_Tree`. The first
+  searches its own path. A second starts the tree. Four trees fit at once, with individual A*
+  for other goals, section portals, streaming edges and partial paths. The queue stays in arrival
+  order. Each expanded polygon and each polygon read from a shared path costs one iteration of
+  `path_iterations`. The last path started in a tick may finish over budget.
+  - Followers exclude their target from ORCA. The end slides locally with the target. A move
+    farther than one tile width goes straight to replanning at the next allowed turn.
+  - In the dev scale test (one thread, four groups of 250, 2048 iterations per tick), sharing
+    fixed points cuts maximum initial wait from 164 to 24 ticks with the next request at tick
+    240. The four queries add about 2.3 MiB. For followers, charging the paths spreads the
+    initial work over 24 ticks instead of 3. After a 100 m jump at tick 120 the last new path
+    takes 14 ticks instead of 1, with the worst tick down from about 29 to 13 ms including
+    the local slide limit. Waiting agents can keep walking their old corridors.
 - `navigation_agents` (`fixed`, `apply`, `server`): slices A* within `path_iterations`/tick;
   parallel ORCA within `NAV_AGENT_HORIZON` and `avoidance_reach` from sources with navmesh wall
   half-planes (`NAV_AGENT_WALL_HORIZON`) prioritized over neighbors, other `Character`s (players)
@@ -154,7 +183,9 @@ corruption reports `navigation.bake` and rebuilds whole.
 - Inspection modes: `navigation`, `navigation.<class>`, `navigation.<class>.collision` (within
   `NAV_VIEW_COLLISION_REACH`).
 - API: `nav.status`, `nav.build`, `nav.bake`, `nav.inspect`, `nav.path`, `nav.agent`, `nav.move`.
-  `play.step` `drive` routes through `editor.Route_Provider`.
+  `play.step` `drive` routes through `editor.Route_Provider`. `nav.status` only observes: each
+  class lists its `demand` (empty: its `waiting` tiles build when something asks). `nav.inspect`
+  and `nav.path` ask for the meshes and say how many tiles are still `waiting`.
 
 ```sh
 mirai rpc nav.status --wait-until 'ready == true'
@@ -176,5 +207,9 @@ mirai rpc nav.agent '{"entity":"Guard_1"}'
   bodyless agents (stairs/ramp detail height + `Motion`, stepping around players, crowd scratch
   without memory, jump arc and manual skip).
 - `mirai test std/ai`: coarse graph build and traversal.
+- `demand_test.odin`: who asks by space, late agents over collision changed meanwhile, lapse and
+  return of the game's and the tools' demand, reload and fresh-scene reset.
+- `navigation_test.odin`: includes deterministic crowd sharing (`Own_Point`, `Same_Point`, `Follow`)
+  across job thread counts with zero steady allocations and shared-slot invalidation on tile expiry.
 - `mirai test plugins/navigation/editor`: far `nav.agent` and `play.step` `drive`.
 - Demo session: `nav.status` settled, `nav.path`, Play `nav.agent`, and `Swarm` air arena.

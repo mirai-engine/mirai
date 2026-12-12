@@ -180,6 +180,54 @@ prefab_found :: proc(a:^Apply) -> bool {
     return false
 }
 
+@(private)
+next_point :: proc(points:^core.Table(Spawn_Point,.Read),next:^u32,players,needs_prefab:bool) -> core.Entity {
+    count:=core.count(points)
+    for i in 0..<count {
+        row:=int((next^+u32(i))%u32(count))
+        candidate:=points.values[row]
+        if candidate.players!=players || needs_prefab && candidate.prefab=={} {continue}
+        next^=u32(row+1)
+        return core.entity_at(points,row)
+    }
+    return core.NONE
+}
+
+// The opening draw precedes input_seats and spawn_step. Preview the same
+// round-robin without advancing it or creating bodies before a fixed tick.
+@(step="frame",loops="game",before="scene_sources")
+spawn_opening :: proc(
+    app:^host.App,frame:core.Ref(core.Frame_Input),network:core.Ref(core.Network),run:core.Ref(input.Run_Players),
+    free:core.Ref(cam.Free_Camera),seats:^core.Table(input.Seat,.Read),points:^core.Table(Spawn_Point,.Read),
+    transforms:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),
+    spawning:core.Ref(Spawning),settings:core.Ref(Spawn_Settings),origin:core.Ref(scene.Play_Origin),
+    opening:^scene.Opening_Sources,
+) {
+    opening.count=0
+    if !frame.awaiting_view || network.role!=.Standalone {return}
+    needs_prefab:=settings.prefab=={}
+    if needs_prefab && core.count(points)==0 {return}
+    next:=spawning.next[1]
+    count:=run.count
+    if count==0 && app!=nil {count=app.launch.players}
+    count=clamp(count,1,input.LOCAL_CAPACITY)
+    for slot in 0..<count {
+        if body:=input.body_of(seats,input.local_seat(seats,slot));body!=core.NONE && body!=free.entity {continue}
+        asked:=slot==0 && origin.asked && !spawning.asked_given
+        point:=core.NONE
+        if !asked || needs_prefab {point=next_point(points,&next,true,needs_prefab)}
+        if asked || point==core.NONE {
+            if !origin.set || needs_prefab && point==core.NONE {continue}
+            opening.positions[opening.count]=origin.position
+        } else {
+            at,placed:=core.world_of(transforms,parents,point)
+            if !placed {continue}
+            opening.positions[opening.count]=at.position
+        }
+        opening.count+=1
+    }
+}
+
 // The point asked for, or else the next one in turn of the players' or of
 // the game's that has what is needed; without one it is a problem of subject.
 @(private)
@@ -191,15 +239,7 @@ spawn_pick :: proc(a:^Apply,subject,asked:core.Entity,players,needs_prefab:bool)
         }
         return asked,true
     }
-    count:=core.count(a.points)
-    next:=&a.spawning.next[int(players)]
-    for i in 0..<count {
-        row:=int((next^+u32(i))%u32(count))
-        candidate:=a.points.values[row]
-        if candidate.players!=players || needs_prefab && candidate.prefab=={} {continue}
-        next^=u32(row+1)
-        return core.entity_at(a.points,row),true
-    }
+    if e:=next_point(a.points,&a.spawning.next[int(players)],players,needs_prefab);e!=core.NONE {return e,true}
     // In the Play of the editor a player's body without a point appears at its camera.
     if players && a.origin.set {return core.NONE,true}
     switch {

@@ -3,6 +3,7 @@ package spatial
 import "base:intrinsics"
 import "core:math/bits"
 import "core:mem"
+import "core:simd"
 import math "mirai:std/math"
 
 // Deepest leaf a build can produce, and so the most subtrees an iterator ever leaves pending.
@@ -87,16 +88,29 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     return true
 }
 
+@(private) bvh_box :: #force_inline proc "contextless" (lo,hi:F4) -> Aabb {
+    lo,hi:=simd.to_array(lo),simd.to_array(hi)
+    return {{lo[0],lo[1],lo[2]},{hi[0],hi[1],hi[2]}}
+}
+
 @(private) bvh_node_build :: proc(b:^Bvh_Builder, index,first,count,depth:int) {
-    bounds,centroids:=math.AABB_EMPTY,math.AABB_EMPTY
-    for box in b.boxes[first:][:count] {
-        bounds=math.aabb_merge(bounds,box)
-        center:=aabb_center(box)
-        centroids={vmin(centroids.min,center),vmax(centroids.max,center)}
+    if count==1 {
+        box:=b.boxes[first]
+        b.nodes[index]={box.min,u32(first),box.max,1}
+        return
     }
+    lo,hi:=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
+    first_center,last_center:=lo,hi
+    for &box in b.boxes[first:][:count] {
+        a,c:=lanes(box.min),lanes(box.max)
+        lo,hi=min4(lo,a),max4(hi,c)
+        center:=a*0.5+c*0.5
+        first_center,last_center=min4(first_center,center),max4(last_center,center)
+    }
+    bounds,centroids:=bvh_box(lo,hi),bvh_box(first_center,last_center)
     node:=&b.nodes[index]
     node.min=bounds.min;node.max=bounds.max
-    left:=count>1&&depth<b.depth_limit?bvh_split(b,first,count,bounds,centroids,depth):0
+    left:=depth<b.depth_limit?bvh_split(b,first,count,bounds,centroids,depth):0
     if left==0 {node.first=u32(first);node.count=u32(count);return}
     child:=max(b.node_count,2)
     b.node_count=child+2
@@ -117,44 +131,40 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
     extent:=centroids.max-centroids.min
     // A path this deep can only stay within the limit by halving the range at every level.
     if depth+bits.len(uint(count-1))<b.depth_limit {
-        Bin :: struct {bounds:Aabb, count:int}
-        bins:[3][BVH_BINS]Bin=---
+        Bin :: struct {lo,hi:F4, count:int}
         bin_count:=min(BVH_BINS,count)
-        scale:[3]f32
-        for axis in 0..<3 {
-            if extent[axis]>BVH_MIN_EXTENT {scale[axis]=f32(bin_count)/extent[axis]}
-            for &bin in bins[axis][:bin_count] {bin={math.AABB_EMPTY,0}}
-        }
-        for box in boxes {
-            for axis in 0..<3 {
-                bin:=&bins[axis][bvh_bin(box,axis,centroids.min[axis],scale[axis],bin_count)]
-                bin.bounds=math.aabb_merge(bin.bounds,box)
-                bin.count+=1
-            }
-        }
-        // Equal costs, as among boxes without area, go to the split that divides the count best.
-        best_cost:=max(f32)
+        // Equal costs go to the most even split, then the earliest axis and bin.
+        best_cost,best_scale:=max(f32),f32(0)
         best_axis,best_bin,best_imbalance:=-1,0,0
         for axis in 0..<3 {
-            if scale[axis]==0 {continue}
+            if extent[axis]<=BVH_MIN_EXTENT {continue}
+            scale:=f32(bin_count)/extent[axis]
+            if scale==0 {continue}
+            bins:[BVH_BINS]Bin=---
+            for &bin in bins[:bin_count] {bin={lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max),0}}
+            for box in boxes {
+                bin:=&bins[bvh_bin(box,axis,centroids.min[axis],scale,bin_count)]
+                bin.lo,bin.hi=min4(bin.lo,lanes(box.min)),max4(bin.hi,lanes(box.max))
+                bin.count+=1
+            }
             // cost of the bins from i to the last one, as the second child
             right:[BVH_BINS]f32=---
-            merged:=math.AABB_EMPTY
+            lo,hi:=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
             merged_count:=0
             for i:=bin_count-1;i>0;i-=1 {
-                merged=math.aabb_merge(merged,bins[axis][i].bounds)
-                merged_count+=bins[axis][i].count
-                right[i]=merged_count>0?aabb_area(merged)*f32(merged_count):-1
+                lo,hi=min4(lo,bins[i].lo),max4(hi,bins[i].hi)
+                merged_count+=bins[i].count
+                right[i]=merged_count>0?aabb_area(bvh_box(lo,hi))*f32(merged_count):-1
             }
-            merged=math.AABB_EMPTY
+            lo,hi=lanes(math.AABB_EMPTY.min),lanes(math.AABB_EMPTY.max)
             merged_count=0
             for i in 1..<bin_count {
-                merged=math.aabb_merge(merged,bins[axis][i-1].bounds)
-                merged_count+=bins[axis][i-1].count
+                lo,hi=min4(lo,bins[i-1].lo),max4(hi,bins[i-1].hi)
+                merged_count+=bins[i-1].count
                 if merged_count==0||right[i]<0 {continue}
-                cost,imbalance:=aabb_area(merged)*f32(merged_count)+right[i],abs(2*merged_count-count)
+                cost,imbalance:=aabb_area(bvh_box(lo,hi))*f32(merged_count)+right[i],abs(2*merged_count-count)
                 if cost<best_cost||(cost==best_cost&&imbalance<best_imbalance) {
-                    best_cost=cost;best_axis=axis;best_bin=i;best_imbalance=imbalance
+                    best_cost=cost;best_scale=scale;best_axis=axis;best_bin=i;best_imbalance=imbalance
                 }
             }
         }
@@ -163,7 +173,7 @@ bvh_bounds :: proc(bvh:^Bvh) -> Aabb {
             if count<=b.max_leaf_size&&!(BVH_TRAVERSAL_COST*area+best_cost<f32(count)*area) {return 0}
             left:=0
             for i in 0..<count {
-                if bvh_bin(boxes[i],best_axis,centroids.min[best_axis],scale[best_axis],bin_count)<best_bin {
+                if bvh_bin(boxes[i],best_axis,centroids.min[best_axis],best_scale,bin_count)<best_bin {
                     boxes[i],boxes[left]=boxes[left],boxes[i]
                     order[i],order[left]=order[left],order[i]
                     left+=1

@@ -25,7 +25,7 @@ Api_Render_Culled :: enum u8 {
     None,
     Disabled,     // it is turned off
     Hidden,       // Hidden on it or above it, or out of the layers of the camera, behind its clip plane or faded out
-    No_Mesh,      // no Mesh_Renderer, or one with no mesh and no shape
+    No_Mesh,      // no mesh or shape to draw
     Frustum,      // its box is outside what the camera sees
     Occluded,     // its box is behind what is drawn in front of it
     Not_In_Scene, // the renderer holds no instance of it: its mesh has not arrived or failed
@@ -45,7 +45,7 @@ Api_Render_Inspect_Result :: struct {
     entity:core.Entity `mirai:"label=Its handle in the world inspected"`,
     id:base.Entity_Id `mirai:"optional,label=Its id; absent for an entity of a game that has none"`,
     name:string,
-    has_mesh:bool `mirai:"label=A Mesh_Renderer with a mesh or a shape"`,
+    has_mesh:bool `mirai:"label=An authored or generated mesh or shape"`,
     mesh:string `mirai:"label=The mesh asset, or the shape"`,
     visible:bool `mirai:"label=The cull of the last frame drew it"`,
     culled_reason:Api_Render_Culled,
@@ -77,16 +77,15 @@ api_render_inspect :: proc(s:^Session,call:^api.Call) {
     if !known {return}
     result:=api.call_result(call,Api_Render_Inspect_Result)
     result^={entity=e,id=api_entity_id(w,e),name=api.clone_text(call.allocator,entity_name(w,e)),lod=-1}
-    meshes:=core.world_table_of(w,erender.Mesh_Renderer)
-    shown:erender.Mesh_Renderer
-    if meshes!=nil {
-        if row:=core.raw_row(core.raw(meshes),e);row>=0 && !core.row_off(meshes,row) {shown=meshes.values[row];result.has_mesh=shown.mesh!={} || shown.shape!=.None}
-    }
+    origin:mm.Vec3
+    shown,has_mesh:=erender.mesh_of(core.world_table_of(w,erender.Mesh_Renderer),
+        core.world_table_of(w,erender.Generated_Mesh),e,include_inactive=true,origin=&origin)
+    result.has_mesh=has_mesh && (shown.mesh!={} || shown.shape!=.None)
     switch {
     case shown.mesh!={}: result.mesh=api.clone_text(call.allocator,asset_path(s,shown.mesh))
     case result.has_mesh: result.mesh=fmt.aprintf("%v",shown.shape,allocator=call.allocator)
     }
-    placed:=entity_world(w,e)
+    placed:=erender.mesh_transform(entity_world(w,e),origin)
     given,_:=entity_get(w,e,erender.Material_Slots)
     mesh:=result.has_mesh?pick_mesh(s.app.assets,shown):nil
     if mesh!=nil {

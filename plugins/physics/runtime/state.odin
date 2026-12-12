@@ -54,13 +54,15 @@ Physics_State :: struct {
     pass:u32,
     epoch:u32, // invalidates host caches when simulation storage is replaced
     synced:u64, // the versions of the tables and assets the bodies were last made from
-    rows_seen:[8]core.Seen, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent and Carried, at the end of the last sync that left every body as its rows
+    prepared:u64, // geometry already available for the first local tick
+    rows_seen:[9]core.Seen, // of Rigid_Body, Collider, Character, Volume, Spline, Mesh_Renderer, Parent, Carried and Collider_Field, at the end of the last sync that left every body as its rows
     assets_seen:[2]u64, // Assets.structure and Assets.revision at the end of that sync
     sealed_key:u64, // what a sync reads besides the rows and the assets it finds the changes of, at the last one; 0 makes the next whole
     transforms_seen:core.Seen, // of Transform, at the end of the last tick that left the bodies as their rows
     // The bodies, characters and shapes in use after the last whole sync if it left one of them unmade, else
     // zero: with fewer in use there may be room for it, and the next sync is whole.
     unmade:[3]i32,
+    pending_links:bool, // retry empty links along with changed rows
     sealed:[dynamic]Sealed_Body, // scratch of changed_sync, as long as the rows of the bodies
     visited:[dynamic]u32, // scratch of a sync, by link: the pass that synced it
     proxies:[dynamic]core.Entity, // the entities of the Proxy links
@@ -77,6 +79,12 @@ Physics_State :: struct {
     gravity:Gravity_Fields, // what they fall with; not copied, made again from the tables of its world
     targets_seen:core.Seen, // of core.Pose_Target, by physics_pose_targets
     stats:Physics_Stats,
+    full_syncs:[Full_Sync_Reason]u64, // first reason per full scan, outside the simulation
+}
+
+Full_Sync_Reason :: enum {
+    Initial, Retry, Hierarchy, Capacity, Settings, Rows, Bindings,
+    Asset_History, Reload, Scratch,
 }
 
 Physics_Stats :: struct {
@@ -669,7 +677,7 @@ state_copy_as :: proc(dst,src:^Physics_State,kept:bool) -> (written:int,ok:bool)
     pools,copied:=sim.world_state_copy(&dst.world,&src.world)
     if !copied {return}
     dst.synced,dst.fluids_synced=src.synced,src.fluids_synced
-    dst.sealed_key,dst.transforms_seen,dst.unmade=0,{},src.unmade
+    dst.sealed_key,dst.transforms_seen,dst.unmade,dst.pending_links=0,{},src.unmade,false
     dst.epoch=max(dst.epoch,src.epoch)+1;if dst.epoch==0 {dst.epoch=1}
     return written+pools,true
 }
@@ -842,7 +850,7 @@ state_make :: proc(state:^Physics_State,settings:^Physics_Settings,job_system:^j
     }
     state.ready=true
     state.synced,state.fluids_synced,state.pushes_set,state.own_gravity=0,0,false,false
-    state.sealed_key,state.unmade=0,{}
+    state.sealed_key,state.unmade,state.pending_links=0,{},false
     state.touched_all=true
     return true
 }

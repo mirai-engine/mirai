@@ -1,6 +1,7 @@
 package host
 
 import "base:runtime"
+import "core:sync"
 import "core:time"
 import "mirai:core"
 import "mirai:platform"
@@ -25,6 +26,7 @@ import "mirai:std/jobs"
 PROFILE_RING :: 1<<13          // zones one thread can finish within a frame
 PROFILE_ZONES :: 1<<18         // zones of a whole recording
 PROFILE_FRAMES_MAX :: 3600
+#assert(PROFILE_ZONES>=PROFILE_FRAMES_MAX)
 PROFILE_PASSES :: 1<<17        // GPU pass times of a whole recording
 PROFILE_PASS_NAMES :: 128      // the last one names every pass that did not fit
 PROFILE_PASS_NAME_BYTES :: 32
@@ -32,11 +34,27 @@ PROFILE_MAIN :: jobs.OWNER     // the ring of the main thread, worker 0 of the j
 PROFILE_GPU_LATE :: rhi.MAX_FRAMES_IN_FLIGHT+2 // frames a recording runs past its last one for the GPU times of that one
 PROFILE_LIVE_PASSES :: 128     // GPU passes of one frame kept by name for whoever reads them as they happen; the last one takes those that did not fit
 
+// The work a zone was doing, also on workers that ran jobs it submitted.
+// Other includes unclassified application work. Simulation is Game's fixed phase.
+Profile_Activity :: enum u32 {Other,Game,Simulation,Editor,Load,Measurement}
+
+Profile_Origin :: struct {
+    activity:Profile_Activity,
+    step_id:u32, // index in app.info.steps plus one, zero outside a generated step
+}
+
+// Only zones from this application's rings carry this tag. Allocation counts
+// belong to the innermost zone on its thread, not to every zone of the step.
+profile_origin :: #force_inline proc "contextless" (zone:base.Profile_Zone) -> Profile_Origin {
+    return transmute(Profile_Origin)zone.tag
+}
+
 Profile_Frame :: struct {
     number:u32,       // the frame of base.Profile that the zones of this frame carry
     drawn:bool,
     render_prepare_ms:f32, // of the renderer, when it drew
-    render_wait_ms:f32,    // the wait for a frame slot of the GPU (and for the display with vsync)
+    waits:rhi.Frame_Waits, // of the draw, like the other renderer CPU times
+    render_wait_ms:f32,    // slot and image waits combined
     render_record_ms:f32,
     render_end_ms:f32,
     gpu_ms:f32,            // the sum of its own passes
@@ -50,9 +68,13 @@ Profile_Frame :: struct {
     latency_ms:f32,        // from the start of the last frame shown to its image going to the display
     pass_first,pass_count:int,
     memory:Profile_Memory, // of a recording with memory
+    load:Load_Frame,
+    transfers:render.Transfer_Report,
     counted:bool,          // counts came back with its passes
     counts:render.Frame_Counts,
     allocations,allocated_bytes:u64, // App_Stats of the frame
+    lost_zones:u64, // zones missed while draining this frame (a worker may span frames)
+    lost_passes:u64, // GPU timings without room for detail, still in gpu_ms
 }
 
 // The memory at the end of a frame, in bytes. world: what the tables and
@@ -101,6 +123,7 @@ Profiler :: struct {
     rings_ready:bool, // the base.Profile rings, which profile_request needs without the recording buffers
     reserved:bool,    // the recording buffers below
     recording:bool,
+    starting:bool,    // wait for the next frame boundary, even when started inside a live zone
     memory:bool,      // the recording samples the memory at the end of each frame, in the zone memory
     memory_world:rawptr, // the World of the frame that ran last
     late:int,         // >0: the frames asked for were recorded and the recording waits for the GPU times of the last ones, this many frames at most
@@ -108,9 +131,14 @@ Profiler :: struct {
     wanted:int,                // frames the recording ends after
     frames:[]Profile_Frame,
     frame_count:int,
+    transfers:[]render.Transfer_Event,
+    transfer_count:int,
+    first_camera:render.Camera, // the primary view on the first drawn frame
+    camera_recorded:bool,
     zones:[]base.Profile_Zone, // in nanoseconds since the Profile was made
     zone_count:int,
     lost:u64,                  // zones overwritten in a ring or that did not fit in zones
+    lost_passes:u64,
     cursors:[]u64,             // per ring: the next zone to drain
     passes:[]Profile_Pass,
     pass_count:int,
@@ -127,11 +155,13 @@ Profiler :: struct {
 // What a recording left, until the next profile_start. Zones of the main
 // thread end in the order of the frame, inner zones before the one around them.
 Profile_Recording :: struct {
+    first_camera:render.Camera,
     frames:[]Profile_Frame,
     zones:[]base.Profile_Zone,
     passes:[]Profile_Pass,
     threads:int,
     lost:u64,
+    lost_passes:u64, // pass timings omitted across all frames, separate from lost CPU zones
     complete:bool, // it reached the frames asked for
 }
 
@@ -140,17 +170,17 @@ Profile_Recording :: struct {
 // or when the memory cannot be reserved.
 profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
     p:=&app.profiler
-    if p.recording || frames<=0 {return false}
+    if !base.PROFILE_COMPILED || p.recording || frames<=0 {return false}
     if !p.reserved && !profile_reserve(app) {return false}
     p.wanted=min(frames,PROFILE_FRAMES_MAX)
     p.memory=memory
+    p.first_camera={}
+    p.camera_recorded=false
     p.frame_count,p.zone_count,p.pass_count,p.lost,p.gpu_next,p.late=0,0,0,0,0,0
-    p.frame_zone={}
-    if app.device!=nil {p.presented=rhi.present_stats(app.device)}
-    out:[0]base.Profile_Zone
-    for &cursor,thread in p.cursors {_,cursor,_=base.profile_read_since(&p.profile,thread,0,out[:])}
-    p.recording=true
-    base.profile_set_enabled(&p.profile,true)
+    p.transfer_count=0
+    p.lost_passes=0
+    p.pass_name_count=0
+    p.recording,p.starting=true,true
     return true
 }
 
@@ -158,15 +188,26 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
 profile_stop :: proc(app:^App) {
     p:=&app.profiler
     if !p.recording {return}
+    // An early stop can leave GPU work in flight just like a completed manual route.
+    if app.renderer!=nil && p.frame_count>0 {
+        end:=p.frames[p.frame_count-1].device_end
+        for number in end-min(end,u64(rhi.MAX_FRAMES_IN_FLIGHT))..<end {
+            if submission,ok:=render.renderer_gpu_finish(app.renderer,number);ok {
+                profile_gpu_add(p,submission,profile_epoch_ns(app))
+            }
+        }
+    }
     base.profile_set_enabled(&p.profile,false)
-    p.recording,p.late=false,0
+    p.recording,p.starting,p.late=false,false,0
 }
 
 profile_recording :: proc(app:^App) -> Profile_Recording {
     p:=&app.profiler
     return {
+        first_camera=p.first_camera,
         frames=p.frames[:p.frame_count],zones=p.zones[:p.zone_count],passes=p.passes[:p.pass_count],
-        threads=len(p.cursors),lost=p.lost,complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
+        threads=len(p.cursors),lost=p.lost,lost_passes=p.lost_passes,
+        complete=!p.recording && p.wanted>0 && p.frame_count>=p.wanted,
     }
 }
 
@@ -237,13 +278,33 @@ profile_step_end :: #force_inline proc "contextless" (zone:base.Profile_Scope) {
 }
 profile_step_open :: proc "contextless" (app:^App,index:int) -> base.Profile_Scope {
     if app.info==nil || index<0 || index>=len(app.info.steps) {return {}}
-    return base.profile_begin(&app.profiler.profile,PROFILE_MAIN,app.info.steps[index].name)
+    zone:=base.profile_begin(&app.profiler.profile,PROFILE_MAIN,app.info.steps[index].name)
+    origin:=transmute(Profile_Origin)zone.outer.tag
+    origin.step_id=u32(index+1)
+    base.profile_tag_set(zone,transmute(u64)origin)
+    return zone
 }
 
-// A zone of the main thread named by a literal, for a part of the frame.
-@(private)
-profile_part :: #force_inline proc "contextless" (app:^App,name:string) -> base.Profile_Scope {
-    if !profile_active(app) {return {}}
+// A named operation within the current step. Only the activity changes.
+profile_activity_begin :: proc "contextless" (
+    p:^base.Profile,thread:int,name:string,activity:Profile_Activity,
+) -> base.Profile_Scope {
+    zone:=base.profile_begin(p,thread,name)
+    origin:=transmute(Profile_Origin)zone.outer.tag
+    origin.activity=activity
+    base.profile_tag_set(zone,transmute(u64)origin)
+    return zone
+}
+
+// A part of a frame or step on the main thread, named by a literal. End it with
+// base.profile_end. A nested zone inherits the enclosing step and activity by default.
+profile_part :: #force_inline proc "contextless" (
+    app:^App,name:string,activity:=Profile_Activity.Other,
+) -> base.Profile_Scope {
+    if app==nil || !profile_active(app) {return {}}
+    if activity!=.Other {
+        return profile_activity_begin(&app.profiler.profile,PROFILE_MAIN,name,activity)
+    }
     return base.profile_begin(&app.profiler.profile,PROFILE_MAIN,name)
 }
 
@@ -254,6 +315,19 @@ profile_frame_open :: proc(app:^App) {
     if p.rings_ready {base.profile_set_enabled(&p.profile,active)}
     p.memory_world=nil
     if !active {return}
+    if p.starting {
+        // A live frame may have been open when Record was pressed. Its zones
+        // still close normally and belong to the live view alone.
+        p.starting=false
+        if app.device!=nil {p.presented=rhi.present_stats(app.device)}
+        out:[0]base.Profile_Zone
+        for &cursor,thread in p.cursors {_,cursor,_=base.profile_read_since(&p.profile,thread,0,out[:])}
+    }
+    if p.recording && p.late==0 && app.renderer!=nil {
+        report:=&p.frames[p.frame_count].transfers
+        report^={events=p.transfers[p.transfer_count:]}
+        app.renderer.transfers=report
+    }
     if app.device!=nil {p.device_first=rhi.frame_number(app.device)}
     base.profile_frame(&p.profile)
     p.frame_zone=base.profile_begin(&p.profile,PROFILE_MAIN,"frame")
@@ -262,6 +336,7 @@ profile_frame_open :: proc(app:^App) {
 @(private)
 profile_frame_close :: proc(app:^App) {
     p:=&app.profiler
+    if app.renderer!=nil {app.renderer.transfers=nil}
     base.profile_end(p.frame_zone)
     p.frame_zone={}
 }
@@ -275,26 +350,37 @@ profile_gpu_want :: proc(app:^App) {
 // Closes the frame, keeps what the renderer measured and drains the rings.
 @(private)
 profile_frame_end :: proc(app:^App,drawn:bool) {
-    load_profile_frame(app,drawn)
+    load:=load_profile_frame(app,drawn)
     p:=&app.profiler
     opened:=p.frame_zone.profile!=nil
     sample:Profile_Memory
-    if opened && p.recording && p.late==0 && p.memory {
-        zone:=profile_part(app,"memory")
+    if opened && p.recording && !p.starting && p.late==0 && p.memory {
+        zone:=profile_part(app,"memory",.Measurement)
         sample=profile_memory_sample(app)
         base.profile_end(zone)
     }
     if opened {profile_frame_close(app)}
+    app.stats.allocations=sync.atomic_load(&app.counter.count)-app.counted[0]
+    app.stats.allocated_bytes=sync.atomic_load(&app.counter.bytes)-app.counted[1]
     // Asked for or recorded, the passes that came back are kept for whoever reads them live.
     if r:=app.renderer;r!=nil && (p.requested>0 || p.recording) {profile_live_keep(&p.live,render.renderer_gpu_submissions(r))}
     if p.requested>0 {p.requested-=1}
-    if !p.recording {
+    if !p.recording || p.starting {
         if app.renderer!=nil {render.renderer_gpu_clear(app.renderer)}
         return
     }
     if opened && p.late==0 && p.frame_count<len(p.frames) {
+        if drawn && !p.camera_recorded {p.first_camera,p.camera_recorded=app.camera,true}
         frame:=&p.frames[p.frame_count]
-        frame^={number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample,allocations=app.stats.allocations,allocated_bytes=app.stats.allocated_bytes}
+        transfers:=frame.transfers
+        if app.renderer==nil {transfers={}}
+        transfers.events=transfers.events[:transfers.count]
+        p.transfer_count+=transfers.count
+        frame^={
+            transfers=transfers,
+            number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample,load=load,
+            allocations=app.stats.allocations,allocated_bytes=app.stats.allocated_bytes,
+        }
         if app.device!=nil {
             frame.device_first,frame.device_end=p.device_first,rhi.frame_number(app.device)
             shown:=rhi.present_stats(app.device)
@@ -309,27 +395,28 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
             frame.generated=stats.generated
             frame.render_width,frame.render_height=stats.render_width,stats.render_height
             if drawn {
-                frame.render_prepare_ms,frame.render_wait_ms=stats.cpu_prepare_ms,stats.cpu_begin_ms
+                frame.render_prepare_ms,frame.waits=stats.cpu_prepare_ms,stats.waits
+                frame.render_wait_ms=rhi.waits_ms(frame.waits)
                 frame.render_record_ms,frame.render_end_ms=stats.cpu_record_ms,stats.cpu_end_ms
             }
         }
         p.frame_count+=1
+        // Keep room for every future frame. The main ring drains first and
+        // keeps the newest entries, so even its last available slot holds the root.
+        end:=len(p.zones)-(p.wanted-p.frame_count)
+        for &cursor,thread in p.cursors {
+            out:=p.zones[p.zone_count:end]
+            count,next,lost:=base.profile_read_since(&p.profile,thread,cursor,out)
+            p.zone_count+=count
+            p.lost+=lost
+            frame.lost_zones+=lost
+            cursor=next
+        }
     }
     if r:=app.renderer;r!=nil {
         epoch:=profile_epoch_ns(app)
         for submission in render.renderer_gpu_submissions(r) {profile_gpu_add(p,submission,epoch)}
         render.renderer_gpu_clear(r)
-    }
-    for &cursor,thread in p.cursors {
-        if p.late>0 {
-            out:[0]base.Profile_Zone
-            _,cursor,_=base.profile_read_since(&p.profile,thread,0,out[:])
-            continue
-        }
-        count,next,lost:=base.profile_read_since(&p.profile,thread,cursor,p.zones[p.zone_count:])
-        p.zone_count+=count
-        p.lost+=lost
-        cursor=next
     }
     if p.frame_count<p.wanted {return}
     // The last frames get their GPU passes once the GPU reused their slots: a
@@ -402,10 +489,14 @@ profile_gpu_add :: proc(p:^Profiler,submission:render.Gpu_Submission,epoch_ns:i6
         if frame>=f.device_end {p.gpu_next+=1;continue}
         if f.gpu_submissions==0 {f.pass_first=p.pass_count}
         for timing in timings {
-            if p.pass_count>=len(p.passes) {break}
+            f.gpu_ms+=timing.ms
+            if p.pass_count>=len(p.passes) {
+                f.lost_passes+=1
+                p.lost_passes+=1
+                continue
+            }
             p.passes[p.pass_count]={profile_pass_intern(p,timing.name),timing.start_ns-epoch_ns,timing.end_ns-epoch_ns,timing.commands}
             p.pass_count+=1
-            f.gpu_ms+=timing.ms
         }
         f.pass_count=p.pass_count-f.pass_first
         if submission.counted {f.counted=true;f.counts=submission.counts}
@@ -433,7 +524,7 @@ profile_pass_intern :: proc(p:^Profiler,name:string) -> int {
 }
 
 // The rings are all profile_request needs: the recording buffers below
-// (about 13 MB) are only for an editor recording. Idempotent.
+// are only for an editor recording. Idempotent.
 @(private)
 profile_reserve_rings :: proc(app:^App) -> bool {
     p:=&app.profiler
@@ -443,6 +534,9 @@ profile_reserve_rings :: proc(app:^App) -> bool {
     base.profile_set_enabled(&p.profile,false)
     p.rings_ready=true
     if jobs.worker_count(&app.jobs)>0 {jobs.system_profile_set(&app.jobs,&p.profile)}
+    else {p.profile.thread_ids[PROFILE_MAIN]=sync.current_thread_id()}
+    sync.atomic_store(&app.load_profile.zones,&p.profile)
+    sync.atomic_store(&app.counter.profile,&p.profile)
     return true
 }
 
@@ -450,16 +544,20 @@ profile_reserve_rings :: proc(app:^App) -> bool {
 profile_reserve :: proc(app:^App) -> bool {
     p:=&app.profiler
     if !profile_reserve_rings(app) {return false}
+    zone:=profile_part(app,"profile.reserve",.Measurement)
+    defer base.profile_end(zone)
     threads:=max(jobs.worker_count(&app.jobs),1)
     error:runtime.Allocator_Error
     p.frames,error=make([]Profile_Frame,PROFILE_FRAMES_MAX,app.allocator)
+    if error==nil {p.transfers,error=make([]render.Transfer_Event,1<<14,app.allocator)}
     if error==nil {p.zones,error=make([]base.Profile_Zone,PROFILE_ZONES,app.allocator)}
     if error==nil {p.cursors,error=make([]u64,threads,app.allocator)}
     if error==nil {p.passes,error=make([]Profile_Pass,PROFILE_PASSES,app.allocator)}
     if error==nil {p.pass_names,error=make([][PROFILE_PASS_NAME_BYTES]u8,PROFILE_PASS_NAMES,app.allocator)}
     if error==nil {p.pass_name_lengths,error=make([]u8,PROFILE_PASS_NAMES,app.allocator)}
     if error!=nil {
-        profile_release(app)
+        // Live scopes and workers may still be writing into the rings.
+        profile_buffers_free(app)
         return false
     }
     p.reserved=true
@@ -470,12 +568,24 @@ profile_reserve :: proc(app:^App) -> bool {
 @(private)
 profile_release :: proc(app:^App) {
     p:=&app.profiler
+    sync.atomic_store(&app.load_profile.zones,nil)
+    sync.atomic_store(&app.counter.profile,nil)
+    profile_buffers_free(app)
+    if p.rings_ready {base.profile_destroy(&p.profile)}
+    p^={}
+}
+
+@(private)
+profile_buffers_free :: proc(app:^App) {
+    p:=&app.profiler
+    delete(p.transfers,app.allocator)
+    p.transfers=nil
     delete(p.frames,app.allocator)
     delete(p.zones,app.allocator)
     delete(p.cursors,app.allocator)
     delete(p.passes,app.allocator)
     delete(p.pass_names,app.allocator)
     delete(p.pass_name_lengths,app.allocator)
-    if p.rings_ready {base.profile_destroy(&p.profile)}
-    p^={}
+    p.frames,p.zones,p.cursors,p.passes=nil,nil,nil,nil
+    p.pass_names,p.pass_name_lengths=nil,nil
 }

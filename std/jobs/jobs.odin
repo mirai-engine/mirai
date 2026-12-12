@@ -61,10 +61,11 @@ Job :: struct {
     procedure:Job_Proc,data:rawptr,counter:^Counter,
     class:Class,   // of the queue it came from; slots do not keep it
     reserved:bool, // holds one of the background places of the system
+    tag:u64,       // the submitting zone, independent of which worker takes the job
 }
 
 @(private)
-Slot :: struct {procedure,data,counter:uintptr}
+Slot :: struct {procedure,data,counter:uintptr,tag:u64}
 
 // Chase-Lev deque of fixed capacity: the owner pushes and pops at the bottom,
 // thieves take from the top.
@@ -170,7 +171,17 @@ worker_count :: #force_inline proc(js:^Job_System) -> int {return len(js.workers
 // Records the jobs into p from now on, which must have a ring per worker and
 // outlive the system; nil stops it. Whether p records is p's own switch.
 system_profile_set :: proc "contextless" (js:^Job_System,p:^base.Profile) {
-    intrinsics.atomic_store_explicit(&js.profile,p,.Relaxed)
+    if p!=nil {
+        for &w,i in js.workers[:min(len(js.workers),len(p.threads))] {
+            p.thread_ids[i]=sync.current_thread_id() if i==OWNER else w.thread.id
+        }
+    }
+    intrinsics.atomic_store(&js.profile,p)
+}
+
+@(private)
+job_tag :: #force_inline proc "contextless" (js:^Job_System,worker:int) -> u64 {
+    return base.profile_tag(intrinsics.atomic_load_explicit(&js.profile,.Acquire),worker)
 }
 
 system_stats :: proc(js:^Job_System) -> (stats:Stats) {
@@ -218,7 +229,7 @@ run :: proc{run_raw,run_typed}
 
 run_raw :: proc(js:^Job_System,worker:int,class:Class,procedure:Job_Proc,data:rawptr,counter:^Counter=nil) {
     w:=&js.workers[worker]
-    job:=Job{procedure=procedure,data=data,counter=counter,class=class}
+    job:=Job{procedure=procedure,data=data,counter=counter,class=class,tag=job_tag(js,worker)}
     if counter==nil && len(js.workers)==1 {job_execute(js,w,job);return}
     if counter!=nil {intrinsics.atomic_add(&counter.pending,1)}
     job_push(js,w,job)
@@ -241,12 +252,14 @@ pending :: proc "contextless" (counter:^Counter) -> bool {return intrinsics.atom
 // stuck, it runs the last job of its own queue; the owner outside any job does
 // so before anything else, so a frame resolves it.
 wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
+    if !pending(counter) {return}
     w:=&js.workers[worker]
+    blocked:base.Profile_Scope
     spins:=0
     stuck,released:=false,false
     for intrinsics.atomic_load(&counter.pending)>0 {
         if job,found:=work_find(js,w,counter);found {
-            if stuck {stuck=false;stuck_leave(js,w)}
+            if stuck {base.profile_end(blocked);stuck=false;stuck_leave(js,w)}
             job_execute(js,w,job)
             spins=0
             continue
@@ -254,6 +267,8 @@ wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
         assert(len(js.workers)>1,"jobs.wait: the counter has pending jobs that were never queued")
         if !stuck {
             stuck=true
+            // Exclude work this same thread executes while the dependency is pending.
+            blocked=base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Acquire),worker,WAIT_ZONE)
             if w.holds {w.holds=false;released=true;place_free(js,true)}
             stuck_enter(js,w)
             continue
@@ -272,9 +287,11 @@ wait :: proc(js:^Job_System,worker:int,counter:^Counter) {
         intrinsics.atomic_sub(&js.sleepers,1)
         spins=0
     }
-    if stuck {stuck_leave(js,w)}
+    if stuck {base.profile_end(blocked);stuck_leave(js,w)}
     if released {intrinsics.atomic_add(&js.background_running,1);w.holds=true}
 }
+
+WAIT_ZONE :: "jobs.wait"
 
 // The thread of w found nothing it may run. The last thread of the system to
 // do so wakes the others: now each may run the last job of its own queue.
@@ -317,9 +334,12 @@ parallel_for_raw :: proc(js:^Job_System,worker:int,count,grain:int,procedure:Ran
     ranges:=(count+state.grain-1)/state.grain
     helpers:=min(ranges,len(js.workers))-1
     queued:=0
+    tag:=job_tag(js,worker)
     for _ in 0..<helpers {
         intrinsics.atomic_add(&state.counter.pending,1)
-        if deque_push(&w.deques[class],{procedure=range_help,data=&state,counter=&state.counter}) {queued+=1} else {intrinsics.atomic_sub(&state.counter.pending,1);break}
+        job:=Job{procedure=range_help,data=&state,counter=&state.counter,tag=tag}
+        if !deque_push(&w.deques[class],job) {intrinsics.atomic_sub(&state.counter.pending,1);break}
+        queued+=1
     }
     if queued>0 {wake(js,class,queued)}
     range_work(&state,w)
@@ -356,7 +376,8 @@ range_work :: proc(state:^Range_State,w:^Worker) {
         if first>=state.count {break}
         scope:=runtime.arena_temp_begin(arena)
         used:=arena.total_used
-        zone:=base.profile_begin(intrinsics.atomic_load_explicit(&state.js.profile,.Relaxed),w.index,"range")
+        profile:=intrinsics.atomic_load_explicit(&state.js.profile,.Acquire)
+        zone:=base.profile_begin(profile,w.index,"range")
         state.procedure(state.data,first,min(first+state.grain,state.count),w.index)
         base.profile_end(zone)
         temp_note(w,arena,used)
@@ -411,7 +432,8 @@ job_execute :: proc(js:^Job_System,w:^Worker,job:Job) {
         w.holds=true
     }
     w.depth+=1
-    zone:=base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Relaxed),w.index,"job")
+    zone:=base.profile_begin(intrinsics.atomic_load_explicit(&js.profile,.Acquire),w.index,"job")
+    base.profile_tag_set(zone,job.tag)
     job.procedure(job.data,w.index)
     base.profile_end(zone)
     w.depth-=1
@@ -547,6 +569,7 @@ slot_store :: #force_inline proc "contextless" (slot:^Slot,job:Job) {
     intrinsics.atomic_store_explicit(&slot.procedure,transmute(uintptr)job.procedure,.Relaxed)
     intrinsics.atomic_store_explicit(&slot.data,uintptr(job.data),.Relaxed)
     intrinsics.atomic_store_explicit(&slot.counter,uintptr(job.counter),.Relaxed)
+    intrinsics.atomic_store_explicit(&slot.tag,job.tag,.Relaxed)
 }
 
 @(private)
@@ -555,6 +578,7 @@ slot_load :: #force_inline proc "contextless" (slot:^Slot) -> Job {
         procedure=transmute(Job_Proc)intrinsics.atomic_load_explicit(&slot.procedure,.Relaxed),
         data=rawptr(intrinsics.atomic_load_explicit(&slot.data,.Relaxed)),
         counter=cast(^Counter)rawptr(intrinsics.atomic_load_explicit(&slot.counter,.Relaxed)),
+        tag=intrinsics.atomic_load_explicit(&slot.tag,.Relaxed),
     }
 }
 

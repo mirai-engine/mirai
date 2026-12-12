@@ -97,8 +97,10 @@ bench_terrain_world_of_tiles :: proc(t:^testing.T) {
                     if !node.visible {continue}
                     a,b:=quad_chunks(q,i)
                     for z in a.y..<b.y {for x in a.x..<b.x {count[x+q.counts[0].x*z]+=1}}
-                    if i<q.first[1] {if node.collide {collide+=1} else {plain+=1}}
-                    if source:=resident_source_find(&resident,owner.source,owner.entity);source!=nil && source.chunks[i].mesh=={} {empty+=1}
+                    source:=resident_source_find(&resident,owner.source,owner.entity)
+                    if source==nil {continue}
+                    if i<q.first[1] {if i<len(source.grounds) && source.grounds[i].entity!=core.NONE {collide+=1} else {plain+=1}}
+                    if source.chunks[i].mesh=={} {empty+=1}
                 }
                 for n in count {if n==0 {holes+=1} else if n>1 {overlaps+=1}}
             }

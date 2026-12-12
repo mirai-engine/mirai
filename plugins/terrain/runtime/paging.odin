@@ -4,6 +4,7 @@ import "base:runtime"
 import "core:mem"
 import "mirai:std/base"
 import "mirai:std/geom"
+import "mirai:std/jobs"
 
 // The pages of the grids of a source, its field, weights and holes, read
 // from its file when a resident chunk needs them and let go when none does; a
@@ -102,6 +103,32 @@ source_region_held :: proc "contextless" (s:^Source,low,high:[3]int) -> bool {
     return !grid_region_absent(&s.field,low,high) && !grid_region_absent(&s.weights,low,high) && !grid_region_absent(&s.holes,low,high) && !grid_region_absent(&s.paint,low,high)
 }
 
+// The samples the pages of the grids of a source over the inclusive region
+// take once those that are in their blocks are read.
+source_region_cost :: proc "contextless" (s:^Source,low,high:[3]int) -> int {
+    cost :: proc "contextless" (g:^Grid($T),low,high:[3]int) -> (count:int) {
+        if !g.paged {return}
+        from,to:=grid_pages(g,low,high)
+        for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
+            id:=grid_page_id(g,{px,py,pz})
+            if grid_absent(g,id) {_,n:=grid_page_extent(g,id);count+=n}
+        }}}
+        return
+    }
+    return cost(&s.field,low,high)+cost(&s.weights,low,high)+cost(&s.holes,low,high)+cost(&s.paint,low,high)
+}
+
+// The inclusive region of samples of page index of a grid of a source.
+source_page_region :: proc "contextless" (s:^Source,grid:Grid_Kind,index:int) -> (low,high:[3]int) {
+    switch grid {
+    case .Field:   return grid_page_region(&s.field,index)
+    case .Weights: return grid_page_region(&s.weights,index)
+    case .Holes:   return grid_page_region(&s.holes,index)
+    case .Paint:   return grid_page_region(&s.paint,index)
+    }
+    return
+}
+
 // A page whose values are in its block, into memory: false when the block
 // cannot be read or does not hold valid values, or without memory.
 @(private)
@@ -136,7 +163,7 @@ page_valid :: proc(values:[]$T,valid:proc "contextless" (value:T) -> bool) -> bo
 grid_page_install :: proc(g:^Grid($T),id:int,values:[]T) {
     slot:=grid_slot(g,id)
     g.pages[slot].values=values
-    g.blocks[slot].edited=false
+    g.blocks[slot].edited,g.blocks[slot].returning=false,false
 }
 
 // Reads every page of the grids of a source over the region that is in its
@@ -158,6 +185,7 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
             px+=1
             id:=grid_page_id(g,{px-1,py,pz})
             if !grid_absent(g,id) {continue}
+            returning:=g.blocks[slot].returning
             if !grid_page_read(g,id,file,valid,allocator) {return false}
             when T==f32 {
                 if limit>0 && !values_within(g.pages[slot].values,limit) {
@@ -168,7 +196,7 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
             }
             if entry!=nil {
                 first,last:=grid_page_region(g,id)
-                data_pages_arrived(entry,first,last)
+                data_pages_arrived(entry,first,last,returning)
             }
         }}}
         return true
@@ -176,20 +204,20 @@ source_region_read :: proc(s:^Source,low,high:[3]int,entry:^Data_Source=nil) -> 
     return read(&s.field,low,high,s.file,value_finite,s.allocator,entry,field_limit(s.info)) && read(&s.weights,low,high,s.file,weights_full,s.allocator,entry) && read(&s.holes,low,high,s.file,hole_valid,s.allocator,entry) && read(&s.paint,low,high,s.file,paint_valid,s.allocator,entry)
 }
 
-// What chunks read of the samples low..high came into memory: the chunks
-// whose build reads them take the next change of the source, and the ground
-// changed over low..high alone. A chunk that shows something read them
-// before: none of those is marked.
+// A page makes the ground queryable again. A first arrival also updates meshes
+// that may have sampled this source across a join. Reading the same block back
+// after making room leaves those meshes valid. Actual edits call data_mark.
 @(private)
-data_pages_arrived :: proc(entry:^Data_Source,low,high:[3]int) {
+data_pages_arrived :: proc(entry:^Data_Source,low,high:[3]int,returning:bool) {
+    entry.change+=1
+    data_ground_mark(entry,low,high)
+    if returning {return}
     s:=&entry.source
     halo:=chunk_halo(s)
     cells:=int(s.chunk_cells)
     counts:=chunk_counts(s)
     from,to:[3]int
     for axis in 0..<3 {from[axis],to[axis]=max(low[axis]-halo,0)/cells,min((high[axis]+halo)/cells,counts[axis]-1)}
-    entry.change+=1
-    data_ground_mark(entry,low,high)
     for cz in from.z..=to.z {for cy in from.y..=to.y {for cx in from.x..=to.x {
         index:=chunk_index(s,{i32(cx),i32(cy),i32(cz)})
         a,b,ok:=chunk_pages_region(s,index)
@@ -277,21 +305,27 @@ grid_page_leave :: proc(g:^Grid($T),slot:int,allocator:runtime.Allocator) -> boo
 
 // Lets go of the pages of the grids of a paged source that chunk_pages_mark
 // did not mark since the last call, and forgets the marks; returns how many
-// left.
+// left. Under pressure, stop once enough samples are free.
 @(private)
-source_pages_leave :: proc(s:^Source) -> (left:int) {
+source_pages_leave :: proc(s:^Source,need:=max(int),pressure:=false) -> (left:int) {
     if !source_paged(s) {return}
-    leave :: proc(g:^Grid($T),allocator:runtime.Allocator) -> (left:int) {
+    leave :: proc(g:^Grid($T),allocator:runtime.Allocator,need:^int,pressure:bool) -> (left:int) {
         if !g.paged {return}
         for &page,slot in g.pages {
             kept:=page.kept
             page.kept=false
-            if kept || page.values==nil || grid_id(g,slot)<0 {continue}
-            if grid_page_leave(g,slot,allocator) {left+=1}
+            if kept || need^<=0 || page.values==nil || grid_id(g,slot)<0 {continue}
+            n:=len(page.values)
+            if grid_page_leave(g,slot,allocator) {g.blocks[slot].returning=pressure;left+=1;need^-=n}
         }
         return
     }
-    return leave(&s.field,s.allocator)+leave(&s.weights,s.allocator)+leave(&s.holes,s.allocator)+leave(&s.paint,s.allocator)
+    remaining:=need
+    left+=leave(&s.field,s.allocator,&remaining,pressure)
+    left+=leave(&s.weights,s.allocator,&remaining,pressure)
+    left+=leave(&s.holes,s.allocator,&remaining,pressure)
+    left+=leave(&s.paint,s.allocator,&remaining,pressure)
+    return
 }
 
 // Marks the pages of the grids of a source a build of chunk index reads, for
@@ -380,4 +414,54 @@ grid_take :: proc(next,g:^Grid($T),quantize:bool) -> (low,high:[3]int,changed:bo
 source_pages_edited :: proc(s:^Source) {
     if !s.weights.paged {return}
     for &block,slot in s.weights.blocks {if s.weights.pages[slot].values!=nil {block.edited=true}}
+}
+
+@(private)
+pages_reading :: proc(data:^Terrain_Data,s:^Source) -> bool {
+    for slot in data.work {
+        if slot.reads && slot.kind!=.Page && (slot.source==s || slot.join.ground==s || edges_read(&slot.join,s)) && jobs.pending(&slot.counter) {return true}
+    }
+    return false
+}
+
+// Reclaim only the shortfall. A built mesh and a collider own their results.
+// Only live readers still need the pages. Prefer idle sources, then wait for
+// those reads if necessary, never for publication or cluster levels.
+@(private)
+pages_reclaim :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,shortfall:int,keep:[]Ground_Region=nil) -> bool {
+    need:=shortfall
+    for pass in 0..<3 {
+        wait:=pass==2
+        if wait && len(keep)==0 {break}
+        for &other in data.entries {
+            if len(keep)==0 && (&other==entry || other.source.kind!=.Heightfield) {continue}
+            s:=&other.source
+            if !source_paged(s) || !wait && pages_reading(data,s) {continue}
+            if wait {work_wait(data,s)}
+            // A neighbor may read a provisional border while the page is absent.
+            // Reclaim interiors first. Only those need no mesh notification on return.
+            if pass==0 {
+                if s.kind!=.Heightfield {continue}
+                high:=[3]int{int(s.samples.x)-1,0,int(s.samples.z)-1}
+                for axis in ([2]int{0,2}) {
+                    edge:=high
+                    edge[axis]=min(high[axis],chunk_halo(s))
+                    region_pages_mark(s,{},edge)
+                    region_pages_mark(s,high-edge,high)
+                }
+                for &source in resident.sources {
+                    if source.id!=other.id {continue}
+                    for cut in source.join.cuts {region_pages_mark(s,{cut.low.x,0,cut.low.y},{cut.high.x,0,cut.high.y})}
+                }
+            }
+            for region in keep {if region.entry==&other {region_pages_mark(s,region.low,region.high)}}
+            before:=source_cost(s)
+            data.stats.pages_left+=u64(source_pages_leave(s,need,pass==0))
+            freed:=before-source_cost(s)
+            data.samples-=u32(freed)
+            need-=freed
+            if need<=0 {return true}
+        }
+    }
+    return false
 }

@@ -237,6 +237,7 @@ replace :: proc(w:core.World_Ref,app:^host.App,a:^asset.Asset,asset_types:^asset
     propagate(candidate,app)
     prefabs_warm(candidate,app)
     core.world_swap(w.info,w.data,data)
+    host.app_scene_replaced(w)
     // A look without memory for it stays asked for: scene_sections looks again, and reports it.
     _=records_look(w)
     return

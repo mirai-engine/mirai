@@ -25,7 +25,7 @@ bench_terrain_levels :: proc(t:^testing.T) {
             build,prepare:[RUNS+1]f64
             for &b,r in build {
                 start:=time.tick_now()
-                testing.expect(t,chunk_build(&s,{0,0,0},&mesh,true))
+                testing.expect(t,chunk_build(&s,{0,0,0},&mesh))
                 b=time.duration_milliseconds(time.tick_since(start))
                 start=time.tick_now()
                 testing.expect(t,chunk_render_prepare(&mesh,{},levels))

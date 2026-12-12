@@ -114,7 +114,7 @@ rhi_the_watchdog_ends_a_process_whose_gpu_work_runs_past_its_limit :: proc(t: ^t
 	// by a device that marks where it goes.
 	marked := rhi.device_info(d).features.stop_place
 	program, _ := os.get_executable_path(context.temp_allocator)
-	environment, _ := os.environ(context.temp_allocator)
+	environment, _ := subprocess.inherited_environment()
 	cases := [?]struct {
 		limit:  string, // "": unset
 		record: bool,   // the probe records its late submissions

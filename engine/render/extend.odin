@@ -263,6 +263,7 @@ frame_mesh_whole :: proc(renderer:^Renderer,mesh:Mesh_Handle) {
 }
 pass_gbuffer_pipeline :: gpu.pass_gbuffer_pipeline
 pass_material_program :: gpu.pass_material_program
+material_program :: gpu.material_program
 pass_stage_pipeline :: gpu.pass_stage_pipeline
 pass_mesh_programs :: gpu.pass_mesh_programs
 pass_blend_begin :: gpu.pass_blend_begin
@@ -565,6 +566,7 @@ skin_update :: proc(renderer:^Renderer,pose:Pose_Handle,palette:[]matrix[4,4]f32
 }
 
 Batch_Handle :: gpu.Batch_Handle
+Batch_Status :: gpu.Batch_Status
 Batch_Desc :: gpu.Batch_Desc
 Batch_Instance :: gpu.Batch_Instance
 Batch_Flag :: gpu.Batch_Flag
@@ -590,6 +592,26 @@ world_key :: proc "contextless" (id:core.World_Id) -> u64 {return u64(id.generat
 batch_set :: proc(renderer:^Renderer,world:core.World_Id,handle:Batch_Handle,desc:Batch_Desc,instances:[]Batch_Instance,colors:[]u32=nil,custom:[][4]f32=nil) -> (Batch_Handle,string) {
     if renderer==nil {return handle,"batch_set: there is no renderer"}
     return gpu.batch_set(renderer,handle,world_key(world),desc,instances,colors,custom)
+}
+
+// Prepares a new batch without drawing it or changing light, rays or picking.
+// Give one bounded block per call. batch_remove cancels it.
+batch_stage :: proc(renderer:^Renderer,world:core.World_Id,desc:Batch_Desc,instances:[]Batch_Instance,colors:[]u32=nil,custom:[][4]f32=nil) -> (Batch_Handle,string) {
+    if renderer==nil {return 0,"batch_stage: there is no renderer"}
+    return gpu.batch_stage(renderer,world_key(world),desc,instances,colors,custom)
+}
+
+// A block can be ready in the update that staged it. Check every block
+// before publishing any, in one update between frames. Give both calls
+// initial only when there is no previous version to keep if a native build
+// fails. Cancel the replacement with batch_remove if any block failed.
+batch_status :: proc(renderer:^Renderer,handle:Batch_Handle,initial:=false) -> Batch_Status {
+    if renderer==nil {return .Failed}
+    return gpu.batch_status(renderer,handle,initial)
+}
+
+batch_publish :: proc(renderer:^Renderer,handle:Batch_Handle,initial:=false) {
+    if renderer!=nil {gpu.batch_publish(renderer,handle,initial)}
 }
 
 // Gives a batch of the world `world` whose instances the GPU writes in each

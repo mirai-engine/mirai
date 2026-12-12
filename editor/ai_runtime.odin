@@ -375,8 +375,7 @@ ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider) -> st
     // The environment of the user as it is: the agent signs in and configures
     // itself as it always does. Mirai only names the program of the agent
     // and, for the commands it runs, this editor and the agent.
-    inherited,_:=os.environ(context.temp_allocator)
-    environment:=slice.to_dynamic(inherited,context.temp_allocator)
+    environment,_:=subprocess.inherited_environment()
     if connection.agent==.Codex {
         if !ai_codex_rules_write(s.project_root) {return "The rules that make Codex ask before deleting files could not be written in .codex/rules"}
         if binary:=ai_codex_binary(s);binary!="" {append(&environment,fmt.tprintf("CODEX_PATH=%s",binary))}

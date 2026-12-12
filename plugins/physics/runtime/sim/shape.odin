@@ -202,6 +202,7 @@ shape_create :: proc(w:^World,body_handle:Body_Handle,desc:Shape_Desc,update_mas
     shape.aabb=shape_aabb(w,shape,body_transform_of(body))
     shape.fat=body.type==.Static?shape.aabb:shape_fat(shape.aabb)
     shape.proxy,_=spatial.dynamic_tree_insert(tree,shape.fat,u64(index))
+    if body.type==.Static && shape.proxy>=0 {w.stats.static_insertions+=1}
     if body.type==.Static && shape.filter.block!=0 {static_log_push(w,shape.aabb)}
     if update_mass {body_update_mass(w,body_index)}
     handle:=shape_handle(w,index)
@@ -394,8 +395,14 @@ shape_aabb :: proc "contextless" (w:^World,shape:^Shape,body:Transform) -> Aabb 
 
 @(private)
 shape_transform_of :: #force_inline proc "contextless" (w:^World,shape:^Shape) -> Transform {
-    body:=&w.bodies[shape.body]
-    xf:=xf_mul({body.position,body.rotation},shape.local)
+    return shape_transform_at(w,shape,body_transform_of(&w.bodies[shape.body]))
+}
+
+@(private)
+shape_transform_at :: #force_inline proc "contextless" (
+    w:^World,shape:^Shape,pose:Transform,
+) -> Transform {
+    xf:=xf_mul(pose,shape.local)
     if .Twin in shape.flags {xf=xf_mul(twin_through(w,shape),xf)}
     return xf
 }

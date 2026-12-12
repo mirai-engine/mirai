@@ -2,6 +2,7 @@ package physics_editor
 
 import "core:testing"
 import "mirai:core"
+import erender "mirai:engine/render"
 import "mirai:host"
 import phys "plugins:physics/runtime"
 import sim "plugins:physics/runtime/sim"
@@ -12,6 +13,34 @@ Collision_View_Test_World :: struct {
     using world:Test_World,
     physics:phys.Physics_State,
     settings:phys.Collision_Settings,
+    worlds:core.Table(core.World_Transform),
+    frame:core.Frame_Time,
+}
+
+@(test)
+collision_capture_draws_an_offset_shape_at_the_frame_sample :: proc(t:^testing.T) {
+    world:Collision_View_Test_World
+    if !test_world_init(t,&world) {return}
+    defer test_world_destroy(&world)
+    desc:=sim.world_desc_default()
+    desc.body_capacity,desc.shape_capacity,desc.contact_capacity,desc.joint_capacity=16,16,64,4
+    if !testing.expect(t,sim.world_init(&world.physics.world,desc)) {return}
+    world.physics.ready=true
+    e:=core.create(&world.entities)
+    core.add(&world.worlds,e,{previous={rotation=1,scale=1},
+        transform={position={4,0,0},rotation=1,scale=1}})
+    test_world_settle(&world)
+    body:=sim.body_create(&world.physics.world,{type=.Kinematic,position={4,0,0},rotation=1})
+    sim.shape_create(&world.physics.world,body,{geometry=sim.Box{{0.5,1,1}},user_data=u64(e),
+        transform={{2,0,0},1},filter={layers=1,block=0xffffffff}})
+    for alpha in ([3]f32{0,0.25,1}) {
+        world.frame.alpha=alpha
+        vertices:[24]erender.Debug_Vertex
+        lines:=erender.debug_lines_make(vertices[:])
+        collision_capture_draw(nil,test_world_ref(&world),&lines)
+        testing.expect_value(t,lines.count,24)
+        for vertex in vertices {testing.expect_value(t,abs(vertex.position.x-(2+4*alpha)),f32(0.5))}
+    }
 }
 
 // The Collision mode draws the shapes of the layers asked for, hidden behind

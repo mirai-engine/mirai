@@ -62,6 +62,65 @@ generated_collision_and_heightfield_survive_source_changes_and_retire_together :
 }
 
 @(test)
+collision_only_heights_own_their_samples_and_reuse_a_released_mesh_slot :: proc(t:^testing.T) {
+    assets:Assets
+    if !testing.expect(t,assets_init(&assets,{root="assets",capacity=1})) {return}
+    defer assets_destroy(&assets)
+    heights:=[6]f32{1,2,-2,4,5,9}
+    field:=Assets_Heightfield{heights=heights[:],columns=3,rows=2,cell={2,3,4},origin={1,1,1}}
+    id,ok:=assets_heightfield_generate(&assets,field)
+    if !testing.expect(t,ok) {return}
+    heights[2]=0
+    m:=&assets.meshes[assets.index[id].index]
+    testing.expect(t,m.handle==ASSETS_MESH_NONE && m.vertex_count==0 && m.index_count==0)
+    testing.expect_value(t,m.bounds_min,geom.Vec3{1,-5,1})
+    testing.expect_value(t,m.bounds_max,geom.Vec3{5,28,5})
+    held,found:=assets_heightfield(&assets,id)
+    testing.expect(t,found && held.heights[2]==-2)
+    testing.expect(t,assets_mesh_release(&assets,id))
+    next,added:=assets_heightfield_generate(&assets,field)
+    testing.expect(t,added && next!=id && len(assets.meshes)==1 && !assets_mesh_generated(&assets,id))
+}
+
+@(test)
+collision_only_triangles_own_their_copy_and_never_reach_a_renderer :: proc(t:^testing.T) {
+    assets:Assets
+    if !testing.expect(t,assets_init(&assets,{root="assets",capacity=2})) {return}
+    defer assets_destroy(&assets)
+    positions:=[4]geom.Vec3{{0,0,0},{1,0,0},{0,0,1},{1,0,1}}
+    indices:=[6]u32{0,2,1,1,2,3}
+    disabled:=[2]u8{4,1}
+    id,ok:=assets_collision_generate(&assets,{positions=positions[:],indices=indices[:]},disabled[:],"ground")
+    if !testing.expect(t,ok) {return}
+    positions[3],disabled[0]={9,9,9},0
+    m:=&assets.meshes[assets.index[id].index]
+    testing.expect(t,m.handle==ASSETS_MESH_NONE && assets_mesh_generated(&assets,id) && assets_mesh_collision_only(&assets,id))
+    testing.expect_value(t,m.bounds_max,geom.Vec3{1,0,1})
+    testing.expect_value(t,assets_mesh_disabled_edges(&assets,id)[0],u8(4))
+    buffer:geom.Mesh_Buffer
+    geom.mesh_buffer_init(&buffer)
+    defer geom.mesh_buffer_destroy(&buffer)
+    stored,colliding:=assets_collision(&assets,id,.None,.Mesh,&buffer)
+    testing.expect(t,stored && colliding && len(buffer.indices)==6 && buffer.positions[3]==geom.Vec3{1,0,1})
+    drawn,made:=assets_mesh_generate(&assets,{positions=positions[:],indices=indices[:]},options={collision=true})
+    testing.expect(t,made && !assets_mesh_collision_only(&assets,drawn),"a mesh that shows is no collision of its own")
+    testing.expect(t,assets_mesh_release(&assets,id) && !assets_mesh_collision_only(&assets,id))
+    hostile:=[?]struct{positions:[]geom.Vec3,indices:[]u32,disabled:[]u8}{
+        {positions[:2],indices[:3],nil},
+        {positions[:],indices[:5],nil},
+        {positions[:],{0,1,4},nil},
+        {positions[:],indices[:],{1}},
+        {positions[:],indices[:],{8,0}},
+        {{{0,0,0},{1,0,0},{transmute(f32)u32(0x7f800000),0,0}},indices[:3],nil},
+    }
+    for bad,at in hostile {
+        _,accepted:=assets_collision_generate(&assets,{positions=bad.positions,indices=bad.indices},bad.disabled)
+        testing.expectf(t,!accepted,"case %d is refused",at)
+    }
+    testing.expect_value(t,assets.stats.generated,1)
+}
+
+@(test)
 generated_heightfield_rejects_invalid_samples_without_registering_an_asset :: proc(t:^testing.T) {
     assets:Assets
     if !testing.expect(t,assets_init(&assets,{root="assets",capacity=4})) {return}
@@ -73,6 +132,9 @@ generated_heightfield_rejects_invalid_samples_without_registering_an_asset :: pr
         {heights[:],2,3,{1,1,1},{},nil,nil,nil,nil},
         {heights[:],max(int),2,{1,1,1},{},nil,nil,nil,nil},
         {heights[:],2,2,{1,0,1},{},nil,nil,nil,nil},
+        {{0,0,0,max(f32)},2,2,{1,2,1},{},nil,nil,nil,nil},
+        {{0,0,0,max(f32)},2,2,{1,1,1},{0,max(f32),0},nil,nil,nil,nil},
+        {heights[:],2,2,{max(f32),1,1},{max(f32),0,0},nil,nil,nil,nil},
         {heights[:],2,2,{1,1,1},{transmute(f32)u32(0x7f800000),0,0},nil,nil,nil,nil},
         {heights[:],2,2,{1,1,1},{},{0,0},nil,nil,nil},
         {heights[:],2,2,{1,1,1},{},{0,2,0,0},nil,nil,nil},
@@ -85,6 +147,8 @@ generated_heightfield_rejects_invalid_samples_without_registering_an_asset :: pr
     }
     for &field in cases {
         _,created:=assets_mesh_generate(&assets,mesh,options={heightfield=&field})
+        testing.expect(t,!created)
+        _,created=assets_heightfield_generate(&assets,field)
         testing.expect(t,!created)
     }
     heights[1]=transmute(f32)u32(0x7fc00000)
@@ -108,11 +172,23 @@ generated_releases_log_invalidates_only_known_ids_and_falls_back_when_outdated :
     id,created:=assets_mesh_generate(&assets,mesh)
     if !testing.expect(t,created && assets_mesh_release(&assets,id)) {return}
     changes,local:=assets_structure_changes(&assets,first)
-    testing.expect(t,local && len(changes)==1 && changes[0].id==id)
+    testing.expect(t,local && len(changes)==1 && changes[0].id==id && changes[0].draw_only)
+    solid,ok:=assets_mesh_generate(&assets,mesh,options={collision=true})
+    if !testing.expect(t,ok && assets_mesh_release(&assets,solid)) {return}
+    changes,local=assets_structure_changes(&assets,first)
+    testing.expect(t,local && len(changes)==2 && changes[1].id==solid && !changes[1].draw_only)
+    assets.structure+=1
+    assets_structure_changed(&assets,id)
+    _,local=assets_structure_changes(&assets,first)
+    testing.expect(t,!local,"a gap before the newest changes requires a complete refresh")
+    first=assets.structure
     for _ in 0..<ASSETS_STRUCTURE_LOG {
         id,created=assets_mesh_generate(&assets,mesh)
         testing.expect(t,created && assets_mesh_release(&assets,id))
     }
+    changes,local=assets_structure_changes(&assets,first)
+    testing.expect(t,local && len(changes)==ASSETS_STRUCTURE_LOG)
+    assets_structure_changed(&assets,id)
     _,local=assets_structure_changes(&assets,first)
     testing.expect(t,!local,"a stale consumer refreshes after the bounded log was overwritten")
     previous:=assets.structure

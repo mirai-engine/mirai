@@ -21,7 +21,7 @@ an_automatic_slope_rule_fades_over_several_samples :: proc(t:^testing.T) {
     rock.auto.enabled,rock.auto.slope=true,{math.PI/6,math.PI/2}
     testing.expect(t,source_layer_set(&s,0,LAYER_DEFAULT) && source_layer_set(&s,1,rock))
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&s,{0,0,0},&mesh,false))
+    testing.expect(t,chunk_build(&s,{0,0,0},&mesh))
     cover:=proc(m:^Chunk_Mesh,x,z:int) -> f32 {return weights_float(Weights(m.maps.control[z*65+x]&~WEIGHT_HOLE))[1]}
     steepest,between:=f32(0),0
     for z in 0..<65 {for x in 0..<64 {
@@ -65,7 +65,7 @@ coarse_levels_take_normals_over_their_own_step_and_neighbors_share_them :: proc(
     }}
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
     lod:=Chunk_Lod{level=3,sides={3,3,3,3}}
-    testing.expect(t,chunk_build(&rough,{0,0,0},&mesh,false,lod))
+    testing.expect(t,chunk_build(&rough,{0,0,0},&mesh,lod))
     chunk_in_terrain(&mesh)
     worst:=f32(0)
     origin:=source_origin(&rough)
@@ -83,7 +83,7 @@ coarse_levels_take_normals_over_their_own_step_and_neighbors_share_them :: proc(
     shared:=0
     for i in 0..<4 {
         coord:=chunk_coord(&rough,i)
-        testing.expect(t,chunk_build(&rough,coord,&mesh,false,test_chunk_lod(&rough,levels[:],coord)))
+        testing.expect(t,chunk_build(&rough,coord,&mesh,test_chunk_lod(&rough,levels[:],coord)))
         chunk_in_terrain(&mesh)
         for p,v in mesh.geometry.positions {
             key:=[2]f32{p.x,p.z}
@@ -106,8 +106,8 @@ far_rays_find_a_large_paged_heightfield_and_chunks_keep_picking_triangles :: pro
     }
     assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root="assets",capacity=8}));defer host.assets_destroy(&assets)
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&s,{3,0,3},&mesh,false,{level=2,sides={2,2,2,2}}))
-    id,made:=chunk_publish(&assets,&mesh,false,picking=true)
+    testing.expect(t,chunk_build(&s,{3,0,3},&mesh,{level=2,sides={2,2,2,2}}))
+    id,made:=chunk_publish(&assets,&mesh,picking=true)
     testing.expect(t,made)
     buffer:geom.Mesh_Buffer;geom.mesh_buffer_init(&buffer);defer geom.mesh_buffer_destroy(&buffer)
     testing.expect(t,host.assets_geometry(&assets,id,.None,&buffer) && len(buffer.indices)==len(mesh.geometry.indices),"a chunk without a collider keeps triangles to pick")

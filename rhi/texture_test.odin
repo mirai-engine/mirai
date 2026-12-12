@@ -112,3 +112,25 @@ the_bytes_of_a_texture_are_those_of_its_levels :: proc(t: ^testing.T) {
 	testing.expect_value(t, texture_desc_bytes(volume), u64(8 * 4 * 16 * 4))
 	testing.expect_value(t, texture_desc_bytes({}), u64(0))
 }
+
+// The alignment goes between levels, including small tails of layered images.
+@(test)
+texture_staging_validates_each_level_before_recording :: proc(t: ^testing.T) {
+	d := new(Device)
+	defer free(d)
+	desc := Texture_Desc{width = 3, height = 3, mip_levels = 2, format = .R8_Unorm, layers = 2}
+	data: [18]u8
+	Case :: struct {levels: [][]u8, bytes: u64}
+	for c in ([]Case{
+		{nil, 0},
+		{{data[:]}, 18},
+		{{data[:], data[:2]}, 34},
+		{{data[:17], data[:2]}, 0},
+		{{data[:], data[:1]}, 0},
+		{{data[:], data[:2], data[:1]}, 0},
+	}) {
+		testing.expect_value(t, texture_upload_size(d, desc, c.levels), c.bytes)
+	}
+	desc.layers, desc.depth = 1, 2
+	testing.expect_value(t, texture_upload_size(d, desc, {data[:]}), u64(0))
+}

@@ -173,6 +173,9 @@ demo enables. How an `editor/` adds steps, panels and tools:
 - **`abilities`** (`Runtime`, `Editor`; depends on `physics`, `locomotion` and `animation`):
   abilities as `Ability` and `Ability_Kit` rows of game data, the `Ability_User` that runs them,
   effects and the `abilities.*` methods. Contract in [abilities](../../mirai-abilities/SKILL.md).
+- **`inventory`** (`Runtime`, `Assets`): grid stacks, equipment, atomic transfers and crafting
+  jobs. The project supplies rows of `Inventory_Item` and `Craft_Recipe`
+  ([inventory](../../../../docs/game/core/inventory.md)).
 - **`spawn`** (`Runtime`, `Editor`): spawn points and bodies for the players, which it destroys
   with their seat; the Spawn card of Create
   ([spawn points](../../mirai-gameplay/references/control.md#spawn-points)).
@@ -235,8 +238,7 @@ demo enables. How an `editor/` adds steps, panels and tools:
   measured once (`stuck_watch`), for the monitors, `play.observe` and the bot. The game
   template enables it; none of its tools are listed by MCP by default, which the playtester
   agent reaches through `call`.
-- **`profiler`** (`Editor`, development) and **`tracy`** (`Runtime`, development): captures panel
-  of `profile.*` and Tracy GUI client. See [profiling](profiling.md).
+- **`tracy`** (`Runtime`, development): Tracy GUI client. See [profiling](profiling.md).
 - **`vfx`** (`Runtime`, `Editor`, `Shaders`; no dependencies: its particles take the gravity and
   wind of the `engine/volume` volumes): GPU [particles](../../mirai-world/references/vfx.md), their
   `.particle` format, the inspector and document of an effect and the `particle.*` methods.

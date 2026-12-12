@@ -156,7 +156,7 @@ program_compute :: proc(r: ^Renderer, table: ^Program_Computes, program: Program
 			program_missing(r, fmt.bprintf(name[:], "%s%s%s.comp", stem, "_" if variant != "" else "", variant), program.id)
 		}
 	} else if table.pipelines[program.id] == 0 && table.codes[program.id] != nil && !early {
-		pipeline_urgent(r, &table.pipelines[program.id])
+		pipeline_asked(r, &table.pipelines[program.id], needed = true)
 	}
 	return table.pipelines[program.id]
 }

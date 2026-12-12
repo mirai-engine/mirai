@@ -81,3 +81,40 @@ mesh_build_refuses_what_is_not_a_number :: proc(t:^testing.T) {
         free_all(context.temp_allocator)
     }
 }
+
+// Each face gets its own slot, vertices and cluster. The tetrahedron
+// spans 65280 grid steps and its faces have different local origins.
+@(test)
+mesh_closed_pairs_quantized_edges_across_clusters :: proc(t:^testing.T) {
+    closed,ok:=mesh_closed({levels=[]Mesh_Level{{}}})
+    testing.expect(t,ok && !closed)
+    points:=[][3]f32{{0,0,0},{255,0,0},{1,255,0},{1,1,255},{0,0,1},{255,0,1},{1,255,1}}
+    Case :: struct {faces:[]u32,closed:bool}
+    cases:=[]Case{
+        {{0,2,1,0,1,3,1,2,3,2,0,3},true},
+        {{0,2,1,0,1,3,1,2,3,2,0,3,0,0,1},true},
+        {{0,2,1,0,1,3,1,2,3},false},
+        {{0,2,1,0,1,3,1,2,3,2,3,0},false}, // reversed face
+        {{0,1,2,4,6,5},false},              // equal and opposite, apart
+        {{0,1,2,0,2,1,0,1,2,0,2,1},false}, // two pairs per edge
+        {{0,0,1},false},
+    }
+    for c in cases {
+        vertices:=make([]Vertex,len(c.faces),context.temp_allocator)
+        indices:=make([]u32,len(c.faces),context.temp_allocator)
+        for point,i in c.faces {
+            vertices[i]={position=points[point]-{3e6,3e6,3e6},material=u32(i/3)}
+            indices[i]=u32(i)
+        }
+        g:Mesh_Geometry
+        if !testing.expect(t,mesh_build({vertices=vertices},indices,&g,context.temp_allocator)) {continue}
+        testing.expect_value(t,len(g.clusters),len(indices)/3)
+        testing.expectf(t,(.Closed in g.flags)==c.closed,"faces %v",c.faces)
+        if c.closed {
+            testing.expect(t,g.clusters[0].position!=g.clusters[2].position)
+            testing.expect_value(t,g.position_step,f32(1.0/256))
+        }
+        indices[0]=u32(len(vertices))
+        testing.expect(t,!mesh_build({vertices=vertices},indices,&g,context.temp_allocator))
+    }
+}

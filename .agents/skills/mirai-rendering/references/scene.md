@@ -94,14 +94,21 @@ render.materials_update(r, materials[:], []u32{row}) // row n reads materials[n 
 
 ## Visual instances
 
+- A producer publishes `Generated_Mesh.origin` in entity-local metres with its mesh and values.
+  Zero places the mesh on the entity. `mesh_of` can return the origin with the selected renderer
+  (an authored renderer takes precedence). `mesh_transform` applies it after sampling the owner,
+  with signed scale and rotation. `instance_place` keeps the anchor separate for precision.
+  Changing the origin starts a fresh motion history for the same object, even during compaction.
 - `copy_owner` / `copy_variant` separate motion histories for extra instances of one entity while
   keeping its GPU `object_id`. `uniform_color` skips vertex-color tinting (programs still read it)
   and shares resident geometry.
 - **Replacement** (`host.extras_instance_add` with `replace_source = true`, `hidden = true` hides
   source too): one-frame visual substitute; leaves picking, colliders, scenes and undo untouched.
 - **Posed mesh** (`engine/render` `Posed_Meshes`, `posed_set`/`posed_drop`): GPU-posed copy (skin,
-  `Deform`, imprint, displaced terrain) becomes the entity's mesh; owner drops pose before removing
-  the mesh.
+  `Deform`, imprint, displaced terrain) becomes the entity's mesh. Poses normally match its source.
+  A deformer with its own topology and the same material slots sets `Posed_Mesh.replace_source`.
+  Drawing and ray bounds follow the pose. Picking keeps the entity's mesh. Drop the pose before
+  removing its source.
 
 ## Instance batches
 
@@ -113,6 +120,19 @@ G-buffer and rays with scene instances.
   distances or `Rays_Only` without ray flags; set to what it holds, `batch_holds`, it changes
   nothing: no light, table or revision), `batch_remove` (generational), `batch_count`,
   `batch_records`, `batch_info`, `batches_revision`, `batches_wind`, `batch_ray` (CPU level-0 pick).
+- **Coherent replacements.** `batch_stage` takes one nonempty CPU block in the real world.
+  The producer limits work per update. Instances, colors, custom values, material values and
+  software trees upload as immediate dirty ranges with geometry. Reserve groups and native
+  TLAS room while the old version still draws. A hidden block retains materials but has no
+  draw row, shadow, light change, pick or entry in either tracer. `batch_status` can return
+  `Ready` immediately. The frame copies even the last block before drawing, just like `batch_set`.
+  A streaming mesh keeps it `Pending`. A replacement waits for the mandatory native BLAS too.
+  Only when there is no old version, pass `initial = true` to both status and publish. This
+  permits a fully loaded mesh to build that BLAS in the draw's command list. A removed mesh,
+  expired handle, refused mandatory cut or lost device gives `Failed`. On failure or cancellation
+  remove every new block with `batch_remove`. Once all are `Ready`, call `batch_publish` for each
+  and remove the old blocks between frames. The next draw writes compact rows and group words,
+  uses the current wind and rebuilds the scene TLAS. Status queries are for staged handles only.
 - **Layout & world.** `Batch_Desc` (`engine/render.batch_desc`; derived rows live with the batch),
   `Batch_Instance` (`batch_instance`: f32 pos, 10-bit `quat_pack`, half-float scale; static),
   optional `batch_color(tint, wet)`. A scale of 0 on an axis (`-0` too) hides that instance
@@ -210,25 +230,50 @@ batch that casts shadows.
   Uses host `rhi.Memory.Staging` per flight + immediate; failed reservation keeps dirty ranges.
 - **Pools (`render/pools.odin`).** `pool_room`/`pool_reserve` grow with slack and GPU-copy old
   contents. OOM skips the request, sets `Stats.problem`, and blocks retries of that size until
-  equal bytes are freed. Native BLAS decodes cap at `BLAS_INPUT_TRIANGLES`/frame; inputs >
-  `UPLOAD_FRAME_BYTES` stream via `Upload_Fill.Inputs`. Previews register immutable meshes via
+  equal bytes are freed. The CPU mirrors of vertices, indices and software BVH nodes reserve
+  virtual address space up to the device storage range, commit pages on demand and decommit
+  them on `meshes_clear`.
+  Native BLAS refinements share a `BLAS_INPUT_TRIANGLES` target. Immediate geometry includes
+  the mandatory cut in its submission. After a refusal the mesh keeps its pooled source, releases
+  its upload slot and waits for at least `POOL_RETRY_BYTES` to go. Other meshes can proceed.
+  A missing mandatory cut hides instances, poses and batches until it succeeds. An optional
+  cut can wait while the mandatory one is traced.
+  Generated geometry can prepare indexed positions and triangles with `mesh_ahead_make`.
+  Previews register immutable meshes via
   `host.assets_mesh_generate` ([host](../../mirai-core/references/host.md#loaded-assets)).
+
+A switch to hardware with more missing meshes than slots or more native inputs than a frame
+keeps tracing the scene by software during preparation. `Settings.trace_mode` holds the request,
+`hardware_ray_tracing_active` the effective choice and `hardware_rt_note` the reason. The switch
+finishes between frames once all mandatory cuts exist. Selecting software cancels native work.
 
 ## Geometry over several frames
 
 `render/geometry_uploads.odin`: fixed `GEOMETRY_UPLOADS` queue, zero stable-frame allocations.
 
-- `mesh_add_over_frames` (plus large `skin_create` > `UPLOAD_FRAME_BYTES` or referencing queued
-  meshes/bindings, and large BLAS inputs) streams ranges across frames; falls back to immediate if
-  `!mesh_upload_room`. `render.mesh_ahead_make` precomputes cuts/stream data on a worker thread.
+- `mesh_add_over_frames` refuses a full queue without taking the mesh or dirtying any ranges.
+  Retry when `mesh_upload_room`. `render.mesh_ahead_make` can precompute cuts and stream data
+  on a worker thread. A deferred mesh retains one slot through its native input copies.
 - CPU copies fill lazily (`Upload_Fill`); keep passed geometry/cuts alive while
   `mesh_upload_pending`. Early CPU readers flush via `mesh_filled`; `batch_ray` skips uploading
   meshes. Shares `UPLOAD_FRAME_BYTES`/frame with `texture_uploads_record` (textures <= half while
-  geometry is queued).
-- **Hidden until complete.** Instances stay `INSTANCE_FLAG_COLLAPSED` (skipped by `scene_move` and
-  outlines), batches unbuilt and BLAS/pose deferred until `geometry_uploads_install` reveals all
-  after the last range (`mesh_uploading`). `Mesh_Upload.serial` guards slot reuse; `mesh_remove`
-  cancels uploads and clears `INSTANCE_FLAG_COLLAPSED`.
+  geometry is queued). Geometry resumes after the last slot served. The first unfinished
+  texture gets the next turn if it sent no rows, or yields to the next slot if it sent some.
+  Shorter rows can still use the remaining bytes. The 4 MiB covers deferred ranges, their
+  mesh rows, native inputs and fresh levels. Geometry and inputs that fit together can go in
+  the same turn. Immediate ranges (including generated meshes), pool moves and retained mip
+  copies are separate.
+- **First draw.** Before programs, poses, shadows, batches and views, `geometry_uploads_install`
+  reserves the first whole meshes in queue order. It leaves half for pending levels and counts
+  dirty mesh rows (the whole table on growth), the actual ranges and the mandatory native cut.
+  Optional cuts first wanted by this draw follow later. Copies and builds precede all passes on
+  the same command list. Only a completed upload with a traceable cut reports `Mesh_Ready`.
+- The rest stay `INSTANCE_FLAG_COLLAPSED` (skipped by moves and outlines). A late shortfall or
+  refused mandatory build also keeps instances, poses and batches out of the draw.
+  `geometry_uploads_retire` reveals completed transfers between frames. The host runs it before
+  admitting waiting reads so they can take the slots freed by the previous frame.
+  `Mesh_Upload.serial` guards slot reuse. `mesh_remove` cancels the transfer unless a pose
+  still owns the mesh.
 
 ```odin
 if render.mesh_upload_room(r) {

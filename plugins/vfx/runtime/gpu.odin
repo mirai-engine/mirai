@@ -1023,11 +1023,31 @@ pool_kinds :: proc(pool:^Pool) {
     }
 }
 
+// The stage the sprites, ribbons or beams of an emitter are blended with, or
+// its meshes: of the Surface program of its material with `program`.
+@(private)
+blend_stage :: proc(desc:^Emitter_Desc,program:u32=0) -> erender.Stage_Pipeline_Desc {
+    stage:=erender.Stage_Pipeline_Desc{stage=.Blend,shader="particle_sprite",blend=.Premultiplied,name="particles blended",program=program}
+    // A Mesh particle blends as its material says: an additive material gives its light
+    // without alpha in the premultiplied blend.
+    switch {
+    case desc.info.render==.Mesh:    stage.shader,stage.fragment="particle_mesh_blend","particle_sprite"
+    case desc.info.blend==.Additive: stage.blend,stage.name=.Additive,"particles additive"
+    case desc.info.blend==.Multiply: stage.blend,stage.name=.Multiply,"particles multiplied"
+    }
+    return stage
+}
+
 // Groups the frame slots and keeps one pipeline span per program in use.
+// False while a program lacks its pipelines, with those of every program in
+// use asked for, and those the sprites of each emitter blend with for the
+// program of its material: the driver has them all at once, not one after
+// another as the frames come to draw with each.
 @(private)
 programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^host.Assets) -> bool {
     pool:=&sync.pool
     p:=&sync.pipelines
+    ready:=true
     clear(&p.groups)
     clear(&p.by_program)
     if reserve(&p.groups,pool.order_count+1)!=nil {return false}
@@ -1036,6 +1056,11 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
         s:=&pool.slots[at]
         id:=s.desc.program.id
         index:=0
+        if s.desc.material!=0 && s.desc.info.render!=.Mesh && s.desc.info.render!=.Light && !emitter_distorts(&s.desc) {
+            if material:=erender.material_program(renderer,s.desc.material);material!=0 {
+                erender.stage_pipeline(renderer,blend_stage(&s.desc,material))
+            }
+        }
         if id!=0 {
             found:bool
             index,found=p.by_program[id]
@@ -1053,7 +1078,7 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
                 if program!=nil && len(program.stages)>0 {
                     each.stage=erender.stage_pipeline(renderer,{stage=.Simulate,shader=fmt.tprintf("particle_stage__%s",name),name="particle stage"})
                 }
-                if each.emit==0 || each.simulate==0 {return false}
+                ready&&=each.emit!=0 && each.simulate!=0
                 if _,err:=append(&p.groups,each);err!=nil {return false}
             }
         }
@@ -1062,6 +1087,7 @@ programs_find :: proc(sync:^Particle_Sync,renderer:^erender.Renderer,assets:^hos
         span.births||=!s.draining && s.desc.program.births
         span.prepare||=!s.draining && s.desc.program.prepare
     }
+    if !ready {return false}
     for at in pool.order[:pool.order_count] {
         s:=&pool.slots[at]
         if s.desc.event_target==0 {continue}
@@ -1105,8 +1131,7 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
     if pool.slot_end==0 {return true}
     p:=&sync.pipelines
     simulate:=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_simulate",name="particle simulate"})
-    if simulate==0 {return false}
-    if simulate!=p.simulate || p.reloads!=app.shaders.reloads {
+    if simulate==0 || simulate!=p.simulate || p.reloads!=app.shaders.reloads {
         groups,by_program:=p.groups,p.by_program
         p^={reloads=app.shaders.reloads,groups=groups,by_program=by_program}
         p.data_copy=erender.stage_pipeline(app.renderer,{stage=.Simulate,shader="particle_data_copy",name="particle data copy"})
@@ -1125,7 +1150,11 @@ particles_frame :: proc(sync:^Particle_Sync,app:^host.App,lights:=u32(PARTICLE_L
         p.additive=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Additive,name="particles additive"})
         p.alpha=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Premultiplied,name="particles blended"})
         p.multiply=erender.stage_pipeline(app.renderer,{stage=.Blend,shader="particle_sprite",blend=.Multiply,name="particles multiplied"})
-        if p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 || p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.bones==0 || p.stage==0 || p.volume_light==0 || p.world_texture==0 || p.additive==0 || p.alpha==0 || p.multiply==0 || p.volume==0 {return false}
+        if simulate==0 || p.shift==0 || p.begin==0 || p.emit==0 || p.finish==0 || p.sort==0 || p.mesh_draws==0 || p.surface==0 || p.bones==0 || p.stage==0 || p.volume_light==0 || p.world_texture==0 || p.additive==0 || p.alpha==0 || p.multiply==0 || p.volume==0 {
+            // With those of the programs in use, asked for at once: the threads of the renderer make them together.
+            programs_find(sync,app.renderer,app.assets)
+            return false
+        }
         p.simulate=simulate
         pool.regroup=true
     }
@@ -1544,15 +1573,9 @@ particles_sprites :: proc(pass:^erender.Pass,user:rawptr) {
         // The stage of its program, with the fragment of the Surface program of its material.
         desc:=&pool.slots[draw.slot].desc
         if emitter_distorts(desc) {distorting+=1;continue}
-        // A Mesh particle blends as its material says: an additive material gives its light
-        // without alpha in the premultiplied blend.
-        mesh:=desc.info.render==.Mesh
-        stage:=erender.Stage_Pipeline_Desc{stage=.Blend,shader="particle_sprite",blend=.Premultiplied,name="particles blended"}
-        if !mesh && desc.info.blend==.Additive {stage.blend,stage.name=.Additive,"particles additive"}
-        if !mesh && desc.info.blend==.Multiply {stage.blend,stage.name=.Multiply,"particles multiplied"}
-        if mesh {stage.shader,stage.fragment="particle_mesh_blend","particle_sprite"}
+        stage:=blend_stage(desc)
         params:=Params{emitter=draw.slot,pass=u32(pass.glass),media=media}
-        if !mesh {
+        if desc.info.render!=.Mesh {
             stage.program=erender.pass_material_program(pass,desc.material)
             pipeline:=erender.pass_stage_pipeline(pass,stage)
             if pipeline==0 {continue}

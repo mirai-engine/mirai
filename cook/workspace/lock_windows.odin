@@ -24,6 +24,6 @@ lock_try :: proc(path:string,mode:=Lock_Mode.Exclusive) -> (handle:uintptr,taken
 }
 
 @(private)
-lock_close :: proc(handle:uintptr) {
+lock_close :: proc(handle:uintptr,hand_over:=false) {
     win.CloseHandle(win.HANDLE(handle))
 }

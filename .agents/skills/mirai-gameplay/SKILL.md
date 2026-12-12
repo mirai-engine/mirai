@@ -2,12 +2,13 @@
 name: mirai-gameplay
 description: Write games with the game libraries of `engine/scene`, `engine/volume`,
   `engine/render`, `engine/input`, `engine/camera`, `engine/audio`, `engine/gui` and `engine/save`,
-  with the plugins `spawn`, `spawn_physics`, `cinematics` and `streaming`. Covers per-zone values
-  (gravity, wind, reverb, view and fog volumes), runtime prefabs, action-based input, player seats,
-  driving bodies and cameras, spawn points, saves (slots, autosave, checkpoints), cinematics,
-  section streaming, named tags, interaction (focus, use and hold of targets, aim), debug draw,
-  mounts and vehicles (boats, submarines, turrets), the `demo` project,
-  and the game templates. Use when writing game code against
+  with the plugins `spawn`, `spawn_physics`, `cinematics`, `streaming`, `inventory` and `modular`.
+  Covers per-zone values (gravity, wind, reverb, view and fog volumes), runtime prefabs,
+  action-based input, player seats, driving bodies and cameras, spawn points, saves (slots,
+  autosave, checkpoints), cinematics, section streaming, inventory, equipment, crafting, named
+  tags, interaction (focus, use and hold of targets, aim), debug draw, mounts and vehicles (boats,
+  submarines, turrets), modules that join at ports and flood (bases, dry rooms), the `demo`
+  project, and the game templates. Use when writing game code against
   those libraries, building a game from a template, or looking for where a game feature lives
   (enemies, NPCs and mining games are in `mirai-world`, attacks and skills in `mirai-abilities`).
 ---
@@ -32,6 +33,8 @@ the same attributes and no private paths. Declaration and parameter binding:
   `scene.Interactor`), and game-step debug draw:
   [gameplay helpers](../../../docs/game/core/gameplay.md).
   Cooldowns and countdowns are `core` fields: [waiting](../../../docs/game/core/waiting.md).
+- Grid stacks, equipment, atomic requests, recipe dependencies and durable crafting jobs:
+  [inventory](../../../docs/game/core/inventory.md).
 - A region of the world (`Volume`: the one shape, containment and overlap test), the per-zone
   values in it (`Wind`, `View_Volume`, `Audio_Reverb`, `Gravity`, `Fog_Volume`) and their single
   algorithm, and the one path on the ground (`Spline`: roads, rivers, routes):
@@ -48,6 +51,11 @@ the same attributes and no private paths. Declaration and parameter binding:
 - Boats, submarines and turrets (plugin `vehicles`: `Vehicle`, `Thruster`, `Aim`) and getting in
   and out through an `inp.Mount`: [vehicles](../../../docs/game/character/vehicles.md) and
   [driving](references/control.md#driving).
+- Parts that join at ports and whose air floods and drains (plugin `modular`: `Module`, `Port`,
+  `Enclosure`, `modular.join`/`separate`/`seal`; one writer of `Port`, `modular_join`, while
+  `phys.Fluid` and `Enclosure` are `shared`; hulls by union-find over symmetric unsealed joined
+  ports, rebuilt on a change of ports, modules or parents):
+  [modules](../../../docs/game/world/modules.md).
 - Declare an input action (`inp.Action`), its default bindings, `Input_Settings` and renaming it:
   [actions](references/control.md#actions). Input contexts (menus, vehicles) and chords:
   [contexts](references/control.md#contexts), [chords](references/control.md#chords).
@@ -185,6 +193,8 @@ the same attributes and no private paths. Declaration and parameter binding:
 - Types of the affected library and its consumers:
   `mirai check demo/game -collection:plugins=plugins`, `mirai check templates/game/game` and
   `mirai check demo` (its game, editor and content tool).
+- Inventory, equipment and crafting: `mirai test plugins/inventory/runtime inventory_test.odin`
+  (atomic transfers, dependencies, cancellation and a job through a save and a corrupt slot).
 - `engine/input`: `mirai test engine/input` (map built with the defaults, read by id, names that
   the code does not declare, devices per slot, re-arming, contexts and their capture, chords in
   `Input_Settings` and the problems of a rejected request); the chord tie-break, in

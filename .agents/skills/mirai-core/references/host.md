@@ -85,13 +85,24 @@ app_frame_end     mixer, drawing, pacing
 - **Game loop:** accumulates `dt * (1 + Frame_Time.dilation) * Clock` (0 if paused), capped at
   `max_ticks_per_frame` (overflow counted in `ticks_dropped`), requires `core.Time` and
   `core.Frame_Time`. `ticks_steady` smooths jitter within half a tick (`Frame_Time.lag` keeps
-  `alpha` smooth); `step=true` runs one tick without dilation. Runs `Input` once, `Fixed` per
+  `alpha` smooth). An explicit step runs one tick without dilation and presents its end
+  (`alpha = 1`), also on replay. UI-only redraws keep the sample. Runs `Input` once, `Fixed` per
   tick (`core.time_advance`; transient input edges/deltas clear between ticks), then `Frame`,
   `Late`, `Ui`, `Render`. `app_tick_replay` replays `Fixed` (rollback) without touching
   `Frame_Time` and sets `Problems.resimulating`.
 - **Input filtering:** `Frame_Input` fills even on 0-tick frames. `game_input_blocked` and
   `game_input_excluded` apply to both `Input` and `Frame_Input`; `app_input_add` delivers once
   to next frame and once to next tick.
+- With asynchronous pipelines, local play waits for a draw with the requested material programs,
+  pipelines and arriving meshes and textures in place. Finer texture levels may keep streaming.
+  In a standalone run the fixed clock stops during this wait. UI and frame work continue.
+  Libraries may only raise `Frame_Input.preparing` while finishing setup for the first tick.
+  The host alone clears it before each frame and writes the device state.
+  Explicit steps and network clocks keep advancing. Replays take their recorded tick counts.
+  `Frame_Input.view_ready` belongs to the world on screen.
+  `app_scene_replaced` resets it after a root swap. Section changes and rollback leave it alone.
+  `Input.awaiting_view` travels with recorded input. A waiting frame with no tick drops its
+  gameplay edges and deltas so they cannot reach a later tick. UI still sees the frame.
 - **Editor loop:** runs all phases once with `dt = 0`, `Time.playing = false`, `alpha = 1` (Play
   worlds keep game `Time`/`Frame_Time`/`Fixed`).
 - **Frame extras & views:** `^host.Frame_Extras` (`extras_*`: layers, world panels, debug lines,
@@ -102,14 +113,21 @@ app_frame_end     mixer, drawing, pacing
   `app_views_set`, `app_player_rect` (`app.player_tiles`), `app.scene` viewport sub-rect.
 - **Profiling (`profile.odin`):** `profile_start(app, frames, memory)` captures main/worker
   zones, renderer stats, and per-pass GPU timestamps (completed `rhi.MAX_FRAMES_IN_FLIGHT`
-  submissions later; zero-alloc after first reserve; overflow in `lost`). Live readers call
+  submissions later). On stop it collects outstanding submissions without drawing extra frames.
+  Frame roots survive overflow. `lost` counts CPU zones and `lost_passes` counts GPU details.
+  `profile_origin` names the submitting step and activity of a zone. Each allocation belongs to
+  its innermost zone on that thread. In a main-thread step, use `host.profile_part(app, name)`
+  with a literal name for a batch of work, then `base.profile_end(zone)`. It inherits the step
+  and activity, including in nested scopes. Keep worker jobs on their own rings. Live readers call
   `profile_request` each frame. Optional `memory` samples `core.world_memory` (container
   capacities, not string bytes or non-storage allocs), `base.process_memory`, and device
   memory ([`profile.*`](../../mirai-agent-api/references/methods.md#profiling)).
 - **Load profiling (`load_profile.odin`):** always-on last load per kind (`load_open`,
   `load_ready`, `load_report`, `Load_Tally`, `LOAD_NO_ZONE`). Resident after first drawn frame
   with no asset/pipeline/anim/library work busy (+1 game tick if game loop ran). Player logs
-  `Startup` and loads to stderr.
+  `Startup` and loads to stderr. Local control is timed separately from residency. A drawn
+  game tick needs a focused drive and a body whose collision and local sections are ready.
+  The player reports this once even if an intro held input beyond residency.
 
 ## The player
 
@@ -168,8 +186,8 @@ process (editor), reads input from stdin, mutes audio when unfocused, and exits 
 
 `host/library.odin` loads project dynamic libraries exporting `mirai_project_info`:
 
-- `project_library_load(path, generation)` copies to `<name>-live-<pid>-<generation>` so
-  rebuilds never lock the output (gen 0 cleans dead PID copies). `project_library_unload` is
+- `project_library_load(path, allocator)` copies to `<name>-live-<pid>-<random>` so
+  rebuilds never lock the output. Dead PID copies are cleaned at load. `project_library_unload` is
   only safe once no `World_Info` pointers remain in use (editor keeps old libs until exit,
   [reload](../../mirai-editor/references/editor.md#build-and-reload)).
 - `World`/`Shared`/`Editor` reserve `WORLD_RESERVE` virtual space; `app_worlds_migrate(app, m,
@@ -199,20 +217,27 @@ allocate.
   `assets_prepare` (incl. `render.mesh_ahead_make`, `assets_mesh_rigged`,
   `assets_limits(tail=true)`) + `assets_take` (no-op if loaded/changed). Active loads share
   `LOAD_FRAME_SECONDS` and `LOAD_FRAME_BYTES` (`assets_load_share`/`alone`/`whole` with
-  `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). Oversized textures (`over_frames=true`,
-  `TEXTURE_TAIL`) and meshes upload over frames
-  ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling),
-  [several frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
+  `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). A reserved first asset takes its turn even
+  during an urgent load. A section gives back priority when the source leaves and releases its
+  reservation on cancellation, before background reads finish. With `over_frames=true`,
+  oversized textures (above `TEXTURE_TAIL`) and **all** prepared meshes use the upload queue.
+  A mesh that fits its turn can draw in the frame that takes it. Keep its source through the copy
+  ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling), [several
+  frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
   `app_assets_uploading`); far meshes publish whole via `assets_mesh_publish` +
   `assets_render_geometry_rays`.
 - **Arrival streaming (`assets_streaming.odin`):** with jobs + renderer (`Assets.arrive`),
   materials/meshes stream in background (`ASSET_ARRIVALS`, `assets_arrivals_settle`,
   `assets_mesh_shown`, `app_assets_arriving`) without blocking a frame; while a load is under
-  way they have the whole frame (`assets_load_follow`), a large mesh costs its frame nothing and
-  one waiting for upload room lets the next go; direct `assets_texture`/`assets_mesh` loads whole.
+  way they have the whole frame (`assets_load_follow`). The renderer charges mesh copies to its
+  shared upload budget. An arrival waiting for upload room lets the next go. Resume at the first
+  ready arrival or level the budget missed. Direct `assets_texture`/`assets_mesh` loads whole.
+  The reader joins BC planes for chains starting at or below `TEXTURE_TAIL` so their first
+  upload can share staging with other textures.
 - **Job release (`assets_release.odin`):** `app_assets_take`/`release`/`release_file`/
   `app_release` free prepared data in background (`app_assets_releases_step` in
-  `app_frame_begin`, waiting for in-flight GPU uploads).
+  `app_frame_begin`). Reserve ownership before lending any source to the renderer. Keep it
+  until the upload completes or the matching request is cancelled.
 - **Mutation & mounts:** `app_asset_changed`, `assets_material_set`, `assets_reload` (keeps old
   on error), `assets_scan`/`assets_refresh`, `assets_mount`/`assets_unmount` (guest mounts,
   unwatched, never shadow shipped ids).
@@ -233,6 +258,12 @@ id (never reused; input buffers freeable on return):
   `hull_sizes` via `assets_collision_hulls`
   ([colliders](../../mirai-physics/references/engine.md#collider-fields))). Query with
   `assets_mesh_generated`, `assets_heightfield`, `assets_mesh_disabled_edges`.
+- `assets_heightfield_generate` copies just the collision samples and cell data, with no
+  renderer handle. Its bounds include the field origin and scale. Free it with
+  `assets_mesh_release` when the last collider lets it go.
+- `assets_collision_generate` copies just triangles (and their disabled edges) for a `Mesh`
+  collider, with no renderer handle either (`assets_mesh_collision_only`); hostile counts,
+  indices and positions are refused.
 - `assets_mesh_regenerate`/`assets_texture_regenerate` give a generated id new content in place
   (same checks as generating; refused leaves it whole; `structure` advances, a texture refreshes
   the material rows); `engine/render.Procedural` keys them by name for game code.
@@ -245,7 +276,9 @@ id (never reused; input buffers freeable on return):
   (`assets_material_set` path); `assets_material_release` frees the row and compacts
   parameters. Generated meshes, textures and materials are never collected or reloaded.
 - `assets_mesh_release` frees CPU/GPU ranges and advances `revision` and `structure` (call
-  before frame sync; consumers track `assets_structure_changes`). RHI defers native destruction
+  before frame sync). The `assets_structure_changes` log marks releases without collision data
+  as `draw_only` so physics skips them even after the resource has left the index. RHI defers
+  native destruction
   ([contract](../../mirai-rendering/references/rhi.md#rhi-contract)).
 
 ### Failures, unloading and watching
@@ -281,11 +314,12 @@ id (never reused; input buffers freeable on return):
   ([storage](../../mirai-std/references/anim-storage.md)) and cached under
   `App_Desc.animation_cache` (`project.ANIMATION_CACHE`), keyed by `.anim`, skeletons,
   `asset.VERSION`, `asset.ANIMATION_VERSION`, `anim.COMPRESS_VERSION` and config.
-- With >= 2 workers, compression runs in a job and adopts only at `app_frame_begin`
-  (`app_content_adopt`; pending first load returns `nil` + `content_animation_pending` without a
-  problem; `content_animation_wait` blocks when needed). `content_animations_start`/
-  `content_animations_pending` preload data-referenced `.anim` dependencies before scene load/
-  Play ([scene](../../mirai-gameplay/references/libraries.md#scene),
+- With >= 2 workers, compression runs in a job. A running world adopts at `app_frame_begin`
+  (`app_content_adopt`). During a reload the old generation stays playable. A pending first load
+  returns `nil` + `content_animation_pending` and `content_animation_wait` can wait for it between
+  frames. `content_animations_start` preloads data-referenced `.anim` dependencies. Before Play
+  or a blocking scene load, `content_animations_pending` with `wait=true` takes those dependencies
+  including recompressions ([scene](../../mirai-gameplay/references/libraries.md#scene),
   [play](../../mirai-editor/references/editor.md#play)); code-only ids load lazily and are not
   cooked.
 - **Retargets (`host/content_retarget.odin`):** `content_animation_retarget(app,id,skeleton)` is

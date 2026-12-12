@@ -18,6 +18,10 @@ without virtual dispatch. `render` never sees native handles.
 
 ## Device
 
+- `frame_begin` collects the previous submission in its slot. Between frames a manual capture
+  can call `frame_timings_take` for a pending frame number to wait and collect it exactly once
+  without drawing another frame. Read the timings before collecting the next slot. Adjacent
+  marks with no GPU work in between share a boundary.
 - **Selection.** Discrete > Integrated > Virtual > CPU (lavapipe); `Device_Desc.preferred_device`
   substring overridden by `MIRAI_GPU=<text>`. With `Device_Desc.surface`, Vulkan requires a
   presenting graphics+compute queue.
@@ -34,7 +38,8 @@ without virtual dispatch. `render` never sees native handles.
 ## Device loss
 
 - **Single path (`rhi/rhi.odin`).** All loss points call `device_fail` (keeps first);
-  `device_failure` returns `Lost` (reset/fault/removed + `VK_EXT_device_fault`) or `Hung`.
+  `device_failure` returns `Lost` (reset/fault/removed + `VK_EXT_device_fault`), `Hung` or
+  `Submission` when a recorded texture batch failed after its entries could be published.
 - **Stop place (`Features.stop_place`).** Reports open labels, `cmd_timestamp` section and pipeline
   name via Vulkan `VK_AMD_buffer_marker` (`rhi/vulkan_marks.odin`) or Metal
   `MTLCommandBufferErrorOptionEncoderExecutionStatus`.
@@ -67,10 +72,25 @@ if kind, text := rhi.device_failure(dev); kind != .None { return text }
 
 ## Frames and presentation
 
+- `frame_begin(d, present, &waits)` resets `Frame_Waits` and measures the calling thread.
+  `slot_ns` covers the timeline or command buffer wait for the slot's previous submission.
+  `submitted` makes `submission` valid, including frame zero. An unused slot or one already
+  collected by `frame_timings_take` has no submission to report. `image_ns` covers direct image
+  acquisition or the presenter's existing pair wait, once. It stays zero offscreen. These
+  intervals include call overhead even when ready. They cannot tell how long the GPU ran.
+  `waits_ms` adds both for the profiled draw. The renderer's `cpu_begin_ms` also includes timing
+  collection, table updates, deletions and recording setup. Readbacks follow it.
 - `MAX_FRAMES_IN_FLIGHT` (2) with per-frame upload ring; oversized `frame_alloc` allocates a
   per-frame buffer (capped at `max_storage_range`, `MAX_FRAME_OVERSIZED`).
 - Between frames: `buffer_upload`, `texture_upload`, `texture_upload_levels` and
-  `immediate_end(wait = false)` are non-blocking; other immediates, BLAS builds and readbacks block.
+  `immediate_end(wait = false)` submit without waiting for completion. Vulkan waits on reuse of
+  a busy slot. Its 32 slots retain up to 32 MiB of staging in total. Uploads over 1 MiB use
+  one-shot staging until slot reuse. Other immediates, BLAS builds and readbacks block.
+- Vulkan packs consecutive `texture_upload_levels` calls into the first 256 KiB of a slot,
+  up to 32 textures. The source can go on return. The table accepts the texture immediately.
+  The batch submits before the next immediate list, frame or idle wait, or on reaching either
+  limit. A rejected chain records nothing. If submission fails, the consumer fails too. A
+  single larger upload uses its own slot. Metal submits each chain with its own staging.
 - Metal acquires <= 1 drawable ahead (no-VSync renders offscreen if busy, `swapchain_texture == 0`).
   Vulkan without `VK_EXT_swapchain_maintenance1` recycles present semaphores via `vkDeviceWaitIdle`
   and recreates lost surfaces via `Surface_Desc.vulkan_create` up to `VK_SURFACE_TRIES`.
@@ -194,7 +214,13 @@ pipe := rhi.pipeline_create_compute(dev, {
   are checked on first read, not at load (a mismatch drops only that pipeline). A save streams
   chunks from memory and files into the new file (`serial.file_atomic_*`), then reads them from it
   and frees memory; a merge takes another writer's file by its index. The store locks itself; no
-  file I/O happens under the lock.
+  file I/O happens under the lock. `pipeline_kept` says whether the driver confirmed that a
+  pipeline came from it (`VK_EXT_pipeline_creation_feedback`), and `pipeline_desc_kept` whether
+  the store has the pipeline of a description before it is made (`pipeline_store_has`, the
+  index alone), which is how the renderer tells a pipeline made in a millisecond from a
+  compile; Metal confirms and keeps none. `device_forget_kept` makes it say no, for tests.
+  `pipeline_bound` says when a list first bound a pipeline (`cmd_bind_pipeline` stamps it
+  once): the first use the renderer's records report.
 - One cache per pipeline is measured, not assumed. RTX 3070, NVIDIA on Windows, `demo` start
   scene, 147 pipelines, 300 frames; per-pipeline + this store (A), one device-wide
   `VkPipelineCache` blob merged with `vkMergePipelineCaches` (B), no application cache, only the

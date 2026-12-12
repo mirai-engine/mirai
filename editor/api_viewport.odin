@@ -8,6 +8,7 @@ import "core:time"
 import img "mirai:cook/image"
 import "mirai:core"
 import "mirai:editor/api"
+import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:project"
 import gpu "mirai:render"
@@ -288,6 +289,19 @@ api_capture_overlays_any :: proc(overlays:Api_Capture_Overlays) -> bool {
     return overlays.bounds || overlays.trajectory || overlays.count>0
 }
 
+// Play may be between ticks when the first cell or a single image is taken.
+capture_frame :: proc(w:core.World_Ref) -> core.Frame_Time {
+    if frame:=core.world_storage_of(w,core.Frame_Time);frame!=nil {return frame^}
+    return core.FRAME_TIME_DEFAULT
+}
+
+capture_transform :: proc(worlds:^core.Table(core.World_Transform),e:core.Entity,frame:core.Frame_Time,fallback:mm.Transform) -> mm.Transform {
+    if worlds!=nil && frame.alpha<1 {
+        if world,ok:=core.get(worlds,e);ok {return erender.drawn_transform(world,frame)}
+    }
+    return fallback
+}
+
 // The lines of debug over an image of w as it is now, in place of those
 // lines held: the world boxes of the meshes it draws (those of follow and
 // what hangs from it in their own color) and trail, the path taken; the
@@ -297,11 +311,13 @@ api_capture_debug_draw :: proc(s:^Session,w:core.World_Ref,overlays:^Api_Capture
     gpu.debug_lines_clear(lines)
     if overlays.bounds && s.app.assets!=nil {
         items:=scene_items(s,w)
+        frame:=capture_frame(w)
         for item in scene_item_next(&items) {
             if !item.body {continue}
             low,high,known:=mesh_bounds(s.app.assets,item.mesh)
             if !known {continue}
-            box:=mm.aabb_transform({low,high},mm.transform_matrix(item.world))
+            shown:=capture_transform(items.worlds,item.entity,frame,item.world)
+            box:=mm.aabb_transform({low,high},mm.transform_matrix(shown))
             followed:=follow!=core.NONE && entity_under(w,item.entity,follow)
             gpu.debug_box(lines,box.min,box.max,API_CAPTURE_FOLLOWED if followed else API_CAPTURE_BOUNDS)
         }

@@ -370,7 +370,7 @@ stroke_preview :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref
             if jobs.pending(&build.counter) {jobs.wait(job_system,jobs.OWNER,&build.counter)}
             preview:=&stroke.previews[build.preview]
             if !build.ok {editor.notify(s,"The terrain preview could not be rebuilt");continue}
-            id,ok:=terrain.chunk_publish(a,&build.mesh,false)
+            id,ok:=terrain.chunk_publish(a,&build.mesh)
             maps:terrain.Piece_Maps
             if ok && id!={} {
                 maps,ok=terrain.piece_maps_publish(a,&build.mesh.maps)
@@ -420,7 +420,7 @@ stroke_preview :: proc(s:^editor.Session,tool:^Terrain_Tool,world:core.World_Ref
 }
 @(private)
 preview_build :: proc(build:^Preview_Build,worker:int) {
-    build.ok=terrain.chunk_build(build.source,build.coord,&build.mesh,false,build.lod)
+    build.ok=terrain.chunk_build(build.source,build.coord,&build.mesh,build.lod)
     if build.ok {terrain.chunk_render_prepare(&build.mesh,build.limits)}
 }
 @(private)

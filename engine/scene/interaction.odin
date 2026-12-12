@@ -22,23 +22,30 @@ import mm "mirai:std/math"
 // HUD shows is the game's.
 
 Interaction_Mode :: enum u8 {Proximity,Look}
+Interaction_Origin :: enum u8 {
+    Aim,    // body reach, camera cone and sight
+    Body,   // all three from the body
+    Camera, // all three from the camera, falling back to the body
+}
 
 @(component,description="A target that a nearby body can focus and use.")
 Interactable :: struct {
-    reach:f32 `mirai:"unit=m,min=0"`,                   // from the body that uses it
+    reach:f32 `mirai:"unit=m,min=0"`,                   // from the selected origin
     mode:Interaction_Mode,
     look_angle:f32 `mirai:"unit=deg,min=0,max=180,mode=Look"`, // half the cone the aim keeps it in
     hold_seconds:f32 `mirai:"unit=s,min=0"`,            // 0: a press uses it
     priority:i16,                                        // the highest is focused first
     sight:bool,                                          // it needs a clear line from the eye
     enabled:bool,
+    exclusive:bool, // one actor at a time, through the tick of completion
 }
 
 INTERACTABLE_DEFAULT :: Interactable{reach=2,look_angle=30,sight=true,enabled=true}
 
 @(component,description="A body that focuses Interactables and uses them with an action of the player who drives it.")
 Interactor :: struct {
-    action:input.Action, // pressed starts using the focused target, released cancels a hold; none: it only focuses
+    action:input.Action, // none: it only focuses
+    origin:Interaction_Origin,
 }
 
 INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
@@ -47,7 +54,9 @@ INTERACTOR_DEFAULT :: Interactor{action=max(input.Action)}
 Interaction_State :: struct {
     target:core.Entity,
     instance:u64,        // 0 for entity targets; non-zero instance key for spatial-provider targets
+    available:u64,       // first tick after completion of an exclusive use
     hold:core.Countdown, // from the press to the end of the hold; stopped when it completes or is cancelled
+    busy:bool,           // focused exclusive target is held or just completed by another actor
 }
 
 // How far the hold on the focused target has come, 0 to 1; 0 without one.
@@ -55,7 +64,7 @@ interaction_progress :: proc "contextless" (state:Interaction_State,time:core.Ti
     return core.countdown_progress(state.hold,time)
 }
 
-Interaction_Kind :: enum u8 {Started,Completed,Cancelled,Focused,Unfocused}
+Interaction_Kind :: enum u8 {Started,Completed,Cancelled,Focused,Unfocused,Busy}
 
 Interaction_Event :: struct {
     actor,target:core.Entity,
@@ -83,7 +92,7 @@ Interaction_Provider :: struct {
     query:proc(
         w:core.World_Read,
         actor:core.Entity,
-        body_position:[3]f32,
+        reach_origin:[3]f32,
         visit:proc(user:rawptr,candidate:Interaction_Candidate),
         user:rawptr,
     ),
@@ -129,7 +138,7 @@ interaction_step :: proc(
     if !active && core.count(states)==0 {return}
     for actor,row in states.entities[:core.count(states)] {
         if active && core.has(actors,actor) {continue}
-        _=interaction_update(core.at(states,row),actor,core.NONE,0,0,{},time,events,problems)
+        _=interaction_update(core.at(states,row),actor,core.NONE,0,{},{},false,time,events,problems)
         core.remove(states,actor)
     }
     if !active {return}
@@ -137,7 +146,7 @@ interaction_step :: proc(
     for row in 0..<core.count(actors) {
         actor:=core.entity_at(actors,row)
         interactor:=core.at(actors,row)
-        target,instance,hold:=interaction_target(interactables,view,query,actor)
+        target,instance,item:=interaction_target(interactables,view,query,actor,interactor.origin)
         was,exists:=core.get(states,actor)
         if !exists && target==core.NONE && instance==0 {continue}
         use:input.Action_State
@@ -148,7 +157,9 @@ interaction_step :: proc(
                 use=input.seat_action(view.aims.runtime,input.seat_of(view.aims.seat_state,actor),interactor.action)
             }
         }
-        next:=interaction_update(was,actor,target,instance,hold,use,time,events,problems)
+        busy:=item.exclusive && (target!=core.NONE || instance!=0) &&
+            interaction_occupied(states,actors,actor,target,instance,time)
+        next:=interaction_update(was,actor,target,instance,item,use,busy,time,events,problems)
         if exists {
             if next!=was {core.edit(states,actor)^=next}
         } else if !core.add(states,actor,next) {
@@ -158,15 +169,36 @@ interaction_step :: proc(
 }
 
 @(private)
+interaction_busy :: proc(state:Interaction_State,target:core.Entity,instance:u64,time:core.Time) -> bool {
+    return state.target==target && state.instance==instance &&
+        (state.hold.active || time.tick<state.available)
+}
+
+@(private)
+interaction_occupied :: proc(
+    states:^core.Table(Interaction_State),actors:^core.Table(Interactor,.Read),
+    actor,target:core.Entity,instance:u64,time:core.Time,
+) -> bool {
+    // Newly focused actors may still have their first row pending in states.added.
+    for state,i in states.values[:core.count(states)] {
+        other:=states.entities[i]
+        if other!=actor && core.has(actors,other) && interaction_busy(state,target,instance,time) {return true}
+    }
+    for state in states.added {
+        if interaction_busy(state,target,instance,time) {return true}
+    }
+    return false
+}
+
+@(private)
 Interaction_Best :: struct {
-    body,eye,forward:[3]f32,
+    reach,eye,forward:[3]f32,
     actor:core.Entity,
     parents:^core.Table(core.Parent,.Read),
     query:core.World_Query,
     target:core.Entity,
     instance:u64,
-    hold:f32,
-    priority:i16,
+    item:Interactable,
     distance:f32,
 }
 
@@ -175,12 +207,12 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
     item:=candidate.item
     if !item.enabled || !(item.reach>0) {return}
     if candidate.instance==0 && (candidate.entity==core.NONE || candidate.entity==best.actor) {return}
-    offset:=candidate.position-best.body
+    offset:=candidate.position-best.reach
     distance:=linalg.dot(offset,offset)
     if !(distance<=item.reach*item.reach) {return}
     if best.target!=core.NONE || best.instance!=0 {
-        if item.priority<best.priority {return}
-        if item.priority==best.priority {
+        if item.priority<best.item.priority {return}
+        if item.priority==best.item.priority {
             if distance>best.distance {return}
             if distance==best.distance && (candidate.entity>best.target || candidate.entity==best.target && candidate.instance>=best.instance) {return}
         }
@@ -193,19 +225,23 @@ interaction_consider :: proc(best:^Interaction_Best,candidate:Interaction_Candid
         if hit,blocked:=best.query.probe(best.query.user,best.eye,ray/along,along,0,best.actor,~u32(0));blocked &&
             (candidate.entity==core.NONE || !core.is_under(best.parents,hit.entity,candidate.entity)) {return}
     }
-    best.target,best.instance,best.hold,best.priority,best.distance=candidate.entity,candidate.instance,item.hold_seconds,item.priority,distance
+    best.target,best.instance,best.item,best.distance=candidate.entity,candidate.instance,item,distance
 }
 
 @(private)
 interaction_target :: proc(
     interactables:^core.Table(Interactable,.Read),view:Interaction_View,query:core.World_Query,actor:core.Entity,
-) -> (target:core.Entity,instance:u64,hold:f32) {
+    origin:Interaction_Origin,
+) -> (target:core.Entity,instance:u64,item:Interactable) {
     body,placed:=core.get(view.aims.worlds,actor)
     if !placed {return}
     eye,forward:=body.position,mm.quat_forward(body.rotation)
-    if origin,direction,_,aimed:=input.aim(view.aims,actor);aimed {eye,forward=origin,direction}
+    if origin!=.Body {
+        if camera,direction,_,aimed:=input.aim(view.aims,actor);aimed {eye,forward=camera,direction}
+    }
+    reach:=eye if origin==.Camera else body.position
     best:=Interaction_Best{
-        body=body.position,eye=eye,forward=forward,
+        reach=reach,eye=eye,forward=forward,
         actor=actor,parents=view.parents,query=query,
     }
     for row in 0..<core.count(interactables) {
@@ -220,16 +256,16 @@ interaction_target :: proc(
             interaction_consider(cast(^Interaction_Best)user,candidate)
         }
         for p in view.providers.providers[:min(int(view.providers.count),INTERACTION_PROVIDERS_MAX)] {
-            if p.query!=nil {p.query(view.world,actor,body.position,visit,&best)}
+            if p.query!=nil {p.query(view.world,actor,reach,visit,&best)}
         }
     }
-    return best.target,best.instance,best.hold
+    return best.target,best.instance,best.item
 }
 
 @(private)
 interaction_update :: proc(
-    previous:Interaction_State,actor,target:core.Entity,instance:u64,hold:f32,use:input.Action_State,time:core.Time,
-    events:^Interaction_Events,problems:^core.Problems,
+    previous:Interaction_State,actor,target:core.Entity,instance:u64,item:Interactable,use:input.Action_State,busy:bool,
+    time:core.Time,events:^Interaction_Events,problems:^core.Problems,
 ) -> Interaction_State {
     next:=previous
     if next.target!=target || next.instance!=instance {
@@ -239,13 +275,19 @@ interaction_update :: proc(
         if target!=core.NONE || instance!=0 {interaction_emit(events,actor,target,instance,.Focused,problems)}
     }
     if target==core.NONE && instance==0 {return next}
+    next.busy=busy && !next.hold.active
     if use.pressed && !next.hold.active {
-        core.countdown_start(&next.hold,time,hold)
-        interaction_emit(events,actor,target,instance,.Started,problems)
+        if busy {
+            interaction_emit(events,actor,target,instance,.Busy,problems)
+        } else {
+            core.countdown_start(&next.hold,time,item.hold_seconds)
+            interaction_emit(events,actor,target,instance,.Started,problems)
+        }
     }
     if !next.hold.active {return next}
     switch {
     case core.countdown_ended(next.hold,time):
+        if item.exclusive {next.available=time.tick+1}
         interaction_emit(events,actor,target,instance,.Completed,problems)
         core.countdown_stop(&next.hold)
     case !use.down && !use.pressed:

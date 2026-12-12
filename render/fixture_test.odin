@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:fmt"
 import "core:os"
+import "core:sync"
 import "core:testing"
 import "mirai:asset"
 import "mirai:rhi"
@@ -33,6 +34,9 @@ fixture_init :: proc(t: ^testing.T, f: ^Fixture, width, height: u32, settings: M
 	if device == nil {return false}
 	desc := desc
 	desc.device, desc.width, desc.height, desc.settings = device, width, height, settings
+	// With the pipeline thread a test is of the route of a compile: as with a
+	// device that keeps no pipeline, whatever earlier tests left in its store.
+	rhi.device_forget_kept(device, desc.pipeline_thread)
 	assets: Shader_Assets
 	f.reference = reference
 	if programs || reference != {} {
@@ -49,6 +53,13 @@ fixture_init :: proc(t: ^testing.T, f: ^Fixture, width, height: u32, settings: M
 		return false
 	}
 	f.device, f.renderer = device, r
+	// The stages of the references are those of an extension, which the
+	// threads make with pipeline_thread: in place before the first frame.
+	if desc.pipeline_thread {
+		if .Lights in reference {stage_pipeline(r, {stage = .Custom, shader = "reference_lights", name = "reference lights"})}
+		if .Gi in reference {stage_pipeline(r, {stage = .Custom, shader = "gi_reference", name = "reference gi"})}
+		renderer_pipelines_wait(r)
+	}
 	return true
 }
 
@@ -68,6 +79,37 @@ fixture_traces :: proc(r: ^Renderer, mode: Trace_Mode) -> bool {
 fixture_frame :: proc(f: ^Fixture, frame: Frame_Desc) -> bool {
 	if f.reference == {} {return renderer_frame(f.renderer, frame)}
 	return reference_frame(f.renderer, frame, f.reference, &f.gi)
+}
+
+// Holds the threads of the pipelines from starting a compile, as with a
+// driver that takes long, or lets them go: what is asked for meanwhile stays
+// asked for. Only while none of them is in the driver.
+pipeline_threads_hold :: proc(r: ^Renderer, hold: bool) {
+	t := r.pipeline_thread
+	sync.mutex_lock(&t.mutex)
+	t.memory.running = t.memory.cores if hold else 0
+	sync.cond_broadcast(&t.asked)
+	sync.mutex_unlock(&t.mutex)
+}
+
+// Takes every job of the threads but `free` of them, as with the pipelines of
+// others in the driver for as long as the test says, or gives them back
+// (free < 0). Only while none is asked for; what waits for every job
+// (renderer_pipelines_wait, all) would wait for these.
+pipeline_jobs_take :: proc(r: ^Renderer, free: int) {
+	t := r.pipeline_thread
+	sync.mutex_lock(&t.mutex)
+	defer sync.mutex_unlock(&t.mutex)
+	for &job, at in t.jobs {
+		switch {
+		case free >= 0 && at >= free && job.state == .Free:
+			job = {state = .Making}
+			sync.atomic_add(&t.busy, 1)
+		case free < 0 && job.state == .Making && job.owner == nil:
+			job = {}
+			sync.atomic_sub(&t.busy, 1)
+		}
+	}
 }
 
 // The catalog of TEST_GENERATION for a renderer without a device, which the

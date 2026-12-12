@@ -35,11 +35,12 @@ Terrain_Ground :: struct {
 
 ground_copy :: proc(dst,src:^Terrain_Ground) -> bool {
     if dst==src {return true}
-    if reserve(&dst.views,len(src.views))!=nil {return false}
+    if reserve(&dst.views,len(src.views))!=nil || reserve(&dst.unloaded,len(src.unloaded))!=nil {return false}
     clear(&dst.views)
     append(&dst.views,..src.views[:])
     for &view in dst.views {view.source=nil}
     clear(&dst.unloaded)
+    append(&dst.unloaded,..src.unloaded[:])
     dst.spacing,dst.seen,dst.data,dst.marks=src.spacing,{},0,0
     dst.stroke,dst.copied=src.stroke,true
     return true
@@ -117,8 +118,8 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
     change:=terrain_data_change({data})
     edited:=change!=g.data
     // Another epoch: the sources the views point at went, and every terrain is announced.
-    if change>>32!=g.data>>32 {
-        if !g.copied {clear(&g.views)}
+    if change>>32!=g.data>>32 && !g.copied {
+        clear(&g.views)
         clear(&g.unloaded)
     }
     g.data,g.copied=change,false
@@ -180,7 +181,7 @@ ground_update :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain
     }
     if placed | edited | core.touched(colliders,&g.seen[2]) | (resident.marks!=g.marks) {
         g.marks=resident.marks
-        ground_unloaded(g,resident,data,colliders,worlds,&queries.unloaded)
+        ground_unloaded(g,resident,data,worlds,&queries.unloaded)
     }
 }
 
@@ -283,15 +284,15 @@ shown_weights :: proc "contextless" (s:^Source,local,normal:[3]f32) -> Layer_Mix
 }
 
 // Where the collision of the terrains is not loaded, for navigation: the
-// chunks of each solid terrain shown by an owner that have no collider now
-// (not resident, beyond Terrain_Settings.collision_distance, waiting for a
-// slot or for their first build), in runs along x, as boxes of the world. A
-// chunk shown empty has nothing to load. Made again when the colliders, the
+// chunks of each solid terrain that nothing collides for now, neither they
+// nor a node above them (beyond Terrain_Settings.collision_distance, or
+// waiting for a slot), in runs along x, as boxes of the world. A chunk that
+// holds no surface has nothing to load. Made again when the colliders, the
 // terrains, their places or their sources change, or an owner or a chunk
 // comes, goes or turns empty or not (Terrain_Resident.marks); where it
 // changed is pushed.
 @(private)
-ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain_Data,colliders:^core.Table(phys.Collider),worlds:^core.Table(core.World_Transform,.Read),unloaded:^core.Events(mm.Aabb)) {
+ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.Table(core.World_Transform,.Read),unloaded:^core.Events(mm.Aabb)) {
     before:=slice.clone(g.unloaded[:],context.temp_allocator)
     clear(&g.unloaded)
     for &owner in resident.owners {
@@ -300,7 +301,7 @@ ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terra
         shown:=resident_source_find(resident,owner.source,owner.entity)
         world,placed:=core.get(worlds,owner.entity)
         if entry==nil || shown==nil || !placed || len(owner.chunks)!=len(shown.chunks) {continue}
-        unloaded_runs(&g.unloaded,&entry.source,shown,&owner,colliders,world.transform)
+        unloaded_runs(&g.unloaded,&entry.source,shown,&owner,world.transform)
     }
     if slice.equal(before,g.unloaded[:]) {return}
     box:=mm.AABB_EMPTY
@@ -310,20 +311,21 @@ ground_unloaded :: proc(g:^Terrain_Ground,resident:^Terrain_Resident,data:^Terra
 
 // The runs along x of the chunks of an owner whose collision is not loaded.
 @(private)
-unloaded_runs :: proc(out:^[dynamic]mm.Aabb,s:^Source,shown:^Resident_Source,owner:^Resident_Owner,colliders:^core.Table(phys.Collider),placed:mm.Transform) {
+unloaded_runs :: proc(out:^[dynamic]mm.Aabb,s:^Source,shown:^Resident_Source,owner:^Resident_Owner,placed:mm.Transform) {
     n:=chunk_counts(s)
     origin:=source_origin(s)
     m:=mm.transform_matrix(placed)
-    loaded :: proc(shown:^Resident_Source,owner:^Resident_Owner,colliders:^core.Table(phys.Collider),i:int) -> bool {
-        if owner.chunks[i]!=core.NONE && core.staged_has(colliders,owner.chunks[i]) {return true}
+    loaded :: proc(shown:^Resident_Source,owner:^Resident_Owner,i:int) -> bool {
+        // It collides by itself or within a node above it, whatever shows there.
+        if len(shown.grounds)==len(shown.chunks) && ground_covers(shown,&owner.quad,i) {return true}
         return shown.chunks[i].shown && shown.chunks[i].mesh=={}
     }
     for z in 0..<n.z {
         for y in 0..<n.y {
             for x:=0;x<n.x; {
-                if loaded(shown,owner,colliders,chunk_index(s,{i32(x),i32(y),i32(z)})) {x+=1;continue}
+                if loaded(shown,owner,chunk_index(s,{i32(x),i32(y),i32(z)})) {x+=1;continue}
                 first:=x
-                for x<n.x && !loaded(shown,owner,colliders,chunk_index(s,{i32(x),i32(y),i32(z)})) {x+=1}
+                for x<n.x && !loaded(shown,owner,chunk_index(s,{i32(x),i32(y),i32(z)})) {x+=1}
                 // A heightfield chunk reaches every height its ground may take.
                 low,_:=chunk_box(s,origin,chunk_index(s,{i32(first),i32(y),i32(z)}),{-1e4,1e4})
                 _,high:=chunk_box(s,origin,chunk_index(s,{i32(x-1),i32(y),i32(z)}),{-1e4,1e4})

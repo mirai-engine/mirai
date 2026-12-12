@@ -1,6 +1,7 @@
 package streaming
 
 import "core:fmt"
+import "core:math/linalg"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
@@ -81,6 +82,26 @@ a_section_follows_how_near_its_sources_are :: proc(t:^testing.T) {
     clear(&w.requests.queue.items)
     sources.items[0].position,sources.items[0].ahead={25,0,0},{25,0,0}
     streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
+    testing.expect_value(t,len(w.requests.queue.items),0)
+}
+
+// The squared distance rounds up even though the exact box test rounds
+// the length to the keep boundary. A broad rejection must still keep it.
+@(test)
+the_sphere_does_not_drop_a_point_on_the_keep_boundary :: proc(t:^testing.T) {
+    w:Streaming_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    e:=core.create(&w.entities)
+    core.add(&w.references,e,scene.Scene_Reference{rule=.Spatial,streamed=.Loaded})
+    core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
+    test_world_settle(&w)
+    sources:=scene.Streaming_Sources{count=1}
+    p:=[3]f32{4.5,0.001,0}
+    sources.items[0]={position=p,ahead=p,distance=3}
+    seen:Streaming_Seen
+    testing.expect_value(t,scene.box_distance({},{},p)/3,scene.RESIDENT_KEEP)
+    streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),{},&seen,&w.requests)
     testing.expect_value(t,len(w.requests.queue.items),0)
 }
 
@@ -187,8 +208,7 @@ a_section_goes_once_its_far_mesh_is_read_to_take_its_place :: proc(t:^testing.T)
     }
     reference,_:=core.get(&w.references,e)
     testing.expect(t,shown && reference.loaded=={},"its far mesh took its place")
-    // Asked on again and, once its jobs read it, off again in the frame it joins: it goes in the next,
-    // once what joined hangs from it, and its far mesh shows all along.
+    // A turn after the read cancels the join. The far mesh stays visible throughout.
     scene.section_request(&requests,e,.Active)
     frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
     if !testing.expect(t,loads.items[0].job!=nil && core.count(&w.proxies)==1,"it loads behind its far mesh") {return}
@@ -197,8 +217,18 @@ a_section_goes_once_its_far_mesh_is_read_to_take_its_place :: proc(t:^testing.T)
     alive:=core.world_entities(world).alive
     frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
     reference,_=core.get(&w.references,e)
-    testing.expect(t,loads.items[0].job==nil && reference.loaded==ROOM,"it joined")
+    testing.expect(t,loads.items[0].job==nil && reference.loaded=={},"the obsolete load never joined")
+    testing.expect_value(t,core.world_entities(world).alive,alive)
     testing.expect_value(t,core.count(&w.proxies),1)
+    // When asked again it still joins, then hands back to the same far mesh without a gap.
+    scene.section_request(&requests,e,.Active)
+    frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
+    if !testing.expect(t,loads.items[0].job!=nil && core.count(&w.proxies)==1) {return}
+    jobs.wait(&app.jobs,jobs.OWNER,&loads.items[0].job.counter)
+    frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
+    reference,_=core.get(&w.references,e)
+    testing.expect(t,loads.items[0].job==nil && reference.loaded==ROOM,"it joined")
+    scene.section_request(&requests,e,.Unloaded)
     frame(&app,world,w,&requests,&loads,&loading,&far,&followed,&stays,&problems)
     reference,_=core.get(&w.references,e)
     testing.expect(t,reference.loaded=={} && core.count(&w.proxies)==1,"it went, its far mesh in its place")
@@ -301,4 +331,84 @@ a_rider_that_mounts_as_it_would_cross_keeps_its_mount :: proc(t:^testing.T) {
     cross(&w)
     parent,_=core.get(&w.parents,rider)
     testing.expect_value(t,parent.entity,b)
+}
+
+@(private)
+SECTION_COUNT :: 5000
+
+@(private)
+section_grid :: proc(t:^testing.T,w:^Streaming_World) {
+    ROOM :: base.Asset_Id{7,1}
+    for i in 0..<SECTION_COUNT {
+        e:=core.create(&w.entities)
+        core.add(&w.references,e,scene.Scene_Reference{scene=ROOM,far=ROOM,extents={15,6,15},rule=.Spatial,streamed=.Unloaded})
+        p:=[3]f32{32*f32(i%100),0,32*f32(i/100)}
+        core.add(&w.worlds,e,core.World_Transform{transform={position=p,rotation=1,scale=1}})
+    }
+    test_world_settle(w)
+    testing.expect_value(t,core.count(&w.references),SECTION_COUNT)
+}
+
+// Compare every request with residency computed directly on the oriented boxes.
+// Unloads are requests too, even for sections far behind every source.
+@(test)
+moving_sources_and_edited_sections_keep_the_same_residents_as_all_boxes :: proc(t:^testing.T) {
+    w:Streaming_World
+    if !test_world_init(t,&w) {return}
+    defer test_world_destroy(&w)
+    section_grid(t,&w)
+    settings:=STREAMING_SETTINGS_DEFAULT
+    sources:=scene.Streaming_Sources{count=4}
+    seen:Streaming_Seen
+    for &source,j in sources.items[:sources.count] {
+        source.position={500*f32(j),0,320*f32(j+1)}
+        source.ahead=source.position+{80,0,0}
+    }
+    sources.items[1].distance=180
+    e:=core.entity_at(&w.references,1010)
+    for stage in 0..<10 {
+        switch stage {
+        case 0: sources.revision+=1
+        case 1:
+            for &source in sources.items[:sources.count] {source.ahead=source.position-{96,0,0}}
+            sources.revision+=1
+        case 2: core.edit(&w.references,e).extents={400,6,30}
+        case 3:
+            pose:=core.edit(&w.worlds,e)
+            pose.rotation=mm.quat_axis_angle({0,1,0},1.1)
+            pose.scale={-2,1,0.5}
+        case 4: core.edit(&w.worlds,e).position={12,0,320}
+        case 5:
+            core.edit(&w.references,e).extents={}
+            core.edit(&w.references,core.entity_at(&w.references,1020)).distance=600
+        case 6: settings.active=180
+        case 7:
+            for &source in sources.items[:sources.count] {source.position+={1400,0,0};source.ahead=source.position}
+            sources.revision+=1
+        case 8: settings.active=0
+        case 9: sources.count=0;sources.revision+=1
+        }
+        test_world_settle(&w)
+        streaming_sections(core.ref(&sources),core.read(&w.references),core.read(&w.worlds),core.ref(&settings),&seen,&w.requests)
+        requests:=core.take(&w.requests.queue)
+        next:=0
+        for row in 0..<SECTION_COUNT {
+            entity:=core.entity_at(&w.references,row)
+            r:=core.at(&w.references,row)
+            pose,_:=core.get(&w.worlds,entity)
+            reach:=r.distance>0?r.distance:settings.load
+            near:=scene.sources_near(&sources,mm.transform_matrix({pose.position,pose.rotation,{1,1,1}}),reach)
+            half:=r.extents*linalg.abs(pose.scale)
+            d:=scene.box_near(&near,-half,half)
+            want:=scene.Section_State.Unloaded
+            if scene.resident(d,r.streamed!=.Unloaded) {want=.Loaded}
+            if settings.active>0 && scene.resident(d*settings.load/settings.active,r.streamed==.Active) {want=.Active}
+            if want==r.streamed {continue}
+            if !testing.expectf(t,next<len(requests) && requests[next]==scene.Section_Request{entity,want,true},"stage %d row %d",stage,row) {return}
+            core.edit_at(&w.references,row).streamed=want
+            next+=1
+        }
+        testing.expect_value(t,next,len(requests))
+        if stage==9 {testing.expect(t,next>0)}
+    }
 }

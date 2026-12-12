@@ -35,8 +35,22 @@ animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Rea
         going,_:=core.get(motions,entity)
         placed,_:=core.get(worlds,entity)
         state,_:=core.get(found,entity)
-        goal:=locomotion_goal(entity,character,going.linear,state.wall_normal)
         playing,matching:=anim.animation_match(playback,entity)
+        goal:=locomotion_goal(entity,character,going.linear,state.wall_normal)
+        walking:=character.mode==locomotion.MODE_WALKING || character.mode==locomotion.MODE_CROUCHING
+        if walking && state.standing {
+            goal.reference=state.ground_velocity
+        } else if character.mode==locomotion.MODE_SWIMMING && .In_Fluid in state.fluid {
+            goal.reference=state.fluid_velocity
+        } else if character.mode==locomotion.MODE_FALLING && character.jumped && matching {
+            // Physics can land before locomotion changes mode. The wish came from
+            // the walk at takeoff or from air control in the inherited frame.
+            goal.reference=state.ground_velocity if state.standing else playing.reference
+            if playing.reference!={} && playing.mode==u16(locomotion.MODE_FALLING) {
+                goal.desired-=across_up(playing.reference,core.vertical_of(verticals,entity))
+            }
+        }
+        goal.velocity-=goal.reference
         if matching && character.mode==locomotion.MODE_FALLING && playing.landing_modes&(1<<u32(locomotion.MODE_FALLING))!=0 {
             if time,_,lands:=phys.character_landing(physics,entity);lands {goal.time_to_land=time}
         }
@@ -46,8 +60,7 @@ animation_locomotion :: proc(states:^core.Table(locomotion.Locomotion_State,.Rea
         }
         anim.match_goal(requests,goal)
         if !matching {continue}
-        walking:=character.mode==locomotion.MODE_WALKING || character.mode==locomotion.MODE_CROUCHING
-        locomotion_warp(requests,entity,playing,going.linear,placed.rotation,core.vertical_of(verticals,entity),walking)
+        locomotion_warp(requests,entity,playing,goal.velocity,placed.rotation,core.vertical_of(verticals,entity),walking)
     }
     for row in 0..<core.count(animations) {
         entity:=core.entity_at(animations,row)

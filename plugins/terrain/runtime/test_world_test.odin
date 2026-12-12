@@ -19,7 +19,9 @@ Test_Terrain :: struct {
     ids:core.Table(core.Id),
     terrains:core.Table(Terrain),
     chunks:core.Table(Terrain_Chunk),
+    grounds:core.Table(Terrain_Collider),
     looks:core.Table(render.Material_Values),
+    generated:core.Table(render.Generated_Mesh),
     streaming:scene.Streaming_Sources,
     simulation:scene.Simulation_Sources,
     data:Terrain_Data,
@@ -31,20 +33,21 @@ Test_Terrain :: struct {
 
 // terrain_update alone, on the rows as they are and as the loop calls it: in
 // a fixed tick of a world that plays, unless told. commands are those of the
-// world that holds the tables.
-test_step :: proc(g:^Test_Terrain,commands:core.Commands,resident:^Terrain_Resident,app:^host.App,problems:^core.Problems,settings:=Terrain_Settings{},time:=core.Time{playing=true},frame:=core.Frame_Time{phase=.Fixed},view:=core.View{},locals:=core.Ref(camera.Camera_Views){}) {
+// world that holds the tables; meshes, those of the physics step that
+// follows, which without them builds every tree a Volume collides with.
+test_step :: proc(g:^Test_Terrain,commands:core.Commands,resident:^Terrain_Resident,app:^host.App,problems:^core.Problems,settings:=Terrain_Settings{},time:=core.Time{playing=true},frame:=core.Frame_Time{phase=.Fixed},view:=core.View{},locals:=core.Ref(camera.Camera_Views){},meshes:^phys.Collider_Meshes=nil) {
     terrain_update(
         commands,&g.terrains,&g.chunks,core.read(&g.transforms),core.read(&g.parents),core.read(&g.ids),&g.colliders,
-        &g.statics,&g.looks,&g.data,resident,&g.terrain_requests,&g.digs,settings,app,time,frame,
-        view,locals,core.read(&g.worlds),core.ref(&g.streaming),core.ref(&g.simulation),{},g.settings,{},nil,problems,{},&g.ground_queries,&g.terrain_ground,core.read(&g.rigids),core.read(&g.characters),
+        &g.statics,&g.looks,&g.generated,&g.data,resident,&g.terrain_requests,&g.digs,settings,app,time,frame,
+        view,locals,core.read(&g.worlds),core.ref(&g.streaming),core.ref(&g.simulation),{},g.settings,{},nil,problems,{},&g.ground_queries,&g.terrain_ground,core.read(&g.rigids),core.read(&g.characters),&g.grounds,&g.collider_fields,meshes,
     )
 }
 
 // The chunks that show the table of the layers of Terrain_Layers over their material.
 @(private)
 layered_chunks :: proc(g:^Test_Terrain) -> (count:int) {
-    for &look in g.looks.values[:core.count(&g.looks)] {
-        if table,has:=render.material_texture_of(&look,0,base.name_hash("layers"));has && table!={} {count+=1}
+    for &piece in g.generated.values[:core.count(&g.generated)] {
+        if table,has:=render.material_texture_of(&piece.values,0,base.name_hash("layers"));has && table!={} {count+=1}
     }
     return
 }

@@ -115,3 +115,108 @@ a_frame_counts_what_the_allocator_of_the_application_gave :: proc(t:^testing.T) 
         testing.expect_value(t,app.stats.allocated_bytes,u64(c.count*c.size))
     }
 }
+
+@(private)
+@(test_world)
+Memory_World :: struct {
+    using world:Test_World,
+    time:core.Time,
+    frame:core.Frame_Time,
+    model:Marks_Model,
+    position:i64,
+}
+
+// The document, Play copy and mesh go away each cycle. The warmed application
+// (including the recorder) stays the same size until it too goes away.
+@(test)
+stable_ticks_allocate_nothing_and_unloading_returns_to_the_warm_footprint :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"memory-cycles")
+    if root=="" {return}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    ID :: base.Asset_Id{0x6d656d,1}
+    vertices:=[3]asset.Vertex{{position={0,0,0}},{position={1,0,0}},{position={0,0,1}}}
+    for &v in vertices {v.normal=mm.normal_pack({0,1,0})}
+    path:=fmt.tprintf("%s/m.mesh",root)
+    saved:=mesh_save_test(path,&types,ID,vertices[:],{0,2,1})
+    if !testing.expect_value(t,saved,asset.Error.None) {return}
+    info,ok:=test_info(t,Memory_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    info.steps={{name="move"}}
+    info.loops[.Game][.Fixed]=proc(data,_,_,user:rawptr) {
+        zone:=profile_step_begin(cast(^App)user,0)
+        w:=cast(^Memory_World)data
+        w.position+=1 if w.time.tick<32 else -1
+        profile_step_end(zone)
+    }
+    run :: proc(t:^testing.T,app:^App,track:^mem.Tracking_Allocator) {
+        context.allocator=app.allocator
+        defer app_destroy(app)
+        warm:i64
+        for cycle in 0..<6 {
+            if !testing.expect(t,profile_start(app,66,true)) {return}
+            load_open(app,.Scene,"m")
+            app_frame_begin(app)
+            doc:=cast(^Memory_World)app_world_create(app)
+            if !testing.expect(t,doc!=nil) {return}
+            doc.model.mesh=ID
+            mesh:=assets_mesh(app.assets,ID)
+            testing.expect(t,mesh!=nil && !mesh.failed)
+            load_ready(app,.Scene,0)
+            app_frame_end(app)
+            load_open(app,.Play,"m")
+            play:=cast(^Memory_World)app_world_create(app)
+            if !testing.expect(t,play!=nil && core.world_copy(app.info,play,doc)) {return}
+            load_ready(app,.Play,0)
+            app_assets_mark(app,true)
+            testing.expect(t,assets_loaded(app.assets,ID))
+            before:=track.total_allocation_count
+            for _ in 0..<64 {
+                app_frame_begin(app)
+                app_game_frame(app,play,step=true)
+                app_frame_end(app)
+            }
+            testing.expect_value(t,track.total_allocation_count-before,i64(0))
+            testing.expect(t,play.position==0 && play.time.tick==64)
+            app_world_free(app,play)
+            testing.expect(t,app.profiler.memory_world==nil)
+            app_world_free(app,doc)
+            testing.expect_value(t,app_assets_mark(app,true),1)
+            testing.expect(t,!assets_loaded(app.assets,ID) && app_world_count(app)==0)
+            testing.expect(t,app_frame(app))
+            recording:=profile_recording(app)
+            if !testing.expect(t,recording.complete && recording.lost==0) {return}
+            loaded:=false
+            for z in recording.zones {
+                if z.name=="load.asset" && z.allocated_bytes>0 {
+                    testing.expect(t,profile_origin(z).activity==.Load)
+                    loaded=true
+                }
+            }
+            testing.expect(t,loaded)
+            for frame in recording.frames[1:65] {
+                testing.expect(t,frame.allocations==0 && frame.allocated_bytes==0)
+            }
+            if cycle==0 {warm=track.current_memory_allocated}
+            testing.expect_value(t,track.current_memory_allocated,warm)
+            testing.expect_value(t,len(track.bad_free_array),0)
+        }
+    }
+    for _ in 0..<3 {
+        track:mem.Tracking_Allocator
+        mem.tracking_allocator_init(&track,context.allocator)
+        defer mem.tracking_allocator_destroy(&track)
+        track.bad_free_callback=mem.tracking_allocator_bad_free_callback_add_to_array
+        app,error,_:=app_create({
+            info=&info,assets_root=root,allocator=mem.tracking_allocator(&track),
+            fixed_dt=1.0/60,threads=1,
+        })
+        if !testing.expectf(t,app!=nil,"create: %v",error) {return}
+        run(t,app,&track)
+        testing.expect_value(t,len(track.bad_free_array),0)
+        testing.expect_value(t,len(track.allocation_map),0)
+        testing.expect_value(t,track.current_memory_allocated,i64(0))
+    }
+}

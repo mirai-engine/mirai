@@ -1,7 +1,9 @@
 package editor
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
 import "core:strings"
 import "core:testing"
@@ -41,6 +43,54 @@ Reload_Renamed :: struct {
     using world:Test_World,
     hits:core.Table(Reload_Gone) `mirai:"name=Reload_Hits"`,
     kept:core.Table(Reload_Kept),
+}
+
+@(private,rodata) RELOAD_FIELDS := [?]core.Field_Description{{"value","Kept value"}}
+@(private,rodata) RELOAD_NAMES := [?]string{"","Reload_Kept"}
+@(private,rodata) RELOAD_ORDER := [?]i32{0}
+
+// The generated arrays and indices belong to the load. Every generation
+// borrows field descriptions, lock names and phase orders from its code.
+@(test)
+closing_after_reloads_releases_only_what_the_libraries_own :: proc(t:^testing.T) {
+    tracker:mem.Tracking_Allocator
+    mem.tracking_allocator_init(&tracker,context.allocator)
+    defer mem.tracking_allocator_destroy(&tracker)
+    tracker.bad_free_callback=mem.tracking_allocator_bad_free_callback_add_to_array
+    // Let ASan see the free itself. The tracker intercepts invalid pointers.
+    tracked:=runtime.heap_allocator() when .Address in ODIN_SANITIZER_FLAGS else mem.tracking_allocator(&tracker)
+    for cycle in 0..<3 {
+        s:Session
+        s.libraries=make([dynamic]Reloaded_Project,0,1,tracked)
+        for generation in 0..<5 {
+            info,ok:=test_info(t,Reload_After,tracked)
+            if !ok {return}
+            info.tables[0].fields=RELOAD_FIELDS[:]
+            info.tables[0].locks=make([]core.Lock,1,tracked)
+            info.tables[0].locks[0]={0,1,RELOAD_NAMES[:],"Reload_Kept"}
+            info.messages=make([]core.Message_Info,1,tracked)
+            info.named_types=make([]core.Named_Type_Info,1,tracked)
+            info.names=make([]core.Name_Info,1,tracked)
+            info.name_bits=make([]core.Name_Bits_Info,1,tracked)
+            info.actions=make([]core.Actions_Info,1,tracked)
+            info.records=make([]core.Record_Info,1,tracked)
+            info.record_codes=make([]core.Record_Code,1,tracked)
+            info.draws=make([]core.Draw_Info,1,tracked)
+            info.steps=make([]core.Step_Info,1,tracked)
+            info.steps[0].name="reload"
+            info.order[.Game][.Fixed]=RELOAD_ORDER[:]
+            entry:=Reloaded_Project{library={info=info}}
+            if generation%2==0 {
+                entry.layout=new(core.World_Info,tracked)
+                s.info=entry.layout
+            }
+            s.info^=info
+            append(&s.libraries,entry)
+        }
+        session_free(&s)
+        testing.expectf(t,len(tracker.bad_free_array)==0,"%d bad frees in cycle %d",len(tracker.bad_free_array),cycle)
+        testing.expectf(t,len(tracker.allocation_map)==0,"%d bytes left in cycle %d",tracker.current_memory_allocated,cycle)
+    }
 }
 
 // A build that leaves out a component the open documents hold rows of is not taken, and says

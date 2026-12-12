@@ -45,6 +45,18 @@ Limits :: struct {
 // POSIX.
 Priority :: enum u8 {Normal,Low}
 
+// An editable snapshot for a child. Odin can include the empty terminator
+// of the process environment (odin-lang/Odin#7964, ODIN_WORKAROUNDS).
+inherited_environment :: proc(allocator:=context.temp_allocator) -> (env:[dynamic]string,error:os.Error) {
+    entries:=os.environ(allocator) or_return
+    defer delete(entries,allocator)
+    env=make([dynamic]string,0,len(entries),allocator) or_return
+    for entry in entries {
+        if entry!="" {append(&env,entry)}
+    }
+    return
+}
+
 // Like os.process_start. A nil stream is the null device, unless pipes makes
 // it a pipe. The error is .Invalid_Command for an empty command or program,
 // an argument with a NUL byte or an env entry without a name. env replaces

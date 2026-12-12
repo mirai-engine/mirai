@@ -4,6 +4,7 @@ import "core:math"
 import "core:mem"
 import "core:strings"
 import "core:testing"
+import "core:time"
 import "mirai:rhi"
 
 @(private = "file", rodata)
@@ -230,6 +231,154 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 	}
 	testing.expectf(t, strings.contains(renderer_stats(r).problem, "refused the pipeline Composite"), "the frames say it: %s", renderer_stats(r).problem)
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The first use of a pipeline is the first bind of a pass, which the device
+// keeps: of those the renderer started with, the ones no frame ran have none,
+// however long they were in place, and the others have it after they were.
+@(test)
+pipeline_first_use_is_the_bind_of_a_pass :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+	count, lost := renderer_pipeline_records(r, 0, renderer_pipelines_asked(r), records)
+	used := 0
+	for record in records[:count] {used += int(record.used != {})}
+	testing.expectf(t, count > 0 && lost == 0 && used == 0, "before a frame, %d of the %d pipelines the renderer started with say a pass bound them", used, count)
+	camera := Camera{position = {0, 2, 2}, forward = {0, -2, -2}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	for _ in 0 ..< 2 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	// With those the frames asked for: the variants that spare them work.
+	count, _ = renderer_pipeline_records(r, 0, renderer_pipelines_asked(r), records)
+	composite, glass := false, false
+	for &record in records[:count] {
+		name := pipeline_record_name(&record)
+		if record.used != {} {
+			used += 1
+			testing.expectf(t, record.state == .Placed && time.tick_diff(record.placed, record.used) >= 0, "%s was bound before it was in place", name)
+		}
+		// A frame of an empty scene composes its image and draws no glass.
+		if strings.has_prefix(name, r.shader_codes[.Composite_Comp].name) {composite ||= record.used != {}}
+		if strings.has_prefix(name, "glass") {glass ||= record.used != {}}
+	}
+	testing.expectf(t, used > 0 && used < count && composite && !glass, "after two frames %d of %d say a pass bound them; the composite %v, the glass %v", used, count, composite, glass)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// A view that turns to a surface with a reflectance of its own takes another
+// stage of the resolve, which the renderer started with. Its variant without
+// the texture feedback only spares work: the threads make it while the frames
+// draw the same image without it, and none of them is short of a pipeline,
+// so a load or a capture finds nothing to wait for. Its record says a frame
+// asked, that none went without it, and when a pass first bound it. So it is
+// when the device keeps the variant across runs (the first turn leaves it in
+// its store): the frame that asks does not stop to make what it draws the
+// same without.
+@(test)
+a_view_that_turns_to_a_reflective_surface_is_short_of_no_pipeline :: proc(t: ^testing.T) {
+	for kept in ([]bool{false, true}) {reflective_turn(t, kept)}
+}
+
+@(private = "file")
+reflective_turn :: proc(t: ^testing.T, kept: bool) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	if !fixture_init(t, &f, 64, 48, settings, desc = {pipeline_thread = true}) {return}
+	defer fixture_destroy(&f)
+	defer rhi.device_forget_kept(f.device, false)
+	rhi.device_forget_kept(f.device, !kept)
+	r := f.renderer
+	// A square facing +Y, drawn from both sides: a floor, and over the camera a ceiling that mirrors more than the rows do by default.
+	vertices: [4]Mesh_Vertex
+	for c, i in ([4]Vec3{{-10, 0, -10}, {10, 0, -10}, {10, 0, 10}, {-10, 0, 10}}) {vertices[i] = {position = c, normal = {0, 1, 0}, tangent = {1, 0, 0, 1}, uv = {c.x, c.z}, color = {1, 1, 1}}}
+	sheet, _ := mesh_add(r, vertices[:], []u32{0, 2, 1, 0, 3, 2})
+	mirror := DEFAULT_MATERIAL
+	mirror.ior = 1.8
+	materials_set(r, {mirror})
+	raised := Mat4(1)
+	raised[1, 3] = 10
+	floor := Instance_Desc{object_id = 1, mesh = sheet, transform = Mat4(1), tint = {1, 1, 1}}
+	ceiling := Instance_Desc{object_id = 2, mesh = sheet, transform = raised, material = 1, tint = {1, 1, 1}}
+	sun := Sun_Desc{direction = {1, 1, 0}, color = {1, 1, 1}, illuminance = math.PI, enabled = true, indirect = 1, scattering = 1}
+	testing.expect(t, scene_given(r, {floor, ceiling}, nil, sun, {}), r.error)
+	down := Camera{position = {0, 5, 0}, forward = {0, -5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+	up := Camera{position = {0, 5, 0}, forward = {0, 5, 0}, up = {0, 0, -1}, fov_y = 60, near = 0.05, far = 100, exposure = UNIT_EXPOSURE}
+
+	pipeline_threads_hold(r, true)
+	for _ in 0 ..< 3 {testing.expect(t, renderer_frame(r, {camera = down}), r.error)}
+	quiet := pipeline_slot(r, .Resolve, .Any, {VIS_RESOLVE_FRAG_QUIET})
+	testing.expect(t, r.pipelines[.Resolve] != 0 && quiet^ == 0, "the renderer starts with the resolve of a reflectance, and without its variant that spares the feedback")
+	testing.expectf(t, renderer_pipelines_pending(r) == 0, "the frames of the floor are short of %d pipelines", renderer_pipelines_pending(r))
+	before, late := renderer_pipelines_asked(r), renderer_pipelines_late(r)
+	for at in 0 ..< TEXTURE_FEEDBACK_TURNS + 2 {
+		testing.expect(t, renderer_frame(r, {camera = up}), r.error)
+		testing.expectf(t, renderer_pipelines_pending(r) == 0, "frame %d of the turn is short of %d pipelines", at, renderer_pipelines_pending(r))
+	}
+	testing.expectf(t, renderer_pipelines_late(r) == late, "%d frames of the turn count as late", renderer_pipelines_late(r) - late)
+	without, _, _, captured := renderer_capture(r, context.temp_allocator)
+	testing.expect(t, captured, r.error)
+	variant := variant_of(r, quiet)
+	testing.expectf(t, variant != nil && variant.state == .Asked && quiet^ == 0, "kept %v: the turn asked the threads for the variant", kept)
+	records := make([]Pipeline_Record, PIPELINE_RECORDS, context.temp_allocator)
+	count, _ := renderer_pipeline_records(r, before, renderer_pipelines_asked(r), records)
+	testing.expectf(t, count > 0, "the turn asked for %d pipelines", count)
+	for &record in records[:count] {
+		testing.expectf(t, record.asker == .Frame && record.needed == {} && record.waited == {} && record.used == {},
+			"kept %v: %s was asked by %v; a frame went without it %v, waited for it %v, bound it %v", kept, pipeline_record_name(&record), record.asker, record.needed != {}, record.waited != {}, record.used != {})
+	}
+
+	pipeline_threads_hold(r, false)
+	renderer_pipelines_wait(r, all = true)
+	for _ in 0 ..< TEXTURE_FEEDBACK_TURNS + 2 {testing.expect(t, renderer_frame(r, {camera = up}), r.error)}
+	with, _, _, _ := renderer_capture(r, context.temp_allocator)
+	testing.expect(t, quiet^ != 0, "the threads made it")
+	differ := 0
+	for value, i in with {differ = max(differ, abs(int(value) - int(without[i])))}
+	testing.expectf(t, len(with) == len(without) && differ <= 1, "the image with it differs by %d of 255 from the one without", differ)
+	bound := 0
+	renderer_pipeline_records(r, before, before + u64(count), records)
+	for &record in records[:count] {
+		if strings.contains(pipeline_record_name(&record), "resolve") {bound += int(record.used != {} && time.tick_diff(record.placed, record.used) >= 0)}
+	}
+	testing.expectf(t, bound > 0, "no record of the resolve the turn asked for says a pass bound it, of %d", count)
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
+}
+
+// The pipeline of a stage of an extension is made where it is asked for
+// without pipelines_async, and with it when the device keeps it across runs:
+// the frame that asks draws with it. One the driver has to compile is made by
+// the threads: the frame that asks goes without it, waits for none and asks
+// once, until it is in place.
+@(test)
+stage_pipelines_of_extensions_are_made_by_the_threads_with_a_window :: proc(t: ^testing.T) {
+	Case :: struct {
+		name:         string,
+		async, kept:  bool,
+		threads:      bool, // the threads make it
+	}
+	// The first makes it, so the device keeps it for the last.
+	for c in ([]Case{{"without a window", false, false, false}, {"a window, to compile", true, false, true}, {"a window, kept", true, true, false}}) {
+		f: Fixture
+		if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = c.async}, programs = true) {return}
+		defer fixture_destroy(&f)
+		defer rhi.device_forget_kept(f.device, false)
+		rhi.device_forget_kept(f.device, !c.kept)
+		r := f.renderer
+		desc := Stage_Pipeline_Desc{stage = .Custom, shader = "reference_lights", name = "reference lights"}
+		before := renderer_pipelines_asked(r)
+		first := stage_pipeline(r, desc)
+		testing.expectf(t, (first == 0) == c.threads && (renderer_pipelines_pending(r) == 1) == c.threads, "%s: the first ask gave %v with %d pending", c.name, first, renderer_pipelines_pending(r))
+		stage_pipeline(r, desc)
+		testing.expectf(t, renderer_pipelines_asked(r) - before == 1, "%s: it was asked for %d times", c.name, renderer_pipelines_asked(r) - before)
+		record: [1]Pipeline_Record
+		count, _ := renderer_pipeline_records(r, before, before + 1, record[:])
+		testing.expectf(t, count == 1 && record[0].asker == .Frame && (record[0].waited != {}) != c.threads, "%s: its record says a frame asked and whether it waited: %v", c.name, record[0])
+		renderer_pipelines_wait(r)
+		testing.expectf(t, stage_pipeline(r, desc) != 0 && renderer_pipelines_pending(r) == 0, "%s: in place, the extension draws with it: %s", c.name, r.error)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "%s: validation: %s", c.name, rhi.device_validation_message(f.device))
+	}
 }
 
 // With on_pipelines the renderer makes the pipeline of the UI before the

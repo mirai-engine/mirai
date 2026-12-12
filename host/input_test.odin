@@ -3,16 +3,131 @@ package host
 import "core:testing"
 import "mirai:core"
 import "mirai:platform"
+import render "mirai:render"
 
 @(test_world)
 Input_Test_World :: struct {
     using world:Test_World,
+    id:core.World_Id,
     time:core.Time,
+    network:core.Network,
     input:core.Input,
     frame:core.Frame_Input,
     frame_time:core.Frame_Time,
     tick_delta:[2]f32,
     presses:int,
+}
+
+@(test)
+local_actions_wait_for_a_draw_of_their_world_and_replay_the_decision :: proc(t:^testing.T) {
+    info,ok:=test_info(t,Input_Test_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    info.loops[.Game][.Fixed]=input_test_tick
+    info.loops[.Game][.Render]=proc(_,_,_,_:rawptr) {}
+    p,error:=platform.create({headless=true,fixed_dt=1.0/60,pacing=platform.Frame_Pacing{}})
+    if !testing.expect_value(t,error,platform.Error.None) {return}
+    defer platform.destroy(p)
+    app:=App{info=&info,allocator=context.allocator,platform=p,tick_dt=1.0/60,max_ticks=8}
+    defer delete(app.worlds)
+    app.world=app_world_create(&app)
+    if !testing.expect(t,app.world!=nil) {return}
+    defer app_world_free(&app,app.world)
+    w:=cast(^Input_Test_World)app.world
+    platform.frame_begin(p)
+    app_game_frame(&app,w,step=true)
+    testing.expect(t,!w.input.awaiting_view,"without GPU")
+    r:=new(render.Renderer)
+    defer free(r)
+    app.renderer=r
+    app_game_frame(&app,w,step=true)
+    testing.expect(t,!w.input.awaiting_view,"synchronous headless")
+    r.pipelines_async=true
+    app_game_frame(&app,w,{.Input,.Fixed},step=true)
+    testing.expect(t,!w.input.awaiting_view,"simulation alone")
+    info.loops[.Game][.Render]=nil
+    app_game_frame(&app,w,step=true)
+    testing.expect(t,!w.input.awaiting_view,"a world without a render loop")
+    info.loops[.Game][.Render]=proc(_,_,_,_:rawptr) {}
+    waiting,playing:Frame_Record
+    app_input_add(&app,{keys_pressed={.Space}})
+    app_game_frame(&app,w,step=true,record=&waiting)
+    testing.expect(t,app.stats.ticks==5 && w.frame.awaiting_view && w.input.awaiting_view)
+    testing.expect(t,.Space in w.frame.keys_pressed && app.first_view==w.id)
+    first_view_drawn(&app,false,0)
+    app.ui_only=true
+    first_view_drawn(&app,true,0)
+    app.ui_only=false
+    first_view_drawn(&app,true,1)
+    testing.expect(t,!w.frame.view_ready)
+    append(&app.asset_releases.uploading,Assets_Prepared{kind=.Mesh,mesh_upload={mesh=1,serial=1}})
+    defer delete(app.asset_releases.uploading)
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"a deferred mesh has not exposed its material yet")
+    clear(&app.asset_releases.uploading)
+    app.assets=new(Assets)
+    defer free(app.assets)
+    app.texture_streaming.arrivals[0].busy=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"an arriving material may require a new pipeline")
+    app.texture_streaming.arrivals[0].busy=false
+    w.frame.preparing=true
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"collision is still being prepared")
+    for role in core.Network_Role {
+        w.network.role=role
+        ticks:=app.stats.ticks
+        for _ in 0..<12 {app_game_frame(&app,w,dt=f64(app.tick_dt))}
+        testing.expectf(t,app.stats.ticks-ticks==(0 if role==.Standalone else 12),"%v advanced %d ticks",role,app.stats.ticks-ticks)
+    }
+    w.network.role=.Standalone
+    held:Frame_Record
+    dropped:=app.stats.ticks_dropped
+    app_game_frame(&app,w,dt=3,record=&held)
+    testing.expect(t,held.ticks==0 && held.frame_input.awaiting_view && app.stats.ticks_dropped==dropped)
+    platform.input_inject(p,platform.Mouse_Motion_Event{delta={100,0}})
+    platform.frame_begin(p)
+    app_input_add(&app,{mouse_delta={50,0}})
+    app_game_frame(&app,w,dt=0)
+    testing.expect(t,w.frame.mouse_delta=={150,0} && w.frame.awaiting_view)
+    load:=Shaders_Load{ticket=1}
+    defer delete(app.shaders.loads)
+    append(&app.shaders.loads,&load)
+    first_view_drawn(&app,true,0)
+    testing.expect(t,!w.frame.view_ready,"a replacement generation can still arrive")
+    app_shaders_drop(&app,load.ticket)
+    app.shaders.state=.Failed
+    first_view_drawn(&app,true,0)
+    testing.expect(t,w.frame.view_ready,"a failed generation is no longer pending")
+    app_game_frame(&app,w,replay=&held)
+    testing.expect(t,w.input.awaiting_view && w.frame.awaiting_view)
+    platform.frame_begin(p)
+    app_input_add(&app,{mouse_delta={1,2}})
+    app_game_frame(&app,w,dt=f64(app.tick_dt),record=&playing)
+    testing.expect_value(t,playing.ticks,1)
+    testing.expect(t,!w.input.awaiting_view && !w.frame.awaiting_view && w.tick_delta=={1,2})
+    testing.expect(t,app.first_view=={},"later turns do not poll or block again")
+    app_game_frame(&app,w,replay=&waiting)
+    testing.expect(t,w.input.awaiting_view && w.frame.awaiting_view)
+    info.loops[.Game][.Input]=proc(data,_,_,a:rawptr) {
+        app_scene_replaced(app_world_ref(cast(^App)a,data))
+    }
+    before:=w.frame_time
+    app_game_frame(&app,w,dt=3,record=&held)
+    info.loops[.Game][.Input]=nil
+    testing.expect(t,held.ticks==0 && held.frame_input.awaiting_view && held.accumulator==0)
+    testing.expect(t,app.stats.ticks_dropped==dropped && before.ran==w.frame_time.ran)
+    app_game_frame(&app,w,replay=&playing)
+    testing.expect(t,!w.input.awaiting_view && !w.frame.awaiting_view)
+    app_game_frame(&app,w,step=true)
+    testing.expect(t,w.input.awaiting_view && w.frame.awaiting_view)
+    id:=app.first_view
+    app_world_free(&app,app.world)
+    app.world=app_world_create(&app)
+    if !testing.expect(t,app.world!=nil) {return}
+    first_view_drawn(&app,true,0)
+    next:=cast(^Input_Test_World)app.world
+    testing.expect(t,id!=next.id && !next.frame.view_ready,"the previous world's draw expired")
 }
 
 input_test_tick :: proc(data,shared,editor,app:rawptr) {

@@ -2,6 +2,7 @@ package render
 
 import "core:math"
 import "core:math/linalg"
+import "core:mem"
 import "core:slice"
 import "mirai:asset"
 import "mirai:core"
@@ -344,6 +345,44 @@ Material_Values :: struct {
     overlays:[asset.MATERIAL_MAX_OVERLAYS]asset.Material_Overlay `mirai:"hidden"`,
 }
 
+// A mesh and its look published together by a runtime producer instead of
+// Mesh_Renderer and Material_Values. The assets belong to that producer.
+@(component,derived,shared,description="A generated mesh and its material values, held for drawing while its producer shows it.")
+Generated_Mesh :: struct {
+    renderer:Mesh_Renderer `mirai:"transient"`,
+    values:Material_Values `mirai:"transient"`,
+    origin:[3]f32 `mirai:"transient"`, // mesh origin in local space, in metres
+}
+
+// Inspection can see a drawing under an inactive parent. A row turned off
+// on its own never supplies the mesh or its appearance.
+@(private)
+drawing_row :: #force_inline proc "contextless" (table:^core.Table($T,$A),e:core.Entity,include_inactive:bool) -> int {
+    if table==nil {return -1}
+    if !include_inactive {return core.row_of(table,e)}
+    row:=core.raw_row(core.raw(table),e)
+    return row>=0 && !core.row_off(table,row)?row:-1
+}
+
+mesh_of :: #force_inline proc "contextless" (
+    meshes:^core.Table(Mesh_Renderer,$A),generated:^core.Table(Generated_Mesh,$B),
+    e:core.Entity,include_inactive:=false,origin:^mm.Vec3=nil,
+) -> (Mesh_Renderer,bool) {
+    if origin!=nil {origin^={}}
+    if row:=drawing_row(meshes,e,include_inactive);row>=0 {return meshes.values[row],true}
+    if row:=drawing_row(generated,e,include_inactive);row>=0 {
+        if origin!=nil {origin^=generated.values[row].origin}
+        return generated.values[row].renderer,true
+    }
+    return {},false
+}
+
+appearance_of :: proc "contextless" (values:^core.Table(Material_Values,$A),generated:^core.Table(Generated_Mesh,$B),e:core.Entity,include_inactive:=false) -> Material_Values {
+    if row:=drawing_row(values,e,include_inactive);row>=0 {return values.values[row]}
+    if row:=drawing_row(generated,e,include_inactive);row>=0 {return generated.values[row].values}
+    return MATERIAL_VALUES_DEFAULT
+}
+
 // What the steps of its world give the look of an entity at run time, over
 // what it authors in Material_Values: values by name as those, which win
 // over the authored ones of the same name, and a screen. A step gives it and
@@ -505,6 +544,7 @@ Drawn :: struct {
     replaced:u32, // the round a visual instance last replaced it in; 0: none does
     derives:bool, // its rows or the values it holds come from those of its materials (named values, an alpha, layers): in deriving
     lerp:bool,    // in lerping
+    shifted:bool, // a generated origin follows the drawing when its owner moves
     changed:bool, // in changed
 }
 
@@ -514,6 +554,7 @@ Drawn :: struct {
 Posed_Mesh :: struct {
     pose:   Pose_Handle,
     source: Mesh_Handle,
+    replace_source:bool, // a deformer supplies its own topology with the same material slots
     skin:   bool,
     deform: u32,
 }
@@ -788,7 +829,7 @@ world_light_forget :: proc(renderer:^Renderer,id:core.World_Id) {
 @(step="render",loops="game editor")
 render_sync :: proc(
     sync:^Render_Sync,app:^host.App,id:core.World_Id,frame:core.Frame_Time,view:core.View,
-    worlds:^core.Table(core.World_Transform,.Read),meshes:^core.Table(Mesh_Renderer,.Read),slots:^core.Table(Material_Slots,.Read),values:^core.Table(Material_Values,.Read),lives:^core.Table(Material_Live,.Read),
+    worlds:^core.Table(core.World_Transform,.Read),meshes:^core.Table(Mesh_Renderer,.Read),generated:^core.Table(Generated_Mesh,.Read),slots:^core.Table(Material_Slots,.Read),values:^core.Table(Material_Values,.Read),lives:^core.Table(Material_Live,.Read),
     hidden:^core.Table(Hidden,.Read),carried:^core.Table(core.Carried,.Read),elsewhere:^core.Table(Drawn_Elsewhere,.Read),parents:^core.Table(core.Parent,.Read),hierarchy:core.Ref(core.Hierarchy),
     suns:^core.Table(Sun,.Read),points:^core.Table(Point_Light,.Read),spots:^core.Table(Spot_Light,.Read),rects:^core.Table(Rect_Light,.Read),emissions:^core.Table(Light_Emission,.Read),skies:^core.Table(Sky,.Read),bounces:^core.Table(Bounce_Light,.Read),view_volumes:^core.Table(View_Volume,.Read),volumes:^core.Table(volume.Volume,.Read),sections:^core.Table(scene.Scene_Reference,.Read),splines:^core.Table(volume.Spline,.Read),
     highlights:^core.Table(Highlight,.Read),outlines:^core.Table(Outline,.Read),outline_styles:core.Ref(Outline_Styles),
@@ -798,7 +839,7 @@ render_sync :: proc(
     a:=app.assets
     r:=app.renderer
     if a==nil || r==nil || app.ui_only {return}
-    t:=Sync_Tables{worlds,meshes,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels,draws}
+    t:=Sync_Tables{worlds,meshes,generated,slots,values,lives,hidden,carried,elsewhere,parents,highlights,outlines,offsets,layers,locals,cameras,points,spots,rects,emissions,posed,{},viewmodels,draws}
     if bodies.ptr!=nil {t.owned=bodies.bodies}
     releases,local_assets:=host.assets_structure_changes(a,sync.assets_structure)
     for change in releases {if change.id=={} {local_assets=false}}
@@ -816,6 +857,8 @@ render_sync :: proc(
         for e in sync.drawn.entities {instance_changed(sync,e)}
         sync.seen.meshes={}
         c.meshes=core.changes(meshes,&sync.seen.meshes)
+        sync.seen.generated={}
+        c.generated=core.changes(generated,&sync.seen.generated)
     }
     if shown || (whole || reloaded) && view.cut {gpu.scene_world(r,world_key(id),!shown)}
     sync.world,sync.synced=id,true
@@ -829,10 +872,12 @@ render_sync :: proc(
     // A mesh or a place written, added or gone: its entity may start or stop being drawn, or is made again.
     for e in c.meshes.gone {entity_changed(sync,e)}
     for row in core.each_changed(meshes,&c.meshes) {entity_changed(sync,core.entity_at(meshes,row))}
+    for e in c.generated.gone {entity_changed(sync,e)}
+    for row in core.each_changed(generated,&c.generated) {entity_changed(sync,core.entity_at(generated,row))}
     for e in c.worlds.gone {instance_changed(sync,e)}
     for row in core.each_changed(worlds,&c.worlds) {
         // One that is drawn only moves (instances_moved).
-        if e:=core.entity_at(worlds,row);instance_of(sync,e)<0 && core.has(meshes,e) && !core.has(elsewhere,e) {push(sync,&sync.changed,e)}
+        if e:=core.entity_at(worlds,row);instance_of(sync,e)<0 && (core.has(meshes,e) || core.has(generated,e)) && !core.has(elsewhere,e) {push(sync,&sync.changed,e)}
     }
     for e in c.elsewhere.gone {entity_changed(sync,e)}
     for row in core.each_changed(elsewhere,&c.elsewhere) {instance_changed(sync,core.entity_at(elsewhere,row))}
@@ -881,7 +926,7 @@ render_sync :: proc(
         }
         // A material with other values: what derives a row from it derives it again.
         for e in sync.deriving {
-            if static,has_mesh:=core.get(meshes,e);has_mesh && instance_shows(a,static,entity_slots(t,e),change.id) {instance_changed(sync,e)}
+            if static,has_mesh:=mesh_of(meshes,generated,e);has_mesh && instance_shows(a,static,entity_slots(t,e),change.id) {instance_changed(sync,e)}
         }
     }
 
@@ -1032,7 +1077,7 @@ values_refused_report :: proc(problems:^core.Problems,refused:int) {
 @(private)
 Sync_Tables :: struct {
     worlds:^core.Table(core.World_Transform,.Read),
-    meshes:^core.Table(Mesh_Renderer,.Read),
+    meshes:^core.Table(Mesh_Renderer,.Read),generated:^core.Table(Generated_Mesh,.Read),
     slots:^core.Table(Material_Slots,.Read),
     values:^core.Table(Material_Values,.Read),
     lives:^core.Table(Material_Live,.Read),
@@ -1058,9 +1103,9 @@ Sync_Tables :: struct {
 
 // What each table was when the sync last looked, and what it changed since.
 @(private)
-Sync_Seen :: struct {meshes,slots,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Seen}
+Sync_Seen :: struct {meshes,generated,slots,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Seen}
 @(private)
-Sync_Changes :: struct {meshes,slots,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Changes}
+Sync_Changes :: struct {meshes,generated,slots,worlds,values,lives,hidden,carried,elsewhere,parents,offsets,layers,highlights,outlines,points,spots,rects,emissions,viewmodels:core.Changes}
 
 // What the tables changed since the last frame. whole: one of them is other
 // rows than the sync saw, and what it lost is not known.
@@ -1068,14 +1113,14 @@ Sync_Changes :: struct {meshes,slots,worlds,values,lives,hidden,carried,elsewher
 sync_changes :: proc(sync:^Render_Sync,t:Sync_Tables) -> (c:Sync_Changes,whole:bool) {
     s:=&sync.seen
     c={
-        meshes=core.changes(t.meshes,&s.meshes),slots=core.changes(t.slots,&s.slots),worlds=core.changes(t.worlds,&s.worlds),values=core.changes(t.values,&s.values),lives=core.changes(t.lives,&s.lives),
+        meshes=core.changes(t.meshes,&s.meshes),generated=core.changes(t.generated,&s.generated),slots=core.changes(t.slots,&s.slots),worlds=core.changes(t.worlds,&s.worlds),values=core.changes(t.values,&s.values),lives=core.changes(t.lives,&s.lives),
         hidden=core.changes(t.hidden,&s.hidden),carried=core.changes(t.carried,&s.carried),elsewhere=core.changes(t.elsewhere,&s.elsewhere),parents=core.changes(t.parents,&s.parents),
         offsets=core.changes(t.offsets,&s.offsets),layers=core.changes(t.layers,&s.layers),
         highlights=core.changes(t.highlights,&s.highlights),outlines=core.changes(t.outlines,&s.outlines),points=core.changes(t.points,&s.points),
         spots=core.changes(t.spots,&s.spots),rects=core.changes(t.rects,&s.rects),emissions=core.changes(t.emissions,&s.emissions),
         viewmodels=core.changes(t.viewmodels,&s.viewmodels),
     }
-    whole=c.meshes.all || c.slots.all || c.worlds.all || c.values.all || c.lives.all || c.hidden.all || c.carried.all || c.elsewhere.all || c.parents.all || c.offsets.all
+    whole=c.meshes.all || c.generated.all || c.slots.all || c.worlds.all || c.values.all || c.lives.all || c.hidden.all || c.carried.all || c.elsewhere.all || c.parents.all || c.offsets.all
     whole||=c.layers.all || c.highlights.all || c.outlines.all || c.points.all || c.spots.all || c.rects.all || c.emissions.all
     return
 }
@@ -1217,7 +1262,7 @@ body_owner :: proc(t:Sync_Tables,e:core.Entity) -> u8 {
 // for it in sync.arriving.
 @(private)
 instance_wanted :: proc(sync:^Render_Sync,a:^host.Assets,t:Sync_Tables,e:core.Entity) -> bool {
-    static,has_mesh:=core.get(t.meshes,e)
+    static,has_mesh:=mesh_of(t.meshes,t.generated,e)
     if !has_mesh || !core.has(t.worlds,e) || core.has(t.elsewhere,e) {return false}
     if static.mesh!={} && host.assets_mesh_shown(a,static.mesh)==nil && host.assets_arriving(a,static.mesh) {
         waiting:=sync.arriving[static.mesh]
@@ -1261,15 +1306,21 @@ mesh_joint_binds :: proc(a:^host.Assets,mesh:base.Asset_Id,allocator:=context.al
 // outline and layers, and with the mesh a library poses for it in place of
 // its own (Posed_Meshes).
 @(private)
-instance_make :: proc(a:^host.Assets,t:Sync_Tables,e:core.Entity,static:Mesh_Renderer,world:core.World_Transform,frame:core.Frame_Time) -> (instance:gpu.Instance_Desc,derives,ok:bool) {
+instance_make :: proc(
+    a:^host.Assets,t:Sync_Tables,e:core.Entity,static:Mesh_Renderer,
+    world:core.World_Transform,frame:core.Frame_Time,origin:mm.Vec3,
+) -> (instance:gpu.Instance_Desc,derives,ok:bool) {
     values,live:=entity_values(t,e)
-    anchor,transform:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,e,t.draws)
+    anchor,transform:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,
+        t.cameras,e,t.draws,origin)
     instance,ok=mesh_instance(a,static,transform,values,&live,entity_slots(t,e))
     instance.anchor=anchor
     if !ok {return}
-    // Attach the entity's live Pose_Slot while keeping its shared source Mesh_Handle.
     if pose:=t.posed!=nil?core.entity_map_get(&t.posed.poses,e):nil;pose!=nil {
-        if gpu.pose_valid(a.renderer,pose.pose) && gpu.pose_source(a.renderer,pose.pose)==instance.mesh {instance.pose=pose.pose}
+        if (pose.replace_source || pose.source==instance.mesh) && gpu.pose_valid(a.renderer,pose.pose) &&
+           gpu.pose_source(a.renderer,pose.pose)==pose.source {
+            instance.mesh,instance.pose=pose.source,pose.pose
+        }
     }
     instance.object_id=u64(e)
     instance.hidden=is_hidden(t.hidden,t.parents,e) || rider_hidden(t.carried,t.parents,e)
@@ -1289,8 +1340,7 @@ MATERIAL_SLOT_ANY :: u8(0xff)
 // what is live (inheriting named Material_Live values by parameter hash down Parent).
 @(private)
 entity_values :: proc(t:Sync_Tables,e:core.Entity) -> (values:Material_Values,live:Material_Live) {
-    values=MATERIAL_VALUES_DEFAULT
-    if own,has_values:=core.get(t.values,e);has_values {values=own}
+    values=appearance_of(t.values,t.generated,e)
     live,_=core.get(t.lives,e)
     if t.lives==nil || core.count(t.lives)==0 || t.parents==nil {return}
     at:=e
@@ -1325,14 +1375,18 @@ entity_slots :: proc(t:Sync_Tables,e:core.Entity) -> Material_Slots {
 @(private)
 instance_given :: proc(sync:^Render_Sync,a:^host.Assets,t:Sync_Tables,at:int,frame:core.Frame_Time) -> (instance:gpu.Instance_Desc,ok:bool) {
     e:=sync.drawn.entities[at]
-    static,has_mesh:=core.get(t.meshes,e)
+    origin:mm.Vec3
+    static,has_mesh:=mesh_of(t.meshes,t.generated,e,origin=&origin)
     world,placed:=core.get(t.worlds,e)
     if !has_mesh || !placed {return}
     // The rows it derives are of a round of them, which the frame closes with those in use.
     if a.appearance==sync.assets_appearance {host.assets_appearance_begin(a)}
     derives:bool
-    instance,derives=instance_make(a,t,e,static,world,frame) or_return
+    instance,derives=instance_make(a,t,e,static,world,frame,origin) or_return
     drawn:=&sync.drawn.values[at]
+    // A slot at another origin is another surface, even when it reuses the same mesh.
+    drawn.shifted=origin!={}
+    if drawn.shifted {instance.copy_variant=base.hash64(mem.ptr_to_bytes(&origin))|1}
     if drawn.mesh!=static.mesh {
         mesh_user_remove(sync,drawn.mesh,e)
         mesh_user_add(sync,static.mesh,e)
@@ -1354,7 +1408,7 @@ instance_given :: proc(sync:^Render_Sync,a:^host.Assets,t:Sync_Tables,at:int,fra
 values_settle_entity :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,e:core.Entity) {
     at:=instance_of(sync,e)
     if at<0 || sync.drawn.values[at].changed {return}
-    static,has_mesh:=core.get(t.meshes,e)
+    static,has_mesh:=mesh_of(t.meshes,t.generated,e)
     values,live:=entity_values(t,e)
     made,usable:=mesh_instance(a,static,1,values,&live,entity_slots(t,e))
     material,slots,overlays,held:=gpu.scene_instance_materials(r,u32(at))
@@ -1470,13 +1524,32 @@ offset_of_entity :: proc(offsets:^core.Table(Draw_Offset,$A),parents:^core.Table
     return found,w.position,true
 }
 
-// Where an entity is drawn as instance_matrix places it, and what a camera
-// carries composed from the camera instead (camera_carried): the transform
-// relative to anchor, the place of the world the renderer takes it from
-// (gpu.Instance_Desc.anchor).
-instance_place :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),e:core.Entity,draws:core.Ref(Draw_Transforms)={}) -> (anchor:[3]f32,transform:mm.Mat4) {
+// Apply the current mesh origin to the sampled owner. Keeping a distant owner
+// as the anchor preserves small local translations until the renderer rebases.
+mesh_transform :: #force_inline proc "contextless" (
+    owner:mm.Transform,origin:mm.Vec3,anchor:^mm.Vec3=nil,
+) -> mm.Transform {
+    if origin=={} {return owner}
+    placed:=owner
+    if anchor!=nil && anchor^=={} {
+        anchor^=owner.position
+        placed.position={}
+    }
+    placed.position=mm.transform_point(placed,origin)
+    return placed
+}
+
+// The drawing relative to anchor (gpu.Instance_Desc.anchor).
+instance_place :: proc(
+    world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),
+    parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),
+    locals:^core.Table(core.Transform,.Read),cameras:^core.Table(Camera,.Read),
+    e:core.Entity,draws:core.Ref(Draw_Transforms)={},origin:=mm.Vec3{},
+) -> (anchor:[3]f32,transform:mm.Mat4) {
     eye,shown:=mesh_draw_transform(world,frame,offsets,parents,worlds,locals,cameras,e,draws)
-    return eye,mm.transform_matrix(draw_offset_apply(shown,offsets,parents,worlds,e))
+    shown=draw_offset_apply(shown,offsets,parents,worlds,e)
+    shown=mesh_transform(shown,origin,&eye)
+    return eye,mm.transform_matrix(shown)
 }
 
 // The placement on which meshes and their deformations agree, before visual offsets.
@@ -1541,11 +1614,6 @@ camera_carried :: proc(frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A)
         carried=mm.transform_compose(carried,core.to_math(local))
     }
     return shown.position,carried,true
-}
-
-instance_matrix :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,draws:core.Ref(Draw_Transforms)={}) -> mm.Mat4 {
-    return mm.transform_matrix(draw_offset_apply(drawn_entity(world,frame,parents,worlds,e,draws),
-        offsets,parents,worlds,e))
 }
 
 @(private)
@@ -1733,7 +1801,7 @@ rect_desc :: proc(world:core.World_Transform,rect:Rect_Light,a:^host.Assets) -> 
 // the slot. 0: none.
 @(private)
 emission_material :: proc(sync:^Render_Sync,a:^host.Assets,r:^gpu.Renderer,t:Sync_Tables,extras:[]gpu.Instance_Desc,e:core.Entity,slot:u32) -> gpu.Material_Handle {
-    static,has_mesh:=core.get(t.meshes,e)
+    static,has_mesh:=mesh_of(t.meshes,t.generated,e)
     at:=instance_of(sync,e)
     if !has_mesh || at<0 {return 0}
     shown:gpu.Instance_Desc
@@ -1785,7 +1853,13 @@ instances_moved :: proc(sync:^Render_Sync,t:Sync_Tables,c:core.Changes,frame:cor
     c.row=0
     clear(&sync.moved);clear(&sync.moved_transforms);clear(&sync.moved_anchors)
     place :: proc(sync:^Render_Sync,t:Sync_Tables,world:core.World_Transform,at:int,frame:core.Frame_Time) {
-        anchor,m:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,t.cameras,sync.drawn.entities[at],t.draws)
+        e:=sync.drawn.entities[at]
+        origin:mm.Vec3
+        if sync.drawn.values[at].shifted {
+            origin=t.generated.values[core.row_of(t.generated,e)].origin
+        }
+        anchor,m:=instance_place(world,frame,t.offsets,t.parents,t.worlds,t.locals,
+            t.cameras,e,t.draws,origin)
         push(sync,&sync.moved,u32(at));push(sync,&sync.moved_transforms,m);push(sync,&sync.moved_anchors,anchor)
     }
     for row in core.each_changed(t.worlds,&c) {

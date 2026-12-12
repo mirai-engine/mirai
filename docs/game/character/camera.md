@@ -16,13 +16,14 @@ forward is where it looks.
 
 Hang the weapon and the arms under the camera and put `render.Viewmodel{fov}` on their root (the
 vertical field of view, radians: 55 degrees is `0.96`); nothing else, and a game without one pays
-nothing. The view of that player draws them nearer its eye, as wide as that field of view shows
-them whatever the `fov` of the camera, so a wall the body stands against does not reach them; they
-are lit there as any mesh, by the lights and shadows of the world. Mirrors and the views of other
-players show the body and never the weapon, the weapon casts no shadow, and the body keeps its
-shadow on the ground. Its overlays, blends and glass are drawn on it. What is drawn in the world at
-a point of the weapon, as a flash at its muzzle, goes at
-`render.viewmodel_world_place(view, viewmodel, muzzle)`, where the view shows that point.
+nothing. A camera under no body that a seat drives draws them as any mesh. The view of that player
+draws them nearer its eye, as wide as that field of view shows them whatever the `fov` of the
+camera, so a wall the body stands against does not reach them; they are lit there as any mesh, by
+the lights and shadows of the world. Mirrors and the views of other players show the body and never
+the weapon, the weapon casts no shadow, and the body keeps its shadow on the ground. Its overlays,
+blends and glass are drawn on it. What is drawn in the world at a point of the weapon, as a flash at
+its muzzle, goes at `render.viewmodel_world_place(view, viewmodel, muzzle)`, where the view shows
+that point.
 
 ## Third person
 
@@ -32,8 +33,10 @@ a point of the weapon, as a flash at its muzzle, goes at
  "min_pitch":-0.4,"max_pitch":1.2,"aim":true}}}]}}
 ```
 
-`Orbit` keeps the camera out of walls with a probe; `offset` is the pivot, over the feet; the
-pitches are radians (the sign is below); `aim` makes it look where the body looks, as a shooter.
+`Orbit` checks the path from the pivot to the shoulder and from there to the camera. Moving
+walls are checked at the same instant as the displayed target, including walls of a vehicle
+carrying it. `offset` places the pivot over the feet. Pitches are in radians (the sign is below).
+`aim` makes the camera look where the body looks.
 
 - Shooter, the body turns with the look: `aim=true`.
 - Free orbit, the body turns toward its movement: `turn=true` (the `look` action of the player who

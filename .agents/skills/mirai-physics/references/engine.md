@@ -57,7 +57,11 @@ follow their entity's transform.
   `collider_character()` with `Character`, and `collider_auto()` on placed meshes only when the
   mesh stores source colliders (`host.assets_mesh_collides`).
 - `kind`: primitives, `Hull` (supports multi-piece `host.assets_collision_hulls`), `Mesh`,
-  `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders),
+  `Heightfield` (static only; compact `host.assets_heightfield` + holes/disabled borders; its
+  heights come from the mesh its entity draws or, when it draws none, from the asset
+  `Collider_Field{mesh}` names, so ground collides apart from what shows; a changed
+  `Collider_Field` alone makes the shape again; a `Mesh` reads `Collider_Field` the same way,
+  for collision-only triangles of `host.assets_collision_generate`),
   `External` (plugin-supplied shape, e.g. `shapes`), and `Auto` (authored mesh/hulls if stored, else
   triangles when static or cached convex decomposition `asset.mesh_collision_pieces` when moving;
   unreadable -> `physics.collider_mesh_unreadable`).
@@ -96,18 +100,38 @@ last) are declared in code (`core/names.odin`) and configured in project `Collis
   state (`state_copy_kept` for history), and XXH3-hashed shared geometry slots (`Collider_Meshes`
   caches per-app mesh data).
 - **Zero disk/BVH stalls on ticks:** `.mesh` reads and BVH builds run asynchronously in jobs
-  (resimulation waits; bodies wait in reconciliation while load stays busy).
+  (resimulation waits; bodies wait in reconciliation while load stays busy). A collision-only
+  generated mesh is the exception, so that when it collides never depends on the threads: its
+  maker builds the tree ahead on any thread and gives it (`collider_tree_build`,
+  `collider_tree_give`, `Collider_Tree`), or the tick that names it builds it inline.
+- During the opening draw of standalone play, `physics_opening` asks for the same files and
+  trees at world scale after transform propagation. The fixed clock can stay stopped while
+  they arrive. The first tick still owns body creation and simulation. The control sample
+  checks section readiness at the solver position, including a body created on that tick.
 - `physics_prepare` creates `sim.World` and binds `World_Queries`. `physics_step` (`fixed`
   `simulate`):
-  1. Clears events.
+  1. Syncs fluids and reserves event storage.
   2. Reconciles changed tables/assets/epoch/`Collision_Settings` (transform-only changes walk
      touched rows; throttled to `BODIES_PER_TICK` deterministic count, static first; pending target
      -> `physics.request_body`).
-  3. Syncs `Fluid`s (`physics.fluid*`), applies `Body_Requests` and `Joint_Requests`.
+  3. Applies `Body_Requests` and `Joint_Requests` and checks the static tree.
   4. Feeds `Character_Move` to characters.
   5. Steps `sim.World` when `Time.playing` and writes back awake/changed `Transform`, `core.Motion`
      and `Character_State` (Editor loop only syncs `World_Transform`).
   6. Forwards `Physics_Events`.
+- The first reconciliation runs even with all versions at zero. A creation waiting for geometry
+  or budget already has an empty link. The next sync merges those links with newly changed rows
+  in full-scan order. Deferred removals and edits to existing shapes retain the old row stamps
+  and force a full retry. An unnamed asset reload or a gap in the asset log forces a full scan.
+  Named changes use the retained host log. Physics sorts mesh ids once and checks only
+  colliders that can use a mesh. Missing registry entries remain candidates for file removal.
+  `assets_commit` only publishes material rows.
+- In `physics_step`, `physics full sync` contains a `physics bodies …` zone naming the first
+  reason, counted in `Physics_State.full_syncs`. `physics changed sync` includes mesh pruning,
+  ordering and release, and changed bodies. `physics static tree` measures the rebuild check.
+  `physics solver` runs only on positive playing ticks. Child times are included in their parent.
+  `Physics_State.stats` counts entity creations and removals separately from solver insertions
+  (many stationary colliders can share one body).
 - Rejections emit entity problems (`physics.{bodies,shapes,geometry_budget,collider_*,world}`).
   Swapping an identical generated geometry ID preserves shapes and warm-start contacts. Inspect via
   `collider_ready` and `geometry_budget`.
@@ -227,6 +251,12 @@ predicate, told whether the body moves, drops entities before they take a result
 `query_hits(layers, include_sensors)` or collider-specific `Query_Filter`. `physics_prepare`
 publishes `core.World_Queries` for physics-agnostic plugins; `collider_debug_draw`/`collider_bounds`
 draw editor wireframes.
+
+`World_Query.sweep_drawn` uses the same sphere cast as the tick. At alpha below one, the first
+cast bounds translation and rotation over `Propagation.moving` once for all views. This expands
+only the dynamic tree search. Each candidate uses the drawn pose of its body with the local
+collider offset. Static bodies and bodies without a world row keep their simulation poses.
+Teleports use the previous pose already moved by `core.Jumps`. At alpha one no bound is needed.
 
 ## Owned bodies
 

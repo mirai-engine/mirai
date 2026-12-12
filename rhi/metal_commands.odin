@@ -2,6 +2,7 @@
 package rhi
 
 import "base:intrinsics"
+import "core:time"
 import "mirai:std/base"
 import NS "core:sys/darwin/Foundation"
 import MTL "vendor:darwin/Metal"
@@ -341,6 +342,7 @@ cmd_set_scissor :: proc(c: ^Command_List, x, y: i32, width, height: u32) {
 cmd_bind_pipeline :: proc(c: ^Command_List, pipeline: Pipeline) {
 	p := grow_pool_get(&c.device.pipelines, base.Handle(pipeline))
 	if p == nil {set_error(c.device, "bind of an invalid pipeline"); c.pipeline = 0; return}
+	if p.bound == {} {p.bound = time.tick_now()}
 	if c.pipeline == pipeline {return}
 	mtl_count(c, .Pipeline_Bind)
 	c.pipeline = pipeline

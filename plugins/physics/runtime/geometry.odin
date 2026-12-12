@@ -29,7 +29,7 @@ mesh_geometry_equal :: proc(a,b:sim.Mesh) -> bool {
 // Whether the shape of a Mesh or Heightfield collider is what it would make now, where it would put it.
 @(private)
 collider_geometry_unchanged :: proc(s:^Sync,l:^Link,e:core.Entity,collider:Collider,scale:[3]f32,relative:=mm.TRANSFORM_IDENTITY) -> bool {
-    static,_:=core.get(s.statics,e)
+    static,_:=collider_static(s,e)
     w:=&s.state.world
     origin:=collider.center*scale
     #partial switch collider.kind {
@@ -93,7 +93,10 @@ collider_round_fits :: proc "contextless" (collider:Collider,scale:[3]f32) -> bo
 // trees are built in jobs (a tick reads no file and builds no tree of a
 // mesh): the bodies that wait for them are made in a later tick. A generated
 // mesh is copied in the tick that asks, as it may change or go meanwhile; a
-// primitive is made then.
+// primitive is made then. A mesh that is only collision
+// (host.assets_collision_generate) collides in the tick its maker names it,
+// whatever the threads: with the tree its maker built ahead
+// (collider_tree_give), or one built in that tick.
 // Plain shared data: no world holds it, so a rollback or a copy reads the
 // same; a tick that resimulates waits for the job instead of waiting a tick.
 @(storage,host,shared,free="collider_meshes_destroy")
@@ -205,6 +208,39 @@ mesh_file_version :: proc(app:^host.App,mesh:base.Asset_Id) -> (size,time:i64,ok
     if app==nil || app.assets==nil || mesh=={} || host.assets_mesh_generated(app.assets,mesh) {return}
     file:=asset.registry_find(&app.assets.registry,mesh) or_return
     return file.size,file.time,true
+}
+
+// While the local clock is stopped for the opening view, let collision files
+// and trees arrive without advancing the simulation or applying its requests.
+@(step="late",loops="game",stage="end",after="transforms_propagate")
+physics_opening :: proc(
+    input:^core.Frame_Input,network:core.Ref(core.Network),app:^host.App,meshes:^Collider_Meshes,state:^Physics_State,
+    colliders:^core.Table(Collider,.Read),statics:^core.Table(render.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),
+    rigids:^core.Table(Rigid_Body,.Read),parents:^core.Table(core.Parent,.Read),characters:^core.Table(Character,.Read),
+) {
+    if !input.awaiting_view || network.role!=.Standalone || app.assets==nil {return}
+    s:=Sync{app=app,meshes=meshes,colliders=colliders,statics=statics,rigids=rigids,parents=parents,characters=characters}
+    seen:=collider_versions(&s)+core.version(worlds)+core.layout(worlds)+app.assets.structure+app.assets.revision
+    if state.prepared==seen {return}
+    for row in 0..<core.count(colliders) {
+        collider:=core.at(colliders,row)
+        if collider.kind!=.Auto && collider.kind!=.Hull && collider.kind!=.Mesh {continue}
+        e:=core.entity_at(colliders,row)
+        static,has:=core.get(statics,e)
+        if !has || static.mesh=={} || core.has(characters,e) {continue}
+        pose,placed:=core.get(worlds,e)
+        if !placed {continue}
+        if collider.kind==.Auto {
+            rigid,body:=core.get(rigids,e)
+            if !body {rigid,body=core.get(rigids,compound_owner(&s,e))}
+            kind,waiting:=auto_kind(&s,e,body && rigid.type!=.Static)
+            if waiting {s.waiting=true;continue}
+            collider.kind=kind
+        }
+        if collider_geometry_waits(&s,e,collider,pose.scale) {s.waiting=true}
+    }
+    if s.waiting {input.preparing=true} else {state.prepared=seen}
+    host.load_report(app,.Physics,s.waiting)
 }
 
 // Whether a job runs where it is asked for: without job threads, and while the tick resimulates.
@@ -347,7 +383,7 @@ collision_hulls :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,points:^[dyn
 // Hull: of its pieces, or of all its points. waiting: the file of its mesh is still being read.
 @(private)
 auto_kind :: proc(s:^Sync,e:core.Entity,moving:bool) -> (kind:Collider_Kind,waiting:bool) {
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     if !has_mesh {return .Hull,false}
     file:^Mesh_File
     if file,waiting=mesh_file(s,static.mesh,.Hull);waiting {return}
@@ -374,7 +410,7 @@ auto_kind :: proc(s:^Sync,e:core.Entity,moving:bool) -> (kind:Collider_Kind,wait
 @(private)
 collider_geometry_waits :: proc(s:^Sync,e:core.Entity,collider:Collider,scale:[3]f32) -> bool {
     if collider.kind!=.Hull && collider.kind!=.Mesh && collider.kind!=.Auto || !core.has(s.colliders,e) {return false}
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     if !has_mesh || static.mesh=={} {return false}
     file,waiting:=mesh_file(s,static.mesh,collider.kind==.Mesh?.Mesh:.Hull,collider.kind==.Auto)
     if waiting || collider.kind!=.Mesh {return waiting}
@@ -401,9 +437,11 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
         }
     }
     key:=Collider_Mesh_Key{mesh,mesh=={}?shape:host.Shape.None,scale}
+    // Its maker chose the tick it collides in: no job decides it.
+    inline:=jobs_inline(s) || generated && host.assets_mesh_collision_only(s.app.assets,mesh)
     if known,found:=meshes.entries[key];found {
         if !intrinsics.atomic_load(&known.ready) {
-            if !jobs_inline(s) {return nil,true}
+            if !inline {return nil,true}
             jobs.wait(meshes.js,jobs.OWNER,&meshes.counter)
         }
         if known.size==size && known.time==time {return known.built.triangles!=nil?&known.built:nil,false}
@@ -436,7 +474,7 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
                 return nil,false
             }
         }
-        if !jobs_inline(s) {
+        if !inline {
             meshes.js=&s.app.jobs
             jobs.run(meshes.js,jobs.OWNER,.Background,collider_mesh_build,entry,&meshes.counter)
             return nil,true
@@ -462,14 +500,54 @@ collider_mesh_build :: proc(entry:^Collider_Mesh,worker:int) {
     context.allocator=runtime.heap_allocator()
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     defer intrinsics.atomic_store(&entry.ready,true)
-    scale:=entry.scale
     from:=entry.from.geometry if entry.from!=nil else entry.copy
-    positions:=make([]geom.Vec3,len(from.positions),context.temp_allocator)
-    for position,at in from.positions {positions[at]=position*scale}
-    if !sim.mesh_build(&entry.built,{positions,from.indices[:],entry.disabled,inside_out(scale)},entry.allocator) {entry.built={}}
+    collider_tree_build(&entry.built,from.positions[:],from.indices[:],entry.disabled,entry.scale)
     geom.mesh_buffer_destroy(&entry.copy)
     delete(entry.disabled)
     entry.disabled=nil
+}
+
+// The tree of the triangles of a Mesh collider, as the physics builds it and
+// whoever makes one ahead holds it (collider_tree_build).
+Collider_Tree :: sim.Mesh
+
+// The tree of the triangles of a Mesh collider at a scale, as the physics
+// builds it, for whoever makes the collision of a generated mesh ahead of the
+// tick that names it (a job of the terrain): on any thread, in memory of the
+// heap. False, with built empty, for triangles that make none.
+collider_tree_build :: proc(built:^Collider_Tree,positions:[]geom.Vec3,indices:[]u32,disabled_edges:[]u8,scale:[3]f32) -> bool {
+    context.allocator=runtime.heap_allocator()
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    scaled:=make([]geom.Vec3,len(positions),context.temp_allocator)
+    if len(scaled)!=len(positions) {built^={};return false}
+    for position,at in positions {scaled[at]=position*scale}
+    if !sim.mesh_build(built,{scaled,indices,disabled_edges,inside_out(scale)},runtime.heap_allocator()) {built^={};return false}
+    return true
+}
+
+// Lets go of a tree collider_tree_build made that no collider took.
+collider_tree_free :: proc(built:^Collider_Tree) {sim.mesh_release(built,runtime.heap_allocator())}
+
+// Gives the tree collider_tree_build made of the triangles of a generated
+// mesh at a scale: a Mesh collider that names the mesh at that scale takes it
+// in the tick that asks, and builds none. The meshes own it from here on,
+// until the mesh is released. False, with the tree let go, for a mesh that is
+// not generated, one that has a tree at that scale already, or without memory.
+collider_tree_give :: proc(meshes:^Collider_Meshes,assets:^host.Assets,mesh:base.Asset_Id,scale:[3]f32,built:^Collider_Tree) -> bool {
+    defer if built.triangles!=nil {collider_tree_free(built)}
+    key:=Collider_Mesh_Key{mesh,.None,scale}
+    if meshes==nil || built.triangles==nil || !host.assets_mesh_generated(assets,mesh) || key in meshes.entries {return false}
+    heap:=runtime.heap_allocator()
+    entry,error:=new(Collider_Mesh,heap)
+    if error!=nil {return false}
+    entry^={scale=scale,generated=true,ready=true,built=built^,allocator=heap}
+    if _,error=map_insert(&meshes.entries,key,entry);error!=nil {
+        entry.built={}
+        free(entry,heap)
+        return false
+    }
+    built^={}
+    return true
 }
 
 // What a slot of geometry of the simulation was made from. Colliders made from the same (kind, mesh or
@@ -560,7 +638,7 @@ hull_signs :: proc "contextless" (scale:[3]f32) -> [3]f32 {
 // a hull as hull_geometry makes it. A collider made from what another one already has takes its slot.
 @(private)
 collider_geometry :: proc(s:^Sync,l:^Link,kind:Collider_Kind,e:core.Entity,scale:[3]f32,round:f32) -> (geometry:sim.Geometry,origin:[3]f32,failure:Shape_Failure) {
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     if !has_mesh {return {},{},.No_Mesh}
     source,shareable:=geometry_source_of(s.app.assets,kind,static,scale,round)
     if kind==.Hull {
@@ -648,7 +726,7 @@ hull_or_mesh :: proc "contextless" (hull:sim.Hull_Handle,mesh:sim.Mesh_Handle) -
 collider_pieces_make :: proc(s:^Sync,l:^Link,e:core.Entity,scale:[3]f32,round:f32,decomposed:=false) -> (pieces:bool,failure:Shape_Failure) {
     points:=make([dynamic]geom.Vec3,context.temp_allocator)
     sizes:=make([dynamic]u32,context.temp_allocator)
-    static,has_mesh:=core.get(s.statics,e)
+    static,has_mesh:=collider_static(s,e)
     source:Geometry_Source
     shareable:=false
     // A Hull without a Collider is the sensor of an outline zone (zone_collider).

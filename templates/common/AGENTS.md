@@ -40,6 +40,9 @@ bash it is `mirai`; from PowerShell `mirai.cmd`; from Python `subprocess` the ab
   opens a headless editor and `mirai session stop .` closes it.
 - `mirai rpc --project . describe <method>` gives the params of a method; `component.list` with
   `name=<component>` the fields and defaults of a component.
+- `mirai rpc --project . describe --search <words>` finds what does something: methods,
+  components, presets, and the plugins that are off and would add it. `describe <plugin>` says
+  what a plugin gives a scene, what turns it on, what it costs and its problems.
 - `mirai play .` plays the game; `mirai play test .` plays every scenario.
 - `mirai check` checks the types of the code of the project, from any folder inside it;
   `mirai check game` and `mirai test game` take a package relative to the folder you are in.

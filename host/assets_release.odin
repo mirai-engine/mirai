@@ -29,25 +29,30 @@ Release_Call :: struct {
 
 // Gives the assets what a job prepared (assets_take) and takes it from the
 // caller, which finds it zeroed: what it read is freed in a job once the
-// renderer no longer reads it. over_frames: a texture or a mesh larger than
+// renderer no longer reads it. over_frames: a mesh or a texture larger than
 // LOAD_FRAME_BYTES goes over the frames that follow (app_assets_uploading).
 // False, with prepared as it was and nothing taken, when it waits for a
 // later frame: the renderer takes the levels of other textures. What it
 // took counts in tally, or in the current load without one.
-app_assets_take :: proc(app:^App,prepared:^Assets_Prepared,over_frames:=false,tally:^Load_Tally=nil) -> bool {
+app_assets_take :: proc(app:^App,prepared:^Assets_Prepared,over_frames:=false,tally:^Load_Tally=nil,caller:=#caller_location) -> bool {
     a:=app.assets
     id,ns,failed:=prepared.source.id,prepared.ns,!prepared.ok
     kinds:=[Assets_Kind]Load_Asset{.Mesh=.Mesh,.Texture=.Texture,.Material=.Material,.Scene=.Plugin,.Shape=.Mesh,.Document=.Plugin}
     kind:=kinds[prepared.kind]
     fresh:=id!={} && !assets_loaded(a,id)
+    // Reserve ownership before the renderer borrows the source.
+    if over_frames && app.renderer!=nil && assets_prepared_split(prepared) {
+        releases_init(app)
+        uploads:=&app.asset_releases.uploading
+        if reserve(uploads,len(uploads^)+1)!=nil {return false}
+    }
     scope:=load_asset_begin(a.load_profile)
-    taken:=assets_take(a,prepared,over_frames)
+    taken:=assets_take(a,prepared,over_frames,caller)
     loaded:=fresh && taken!=.Wait && assets_loaded(a,id)
     load_asset_end(a.load_profile,scope,id,kind,assets_file_bytes(a,id) if loaded else 0,failed,ns,tally,loaded)
     switch taken {
     case .Wait: return false
     case .Uploading:
-        releases_init(app)
         append(&app.asset_releases.uploading,prepared^)
         prepared^={}
     case .Taken: app_assets_release(app,prepared)
@@ -62,7 +67,7 @@ app_assets_release :: proc(app:^App,prepared:^Assets_Prepared) {
         return
     }
     releases_init(app)
-    append(&app.asset_releases.queued,prepared^)
+    if _,err:=append(&app.asset_releases.queued,prepared^);err!=nil {assets_prepared_free(prepared);return}
     prepared^={}
 }
 
@@ -111,6 +116,11 @@ app_assets_releases_step :: proc(app:^App) {
 app_assets_releases_stop :: proc(app:^App) {
     rel:=&app.asset_releases
     if jobs.pending(&rel.counter) {jobs.wait(&app.jobs,jobs.OWNER,&rel.counter)}
+    for &prepared in rel.uploading {
+        if app.renderer!=nil && render.mesh_upload_pending(app.renderer,prepared.mesh_upload) {
+            render.mesh_remove(app.renderer,prepared.mesh_upload.mesh)
+        }
+    }
     for list in ([3]^[dynamic]Assets_Prepared{&rel.uploading,&rel.queued,&rel.freeing}) {
         for &prepared in list^ {assets_prepared_free(&prepared)}
         delete(list^)

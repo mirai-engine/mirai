@@ -68,6 +68,7 @@ Mtl_Pipeline :: struct {
 	table:       Shader_Stages, // stages that declare the texture table
 	name:        string,
 	shaders:     [2]base.Handle, // shared functions/libraries while this generation has pipelines
+	bound:       time.Tick, // a list first bound it (pipeline_bound); zero: none has
 }
 
 Mtl_Shader :: struct {
@@ -842,17 +843,6 @@ mtl_flush_ranges :: proc(d: ^Device, f: ^Mtl_Frame) {
 
 // ---------------------------------------------------------------- frames
 
-// The timings the last frame_begin collected and the frame_number of the
-// frame they measured, MAX_FRAMES_IN_FLIGHT before it; measured is false when
-// that slot had committed nothing since its timings were last collected, or
-// the device could not read its times.
-frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
-	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
-}
-
-// The commands of the frame frame_timings measured, which its passes split.
-frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
-
 // Asks for one timing per cmd_timestamp interval in the frames that begin
 // from now on; without it a frame reports only its whole GPU time.
 timestamps_want :: proc(d: ^Device, on: bool) {d.timestamps_wanted = on}
@@ -956,23 +946,37 @@ mtl_collect_timestamps :: proc(d: ^Device, f: ^Mtl_Frame) {
 	}
 }
 
-// Begins recording a frame. Without present it takes no image of the
-// swapchain: the frame draws only into textures, for a capture.
-frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
-	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
-	f := &d.frames[d.slot]
+@(private)
+frame_collect :: proc(d: ^Device, slot: int, waits: ^Frame_Waits = nil) -> bool {
+	f := &d.frames[slot]
 	d.timing_count = 0
 	d.timing_frame, d.timing_measured, d.timing_commands = f.number, false, {}
 	if f.cmd != nil {
+		start := present_now_ns()
 		if mtl_wait(d, f.cmd, "frame") {
+			if waits != nil && f.submitted {
+				waits.slot_ns = present_now_ns() - start
+				waits.submission, waits.submitted = f.number, true
+			}
 			mtl_collect_timestamps(d, f)
-			d.timing_measured = f.submitted
+			d.timing_measured = f.submitted && d.timing_count > 0 && !(f.passes && f.recorded.overflow)
 		}
 		f.submitted = false
 		mtl_release(f.cmd)
 		f.cmd = nil
 	}
-	if d.failure != .None {return nil, false}
+	return d.failure == .None
+}
+
+// Begins recording a frame. Without present it takes no image of the
+// swapchain: the frame draws only into textures, for a capture.
+frame_begin :: proc(
+	d: ^Device, present := true, waits: ^Frame_Waits = nil,
+) -> (cmd: ^Command_List, ok: bool) {
+	if waits != nil {waits^ = {}}
+	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
+	f := &d.frames[d.slot]
+	if !frame_collect(d, d.slot, waits) {return nil, false}
 	mtl_table_take(d, table_copy(false, d.slot))
 	mtl_flush_deletions(f)
 	mtl_flush_ranges(d, f)
@@ -981,14 +985,16 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	f.paced = false
 	f.begun_ns = present_now_ns()
 	if d.has_swapchain && present {
-		paced, ready := present_frame_begin(d)
+		paced, ready := present_frame_begin(d, waits)
 		if !ready {mtl_drain_frame_pool(f); return nil, false}
 		f.paced = paced
 	}
 	if d.has_swapchain && present && !f.paced {
 		sc := &d.swapchain
 		if sc.width == 0 || sc.height == 0 {mtl_drain_frame_pool(f); return nil, false}
+		start := present_now_ns()
 		drawable := mtl_acquire_take(&sc.acquire, sc.vsync)
+		if waits != nil {waits.image_ns = present_now_ns() - start}
 		if drawable == nil && sc.vsync {mtl_drain_frame_pool(f); return nil, false}
 		sc.drawable = drawable
 		if drawable != nil {
@@ -1014,6 +1020,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	mtl_retain(f.cmd)
 	mtl_list_reset(&f.list, f.cmd)
 	f.passes = d.timestamps_wanted && f.queries != nil
+	f.recorded.overflow = false
 	d.in_frame = true
 	return &f.list, true
 }

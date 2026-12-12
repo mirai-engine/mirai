@@ -425,12 +425,37 @@ stage_pipeline_entry :: proc(r: ^Renderer, key: u64) -> (entry: ^Stage_Pipeline,
 	return row, false
 }
 
+// Makes the pipeline of a stage of an extension into its row: where it is
+// asked for, which waits for the driver, or with pipelines_async by the
+// threads, the passes that ask for it going without it until it is in place.
+// One the device refuses where it is asked for says so in r.error; the row
+// goes when no job is free, and the next frame asks again.
+@(private)
+stage_pipeline_make :: proc(r: ^Renderer, row: ^Stage_Pipeline, shader: string, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}) {
+	if !pipeline_make(r, &row.pipeline, graphics, compute, asker = .Frame) {
+		row^ = {}
+		return
+	}
+	if row.pipeline == 0 && !pipeline_asked(r, &row.pipeline) {set_error(r, "stage pipeline %s: %s", shader, rhi.device_error(r.device))}
+}
+
+// The pipeline of a row asked for before: while the threads make it the
+// extension goes without it, or with `plain` for one of a program, which
+// counts in renderer_pipelines_pending for each frame that asks.
+@(private)
+stage_pipeline_found :: proc(r: ^Renderer, row: ^Stage_Pipeline, plain: rhi.Pipeline) -> rhi.Pipeline {
+	if row.pipeline != 0 {return row.pipeline}
+	pipeline_asked(r, &row.pipeline, needed = true)
+	return plain
+}
+
 // The pipeline of a description. The renderer makes it the first time it is
 // asked for and keeps it until the shaders change, so an extension asks for it
 // in every frame it draws and owns nothing. 0 while the shaders in use do not
 // have its stages, or without room for another one. With a program, that of
 // the description without it until the one of the program is made
 // (pipeline_thread.odin): the materials of the program are drawn as their rows.
+// Both are asked for at once, so the driver has them together.
 stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline {
 	if desc.stage == .Gbuffer {set_error(r, "the pipeline of the Gbuffer stage %s depends on the view: ask pass_gbuffer_pipeline in the pass", desc.shader); return 0}
 	compute := desc.stage != .Mask && desc.stage != .Blend && desc.stage != .Effect && desc.stage != .Decal
@@ -440,11 +465,11 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 	if program != 0 {
 		without := desc
 		without.program = 0
-		if plain = stage_pipeline(r, without); plain == 0 {return 0}
+		plain = stage_pipeline(r, without)
 	}
 	key := base.name_hash(desc.shader) ~ base.name_hash(desc.fragment) * 31 ~ (u64(desc.stage) + 1) << 56 ~ u64(transmute(u8)desc.targets) << 48 ~ u64(desc.blend) << 40 ~ u64(hardware) << 39 ~ u64(compute) << 37 ~ u64(desc.distortion && desc.stage == .Blend) << 36 ~ u64(program) * 0x9E3779B97F4A7C15
 	free, found := stage_pipeline_entry(r, key)
-	if found {return free.pipeline if free.pipeline != 0 else plain}
+	if found {return stage_pipeline_found(r, free, plain)}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", desc.shader); return plain}
 	names: [2][192]u8
 	switch {
@@ -453,8 +478,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 		for variant in variants {
 			if variant == "_hw" && !hardware {continue}
 			if code := extension_shader(r, fmt.bprintf(names[0][:], "%s%s.comp", desc.shader, variant)); code != nil {
-				free.pipeline = rhi.pipeline_create_compute(r.device, {shader = code, name = desc.name})
-				if free.pipeline == 0 {set_error(r, "stage pipeline %s: %s", desc.shader, rhi.device_error(r.device))}
+				stage_pipeline_make(r, free, desc.shader, compute = {shader = code, name = desc.name})
 				break
 			}
 		}
@@ -482,8 +506,7 @@ stage_pipeline :: proc(r: ^Renderer, desc: Stage_Pipeline_Desc) -> rhi.Pipeline 
 			}
 		}
 		if program == 0 {
-			free.pipeline = rhi.pipeline_create_graphics(r.device, made)
-			if free.pipeline == 0 {set_error(r, "stage pipeline %s: %s", desc.shader, rhi.device_error(r.device))}
+			stage_pipeline_make(r, free, desc.shader, graphics = made)
 			break
 		}
 		free.program, free.code = program, program_stage(r, fragment, program)
@@ -689,7 +712,7 @@ pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragme
 	}
 	key := base.name_hash(shader) ~ base.name_hash(fragment) * 31 ~ (u64(Frame_Stage.Gbuffer) + 1) << 56 ~ u64(variant) << 48 ~ u64(ids) << 47 ~ u64(program) * 0x9E3779B97F4A7C15
 	free, found := stage_pipeline_entry(r, key)
-	if found {return free.pipeline if free.pipeline != 0 else plain}
+	if found {return stage_pipeline_found(r, free, plain)}
 	if free == nil {set_error(r, "no room for the pipeline of the stage %s", shader); return plain}
 	names: [2][192]u8
 	vertex := extension_shader(r, fmt.bprintf(names[0][:], "%s.vert", shader))
@@ -711,7 +734,7 @@ pass_gbuffer_pipeline :: proc(s: ^Stage_Pass, shader: string, name := "", fragme
 		if desc.fragment == nil {return 0}
 	}
 	if program == 0 {
-		free.pipeline = rhi.pipeline_create_graphics(r.device, gbuffer_ids(desc, ids))
+		stage_pipeline_make(r, free, shader, graphics = gbuffer_ids(desc, ids))
 		return free.pipeline
 	}
 	free.program, free.code = program, program_stage(r, desc.fragment, program)
@@ -829,12 +852,7 @@ pass_skin_bones_bind :: proc(s: ^Stage_Pass, slot: u32) -> bool {
 // Binds a pipeline of stage_pipeline for what the pass draws or dispatches next.
 pass_pipeline :: proc(s: ^Stage_Pass, pipeline: rhi.Pipeline) {
 	rhi.cmd_bind_pipeline(s.pass.cmd, pipeline)
-	if s.stage == .Geometry {
-		scene := &s.pass.r.scene
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_VERTICES, scene.vertex_buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_INDICES, scene.index_buffer)
-		rhi.cmd_bind_buffer(s.pass.cmd, SLOT_MESHES, scene.mesh_buffer)
-	}
+	if s.stage == .Geometry {bind_scene_geometry(s.pass)}
 }
 
 // The parameters of the next draw or dispatch, at SLOT_PARAMS. False when the

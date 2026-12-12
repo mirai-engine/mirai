@@ -118,6 +118,7 @@ Load_Job :: struct {
     tally:host.Load_Tally,
     record:u64, // the record it opened (host.load_open); 0: a section or a far form
     started:time.Tick,
+    pipelines_from:u64, // section loads overlap and report their interval at join
 }
 
 @(private)
@@ -161,7 +162,9 @@ load_begin :: proc(app:^host.App,id:base.Asset_Id,request:Scene_Request={},salt:
     no_job:runtime.Allocator_Error
     if job,no_job=new(Load_Job,heap);no_job!=nil {return nil,.Out_Of_Memory}
     job^={app=app,request=request,root=id,salt=salt,cooked=a.indexed,far=far,phase=.Reading,started=time.tick_now()}
-    if salt==0 && !far {job.record=host.load_open(app,.Scene,file.path)}
+    if !far {
+        if salt==0 {job.record=host.load_open(app,.Scene,file.path)} else {job.pipelines_from=host.load_pipelines_open(app)}
+    }
     job.queue=make([dynamic]host.Assets_Source,heap)
     job.wanted=make([dynamic]base.Asset_Id,heap)
     job.documents=make(map[base.Asset_Id]^asset.Asset,heap)
@@ -196,7 +199,6 @@ load_free :: proc(job:^Load_Job) {
         host.app_assets_building(job.app,job.world,false)
         host.app_world_free(job.app,job.world)
     }
-    if job.budget!=0 {host.assets_load_close(job.app.assets,job.budget)}
     // A far form or a warmed prefab has no record: what it took counts in the current load.
     if job.record==0 && job.salt==0 {host.load_job_merge(job.app,&job.tally)}
     heap:=runtime.heap_allocator()
@@ -220,6 +222,11 @@ load_free :: proc(job:^Load_Job) {
 // that runs ends.
 @(private)
 load_stop :: proc(job:^Load_Job) {
+    // A cancelled load can still have workers, but never takes another frame.
+    if job.budget!=0 {
+        host.assets_load_close(job.app.assets,job.budget)
+        job.budget=0
+    }
     intrinsics.atomic_store(&job.stopped,true)
     intrinsics.atomic_store(&job.next,len(job.items))
 }
@@ -575,6 +582,7 @@ load_end :: proc(job:^Load_Job,w:core.World_Ref) -> (report:Report,error:Error) 
     }
     root_set(loaded,job.root)
     core.world_swap(w.info,w.data,job.world)
+    host.app_scene_replaced(w)
     // A swap moves the versions of the tables on: the records look at them
     // after it. One without memory for it stays asked for: scene_sections
     // looks again, and reports it.
@@ -694,7 +702,7 @@ section_record :: proc(job:^Load_Job,error:Error) {
     name:string
     if file,found:=asset.registry_find(&a.registry,job.root);found {name=file.path}
     entities:=core.world_entities(host.app_world_ref(job.app,job.world)).alive if job.world!=nil else 0
-    host.load_section(job.app,name,job.started,&job.tally,entities,error_text(error))
+    host.load_section(job.app,name,job.started,job.pipelines_from,&job.tally,entities,error_text(error))
 }
 
 // The Ids of its scene that a section load brought of its own: not those of

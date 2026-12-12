@@ -113,6 +113,8 @@ resident_sync :: proc(resident:^Terrain_Resident,data:^Terrain_Data,assets:^host
     resident.stats.meshes=0
     link.serial+=1
     resident.assets,resident.epoch,resident.ready=assets,data.epoch,true
+    // What collides is taken from the World as it is, whatever is adopted.
+    resident.grounds_full=true
     resident.sources,resident.owners=sources,owners
     // What the data names was built for it as it was copied: its line has not moved since.
     if named:=data.link;named!=nil && named!=link && named.resident!=nil && named.serial==data.link_serial {
@@ -143,6 +145,7 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         if adoptable(data,&source)==nil {continue}
         count+=1
         for &chunk in source.chunks {for id in held(&chunk) {if id!={} {count+=1}}}
+        for &ground in source.grounds {if ground.mesh!={} {count+=1}}
     }
     if count==0 {return}
     lists:=resident.assets.allocator // of the pieces and owners, as resident_source makes them
@@ -165,7 +168,8 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         entry:=adoptable(data,&from)
         if entry==nil {continue}
         source:=from
-        e0,e1,e2,e3,e4,e5,e6:runtime.Allocator_Error
+        e0,e1,e2,e3,e4,e5,e6,e7:runtime.Allocator_Error
+        source.grounds,e7=make([]Ground_Piece,len(from.grounds),lists)
         source.chunks,e0=make([]Resident_Chunk,len(from.chunks),lists)
         source.deep,e1=make([]bool,len(from.deep),lists)
         source.changed,e2=make([dynamic]u32,0,len(from.chunks),lists)
@@ -173,13 +177,19 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
         source.pending,e4=make([dynamic]u32,0,len(from.chunks),lists)
         source.staged,e5=make([dynamic]u32,0,len(from.chunks),lists)
         source.join.cuts,e6=make([dynamic]Join_Cut,len(from.join.cuts),lists)
-        if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || append(&resident.sources,source)!=1 {
-            delete(source.chunks,lists);delete(source.deep,lists);delete(source.changed)
+        if e0!=nil || e1!=nil || e2!=nil || e3!=nil || e4!=nil || e5!=nil || e6!=nil || e7!=nil || append(&resident.sources,source)!=1 {
+            delete(source.chunks,lists);delete(source.grounds,lists);delete(source.deep,lists);delete(source.changed)
             delete(source.dirty,lists);delete(source.pending);delete(source.staged);delete(source.join.cuts)
             continue
         }
         adopted:=&resident.sources[len(resident.sources)-1]
         copy(adopted.chunks,from.chunks);copy(adopted.deep,from.deep);copy(adopted.join.cuts[:],from.join.cuts[:])
+        // What it collides with: the same entities, as the World was copied with them, and their heights.
+        copy(adopted.grounds,from.grounds)
+        for &ground in adopted.grounds {
+            hold(shares,ground.mesh)
+            ground.seen,ground.marks=0,{}
+        }
         adopted.leave=false
         adopted.node_paging=0
         if adopted.table!={} {hold(shares,adopted.table)}
@@ -196,6 +206,8 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
     for &from in donor.owners {
         if resident_source_find(resident,from.source,from.entity)==nil {continue}
         owner:=from
+        owner.spare=nil
+        owner.reserved=false
         e0,e1,e2,e3,e4:runtime.Allocator_Error
         owner.chunks,e0=make([]core.Entity,len(from.chunks),lists)
         owner.nodes,e1=make([]Owner_Node,len(from.nodes),lists)

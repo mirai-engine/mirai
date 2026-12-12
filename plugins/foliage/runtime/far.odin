@@ -439,7 +439,7 @@ Impostor_Draw :: struct {
     anchor:[3]f32,          // a multiple of render.ORIGIN_STEP the positions are from
     count:int,              // instances its blocks hold
     capacity:u64,           // bytes of the buffer
-    whole:bool,             // the buffer was made again: it holds nothing until all of them are written
+    whole:bool,             // the buffer takes all of them again before any is drawn: it was made again, or a change had no memory to be listed
 }
 
 impostor_draw_destroy :: proc(d:^Impostor_Draw) {
@@ -459,6 +459,8 @@ impostor_draw_clear :: proc(d:^Impostor_Draw) {
 // without memory, with the block as it was.
 impostors_set :: proc(d:^Impostor_Draw,block:^u32,given:[]Impostor_Instance) -> bool {
     n:=u32(len(given))
+    // Room for what the buffer is to take, of the block that goes and of the one that comes, before either changes.
+    if reserve(&d.writes,len(d.writes)+2)!=nil {return false}
     if n==0 {
         impostors_free(d,block)
         return true
@@ -485,10 +487,7 @@ impostors_set :: proc(d:^Impostor_Draw,block:^u32,given:[]Impostor_Instance) -> 
         d.blocks[at].used,d.blocks[at].count=true,0
         impostors_free(d,block)
     }
-    if _,error:=append(&d.writes,[2]u32{d.blocks[at].first,max(n,d.blocks[at].count)});error!=nil {
-        if d.blocks[at].count==0 {d.blocks[at].used=false}
-        return false
-    }
+    append(&d.writes,[2]u32{d.blocks[at].first,max(n,d.blocks[at].count)})
     b:=&d.blocks[at]
     for g,k in given {
         d.instances[b.first+u32(k)]=g
@@ -502,13 +501,16 @@ impostors_set :: proc(d:^Impostor_Draw,block:^u32,given:[]Impostor_Instance) -> 
 }
 
 // Lets go of the block of a cell: what it held is drawn no more, and the
-// free blocks at the end give their room back.
+// free blocks at the end give their room back. Without memory to list what
+// the buffer is to take, it takes all of it again.
 impostors_free :: proc(d:^Impostor_Draw,block:^u32) {
     if block^==0 {return}
     b:=&d.blocks[block^-1]
     block^=0
     for k in 0..<b.count {d.instances[b.first+k].row=IMPOSTOR_NONE}
-    if b.count>0 {append(&d.writes,[2]u32{b.first,b.count})}
+    if b.count>0 {
+        if _,error:=append(&d.writes,[2]u32{b.first,b.count});error!=nil {d.whole=true}
+    }
     d.count-=int(b.count)
     b.count,b.used=0,false
     for len(d.blocks)>0 && !d.blocks[len(d.blocks)-1].used {
@@ -578,10 +580,12 @@ foliage_impostors_record :: proc(pass:^render.Pass,user:rawptr) {
     waiting:=render.Buffer_Desc{name=IMPOSTOR_WAITING,size=16+slots*4}
     ok,made:=render.pass_buffer(pass,0,instances)
     if !ok {return}
-    if made {
-        d.whole=true
+    d.whole||=made
+    if d.whole {
+        // All of them, which what was listed is part of; nothing is drawn until they fit in the memory of a frame.
         clear(&d.writes)
-        append(&d.writes,[2]u32{0,u32(held)})
+        if !render.pass_buffer_write(pass,instances,0,&d.instances[0],int(held)*size_of(Impostor_Instance)) {return}
+        d.whole=false
     }
     // What does not fit in the memory of the frame waits for the next one.
     kept:=0
@@ -589,15 +593,11 @@ foliage_impostors_record :: proc(pass:^render.Pass,user:rawptr) {
         if u64(w[0])>=held {continue}
         count:=min(w[1],u32(held)-w[0])
         if count==0 {continue}
-        if render.pass_buffer_write(pass,instances,u64(w[0])*size_of(Impostor_Instance),&d.instances[w[0]],int(count)*size_of(Impostor_Instance)) {
-            if w[0]==0 && u64(count)==held {d.whole=false}
-            continue
-        }
+        if render.pass_buffer_write(pass,instances,u64(w[0])*size_of(Impostor_Instance),&d.instances[w[0]],int(count)*size_of(Impostor_Instance)) {continue}
         d.writes[kept]=w
         kept+=1
     }
     base.truncate(&d.writes,kept)
-    if d.whole {return}
     // Two draws of 6 vertices, and none waiting: a dispatch of no groups.
     start:=[8]u32{6,0,0,0,6,0,0,0}
     none:=[4]u32{0,1,1,0}
@@ -668,20 +668,31 @@ CELL_CROWN_REACH :: f32(4)
 // layer, crowns[p.layer] (there: the index of its look); a layer without them
 // gives none. False when there is nothing to cover.
 cell_crown_build :: proc(placed:[]pcg.Placed,crowns:[]Crown_Triangles,out:^geom.Mesh_Buffer) -> bool {
+    g:=CROWN_GRID_EMPTY
+    if _,_,fits:=cell_crown_add(&g,placed,crowns,max(int));!fits || !crown_voxels(&g) {return false}
+    if _,_,fits:=cell_crown_add(&g,placed,crowns,max(int));!fits {return false}
+    built,_:=crown_surface(&g,out)
+    return built
+}
+
+// Adds the crowns of the first of the instances placed to the grid of the
+// crown of their cell, their boxes while it has no voxels and their areas
+// once it does, until they come to `room` vertices: how many instances, and
+// their vertices. One goes whatever the room. `fits` is false without
+// memory for the vertices of one, which is not added.
+cell_crown_add :: proc(g:^Crown_Grid,placed:[]pcg.Placed,crowns:[]Crown_Triangles,room:int) -> (added,vertices:int,fits:bool) {
     positions:=make([dynamic][3]f32,context.temp_allocator)
-    indices:=make([dynamic]u32,context.temp_allocator)
     for p in placed {
-        if int(p.layer)>=len(crowns) {continue}
+        if added>0 && vertices>=room {break}
+        if int(p.layer)>=len(crowns) || len(crowns[p.layer].indices)==0 {added+=1;continue}
         c:=crowns[p.layer]
-        if len(c.indices)==0 {continue}
-        first:=u32(len(positions))
-        for v in c.positions {
-            scaled:=v*p.scale
-            append(&positions,p.position+mm.quat_rotate(p.rotation,scaled))
-        }
-        for index in c.indices {append(&indices,first+index)}
+        if resize(&positions,len(c.positions))!=nil {return}
+        added+=1
+        for v,i in c.positions {positions[i]=p.position+mm.quat_rotate(p.rotation,v*p.scale)}
+        vertices+=len(positions)
+        if g.cell==0 {crown_bounds(g,positions[:],c.indices)} else {crown_area(g,positions[:],c.indices)}
     }
-    return crown_build(positions[:],indices[:],out)
+    return added,vertices,true
 }
 
 // The triangles of the crown of a layer, as its far form keeps them.

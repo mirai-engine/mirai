@@ -121,6 +121,16 @@ or_dummy :: proc(r: ^Renderer, b: rhi.Buffer) -> rhi.Buffer {return b if b != 0 
 @(private)
 texture_or_dummy :: proc(r: ^Renderer, t: rhi.Texture) -> rhi.Texture {return t if t != 0 else r.dummy_texture}
 
+// A geometry stage can run before the first mesh arrives.
+@(private)
+bind_scene_geometry :: proc(p: ^Pass) {
+	r, cmd := p.r, p.cmd
+	s := &r.scene
+	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, or_dummy(r, s.mesh_buffer))
+	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, or_dummy(r, s.vertex_buffer))
+	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, or_dummy(r, s.index_buffer))
+}
+
 // Binds the tables of the scene and the constants of the view. Public for
 // the pass of an extension that bound other constants.
 bind_scene_table :: proc(p: ^Pass) {
@@ -131,9 +141,7 @@ bind_scene_table :: proc(p: ^Pass) {
 	rhi.cmd_bind_sampler(cmd, SLOT_POINT_SAMPLER, r.point_sampler)
 	rhi.cmd_bind_sampler(cmd, SLOT_MATERIAL_SAMPLER, r.material_sampler)
 	rhi.cmd_bind_buffer(cmd, SLOT_INSTANCES, or_dummy(r, s.instance_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_MESHES, or_dummy(r, s.mesh_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_VERTICES, or_dummy(r, s.vertex_buffer))
-	rhi.cmd_bind_buffer(cmd, SLOT_INDICES, or_dummy(r, s.index_buffer))
+	bind_scene_geometry(p)
 	rhi.cmd_bind_buffer(cmd, SLOT_MATERIALS, or_dummy(r, s.material_buffer))
 	rhi.cmd_bind_texture(cmd, SLOT_SURFACE, texture_or_dummy(r, p.t.surface))
 	rhi.cmd_bind_texture(cmd, SLOT_VIEWS, p.t.views if p.t.views != 0 else r.dummy_views)
@@ -347,7 +355,7 @@ resolve_id :: proc "contextless" (p: ^Pass, nested: bool) -> Pipeline_Id {
 @(private)
 resolve_target :: proc(r: ^Renderer, id: Pipeline_Id, decals: bool) -> ^rhi.Pipeline {
 	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
-	return pipeline_of(r, id, applied, optional = applied)
+	return pipeline_of(r, id, applied, lacking = applied)
 }
 
 // The resolve of the materials without a program, then that of each Surface
@@ -362,7 +370,7 @@ resolve_programs_draw :: proc(r: ^Renderer, cmd: ^rhi.Command_List, id: Pipeline
 	s := &r.scene
 	applied := rhi.Shader_Constants{VIS_RESOLVE_FRAG_DECALS} if decals else {}
 	target := resolve_target(r, id, decals)
-	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = applied + {VIS_RESOLVE_FRAG_QUIET})
+	quiet := pipeline_of(r, id, applied + {VIS_RESOLVE_FRAG_QUIET}, optional = {VIS_RESOLVE_FRAG_QUIET}, lacking = applied)
 	pipeline :: proc(r: ^Renderer, target, quiet: ^rhi.Pipeline, program: u32) -> rhi.Pipeline {
 		return program_spared(r, target, target if textures_feedback_turn(r, program) else quiet, program)
 	}
@@ -528,6 +536,10 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     zone=render_zone_begin(r,"programs")
     pipelines_install(r)
     if r.scene.programs_arrived {programs_ask(r)}
+    if r.scene.glass_arrived {
+        r.scene.glass_arrived=false
+        feature_ahead(r,.Glass)
+    }
     base.profile_end(zone)
     // What the extensions asked of this frame lasts for it alone.
     defer {
@@ -614,11 +626,12 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     base.profile_end(zone)
     if !prepared_ok {return false}
     prepared:=time.tick_now()
-    zone=render_zone_begin(r,"gpu slot")
-    cmd,began:=rhi.frame_begin(d,!frame.offscreen)
+    zone=render_zone_begin(r,"frame begin")
+    waits:rhi.Frame_Waits
+    cmd,began:=rhi.frame_begin(d,!frame.offscreen,&waits)
     base.profile_end(zone)
     if !began {
-        gpu_submission_keep(r,false)
+        gpu_submission_keep(r)
         set_error(r,"the device gave no frame to draw: %s",rhi.device_error(d)!=""?rhi.device_error(d):"the window is being resized or its image is not ready")
         return false
     }
@@ -626,7 +639,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     slot:=int(rhi.frame_number(d)%rhi.MAX_FRAMES_IN_FLIGHT)
     zone=render_zone_begin(r,"readbacks")
     read_stats(r,slot)
-    gpu_submission_keep(r,true)
+    gpu_submission_keep(r)
     points_read(r,slot)
     pages_update(r,slot)
     base.profile_end(zone)
@@ -648,9 +661,15 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     s.lights_changed=false
     base.profile_end(zone)
     zone=render_zone_begin(r,"uploads")
-    texture_uploads_record(r,cmd)
-    texture_writes_record(r,cmd,frame.texture_writes)
-    recorded_ok:=renderer_commit_geometry(r,cmd,slot) && font_record(r,cmd,slot) && ground_table_record(r,cmd)
+    {
+        render_zone(r,"texture copies")
+        rhi.cmd_timestamp(cmd,"texture copies")
+        texture_uploads_record(r,cmd)
+        texture_writes_record(r,cmd,frame.texture_writes)
+    }
+    recorded_ok:=renderer_commit_geometry(r,cmd,slot)
+    rhi.cmd_timestamp(cmd,"scene setup")
+    recorded_ok=recorded_ok && font_record(r,cmd,slot) && ground_table_record(r,cmd)
     base.profile_end(zone)
     zone=render_zone_begin(r,"scene tables")
     recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)
@@ -709,6 +728,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
             rhi.cmd_timestamp(cmd,"previews")
             previews_pass(r,cmd,slot)
         }
+        rhi.cmd_timestamp(cmd,"ui")
         compose_views(r,cmd,{ui=frame.ui},slot,&ui_written)
         base.profile_end(zone)
     } else if recorded_ok && !alone && r.view_count==0 {
@@ -764,6 +784,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
         }
         // A renderer of UI alone culls nothing: its counts stay the zeros of the fill.
         if !r.ui_only {cull_stats_fold(r,cmd)}
+        r.submissions.counted_end[slot]=rhi.frame_number(d)+1
         rhi.cmd_copy_buffer(cmd,r.stats_buffer,0,r.stats_readback[slot],0,size_of(Gpu_Cull_Stats))
         rhi.cmd_barrier_buffer(cmd,r.stats_readback[slot],.Host_Read)
         pages_record_end(r,cmd,slot)
@@ -783,6 +804,7 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
 	ended := time.tick_now()
 	r.stats.cpu_prepare_ms = f32(time.duration_milliseconds(time.tick_diff(started, prepared)))
 	r.stats.cpu_begin_ms = f32(time.duration_milliseconds(time.tick_diff(prepared, begun)))
+	r.stats.waits = waits
 	r.stats.cpu_record_ms = f32(time.duration_milliseconds(time.tick_diff(begun, recorded)))
 	r.stats.cpu_end_ms = f32(time.duration_milliseconds(time.tick_diff(recorded, ended)))
 
@@ -790,6 +812,8 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
 	texture_views_count(r)
 	update_stats(r)
 	if !ok {set_error(r, "the frame was not submitted: %s", rhi.device_error(d))}
+	// A queue with no room drains. A failed request has nothing for a readback to wait for.
+	if r.error != "" && r.pipeline_thread != nil && r.pipeline_thread.unqueued == r.frame {return false}
 	if ok && recorded_ok && renderer_pipelines_pending(r) > 0 {r.pipeline_thread.late_frames += 1}
 	return ok && recorded_ok
 }
@@ -2235,6 +2259,7 @@ Gpu_Submissions :: struct {
 	names:        [RENDER_GPU_TIMINGS][rhi.MAX_TIMESTAMP_NAME_BYTES]u8,
 	timing_count: int,
 	kept_end:     u64, // one past the rhi frame of the last submission seen
+	counted_end: [rhi.MAX_FRAMES_IN_FLIGHT]u64, // one past the submission that wrote each readback
 }
 
 // The submissions whose GPU timings came back since renderer_gpu_clear, in
@@ -2245,8 +2270,29 @@ renderer_gpu_submissions :: proc(r: ^Renderer) -> []Gpu_Submission {return r.sub
 
 renderer_gpu_clear :: proc(r: ^Renderer) {r.submissions.count, r.submissions.timing_count = 0, 0}
 
+// Collect the same readbacks as the next frame would, without updating the renderer
+// or growing cull lists. The timings last until the next collection.
+renderer_gpu_finish :: proc(r: ^Renderer, frame: u64) -> (Gpu_Submission, bool) {
+    timings, ok := rhi.frame_timings_take(r.device, frame)
+    if !ok {return {}, false}
+    return gpu_submission(r, frame, timings), true
+}
+
 @(private)
-gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
+gpu_submission :: proc(r: ^Renderer, frame: u64, timings: []rhi.Gpu_Timing) -> (s: Gpu_Submission) {
+    s.frame, s.timings = frame, timings
+    slot := int(frame % rhi.MAX_FRAMES_IN_FLIGHT)
+    if r.submissions.counted_end[slot] != frame + 1 {return}
+    if ptr := rhi.buffer_mapped(r.device, r.stats_readback[slot]); ptr != nil {
+        c := cast(^Gpu_Cull_Stats)ptr
+        s.counts = {c.tested, c.kinds, c.rastered, c.small, c.culled_instances, c.occluded_instances, c.views_shadow}
+        s.counted = true
+    }
+    return
+}
+
+@(private)
+gpu_submission_keep :: proc(r: ^Renderer) {
 	timings, frame, measured := rhi.frame_timings(r.device)
 	g := &r.submissions
 	// A frame_begin that fails before the device collects leaves the timings of the one before.
@@ -2260,9 +2306,7 @@ gpu_submission_keep :: proc(r: ^Renderer, counted: bool) {
 		g.timings[k].name = string(g.names[k][:copy(g.names[k][:], timing.name)])
 	}
 	g.timing_count += len(timings)
-	s := &r.stats
-	counts := Frame_Counts{s.tested_kinds, s.visible_kinds, s.rastered_triangles, s.small_triangles, s.culled_instances, s.occluded_instances, s.shadow}
-	g.list[g.count] = {frame, g.timings[first:g.timing_count], counted, counts if counted else {}}
+	g.list[g.count] = gpu_submission(r, frame, g.timings[first:g.timing_count])
 	g.count += 1
 }
 

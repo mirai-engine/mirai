@@ -247,7 +247,6 @@ a_library_that_compresses_in_a_job_keeps_what_plays_until_it_is_ready :: proc(t:
     problems:core.Problems
     graphs:=Character_Assets{allocator=context.allocator};defer character_assets_free(&graphs)
     sources:=Source_Assets{allocator=context.allocator};defer source_assets_free(&sources)
-    w.actions.allocator=context.allocator
     Swap_Test :: struct {
         w:^Source_World,
         app:^host.App,skeletons:^Skeleton_Assets,problems:^core.Problems,graphs:^Character_Assets,

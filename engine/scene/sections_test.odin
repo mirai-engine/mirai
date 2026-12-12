@@ -48,6 +48,7 @@ Section_World :: struct {
     unresolved:Unresolved_References,
     records:Section_Records,
     root:Scene_Root,
+    frame:core.Frame_Input,
 }
 
 // A project with that World and its assets in a temporary folder, and the
@@ -57,7 +58,6 @@ Section_Fixture :: struct {
     folder:string,
     types:asset.Types,
     info:core.World_Info,
-    assets:host.Assets,
     app:host.App,
     world:^Section_World,
     loads:Section_Loads,
@@ -74,8 +74,13 @@ section_fixture_open :: proc(t:^testing.T,f:^Section_Fixture,name:string) -> boo
     if f.folder=="" {return false}
     f.info=test_info(t,Section_World) or_return
     asset.types_init(&f.types)
-    if !testing.expect(t,host.assets_init(&f.assets,{root=f.folder,capacity=8})) {return false}
-    f.app={info=&f.info,assets=&f.assets,allocator=context.allocator}
+    f.app={info=&f.info,assets=new(host.Assets),allocator=context.allocator}
+    if !testing.expect(t,f.app.assets!=nil && host.assets_init(f.app.assets,{root=f.folder,capacity=8})) {
+        free(f.app.assets)
+        asset.types_destroy(&f.types)
+        test_info_destroy(&f.info)
+        return false
+    }
     f.world=cast(^Section_World)host.app_world_create(&f.app)
     f.problems=new(core.Problems)
     return testing.expect(t,f.world!=nil)
@@ -89,7 +94,8 @@ section_fixture_close :: proc(f:^Section_Fixture) {
     free(f.problems)
     host.app_world_free(&f.app,f.world)
     delete(f.app.worlds)
-    host.assets_destroy(&f.assets)
+    host.assets_destroy(f.app.assets)
+    free(f.app.assets)
     asset.types_destroy(&f.types)
     test_info_destroy(&f.info)
 }
@@ -168,6 +174,7 @@ a_streamed_section_holds_and_comes_back_as_it_was_left :: proc(t:^testing.T) {
     section_level_write(t,&f)
     w:=section_ref(&f)
     if _,error:=load(w,&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
+    f.world.frame.view_ready=true
     room,switch_:=section_entity(&f,1),section_entity(&f,2)
     LINK:=base.name_hash("Section_Test_Link")
     testing.expect_value(t,unresolved_target(&f.world.unresolved,switch_,LINK,0),id_in(1,10))
@@ -215,6 +222,7 @@ a_streamed_section_holds_and_comes_back_as_it_was_left :: proc(t:^testing.T) {
     // The shelf did not change and goes; the book on it did, and stays where it is.
     section_stream(&f.requests,room,.Unloaded)
     section_frame(&f)
+    testing.expect(t,f.world.frame.view_ready,"section changes leave local control alone")
     testing.expect(t,!core.alive(&f.world.entities,lamp),"what did not change goes")
     for x in ([]core.Entity{chest,book,coin}) {
         testing.expect(t,row_has(&f.world.dormants,x) && row_has(&f.world.disabled,x) && row_has(&f.world.held,x),"what changed sleeps, off because of its section")
@@ -330,7 +338,10 @@ a_scene_that_replaces_the_world_takes_the_sections_loading :: proc(t:^testing.T)
     asset.scene_entity_add(&menu,2,0,"Button")
     section_save(t,&f,&menu,"menu.scene")
     w:=section_ref(&f)
+    f.world.frame.view_ready=true
     if _,error:=load(w,&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
+    testing.expect(t,!f.world.frame.view_ready && f.world.frame.awaiting_view)
+    f.world.frame={view_ready=true}
     room:=section_entity(&f,1)
     section_stream(&f.requests,room,.Active)
     section_frame(&f)
@@ -340,13 +351,40 @@ a_scene_that_replaces_the_world_takes_the_sections_loading :: proc(t:^testing.T)
     job,error:=load_begin(&f.app,MENU)
     if !testing.expect_value(t,error,Error.None) {return}
     load_step(job)
+    testing.expect(t,f.world.frame.view_ready,"the old world still plays until the swap")
     _,error=load_end(job,w)
     testing.expect_value(t,error,Error.None)
+    testing.expect(t,!f.world.frame.view_ready && f.world.frame.awaiting_view)
     testing.expect(t,core.alive(&f.world.entities,room),"the handle of the room names the title now")
     section_frame(&f)
     section_frame(&f)
     testing.expect_value(t,core.raw_count(core.raw(&f.world.lamps)),0)
     for l in f.loads.items {testing.expect(t,l.job==nil,"the load of the world that was went")}
+}
+
+// A turn or an edit can arrive after the read ended but before the section joins.
+@(test)
+a_finished_read_does_not_publish_a_section_no_longer_wanted :: proc(t:^testing.T) {
+    for replace in ([]bool{false,true}) {
+        f:Section_Fixture
+        if !section_fixture_open(t,&f,fmt.tprintf("stale-%v",replace)) {return}
+        defer section_fixture_close(&f)
+        section_level_write(t,&f)
+        if _,error:=load(section_ref(&f),&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
+        room:=section_entity(&f,1)
+        section_stream(&f.requests,room,.Active)
+        section_frame(&f)
+        job:=f.loads.items[0].job
+        if !testing.expect(t,job!=nil && load_step(job)) {return}
+        if replace {core.edit(&f.world.references,room).scene={}}
+        else {section_stream(&f.requests,room,.Unloaded)}
+        section_frame(&f)
+        reference,_:=core.get(&f.world.references,room)
+        testing.expect_value(t,reference.loaded,base.Asset_Id{})
+        testing.expect_value(t,section_ids(&f,id_in(1,10)),0)
+        testing.expect_value(t,len(f.loads.cancelled),0)
+        testing.expect(t,f.loads.items[0].job==nil)
+    }
 }
 
 // A section no longer wanted while its jobs still run, at any stage, leaves
@@ -367,10 +405,15 @@ a_section_cancelled_mid_load_does_not_wait_for_its_jobs :: proc(t:^testing.T) {
         job:=f.loads.items[0].job
         if !testing.expect(t,job!=nil && f.loads.items[0].entity==room,"the room is loading") {return}
         job.phase=stage
+        if stage==.Warming {
+            job.budget=host.assets_load_open(f.app.assets)
+            host.assets_load_alone(f.app.assets,job.budget)
+        }
         job.counter.pending+=1
         section_stream(&f.requests,room,.Unloaded)
         section_frame(&f)
         for l in f.loads.items {testing.expect(t,l.job==nil,"its place is free")}
+        testing.expect_value(t,f.app.assets.loads.alone,u64(0))
         testing.expect(t,len(f.loads.cancelled)==1 && f.loads.cancelled[0]==job,"it goes once its jobs end")
         section_stream(&f.requests,room,.Active)
         section_frame(&f)
@@ -401,7 +444,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     asset.scene_entity_add(&cell,1,0,"Lamp")
     asset.scene_set(&cell,1,"Section_Test_Lamp",&Section_Test_Lamp{1})
     section_save(t,&f,&cell,"cell.scene")
-    host.assets_scan(&f.assets)
+    host.assets_scan(f.app.assets)
     w:=f.world
     cells:[10]core.Entity
     for &c,i in cells {
@@ -423,6 +466,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         w:=f.world
         scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
         core.world_settle(section_ref(f))
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
     }
     loading :: proc(f:^Section_Fixture,cells:[]core.Entity) -> (set:bit_set[0..<10]) {
         for l in f.loads.items {for c,i in cells {if l.job!=nil && l.entity==c {set+={i}}}}
@@ -437,11 +481,37 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
         stand(f,x)
     }
     stand(&f,180)
+    w.frame.awaiting_view=true
     frame(&f)
+    testing.expect(t,w.frame.preparing,"the opening draw still lacks the player's section")
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{6,7,8,9})
     held(t,&f,body,true,"held while its cell loads")
     testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}),"its cell is not ready")
+    hold :: proc(w:^Section_World) -> bool {
+        w.frame.preparing=false
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
+        return w.frame.preparing
+    }
+    testing.expect(t,hold(w),"a held seat still needs another opening draw")
+    core.edit(&w.seats,seat).remote=true
+    testing.expect(t,!hold(w),"remote drivers do not delay the local opening")
+    opening:=Opening_Sources{positions={0={180,0,0}},count=1}
+    for wait in Section_Wait {
+        w.frame.preparing=false
+        scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),core.ref(&opening),{wait=wait},core.read(&w.references),core.read(&w.worlds))
+        testing.expect_value(t,w.frame.preparing,wait==.Hold)
+    }
+    core.edit(&w.seats,seat).remote=false
+    testing.expect(t,hold(w),"a local driver took over the held body")
+    pending:=core.edit(&w.references,cells[9])
+    pending.failed=pending.scene
+    testing.expect(t,ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0}))
+    testing.expect(t,!ready_at(core.read(&w.references),core.read(&w.worlds),{180,0,0},allow_failed=false))
+    pending.failed={}
+    w.frame.preparing=false
     frame(&f)
+    testing.expect(t,!w.frame.preparing,"the other cells do not hold the opening")
+    w.frame.awaiting_view=false
     reference,_:=core.get(&w.references,cells[9])
     testing.expect_value(t,reference.loaded,CELL)
     held(t,&f,body,false,"its cell joined")
@@ -453,6 +523,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{0,2,3,4})
     testing.expect_value(t,len(f.loads.cancelled),1)
     held(t,&f,body,true,"held where it went")
+    testing.expect(t,!w.frame.preparing,"after opening, a teleport holds the body alone")
     // Held, it teleports into the second cell, not loaded either.
     for l in f.loads.items {if l.entity==cells[0] {l.job.counter.pending+=1}}
     teleport(&f,body,20)
@@ -460,6 +531,10 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     testing.expect_value(t,loading(&f,cells[:]),bit_set[0..<10]{0,1,2,3})
     testing.expect_value(t,len(f.loads.cancelled),2)
     held(t,&f,body,true,"held by the cell it went to")
+    for l in f.loads.items {
+        if l.entity==cells[0] {testing.expect(t,!l.job.whole,"the cell left behind gives the frame back")}
+        if l.entity==cells[1] {testing.expect(t,l.job.whole,"the current cell has priority")}
+    }
     // Held, it teleports into the last cell, which is loaded.
     for l in f.loads.items {if l.entity==cells[1] {l.job.counter.pending+=1}}
     teleport(&f,body,180)
@@ -495,7 +570,7 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
         asset.scene_entity_add(&inner,1,0,"Lamp")
         asset.scene_set(&inner,1,"Section_Test_Lamp",&Section_Test_Lamp{1})
         section_save(t,&f,&inner,"inner.scene")
-        host.assets_scan(&f.assets)
+        host.assets_scan(f.app.assets)
         w:=f.world
         e,body,seat:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
         core.add(&w.ids,e,core.Id{1})
@@ -509,9 +584,15 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
             w:=f.world
             scene_holds(core.read(&w.references),core.read(&w.worlds),core.read(&w.seats),core.read(&w.remotes),&w.held,{})
             core.world_settle(section_ref(f))
+            scene_opening(&w.frame,core.read(&w.seats),core.read(&w.held),core.read(&w.remotes),{},{},core.read(&w.references),core.read(&w.worlds))
         }
         testing.expect_value(t,os.remove(fmt.tprintf("%s/%s",f.folder,gone)),nil)
-        for _ in 0..<3 {frame(&f)}
+        w.frame.awaiting_view=true
+        for _ in 0..<3 {
+            w.frame.preparing=false
+            frame(&f)
+        }
+        testing.expect(t,!w.frame.preparing,"a failed section must not freeze the opening")
         reference,_:=core.get(&w.references,e)
         if gone=="inner.scene" {
             testing.expect_value(t,reference.loaded,OUTER)
@@ -692,6 +773,17 @@ what_draws_a_far_form_of_its_own_stays_on_while_its_section_is_not_loaded :: pro
     w:=section_ref(&f)
     if _,error:=load(w,&f.app,"root.scene");!testing.expect_value(t,error,Error.None) {return}
     reference_entity:=section_entity(&f,1)
+
+    // The edited reference no longer names the ground this far load read.
+    job,err:=far_load_begin(&f.app,w,reference_entity)
+    if !testing.expect(t,err==.None && job!=nil) {return}
+    f.loads.far[0]={job,reference_entity}
+    core.edit(&f.world.references,reference_entity).scene={}
+    section_stream(&f.requests,reference_entity,.Unloaded)
+    section_frame(&f)
+    testing.expect_value(t,section_ids(&f,id_in(1,2)),0)
+    testing.expect(t,f.loads.far[0].job==nil)
+    core.edit(&f.world.references,reference_entity).scene=SECTION_FIELD
 
     section_stream(&f.requests,reference_entity,.Loaded)
     section_frame(&f)
@@ -950,10 +1042,10 @@ a_prefab_spawns_by_its_one_root_and_any_scene_hangs_as_a_section :: proc(t:^test
     section_save(t,&f,&house,"house.scene")
     empty:asset.Scene;asset.scene_init(&empty,&f.types,{0x6a,10})
     section_save(t,&f,&empty,"empty.scene")
-    testing.expect(t,host.assets_scan(&f.assets))
-    for id in ([]base.Asset_Id{SECTION_CELLAR,SECTION_HOUSE}) {testing.expect(t,host.assets_scene(&f.assets,id)!=nil)}
+    testing.expect(t,host.assets_scan(f.app.assets))
+    for id in ([]base.Asset_Id{SECTION_CELLAR,SECTION_HOUSE}) {testing.expect(t,host.assets_scene(f.app.assets,id)!=nil)}
     w:=section_ref(&f)
-    s:=Spawner{core.commands_of(w),&f.assets,f.problems}
+    s:=Spawner{core.commands_of(w),f.app.assets,f.problems}
 
     lone:=spawn(s,"cellar.scene")
     testing.expect(t,lone!=core.NONE && f.problems.count==0)

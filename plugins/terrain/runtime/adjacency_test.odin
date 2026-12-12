@@ -39,8 +39,8 @@ chunks_on_a_shared_edge_read_the_terrain_beside_them :: proc(t:^testing.T) {
     ma,mb:Chunk_Mesh
     chunk_mesh_init(&ma);defer chunk_mesh_destroy(&ma)
     chunk_mesh_init(&mb);defer chunk_mesh_destroy(&mb)
-    testing.expect(t,chunk_build(&a,{1,0,0},&ma,true,{},into_a))
-    testing.expect(t,chunk_build(&b,{0,0,0},&mb,true,{},into_b))
+    testing.expect(t,chunk_build(&a,{1,0,0},&ma,{},into_a))
+    testing.expect(t,chunk_build(&b,{0,0,0},&mb,{},into_b))
     // Vertices of the edge in the space of a.
     edge_a,edge_b:=0,0
     for p,i in ma.geometry.positions {
@@ -57,10 +57,16 @@ chunks_on_a_shared_edge_read_the_terrain_beside_them :: proc(t:^testing.T) {
     }
     testing.expect(t,edge_a==17 && edge_b==17)
     // The colliders take the same heights there, and the plane goes on across: no edge stays.
-    for row in 0..<mb.rows {testing.expect(t,abs(mb.heights[row*mb.columns]-ma.heights[row*ma.columns+ma.columns-1])<1e-5)}
-    rows:=ma.rows-1
+    ga,gb:Chunk_Mesh
+    chunk_mesh_init(&ga);defer chunk_mesh_destroy(&ga)
+    chunk_mesh_init(&gb);defer chunk_mesh_destroy(&gb)
+    testing.expect(t,chunk_ground_build(&a,{1,0,0},&ga,into_a))
+    testing.expect(t,chunk_ground_build(&b,{0,0,0},&gb,into_b))
+    if !testing.expect(t,ga.rows>1 && gb.rows==ga.rows) {return}
+    for row in 0..<gb.rows {testing.expect(t,abs(gb.heights[row*gb.columns]-ga.heights[row*ga.columns+ga.columns-1])<1e-5)}
+    rows:=ga.rows-1
     disabled:=0
-    for i in 0..<rows {if ma.disabled_borders[rows+i]!=0 {disabled+=1}}
+    for i in 0..<rows {if ga.disabled_borders[rows+i]!=0 {disabled+=1}}
     testing.expect_value(t,disabled,rows)
     // The normal of the edge is that of the slope, not one of a side alone.
     testing.expect(t,ma.maps.normal[16]==normal_bytes(heightfield_normal(&a,n,0,1,&into_a.edges)))
@@ -131,5 +137,23 @@ heightfields_edge_to_edge_meet_and_a_brush_over_their_edge_writes_both :: proc(t
     terrain_test_update(&w,&resident,&app,view=view,settings={})
     ea,eb=data_find(&w.data,oa.source),data_find(&w.data,ob.source)
     testing.expect(t,grid_get(&ea.source.field,64,32)>before_a+0.5 && grid_get(&eb.source.field,0,32)>before_b+0.5)
+    // Hold either side of a hole while the other builds. All four pieces
+    // keep their old drawing until both banks of the stroke can show.
+    for kind,side in ([2]Brush_Kind{.Hole,.Fill}) {
+        meshes:=[4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh}
+        dig(&w.terrain_requests,{kind=kind,center={32,0,0},radius=3,amount=1},owners[side])
+        terrain_test_tick(&w,&resident,&app,{playing=true},view)
+        for _ in 0..<6 {
+            for slot in w.data.work {if slot.kind==.Build && slot.owner==owners[side] {slot.counter.pending=1}}
+            terrain_test_tick(&w,&resident,&app,{playing=true},view)
+            for slot in w.data.work {slot.counter.pending=0}
+        }
+        testing.expect(t,len(sa.staged)+len(sb.staged)>0)
+        testing.expect_value(t,[4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh},meshes)
+        terrain_test_update(&w,&resident,&app,view=view,settings={})
+        for m,i in ([4]base.Asset_Id{sa.chunks[7].mesh,sa.chunks[11].mesh,sb.chunks[4].mesh,sb.chunks[8].mesh}) {
+            testing.expect(t,m!={} && m!=meshes[i])
+        }
+    }
     testing.expect_value(t,w.problems.count,0)
 }

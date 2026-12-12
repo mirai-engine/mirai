@@ -475,6 +475,8 @@ def scenario_particles(b: Bench):
                     "shell": 0, "speed": [0, 0], "size": [0.05, 0.08], "gravity": 0, **look}})
             step(b, 120)
             summary = rpc(b, "profile.capture", {"frames": 300, "advance": True, "top": 64}, 1200)
+            if not summary.get("comparable"):
+                raise RuntimeError(f"{variant} capture rejected: {summary.get('notes')}")
             frame = summary.get("frame") or {}
             metrics[f"{variant}_gpu_ms"] = rounded(number(frame.get("gpu_ms")), 3)
             metrics[f"{variant}_frame_ms"] = rounded(number(frame.get("p50_ms")), 3)

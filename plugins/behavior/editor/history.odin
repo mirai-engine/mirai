@@ -27,6 +27,8 @@ History_Result :: struct {
 // A row: what the mind did after a tick; one without the agent at that tick holds tick and missing.
 History_Row :: struct {
     tick:u64,
+    navigation:Navigation_Result `mirai:"optional"`,
+    remembered:int `mirai:"label=Subjects in memory at this tick"`,
     missing:string `mirai:"optional,label=Why the row tells nothing: the agent is not there, or its mind is not registered"`,
     mind:string `mirai:"optional"`,
     running:Frame_Result `mirai:"optional,label=The action it runs; left out with none"`,
@@ -71,7 +73,7 @@ history :: proc(s:^editor.Session,call:^api.Call) {
 history_look :: proc(s:^editor.Session,w:core.World_Ref,row:bool,data:rawptr) -> string {
     l:=(^History_Look)(data)
     now:core.Time
-    if t:=core.world_storage_of(w,core.Time);t!=nil {now=t^}
+    if t:=core.world_storage_read_of(core.world_read(w),core.Time).ptr;t!=nil {now=t^}
     // The time of a frame is past the ticks it ran: those since the time of the frame looked at
     // before, or for the first the tick before its time.
     since:=l.seen if l.seen>0 else max(now.tick,1)-1
@@ -80,14 +82,18 @@ history_look :: proc(s:^editor.Session,w:core.World_Ref,row:bool,data:rawptr) ->
     out:=History_Row{tick=now.tick}
     defer append(&l.rows,out)
     e,problem:=editor.api_entity_select(w,l.entity,"entity",true,l.call.allocator)
-    agents:=core.world_table_of(w,behavior.Mind_Agent)
-    if problem=="" && (agents==nil || !core.has(agents,e)) {problem="it has no Mind_Agent at this tick"}
+    agent:^behavior.Mind_Agent
+    if problem=="" {
+        agent=observed(w,e,behavior.Mind_Agent)
+        if agent==nil {problem="it has no Mind_Agent at this tick"}
+    }
     if problem!="" {
         out.missing=strings.trim_space(problem)
         return ""
     }
     l.found=true
-    agent:=&agents.values[core.row_of(agents,e)]
+    out.navigation=navigation(w,e)
+    if memory:=observed(w,e,behavior.Perception);memory!=nil {out.remembered=int(memory.memory.count)}
     none:behavior.Mind_Name
     entry:=behavior.mind_of(minds_of(s),agent.owner if agent.owner!=none else agent.mind)
     out.mind=name_text(agent.mind)

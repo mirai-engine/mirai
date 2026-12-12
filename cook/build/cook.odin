@@ -337,8 +337,18 @@ cook_run :: proc(desc:Cook_Desc) -> (report:Cook_Report) {
     work.cached.allocator=work.allocator
     order:=make([dynamic]Cook_Order,temp)
     texture_files:=make([dynamic]u32,temp)
+    // One writer prepares shared parent folders before workers take files by size.
+    parent:=""
     for file,at in files {
         if !reached[at] || left[at] {continue}
+        if slash:=strings.last_index_byte(file.path,'/');slash>=0 && file.path[:slash]!=parent {
+            parent=file.path[:slash]
+            if base.make_directory_all(fmt.tprintf("%s/%s",desc.output,parent))!=nil {
+                work.first_error=at
+                work.results[at].error,work.results[at].detail=.Write_Failed,work_text(&work,"%s",file.path)
+                break
+            }
+        }
         append(&order,Cook_Order{file.size,u32(at)})
         if file.state==.Asset && file.kind==asset.KIND_TEXTURE {append(&texture_files,u32(at))}
     }
@@ -500,9 +510,6 @@ file_cook :: proc(work:^Cook_Work,at:int,worker:int,entry:^Cook_File) -> (error:
     types:=work_types(work,worker)
     source:=file.path
     target:=fmt.tprintf("%s/%s",work.desc.output,file.path)
-    if slash:=strings.last_index_byte(target,'/');slash>=0 {
-        if os.make_directory_all(target[:slash])!=nil && !os.is_dir(target[:slash]) {return .Write_Failed,work_text(work,"%s",file.path)}
-    }
     entry.source_bytes=file.size
     if file.state==.Asset {entry.id,entry.kind=file.id,file.kind}
     // A texture only interfaces show stays as it is: they draw it texel for texel.

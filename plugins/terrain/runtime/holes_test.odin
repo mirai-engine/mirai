@@ -61,11 +61,13 @@ holes_leave_no_triangles_picking_or_flat_edges_and_keep_the_collider_samples :: 
     // The hole is the corner cell of chunk [1,0,1].
     testing.expect(t,chunk_build(&source,{1,0,1},&mesh))
     testing.expect_value(t,len(mesh.geometry.indices),(64-1)*6)
+    // What it collides with keeps every sample, and names the cell.
+    testing.expect(t,chunk_ground_build(&source,{1,0,1},&mesh))
     testing.expect_value(t,len(mesh.heights),81)
     testing.expect_value(t,len(mesh.holes),64)
     testing.expect_value(t,mesh.holes[0],u8(1))
     // The edges of chunk [0,0,1] and [1,0,0] across from the hole stay borders.
-    testing.expect(t,chunk_build(&source,{0,0,1},&mesh))
+    testing.expect(t,chunk_ground_build(&source,{0,0,1},&mesh))
     testing.expect_value(t,mesh.disabled_borders[8],u8(0))
     testing.expect_value(t,mesh.disabled_borders[9],u8(1))
     testing.expect_value(t,len(mesh.holes),64)
@@ -106,7 +108,7 @@ bodies_fall_through_holes_cut_at_run_time_and_far_chunks_leave_out_their_triangl
     chunk:=resident.sources[0].chunks[far]
     testing.expect(t,!chunk.shape.holed)
     shown:=resident.owners[0].chunks[far]
-    if static,has:=core.get(&w.statics,shown);testing.expect(t,has) {testing.expect_value(t,static.material,LAYERS_MATERIAL)}
+    if static,has:=render.mesh_of(&w.statics,&w.generated,shown);testing.expect(t,has) {testing.expect_value(t,static.material,LAYERS_MATERIAL)}
     testing.expect(t,w.data.entries[0].source.revision==2)
     _,hit=phys.raycast({&w.state},{28.5,10,28.5},{0,-1,0})
     testing.expect(t,!hit,"the collider has the hole")

@@ -91,7 +91,7 @@ Api_Status :: struct {
     headless,manual,gpu_enabled,has_project:bool,
     document:[API_PATH_BYTES]u8 `mirai:"text"`,
     fps,gpu_ms:f32,
-    cold:bool `mirai:"label=The last frame ran on a GPU that idled and lowered its clock (frames a manual editor ran call by call): its times read high and are no measurement; profile.capture with advance warms it"`,
+    cold:bool `mirai:"label=Recent manual frames have yet to settle. Use profile.capture with advance before comparing timings"`,
     ev100:f32 `mirai:"label=The exposure of the viewport before its compensation: what the meter took or the manual value"`,
     view_ev100:[]f32 `mirai:"optional,label=Per-view exposure (EV100 before compensation) for each active window view"`,
     cpu:Api_Cpu `mirai:"label=Time of the main thread in the parts of the last frame in ms"`,

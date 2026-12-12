@@ -165,7 +165,16 @@ typed_reads_take_the_actions_of_their_enum :: proc(t:^testing.T) {
     testing.expect(t,!down(shown,.Jump) && vector(shown,.Move)=={1,0},"the frame has its own")
     testing.expect_value(t,action_of(shown,.Move),MOVE)
 
-    seat_runtime_edit(&w.runtime,seat).blocked=ALL_ACTIONS
+    runtime:=seat_runtime_edit(&w.runtime,seat)
+    testing.expect(t,seat_can_receive(&m,input.runtime,seat,MOVE))
+    runtime.fed={count=1,layers={0=1},modal=1}
+    testing.expect(t,!seat_can_receive(&m,input.runtime,seat,MOVE))
+    runtime.fed={}
+    runtime.rearm=action_bit(MOVE)
+    testing.expect(t,!seat_can_receive(&m,input.runtime,seat,MOVE))
+    runtime.rearm=0
+    runtime.blocked=ALL_ACTIONS
+    testing.expect(t,!seat_can_receive(&m,input.runtime,seat,MOVE))
     testing.expect(t,!pressed(input,.Jump) && vector(shown,.Move)=={},"a menu that blocks the seat blocks what the machine reads")
 }
 

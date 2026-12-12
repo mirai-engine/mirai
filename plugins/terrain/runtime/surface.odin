@@ -62,7 +62,7 @@ normal_bytes :: #force_inline proc "contextless" (n:[3]f32) -> [4]u8 {
 // spacing of them. A chunk (coarse false) reads its samples; a node, the
 // coarse grid, as its vertices do.
 @(private)
-surface_maps_build :: proc(s:^Source,low,high:[2]int,spacing:int,coarse:bool,cuts:[]Join_Cut,m:^Surface_Maps,edges:^[4]Edge_Read=nil) -> bool {
+surface_maps_build :: proc(s:^Source,low,high:[2]int,spacing:int,coarse:bool,cuts:[]Join_Cut,m:^Surface_Maps,edges:^[4]Edge_Read=nil,tiles:u64=0) -> bool {
     surface_maps_clear(m)
     size:=[2]int{(high.x-low.x+spacing-1)/spacing+1,(high.y-low.y+spacing-1)/spacing+1}
     count:=size.x*size.y
@@ -76,7 +76,7 @@ surface_maps_build :: proc(s:^Source,low,high:[2]int,spacing:int,coarse:bool,cut
         at:=i+size.x*j
         mix:Layer_Mix
         normal:[3]f32
-        if coarse {
+        if coarse && !(tiles!=0 && tile_sample(tiles,{x-low.x,z-low.y})) {
             normal=coarse_normal(s,x,z,spacing,edges)
             mix=layers_vertex(s,coarse_weights(s,x,z),coarse_normal(s,x,z,LAYER_RULE_SAMPLES,edges),coarse_edge_height(s,edges,x,z))
             if painted {m.paint[at]=coarse_paint(s,x,z)}
@@ -89,7 +89,9 @@ surface_maps_build :: proc(s:^Source,low,high:[2]int,spacing:int,coarse:bool,cut
         }
         control:=u32(weights_quantize(mix,layers))
         // The hole of the cell from the texel: those of the samples, or what share of them is holes.
-        if x<nx-1 && z<nz-1 {
+        // A detailed tile cuts out individual cells in piece_triangle.
+        exact:=tiles!=0 && x<high.x && z<high.y && tiles&tile_bit((x-low.x)/PAGE,(z-low.y)/PAGE)!=0
+        if !exact && x<nx-1 && z<nz-1 {
             if coarse || spacing>1 {
                 if piece_hole_share(s,cuts,{x,z},{min(x+spacing,nx-1),min(z+spacing,nz-1)},coarse)>=0.5 {control|=WEIGHT_HOLE}
             } else if cell_hole(s,cuts,x,z) {control|=WEIGHT_HOLE}

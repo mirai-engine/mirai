@@ -65,3 +65,19 @@ a_game_leaves_for_later_the_tools_and_what_its_shipped_assets_never_draw :: proc
         testing.expectf(t,player_render_later(root)==c.later,"%q: %v",c.text,player_render_later(root))
     }
 }
+
+@(test)
+player_reports_frame_numbers_after_the_initial_load :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    app:=new(App)
+    for c in ([]struct {times:[]f64,want:string}{
+        {nil,"no frames after startup"},
+        {{18,19,3,24},"longest block 37.00 ms across 2 frames from frame 2"},
+        {{1,23,3,23},"worst 23.00 ms at frame 3, 2 over 60 Hz budget"},
+    }) {
+        got:=player_run_summary(app,c.times,97,1+len(c.times))
+        testing.expect(t,strings.contains(got,"first frame 97.00 ms") && strings.contains(got,c.want),got)
+    }
+    _,ok:=player_options({"--frames","9223372036854775807"})
+    testing.expect(t,!ok)
+}

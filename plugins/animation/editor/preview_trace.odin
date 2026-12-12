@@ -31,9 +31,15 @@ Preview_Match_Result :: struct {
     velocity:mm.Vec3 `mirai:"optional,unit=m/s,label=Of the body it follows, with that of the lag of its root; world axes"`,
     lag:mm.Vec3 `mirai:"optional,unit=m,label=Of the root of the pose from the body; world axes"`,
     travel:mm.Vec3 `mirai:"optional,label=Direction its clip moves in, rig axes (-Z forward); zero when it stands"`,
+    requested:Match_Intent `mirai:"optional,label=Goal received this tick, even between searches. Omitted without a goal"`,
+    outcome:anim.Match_Outcome `mirai:"optional,label=Last search. Selected took a new row, Continued kept the clip over a candidate, No_Alternative could only continue, Missing_Mode has no clips, No_Candidate rejected all rows"`,
     phase:anim.Match_Phase `mirai:"optional,label=Omitted: Matching; Landing: its clip plays toward its landing marker; Landed: it reached it as the body landed and plays on"`,
     fade_remaining:f32 `mirai:"optional,unit=s,label=Of the inertial blend into its clip"`,
     root_delta:Preview_Root_Result `mirai:"optional,label=The root motion of its last tick"`,
+}
+Match_Intent :: struct {
+    mode:[32]u8 `mirai:"text"`,
+    desired:mm.Vec3 `mirai:"unit=m/s,label=Target velocity in world axes, relative to the support or current"`,
 }
 Preview_Pose_Result :: struct {id:base.Entity_Id,path:[asset.NODE_PATH_CAPACITY]u8 `mirai:"text"`,name:[64]u8 `mirai:"text"`,position,scale:mm.Vec3,rotation:[4]f32}
 Preview_Leaf_Source :: enum u8 {Base,Program,Layer}
@@ -110,25 +116,34 @@ preview_curve_name :: proc(trace:^Preview_Trace,hash:u64) -> string {
     for &source in trace.sources[:trace.source_count] {for &track in source.view.tracks {if base.name_hash(base.text_get(track.target[:]))==hash {return base.text_get(track.target[:])}}}
     return ""
 }
-// What the matching of an entity plays, with the names of its clip and mode; false for an entity
-// that plays no locomotion of a .character.
 @(private)
-preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity) -> (result:Preview_Match_Result,ok:bool) {
-    playback:=core.world_storage_of(world,anim.Playback)
-    value,matching:=anim.animation_match(core.ref(playback),entity);if !matching {return}
-    result={available=true,forced=value.forced,time=value.time,rate=value.rate,speed=value.speed,cost=value.cost,searches=value.searches,jumps=value.jumps,velocity=value.velocity,lag=value.lag,travel=value.travel}
-    if delta,moved:=anim.animation_root_delta(core.ref(playback),entity);moved {result.root_delta={delta.translation,delta.rotation}}
-    for &state in playback.states {
-        if state.entity!=entity {continue}
-        result.phase=state.program.match.phase
-        if stack:=state.stack;stack!=nil {result.fade_remaining=max(0,stack.inertia.state.duration-stack.inertia.state.elapsed)}
-        content:=anim.animation_playing_content(core.ref(core.world_storage_of(core.world_ref(app.shared,world.info,.Shared),anim.Source_Assets)),app,&state)
-        if content!=nil {if clip:=lib.clip_find(&content.lib,value.clip);clip!=0 {result.clip=anim.source_clip_label(content,clip)}}
-        break
-    }
-    name,named:=anim.locomotion_mode_name(anim.locomotion_modes(world.info),value.mode)
-    base.text_set(result.mode[:],name if named else fmt.tprintf("%d",value.mode))
-    return result,true
+mode_label :: proc(modes:[]core.Name_Info,mode:u16) -> (label:[32]u8) {
+    if name,named:=anim.locomotion_mode_name(modes,mode);named {base.text_set(label[:],name)}
+    else {fmt.bprintf(label[:],"%d",mode)}
+    return
+}
+
+// Details and the API read the same decision. Only an explicit request for candidates
+// needs to run the search again.
+@(private)
+preview_match :: proc(world:core.World_Ref,app:^host.App,entity:core.Entity) -> (m:Match_Open,ok:bool) {
+    playback:=core.ref(core.world_storage_of(world,anim.Playback))
+    value,matching:=anim.animation_match(playback,entity)
+    if !matching {return}
+    state,searched:=anim.match_inspection(playback,entity)
+    m.searched=searched
+    modes:=anim.locomotion_modes(world.info)
+    result:=&m.result
+    result^={available=true,forced=value.forced,time=value.time,rate=value.rate,speed=value.speed,
+        cost=value.cost,searches=value.searches,jumps=value.jumps,velocity=value.velocity,
+        lag=value.lag,travel=value.travel,phase=state.program.match.phase,mode=mode_label(modes,value.mode),
+        outcome=searched.outcome}
+    if searched.has_goal {result.requested={mode_label(modes,searched.mode),searched.desired}}
+    if delta,moved:=anim.animation_root_delta(playback,entity);moved {result.root_delta={delta.translation,delta.rotation}}
+    if stack:=state.stack;stack!=nil {result.fade_remaining=max(0,stack.inertia.state.duration-stack.inertia.state.elapsed)}
+    m.library,m.db=match_database(app,world,state)
+    if m.library!=nil {result.clip=anim.source_clip_label(m.library,lib.clip_find(&m.library.lib,value.clip))}
+    return m,true
 }
 @(private)
 preview_program :: proc(call:^api.Call,world:core.World_Ref,app:^host.App,state:^anim.Playing,animation:anim.Animation) -> (r:Preview_Program_Result) {
@@ -139,7 +154,7 @@ preview_program :: proc(call:^api.Call,world:core.World_Ref,app:^host.App,state:
     parameters:=make([]anim.Stack_Parameter_Info,anim.STACK_PARAMETERS*2,call.allocator)
     characters:=core.world_storage_of(core.world_ref(app.shared,world.info,.Shared),anim.Character_Assets)
     r.parameters=parameters[:anim.stack_parameters(core.ref(core.world_storage_of(world,anim.Action_Runtime)),core.ref(characters),core.ref(core.world_storage_of(world,anim.Playback)),state.entity,parameters)]
-    if match,ok:=preview_match(world,app,state.entity);ok {r.match=match}
+    if match,ok:=preview_match(world,app,state.entity);ok {r.match=match.result}
     return
 }
 @(private)

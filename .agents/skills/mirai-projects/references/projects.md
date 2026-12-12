@@ -228,6 +228,11 @@ Run `mirai <command>` for usage. Area CLIs:
 [sessions/`rpc`/`mcp`/`capture`](../../mirai-agent-api/references/api.md#sessions). Diagnostics
 print `file(line:column) Error: message`; exit 1 on failure.
 
+With `mirai play <project> --frames N`, the player measures the first frame separately, then
+reports the mean, p95, p99, worst frame (one-based), count over 1000/60 ms and final process
+memory. The timed intervals include waits. Device startup before the loop is outside them.
+Use `--input <script>` to replay the same input. Compare runs of the same kind and build mode.
+
 ## Common commands
 
 Omit `[project]` for cwd (`demo` for demo). Use `./mirai` in bash; absolute `mirai.cmd` in

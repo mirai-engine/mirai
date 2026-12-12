@@ -73,6 +73,8 @@ Protocol and errors: [api.md](api.md).
     `width`/`height` in `0..4096`; `region` `[x,y,w,h]` in pixels (`-32602` if out of bounds);
     `seconds` sets window clock (Edit/Scene only, not Game).
   - `debug`: overlay names drawn over offscreen single captures and filmstrips (not with `ui`).
+    `play.step` shows the completed tick. In continuous Play, bounds, skeleton, match and
+    collision shapes follow the drawn frame, including the first cell before a step.
     The editor draws `bounds` and `trajectory` (filmstrips only); plugins register the rest with
     a `Capture_Overlay_Provider` (`name` + `draw`): `skeleton`, `match` (query vs chosen
     trajectory and root lag of motion matching), `collision`, `contacts`, `joints`, `hitboxes`
@@ -89,7 +91,9 @@ Protocol and errors: [api.md](api.md).
  "segments": [{"for": 48, "keys": ["W"]}]}
 ```
 
-- `render.inspect_entity`: per-entity visibility/culling/skinning diagnosis without guessing.
+- `render.inspect_entity` reports visibility, culling and skinning for authored and generated
+  meshes. In Play, use `scene.inspect` with `world: "Game"` and `include_runtime: true` to find a
+  terrain piece with a `Generated_Mesh`. Pass its entity handle to inspect the current drawing.
 
 ```json
 // Params:  {"entity": "Player", "world": "Game"}  // world: "Auto"|"Scene"|"Game"
@@ -178,17 +182,82 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   for `pending` to clear, warms GPU clocks, and records. `advance:false` records live/stepped
   frames (fails if already recording); frames that began over `PROFILE_SETTLE_GAP` after the
   previous one, the first after the frame before the capture included (calls step them, the GPU
-  idles), make it `comparable:false` with a note. So a manual editor's `advance:false` capture
-  is never comparable. `engine.status` and `profile.frames` carry `cold:true` for such frames:
-  their times are no measurement. Refuses
-  validation, VSync or frame limits unless `allow_limited:true` (marks `comparable:false`); headless
-  skips display pacing. `memory:true` samples world/process/GPU memory (leave off for timing).
-  Its `conditions` carry `window` (drawable pixels) and `render`, what the views draw the scene at
-  (`graphics.status` `rendered`).
-- `profile.save` writes baselines to `.mirai/profiles/baselines` (versioned); `profile.compare`
-  takes `base` or `baseline` (not both) and sets `comparable:false` on condition mismatch.
+  idles), make it `comparable:false` with the loss `Cold`. So a manual editor's `advance:false`
+  capture is never comparable. `engine.status` and `profile.frames` carry `cold:true` for such
+  frames: their times are no measurement. Refuses validation, VSync or frame limits unless
+  `allow_limited:true` (marks `comparable:false`); headless skips display pacing. `memory:true`
+  samples world/process/GPU memory (leave off for timing). Its `conditions` carry `window` (drawable
+  pixels) and `render`, what the views draw the scene at (`graphics.status` `rendered`).
+- **One reading per capture** (`Profile_Reading`, `editor/profile_reading.odin`), made when the
+  capture is built. `profile.summary`, `profile.frames`, `profile.compare` and the
+  [Profiler](../../mirai-editor/references/panels.md#layout) all answer it, so an agent and a
+  person name the same frame, cause and losses. Frames go by 0-based index in both.
+  - `losses[]` (`code`, `text`): `No_Frames`, `Stopped`, `Zones_Lost`, `Passes_Lost`,
+    `Resized`, `Gpu_Unmeasured` (a drawn
+    frame of a device lacks GPU times), `Cold`, `Vsync`, `Frame_Limit`, `Validation`,
+    `Stand_Ins`. `comparable` is true only without losses, and each `text` says how to record
+    without it. `notes` keep what does not invalidate (build optimization, headless, what bounds
+    the frames, spikes, few frames).
+  - `frame`: `p95_ms`, `p99_ms`, `max_ms` (of `worst[0]`) and, against `budget_ms` (a parameter
+    of `profile.capture` and `profile.summary`, 16.667 by default), `over_budget` and
+    `longest_block` (`first`, `frames`, `ms`): the run of consecutive frames over the budget
+    that took the most wall time together.
+  - `time` (the mean in the summary, per frame in `profile.frames`): `wall_ms` = `work_ms` +
+    `wait_ms` + `unknown_ms`. `parallel_ms` is the job time of the other threads: beside the
+    wall time, no part of it, and it can exceed it.
+  - `cause` (of the worst frame in the summary, per frame in `profile.frames`): `code` `Zone`
+    (the main thread zone whose own time is the most over its median in the capture, with its
+    `owner`), `Gpu_Wait` (slot or image), `Job_Wait` (blocked on a counter), `Pacing` or
+    `Unknown` (time no zone covers), `ms`, `usual_ms`, `outlier`, `confirmed` (false for a
+    hypothesis when zones were lost or nothing names the time), `evidence` and `next`, the call
+    that confirms or refutes it.
+    A nested zone counts in the innermost alone and the jobs of other threads in none.
+  - `profile.frames` separates the job counter waits from useful work each thread did while
+    helping. `job_waits` gives the interval, thread, activity and step when known. `waits` names
+    the previous GPU submission and separates its slot wait from the image or presenter wait.
+    `waited_frame` is its capture index, or -1 outside the recording. A pass submitted after a
+    wait cannot explain it.
+  - `allocation_sources` counts successful requests once, in the innermost zone. A worker
+    inherits its submitter. The per-frame totals can also include unknown requests outside
+    zones. A capture keeps the originating step and plugin across reloads. The summary ranks
+    up to 64 zones by the bytes requested in each, across all frames.
+- `profile.save` writes baselines to `.mirai/profiles/baselines` (version 5 keeps memory
+  sampling, losses including transfer overflow, p99, worst frame, frames over 16.667 ms and their
+  longest block). Older baselines must be recorded again. `profile.compare` takes either `base` or
+  `baseline`. Record the same number of frames with the same settings, scene, device, first drawn
+  camera, starting tick and startup pipeline store state. The store state describes what the device
+  read at startup. It cannot certify a hit for a particular pipeline. Engine and project
+  fingerprints, entity counts and worker counts are informational. Unequal lengths, different memory
+  sampling, other blocking differences or losses on either side yield `comparable:false`,
+  `verdict:"Invalid"`, `differences` and `losses` without deltas.
+  - The verdict checks the mean, longest block and any p99 or maximum above the 60 Hz budget,
+    with 3% tolerance on durations. Every change in the number of frames over budget counts.
+    Improvements alone give `Saving`, including removing a hitch with a flat mean. Worsening
+    alone gives `Regression`. Both give `Mixed` (no saving), neither gives `Unchanged`.
+  - Repeat both runs before relying on one pair.
 - `profile.load`: reports last document, Play or section load (`ready_ms`, `resident_ms`, `waits`,
-  `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`).
+  `phases`, `assets`, `slowest`, `pipelines.compiled` / `late_frames`). `control_frame` is one-based
+  from load start. It requires a drawn game tick with a focused local drive, live collision
+  and ready local sections. Zero means unobserved. An intro can hold control past residency.
+  Match `controlled_body` to `play.player` and the load id and frame in `profile.frames`.
+  `pipelines` adds what the frames lost to them: `blocked_ms` (wall time the thread of the
+  frames waited for the driver, counting overlaps once). The first player load includes
+  renderer startup. Use the variant asker to distinguish startup from scene requests.
+  It also reports `waited`, `late` and `missing_ms` (pipelines
+  that went in place after a frame needed them, and the longest), `ahead` / `ahead_idle`
+  (asked ahead, and of them taken by no pass yet) and `missing_at_control` (pipelines and
+  programs missing then). Check `control_frame` before interpreting a zero. A variant that only
+  reduces work leaves the full pass available and does not count as missing.
+  `variants:true` lists each pipeline asked for since the load began, the route after it
+  included: `asker`, `feature`, `state`, `cache_hit`, `asked_ms`, `needed_ms`, `started_ms`,
+  `ended_ms`, `placed_ms`, `used_ms`, `driver_ms`, `waited_ms`, `missing_frames`. Negative times
+  belong to startup before the first scene opened. `used_ms` records the first command list bind.
+  `missing_frames` counts up to the frame it went in place, or to the last frame drawn while it
+  is still `Asked`, `Making` or `Made`; one `Refused` or `Dropped` counts none, and is not among
+  `late` nor in `missing_ms`.
+  Section intervals can overlap the scene.
+  `asked` includes `lost` records. A headless session waits where a window draws without.
+  Compare `blocked_ms` there with `late` and `missing_ms` in a window.
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
   opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
@@ -205,6 +274,15 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
   the `shadow` maps, instances, clusters, triangles and small ones) and its `allocations`;
   `profile.summary` `allocating_frames` counts the frames that allocated.
+- Request `profile.frames` with `transfers:true` for per-frame bytes, copy counts, growth,
+  native builds and resource events. `deferred_bytes` plus `levels_bytes` share 4 MiB per
+  renderer submission. `geometry_bytes` includes deferred ranges. Pool moves and retained mips
+  are device copies. `prepare_ms` covers the producer's indexed inputs and may overlap a frame.
+  Pair handles with serials. `Queue_Admitted` includes the wait for space. Ready records
+  installation, independent of visibility. Check `drawn` and captures for appearance.
+  `lost` counts omitted events. Their sum, `lost_transfers`, invalidates a comparison when
+  nonzero. Compare host zones such
+  as `ray inputs` and `geometry staging` with GPU passes and submission waits separately.
 - CLI benchmarks (`bench compare` and `bench flight` set `MIRAI_NO_MACHINE_SETTINGS=1` for the
   editors they open unless it is set already, `0` to read the machine's file):
   - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera
@@ -216,10 +294,36 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     base's own version there. `--size` (default 1920x1080) is what the views render
     ([sizes](api.md#sessions)); the table header states what each editor read back, and it fails
     when they differ or are not the size asked. Built alike, it acquires `measure.lock`,
-    alternates `--pairs` captures and prints a Markdown table (JSON in `--out`).
+    alternates `--pairs` captures and checks each against the first head capture. The table
+    includes mean, p95, p99, worst frame, frames over budget and longest block. Read the range
+    of paired differences before interpreting a median. Each editor samples memory in a separate
+    frame after all pairs so querying the driver stays outside the timings.
+    A busy GPU at either endpoint, incomplete CPU or GPU coverage, rejected captures, mismatches
+    or missing evidence (including a build without `run`, `over_budget` or `longest_block`) cause
+    exit 1. Inspect the warnings in
+    `bench.md` and raw summaries in `bench.json` under `--out`. No deltas are published.
   - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
     `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
     hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
+    The copy draws at Native in memory so Auto cannot shrink the requested view. The optional
+    `preset` is checked against each capture. `flight.json` keeps resolved
+    poses, input segments, load data with pipeline variants through the route, capture conditions,
+    per-frame transfers, notes, losses and GPU coverage. Lost pipeline records disqualify the run.
+    The slowest frames and memory origin use zero-based positions in the full `frames` array.
+    A frame's `index` and `cause.frame` belong to its capture and restart at each chunk.
+    Each frame includes the Profiler cause, waits and up to 256 main-thread zones through depth 16
+    taking at least 0.005 ms. `hidden_zones` counts what the query left out. Use `self_ms` to avoid
+    counting nested work twice. Frame times include memory sampling. The report shows world, private
+    process and GPU MiB at the first and last frame ends, their change and each column's peak across
+    all frames. Finish with a still segment at the opening view. `memory.returned` requires a
+    completed route and a matching first drawn camera in the last chunk after a different view was
+    observed. The last still segment before moving supplies `memory.origin_frame`. Both that segment
+    and the return must end with a clean capture and no pending work, including texture levels.
+    The report then separates the change since that frame from initial loading. Without that pair
+    the index is -1. Use `--timings-only` to repeat the same route without sampling memory. Keep
+    those timings separate from flights that sampled memory. A rejected chunk makes the flight
+    diagnostic only. Check the loss codes in `flight.md` and the details per chunk in `flight.json`.
+    Compare only complete, matched chunks.
   - `mirai bench pipelines [project]`: cold/warm player runs checking pipeline cache hits.
 
 ## History
@@ -316,13 +420,14 @@ Play and Simulate run in-process on world copies
 - `play.step`: pauses user Play or steps turn's run through real device input (`keys`, `tap_keys`,
   `mouse_buttons`, `mouse_position`, `mouse_delta`, `text`, `gamepads`, `press`, `drive`,
   `look_at`). `segments` replaces top-level `for`/input; `until` runs up to 8 `play.check`
-  conditions; `trace` samples up to 4 entities/storages/`view` every `every` ticks. Duration `for`
-  accepts ticks (`60`) or seconds (`"1.5s"`).
+  conditions. Duration `for` accepts ticks (`60`) or seconds (`"1.5s"`).
+  `trace` samples up to four entities by `entity` (supports `*`) or `component`, a single `storage`
+  or the `view`. Set `every` to the number of ticks between samples.
 
 ```json
 {"segments": [{"for": 3, "keys": ["Space"]}, {"for": 30, "keys": ["W"]}],
  "until": [{"entity": "Player", "field": "world_position.1", "compare": "Above", "value": 1.2}],
- "trace": {"entities": ["Player"], "fields": ["world_position"], "every": 5}}
+ "trace": {"entity": "Player", "fields": ["world_position"], "every": 5}}
 ```
 
 - `play.audit`: live health check (same result shape as `scene.audit`; adds live UI cursor-capture
@@ -356,7 +461,8 @@ Play and Simulate run in-process on world copies
   `manifest.json` + contact `sheet.png` (`sheet:0` disables). Ends paused.
 - `play.history` & `play.seek`: inspects/rewinds non-networked run (or user's last stopped Play).
   `trace` and `verify` (detects first nondeterministic tick/field) replay without mutating current
-  Play state.
+  Play state. Verification ignores table change and layout cursors (`core.Seen`, `core.Shape`)
+  in storage copies because restoring a world advances its table versions.
 - `playtest` plugin: `play.observe` (compact tick/player/UI/targets snapshot; optional `step` acts
   and observes in 1 call), `play.qa.start`/`report`, `play.explore`
   ([explore-qa](../../../../docs/game/testing/explore-qa.md)).
@@ -480,7 +586,10 @@ non-prefab scene, missing override, or non-instance entity -> `-32602`; other fa
 
 - `graphics.status` (`read_only`): active graphics options/choices; `rendered` and `shown` (device
   pixels the window's views draw at and span) and `scaler` (`TAA`, a plugin's label, or empty when
-  off stretches the image).
+  off stretches the image). Asked against effective, each with the cause when they differ:
+  `antialiasing`/`scaler`/`antialiasing_note`, `ray_tracing`/`ray_tracing_active`/
+  `ray_tracing_note` (also why Auto took software) and `frame_generation`/`generated`/
+  `frame_generation_note` (frame limit, VSync refresh, antialiasing or no window).
 - `settings.get` / `settings.set {layer, settings, graphics_preset}`: `layer` is `"project"`
   (default) or `"engine"` (`machine` sections only; project overrides win). Applies immediately and
   persists diffs; unknown section/field, bad `Input_Settings` action/binding, or out-of-range value

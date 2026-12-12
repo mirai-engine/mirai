@@ -523,9 +523,11 @@ rebuilding_the_static_tree_after_a_load_lowers_its_area_and_changes_no_result ::
     testing.expect(t,spatial.dynamic_tree_validate(tree))
     testing.expectf(t,spatial.dynamic_tree_area_ratio(tree)<0.9*before,"area ratio %v, %v before",spatial.dynamic_tree_area_ratio(tree),before)
     testing.expect_value(t,tree.placed,0)
+    testing.expect_value(t,worlds[0].stats.static_rebuilds,u64(1))
     for &w in worlds {test_static_box(&w,{0,0,30})}
     testing.expect(t,world_rebuild_static(&worlds[0]))
     testing.expect_value(t,tree.placed,1)
+    testing.expect_value(t,worlds[0].stats.static_rebuilds,u64(1))
     for step in 0..<90 {
         for &w in worlds {world_step(&w,1.0/60)}
         for i in 0..<40 {

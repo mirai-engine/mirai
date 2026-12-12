@@ -130,7 +130,7 @@ vk_zero_new :: proc(d: ^Device, buffer: Buffer) -> bool {
 	list: ^Command_List
 	switch {
 	case d.in_frame:       list = &d.frames[d.slot].list
-	case d.immediate_open: list = &d.immediate
+	case d.immediate_open && d.texture_batch.count == 0: list = &d.immediate
 	}
 	if list == nil {
 		if _, err := append(&d.fresh, buffer); err != nil {
@@ -154,6 +154,7 @@ vk_zero_buffer :: proc(c: ^Command_List, buffer: Buffer) {
 	vk_flush_barriers(c)
 	b := pool_get(&c.device.buffers, base.Handle(buffer))
 	b.fresh = false
+	c.timed_work = true
 	c.device.dvk.CmdFillBuffer(c.cmd, b.handle, 0, vk.DeviceSize(vk.WHOLE_SIZE), VK_FRESH_WORD)
 }
 
@@ -817,7 +818,8 @@ pipeline_create_compute :: proc(d: ^Device, desc: Compute_Pipeline_Desc) -> Pipe
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateComputePipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
 	took := time.tick_since(started)
-	if created {pipeline_counted(d, time.duration_nanoseconds(took), feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT})}
+	p.kept = created && feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT}
+	if created {pipeline_counted(d, time.duration_nanoseconds(took), p.kept)}
 	vk_pipeline_cache_close(d, key, cache, feedback, created, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
@@ -920,12 +922,39 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 	started := time.tick_now()
 	created := vk_check(d, d.dvk.CreateGraphicsPipelines(d.handle, cache, 1, &info, nil, &p.handle), desc.name, queued = false)
 	took := time.tick_since(started)
-	if created {pipeline_counted(d, time.duration_nanoseconds(took), feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT})}
+	p.kept = created && feedback.flags >= {.VALID, .APPLICATION_PIPELINE_CACHE_HIT}
+	if created {pipeline_counted(d, time.duration_nanoseconds(took), p.kept)}
 	vk_pipeline_cache_close(d, key, cache, feedback, created, took)
 	if !created {vk_release_pipeline(d, &p); return 0}
 	vk_set_name(d, .PIPELINE, u64(p.handle), desc.name)
 	return vk_pipeline_add(d, &p)
 }
+
+// Whether the driver confirmed that a pipeline came from those the device
+// keeps across runs, not from a compile: Device_Stats.pipelines_kept, of one.
+pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {
+	p := grow_pool_get(&d.pipelines, base.Handle(pipeline))
+	return p != nil && p.kept
+}
+
+// When a list first bound a pipeline, a frame's or an immediate one: its first
+// use, which costs a bind nothing once it has one. Zero: none has, or it is gone.
+pipeline_bound :: proc(d: ^Device, pipeline: Pipeline) -> time.Tick {
+	p := grow_pool_get(&d.pipelines, base.Handle(pipeline))
+	return p.bound if p != nil else {}
+}
+
+// Whether the device keeps across runs the pipeline of a description, of
+// compute when it has a shader: the driver makes it in milliseconds, without
+// compiling it, so who asks for it need not go on without it meanwhile.
+pipeline_desc_kept :: proc(d: ^Device, graphics: Graphics_Pipeline_Desc, compute: Compute_Pipeline_Desc) -> bool {
+	if d.kept_forgotten {return false}
+	return pipeline_store_has(&d.pipelines_kept, pipeline_key_compute(compute) if compute.shader != nil else pipeline_key_graphics(graphics))
+}
+
+// Makes pipeline_desc_kept say no, as with a device that keeps none (a first
+// start), while forget: what a test of the route of a compile provokes.
+device_forget_kept :: proc(d: ^Device, forget: bool) {d.kept_forgotten = forget}
 
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)
@@ -985,25 +1014,27 @@ texture_upload :: proc(d: ^Device, texture: Texture, data: []u8, bytes_per_row: 
 	return vk_immediate_end(d, cmd, false)
 }
 
-// The levels of a texture from its mip 0, tightly packed, in one transaction:
-// one submission for all of them. A load of thousands
-// of textures would otherwise wait for the GPU once per level of each.
+// Consecutive small textures share the initial staging area. Never grow
+// it to fit a batch or borrow the source after the call.
 texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> bool {
 	t := pool_get(&d.textures, base.Handle(texture))
 	if t == nil {return false}
-	if t.desc.depth > 1 {set_error(d, "texture_upload_levels: a 3D texture is written by shaders"); return false}
-	if u32(len(levels)) > t.desc.mip_levels {set_error(d, "texture_upload_levels: %d levels for %d mips", len(levels), t.desc.mip_levels); return false}
-	total: u64
-	for level, mip in levels {
-		size := texture_level_bytes(t.desc, u32(mip))
-		if u64(len(level)) < size {set_error(d, "texture_upload_levels: %d bytes do not cover mip %d", len(level), mip); return false}
-		total = align_up(total, 16) + size
+	total := texture_upload_size(d, t.desc, levels)
+	if total == 0 {return false}
+	cmd := &d.immediate
+	at := align_up(d.texture_batch.bytes, 16)
+	staging: Buffer
+	dst: [^]u8
+	if d.texture_batch.count != 0 && at + total <= VK_STAGING_FIRST_BYTES {
+		if !d.immediate_open || d.failure != .None {return false}
+		staging = d.staging[d.immediate_at]
+		dst = cast([^]u8)buffer_mapped(d, staging)
+	} else {
+		if immediate_begin(d) == nil {return false}
+		staging, dst = vk_staging_take(d, total)
+		if staging == 0 {vk_immediate_end(d, cmd, false); return false}
+		at = 0
 	}
-	cmd := immediate_begin(d)
-	if cmd == nil {return false}
-	staging, dst := vk_staging_take(d, total)
-	if staging == 0 {vk_immediate_end(d, cmd, false); return false}
-	at: u64
 	for level, mip in levels {
 		at = align_up(at, 16)
 		size := texture_level_bytes(t.desc, u32(mip))
@@ -1012,7 +1043,12 @@ texture_upload_levels :: proc(d: ^Device, texture: Texture, levels: [][]u8) -> b
 		at += size
 	}
 	if .Sampled in t.desc.usage {cmd_barrier_texture(cmd, texture, .Shader_Read)}
-	return vk_immediate_end(d, cmd, false)
+	d.texture_batch.bytes = at
+	d.texture_batch.count += 1
+	if at >= VK_STAGING_FIRST_BYTES || d.texture_batch.count == 32 || t.shared != 0 {
+		return vk_submit_textures(d)
+	}
+	return true
 }
 
 // Blocking readback of a whole buffer range into out.

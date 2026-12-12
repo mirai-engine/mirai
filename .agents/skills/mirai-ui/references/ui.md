@@ -166,8 +166,12 @@ and `animating`.
   hops (`@` for widget `data`), resolved at `tree_instance_init` against `serial.Schema`.
   `tree_values_refresh` copies only stamped/visibly-changed fields (thresholded by decimals/pixels).
   Supports locale numbers, times, CLDR plurals, `Localized` `.strings` keys, `Collapsed`/
-  `Invisible`, action `Button`s, `Action_Bar`, `Draggable`/`Drop`, `Prompt`, `Rich_Text` tags, and
-  `ui.Game_Source`.
+  `Invisible`, action `Button`s, `Action_Bar`, `Prompt`, `Rich_Text` tags, and `ui.Game_Source`.
+- **Drag (`tree_widgets.odin`):** `Draggable`/`Drop` share one route (`Context.drag`): the pointer
+  drags past `DRAG_DISTANCE`; under `navigation` each `Drop` is a focus stop the pointer goes
+  through, Accept takes the `Draggable` it holds (`Drag.carried`: it is where the focus is) and
+  Accept lets it go; Escape/Cancel ends either. Both emit `Dragged`, `Drag_Entered`/`Drag_Left`,
+  `Dropped`, or `Drop_Refused` on a `Drop` whose `accepts` is another tag.
 
 ### Styles and variants
 

@@ -87,6 +87,8 @@ Vk_Pipeline :: struct {
 	name_length: u8,
 	modules:     [2]vk.ShaderModule, // held while it lives (vk_module_take)
 	module_keys: [2]u64,
+	kept:        bool, // the driver confirmed it came from the pipelines kept across runs (pipeline_kept)
+	bound:       time.Tick, // a list first bound it (pipeline_bound); zero: none has
 }
 
 Vk_Accel :: struct {
@@ -146,6 +148,7 @@ Vk_Frame :: struct {
 	queries:      vk.QueryPool,
 	passes:       bool, // the frame writes the timestamps of cmd_timestamp: timestamps_want was on when it began
 	query_count:  u32,
+	query_of:     [MAX_TIMESTAMPS]u32, // physical query of each pass boundary
 	recorded:     Frame_Passes, // its cmd_timestamp marks, which name its queries when it has passes
 	image_index:  u32,
 	acquired:     bool,
@@ -228,6 +231,7 @@ Device :: struct {
 	staging_once:      [VK_IMMEDIATE_SLOTS]Buffer, // of an upload larger than VK_STAGING_KEPT_BYTES: released once it ended
 	fresh:             [dynamic]Buffer,  // of GPU memory, made between lists: the next list zeroes them (vk_zero_new)
 	immediate_open:    bool,             // between immediate_begin and immediate_end
+	texture_batch:     struct {bytes: u64, count: int}, // levels recorded in the current upload slot
 	accel_arena:       Arena,            // where acceleration structures live
 	accel_blocks:      [dynamic]Buffer,  // the buffer of each block of the arena
 	accel_empty:       [dynamic]int,     // blocks a deletion left empty, which go at the next creation
@@ -301,6 +305,7 @@ Device :: struct {
 	lose_unreported:   bool, // device_lose without reported
 	lose_provoked:     bool,
 	refuse:            Pipeline_Refusal,
+	kept_forgotten:    bool, // device_forget_kept
 	presenter:         Presenter,
 	watchdog:          Watchdog,
 	present:           Vk_Present,
@@ -362,6 +367,7 @@ vk_waited :: proc(d: ^Device, result: vk.Result, what: string) -> bool {
 @(private)
 vk_idle :: proc(d: ^Device) -> bool {
 	if d.handle == nil || d.failure != .None {return false}
+	if !vk_submit_textures(d) {return false}
 	if !vk_wait_timeline(d, d.timeline_value) {return false}
 	// The submissions are done: what is left is presentation.
 	sync.guard(&d.queue_lock)
@@ -1172,7 +1178,7 @@ vk_defer :: proc(d: ^Device, e: Vk_Deferred) {
 	// covers anything recorded later in this frame. Between frames d.slot
 	// already names the next slot, whose wait does not cover the most recent
 	// submission, so the object waits for the previous slot instead.
-	// An upload sent since the last frame (vk_upload_end) is not covered by
+	// An upload recorded since the last frame is not covered by
 	// the wait of any slot: what goes after it waits for the next frame.
 	if !d.in_frame && vk_uploads_busy(d) {
 		// Full, without frames (a headless load): once the GPU is idle all of them go.
@@ -1233,10 +1239,11 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	count := f.query_count
 	f.query_count = 0
 	d.timing_count = 0
-	d.timing_frame, d.timing_measured = f.number, f.submitted && f.queries != 0
+	d.timing_frame, d.timing_measured = f.number, false
 	d.timing_commands = f.recorded.total if f.submitted else {}
+	submitted := f.submitted
 	f.submitted = false
-	if f.queries == 0 || count < 2 {return}
+	if !submitted || f.queries == 0 || count == 0 || (f.passes && (f.recorded.count < 2 || f.recorded.overflow)) || (!f.passes && count < 2) {return}
 	values: [MAX_TIMESTAMPS]u64
 	// The timeline passed the slot's submission, so its timestamps are written
 	// unless the GPU was reset under it. A driver may report such a reset
@@ -1244,13 +1251,13 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	// detection and recovery): a WAIT for them would not return.
 	result := d.dvk.GetQueryPoolResults(d.handle, f.queries, 0, count, size_of(values), &values, size_of(u64), {._64})
 	if result == .NOT_READY {
-		d.timing_measured = false
 		stopped_buffer: [256]u8
 		stopped := vk_stopped(d, stopped_buffer[:])
 		device_fail(d, .Lost, "frame %d ended without the work it was given: the GPU was reset under it%s%s", f.number, "; the GPU stopped in " if stopped != "" else "", stopped)
 		return
 	}
-	if result != .SUCCESS {d.timing_measured = false; vk_lost(d, result, "vkGetQueryPoolResults"); return}
+	if result != .SUCCESS {vk_lost(d, result, "vkGetQueryPoolResults"); return}
+	d.timing_measured = true
 	gpu, now := values[count - 1], time.duration_nanoseconds(time.tick_diff({}, time.tick_now()))
 	if d.calibrate != nil {
 		infos := [2]vk.CalibratedTimestampInfoKHR{{sType = .CALIBRATED_TIMESTAMP_INFO_KHR, timeDomain = .DEVICE}, {sType = .CALIBRATED_TIMESTAMP_INFO_KHR, timeDomain = VK_HOST_TIME_DOMAIN}}
@@ -1265,11 +1272,13 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 		shift := 64 - min(bits, 64)
 		return now + i64(f64(i64((ticks - gpu) << shift) >> shift) * f64(period))
 	}
-	d.timing_count = int(count) - 1
+	d.timing_count = int(f.recorded.count if f.passes else count) - 1
 	present_latency(d, f.begun_ns, f.submitted_ns, i64(f64(values[count - 1] - min(values[0], values[count - 1])) * f64(d.info.timestamp_period_ns)))
 	for i in 0 ..< d.timing_count {
-		start_ns := tick_of(values[i], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns)
-		end_ns := max(tick_of(values[i + 1], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns), start_ns)
+		first, last := i, i + 1
+		if f.passes {first, last = int(f.query_of[i]), int(f.query_of[i + 1])}
+		start_ns := tick_of(values[first], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns)
+		end_ns := max(tick_of(values[last], gpu, now, d.timestamp_bits, d.info.timestamp_period_ns), start_ns)
 		// Without passes the frame is one interval.
 		label := f.recorded.names[i] if f.passes else "frame"
 		name := string(d.timing_bytes[i][:copy(d.timing_bytes[i][:], label)])
@@ -1278,27 +1287,31 @@ vk_collect_timestamps :: proc(d: ^Device, f: ^Vk_Frame) {
 	}
 }
 
-// The timings the last frame_begin collected and the frame_number of the
-// frame they measured, MAX_FRAMES_IN_FLIGHT before it; measured is false when
-// that slot had submitted nothing since its timings were last collected, or
-// the device could not read its times.
-frame_timings :: proc(d: ^Device) -> (timings: []Gpu_Timing, frame: u64, measured: bool) {
-	return d.timings[:d.timing_count], d.timing_frame, d.timing_measured
+@(private)
+frame_collect :: proc(d: ^Device, slot: int, waits: ^Frame_Waits = nil) -> bool {
+	f := &d.frames[slot]
+	start := present_now_ns()
+	if !vk_wait_timeline(d, f.signal_value) {return false}
+	if waits != nil && f.submitted {
+		waits.slot_ns = present_now_ns() - start
+		waits.submission, waits.submitted = f.number, true
+	}
+	vk_collect_timestamps(d, f)
+	return d.failure == .None
 }
-
-// The commands of the frame frame_timings measured, which its passes split.
-frame_commands :: proc(d: ^Device) -> Pass_Commands {return d.timing_commands}
 
 // Begins recording a frame. Without present it takes no image of the
 // swapchain: the frame draws only into textures, for a capture.
-frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: bool) {
+frame_begin :: proc(
+	d: ^Device, present := true, waits: ^Frame_Waits = nil,
+) -> (cmd: ^Command_List, ok: bool) {
+	if waits != nil {waits^ = {}}
 	if d.in_frame {set_error(d, "frame_begin while a frame is being recorded: end it with frame_end first"); return nil, false}
+	if !vk_submit_textures(d) {return nil, false}
 	f := &d.frames[d.slot]
-	if d.failure != .None || !vk_wait_timeline(d, f.signal_value) {return nil, false}
+	if !frame_collect(d, d.slot, waits) {return nil, false}
 	// Before the deletions: the copy of this slot stops naming what goes.
 	vk_table_take(d, table_copy(false, d.slot))
-	vk_collect_timestamps(d, f)
-	if d.failure != .None {return nil, false}
 	vk_flush_deletions(d, f)
 	// What waited for the uploads sent since the last frame waits for this one, which follows them.
 	if len(d.unframed) > 0 {
@@ -1312,14 +1325,16 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	f.paced = false
 	f.begun_ns = present_now_ns()
 	if d.has_swapchain && present {
-		paced, ready := present_frame_begin(d)
+		paced, ready := present_frame_begin(d, waits)
 		if !ready {return nil, false}
 		f.paced = paced
 	}
 	if d.has_swapchain && present && !f.paced {
 		sc := &d.swapchain
 		if !swapchain_refresh(d) || sc.handle == 0 {return nil, false}
+		start := present_now_ns()
 		result := d.dvk.AcquireNextImageKHR(d.handle, sc.handle, GPU_WAIT_LIMIT_NS, f.acquire, 0, &f.image_index)
+		if waits != nil {waits.image_ns = present_now_ns() - start}
 		if result == .ERROR_OUT_OF_DATE_KHR {sc.stale = true; return nil, false}
 		if vk_surface_lost(d, result) {return nil, false}
 		// A compositor may hold the images of a hidden window: the frame is skipped, not the device.
@@ -1335,7 +1350,7 @@ frame_begin :: proc(d: ^Device, present := true) -> (cmd: ^Command_List, ok: boo
 	d.dvk.BeginCommandBuffer(f.cmd, &begin)
 	vk_list_reset(&f.list)
 	f.marks.serial, f.marks.sent, f.marks.count, f.marks.named = u32(d.frame_number) + 1, false, 0, 0
-	f.recorded.count, f.recorded.total = 0, {}
+	f.recorded.count, f.recorded.total, f.recorded.overflow = 0, {}, false
 	f.passes = false
 	if f.queries != 0 {
 		d.dvk.CmdResetQueryPool(f.cmd, f.queries, 0, MAX_TIMESTAMPS)
@@ -1437,12 +1452,14 @@ frame_number :: proc(d: ^Device) -> u64 {return d.frame_number}
 // recorded: immediate_end of it fails.
 immediate_begin :: proc(d: ^Device) -> ^Command_List {
 	if d.in_frame {set_error(d, "immediate_begin while a frame is being recorded: a load transaction runs between frame_end and frame_begin"); return nil}
+	if d.failure != .None || !vk_submit_textures(d) {return nil}
+	if d.immediate_open {set_error(d, "immediate_begin while recording another list"); return nil}
 	if !vk_immediate_slot(d) {return nil}
 	vk_table_take(d, table_copy(true, 0))
 	d.immediate.cmd = d.immediate_cmds[d.immediate_at]
-	d.dvk.ResetCommandBuffer(d.immediate.cmd, {})
+	if !vk_check(d, d.dvk.ResetCommandBuffer(d.immediate.cmd, {}), "reset immediate list") {return nil}
 	begin := vk.CommandBufferBeginInfo{sType = .COMMAND_BUFFER_BEGIN_INFO, flags = {.ONE_TIME_SUBMIT}}
-	d.dvk.BeginCommandBuffer(d.immediate.cmd, &begin)
+	if !vk_check(d, d.dvk.BeginCommandBuffer(d.immediate.cmd, &begin), "begin immediate list") {return nil}
 	vk_list_reset(&d.immediate)
 	vk_zero_fresh(&d.immediate)
 	d.immediate_open = true
@@ -1450,16 +1467,26 @@ immediate_begin :: proc(d: ^Device) -> ^Command_List {
 }
 
 immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait := true) -> bool {
+	if d.texture_batch.count != 0 {set_error(d, "immediate_end without immediate_begin"); return false}
 	return vk_immediate_end(d, cmd, wait)
 }
 
-// Uploads between frames do not wait for the GPU: the queue runs them before
-// the frames that follow, whose barriers cover them. VK_IMMEDIATE_SLOTS of
-// them may run at once, each with its command buffer, its fence and its
-// staging, which the next transaction of the slot takes again once its fence
-// signaled: the uploads of a load between two frames do not wait for the
-// frame the GPU runs. What is deleted after one waits for the next frame
-// (vk_defer).
+// The next list can read the table or reuse this slot. A failed submission
+// must keep both from proceeding with images whose copies never ran.
+@(private)
+vk_submit_textures :: proc(d: ^Device) -> bool {
+	if d.texture_batch.count == 0 {return true}
+	d.texture_batch = {}
+	if !vk_immediate_end(d, &d.immediate, false) {
+		device_fail(d, .Submission, "cannot submit recorded texture uploads: %s", device_error(d))
+		return false
+	}
+	return true
+}
+
+// The queue runs uploads before the frames whose barriers cover them.
+// Each slot owns its command buffer, fence and staging until the fence
+// signals. Deletions wait for the next frame (vk_defer).
 VK_IMMEDIATE_SLOTS :: 32
 
 // Frees the slot of the next transaction: waits for the upload it ran, if
@@ -1481,6 +1508,7 @@ vk_immediate_slot :: proc(d: ^Device) -> bool {
 // Whether an upload sent without waiting may still run.
 @(private)
 vk_uploads_busy :: proc(d: ^Device) -> bool {
+	if d.texture_batch.count != 0 {return true}
 	for &busy, at in d.immediate_busy {
 		if busy && d.dvk.GetFenceStatus(d.handle, d.immediate_fences[at]) == .SUCCESS {busy = false}
 	}
@@ -1492,23 +1520,22 @@ vk_uploads_busy :: proc(d: ^Device) -> bool {
 // upload that goes on while the CPU does (immediate_slot).
 @(private)
 vk_immediate_end :: proc(d: ^Device, cmd: ^Command_List, wait: bool) -> bool {
-	if cmd != &d.immediate {
+	if cmd != &d.immediate || !d.immediate_open {
 		if cmd != nil {set_error(d, "immediate_end of a list immediate_begin did not give")}
 		return false
 	}
 	d.immediate_open = false
 	if cmd.in_render_pass {cmd_end_render_pass(cmd)}
 	vk_flush_barriers(cmd)
-	d.dvk.EndCommandBuffer(cmd.cmd)
-	if d.failure != .None {return false}
+	if !vk_check(d, d.dvk.EndCommandBuffer(cmd.cmd), "end immediate list") || d.failure != .None {return false}
+	at := d.immediate_at
+	fence := d.immediate_fences[at]
+	if !vk_check(d, d.dvk.ResetFences(d.handle, 1, &fence), "reset immediate fence") {return false}
 	// On the timeline too, which the waits for the GPU and its watchdog read.
 	d.timeline_value += 1
 	info := vk.CommandBufferSubmitInfo{sType = .COMMAND_BUFFER_SUBMIT_INFO, commandBuffer = cmd.cmd}
 	signal := vk.SemaphoreSubmitInfo{sType = .SEMAPHORE_SUBMIT_INFO, semaphore = d.timeline, value = d.timeline_value, stageMask = {.ALL_COMMANDS}}
 	submit := vk.SubmitInfo2{sType = .SUBMIT_INFO_2, commandBufferInfoCount = 1, pCommandBufferInfos = &info, signalSemaphoreInfoCount = 1, pSignalSemaphoreInfos = &signal}
-	at := d.immediate_at
-	fence := d.immediate_fences[at]
-	d.dvk.ResetFences(d.handle, 1, &fence)
 	sync.mutex_lock(&d.queue_lock)
 	submitted := vk_check(d, d.dvk.QueueSubmit2(d.queue, 1, &submit, fence), "immediate submit")
 	sync.mutex_unlock(&d.queue_lock)

@@ -207,6 +207,7 @@ a_plugin_imports_only_what_it_depends_on :: proc(t:^testing.T) {
     _,files,ok:=sources_read(folder,&errors,context.temp_allocator,tests=true)
     if !testing.expect(t,ok) {return}
     plugin_imports_check(plugins,0,files,&errors)
+    defer for e in errors {delete(e)}
     if !testing.expect_value(t,len(errors),2) {return}
     testing.expectf(t,strings.contains(errors[0],"a.odin(4:5): imports plugins:c/runtime") && strings.contains(errors[0],"to the dependencies"),"%s",errors[0])
     testing.expectf(t,strings.contains(errors[1],"a_test.odin(3:1): imports plugins:c/runtime") && strings.contains(errors[1],"to the test_dependencies"),"%s",errors[1])

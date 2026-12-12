@@ -1,26 +1,8 @@
-# Profiling plugins: `profiler` and `tracy`
+# Tracy
 
-Two development plugins (`"development": true`): they enter the editor and the player and never a
-shipped game ([manifests](../../mirai-projects/references/projects.md#manifests)). Both read
-what `host` records when someone asks for it
-([profiling](../../mirai-core/references/host.md#the-frame)): the zones of each thread and the GPU
-time of each pass.
-
-## `profiler` (`Editor`)
-
-View > Profiler panel. **Record** records frames into a
-[`profile.*`](../../mirai-agent-api/references/methods.md#profiling) capture: the panel and an
-agent see the same captures, and the panel shows the last finished one.
-
-- It shows the capture summary, a chart with one bar per frame colored by what it waited on (CPU,
-  GPU or pacing), and a tab per track for the chosen frame: CPU (main thread zones, one row per
-  worker, the most expensive zones per frame), GPU (its passes where they ran, the most expensive
-  passes with the most draws, dispatches and pipeline binds a frame recorded in each; draws count
-  the records of indirect ones) and Memory (the World, the process and the GPU over the frames). Its
-  recordings sample memory; the tabs keep the height of the tallest, so the panel does not move
-  under the pointer.
-- It draws with [`editor.drawing`](../../mirai-editor/references/extensions.md#a-panel); what it
-  computes from a capture it computes when it starts showing it.
+The development plugin reads the CPU zones and GPU passes of the
+[host](../../mirai-core/references/host.md#the-frame). The built-in
+[Profiler](../../mirai-editor/references/panels.md#layout) uses the same source.
 
 ## `tracy` (`Runtime`)
 
@@ -58,6 +40,4 @@ not ship with the engine.
   server that stops reading does not hold back the frames, a mute connection is cut) and the order
   of the zone trees.
 - `mirai test host a_request_reserves_the_rings_and_lasts_a_frame`.
-- Panel: generate and build the demo editor, `profile.capture` and a capture of the editor with
-  View > Profiler open.
 - A session with the real Tracy GUI is tested on a machine with the GUI installed.

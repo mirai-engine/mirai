@@ -14,8 +14,8 @@ other package.
   what arrived, `write` what the pipe took and `wait` with timeout 0 whether it ended: none of them
   waits or allocates, so the editor drains its children every frame. A child that fills a pipe
   nobody reads stops.
-- `env` replaces the environment; whoever adds variables passes `os.environ` followed by them: of a
-  name given twice, the last one wins on every platform.
+- `env` replaces the environment; add variables to `subprocess.inherited_environment()` and pass its
+  slice. The last value of a repeated name wins on every platform.
 - An invalid input (empty command, a NUL byte, an `env` entry without a name) gives
   `.Invalid_Command` and a program that is not there `.Not_Exist`, without launching anything.
 - `Limits.memory` bounds what each process of the child and its children may commit: Windows applies

@@ -86,7 +86,10 @@ terrain_pieces_far_from_the_render_origin_cover_their_region_on_both_sides :: pr
             local,placed:=core.get(&w.transforms,e)
             parent,parented:=core.get(&w.parents,e)
             testing.expect(t,placed && parented && parent.entity==owner)
-            m:=render.origin_matrix(mm.transform_matrix(mm.transform_compose(world.transform,core.to_math(local))),origin)
+            generated,shown:=core.get(&w.generated,e)
+            if !testing.expect(t,shown && generated.renderer.mesh==mesh) {continue}
+            placed_mesh:=render.mesh_transform(mm.transform_compose(world.transform,core.to_math(local)),generated.origin)
+            m:=render.origin_matrix(mm.transform_matrix(placed_mesh),origin)
             ref,known:=assets.index[mesh]
             if !testing.expect(t,known && ref.kind==.Mesh) {continue}
             low,high:=assets.meshes[ref.index].bounds_min,assets.meshes[ref.index].bounds_max

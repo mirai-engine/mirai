@@ -12,6 +12,7 @@ import "mirai:host"
 import "mirai:platform"
 import gpu "mirai:render"
 import "mirai:rhi"
+import "mirai:std/base"
 import "mirai:std/jobs"
 
 // Captures of frames that the profile.* methods record and answer about. A
@@ -48,6 +49,7 @@ Profile_Conditions :: struct {
     window:[2]int,       // pixels of the drawable
     render:[2]int,       // pixels the scene is rendered at
     preset:string,
+    ray_tracing:string,  // effective ray tracer: Hardware or Software
     resolution:u32,
     vsync:bool,
     frame_limit:u32,
@@ -56,6 +58,15 @@ Profile_Conditions :: struct {
     entities:int,
     workers:int,         // threads of the job system besides the main one
     pending:host.App_Pending, // what the frames drew stand-ins for when the recording began or ended (view_pending)
+}
+
+// Identifies the run separately from the settings that must match across builds.
+Profile_Run :: struct {
+    engine,project:string, // fingerprints of the binaries loaded by this session
+    pipeline_store:string, // what the device read at startup, not a hit for each variant
+    camera:Record_Manifest_Camera,
+    tick_before:u64,
+    resized:bool,
 }
 
 Profile_Frame_Record :: struct {
@@ -72,12 +83,38 @@ Profile_Frame_Record :: struct {
     latency_ms:f32,
     zone_first,zone_count:int, // its zones of the main thread, by start
     pass_first,pass_count:int,
-    worker_ns:i64,      // time of the other threads in jobs
+    worker_ns,job_wait_ns:i64, // worker activity and main-thread counter waits
+    workers:[]Profile_Worker,
+    job_waits:[]Profile_Job_Wait,
+    waits:rhi.Frame_Waits,
+    waited_frame:int, // previous submission in this capture, -1 if outside it
     jobs:int,
     memory:host.Profile_Memory, // at its end, of a capture with memory
     counted:bool,       // counts came back with its passes
     counts:gpu.Frame_Counts,
     allocations,allocated_bytes:u64, // what the allocator of the application gave in it
+    sources:[]Profile_Allocation,
+    load:host.Load_Frame,
+    transfers:gpu.Transfer_Report,
+    lost_zones,lost_passes:u64,
+}
+
+Profile_Job_Wait :: struct {
+    frame,thread:int,
+    activity:host.Profile_Activity,
+    step:string, // empty when the counter was awaited outside a known step
+    start_ns,ns:i64, // relative to the start of the capture, whole interval
+}
+
+Profile_Worker :: struct {busy_ns,wait_ns:i64}
+
+// Exclusive requests of a finished zone. A worker's step is its submitter, even when
+// another step waited for that job. The frame is the one in which the zone closed.
+Profile_Allocation :: struct {
+    frame,thread:int,
+    activity:host.Profile_Activity,
+    operation,step,plugin:string,
+    count,bytes:u64,
 }
 
 Profile_Zone_Record :: struct {
@@ -99,6 +136,7 @@ Profile_Capture :: struct {
     requested:int,
     memory:bool, // it sampled the memory at the end of each frame
     conditions:Profile_Conditions,
+    run:Profile_Run,
     frames:[]Profile_Frame_Record,
     zones:[]Profile_Zone_Record, // the main thread frame by frame, then the other threads
     names:[]string,
@@ -107,11 +145,15 @@ Profile_Capture :: struct {
     pass_names:[]string,
     threads:int,
     lost:u64,
+    lost_passes:u64,
+    largest_sources:[]Profile_Allocation, // capture-wide, limited to the API maximum
+    source_count:int,
     warmup:int,      // frames run before recording until they stopped getting faster
     unsettled:bool,  // they were still getting faster after PROFILE_SETTLE_MAX
-    cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the one before: the GPU idled and lowered its clock
+    cold:int,        // frames that began more than PROFILE_SETTLE_GAP after the previous frame ended
     after_ns:i64,    // a manual editor: when the frame the API ran before the first ended, from when the first began
     loaded:[]string, // what else loaded the GPU when the frames began (workspace.gpu_load)
+    reading:Profile_Reading, // what it says, read once it is built (profile_read)
 }
 
 Profile_Sample :: struct {end:time.Tick,ms,gpu_ms:f32} // a frame the API ran
@@ -171,6 +213,7 @@ profile_begin :: proc(s:^Session,frames:int,label:string,memory:=false) -> (c:^P
     context.allocator=vmem.arena_allocator(&c.arena)
     c.label=strings.clone(label)
     c.conditions=profile_conditions(s)
+    c.run=profile_run(s)
     if !host.profile_start(s.app,frames,memory) {
         profile_capture_free(c)
         return nil,"The recorder could not reserve its memory"
@@ -218,6 +261,7 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
     if app.renderer!=nil {
         stats:=gpu.renderer_stats(app.renderer)
         c.render={int(stats.render_width),int(stats.render_height)}
+        c.ray_tracing=strings.clone("Hardware" if app.renderer.hardware_rt else "Software")
     }
     if g:=graphics_settings(s);g!=nil {
         c.preset=strings.clone(graphics_quality_label(erender.graphics_quality_of(g^)))
@@ -230,10 +274,22 @@ profile_conditions :: proc(s:^Session) -> (c:Profile_Conditions) {
     return
 }
 
+@(private)
+profile_run :: proc(s:^Session) -> (run:Profile_Run) {
+    if s.engine_stamp!="" {run.engine=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.engine_stamp))}
+    if s.library_stamp!="" {run.project=fmt.aprintf("%016x",base.hash64(transmute([]u8)s.library_stamp))}
+    if d:=s.app.device;d!=nil {run.pipeline_store=fmt.aprint(rhi.device_stats(d).pipeline_store)}
+    if r:=run_find(s,0);r!=nil {
+        if t:=core.world_storage_of(run_ref(s,r),core.Time);t!=nil {run.tick_before=t.tick}
+    }
+    return
+}
+
 // What a recording left, ordered and with the time of every zone without its children.
 @(private)
 profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^host.App) {
     c.threads,c.lost=recording.threads,recording.lost
+    c.lost_passes=recording.lost_passes
     numbers:=make(map[u32]int,len(recording.frames),context.temp_allocator)
     for frame,i in recording.frames {numbers[frame.number]=i}
     c.frames=make([]Profile_Frame_Record,len(recording.frames))
@@ -270,21 +326,69 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
     }
     main:=make([dynamic]Profile_Zone_Record,0,len(recording.zones),context.temp_allocator)
     workers:=make([dynamic]Profile_Zone_Record,0,len(recording.zones),context.temp_allocator)
+    sources:=make([dynamic]Profile_Allocation,context.temp_allocator)
+    waits:=make([dynamic]Profile_Job_Wait,context.temp_allocator)
     for zone,i in recording.zones {
         frame,found:=numbers[zone.frame]
         if !found || zone.duration<0 {continue}
+        if zone.allocations!=0 || zone.name==jobs.WAIT_ZONE {
+            origin:=host.profile_origin(zone)
+            step,plugin:string
+            if app!=nil && app.info!=nil && origin.step_id>0 && int(origin.step_id)<=len(app.info.steps) {
+                caller:=app.info.steps[origin.step_id-1]
+                at:=name_of(&ids,&names,caller.name)
+                step,plugin=names[at],caller.plugin
+            }
+            if zone.allocations!=0 {
+                operation:=name_of(&ids,&names,zone.name)
+                append(&sources,Profile_Allocation{frame,int(zone.thread),origin.activity,
+                    names[operation],step,strings.clone(plugin),zone.allocations,zone.allocated_bytes})
+            }
+            if zone.name==jobs.WAIT_ZONE {
+                append(&waits,Profile_Job_Wait{frame,int(zone.thread),origin.activity,step,zone.start-epoch,zone.duration})
+            }
+        }
         if zone.thread==0 && zone.depth==0 && zone.name=="frame" {
             c.frames[frame].start_ns,c.frames[frame].ns=zone.start-epoch,zone.duration
             continue
         }
         record:=Profile_Zone_Record{name_of(&ids,&names,zone.name),frame,int(zone.thread),int(zone.depth),zone.start-epoch,zone.duration,selfs[i]}
+        if zone.name==jobs.WAIT_ZONE {record.self_ns=0}
         if zone.thread==0 {
             append(&main,record)
             if zone.depth==1 && zone.name=="pacing" {c.frames[frame].pacing_ns+=zone.duration}
+            if zone.name==jobs.WAIT_ZONE {c.frames[frame].job_wait_ns+=zone.duration}
         } else {
             append(&workers,record)
-            if zone.depth==0 {c.frames[frame].worker_ns+=zone.duration;c.frames[frame].jobs+=1}
         }
+    }
+    // A worker can finish between the drain of its ring and the next frame.
+    if len(waits)>0 {
+        slice.stable_sort_by(waits[:],proc(a,b:Profile_Job_Wait) -> bool {
+            if a.frame!=b.frame {return a.frame<b.frame}
+            if a.thread==0 && b.thread!=0 {return true}
+            if a.thread!=0 && b.thread==0 {return false}
+            return a.ns>b.ns
+        })
+        kept:=slice.clone(waits[:])
+        for wait,i in kept {
+            f:=&c.frames[wait.frame]
+            f.job_waits=kept[i-len(f.job_waits):i+1]
+        }
+    }
+    if len(sources)>0 {
+        slice.stable_sort_by(sources[:],proc(a,b:Profile_Allocation) -> bool {
+            if a.frame!=b.frame {return a.frame<b.frame}
+            return a.bytes>b.bytes
+        })
+        by_frame:=slice.clone(sources[:])
+        for source,i in by_frame {
+            f:=&c.frames[source.frame]
+            f.sources=by_frame[i-len(f.sources):i+1]
+        }
+        c.source_count=len(sources)
+        slice.stable_sort_by(sources[:],proc(a,b:Profile_Allocation) -> bool {return a.bytes>b.bytes})
+        c.largest_sources=slice.clone(sources[:min(len(sources),64)])
     }
     slice.sort_by(main[:],proc(a,b:Profile_Zone_Record) -> bool {
         if a.frame!=b.frame {return a.frame<b.frame}
@@ -303,9 +407,17 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             c.owners[i].plugin=strings.clone(c.owners[i].plugin)
         }
     }
-    for zone,i in main {
+    // Renderer stats describe the last submission, even when a frame drew several views.
+    begin,has_begin:=ids["frame begin"]
+    charged:=-1
+    #reverse for &zone,i in c.zones[:len(main)] {
         frame:=&c.frames[zone.frame]
-        if frame.zone_count==0 {frame.zone_first=i}
+        if has_begin && zone.name==begin && charged!=zone.frame {
+            waits:=recording.frames[zone.frame].waits
+            zone.self_ns=max(zone.self_ns-waits.slot_ns-waits.image_ns,0)
+            charged=zone.frame
+        }
+        frame.zone_first=i
         frame.zone_count+=1
     }
 
@@ -322,10 +434,24 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         c.passes[i]={index,pass.start_ns-epoch,max(pass.end_ns-pass.start_ns,0),pass.commands}
     }
     c.pass_names=pass_names[:]
+    camera:=recording.first_camera
+    c.run.camera={camera.position,camera.forward,camera.up,camera.fov_y}
+    sized:=false
+    prior:=0
     for frame,i in recording.frames {
-        // The size the scene was drawn at is known once a frame drew.
-        if c.conditions.render=={} && frame.render_width>0 {c.conditions.render={int(frame.render_width),int(frame.render_height)}}
+        // The previous frame can belong to another viewport, e.g. on entering Play.
+        if frame.drawn && frame.render_width>0 {
+            size:=[2]int{int(frame.render_width),int(frame.render_height)}
+            if !sized {c.conditions.render=size;sized=true}
+            if c.conditions.render!=size {c.run.resized=true}
+        }
         record:=&c.frames[i]
+        record.waits,record.waited_frame=frame.waits,-1
+        if frame.waits.submitted {
+            n:=frame.waits.submission
+            for prior<i && recording.frames[prior].device_end<=n {prior+=1}
+            if prior<i && recording.frames[prior].device_first<=n {record.waited_frame=prior}
+        }
         record.wait_ms,record.gpu_ms,record.gpu_measured=frame.render_wait_ms,frame.gpu_ms,host.profile_gpu_measured(frame)
         record.render_prepare_ms,record.render_record_ms,record.render_end_ms=frame.render_prepare_ms,frame.render_record_ms,frame.render_end_ms
         record.drawn=frame.drawn
@@ -333,6 +459,12 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.interval_total_ms,record.interval_square,record.latency_ms=frame.interval_total_ms,frame.interval_square,frame.latency_ms
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
+        record.load=frame.load
+        record.transfers=frame.transfers
+        if len(frame.transfers.events)>0 {
+            record.transfers.events=slice.clone(frame.transfers.events)
+        }
+        record.lost_zones,record.lost_passes=frame.lost_zones,frame.lost_passes
         record.counted=frame.counted
         record.counts=frame.counts
         record.allocations,record.allocated_bytes=frame.allocations,frame.allocated_bytes
@@ -345,11 +477,46 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
             record.between_ns=max(c.frames[i+1].start_ns-(record.start_ns+record.ns),0)
         }
     }
+    profile_worker_times(c,workers[:])
+    profile_read(c)
+}
+
+// Jobs close on the frame in which they finish. Charge each frame only its overlap,
+// excluding counter waits and the gaps between requests of a manual editor.
+@(private)
+profile_worker_times :: proc(c:^Profile_Capture,zones:[]Profile_Zone_Record) {
+    count:=max(c.threads-1,0)
+    if count==0 {return}
+    times:=make([]Profile_Worker,count*len(c.frames))
+    for &f,i in c.frames {f.workers=times[i*count:][:count]}
+    for z in zones {
+        waiting:=c.names[z.name]==jobs.WAIT_ZONE
+        if z.thread>count || z.thread<=0 || z.depth!=0 && !waiting {continue}
+        if z.depth==0 && !waiting {c.frames[z.frame].jobs+=1}
+        for i:=z.frame;i>=0;i-=1 {
+            f:=&c.frames[i]
+            end:=f.start_ns+f.ns+f.between_ns
+            if end<=z.start_ns {break}
+            ns:=max(min(end,z.start_ns+z.ns)-max(f.start_ns,z.start_ns),0)
+            w:=&f.workers[z.thread-1]
+            if waiting {
+                w.wait_ns+=ns
+                if z.depth>0 {w.busy_ns-=ns}
+            } else {w.busy_ns+=ns}
+        }
+    }
+    for &f in c.frames {
+        for &w in f.workers {
+            // A parent still running at capture stop has no completed zone.
+            w.busy_ns=max(w.busy_ns,0)
+            f.worker_ns+=w.busy_ns
+        }
+    }
 }
 
 // Counts in c.cold the frames that began more than PROFILE_SETTLE_GAP after
 // the end of the one before: those a manual editor ran call by call (engine.step,
-// editor.input, play.step), after which the GPU had lowered its clock. In a
+// editor.input, play.step), after which the GPU may have slowed. In a
 // manual editor the first one counts after the frame before the capture too.
 @(private)
 profile_cold_count :: proc(c:^Profile_Capture) {
@@ -396,9 +563,7 @@ profile_recent :: proc(s:^Session) -> []Profile_Sample {
     return recent
 }
 
-// Whether the last frame of a manual editor, which ran the frames recent,
-// ran on a GPU that idled: those up to it did not run back to back until they
-// stopped getting faster.
+// Whether a manual editor lacks a recent stretch of settled, consecutive frames.
 profile_cold :: proc(manual:bool,recent:[]Profile_Sample) -> bool {
     return manual && (len(recent)==0 || !profile_settled(recent,recent[len(recent)-1].end))
 }
@@ -436,39 +601,29 @@ profile_settled :: proc(samples:[]Profile_Sample,now:time.Tick) -> bool {
 
 // ---------------------------------------------------------------- analysis
 
-Profile_Bound :: enum u8 {Cpu,Gpu,Paced}
+Profile_Bound :: enum u8 {Cpu,Gpu,Paced,Jobs}
 
 // The milliseconds of a frame as the one who plays sees it: the frame and what ran until the next.
 profile_frame_ms :: proc(f:Profile_Frame_Record) -> f64 {return f64(f.ns+f.between_ns)/1e6}
 
-// What a frame waited for: the pacing of the window (frame limit, vsync) or a
-// frame slot of the GPU, when either took at least a quarter of it.
+// The largest measured wait when it took at least a quarter of the frame.
 profile_frame_bound :: proc(f:Profile_Frame_Record) -> Profile_Bound {
     total:=profile_frame_ms(f)
     if total<=0 {return .Cpu}
-    if f64(f.pacing_ns)/1e6>=total/4 {return .Paced}
-    if f64(f.wait_ms)>=total/4 {return .Gpu}
-    return .Cpu
+    pacing,blocked,gpu:=f64(f.pacing_ns)/1e6,f64(f.job_wait_ns)/1e6,profile_sane(f64(f.wait_ms))
+    if max(pacing,blocked,gpu)<total/4 {return .Cpu}
+    if pacing>=max(blocked,gpu) {return .Paced}
+    if blocked>=gpu {return .Jobs}
+    return .Gpu
 }
 
 // The time of the main thread that was not waiting.
 profile_frame_cpu_ms :: proc(f:Profile_Frame_Record) -> f64 {
-    return max(profile_frame_ms(f)-f64(f.pacing_ns)/1e6-f64(f.wait_ms),0)
+    return max(profile_frame_ms(f)-f64(f.pacing_ns+f.job_wait_ns)/1e6-f64(f.wait_ms),0)
 }
 
-Profile_Spread :: struct {mean,p50,p95,p99,max,min:f64}
-
-profile_spread :: proc(values:[]f64) -> (s:Profile_Spread) {
-    if len(values)==0 {return}
-    sorted:=slice.clone(values,context.temp_allocator)
-    slice.sort(sorted)
-    total:f64
-    for v in sorted {total+=v}
-    at :: proc(sorted:[]f64,q:f64) -> f64 {return sorted[clamp(int(math.ceil(q*f64(len(sorted))))-1,0,len(sorted)-1)]}
-    s.mean=total/f64(len(sorted))
-    s.p50,s.p95,s.p99=at(sorted,0.5),at(sorted,0.95),at(sorted,0.99)
-    s.max,s.min=sorted[len(sorted)-1],sorted[0]
-    return
+profile_spread :: proc(values:[]f64) -> base.Profile_Times {
+    return base.profile_times(slice.clone(values,context.temp_allocator))
 }
 
 // Rounded to the microsecond, which is what a time in milliseconds needs and keeps the answer short.

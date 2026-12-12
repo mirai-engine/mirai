@@ -38,6 +38,7 @@ project_library_load :: proc(path:string,allocator:=context.allocator) -> (libra
         return {},.Not_A_Project
     }
     info_proc:=cast(proc() -> core.World_Info)address
+    context.allocator=allocator
     library.info=info_proc()
     return library,.None
 }
@@ -107,6 +108,18 @@ engine_library_swap :: proc(folder,file:string,packages:[]string,allocator:=cont
 
 // Unloads a copy and removes its file. Only when nothing of its world is left.
 project_library_unload :: proc(library:^Project_Library,allocator:=context.allocator) {
+    // Only the generated lists, locks and indices are allocated. Names,
+    // field descriptions, orders and code belong to the mapped image.
+    info:=&library.info
+    core.world_schema_destroy(info.schema)
+    delete(info.tables_by_type);delete(info.storages_by_type)
+    for table in info.tables {delete(table.locks,allocator)}
+    delete(info.tables,allocator);delete(info.storages,allocator)
+    delete(info.messages,allocator);delete(info.steps,allocator)
+    delete(info.named_types,allocator);delete(info.names,allocator)
+    delete(info.name_bits,allocator);delete(info.actions,allocator)
+    delete(info.records,allocator);delete(info.record_codes,allocator)
+    delete(info.draws,allocator)
     if library.handle!=nil {_=dynlib.unload_library(library.handle)}
     if library.copy!="" {
         _=os.remove(library.copy)

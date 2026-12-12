@@ -47,7 +47,7 @@ SLOT_CAPACITY :: 48
 LABEL_CAPACITY :: 64
 EXTENSION :: ".save"
 FOLDER :: "saves"
-VERSION :: u32(8)
+VERSION :: u32(9)
 CHECKPOINT :: "checkpoint" // the slot of the last checkpoint
 
 @(private) MAGIC :: [4]u8{'M','S','A','V'}
@@ -115,10 +115,15 @@ Save_Requests :: struct {queue:core.Queue(Request)}
 Save_Results :: struct {using queue:core.Events(Result)}
 
 // Where the slots are kept: the folder set, or <user data>/Mirai/<project>/saves.
-@(storage,host)
+@(storage,host,free="state_free")
 Save_State :: struct {
     folder:string,
     resolved:bool,
+}
+
+state_free :: proc(state:^Save_State) {
+    delete(state.folder)
+    state^={}
 }
 
 @(private)
@@ -137,6 +142,19 @@ Header :: struct {
     kind:Slot_Kind,
     scene:base.Asset_Id, // the scene the world was
     label:[LABEL_CAPACITY]u8,
+    checksum:u64,        // FNV-1a of the header (with checksum=0) and lent Ids
+}
+
+@(private)
+header_checksum :: proc "contextless" (header:Header,lent:[]u8) -> u64 {
+    clean:=Header{
+        magic=header.magic,version=header.version,tick=header.tick,
+        seconds=header.seconds,played=header.played,written=header.written,
+        bytes=header.bytes,stored=header.stored,entities=header.entities,
+        lent=header.lent,thumbnail=header.thumbnail,kind=header.kind,
+        scene=header.scene,label=header.label,
+    }
+    return base.name_hash(string(lent),base.name_hash(string(mem.ptr_to_bytes(&clean))))
 }
 
 slot_name :: proc "contextless" (slot:^Slot) -> string {return base.text_get(slot.name[:])}
@@ -272,6 +290,14 @@ slot_header :: proc(path:string) -> (header:Header,size:i64,error:Error) {
     case header.version!=VERSION: return {magic=MAGIC,version=header.version},bytes,.Version
     case len(head)<size_of(Header): return {},bytes,.Corrupt
     }
+    at:=u64(mem.align_forward_int(size_of(Header),serial.WRITER_ALIGNMENT))
+    file_size:=u64(max(bytes,0))
+    if at>file_size || u64(header.thumbnail)>file_size-at {return {},bytes,.Corrupt}
+    body_at:=u64(mem.align_forward_uint(uint(at+u64(header.thumbnail)),serial.WRITER_ALIGNMENT))
+    doc_size:=header.stored if header.stored!=0 else header.bytes
+    if body_at>file_size || doc_size>file_size-body_at {return {},bytes,.Corrupt}
+    lent_at:=u64(mem.align_forward_uint(uint(body_at+doc_size),serial.WRITER_ALIGNMENT))
+    if lent_at>file_size || u64(header.lent)>(file_size-lent_at)/size_of(base.Entity_Id) {return {},bytes,.Corrupt}
     return header,bytes,.None
 }
 
@@ -632,12 +658,14 @@ capture :: proc(world:core.World_Ref,assets:^host.Assets,allocator:runtime.Alloc
     if clock:=core.world_storage_read_of(core.world_read(w),core.Time);clock.ptr!=nil {header.tick,header.seconds=clock.tick,clock.seconds}
     if root:=core.world_storage_read_of(core.world_read(w),scene.Scene_Root);root.ptr!=nil {header.scene=root.scene}
     header.lent=u32(len(lent_ids))
+    lent_bytes:=slice.to_bytes(lent_ids[:])
+    header.checksum=header_checksum(header,lent_bytes)
     serial.write_align(out,serial.WRITER_ALIGNMENT)
     serial.write_bytes(out,mem.ptr_to_bytes(&header))
     serial.write_align(out,serial.WRITER_ALIGNMENT)
     serial.write_bytes(out,serial.writer_bytes(&body))
     serial.write_align(out,serial.WRITER_ALIGNMENT)
-    serial.write_bytes(out,slice.to_bytes(lent_ids[:]))
+    serial.write_bytes(out,lent_bytes)
     return out.overflow==0?.None:.Failed
 }
 
@@ -665,8 +693,10 @@ restore :: proc(w:core.World_Ref,app:^host.App,data:[]u8,game:^Save_Game=nil) ->
     if at>u64(len(data)) || size>u64(len(data))-at {return .Corrupt}
     lent_at:=u64(mem.align_forward_int(int(at+size),serial.WRITER_ALIGNMENT))
     if u64(header.lent)>(u64(len(data))-min(lent_at,u64(len(data))))/size_of(base.Entity_Id) {return .Corrupt}
+    lent_bytes:=data[lent_at:][:int(header.lent)*size_of(base.Entity_Id)] if header.lent>0 else nil
+    if header.checksum!=header_checksum(header,lent_bytes) {return .Corrupt}
     lent:=make([]base.Entity_Id,header.lent,context.temp_allocator)
-    if header.lent>0 {mem.copy(raw_data(lent),&data[lent_at],len(lent)*size_of(base.Entity_Id))}
+    if header.lent>0 {mem.copy(raw_data(lent),raw_data(lent_bytes),len(lent_bytes))}
     slice.sort(lent)
 
     local:asset.Types

@@ -5,12 +5,10 @@ import erender "mirai:engine/render"
 import lib "mirai:std/anim"
 import mm "mirai:std/math"
 
-@(private)
 rig_draw_alpha :: proc(pose:^Playing,tick:u64,alpha:f32) -> f32 {
     return mm.saturate(alpha) if pose.changed==tick else 1
 }
 
-@(private)
 rig_draw_bones :: proc(pose:^Playing,basis:mm.Transform,alpha:f32,out:[]mm.Transform) -> bool {
     return lib.pose_world(playing_topology(pose).parents[:],playing_pose(pose,.Local),out,
         basis,playing_pose(pose,.Previous),alpha,true)

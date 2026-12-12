@@ -180,7 +180,7 @@ for row in 0..<core.count(fuses) {
 | `Input` | `keep` | Tick input (`*_down`/`pressed`/`released`, mouse, wheel, `window_size`, `device`); queried via `key_down`/`pressed`, `mouse_*`, `axis` ([platform](../../mirai-platform/references/platform.md#input)). |
 | `View` | `keep` | Active camera (`Perspective`/`Orthographic`/`Custom`, `shift`, `clip_plane`, `layers`, `carried`); `view_ray`, `VIEW_DEFAULT`. |
 | `Frame_Time` | `copy=false` | Frame state (`accumulator`, `dt`, `alpha`, `phase`, `dilation` by [network client](../../mirai-networking/references/multiplayer.md#the-tick)); never copied/swapped. |
-| `Frame_Input` | `copy=false` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
+| `Frame_Input` | `shared,copy=false` | Current frame `Input` for presentation; does not consume tick deltas/edges. |
 | `World_Id` | `copy=false` | Unique app world handle (index+gen) for `by_world`/`Shared` lookup (never raw addresses); 0 outside app. |
 | `Jumps` / `Hierarchy` / `Propagation` | derived / `copy=false` | Teleport deltas (`jump`), child tree, propagation scratch. |
 
@@ -211,6 +211,11 @@ for row in 0..<core.count(fuses) {
 `core/query.odin`: physics sets `World_Queries.open` once; `world_query_read` opens a
 `World_Query` (no-op if none) for cameras/rigs without importing physics. `support` tracks moving
 ground. Queries only read: `open` and `world_query_read` take `World_Read` (`world_read(ref)`).
+
+`probe` sees the simulation tick. For presentation, `sweep_drawn` returns the first blocking
+fraction along a sphere's path. Share a fresh `World_Sample` across the casts of one frame, with
+its `World_Transform` table, `Propagation` and `alpha`. The first cast caches the motion bound in
+the sample. Discard it when the world or alpha changes.
 
 ## Ground
 

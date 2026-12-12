@@ -55,6 +55,7 @@ Texture_Stream :: struct {
 	width:  f32,  // log2 of the width of its source
 	lod:    f32,  // the finest level of its source the frames sample
 	window: f32,  // the finest level sampled in the frames of the window under way; max(f32): none
+	missed: u32,  // read opportunities since the last request
 	stamp:  u32,  // grows with each texture that takes its entry and each range of levels it gets
 }
 
@@ -72,6 +73,7 @@ Texture_Residency :: struct {
 	pending:   int,  // streamed textures whose levels are not their target
 	reduced:   int,  // shown streamed textures held coarser than the frames sample by the pool
 	frames:    int,  // feedback taken in the window under way
+	next:      int, // first upload to give rows in the next frame
 	uploads:   [TEXTURE_UPLOADS]Texture_Upload,
 	bc_scratch: rhi.Buffer,
 	// The buffer the passes write (TEXTURE_FEEDBACK_FIRST words, then one per
@@ -101,6 +103,7 @@ TEXTURE_UPLOADS :: 8 // streamed textures that take their levels over frames at 
 @(private)
 Texture_Upload :: struct {
 	request: Texture_Request,
+	start:   Transfer_Start,
 	texture: rhi.Texture,
 	levels:  [][]u8, // new levels; the others come from the texture it replaces
 	planes:  []Texture_Plane_Mip,
@@ -343,26 +346,32 @@ texture_level_range :: proc "contextless" (stream: ^Texture_Stream, max_size: in
 
 
 // Streamed textures to read more levels of, the farthest from their target
-// first; none while the textures take more than the pool, until the renderer
+// first, crediting one level per TEXTURE_UPLOADS missed opportunities.
+// None while the textures take more than the pool, until the renderer
 // gave levels up (textures_shrink). busy: textures whose levels are being
 // read. Between frames, after textures_update.
 texture_requests :: proc(r: ^Renderer, out: []Texture_Request, busy: []Texture_Handle) -> int {
 	t := &r.textures.residency
 	if t.pending == 0 || len(out) == 0 {return 0}
 	if pool, limited := texture_pool_room(r); limited && r.textures.bytes > pool {return 0}
+	priority :: proc "contextless" (stream: ^Texture_Stream) -> u32 {
+		return u32(stream.top - stream.target) + stream.missed / TEXTURE_UPLOADS
+	}
 	count := 0
 	each: for &stream, index in t.streams[:r.textures.count] {
-		if stream.levels == 0 || stream.target >= stream.top {continue}
+		if stream.levels == 0 || stream.target >= stream.top {stream.missed = 0;continue}
 		handle := Texture_Handle(index + 1)
 		for held in busy {if held == handle {continue each}}
+		stream.missed = min(max(u32) - 1, stream.missed) + 1
 		at := count
-		for at > 0 && t.streams[out[at - 1].handle - 1].top - t.streams[out[at - 1].handle - 1].target < stream.top - stream.target {at -= 1}
+		for at > 0 && priority(&t.streams[out[at - 1].handle - 1]) < priority(&stream) {at -= 1}
 		if at >= len(out) {continue}
 		if count < len(out) {count += 1}
 		copy(out[at + 1:count], out[at:count - 1])
 		out[at] = {handle = handle, level = int(stream.target),
 			held = int(stream.top), stamp = stream.stamp}
 	}
+	for request in out[:count] {t.streams[request.handle - 1].missed = 0}
 	return count
 }
 
@@ -421,7 +430,8 @@ texture_levels_install :: proc(r: ^Renderer, request: Texture_Request, texture: 
 // data brings before the first it holds, which data begins with, and the
 // others from the levels it holds, on the GPU. Set when they will go, and
 // data is to stay as it is until texture_upload_pending is false.
-texture_levels_queue :: proc(r: ^Renderer, request: Texture_Request, data: Texture_Data) -> Texture_Levels_Result {
+texture_levels_queue :: proc(r: ^Renderer, request: Texture_Request, data: Texture_Data, caller := #caller_location) -> Texture_Levels_Result {
+	render_zone(r, "texture reserve")
 	t := &r.textures.residency
 	slot := -1
 	for &upload, i in t.uploads {
@@ -468,7 +478,9 @@ texture_levels_queue :: proc(r: ^Renderer, request: Texture_Request, data: Textu
 		}
 	}
 	t.uploads[slot] = {request = request, texture = texture, levels = data.levels[:fresh],
-		planes = planes, active = true}
+		planes = planes, active = true, start = transfer_start(r)}
+	bytes := stream.chain[request.level] - stream.chain[request.level + fresh]
+	transfer_event(r, .Levels_Queued, u32(request.handle), bytes, u64(request.stamp), caller = caller)
 	return .Set
 }
 
@@ -502,7 +514,7 @@ texture_tail_first :: proc "contextless" (data: Texture_Data) -> int {
 // - Failed with no handle: the texture was not added (Renderer.error).
 // Any other result with a handle leaves the texture with its small levels,
 // which what the frames sample can widen.
-texture_add_over_frames :: proc(r: ^Renderer, data: ^Texture_Data, name: string) -> (handle: Texture_Handle, request: Texture_Request, result: Texture_Levels_Result) {
+texture_add_over_frames :: proc(r: ^Renderer, data: ^Texture_Data, name: string, caller := #caller_location) -> (handle: Texture_Handle, request: Texture_Request, result: Texture_Levels_Result) {
 	if !texture_upload_room(r) {return 0, {}, .Busy}
 	skip, _ := texture_pool_first(r, data^)
 	if skip > 0 {
@@ -517,12 +529,12 @@ texture_add_over_frames :: proc(r: ^Renderer, data: ^Texture_Data, name: string)
 	small.levels = make([dynamic][]u8, 0, len(data.levels) - now, context.temp_allocator)
 	append(&small.levels, ..data.levels[now:])
 	added: bool
-	if handle, added = texture_add_data(r, small, name); !added {return 0, {}, .Failed}
+	if handle, added = texture_add_data(r, small, name, caller = caller); !added {return 0, {}, .Failed}
 	index := int(handle) - 1
 	if index >= len(r.textures.residency.streams) {return handle, {}, .Stale}
 	stream := &r.textures.residency.streams[index]
 	request = {handle = handle, level = data.level, held = int(stream.top), stamp = stream.stamp}
-	return handle, request, texture_levels_queue(r, request, data^)
+	return handle, request, texture_levels_queue(r, request, data^, caller)
 }
 
 // Whether the levels of a request still go to the GPU, which reads them from
@@ -539,8 +551,9 @@ texture_uploads_cancel :: proc(r: ^Renderer) {
 	}
 }
 
-@(private="file")
+@(private)
 texture_upload_drop :: proc(r: ^Renderer, upload: ^Texture_Upload) {
+	transfer_event(r, .Levels_Cancelled, u32(upload.request.handle), 0, u64(upload.request.stamp), upload.start)
 	rhi.texture_destroy(r.device, upload.texture)
 	texture_plane_mips_free(r, upload.planes)
 	upload^ = {}
@@ -557,21 +570,27 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	share := textures_upload_budget(&r.scene)
 	budget := share
 	defer r.scene.uploads.textures_spent = share - budget
-	for &upload in state.residency.uploads {
+	first_slot := state.residency.next
+	resume := false
+	for i in 0..<TEXTURE_UPLOADS {
+		slot := (first_slot + i) % TEXTURE_UPLOADS
+		upload := &state.residency.uploads[slot]
 		if !upload.active || upload.done {continue}
 		index := int(upload.request.handle) - 1
 		if index < 0 || index >= state.count || state.textures[index] == 0 || state.residency.streams[index].stamp != upload.request.stamp {
-			texture_upload_drop(r, &upload)
+			texture_upload_drop(r, upload)
 			continue
 		}
 		stream := &state.residency.streams[index]
 		fresh := len(upload.levels)
+		before := budget
 		for upload.mip < fresh && budget > 0 {
 			mip := upload.request.level + upload.mip
 			width, height := max(stream.size.x >> uint(mip), 1), max(stream.size.y >> uint(mip), 1)
 			row, rows := rhi.format_rows(stream.format, width, height)
 			block := u32(4) if rhi.format_block_size(stream.format) > 0 else 1
-			count := u32(min(u64(rows) - u64(upload.row), max(budget / row, 1)))
+			if budget < row {break}
+			count := u32(min(u64(rows) - u64(upload.row), budget / row))
 			bytes := u64(count) * row
 			level := upload.levels[upload.mip]
 			if len(upload.planes) > 0 {
@@ -584,27 +603,38 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 					int(count), stride, budget)
 				count = u32(fit)
 				bytes = max(u64(count) * row, u64(size))
+				if bytes > budget {break}
 				ring := rhi.frame_alloc(r.device, u64(size), 16)
-				if ring.ptr == nil {budget = 0;break}
+				if ring.ptr == nil {set_error(r, "texture upload ring exhausted");return}
 				texture_bc_batch(&layout, planes, level, columns, int(upload.row),
 					int(count), stride, ([^]u8)(ring.ptr)[:size])
 				texture_bc_copy(r, cmd, ring, upload.texture, u32(upload.mip), width, height,
 					upload.row, count, layout.modes > 0)
 			} else {
 				ring := rhi.frame_alloc(r.device, bytes, 16)
-				if ring.ptr == nil {budget = 0;break}
+				if ring.ptr == nil {set_error(r, "texture upload ring exhausted");return}
 				copy(([^]u8)(ring.ptr)[:bytes], level[u64(upload.row) * row:][:bytes])
 				y := upload.row * block
 				rhi.cmd_copy_buffer_to_texture(cmd, ring.buffer, ring.offset, upload.texture,
 					u32(upload.mip), {0, y, width, min(count * block, height - y)})
 			}
-			budget -= min(bytes, budget)
+			if t := r.transfers; t != nil {t.levels_bytes += bytes;t.level_copies += 1}
+			budget -= bytes
 			upload.row += count
 			if u64(upload.row) >= u64(rows) {upload.mip, upload.row = upload.mip + 1, 0}
 		}
-		if upload.mip < fresh {continue}
+		if upload.mip < fresh {
+			// Shorter rows may use the remainder without moving the next
+			// turn past a texture that could not send even one row.
+			if !resume {
+				state.residency.next = slot if before == budget else (slot + 1) % TEXTURE_UPLOADS
+				resume = true
+			}
+			continue
+		}
 		first := upload.request.level + fresh
 		held := state.textures[index]
+		if t := r.transfers; t != nil {t.retained_bytes += stream.chain[first];t.retained_copies += 1}
 		rhi.cmd_copy_texture(cmd, held, upload.texture, u32(first - int(stream.top)), u32(fresh), u32(int(stream.levels) - first))
 		rhi.cmd_barrier_texture(cmd, held, .Shader_Read)
 		rhi.cmd_barrier_texture(cmd, upload.texture, .Shader_Read)
@@ -618,7 +648,9 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 texture_uploads_install :: proc(r: ^Renderer) {
 	for &upload in r.textures.residency.uploads {
 		if !upload.active || !upload.done {continue}
-		texture_levels_install(r, upload.request, upload.texture)
+		result := texture_levels_install(r, upload.request, upload.texture)
+		transfer_event(r, .Levels_Ready if result == .Set else .Levels_Cancelled,
+			u32(upload.request.handle), 0, u64(upload.request.stamp), upload.start)
 		texture_plane_mips_free(r, upload.planes)
 		upload = {}
 	}

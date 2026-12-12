@@ -26,11 +26,43 @@ or console; component/field help lives only in [inspector](inspector.md#descript
   In Play the panel minimizes and overlays the game when shown: AI opens only when paused, the
   Profiler stays open if it was at Play start and its rail button works throughout
   (`play_panel_shown`).
-- **Profiler tab** (`editor/profiler_ui.odin`, storage `Live_Profiler`): 120-frame history
-  (press/drag freezes on a frame), six cards, and GPU passes / CPU zones / counters of the frame
-  shown. Live it asks `host.profile_request` each frame it shows and reads
-  `host.profile_live_passes`; Record runs `profile_begin` and shows the capture frozen. Also
-  opened by the toolbar fps readout and View > Profiler (`profiler_panel`).
+- **Profiler tab** (`editor/profiler_ui.odin`, `editor/profiler_timeline.odin`, storage
+  `Live_Profiler`): 120-frame history (press/drag freezes on a frame, which it outlines), six
+  cards, and GPU passes / CPU zones / counters of the frame shown. Live it asks
+  `host.profile_request` each frame it shows and reads `host.profile_live_passes`; Record runs
+  `profile_begin` and shows the capture frozen. Also opened by the toolbar fps readout and
+  View > Profiler (`profiler_panel`). Choose a frame count and toggle memory sampling before
+  recording.
+  - **One place for every capture.** Captures lists the completed
+    [captures](../../mirai-agent-api/references/methods.md#profiling), Record's and an agent's
+    alike, and freezes the panel on the one chosen (`profiler_capture_choose`); Live leaves
+    it. A capture longer than the history adds a strip of the whole recording under it
+    (`Profiler_Overview`: the slowest frame of each of 120 stretches), where a press moves the
+    history to that frame.
+  - **Capture and frame never mix.** Both sections start folded. **Capture N**
+    (`profiler_capture_reading`: conditions, losses, frames and mean, p95/p99, the worst
+    frame, the frames over the budget and their longest block, GPU mean, notes) and **Frame
+    N** (`profiler_frame_reading`: work, each wait by its name with the GPU slot and
+    the frame that held it, the image of the display, the job counters with the step that
+    waited most and the pacing, then unknown, workers beside it and what the frame took its
+    time in, measured or a hypothesis, with its evidence and the next call). They are the
+    [reading](../../mirai-agent-api/references/methods.md#profiling) `profile.summary` and
+    `profile.frames` answer, never a second analysis; frames go by their index in the capture.
+  - **Timeline** (`Profiler_Timeline`): the first section of CPU and GPU for a capture, read
+    only when expanded, once per frame and tab. CPU: the main thread a row a depth, then
+    a row for each worker that ran in the frame and no other, every job cut to the frame with
+    its wait for a counter over it. GPU: the passes where they ran, in the color of their
+    category. The bar under the pointer says its time (a pass, its commands); a press spreads
+    it over the track, and a press on it again or on no bar shows the whole frame.
+  - **Breakdown.** The Frame bar sums to the frame (Game, Render, Editor, Rest, Job wait, GPU
+    wait, Pacing) and the CPU card adds the waits for the GPU and for jobs. The zones of a
+    part go by their own time, so they never sum to more than it. A pass says the commands
+    of the frame shown, all of them under the pointer. Counters has **Capture memory**
+    (`profile_memory`), and Allocations names the zone, the step it ran under and what no
+    zone names (Unscoped). A live paused frame keeps the notice against the 120-frame window.
+    A frozen capture shows only its own readbacks and says when memory was not sampled.
+    CPU ends with **Loads**: the last document, Play and section load with the notes of
+    `profile.load`.
 - **Details (right panel):** shown on selection (or deleted-entity review); replaced by an active
   plugin tool or open project panel (`tool_panel_shown`, closed by Escape or selection change).
   **Floating** (default, 8 pt inset) or **Docked** (`Layout` preference, global or per doc type;
@@ -242,7 +274,12 @@ holds the preset row). Presets
 Render resolution and Antialiasing stay outside presets (unavailable AA falls back to TAA). Under
 Render resolution a read-only line says what the window's views render, the size they are shown
 at and what scales (`erender.graphics_views`), e.g. `Renders 1280x720, shown at 1920x1080 by TAA`,
-`Renders 1280x720, stretched to 1920x1080` (Off) or `Renders and shows 1920x1080`. Rows auto-bind
+`Renders 1280x720, stretched to 1920x1080` (Off) or `Renders and shows 1920x1080`. Under
+Antialiasing, Ray tracing and Frame generation the same kind of line says what runs when it is
+not the choice, and why (`erender.graphics_effective`, the one source `graphics.status` reads
+too): `TAA: no active plugin offers fsr3`, `Software: the device has no ray queries`,
+`Off: the frame limit of 60 is under the 120 it needs`; Ray tracing on Auto always says the
+tracer it took. Rows auto-bind
 from `graphics=Label` / `choices=...` field tags. Applies instantly and saves to machine
 `settings.mirai` (project overrides win on reload; no undo). API: `graphics.status`, `settings.set`.
 

@@ -35,7 +35,7 @@ Pool_Move :: struct {
 // What was not taken for lack of GPU memory since the last time everything fit.
 @(private)
 Geometry_Refused :: struct {
-	meshes, batches, blases: int, // blases: the cuts without their native BLAS, counted when shown
+	meshes, batches, blases: int, // blases: wanted cuts waiting for memory
 	values:                  int, // times an instance was not given what it gives over its rows
 	triangles:               u64,
 	pool:                    Mesh_Pool, // the last one that could not grow
@@ -62,10 +62,18 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 	if r.device == nil {return true}
 	buffer, count, element, usage, name := pool_gpu(s, pool)
 	needed := u64(max(count + more, 1)) * u64(element)
+	region := &s.pool_regions[pool]
+	if region.data != nil && needed > u64(region.committed) {
+		render_zone(r, "pool commit")
+		before := region.committed
+		if !base.region_commit(region, int(needed)) {return false}
+		if r.transfers != nil {r.transfers.committed_bytes += u64(region.committed - before)}
+	}
 	held := rhi.buffer_size(r.device, buffer^) if buffer^ != 0 else 0
 	if needed <= held {return true}
 	refusal := &s.pool_refused[pool]
 	if refusal.bytes != 0 && needed >= refusal.bytes && s.released - refusal.released < max(refusal.more, POOL_RETRY_BYTES) {return false}
+	render_zone(r, "pool grow")
 	grown: rhi.Buffer
 	if s.pool_bytes_max == 0 || needed <= s.pool_bytes_max {
 		capacity := needed + min(needed / 2, POOL_SLACK_BYTES)
@@ -80,7 +88,7 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 	}
 	refusal^ = {}
 	// Room again for the pool that could not grow: what it refused may come back.
-	if s.refused.bytes != 0 && s.refused.pool == pool {s.refused = {}}
+	if s.refused.bytes != 0 && s.refused.pool == pool {s.refused = {blases = s.refused.blases}}
 	move := &s.pool_moves[pool]
 	if move.from != 0 {
 		// The buffer of the growth before no publication used yet.
@@ -90,6 +98,11 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 	} else {
 		clear(&s.pool_dirty[pool])
 		range_add(&s.pool_dirty[pool], {0, u32(count)})
+	}
+	if t := r.transfers; t != nil {
+		change := rhi.buffer_size(r.device, grown) - held
+		t.growth_bytes += change
+		transfer_event(r, .Growth, u32(pool), change)
 	}
 	buffer^ = grown
 	s.pools_grown += {pool}
@@ -106,6 +119,7 @@ pool_moves_record :: proc(r: ^Renderer, list: ^rhi.Command_List) {
 	for &move, pool in s.pool_moves {
 		if move.from == 0 {continue}
 		buffer, _, _, _, _ := pool_gpu(s, pool)
+		if t := r.transfers; t != nil {t.moved_bytes += move.bytes;t.moves += 1}
 		rhi.cmd_copy_buffer(list, move.from, 0, buffer^, 0, move.bytes)
 		rhi.buffer_destroy(r.device, move.from)
 		move = {}
@@ -125,7 +139,10 @@ BLAS_TRIANGLE_BYTES :: 48
 
 // Bytes left the GPU: what it refused may fit now.
 @(private)
-geometry_released :: proc(s: ^Scene_State, bytes: u64) {s.released += bytes}
+geometry_released :: proc(s: ^Scene_State, bytes: u64) {
+	s.released += bytes
+	if s.refused.blases != 0 {s.geometry_dirty = true}
+}
 
 // What the geometry could not take for lack of GPU memory, and how to avoid
 // it; "" when everything fit.
@@ -133,11 +150,6 @@ geometry_released :: proc(s: ^Scene_State, bytes: u64) {s.released += bytes}
 geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	s := &r.scene
 	refused := s.refused
-	if s.blas_refused.bytes != 0 {
-		for &m in s.meshes {
-			for ray, k in m.rays[:m.ray_count] {if m.vertex_count > 0 && ray.blas == 0 && ray_cut_wanted(r, m, k) {refused.blases += 1}}
-		}
-	}
 	if refused.meshes == 0 && refused.batches == 0 && refused.blases == 0 && refused.values == 0 {return ""}
 	MB :: f64(1 << 20)
 	missing: [5]string
@@ -145,7 +157,7 @@ geometry_refused_problem :: proc(r: ^Renderer, buffer: []u8) -> string {
 	if refused.meshes > 0 {missing[count] = fmt.tprintf("%d meshes of %d triangles are not drawn", refused.meshes, refused.triangles);count += 1}
 	if refused.batches > 0 {missing[count] = fmt.tprintf("%d batches are not drawn", refused.batches);count += 1}
 	if refused.values > 0 {missing[count] = "instances show their meshes without what their entities give them (tints, materials of slots, values)";count += 1}
-	if refused.blases > 0 {missing[count] = fmt.tprintf("%d cuts that rays trace have no native BLAS, and rays miss them", refused.blases);count += 1}
+	if refused.blases > 0 {missing[count] = fmt.tprintf("%d native BLAS cuts refused or missing, meshes without a mandatory cut stay hidden on hardware", refused.blases);count += 1}
 	_, _, _, _, name := pool_gpu(s, refused.pool)
 	if refused.bytes != 0 {missing[count] = fmt.tprintf("the %s asked for %.0f MB and holds %.0f MB", name, f64(refused.bytes) / MB, f64(refused.held) / MB);count += 1}
 	held, _ := rhi.accel_memory(r.device)

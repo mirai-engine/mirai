@@ -2,6 +2,7 @@ package mirai_render
 
 import "core:math/linalg"
 import "core:mem"
+import "core:time"
 import "mirai:asset"
 import "mirai:rhi"
 import "mirai:std/base"
@@ -46,6 +47,7 @@ Mesh_Record :: struct {
 	tested:                          u32, // the slots whose own rows rays ask, a bit each: the BLASes of its cuts hold their triangles apart (mesh_tested)
 	flags:                           u32, // MESH_FLAG_*
 	pose_refs:                       u32,  // active Pose_Slots referencing this source mesh
+	blas_retry:                      u64, // released bytes needed before retrying a refused cut
 	retired:                         bool, // mesh_remove called while pose_refs > 0; freed when last Pose_Slot goes
 	position_step, uv_step, uv1_step, lod_reach: f32,
 	bounds_min, bounds_max:          Vec3,
@@ -302,6 +304,8 @@ Mesh_Ahead :: struct {
 	slots:     int,          // the slots it was checked with; 0: not checked, nor are slab_axes and lod_reach its own
 	slab_axes: u32,
 	lod_reach: f32,
+	positions, indices: []u32, // generated geometry, indexed per cluster for its mandatory cut
+	input_ms: f32,
 }
 
 // The cuts of a mesh (mesh_rays_build), in allocator, and the rest of what
@@ -309,18 +313,46 @@ Mesh_Ahead :: struct {
 // of its pages in keep, where it lives until the mesh goes: one any thread
 // frees in. Any thread. False without memory or for geometry that does not
 // hold together, with what it made kept: the renderer makes the rest or
-// refuses it.
-mesh_ahead_make :: proc(g: asset.Mesh_Geometry, slots: int, software: bool, keep: mem.Allocator, allocator := context.allocator) -> (ahead: Mesh_Ahead, ok: bool) {
+// refuses it. For generated meshes published immediately, prepare compact
+// native inputs here so the owner can recycle its geometry after registration.
+mesh_ahead_make :: proc(g: asset.Mesh_Geometry, slots: int, software: bool, keep: mem.Allocator, allocator := context.allocator, generated := false) -> (ahead: Mesh_Ahead, ok: bool) {
 	ahead.rays = mesh_rays_build(g, software, allocator) or_return
 	if slots < 1 || !mesh_geometry_check(g, slots) {return}
 	if len(g.page_data) > 0 && g.root_page > 0 {
 		if ahead.stream = mesh_stream_build(g, &ahead.rays, keep); ahead.stream == nil {return}
+	} else if generated && !software {
+		// The producer already has all clusters in cut order. Preserve their
+		// shared vertices, before the producer releases the source geometry.
+		start := time.tick_now()
+		clusters := g.clusters[:g.levels[0].cluster_count]
+		vertices := 0
+		for c in clusters {vertices += int(asset.cluster_vertex_count(c))}
+		err: mem.Allocator_Error
+		ahead.positions, err = make([]u32, 3 * vertices, allocator)
+		if err != nil {return}
+		ahead.indices, err = make([]u32, 3 * len(ahead.rays.cuts[0].primitives), allocator)
+		if err != nil {return}
+		positions := mem.slice_data_cast([]Vec3, ahead.positions)
+		first, at := u32(0), 0
+		for c in clusters {
+			for v in 0..<asset.cluster_vertex_count(c) {positions[first + v] = asset.cluster_position(g, c, v)}
+			for t in 0..<asset.cluster_triangle_count(c) {
+				for v in asset.cluster_triangle(g.triangles, c, t) {
+					ahead.indices[at] = first + v
+					at += 1
+				}
+			}
+			first += asset.cluster_vertex_count(c)
+		}
+		ahead.input_ms = f32(time.duration_milliseconds(time.tick_since(start)))
 	}
 	ahead.slots, ahead.slab_axes, ahead.lod_reach = slots, mesh_slab_axes(g, g.bounds_min, g.bounds_max), lod_reach(g)
 	return ahead, true
 }
 
 mesh_ahead_destroy :: proc(ahead: ^Mesh_Ahead) {
+	if len(ahead.positions) > 0 {delete(ahead.positions, ahead.rays.allocator)}
+	if len(ahead.indices) > 0 {delete(ahead.indices, ahead.rays.allocator)}
 	mesh_rays_destroy(&ahead.rays)
 	mesh_stream_free(ahead.stream)
 	ahead^ = {}
@@ -443,8 +475,14 @@ cut_tree :: proc(g: asset.Mesh_Geometry, cut: ^Mesh_Ray_Cut, allocator: mem.Allo
 // transaction: the GPU takes it with the next frame or
 // renderer_commit_geometry. False for geometry that does not hold together
 // or more than asset.MESH_MAX_SLOTS slots.
-mesh_add_geometry :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, ahead: ^Mesh_Ahead = nil) -> (Mesh_Handle, bool) {
-	return mesh_register(r, g, given_words, ahead, nil)
+mesh_add_geometry :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, ahead: ^Mesh_Ahead = nil, caller := #caller_location) -> (Mesh_Handle, bool) {
+	render_zone(r, "mesh register")
+	handle, ok := mesh_register(r, g, given_words, ahead, nil)
+	if ok && r.transfers != nil {
+		e := upload_make(&r.scene, handle)
+		transfer_event(r, .Mesh, u32(handle), upload_bytes(&e), caller = caller)
+	}
+	return handle, ok
 }
 
 // mesh_add_geometry, or, with later, the blocks of its pages, its clusters
@@ -547,8 +585,22 @@ mesh_register :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, 
 	m.tested = mesh_tested(s, m^)
 	// Cuts made here go now: nothing keeps them for the upload.
 	deferred := later != nil && given == rays
-	if given.software {mesh_rays_publish(r, m, given^, deferred)}
-	if r.hardware_rt {mesh_tables_publish(r, m, given^, deferred)}
+	if given.software && !mesh_rays_publish(r, m, given^, deferred) ||
+	   r.hardware_rt && !mesh_tables_publish(r, m, given^, deferred) {
+		mesh_release_final(r, handle)
+		return 0, false
+	}
+	if later == nil && r.hardware_rt && checked && len(ahead.indices) > 0 {
+		render_zone(r, "prepared inputs")
+		words, took := blas_inputs_add(r, m, ahead = ahead)
+		if !took {
+			// The pooled clusters can supply the inputs once memory is available.
+			blas_refuse(s, m, len(ahead.indices) / 3)
+		} else if r.transfers != nil {
+			r.transfers.input_triangles += len(ahead.indices) / 3
+			transfer_event(r, .Prepared_Inputs, u32(handle), u64(words) * 4, prepare_ms = ahead.input_ms)
+		}
+	}
 	if later != nil {
 		from := Upload_From{geometry = g, stored = stored, rays = rays if deferred else nil}
 		later^ = upload_make(s, handle, &from)
@@ -604,7 +656,7 @@ mesh_room :: proc(r: ^Renderer, g: asset.Mesh_Geometry, stored: u32, slots: int,
 @(private = "file")
 mesh_pool_counts :: proc(g: asset.Mesh_Geometry, stored: u32, slots: int, rays: ^Mesh_Rays, hardware: bool) -> (vertices, indices, nodes, triangles: int) {
 	for page in g.pages[stored:] {vertices += int(page_words(g, page))}
-	indices = len(g.clusters) * (CLUSTER_WORDS + 1) + len(g.pages) * PAGE_ENTRY_WORDS + len(g.levels) * LEVEL_WORDS + slots
+	indices = len(g.clusters) * CLUSTER_WORDS + len(g.pages) * PAGE_ENTRY_WORDS + len(g.levels) * LEVEL_WORDS + slots
 	if rays == nil {return}
 	for cut in rays.cuts[:rays.count] {
 		if hardware {indices += len(cut.primitives)}
@@ -613,15 +665,18 @@ mesh_pool_counts :: proc(g: asset.Mesh_Geometry, stored: u32, slots: int, rays: 
 	return
 }
 
-// Bytes mesh_add_geometry gives the GPU at once for a mesh with its cuts
-// (nil: none), on a renderer that traces rays by hardware or not: the blocks
-// of its root pages (of every page when its pages do not stream), its tables
-// and what its rays trace. Its other pages come with the frames that show
-// them (pages.odin).
+// Cost of an immediate file mesh, including its mandatory native inputs.
+// Other pages and optional cuts follow demand. Generated meshes are separate:
+// their producer can provide compact indexed inputs.
 mesh_add_bytes :: proc(g: asset.Mesh_Geometry, slots: int, rays: ^Mesh_Rays, hardware: bool) -> int {
 	stored := g.root_page if len(g.page_data) > 0 && g.root_page > 0 else 0
 	if int(stored) > len(g.pages) {return 0}
 	vertices, indices, nodes, triangles := mesh_pool_counts(g, stored, max(slots, 1), rays, hardware)
+	if hardware && rays != nil && rays.count > 0 && rays.count <= len(rays.cuts) {
+		root := rays.count - 1 if stored > 0 else 0
+		vertices += 9 * len(rays.cuts[root].primitives)
+		indices += 3 * len(rays.cuts[root].primitives)
+	}
 	return (vertices + indices) * size_of(u32) + nodes * size_of(Gpu_Bvh_Node) + triangles * size_of(Gpu_Bvh_Triangle)
 }
 
@@ -701,23 +756,36 @@ mesh_tables_publish :: proc(r: ^Renderer, m: ^Mesh_Record, rays: Mesh_Rays, take
 // The cuts of a mesh registered while rays were traced the other way: its
 // trees by software, or its tables by hardware, from the pools.
 @(private)
-mesh_rays_complete :: proc(r: ^Renderer, handle: u32) -> bool {
+mesh_rays_complete :: proc(r: ^Renderer, handle: u32, software := true) -> bool {
 	s := &r.scene
 	m := &s.meshes[handle]
 	if m.vertex_count == 0 {return true}
-	software := !r.hardware_rt
 	if software && m.rays[0].bvh_node_count > 0 || !software && m.rays[0].table_count > 0 {return true}
 	mesh_filled(s, handle)
-	g, decoded := record_decode(s, m^, r.allocator)
-	if !decoded {return false}
-	defer geometry_decoded_free(&g, r.allocator)
+	// A native table needs cluster ordinals only. Decoding every streamed
+	// page on a mode change would duplicate the whole mesh in scratch.
+	g: asset.Mesh_Geometry
+	if software {
+		decoded: bool
+		g, decoded = record_decode(s, m^, r.allocator)
+		if !decoded {return false}
+	} else {
+		pooled := record_pooled(s, m^)
+		g.clusters, g.levels = pooled.clusters, pooled.levels
+	}
+	defer if software {geometry_decoded_free(&g, r.allocator)}
 	for ray, k in m.rays[1:m.ray_count] {g.ray_errors[k] = ray.error}
 	rays, ok := mesh_rays_build(g, software, r.allocator)
 	if !ok {return false}
 	defer mesh_rays_destroy(&rays)
 	if software {
 		if !mesh_rays_publish(r, m, rays) {return false}
-	} else if !mesh_tables_publish(r, m, rays) {return false}
+	} else {
+		words := 0
+		for cut in rays.cuts[:rays.count] {words += len(cut.primitives)}
+		if !pool_room(r, .Index, words) || !pool_reserve(&s.indices, words) ||
+		   !mesh_tables_publish(r, m, rays) {return false}
+	}
 	poses_source_rays_completed(r, Mesh_Handle(handle))
 	range_add(&s.mesh_dirty, {handle, 1})
 	return true
@@ -801,6 +869,8 @@ mesh_slab_axes :: proc(g: asset.Mesh_Geometry, bounds_min, bounds_max: Vec3) -> 
 	return axes
 }
 
+BLAS_INPUT_BYTES :: 3 * (size_of(Vec3) + size_of(u32)) // per decoded triangle
+
 // The triangles of the cuts of a mesh blas_inputs_add would take now.
 @(private)
 blas_inputs_cost :: proc(r: ^Renderer, m: ^Mesh_Record) -> (triangles: int) {
@@ -822,40 +892,43 @@ blas_inputs_cost :: proc(r: ^Renderer, m: ^Mesh_Record) -> (triangles: int) {
 // the frames to decode them as they go (blas_inputs_queue). The words it
 // added; false without memory, with nothing taken.
 @(private)
-blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false) -> (words: int, ok: bool) {
+blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false, ahead: ^Mesh_Ahead = nil, mandatory := false) -> (words: int, ok: bool) {
 	s := &r.scene
 	vertices, indices := 0, 0
 	for ray, k in m.rays[:m.ray_count] {
+		if mandatory && k != ray_cut_always(m^) {continue}
 		if ray.blas != 0 || ray.table_count == 0 || ray.input_indices > 0 || !ray_cut_wanted(r, m^, k) {continue}
-		vertices += int(ray.table_count) * 9
+		vertices += len(ahead.positions) if ahead != nil && k == 0 else int(ray.table_count) * 9
 		indices += int(ray.table_count) * 3
 	}
 	if !pool_room(r, .Vertex, vertices) || !pool_room(r, .Index, indices) {return 0, false}
-	if reserve(&s.vertices, len(s.vertices) + vertices) != nil || reserve(&s.indices, len(s.indices) + indices) != nil {return 0, false}
+	if !pool_reserve(&s.vertices, vertices) || !pool_reserve(&s.indices, indices) {return 0, false}
 	p := record_pooled(s, m^)
 	for &ray, k in m.rays[:m.ray_count] {
+		if mandatory && k != ray_cut_always(m^) {continue}
 		if ray.blas != 0 || ray.table_count == 0 || ray.input_indices > 0 || !ray_cut_wanted(r, m^, k) {continue}
-		ray.table_opaque = table_partition(p, m.tested, s.indices[ray.table_word:][:ray.table_count])
-		range_add(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})
-		if later {
-			// What was reserved holds them: neither take fails.
-			ray.input_vertex, _ = pool_take(&s.vertices, &s.pool_free[.Vertex], ray.table_count * 9)
-			ray.input_vertices = ray.table_count * 9
-			ray.input_index, _ = pool_take(&s.indices, &s.pool_free[.Index], ray.table_count * 3)
-			ray.input_indices = ray.table_count * 3
-			continue
-		}
+		prepared := ahead != nil && k == 0
+		// Reservation above covers both takes even when the free lists are empty.
+		ray.input_vertices, ray.input_indices = ray.table_count * 9, ray.table_count * 3
+		if prepared {ray.input_vertices = u32(len(ahead.positions))}
+		ray.input_vertex, _ = pool_take(&s.vertices, &s.pool_free[.Vertex], ray.input_vertices)
+		ray.input_index, _ = pool_take(&s.indices, &s.pool_free[.Index], ray.input_indices)
 		primitives := s.indices[ray.table_word:][:ray.table_count]
-		first := len(s.vertices)
-		if resize(&s.vertices, first + len(primitives) * 9) != nil {return 0, false}
-		for primitive, t in primitives {blas_input_positions(p, primitive, s.vertices[first + t * 9:][:9])}
-		ray.input_vertices = u32(len(s.vertices) - first)
-		ray.input_vertex = pool_store(&s.vertices, &s.pool_free[.Vertex], &s.pool_dirty[.Vertex], u32(first))
-		first = len(s.indices)
-		if resize(&s.indices, first + len(primitives) * 3) != nil {return 0, false}
-		for primitive, t in primitives {blas_input_indices(p, primitive, u32(t), false, 0, s.indices[first + t * 3:][:3])}
-		ray.input_indices = u32(len(s.indices) - first)
-		ray.input_index = pool_store(&s.indices, &s.pool_free[.Index], &s.pool_dirty[.Index], u32(first))
+		out := s.indices[ray.input_index:][:ray.input_indices]
+		positions := s.vertices[ray.input_vertex:][:ray.input_vertices]
+		if prepared {
+			copy(positions, ahead.positions)
+			copy(out, ahead.indices)
+		}
+		ray.table_opaque = table_partition(p, m.tested, primitives, out if prepared else nil)
+		if !later && m.tested != 0 {range_add(&s.pool_dirty[.Index], {ray.table_word, ray.table_count})}
+		if later {continue}
+		if !prepared {
+			blas_input_positions(p, primitives, positions)
+			blas_input_indices(out, 0)
+		}
+		range_add(&s.pool_dirty[.Vertex], {ray.input_vertex, ray.input_vertices})
+		range_add(&s.pool_dirty[.Index], {ray.input_index, ray.input_indices})
 	}
 	return vertices + indices, true
 }
@@ -864,34 +937,57 @@ blas_inputs_add :: proc(r: ^Renderer, m: ^Mesh_Record, later := false) -> (words
 // out, the opaque geometry of its BLAS, and after them those of the slots it
 // has: how many lead.
 @(private)
-table_partition :: proc(p: Pooled_Mesh, tested: u32, table: []u32) -> u32 {
+table_partition :: proc(p: Pooled_Mesh, tested: u32, table: []u32, indices: []u32 = nil) -> u32 {
 	asks :: proc(p: Pooled_Mesh, tested, primitive: u32) -> bool {
 		return tested >> asset.cluster_slot(p.clusters[primitive >> PRIMITIVE_TRIANGLE_BITS]) & 1 != 0
 	}
+	if tested == 0 {return u32(len(table))}
 	lead, rest := 0, len(table)
 	for lead < rest {
 		if !asks(p, tested, table[lead]) {lead += 1;continue}
 		rest -= 1
 		table[lead], table[rest] = table[rest], table[lead]
+		if len(indices) > 0 {
+			for k in 0..<3 {
+				a, b := 3 * lead + k, 3 * rest + k
+				indices[a], indices[b] = indices[b], indices[a]
+			}
+		}
 	}
 	return u32(lead)
 }
 
-// The corners of a primitive as the inputs of a native BLAS hold them: nine floats.
+// A cut names consecutive triangles of the same cluster. Decode its page
+// and vertices once per run, including a run split between two frames.
 @(private)
-blas_input_positions :: proc(p: Pooled_Mesh, primitive: u32, out: []u32) {
-	a, b, c := pooled_primitive_positions(p, primitive)
-	for corner, k in ([3]Vec3{a, b, c}) {out[k * 3], out[k * 3 + 1], out[k * 3 + 2] = transmute(u32)corner.x, transmute(u32)corner.y, transmute(u32)corner.z}
+blas_input_positions :: proc(p: Pooled_Mesh, primitives: []u32, out: []u32) {
+	vertices: [asset.CLUSTER_VERTICES]Vec3
+	positions := mem.slice_data_cast([]Vec3, out)
+	last := GPU_NONE
+	g: asset.Mesh_Geometry
+	c: asset.Cluster
+	for primitive, i in primitives {
+		ordinal := primitive >> PRIMITIVE_TRIANGLE_BITS
+		if ordinal != last {
+			ok: bool
+			g, c, ok = pooled_cluster(p, ordinal)
+			if !ok {last = GPU_NONE;positions[3*i], positions[3*i+1], positions[3*i+2] = {}, {}, {};continue}
+			for v in 0..<asset.cluster_vertex_count(c) {vertices[v] = asset.cluster_position(g, c, v)}
+			last = ordinal
+		}
+		corners := asset.cluster_triangle(g.triangles, c, primitive & (1 << PRIMITIVE_TRIANGLE_BITS - 1))
+		for v, k in corners {positions[3*i+k] = vertices[v]}
+	}
 }
 
-// The indices of primitive, the t-th of its cut, as the inputs of a native
-// BLAS hold them: of the posed vertices (relative to vertex_base), or of its own positions.
 @(private)
-blas_input_indices :: proc(p: Pooled_Mesh, primitive, t: u32, posed: bool, vertex_base: u32, out: []u32) {
-	if !posed {
-		out[0], out[1], out[2] = t * 3, t * 3 + 1, t * 3 + 2
-		return
-	}
+blas_input_indices :: proc(out: []u32, first: u32) {
+	for &index, i in out {index = first + u32(i)}
+}
+
+// The indices of a primitive of a pose are relative to its first vertex.
+@(private)
+posed_input_indices :: proc(p: Pooled_Mesh, primitive, vertex_base: u32, out: []u32) {
 	first_vertex := p.clusters[primitive >> PRIMITIVE_TRIANGLE_BITS].vertex_first
 	g, cluster, _ := pooled_cluster(p, primitive >> PRIMITIVE_TRIANGLE_BITS)
 	corners := asset.cluster_triangle(g.triangles, cluster, primitive & (1 << PRIMITIVE_TRIANGLE_BITS - 1))
@@ -904,12 +1000,17 @@ blas_inputs_release :: proc(r: ^Renderer) {
 	s := &r.scene
 	for &m in s.meshes {
 		for &ray in m.rays[:m.ray_count] {
-			if ray.blas == 0 || ray.input_indices == 0 {continue}
-			if ray.input_vertices > 0 {pool_release(&s.vertices, &s.pool_free[.Vertex], ray.input_vertex, ray.input_vertices)}
-			pool_release(&s.indices, &s.pool_free[.Index], ray.input_index, ray.input_indices)
-			ray.input_vertex, ray.input_vertices, ray.input_index, ray.input_indices = 0, 0, 0, 0
+			if ray.blas != 0 {blas_input_free(s, &ray)}
 		}
 	}
+}
+
+@(private)
+blas_input_free :: proc(s: ^Scene_State, ray: ^Mesh_Ray_Record) {
+	if ray.input_indices == 0 {return}
+	pool_release(&s.vertices, &s.pool_free[.Vertex], ray.input_vertex, ray.input_vertices)
+	pool_release(&s.indices, &s.pool_free[.Index], ray.input_index, ray.input_indices)
+	ray.input_vertex, ray.input_vertices, ray.input_index, ray.input_indices = 0, 0, 0, 0
 }
 
 // The native BLAS of a static mesh cut whose inputs are in the pools.

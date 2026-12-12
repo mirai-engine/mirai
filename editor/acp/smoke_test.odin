@@ -3,7 +3,7 @@ package acp
 import "core:fmt"
 import "core:encoding/json"
 import "core:os"
-import "core:slice"
+import "mirai:std/subprocess"
 import "core:strings"
 import "core:testing"
 import "mirai:platform"
@@ -77,9 +77,9 @@ when ACP_SMOKE {
         if !has_adapter || !has_bun || !has_cwd || !has_codex {return}
         c:=test_client(t)
         defer destroy(&c)
-        inherited,_:=os.environ(context.temp_allocator)
-        environment:=slice.concatenate([][]string{inherited,{fmt.aprintf("CODEX_PATH=%s",codex,allocator=context.temp_allocator)}},context.temp_allocator)
-        start_error:=start(&c,{command={bun,adapter},working_dir=cwd,env=environment},session_titles=true)
+        environment,_:=subprocess.inherited_environment()
+        append(&environment,fmt.tprintf("CODEX_PATH=%s",codex))
+        start_error:=start(&c,{command={bun,adapter},working_dir=cwd,env=environment[:]},session_titles=true)
         testing.expect_value(t,start_error,Error.None)
         if start_error!=.None {return}
         smoke:=Smoke{t=t,client=&c,cwd=cwd}

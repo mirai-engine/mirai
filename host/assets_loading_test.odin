@@ -46,6 +46,26 @@ loads_share_each_frame_and_one_that_does_not_fit_gets_the_next_alone :: proc(t:^
     testing.expect_value(t,a.loads.loads,0)
 }
 
+// An oversized first asset needs the reserved turn even while its own
+// section has the larger time budget. Others must still get their turns.
+@(test)
+an_urgent_section_cannot_swallow_a_reserved_turn :: proc(t:^testing.T) {
+    a:Assets
+    urgent,other:=assets_load_open(&a),assets_load_open(&a)
+    assets_load_whole(&a,urgent)
+    defer assets_load_close(&a,urgent)
+    defer assets_load_close(&a,other)
+    for owner,i in ([4]u64{urgent,other,urgent,other}) {
+        frame:=u64(i+1)
+        assets_load_alone(&a,owner)
+        if owner==other {testing.expect_value(t,assets_load_share(&a,frame,urgent),Load_Share{})}
+        turn:=assets_load_share(&a,frame,owner)
+        testing.expect(t,turn.alone && turn.bytes==LOAD_FRAME_BYTES)
+        testing.expect_value(t,a.loads.alone,u64(0))
+        assets_load_spend(&a,0,LOAD_FRAME_BYTES+1)
+    }
+}
+
 // A load with nothing on the screen to keep smooth takes far more of each
 // frame than the part of any other, and gives it back when it closes.
 @(test)
@@ -133,7 +153,7 @@ a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     big.renderer=false
     small:=&work.prepared[1]
     small.renderer=true
-    testing.expect(t,!assets_prepared_split(small) && assets_prepared_cost(small,over_frames=true)==small.cost)
+    testing.expect(t,assets_prepared_split(small) && assets_prepared_cost(small,over_frames=true)==0)
     assets_take(&a,big)
     testing.expect(t,assets_loaded(&a,BIG))
     mesh:=assets_mesh(&a,BIG)
@@ -266,6 +286,18 @@ a_texture_is_read_from_the_level_asked_for :: proc(t:^testing.T) {
     testing.expect(t,first==1 && levels==2,"only the levels missing from the resident texture")
     first,_,source=read(t,&a,&types,0,true)
     testing.expect(t,SIZE>>uint(first)==render.TEXTURE_TAIL && source=={SIZE,SIZE},"far away, from the side of the tail")
+    for i in first-1..=first {
+        prepared:=Assets_Prepared{level=i}
+        found:bool
+        prepared.source,found=assets_source(&a,ID,context.allocator)
+        if !testing.expect(t,found) {return}
+        defer assets_prepared_free(&prepared)
+        assets_prepare(&prepared,{renderer=true,texture={max_size=4096,blocks=true}},&types)
+        if !testing.expect(t,prepared.ok) {return}
+        data:=prepared.levels.data
+        testing.expect_value(t,data.fields,i<first && .Fields in prepared.texture.flags)
+        testing.expect_value(t,len(data.levels),len(mips)-i)
+    }
 }
 
 // A texture whose levels take more than the bytes of a frame splits when a

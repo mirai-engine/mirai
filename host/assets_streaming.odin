@@ -20,10 +20,10 @@ import "mirai:std/jobs"
 // A texture a material asks for arrives the same way (Assets.arrive): the
 // material shows without it, a job reads its levels of side TEXTURE_TAIL,
 // ASSET_ARRIVALS at once with the meshes, and the frames give them to the
-// renderer before the levels of others, in the same part of the frame; the
+// renderer sharing their turn with the reads of larger levels. The
 // rows of the materials that waited take it (assets_arrivals_settle) and what
 // the GPU samples asks for its larger levels. A mesh render sync draws
-// arrives so too, its geometry over frames when it is large, and a structure
+// arrives so too, its geometry over frames, and a structure
 // change names it to what waited. No frame reads, decodes or uploads a whole
 // texture for a material or a mesh for what draws it.
 
@@ -42,6 +42,7 @@ Texture_Read :: struct {
 Texture_Streaming :: struct {
     reads:[TEXTURE_READS]Texture_Read,
     arrivals:[ASSET_ARRIVALS]Texture_Read, // of arriving textures and meshes: no request; of a texture its small levels
+    next:int, // next ready arrival or level to offer the shared budget
     arrived:int,                             // of Assets.arrivals, those given to a read
     counter:jobs.Counter,
     load:u64, // its id in the budget of the loads while it has levels to give
@@ -52,7 +53,12 @@ Texture_Streaming :: struct {
 // next. Nothing without assets or renderer, or while nothing changes.
 app_textures_stream :: proc(app:^App) {
     a,r:=app.assets,app.renderer
-    if a==nil || r==nil || len(a.texture_assets)==0 && app_assets_arriving(app)==0 {return}
+    if a==nil || r==nil {return}
+    // A section may need the slots of a completed split mesh even without texture reads.
+    if app_assets_uploading(app) {render.geometry_uploads_retire(r)}
+    if len(a.texture_assets)==0 && app_assets_arriving(app)==0 {return}
+    zone:=profile_part(app,"load.streaming",.Load)
+    defer base.profile_end(zone)
     st:=&app.texture_streaming
     start:=time.tick_now()
     for &read in st.reads {
@@ -66,42 +72,41 @@ app_textures_stream :: proc(app:^App) {
         assets_load_follow(a,st.load,load_under_way(app))
         share:=assets_load_share(a,app.stats.frames,st.load)
         taken,first:=0,true
-        // What has no level yet goes before more levels of what shows.
-        for &read in st.arrivals {
-            if !read.busy || !intrinsics.atomic_load(&read.ready) {continue}
+        // Start with arrivals. Resume at the first read the budget could not take,
+        // even when another arrival filled an earlier slot in the meantime.
+        COUNT :: ASSET_ARRIVALS+TEXTURE_READS
+        start_slot:=st.next
+        for i in 0..<COUNT {
+            slot:=(start_slot+i)%COUNT
+            arrival:=slot<ASSET_ARRIVALS
+            read:=&st.arrivals[slot] if arrival else &st.reads[slot-ASSET_ARRIVALS]
+            if !read.busy || read.uploading || !intrinsics.atomic_load(&read.ready) {continue}
+            st.next=slot
             if !first && time.duration_seconds(time.tick_since(start))>=share.seconds {break}
             id:=read.prepared.source.id
-            mesh:=read.prepared.kind==.Mesh
+            mesh:=arrival && read.prepared.kind==.Mesh
             cost:=assets_prepared_cost(&read.prepared,over_frames=mesh)
             if !(first && share.alone) && taken+cost>share.bytes {
                 if first {assets_load_alone(a,st.load)}
                 break
             }
-            if assets_arriving(a,id) {
-                // A large mesh waits for room in the uploads of the renderer; what follows it goes.
-                if !app_assets_take(app,&read.prepared,over_frames=mesh) {continue}
-                if assets_loaded(a,id) && mesh {assets_structure_changed(a,id)}
-                // Its file changed after the job read it: it is read again.
-                if assets_arriving(a,id) && append(&a.arrivals,id)!=1 {
-                    if mesh {_=assets_mesh(a,id)} else {_=assets_texture(a,id)}
-                }
+            if !arrival {
+                if !texture_read_take(app,read) {continue}
             } else {
-                app_assets_release(app,&read.prepared)
+                if assets_arriving(a,id) {
+                    // A mesh waits for room in the uploads of the renderer; what follows it goes.
+                    if !app_assets_take(app,&read.prepared,over_frames=mesh) {continue}
+                    if assets_loaded(a,id) && mesh {assets_structure_changed(a,id)}
+                    // Its file changed after the job read it: it is read again.
+                    if assets_arriving(a,id) && append(&a.arrivals,id)!=1 {
+                        if mesh {_=assets_mesh(a,id)} else {_=assets_texture(a,id)}
+                    }
+                } else {
+                    app_assets_release(app,&read.prepared)
+                }
+                read^={}
             }
-            read={}
-            taken+=cost
-            first=false
-        }
-        for &read in st.reads {
-            if !read.busy || read.uploading || !intrinsics.atomic_load(&read.ready) {continue}
-            // Its first levels of the frame go if their bytes fit, whatever the time.
-            if !first && time.duration_seconds(time.tick_since(start))>=share.seconds {break}
-            cost:=read.prepared.cost
-            if !(first && share.alone) && taken+cost>share.bytes {
-                if first {assets_load_alone(a,st.load)}
-                break
-            }
-            if !texture_read_take(app,&read) {break}
+            st.next=(slot+1)%COUNT
             taken+=cost
             first=false
         }
@@ -124,11 +129,11 @@ app_textures_stream :: proc(app:^App) {
     }
     if held==TEXTURE_READS {return}
     requests:[TEXTURE_READS]render.Texture_Request
-    count:=render.texture_requests(r,requests[:TEXTURE_READS-held],busy[:held])
     limits:=assets_limits(a)
     // Without job threads a read holds the frame: one in each.
     threads:=jobs.worker_count(&app.jobs)>1
-    if !threads {count=min(count,1)}
+    room:=TEXTURE_READS-held if threads else 1
+    count:=render.texture_requests(r,requests[:room],busy[:held])
     next:=0
     for request in requests[:count] {
         id:=a.texture_assets[request.handle-1] if int(request.handle)<=len(a.texture_assets) else {}
@@ -161,7 +166,7 @@ app_textures_stream_stop :: proc(app:^App) {
         if read.busy {assets_prepared_free(&read.prepared)}
         read={}
     }
-    st.arrived=0
+    st.arrived,st.next=0,0
     if st.load!=0 && app.assets!=nil {assets_load_close(app.assets,st.load)}
     st.load=0
 }
