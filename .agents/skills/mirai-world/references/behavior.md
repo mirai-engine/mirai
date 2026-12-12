@@ -222,6 +222,13 @@ what it perceives; `think` only reads and proposes, and the actions write.
 
 ## API
 
+- Start with `behavior.inspect {"entity":"Guard","subject":"Visitor"}`. Compare what the guard
+  remembers and why it sees the visitor with the action it chose and the alternatives it scored.
+  Without a subject it still lists the memories. A mind can act without a perceiver.
+  `navigation.ready` comes from `nav.status`. A `Waiting` path can still follow an old route.
+  `wall_against_motion` means the character is touching a wall opposing the requested velocity.
+  Use `nav.agent` for corners and failures. A far agent has no live wall contact.
+  `behavior.history` gives the same path state and memory count alongside decisions by tick.
 - `behavior.minds` (names, actions and agents of each one), `behavior.inspect` (the action and
   step they run, their stage and since when, the commit, the best proposals of the last decision
   with their scores, the latest exits with the seconds since each, the cause and what interrupted

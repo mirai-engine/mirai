@@ -1,6 +1,7 @@
 package behavior_editor
 
 import "core:fmt"
+import "core:math/linalg"
 import "mirai:core"
 import "mirai:editor"
 import "mirai:editor/api"
@@ -66,7 +67,21 @@ Mind_Result :: struct {
     agents:int `mirai:"label=Mind_Agents of the shown world that run it"`,
 }
 
+Navigation_Result :: struct {
+    state:string `mirai:"label=The nav.agent path state. Waiting can follow an old path while the new one is pending"`,
+    ready:bool `mirai:"label=Whether nav.status has initialized the meshes"`,
+    far:bool,
+    class:[32]u8 `mirai:"text,optional"`,
+    target:base.Entity_Id `mirai:"optional"`,
+    goal:[3]f32,
+    partial:bool,
+    wall_against_motion:bool `mirai:"label=The character touches a wall facing against its requested path velocity"`,
+}
+
 Inspect_Result :: struct {
+    navigation:Navigation_Result `mirai:"optional"`,
+    perception:Perception_Result `mirai:"optional"`,
+    perceiver:bool,
     mind:string,
     note:string `mirai:"optional,label=Why nothing else is told"`,
     ticks:u64 `mirai:"optional"`,
@@ -168,7 +183,7 @@ Place_Result :: struct {
 register :: proc(s:^editor.Session) {
     query_defaults:=Query_Params{inner=2,outer=8,rings=3,per_ring=12,spacing=1,keep=5}
     editor.api_method_register(s,{name="behavior.minds",summary="The minds the game declares (@(mind)): their names, their actions and how many Mind_Agents of the shown world run each.",flags={.Read_Only},result=type_info_of(Minds_Result),run=minds})
-    editor.api_method_register(s,{name="behavior.inspect",summary="What the mind of a Mind_Agent does and why: the action and the step it runs by name, its stage and since when, its commit, the best proposals of its last decision with their scores, its last exits with their cause and what interrupted them, and what it holds of the claims. Use it in Play to see why an agent decides what it does.",params=type_info_of(Entity_Params),flags={.Read_Only},result=type_info_of(Inspect_Result),run=inspect})
+    editor.api_method_register(s,{name="behavior.inspect",summary="Why a mind acts and moves as it does. Shows its action, step, proposals, exits, perception, navigation and wall contact. Give a subject to check sight and memory. See behavior.history for earlier decisions and routes.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Inspect_Result),run=inspect})
     history_register(s)
     editor.api_method_register(s,{name="behavior.perception",summary="What a Perceiver remembers: each subject it saw or heard, where, by which senses this tick, how sure it still is, and the seconds since it first and last perceived it. With subject, also why it sees that one or not now: out of range, out of its cone or within aware, a team it does not notice, or the entity that hides it.",params=type_info_of(Perception_Params),flags={.Read_Only},result=type_info_of(Perception_Result),run=perception})
     editor.api_method_register(s,{name="behavior.offers",summary="The offers of a Smart_Object: each use, where its user stands, who may take it, how many at once, how many times and how often, how many times it was used, when it is offered again and who holds it now.",params=type_info_of(Entity_Params),flags={.Read_Only},result=type_info_of(Offers_Result),run=offers})
@@ -244,16 +259,50 @@ minds :: proc(s:^editor.Session,call:^api.Call) {
     api.call_result(call,Minds_Result).minds=shown[:]
 }
 
+// A Nav_Far keeps simulating with its entity disabled. Individually disabled components stay off.
+@(private)
+observed :: proc(w:core.World_Ref,e:core.Entity,$T:typeid) -> ^T {
+    table:=core.world_table_of(w,T)
+    row:=behavior.behavior_row(table,e,behavior.far_of(core.world_table_of(w,nav.Nav_Far),e))
+    if row<0 || core.row_off(table,row) {return nil}
+    return &table.values[row]
+}
+
+@(private)
+navigation :: proc(w:core.World_Ref,e:core.Entity) -> (r:Navigation_Result) {
+    path:=observed(w,e,nav.Nav_Path)
+    if path==nil && observed(w,e,nav.Nav_Agent)==nil {return}
+    r.far=behavior.far_of(core.world_table_of(w,nav.Nav_Far),e)
+    n:=core.world_storage_read_of(core.world_read(w),nav.Navigation).ptr
+    r.ready=n!=nil && n.ready
+    if path==nil {r.state="Idle";return}
+    r.state=fmt.tprintf("%v",path.state)
+    r.goal,r.partial=path.goal,path.partial
+    if path.target!=core.NONE {r.target=id_of(w,path.target)}
+    if n!=nil && path.class>=0 && int(path.class)<n.count {r.class=n.classes[path.class].class.name}
+    if !r.far {
+        if body:=observed(w,e,phys.Character_State);body!=nil {
+            r.wall_against_motion=linalg.dot(body.wall_normal,path.velocity)<0
+        }
+    }
+    return
+}
+
 @(private)
 inspect :: proc(s:^editor.Session,call:^api.Call) {
-    p:=api.call_params(call,Entity_Params)
-    world,agent_entity,agents,ok:=entity_of(s,call,p.entity[:],behavior.Mind_Agent,"Mind_Agent")
+    p:=api.call_params(call,Perception_Params)
+    world:=editor.shown_world(s)
+    e,ok:=editor.api_call_entity(call,world,p.entity[:],game=s.mode!=.Edit)
     if !ok {return}
-    agent:=&agents.values[core.row_of(agents,agent_entity)]
+    agent:=observed(world,e,behavior.Mind_Agent)
+    if agent==nil {api.call_fail(call,api.INVALID_PARAMS,"The entity has no active Mind_Agent");return}
+    r:=api.call_result(call,Inspect_Result)
+    r.navigation=navigation(world,e)
+    r.perceiver=observed(world,e,behavior.Perceiver)!=nil
+    if r.perceiver {perception_read(s,call,world,e,p,&r.perception)}
     // Its state is of the mind that owns it, the old one until that exits what it ran.
     none:behavior.Mind_Name
     entry:=behavior.mind_of(minds_of(s),agent.owner if agent.owner!=none else agent.mind)
-    r:=api.call_result(call,Inspect_Result)
     r.mind=name_text(agent.mind)
     if entry==nil {
         r.note="no mind is registered by this name: the game declares it with @(mind=\"name\") on its think procedure, and it registers when the world plays"
@@ -261,7 +310,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     }
     m:=&agent.state
     now:core.Time
-    if t:=core.world_storage_of(world,core.Time);t!=nil {now=t^}
+    if t:=core.world_storage_read_of(core.world_read(world),core.Time).ptr;t!=nil {now=t^}
     r.ticks=u64(m.ticks)
     r.running,r.step=mind_frames(world,entry,m,now)
     r.score,r.commit=m.score,m.commit
@@ -308,26 +357,33 @@ mind_exits :: proc(entry:^behavior.Mind_Entry,m:^ai.Mind,now:core.Time,since:u64
 @(private)
 perception :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Perception_Params)
-    world,e,perceivers,ok:=entity_of(s,call,p.entity[:],behavior.Perceiver,"Perceiver")
+    world:=editor.shown_world(s)
+    e,ok:=editor.api_call_entity(call,world,p.entity[:],game=s.mode!=.Edit)
     if !ok {return}
+    if observed(world,e,behavior.Perceiver)==nil {api.call_fail(call,api.INVALID_PARAMS,"The entity has no active Perceiver");return}
+    perception_read(s,call,world,e,p,api.call_result(call,Perception_Result))
+}
+
+@(private)
+perception_read :: proc(s:^editor.Session,call:^api.Call,world:core.World_Ref,e:core.Entity,p:^Perception_Params,r:^Perception_Result) {
+    perceivers:=core.world_table_of(world,behavior.Perceiver)
     subject:=core.NONE
     if p.subject[0]!=0 {
         named:bool
         if subject,named=editor.api_call_entity(call,world,p.subject[:],"subject",s.mode!=.Edit);!named {return}
     }
     now:core.Time
-    if t:=core.world_storage_of(world,core.Time);t!=nil {now=t^}
+    if t:=core.world_storage_read_of(core.world_read(world),core.Time).ptr;t!=nil {now=t^}
     remembers:=make([dynamic]Perceived_Result,call.allocator)
     perceptions:=core.world_table_of(world,behavior.Perception)
     empty_perceptions:core.Table(behavior.Perception)
     if perceptions==nil {perceptions=&empty_perceptions}
-    mine,remembering:=core.get(perceptions,e)
-    if remembering {
+    mine:=observed(world,e,behavior.Perception)
+    if mine!=nil {
         for o in mine.memory.items[:clamp(mine.memory.count,0,ai.PERCEPTION_CAPACITY)] {
             append(&remembers,Perceived_Result{id_of(world,core.Entity(o.subject)),o.position,fmt.tprintf("%v",o.senses),o.confidence,core.elapsed(now,o.first),core.elapsed(now,o.last)})
         }
     }
-    r:=api.call_result(call,Perception_Result)
     r.remembers=remembers[:]
     if subject==core.NONE {return}
     perceivables:=core.world_table_of(world,behavior.Perceivable)
@@ -336,9 +392,10 @@ perception :: proc(s:^editor.Session,call:^api.Call) {
     empty_fars:core.Table(nav.Nav_Far)
     worlds:=core.world_table_of(world,core.World_Transform)
     empty_worlds:core.Table(core.World_Transform)
-    why:=behavior.sight_why(perceivers,perceptions,perceivables if perceivables!=nil else &empty_perceivables,worlds if worlds!=nil else &empty_worlds,fars if fars!=nil else &empty_fars,core.ref(core.world_storage_of(world,behavior.Behavior_Settings)),core.ref(core.world_storage_of(world,phys.Physics_State)),e,subject)
+    why:=behavior.sight_why(perceivers,perceptions,perceivables if perceivables!=nil else &empty_perceivables,worlds if worlds!=nil else &empty_worlds,fars if fars!=nil else &empty_fars,core.world_storage_read_of(core.world_read(world),behavior.Behavior_Settings),core.world_storage_read_of(core.world_read(world),phys.Physics_State),e,subject)
     r.subject={sight=fmt.tprintf("%v",why.reason),distance=why.distance,angle=why.angle}
     if why.blocker!=core.NONE {r.subject.blocker=id_of(world,why.blocker)}
+    if mine==nil {return}
     if o:=ai.memory_find(&mine.memory,u64(subject));o!=nil {r.subject.remembered,r.subject.senses=true,fmt.tprintf("%v",o.senses)}
 }
 
@@ -352,7 +409,7 @@ offers :: proc(s:^editor.Session,call:^api.Call) {
     if states:=core.world_table_of(world,behavior.Smart_State);states!=nil {state,_=core.get(states,e)}
     claims:=core.world_storage_of(world,behavior.Claims)
     now:core.Time
-    if t:=core.world_storage_of(world,core.Time);t!=nil {now=t^}
+    if t:=core.world_storage_read_of(core.world_read(world),core.Time).ptr;t!=nil {now=t^}
     shown:=make([dynamic]Offer_Result,call.allocator)
     for offer,i in object.offers {
         if offer.use==behavior.USE_NONE {continue}
@@ -452,7 +509,7 @@ query :: proc(s:^editor.Session,call:^api.Call) {
     paths_read:=paths if paths!=nil else &empty_paths
     agents_read:=agents if agents!=nil else &empty_agents
     time:core.Time
-    if t:=core.world_storage_of(world,core.Time);t!=nil {time=t^}
+    if t:=core.world_storage_read_of(core.world_read(world),core.Time).ptr;t!=nil {time=t^}
     objects_read:=core.read(objects if objects!=nil else &empty_objects)
     index:behavior.Smart_Index
     defer behavior.smart_index_free(&index)
