@@ -412,7 +412,7 @@ Resident_Owner :: struct {
     entity:core.Entity,
     source:base.Asset_Id,
     quad:Quad,
-    chunks:[]core.Entity, // by node of a Volume, by first chunk of a Heightfield: the entity at its origin
+    chunks:[]core.Entity, // drawing entity by origin, shared by the pieces that start there
     nodes:[]Owner_Node,   // by node: what this terrain wants and shows of it
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
@@ -425,7 +425,7 @@ Resident_Owner :: struct {
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
     pass:u32,
     started:bool, // the first visual cut is known
-    reserved:bool, // Play has acquired the drawing slots of this Heightfield
+    reserved:bool, // Play has acquired the drawing slots of this terrain
     spare:[dynamic]core.Entity, // unused drawing slots; active slots are in chunks by origin
     full:bool, // shows every chunk again, not only the changed ones
 }
@@ -443,6 +443,7 @@ Owner_Node :: struct {
     initial:bool,       // open in the first cut
     cut:bool,           // wanted as a piece
     visible:bool,       // shown
+    blocked:bool,       // an ancestor has no mesh yet to close with
     covering:bool,      // it or a node above it is shown
     covered:bool,       // what it covers is shown
     can:bool,           // what it covers can show as wanted

@@ -46,15 +46,24 @@ quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.A
 
 // How many chunks of an owner no piece it shows covers, and how many more than one does.
 @(private="file")
-quad_coverage :: proc(owner:^Resident_Owner) -> (holes,overlaps:int) {
+quad_coverage :: proc(owner:^Resident_Owner,seen:[]bool=nil) -> (holes,overlaps:int) {
     q:=&owner.quad
     count:=make([]int,q.first[1],context.temp_allocator)
     for node,i in owner.nodes {
         if !node.visible {continue}
-        a,b:=quad_chunks(q,i)
-        for z in a.y..<b.y {for x in a.x..<b.x {count[x+q.counts[0].x*z]+=1}}
+        a,b:=quad_chunks3(q,i)
+        for z in a.z..<b.z {for y in a.y..<b.y {for x in a.x..<b.x {
+            count[x+q.counts[0].x*(y+q.tall[0]*z)]+=1
+        }}}
     }
-    for c in count {if c==0 {holes+=1} else if c>1 {overlaps+=1}}
+    for c,i in count {
+        if c==0 {
+            if seen==nil || seen[i] {holes+=1}
+        } else {
+            if seen!=nil {seen[i]=true}
+            if c>1 {overlaps+=1}
+        }
+    }
     return
 }
 
@@ -588,10 +597,25 @@ heightfield_visual_completion_does_not_choose_the_next_body :: proc(t:^testing.T
 // shown. Different views and delayed jobs must keep covering the terrain
 // and leave the same handles for the simulation.
 @(test)
-heightfield_streaming_bounds_draw_slots_and_preserves_spawn_handles_while_branches_close :: proc(t:^testing.T) {
+streaming_bounds_draw_slots_and_preserves_spawn_handles_while_branches_close :: proc(t:^testing.T) {
+    check_draw_slots(t,.Heightfield,16)
+    for cells in ([2]int{8,16}) {check_draw_slots(t,.Volume,cells)}
+}
+
+@(private="file")
+check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{733,734}
-    quad_source(t,root,257,16,id)
+    if kind==.Heightfield {
+        quad_source(t,root,257,cells,id)
+    } else {
+        source:Source
+        if !testing.expect(t,source_make(&source,.Volume,{129,2*cells+1,129},1,cells)) {return}
+        defer source_destroy(&source)
+        source.revision=1
+        types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
+        testing.expect_value(t,source_save(&source,fmt.tprintf("%s/source.terrain",root),id,&types),asset.Error.None)
+    }
     reference:[40]core.Entity
     after:core.Entity
     for run in 0..<3 {
@@ -604,20 +628,41 @@ heightfield_streaming_bounds_draw_slots_and_preserves_spawn_handles_while_branch
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         terrain:=quad_owner(&w,id)
+        if kind==.Volume {core.edit(&w.terrains,terrain).solid=false}
         settings:=Terrain_Settings{resident_distance=30,chunks=32}
         view:=core.VIEW_DEFAULT
         view.size={1280,720}
+        // Remote roots of a paged Volume arrive in jobs. Require coverage
+        // at the eye from the first call and everywhere once first shown.
+        seen:[512]bool
+        required:[]bool
+        if kind==.Volume {required=seen[:2*(128/cells)*(128/cells)]}
         for tick in 0..<len(reference) {
             route:=[4][3]f32{{-110,3,-110},{110,3,110},{-110,3,110},{-110,3,-110}}
             view.position=run==2?{110,40,-110}:route[tick/10]
+            if kind==.Volume {view.position*=0.5;view.position.y=1.5}
             quad_viewer(&w,view.position)
             if delayed {
-                for slot in w.data.work {if slot.kind==.Build && slot.index>=256 && !slot.urgent && !slot.waits {slot.counter.pending=1}}
+                for slot in w.data.work {
+                    if slot.kind!=.Build || slot.urgent || slot.waits {continue}
+                    q:=&resident.owners[0].quad
+                    if slot.index<q.first[1] {continue}
+                    if kind==.Volume {
+                        low,high:=node_box(&w.data.entries[0].source,q,nil,slot.index)
+                        if view.position.x>=low.x-16 && view.position.x<=high.x+16 &&
+                           view.position.z>=low.z-16 && view.position.z<=high.z+16 {continue}
+                    }
+                    slot.counter.pending=1
+                }
             }
             quad_tick(&w,&resident,&app,settings,view)
             for slot in w.data.work {slot.counter.pending=0}
-            holes,overlaps:=quad_coverage(&resident.owners[0])
-            testing.expect(t,holes==0 && overlaps==0)
+            if kind==.Volume {
+                x,z:=int(64+view.position.x)/cells,int(64+view.position.z)/cells
+                for y in 0..<2 {seen[quad_index3(&resident.owners[0].quad,0,{x,y,z})]=true}
+            }
+            holes,overlaps:=quad_coverage(&resident.owners[0],required)
+            testing.expectf(t,holes==0 && overlaps==0,"%v run %d tick %d: %d holes %d overlaps, built %d, drawn %d",kind,run,tick,holes,overlaps,resident.stats.built,core.count(&w.chunks))
             owner:=&resident.owners[0]
             if !testing.expectf(t,len(w.chunks.values)<=2*int(settings.chunks),"%d pieces budgeted, %d slots",settings.chunks,len(w.chunks.values)) {return}
             for row in 0..<core.count(&w.chunks) {
@@ -625,16 +670,26 @@ heightfield_streaming_bounds_draw_slots_and_preserves_spawn_handles_while_branch
                 child:=core.entity_at(&w.chunks,row)
                 pose,placed:=core.get(&w.transforms,child)
                 mesh,drawn:=core.get(&w.generated,child)
-                testing.expect(t,placed && pose==core.TRANSFORM_IDENTITY)
+                if !testing.expect(t,placed && pose==core.TRANSFORM_IDENTITY) {return}
+                if kind==.Volume && !drawn {
+                    testing.expect(t,!core.has(&w.statics,child))
+                    continue
+                }
                 testing.expect(t,drawn && mesh.origin==chunk_origin(&w.data.entries[0].source,piece.coord))
             }
             shown:=0
             for node in owner.nodes {if node.visible {shown+=1}}
-            testing.expect(t,shown>0 && shown<128 && shown==core.count(&w.chunks))
+            testing.expectf(t,shown>0 && shown<128 && shown==core.count(&w.chunks),"%d visible, %d rows",shown,core.count(&w.chunks))
             spawn:=core.create(&w.entities)
             if run==0 {reference[tick]=spawn;continue}
             testing.expectf(t,spawn==reference[tick],"run %d, tick %d: %v instead of %v",run,tick,spawn,reference[tick])
         }
+        if kind==.Volume {
+            quad_settle(&w,&resident,&app,settings,view)
+            holes,overlaps:=quad_coverage(&resident.owners[0])
+            testing.expect(t,holes==0 && overlaps==0)
+        }
+        testing.expect_value(t,w.problems.count,0)
         core.disable(&w.terrains,terrain)
         test_world_settle(&w.w)
         quad_tick(&w,&resident,&app,settings,view)

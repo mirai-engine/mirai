@@ -863,7 +863,9 @@ draw_slots_valid :: proc(c:^Chunk_Tables,owner:^Resident_Owner,s:^Source) -> boo
 // and target cuts can be visible together, even with delayed jobs.
 @(private)
 draw_slots :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,settings:Terrain_Settings,problems:^core.Problems) {
-    limit:=min(owner.quad.first[1],2*int(settings.chunks))
+    q:=&owner.quad
+    roots:=quad_total(q)-q.first[q.depth]
+    limit:=min(q.first[1],max(roots,2*int(settings.chunks)))
     if owner.spare==nil {owner.spare=make([dynamic]core.Entity,resident.assets.allocator)}
     clear(&owner.spare)
     if reserve(&owner.spare,limit)!=nil {
@@ -929,77 +931,57 @@ owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
     owner.override=override
     owner.solid=solid
     owner.full=false
-    if entry.source.kind==.Heightfield {
-        // While the World plays nothing a view chooses makes an entity or lets one go: its handles
-        // would follow the camera. Its pieces show from the fixed call that reserves their origins.
-        if !resident.picking && !owner.reserved {
-            owner.full=true
-            clear(&owner.changed)
-            return
-        }
-        if full {
-            for index in owner.visit {
-                if node:=&owner.nodes[index];node.visible || node.cut {append(&owner.changed,index)}
+    // While the World plays nothing a view chooses makes an entity or lets one go: its handles
+    // would follow the camera. Its pieces show from the fixed call that reserves their slots.
+    if !resident.picking && !owner.reserved {
+        owner.full=true
+        clear(&owner.changed)
+        return
+    }
+    // Each origin shows at most one piece. Retire the previous cut before
+    // assigning any slot, even when a turn replaces the whole view.
+    changes:=owner.changed[:]
+    clear(&owner.changed)
+    all:[]u32
+    if full {all=owner.visit[:]}
+    for list in ([3][]u32{changes,source.changed[:],all}) {
+        for index in list {
+            coord:=quad_place(&entry.source,&source.quad,int(index))
+            slot:=chunk_index(&entry.source,coord)
+            if owner.nodes[slot].pass==resident.pass {continue}
+            owner.nodes[slot].pass=resident.pass
+            piece:=visible_piece(&entry.source,&source.quad,owner,slot)
+            if piece>=0 && source.chunks[piece].shown {
+                append(&owner.changed,u32(piece))
+                continue
             }
-        }
-        for &index in owner.changed {
-            index=u32(chunk_index(&entry.source,quad_place(&entry.source,&source.quad,int(index))))
-        }
-        if owner.reserved {
-            // Retire the old cut first so a single tick can replace every drawing.
-            for slot in owner.changed {
-                e:=owner.chunks[slot]
-                if e==core.NONE || visible_piece(&entry.source,&source.quad,owner,int(slot))>=0 {continue}
-                owner.chunks[slot]=core.NONE
+            e:=owner.chunks[slot]
+            if e==core.NONE {continue}
+            owner.chunks[slot]=core.NONE
+            if owner.reserved {
                 core.disable(c.chunks,e)
                 piece_hide(c,e)
                 append(&owner.spare,e)
+            } else if chunk_entity_matches(c,e,owner.entity,coord,0,true) {
+                if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
+                core.destroy(c.commands.entities,e)
             }
         }
-        for index in owner.changed {owner_chunk_show(c,data,resident,owner,entry,source,int(index),appearance,physics,problems)}
-        for index in source.changed {owner_chunk_show(c,data,resident,owner,entry,source,int(index),appearance,physics,problems)}
-    } else if full {
-        for index in 0..<len(source.chunks) {owner_chunk_show(c,data,resident,owner,entry,source,index,appearance,physics,problems)}
-    } else {
-        for index in source.changed {owner_chunk_show(c,data,resident,owner,entry,source,int(index),false,physics,problems)}
-        for index in owner.changed {owner_chunk_show(c,data,resident,owner,entry,source,int(index),false,physics,problems)}
+    }
+    for piece in owner.changed {
+        owner_chunk_show(c,data,resident,owner,entry,source,int(piece),appearance,physics,problems)
     }
     clear(&owner.changed)
 }
 
 @(private)
-owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,index:int,appearance:bool,physics:phys.Physics_Settings,problems:^core.Problems) {
+owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,owner:^Resident_Owner,entry:^Data_Source,source:^Resident_Source,piece:int,appearance:bool,physics:phys.Physics_Settings,problems:^core.Problems) {
     s,q:=&entry.source,&source.quad
-    coord:=quad_place(s,q,index)
-    field:=s.kind==.Heightfield
-    slot:=field?chunk_index(s,coord):index
-    if owner.nodes[slot].pass==resident.pass {return}
-    owner.nodes[slot].pass=resident.pass
-    piece:=index
-    if field {
-        piece=visible_piece(s,q,owner,slot)
-        if piece<0 {
-            if owner.reserved {return}
-            piece=slot
-        }
-    }
+    coord:=quad_place(s,q,piece)
+    slot:=chunk_index(s,coord)
     chunk,node:=&source.chunks[piece],&owner.nodes[piece]
     depth:=u8(quad_depth(q,piece))
     e:=owner.chunks[slot]
-    shown:=node.visible && chunk.shown
-    if !shown {
-        if e==core.NONE {return}
-        if owner.reserved {
-            core.disable(c.chunks,e)
-            piece_hide(c,e)
-            append(&owner.spare,e)
-        } else if chunk_entity_matches(c,e,owner.entity,coord,depth,field) {
-            if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
-            core.destroy(c.commands.entities,e)
-        }
-        owner.chunks[slot]=core.NONE
-        return
-    }
     created:=false
     // Its entity stands where its mesh is relative to (chunk_place); one of a
     // piece at another place, of another size of the source, goes.
@@ -1009,7 +991,7 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         local,has:=core.get(c.locals,e)
         return has && local==place
     }
-    if !owner.reserved && chunk_entity_matches(c,e,owner.entity,coord,depth,field) && !placed(c,e,place) {
+    if !owner.reserved && chunk_entity_matches(c,e,owner.entity,coord,depth,true) && !placed(c,e,place) {
         if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
         core.destroy(c.commands.entities,e)
     }
@@ -1023,24 +1005,17 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
             owner.chunks[slot]=e
             created=true
         }
-    } else if !chunk_entity_matches(c,e,owner.entity,coord,depth,field) {
-        e=core.NONE
-        if !field {for existing,row in c.chunks.values[:core.count(c.chunks)] {
-            candidate:=c.chunks.entities[row]
-            if existing.owner==owner.entity && existing.coord==coord && existing.depth==depth && chunk_entity_matches(c,candidate,owner.entity,coord,depth) && placed(c,candidate,place) {e=candidate;break}
-        }}
-        if e==core.NONE {
-            e=core.commands_create(c.commands)
-            core.commands_add(c.commands,e,place)
-            core.commands_add(c.commands,e,core.Parent{entity=owner.entity})
-        }
+    } else if !chunk_entity_matches(c,e,owner.entity,coord,depth,true) {
+        e=core.commands_create(c.commands)
+        core.commands_add(c.commands,e,place)
+        core.commands_add(c.commands,e,core.Parent{entity=owner.entity})
         owner.chunks[slot]=e
         created=true
     }
     kind:=collider_kind(s.kind)
     wants:=owner.solid && chunk.built.collision && node.collide && chunk.mesh!={}
     old,has_old:=core.get(c.chunks,e)
-    generated:=field && !resident.picking
+    generated:=owner.reserved
     held,_:=render.mesh_of(c.meshes,c.generated,e)
     collider,has:=core.get(c.colliders,e)
     joined:=depth==0 && chunk.built.join!=0
@@ -1361,7 +1336,7 @@ terrain_update :: proc(
         if owner:=resident_owner(resident,e,entry,problems);owner!=nil {
             if full && owner.reserved && !draw_slots_valid(&c,owner,&entry.source) {owner.reserved=false}
             owner.pass=resident.pass
-            recover||=entry.source.kind==.Heightfield && !owner.started
+            recover||=!owner.started
         }
     }
     // The editor places a child at each visible origin. Play reattaches its own slots below.
@@ -1371,7 +1346,7 @@ terrain_update :: proc(
             if !known {continue}
             owner:=resident_owner_find(resident,chunk.owner,marker.source)
             entry:=data_find(data,marker.source)
-            if owner==nil || owner.started || entry==nil || entry.source.kind!=.Heightfield {continue}
+            if owner==nil || owner.started || entry==nil {continue}
             slot:=chunk_index(&entry.source,chunk.coord)
             e:=chunks.entities[row]
             if slot<0 || !chunk_entity_matches(&c,e,owner.entity,chunk.coord,chunk.depth) {continue}
@@ -1425,7 +1400,7 @@ terrain_update :: proc(
                     owner:=resident_owner_find(resident,core.entity_at(terrains,row),marker.source)
                     if owner==nil || owner.reserved {continue}
                     entry:=data_find(data,marker.source)
-                    if entry!=nil && entry.source.kind==.Heightfield {draw_slots(&c,resident,owner,entry,data.settings,problems)}
+                    if entry!=nil {draw_slots(&c,resident,owner,entry,data.settings,problems)}
                 }
             }
             base.profile_end(zone)
