@@ -242,8 +242,10 @@ finishes between frames once all mandatory cuts exist. Selecting software cancel
   mip copies are separate.
 - **Hidden until complete.** Instances stay `INSTANCE_FLAG_COLLAPSED` (skipped by `scene_move` and
   outlines). `geometry_uploads_install` reveals them after the final range and a traceable
-  mandatory cut. Batches and poses can then use the geometry. `Mesh_Upload.serial` guards slot
-  reuse. `mesh_remove` cancels the transfer unless a pose still owns the mesh.
+  mandatory cut. The host runs it before admitting waiting reads so they can take the slots
+  freed by the previous frame. Batches and poses can then use the geometry.
+  `Mesh_Upload.serial` guards slot reuse. `mesh_remove` cancels the transfer unless a pose
+  still owns the mesh.
 
 ```odin
 if render.mesh_upload_room(r) {

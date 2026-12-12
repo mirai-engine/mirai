@@ -106,6 +106,7 @@ opening_waits_for_the_arriving_mesh_and_its_first_glass_pass :: proc(t:^testing.
         app_game_frame(app,app.world)
         if !shown {
             if mesh:=assets_mesh_shown(app.assets,pane);mesh!=nil {
+                if !testing.expect(t,app_assets_uploading(app) && render.mesh_uploading(r,mesh.handle)) {return}
                 shown=render.scene_update(r,0,{{object_id=1,mesh=mesh.handle,transform=1,material=1,tint=1}},true)
             }
         }

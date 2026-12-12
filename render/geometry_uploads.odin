@@ -376,9 +376,9 @@ upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -
 	return nil
 }
 
-// Only expose a complete mesh between frames. After a refusal the source
-// is in the pools, so the caller and the slot can move on independently.
-@(private)
+// Publish completed meshes between frames, before admitting the next batch.
+// A renderer without a loader does this at frame start. After a refusal the
+// source is in the pools, so the caller and the slot can move on independently.
 geometry_uploads_install :: proc(r: ^Renderer) {
 	s := &r.scene
 	changed := s.geometry_dirty

@@ -707,6 +707,7 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         if !testing.expect_value(t,result,render.Texture_Levels_Result.Set) {return}
         defer render.texture_remove(r,handle)
         first,last,build_frames:=0,0,0
+        ready,last_mesh:=0,0
         peak,charged,inputs,rows:u64
         builds:=0
         first_ms:f64
@@ -735,9 +736,11 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
             testing.expectf(t,read && mem.compare(image,match)==0,"%v frame %d, first %d",mode,frame,first)
             for e in report.events[:report.count] {
                 if e.kind==.Inputs_Queued || e.kind==.Inputs {inputs+=e.bytes}
+                if e.kind==.Mesh_Ready {ready+=1;last_mesh=frame}
             }
             peak=max(peak,report.geometry_bytes+report.levels_bytes)
             charged+=report.deferred_bytes
+            testing.expectf(t,app_assets_arriving(app)==0 || report.deferred_bytes>0,"%v frame %d left ready arrivals without a transfer",mode,frame)
             rows+=report.levels_bytes
             builds+=report.blases
             if report.blases>0 {build_frames+=1}
@@ -749,7 +752,8 @@ prepared_arrivals_share_the_transfer_limit_with_levels :: proc(t:^testing.T) {
         }
         fmt.printfln("%v: %d meshes, %d expected, %d charged, %d levels, %d native inputs, %d peak, first %d last %d, %d builds over %d frames",
             mode,COUNT,expected,charged,rows,inputs,peak,first,last,builds,build_frames)
-        fmt.printfln("first %.3f ms, last %.3f ms with readback",first_ms,time.duration_milliseconds(time.tick_since(start)))
+        fmt.printfln("first %.3f ms, all meshes frame %d, last %.3f ms with readback",first_ms,last_mesh,time.duration_milliseconds(time.tick_since(start)))
+        testing.expect_value(t,ready,COUNT)
         testing.expect(t,first>0 && first<=2 && last>=4 && last<=12 && rows>0 && peak<=render.UPLOAD_FRAME_BYTES)
         testing.expect_value(t,charged,expected+COUNT*size_of(render.Gpu_Mesh))
         testing.expect(t,expected>render.UPLOAD_FRAME_BYTES)
