@@ -318,3 +318,38 @@ interaction_unifies_entities_and_spatial_providers :: proc(t:^testing.T) {
     st,_=core.get(&sf.w.states,sf.actor)
     testing.expect(t,st.target==door && st.instance==0,"wall blocks sight of spatial instance, falling back to entity")
 }
+
+@(test)
+exclusive_use_releases_on_cancel_or_despawn :: proc(t:^testing.T) {
+    for gone in ([]bool{false,true}) {
+        f:=new(Interaction_Test)
+        defer free(f)
+        if !interaction_test_init(t,f) {return}
+        defer test_world_destroy(&f.w)
+        item:=INTERACTABLE_DEFAULT
+        item.exclusive,item.hold_seconds=true,0.5
+        station:=interaction_target_add(f,{4,0,0},item)
+        other,seat:=core.create(&f.w.entities),core.create(&f.w.entities)
+        core.add(&f.w.actors,other,Interactor{action=USE,origin=.Body})
+        core.add(&f.w.worlds,other,core.World_Transform{transform={position={3,0,0},rotation=1}})
+        core.add(&f.w.seats,seat,input.Seat{body=other})
+        test_world_settle(&f.w)
+        input.input_seat_index(core.ref(&f.w.entities),core.read(&f.w.seats),&f.w.seat_state,nil)
+        core.edit(&f.w.actors,f.actor).origin=.Camera
+        input.seat_runtime_edit(&f.w.runtime,f.seat).view={kind=.Apart,eye={3,0,0}}
+        second:=input.seat_runtime_edit(&f.w.runtime,seat)
+        second.view={kind=.Apart,eye={-3,0,0}}
+        second.actions.count=u32(USE)+1
+        second.actions.states[USE]={down=true,pressed=true}
+        interaction_tick(f,1,{down=true,pressed=true})
+        first,_:=core.get(&f.w.states,f.actor)
+        waiting,_:=core.get(&f.w.states,other)
+        testing.expect(t,first.hold.active && waiting.target==station && !waiting.hold.active)
+        if gone {core.destroy(&f.w.entities,f.actor)}
+        interaction_tick(f,2)
+        second.actions.states[USE]={down=true}
+        interaction_tick(f,4)
+        last:=f.w.events.items[len(f.w.events.items)-1]
+        testing.expect(t,last==Interaction_Event{other,station,0,.Completed})
+    }
+}

@@ -32,12 +32,18 @@ body that uses it is a `scene.Interactor` that names the action of the game that
 (`action:"use"`). The engine reads that action from the seat that drives the body, on every end,
 with no call from the game.
 
-- **Focus:** of the targets within `reach` of the body, the highest `priority`, then the nearest,
+- **Focus:** of the targets within `reach`, the highest `priority`, then the nearest,
   then the lowest entity. `Look` mode keeps it inside a cone of `look_angle` around where the
   player aims (`inp.aim`), or where the body faces without a player. `sight` needs a clear line
   from the eye: what physics says is in the way hides it (without physics nothing does).
+- **Origin:** `Interactor.origin` defaults to `Aim` (reach and distance from the body, cone and
+  sight from the camera). Choose `Body` or `Camera` to use that origin for all four checks. Without
+  a camera the body supplies the aim and origin.
 - **Use:** a press starts a hold of `hold_seconds` (0: the press uses it), its end completes it,
   letting go or losing the focus cancels it, and a new press starts it again.
+- **Reservation:** set `Interactable.exclusive` to let one actor use the target at a time. The
+  first press in actor order wins. Others can focus it and press again after cancellation, actor
+  removal or the tick of completion. Each spatial instance on one entity is independent.
 - **Results:** `core.Ref(scene.Interaction_Events)` gives `Focused`, `Unfocused`, `Started`,
   `Cancelled` and `Completed` with the actor and the target: a `server` step acts on `Completed`.
   The derived `scene.Interaction_State` holds the focused `target` and its `hold`, written only
