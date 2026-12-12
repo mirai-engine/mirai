@@ -105,13 +105,17 @@ Asset container Fourcc `TERR`, `terrain:Source_Info` (`source.odin`; wrong `VERS
     after it are read ahead, at most `1+GROUND_AHEAD` jobs, so urgent ground keeps the other
     slots; a reading stays for its chunk while it waits for those samples, even when another
     chunk passes it in the turn. Out of Play it is taken once read and no call waits.
-  - *Pages:* jobs read the pages of the ground within `Terrain_Settings.samples`
-    (`ground_pages`, `pages_room` counts pages in flight); a call that needs them waits for those
-    jobs and reads on the main thread only what no job could start. `pages_leave` keeps the pages
-    of chunks read ahead (`Cover_Mark.Reads`) and lets go of the rest once their ground is taken.
-    Past the budget a turn waits for the next, and ground under the simulation first releases
-    pages nothing reads, then keeps its coarse grid and reports `terrain.budget`: size `samples`
-    for what shows plus the chunks around bodies.
+  - *Pages:* each chunk reads its samples, the halo for material rules and the cells it
+    needs across shared borders. Jobs read ahead when there is room. On the tick the ground is
+    due, `ground_pages` completes the reads in batches, counting actual page extents including
+    jobs in flight against `Terrain_Settings.samples`. Under pressure, `pages_reclaim` releases
+    reloadable pages until this chunk fits, keeping the regions it already holds. It tries idle
+    sources first, then waits for readers if needed. Meshes and completed colliders own their
+    results. No draw publication or cluster level has to finish. If a single chunk and its
+    borders cannot fit alongside the resident source data, the ground stays coarse and reports
+    `terrain.ground_budget`. Interior pages leave first. Reloading one advances the ground probe
+    change without invalidating unchanged meshes. Edges and Volume joins still notify meshes
+    because a neighboring build may have used provisional samples while a page was absent.
   - The rows decide: `grounds_recover` reconciles the resident with `Terrain_Collider` rows after
     a World copy, rollback or foreign write (a missing mesh is read again in that call), so a
     World that goes back collides with the same nodes.

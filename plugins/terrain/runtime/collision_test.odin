@@ -235,6 +235,7 @@ a_cube_on_a_plateau_the_coarse_grid_misses_rests_on_it_from_the_first_tick :: pr
     id:=base.Asset_Id{343,344}
     cover_source(t,root,257,32,id,plateau)
     heights:[2][180]f32
+    contacts:[2][180]int
     for threads,r in ([2]int{0,2}) {
         assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
         app:=host.App{assets=&assets,allocator=context.allocator}
@@ -257,6 +258,7 @@ a_cube_on_a_plateau_the_coarse_grid_misses_rests_on_it_from_the_first_tick :: pr
         test_world_settle(&w.w)
         view:=core.VIEW_DEFAULT
         view.position,view.size=at+{6,3,6},{64,64}
+        if r==0 {view.size={}}
         for tick in 0..<len(heights[r]) {
             terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view)
             if tick==0 {
@@ -269,10 +271,13 @@ a_cube_on_a_plateau_the_coarse_grid_misses_rests_on_it_from_the_first_tick :: pr
             }
             position:=core.get(&w.transforms,cube) or_else core.TRANSFORM_IDENTITY
             heights[r][tick]=position.position.y
+            info,_:=phys.body_info({&w.state},phys.body_of({&w.state},cube))
+            contacts[r][tick]=int(info.contacts)
             if !testing.expectf(t,position.position.y>4.45,"%d threads, tick %d: the cube sank to %v",threads,tick,position.position.y) {break}
         }
         testing.expectf(t,abs(heights[r][len(heights[r])-1]-4.5)<0.02,"%d threads: the cube rests at %v",threads,heights[r][len(heights[r])-1])
     }
+    testing.expect(t,contacts[0]==contacts[1] && contacts[0]!={},"the same contacts support the cube")
     testing.expect(t,heights[0]==heights[1],"the cube falls the same with threads as without")
 }
 
@@ -537,10 +542,9 @@ what_a_heightfield_collides_with_is_the_same_whoever_looks_at_it_and_however_its
 // need every sample in the first tick, and from then on each tick takes those
 // under the bodies and, in its turn, the nearest of the rest of all eight.
 // Every body stands on every sample in every tick; nothing a job read ahead
-// is let go unread; the samples in memory stay within the budget; the call
-// reads pages itself only for the ground the simulation stands on; and what
-// collides is the same with three workers and a camera that follows as with
-// none of either, in frames of three ticks.
+// is let go unread. The budget counts pages in flight and may be too small
+// to keep the pages of every visual piece. A camera near, far or absent,
+// and jobs that finish at different rates, all give the same physics.
 @(test)
 many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground :: proc(t:^testing.T) {
     SIDE :: 256
@@ -572,14 +576,32 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         }
         return
     }
-    settings:=Terrain_Settings{resident_distance=70,samples=CONTENTION_SAMPLES}
-    Run :: [TICKS]u64
-    runs:[2]Run
-    for r in 0..<2 {
+
+    Run :: [TICKS][3]u64
+    reference:Run
+    for budget in ([2]u32{320*1024,224*1024}) {
+    settings:=Terrain_Settings{resident_distance=70,samples=budget}
+    for workers,r in ([3]int{3,0,2}) {
+        every:=1+2*r
+        peak:=0
+        measure :: proc(t:^testing.T,data:^Terrain_Data,peak:^int) {
+            used:=int(data.samples)
+            for slot in data.work {
+                if slot.kind!=.Page {continue}
+                first,last:=source_page_region(slot.source,slot.grid,slot.index)
+                size:=last-first+1
+                used+=size.x*size.y*size.z
+            }
+            peak^=max(peak^,used)
+            testing.expect_value(t,pages_room(data),int(data.settings.samples)-used)
+            testing.expectf(t,used<=int(data.settings.samples),"peak %d of %d samples",peak^,data.settings.samples)
+        }
+        counter:=Terrain_Test_Allocator{owner=context.allocator}
+        context.allocator={terrain_test_allocator,&counter}
         assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=2048}));defer host.assets_destroy(&assets)
         app:=host.App{assets=&assets,allocator=context.allocator}
-        if r==0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=3,allocator=runtime.heap_allocator()}))}
-        defer if r==0 {jobs.system_destroy(&app.jobs)}
+        if workers>0 {testing.expect(t,jobs.system_init(&app.jobs,{threads=workers,allocator=runtime.heap_allocator()}))}
+        defer if workers>0 {jobs.system_destroy(&app.jobs)}
         w:Terrain_Test_World
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
@@ -591,8 +613,8 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
         for &body,b in bodies {body=cover_body(&w,at(0,b))}
         test_world_settle(&w.w)
         view:=core.VIEW_DEFAULT
-        view.size=r==0?{64,64}:{}
-        every:=r==0?1:3
+        view.size=r==1?{}:{64,64}
+        if r==2 {view.position={1024,300,-768}}
         exact_before,pages_before:=0,u64(0)
         urgent_most:=0
         for tick in 0..<TICKS {
@@ -628,7 +650,30 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
                     if ground.exact {exact+=1}
                 }
             }
-            runs[r][tick]=h
+            // Either side of a shared edge must use the left owner's height,
+            // even if the camera never asked for its page.
+            for &source in resident.sources {
+                k:=int(source.id[1]-362)
+                for col in ([2]int{0,7}) {
+                    if col==0 && k%4==0 || col==7 && k%4==3 {continue}
+                    for row in 0..<8 {
+                        if !source.grounds[row*8+col].exact {continue}
+                        z:=row*32+16
+                        at:=place(k)+{col==0?-127.75:127.75,900,f32(z)-128}
+                        hit,ok:=phys.raycast({&w.state},at,{0,-1,0},2000)
+                        want:=0.75*cover_height(256,z)+0.25*cover_height(col==0?1:255,z)
+                        if !testing.expectf(t,ok && abs(hit.point.y-want)<0.02,"tick %d at %v: seam %v, expected %v",tick,at,hit.point.y,want) {return}
+                    }
+                }
+            }
+            ids:=u64(core.count(&w.grounds))
+            for e in w.grounds.entities[:core.count(&w.grounds)] {ids=base.hash_mix(ids,u64(e))}
+            next:=core.create(&w.entities)
+            ids=base.hash_mix(ids,u64(next))
+            core.destroy(&w.entities,next)
+            sample:=[3]u64{h,phys.state_hash({&w.state}),ids}
+            if budget==320*1024 && r==0 {reference[tick]=sample}
+            if !testing.expectf(t,sample==reference[tick],"budget %d, run %d, tick %d: ground, physics and handles %v, expected %v",budget,r,tick,sample,reference[tick]) {break}
             pages:=resident.stats.fixed.pages
             // Of the chunks that took every sample in this tick, all but the one of the turn are under the simulation.
             urgent=max(exact-exact_before-(tick%GROUND_TURN==0?1:0),0)
@@ -636,13 +681,13 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
             if r==1 {testing.expectf(t,pages==pages_before,"tick %d: the call read %d regions of pages itself, with %d chunks under the simulation",tick,pages-pages_before,urgent)}
             exact_before,pages_before=exact,pages
             urgent_most=max(urgent_most,urgent)
-            testing.expectf(t,w.data.samples<=settings.samples,"run %d, tick %d: %d samples in memory of the %d of Terrain_Settings.samples",r,tick,w.data.samples,settings.samples)
+            measure(t,&w.data,&peak)
             read,taken:=resident.stats.grounds.count,resident.stats.fixed.exact
             if !testing.expectf(t,read==taken,"run %d, tick %d: of %d readings of the ground the jobs made, %d went to what collides",r,tick,read,taken) {break}
             if (tick+1)%every==0 {
-                view.position=at(tick,0)+{0,3,0}
+                if r==0 {view.position=at(tick,0)+{0,3,0}}
                 w.streaming.count=0
-                if r==0 {
+                if r!=1 {
                     w.streaming.items[0]={view.position,view.position,0}
                     w.streaming.items[1],w.streaming.items[2]=w.simulation.items[0],w.simulation.items[1]
                     w.streaming.count=3
@@ -650,16 +695,112 @@ many_paged_heightfields_share_the_turn_the_jobs_and_the_samples_of_their_ground 
                 w.streaming.revision+=1
                 test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),&resident,&app,&w.problems,settings,time=core.Time{playing=true,dt=1.0/60,tick=u64(tick)},frame=core.Frame_Time{phase=.Frame,dt=f32(every)/60},view=view)
                 test_world_settle(&w.w)
+                measure(t,&w.data,&peak)
             }
         }
         testing.expectf(t,urgent_most>GROUND_SLOTS,"run %d: at most %d chunks under the simulation took every sample in a tick, and %d jobs read the ground",r,urgent_most,GROUND_SLOTS)
-        for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"run %d: %s",r,core.problem_text(&problem))}
+        // No new input. Once the cut and ground settle neither should restart.
+        {
+            stable:=0
+            for tick in TICKS..<TICKS+512 {
+                work_wait(&w.data,nil)
+                app.stats.frames+=1
+                before:=counter.requests
+                terrain_test_tick(&w,&resident,&app,core.Time{playing=true,dt=1.0/60,tick=u64(tick)},view,settings)
+                measure(t,&w.data,&peak)
+                idle:=!work_busy(&w.data,nil)
+                for &source in resident.sources {idle&&=len(source.pending)==0 && len(source.staged)==0}
+                if idle && before==counter.requests {stable+=1} else {stable=0}
+                if stable>=16 {break}
+            }
+            testing.expectf(t,stable==16,"budget %d, run %d: pending %v, built %d, pages %d",budget,r,resident.stats.pending,resident.stats.built,w.data.stats.pages_read)
+            for &problem in core.problems_list(&w.problems) {testing.expectf(t,false,"run %d: %s",r,core.problem_text(&problem))}
+        }
     }
-    for tick in 0..<TICKS {
-        if !testing.expectf(t,runs[1][tick]==runs[0][tick],"tick %d collides with other ground without workers or a view than with them",tick) {break}
     }
 }
 
-// Of the 819200 samples the heights of the eight sources of that world hold in 200 pages: what shows
-// and what collides around its bodies read up to 276616 of them at once.
-@(private="file") CONTENTION_SAMPLES :: 320*1024
+// Pressure does not edit a source. Both ways of taking a page announce the new ground.
+// A mesh may have read a provisional sample on the shared edge while its page was out.
+@(test)
+a_heightfield_page_that_returns_updates_probes_and_only_dependent_meshes :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain-return")
+    id:=base.Asset_Id{391,392}
+    cover_source(t,root,257,32,id,cover_height)
+    assets:host.Assets
+    if !testing.expect(t,host.assets_init(&assets,{root=root,capacity=64})) {return}
+    defer host.assets_destroy(&assets)
+    w:Terrain_Test_World
+    if !terrain_test_world_init(t,&w) {return}
+    defer terrain_test_world_free(&w)
+    owner:=cover_owner(&w,id)
+    resident:=Terrain_Resident{assets=&assets}
+    c:=terrain_test_tables(&w)
+    js:jobs.Job_System
+    if !testing.expect(t,data_ready(&w.data,{}) && work_ready(&w.data,&js,context.allocator)) {return}
+    entry:=data_load(&w.data,&assets,id,&w.problems,owner)
+    if !testing.expect(t,entry!=nil) {return}
+    at:=[3]int{96,0,96}
+    index:=chunk_index(&entry.source,{3,0,3})
+    before:=data_version(entry,index)
+    if !testing.expect(t,ground_pages(&c,&w.data,&resident,entry,at,at,true,false,.Fixed,w.settings,&w.problems,&w.terrains)) {return}
+    first:=data_version(entry,index)
+    testing.expect(t,first>before)
+    keep:=[1]Ground_Region{{entry,{},{}}}
+    if !testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:])) {return}
+    copy:Terrain_Data
+    defer terrain_data_free(&copy)
+    if !testing.expect(t,terrain_data_copy(&copy,&w.data)) {return}
+    for turn in 0..<3 {
+        entry.ground={}
+        change,version:=entry.change,data_version(entry,index)
+        if turn==1 {
+            ready,_:=pages_ready(&w.data,&resident,entry,at,at,true,.Fixed,&w.problems,&w.terrains)
+            testing.expect(t,ready)
+        } else {
+            testing.expect(t,ground_pages(&c,&w.data,&resident,entry,at,at,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
+        }
+        testing.expect(t,entry.change>change && entry.ground.count==1 && entry.ground.regions[0].change==entry.change)
+        testing.expect_value(t,data_version(entry,index),version)
+        height,found:=source_value(&entry.source,at)
+        testing.expect(t,found && abs(height-cover_height(at.x,at.z)-(turn==1?2:0))<0.02)
+        if turn==0 {
+            testing.expect(t,data_edit(&w.data,entry,{kind=.Raise,center={-32,0,-32},radius=0.4,amount=2}).changed)
+            testing.expect(t,data_version(entry,index)>first)
+            testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
+        } else if turn==1 {
+            if !testing.expect(t,terrain_data_copy(&w.data,&copy)) {return}
+            entry=&w.data.entries[0]
+            keep[0].entry=entry
+        }
+    }
+    // The owner of the shared edge is on the left. A build on the right while
+    // the left page is absent sees its own edge until the owner returns.
+    seam:=[3]int{256,0,96}
+    other:Source
+    if !testing.expect(t,source_make(&other,.Heightfield,{257,1,257},1,32)) {return}
+    defer source_destroy(&other)
+    edges:=[4]Edge_Read{0={s=&entry.source,offset={-256,0},owns=true}}
+    testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,true,.Fixed,w.settings,&w.problems,&w.terrains))
+    expected:=edge_height(&other,&edges,0,96)
+    testing.expect(t,abs(expected-cover_height(256,96))<0.02)
+    edge:=chunk_index(&entry.source,{7,0,3})
+    old:=data_version(entry,edge)
+    testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
+    testing.expect(t,pages_reclaim(&w.data,&resident,entry,1,keep[:]))
+    testing.expect_value(t,edge_height(&other,&edges,0,96),f32(0))
+    testing.expect(t,ground_pages(&c,&w.data,&resident,entry,{255,0,96},seam,true,false,.Fixed,w.settings,&w.problems,&w.terrains))
+    testing.expect(t,data_version(entry,edge)>old && edge_height(&other,&edges,0,96)==expected)
+    testing.expect_value(t,w.problems.count,0)
+    // Four full pages cannot fit even when the border and its neighbor leave.
+    // The same call fails with that border cached and with an empty cache.
+    w.data.settings.samples=w.data.samples+PAGE_VALUES
+    core.report(&w.problems,owner,"terrain.budget","view pages do not fit")
+    for _ in 0..<2 {
+        testing.expect(t,!ground_pages(&c,&w.data,&resident,entry,{126,0,126},{129,0,129},true,true,.Fixed,w.settings,&w.problems,&w.terrains))
+        testing.expect(t,core.problem_find(&w.problems,owner,"terrain.ground_budget")!=nil && pages_room(&w.data)>=0)
+        before_leave:=source_cost(&entry.source)
+        source_pages_leave(&entry.source)
+        w.data.samples-=u32(before_leave-source_cost(&entry.source))
+    }
+}

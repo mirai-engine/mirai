@@ -477,7 +477,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         if !installed {return}
         slot.page=nil
         data.stats.pages_read+=1
-        data_pages_arrived(entry,first,last)
+        data_pages_arrived(entry,first,last,slot.block.returning)
         resident.marks+=1
     }
     return
@@ -538,38 +538,53 @@ works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
 // the region until a page comes or goes (pages_stamp). False while a page
 // waits for a slot. ahead: for what a call takes soon whatever waits (the
 // ground of a chunk): its pages take slots kept for what cannot wait
-// (work_slot_ahead), and past the budget they are left for that call to
-// read, unreported.
+// (work_slot_ahead). The fixed call makes room when the ground is due.
 @(private)
-pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,a:^host.Assets,ahead:=false) -> (settled:bool) {
+pages_start :: proc(data:^Terrain_Data,entry:^Data_Source,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,resident:^Terrain_Resident,ahead:=false) -> (settled:bool) {
     s:=&entry.source
     settled=true
-    start :: proc(data:^Terrain_Data,entry:^Data_Source,g:^Grid($T),grid:Grid_Kind,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,a:^host.Assets,settled:^bool,ahead:bool) -> bool {
+    start :: proc(data:^Terrain_Data,entry:^Data_Source,g:^Grid($T),grid:Grid_Kind,low,high:[3]int,phase:core.Phase,problems:^core.Problems,e:core.Entity,resident:^Terrain_Resident,settled:^bool,ahead:bool) -> bool {
         if !g.paged {return true}
         from,to:=grid_pages(g,low,high)
         for pz in from.z..=to.z {for py in from.y..=to.y {for px in from.x..=to.x {
             i:=grid_page_id(g,{px,py,pz})
             if !grid_absent(g,i) || work_reading(data,&entry.source,grid,i) {continue}
-            if !pages_room(data,PAGE_VALUES) {
+            slot:=ahead?work_slot_ahead(data):work_slot(data,false,false)
+            if slot==nil {settled^=false;return false}
+            _,count:=grid_page_extent(g,i)
+            need:=count-pages_room(data)
+            // Under pressure let the current source finish before another
+            // visual request can evict the pages it just read.
+            if !ahead && need>0 {
+                for job in data.work {
+                    if job.source!=&entry.source && (job.kind==.Page || job.kind==.Build && job.reads) {settled^=false;return false}
+                }
+            }
+            if need>0 && (ahead || !pages_reclaim(data,resident,entry,need)) {
                 if ahead {return false}
-                budget_report(data,entry,problems,e,a)
+                if work_busy(data,nil) {settled^=false;return false}
+                budget_report(data,entry,problems,e,resident.assets)
                 return false
             }
-            slot:=ahead?work_slot_ahead(data):work_slot(data,false,false)
-            if slot==nil || !work_page(data,slot,entry,grid,i,phase) {settled^=false;return false}
+            if !work_page(data,slot,entry,grid,i,phase) {settled^=false;return false}
         }}}
         return true
     }
-    _=start(data,entry,&s.field,.Field,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.weights,.Weights,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.holes,.Holes,low,high,phase,problems,e,a,&settled,ahead) && start(data,entry,&s.paint,.Paint,low,high,phase,problems,e,a,&settled,ahead)
+    _=start(data,entry,&s.field,.Field,low,high,phase,problems,e,resident,&settled,ahead) && start(data,entry,&s.weights,.Weights,low,high,phase,problems,e,resident,&settled,ahead) && start(data,entry,&s.holes,.Holes,low,high,phase,problems,e,resident,&settled,ahead) && start(data,entry,&s.paint,.Paint,low,high,phase,problems,e,resident,&settled,ahead)
     return
 }
 
-// Whether the budget of samples holds these more, with the pages the jobs are reading.
+// Remaining samples, counting the exact size of in-flight pages, even
+// when a source changed since the page job started.
 @(private)
-pages_room :: proc "contextless" (data:^Terrain_Data,samples:int) -> bool {
-    reading:=0
-    for slot in data.work {if slot.kind==.Page {reading+=PAGE_VALUES}}
-    return int(data.samples)+reading+samples<=int(data.settings.samples)
+pages_room :: proc "contextless" (data:^Terrain_Data) -> (room:int) {
+    room=int(data.settings.samples)-int(data.samples)
+    for slot in data.work {
+        if slot.kind!=.Page {continue}
+        #assert(size_of(f32)==size_of(Weights) && size_of(Weights)==size_of(Paint))
+        room-=len(slot.page)/(slot.grid==.Holes?1:size_of(f32))
+    }
+    return
 }
 
 // The pages a terrain wants in memory do not fit in the samples of Terrain_Settings.
@@ -601,10 +616,11 @@ pages_ready :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
     s:=&entry.source
     if source_region_held(s,low,high) {return true,false}
     if !urgent {
-        settled=pages_start(data,entry,low,high,phase,problems,source_owner(terrains,entry.id),resident.assets)
+        settled=pages_start(data,entry,low,high,phase,problems,source_owner(terrains,entry.id),resident)
         return
     }
-    if !pages_room(data,source_region_cost(s,low,high)) {
+    need:=source_region_cost(s,low,high)-pages_room(data)
+    if need>0 && !pages_reclaim(data,resident,entry,need) {
         budget_report(data,entry,problems,source_owner(terrains,entry.id),resident.assets)
         return false,false
     }
@@ -806,7 +822,7 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
         if source==nil {source=&each}
         leave||=each.leave
     }
-    if source==nil || !leave || !source_paged(s) || work_busy(data,s,true) {return}
+    if source==nil || !leave || !source_paged(s) || pages_reading(data,s) {return}
     for &each in resident.sources {if each.id==entry.id {each.leave=false}}
     for &each in resident.sources {
         if each.id!=entry.id {continue}

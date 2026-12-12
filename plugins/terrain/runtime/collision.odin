@@ -176,6 +176,10 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         if now {slot.due=pass}
     }
     grounds_take(c,data,resident,physics,problems,terrains)
+    // Release the pages only the colliders needed before the visual cut asks for its own.
+    for &source in resident.sources {
+        if source.leave {if entry:=data_find(data,source.id);entry!=nil {pages_leave(data,resident,entry)}}
+    }
     // The coarse grid where nothing collides yet, or what did changed and took no sample in this call:
     // after them, so that no node takes heights twice in a call (the rows of an entity made in it are
     // there once it ends: ground_entity_matches would not know it).
@@ -418,8 +422,31 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
     s:=&entry.source
     slot:=ground_slot(data)
     if slot==nil && !now {return nil}
-    if low,high,paged:=chunk_pages_region(s,i);paged && !source_region_held(s,low,high) {
-        if !ground_pages(c,data,resident,entry,low,high,now,near,phase,physics,problems,terrains) {return nil}
+    edges:=owner_edges(resident,data,owner)
+    low,high,valid:=chunk_region(s,chunk_coord(s,i))
+    if !valid {return nil}
+    // A collider reads the layer rules and its borders, never a visual LOD's normals.
+    halo:=max(1,LAYER_RULE_SAMPLES)
+    regions:[1+len(edges)]Ground_Region
+    regions[0]={entry,{max(low.x-halo,0),0,max(low.z-halo,0)},{min(high.x+halo,int(s.samples.x)-1),0,min(high.z+halo,int(s.samples.z)-1)}}
+    count:=1
+    for edge,k in edges {
+        if edge.s==nil {continue}
+        side:=k%2==0?low:high
+        if !edge_on(s,k,side.x,side.z) {continue}
+        // edge_read checks the whole cell at the sample. On the far side that includes
+        // the previous sample, and on the near side the one after it.
+        first,last:=low.xz-edge.offset,high.xz-edge.offset
+        end:=[2]int{int(edge.s.samples.x)-1,int(edge.s.samples.z)-1}
+        if last.x<0 || last.y<0 || first.x>end.x || first.y>end.y {continue}
+        other:=data_find(data,owner.sides[k].source)
+        if neighbor:=resident_source_find(resident,other.id,resident.owners[owner.sides[k].owner].entity);neighbor!=nil {neighbor.leave=true}
+        regions[count]={other,{max(first.x-1,0),0,max(first.y-1,0)},{min(last.x+2,end.x),0,min(last.y+2,end.y)}}
+        count+=1
+    }
+    for region,k in regions[:count] {
+        if source_region_held(&region.entry.source,region.low,region.high) {continue}
+        if !ground_pages(c,data,resident,region.entry,region.low,region.high,now,near,phase,physics,problems,terrains,regions[:k+1]) {return nil}
     }
     if slot==nil {
         grounds_take(c,data,resident,physics,problems,terrains)
@@ -434,48 +461,56 @@ ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         }
     }
     if slot==nil {return nil}
-    work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,owner_edges(resident,data,owner))
+    work_ground(data,slot,entry,source.owner,i,source.grounds[i].wanted,phase,&source.join,edges)
     slot.asked=resident.pass
     return slot
 }
 
-// The pages a chunk reads for its ground, in memory. Jobs read them, within
-// the budget of samples (pages_start), and a call that needs them now waits
-// for those jobs; the call itself reads only what no job could start on, and
-// only within that budget: past it the ground of a chunk the simulation
-// stands on keeps its coarse grid and its terrain says so, and one of the
-// turn waits for the next. False until they are.
 @(private)
-ground_pages :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,low,high:[3]int,now,near:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> bool {
+Ground_Region :: struct {entry:^Data_Source,low,high:[3]int}
+
+// Read ahead opportunistically. On the tick a chunk is due, take its own
+// page jobs in batches. Pressure can change their number, never their turn.
+@(private)
+ground_pages :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,low,high:[3]int,now,near:bool,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A),keep:[]Ground_Region=nil) -> bool {
     s:=&entry.source
     e:=source_owner(terrains,entry.id)
-    pages_start(data,entry,low,high,phase,problems,e,resident.assets,ahead=true)
-    if !now {return false}
-    for slot in data.work {
-        if slot.kind!=.Page || slot.source!=s {continue}
-        first,last:=source_page_region(s,slot.grid,slot.index)
-        if first.x>high.x || first.z>high.z || last.x<low.x || last.z<low.z {continue}
-        work_await(data,data.jobs,&slot.counter)
-        work_take(c,data,resident,slot,physics,problems,terrains)
-    }
-    if source_region_held(s,low,high) {return true}
-    over :: proc "contextless" (data:^Terrain_Data,s:^Source,low,high:[3]int) -> bool {return !pages_room(data,source_region_cost(s,low,high))}
-    if near && over(data,s,low,high) {
-        // Room for it: the pages of the ground this call already asked for, once it took it, and those
-        // nothing reads any more.
-        grounds_take(c,data,resident,physics,problems,terrains)
-        for &source in resident.sources {source.leave=true}
-        for &each in data.entries {pages_leave(data,resident,&each)}
-    }
-    if over(data,s,low,high) {
-        if near {
-            name:[base.ASSET_ID_TEXT]u8
-            core.report(problems,e,"terrain.budget","the ground of terrain source %s under the simulation needs more samples than the %d of Terrain_Settings.samples, and collides with its coarse grid there; raise it, or lower Terrain_Settings.resident_distance",host.assets_name(resident.assets,entry.id,&name),data.settings.samples)
+    for {
+        pages_start(data,entry,low,high,phase,problems,e,resident,ahead=true)
+        if !now {return false}
+        progress:=false
+        for slot in data.work {
+            if slot.kind!=.Page || slot.source!=s {continue}
+            first,last:=source_page_region(s,slot.grid,slot.index)
+            if first.x>high.x || first.y>high.y || first.z>high.z || last.x<low.x || last.y<low.y || last.z<low.z {continue}
+            work_await(data,data.jobs,&slot.counter)
+            ok:=slot.ok
+            work_take(c,data,resident,slot,physics,problems,terrains)
+            if !ok {return false}
+            progress=true
         }
+        if source_region_held(s,low,high) {return true}
+        if progress {continue}
+        // Other page jobs may hold the last slots or samples. Take their
+        // results before reclaiming pages. Never take a drawing job here.
+        for slot in data.work {
+            if slot.kind!=.Page {continue}
+            work_await(data,data.jobs,&slot.counter)
+            work_take(c,data,resident,slot,physics,problems,terrains)
+            progress=true
+        }
+        need:=source_region_cost(s,low,high)-pages_room(data)
+        if need<=0 {
+            if progress {continue}
+            source_memory(problems,e,resident.assets,entry.id)
+            return false
+        }
+        region:=[1]Ground_Region{{entry,low,high}}
+        if pages_reclaim(data,resident,entry,need,len(keep)>0?keep:region[:]) {continue}
+        name:[base.ASSET_ID_TEXT]u8
+        core.report(problems,e,"terrain.ground_budget","terrain source %s needs more than %d samples for one collision region %s with the resident source data. Raise Terrain_Settings.samples",host.assets_name(resident.assets,entry.id,&name),data.settings.samples,near?"under the simulation":"on its turn")
         return false
     }
-    ready,_:=pages_ready(data,resident,entry,low,high,true,phase,problems,terrains)
-    return ready
 }
 
 // Takes the ground this call asked for, waiting for the jobs that read it:
