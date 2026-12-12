@@ -52,6 +52,7 @@ Piece :: struct {
     low,high:[2]int,
     level:u8,
     coarse:bool,
+    tiles:u64, // full samples inside a node standing in for its four chunks
     border:^Piece_Border,
     holes:bool,
     cuts:[]Join_Cut, // cells a joined Volume takes, holes too
@@ -61,11 +62,41 @@ Piece :: struct {
     edges:^[4]Edge_Read, // the terrains beside it (adjacency.odin); nil: none
 }
 
-// The lines of a level across size cells: every step, and the last one.
+// A node one level above the chunks spans at most eight pages on either axis.
+// Its mask is local to the node, even when its origin falls between pages.
+@(private) TILE_COLUMNS :: 2*CHUNK_CELLS_MAX/PAGE
+#assert(TILE_COLUMNS*TILE_COLUMNS<=64)
+
 @(private)
-lod_lines :: proc(size,step:int,out:^[dynamic]int) {
+tile_bit :: #force_inline proc "contextless" (x,z:int) -> u64 {
+    return u64(1)<<uint(x+TILE_COLUMNS*z)
+}
+
+// A vertex on a tile boundary belongs to either side.
+@(private)
+tile_sample :: proc "contextless" (tiles:u64,at:[2]int) -> bool {
+    for z in (at.y-1)/PAGE..=min(at.y/PAGE,TILE_COLUMNS-1) {
+        for x in (at.x-1)/PAGE..=min(at.x/PAGE,TILE_COLUMNS-1) {
+            if tiles&tile_bit(x,z)!=0 {return true}
+        }
+    }
+    return false
+}
+
+// The lines of a level across size cells, keeping every line of a detailed tile.
+@(private)
+lod_lines :: proc(size,step:int,out:^[dynamic]int,tiles:u64,axis:int) {
     clear(out)
-    for at:=0;at<size;at+=step {append(out,at)}
+    dense:u64
+    if tiles!=0 {
+        for z in 0..<TILE_COLUMNS {for x in 0..<TILE_COLUMNS {
+            if tiles&tile_bit(x,z)!=0 {dense|=1<<uint(axis==0?x:z)}
+        }}
+    }
+    for at:=0;at<size; {
+        append(out,at)
+        at+=dense!=0 && dense&(1<<uint(at/PAGE))!=0?1:step
+    }
     append(out,size)
 }
 
@@ -118,6 +149,7 @@ piece_vertex :: proc(s:^Source,mesh:^Chunk_Mesh,p:Piece,lines:^Piece_Lines,at:[2
         slot=int(i)+len(lines.xs)*int(j)
     }
     if mesh.remap[slot]>=0 {return u32(mesh.remap[slot]),true}
+    if side<0 && p.tiles!=0 && tile_sample(p.tiles,at) {coarse,level=false,0}
     split:=(1<<p.detail)-1
     x,z:=p.low.x+at.x>>p.detail,p.low.y+at.y>>p.detail
     step:=1<<uint(level)
@@ -155,7 +187,9 @@ piece_triangle :: proc(s:^Source,mesh:^Chunk_Mesh,p:Piece,lines:^Piece_Lines,a,b
         // The cells of samples under it.
         x0,z0:=min(a.x,b.x,c.x)>>p.detail,min(a.y,b.y,c.y)>>p.detail
         x1,z1:=max((max(a.x,b.x,c.x)-1)>>p.detail,x0),max((max(a.y,b.y,c.y)-1)>>p.detail,z0)
-        if piece_triangle_holes(s,p,mesh,{p.low.x+x0,p.low.y+z0},{p.low.x+x1+1,p.low.y+z1+1}) {return true}
+        if p.tiles!=0 && x0==x1 && z0==z1 && p.tiles&tile_bit(x0/PAGE,z0/PAGE)!=0 {
+            if cell_hole(s,p.cuts,p.low.x+x0,p.low.y+z0) {return true}
+        } else if piece_triangle_holes(s,p,mesh,{p.low.x+x0,p.low.y+z0},{p.low.x+x1+1,p.low.y+z1+1}) {return true}
     }
     ia:=piece_vertex(s,mesh,p,lines,a) or_return
     ib:=piece_vertex(s,mesh,p,lines,b) or_return
@@ -167,8 +201,9 @@ piece_triangle :: proc(s:^Source,mesh:^Chunk_Mesh,p:Piece,lines:^Piece_Lines,a,b
 @(private)
 piece_zip :: proc(s:^Source,mesh:^Chunk_Mesh,p:Piece,lines:^Piece_Lines,outer,inner:[][2]int,axis:int) -> bool {
     o,i:=0,0
+    low:=outer[0][1-axis]<inner[0][1-axis]
     for o<len(outer)-1 || i<len(inner)-1 {
-        if o<len(outer)-1 && (i==len(inner)-1 || outer[o+1][axis]<=inner[i+1][axis]) {
+        if o<len(outer)-1 && (i==len(inner)-1 || outer[o+1][axis]<inner[i+1][axis] || low && outer[o+1][axis]==inner[i+1][axis]) {
             piece_triangle(s,mesh,p,lines,outer[o],outer[o+1],inner[i]) or_return
             o+=1
         } else {
@@ -188,14 +223,14 @@ piece_build :: proc(s:^Source,p:Piece,mesh:^Chunk_Mesh) -> bool {
     width,depth:=(p.high.x-p.low.x)<<p.detail,(p.high.y-p.low.y)<<p.detail
     if width<1 || depth<1 {return false}
     mesh.grid=true
-    if !surface_maps_build(s,p.low,p.high,max(p.spacing,1),p.coarse,p.cuts,&mesh.maps,p.edges) {return false}
+    if !surface_maps_build(s,p.low,p.high,max(p.spacing,1),p.coarse,p.cuts,&mesh.maps,p.edges,p.tiles) {return false}
     cells:=int(s.chunk_cells)<<p.detail
     lines:=&mesh.lines
     lines.level=p.level
     narrow:=min(width,depth)
     for lines.level>0 && 2<<uint(lines.level)>narrow {lines.level-=1}
     step:=1<<uint(lines.level)
-    lod_lines(width,step,&lines.xs);lod_lines(depth,step,&lines.zs)
+    lod_lines(width,step,&lines.xs,p.tiles,0);lod_lines(depth,step,&lines.zs,p.tiles,1)
     nx,nz:=len(lines.xs),len(lines.zs)
     if resize(&lines.column,width+1)!=nil || resize(&lines.row,depth+1)!=nil {return false}
     for x,i in lines.xs {lines.column[x]=i32(i)}
@@ -222,6 +257,13 @@ piece_build :: proc(s:^Source,p:Piece,mesh:^Chunk_Mesh) -> bool {
         piece_triangle(s,mesh,p,lines,a,b,c) or_return
         piece_triangle(s,mesh,p,lines,c,b,d) or_return
     }}
+    // At the two corners on the other diagonal, the horizontal strip
+    // owns the entire cell so it uses the same diagonal as the source.
+    first:=p.detail==0 && lines.xs[1]==1 && lines.zs[1]==1 &&
+           p.border.sides[0][0]==0 && p.border.sides[2][0]==0
+    last:=p.detail==0 && lines.xs[nx-2]==width-1 && lines.zs[nz-2]==depth-1 &&
+          p.border.sides[1][len(p.border.sides[1])-1]==0 &&
+          p.border.sides[3][len(p.border.sides[3])-1]==0
     for which in 0..<4 {
         along:=which<2?depth:width
         piece_side_lines(along,cells,p.border.sides[which][:],&mesh.positions_a,p.detail,p.fine[which])
@@ -236,9 +278,14 @@ piece_build :: proc(s:^Source,p:Piece,mesh:^Chunk_Mesh) -> bool {
             z:=which==2?0:depth
             inner_z:=which==2?lines.zs[1]:lines.zs[nz-2]
             for at in mesh.positions_a {append(side,[2]int{at,z})}
-            for i in 1..=nx-2 {append(inner,[2]int{lines.xs[i],inner_z})}
+            start:=first && which==2?0:1
+            end:=last && which==3?nx-1:nx-2
+            for i in start..=end {append(inner,[2]int{lines.xs[i],inner_z})}
         }
-        piece_zip(s,mesh,p,lines,side[:],inner[:],which<2?1:0) or_return
+        outer:=side[:]
+        if first && which==0 {outer=outer[1:]}
+        if last && which==1 {outer=outer[:len(outer)-1]}
+        piece_zip(s,mesh,p,lines,outer,inner[:],which<2?1:0) or_return
     }
     return true
 }

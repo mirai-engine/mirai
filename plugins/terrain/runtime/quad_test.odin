@@ -198,3 +198,28 @@ lod_append :: proc(all:^geom.Mesh_Buffer,m:^geom.Mesh_Buffer) {
     for index in m.indices {append(&all.indices,index+first)}
     append(&all.materials,..m.materials[:])
 }
+
+// The last sample belongs to both tiles. It keeps the same painted color
+// and normal on both sides of the join, even between coarse samples.
+@(test)
+a_detailed_tile_keeps_paint_and_normals_on_the_shared_edge :: proc(t:^testing.T) {
+    s:Source;defer source_destroy(&s)
+    if !testing.expect(t,source_make(&s,.Heightfield,{257,1,257},1,64)) {return}
+    testing.expect(t,source_set(&s,{128,0,67},3))
+    testing.expect(t,source_edit(&s,{kind=.Tint,center={0,0,-62},radius=0.5,amount=1,color={1,0,0},falloff=.Constant}).changed)
+    testing.expect(t,source_coarse_build(&s))
+    q:=quad_of(&s)
+    border:Piece_Border;defer piece_border_destroy(&border)
+    levels:=Border_Levels{counts=q.counts[0]}
+    mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
+    for x in 0..<2 {
+        i:=quad_index(&q,1,{x,0})
+        a,b:=quad_chunks(&q,i)
+        piece_border(&levels,a,b,&border)
+        testing.expect(t,node_build(&s,&q,i,{level=COARSE_LEVEL},&border,&mesh,{},tile_bit(1-x,1),true))
+        m:=&mesh.maps
+        idx:=(128*(1-x)+66*m.size.x)/m.spacing
+        testing.expect_value(t,m.paint[idx],grid_get(&s.paint,128,66))
+        testing.expect_value(t,m.normal[idx],normal_bytes(heightfield_normal(&s,128,66,1)))
+    }
+}

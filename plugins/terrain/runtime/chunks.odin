@@ -135,7 +135,7 @@ chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=true,lod:
 // about the cells of a chunk, but on the sides it shares with other pieces,
 // which every piece extracts at level 0: it meets a chunk or a node of any
 // depth beside it without a crack, and needs no levels of the renderer.
-node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Border,mesh:^Chunk_Mesh,join:=Chunk_Join{}) -> bool {
+node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Border,mesh:^Chunk_Mesh,join:=Chunk_Join{},tiles:u64=0,preview:=false) -> bool {
     chunk_mesh_clear(mesh)
     if index<q.first[1] || index>=quad_total(q) {return false}
     m:=&mesh.geometry
@@ -145,7 +145,11 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
         depth,_:=quad_coord(q,index)
         holes:=!grid_none(&s.holes) || len(join.cuts)>0
         edges:=join.edges
-        if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,border=border,holes=holes,cuts=join.cuts,spacing=1<<uint(depth),edges=&edges},mesh) {return false}
+        if tiles!=0 && depth!=1 {return false}
+        spacing:=1<<uint(depth)
+        if preview && tiles==0 {spacing=max(spacing,min(1<<uint(q.depth),COARSE))}
+        if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,tiles=tiles,
+                           border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=&edges},mesh) {return false}
     case .Volume:
         if !node_volume_build(s,q,index,mesh,join) {return false}
     }
