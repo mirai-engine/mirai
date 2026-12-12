@@ -1,5 +1,6 @@
 package editor
 
+import "base:runtime"
 import "core:hash/xxhash"
 import "core:math"
 import "core:mem"
@@ -53,7 +54,8 @@ Run_History :: struct {
     budget:i64,      // bytes of the keyframes
     counted:base.Counted, // the allocator of every keyframe: what they take
     failed:bool,     // a copy found no memory: the ring keeps what it has
-    fingerprint:u64, // of the tables of the World as the frame it is at left them
+    fingerprint:u64, // of the tables and queues as the current frame left them
+    queues:[dynamic]uintptr, // offsets of request arrays in the World
     reading:bool,    // replaying on a temporary World with its own table versions
     viewport:Maybe(core.View), // last view the editor wrote between game frames
     held:bool,       // paused since the last frame: an edit may have changed it
@@ -95,7 +97,22 @@ history_of :: proc(s:^Session,r:^Run) -> ^Run_History {
     if error!=nil {r.history_off=true;return nil}
     h.keys,error=make([]History_Slot,keys,s.app.allocator)
     if error==nil {h.frames,error=make([]History_Frame,frames,s.app.allocator)}
+    h.queues.allocator=s.app.allocator
+    if error==nil {
+        for &info in s.info.storages {
+            if info.place!=.World || info.local || info.by_world || info.info==nil {continue}
+            storage,ok:=runtime.type_info_base(info.info).variant.(^runtime.Type_Info_Struct)
+            if !ok {continue}
+            for i in 0..<int(storage.field_count) {
+                if queue_item_type(storage.types[i])==nil {continue}
+                if append(&h.queues,info.offset+storage.offsets[i])!=1 {error=.Out_Of_Memory;break}
+            }
+            if error!=nil {break}
+        }
+    }
     if error!=nil {
+        delete(h.queues)
+        delete(h.frames,s.app.allocator)
         delete(h.keys,s.app.allocator)
         free(h,s.app.allocator)
         r.history_off=true
@@ -116,6 +133,7 @@ history_free :: proc(s:^Session,r:^Run) {
     for &slot in h.keys {history_slot_free(s,h,&slot)}
     delete(h.keys,s.app.allocator)
     delete(h.frames,s.app.allocator)
+    delete(h.queues)
     free(h,s.app.allocator)
     r.history=nil
 }
@@ -182,16 +200,20 @@ history_hash :: proc(w:core.World_Ref) -> u64 {
     return h
 }
 
-// What says that something wrote the World: the versions of its tables,
-// which move with every write and every row that comes, goes or moves, and
-// the entities alive.
+// Table versions, living entities and requests added between frames.
 @(private)
-history_fingerprint :: proc(w:core.World_Ref) -> u64 {
+history_fingerprint :: proc(w:core.World_Ref,h:^Run_History) -> u64 {
     key:=u64(core.world_entities(w).alive)
     for &info in w.info.tables {
         if info.place!=w.place {continue}
         t:=core.world_table_at(w,&info)
         key=base.hash_u64(key~t.version)
+    }
+    // An external request appends without writing a table. A storage revision
+    // also moves when an inspector asks for a mutable pointer and writes nothing.
+    for offset in h.queues {
+        items:=cast(^runtime.Raw_Dynamic_Array)(uintptr(w.data)+offset)
+        key=base.hash_u64(key~u64(items.len))
     }
     return key
 }
@@ -218,7 +240,7 @@ history_before :: proc(s:^Session,r:^Run) {
     if !reloaded && !h.held && r.owner==0 {return}
     if r.owner==0 && !play_paused(s) {h.held=false}
     w:=run_ref(s,r)
-    fingerprint:=history_fingerprint(w)
+    fingerprint:=history_fingerprint(w,h)
     t:=core.world_storage_of(w,core.Time)
     if !reloaded && fingerprint==h.fingerprint || f==nil || t==nil {return}
     history_branch(h)
@@ -259,7 +281,7 @@ history_frame :: proc(s:^Session,r:^Run,record:^host.Frame_Record) {
     h.frame_count+=1
     history_frame_at(h,h.frame_count-1)^={record=record^,viewport=h.viewport,tick=t.tick,seconds=t.seconds,hash=history_hash(w)}
     h.viewport=nil
-    h.fingerprint=history_fingerprint(w)
+    h.fingerprint=history_fingerprint(w,h)
     // A keyframe whose frames after it are gone leads nowhere but to itself.
     oldest:=h.serial+1-u64(h.frame_count)
     for h.count>1 && history_at(h,1).frame<=oldest {
@@ -372,7 +394,7 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     if key==nil {return}
     w:=run_ref(s,r)
     // A World an edit changed since the frame it is at leads to no other frame: the keyframe does.
-    edited:=h.at!=serial && history_fingerprint(w)!=h.fingerprint
+    edited:=h.at!=serial && history_fingerprint(w,h)!=h.fingerprint
     if (edited || h.at<key.frame || h.at>serial) && !history_load(s,r,key) {return}
     kept:=extras_mark(s.app)
     for h.at<serial {
@@ -382,7 +404,7 @@ history_seek :: proc(s:^Session,r:^Run,serial:u64) -> (result:History_Seek) {
     }
     extras_drop(s.app,kept)
     s.view_cut=true
-    h.fingerprint=history_fingerprint(w)
+    h.fingerprint=history_fingerprint(w,h)
     result.ok=h.at==serial
     if !h.reading {h.viewport=nil}
     reached:=history_frame_of(h,h.at)

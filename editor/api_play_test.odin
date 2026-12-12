@@ -1631,3 +1631,27 @@ step_draw_requires_a_renderer_and_leaves_cpu_steps_available :: proc(t:^testing.
     error,text:=probe_call(f,"play.step",`{"for":2,"draw":false}`)
     testing.expectf(t,error.code==0 && api.json_member(text,"ran")=="2" && api.json_member(text,"tick")=="2","%v %s",error,text)
 }
+
+@(test)
+history_replays_requests_between_ticks_once_without_copying_on_inspection :: proc(t:^testing.T) {
+    f:=new(Probe);defer free(f)
+    if !probe_open(t,f) {return}
+    defer probe_close(f)
+    settings:=PLAY_HISTORY_DEFAULT
+    settings.on=true
+    f.s.play_history=&settings
+    r:=run_find(&f.s,0)
+    running:=cast(^Probe_World)r.world
+    testing.expect(t,probe_steps(f,4))
+    error,text:=probe_call(f,"play.push",`{"storage":"Probe_Pings","items":[{"amount":9}]}`)
+    testing.expectf(t,error.code==0,"%s %v",text,error)
+    testing.expect(t,probe_steps(f,3))
+    testing.expect_value(t,running.score.points,16)
+    testing.expect_value(t,r.history.count,2)
+    core.world_storage_of(run_ref(&f.s,r),Probe_Pings)
+    testing.expect(t,probe_steps(f,1))
+    testing.expect_value(t,r.history.count,2)
+    error,text=probe_call(f,"play.history",`{"trace":{"storage":"Probe_Score","fields":["points"]},"verify":true}`)
+    testing.expectf(t,error.code==0 && strings.contains(api.json_compact(text),`{"tick":5,"values":[14]}`) && strings.contains(api.json_compact(text),`{"tick":8,"values":[17]}`),"%s %v",text,error)
+    testing.expect_value(t,running.score.points,17)
+}

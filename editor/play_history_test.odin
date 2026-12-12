@@ -82,7 +82,7 @@ a_run_goes_to_any_frame_it_played_and_plays_on_from_there :: proc(t:^testing.T) 
         testing.expect(t,problem=="visitor failed" if failed else problem=="" && next==3)
         testing.expect(t,saved.world==nil && r.world==rawptr(w) && &w.transforms.values[0]==original)
         testing.expect(t,w.time.tick==12 && w.ticks.count==12 && history_x(f,r)==played[12])
-        testing.expect(t,r.history.at==12 && history_fingerprint(run_ref(s,r))==r.history.fingerprint)
+        testing.expect(t,r.history.at==12 && history_fingerprint(run_ref(s,r),r.history)==r.history.fingerprint)
     }
     // Back to tick 7: the keyframe of tick 5 and two frames played again with their input.
     seek:=history_seek(s,r,history_frame_for(r.history,7))
