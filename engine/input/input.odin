@@ -226,7 +226,10 @@ Actions :: struct {
 // Presentation actions of each local slot: edges and deltas last one frame,
 // not one fixed tick.
 @(storage,keep)
-Frame_Actions :: struct {slots:[LOCAL_CAPACITY]Actions}
+Frame_Actions :: struct {
+    slots:[LOCAL_CAPACITY]Actions,
+    awaiting_view:bool,
+}
 
 // What a step reads of the actions of an enum @(actions) E: those of the
 // focused local seat for the tick, and those of each seat. A step receives it
@@ -272,7 +275,7 @@ frame_state :: proc(input:Frame_Input_Of($E),a:E) -> Action_State {return slot_f
 body_state :: proc(input:Input_Of($E),body:core.Entity,a:E) -> Action_State {return body_action(input.state,input.runtime,body,action_of(input,a))}
 // The state of an action of a local slot this frame.
 slot_frame_state :: proc(input:Frame_Input_Of($E),slot:int,a:E) -> Action_State {
-    if slot<0 || slot>=LOCAL_CAPACITY {return {}}
+    if slot<0 || slot>=LOCAL_CAPACITY || input.actions.awaiting_view {return {}}
     if seat:=seat_runtime(input.runtime,local_seat(input.seats,slot));seat!=nil && seat.blocked&action_bit(action_of(input,a))!=0 {return {}}
     return action(&input.actions.ptr.slots[slot],action_of(input,a))
 }
@@ -325,6 +328,7 @@ input_map_build :: proc(bindings:^Input_Map,settings:core.Ref(Input_Settings),wr
 // The actions of each local slot for the frame, in the contexts of its seat.
 @(step="input",stage="end")
 input_frame_actions_update :: proc(bindings:core.Ref(Input_Map),actions:^Frame_Actions,input:core.Frame_Input,state:core.Ref(Seats),seats:^core.Table(Seat,.Read),states:core.Ref(Seat_States),frame:core.Frame_Time) {
+    actions.awaiting_view=input.awaiting_view
     count:=state.local_count
     for slot in 0..<LOCAL_CAPACITY {
         if slot>=count {

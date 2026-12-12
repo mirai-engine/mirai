@@ -1,7 +1,31 @@
 package host
 
+import "core:sync"
 import "mirai:core"
 import "mirai:platform"
+
+// A root replacement, never a section, needs a new view even if it kept the seats.
+app_scene_replaced :: proc(w:core.World_Ref) {
+    if input:=core.world_storage_of(w,core.Frame_Input);input!=nil && input.view_ready {
+        input.view_ready=false
+        input.awaiting_view=true
+    }
+}
+
+// Only a completed scene draw proves which variants it needed. A later turn or
+// streaming request must not take control away again.
+@(private)
+first_view_drawn :: proc(app:^App,drawn:bool,pending:int) {
+    if !drawn || app.ui_only || pending!=0 {return}
+    for load in app.shaders.loads {
+        if load.ticket>app.shaders.published && !sync.atomic_load(&load.dropped) {return}
+    }
+    world:=app_world_of(app,app.first_view)
+    if world==nil {return}
+    if input:=core.world_storage_of(app_world_ref(app,world),core.Frame_Input);input!=nil {
+        input.view_ready=true
+    }
+}
 
 input_from_platform :: proc "contextless" (tick:$T) -> (input:core.Input) where T==platform.Input_Tick || T==platform.Input_Frame {
     input.keys_down,input.keys_pressed,input.keys_released=tick.keys_down,tick.keys_pressed,tick.keys_released

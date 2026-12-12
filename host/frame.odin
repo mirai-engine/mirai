@@ -252,6 +252,7 @@ app_frame_begin :: proc(app:^App) -> bool {
     app.ui_input=ui_input_from_platform(frame)
     ui_input_camera(&app.ui_input,app.camera,app_scene_points(app))
     app.played_count=0
+    app.first_view={}
     app.stats.watch_ms=f32(time.duration_milliseconds(time.tick_since(polled)))
     if frame.window.close_requested {app.quit=true}
     return !app.quit
@@ -314,7 +315,8 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
     tick_input:core.Input
     devices:=app.script_devices
     app.script_devices=false
-    if input:=core.world_storage_of(ref,core.Frame_Input);input!=nil {
+    shown:=core.world_storage_of(ref,core.Frame_Input)
+    if input:=shown;input!=nil {
         if replay!=nil {input.input=replay.frame_input} else {
             input.input=input_from_platform(frame^)
             if app.game_input_blocked {input.input={mouse_position=input.mouse_position,pressure=1}}
@@ -324,8 +326,12 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
             input.keys_pressed-=app.game_input_excluded
             input.keys_released-=app.game_input_excluded
             input.window_size={f32(frame.window.size.x),f32(frame.window.size.y)}
+            // The editor renders its local Play in the editor loop after the game loop.
+            if !input.view_ready && app.renderer!=nil && app.renderer.pipelines_async {
+                input.awaiting_view=.Render in phases ? app.info.loops[loop][.Render]!=nil :
+                    .Ui in phases && !app.game_input_blocked && app.info.loops[.Editor][.Render]!=nil
+            }
         }
-        if record!=nil {record.frame_input=input.input}
     }
     if replay==nil {app.script_frame_input={}}
     if due>0 && replay==nil {
@@ -346,10 +352,20 @@ app_game_frame :: proc(app:^App,world:rawptr,phases:=ALL_PHASES,step:=false,dt:=
         input.keys_released-=app.game_input_excluded
         input.window_size={f32(frame.window.size.x),f32(frame.window.size.y)}
     }
-    if record!=nil && input!=nil {record.input=input^}
     t.playing,f.dt=true,f32(lasted)
     if app.played_count<len(app.played) {app.played[app.played_count]={world,phases};app.played_count+=1}
     run_phase(app,loop,.Input,phases,world,nil)
+    // Scene requests can replace the world during Input. Replay and rollback use the
+    // decision sampled here, even if the driver has since finished compiling.
+    if shown!=nil {
+        if input!=nil && replay==nil {input.awaiting_view=shown.awaiting_view}
+        if record!=nil {record.frame_input=shown.input}
+        if shown.awaiting_view && due==0 && replay==nil {
+            _=platform.input_tick_take(app.platform)
+            app.has_script_input=false
+        }
+    }
+    if record!=nil && input!=nil {record.input=input^}
     for n in 0..<due {
         if input!=nil && n>0 {input_settle(input)}
         t.dt=app.tick_dt
@@ -505,6 +521,10 @@ run_phase :: proc(app:^App,loop:core.Loop,phase:core.Phase,phases:core.Phases,wo
 // Time and the Frame_Time of the World whose render phase runs.
 @(private)
 frame_view :: proc(app:^App,w:core.World_Ref) {
+    app.first_view={}
+    if input:=core.world_storage_read_of(core.world_read(w),core.Frame_Input);input.ptr!=nil && input.awaiting_view && !input.view_ready {
+        if id:=core.world_storage_read_of(core.world_read(w),core.World_Id);id.ptr!=nil {app.first_view=id.ptr^}
+    }
     if view:=core.world_storage_of(w,core.View);view!=nil {app_camera_set(app,camera_from_view(view^),view.cut,view.carried)}
     t,f:=core.world_storage_of(w,core.Time),core.world_storage_of(w,core.Frame_Time)
     if t!=nil && f!=nil {app.time=t.playing?f32(t.seconds)+f.alpha*t.dt:f32(app.seconds)}
@@ -536,6 +556,9 @@ app_frame_end :: proc(app:^App) {
     zone=profile_part(app,"render")
     profile_gpu_want(app)
     drawn:=app_draw(app,frame.window)
+    if app.first_view!={} {
+        first_view_drawn(app,drawn,render.renderer_pipelines_pending(app.renderer))
+    }
     app_gpu_failure_check(app)
     capacities_frame(app)
     base.profile_end(zone)
