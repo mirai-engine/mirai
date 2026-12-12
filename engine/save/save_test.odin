@@ -212,8 +212,12 @@ an_id_of_the_scene_that_the_lending_sequence_would_give_stays_its_own :: proc(t:
     testing.expect_value(t,core.count(&w.ids),1)
     found:=core.entity_of(&w.entities,taken)
     testing.expect(t,found!=core.NONE && core.has(&w.transforms,found))
-    // A slot whose list of lent Ids runs past its bytes is refused.
+    // A slot whose header or lent Ids were tampered with is refused before touching the world.
     bytes:=serial.writer_bytes(&out)
+    bytes[len(bytes)-1]~=0xff
+    testing.expect_value(t,restore(ref,&f.app,bytes),Error.Corrupt)
+    testing.expect_value(t,core.entity_of(&w.entities,taken),found)
+    bytes[len(bytes)-1]~=0xff
     (cast(^Header)raw_data(bytes)).lent=1<<20
     testing.expect_value(t,restore(ref,&f.app,bytes),Error.Corrupt)
 }
@@ -641,6 +645,15 @@ a_slot_that_does_not_load_says_why_and_lists_only_when_asked :: proc(t:^testing.
     info=slot_info(&s.state,&f.app,"old")
     testing.expect(t,info.error==.Version && info.version==VERSION-1 && info.size==i64(len(data)) && info.played==0)
     testing.expect_value(t,slot_info(&s.state,&f.app,"broken").error,Error.Corrupt)
+    // An inflated thumbnail size in a valid-version header is caught as Corrupt without OOM.
+    inflated:=slice.clone(data,context.temp_allocator)
+    (cast(^Header)raw_data(inflated)).thumbnail=0xffff_fff0
+    inflated_path,_:=slot_path(&s.state,&f.app,"inflated")
+    testing.expect(t,os.write_entire_file(inflated_path,inflated)==nil)
+    testing.expect_value(t,slot_info(&s.state,&f.app,"inflated").error,Error.Corrupt)
+    _,thumb_err:=slot_thumbnail(&s.state,&f.app,"inflated")
+    testing.expect_value(t,thumb_err,Error.Corrupt)
+    testing.expect(t,os.remove(inflated_path)==nil)
     testing.expect_value(t,slot_info(&s.state,&f.app,"missing").error,Error.Not_Found)
     testing.expect_value(t,slot_info(&s.state,&f.app,"COM1").error,Error.Invalid_Slot)
     _,error:=slot_thumbnail(&s.state,&f.app,"old")

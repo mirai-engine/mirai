@@ -539,7 +539,7 @@ query :: proc(s:^editor.Session,call:^api.Call) {
     if s.app!=nil && world.data!=nil {builds=host.app_world_storage(s.app,world.data,nav.Navigation_Builds)}
     evals,memory:=behavior.place_run(&places,q,&result,worlds,perceivers if perceivers!=nil else &empty_perceivers,perceptions if perceptions!=nil else &empty_perceptions,perceivables if perceivables!=nil else &empty_perceivables,paths_read,core.ref(navigation),core.ref(physics),&filter,smart,agents_read,influence_of(s,world),explain,core.ref(builds))
     // Nothing that lasts asks for the meshes it read: as a tool that reads them, it does.
-    if places.want {nav.builds_want(builds)}
+    if places.want!={} {nav.builds_want(builds)}
     if !memory {api.call_fail(call,api.SERVER_ERROR,"no memory for the path search of the query: free memory and ask again");return}
     found:=make([]Place_Result,int(result.count),call.allocator)
     for &place,i in found {

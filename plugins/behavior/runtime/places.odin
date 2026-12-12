@@ -144,7 +144,7 @@ Places :: struct {
     refs:[dynamic]ai.Nav_Ref,
     tick:u64,                     // of spent
     spent:int,                    // queries run in that tick
-    want:bool,                    // a query read meshes nothing that lasts asks for: places_run asks navigation for them
+    want:nav.Nav_Spaces,          // spaces whose meshes a query read while nothing lasting asks for them
 }
 
 // What a query of places reads, and the search it runs with. Without
@@ -186,9 +186,9 @@ places_run :: proc(
 ) {
     places:=w.places
     // What the queries of the tick, these and those of the actions, read that nothing else asks for.
-    defer if places.want && wants!=nil {
-        nav.nav_want(wants)
-        places.want=false
+    defer if places.want!={} && wants!=nil {
+        nav.nav_want(wants,places.want)
+        places.want={}
     }
     if len(requests.queue.items)==0 && len(places.waiting)==0 {return}
     for query in core.take(&requests.queue) {
@@ -220,6 +220,8 @@ places_run :: proc(
         places.head+=1
         result:=place_answer(w,claims,query,problems)
         if result.status==.Waiting {
+            // Waiting for meshes did not run candidate tests: keep the tick budget for ready queries.
+            places.spent=max(places.spent-1,0)
             if _,err:=append(&places.waiting,query);err==nil {continue}
             core.report(problems,query.querier,"behavior.memory","No memory to keep a place query that waits for its navigation meshes: it finds no places; free memory")
             result.status=.Empty
@@ -543,7 +545,7 @@ place_waits :: proc(places:^Places,n:^nav.Navigation,b:^nav.Navigation_Builds,cl
     demand:=b.demand[c.class.space]
     kept:=demand&{.Agents,.Authored,.Sources,.Bakes}!={}
     candidates,around:=candidates,around
-    if kept {candidates,around=nil,0} else {places.want=true}
+    if kept {candidates,around=nil,0} else {places.want+={c.class.space}}
     // None of its tiles builds or can start a build: those marked wait for their collision to load.
     if c.pending==c.loading {return false}
     coming :: proc "contextless" (n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,key:u64,built,kept:bool) -> bool {

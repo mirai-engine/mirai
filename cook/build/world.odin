@@ -643,6 +643,31 @@ package_read :: proc(g:^Generator,pkg:^Package) {
     }
 }
 
+// A component the sources of a package declare, as a scene would name it.
+Declared_Component :: struct {name,description:string}
+
+// The components a scene can hold that the sources of a package folder declare, in the order of its
+// files, without building it: what a plugin outside the worlds of the project would add to them. None
+// for a folder that is not there.
+components_declared :: proc(folder:string,allocator:=context.allocator) -> []Declared_Component {
+    out:=make([dynamic]Declared_Component,allocator)
+    errors:=make([dynamic]string,context.temp_allocator)
+    _,files,ok:=sources_read(folder,&errors,context.temp_allocator)
+    if !ok {return out[:]}
+    for file in files {
+        for stmt in file.decls {
+            decl,is_value:=stmt.derived.(^ast.Value_Decl)
+            if !is_value || len(decl.names)!=1 || len(decl.values)!=1 {continue}
+            options:=attributes_read(decl.attributes[:])
+            _,derived:=options["derived"]
+            _,editor_only:=options["editor"]
+            if _,component:=options["component"];!component || derived || editor_only {continue}
+            append(&out,Declared_Component{strings.clone(ident_name(decl.names[0]),allocator),strings.clone(options["description"],allocator)})
+        }
+    }
+    return out[:]
+}
+
 // What the attributes of a declaration @(component) or @(storage) say of its
 // type, checked: nil, with the error said, for what no world holds. editor:
 // the type is of the editor.

@@ -291,6 +291,7 @@ api_registrations :: proc(s:^Session,st:^Api_State) {
     api_schema_build(s,st)
     st.server.assets={s,asset_text_resolve}
     st.server.transaction,st.server.user=api_server_transaction,s
+    st.server.plugin_card=api_plugin_card
     api_plugins_set(s,st)
     api_methods_register(s,st)
     commands_register(s,st)

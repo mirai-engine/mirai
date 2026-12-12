@@ -198,10 +198,13 @@ slot_file_write :: proc(path:string,data:[]u8,pixels:[]u8) -> Error {
         if png,made=thumbnail_png(pixels,context.temp_allocator);!made {return .Write_Failed}
     }
     lent:=data[min(mem.align_forward_int(at+len(document),serial.WRITER_ALIGNMENT),len(data)):]
+    lent_len:=int(header.lent)*size_of(base.Entity_Id)
+    if len(lent)<lent_len {return .Write_Failed}
     out:serial.Writer
     serial.writer_init(&out,at+len(png)+stored+len(lent)+2*serial.WRITER_ALIGNMENT,context.temp_allocator)
     header.stored=u64(stored)
     header.thumbnail=u32(len(png))
+    header.checksum=header_checksum(header,lent[:lent_len])
     serial.write_bytes(&out,mem.ptr_to_bytes(&header))
     serial.write_align(&out,serial.WRITER_ALIGNMENT)
     serial.write_bytes(&out,png)

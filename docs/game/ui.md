@@ -21,6 +21,7 @@ and extend them with [ui.write](ui/writing-ui.md); do not write another menu sys
   [hud-panels.md](ui/hud-panels.md).
 - A bar, a ring or arc gauge (cooldown, depth), a tinted image: [bars-images.md](ui/bars-images.md).
 - Named styles, tokens, states, widgets and animations: [styles.md](ui/styles.md).
+- A grid of slots, an inventory, dragging with mouse or gamepad: [slots-drag.md](ui/slots-drag.md).
 - Write a `.ui` (ui.write): [writing-ui.md](ui/writing-ui.md); translate: [texts.md](ui/texts.md).
 - Check a screen without playing it by hand: [testing](testing.md#ui-and-menus).
 - [Screens](#screens), [Events](#events), [Focus](#focus).

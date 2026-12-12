@@ -172,12 +172,21 @@ Calls `engine.describe`: no args -> core index + plugin list; plugin/`editor`/pr
 summaries; method(s) -> flags, params (type/bounds/unit/default/required), example, result fields.
 A name no method starts with -> the word search below.
 
+- **A plugin, active or not** (`card`, `editor/api_plugin_card.odin` through
+  `Server.plugin_card`): why it is active (`project.mirai`, a dependant, automatic) or the
+  `project.set` that activates it and what comes with it; its components from the sources of its
+  runtime (`build.components_declared`) with their rows in the open scene; its presets (recipes);
+  with an editor, the cost of its loop functions (`Step_Info.plugin`, `App.step_ns`) and its
+  problems (`core.report` codes `<plugin>.`). Derived on each call: no list to keep. GPU passes
+  carry no plugin: read them by name in `engine.status` `gpu_timings`.
+
 - **No editor running:** with a project (`--project` or the current folder) and no open editor,
   the import program registers the methods over the project's library (built first if stale) and
   answers the same (`editor.describe_command`); nothing starts a session.
 - **`--search <word>...`:** methods by what they do (`api.methods_doing`: the words of the query
   and those alike in names and summaries), then components, record types, named values, input
-  actions and presets that say the words.
+  actions and presets that say the words, then the inactive plugins whose name or declared
+  components do.
 - **Unknown method** (RPC, MCP, `batch`): the message names the method that does what the name
   asks (`entity.create` -> `scene.write`) and `error.data.usage` carries its params with an
   example; bad params carry their own `usage` the same way.

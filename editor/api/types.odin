@@ -270,7 +270,8 @@ Server :: struct {
     assets:serial.Text_Assets, // how params take a path where an Asset_Id goes
     wait:Wait,             // of the request that runs
     transaction:proc(s:^Server,call:^Call,open:bool)->bool, // opens the one step of undo the calls of a batch edit in, or closes it: a step when the call did not fail, nothing otherwise; false after failing the call
-    user:rawptr,                             // of transaction
+    user:rawptr,                             // of transaction and of plugin_card
+    plugin_card:proc(s:^Server,plugin:string,allocator:runtime.Allocator)->[]string, // what engine.describe says of a plugin the project finds, a line each; none for a name that is not one
 }
 
 // A plugin the project finds; active: the project uses it.

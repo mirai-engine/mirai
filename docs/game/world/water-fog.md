@@ -82,7 +82,7 @@ $P scene.write '{"entities":[{"name":"Valley mist","position":[0,0,0],"component
 - A `Fluid` without a `Volume`, in a sphere or the whole world, or with density 0 in a `Plane`, is
   not made (`physics.fluid`); an `Outline` without a `Spline` of 3 to 64 points that close some
   area holds nothing (`volume.outline`). Two fluids that meet at the same `priority`:
-  `physics.fluid_overlap`.
+  `physics.fluid_overlap` (dry boxes that meet are air either way and are no problem).
 - `Fluid_Waves` on a river makes no waves: the problem `physics.fluid_waves`.
 
 - A river whose points have no width or no height, or sit at the same place seen from above, or

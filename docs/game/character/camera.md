@@ -16,13 +16,14 @@ forward is where it looks.
 
 Hang the weapon and the arms under the camera and put `render.Viewmodel{fov}` on their root (the
 vertical field of view, radians: 55 degrees is `0.96`); nothing else, and a game without one pays
-nothing. The view of that player draws them nearer its eye, as wide as that field of view shows
-them whatever the `fov` of the camera, so a wall the body stands against does not reach them; they
-are lit there as any mesh, by the lights and shadows of the world. Mirrors and the views of other
-players show the body and never the weapon, the weapon casts no shadow, and the body keeps its
-shadow on the ground. Its overlays, blends and glass are drawn on it. What is drawn in the world at
-a point of the weapon, as a flash at its muzzle, goes at
-`render.viewmodel_world_place(view, viewmodel, muzzle)`, where the view shows that point.
+nothing. A camera under no body that a seat drives draws them as any mesh. The view of that player
+draws them nearer its eye, as wide as that field of view shows them whatever the `fov` of the
+camera, so a wall the body stands against does not reach them; they are lit there as any mesh, by
+the lights and shadows of the world. Mirrors and the views of other players show the body and never
+the weapon, the weapon casts no shadow, and the body keeps its shadow on the ground. Its overlays,
+blends and glass are drawn on it. What is drawn in the world at a point of the weapon, as a flash at
+its muzzle, goes at `render.viewmodel_world_place(view, viewmodel, muzzle)`, where the view shows
+that point.
 
 ## Third person
 
