@@ -2,7 +2,6 @@ package anim
 
 import "core:mem"
 import "mirai:core"
-import erender "mirai:engine/render"
 import "mirai:host"
 import "mirai:std/base"
 import mm "mirai:std/math"
@@ -125,7 +124,7 @@ attachment_offset :: proc(attachment:^Attachment_Binding,bone:mm.Transform,dt:f3
 @(private)
 modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core.Table(Bone_Attachment,$A),
     skeletons:^Skeleton_Assets,playback:^Playback,loaded:^host.Assets,allocator:mem.Allocator,
-    problems:^core.Problems,meshes:^core.Table(erender.Mesh_Renderer,.Read)) -> bool {
+    problems:^core.Problems) -> bool {
     #reverse for a,i in runtime.attached {
         config,found:=core.get(attachments,a.entity)
         if !found {
@@ -153,13 +152,6 @@ modifier_attachments_prepare :: proc(runtime:^Modifier_Runtime,attachments:^core
         shown:=rig_find(playback,config.rig)
         if shown<0 {
             if current>=0 {unordered_remove(&rig.attachments,current)}
-            if meshes!=nil {
-                if renderer,has:=core.get(meshes,config.rig);has && renderer.mesh!={} {
-                    mesh:=host.assets_mesh_shown(loaded,renderer.mesh)
-                    if mesh==nil || mesh.arriving ||
-                        mesh.failed && !host.assets_loaded(loaded,renderer.mesh) {continue}
-                }
-            }
             core.report(problems,entity,"animation.attachment_rig",
                 "this Bone_Attachment needs a rig that shows a skinned mesh")
             continue

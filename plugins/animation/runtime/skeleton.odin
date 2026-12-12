@@ -464,8 +464,7 @@ animation_sample_pose :: proc(playback:core.Ref(Playback),rig:core.Entity,out:[]
     return
 }
 
-// Whether rig is a rig that has not posed yet: the mesh it shows still arrives, or it became a
-// rig in this tick. What reads its pose waits for it; an entity that is no rig does not wait.
+// A pose reader waits for the first sample of a new rig. An entity that is no rig does not wait.
 animation_rig_waits :: proc(playback:core.Ref(Playback),rig:core.Entity) -> bool {
     if playback.ptr==nil || rig_find(playback.ptr,rig)<0 {return false}
     state:=constraint_playing(playback,rig)

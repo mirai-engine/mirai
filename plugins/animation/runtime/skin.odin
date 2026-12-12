@@ -372,6 +372,8 @@ animation_skin :: proc(
         if static.mesh=={} || core.has(elsewhere,entity) || erender.is_hidden(hidden,parents,entity) {continue}
         world,placed:=core.get(worlds,entity)
         if !placed {continue}
+        source:=host.assets_mesh_shown(assets,static.mesh)
+        if source==nil || source.handle==host.ASSETS_MESH_NONE {continue}
         rig_index:=skin_rig_load(cache,assets,allocator,static.mesh,problems,entity)
         if rig_index==max(u32) {continue}
         rig:=&cache.rigs[rig_index]
@@ -407,8 +409,6 @@ animation_skin :: proc(
             instance.reset=true
         }
         instance.seen=state.frame
-        source:=host.assets_mesh(assets,static.mesh)
-        if source==nil || source.handle==host.ASSETS_MESH_NONE {continue}
         if !rigid {material_curves_apply(cache,instance,lives,entity,int(source.slot_count),playback,pose,sources,app,problems)}
         bones:=len(playing_pose(pose,.Local)) if !rigid else 0
         if !instance.valid {

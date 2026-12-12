@@ -125,7 +125,8 @@ lod_step :: proc(f:^Lod_Test,app:^host.App,tick:u64,resimulating:=false) {
     test_world_settle(&f.w)
     rigs_update(&f.playback,core.read(&f.meshes),core.read(&f.skins),app.assets,core.read(&f.attachments))
     if core.count(&f.attachments)>0 {
-        modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,app.assets,app.allocator,&f.problems,core.read(&f.meshes))
+        modifier_attachments_prepare(&f.modifiers,&f.attachments,&f.cache,&f.playback,
+            app.assets,app.allocator,&f.problems)
     }
     f.playback.prepared=true
     clear(&f.events.items)
