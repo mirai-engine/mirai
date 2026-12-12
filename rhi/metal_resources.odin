@@ -670,6 +670,10 @@ pipeline_create_graphics :: proc(d: ^Device, desc: Graphics_Pipeline_Desc) -> Pi
 	return pipeline
 }
 
+// Whether the driver confirmed that a pipeline came from those the device
+// keeps across runs: never here, where Metal keeps its own and confirms none.
+pipeline_kept :: proc(d: ^Device, pipeline: Pipeline) -> bool {return false}
+
 pipeline_destroy :: proc(d: ^Device, pipeline: Pipeline) {
 	sync.lock(&d.pipeline_lock)
 	p, ok := grow_pool_remove(&d.pipelines, base.Handle(pipeline))

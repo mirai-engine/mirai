@@ -248,9 +248,14 @@ description: Modify, diagnose and measure Mirai rendering - the `render` rendere
 - Optional features (`abi.Render_Feature`: Previews, Debug, Glass, Decals, Nested, Distortion)
   are tagged by stage (`pipeline_feature`). `Renderer_Desc.later` leaves some out of startup, with
   their program stages and variants; Nested is left out whenever the generation has no nested
-  views, and Distortion always until a frame distorts. The first frame or call that needs one
-  waits for `renderer_feature`, which makes them; every pass of a feature asks it first, so none
-  binds a pipeline that was never made, and one the device refuses skips with `r.error`. Previews
+  views, and Distortion always until a frame distorts. `renderer_feature` makes them for the
+  first frame or call that needs one: without a window, or for a call that reads its result back
+  (`now`: thumbnails, the cost of a frame), that frame waits for the driver; with a window the
+  pipeline threads make them (`feature_ask`) and the passes of the feature are left out until
+  all are in place, so no frame of a window waits. Glass is asked ahead when instances with
+  glass arrive in the scene (`feature_ahead`), before a view has them; decals when the scene
+  has any. Every pass of a feature asks it first, so none binds a pipeline that was never
+  made, and one the device refuses skips with `r.error`. Previews
   (thumbnails, material captures) and Debug (debug views, the cost heatmaps) are apart, so the
   first thumbnail compiles no cost shader. The editor and the player leave Previews, Debug, Glass
   and Decals; a shipped game starts with the glass and decals `project.RENDER_FEATURES_FILE` says

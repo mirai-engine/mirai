@@ -736,10 +736,12 @@ Renderer :: struct {
 	program_graphics:     [PROGRAM_GRAPHICS_CAPACITY]Program_Graphics, // the raster stages of Surface programs (program_stages.odin)
 	pipeline_thread:      ^Pipeline_Thread, // makes the variants of the stages, and the pipelines of programs with pipelines_async; nil: where they are asked for
 	pipelines_async:      bool, // Renderer_Desc.pipeline_thread
+	pipeline_log:         ^Pipeline_Log, // what became of each pipeline asked for (pipeline_log.odin); nil: no memory for it, or a candidate of a reload
 	later:                Render_Features, // of Renderer_Desc.later, those no frame needed yet (renderer_feature)
 	ui_only:              bool, // Renderer_Desc.ui_only
 	features_ready:       Render_Features, // whose pipelines a frame needs are made, until the pipelines go
 	features_tried:       Render_Features, // renderer_feature made, ready or not: asked once until the pipelines go
+	features_making:      Render_Features, // of features_tried, those whose pipelines the threads were asked for and are not all in place (feature_ask)
 	pipelines_started:    int, // the pipelines renderer_init made, those of programs included
 	startup:              Startup_Screen, // while renderer_init makes the pipelines (renderer_startup_frame)
 	stats_readback:  [rhi.MAX_FRAMES_IN_FLIGHT]rhi.Buffer,
@@ -1322,7 +1324,10 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
 	if constants == {} && r.pipelines[id] != 0 {return &r.pipelines[id]}
 	for &v in r.variants[:r.variant_count] {
-		if v.id == id && v.constants == constants && (v.rays == .Any || v.rays == tracer) && v.pipeline != 0 {return &v.pipeline}
+		if v.id == id && v.constants == constants && (v.rays == .Any || v.rays == tracer) && v.pipeline != 0 {
+			pipeline_taken(r, &v.pipeline)
+			return &v.pipeline
+		}
 	}
 	list: Pipeline_List
 	pipelines_list(r, &list)
@@ -1349,7 +1354,10 @@ pipeline_of :: proc(r: ^Renderer, id: Pipeline_Id, constants: rhi.Shader_Constan
 			r.pipeline_problem = fmt.bprintf(r.pipeline_problem_buffer[:], "the device refused the pipeline %s with the constants %v (%s): its pass is skipped until the shaders change; a newer GPU driver may make it", pipeline_name(r, item), names[:count], rhi.device_error(r.device))
 			set_error(r, "%s", r.pipeline_problem)
 		}
-		if target^ != 0 {return target}
+		if target^ != 0 {
+			pipeline_taken(r, target)
+			return target
+		}
 		if constants & optional != {} {return pipeline_of(r, id, constants - optional)}
 		if v.state == .Asked {r.pipeline_waiting = pipeline_name(r, item)}
 		return target
@@ -1382,12 +1390,42 @@ pipelines_destroy :: proc(r: ^Renderer) {
 	for p in r.pipelines {if p != 0 {rhi.pipeline_destroy(r.device, p)}}
 	for v in r.variants[:r.variant_count] {if v.pipeline != 0 {rhi.pipeline_destroy(r.device, v.pipeline)}}
 	r.pipelines, r.variant_count, r.pipeline_problem = {}, 0, ""
-	r.features_ready, r.features_tried = {}, {}
+	r.features_ready, r.features_tried, r.features_making = {}, {}, {}
 }
 
 @(private)
 pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 	return (item.rays != .Hardware || info.features.ray_query) && (item.rays != .Software || SOFTWARE_TRACER) && (!item.clip || info.features.clip_distance)
+}
+
+// What create_pipelines makes, into builds, with list as pipelines_list
+// leaves it less the items it does not take: the pipelines r lacks of the
+// rays wanted, those of the feature alone or every one not left for later,
+// with those of the stages of the Surface programs when `programs`. One the
+// threads were asked for and have not put in place is not among them. False,
+// with r.error, without memory for them.
+@(private)
+pipeline_builds :: proc(r: ^Renderer, list: ^Pipeline_List, builds: ^[dynamic]Pipeline_Build, wanted: bit_set[Pipeline_Rays], programs: bool, feature: Maybe(Render_Feature)) -> bool {
+	pipelines_list(r, list)
+	info := rhi.device_info(r.device)
+	for &item in list.items[:list.count] {
+		of, optional := pipeline_feature(item.id)
+		if pipeline_later(r, item.id) || feature != nil && (!optional || of != feature.?) {item.target = nil}
+	}
+	for item in list.items[:list.count] {
+		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) || pipeline_asked(r, item.target) {continue}
+		if v := variant_of(r, item.target); v != nil {v.state = .Asked}
+		graphics, compute := pipeline_desc(r, item)
+		if _, error := append(builds, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
+			set_error(r, "pipelines: out of memory for their list")
+			return false
+		}
+	}
+	if programs && !programs_listed(r, list, wanted, builds) {
+		set_error(r, "pipelines: out of memory for the list of those of the programs")
+		return false
+	}
+	return true
 }
 
 // Makes the pipelines of r of the rays wanted that it lacks and the device
@@ -1406,44 +1444,28 @@ pipeline_possible :: proc(info: ^rhi.Device_Info, item: Pipeline_Make) -> bool {
 // the features left for later are not made (pipeline_later); feature: those
 // of that one alone. started: how many it was to make.
 @(private)
-create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil) -> bool {
+create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs := false, progress: proc(user: rawptr, made, total: int) = nil, progress_user: rawptr = nil, feature: Maybe(Render_Feature) = nil, started: ^int = nil, asker := Pipeline_Asker.Start) -> bool {
+	who := Pipeline_Asker.Feature if feature != nil else asker
+	// Every one not left for later is wanted now: those of a feature the
+	// threads are making (feature_ask), which the list leaves out, go in place first.
+	if feature == nil && r.features_making != {} {renderer_pipelines_wait(r, all = true)}
 	list: Pipeline_List
-	pipelines_list(r, &list)
-	info := rhi.device_info(r.device)
-	// The items it makes: of the feature, or every one not left for later.
-	for &item in list.items[:list.count] {
-		of, optional := pipeline_feature(item.id)
-		if pipeline_later(r, item.id) || feature != nil && (!optional || of != feature.?) {item.target = nil}
-	}
-	if progress != nil && r.pipelines[.Ui] == 0 {
-		for item in list.items[:list.count] {
-			if item.target != &r.pipelines[.Ui] {continue}
-			graphics, compute := pipeline_desc(r, item)
-			pipeline_make(r, item.target, graphics, compute, now = true)
-		}
-	}
-	builds, no_builds := make([dynamic]Pipeline_Build, 0, list.count, r.allocator)
+	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), r.allocator)
 	if no_builds != nil {
 		set_error(r, "pipelines: out of memory for their list")
 		return false
 	}
 	defer delete(builds)
-	for item in list.items[:list.count] {
-		if item.target == nil || item.rays not_in wanted || item.target^ != 0 || !pipeline_possible(info, item) {continue}
-		if v := variant_of(r, item.target); v != nil {
-			if pipeline_asked(r, item.target) {continue}
-			v.state = .Asked
-		}
-		graphics, compute := pipeline_desc(r, item)
-		if _, error := append(&builds, Pipeline_Build{item.target, graphics, compute, pipeline_cost(graphics, compute)}); error != nil {
-			set_error(r, "pipelines: out of memory for their list")
-			return false
+	if progress != nil && feature == nil && r.pipelines[.Ui] == 0 {
+		pipelines_list(r, &list)
+		for item in list.items[:list.count] {
+			if item.target != &r.pipelines[.Ui] || pipeline_later(r, item.id) {continue}
+			graphics, compute := pipeline_desc(r, item)
+			pipeline_make(r, item.target, graphics, compute, now = true, asker = who, feature = feature)
 		}
 	}
-	if programs && !programs_listed(r, &list, wanted, &builds) {
-		set_error(r, "pipelines: out of memory for the list of those of the programs")
-		return false
-	}
+	if !pipeline_builds(r, &list, &builds, wanted, programs, feature) {return false}
+	info := rhi.device_info(r.device)
 	if started != nil {started^ = len(builds)}
 	slice.sort_by(builds[:], proc(a, b: Pipeline_Build) -> bool {return a.cost > b.cost})
 	// Threads of their own, owned by this call: a reload makes them on a
@@ -1459,8 +1481,10 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 		room:   sync.Cond, // a compile ended or what they take was sampled
 		memory: Pipeline_Memory, // lock
 		ended:  sync.Sema, // a thread ended
+		asker:   Pipeline_Asker, // as the record of each says
+		feature: Maybe(Render_Feature),
 	}
-	work := Work{r = r, builds = builds[:], memory = pipeline_memory_init(len(builds))}
+	work := Work{r = r, builds = builds[:], memory = pipeline_memory_init(len(builds)), asker = who, feature = feature}
 	run :: proc(work: ^Work) {
 		r := work.r
 		sync.mutex_lock(&work.lock)
@@ -1473,7 +1497,7 @@ create_pipelines :: proc(r: ^Renderer, wanted: bit_set[Pipeline_Rays], programs 
 			work.next += 1
 			sync.mutex_unlock(&work.lock)
 			started := time.tick_now()
-			pipeline_make(r, build.target, build.graphics, build.compute, now = true)
+			pipeline_make(r, build.target, build.graphics, build.compute, now = true, asker = work.asker, feature = work.feature)
 			took := time.tick_since(started)
 			sync.atomic_add(&work.made, 1)
 			sync.mutex_lock(&work.lock)
@@ -1593,18 +1617,27 @@ pipeline_ui :: proc "contextless" (id: Pipeline_Id) -> bool {
 // the pipelines it cannot go without, else r.error says which it refused.
 // The first time a frame or a call needs it after the pipelines were made,
 // it makes those it lacks, with those of the stages of every Surface program
-// for it: the pipelines of a feature left for later (Renderer_Desc.later),
-// for which that frame waits for the driver. A transaction that may allocate
-// then; afterwards it only reads.
-renderer_feature :: proc(r: ^Renderer, feature: Render_Feature) -> bool {
+// for it: the pipelines of a feature left for later (Renderer_Desc.later).
+// Without pipelines_async, or with `now` (a call that reads its result back
+// at once), that frame waits for the driver. With it the threads make them
+// (feature_ask), and it is false, its passes left out, until all are in
+// place. A transaction that may allocate then; afterwards it only reads.
+renderer_feature :: proc(r: ^Renderer, feature: Render_Feature, now := false) -> bool {
 	if r.ui_only {return false}
 	if feature == .Nested && !r.frame_layout.nested {return false}
 	if feature in r.features_ready {return true}
-	if feature in r.features_tried {return false}
-	r.features_tried += {feature}
-	r.later -= {feature}
 	tracer := Pipeline_Rays.Hardware if r.hardware_rt else .Software
-	create_pipelines(r, {.Any, tracer}, programs = true, feature = feature)
+	if feature in r.features_making {
+		if now {renderer_pipelines_wait(r, all = true)}
+		if feature_pending(r, feature, urgent = true) {return false}
+		r.features_making -= {feature}
+	} else {
+		if feature in r.features_tried {return false}
+		r.features_tried += {feature}
+		r.later -= {feature}
+		if !now && feature_ask(r, feature) {return false}
+		create_pipelines(r, {.Any, tracer}, programs = true, feature = feature)
+	}
 	list := new(Pipeline_List, context.temp_allocator)
 	pipelines_list(r, list)
 	info := rhi.device_info(r.device)
@@ -1614,7 +1647,40 @@ renderer_feature :: proc(r: ^Renderer, feature: Render_Feature) -> bool {
 		if item.target == nil || item.target^ == 0 {return false}
 	}
 	r.features_ready += {feature}
+	pipeline_records_feature_used(r.pipeline_log, feature, r.frame)
 	return true
+}
+
+// With pipelines_async: asks the threads for the pipelines renderer_feature
+// makes for a feature, which no frame then waits for; one no job is free for
+// is made here. early: ahead of the frames that draw it, behind what frames
+// ask for. True when the threads have some to make: renderer_feature says
+// when they are in place. A transaction that may allocate.
+@(private)
+feature_ask :: proc(r: ^Renderer, feature: Render_Feature, early := false) -> bool {
+	if !r.pipelines_async || r.pipeline_thread == nil || r.ui_only {return false}
+	r.features_tried += {feature}
+	r.later -= {feature}
+	list := new(Pipeline_List, context.temp_allocator)
+	builds, no_builds := make([dynamic]Pipeline_Build, 0, len(list.items), context.temp_allocator)
+	if no_builds != nil || !pipeline_builds(r, list, &builds, {.Any, .Hardware if r.hardware_rt else .Software}, true, feature) {return false}
+	for build in builds {
+		if !pipeline_make(r, build.target, build.graphics, build.compute, early = early, asker = .Ahead if early else .Feature, feature = feature) {
+			pipeline_make(r, build.target, build.graphics, build.compute, now = true, asker = .Feature, feature = feature)
+		}
+	}
+	if !feature_pending(r, feature) {return false}
+	r.features_making += {feature}
+	return true
+}
+
+// What a feature left for later draws arrived in the scene (glass, with what
+// loads near the views): with pipelines_async its pipelines are asked for
+// ahead of the first frame that has it in view, which would draw without it
+// while the driver makes them.
+@(private)
+feature_ahead :: proc(r: ^Renderer, feature: Render_Feature) {
+	if feature in r.later && feature not_in r.features_tried {feature_ask(r, feature, early = true)}
 }
 
 // The pipelines renderer_init made, those of the stages of programs included:
@@ -1637,7 +1703,7 @@ tracer_wanted :: proc(r: ^Renderer, settings: Settings) -> Pipeline_Rays {
 tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardware: bool, ok: bool) {
 	if r.ui_only {return false, true}
 	if tracer_wanted(r, settings) == .Hardware {
-		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true)}
+		if retry && tracer_missing(r, .Hardware) != "" {create_pipelines(r, {.Hardware}, programs = true, asker = .Tracer)}
 		missing := tracer_missing(r, .Hardware)
 		if missing == "" {r.hardware_rt_note = ""; return true, true}
 		r.hardware_rt_note = fmt.bprintf(r.note_buffer[:], "the pipeline %s of rays traced by hardware was not made (%s): rays are traced by software. A newer GPU driver may make it", missing, rhi.device_error(r.device))
@@ -1648,7 +1714,7 @@ tracer_settle :: proc(r: ^Renderer, settings: Settings, retry: bool) -> (hardwar
 		return false, false
 	}
 	if tracer_missing(r, .Software) == "" {return false, true}
-	if !create_pipelines(r, {.Software}, programs = true) || tracer_missing(r, .Software) != "" {
+	if !create_pipelines(r, {.Software}, programs = true, asker = .Tracer) || tracer_missing(r, .Software) != "" {
 		set_error(r, "the pipeline %s of rays traced by software was not made (%s). Freeing GPU memory or a newer GPU driver may make it", tracer_missing(r, .Software), rhi.device_error(r.device))
 		return false, false
 	}
@@ -1810,7 +1876,7 @@ renderer_apply_settings :: proc(r: ^Renderer, settings: Settings) -> bool {
 	if hardware != r.hardware_rt {
 		r.hardware_rt = hardware
 		// The features are asked for again with the pipelines of the other tracer.
-		r.features_ready, r.features_tried = {}, {}
+		r.features_ready, r.features_tried, r.features_making = {}, {}, {}
 		// The poses refit only the structures the rays use: those of the others are as old as the switch.
 		// The tables of the batches list the instances of a native TLAS only while rays are traced by hardware.
 		for handle in r.scene.pose_active {if p := pose_get(&r.scene, handle); p != nil {p.dirty, p.retrace = true, true}}

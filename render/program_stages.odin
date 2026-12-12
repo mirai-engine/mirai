@@ -116,7 +116,9 @@ program_graphics :: proc(r: ^Renderer, target: ^rhi.Pipeline, program: u32, now 
 		pipeline_urgent(r, &entry.pipeline)
 		if now {renderer_pipelines_wait(r, &entry.pipeline)}
 	}
-	return entry.pipeline if entry.pipeline != 0 else target^
+	if entry.pipeline == 0 {return target^}
+	if !early {pipeline_taken(r, &entry.pipeline)}
+	return entry.pipeline
 }
 
 // Whether the pipeline of a Surface program for the stage whose pipeline is

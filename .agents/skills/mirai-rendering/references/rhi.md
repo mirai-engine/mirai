@@ -206,7 +206,8 @@ pipe := rhi.pipeline_create_compute(dev, {
   are checked on first read, not at load (a mismatch drops only that pipeline). A save streams
   chunks from memory and files into the new file (`serial.file_atomic_*`), then reads them from it
   and frees memory; a merge takes another writer's file by its index. The store locks itself; no
-  file I/O happens under the lock.
+  file I/O happens under the lock. `pipeline_kept` says whether the driver confirmed that a
+  pipeline came from it (`VK_EXT_pipeline_creation_feedback`); Metal confirms none.
 - One cache per pipeline is measured, not assumed. RTX 3070, NVIDIA on Windows, `demo` start
   scene, 147 pipelines, 300 frames; per-pipeline + this store (A), one device-wide
   `VkPipelineCache` blob merged with `vkMergePipelineCaches` (B), no application cache, only the

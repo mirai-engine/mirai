@@ -232,6 +232,31 @@ variants_that_spare_work_come_when_a_frame_asks_and_a_refused_one_once :: proc(t
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
 
+// The pipeline of a stage of an extension is made where it is asked for
+// without pipelines_async, and by the threads with it: the frame that asks
+// goes without it, waits for none and asks once, until it is in place.
+@(test)
+stage_pipelines_of_extensions_are_made_by_the_threads_with_a_window :: proc(t: ^testing.T) {
+	for async in ([]bool{false, true}) {
+		f: Fixture
+		if !fixture_init(t, &f, 64, 48, DEFAULT_SETTINGS, desc = {pipeline_thread = async}, programs = true) {return}
+		defer fixture_destroy(&f)
+		r := f.renderer
+		desc := Stage_Pipeline_Desc{stage = .Custom, shader = "reference_lights", name = "reference lights"}
+		before := renderer_pipelines_asked(r)
+		first := stage_pipeline(r, desc)
+		testing.expectf(t, (first == 0) == async && (renderer_pipelines_pending(r) == 1) == async, "async %v: the first ask gave %v with %d pending", async, first, renderer_pipelines_pending(r))
+		stage_pipeline(r, desc)
+		testing.expectf(t, renderer_pipelines_asked(r) - before == 1, "async %v: it was asked for %d times", async, renderer_pipelines_asked(r) - before)
+		record: [1]Pipeline_Record
+		count, _ := renderer_pipeline_records(r, before, before + 1, record[:])
+		testing.expectf(t, count == 1 && record[0].asker == .Frame && (record[0].waited != {}) != async, "async %v: its record says a frame asked and whether it waited: %v", async, record[0])
+		renderer_pipelines_wait(r)
+		testing.expectf(t, stage_pipeline(r, desc) != 0 && renderer_pipelines_pending(r) == 0, "async %v: in place, the extension draws with it: %s", async, r.error)
+		testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "async %v: validation: %s", async, rhi.device_validation_message(f.device))
+	}
+}
+
 // With on_pipelines the renderer makes the pipeline of the UI before the
 // others, and the screen that reports them draws UI alone with it, its images
 // gone with renderer_init.

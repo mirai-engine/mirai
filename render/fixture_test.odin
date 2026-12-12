@@ -49,6 +49,13 @@ fixture_init :: proc(t: ^testing.T, f: ^Fixture, width, height: u32, settings: M
 		return false
 	}
 	f.device, f.renderer = device, r
+	// The stages of the references are those of an extension, which the
+	// threads make with pipeline_thread: in place before the first frame.
+	if desc.pipeline_thread {
+		if .Lights in reference {stage_pipeline(r, {stage = .Custom, shader = "reference_lights", name = "reference lights"})}
+		if .Gi in reference {stage_pipeline(r, {stage = .Custom, shader = "gi_reference", name = "reference gi"})}
+		renderer_pipelines_wait(r)
+	}
 	return true
 }
 

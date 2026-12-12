@@ -461,6 +461,22 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
 - Thumbnails, captures, and impostors wait for pipelines (`renderer_pipelines_pending`,
   `renderer_pipelines_wait`, `host.app_pending`, `renderer_pipelines_made`). Extensions request
   program pipelines via `Stage_Pipeline_Desc.program` or `pass_gbuffer_pipeline(..., program)`.
+- What is asked ahead comes from what arrived in the renderer scene, which is the entry scene
+  and the sections loaded near the views, never a list of its own: programs when their first
+  row arrives (`programs_ask`), glass left for later when an instance with glass arrives
+  (`feature_ahead`). With a window the stages of extensions (`stage_pipeline`,
+  `pass_gbuffer_pipeline`) and the features left for later are made by the threads too, all of
+  a batch at once: before, each was a frame that waited for the driver (demo, RTX 3070, cold
+  driver, another GPU load running: 38.8 s of frames for the 26 pipelines of `vfx_gallery`,
+  10.8 s for the 16 of glass). Headless they are still made where they are asked for, so a
+  test or a capture never draws without one.
+- Each pipeline asked for leaves a record (`pipeline_log.odin`, the last `PIPELINE_RECORDS`):
+  who asked first (`Pipeline_Asker`), into and out of the driver, whether the driver confirmed
+  a kept one (`rhi.pipeline_kept`), what the thread of the frames waited for it, the frames
+  drawn without it and its first use (`pipeline_taken`, watched only until then). Frames
+  write nothing to it once every pipeline was used; `renderer_pipeline_records` and
+  `pipeline_records_summary` read it for a load (`host.load_pipeline_records`,
+  `profile.load` with `variants`).
 
 ### Program limits
 
@@ -469,7 +485,7 @@ Mirai_Surface evaluate(Mirai_Surface_Context ctx, Parameters p) {
   - GPU: `material_program_shows_in_what_the_probes_find`,
     `material_program_shows_on_what_the_camera_sees`,
     `material_program_draws_as_its_rows_until_its_pipelines_are_made`,
-    `material_program_pipelines_are_made_before_a_frame_draws_with_them`,
+    `material_program_pipelines_are_made_with_the_renderer`,
     `material_textures_color_the_bounced_light`,
     `material_program_moves_the_vertices_the_camera_the_rays_and_the_motion_see`,
     `gpu_a_program_moves_a_skin_after_its_skin_now_and_before`,

@@ -28,6 +28,9 @@ Pipeline_Job :: struct {
 	state:    Pipeline_Job_State,
 	urgent:   bool, // a frame needs it: made before those asked ahead of time
 	cost:     int,  // bytes of its shaders: what the memory of its compile is charged by
+	record:   u64,  // its Pipeline_Record, by sequence; 0: none
+	feature:  Render_Feature, // with featured: the feature it is made for (feature_ask)
+	featured: bool,
 }
 @(private)
 Pipeline_Job_State :: enum u8 {Free, Asked, Making, Made}
@@ -35,6 +38,7 @@ Pipeline_Job_State :: enum u8 {Free, Asked, Making, Made}
 @(private)
 Pipeline_Thread :: struct {
 	device: ^rhi.Device,
+	log:    ^Pipeline_Log, // Renderer.pipeline_log
 	mutex:  sync.Mutex,
 	asked:  sync.Cond, // the thread waits for a job
 	made:   sync.Cond, // and who waits for jobs, for the one it makes
@@ -152,9 +156,10 @@ pipeline_memory_watch :: proc(m: ^Pipeline_Memory) {
 
 @(private)
 pipeline_thread_start :: proc(r: ^Renderer) {
+	pipeline_log_start(r)
 	t, t_error := new(Pipeline_Thread, r.allocator)
 	if t_error != nil {return}
-	t.device = r.device
+	t.device, t.log = r.device, r.pipeline_log
 	// A core goes to the frames; the memory bounds how many of the others compile.
 	t.memory = pipeline_memory_init(PIPELINE_THREADS_MAX)
 	for _ in 0 ..< clamp(t.memory.cores - 1, 2, PIPELINE_THREADS_MAX) {
@@ -181,11 +186,13 @@ pipeline_thread_run :: proc(t: ^Pipeline_Thread) {
 		}
 		if t.quit {sync.mutex_unlock(&t.mutex); return}
 		job.state = .Making
-		graphics, compute := job.graphics, job.compute
+		graphics, compute, record := job.graphics, job.compute, job.record
 		sync.mutex_unlock(&t.mutex)
+		pipeline_record_started(t.log, record)
 		started := time.tick_now()
 		made := rhi.pipeline_create_compute(t.device, compute) if compute.shader != nil else rhi.pipeline_create_graphics(t.device, graphics)
 		took := time.tick_since(started)
+		pipeline_record_made(t.log, record, made != 0, rhi.pipeline_kept(t.device, made))
 		free_all(context.temp_allocator)
 		sync.mutex_lock(&t.mutex)
 		job.made, job.state = made, .Made
@@ -212,6 +219,7 @@ pipeline_job_next :: proc(jobs: []Pipeline_Job) -> int {
 // With the renderer: the threads end and what they made and nobody took goes.
 @(private)
 pipeline_thread_destroy :: proc(r: ^Renderer) {
+	defer pipeline_log_destroy(r)
 	t := r.pipeline_thread
 	if t == nil {return}
 	pipelines_drop(r)
@@ -232,19 +240,27 @@ pipeline_thread_destroy :: proc(r: ^Renderer) {
 // pipelines_async; else asked of the threads, and owner^ stays 0 until the
 // frame that finds it made. owner must stay where it is until then. early:
 // asked ahead of time, behind what frames ask for (pipeline_urgent). False
-// when no job is free: the caller asks again later.
+// when no job is free: the caller asks again later. asker: who asks, as its
+// record says (pipeline_log.odin); unset, what now and early say. feature:
+// the one it is made for, whose first use is that of the feature.
 @(private)
-pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}, now := false, early := false) -> bool {
+pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics_Pipeline_Desc = {}, compute: rhi.Compute_Pipeline_Desc = {}, now := false, early := false,
+	asker: Maybe(Pipeline_Asker) = nil, feature: Maybe(Render_Feature) = nil) -> bool {
 	t := r.pipeline_thread
+	who := asker.? or_else (Pipeline_Asker.Readback if now else .Ahead if early else .Frame)
 	if t == nil || now || !r.pipelines_async && !early {
+		record := pipeline_record_ask(r.pipeline_log, owner, graphics, compute, who, feature, r.frame, making = true)
 		owner^ = rhi.pipeline_create_compute(r.device, compute) if compute.shader != nil else rhi.pipeline_create_graphics(r.device, graphics)
+		pipeline_record_made(r.pipeline_log, record, owner^ != 0, rhi.pipeline_kept(r.device, owner^), placed = true, frame = r.frame)
 		return true
 	}
 	sync.mutex_lock(&t.mutex)
 	defer sync.mutex_unlock(&t.mutex)
 	for &job in t.jobs {
 		if job.state != .Free {continue}
-		job = {owner = owner, graphics = graphics, compute = compute, state = .Asked, urgent = !early, cost = pipeline_cost(graphics, compute)}
+		job = {owner = owner, graphics = graphics, compute = compute, state = .Asked, urgent = !early, cost = pipeline_cost(graphics, compute),
+			record = pipeline_record_ask(r.pipeline_log, owner, graphics, compute, who, feature, r.frame, making = false)}
+		job.feature, job.featured = feature.?
 		sync.atomic_add(&t.busy, 1)
 		sync.cond_broadcast(&t.asked)
 		return true
@@ -263,6 +279,7 @@ pipelines_install :: proc(r: ^Renderer) {
 	for &job in t.jobs {
 		if job.state != .Made {continue}
 		job.owner^ = job.made
+		pipeline_record_placed(r.pipeline_log, job.record, r.frame)
 		job = {}
 		sync.atomic_sub(&t.busy, 1)
 		t.installed += 1
@@ -277,6 +294,12 @@ pipelines_drop :: proc(r: ^Renderer) {
 	// The variants of the stages are asked for again by the frames that need
 	// them, of the shaders in use then: a refused one too, since the shaders change.
 	for &v in r.variants[:r.variant_count] {if v.pipeline == 0 {v.state = .None}}
+	// So are the stages of extensions the threads had not made, and the
+	// features whose pipelines they were making (feature_ask).
+	for &row in r.stage_pipelines[:STAGE_PIPELINE_BUCKETS] {if row.asked && row.pipeline == 0 && row.program == 0 {row = {}}}
+	r.features_tried -= r.features_making
+	r.features_making = {}
+	pipeline_records_unwatch(r.pipeline_log)
 	t := r.pipeline_thread
 	if t == nil {return}
 	sync.mutex_lock(&t.mutex)
@@ -289,6 +312,7 @@ pipelines_drop :: proc(r: ^Renderer) {
 			case .Making: making = true
 			case .Asked, .Made:
 				if job.made != 0 {rhi.pipeline_destroy(r.device, job.made)}
+				pipeline_record_dropped(r.pipeline_log, job.record)
 				job = {}
 				sync.atomic_sub(&t.busy, 1)
 			}
@@ -321,9 +345,29 @@ pipeline_urgent :: proc(r: ^Renderer, owner: ^rhi.Pipeline) {
 	for &job in t.jobs {
 		if job.state == .Free || job.owner != owner || job.urgent {continue}
 		job.urgent = true
+		pipeline_record_needed(r.pipeline_log, job.record, r.frame)
 		if job.state == .Asked {sync.cond_broadcast(&t.asked)}
 		break
 	}
+}
+
+// Whether the threads have pipelines of a feature that are not in place
+// (feature_ask). urgent: a frame needs them, as pipeline_urgent.
+@(private)
+feature_pending :: proc(r: ^Renderer, feature: Render_Feature, urgent := false) -> (pending: bool) {
+	t := r.pipeline_thread
+	if t == nil || sync.atomic_load(&t.busy) == 0 {return false}
+	sync.mutex_lock(&t.mutex)
+	defer sync.mutex_unlock(&t.mutex)
+	for &job in t.jobs {
+		if job.state == .Free || !job.featured || job.feature != feature {continue}
+		pending = true
+		if !urgent || job.urgent {continue}
+		job.urgent = true
+		pipeline_record_needed(r.pipeline_log, job.record, r.frame)
+		if job.state == .Asked {sync.cond_broadcast(&t.asked)}
+	}
+	return
 }
 
 // From the next frame on, as with Renderer_Desc.pipeline_thread: a window
@@ -373,6 +417,9 @@ renderer_pipelines_wait :: proc(r: ^Renderer, owner: ^rhi.Pipeline = nil, all :=
 	t := r.pipeline_thread if r != nil else nil
 	if t == nil {return}
 	sync.mutex_lock(&t.mutex)
+	for job in t.jobs {
+		if ((all || job.urgent) if owner == nil else job.owner == owner) && (job.state == .Asked || job.state == .Making) {pipeline_record_waited(r.pipeline_log, job.record)}
+	}
 	for {
 		waiting := false
 		for job in t.jobs {waiting ||= ((all || job.urgent) if owner == nil else job.owner == owner) && (job.state == .Asked || job.state == .Making)}

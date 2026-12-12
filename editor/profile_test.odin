@@ -108,6 +108,13 @@ profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^t
         waits={{busy=.Navigation,first_frame=2,last_frame=3,frames=2,first_ms=24,until_ms=31,longest_ms=7}}},true)
     testing.expect(t,frame.load.id==l.id && l.first_tick_frame==2 && l.physics_clear_frame==frame.load.frame)
     testing.expect(t,l.waits[0].longest_ms==7 && l.waits[0].first_frame==2 && l.waits[0].last_frame==3)
+    // What the frames lost to the pipelines of a load, as its records add up.
+    waited:=profile_load_out(nil,{id=10,kind=.Play,control_frame=102,pipelines_missing_at_control=2,
+        pipeline_records={asked=9,waited=3,late=2,ahead=4,ahead_idle=1,blocked=250*time.Millisecond,without=1500*time.Millisecond}},true)
+    testing.expect_value(t,waited.pipelines,Api_Profile_Load_Pipelines{blocked_ms=250,waited=3,late=2,missing_ms=1500,ahead=4,ahead_idle=1,missing_at_control=2})
+    said:=false
+    for note in waited.notes {said||=strings.contains(note,"waited 250 ms") && strings.contains(note,"At the first frame with control 2") && strings.contains(note,"profile.load with variants lists each")}
+    testing.expect(t,said,"its notes say what the frames waited for and went without, and where each is listed")
 }
 
 @(test)

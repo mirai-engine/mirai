@@ -87,6 +87,7 @@ Vk_Pipeline :: struct {
 	name_length: u8,
 	modules:     [2]vk.ShaderModule, // held while it lives (vk_module_take)
 	module_keys: [2]u64,
+	kept:        bool, // the driver confirmed it came from the pipelines kept across runs (pipeline_kept)
 }
 
 Vk_Accel :: struct {
