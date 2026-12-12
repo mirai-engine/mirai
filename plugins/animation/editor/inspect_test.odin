@@ -104,7 +104,8 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     testing.expectf(t,missing.code==api.INVALID_PARAMS && strings.contains(missing.message,"names no entity of the scene"),"%s",missing.message)
     a.session.mode=.Play
     world:=core.world_ref(&f.world,&f.info)
-    for _ in 0..<6 {
+    // At 60 Hz the sixth tick is still inside the 0.1 s hold. The seventh searches again.
+    for _ in 0..<5 {
         anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={0,0,-1},facing={0,0,-1},acceleration=10,braking=10})
         testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
     }
@@ -150,8 +151,14 @@ inspecting_a_rig_the_game_made_names_it_by_its_handle_and_reads_the_last_search_
     anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={1,0,0}})
     testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
     moving,ok:=preview_match(world,&a.app,f.rig)
-    testing.expect(t,ok && moving.result.requested.desired==mm.Vec3{1,0,0} &&
-        moving.result.searches==1 && moving.result.outcome==.Selected)
+    testing.expect(t,ok)
+    testing.expect_value(t,moving.result.requested.desired,mm.Vec3{1,0,0})
+    testing.expect_value(t,moving.result.searches,1)
+    testing.expect(t,moving.result.outcome==.Selected)
+    anim.match_goal(&f.world.requests,{rig=f.rig,mode=1,velocity={0,0,-1},desired={1,0,0}})
+    testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
+    turned,found:=preview_match(world,&a.app,f.rig)
+    testing.expect(t,found && turned.result.searches==2 && turned.result.requested.desired==mm.Vec3{1,0,0})
     // The set has no swimming clip. The walk still plays, even though it lost eligibility.
     anim.match_goal(&f.world.requests,{rig=f.rig,mode=3,desired={0,0,-2}})
     testing.expect(t,anim.animation_evaluate(world,&a.app,1.0/60))
