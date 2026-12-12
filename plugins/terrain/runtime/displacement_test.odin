@@ -66,7 +66,7 @@ displaced_chunks_split_their_cells_on_the_collider_and_join_their_neighbors :: p
     testing.expect_value(t,east,cells<<DETAIL+1)
     // The chunk beside it at level 0 builds the same vertices along their side.
     neighbor:Chunk_Mesh;chunk_mesh_init(&neighbor);defer chunk_mesh_destroy(&neighbor)
-    testing.expect(t,chunk_build(&s,{0,0,1},&neighbor,false))
+    testing.expect(t,chunk_build(&s,{0,0,1},&neighbor))
     chunk_in_terrain(&neighbor)
     shared:=0
     for p in neighbor.geometry.positions {

@@ -135,7 +135,8 @@ chunk_collision_masks_remove_flat_seams_and_preserve_convex_crests_and_source_bo
             p:=source_point(&volume,{x,y,z})
             source_set(&volume,{x,y,z},p.y+(crease?abs(p.x):0))
         }}}
-        testing.expect(t,chunk_build(&volume,{0,0,0},&mesh))
+        q:=quad_of(&volume)
+        testing.expect(t,volume_ground_build(&volume,&q,0,&mesh))
         chunk_in_terrain(&mesh)
         seams:=0
         for triangle:=0;triangle<len(mesh.geometry.indices);triangle+=3 {
@@ -163,11 +164,29 @@ chunk_visual_build_preserves_geometry_and_reuses_collision_buffers_for_all_sourc
         expected:Chunk_Mesh;chunk_mesh_init(&expected);defer chunk_mesh_destroy(&expected)
         if !testing.expect(t,chunk_build(source,{0,0,0},&expected)) {return}
         testing.expect(t,len(expected.geometry.indices)>0)
-        // A Heightfield shows without what it collides with, read apart (chunk_ground_build).
-        testing.expect_value(t,len(expected.disabled_edges)>0,source.kind==.Volume)
-        testing.expect_value(t,len(expected.heights)+len(expected.disabled_borders),0)
+        // Neither shows with what it collides with, read apart into the same buffers.
+        testing.expect_value(t,len(expected.disabled_edges)+len(expected.heights)+len(expected.disabled_borders),0)
+        q:=quad_of(source)
+        ground_build :: proc(s:^Source,q:^Quad,mesh:^Chunk_Mesh) -> bool {
+            return s.kind==.Volume?volume_ground_build(s,q,0,mesh):chunk_ground_build(s,{0,0,0},mesh)
+        }
+        ground:Chunk_Mesh;chunk_mesh_init(&ground);defer chunk_mesh_destroy(&ground)
+        if !testing.expect(t,ground_build(source,&q,&ground)) {return}
+        testing.expect_value(t,len(ground.disabled_edges)>0,source.kind==.Volume)
+        testing.expect_value(t,len(ground.heights)>0,source.kind==.Heightfield)
         for collision in ([5]bool{false,true,false,true,false}) {
-            if !testing.expect(t,chunk_build(source,{0,0,0},&reused,collision)) {return}
+            if collision {
+                if !testing.expect(t,ground_build(source,&q,&reused)) {return}
+                testing.expect(t,slice.equal(reused.geometry.positions[:],ground.geometry.positions[:]))
+                testing.expect(t,slice.equal(reused.geometry.indices[:],ground.geometry.indices[:]))
+                testing.expect(t,slice.equal(reused.disabled_edges[:],ground.disabled_edges[:]))
+                testing.expect(t,slice.equal(reused.disabled_borders[:],ground.disabled_borders[:]))
+                testing.expect(t,slice.equal(reused.heights[:],ground.heights[:]))
+                testing.expect_value(t,reused.columns,ground.columns);testing.expect_value(t,reused.rows,ground.rows)
+                testing.expect_value(t,reused.origin,ground.origin);testing.expect_value(t,reused.cell,ground.cell)
+                continue
+            }
+            if !testing.expect(t,chunk_build(source,{0,0,0},&reused)) {return}
             a,b:=&reused.geometry,&expected.geometry
             testing.expect(t,slice.equal(a.positions[:],b.positions[:]))
             testing.expect(t,slice.equal(a.normals[:],b.normals[:]))
@@ -178,24 +197,10 @@ chunk_visual_build_preserves_geometry_and_reuses_collision_buffers_for_all_sourc
             if testing.expect_value(t,len(reused.uv1s),len(expected.uv1s)) {
                 for uv,i in expected.uv1s {testing.expect_value(t,reused.uv1s[i],uv)}
             }
-            if collision {
-                if testing.expect_value(t,len(reused.disabled_edges),len(expected.disabled_edges)) {
-                    for mask,i in expected.disabled_edges {testing.expect_value(t,reused.disabled_edges[i],mask)}
-                }
-                if testing.expect_value(t,len(reused.disabled_borders),len(expected.disabled_borders)) {
-                    for mask,i in expected.disabled_borders {testing.expect_value(t,reused.disabled_borders[i],mask)}
-                }
-                if testing.expect_value(t,len(reused.heights),len(expected.heights)) {
-                    for height,i in expected.heights {testing.expect_value(t,reused.heights[i],height)}
-                }
-                testing.expect_value(t,reused.columns,expected.columns);testing.expect_value(t,reused.rows,expected.rows)
-                testing.expect_value(t,reused.origin,expected.origin);testing.expect_value(t,reused.cell,expected.cell)
-            } else {
-                testing.expect_value(t,len(reused.disabled_edges),0);testing.expect_value(t,len(reused.disabled_borders),0)
-                testing.expect_value(t,len(reused.heights),0)
-                testing.expect_value(t,reused.columns,0);testing.expect_value(t,reused.rows,0)
-                testing.expect_value(t,reused.origin,expected.origin);testing.expect_value(t,reused.cell,[3]f32{})
-            }
+            testing.expect_value(t,len(reused.disabled_edges),0);testing.expect_value(t,len(reused.disabled_borders),0)
+            testing.expect_value(t,len(reused.heights),0)
+            testing.expect_value(t,reused.columns,0);testing.expect_value(t,reused.rows,0)
+            testing.expect_value(t,reused.origin,expected.origin);testing.expect_value(t,reused.cell,[3]f32{})
         }
     }
 }
@@ -331,7 +336,7 @@ chunks_far_from_the_centre_of_a_large_terrain_keep_their_own_space :: proc(t:^te
     for z in 960..<1025 {for x in 960..<1025 {source_set(&source,{x,0,z},f32(x%7)*0.25)}}
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
     coord:=[3]i32{15,0,15}
-    testing.expect(t,chunk_build(&source,coord,&mesh,false))
+    testing.expect(t,chunk_build(&source,coord,&mesh))
     testing.expect_value(t,mesh.origin,chunk_origin(&source,coord))
     testing.expect(t,mesh.origin.x>6800 && mesh.origin.z>6800)
     size:=f32(64)*15.3

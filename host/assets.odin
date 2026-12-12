@@ -80,6 +80,7 @@ Assets_Mesh :: struct {
     morphs:u32,     // morph targets its file holds
     failed:bool,    // the stand-in of an asset that did not load
     generated:bool, // made by assets_mesh_generate: it has no file
+    collision_only:bool, // made by assets_collision_generate: triangles that collide, which nothing draws
     label:[ASSETS_LABEL_BYTES]u8, // of a generated one: what it is, as its maker said
     kind:render.Draw_Kind, // of a generated one: what its instances are, for the counts of the frames
     arriving:bool,  // what draws it asked for it and a job reads it (Assets.arrivals): no handle yet
@@ -797,26 +798,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
     base.text_set(entry.label[:],options.label)
     success:=false
     defer if !success {assets_generated_free(&entry,a.allocator)}
-    if options.collision {
-        cloned :: proc(source:[]$T,count:int,a:mem.Allocator) -> ([]T,bool) {
-            values,error:=make([]T,count,a)
-            if error!=nil {return nil,false}
-            copy(values,source)
-            return values,true
-        }
-        held:=&entry.collision
-        usable:bool
-        points:=len(collides.positions)
-        if held.positions,usable=cloned(collides.positions,points,a.allocator);!usable {return}
-        if held.indices,usable=cloned(collides.indices,len(collides.indices),a.allocator);!usable {return}
-        if held.normals,usable=cloned(collides.normals,points,a.allocator);!usable {return}
-        if len(collides.normals)==0 {geom.mesh_compute_normals(held.positions,held.indices,held.normals)}
-        if held.uvs,usable=cloned(collides.uvs,points,a.allocator);!usable {return}
-        if held.colors,usable=cloned(collides.colors,len(collides.colors),a.allocator);!usable {return}
-        materials:=collides.materials if slots>0 else nil
-        if held.materials,usable=cloned(materials,len(collides.indices)/3,a.allocator);!usable {return}
-        if entry.disabled_edges,usable=cloned(options.disabled_edges,len(options.disabled_edges),a.allocator);!usable {return}
-    }
+    if options.collision && !assets_collision_hold(&entry,collides,slots>0?collides.materials:nil,options.disabled_edges,a.allocator) {return}
     if len(options.hull_sizes)>0 {
         error:mem.Allocator_Error
         if entry.hull_points,error=make([]geom.Vec3,len(options.hull_points),a.allocator);error!=nil {return}
@@ -855,6 +837,30 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
     }
     success=true
     return assets_generated_register(a,entry),true
+}
+
+// Copies what collides of a generated mesh into its entry, with normals of
+// its own when it brings none. False without memory: assets_generated_free
+// lets go of what it copied.
+@(private="file")
+assets_collision_hold :: proc(entry:^Assets_Mesh,collides:geom.Mesh,materials:[]u32,disabled_edges:[]u8,allocator:mem.Allocator) -> bool {
+    cloned :: proc(source:[]$T,count:int,a:mem.Allocator) -> ([]T,bool) {
+        values,error:=make([]T,count,a)
+        if error!=nil {return nil,false}
+        copy(values,source)
+        return values,true
+    }
+    held:=&entry.collision
+    points:=len(collides.positions)
+    held.positions=cloned(collides.positions,points,allocator) or_return
+    held.indices=cloned(collides.indices,len(collides.indices),allocator) or_return
+    held.normals=cloned(collides.normals,points,allocator) or_return
+    if len(collides.normals)==0 {geom.mesh_compute_normals(held.positions,held.indices,held.normals)}
+    held.uvs=cloned(collides.uvs,points,allocator) or_return
+    held.colors=cloned(collides.colors,len(collides.colors),allocator) or_return
+    held.materials=cloned(materials,len(collides.indices)/3,allocator) or_return
+    entry.disabled_edges=cloned(disabled_edges,len(disabled_edges),allocator) or_return
+    return true
 }
 
 @(private="file")
@@ -934,6 +940,38 @@ assets_heightfield_generate :: proc(a:^Assets,field:Assets_Heightfield,label:=""
     }
     entry.bounds_min,entry.bounds_max=minimum,maximum
     return assets_generated_register(a,entry),true
+}
+
+// A generated mesh that is only what a Mesh collider takes: triangles, with
+// the edges of each that cannot be hit (disabled_edges, per triangle, or
+// none), so nothing draws it and the renderer never hears of it. Its maker
+// chose when it collides: the physics builds its tree in the tick that asks
+// for it, or takes the one its maker built (assets_mesh_collision_only).
+// Like assets_mesh_generate it has an id of its own and lives until
+// assets_mesh_release. A transaction: between frames.
+assets_collision_generate :: proc(a:^Assets,mesh:geom.Mesh,disabled_edges:[]u8=nil,label:="") -> (id:base.Asset_Id,ok:bool) {
+    count:=len(mesh.positions)
+    if count<3 || len(mesh.indices)<3 || len(mesh.indices)%3!=0 || len(mesh.normals)!=0 && len(mesh.normals)!=count {return}
+    for index in mesh.indices {if int(index)>=count {return}}
+    for position in mesh.positions {for value in position {if value-value!=0 {return}}}
+    if len(disabled_edges)!=0 && len(disabled_edges)!=len(mesh.indices)/3 {return}
+    for mask in disabled_edges {if mask&~u8(7)!=0 {return}}
+    if !assets_generated_room(a) {return}
+    entry:=Assets_Mesh{handle=ASSETS_MESH_NONE,generated=true,collision_only=true}
+    base.text_set(entry.label[:],label)
+    if !assets_collision_hold(&entry,{positions=mesh.positions,indices=mesh.indices,normals=mesh.normals},nil,disabled_edges,a.allocator) {
+        assets_generated_free(&entry,a.allocator)
+        return
+    }
+    entry.bounds_min,entry.bounds_max=geom.mesh_bounds(mesh.positions)
+    return assets_generated_register(a,entry),true
+}
+
+// Whether a mesh is one assets_collision_generate made.
+assets_mesh_collision_only :: proc(a:^Assets,id:base.Asset_Id) -> bool {
+    if a==nil {return false}
+    ref,known:=a.index[id]
+    return known && ref.kind==.Mesh && a.meshes[ref.index].collision_only
 }
 
 // Gives a generated mesh new geometry, keeping its id: what shows it shows

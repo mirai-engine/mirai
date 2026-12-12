@@ -16,7 +16,8 @@ import "mirai:std/jobs"
 import mm "mirai:std/math"
 
 // The chunks of the terrains: entities terrain makes under each one, whose
-// meshes, material values and colliders it writes (shared tables). Their Transform and
+// meshes and material values it writes (shared tables), and those of what
+// the terrains collide with, whose colliders it writes. Their Transform and
 // Parent it gives through commands: those tables have other writers.
 @(private)
 Chunk_Tables :: struct {
@@ -33,23 +34,21 @@ Chunk_Tables :: struct {
     fields:^core.Table(phys.Collider_Field),
 }
 
-// The slots of Physics_Settings the colliders of terrain chunks can still
+// The slots of Physics_Settings the colliders of the terrains can still
 // take in a call: what the simulation has, less the colliders the tables
-// hold. A chunk whose collider finds no slot shows its ground without it.
+// hold. A node whose collider finds no slot collides with nothing.
 Collider_Room :: struct {
     pass:u32,       // of the call they were counted in
     counted:bool,
-    slots:[2]int,   // of heightfields and meshes (collider_slot), left; before they are counted, what the call gave back
+    slots:[2]int,   // of heightfields and meshes (collider_room_slot), left; before they are counted, what the call gave back
     shapes:int,
-    starved:bool,   // a chunk waits for room
-    seen:core.Seen, // Collider when it began to wait
 }
 
 // A chunk shows nothing yet and a viewer is within this share of its
 // distance: the call that builds it waits for it.
 @(private) URGENT_REACH :: f32(0.5)
-// Where the bodies that move and the characters stand, for the colliders
-// they need at once. A partial list would leave the last bodies on coarse ground.
+// Where the bodies that move and the characters stand, for the ground they
+// need at once. A partial list would leave the last bodies on coarse ground.
 @(private)
 resident_bodies :: proc(resident:^Terrain_Resident,rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),worlds:^core.Table(core.World_Transform,.Read)) -> bool {
     clear(&resident.bodies)
@@ -64,9 +63,9 @@ resident_bodies :: proc(resident:^Terrain_Resident,rigids:^core.Table(phys.Rigid
     return true
 }
 
-// Chunk widths from a simulation source within which a chunk that takes a
-// collider is built in the call that wants it: the ground under a body and
-// where its motion takes it.
+// Chunk widths from a body or a simulation source within which what a chunk
+// collides with is read or built in the call that wants it: the ground under
+// it and where its motion takes it.
 @(private) GROUND_REACH :: f32(1)
 
 @(private)
@@ -118,15 +117,6 @@ shown_touched :: proc "contextless" (terrains:^core.Table(Terrain),c:^Chunk_Tabl
     return core.touched(terrains,&shown[0]) | core.touched(c.looks,&shown[1])
 }
 
-// What the pieces of a source collide with: those of a Heightfield with heights, at any depth,
-// those of a Volume with the triangles they show.
-@(private)
-collider_kind :: #force_inline proc "contextless" (kind:Source_Kind) -> phys.Collider_Kind {return kind==.Heightfield?.Heightfield:.Mesh}
-
-// The slots of Physics_Settings the colliders of a source take: 0 for heightfields, 1 for meshes.
-@(private)
-collider_slot :: #force_inline proc "contextless" (kind:Source_Kind) -> int {return collider_room_slot(collider_kind(kind))}
-
 // Which slots of Physics_Settings a collider takes: 0 for heightfields, 1 for meshes, -1 for neither.
 @(private)
 collider_room_slot :: #force_inline proc "contextless" (kind:phys.Collider_Kind) -> int {
@@ -140,7 +130,7 @@ collider_room_slot :: #force_inline proc "contextless" (kind:phys.Collider_Kind)
 @(private)
 room_take :: proc(resident:^Terrain_Resident,c:^Chunk_Tables,physics:phys.Physics_Settings,kind:phys.Collider_Kind,count:int) -> bool {
     room:=&resident.room
-    if room.pass!=resident.pass {room^={pass=resident.pass,starved=room.starved,seen=room.seen}}
+    if room.pass!=resident.pass {room^={pass=resident.pass}}
     if !room.counted {
         made:=phys.settings_capacities(physics)
         room.slots+={int(made.heightfields),int(made.meshes)}
@@ -167,7 +157,7 @@ room_left :: proc(resident:^Terrain_Resident,c:^Chunk_Tables,physics:phys.Physic
 @(private)
 room_give :: proc(resident:^Terrain_Resident,kind:phys.Collider_Kind,count:=1) {
     room:=&resident.room
-    if room.pass!=resident.pass {room^={pass=resident.pass,starved=room.starved,seen=room.seen}}
+    if room.pass!=resident.pass {room^={pass=resident.pass}}
     slot:=collider_room_slot(kind)
     if slot<0 {return}
     room.slots[slot]+=count
@@ -179,7 +169,7 @@ starved_report :: proc(problems:^core.Problems,e:core.Entity,a:^host.Assets,id:b
     name:[base.ASSET_ID_TEXT]u8
     names:=[2]string{"heightfields","meshes"}
     field:=names[max(collider_room_slot(kind),0)]
-    core.report(problems,e,"terrain.collider_budget","chunk (%d, %d, %d) of terrain source %s shows its ground without collider: it needs a slot of Physics_Settings.%s or .shapes and none is left; raise them, or set Terrain_Settings.collision_distance",coord.x,coord.y,coord.z,host.assets_name(a,id,&name),field)
+    core.report(problems,e,"terrain.collider_budget","node (%d, %d, %d) of terrain source %s collides with nothing: it needs a slot of Physics_Settings.%s or .shapes and none is left; raise them, or set Terrain_Settings.collision_distance",coord.x,coord.y,coord.z,host.assets_name(a,id,&name),field)
 }
 
 @(private)
@@ -197,7 +187,6 @@ resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:i
         if row<0 || core.entity_off(c.commands.entities,e) {continue}
         chunk:=c.chunks.values[row]
         if !chunk_entity_matches(c,e,owner.entity,chunk.coord,chunk.depth) {continue}
-        if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
         core.destroy(c.commands.entities,e)
     }
     // Its pieces go with it, and what it collides with.
@@ -220,7 +209,7 @@ chunk_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     index:=slot.index
     chunk:=&source.chunks[index]
     s:=&entry.source
-    mesh,ok:=chunk_publish(resident.assets,&slot.mesh,slot.key.collision,resident.picking,slot.patient)
+    mesh,ok:=chunk_publish(resident.assets,&slot.mesh,resident.picking,slot.patient)
     maps:Piece_Maps
     // The maps of a piece hold every sample at any level: one built again
     // only for its level keeps those it shows.
@@ -258,7 +247,7 @@ piece_show :: proc(resident:^Terrain_Resident,entry:^Data_Source,source:^Residen
     s:=&entry.source
     if chunk.mesh!={} {resident.stats.released+=1;resident.stats.meshes-=1}
     if !chunk.shown {resident.cut=true}
-    // A chunk that turns empty or stops being so gives or wants a collider (resident_colliders).
+    // A chunk that turns empty or stops being so changes what the levels are chosen from.
     if !chunk.shown || (chunk.mesh=={})!=(next.mesh=={}) {resident.marks+=1}
     if next.shared {
         resident_mesh_release(resident,chunk.mesh)
@@ -450,7 +439,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
         case .None:
         case .Build: work_timing_count(slot.reads?&data.counts.builds:&data.counts.levels,slot.timing)
         case .Page:  work_timing_count(&data.counts.pages,slot.timing)
-        case .Ground: work_timing_count(&data.counts.grounds,slot.timing)
+        case .Ground,.Solid: work_timing_count(&data.counts.grounds,slot.timing)
         }
     }
     entry:=data_find(data,slot.id)
@@ -458,7 +447,7 @@ work_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,
     switch slot.kind {
     case .None:
     // Let go: the fixed call that still wants it asks for it again (grounds_update).
-    case .Ground:
+    case .Ground,.Solid:
     case .Build:
         source:=slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
         if source!=nil && slot.index<len(source.chunks) {source.chunks[slot.index].working=false}
@@ -531,9 +520,8 @@ PUBLISH_VERTICES :: (CHUNK_CELLS_MAX+1)*(CHUNK_CELLS_MAX+1)
 PUBLISH_TIME :: 2*time.Millisecond
 
 // Takes what the jobs of the calls before made in this phase: every page,
-// and every build the call waits for (urgent, or a collider an edit changes
-// in a world that plays), which shows at once; then, of the builds that only
-// show, the nearest first (piece_near) within PUBLISH_VERTICES and
+// and every build the call waits for (urgent), which shows at once; then, of
+// the builds that only show, the nearest first (piece_near) within PUBLISH_VERTICES and
 // PUBLISH_TIME, at least one, which show with their neighbors (pieces_show).
 @(private)
 works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
@@ -542,7 +530,7 @@ works_take :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     count,spent:=0,0
     for slot,i in data.work {
         if !work_due(data,slot,phase) {continue}
-        if slot.kind!=.Build || slot.urgent || slot.waits {spent+=work_take(c,data,resident,slot,physics,problems,terrains);continue}
+        if slot.kind!=.Build || slot.urgent {spent+=work_take(c,data,resident,slot,physics,problems,terrains);continue}
         // One whose piece is gone only lets go: first.
         source:=slot.epoch==data.epoch?resident_source_find(resident,slot.id,slot.owner):nil
         distance:=f32(-1)
@@ -811,16 +799,8 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
                 piece_border(&levels,a,b,border)
                 if !node_pages_ready(data,resident,entry,i,border,chunk.wanted.tiles,urgent,phase,problems,terrains) {keep=true;waiting.pages+=1;break build}
             }
-            // While the world plays the next call waits for a build whose collider an edit
-            // changes (of its source or of a join): when it collides does not depend on the
-            // threads. A chunk of a Heightfield collides with every sample whatever border it
-            // shows, and a piece built again only for its levels keeps its collider. What
-            // streams in, or changes only its level, is never waited for: what showed there
-            // keeps showing and colliding until it is built. Nor is a node of a Volume.
-            same_collider:=chunk.shown && chunk.built.collision && chunk.revision==data_version(entry,i) && chunk.built.join==chunk.wanted.join && (s.kind==.Heightfield && i<chunks || chunk.bare && chunk.built==chunk.wanted)
-            edited:=chunk.shown && (chunk.revision!=data_version(entry,i) || chunk.built.join!=chunk.wanted.join)
-            waits:=!resident.picking && edited && !same_collider && chunk.wanted.collision && !(s.kind==.Volume && i>=chunks)
-            slot:=work_slot(data,urgent,!work_frame(urgent,waits))
+            // No call waits for a piece that shows something already: what collides there is built apart.
+            slot:=work_slot(data,urgent,!urgent)
             if slot==nil {
                 keep=true
                 waiting.slots+=1
@@ -829,7 +809,7 @@ terrain_schedule :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Da
             }
             edges:[4]Edge_Read
             if owner:=resident_owner_find(resident,source.owner,source.id);owner!=nil && s.kind==.Heightfield {edges=owner_edges(resident,data,owner)}
-            if !work_build(data,slot,entry,source.owner,i,chunk.wanted,urgent,phase,host.assets_limits(resident.assets),border,&source.join,edges,waits) {
+            if !work_build(data,slot,entry,source.owner,i,chunk.wanted,urgent,phase,host.assets_limits(resident.assets),border,&source.join,edges) {
                 name:[base.ASSET_ID_TEXT]u8
                 core.report(problems,source.owner,"terrain.memory","out of memory for the border of a piece of terrain source %s; it is built in a later frame: free memory, or make the source smaller",host.assets_name(resident.assets,entry.id,&name))
                 keep=true
@@ -865,9 +845,10 @@ pages_leave :: proc(data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_So
             switch {
             // And those of a chunk whose ground is read ahead of its turn.
             case index<chunks: if chunk.resident || chunk.working || index<len(each.grounds) && each.grounds[index].seen==resident.covered && .Reads in each.grounds[index].marks {chunk_pages_mark(s,index)}
-            // A node of a Volume keeps its blocks only while it is building or
-            // holds the active paging turn; other waiting roots release theirs.
-            case s.kind==.Volume: if chunk.working || each.node_paging==index+1 {
+            // A node of a Volume keeps its blocks only while it is building,
+            // holds the active paging turn or a move builds what it collides
+            // with; other waiting roots release theirs.
+            case s.kind==.Volume: if chunk.working || each.node_paging==index+1 || index<len(each.grounds) && each.grounds[index].seen==resident.covered && .Reads in each.grounds[index].marks {
                 low,high:=node_pages_region(s,&each.quad,index)
                 region_pages_mark(s,low,high)
             }
@@ -1033,7 +1014,6 @@ owner_publish :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resid
                 piece_hide(c,e)
                 append(&owner.spare,e)
             } else if chunk_entity_matches(c,e,owner.entity,coord,0,true) {
-                if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
                 core.destroy(c.commands.entities,e)
             }
         }
@@ -1062,7 +1042,6 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         return has && local==place
     }
     if !owner.reserved && chunk_entity_matches(c,e,owner.entity,coord,depth,true) && !placed(c,e,place) {
-        if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}
         core.destroy(c.commands.entities,e)
     }
     if owner.reserved {
@@ -1082,29 +1061,16 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         owner.chunks[slot]=e
         created=true
     }
-    kind:=collider_kind(s.kind)
-    wants:=owner.solid && chunk.built.collision && node.collide && chunk.mesh!={}
     old,has_old:=core.get(c.chunks,e)
     generated:=owner.reserved
     held,_:=render.mesh_of(c.meshes,c.generated,e)
-    collider,has:=core.get(c.colliders,e)
     joined:=depth==0 && chunk.built.join!=0
-    if has_old && old.depth==depth && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && core.has(c.generated,e)==generated && (has && collider.kind==kind)==wants && !appearance && !created {resident.stats.reused+=1;return}
+    if has_old && old.depth==depth && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && core.has(c.generated,e)==generated && !appearance && !created {resident.stats.reused+=1;return}
     core.add(c.chunks,e,Terrain_Chunk{owner.entity,coord,chunk.revision,chunk.built.lod,depth,joined})
     if owner.reserved && (created || !has_old) {core.enable(c.chunks,e)}
     if chunk.mesh=={} {
         piece_hide(c,e)
-        if has {core.remove(c.colliders,e);room_give(resident,collider.kind)}
         return
-    }
-    if wants && (!has || collider.kind!=kind) {
-        if !room_take(resident,c,physics,kind,1) {
-            // Its ground shows without it; it is tried again when the colliders change.
-            wants=false
-            resident.room.starved=true
-            resident.stats.starved+=1
-            starved_report(problems,owner.entity,resident.assets,entry.id,coord,kind,physics)
-        } else if has {room_give(resident,collider.kind)}
     }
     material:=chunk.shape.holed?piece_material(s,true):owner.material
     mesh:=render.Mesh_Renderer{mesh=chunk.mesh,shape=.None,material=material,shadows=true}
@@ -1123,12 +1089,6 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         core.add(c.meshes,e,mesh)
         core.add(c.looks,e,look)
     }
-    if wants {
-        made:=phys.COLLIDER_DEFAULT
-        made.kind=kind
-        core.add(c.colliders,e,made)
-        if !has && data.phase!=nil {data.phase.colliders+=1}
-    } else if has {core.remove(c.colliders,e);room_give(resident,collider.kind)}
 }
 
 @(private)
@@ -1280,7 +1240,7 @@ terrain_update :: proc(
     view:core.View,camera_views:core.Ref(camera.Camera_Views),worlds:^core.Table(core.World_Transform,.Read),sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),kept:^core.Table(scene.Far_Kept,.Read),physics:phys.Physics_Settings,
     loads:core.Ref(scene.Section_Loads),waits:^scene.Load_Waits,problems:^core.Problems,focus:Terrain_Focus,queries:^core.Ground_Queries,ground:^Terrain_Ground,
     rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),
-    grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),
+    grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),collision_meshes:^phys.Collider_Meshes,
 ) {
     c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
     if queries.open==nil {queries.open=ground_open}
@@ -1386,11 +1346,6 @@ terrain_update :: proc(
         }
     }
     full:=terrain_chunks_prune(&c,terrains,resident)
-    // Chunks shown without their collider try again once the colliders change.
-    if resident.room.starved && core.touched(c.colliders,&resident.room.seen) {
-        resident.room.starved=false
-        full=true
-    }
     for i:=len(resident.owners)-1;i>=0;i-=1 {
         owner:=&resident.owners[i]
         marker,known:=core.get(terrains,owner.entity)
@@ -1445,8 +1400,8 @@ terrain_update :: proc(
         // What stands for a section that is not loaded collides with nothing.
         for &owner in resident.owners {owner.far=kept!=nil && core.has(kept,owner.entity)}
         resident_joins(resident,data,terrains,ids,worlds,locals,problems)
-        resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,physics,problems,changed,focus)
-        resident_cut(resident,data,worlds)
+        resident_lod(resident,data,worlds,lod_views_of(view,camera_views,app),sources,simulation,settings,terrains,&c,problems,changed,focus)
+        resident_cut(resident,data)
         stream:=settings.resident_distance>0
         // Release pages freed by completed Volume nodes or evicted chunks before
         // scheduling new reads so the next Volume root reuses their sample budget.
@@ -1463,7 +1418,7 @@ terrain_update :: proc(
                 around=sources.ptr.items[:clamp(sources.ptr.count,0,scene.SOURCES_MAX)]
             }
             grounds_recover(&c,resident)
-            grounds_update(&c,data,resident,worlds,around,settings,time,frame.phase,physics,problems,terrains)
+            grounds_update(&c,data,resident,collision_meshes,worlds,around,settings,time,frame.phase,physics,problems,terrains)
             if time.playing {
                 for row in 0..<core.count(terrains) {
                     marker:=core.at(terrains,row)
@@ -1498,7 +1453,7 @@ terrain_update :: proc(
                 data.phase.urgent+=1
                 took=true
             }
-            resident_cut(resident,data,worlds)
+            resident_cut(resident,data)
             base.profile_end(zone)
             // Each round may open one more node over a chunk near a viewer (owner_cut).
             if took {data.phase.rounds+=1}
@@ -1564,7 +1519,6 @@ terrain_update :: proc(
     }
     // What the owners wrote as they showed is not a change for the next call.
     _=shown_touched(terrains,&c,&resident.shown)
-    if resident.room.starved {_=core.touched(c.colliders,&resident.room.seen)}
     zone=host.profile_part(app,"terrain ground")
     ground_update(ground,resident,data,terrains,colliders,worlds,focus,queries)
     base.profile_end(zone)

@@ -18,7 +18,7 @@ import mm "mirai:std/math"
 @(private="file")
 quad_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{}) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,view=view)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,view=view,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -395,10 +395,9 @@ a_terrain_opens_around_the_view_and_body_then_shows_its_chunks_as_they_arrive ::
     testing.expect(t,ok && piece_depth(&w,hit)>=0 && abs(hit.point.y)<1,"the body has ground in the first tick")
     first:=resident.stats.built
     testing.expectf(t,first<16,"the rest comes from jobs: %d pieces built in the first tick",first)
-    // While the world plays the next tick waits for a collider, so when it collides does not
-    // depend on the threads; no tick waits for what only shows.
+    // No tick waits for what only shows: what collides is read or built apart, in its own turn.
     for slot in w.data.work {
-        if slot.kind==.Build && !slot.urgent {testing.expect(t,slot.waits==slot.key.collision,"a build waits only for its collider")}
+        testing.expectf(t,slot.kind==.None || !slot.urgent,"a %v job the next call would wait for",slot.kind)
     }
     for _ in 0..<32 {
         quad_tick(&w,&resident,&app,settings,view)
@@ -567,7 +566,7 @@ heightfield_visual_completion_does_not_choose_the_next_body :: proc(t:^testing.T
         for tick in 0..<len(reference) {
             if delayed && tick<=6 {
                 for slot in w.data.work {
-                    if slot.kind==.Build && !slot.urgent && !slot.waits {slot.counter.pending=1}
+                    if slot.kind==.Build && !slot.urgent {slot.counter.pending=1}
                 }
             }
             terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=u64(tick)},view)
@@ -644,7 +643,7 @@ check_draw_slots :: proc(t:^testing.T,kind:Source_Kind,cells:int) {
             quad_viewer(&w,view.position)
             if delayed {
                 for slot in w.data.work {
-                    if slot.kind!=.Build || slot.urgent || slot.waits {continue}
+                    if slot.kind!=.Build || slot.urgent {continue}
                     q:=&resident.owners[0].quad
                     if slot.index<q.first[1] {continue}
                     if kind==.Volume {

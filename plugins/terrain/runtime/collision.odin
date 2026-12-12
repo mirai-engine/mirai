@@ -11,8 +11,10 @@ import phys "plugins:physics/runtime"
 import "mirai:std/base"
 import mm "mirai:std/math"
 
-// What a Heightfield collides with is apart from what it shows, and chosen
-// from the World alone: where its simulation sources and its bodies are, the
+// What a terrain collides with is apart from what it shows, and chosen from
+// the World alone. Here a Heightfield; a Volume in volume_collision.odin,
+// from the same marks, slots and rows. What a Heightfield collides with is
+// chosen from where its simulation sources and its bodies are, the
 // rows that collide already and the tick. No view, no streaming source, no
 // frame and no job decides it, so a world collides the same whoever looks at
 // it and at whatever frame rate.
@@ -56,7 +58,9 @@ Cover_Mark :: enum u8 {
     Within, // a chunk within Terrain_Settings.collision_distance of a simulation source
     Open,   // a node with one of those under it: its children collide in its place
     Member, // it collides
-    Reads,  // a chunk whose samples are read ahead of its turn: its pages stay (pages_leave)
+    Reads,  // a chunk whose samples are read ahead of its turn, or a node of a Volume a move builds: its pages stay (pages_leave)
+    Under,  // a node of a Volume with one that collides under it
+    Merge,  // a node of a Volume that takes the place of those that collide under it, in its turn
 }
 
 // The marks of node i in this call.
@@ -73,7 +77,7 @@ ground_member :: #force_inline proc "contextless" (ground:^Ground_Piece,pass:u32
 // out of Play in the call that chooses what shows. sources: those of the
 // simulation; out of Play, what the editor streams around.
 @(private)
-grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
+grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,meshes:^phys.Collider_Meshes,worlds:^core.Table(core.World_Transform,.Read),sources:[]scene.Source,settings:Terrain_Settings,time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
     resident.covered=pass
     // What this call writes is its own.
@@ -83,6 +87,9 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
     }
     members:=&resident.splits
     clear(members)
+    clear(&resident.moves)
+    // The moves of the Volumes after the ground of the Heightfields, whatever leaves this call.
+    defer volumes_update(c,data,resident,meshes,worlds,sources,settings,time,phase,physics,problems,terrains)
     // The terrains in the order of their rows, which a World that is copied keeps.
     for row in 0..<core.count(terrains) {
         e:=core.entity_at(terrains,row)
@@ -93,8 +100,11 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
         owner:=&resident.owners[o]
         entry:=data_find(data,owner.source)
         source:=entry!=nil?resident_source_find(resident,owner.source,owner.entity):nil
-        if source==nil || entry.source.kind!=.Heightfield || len(source.grounds)!=len(owner.nodes) {continue}
-        grounds_cover(resident,owner,u32(o),i32(row),entry,source,worlds,sources,settings,pass)
+        if source==nil || len(source.grounds)!=len(owner.nodes) {continue}
+        switch entry.source.kind {
+        case .Heightfield: grounds_cover(resident,owner,u32(o),i32(row),entry,source,worlds,sources,settings,pass)
+        case .Volume:      volume_cover(resident,owner,u32(o),entry,source,worlds,sources,settings,pass)
+        }
     }
     // What no longer collides gives its slot of Physics_Settings back before anything takes one.
     for row in 0..<core.count(c.grounds) {
@@ -384,7 +394,6 @@ grounds_room :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Reside
         ground.marks-={.Member}
         ground_remove(c,resident,at.source,i)
         if .Near not_in ground.marks {continue}
-        resident.room.starved=true
         resident.stats.starved+=1
         starved_report(problems,at.owner.entity,resident.assets,at.entry.id,quad_place(&at.entry.source,&at.owner.quad,i),.Heightfield,physics)
     }
@@ -603,7 +612,6 @@ ground_set :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident
     e:=ground.entity
     if !ground_entity_matches(c,e,owner.entity,i) {
         if !room_take(resident,c,physics,.Heightfield,1) {
-            resident.room.starved=true
             resident.stats.starved+=1
             starved_report(problems,owner.entity,resident.assets,entry.id,quad_place(&entry.source,&owner.quad,i),.Heightfield,physics)
             ground_remove(c,resident,source,i)
@@ -655,7 +663,7 @@ ground_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,source:^Residen
     ground:=&source.grounds[i]
     if ground.entity==core.NONE && ground.mesh=={} {return}
     if ground_entity_matches(c,ground.entity,source.owner,i) {
-        room_give(resident,.Heightfield)
+        if collider,has:=core.get(c.colliders,ground.entity);has {room_give(resident,collider.kind)}
         core.destroy(c.commands.entities,ground.entity)
         resident.marks+=1
     }
@@ -704,11 +712,12 @@ grounds_recover :: proc(c:^Chunk_Tables,resident:^Terrain_Resident) {
     }
 }
 
-// Whether chunk i of a Heightfield collides: by itself, or within a node above it.
+// Whether chunk i collides, by itself or within a node above it, or is in a
+// region of a Volume known to hold no surface.
 @(private)
 ground_covers :: proc "contextless" (source:^Resident_Source,q:^Quad,i:int) -> bool {
     for at:=i;at>=0 && at<len(source.grounds);at=quad_parent(q,at) {
-        if source.grounds[at].entity!=core.NONE {return true}
+        if source.grounds[at].entity!=core.NONE || source.grounds[at].empty {return true}
     }
     return false
 }

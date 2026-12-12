@@ -140,7 +140,7 @@ quadtree_nodes_and_chunks_of_mixed_levels_join_without_cracks_or_overlaps :: pro
         for i in pieces {
             if i<q.first[1] {
                 coord:=chunk_coord(&s,i)
-                testing.expect(t,chunk_build(&s,coord,&mesh,false,chunk_lod_border(&b,{int(coord.x),int(coord.z)})))
+                testing.expect(t,chunk_build(&s,coord,&mesh,chunk_lod_border(&b,{int(coord.x),int(coord.z)})))
             } else {
                 a,c:=quad_chunks(&q,i)
                 piece_border(&b,a,c,&border)

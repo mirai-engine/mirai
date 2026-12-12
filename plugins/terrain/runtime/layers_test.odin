@@ -235,8 +235,8 @@ a_piece_shows_the_weights_and_normals_of_every_sample_at_any_level :: proc(t:^te
     fine,coarse:Chunk_Mesh
     chunk_mesh_init(&fine);defer chunk_mesh_destroy(&fine)
     chunk_mesh_init(&coarse);defer chunk_mesh_destroy(&coarse)
-    testing.expect(t,chunk_build(&height,{0,0,0},&fine,false))
-    testing.expect(t,chunk_build(&height,{0,0,0},&coarse,false,{level=2,sides={2,2,2,2},corners={2,2,2,2}}))
+    testing.expect(t,chunk_build(&height,{0,0,0},&fine))
+    testing.expect(t,chunk_build(&height,{0,0,0},&coarse,{level=2,sides={2,2,2,2},corners={2,2,2,2}}))
     testing.expect(t,len(coarse.geometry.positions)<len(fine.geometry.positions))
     testing.expect_value(t,coarse.maps.size,[2]int{9,9})
     testing.expect(t,fine.maps.size==coarse.maps.size && slice_equal(fine.maps.control[:],coarse.maps.control[:]) && slice_equal(fine.maps.normal[:],coarse.maps.normal[:]),"the maps do not follow the level")
@@ -253,7 +253,7 @@ a_piece_shows_the_weights_and_normals_of_every_sample_at_any_level :: proc(t:^te
     steep.auto={enabled=true,slope={0.6,math.PI/2},height={-100,100},softness={0,0}}
     testing.expect(t,source_layer_set(&height,2,steep))
     for x in 0..<9 {for z in 0..<9 {source_set(&height,{x,0,z},f32(x)*3)}}
-    testing.expect(t,chunk_build(&height,{0,0,0},&fine,false))
+    testing.expect(t,chunk_build(&height,{0,0,0},&fine))
     testing.expect(t,weights_float(Weights(fine.maps.control[3*9+3]))[2]>0.99)
 }
 
@@ -272,7 +272,7 @@ color_and_roughness_painted_over_the_layers_reach_the_maps_and_the_file :: proc(
     testing.expect_value(t,source_edit(&s,{kind=.Tint,center={},radius=2,amount=1,color={2,0,0}}).error,Edit_Error.Color)
     testing.expect_value(t,source_edit(&s,{kind=.Roughness,center={},radius=2,amount=1,target=-1}).error,Edit_Error.Target)
     mesh:Chunk_Mesh;chunk_mesh_init(&mesh);defer chunk_mesh_destroy(&mesh)
-    testing.expect(t,chunk_build(&s,{1,0,1},&mesh,false))
+    testing.expect(t,chunk_build(&s,{1,0,1},&mesh))
     testing.expect_value(t,mesh.maps.paint[0],Paint{255,0,0,0})
     types:asset.Types;asset.types_init(&types);defer asset.types_destroy(&types)
     path:=fmt.tprintf("%s/paint.terrain",base.test_folder(t,"terrain"))

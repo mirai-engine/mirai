@@ -39,8 +39,8 @@ chunks_on_a_shared_edge_read_the_terrain_beside_them :: proc(t:^testing.T) {
     ma,mb:Chunk_Mesh
     chunk_mesh_init(&ma);defer chunk_mesh_destroy(&ma)
     chunk_mesh_init(&mb);defer chunk_mesh_destroy(&mb)
-    testing.expect(t,chunk_build(&a,{1,0,0},&ma,true,{},into_a))
-    testing.expect(t,chunk_build(&b,{0,0,0},&mb,true,{},into_b))
+    testing.expect(t,chunk_build(&a,{1,0,0},&ma,{},into_a))
+    testing.expect(t,chunk_build(&b,{0,0,0},&mb,{},into_b))
     // Vertices of the edge in the space of a.
     edge_a,edge_b:=0,0
     for p,i in ma.geometry.positions {

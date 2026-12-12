@@ -41,6 +41,7 @@ Chunk_Join :: struct {
     lift:f32,
     cuts:[]Join_Cut, // Heightfield
     edges:[4]Edge_Read, // Heightfield: the terrains beside it (adjacency.odin)
+    coarse:bool,     // Volume: the ground from its coarse grid wherever it is read by pages, whatever pages are in memory: what a node above the chunks collides with
 }
 
 // Whether a cell of a Heightfield is a hole: of the source, or one a Volume takes.
@@ -84,10 +85,11 @@ join_band_chunk :: proc "contextless" (s:^Source,index:int,level:u8) -> bool {
 }
 
 // The height of a sample of a Heightfield: from its page, or from the coarse
-// grid while the page is in its block.
-join_height :: proc "contextless" (g:^Source,x,z:int) -> f32 {
+// grid while the page is in its block; coarse: from the coarse grid of one
+// read by pages, wherever its pages are.
+join_height :: proc "contextless" (g:^Source,x,z:int,coarse:=false) -> f32 {
     x,z:=clamp(x,0,int(g.samples.x)-1),clamp(z,0,int(g.samples.z)-1)
-    if grid_absent(&g.field,x/PAGE+g.field.counts.x*(z/PAGE)) {
+    if coarse && g.field.paged || grid_absent(&g.field,x/PAGE+g.field.counts.x*(z/PAGE)) {
         if !grid_none(&g.coarse.heights) {return coarse_height(g,x,z)}
     }
     return grid_get(&g.field,x,z)
@@ -98,7 +100,7 @@ join_height :: proc "contextless" (g:^Source,x,z:int) -> f32 {
 join_ground_distance :: proc "contextless" (s:^Source,join:Chunk_Join,p:[3]int) -> f32 {
     g:=join.ground
     x,z:=join.offset.x+p.x,join.offset.y+p.z
-    h:=join_height(g,x,z)
+    h:=join_height(g,x,z,join.coarse)
     band:=s.cell*SDF_BAND_CELLS
     // Along y, not the normal: linear between samples, so on the sides of the
     // box the surface runs on the edges of the Heightfield.

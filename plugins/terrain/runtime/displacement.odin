@@ -256,7 +256,7 @@ terrain_displace :: proc(
         item.params={}
         item.rest,item.made,item.settle=0,0,false
         if !chunk_detail_build(&entry.source,item.coord,{},item.detail,item.want,&d.building) || !chunk_render_prepare(&d.building,host.assets_limits(assets)) {continue}
-        mesh,ok:=chunk_publish(assets,&d.building,false)
+        mesh,ok:=chunk_publish(assets,&d.building)
         if !ok {continue}
         m:=&d.building.maps
         control,made:=host.assets_texture_generate(assets,mem.slice_to_bytes(m.control[:]),m.size.x,m.size.y,false,"terrain displaced control",texels=true)

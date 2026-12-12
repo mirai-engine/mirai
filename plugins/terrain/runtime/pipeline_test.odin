@@ -18,7 +18,7 @@ import "mirai:std/jobs"
 pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true,tick:=u64(0)) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
     if view.size.x>0 && view.size.y>0 {source_place(w,view.position)}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,tick=tick},{phase=phase},view)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,tick=tick},{phase=phase},view,meshes=&w.collision_meshes)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -516,13 +516,14 @@ a_volume_lets_go_of_the_blocks_far_from_its_viewers_and_reading_them_again_keeps
         s:=&w.data.entries[0].source
         testing.expect(t,source_paged(s),"a Volume on disk is read by blocks")
         resident_chunks:=core.count(&w.chunks)
-        testing.expect(t,resident_chunks>0 && resident_chunks<32,"only the chunks near the viewer are resident")
+        // At most the 4 by 2 by 4 chunks within reach of it, of 128.
+        testing.expectf(t,resident_chunks>0 && resident_chunks<=32,"only the chunks near the viewer are resident: %d",resident_chunks)
         testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE_VALUES/4,"only the blocks they read are in memory")
         testing.expect(t,w.data.stats.pages_read>0,"the chunks farther from the viewer read their blocks in jobs")
         hit,ok:=phys.raycast({&w.state},near+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && abs(hit.point.y)<1e-3,"the top of the box: %v",hit.point)
-        _,ok=phys.raycast({&w.state},{50,20,50},{0,-1,0})
-        testing.expect(t,!ok,"far from the viewer there is no collider")
+        hit,ok=phys.raycast({&w.state},{50,20,50},{0,-1,0})
+        testing.expect(t,ok && piece_depth(&w,hit)>0,"far from the viewer a node collides, read by blocks that went")
         // Excavate near the viewer, once what it reads there came and is built.
         pipeline_built(&w,&resident,&app,settings)
         dig(&w.terrain_requests,{kind=.Carve,center=near,radius=2,amount=1},owner)
@@ -782,12 +783,13 @@ jobs_that_can_wait_find_room_while_half_of_the_slots_are_free :: proc(t:^testing
     testing.expect(t,work_room(&data) && work_slot(&data,false,false)!=nil)
 }
 
-// A body that moves over a streamed Volume never makes a call wait: the
-// chunks it comes near are built in jobs no call waits for, their pages read
-// in jobs, while the node shown over them keeps colliding under it; they
-// collide once built.
+// A body that moves over a streamed Volume stands on its chunks in the call
+// that finds it there, whatever shows: that call builds what collides within
+// GROUND_REACH of it and waits for those jobs alone. No piece that shows is
+// built in it, and what collides under the body is the same entity once the
+// pieces that show there come.
 @(test)
-a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_showed :: proc(t:^testing.T) {
+a_body_moving_over_a_streamed_volume_stands_on_its_chunks_at_once_whatever_shows_there :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{321,322}
     pipeline_source(t,root,.Volume,{129,33,129},16,id)
@@ -809,18 +811,20 @@ a_body_moving_over_a_streamed_volume_never_waits_and_keeps_colliding_with_what_s
         hit,ok:=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
         if !testing.expectf(t,ok && piece_depth(&w,hit)>0,"far from the body a node collides (%d threads)",threads) {return}
         built:=resident.stats.built
-        // The body goes where only a node shows: no piece there is urgent, and no job is waited for.
+        // The body goes where only a node shows: no piece there is urgent, and no job that shows is waited for.
         source_place(&w,far)
         pipeline_tick(&w,&resident,&app,settings)
-        for slot in w.data.work {testing.expectf(t,slot.kind==.None || !slot.urgent && !slot.waits,"%d threads: a %v job the next call would wait for",threads,slot.kind)}
+        for slot in w.data.work {testing.expectf(t,slot.kind==.None || !slot.urgent,"%d threads: a %v job the next call would wait for",threads,slot.kind)}
         for chunk in resident.sources[0].chunks {testing.expect(t,!chunk.urgent,"no piece is built in the call that wants it")}
         testing.expect_value(t,resident.stats.built,built)
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        testing.expectf(t,ok && piece_depth(&w,hit)>0 && abs(hit.point.y)<1.5,"the node goes on colliding under the body: %v",hit.point)
-        // What the jobs build shows and collides in the calls after.
+        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides in the call that finds it there (%d threads): %v",threads,hit.point)
+        under:=hit.entity
+        // What the jobs build shows in the calls after, and changes nothing under the body.
         pipeline_built(&w,&resident,&app,settings)
+        testing.expect(t,resident.stats.built>built,"the pieces near the body come from jobs")
         hit,ok=phys.raycast({&w.state},far+{0,20,0},{0,-1,0})
-        testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y)<1e-3,"the chunk under the body collides once built (%d threads): %v",threads,hit.point)
+        testing.expectf(t,ok && hit.entity==under && abs(hit.point.y)<1e-3,"the same chunk collides under the body once what shows there is built (%d threads): %v",threads,hit.point)
         testing.expect_value(t,w.problems.count,0)
     }
 }

@@ -93,7 +93,10 @@ collider_round_fits :: proc "contextless" (collider:Collider,scale:[3]f32) -> bo
 // trees are built in jobs (a tick reads no file and builds no tree of a
 // mesh): the bodies that wait for them are made in a later tick. A generated
 // mesh is copied in the tick that asks, as it may change or go meanwhile; a
-// primitive is made then.
+// primitive is made then. A mesh that is only collision
+// (host.assets_collision_generate) collides in the tick its maker names it,
+// whatever the threads: with the tree its maker built ahead
+// (collider_tree_give), or one built in that tick.
 // Plain shared data: no world holds it, so a rollback or a copy reads the
 // same; a tick that resimulates waits for the job instead of waiting a tick.
 @(storage,host,shared,free="collider_meshes_destroy")
@@ -434,9 +437,11 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
         }
     }
     key:=Collider_Mesh_Key{mesh,mesh=={}?shape:host.Shape.None,scale}
+    // Its maker chose the tick it collides in: no job decides it.
+    inline:=jobs_inline(s) || generated && host.assets_mesh_collision_only(s.app.assets,mesh)
     if known,found:=meshes.entries[key];found {
         if !intrinsics.atomic_load(&known.ready) {
-            if !jobs_inline(s) {return nil,true}
+            if !inline {return nil,true}
             jobs.wait(meshes.js,jobs.OWNER,&meshes.counter)
         }
         if known.size==size && known.time==time {return known.built.triangles!=nil?&known.built:nil,false}
@@ -469,7 +474,7 @@ mesh_cached :: proc(s:^Sync,mesh:base.Asset_Id,shape:host.Shape,scale:[3]f32) ->
                 return nil,false
             }
         }
-        if !jobs_inline(s) {
+        if !inline {
             meshes.js=&s.app.jobs
             jobs.run(meshes.js,jobs.OWNER,.Background,collider_mesh_build,entry,&meshes.counter)
             return nil,true
@@ -495,14 +500,54 @@ collider_mesh_build :: proc(entry:^Collider_Mesh,worker:int) {
     context.allocator=runtime.heap_allocator()
     runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
     defer intrinsics.atomic_store(&entry.ready,true)
-    scale:=entry.scale
     from:=entry.from.geometry if entry.from!=nil else entry.copy
-    positions:=make([]geom.Vec3,len(from.positions),context.temp_allocator)
-    for position,at in from.positions {positions[at]=position*scale}
-    if !sim.mesh_build(&entry.built,{positions,from.indices[:],entry.disabled,inside_out(scale)},entry.allocator) {entry.built={}}
+    collider_tree_build(&entry.built,from.positions[:],from.indices[:],entry.disabled,entry.scale)
     geom.mesh_buffer_destroy(&entry.copy)
     delete(entry.disabled)
     entry.disabled=nil
+}
+
+// The tree of the triangles of a Mesh collider, as the physics builds it and
+// whoever makes one ahead holds it (collider_tree_build).
+Collider_Tree :: sim.Mesh
+
+// The tree of the triangles of a Mesh collider at a scale, as the physics
+// builds it, for whoever makes the collision of a generated mesh ahead of the
+// tick that names it (a job of the terrain): on any thread, in memory of the
+// heap. False, with built empty, for triangles that make none.
+collider_tree_build :: proc(built:^Collider_Tree,positions:[]geom.Vec3,indices:[]u32,disabled_edges:[]u8,scale:[3]f32) -> bool {
+    context.allocator=runtime.heap_allocator()
+    runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+    scaled:=make([]geom.Vec3,len(positions),context.temp_allocator)
+    if len(scaled)!=len(positions) {built^={};return false}
+    for position,at in positions {scaled[at]=position*scale}
+    if !sim.mesh_build(built,{scaled,indices,disabled_edges,inside_out(scale)},runtime.heap_allocator()) {built^={};return false}
+    return true
+}
+
+// Lets go of a tree collider_tree_build made that no collider took.
+collider_tree_free :: proc(built:^Collider_Tree) {sim.mesh_release(built,runtime.heap_allocator())}
+
+// Gives the tree collider_tree_build made of the triangles of a generated
+// mesh at a scale: a Mesh collider that names the mesh at that scale takes it
+// in the tick that asks, and builds none. The meshes own it from here on,
+// until the mesh is released. False, with the tree let go, for a mesh that is
+// not generated, one that has a tree at that scale already, or without memory.
+collider_tree_give :: proc(meshes:^Collider_Meshes,assets:^host.Assets,mesh:base.Asset_Id,scale:[3]f32,built:^Collider_Tree) -> bool {
+    defer if built.triangles!=nil {collider_tree_free(built)}
+    key:=Collider_Mesh_Key{mesh,.None,scale}
+    if meshes==nil || built.triangles==nil || !host.assets_mesh_generated(assets,mesh) || key in meshes.entries {return false}
+    heap:=runtime.heap_allocator()
+    entry,error:=new(Collider_Mesh,heap)
+    if error!=nil {return false}
+    entry^={scale=scale,generated=true,ready=true,built=built^,allocator=heap}
+    if _,error=map_insert(&meshes.entries,key,entry);error!=nil {
+        entry.built={}
+        free(entry,heap)
+        return false
+    }
+    built^={}
+    return true
 }
 
 // What a slot of geometry of the simulation was made from. Colliders made from the same (kind, mesh or

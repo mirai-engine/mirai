@@ -212,14 +212,16 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     resident:Terrain_Resident
     defer terrain_resident_free(&resident)
     shown:=make([]Resident_Chunk,16)
+    grounds:=make([]Ground_Piece,16)
     chunks:=make([]core.Entity,16)
-    append(&resident.sources,Resident_Source{id={3,3},owner=e,chunks=shown})
+    append(&resident.sources,Resident_Source{id={3,3},owner=e,chunks=shown,grounds=grounds})
     append(&resident.owners,Resident_Owner{entity=e,source={3,3},chunks=chunks,solid=true})
-    defer {delete(shown);delete(chunks);clear(&resident.sources);clear(&resident.owners)}
+    defer {delete(shown);delete(grounds);delete(chunks);clear(&resident.sources);clear(&resident.owners)}
+    // What collides is apart from what shows: an entity of its own for each chunk that does.
     for x in 0..<4 {
         if x==2 {continue}
-        chunks[x]=core.create(&w.entities)
-        core.add(&w.colliders,chunks[x],phys.Collider{kind=.Heightfield})
+        grounds[x].entity=core.create(&w.entities)
+        core.add(&w.colliders,grounds[x].entity,phys.Collider{kind=.Heightfield})
         shown[x].shown=true
     }
     shown[5].shown=true
@@ -255,8 +257,8 @@ the_chunks_of_a_terrain_without_collider_are_unloaded_ground :: proc(t:^testing.
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==6 && len(unloaded)==1 && mm.aabb_contains(unloaded[0],{{-16,0,0},{0,0,16}}))
     // Chunk 2 loads: one box fewer.
-    chunks[2]=core.create(&w.entities)
-    core.add(&w.colliders,chunks[2],phys.Collider{kind=.Heightfield})
+    grounds[2].entity=core.create(&w.entities)
+    core.add(&w.colliders,grounds[2].entity,phys.Collider{kind=.Heightfield})
     test_world_settle(&w)
     q=ground_step(&w,&resident)
     testing.expect(t,len(q.unloaded)==5 && len(unloaded)==1)

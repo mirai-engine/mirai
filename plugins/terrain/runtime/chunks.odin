@@ -117,18 +117,18 @@ chunk_region :: proc "contextless" (s:^Source,coord:[3]i32) -> (low,high:[3]int,
     return low,high,true
 }
 
-// lod: the level of the chunk and of what it shares. collision: of a Volume,
-// which collides with the triangles it shows; what a Heightfield collides
-// with is read apart (chunk_ground_build). The chunk is in its own space
-// (chunk_place): its entity stands at mesh.origin of its terrain.
-chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=true,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
-    chunk_build_terrain(s,coord,mesh,collision,lod,join) or_return
+// lod: the level of the chunk and of what it shares. What a terrain collides
+// with is built apart (chunk_ground_build, volume_ground_build). The chunk
+// is in its own space (chunk_place): its entity stands at mesh.origin of its
+// terrain.
+chunk_build :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
+    chunk_build_terrain(s,coord,mesh,lod,join) or_return
     chunk_place(s,coord,mesh)
     return true
 }
 
 // The visible mesh of node index of the tree (above the chunks), in its own
-// space, without collider. A Heightfield node shows its region at lod.level
+// space. A Heightfield node shows its region at lod.level
 // from the coarse grid, joined by its border; the vertices on the sides of
 // its region that another piece shares are locked, so the levels the
 // renderer makes of it meet whatever is beside it. A Volume node is the
@@ -152,18 +152,19 @@ node_build :: proc(s:^Source,q:^Quad,index:int,lod:Chunk_Lod,border:^Piece_Borde
         if !piece_build(s,{low=low,high=high,level=lod.level,coarse=true,tiles=tiles,
                            border=border,holes=holes,cuts=join.cuts,spacing=spacing,edges=&edges},mesh) {return false}
     case .Volume:
-        if !node_volume_build(s,q,index,mesh,join) {return false}
+        if !node_volume_surface(s,q,index,mesh,join) || !volume_palette(s,mesh) {return false}
     }
     chunk_place(s,quad_place(s,q,index),mesh)
     return true
 }
 
-// The surface of node index of a Volume into mesh.geometry, welded, with its
-// palette. Its region is extracted in tiles of at most VOLUME_NODE_CELLS
-// cells a side, each from a window of its own samples: the sides between
-// two tiles at the level of the node, those of the region at level 0.
+// The surface of node index of a Volume into mesh.geometry, welded: what it
+// shows and what it collides with. Its region is extracted in tiles of at
+// most VOLUME_NODE_CELLS cells a side, each from a window of its own
+// samples: the sides between two tiles at the level of the node, those of
+// the region at level 0.
 @(private)
-node_volume_build :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Chunk_Join) -> bool {
+node_volume_surface :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Chunk_Join) -> bool {
     m:=&mesh.geometry
     level:=node_volume_level(q,index)
     halo:=node_volume_halo(q,index)
@@ -198,9 +199,43 @@ node_volume_build :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:Chun
         for i in m.indices {append(&merged.indices,first+i)}
     }}}
     geom.mesh_buffer_clear(m)
-    if len(merged.indices)==0 {return volume_palette(s,mesh)}
-    if !geom.mesh_weld(geom.mesh_buffer_view(merged),0,m) {return false}
-    return volume_palette(s,mesh)
+    return len(merged.indices)==0 || geom.mesh_weld(geom.mesh_buffer_view(merged),0,m)
+}
+
+// The surface of the chunk low..high of a Volume into mesh.geometry, welded:
+// every sample, what it shows and what it collides with. edges: with the
+// edges of its triangles that cannot be hit across its faces
+// (mesh.disabled_edges), which only what collides reads.
+@(private)
+chunk_volume_surface :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,edges:bool,join:Chunk_Join) -> bool {
+    m:=&mesh.geometry
+    grid:geom.Scalar_Grid
+    surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join)
+    if !ok {return false}
+    if !surface {return true}
+    if geom.isosurface(grid,low,high,m)!=.None {return false}
+    if !geom.mesh_weld(geom.mesh_buffer_view(m),0,&mesh.welded) {return false}
+    previous:=mesh.geometry
+    mesh.geometry=mesh.welded
+    mesh.welded=previous
+    return !edges || chunk_volume_edges(s,grid,low,high,mesh,m)
+}
+
+// What node index of a Volume collides with, alone and in its own space
+// (chunk_place): the triangles of its surface as the piece that shows there
+// extracts them (a chunk every sample, a node above them at its level),
+// without what only shows (palette, maps, levels), and of a chunk the edges
+// that cannot be hit. No triangle where its region holds no surface. The
+// call that needs the ground asks for it, whatever shows there.
+volume_ground_build :: proc(s:^Source,q:^Quad,index:int,mesh:^Chunk_Mesh,join:=Chunk_Join{}) -> bool {
+    chunk_mesh_clear(mesh)
+    if s.kind!=.Volume || index<0 || index>=quad_total(q) {return false}
+    if index<q.first[1] {
+        low,high,valid:=chunk_region(s,chunk_coord(s,index))
+        if !valid || !chunk_volume_surface(s,low,high,mesh,true,join) {return false}
+    } else if !node_volume_surface(s,q,index,mesh,join) {return false}
+    chunk_place(s,quad_place(s,q,index),mesh)
+    return true
 }
 
 // The place of a chunk in its terrain: the lowest corner of its cells.
@@ -247,26 +282,13 @@ chunk_detail_build :: proc(s:^Source,coord:[3]i32,lod:Chunk_Lod,detail:u8,fine:[
 }
 
 @(private)
-chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,collision:=true,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
+chunk_build_terrain :: proc(s:^Source,coord:[3]i32,mesh:^Chunk_Mesh,lod:=Chunk_Lod{},join:=Chunk_Join{}) -> bool {
     chunk_mesh_clear(mesh)
     low,high,valid:=chunk_region(s,coord)
     if !valid {return false}
+    // Every sample: what is far shows through the nodes above, at the levels the renderer makes of them.
+    if s.kind==.Volume {return chunk_volume_surface(s,low,high,mesh,false,join) && volume_palette(s,mesh)}
     m:=&mesh.geometry
-    if s.kind==.Volume {
-        grid:geom.Scalar_Grid
-        // Every sample: what is far shows through the nodes above, at the levels the renderer makes of them.
-        surface,ok:=chunk_volume_window(s,low,high,&mesh.samples,&grid,join)
-        if !ok {return false}
-        if surface {
-            if geom.isosurface(grid,low,high,m)!=.None {return false}
-            if !geom.mesh_weld(geom.mesh_buffer_view(m),0,&mesh.welded) {return false}
-            previous:=mesh.geometry
-            mesh.geometry=mesh.welded
-            mesh.welded=previous
-            if collision && !chunk_volume_edges(s,grid,low,high,mesh,m) {return false}
-        }
-        return volume_palette(s,mesh)
-    }
     columns,rows:=high.x-low.x+1,high.z-low.z+1
     mesh.grid=true
     if lod!={} {
@@ -567,11 +589,11 @@ chunk_heightfield_borders :: proc(s:^Source,low,high:[3]int,mesh:^Chunk_Mesh,cut
     return true
 }
 
-// picking keeps the triangles on the CPU, with or without a collider: the
-// editor picks a chunk far from the view by them. levels: as chunk_render_prepare made it.
-chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,collision:=true,picking:=false,levels:=false) -> (id:base.Asset_Id,ok:bool) {
+// picking keeps the triangles on the CPU: the editor picks a chunk by them.
+// levels: as chunk_render_prepare made it.
+chunk_publish :: proc(a:^host.Assets,mesh:^Chunk_Mesh,picking:=false,levels:=false) -> (id:base.Asset_Id,ok:bool) {
     if len(mesh.geometry.indices)==0 {return {},true}
-    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=picking || collision,disabled_edges=mesh.disabled_edges[:],label="terrain chunk",kind=.Terrain}
+    options:=host.Mesh_Generate_Options{no_lods=!levels || !mesh.render_ready,collision=picking,label="terrain chunk",kind=.Terrain}
     if mesh.render_ready {
         options.render_geometry=&mesh.render
     } else if mesh.grid {
