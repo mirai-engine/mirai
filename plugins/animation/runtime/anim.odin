@@ -1520,6 +1520,12 @@ animation_requests_serve :: proc(requests:^Animation_Requests,settings:Animation
     events:^Animation_Events,modifiers:^Modifier_Runtime,characters:core.Ref(Character_Assets),
     motion:^Motion_Runtime) {
     if time.playing && playback.previewed {
+        // A copy already dropped Edit's queues and may have accepted game requests.
+        // Only an in-place start still owns the preview queues.
+        if requests.preview {
+            empty:Animation_Requests
+            core.value_copy(requests,&empty,type_info_of(Animation_Requests))
+        }
         for &state in playback.states {playing_start(&state)}
         clear(&playback.searches)
         for &state in actions.states {

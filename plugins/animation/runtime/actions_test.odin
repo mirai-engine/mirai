@@ -399,6 +399,10 @@ the_preview_of_the_editor_does_not_travel_into_a_play :: proc(t:^testing.T) {
     testing.expect(t,test_world_copy(play,edit))
     testing.expect(t,tick(play,&cache,&app,&content,&events,true))
     testing.expect(t,!play.actions.states[0].slots[0].active && len(play.requests.timeline.items)==0,"the actor plays nothing the editor left")
+    // A tool can also start the playing clock on the very world it scrubbed.
+    testing.expect(t,tick(edit,&cache,&app,&content,&events,true))
+    testing.expect(t,!edit.actions.states[0].slots[0].active && len(edit.requests.timeline.items)==0,
+        "an in-place start drops the preview action and seek")
     play_at(&play.requests,entity,"attack",0)
     testing.expect(t,tick(play,&cache,&app,&content,&events,true))
     slot:=play.actions.states[0].slots[0]

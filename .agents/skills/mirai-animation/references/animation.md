@@ -150,7 +150,8 @@ Small clip sets work too: run `skeleton.body.detect` (or `skeleton.body.set`), t
 
 - Direct `.anim` with empty `clip` plays clip 0 (`ANIMATION_DEFAULT`). `library` overrides clips
   of a `.character` by name (absent clip: `Missing_Clip`); ignored on direct `.anim`.
-- **Edit vs Play.** Copying Edit leaves its animation requests behind. The first Play input
+- **Edit vs Play.** Copying Edit leaves its animation requests behind. Starting on the same
+  world drops those queues at the first playing Input or Fixed step. The first playing step
   discards preview clocks, matching history, actions, solver state and aged events. Requests
   and events already sent to the new world stay. Playback starts from components, including
   saved progress. A paused game or a restored Play snapshot keeps its simulation state.
