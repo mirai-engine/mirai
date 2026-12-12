@@ -167,7 +167,7 @@ resident_owner_remove :: proc(c:^Chunk_Tables,resident:^Terrain_Resident,index:i
     owner:=&resident.owners[index]
     for e in owner.chunks {
         row:=core.raw_row(core.raw(c.chunks),e)
-        if row<0 {continue}
+        if row<0 || core.entity_off(c.commands.entities,e) {continue}
         chunk:=c.chunks.values[row]
         if !chunk_entity_matches(c,e,owner.entity,chunk.coord,chunk.depth) {continue}
         if collider,has:=core.get(c.colliders,e);has {room_give(resident,collider.kind)}

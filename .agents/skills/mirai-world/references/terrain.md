@@ -12,9 +12,17 @@ depth > 0 = `2^depth` node; no `core.Id`, not saved). Each chunk sits at `chunk_
 (`chunk_place`) so kilometer-scale worlds keep f32 precision. Empty resident chunks retain their
 entity for edits.
 Children share the source's material slot and inherit owner `Material_Values` color/emission.
-`terrain_update` writes `Terrain_Chunk`, `Mesh_Renderer`, `Material_Values`, `Collider`, and emits
-new chunk `Transform`/`Parent` via `core.Commands`. Reloads trigger on registry `terrain_stamp`
-change; changing `Terrain.source` retires old children; local edits keep unaffected chunk entities.
+`terrain_update` writes `Terrain_Chunk` and `Collider`, and emits new chunk `Transform` and
+`Parent` via `core.Commands`. A Volume or a Heightfield in Edit uses `Mesh_Renderer` and
+`Material_Values`. In Play a Heightfield publishes both together in one derived `Generated_Mesh`
+row. Inspect it with `include_runtime`. Reloads follow the registry's `terrain_stamp`. Changing
+`Terrain.source` retires old children. Local edits keep unaffected chunk entities.
+
+A Heightfield reserves child handles in origin order for the union of its opening and current
+target cuts. A coarser piece shares the first chunk's origin. The `Terrain_Chunk` row stays off
+while nothing shows there. Its `first` records the opening depth plus one for restore, or zero
+outside that cut. A branch opened later keeps its covering mesh while split so it can close
+immediately. Job completion changes drawings without choosing the next entity handle.
 
 ## Joining a Volume with a Heightfield
 

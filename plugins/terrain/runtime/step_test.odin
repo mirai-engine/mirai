@@ -80,11 +80,11 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
             core.add(&w.terrains,duplicate,Terrain{source=id,revision=1})
         }
         test_world_settle(&w.w)
-        terrain_test_update(w,&resident,app)
+        quad_settle(w,&resident,app,{},view)
         core.hierarchy_settle(&hierarchies[current],&w.parents,&w.entities)
         core.transforms_propagate(core.read(&w.transforms),core.ref(&hierarchies[current]),&poses[current],&propagations[current],&jumps,{})
         core.table_settle(&poses[current],&w.entities)
-        testing.expect_value(t,len(w.chunks.values),pass==0?4:8)
+        testing.expect_value(t,core.count(&w.generated),pass==0?4:8)
         // Each terrain builds its own pieces of the shared source.
         testing.expect_value(t,len(resident.sources),pass==0?1:2)
         if pass==4 {

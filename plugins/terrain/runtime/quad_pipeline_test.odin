@@ -32,7 +32,7 @@ quad_viewer :: proc(w:^Terrain_Test_World,position:[3]f32) {
     w.streaming.revision+=1
 }
 
-@(private="file")
+@(private)
 quad_settle :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:Terrain_Settings,view:=core.View{},ticks:=192) {
     for _ in 0..<ticks {
         work_wait(&w.data,nil)
@@ -591,6 +591,7 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
     id:=base.Asset_Id{733,734}
     quad_source(t,root,257,16,id)
     reference:[40]core.Entity
+    after:core.Entity
     for delayed in ([2]bool{false,true}) {
         assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
         app:=host.App{assets=&assets,allocator=context.allocator}
@@ -598,7 +599,8 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
         if !terrain_test_world_init(t,&w) {return}
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
-        quad_owner(&w,id)
+        terrain:=quad_owner(&w,id)
+        opening:[256]bool
         settings:=Terrain_Settings{resident_distance=30}
         view:=core.VIEW_DEFAULT
         view.size={1280,720}
@@ -613,10 +615,29 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
             for slot in w.data.work {slot.counter.pending=0}
             holes,overlaps:=quad_coverage(&resident.owners[0])
             testing.expect(t,holes==0 && overlaps==0)
-            testing.expect(t,len(w.chunks.values)<128)
+            owner:=&resident.owners[0]
+            s:=&w.data.entries[0].source
+            expected:=opening
+            for node,i in owner.nodes {
+                if node.cut {expected[chunk_index(s,quad_place(s,&owner.quad,i))]=true}
+            }
+            if tick==0 {opening=expected}
+            count:=0
+            for wanted,i in expected {
+                if wanted {count+=1}
+                testing.expect_value(t,owner.chunks[i]!=core.NONE,wanted)
+            }
+            testing.expect_value(t,len(w.chunks.values),count)
+            testing.expect(t,count<128)
             spawn:=core.create(&w.entities)
             if !delayed {reference[tick]=spawn;continue}
             testing.expectf(t,spawn==reference[tick],"tick %d: %v instead of %v",tick,spawn,reference[tick])
         }
+        core.disable(&w.terrains,terrain)
+        test_world_settle(&w.w)
+        quad_tick(&w,&resident,&app,settings,view)
+        testing.expect_value(t,len(w.chunks.values),0)
+        spawn:=core.create(&w.entities)
+        if delayed {testing.expect_value(t,spawn,after)} else {after=spawn}
     }
 }
