@@ -1,6 +1,8 @@
 package mirai_render
 
 import "core:math"
+import "core:fmt"
+import "core:time"
 import "core:mem"
 import "core:testing"
 import "mirai:asset"
@@ -487,4 +489,117 @@ gpu_the_detail_camera_chooses_the_levels_the_view_draws :: proc(t: ^testing.T) {
 	testing.expectf(t, own > 0 && chosen > 0 && chosen < own, "from far the cut is coarser: %d clusters, %d from its own eye", chosen, own)
 	testing.expect_value(t, again, own)
 	testing.expectf(t, rhi.device_validation_errors(device) == 0, "validation: %s", rhi.device_validation_message(device))
+}
+
+// Compare the first visible frame with both an empty scene and the same
+// geometry published atomically. Readback time is part of this diagnostic.
+@(test)
+gpu_deferred_geometry_draws_and_traces_together :: proc(t: ^testing.T) {
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.gi_enabled, settings.taa = false, false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	g, built := uploads_grid(384)
+	small, tiny := uploads_grid(2)
+	if !testing.expect(t, built && tiny) {return}
+	sun := Sun_Desc{direction = {0.05, 1, 0.02}, color = 1, illuminance = 3, enabled = true}
+	sky := Environment{sky = {0.1, 0.3, 0.7}}
+	camera := Camera{position = {192, 440, 192}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 60, near = 0.1, far = 1000, exposure = UNIT_EXPOSURE}
+	for mode in ([]Trace_Mode{.Auto, .Software, .Hardware}) {
+		if !fixture_traces(r, mode) {continue}
+		settings.trace_mode = mode
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		scene_given(r, nil, nil, sun, sky)
+		meshes_clear(r)
+		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		empty, _, _, blank := golden_capture(r)
+		defer delete(empty)
+		ahead, made := mesh_ahead_make(g, 1, !r.hardware_rt, context.allocator, generated = true)
+		defer mesh_ahead_destroy(&ahead)
+		if !testing.expect(t, blank && made) {return}
+		start := time.tick_now()
+		mesh, request, ok := mesh_add_over_frames(r, g, nil, &ahead)
+		if !testing.expectf(t, ok && upload_bytes(&r.scene.uploads.entries[0]) > UPLOAD_FRAME_BYTES, "%v: %d bytes, %s", mode, upload_bytes(&r.scene.uploads.entries[0]), r.error) {return}
+		desc := Instance_Desc{object_id = 1, mesh = mesh, transform = 1, tint = {1, 0.1, 0.05}}
+		if !testing.expect(t, scene_given(r, {desc}, nil, sun, sky), r.error) {return}
+		// One cancelled transfer, seven other meshes and a retry in the same burst.
+		gone, old, queued := mesh_add_over_frames(r, small, nil)
+		if !testing.expect(t, queued) {return}
+		for _ in 2..<GEOMETRY_UPLOADS {
+			_, _, queued = mesh_add_over_frames(r, small, nil)
+			if !testing.expect(t, queued) {return}
+		}
+		_, _, full := mesh_add_over_frames(r, small, nil)
+		testing.expect(t, !full && mesh_remove(r, gone) && !mesh_upload_pending(r, old))
+		again, fresh, retry := mesh_add_over_frames(r, small, nil)
+		if !testing.expect(t, retry && again == gone && old != fresh) {return}
+		// Uneven rows must wait instead of borrowing bytes from geometry.
+		texture := Texture_Data{format = .RGBA8_Unorm, width = 1031, height = 2049,
+			source = {1031, 2049}, levels = make([dynamic][]u8, context.allocator)}
+		defer texture_data_destroy(&texture)
+		for mip in 0..<5 {
+			append(&texture.levels, make([]u8, (1031 >> uint(mip)) * (2049 >> uint(mip)) * 4))
+		}
+		a, one, result := texture_add_over_frames(r, &texture, "cancel")
+		if !testing.expect_value(t, result, Texture_Levels_Result.Set) {return}
+		b, two, other := texture_add_over_frames(r, &texture, "sibling")
+		if !testing.expect_value(t, other, Texture_Levels_Result.Set) {return}
+		first := 0
+		total, peak: u64
+		for i in 1..=32 {
+			report: Transfer_Report
+			r.transfers = &report
+			drawn := renderer_frame(r, {camera = camera})
+			r.transfers = nil
+			if !testing.expect(t, drawn, r.error) {return}
+			peak = max(peak, report.deferred_bytes + report.levels_bytes)
+			total += report.deferred_bytes
+			if !testing.expect(t, peak <= UPLOAD_FRAME_BYTES) {return}
+			if i <= 2 {
+				slot := &r.textures.residency.uploads[i - 1]
+				testing.expect(t, slot.row > 0 && report.levels_bytes <= UPLOAD_FRAME_BYTES / 2)
+				testing.expect(t, report.deferred_bytes > 0)
+			}
+			if i == 2 {
+				testing.expect(t, texture_upload_pending(r, one) && texture_remove(r, a))
+				testing.expect(t, !texture_upload_pending(r, one) && texture_upload_pending(r, two))
+			}
+			image, _, _, captured := golden_capture(r)
+			defer delete(image)
+			if !testing.expect(t, captured) {return}
+			if mesh_upload_pending(r, request) {
+				testing.expect(t, mem.compare(image, empty) == 0)
+				continue
+			}
+			first = i
+			elapsed := time.duration_milliseconds(time.tick_since(start))
+			fmt.printfln("upload %v first frame %d, %.3f ms with readback, %d bytes, peak %d",
+				mode, first, elapsed, total, peak)
+			m := r.scene.meshes[mesh]
+			testing.expect(t, ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt))
+			testing.expect(t, mem.compare(image, empty) != 0)
+			reference, added := mesh_add_geometry(r, g, nil, &ahead)
+			if !testing.expect(t, added) {return}
+			if r.hardware_rt {
+				ray := r.scene.meshes[reference].rays[0]
+				testing.expect(t, ray.input_vertices > 0 && ray.input_vertices < ray.table_count * 9)
+			}
+			desc.mesh = reference
+			scene_given(r, {desc}, nil, sun, sky)
+			if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+			direct := r.scene.meshes[reference]
+			testing.expect(t, ray_cut_traceable(direct, ray_cut_always(direct), r.hardware_rt))
+			expected, _, _, ready := golden_capture(r)
+			defer delete(expected)
+			testing.expect(t, ready && mem.compare(image, expected) == 0)
+			break
+		}
+		testing.expect(t, first > 2 && !mesh_upload_pending(r, fresh))
+		testing.expect(t, texture_remove(r, b) && !texture_upload_pending(r, two))
+	}
+	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s",
+		rhi.device_validation_message(f.device))
 }

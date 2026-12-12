@@ -648,6 +648,7 @@ view_camera_cut :: proc(v:^View_State) {
 }
 
 Renderer :: struct {
+	transfers:       ^Transfer_Report, // only during a recording
 	device:          ^rhi.Device,
 	allocator:       runtime.Allocator,
 	profile:         ^base.Profile, // Renderer_Desc.profile

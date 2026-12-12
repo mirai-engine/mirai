@@ -69,6 +69,7 @@ Profile_Frame :: struct {
     pass_first,pass_count:int,
     memory:Profile_Memory, // of a recording with memory
     load:Load_Frame,
+    transfers:render.Transfer_Report,
     counted:bool,          // counts came back with its passes
     counts:render.Frame_Counts,
     allocations,allocated_bytes:u64, // App_Stats of the frame
@@ -130,6 +131,8 @@ Profiler :: struct {
     wanted:int,                // frames the recording ends after
     frames:[]Profile_Frame,
     frame_count:int,
+    transfers:[]render.Transfer_Event,
+    transfer_count:int,
     first_camera:render.Camera, // the primary view on the first drawn frame
     camera_recorded:bool,
     zones:[]base.Profile_Zone, // in nanoseconds since the Profile was made
@@ -174,6 +177,7 @@ profile_start :: proc(app:^App,frames:int,memory:=false) -> bool {
     p.first_camera={}
     p.camera_recorded=false
     p.frame_count,p.zone_count,p.pass_count,p.lost,p.gpu_next,p.late=0,0,0,0,0,0
+    p.transfer_count=0
     p.lost_passes=0
     p.pass_name_count=0
     p.recording,p.starting=true,true
@@ -319,6 +323,11 @@ profile_frame_open :: proc(app:^App) {
         out:[0]base.Profile_Zone
         for &cursor,thread in p.cursors {_,cursor,_=base.profile_read_since(&p.profile,thread,0,out[:])}
     }
+    if p.recording && p.late==0 && app.renderer!=nil {
+        report:=&p.frames[p.frame_count].transfers
+        report^={events=p.transfers[p.transfer_count:]}
+        app.renderer.transfers=report
+    }
     if app.device!=nil {p.device_first=rhi.frame_number(app.device)}
     base.profile_frame(&p.profile)
     p.frame_zone=base.profile_begin(&p.profile,PROFILE_MAIN,"frame")
@@ -327,6 +336,7 @@ profile_frame_open :: proc(app:^App) {
 @(private)
 profile_frame_close :: proc(app:^App) {
     p:=&app.profiler
+    if app.renderer!=nil {app.renderer.transfers=nil}
     base.profile_end(p.frame_zone)
     p.frame_zone={}
 }
@@ -362,7 +372,12 @@ profile_frame_end :: proc(app:^App,drawn:bool) {
     if opened && p.late==0 && p.frame_count<len(p.frames) {
         if drawn && !p.camera_recorded {p.first_camera,p.camera_recorded=app.camera,true}
         frame:=&p.frames[p.frame_count]
+        transfers:=frame.transfers
+        if app.renderer==nil {transfers={}}
+        transfers.events=transfers.events[:transfers.count]
+        p.transfer_count+=transfers.count
         frame^={
+            transfers=transfers,
             number=p.profile.frame,drawn=drawn,pass_first=p.pass_count,memory=sample,load=load,
             allocations=app.stats.allocations,allocated_bytes=app.stats.allocated_bytes,
         }
@@ -534,6 +549,7 @@ profile_reserve :: proc(app:^App) -> bool {
     threads:=max(jobs.worker_count(&app.jobs),1)
     error:runtime.Allocator_Error
     p.frames,error=make([]Profile_Frame,PROFILE_FRAMES_MAX,app.allocator)
+    if error==nil {p.transfers,error=make([]render.Transfer_Event,1<<14,app.allocator)}
     if error==nil {p.zones,error=make([]base.Profile_Zone,PROFILE_ZONES,app.allocator)}
     if error==nil {p.cursors,error=make([]u64,threads,app.allocator)}
     if error==nil {p.passes,error=make([]Profile_Pass,PROFILE_PASSES,app.allocator)}
@@ -562,6 +578,8 @@ profile_release :: proc(app:^App) {
 @(private)
 profile_buffers_free :: proc(app:^App) {
     p:=&app.profiler
+    delete(p.transfers,app.allocator)
+    p.transfers=nil
     delete(p.frames,app.allocator)
     delete(p.zones,app.allocator)
     delete(p.cursors,app.allocator)

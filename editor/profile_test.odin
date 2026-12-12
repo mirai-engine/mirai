@@ -73,6 +73,7 @@ profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^t
     recording:=recording_fixture(4)
     recording.frames[0].load={id=9,frame=3,ready=true,busy={.Navigation},reported={.Physics}}
     recording.frames[0].allocations,recording.frames[0].allocated_bytes=4,103
+    recording.frames[0].transfers={count=1,events=[]gpu.Transfer_Event{{kind=.Mesh,bytes=4096}}}
     recording.frames[1].waits={submitted=true,submission=1,slot_ns=500000}
     recording.frames[0].lost_passes,recording.lost_passes=1,1
     for &z in recording.zones {
@@ -88,7 +89,10 @@ profile_exposes_only_exclusive_allocations_and_links_the_load_by_id :: proc(t:^t
         context.allocator=vmem.arena_allocator(&c.arena)
         profile_build(&c,recording,app)
     }
+    recording.frames[0].transfers.events[0]={}
+    testing.expect_value(t,c.frames[0].transfers.events[0].bytes,u64(4096))
     frame:=profile_frame_out(&c,0,1,0)
+    testing.expect_value(t,len(frame.transfers.events),0)
     testing.expect_value(t,c.frames[1].waited_frame,0)
     testing.expect_value(t,c.frames[0].waited_frame,-1)
     if testing.expect_value(t,len(frame.job_waits),2) {

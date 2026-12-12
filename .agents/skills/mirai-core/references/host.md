@@ -216,10 +216,12 @@ allocate.
   materials/meshes stream in background (`ASSET_ARRIVALS`, `assets_arrivals_settle`,
   `assets_mesh_shown`, `app_assets_arriving`) without blocking a frame; while a load is under
   way they have the whole frame (`assets_load_follow`), a large mesh costs its frame nothing and
-  one waiting for upload room lets the next go; direct `assets_texture`/`assets_mesh` loads whole.
+  one waiting for upload room lets the next go. Resume at the first ready arrival or level
+  the budget missed. Direct `assets_texture`/`assets_mesh` loads whole.
 - **Job release (`assets_release.odin`):** `app_assets_take`/`release`/`release_file`/
   `app_release` free prepared data in background (`app_assets_releases_step` in
-  `app_frame_begin`, waiting for in-flight GPU uploads).
+  `app_frame_begin`). Reserve ownership before lending any source to the renderer. Keep it
+  until the upload completes or the matching request is cancelled.
 - **Mutation & mounts:** `app_asset_changed`, `assets_material_set`, `assets_reload` (keeps old
   on error), `assets_scan`/`assets_refresh`, `assets_mount`/`assets_unmount` (guest mounts,
   unwatched, never shadow shipped ids).

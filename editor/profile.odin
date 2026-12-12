@@ -94,6 +94,7 @@ Profile_Frame_Record :: struct {
     allocations,allocated_bytes:u64, // what the allocator of the application gave in it
     sources:[]Profile_Allocation,
     load:host.Load_Frame,
+    transfers:gpu.Transfer_Report,
     lost_zones,lost_passes:u64,
 }
 
@@ -457,6 +458,10 @@ profile_build :: proc(c:^Profile_Capture,recording:host.Profile_Recording,app:^h
         record.pass_first,record.pass_count=frame.pass_first,frame.pass_count
         record.memory=frame.memory
         record.load=frame.load
+        record.transfers=frame.transfers
+        if len(frame.transfers.events)>0 {
+            record.transfers.events=slice.clone(frame.transfers.events)
+        }
         record.lost_zones,record.lost_passes=frame.lost_zones,frame.lost_passes
         record.counted=frame.counted
         record.counts=frame.counts

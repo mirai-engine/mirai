@@ -210,25 +210,29 @@ batch that casts shadows.
   Uses host `rhi.Memory.Staging` per flight + immediate; failed reservation keeps dirty ranges.
 - **Pools (`render/pools.odin`).** `pool_room`/`pool_reserve` grow with slack and GPU-copy old
   contents. OOM skips the request, sets `Stats.problem`, and blocks retries of that size until
-  equal bytes are freed. Native BLAS decodes cap at `BLAS_INPUT_TRIANGLES`/frame; inputs >
-  `UPLOAD_FRAME_BYTES` stream via `Upload_Fill.Inputs`. Previews register immutable meshes via
+  equal bytes are freed. The CPU vertex and index mirrors reserve virtual address space up to
+  the device storage range and commit pages as needed. Native BLAS refinements share a
+  `BLAS_INPUT_TRIANGLES` target. Immediate geometry includes the mandatory cut in its submission.
+  Generated geometry can prepare indexed positions and triangles with `mesh_ahead_make`.
+  Previews register immutable meshes via
   `host.assets_mesh_generate` ([host](../../mirai-core/references/host.md#loaded-assets)).
 
 ## Geometry over several frames
 
 `render/geometry_uploads.odin`: fixed `GEOMETRY_UPLOADS` queue, zero stable-frame allocations.
 
-- `mesh_add_over_frames` (plus large `skin_create` > `UPLOAD_FRAME_BYTES` or referencing queued
-  meshes/bindings, and large BLAS inputs) streams ranges across frames; falls back to immediate if
-  `!mesh_upload_room`. `render.mesh_ahead_make` precomputes cuts/stream data on a worker thread.
+- `mesh_add_over_frames` refuses a full queue without taking the mesh or dirtying any ranges.
+  Retry when `mesh_upload_room`. `render.mesh_ahead_make` can precompute cuts and stream data
+  on a worker thread. A deferred mesh retains one slot through its native input copies.
 - CPU copies fill lazily (`Upload_Fill`); keep passed geometry/cuts alive while
   `mesh_upload_pending`. Early CPU readers flush via `mesh_filled`; `batch_ray` skips uploading
   meshes. Shares `UPLOAD_FRAME_BYTES`/frame with `texture_uploads_record` (textures <= half while
-  geometry is queued).
+  geometry is queued). Each queue starts after the last slot served. The 4 MiB covers deferred
+  ranges and fresh levels. Immediate ranges, pool moves and retained mip copies are separate.
 - **Hidden until complete.** Instances stay `INSTANCE_FLAG_COLLAPSED` (skipped by `scene_move` and
-  outlines), batches unbuilt and BLAS/pose deferred until `geometry_uploads_install` reveals all
-  after the last range (`mesh_uploading`). `Mesh_Upload.serial` guards slot reuse; `mesh_remove`
-  cancels uploads and clears `INSTANCE_FLAG_COLLAPSED`.
+  outlines). `geometry_uploads_install` reveals them after the final range and a traceable
+  mandatory cut. Batches and poses can then use the geometry. `Mesh_Upload.serial` guards slot
+  reuse. `mesh_remove` cancels the transfer unless a pose still owns the mesh.
 
 ```odin
 if render.mesh_upload_room(r) {

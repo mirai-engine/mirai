@@ -231,6 +231,8 @@ Asset textures stream only sampled mips (`render/texture_residency.odin`,
   jobs ([texture ranges](../../mirai-assets/references/kinds.md#texture),
   [load budget](../../mirai-core/references/host.md#loaded-assets)) and submits via
   `texture_levels_queue` (stale `stamp` dropped; `texture_stream_stop` halts missing files).
+  Read priority rises by one mip per `TEXTURE_UPLOADS` missed opportunities. Rotate the
+  first upload slot after each turn, and defer rows that would exceed the remaining bytes.
   Up to `TEXTURE_UPLOADS` textures stage rows within `UPLOAD_FRAME_BYTES` (shared with
   [geometry streaming](scene.md#geometry-over-several-frames)), copy resident mips on GPU, and
   swap atomically via `texture_uploads_install` (same handle/rows). `textures_shrink` copies on

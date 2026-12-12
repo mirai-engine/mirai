@@ -62,10 +62,18 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 	if r.device == nil {return true}
 	buffer, count, element, usage, name := pool_gpu(s, pool)
 	needed := u64(max(count + more, 1)) * u64(element)
+	region := &s.pool_regions[pool]
+	if region.data != nil && needed > u64(region.committed) {
+		render_zone(r, "pool commit")
+		before := region.committed
+		if !base.region_commit(region, int(needed)) {return false}
+		if r.transfers != nil {r.transfers.committed_bytes += u64(region.committed - before)}
+	}
 	held := rhi.buffer_size(r.device, buffer^) if buffer^ != 0 else 0
 	if needed <= held {return true}
 	refusal := &s.pool_refused[pool]
 	if refusal.bytes != 0 && needed >= refusal.bytes && s.released - refusal.released < max(refusal.more, POOL_RETRY_BYTES) {return false}
+	render_zone(r, "pool grow")
 	grown: rhi.Buffer
 	if s.pool_bytes_max == 0 || needed <= s.pool_bytes_max {
 		capacity := needed + min(needed / 2, POOL_SLACK_BYTES)
@@ -91,6 +99,11 @@ pool_room :: proc(r: ^Renderer, pool: Mesh_Pool, more: int) -> bool {
 		clear(&s.pool_dirty[pool])
 		range_add(&s.pool_dirty[pool], {0, u32(count)})
 	}
+	if t := r.transfers; t != nil {
+		change := rhi.buffer_size(r.device, grown) - held
+		t.growth_bytes += change
+		transfer_event(r, .Growth, u32(pool), change)
+	}
 	buffer^ = grown
 	s.pools_grown += {pool}
 	if pool == .Vertex {s.vertices_made += 1}
@@ -106,6 +119,7 @@ pool_moves_record :: proc(r: ^Renderer, list: ^rhi.Command_List) {
 	for &move, pool in s.pool_moves {
 		if move.from == 0 {continue}
 		buffer, _, _, _, _ := pool_gpu(s, pool)
+		if t := r.transfers; t != nil {t.moved_bytes += move.bytes;t.moves += 1}
 		rhi.cmd_copy_buffer(list, move.from, 0, buffer^, 0, move.bytes)
 		rhi.buffer_destroy(r.device, move.from)
 		move = {}

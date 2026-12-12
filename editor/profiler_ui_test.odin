@@ -678,7 +678,7 @@ a_capture_of_record_or_of_the_methods_shows_in_the_panel_and_scrubs_whole :: pro
     // One without frames, or still recording, is none to show.
     profiler_capture_choose(&s,c)
     testing.expect(t,!profiler_capture_listed(c) && p.capture==0)
-    frames:[PROFILER_HISTORY*3]Profile_Frame_Record
+    frames:=make([]Profile_Frame_Record,PROFILER_HISTORY*3,context.temp_allocator)
     for &f,i in frames {f.ns,f.start_ns=MS,i64(i)*MS}
     frames[1].ns=30*MS
     c.frames=frames[:]

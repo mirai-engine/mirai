@@ -11,6 +11,7 @@ import "mirai:cook/workspace"
 import "mirai:editor/api"
 import "mirai:host"
 import "mirai:project"
+import renderer "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/serial"
@@ -41,6 +42,7 @@ Api_Profile_Id_Params :: struct {
     budget_ms:f32 `mirai:"optional,min=1,max=1000,unit=ms,label=What a frame may take: the summary counts the frames over it; 16.667 is 60 frames a second"`,
 }
 Api_Profile_Frames_Params :: struct {
+    transfers:bool `mirai:"optional,label=Include upload bytes, resource events and queue latency for each frame"`,
     id:int `mirai:"optional,min=0,label=Capture; 0 is the last one"`,
     worst:int `mirai:"optional,min=1,max=16,clamp,label=The slowest frames when first is not given"`,
     first:int `mirai:"optional,min=-1,max=3599,label=First frame of a range by index in the capture; -1 takes the worst"`,
@@ -250,6 +252,7 @@ Api_Profile_Frame :: struct {
     allocation_sources:[]Profile_Allocation `mirai:"optional,label=Exclusive requests of zones ending in this frame. Unmatched totals have unknown origin"`,
     load:host.Load_Frame `mirai:"optional,label=Load sample. Reported systems gave fresh evidence and busy can include earlier observations"`,
     lost_zones,lost_passes:u64,
+    transfers:renderer.Transfer_Report `mirai:"optional,label=Transfers recorded across submissions. Ready means installed, independent of visibility. Lost counts missing events"`,
     memory:Api_Profile_Frame_Memory `mirai:"optional,label=At its end, in MB, of a capture with memory"`,
 }
 Api_Profile_Worker :: struct {
@@ -694,7 +697,10 @@ api_profile_frames :: proc(s:^Session,call:^api.Call) {
         indices=profile_worst(c,p.worst)
     }
     out:=Api_Profile_Frames{id=c.id,cold=c.cold>0,frames=make([]Api_Profile_Frame,len(indices))}
-    for index,k in indices {out.frames[k]=profile_frame_out(c,index,p.depth,f64(p.min_ms))}
+    for index,k in indices {
+        out.frames[k]=profile_frame_out(c,index,p.depth,f64(p.min_ms))
+        if p.transfers {out.frames[k].transfers=c.frames[index].transfers}
+    }
     api.call_result(call,Api_Profile_Frames)^=out
 }
 

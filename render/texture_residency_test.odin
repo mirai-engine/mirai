@@ -141,6 +141,13 @@ texture_requests_put_what_is_most_blurred_first :: proc(t: ^testing.T) {
 	testing.expect(t, out[0].level == 2 && out[0].stamp == streams[1].stamp)
 	count = texture_requests(r, out[:1], {2})
 	testing.expect(t, count == 1 && out[0].handle == 3, "what is being read is left out")
+	// Even a continuous stream three levels behind leaves a turn for one level.
+	progress := false
+	for _ in 0..<3 * TEXTURE_UPLOADS {
+		testing.expect_value(t, texture_requests(r, out[:1], nil), 1)
+		progress ||= out[0].handle == 3
+	}
+	testing.expect(t, progress)
 	r.settings.texture_pool_megabytes, r.textures.bytes = 1, 2 << 20
 	testing.expect_value(t, texture_requests(r, out[:], nil), 0)
 }
