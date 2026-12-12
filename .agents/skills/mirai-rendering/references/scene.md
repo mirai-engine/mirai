@@ -236,10 +236,12 @@ finishes between frames once all mandatory cuts exist. Selecting software cancel
 - CPU copies fill lazily (`Upload_Fill`); keep passed geometry/cuts alive while
   `mesh_upload_pending`. Early CPU readers flush via `mesh_filled`; `batch_ray` skips uploading
   meshes. Shares `UPLOAD_FRAME_BYTES`/frame with `texture_uploads_record` (textures <= half while
-  geometry is queued). Each queue starts after the last slot served. The 4 MiB covers deferred
-  ranges, their mesh rows, native inputs and fresh levels. Geometry and inputs that fit together
-  can go in the same turn. Immediate ranges (including generated meshes), pool moves and retained
-  mip copies are separate.
+  geometry is queued). Geometry resumes after the last slot served. The first unfinished
+  texture gets the next turn if it sent no rows, or yields to the next slot if it sent some.
+  Shorter rows can still use the remaining bytes. The 4 MiB covers deferred ranges, their
+  mesh rows, native inputs and fresh levels. Geometry and inputs that fit together can go in
+  the same turn. Immediate ranges (including generated meshes), pool moves and retained mip
+  copies are separate.
 - **First draw.** Before programs, poses, shadows, batches and views, `geometry_uploads_install`
   reserves the first whole meshes in queue order. It leaves half for pending levels and counts
   dirty mesh rows (the whole table on growth), the actual ranges and the mandatory native cut.

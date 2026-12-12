@@ -571,6 +571,7 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 	budget := share
 	defer r.scene.uploads.textures_spent = share - budget
 	first_slot := state.residency.next
+	resume := false
 	for i in 0..<TEXTURE_UPLOADS {
 		slot := (first_slot + i) % TEXTURE_UPLOADS
 		upload := &state.residency.uploads[slot]
@@ -582,6 +583,7 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 		}
 		stream := &state.residency.streams[index]
 		fresh := len(upload.levels)
+		before := budget
 		for upload.mip < fresh && budget > 0 {
 			mip := upload.request.level + upload.mip
 			width, height := max(stream.size.x >> uint(mip), 1), max(stream.size.y >> uint(mip), 1)
@@ -618,11 +620,18 @@ texture_uploads_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List) {
 			}
 			if t := r.transfers; t != nil {t.levels_bytes += bytes;t.level_copies += 1}
 			budget -= bytes
-			state.residency.next = (slot + 1) % TEXTURE_UPLOADS
 			upload.row += count
 			if u64(upload.row) >= u64(rows) {upload.mip, upload.row = upload.mip + 1, 0}
 		}
-		if upload.mip < fresh {continue}
+		if upload.mip < fresh {
+			// Shorter rows may use the remainder without moving the next
+			// turn past a texture that could not send even one row.
+			if !resume {
+				state.residency.next = slot if before == budget else (slot + 1) % TEXTURE_UPLOADS
+				resume = true
+			}
+			continue
+		}
 		first := upload.request.level + fresh
 		held := state.textures[index]
 		if t := r.transfers; t != nil {t.retained_bytes += stream.chain[first];t.retained_copies += 1}

@@ -325,3 +325,37 @@ texture_feedback_takes_hostile_sizes :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s", rhi.device_validation_message(f.device))
 }
+
+// A level leaves 4096 bytes. The next needs 8192 per row. A smaller level
+// fits, but must not let another full upload go before the skipped one.
+@(test)
+a_small_texture_can_fill_the_remainder_without_skipping_a_wider_row_next_frame :: proc(t: ^testing.T) {
+	f: Fixture
+	if !fixture_init(t, &f, 64, 64, feedback_settings()) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	sizes := [4][2]int{{1024, 1023}, {2048, 512}, {32, 32}, {1024, 1024}}
+	requests: [len(sizes)]Texture_Request
+	wholes: [len(sizes)]Texture_Data
+	defer for &data in wholes {texture_data_destroy(&data)}
+	ready := [4]int{0, 1, 0, 2}
+	for size, i in sizes {
+		handle, data := noise_texture(t, r, size.x, size.y, 1)
+		wholes[i] = data
+		if !testing.expect(t, handle != 0) {return}
+		requests[i] = {handle = handle, held = 1, stamp = r.textures.residency.streams[handle - 1].stamp}
+		if !testing.expect_value(t, texture_levels_queue(r, requests[i], data), Texture_Levels_Result.Set) {return}
+	}
+	for step in 0..<3 {
+		cmd, ok := rhi.frame_begin(r.device, false)
+		if !testing.expect(t, ok, rhi.device_error(r.device)) {return}
+		texture_uploads_record(r, cmd)
+		testing.expect_value(t, r.scene.uploads.textures_spent, u64(UPLOAD_FRAME_BYTES))
+		if !testing.expect(t, rhi.frame_end(r.device, cmd), rhi.device_error(r.device)) {return}
+		texture_uploads_install(r)
+		for request, i in requests {
+			testing.expectf(t, texture_upload_pending(r, request) == (step < ready[i]),
+				"texture %d after frame %d", i, step)
+		}
+	}
+}
