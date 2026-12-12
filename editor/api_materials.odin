@@ -93,7 +93,8 @@ api_material_write :: proc(s:^Session,call:^api.Call,id:base.Asset_Id) {
     }
     defer asset.asset_close(&file)
     r:=api.call_result(call,Api_Material_Result)
-    r.material,r.path=id,asset_path(s,id)
+    // The registry frees its paths when it reads the folder again, as after this write.
+    r.material,r.path=id,api.clone_text(call.allocator,asset_path(s,id))
     r.values=view.info^
     if view.imported!=nil {
         r.imported=view.imported^

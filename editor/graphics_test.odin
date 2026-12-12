@@ -20,7 +20,7 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),19) {return}
+    if !testing.expect_value(t,len(rows),20) {return}
     // The rows of a section follow one another, as their cards show them.
     for row,i in rows[1:] {
         if row.section==rows[i].section {continue}
@@ -38,6 +38,8 @@ graphics_rows_are_the_tagged_fields_of_the_settings_of_the_machine :: proc(t:^te
         {"Contact occlusion",proc(g:^erender.Graphics_Settings) {g.contact_occlusion=.Off},"Off","Lighting"},
         {"Contact occlusion",proc(g:^erender.Graphics_Settings) {},"Screen","Lighting"},
         {"Contact occlusion",proc(g:^erender.Graphics_Settings) {g.contact_occlusion=.Raytraced},"Raytraced","Lighting"},
+        {"Ray tracing",proc(g:^erender.Graphics_Settings) {},"Auto","Lighting"},
+        {"Ray tracing",proc(g:^erender.Graphics_Settings) {g.ray_tracing=.Software},"Software","Lighting"},
         {"Subsurface",proc(g:^erender.Graphics_Settings) {g.subsurface=.Low},"Low","Lighting"},
         {"Subsurface",proc(g:^erender.Graphics_Settings) {g.subsurface=.Off},"Off","Lighting"},
         {"Shadows",proc(g:^erender.Graphics_Settings) {g.shadows=.Off},"Off","Shadows"},
@@ -90,7 +92,7 @@ a_plugin_row_goes_to_the_section_it_names :: proc(t:^testing.T) {
     s:=Session{info=&info}
     defer free_all(context.temp_allocator)
     rows:=graphics_rows_of(&s)
-    if !testing.expect_value(t,len(rows),20) {return}
+    if !testing.expect_value(t,len(rows),21) {return}
     at:=-1
     for row,i in rows {if row.label=="Fog updates" {at=i}}
     if !testing.expect(t,at>0,"a row Fog updates") {return}
@@ -234,6 +236,11 @@ the_graphics_popup_fits_all_choices_and_never_overflows_sections :: proc(t:^test
         need:=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,summary,font_small)+1
         testing.expectf(t,pw>=need,"popup width %.1f < summary need %.1f for %q",pw,need,summary)
     }
+    // Effective status notes expand the popup width without overflowing up to GRAPHICS_NOTE_WIDTH_MAX.
+    note:="Off: VSync at 60 Hz is under the 120 frames it needs"
+    pw_note,_:=graphics_popup_width(&ctx,rows,label_width,"",{frame_generation_note=note})
+    need_note:=min(card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,note,font_small)+1,GRAPHICS_NOTE_WIDTH_MAX)
+    testing.expectf(t,pw_note>=need_note,"popup width %.1f < note need %.1f",pw_note,need_note)
 
     // On a narrow surface, the popup clamps and section cards still do not protrude past its right edge.
     for _ in 0..<2 {

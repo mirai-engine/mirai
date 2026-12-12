@@ -1,5 +1,6 @@
 package render
 
+import "core:fmt"
 import "mirai:core"
 import "mirai:host"
 import "mirai:platform"
@@ -32,6 +33,18 @@ Subsurface :: enum u8 {
     Low,  // half the taps over the same width
     High,
 }
+// What traces the rays of the probes, the shadows and the glass
+// (gpu.Settings.trace_mode), with the same image (SSIM 0.999 in the gallery
+// of the demo). No preset changes it. On an RTX 3070 at 1280x720, Medium,
+// the direct light of a frame takes 0.27 ms by hardware against 0.39 by
+// software, which holds none of the native structures (0 MB against 64) for
+// 9 MB more of trees in the pools of the geometry, and runs where the device
+// or its driver refuses them.
+Ray_Tracing :: enum u8 {
+    Auto,     // hardware where the device traces rays, software elsewhere
+    Software, // the tracer of the shaders over the trees of the renderer, on Vulkan alone: Metal traces by hardware whatever this says
+    Hardware, // the ray queries of the device over its native structures; software on a device without them
+}
 // The shadows of the sun and of the local lights. Off: none casts one, with
 // no map of the atlas and no shadow ray. Each step after reaches farther from
 // the eye with those of the sun (GRAPHICS_SUN_DISTANCE) and gives the tiles of
@@ -54,6 +67,7 @@ Graphics_Settings :: struct {
     indirect_light:Indirect_Light `mirai:"section=Lighting,graphics=Indirect light"`,
     light_probes:Light_Probes `mirai:"graphics=Light probes"`,
     contact_occlusion:Contact_Occlusion `mirai:"graphics=Contact occlusion"`,
+    ray_tracing:Ray_Tracing `mirai:"graphics=Ray tracing"`,
     light_samples:u32 `mirai:"min=1,max=31,graphics=Light samples,choices=7|15|31"`, // samples of the direct light of a pixel, spread over its lights by what each gives it (GRAPHICS_LIGHT_SAMPLES_MAX)
     light_half_resolution:bool `mirai:"graphics=Light resolution,choices=Full|Half"`, // the samples of the direct light are taken at one pixel of each 2x2, and the others take theirs by their surfaces
     glass_layers:u32 `mirai:"min=1,max=2,graphics=Glass layers,choices=1|2"`,
@@ -98,15 +112,23 @@ GRAPHICS_PRESETS :: #partial [Graphics_Quality]Graphics_Settings{
 // minimum for FSR 3): fewer judder and lag behind the input.
 FRAME_GENERATION_BASE_MIN :: f32(60)
 
+// The frames a second the window shows at most, 0 for no cap, and whether
+// what caps them is VSync on the refresh of the display, not the frame limit.
+@(private)
+graphics_frames_shown :: proc(graphics:Graphics_Settings,app:^host.App) -> (shown:f32,by_vsync:bool) {
+    if !app.paced || app.platform==nil {return 0,false}
+    shown=f32(graphics.frame_limit)
+    if refresh:=platform.window_refresh_rate(app.platform);graphics.vsync && refresh>0 && (shown==0 || refresh<shown) {return refresh,true}
+    return shown,false
+}
+
 // Whether a technique that generates frames should: the settings ask for it
 // and the frames shown are not capped (by VSync on the refresh of the display,
 // or by the frame limit) below twice FRAME_GENERATION_BASE_MIN, which would
 // leave the game fewer of its own.
 graphics_generates :: proc(graphics:Graphics_Settings,app:^host.App) -> bool {
     if !graphics.frame_generation {return false}
-    if !app.paced || app.platform==nil {return true}
-    shown:=f32(graphics.frame_limit)
-    if refresh:=platform.window_refresh_rate(app.platform);graphics.vsync && refresh>0 && (shown==0 || refresh<shown) {shown=refresh}
+    shown,_:=graphics_frames_shown(graphics,app)
     return shown==0 || shown>=2*FRAME_GENERATION_BASE_MIN-0.5
 }
 
@@ -197,6 +219,8 @@ graphics_render_settings :: proc(settings:gpu.Settings,quality:Graphics_Settings
     s.probe_grid=grids[quality.light_probes]
     s.contact_occlusion=quality.contact_occlusion!=.Off
     s.detail_rays=quality.contact_occlusion==.Raytraced
+    traces:=[Ray_Tracing]gpu.Trace_Mode{.Auto=.Auto,.Software=.Software if gpu.SOFTWARE_TRACER else .Auto,.Hardware=.Hardware}
+    s.trace_mode=traces[quality.ray_tracing] if quality.ray_tracing<=max(Ray_Tracing) else .Auto
     s.sun_shadows,s.local_shadows=quality.shadows!=.Off,quality.shadows!=.Off
     s.sun_distance,s.shadow_tile_pixels=suns[quality.shadows],tiles[quality.shadows]
     s.contact_shadows=quality.contact_shadows
@@ -242,6 +266,57 @@ graphics_scaler :: proc(technique:string,offered:[]Antialiasing_Desc) -> string 
         if base.text_get(d.name[:])==technique {return base.text_get(d.label[:])}
     }
     return "TAA"
+}
+
+// What runs against what the settings ask for, and why where they differ: the
+// one place the Graphics popup and graphics.status read it from. Computed
+// when read; a note says what runs and its cause, "" where that is what the
+// settings ask for, and lasts as the temporary allocator does.
+Graphics_Effective :: struct {
+    generated:bool,     // the last frame showed a generated image before its own
+    hardware_rays:bool, // rays are traced by hardware; by software otherwise
+    antialiasing_note,frame_generation_note,ray_tracing_note:string,
+}
+
+// What graphics, the settings of the world, give in app; none without a renderer.
+graphics_effective :: proc(graphics:Graphics_Settings,app:^host.App) -> Graphics_Effective {
+    r:=app.renderer
+    if r==nil {return {}}
+    e:=Graphics_Effective{generated=gpu.renderer_stats(r).generated,hardware_rays=gpu.hardware_ray_tracing_active(r)}
+    technique:=graphics.antialiasing
+    named:=base.text_get(technique[:])
+    offered:=false
+    for &d in antialiasing_offered(r) {offered||=base.text_get(d.name[:])==named}
+    if !offered && named!="" && named!=ANTIALIASING_OFF && named!=ANTIALIASING_TAA {e.antialiasing_note=fmt.tprintf("TAA: no active plugin offers %s",named)}
+    needed:=2*FRAME_GENERATION_BASE_MIN
+    shown,by_vsync:=graphics_frames_shown(graphics,app)
+    switch {
+    case !graphics.frame_generation || e.generated:
+    case shown!=0 && shown<needed-0.5 && by_vsync:
+        e.frame_generation_note=fmt.tprintf("Off: VSync at %.0f Hz is under the %.0f frames it needs",shown,needed)
+    case shown!=0 && shown<needed-0.5:
+        e.frame_generation_note=fmt.tprintf("Off: the frame limit of %.0f is under the %.0f it needs",shown,needed)
+    case !offered:
+        e.frame_generation_note="Off: the antialiasing generates no frames"
+    case:
+        e.frame_generation_note="Off: no window shows generated frames"
+    }
+    switch {
+    case graphics.ray_tracing==.Software:
+        if e.hardware_rays {
+            when !gpu.SOFTWARE_TRACER {
+                e.ray_tracing_note="Hardware: Metal traces rays by hardware alone"
+            } else {
+                e.ray_tracing_note=fmt.tprintf("Hardware: %s",r.error) if r.error!="" else "Hardware: software tracer unavailable"
+            }
+        }
+    case e.hardware_rays:
+    case r.hardware_rt_note!="":
+        e.ray_tracing_note=fmt.tprintf("Software: %s",r.hardware_rt_note)
+    case:
+        e.ray_tracing_note="Software: the device has no ray queries"
+    }
+    return e
 }
 
 // Brings the renderer and the pacing to the graphics settings of the world when they change.

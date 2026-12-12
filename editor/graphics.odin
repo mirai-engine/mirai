@@ -124,7 +124,8 @@ graphics_build :: proc(s:^Session) {
     label_width=max(label_width,ui.text_width(&ctx.font,"Preset",font_small)+GRAPHICS_LABEL_GAP)
     for each in rows {label_width=max(label_width,ui.text_width(&ctx.font,each.label,font_small)+GRAPHICS_LABEL_GAP)}
     views_text:=graphics_views_text(erender.graphics_views(current^,s.app.renderer))
-    popup_width,choices_room:=graphics_popup_width(ctx,rows,label_width,views_text)
+    effective:=erender.graphics_effective(current^,s.app)
+    popup_width,choices_room:=graphics_popup_width(ctx,rows,label_width,views_text,effective)
     row_height:=ui.metric(ctx,"row")
     row:=ui.Box{width=ui.GROW,height=ui.fixed(row_height),gap=GRAPHICS_ROW_GAP,align_y=.Center}
     segment:=ui.Button{variant="tab",height=row_height-4,size=font_small,center=true}
@@ -172,12 +173,11 @@ graphics_build :: proc(s:^Session) {
                     }
                     for &each,r in rows[first:last] {
                         graphics_row(s,&each,first+r,row,segment,label_width,choices_room)
-                        if !graphics_row_is_resolution(s,&each) {continue}
                         // Under its choices, what they give now: read only.
-                        if views_text!="" {
+                        if text:=graphics_row_gives(s,&each,current^,views_text,effective);text!="" {
                             if ui.box(ctx,row) {
                                 ui.spacer(ctx,label_width,1)
-                                ui.label(ctx,views_text,font_small,ui.tone(ctx,"text_muted"),width=0,fade=true)
+                                ui.label(ctx,text,font_small,ui.tone(ctx,"text_muted"),width=0,fade=true)
                             }
                         }
                     }
@@ -217,28 +217,47 @@ graphics_choice_scale :: proc(font:^ui.Font,labels:[]string,size,choices_room:f3
 }
 
 // Width of the Graphics popup and the width left inside each row for its
-// kit.segments well, sized so no choice label or resolution summary overflows.
+// kit.segments well, sized so no choice label, resolution summary or effective
+// status note overflows (capped for long driver error strings).
+GRAPHICS_NOTE_WIDTH_MAX :: f32(520)
+
 @(private)
-graphics_popup_width :: proc(ctx:^ui.Context,rows:[]Graphics_Row,label_width:f32,views_text:string) -> (popup_width,choices_room:f32) {
+graphics_popup_width :: proc(ctx:^ui.Context,rows:[]Graphics_Row,label_width:f32,views_text:string,effective:=erender.Graphics_Effective{}) -> (popup_width,choices_room:f32) {
     font_small:=ui.metric(ctx,"font_small")
     preset_labels:=GRAPHICS_QUALITY_LABELS
     card_inset:=2*BAND_INSET+SECTION_INDENT
     row_chrome:=card_inset+label_width+2*GRAPHICS_ROW_GAP+REVERT_SIDE
     needed_choices:=graphics_choices_width(&ctx.font,slice.enumerated_array(&preset_labels),font_small)
     for each in rows {needed_choices=max(needed_choices,graphics_choices_width(&ctx.font,each.choices,font_small))}
-    views_width:=f32(0)
-    if views_text!="" {views_width=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,views_text,font_small)+1}
-    desired:=math.ceil(max(GRAPHICS_WIDTH,row_chrome+needed_choices,views_width))
+    note_width:=f32(0)
+    for text in ([4]string{views_text,effective.antialiasing_note,effective.frame_generation_note,effective.ray_tracing_note}) {
+        if text=="" {continue}
+        w:=card_inset+label_width+GRAPHICS_ROW_GAP+ui.text_width(&ctx.font,text,font_small)+1
+        note_width=max(note_width,min(w,GRAPHICS_NOTE_WIDTH_MAX) if text!=views_text else w)
+    }
+    desired:=math.ceil(max(GRAPHICS_WIDTH,row_chrome+needed_choices,note_width))
     most:=max(ui.surface_size(ctx).x-2*ui.metric(ctx,"margin"),0)
     popup_width=min(desired,most) if most>0 else desired
     choices_room=max(popup_width-row_chrome,0)
     return
 }
 
-// Whether a row is the Render resolution of Graphics_Settings.
+// What the choices of a row of Graphics_Settings give now, where that is more
+// than the choice says: the sizes of the views under the Render resolution,
+// what runs in place of what is asked for and why (erender.graphics_effective),
+// and the tracer Auto took; "" for the other rows.
 @(private="file")
-graphics_row_is_resolution :: proc(s:^Session,row:^Graphics_Row) -> bool {
-    return s.info.storages[row.storage].type==erender.Graphics_Settings && row.offset==offset_of(erender.Graphics_Settings,resolution)
+graphics_row_gives :: proc(s:^Session,row:^Graphics_Row,g:erender.Graphics_Settings,views_text:string,effective:erender.Graphics_Effective) -> string {
+    if s.info.storages[row.storage].type!=erender.Graphics_Settings {return ""}
+    switch row.offset {
+    case offset_of(erender.Graphics_Settings,resolution):       return views_text
+    case offset_of(erender.Graphics_Settings,antialiasing):     return effective.antialiasing_note
+    case offset_of(erender.Graphics_Settings,frame_generation): return effective.frame_generation_note
+    case offset_of(erender.Graphics_Settings,ray_tracing):
+        if effective.ray_tracing_note!="" || g.ray_tracing!=.Auto || s.app.renderer==nil {return effective.ray_tracing_note}
+        return "Hardware" if effective.hardware_rays else "Software"
+    }
+    return ""
 }
 
 // What the views of the window draw and show now, as the Render resolution

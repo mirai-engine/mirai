@@ -81,6 +81,7 @@ navigation_view_modes :: proc(s:^editor.Session,view:^Nav_View) {
         editor.view_mode_declare(s,{name=collision,label=fmt.tprintf("%s: collision",name),title=fmt.tprintf("Navigation: what the mesh of %s is made of",name),group="Advanced",submenu="Navigation",icon=.Layers,reason=reason,record=navigation_view_record})
         if strings.equal_fold(current,collision) && reason=="" {view.shown,view.collision=i,true}
     }
+    if view.shown>=0 {want(s,w)}
 }
 
 @(step="render",after="render_sync")
@@ -128,6 +129,7 @@ NAVIGATION_CAPTURE_DEFAULT :: Navigation_Capture{provider={name="navigation",dra
 navigation_capture_draw :: proc(s:^editor.Session,w:core.World_Ref,lines:^erender.Debug_Lines) {
     n:=core.world_storage_of(w,nav.Navigation)
     if n==nil || !n.ready || n.count==0 {return}
+    want(s,w)
     paths:=core.world_table_of(w,nav.Nav_Path)
     run:^nav.Navigation_Agents
     if s.app!=nil {run=host.app_world_storage(s.app,w.data,nav.Navigation_Agents)}

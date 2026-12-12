@@ -2,6 +2,7 @@ package behavior
 
 import "core:math/linalg"
 import "mirai:core"
+import "mirai:engine/scene"
 import "mirai:std/ai"
 import mm "mirai:std/math"
 import phys "plugins:physics/runtime"
@@ -25,6 +26,8 @@ Influence :: struct {
     grid:ai.Influence_Grid,
     center:[3]f32,
     sight_layers:phys.Collision_Layers,
+    scene_changes:u32,
+    measuring:bool,
     sweep:int,    // the next cell of the cover over the whole map
     turn:int,     // the Perceivable whose cells are measured next
 }
@@ -37,8 +40,10 @@ influence_free :: proc(i:^Influence) {
 @(step="fixed",stage="input",server)
 influence_update :: proc(
     influence:^Influence,settings:core.Ref(Behavior_Settings),perceivables:^core.Table(Perceivable,.Read),
-    worlds:^core.Table(core.World_Transform,.Read),physics:core.Ref(phys.Physics_State),time:core.Time,
+    worlds:^core.Table(core.World_Transform,.Read),physics:core.Ref(phys.Physics_State),time:core.Time,root:scene.Scene_Root,
 ) {
+    // An enabled map can have readers even in a scene with no minds or perceivers.
+    if influence.grid.width>0 && influence.scene_changes!=root.changes {influence_free(influence)}
     if settings.ptr==nil || !settings.influence_enabled {
         if influence.grid.width>0 {influence_free(influence)}
         return
@@ -52,16 +57,20 @@ influence_update :: proc(
         return
     }
     g:=&influence.grid
+    influence.scene_changes=root.changes
     if g.cell!=s.influence_cell || g.width!=size || influence.center.xz!=s.influence_center.xz {
         half:=s.influence_cell*f32(size)/2
         if !ai.influence_init(g,s.influence_center.xz-half,s.influence_cell,size,size,INFLUENCE_TEAMS) {return}
         influence.sweep,influence.turn=0,0
     }
-    if influence.sight_layers!=s.sight_layers || influence.center.y!=s.influence_center.y {
+    cell_rays:=1+ai.INFLUENCE_DIRECTIONS
+    measure:=physics.ptr!=nil && physics.ready && int(s.influence_rays)>=cell_rays
+    if influence.measuring && (!measure || influence.sight_layers!=s.sight_layers || influence.center.y!=s.influence_center.y) {
         for &known in g.known {known=0}
         for &cover in g.cover {cover=0}
         influence.sweep=0
     }
+    influence.measuring=measure
     influence.center,influence.sight_layers=s.influence_center,s.sight_layers
     if !ai.influence_running(g) {
         for row in 0..<core.count(perceivables) {
@@ -71,10 +80,9 @@ influence_update :: proc(
         }
     }
     ai.influence_spread(g,int(max(s.influence_cells,1)),s.influence_falloff,s.influence_blend)
-    if !physics.ready || physics.ptr==nil {return}
+    if !measure {return}
     filter:=sight_filter(s.sight_layers)
     rays:=int(s.influence_rays)
-    cell_rays:=1+ai.INFLUENCE_DIRECTIONS
     // Around the Perceivables in turns, while some cell there is not measured.
     count:=core.count(perceivables)
     for _ in 0..<count {

@@ -98,7 +98,10 @@
   half (`probe_light_encode`), blends mutually visible neighbors from `kept` (`ddgi_keep.comp`).
   `ddgi_select.comp` (`probe_budget`/frame) orders: unread pixel-read -> woken (nearest/reach) ->
   unread unseen (capped while moving, prioritized when still) -> aging/use (`ddgi_mark.comp`, fine
-  first). Significant moves (`ddgi_irradiance.comp`) wake 6 neighbors; still `PROBE_PASSING` probes
+  first). During warm-up, new probes whose cells overlap the view come first, starting with
+  those marked by pixels and then covering forward blends absent from the opaque depth. The
+  other new probes follow before woken probes. Significant moves (`ddgi_irradiance.comp`)
+  wake 6 neighbors; still `PROBE_PASSING` probes
   back off exponentially up to `1 << PROBE_WAIT_MOST` frames.
 - **Relocation & reading (`probe_cascade_read`).** Bounded cell relocation only on traced updates;
   covered keeps old light (never-lit = 0). Wrapped cosine, floorless Chebyshev, `probe_light_root`,

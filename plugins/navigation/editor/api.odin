@@ -66,6 +66,7 @@ Nav_Class_Status :: struct {
     tiles,polygons,links,regions,portals:int `mirai:"optional,label=Of a class of the surface"`,
     connections_refused:u64 `mirai:"optional"`,
     waiting,building,unloaded:int `mirai:"label=Tiles or zones that wait for a build, build, or wait for their collision to load"`,
+    demand:[]string `mirai:"label=Who asks for its meshes: Agents, Authored (a Nav_Bounds, Nav_Area, Nav_Link or Nav_Obstacle), Sources, Bakes, Asked (the game) or Tools; empty: nothing does and those that wait build when something asks"`,
 }
 
 Nav_Build_Result :: struct {
@@ -88,6 +89,7 @@ Nav_Inspect_Result :: struct {
     zones:[]Nav_Zone_Result `mirai:"optional"`,
     cells:[]Nav_Cell_Result `mirai:"optional,label=Free cells sampled at the voxels of the corners and the center of the box"`,
     more:bool `mirai:"label=More than limit were inside the box"`,
+    waiting:int `mirai:"optional,label=Tiles or zones of the class that wait for a build or build: the mesh is not whole yet"`,
 }
 Nav_Tile_Result :: struct {
     coord:[2]i32,
@@ -174,6 +176,13 @@ navigation_of :: proc(s:^editor.Session,call:^api.Call) -> (n:^nav.Navigation,w:
     return n,w,true
 }
 
+// A tool that reads the meshes of a world asks for them: with no agent, source or bake in it,
+// they build from then on, and for a while past the last time it asked.
+@(private)
+want :: proc(s:^editor.Session,w:core.World_Ref) {
+    if s.app!=nil && w.data!=nil {nav.builds_want(host.app_world_storage(s.app,w.data,nav.Navigation_Builds))}
+}
+
 @(private)
 class_of :: proc(call:^api.Call,n:^nav.Navigation,name:[]u8) -> (class:int,ok:bool) {
     wanted:=base.text_get(name)
@@ -186,8 +195,10 @@ class_of :: proc(call:^api.Call,n:^nav.Navigation,name:[]u8) -> (class:int,ok:bo
 
 @(private)
 status :: proc(s:^editor.Session,call:^api.Call) {
-    n,_,ok:=navigation_of(s,call)
+    n,w,ok:=navigation_of(s,call)
     if !ok {return}
+    builds:^nav.Navigation_Builds
+    if s.app!=nil {builds=host.app_world_storage(s.app,w.data,nav.Navigation_Builds)}
     classes:=make([]Nav_Class_Status,n.count,call.allocator)
     for i in 0..<n.count {
         class:=&n.classes[i].class
@@ -205,6 +216,13 @@ status :: proc(s:^editor.Session,call:^api.Call) {
         shown:=&classes[i]
         shown^={name=base.text_get(class.name[:]),space=fmt.tprintf("%v",class.space),radius=class.radius,height=class.height,waiting=dirty,building=building,unloaded=unloaded}
         shown.collision=phys.collision_name(s.app.info if s.app!=nil else nil,phys.Collision_Preset,i64(class.collision))
+        if builds!=nil {
+            asking:=make([dynamic]string,call.allocator)
+            for demand in nav.Nav_Demand {
+                if demand in builds.demand[class.space] {append(&asking,fmt.aprintf("%v",demand,allocator=call.allocator))}
+            }
+            shown.demand=asking[:]
+        }
         if class.space!=.Surface {
             shown.voxel,shown.zone_size,shown.zones,shown.nodes,shown.split_blocks=c.volume.voxel,c.volume.zone_size,zones,nodes,blocks
             continue
@@ -237,6 +255,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Inspect_Params)
     n,world,ok:=navigation_of(s,call)
     if !ok {return}
+    want(s,world)
     class,found:=class_of(call,n,p.class[:])
     if !found {return}
     whole:=p.min=={} && p.max=={}
@@ -250,6 +269,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     limit:=int(p.limit)
     r:=api.call_result(call,Nav_Inspect_Result)
     r.class=base.text_get(n.classes[class].class.name[:])
+    r.waiting=n.classes[class].pending-n.classes[class].loading
     tiles:=make([dynamic]Nav_Tile_Result,call.allocator)
     for &tile in mesh.tiles {
         if !tile.used || !overlaps(tile.data.bounds,box) {continue}
@@ -311,6 +331,7 @@ inspect_volume :: proc(call:^api.Call,n:^nav.Navigation,class:int,box:mm.Aabb,li
     volume:=&n.classes[class].volume
     r:=api.call_result(call,Nav_Inspect_Result)
     r.class,r.space=base.text_get(n.classes[class].class.name[:]),"Air"
+    r.waiting=n.classes[class].pending-n.classes[class].loading
     zones:=make([dynamic]Nav_Zone_Result,call.allocator)
     for &zone in volume.zones {
         if !zone.used || !overlaps(ai.nav_volume_zone_box(volume,zone.data.coord),box) {continue}
@@ -346,6 +367,10 @@ path_volume :: proc(call:^api.Call,n:^nav.Navigation,class:int,from_point,to_poi
     from,start,found_from:=ai.nav_volume_find_nearest(volume,from_point,extents)
     to,end,found_to:=ai.nav_volume_find_nearest(volume,to_point,extents)
     if !found_from || !found_to {
+        if waiting:=n.classes[class].pending-n.classes[class].loading;waiting>0 {
+            api.call_failf(call,api.INVALID_PARAMS,"%s is not near the free space of the volume of class %q, of which %d zones are still to build: call again once nav.status shows none waiting",!found_from?"from":"to",base.text_get(settings.name[:]),waiting)
+            return
+        }
         api.call_failf(call,api.INVALID_PARAMS,"%s is not near the free space of the volume of class %q: nav.inspect shows its zones and cells",!found_from?"from":"to",base.text_get(settings.name[:]))
         return
     }
@@ -370,6 +395,7 @@ path :: proc(s:^editor.Session,call:^api.Call) {
     p:=api.call_params(call,Path_Params)
     n,world,ok:=navigation_of(s,call)
     if !ok {return}
+    want(s,world)
     class,found:=class_of(call,n,p.class[:])
     if !found {return}
     if nav.class_in_volume(n,class) {
@@ -385,6 +411,10 @@ path :: proc(s:^editor.Session,call:^api.Call) {
     from,start,found_from:=ai.nav_find_nearest(mesh,p.from,extents,&filter)
     to,end,found_to:=ai.nav_find_nearest(mesh,p.to,extents,&filter)
     if !found_from || !found_to {
+        if waiting:=n.classes[class].pending-n.classes[class].loading;waiting>0 {
+            api.call_failf(call,api.INVALID_PARAMS,"%s is not near the mesh of class %q, of which %d tiles are still to build: call again once nav.status shows none waiting",!found_from?"from":"to",base.text_get(settings.name[:]),waiting)
+            return
+        }
         api.call_failf(call,api.INVALID_PARAMS,"%s is not near the mesh of class %q: nav.inspect shows where it is",!found_from?"from":"to",base.text_get(settings.name[:]))
         return
     }

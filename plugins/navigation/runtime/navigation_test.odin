@@ -71,6 +71,7 @@ Nav_Test :: struct {
     run:Navigation_Agents,
     time:core.Time, // of the build
     tick:u64,
+    unasked:bool,   // no tool asks for the meshes: only what the world holds does
 }
 
 @(private)
@@ -111,7 +112,8 @@ nav_test_step :: proc(f:^Nav_Test,ticks:=1) {
             &f.transforms,&f.bodies,core.read(&f.replicas),&f.character_states,&f.joint_states,core.read(&f.fluids),&f.joint_requests,core.ref(&f.collision),core.ref(&f.sync_check),&f.simulation_hash,nil,&f.problems,{},core.read(&f.volumes),{},{},{},core.ref(&f.hierarchy),{},{},{},{},nil,nil,
         )
         nav_test_settle(f)
-        navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.read(&f.bakes),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems)
+        if !f.unasked {builds_want(&f.builds)}
+        navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.read(&f.bakes),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),f.time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims))
         clear(&f.ground.unloaded.items)
     }
 }
@@ -1138,7 +1140,8 @@ agents_test_step :: proc(f:^Nav_Test,late:Maybe(core.Place_Request)=nil) {
         if w:=core.edit(&f.worlds,e);w!=nil {w.transform=t} else {core.add(&f.worlds,e,core.World_Transform{transform=t})}
     }
     nav_test_settle(f)
-    navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.read(&f.bakes),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems)
+    if !f.unasked {builds_want(&f.builds)}
+    navigation_build(&f.nav,&f.builds,core.ref(&f.nav_settings),core.read(&f.bakes),core.ref(&f.state),&f.build_requests,core.read(&f.bounds),core.read(&f.areas),core.read(&f.links),core.read(&f.obstacles),core.read(&f.colliders),core.read(&f.volumes),core.read(&f.splines),time,core.read(&f.transforms),core.read(&f.parents),core.ref(&f.ground),core.ref(&f.sources),core.read(&f.nav_sources),core.read(&f.paths),{data=f},core.read(&f.references),core.read(&f.worlds),core.read(&f.ids),&f.app,&f.problems,core.read(&f.agents),core.read(&f.characters),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims))
     navigation_agents(core.ref(&f.nav),&f.run,core.read(&f.agents),&f.paths,&f.nav_requests,&f.nav_events,&f.inputs,core.read(&f.links),core.read(&f.seats),core.ref(&f.seat_state),core.read(&f.characters),core.read(&f.loco_states),core.read(&f.colliders),core.read(&f.walks),core.read(&f.flights),core.read(&f.swims),core.read(&f.character_states),&f.bodies,core.read(&f.worlds),core.read(&f.obstacles),core.read(&f.volumes),core.read(&f.splines),&f.loco,core.ref(&f.state),core.ref(&f.builds),&f.fars,
         &f.roamings,&f.disabled,{&f.transforms,core.read(&f.parents),&f.places,&f.jumps},&f.requests,&f.nav_crossings,core.ref(&f.sources),time,&f.app.jobs,&f.problems)
     nav_test_settle(f)
@@ -2274,6 +2277,215 @@ followers_of_one_target_share_one_search_toward_it :: proc(t:^testing.T) {
     again:=u64(0)
     for &tree in f.run.trees {again+=tree.query.search.stats.searches}
     testing.expectf(t,again==begun,"the shared search began %d more times",again-begun)
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// Matching points beyond a wall share a search. A different filter and a different
+// point on the same polygon keep their own. All of them get a turn on a small budget.
+@(test)
+walkers_share_a_search_only_to_the_same_point_with_the_same_filter :: proc(t:^testing.T) {
+    f:=new(Nav_Test)
+    defer free(f)
+    if !nav_test_init(t,f) {return}
+    defer nav_test_destroy(f)
+    f.nav_settings.path_iterations=8
+    nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+    nav_test_box(f,{0,1,-3},{0.3,1,9})
+    nav_test_settled(t,f)
+    walkers:[12]core.Entity
+    goal:=mm.Vec3{12,0,-5}
+    beside:=goal+{0.5,0,0}
+    for &e,i in walkers {
+        e=bodyless_walker(f,{-16+f32(i%4),0,-6+f32(i/4)})
+    }
+    nav_test_settle(f)
+    core.edit(&f.agents,walkers[5]).avoid=1<<3
+    for e,i in walkers {nav_move_to(&f.nav_requests,e,beside if i==7 else goal)}
+    for _ in 0..<60 {
+        agents_test_step(f)
+        if f.run.query.search.stats.searches>0 && f.run.waiting_count==0 && f.run.searching==core.NONE {break}
+    }
+    testing.expect_value(t,f.run.query.search.stats.searches,3)
+    shared:u64
+    for &tree in f.run.trees {shared+=tree.query.search.stats.searches}
+    testing.expect_value(t,shared,1)
+    for e,i in walkers {
+        p,_:=core.get(&f.paths,e)
+        testing.expect_value(t,p.state,.Moving)
+        testing.expect_value(t,p.goal,beside if i==7 else goal)
+        r:=agent_route(&f.run,e)
+        testing.expect(t,linalg.distance(r.corridor.target.xz,p.goal.xz)<0.01)
+        testing.expect(t,ai.nav_corridor_last(&r.corridor)==ai.nav_corridor_last(&agent_route(&f.run,walkers[0]).corridor))
+    }
+
+    // The new point is asked while an old search is still in flight.
+    other:=mm.Vec3{11,0,9}
+    for e in walkers {nav_move_to(&f.nav_requests,e,other)}
+    agents_test_step(f)
+    for e in walkers {nav_move_to(&f.nav_requests,e,goal)}
+    for _ in 0..<60 {agents_test_step(f)}
+    for e in walkers {
+        p,_:=core.get(&f.paths,e)
+        testing.expect_value(t,p.goal,goal)
+        testing.expect_value(t,p.state,.Moving)
+        testing.expect(t,linalg.distance(agent_route(&f.run,e).corridor.target.xz,goal.xz)<0.01)
+    }
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// A tile at the destination changes while the shared search spans several ticks.
+@(test)
+a_shared_point_is_projected_again_when_its_tile_expires :: proc(t:^testing.T) {
+    f:=new(Nav_Test)
+    defer free(f)
+    if !nav_test_init(t,f) {return}
+    defer nav_test_destroy(f)
+    f.nav_settings.path_iterations=2
+    nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+    nav_test_settled(t,f)
+    walkers:[4]core.Entity
+    goal:=mm.Vec3{12,0,-5}
+    for &e,i in walkers {
+        e=bodyless_walker(f,{-16,0,-6+f32(i)})
+        nav_move_to(&f.nav_requests,e,goal)
+    }
+    for _ in 0..<60 {
+        agents_test_step(f)
+        if f.run.searching_tree!=0 {break}
+    }
+    if !testing.expect(t,f.run.searching_tree!=0) {return}
+    old:=f.run.trees[f.run.searching_tree-1].end_ref
+    nav_test_box(f,{10,1,-4},{0.5,1,0.5})
+    nav_test_settled(t,f)
+    mesh:=&f.nav.classes[0].mesh
+    testing.expect(t,!ai.nav_ref_valid(mesh,old))
+    for _ in 0..<90 {agents_test_step(f)}
+    for e in walkers {
+        p,_:=core.get(&f.paths,e)
+        testing.expect_value(t,p.state,.Moving)
+        r:=agent_route(&f.run,e)
+        testing.expect(t,ai.nav_ref_valid(mesh,ai.nav_corridor_last(&r.corridor)))
+        testing.expect(t,linalg.distance(r.corridor.target.xz,goal.xz)<0.01)
+    }
+    for &tree in f.run.trees {
+        testing.expect(t,tree.first==core.NONE || ai.nav_ref_valid(mesh,tree.end_ref),"expired fixed-goal tree slot must be cleared")
+    }
+    testing.expect_value(t,f.run.waiting_count,0)
+    testing.expect_value(t,f.problems.count,0)
+}
+
+// Mixed crowds (own points, shared fixed point, shared moving target) retarget
+// cleanly with zero steady allocations, zero unserved agents, and identical
+// per-tick positions across job thread counts.
+@(test)
+crowds_share_goals_deterministically_without_steady_allocations :: proc(t:^testing.T) {
+    run :: proc(t:^testing.T,threads:int) -> (hash:u64,ok:bool) {
+        tracker:mem.Tracking_Allocator
+        if threads==0 {
+            mem.tracking_allocator_init(&tracker,context.allocator)
+            context.allocator=mem.tracking_allocator(&tracker)
+        }
+        defer if threads==0 {mem.tracking_allocator_destroy(&tracker)}
+        f:=new(Nav_Test);defer free(f)
+        if !nav_test_init(t,f,threads) {return 0,false}
+        defer nav_test_destroy(f)
+        f.builds.lockstep=true
+        nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+        nav_test_box(f,{0,1,-3},{0.3,1,9})
+        nav_test_settled(t,f)
+        runner:=core.create(&f.entities)
+        core.add(&f.transforms,runner,core.Transform{{14,0,-8},1,{1,1,1}})
+        walkers:[48]core.Entity
+        for &e,i in walkers {
+            e=bodyless_walker(f,{-16+f32(i%8)*0.9,0,-8+f32(i/8)*0.9})
+            switch i%3 {
+            case 0: nav_move_to(&f.nav_requests,e,{14,0,-8+f32(i%6)*2})
+            case 1: nav_move_to(&f.nav_requests,e,{14,0,-6})
+            case 2: nav_follow(&f.nav_requests,e,runner,1)
+            }
+        }
+        nav_test_settle(f)
+        steady_allocs:i64
+        for tick in 0..<120 {
+            if tick==60 {
+                core.edit(&f.transforms,runner).position={14,0,6}
+                for e,i in walkers {
+                    switch i%3 {
+                    case 0: nav_move_to(&f.nav_requests,e,{12,0,8-f32(i%6)*2})
+                    case 1: nav_move_to(&f.nav_requests,e,{14,0,4})
+                    case 2:
+                    }
+                }
+            }
+            before:=tracker.total_allocation_count
+            agents_test_step(f)
+            if threads==0 && (tick>=20 && tick<60 || tick>=85) {steady_allocs+=tracker.total_allocation_count-before}
+            for e in walkers {
+                pose,_:=core.get(&f.transforms,e)
+                p,_:=core.get(&f.paths,e)
+                hash=base.hash_mix(hash,base.hash64(mem.ptr_to_bytes(&pose.position),u64(p.state)))
+            }
+        }
+        if threads==0 {testing.expect_value(t,steady_allocs,i64(0))}
+        testing.expect_value(t,f.run.waiting_count,0)
+        testing.expect_value(t,f.problems.count,0)
+        for e in walkers {
+            p,_:=core.get(&f.paths,e)
+            testing.expect(t,p.state==.Moving || p.state==.Arrived)
+        }
+        return hash,true
+    }
+    single,ok1:=run(t,0)
+    parallel,ok2:=run(t,4)
+    if ok1 && ok2 {testing.expect_value(t,parallel,single)}
+}
+
+// A crowd follows one target around a wall with a small budget: the ways read from the search
+// they share are paid by their polygons, so no tick hands out more of them than its budget and
+// the last way it began, and every follower gets its own within the ticks that takes.
+@(test)
+the_ways_read_from_a_shared_search_are_paid_from_the_budget_of_the_tick :: proc(t:^testing.T) {
+    f:Nav_Test
+    if !nav_test_init(t,&f) {return}
+    defer nav_test_destroy(&f)
+    BUDGET :: 24
+    f.nav_settings.path_iterations=BUDGET
+    nav_test_box(&f,{0,-0.5,0},{20,0.5,12})
+    nav_test_box(&f,{0,1,-3},{0.3,1,9})
+    nav_test_settled(t,&f)
+    runner:=core.create(&f.entities)
+    core.add(&f.transforms,runner,core.Transform{{14,0,-8},1,{1,1,1}})
+    walkers:[48]core.Entity
+    for &e,i in walkers {
+        e=bodyless_walker(&f,{-16+f32(i%8)*0.9,0,-8+f32(i/8)*0.9})
+        nav_follow(&f.nav_requests,e,runner,1)
+    }
+    nav_test_settle(&f)
+    served:[48]bool
+    refs:[256]ai.Nav_Ref
+    most,ticks:=0,0
+    for tick in 0..<60*4 {
+        agents_test_step(&f)
+        read,longest,left:=0,0,0
+        for e,i in walkers {
+            p,_:=core.get(&f.paths,e)
+            if p.state==.Waiting {left+=1}
+            if served[i] || p.state!=.Moving {continue}
+            served[i]=true
+            // What it read: the way from its polygon in the search toward the runner, which stands still.
+            for &tree in f.run.trees {
+                if tree.target!=runner || !tree.built {continue}
+                count,_:=ai.nav_toward_path(&tree.query,ai.nav_corridor_first(&agent_route(&f.run,e).corridor),refs[:])
+                read+=count
+                longest=max(longest,count)
+            }
+        }
+        testing.expectf(t,read<BUDGET+longest,"tick %d read ways of %d polygons, the longest of %d, with a budget of %d",tick,read,longest,BUDGET)
+        most=max(most,read)
+        if left>0 {ticks=tick+1}
+    }
+    for done,i in served {testing.expectf(t,done,"walker %d got no way",i)}
+    testing.expectf(t,most>0 && ticks>2,"the ways were read in %d ticks, %d polygons at most in one",ticks,most)
     testing.expect_value(t,f.problems.count,0)
 }
 
