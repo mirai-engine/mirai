@@ -337,7 +337,6 @@ sight_around :: proc(s:^Sight,eye:mm.Vec3,reach:f32,limit:int) -> []u32 {
     return rows
 }
 
-@(private)
 far_of :: proc "contextless" (fars:^core.Table(nav.Nav_Far,$A),e:core.Entity) -> bool {
     return fars!=nil && core.raw_row(core.raw(fars),e)>=0
 }
