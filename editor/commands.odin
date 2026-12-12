@@ -229,6 +229,12 @@ command_state :: proc(s:^Session,name:string) -> Command_State {
 // What an entry shows now: the one place that says whether it is on and whether it is checked.
 binding_state :: proc(s:^Session,b:^Binding) -> (state:Command_State) {
     if st:=api_state(s);st.library_generation!=s.library_generation {return {disabled=true}}
+    if !collab_can_open(s) {
+        switch b.name {
+        case "new","new_prefab","open","keep_file","make_scene","make_prefab",
+             "asset_cut","asset_delete","asset_rename","asset_duplicate": return {disabled=true}
+        }
+    }
     // What it acts on is in front: the scene, an asset document of its kind, a card with the keyboard.
     d:=asset_document_active(s)
     if b.scene && d!=nil || b.document!=0 && (d==nil || d.kind!=b.document) || b.card && card_focused(s)=={} {return {disabled=true}}
@@ -823,7 +829,7 @@ api_scene_new :: proc(s:^Session,call:^api.Call) {
     if api_turn_refused(s,call,"replace the document and its history") {return}
     params:=api.call_params(call,Api_Scene_New_Params)
     if !collab_can_open(s) {
-        api.call_fail(call,api.SERVER_ERROR,"Leave the session before replacing the scene (collab.leave)")
+        api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_SCENE)
         return
     }
     path:=base.text_get(params.path[:])

@@ -7,6 +7,13 @@ types: it acts through `core.World_Info` over `World` and `Editor_World`.
 
 ## The session
 
+The window in `editor/launch.odin` owns the platform across project replacements. Live collaboration
+checks every document before leaving the local project. It keeps tab paths, cameras and selections
+in memory, closes the application, unloads its project libraries and opens the checkout in the same
+window. The API keeps its listener and the original project's port file, registering the new
+project's methods before serving calls. On leave or a failed open the local tabs reopen from disk
+with fresh histories. Only the first open takes startup requests such as `--join`.
+
 `Session` is an `Editor_World` `@(storage)` linking per-area storages (`session_init` fails if any
 is missing). Outside it (`core.world_storage_of`): `Prefabs` ([prefabs](prefabs.md)), `Collab`
 ([collaboration](collaboration.md)), and `Api` ([API](../../mirai-agent-api/references/api.md)).
@@ -180,7 +187,8 @@ or Stop reverts.
 
 - Dog mesh (`editor/assets/presence`), yaw-only facing -Z. Fur, dark lenses, and neutral parts keep
   materials; harness, stripe, screen, and stars tint with figure color (stars also emission).
-  `AGENT_COLORS`, `AGENT_LEVEL`, `AI_CONTEXT_LEVEL`; overhead glyph/name. Click/right-click opens
+  `AGENT_COLORS`, `AGENT_LEVEL`, `AI_CONTEXT_LEVEL` color the glyph and outline. People have a
+  solid disc with a dark initial. Agents have outlined icons. Click or right-click opens
   chat or `presence_menu.odin` (Go to, Follow, Join game, Open chat, Watch).
 - Moves via `presence_follow` / `PRESENCE_SNAP`; agents route around colliders via
   `core.World_Query` (`presence_route`); collaborators follow camera. Rebuilds only on

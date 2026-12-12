@@ -60,7 +60,10 @@ assets_wrote :: proc(s:^Session,files:..string) {
     for file in files {
         if path,inside:=asset.registry_relative(&a.registry,file);inside {append(&paths,path)}
     }
-    if len(paths)>0 {host.assets_refresh(a,paths[:])}
+    if len(paths)>0 {
+        host.assets_refresh(a,paths[:])
+        for path in paths {collab_file_changed(s,path)}
+    }
 }
 
 // What swaps and cancellations changed is taken again; files changed outside
@@ -89,7 +92,7 @@ files_flush :: proc(s:^Session,now:=false) -> bool {
     if s.edits!=nil && (s.edits.open || s.edits.commit || s.edits.preview) {return false}
     for &d in s.asset_documents {if d.history.open {return false}}
     // A guest of a session writes nothing: its host does, and what the session gave it goes when it leaves.
-    if st:=collab_state(s);st!=nil && st.role==.Guest {return false}
+    if !collab_can_open(s) {return false}
     f:=&s.flush
     clock:=platform.clock_ns()
     if r:=files_registry(s);r!=nil && len(r.memory)>0 {
@@ -148,6 +151,7 @@ file_name :: proc(s:^Session,path:string) -> string {
 // of its own named label; nil bytes with remove take it away. Outside a
 // transaction, a Play has no history: the file changes without a step.
 file_write :: proc(s:^Session,path:string,bytes:[]u8,label:string,remove:=false) -> bool {
+    if !collab_file_local(s,path,remove) {return false}
     r:=files_registry(s)
     if len(bytes)>history.EDITS_FILE_BYTES {return file_set(s,path,bytes,remove)}
     if h:=asset_history_front(s);h!=nil {return asset_history_write(s,h,path,bytes,label,remove)}
@@ -181,6 +185,7 @@ file_write :: proc(s:^Session,path:string,bytes:[]u8,label:string,remove:=false)
 // whatever it holds from then on: what that editor wrote is a revision of
 // what they left.
 file_set :: proc(s:^Session,path:string,bytes:[]u8,remove:=false) -> bool {
+    if !collab_file_local(s,path,remove) {return false}
     written:=history.file_put(files_registry(s),path,!remove,bytes)
     if !written {return false}
     file_changed(s,path)

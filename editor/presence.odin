@@ -3,6 +3,7 @@ package editor
 import "core:math"
 import "core:math/linalg"
 import "core:strings"
+import "core:unicode/utf8"
 import "mirai:asset"
 import "mirai:core"
 import erender "mirai:engine/render"
@@ -27,7 +28,10 @@ PRESENCE_NAME :: f32(11)
 
 // One color for each agent and each other editor of a session, from level
 // AGENT_LEVEL of the outlines on.
-AGENT_COLORS :: [8]ui.Color{{121,203,178,255},{182,160,237,255},{229,181,120,255},{129,185,233,255},{236,149,177,255},{194,207,122,255},{244,140,122,255},{112,206,222,255}}
+AGENT_COLORS :: [8]ui.Color{
+    {30,232,183,255}, {255,101,153,255}, {255,175,49,255}, {60,183,255,255},
+    {178,133,255,255}, {171,230,57,255}, {255,114,77,255}, {44,221,253,255},
+}
 AGENT_LEVEL :: u8(5)
 // What a turn only looked at, after the levels of the colors.
 AI_CONTEXT_LEVEL :: AGENT_LEVEL+u8(len(AGENT_COLORS))
@@ -252,11 +256,28 @@ presence_icon_draw :: proc(s:^Session,rect:ui.Rect,icon:ui.Icon,color:ui.Color) 
 }
 
 @(private)
+presence_initial :: proc(name:string) -> string {
+    if name=="" {return "?"}
+    _,width:=utf8.decode_rune_in_string(name)
+    return strings.to_upper(name[:width],context.temp_allocator)
+}
+
+// Solid discs distinguish people from the outlined agent icons.
+@(private)
+presence_initial_badge :: proc(ctx:^ui.Context,id:ui.Id,color:ui.Color,initial:string,highlight:bool) {
+    if ui.box(ctx,{id=id,width=ui.fixed(24),height=ui.fixed(24),align_x=.Center,align_y=.Center,fill=color,radius=12,
+        stroke=highlight?ui.tone(ctx,"text"):color,stroke_width=highlight?2:0}) {
+        ui.label(ctx,initial,ui.metric(ctx,"font"),ui.tone(ctx,"well"),0,center=true,font=ui.FONT_SEMIBOLD)
+    }
+}
+
+@(private)
 presence_initial_draw :: proc(s:^Session,rect:ui.Rect,name:string,color:ui.Color) {
-    presence_disc_draw(s,rect,color)
     ctx:=s.gui.ctx
     center:=ui.rect_center(rect)
-    initial:=strings.to_upper(name[:min(len(name),1)] if name!="" else "?",context.temp_allocator)
+    ui.draw_circle(ctx,center,rect.w*0.5,color)
+    ui.draw_ring(ctx,center,rect.w*0.5,1.5,ui.tone(ctx,"well"))
+    initial:=presence_initial(name)
     size:=ui.metric(ctx,"font")
-    ui.draw_text(ctx,initial,center.x-ui.text_width(&ctx.font,initial,size,ui.FONT_SEMIBOLD)*0.5,center.y-size*0.62,size,ui.tone(ctx,"text"),ui.FONT_SEMIBOLD)
+    ui.draw_text(ctx,initial,center.x-ui.text_width(&ctx.font,initial,size,ui.FONT_SEMIBOLD)*0.5,center.y-size*0.62,size,ui.tone(ctx,"well"),ui.FONT_SEMIBOLD)
 }

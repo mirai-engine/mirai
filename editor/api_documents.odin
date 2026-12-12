@@ -57,7 +57,6 @@ api_documents :: proc(s:^Session,call:^api.Call) {
 
 api_document :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Document_Params)
-    if !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,"Leave the shared session before changing documents (collab.leave)");return}
     path:=base.text_get(p.path[:])
     index:=s.active_document
     if p.action!=.Open {
@@ -72,6 +71,7 @@ api_document :: proc(s:^Session,call:^api.Call) {
             api_asset_document(s,call,p,shown)
             return
         }
+        if !collab_can_open(s) && (p.action==.Close || index!=s.active_document) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_SCENE);return}
         if index<0 || index>=len(s.documents) {api.call_fail(call,api.INVALID_PARAMS,"No document is open: Open opens one");return}
     }
     switch p.action {

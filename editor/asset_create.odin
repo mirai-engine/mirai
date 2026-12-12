@@ -160,6 +160,7 @@ asset_create_path :: proc(r:^asset.Registry,folder,name,extension:string) -> str
 
 // Why nothing can be created now; "" when it can.
 asset_create_refusal :: proc(s:^Session) -> string {
+    if !collab_can_open(s) {return COLLAB_HOST_FILES}
     switch {
     case files_registry(s)==nil: return "The project has no assets folder"
     case watching(s):            return "The run of an agent is being watched; stop watching it first"

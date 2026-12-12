@@ -28,11 +28,12 @@ import "mirai:std/serial"
 NAMES_FILE :: "names.odin"
 NAME_CAPACITY :: 32
 
-Names_Error :: enum u8 {None,Not_A_Type,Invalid_Name,Taken,Full,Unknown,Not_Of_Project,No_Game,Write_Failed,Source_Changed,Action_In_Code,Action_Not_Declared,Action_Still_Declared}
+Names_Error :: enum u8 {None,Host_Only,Not_A_Type,Invalid_Name,Taken,Full,Unknown,Not_Of_Project,No_Game,Write_Failed,Source_Changed,Action_In_Code,Action_Not_Declared,Action_Still_Declared}
 
 names_error_text :: proc(e:Names_Error,type,name:string) -> string {
     switch e {
     case .None:
+    case .Host_Only:      return "Only the host can change names and input settings"
     case .Not_A_Type:     return fmt.tprintf("%q is not a type @(names); names.list lists them",type)
     case .Invalid_Name:   return fmt.tprintf("%q is not a name: use letters, digits and _ or spaces, starting with a letter, up to %d characters",name,NAME_CAPACITY)
     case .Taken:          return fmt.tprintf("%s already has a value named %q",type,name)
@@ -80,6 +81,7 @@ named_type_by_name :: proc(info:^core.World_Info,name:string) -> ^core.Named_Typ
 // be a sentinel with a name (the custom collision profile). The game is built
 // again.
 names_create :: proc(s:^Session,info:^core.World_Info,type:typeid,text:string) -> (value:i64,error:Names_Error) {
+    if !collab_can_open(s) {return 0,.Host_Only}
     t:=core.named_type_of(info,type)
     if t==nil {return 0,.Not_A_Type}
     name,valid:=name_normal(text)
@@ -143,6 +145,7 @@ action_member :: proc(name:string) -> string {
 // on its constant, and the game is built again; an input action renamed in
 // code is followed (action_follow).
 names_rename :: proc(s:^Session,info:^core.World_Info,type:typeid,old,text:string) -> Names_Error {
+    if !collab_can_open(s) {return .Host_Only}
     if core.named_type_of(info,type)==nil {return .Not_A_Type}
     name,valid:=name_normal(text)
     if !valid {return .Invalid_Name}

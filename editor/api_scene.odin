@@ -430,7 +430,7 @@ api_scene_open :: proc(s:^Session,call:^api.Call) {
     if api_turn_refused(s,call,"replace the document and its history") {return}
     params:=api.call_params(call,Api_Path_Params)
     if !collab_can_open(s) {
-        api.call_fail(call,api.SERVER_ERROR,"Leave the session before opening another scene (collab.leave)")
+        api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_SCENE)
         return
     }
     path:=base.text_get(params.path[:])

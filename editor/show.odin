@@ -77,7 +77,7 @@ api_show :: proc(s:^Session,call:^api.Call) {
     if st:=api_state(s);st!=nil {st.manual=false}
     restart_args_windowed(s)
     if s.preferences.file=="" {preferences_open(s,{})}
-    if s.has_project {projects_remember(s)}
+    if s.has_project && s.live==nil {projects_remember(s)}
     api_port_file_refresh(s)
     api.call_result(call,Api_Show_Result).shown=true
 }

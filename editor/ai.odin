@@ -88,6 +88,7 @@ Ai_Task :: struct {
     needs_build:bool,
     files_changed:bool, // it changed files of the project its review could not keep: the turn cannot be reverted
     code:[dynamic]Ai_Code_File, // while it runs: the files of the project as it found them (ai_code.odin)
+    stage:Live_Stage, // while a guest's turn runs: the copy of the code its agent writes in (ai_code_stage)
     transcript:Ai_Transcript,
     conversation:ai_store.Conversation,
     dirty_sequence:int,
@@ -142,6 +143,7 @@ Ai :: struct {
     tasks:[AI_TASK_CAPACITY]Ai_Task,
     main:int, // the task of the chat of the project; 0 until its first message
     code:map[string][]u8, // what files of the project held, by path, size and time: those the turns that run started with
+    stages:string, // on a guest: the folder outside the project of the stages of its turns, where their agents run; "" until one
     task_count:int,
     next_id:int,
 

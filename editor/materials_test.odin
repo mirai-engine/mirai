@@ -40,7 +40,7 @@ an_imported_material_keeps_a_change_not_yet_written_over_an_import_and_goes_back
     given.roughness=0.5
     given.maps.base_color.texture={1,1}
     bytes :: proc(t:^testing.T,types:^asset.Types,id:base.Asset_Id,info:asset.Material_Info,imported:^asset.Material_Info,source:^asset.Import_Info) -> []u8 {
-        data,error:=asset.material_bytes(types,{id=id,info=info,imported=imported,source=source},context.temp_allocator)
+        data,error:=asset.material_bytes(types,{id=id,owner={2,3},info=info,imported=imported,source=source},context.temp_allocator)
         testing.expect_value(t,error,asset.Error.None)
         return data
     }
@@ -70,6 +70,7 @@ an_imported_material_keeps_a_change_not_yet_written_over_an_import_and_goes_back
     if !testing.expect(t,asset_read(&s,"body.mat",&file)) {return}
     view,error:=asset.material_view(&file,&assets.types)
     testing.expect(t,error==.None && view.imported!=nil && view.imported^==now)
+    testing.expect_value(t,file.blob.header.owner,base.Asset_Id{2,3})
     testing.expect(t,view.info.roughness==0.9 && view.info.maps.base_color.texture==base.Asset_Id{2,2},"the change stays and the new texture arrives")
     asset.asset_close(&file)
     _,held:=asset.registry_memory_find(&assets.registry,"body.mat")

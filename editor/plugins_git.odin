@@ -31,6 +31,7 @@ plugins_git_busy :: proc(s:^Session) -> bool {return s.plugins_git.job!=nil}
 // Starts steps on the project of the editor. False when others still run.
 @(private)
 plugins_git_start :: proc(s:^Session,steps:[]install.Step,doing:string) -> bool {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_SETTINGS);return false}
     pg:=&s.plugins_git
     if pg.job!=nil {
         notify(s,"Wait for the plugins being installed")

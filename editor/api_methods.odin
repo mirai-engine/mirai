@@ -1585,6 +1585,7 @@ api_build_result :: proc(s:^Session,call:^api.Call) {
 
 @(private)
 api_build_start :: proc(s:^Session,call:^api.Call) {
+    if live_guest(s) {api.call_fail(call,api.SERVER_ERROR,"Only the host can build the session project");return}
     params:=api.call_params(call,Api_Build_Params)
     target:build.Target
     switch text:=base.text_get(params.target[:]);text {

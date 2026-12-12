@@ -34,6 +34,7 @@ Ai_Worker :: struct {
     provider:Ai_Provider,
     task,last_task:int,
     agent:int, // serial of the process of the agent, which its commands send as the task context agent-<serial>
+    staged:bool, // its process runs in Ai.stages, for the turns of a guest, rather than in the project
     idle_since:f64,
     cancel_deadline:f64,
     tool:[128]u8, // title of the last tool call, which a tool approval may only refer to by id
@@ -333,11 +334,14 @@ ai_tool_call_current :: proc(m:^Ai,task:^Ai_Task) -> (kind,title:string,ok:bool)
     return
 }
 
-ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider) -> string {
+// root: the folder the process runs in, "" for the project (Ai.stages for a guest's turns).
+ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider,root:="") -> string {
     m:=s.ai;c:=&worker.client;connection:=&m.connections[provider]
     if !connection.installed {return connection.agent==.Command?"The command of the agent was not found":"Download the agent from AI connections first"}
+    root:=root if root!="" else s.project_root
+    staged:=root!=s.project_root
     if c.process.pid!=0 {
-        if worker.provider==provider && c.phase!=.Failed && c.phase!=.Stopping {return ""}
+        if worker.provider==provider && worker.staged==staged && c.phase!=.Failed && c.phase!=.Stopping {return ""}
         if c.phase!=.Stopping {acp.stop(c)}
         return "The previous agent is closing; retry shortly"
     }
@@ -377,10 +381,10 @@ ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider) -> st
     // and, for the commands it runs, this editor and the agent.
     environment,_:=subprocess.inherited_environment()
     if connection.agent==.Codex {
-        if !ai_codex_rules_write(s.project_root) {return "The rules that make Codex ask before deleting files could not be written in .codex/rules"}
+        if !ai_codex_rules_write(root) {return "The rules that make Codex ask before deleting files could not be written in .codex/rules"}
         if binary:=ai_codex_binary(s);binary!="" {append(&environment,fmt.tprintf("CODEX_PATH=%s",binary))}
         else if !connection.user {return "The native Codex executable is missing; download the agent again"}
-        append(&environment,ai_codex_session_config(s.project_root),"INITIAL_AGENT_MODE=workspace-write")
+        append(&environment,ai_codex_session_config(root),"INITIAL_AGENT_MODE=workspace-write")
     }
     if connection.agent==.Claude {
         binary:=ai_claude_binary()
@@ -392,8 +396,8 @@ ai_start_client :: proc(s:^Session,worker:^Ai_Worker,provider:Ai_Provider) -> st
     m.agent_serial+=1
     worker.agent=m.agent_serial
     append(&environment,fmt.tprintf("%s=%s%d",api.AI_TASK_VARIABLE,AI_AGENT_TAG,worker.agent),fmt.tprintf("%s=%d",api.PORT_VARIABLE,api_port(s)))
-    worker.provider=provider
-    if acp.start(c,{command=command[:],working_dir=s.project_root,env=environment[:]},session_titles=connection.agent==.Codex)!=.None {return "The ACP agent could not be started"}
+    worker.provider,worker.staged=provider,staged
+    if acp.start(c,{command=command[:],working_dir=root,env=environment[:]},session_titles=connection.agent==.Codex)!=.None {return "The ACP agent could not be started"}
     worker.idle_since=0
     return ""
 }
@@ -406,7 +410,7 @@ ai_open_task_session :: proc(s:^Session,worker:^Ai_Worker,task:^Ai_Task) {
     meta:=m.connections[worker.provider].agent==.Claude?AI_CLAUDE_SESSION_META:""
     server:=fmt.tprintf(`[{{"type":"http","name":"mirai","url":"http://127.0.0.1:%d/mcp","headers":[{{"name":"X-Mirai-Ai-Task","value":"%s"}}]}]`,api_port(s),base.text_get(task.name[:]))
     title:=m.connections[worker.provider].agent==.Codex?string(task.conversation.title[:task.conversation.title_len]):""
-    if error:=acp.open_session(&worker.client,{cwd=s.project_root,session_id=string(task.conversation.native_session[:task.conversation.native_session_len]),mcp_servers_json=server,model=string(task.conversation.model[:task.conversation.model_len]),effort=string(task.conversation.effort[:task.conversation.effort_len]),title=title,meta=meta});error!=.None {
+    if error:=acp.open_session(&worker.client,{cwd=ai_task_folder(s,task),session_id=string(task.conversation.native_session[:task.conversation.native_session_len]),mcp_servers_json=server,model=string(task.conversation.model[:task.conversation.model_len]),effort=string(task.conversation.effort[:task.conversation.effort_len]),title=title,meta=meta});error!=.None {
         ai_task_fail(task,"The ACP session could not be opened: %v",error);ai_task_end(s,m,task,1)
     }
 }
@@ -439,6 +443,7 @@ ai_send_task_prompt :: proc(s:^Session,worker:^Ai_Worker,task:^Ai_Task) {
     if send_stable {append(&content,acp.Content{kind=.Text,text=stable})}
     append(&content,acp.Content{kind=.Text,text=delta})
     if len(message)>0 {append(&content,acp.Content{kind=.Text,text=string(message)})}
+    if task.stage.folder!="" {append(&content,acp.Content{kind=.Text,text=ai_stage_instructions(s,task)})}
     if task.references>0 && !worker.client.image {ai_task_fail(task,"This agent does not take images: send the message without its references");ai_task_end(s,s.ai,task,1);return}
     if problem,ok:=ai_references_content(s,task,&content);!ok {ai_task_fail(task,problem);ai_task_end(s,s.ai,task,1);return}
     if error:=acp.prompt(&worker.client,content[:]);error!=.None {ai_task_fail(task,"The prompt could not be sent: %v",error);ai_task_end(s,s.ai,task,1);return}
@@ -772,9 +777,9 @@ ai_task_start :: proc(s:^Session,m:^Ai,task:^Ai_Task) {
     task.state=.Running;task.started=time.tick_now();task.state_before=history.edits_state(s.edits)
     task.plan_count=0
     task.sources,task.shaders=code_fingerprint(s.project_root),shaders_fingerprint(s.project_root);worker.task,worker.last_task=task.id,task.id;worker.cancel_deadline=0
-    ai_code_begin(s,m,task)
+    if problem:=ai_code_begin(s,m,task);problem!="" {ai_task_fail(task,"%s",problem);ai_task_end(s,m,task,1);return}
     m.scene_serial+=1
-    if message:=ai_start_client(s,worker,provider);message!="" {ai_task_fail(task,"%s",message);ai_task_end(s,m,task,1);return}
+    if message:=ai_start_client(s,worker,provider,m.stages if task.stage.folder!="" else "");message!="" {ai_task_fail(task,"%s",message);ai_task_end(s,m,task,1);return}
     task.pid=worker.client.process.pid
     if worker.client.phase==.Ready || worker.client.phase==.Initialized {ai_open_task_session(s,worker,task)}
     ai_task_dirty(task);ai_task_persist(s,task)
@@ -806,6 +811,10 @@ ai_task_end :: proc(s:^Session,m:^Ai,task:^Ai_Task,exit_code:int) {
     shaders_changed:=shaders_fingerprint(s.project_root)!=task.shaders
     if shaders_changed && s.build!=nil {programs_publish_request(s)}
     task.needs_build=code_fingerprint(s.project_root)!=task.sources
+    if task.needs_build && collab_hosting(s) {
+        collab_state(s).build_pending=true
+        notify(s,"Agent changed the code. Choose Build in Session to update everyone.")
+    }
     task.files_changed=!ai_code_end(s,m,task)
     m.scene_serial+=1
     ai_task_dirty(task);ai_task_persist(s,task)

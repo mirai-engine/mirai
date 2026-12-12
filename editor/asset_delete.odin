@@ -62,6 +62,7 @@ asset_delete_users :: proc(s:^Session,r:^asset.Registry,files:[]u32) -> []string
 // Why an asset cannot be deleted now; empty when it can.
 @(private)
 asset_delete_refusal :: proc(s:^Session,r:^asset.Registry,file:^asset.Registry_File) -> string {
+    if !collab_can_open(s) {return COLLAB_HOST_FILES}
     if refusal:=asset_owned_refusal(r,file);refusal!="" {return refusal}
     if watching(s) {return "The run of an agent is being watched; stop watching it first"}
     if busy:=import_busy(s);busy!="" {return busy}
@@ -73,6 +74,7 @@ asset_delete_refusal :: proc(s:^Session,r:^asset.Registry,file:^asset.Registry_F
 
 // Asks whether to delete an asset.
 asset_delete_ask :: proc(s:^Session,id:base.Asset_Id) {
+    if !collab_can_open(s) {notify(s,COLLAB_HOST_FILES);return}
     r:=files_registry(s)
     if r==nil || s.gui==nil || id=={} {return}
     if _,found:=asset.registry_find(r,id);!found {return}
@@ -99,6 +101,7 @@ asset_delete :: proc(s:^Session,id:base.Asset_Id) -> (moved:[]string,message:str
             message=fmt.tprintf("%s could not be moved to the trash",path)
             break
         }
+        collab_file_changed(s,path,removed=true)
         append(&done,path)
     }
     if len(done)>0 {

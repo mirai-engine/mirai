@@ -74,6 +74,7 @@ Build_Play :: struct {
 // Starts a build of the editor of the project, or of its game into folder
 // (empty: .mirai/game of the project).
 build_start :: proc(s:^Session,target:=build.Target.Editor,folder:="") -> bool {
+    if live_guest(s) {notify(s,"The host controls the session build");return false}
     if s.build.reload {return false}
     if error:=build_run_start(s,.Build,target,folder,"",nil,0);error!="" {
         notify(s,error)
@@ -370,6 +371,7 @@ build_poll :: proc(s:^Session) {
             build_reload(s)
         } else {
             b.sources=b.started_sources
+            live_built(s)
             if !b.play.pending {notify(s,"The project is up to date")}
             build_play_resume(s)
         }
@@ -466,6 +468,7 @@ build_reload :: proc(s:^Session) {
     case .Reloaded:
         b.reload=false
         b.sources=b.started_sources
+        live_built(s)
         api_port_file_refresh(s)
         build_play_resume(s)
     }
@@ -481,7 +484,7 @@ code_changed :: proc(s:^Session) -> bool {
 play_build_first :: proc(s:^Session,play:Build_Play) -> bool {
     b:=s.build
     if b.phase!=.Running && !b.reload {
-        if !code_changed(s) || !build_start(s) {return false}
+        if collab_active(s) || !code_changed(s) || !build_start(s) {return false}
     }
     b.play=play
     b.play.pending=true

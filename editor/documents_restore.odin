@@ -1,5 +1,6 @@
 package editor
 
+import "base:runtime"
 import "core:fmt"
 import "core:os"
 import "core:strings"
@@ -23,19 +24,36 @@ Document_Restore :: struct {
 // The tabs, for the editor a restart starts: their files hold the documents.
 // Written under folder, where documents_restore reads and removes it.
 documents_save_restart :: proc(s:^Session,folder:string) -> (file:string,ok:bool) {
-    documents_ensure(s)
-    saved:=Documents_Restore{active=s.active_document,tabs=make([dynamic]Document_Restore,context.temp_allocator),assets=make([dynamic]string,context.temp_allocator),asset=s.asset_shown-1}
-    for &d in s.asset_documents {append(&saved.assets,strings.clone(asset_document_path(s,&d),context.temp_allocator))}
-    defer document_activate(s,saved.active)
-    for index in 0..<len(s.documents) {
-        document_activate(s,index)
-        if document_flush(s)!=.None {return "",false}
-        append(&saved.tabs,Document_Restore{strings.clone(document_path(s.document),context.temp_allocator),selected_ids(s),s.viewport.orbit,s.viewport.preview_sun})
-    }
-    data,encoded:=serial.text_encode(saved,.Line,context.temp_allocator)
+    data,encoded:=documents_snapshot(s,context.temp_allocator)
     if !encoded {return "",false}
     file=project.path(folder,"restart-documents.json",allocator=context.temp_allocator)
     return file,serial.file_write_atomic(file,data)==.None
+}
+
+@(private)
+documents_snapshot :: proc(s:^Session,allocator:runtime.Allocator) -> ([]u8,bool) {
+    documents_ensure(s)
+    saved:=Documents_Restore{active=s.active_document,asset=s.asset_shown-1}
+    temp:=context.temp_allocator
+    saved.tabs.allocator,saved.assets.allocator=temp,temp
+    if resize(&saved.tabs,len(s.documents))!=nil {return nil,false}
+    if resize(&saved.assets,len(s.asset_documents))!=nil {return nil,false}
+    for &d,index in s.asset_documents {
+        path,error:=strings.clone(asset_document_path(s,&d),temp)
+        if error!=nil {return nil,false}
+        saved.assets[index]=path
+    }
+    for &tab,index in s.documents {
+        // Read parked tabs without activating them, which follows changes on disk.
+        parked:=index!=s.active_document
+        if parked {document_tab_exchange(s,&tab)}
+        defer if parked {document_tab_exchange(s,&tab)}
+        if document_flush(s)!=.None {return nil,false}
+        path,error:=strings.clone(document_path(s.document),temp)
+        if error!=nil {return nil,false}
+        saved.tabs[index]={path,selected_ids(s),s.viewport.orbit,s.viewport.preview_sun}
+    }
+    return serial.text_encode(saved,.Line,allocator)
 }
 
 // The tabs a file lists, the first in the tab in front. "" or why not all of
@@ -44,8 +62,13 @@ documents_restore :: proc(s:^Session,file:string) -> string {
     data,error:=os.read_entire_file(file,context.temp_allocator)
     if error!=nil {return fmt.tprintf("%s could not be read: %s",file,os.error_string(error))}
     _=os.remove(file)
+    return documents_restore_data(s,data)
+}
+
+@(private)
+documents_restore_data :: proc(s:^Session,data:[]u8) -> string {
     saved:Documents_Restore
-    if serial.text_decode(string(data),&saved,context.temp_allocator)!="" || len(saved.tabs)==0 {return fmt.tprintf("%s lists no tabs",file)}
+    if serial.text_decode(string(data),&saved,context.temp_allocator)!="" || len(saved.tabs)==0 {return "The saved project lists no tabs"}
     documents_ensure(s)
     first:=s.active_document
     for tab,index in saved.tabs {

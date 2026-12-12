@@ -119,8 +119,8 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
   [entering and leaving](references/collaboration.md#entering-and-leaving) (sessions of a
   repository of the project's Kai org, introduced by its server, direct between editors), one-click
   invitations to its members, as notes, and their Accept, Decline and Ignore
-  ([invitations](references/collaboration.md#invitations-between-members)), the host's revision
-  the guest stands on ([the project](references/collaboration.md#the-project)),
+  ([invitations](references/collaboration.md#invitations-between-members)), the temporary
+  guest project ([the project](references/collaboration.md#the-project)),
   [the host's networked games](references/collaboration.md#the-hosts-networked-games) and
   [where each one plays](references/collaboration.md#where-each-one-plays).
 - **Figure of agents and editors, glyph menu, Follow, palette, pings, the editor's own assets
@@ -339,7 +339,7 @@ of the `Editor_World` and its functions are `@(step)` of the `editor` loop, like
 - Live sessions: `editor/collab_live_test.odin` (a guest the server introduced joins directly
   with its device key's claim; an open stroke goes inline, a large file as chunks on
   `CHUNK_CHANNEL`, a foreign chunk is lacked; a reader edits nothing and a revoked guest is let
-  go; a guest's own edits stay in their change as it stands on the host's revision), over
+  go; a cancelled join keeps the guest's own edits and revision intact), over
   `Sim_Network` in virtual time with temporary stores; the server's side in
   `kai/hub/sessions_test.odin`.
 - Build and reload, networked Play (`templates/game`) and collaboration

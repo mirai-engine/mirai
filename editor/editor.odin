@@ -153,6 +153,8 @@ Options :: struct {
 Session :: struct {
     app:^host.App,
     info:^core.World_Info,
+    live,live_next:^Live_Open,
+    live_return:bool,
     libraries:[dynamic]Reloaded_Project, // loaded by Builds after the first: they stay until the editor ends
     library_generation:int,
     cards:[CARD_CAPACITY]Card,                   // of cards(): those of the editor and of the plugins of the library in use
@@ -383,42 +385,14 @@ status :: proc(s:^Session) -> (st:Status) {
 // a step: it is the frame that was on screen.
 capture :: proc(s:^Session,path:string) -> bool {return host.app_capture(s.app,path)}
 
-// The main of the editor of a project: open, a frame after another until
-// it ends, close.
-run :: proc(info:^core.World_Info,args:[]string,frame:proc(s:^Session) -> bool) -> int {
-    s,code:=open(info,args)
-    if s==nil {return code}
-    previous:=context.logger
-    context.logger=console_logger(s.console,previous)
-    gpu_failure_notify(s)
-    for !s.quit && frame(s) {}
-    context.logger=previous
-    next:subprocess.Process
-    starts:=s.projects!=nil && s.projects.starts
-    if starts {next=s.projects.started}
-    code=close(s)
-    // The editor it started writes to the same terminal: mirai edit ends with it.
-    if starts {
-        if state,error:=subprocess.wait(&next);error==nil {code=state.exit_code}
-    }
-    return code
-}
-
-// The application, its Worlds and the scene the arguments ask for. nil, with
-// the exit code, when the editor cannot start. Whoever drives the frames
-// (run, a test, a host that steps it) calls advance and then close.
-open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
+// One application in the window. Its project can change only after close.
+open :: proc(info:^core.World_Info,args:[]string,options:Options,owner:^Editor_Window) -> (s:^Session,code:int) {
     started:=time.tick_now()
-    options,understood:=options_read(args)
-    if !understood {
-        fmt.eprintln(USAGE_TEXT)
-        return nil,EDITOR_USAGE
-    }
-    root:=project.path_absolute(options.project!=""?options.project:".",context.temp_allocator)
+    root:=options.project
     engine:=project.engine_root_find(options.engine,context.temp_allocator)
     assets:=project.path(root,ASSETS_FOLDER,allocator=context.temp_allocator)
     // The headless editor of a session of the project takes the window instead.
-    if !options.headless && !options.launcher && options.frames==0 && options.share==0 && options.join=="" {
+    if owner.platform==nil && !options.headless && !options.launcher && options.frames==0 && options.share==0 && options.join=="" {
         switch session_show(root) {
         case .None:
         case .Shown: return nil,EDITOR_OK
@@ -445,14 +419,14 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     mounts:=[1]asset.Registry_Mount{{folder=project.path(engine,EDITOR_ASSETS,allocator=context.temp_allocator),prefix=EDITOR_ASSETS_PREFIX}}
     windowed:=!options.headless
     back:Launcher_Return
-    if options.from_launcher && engine!="" {
+    if owner.platform==nil && options.from_launcher && engine!="" {
         program,_:=os.get_executable_path(context.temp_allocator)
         back={program=program,template=build.template_folder(engine,allocator=context.temp_allocator),args=options_passed(args)}
     }
     app,app_error,cause:=host.app_create({
         info=info,root=root,engine_root=engine,threads=jobs.THREADS_AUTO,
         window=windowed,gpu=!options.no_gpu,gpu_validation=options.validation,
-        window_desc=window,gamepads=true,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
+        platform_slot=&owner.platform,window_desc=window,gamepads=true,vsync=windowed,fixed_dt=windowed?0:HEADLESS_DT,
         // Without a window the mixer plays to nowhere, in real time: what play.record mixes is there.
         audio=windowed || !options.no_gpu?.Device:.None,audio_driver=windowed?"":"dummy",
         assets_root=!options.check_api && os.is_dir(assets)?assets:"",assets_cache=project.cache_path(root,project.REGISTRY_CACHE,allocator=context.temp_allocator),
@@ -480,6 +454,7 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         host.app_destroy(app)
         return nil,EDITOR_FAILED
     }
+    s.live=owner.live
     // Libraries outlive app_destroy, including the allocation counter inside App.
     s.libraries.allocator=context.allocator
     s.project_root=strings.clone(root)
@@ -505,21 +480,30 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
     // build.status of the editor that restarted on a Build says it ended, as the one before would have.
     if options.built {s.build.phase=.Built}
     for arg in options_passed(args) {append(&s.args,strings.clone(arg))}
+    if !options.headless {
+        for arg in s.args {
+            if arg=="--headless" {restart_args_windowed(s);break}
+        }
+    }
     gpu_turn_take(s,options.gpu_turn)
     preferences_open(s,options)
-    events_open(s)
+    if s.live==nil {events_open(s)}
     s.projects.launcher=options.launcher
-    if options.launcher {projects_show(s)} else if has_project && !options.headless {projects_remember(s)}
+    if options.launcher {projects_show(s)} else if has_project && !options.headless && s.live==nil {projects_remember(s)}
 
     if !options.check_api {
         if options.view!="" {view_parse(&s.viewport.orbit,options.view)}
         scene:=options.scene
-        if scene=="" && options.documents=="" && has_project && !options.launcher {scene=project.start_scene(root,context.temp_allocator)}
+        if s.live==nil && owner.tabs==nil && scene=="" && options.documents=="" && has_project && !options.launcher {scene=project.start_scene(root,context.temp_allocator)}
         host.load_startup(app,time.duration_nanoseconds(time.tick_since(started)))
         // The window of a person shows from the first frame, which draws the scene
         // loading: what the start opens is read at the end of that frame.
         deferred:=start_deferred(options)
         switch {
+        case s.live==nil && owner.tabs!=nil:
+            if why:=documents_restore_data(s,owner.tabs);why!="" {notify(s,why);log.error(why)}
+            delete(owner.tabs)
+            owner.tabs=nil
         case options.documents!="" && deferred:
             s.start_documents=strings.clone(options.documents)
         case options.documents!="":
@@ -540,8 +524,8 @@ open :: proc(info:^core.World_Info,args:[]string) -> (s:^Session,code:int) {
         }
     }
     // A headless editor is driven through its API: one that cannot open it ends.
-    if !services_open(s,options) && options.headless {
-        close(s)
+    if !services_open(s,options,owner) && (options.headless || s.live!=nil) {
+        close(s,owner)
         return nil,EDITOR_API
     }
     if options.check_api {s.quit=true}
@@ -630,9 +614,9 @@ advance :: proc(s:^Session) -> bool {
 
 // Ends the editor: the capture the arguments asked for, the Worlds and the
 // application. Returns the exit code.
-close :: proc(s:^Session) -> int {
+close :: proc(s:^Session,owner:^Editor_Window=nil) -> int {
     code:=EDITOR_OK
-    if s.capture!="" && !host.app_capture(s.app,s.capture) {
+    if owner==nil && s.capture!="" && !host.app_capture(s.app,s.capture) {
         fmt.eprintfln("mirai: could not write %s",s.capture)
         code=EDITOR_CAPTURE
     }
@@ -640,8 +624,9 @@ close :: proc(s:^Session) -> int {
     runs_stop(s)
     tools_release(s)
     preferences_close(s)
-    services_close(s)
+    services_close(s,owner)
     events_close(s)
+    exiting:=owner==nil && s.live==nil
     app,edit_world,editor_world:=s.app,s.edit_world,s.editor_world
     // World destruction still calls into each loaded generation.
     libraries:=s.libraries
@@ -650,7 +635,7 @@ close :: proc(s:^Session) -> int {
     session_destroy(s)
     host.app_world_free(app,edit_world)
     host.app_editor_free(app,editor_world)
-    host.app_quit_compiling(app,code)
+    if exiting {host.app_quit_compiling(app,code)}
     host.app_destroy(app)
     return code
 }
@@ -846,6 +831,12 @@ requests_run :: proc(s:^Session) {
         }
     }
     if .Resume_Here in requests && play_paused(s) {play_pause(s,false,here=true)}
+    if (.New in requests || .Open in requests) && !collab_can_open(s) {
+        notify(s,COLLAB_HOST_SCENE)
+        requests-={.New,.Open}
+        s.new_length,s.open_length=0,0
+        s.open_shown,s.open_confirmed=false,false
+    }
     if .New in requests {
         runs_stop(s)
         asset_document_activate(s,-1)
@@ -903,7 +894,6 @@ open_run :: proc(s:^Session) {
     }
     s.open_shown=false
     s.open_confirmed=false
-    if replaces && !collab_can_open(s) {collab_leave(s)}
     runs_stop(s)
     asset_document_activate(s,-1)
     if error:=document_open_tab(s,path);error!=.None {notify(s,fmt.tprintf("%s: %s",filepath.base(path),document_error_text(error)))}
@@ -919,7 +909,7 @@ open_replaces :: proc(s:^Session) -> bool {
 // The open of open_path asks first: others would lose what they do.
 @(private)
 open_asks :: proc(s:^Session) -> bool {
-    return open_replaces(s) && !s.open_confirmed && (scene_switch_interrupts(s) || !collab_can_open(s))
+    return open_replaces(s) && !s.open_confirmed && scene_switch_interrupts(s)
 }
 
 // A run with its own clock from the edited World or a host snapshot. The
@@ -1179,6 +1169,11 @@ quit_request :: proc(s:^Session) {s.requests+={.Quit_Check}}
 // for the new one alone. False when this one goes on.
 @(private)
 restart :: proc(s:^Session,extra:[]string=nil) -> bool {
+    if s.live!=nil {
+        base.text_set(collab_of(s).failure[:],"The editor needs a restart. Returning to your project")
+        s.live_return=true
+        return false
+    }
     exe:=s.program
     if exe=="" {
         notify(s,"The editor program could not be found")

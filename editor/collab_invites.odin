@@ -18,7 +18,11 @@ import "mirai:ui"
 // on the button while one waits. Accept joins the session of the note's
 // sender; Decline tells the host and drops it; Ignore drops it and tells
 // nobody. The server passes notes between members of the org alone, and says
-// how many editors of the member took one.
+// how many editors of the member took one. The members listed are those the
+// server says have a role of their own in the repository, online first: an
+// editor of theirs watches the org now (kai_watch_presence), so an invitation
+// reaches it. An invitation is accepted only in the project of its org and
+// repository, never into another one open by then.
 
 COLLAB_INVITES :: 8  // invitations kept; a newer one past it replaces the oldest
 COLLAB_MEMBERS :: 32 // members the Session popup lists
@@ -46,6 +50,7 @@ Collab_Note :: struct {
 // A member of the project's org who may be offered a session.
 Collab_Member :: struct {
     key:vcs.Key,
+    online:bool, // an editor of theirs watches the org now
     name:[vcs.NAME_MAX]u8,
     name_len:int,
     device:[vcs.NAME_MAX]u8,
@@ -186,20 +191,43 @@ collab_invites_poll :: proc(s:^Session) {
         inv.member_count,inv.read=0,false
         return
     }
+    // What the watch reads of presence moves the team's view.
     if link==inv.link && t.moved==inv.moved && inv.read {return}
-    inv.moved,inv.link,inv.member_count,inv.read=t.moved,link,0,true
-    o,_,e:=remote.team_org(&t.team,link.org)
-    if e!=.None {return}
-    for m in o.members {
-        if m.key==t.team.identity.key || inv.member_count==COLLAB_MEMBERS {continue}
-        // A session is for those with a role of their own in its repository.
-        if !authority.org_repo_peer(&o,link.repo,m.key) {continue}
-        x:=&inv.members[inv.member_count]
-        inv.member_count+=1
-        x^={key=m.key}
-        x.name_len=copy(x.name[:],m.name)
-        x.device_len=copy(x.device[:],m.device)
+    inv.moved,inv.link,inv.read=t.moved,link,true
+    presence:[KAI_PRESENCE]remote.Presence
+    n:=kai_watch_presence(&t.watch,link,presence[:])
+    o,_,_:=remote.team_org(&t.team,link.org)
+    collab_members_set(inv,presence[:n],o.members[:],t.team.identity.key)
+}
+
+// The members to offer a session to: those of presence, as the server lists
+// who has a role of their own in the repository, but self, the online first,
+// with the names members gives them.
+collab_members_set :: proc(inv:^Collab_Invites,presence:[]remote.Presence,members:[]authority.Member,self:vcs.Key) {
+    inv.member_count=0
+    for online in ([]bool{true,false}) {
+        for p in presence {
+            if p.key==self || (p.connections>0)!=online || inv.member_count==COLLAB_MEMBERS {continue}
+            x:=&inv.members[inv.member_count]
+            inv.member_count+=1
+            x^={key=p.key,online=online}
+            for &m in members {
+                if m.key!=p.key {continue}
+                x.name_len=copy(x.name[:],m.name)
+                x.device_len=copy(x.device[:],m.device)
+            }
+        }
     }
+}
+
+// Whether the invitation n may be accepted in the project open now, of link:
+// "" or why not. A session joins the open project's repository, so one of
+// another org or repository would stand that project on a change of another.
+collab_invite_fits :: proc(n:^Collab_Note,link:remote.Link,linked:bool) -> string {
+    if linked && link.org==n.org && link.repo==n.repo {return ""}
+    repo:=string(n.repo_name[:n.repo_name_len])
+    if repo=="" {repo="its repository"}
+    return fmt.tprintf("This invitation is to %s: open that project, then accept",repo)
 }
 
 // The request that sends a note to the member key through the server of
@@ -224,6 +252,7 @@ collab_invite_params :: proc(s:^Session,key:vcs.Key) -> (params:Kai_Request_Para
     c:=collab_of(s)
     st:=collab_state(s)
     if c==nil || st==nil || st.role!=.Host || st.phase!=.Joined {return {},"Host a session first"}
+    if collab_member_here(st,key) {return {},"This member has already joined"}
     link,linked:=collab_link(s)
     if !linked {return {},"The project is in no Kai org"}
     inv:=&c.invites
@@ -264,7 +293,9 @@ collab_invite_answer :: proc(s:^Session,from:vcs.Key,answer:Collab_Answer,at:=wi
     n:=inv.incoming[i]
     switch answer {
     case .Accept:
-        if c.name_length==0 {collab_name_set(c,"Editor")}
+        link,linked:=collab_link(s)
+        if why:=collab_invite_fits(&n,link,linked);why!="" {return why}
+        if c.name_length==0 {collab_name_set(c,s.kai.team.team.name)}
         digits:[64]u8
         host:=vcs.hex_text(n.from[:],digits[:])
         if error:=collab_join(s,host,string(c.name[:c.name_length]),at=at,transport=transport);error!=.None {return collab_error_text(error)}
@@ -300,10 +331,13 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
         ui.id_push(ctx,ui.id(ctx,"share_invite",i))
         text:=fmt.tprintf("%s invites you to %s",string(n.name[:n.name_len]),string(n.repo_name[:n.repo_name_len]))
         ui.text(ctx,text,ui.prose(ctx,11,ui.tone(ctx,"text")))
+        link,linked:=collab_link(s)
+        elsewhere:=collab_invite_fits(n,link,linked)
+        if elsewhere!="" {ui.text(ctx,elsewhere,ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))}
         answer:Maybe(Collab_Answer)
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(26),gap=6,align_y=.Center}) {
             height:=ui.metric(ctx,"control")
-            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=11,center=true,disabled=s.mode!=.Edit}).clicked {answer=.Accept}
+            if ui.button(ctx,ui.id(ctx,"accept"),{label="Accept",variant="accent",width=-1,height=height,size=11,center=true,disabled=s.mode!=.Edit || elsewhere!=""}).clicked {answer=.Accept}
             if ui.button(ctx,ui.id(ctx,"decline"),{label="Decline",variant="field",width=-1,height=height,size=11,center=true}).clicked {answer=.Decline}
             if ui.button(ctx,ui.id(ctx,"ignore"),{label="Ignore",variant="ghost",width=-1,height=height,size=11,center=true}).clicked {answer=.Ignore}
         }
@@ -316,33 +350,44 @@ share_invites_build :: proc(s:^Session,c:^Collab) {
     ui.spacer(ctx,-1,2)
 }
 
-// The members with a role in the project's repository, each with Invite: the
-// invitation reaches those whose editor is connected to the org's server, and
-// one that reaches none says so.
+// A joined guest has closed the personal project's watch. The direct session
+// is authoritative for its presence until it disconnects.
+@(private)
+collab_member_here :: proc(st:^Collab_State,key:vcs.Key) -> bool {
+    if st==nil || st.role!=.Host {return false}
+    for &peer in st.peers[1:] {
+        if collab_editor_peer(&peer) && peer.key==key {return true}
+    }
+    return false
+}
+
 @(private)
 share_members_build :: proc(s:^Session,c:^Collab,st:^Collab_State) {
     if _,linked:=collab_link(s);!linked {return}
     g:=s.gui
     ctx:=g.ctx
     inv:=&c.invites
-    share_caption(ctx,"MEMBERS")
-    if inv.member_count==0 {
-        ui.text(ctx,"No other member has a role in this repository.",ui.prose(ctx,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted")))
-        return
-    }
-    for i:=0;i<inv.member_count;i+=1 {
-        m:=&inv.members[i]
+    shown:=false
+    for &m,i in inv.members[:inv.member_count] {
+        if collab_member_here(st,m.key) {continue}
+        if !shown {share_caption(ctx,"MEMBERS");shown=true}
         offer:=collab_invited_of(inv,m.key)
         ui.id_push(ctx,ui.id(ctx,"share_member",i))
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(28),gap=8,align_y=.Center}) {
+            if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=ui.tone(ctx,m.online?"success":"text_muted"),radius=3.5}) {}
             if ui.box(ctx,{width=ui.GROW,height=ui.GROW,direction=.Column,align_y=.Center}) {
-                ui.label(ctx,string(m.name[:m.name_len]),12,ui.tone(ctx,"text"),0)
-                ui.label(ctx,string(m.device[:m.device_len]),ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
+                name:=string(m.name[:m.name_len])
+                digits:[64]u8
+                if name=="" {name=fmt.tprint(vcs.hex_text(m.key[:4],digits[:]))}
+                ui.label(ctx,name,12,ui.tone(ctx,m.online?"text":"text_muted"),0)
+                device:=string(m.device[:m.device_len])
+                if !m.online {device=device==""?"offline":fmt.tprintf("%s, offline",device)}
+                ui.label(ctx,device,ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"),0)
             }
             invited:=offer!=nil && !offer.declined
             if offer!=nil && offer.declined {ui.label(ctx,"Declined",ui.metric(ctx,"font_label"),ui.tone(ctx,"text_muted"))}
             label:=invited?"Invited":"Invite"
-            if ui.button(ctx,ui.id(ctx,"invite"),{label=label,variant="field",width=0,height=24,size=10.5,padding=8,center=true,disabled=invited}).clicked {
+            if ui.button(ctx,ui.id(ctx,"invite"),{label=label,variant="field",width=0,height=24,size=10.5,padding=8,center=true,disabled=invited || !m.online}).clicked {
                 if why:=collab_invite_send(s,m.key);why!="" {notify(s,why)}
             }
         }

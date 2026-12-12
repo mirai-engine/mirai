@@ -20,7 +20,9 @@ import "mirai:store"
 // to the org of the open project (with none, the machine's first org) on
 // which it watches, reads and holds: a moved ref, lock or member list is
 // read again on it as it moves, and what a member sends this device (a note)
-// goes to the frames. It also tells that server when this machine holds the files
+// goes to the frames. Who of the open repository's members is online is read
+// on it too (remote.presence), again whenever one goes online or offline or
+// the org moves, and as it watches again after the server was away. It also tells that server when this machine holds the files
 // of the open project's main whole, and serves them to the members the
 // server then introduces while they download it (remote.Peers): their
 // downloads take from this machine what its link carries and the rest from
@@ -42,6 +44,7 @@ KAI_RETRY_MAX :: 60*time.Second
 KAI_ORGS :: 32  // orgs whose server status is kept
 KAI_NOTES :: 16 // notes kept until a frame takes them; past it the oldest goes
 KAI_SESSIONS :: 16 // live sessions of the open repository a frame lists
+KAI_PRESENCE :: 64 // members of the open repository whose presence is kept
 KAI_HOST :: 128 // bytes of a server's host:port
 KAI_ROOT :: 1024 // bytes of the open project's folder
 
@@ -123,6 +126,9 @@ Kai_Watch :: struct {
     note_count:int,
     sessions:[KAI_SESSIONS]remote.Live_Session, // the live sessions of target's repository others host
     session_count:int,
+    presence:[KAI_PRESENCE]remote.Presence, // the members of presence_of's repository but this device
+    presence_count:int,
+    presence_of:remote.Link, // zero: none read
 }
 
 // Starts the thread on the store s: false when no thread could start.
@@ -148,6 +154,7 @@ kai_watch_stop :: proc(w:^Kai_Watch) {
     vmem.arena_destroy(&w.locks_arena)
     w.locks,w.locks_of,w.locks_stale=nil,{},false
     w.server_count,w.note_count=0,0
+    w.presence_count,w.presence_of=0,{}
 }
 
 // Asks the thread to read every org again now.
@@ -482,7 +489,10 @@ kai_watch_sync :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchin
                 remote.session_close(watching)
                 x.watching=false
             }
-            if id==target.org {kai_watch_locks_stale(w,target)}
+            if id==target.org {
+                kai_watch_locks_stale(w,target)
+                kai_watch_presence_stale(w,id)
+            }
             continue
         }
         x.state,x.answered=.Connected,time.now()._nsec
@@ -490,6 +500,7 @@ kai_watch_sync :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchin
         if id==target.org && oe==.None && target.repo!={} {
             kai_watch_locks_read(w,team,l,target)
             kai_watch_sessions_read(w,team,l,target)
+            kai_watch_presence_read(w,l,target)
         }
     }
     sync.mutex_lock(&w.lock)
@@ -524,8 +535,11 @@ kai_watch_event :: proc(w:^Kai_Watch,team:^remote.Team,target:remote.Link,watchi
     case .Org:
         if _,server,e:=remote.team_org(team,target.org);e==.None {remote.team_org_refresh(team,watching,target.org,server)}
         kai_watch_sessions_read(w,team,watching,target)
+        kai_watch_presence_read(w,watching,target)
     case .Sessions:
         if event.repo==target.repo {kai_watch_sessions_read(w,team,watching,target)}
+    case .Presence:
+        kai_watch_presence_read(w,watching,target)
     }
 }
 
@@ -542,6 +556,31 @@ kai_watch_sessions_read :: proc(w:^Kai_Watch,team:^remote.Team,se:^remote.Sessio
         w.sessions[w.session_count]=x
         w.session_count+=1
     }
+}
+
+// Who of the members of target's repository is online, as its server says
+// now: none when this device may not ask, each offline when it did not answer.
+@(private="file")
+kai_watch_presence_read :: proc(w:^Kai_Watch,se:^remote.Session,target:remote.Link) {
+    if target.repo=={} {return}
+    list,e:=remote.presence(se,target.org,target.repo)
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    if e!=.None && e!=.Unauthorized && w.presence_of==target {
+        for &x in w.presence[:w.presence_count] {x.connections=0}
+        return
+    }
+    w.presence_of=target
+    w.presence_count=copy(w.presence[:],list)
+}
+
+// The members of link's repository but this device and how many connections
+// of each watch its org, as the watch read them last; none when it read none.
+kai_watch_presence :: proc(w:^Kai_Watch,link:remote.Link,out:[]remote.Presence) -> int {
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    if link=={} || w.presence_of!=link {return 0}
+    return copy(out,w.presence[:w.presence_count])
 }
 
 // The live sessions others host of the open project's repository.
@@ -561,6 +600,16 @@ kai_watch_offline :: proc(w:^Kai_Watch,org:vcs.Org_Id,why:string) {
     }
     if w.locks_of.org==org {w.locks_stale=true}
     sync.mutex_unlock(&w.lock)
+    kai_watch_presence_stale(w,org)
+}
+
+// With its server away nobody of org is known online: the members stay, offline, until it answers.
+@(private="file")
+kai_watch_presence_stale :: proc(w:^Kai_Watch,org:vcs.Org_Id) {
+    sync.mutex_lock(&w.lock)
+    defer sync.mutex_unlock(&w.lock)
+    if w.presence_of.org!=org {return}
+    for &x in w.presence[:w.presence_count] {x.connections=0}
 }
 
 @(private="file")

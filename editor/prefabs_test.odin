@@ -9,6 +9,7 @@ import "core:testing"
 import "mirai:asset"
 import "mirai:cook/author"
 import "mirai:core"
+import "mirai:editor/api"
 import "mirai:editor/history"
 import erender "mirai:engine/render"
 import scene "mirai:engine/scene"
@@ -1323,7 +1324,7 @@ prefab_collab_join :: proc(t:^testing.T,f:^Prefab_Fixture,role:Collab_Role,store
     st.role,st.phase,st.self=role,.Joined,role==.Host?0:1
     st.peers[role==.Host?1:0].used=true
     st.peers[1].joined=true
-    if role==.Host {st.peers[1].role=.Writer} else {st.role_in_repo=.Writer}
+    if role==.Host {st.peers[1].role=.Writer;st.peers[1].admitted=true} else {st.role_in_repo=.Writer}
     collab_tables_build(&f.s,st)
     collab_journal_reset(&f.s,st)
     f.collab.state=st
@@ -1333,8 +1334,7 @@ prefab_collab_join :: proc(t:^testing.T,f:^Prefab_Fixture,role:Collab_Role,store
 prefab_collab_leave :: proc(f:^Prefab_Fixture) {
     st:=f.collab.state
     for &peer in st.peers {collab_peer_free(&peer)}
-    for path in st.files_out {delete(path)}
-    delete(st.files_out)
+    collab_files_free(st)
     for &fetch in st.fetches {collab_fetch_free(&fetch)}
     delete(st.fetches)
     delete(st.served)
@@ -1599,4 +1599,208 @@ prefab_apply_writes_into_a_file_whose_components_have_another_layout :: proc(t:^
     bulb,_:=asset.scene_get(&written,bulb_id,"Prefab_Test_Lamp",Prefab_Test_Lamp)
     testing.expect_value(t,lamp,Prefab_Test_Lamp{intensity=3,range=4})
     testing.expect_value(t,bulb,Prefab_Test_Lamp{intensity=6,range=4})
+}
+
+// The host and guest start from the same material, on their own disks.
+@(private="file")
+collab_test_material :: proc(t:^testing.T,f:^Prefab_Fixture,id:base.Asset_Id,roughness:f32) -> []u8 {
+    info:=asset.MATERIAL_DEFAULTS
+    info.roughness=roughness
+    data,e:=asset.material_bytes(&f.assets.types,{id=id,info=info},context.temp_allocator)
+    testing.expect_value(t,e,asset.Error.None)
+    return data
+}
+
+@(test)
+guests_edit_assets_but_only_the_host_changes_the_project_and_scene :: proc(t:^testing.T) {
+    guest:=new(Prefab_Fixture);defer free(guest)
+    if !prefab_fixture_init(t,guest,"guest-permissions") {return}
+    defer prefab_fixture_destroy(guest)
+    prefab_collab_join(t,guest,.Guest,base.test_folder(t,"guest-permissions-store"))
+    defer prefab_collab_leave(guest)
+    s:=&guest.s
+    file:=scene_file(s,"stone.mat")
+    id:=base.Asset_Id{1,2}
+    original:=collab_test_material(t,guest,id,0.25)
+    testing.expect(t,os.write_entire_file(file,original)==nil)
+    testing.expect_value(t,asset.registry_scan(files_registry(s)),asset.Error.None)
+    opened,problem:=api_open(s,0,true,listen=false)
+    if !testing.expectf(t,opened==.None,"%v %s",opened,problem) {return}
+    defer api_close(s)
+    s.has_project=true
+    st:=api_state(s)
+    st.poll_temp=context.temp_allocator
+    out:serial.Writer
+    serial.writer_init(&out)
+    defer serial.writer_destroy(&out)
+    for c in ([]struct{name,params:string}{
+        {"asset.move",`{"asset":"stone.mat","name":"rock"}`},
+        {"asset.move",`{"asset":"stone.mat","folder":"Rocks"}`},
+        {"asset.delete",`{"asset":"stone.mat"}`},
+        {"project.set",`{"plugins":{"physics":false}}`},
+        {"settings.set",`{"settings":{}}`},
+        {"scene.open",`{"path":"other.scene"}`},
+        {"scene.new",`{}`},
+        {"editor.document",`{"action":"Open","path":"other.scene"}`},
+    }) {
+        base.arena_reset(&st.server.scratch)
+        serial.writer_reset(&out)
+        method:=api.method_find(&st.server,c.name)
+        if !testing.expect(t,method!=nil,c.name) {continue}
+        error,_:=api.method_execute(&st.server,method,c.params,&out)
+        testing.expectf(t,error.code!=0 && strings.contains(error.message,"host"),"%s: %s",c.name,error.message)
+    }
+    for name in ([]string{"new","open","keep_file","make_scene","make_prefab"}) {
+        testing.expect(t,command_state(s,name).disabled,name)
+    }
+    made:=entity_create(s,{name="Shared",named=true})
+    prefab_fixture_step(guest)
+    scene_new(s)
+    document_close_active(s)
+    testing.expect(t,entity_alive(edited_world(s),made))
+    testing.expect(t,!plugins_git_start(s,nil,"test"))
+    testing.expect(t,!file_set(s,scene_file(s,"new.mat"),original))
+    testing.expect(t,!file_set(s,file,nil,true))
+    changed:=collab_test_material(t,guest,id,0.8)
+    testing.expect(t,file_set(s,file,changed))
+    testing.expect(t,!files_flush(s,true))
+    disk,_:=os.read_entire_file(file,context.temp_allocator)
+    testing.expect(t,mem.compare(original,disk)==0)
+    testing.expect(t,history.file_holds(files_registry(s),file,true,changed))
+}
+
+@(test)
+a_late_guest_gets_flushed_moves_and_deletions_in_memory :: proc(t:^testing.T) {
+    host,guest:=new(Prefab_Fixture),new(Prefab_Fixture)
+    defer {free(host);free(guest)}
+    if !prefab_fixture_init(t,host,"late-host") {return}
+    defer prefab_fixture_destroy(host)
+    if !prefab_fixture_init(t,guest,"late-guest") {return}
+    defer prefab_fixture_destroy(guest)
+    root:=base.test_folder(t,"late-session-store")
+    prefab_collab_join(t,host,.Host,root)
+    defer prefab_collab_leave(host)
+    prefab_collab_join(t,guest,.Guest,root)
+    defer prefab_collab_leave(guest)
+    id:=base.Asset_Id{7,11}
+    original:=collab_test_material(t,host,id,0.2)
+    for f in ([2]^Prefab_Fixture{host,guest}) {
+        testing.expect(t,os.write_entire_file(scene_file(&f.s,"stone.mat"),original)==nil)
+        testing.expect_value(t,asset.registry_scan(&f.assets.registry),asset.Error.None)
+    }
+    hs,gs:=host.collab.state,guest.collab.state
+    hs.peers[1].used=false
+    new_path,problem:=asset_move(&host.s,id,"Rocks","granite")
+    if !testing.expect_value(t,problem,"") {return}
+    changed:=collab_test_material(t,host,id,0.4)
+    testing.expect(t,file_set(&host.s,scene_file(&host.s,new_path),changed))
+    testing.expect(t,files_flush(&host.s,true))
+    _,problem=asset_folder_move(&host.s,"Rocks","","Stones")
+    if !testing.expect_value(t,problem,"") {return}
+    collab_files_send(&host.s,hs)
+    testing.expect_value(t,len(host.assets.registry.memory),0)
+    testing.expect_value(t,len(hs.files_out),0)
+    hs.peers[1].used=true
+    collab_files_join(&host.s,hs,&hs.peers[1])
+    prefab_collab_send(host,guest)
+    file:=scene_file(&guest.s,"Stones/granite.mat")
+    old:=scene_file(&guest.s,"stone.mat")
+    testing.expect(t,file_exists(&guest.s,file) && !os.exists(file))
+    testing.expect(t,!file_exists(&guest.s,old) && os.exists(old))
+    testing.expect(t,history.file_holds(&guest.assets.registry,file,true,changed))
+    testing.expect_value(t,len(gs.files_out),0)
+    // A writer's edit to the renamed asset also travels to the host.
+    edited:=collab_test_material(t,guest,id,0.9)
+    testing.expect(t,file_set(&guest.s,file,edited))
+    prefab_collab_send(guest,host)
+    testing.expect(t,history.file_holds(&host.assets.registry,scene_file(&host.s,"Stones/granite.mat"),true,edited))
+    testing.expect(t,files_flush(&host.s,true))
+    testing.expect(t,file_set(&host.s,scene_file(&host.s,"Stones/granite.mat"),nil,true))
+    prefab_collab_send(host,guest)
+    testing.expect(t,!file_exists(&guest.s,file))
+}
+
+@(test)
+only_the_same_writer_can_finish_an_asset_edit :: proc(t:^testing.T) {
+    host:=new(Prefab_Fixture);defer free(host)
+    if !prefab_fixture_init(t,host,"host-file-packets") {return}
+    defer prefab_fixture_destroy(host)
+    prefab_collab_join(t,host,.Host,base.test_folder(t,"host-file-packets-store"))
+    defer prefab_collab_leave(host)
+    s,st:=&host.s,host.collab.state
+    peer:=&st.peers[1]
+    peer.connection=11
+    file:=scene_file(s,"rock.mat")
+    id:=base.Asset_Id{1,4}
+    original:=collab_test_material(t,host,id,0.25)
+    testing.expect(t,os.write_entire_file(file,original)==nil)
+    testing.expect_value(t,asset.registry_scan(files_registry(s)),asset.Error.None)
+    send :: proc(s:^Session,st:^Collab_State,path:string,bytes:[]u8,inline:=false,origin:=u8(1),flag:=u8(1),address:=store.Hash{0=1}) {
+        w:serial.Writer
+        collab_begin(&w,inline?.File_Inline:.File)
+        serial.write_scalar(&w,origin)
+        serial.write_string(&w,path)
+        serial.write_scalar(&w,flag)
+        serial.write_scalar(&w,u64(len(bytes)))
+        address:=address if flag!=0 else store.Hash{}
+        if inline {serial.write_bytes(&w,bytes)} else {serial.write_bytes(&w,address[:])}
+        collab_receive(s,st,1,serial.writer_bytes(&w),0)
+    }
+    changed:=collab_test_material(t,host,id,0.6)
+    for bad in ([]string{"../rock.mat","/rock.mat","../settings.mirai","C:/rock.mat","dir/../rock.mat","bad\\rock.mat","sub/.secret","rock.mat\x00"}) {
+        testing.expect(t,!collab_file_path(files_registry(s),bad),bad)
+        send(s,st,bad,changed)
+    }
+    outside:=base.test_folder(t,"collab-file-outside")
+    if os.symlink(outside,scene_file(s,"linked"))==nil {
+        testing.expect(t,!collab_file_path(files_registry(s),"linked/rock.mat"))
+    }
+    send(s,st,"new.mat",changed)
+    send(s,st,"rock.mat",nil,flag=0)
+    send(s,st,"rock.mat",changed,origin=2)
+    send(s,st,"rock.mat",changed,flag=2)
+    send(s,st,"rock.mat",collab_test_material(t,host,{9,9},0.1),inline=true)
+    peer.role=.Reader
+    send(s,st,"rock.mat",changed,true)
+    send(s,st,"rock.mat",changed)
+    testing.expect_value(t,len(st.fetches),0)
+    testing.expect_value(t,len(st.changed_files),0)
+    peer.role=.Writer
+    source,error:=store.open(base.test_folder(t,"guest-file-packets-store"))
+    if !testing.expect_value(t,error,store.Error.None) {return}
+    defer store.close(&source)
+    for mode in 0..<3 {
+        changed=collab_test_material(t,host,id,0.5+f32(mode)*0.1)
+        address,sent:=store.put(&source,changed)
+        if !testing.expect_value(t,sent,store.Error.None) {return}
+        send(s,st,"rock.mat",changed,address=address)
+        if !testing.expect_value(t,len(st.fetches),1) {return}
+        _,e:=store.put(&s.store,changed)
+        testing.expect_value(t,e,store.Error.None)
+        testing.expect_value(t,store.commit(&s.store),store.Error.None)
+        if mode==0 {peer.role=.Reader}
+        if mode==1 {peer.connection+=1}
+        collab_files_poll(s,st)
+        testing.expect_value(t,len(st.fetches),0)
+        testing.expect(t,history.file_holds(files_registry(s),file,true,mode==2?changed:original))
+        peer.role=.Writer
+    }
+    send(s,st,"rock.mat",original,true)
+    testing.expect(t,history.file_holds(files_registry(s),file,true,original))
+    imported :: proc(f:^Prefab_Fixture,id:base.Asset_Id,source_hash:u64,roughness:f32) -> []u8 {
+        source:=asset.Import_Info{source_hash=source_hash}
+        info:=asset.MATERIAL_DEFAULTS
+        info.roughness=roughness
+        data,_:=asset.material_bytes(&f.assets.types,{id=id,info=info,source=&source},context.temp_allocator)
+        return data
+    }
+    cooked:=imported(host,id,42,0.1)
+    send(s,st,"rock.mat",cooked,true)
+    testing.expect(t,history.file_holds(files_registry(s),file,true,original))
+    testing.expect(t,file_set(s,file,cooked))
+    send(s,st,"rock.mat",imported(host,id,43,0.3),true)
+    testing.expect(t,history.file_holds(files_registry(s),file,true,cooked),"an import needs approval")
+    edited:=imported(host,id,42,0.7)
+    send(s,st,"rock.mat",edited,true)
+    testing.expect(t,history.file_holds(files_registry(s),file,true,edited),"editing an imported material stays live")
 }

@@ -179,6 +179,7 @@ settings_apply_native :: proc(s:^Session,all:[]project.Setting) {
 // World takes it again with the project over it.
 @(private)
 settings_store :: proc(s:^Session,values:[]project.Setting,layer:project.Settings_Layer) -> (message:string) {
+    if layer==.Project && !collab_can_open(s) {return COLLAB_HOST_SETTINGS}
     if !s.has_project {return "There is no project to keep the settings in"}
     if layer==.Engine && s.engine_root=="" {return "The root of the engine is not known: only the project layer can be written"}
     if layer==.Engine && !machine_kept(s) {
@@ -249,6 +250,7 @@ setting_value :: proc(s:^Session,type:typeid) -> rawptr {
 // save the project file takes it now, as at the end of the gesture that
 // changed it. False when the world has no setting of that type.
 setting_set :: proc(s:^Session,type:typeid,value:rawptr,save:bool) -> bool {
+    if !collab_can_open(s) {return false}
     if s.info==nil || value==nil {return false}
     for &info,i in s.info.storages {
         if info.type!=type || info.setting==.None {continue}
@@ -283,6 +285,7 @@ setting_data :: proc(s:^Session,storage:int) -> rawptr {
 // edits it. The file of its layer takes it when the gesture that changes it ends.
 @(private)
 setting_write :: proc(s:^Session,storage,offset:int,bytes:[]u8) {
+    if s.settings_layer==.Project && !collab_can_open(s) {notify(s,COLLAB_HOST_SETTINGS);return}
     if storage<0 || storage>=len(s.info.storages) {return}
     info:=&s.info.storages[storage]
     if offset<0 || offset+len(bytes)>info.info.size {return}
@@ -729,7 +732,7 @@ settings_nav :: proc(s:^Session,categories:[]Settings_Category,shown:int,needle:
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"border")}) {}
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(ui.metric(ctx,"control")),padding={6,0,0,0},align_y=.Center}) {
-            changed:=settings_changed(s)
+            changed:=collab_can_open(s) && settings_changed(s)
             appearance:=ui.Node_Style{text={size=ui.metric(ctx,"font_label"),color=changed?ui.tone(ctx,"accent_hover"):ui.tone(ctx,"text_faint")}}
             reset,confirm:=shell_id(g,"settings_reset"),shell_id(g,"settings_reset_confirm")
             if ui.button(ctx,reset,{label="Reset to default",width=0,height=ui.metric(ctx,"row"),size=ui.metric(ctx,"font_label"),padding=0,disabled=!changed,look=&appearance}).clicked {
@@ -794,6 +797,12 @@ settings_cards :: proc(s:^Session,category:Settings_Category,needle:string,heigh
         defer {ui.metric_set(ctx,"font_small",small);ui.metric_set(ctx,"label_width",labels)}
         if category.storage==SETTINGS_CATEGORY_EDITOR {
             if section_card(s,settings_card_id(s,category.storage,0),"Panels") {settings_panels_card(s)}
+            return
+        }
+        if !collab_can_open(s) {
+            if ui.box(ctx,{width=ui.GROW,height=ui.FIT,padding={18,0,18,0}}) {
+                ui.label(ctx,COLLAB_HOST_SETTINGS,ui.metric(ctx,"font"),ui.tone(ctx,"text_muted"))
+            }
             return
         }
         if category.storage==SETTINGS_CATEGORY_PLUGINS {
@@ -987,6 +996,7 @@ settings_section_names :: proc(text:string) -> []string {
 api_settings_set :: proc(s:^Session,call:^api.Call) {
     p:=api.call_params(call,Api_Settings_Set_Params)
     layer:=project.Settings_Layer.Engine if p.layer==.engine else .Project
+    if layer==.Project && !collab_can_open(s) {api.call_fail(call,api.SERVER_ERROR,COLLAB_HOST_SETTINGS);return}
     sections:=string(p.settings)
     preset:=api.call_given(call,"graphics_preset")?fmt.tprint(p.graphics_preset):""
     if sections=="" && preset=="" {

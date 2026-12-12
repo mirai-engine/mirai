@@ -1,7 +1,6 @@
 package editor
 
 import "core:fmt"
-import "core:strings"
 import "mirai:editor/history"
 import "mirai:std/base"
 import "mirai:ui"
@@ -97,6 +96,10 @@ watch_name :: proc(s:^Session) -> string {
 presence_glyph :: proc(ctx:^ui.Context,id:ui.Id,color:ui.Color,lit:bool,icon:ui.Icon,initial,tip:string,ring:f32=1.5,working:=false) -> ui.Interaction {
     it:=ui.interact(ctx,id,{.Focusable})
     if it.hot && tip!="" {ui.tooltip(ctx,tip)}
+    if initial!="" {
+        presence_initial_badge(ctx,id,color,initial,it.hot || lit)
+        return it
+    }
     alpha:=PRESENCE_GLYPH_FILL
     if it.hot {alpha=PRESENCE_GLYPH_HOT}
     if lit {alpha=200}
@@ -106,7 +109,6 @@ presence_glyph :: proc(ctx:^ui.Context,id:ui.Id,color:ui.Color,lit:bool,icon:ui.
     if ui.box(ctx,{id=id,width=ui.fixed(24),height=ui.fixed(24),align_x=.Center,align_y=.Center,fill=ui.color_alpha(color,alpha),stroke=stroke,stroke_width=ring,radius=12}) {
         switch {
         case icon!=.None:  ui.icon(ctx,icon,ui.tone(ctx,"text"),ring>1.5?13:15)
-        case initial!="":  ui.label(ctx,initial,ui.metric(ctx,"font_small"),ui.tone(ctx,"text"))
         case:              pulse_dot(ctx,color,working)
         }
     }
@@ -179,7 +181,7 @@ watch_bar_build :: proc(s:^Session) {
         if i==int(st.self) || !peer.used || i!=0 && !peer.joined {continue}
         color:=collab_color(i)
         name:=string(peer.name[:peer.name_length])
-        initial:=strings.to_upper(name[:min(len(name),1)] if name!="" else "?",context.temp_allocator)
+        initial:=presence_initial(name)
         id:=shell_id(g,"watch_peer",i)
         open:=ui.popup_is_open(ctx,presence_menu_popup(g)) && g.presence_menu.kind==.Peer && g.presence_menu.peer==i
         if ui.box(ctx,{width=ui.FIT,height=ui.fixed(26),gap=1,align_y=.Center}) {

@@ -2,6 +2,8 @@ package editor
 
 import "core:testing"
 import vcs "mirai:kai"
+import "mirai:kai/authority"
+import "mirai:kai/remote"
 import "mirai:ui"
 
 @(private="file")
@@ -56,6 +58,44 @@ collab_invites_keep_one_offer_per_sender_and_mark_declines :: proc(t:^testing.T)
     testing.expect_value(t,collab_invites_pending(inv),COLLAB_INVITES)
 }
 
+// The members to invite are those the server lists, but this device, the
+// online first and in its order within each, named as the org names them.
+@(test)
+collab_members_put_the_online_first_and_leave_this_device_out :: proc(t:^testing.T) {
+    inv:=new(Collab_Invites);defer free(inv)
+    self:=vcs.Key{0=9}
+    presence:=[]remote.Presence{{key={0=1}},{key={0=2},connections=2},{key=self,connections=1},{key={0=3}},{key={0=4},connections=1}}
+    members:=[]authority.Member{{key={0=2},name="bo",device="laptop"},{key={0=1},name="ana",device="desk"}}
+    collab_members_set(inv,presence,members,self)
+    testing.expect_value(t,inv.member_count,4)
+    order:=[4]u8{2,4,1,3}
+    online:=[4]bool{true,true,false,false}
+    for m,i in inv.members[:inv.member_count] {
+        testing.expectf(t,m.key[0]==order[i] && m.online==online[i],"member %d is %d, online %v: %v",i,order[i],online[i],m)
+    }
+    testing.expect(t,string(inv.members[0].name[:inv.members[0].name_len])=="bo" && string(inv.members[0].device[:inv.members[0].device_len])=="laptop","a member is named as the org names it")
+    testing.expect_value(t,inv.members[1].name_len,0)
+    collab_members_set(inv,nil,members,self)
+    testing.expect_value(t,inv.member_count,0)
+}
+
+// An invitation is accepted only where the open project is of its org and repository.
+@(test)
+collab_invites_fit_only_the_project_of_their_org_and_repository :: proc(t:^testing.T) {
+    n:=invite_note(.Offer,1,1)
+    n.org,n.repo={0=1},{0=2}
+    cases:=[]struct{link:remote.Link,linked:bool,fits:bool}{
+        {{org={0=1},repo={0=2}},true,true},
+        {{org={0=1},repo={0=3}},true,false},
+        {{org={0=4},repo={0=2}},true,false},
+        {{org={0=1},repo={0=2}},false,false},
+    }
+    for c,i in cases {
+        why:=collab_invite_fits(&n,c.link,c.linked)
+        testing.expectf(t,(why=="")==c.fits,"case %d: %q",i,why)
+    }
+}
+
 // Ignore and Decline drop the invitation, so the dot goes once none waits;
 // Accept joins its sender's session and keeps it when the join refuses. With
 // no Kai team no member is listed and no offer outlives the host's session.
@@ -70,7 +110,7 @@ collab_invite_answers_move_the_invitation :: proc(t:^testing.T) {
     inv:=&c.invites
     collab_invites_receive(inv,{invite_note(.Offer,1,1),invite_note(.Offer,2,2),invite_note(.Offer,3,3)})
     from:=[3]vcs.Key{{0=1},{0=2},{0=3}}
-    testing.expect_value(t,collab_invite_answer(s,from[0],.Accept),collab_error_text(.No_Org))
+    testing.expect_value(t,collab_invite_answer(s,from[0],.Accept),"This invitation is to game: open that project, then accept")
     testing.expect(t,collab_invite_find(inv,from[0])==0 && collab_state(s)==nil,"a refused join keeps the invitation and opens no session")
     testing.expect_value(t,collab_invite_answer(s,from[1],.Ignore),"")
     testing.expect_value(t,collab_invite_answer(s,from[2],.Decline),"")
@@ -125,4 +165,25 @@ the_share_popup_lists_invitations_with_their_answers :: proc(t:^testing.T) {
     run(&ctx,s,c,{size={800,600},pointer_absent=true})
     _,still:=ui.widget_rect(&ctx,ids[2])
     testing.expect(t,!still,"an answered invitation is no longer listed")
+}
+
+@(test)
+a_connected_guest_remains_online_after_closing_the_personal_watch :: proc(t:^testing.T) {
+    f:=new(Prefab_Fixture);defer free(f)
+    if !prefab_fixture_init(t,f,"collab-connected-member") {return}
+    defer prefab_fixture_destroy(f)
+    s:=&f.s
+    c:=collab_of(s)
+    key:=vcs.Key{0=77}
+    c.invites.member_count=1
+    c.invites.members[0].key=key
+    c.state=new(Collab_State)
+    defer {free(c.state);c.state=nil}
+    c.state.role,c.state.phase=.Host,.Joined
+    r:=new(Api_Collab_Status);defer free(r)
+    for here in ([]bool{true,false}) {
+        c.state.peers[1]={key=key,used=here,joined=here}
+        api_collab_invites_result(s,r)
+        testing.expect(t,r.members[0].online==here && r.members[0].joined==here)
+    }
 }

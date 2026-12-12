@@ -46,6 +46,12 @@ import "mirai:ui"
 // Surface programs, the programs of the project are published, so its
 // materials show. One import runs at a time, and while it does nothing else
 // writes assets (import_busy). It is no edit: undo does not take it back.
+//
+// A guest of a live session imports into a stage outside the project
+// (live_stage_copy_imported): what it writes is not scanned, loaded or
+// published, and the assets that differ go to the host as one proposal
+// (live_submit). An import whose source writes anything but assets (programs)
+// is not proposed.
 
 DIALOG_IMPORT :: u32(0x4d494d50)
 DIALOG_AI_REFERENCE :: u32(0x4d414952)
@@ -73,6 +79,13 @@ Import_Job :: struct {
     folder:Maybe(string), // under those assets; nil: the parent of a source inside them, else their root
     claimed:bool,         // a plugin imports the source whole
     imports:sources.Library_Imports, // what the plugins give, prepared on the thread of the editor
+    // A guest's import: root is its stage, assets the assets folder of the
+    // project it reads, and the thread leaves the changes to propose, or the
+    // problem that keeps them from it.
+    stage:Live_Stage,
+    assets:string,
+    changes:[dynamic]Live_Change,
+    problem:string,
     plugin_formats:[]Import_Format_Provider, // with the format.data their prepare gave
     wholes:[]Source_Importer,                // with the state their prepare gave, in imports.wholes
     store:store.Store,    // the session's, whose caches the import uses
@@ -196,13 +209,32 @@ import_file :: proc(s:^Session,source:string,folder:Maybe(string)=nil,profiled:=
         import_say(s,"%s is not an image: only an image imported on its own takes a use; the textures of a model take theirs from its materials",name)
         return false
     }
+    guest:=live_guest(s)
+    if guest && importer.path_key(root)!=importer.path_key(s.project_root) {
+        import_say(s,"%s is a folder of a plugin: a guest imports into the assets of the project",place)
+        return false
+    }
     allocator:=runtime.heap_allocator()
     job:=new(Import_Job,allocator)
     job^={allocator=allocator,started=time.tick_now(),profiled=profiled,claimed=claimed}
     job.store=s.store
     job.source=strings.clone(origin,allocator)
-    job.root=strings.clone(root,allocator)
-    if explicit {job.folder=strings.clone(rest,allocator)}
+    if guest {
+        context.allocator=allocator
+        if !live_stage_open(&job.stage,"","mirai-import-*") {
+            import_say(s,"%s: no folder outside the project could be made to import it",name)
+            import_job_free(job)
+            return false
+        }
+        // The stage is the root from the start, and the folder is always given: a
+        // source inside the assets is not inside the stage's.
+        job.root=strings.clone(job.stage.folder,allocator)
+        job.assets=project.folder_path(root,.Assets,allocator)
+        job.folder=strings.clone(rest,allocator)
+    } else {
+        job.root=strings.clone(root,allocator)
+        if explicit {job.folder=strings.clone(rest,allocator)}
+    }
     if s.store.root!="" {job.options.store=&job.store}
     chosen:=&job.options.settings
     if kind==.Image {chosen.image=sources.image_use(origin)}
@@ -277,9 +309,26 @@ import_run :: proc(job:^Import_Job) {
     if threaded {job.options.worker={system=&js,worker=jobs.OWNER}}
     defer job.options.worker={}
     if job.profiled && !importer.profile_begin(&job.profile,&job.options,job.allocator) {job.profiled=false}
+    staged:=job.stage.folder!=""
+    registry:asset.Registry
+    if staged {
+        if problem:=live_stage_copy_imported(&job.stage,job.assets,job.folder.? or_else "",filepath.base(job.source));problem!="" {
+            job.error={.Write,strings.clone(problem,job.allocator)}
+            job.seconds=time.duration_seconds(time.tick_since(job.started))
+            intrinsics.atomic_store(&job.done,true)
+            return
+        }
+        // The clips of the import find their skeletons among the assets of the project, which it only reads.
+        if asset.registry_init(&registry,job.assets,"",context.temp_allocator) && asset.registry_scan(&registry)==.None {job.options.registry=&registry}
+    }
     report,error:=sources.project_import(job.root,job.source,job.folder,job.options,&job.imports,job.allocator)
     job.report=report
     if error.code!=.None {job.error={error.code,strings.clone(error.message,job.allocator)}}
+    if staged {
+        job.options.registry=nil
+        asset.registry_destroy(&registry)
+        if error.code==.None {import_stage_changes(job)}
+    }
     job.seconds=time.duration_seconds(time.tick_since(job.started))
     intrinsics.atomic_store(&job.done,true)
 }
@@ -291,6 +340,13 @@ import_job_free :: proc(job:^Import_Job) {
     importer.report_destroy(&job.report)
     delete(job.source,allocator)
     delete(job.root,allocator)
+    {
+        context.allocator=allocator
+        live_stage_changes_free(&job.changes)
+        live_stage_close(&job.stage)
+    }
+    delete(job.assets,allocator)
+    delete(job.problem,allocator)
     if folder,given:=job.folder.?;given {delete(folder,allocator)}
     for provider in job.plugin_formats {
         if provider.prepare!=nil && provider.release!=nil {provider.release(provider.format.data,allocator)}
@@ -326,6 +382,10 @@ import_poll :: proc(s:^Session) {
     defer {
         status.seconds=time.duration_seconds(time.tick_since(job.started))
         if job.profiled {import_zones_take(s,profile)}
+    }
+    if job.stage.folder!="" {
+        import_stage_propose(s,job,name)
+        return
     }
     a:=s.app.assets
     // What it wrote is scanned, also after a failure that wrote some.
@@ -366,6 +426,7 @@ import_poll :: proc(s:^Session) {
         if a!=nil {
             if file,found:=asset.registry_find(&a.registry,entry.id);found {path=file.path}
         }
+        if collab_hosting(s) {collab_file_changed(s,path)}
         if entry.id==report.root && entry.kind==asset.KIND_SCENE {scene=path}
         append(&s.importer.written,Import_Written{id=entry.id,kind=entry.kind,kept=entry.kept,path=strings.clone(path)})
     }
@@ -378,6 +439,55 @@ import_poll :: proc(s:^Session) {
     }
     base.text_set(status.message[:],string(s.importer.message[:s.importer.message_length]))
     for warning in report.warnings {log.warn(warning)}
+}
+
+// What a guest's import wrote in its stage that differs from the project, in
+// its thread: assets only.
+@(private)
+import_stage_changes :: proc(job:^Import_Job) {
+    if len(job.report.programs)>0 {
+        job.problem=strings.clone("it generates programs for the shaders of the project, which a guest does not propose yet",job.allocator)
+        return
+    }
+    changes,skipped,_,problem:=live_stage_changes(&job.stage,import_stage_asset,job.allocator)
+    job.changes=changes
+    switch {
+    case problem!="": job.problem=strings.clone(problem,job.allocator)
+    case skipped>0: job.problem=fmt.aprintf("it writes %d files outside the assets, which a guest does not propose",skipped,allocator=job.allocator)
+    }
+}
+
+@(private)
+import_stage_asset :: proc(path:string) -> bool {
+    names:=project.FOLDER_NAMES
+    return strings.has_prefix(path,names[.Assets]) && len(path)>len(names[.Assets]) && path[len(names[.Assets])]=='/'
+}
+
+// Proposes to the host what a guest's import that ended wrote; nothing of it
+// reaches the assets of the project here.
+@(private)
+import_stage_propose :: proc(s:^Session,job:^Import_Job,name:string) {
+    status:=&s.importer.status
+    defer base.text_set(status.message[:],string(s.importer.message[:s.importer.message_length]))
+    switch {
+    case job.error.code!=.None:
+        import_say(s,"%s: %s",name,job.error.message)
+    case job.problem!="":
+        import_say(s,"%s was not proposed to the host: %s",name,job.problem)
+    case len(job.changes)==0:
+        status.ok=true
+        import_say(s,"Imported %s: the project already holds what it gives",name)
+    case !live_guest(s):
+        import_say(s,"%s was not proposed: the session ended",name)
+    case:
+        if why:=live_submit(s,.Import,job.changes[:]);why!="" {
+            import_say(s,"%s was not proposed to the host: %s",name,why)
+            return
+        }
+        status.ok=true
+        for warning in job.report.warnings {append(&s.importer.warnings,strings.clone(warning))}
+        import_say(s,"Proposed %s to the host: %d files of assets, %d warnings",name,len(job.changes),len(job.report.warnings))
+    }
 }
 
 // Waits for an import that runs and lets go of what the last one wrote:

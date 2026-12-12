@@ -130,7 +130,7 @@ a_scene_of_the_host_that_fails_halfway_leaves_the_world_as_it_was :: proc(t:^tes
     if !testing.expect(t,collab_snapshot_send(&f.s,st,&peer)) || !testing.expect_value(t,len(peer.out),1) {return}
     sent:=peer.out[0]
     testing.expect_value(t,Collab_Message(sent[0]),Collab_Message.Snapshot)
-    testing.expect(t,collab_snapshot_load(&f.s,st,sent[1:]))
+    testing.expect(t,collab_snapshot_load(&f.s,st,sent[9:]))
     testing.expect_value(t,world.entities.alive,64)
 }
 
