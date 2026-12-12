@@ -1,7 +1,8 @@
 #include "native.slang"
 // Chooses the probes traced this frame, at most params.budget of them, the
 // most urgent first. A probe whose slot holds no light of the cell it stands
-// for and that a pixel reads this frame (any, in a whole update) comes first,
+// for and that a pixel reads this frame comes first (in a whole update,
+// followed by the others around the view, then the rest of the new ones),
 // then one a change keeps awake (params.awake frames after it reached it, the
 // nearer to it the sooner, or the next frame while its light moves). Of what
 // is left of the budget, the new probes no pixel reads take PROBE_WAITING_SHARE
@@ -35,11 +36,12 @@
 
 // The priority of a probe is one of PROBE_BUCKETS buckets. A probe a change
 // keeps awake falls in one of PROBE_NEAR_LEVELS levels of how near it is to the
-// change (ddgi_touch.comp), two buckets each; the new ones no pixel reads come
-// after them, and then the waiting ones.
+// change (ddgi_touch.comp), two buckets each. A whole update puts all three
+// groups of new probes ahead of them and has no separate unread group after.
 #define PROBE_NEAR_LEVELS 4u
-#define PROBE_NEW_UNREAD (1u + 2u * PROBE_NEAR_LEVELS)
-#define PROBE_WAITING_FIRST (PROBE_NEW_UNREAD + 1u)
+#define PROBE_AWAKE_FIRST (params.whole != 0u ? 3u : 1u)
+#define PROBE_NEW_UNREAD (PROBE_AWAKE_FIRST + 2u * PROBE_NEAR_LEVELS)
+#define PROBE_WAITING_FIRST (PROBE_NEW_UNREAD + 1u - params.whole)
 #define NO_BUCKET 0xFFFFFFFFu
 // The share of the budget the new probes no pixel reads take at most, and
 // that the probes waiting by turns take at most.
@@ -86,12 +88,22 @@ uint probe_bucket(uint index) {
     // While the volume stands still, and in the updates that gather a world
     // shown anew, the new ones all come first: those beside them that hold
     // light, woken as each comes, are traced once after they all came.
-    bool read = params.whole != 0u || params.moving == 0u || (new_cell ? probe.frames.y == params.frame_number : in_use);
-    if (new_cell || probe.frames.x == 0u) return read ? 0u : PROBE_NEW_UNREAD;
+    if (new_cell || probe.frames.x == 0u) {
+        // Forward blends have no depth in ddgi_mark. Fill the probes whose
+        // interpolation cells reach the view before the rest of the volume.
+        if (params.whole != 0u) {
+            float3 position = probe_cell_position(cascade, cell);
+            float reach = probe_spacing(cascade);
+            if (!frustum_visible(position - reach, position + reach)) return 2u;
+            return probe.frames.y == params.frame_number ? 0u : 1u;
+        }
+        bool read = new_cell ? probe.frames.y == params.frame_number : in_use;
+        return params.moving == 0u || read ? 0u : PROBE_NEW_UNREAD;
+    }
     if (probe.frames.z > probe.frames.x) {
         // Awake only because its own light moves: the last of the awake ones.
         uint level = probe.frames.z > params.frame_number ? min(uint(probe.offset.w * float(PROBE_NEAR_LEVELS)), PROBE_NEAR_LEVELS - 1u) : 0u;
-        return 1u + 2u * (PROBE_NEAR_LEVELS - 1u - level) + (in_use ? 0u : 1u);
+        return PROBE_AWAKE_FIRST + 2u * (PROBE_NEAR_LEVELS - 1u - level) + (in_use ? 0u : 1u);
     }
     uint waits = uint(probe.cell.w & PROBE_WAITS) / uint(PROBE_WAIT);
     bool passing = (probe.cell.w & PROBE_PASSING) != 0 && params.frame_number - probe.frames.x >= (1u << waits);

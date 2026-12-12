@@ -12,6 +12,7 @@ import "core:time"
 import "mirai:asset"
 import "mirai:render/abi"
 import "mirai:rhi"
+import mm "mirai:std/math"
 
 // 0.6 scene-linear units per render unit: the exposure the bounds of the light
 // tests against their reference were set with.
@@ -1619,10 +1620,22 @@ render_probes_new_unread_wait_behind_those_read :: proc(t: ^testing.T) {
 	sun := Sun_Desc{direction = {0.3, 1, 0.2}, color = {1, 1, 1}, illuminance = 3, enabled = true, indirect = 1, scattering = 1}
 	scene_given(r, instances, nil, sun, {sky = {0.2, 0.3, 0.5}})
 	camera := Camera{position = {0, 2, 4}, forward = {0, -1, -5}, up = {0, 1, 0}, fov_y = 60, near = 0.05, far = 200, exposure = UNIT_EXPOSURE}
-	// Past the updates that gather the world shown anew.
-	for _ in 0 ..< 800 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
-	testing.expect(t, r.gi_warm_spread == 0, "the world is gathered")
+	// There are more cells overlapping the view than fit in the first update.
+	testing.expect(t, renderer_frame(r, {camera = camera}), r.error)
 	g := &r.ddgi
+	view, proj, _ := camera_matrices(camera, 96.0 / 64.0)
+	frustum := mm.frustum_from_matrix(proj * view)
+	visible := 0
+	for p, i in probes_read(t, r) {
+		if p.cell.xyz != probe_slot_cell_of(g, u32(i)) {continue}
+		step := g.corners[u32(i) / (g.total / g.cascades)].w
+		center := origin_cell(p.cell.xyz, f64(step), {})
+		extent := Vec3{step, step, step}
+		if mm.frustum_overlaps_aabb(frustum, {center - extent, center + extent}) {visible += 1}
+	}
+	testing.expect_value(t, visible, int(g.budget))
+	for _ in 1 ..< 800 {testing.expect(t, renderer_frame(r, {camera = camera}), r.error)}
+	testing.expect(t, r.gi_warm_spread == 0, "the world is gathered")
 	share := int(max(g.budget / 8, 1))
 	before := probes_read(t, r)
 	camera.position.x += 3 * settings.probe_spacing

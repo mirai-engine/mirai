@@ -32,15 +32,6 @@ struct Params_Block {
 // Up to CULL_CHUNK clusters of an instance: x the instance, y its first cluster << 6 | how many - 1.
 [[vk::binding(SLOT_PASS5, 0)]] RWStructuredBuffer<uint2> chunks : register(MIRAI_REGISTER(u, SLOT_PASS5), space0);
 
-bool frustum_visible(float3 bmin, float3 bmax) {
-    for (int i = 0; i < 6; i++) {
-        float4 plane = frame.frustum[i];
-        float3 positive = lerp(bmin, bmax, step(float3(0.0), plane.xyz));
-        if (dot(plane.xyz, positive) + plane.w < 0.0) return false;
-    }
-    return true;
-}
-
 // Where a box of the world of an instance was in the frame before: under its
 // transform then. Phase 0 tests that box against the pyramid of the frame
 // before, which drew the instance there: what moves is not hidden by where
