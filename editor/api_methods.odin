@@ -1290,7 +1290,7 @@ api_play_after_build :: proc(s:^Session,call:^api.Call,owner:int) {
         api_build_fail(s,call,"The code does not build, so the game did not start")
     case base.text_get(s.build.play_error[:])!="":
         api.call_fail(call,api.SERVER_ERROR,base.text_get(s.build.play_error[:]))
-    case run_find(s,owner)==nil:
+    case run_find(s,owner)==nil && !(owner==0 && play_plugin_active(s)):
         api.call_fail(call,api.SERVER_ERROR,"The game could not start; engine.diagnostics says why")
     case:
         api_play_result(s,call,run_find(s,owner))
