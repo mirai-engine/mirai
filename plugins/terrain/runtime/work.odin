@@ -196,6 +196,23 @@ work_slot :: proc(data:^Terrain_Data,urgent,background:bool) -> ^Work_Slot {
     return nil
 }
 
+// A free slot for a page read ahead of what a call takes soon (the ground of
+// a chunk): any but the last quarter, which stays for what a call builds
+// itself, a root where nothing shows.
+@(private)
+work_slot_ahead :: proc "contextless" (data:^Terrain_Data) -> ^Work_Slot {
+    free,all:=0,0
+    found:^Work_Slot
+    for slot in data.work {
+        if slot.ground {continue}
+        all+=1
+        if slot.kind!=.None {continue}
+        free+=1
+        if found==nil {found=slot}
+    }
+    return 4*free>all?found:nil
+}
+
 // Slots kept for what the terrains collide with: a fixed call reads the
 // ground of this many chunks at a time, takes them and goes on, whatever
 // the builds and pages that hold the others.

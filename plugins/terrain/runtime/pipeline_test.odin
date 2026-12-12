@@ -15,10 +15,10 @@ import "mirai:std/jobs"
 
 // One call of terrain_update in a phase, and the physics that follows it.
 @(private="file")
-pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true) {
+pipeline_tick :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,settings:=Terrain_Settings{},view:=core.View{},phase:=core.Phase.Fixed,playing:=true,tick:=u64(0)) {
     if w.settings=={} {w.settings={bodies=256,shapes=256,contacts=64,joints=1,characters=1,hulls=1,meshes=256,heightfields=256}}
     if view.size.x>0 && view.size.y>0 {source_place(w,view.position)}
-    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing},{phase=phase},view)
+    test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,settings,{playing=playing,tick=tick},{phase=phase},view)
     test_world_settle(&w.w)
     terrain_test_physics(w,app)
     test_world_settle(&w.w)
@@ -861,7 +861,7 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
             if source.grounds[i].exact {exact+=1}
             if source.grounds[i].entity!=core.NONE {covered+=1}
         }
-        // And the first of the others in the order of their index: one a call, read ahead.
+        // And the first of the others in the order of their index, in the tick of its turn.
         testing.expectf(t,near>0 && near<chunks/2 && exact==near+1 && covered==chunks,"%d threads: %d chunks near, %d with every sample, %d that collide",threads,near,exact,covered)
         support:=quad_parent(q,under)
         testing.expect(t,owner.nodes[support].visible && source.chunks[support].built.tiles!=0)
@@ -873,6 +873,13 @@ a_body_over_a_heightfield_stands_on_every_sample_at_once_and_makes_no_piece_urge
         height:=source_height(s,probe.x,probe.z)
         hit,ok:=phys.raycast({&w.state},probe+{0,20,0},{0,-1,0})
         testing.expectf(t,ok && piece_depth(&w,hit)==0 && abs(hit.point.y-height)<1e-3,"%d threads: the ground under the body in the first call: %v, its samples %v",threads,hit.point.y,height)
+        // One more every GROUND_TURN ticks, whatever the jobs that read ahead did by then.
+        for tick in 1..=3*GROUND_TURN {
+            pipeline_tick(&w,&resident,&app,settings,view,tick=u64(tick))
+            exact=0
+            for ground in source.grounds[:chunks] {if ground.exact {exact+=1}}
+            if !testing.expectf(t,exact==near+1+tick/GROUND_TURN,"%d threads, tick %d: %d chunks with every sample, %d near",threads,tick,exact,near) {break}
+        }
         for _ in 0..<256 {
             work_wait(&w.data,nil)
             pipeline_tick(&w,&resident,&app,settings,view)

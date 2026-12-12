@@ -21,18 +21,23 @@ import "mirai:std/base"
 // World holds, never from when a job ended: those within GROUND_REACH of a
 // body that moves, a character or a simulation source, and those that had
 // them and changed (an edit), in that call, which waits for the jobs that
-// read them; and one more in each call, the first in the order of its index,
-// read GROUND_AHEAD calls ahead. Terrain_Collider says which heights each
+// read them; and of the rest the first in the order of its index, one every
+// GROUND_TURN ticks (Time.tick), read ahead with the GROUND_AHEAD first, so
+// that the tick of its turn finds it read. Out of Play nothing simulates:
+// there the first of the rest is taken once it was read, and no call waits. Terrain_Collider says which heights each
 // entity took: a World that is copied or goes back in time collides with the
 // same again (grounds_recover), whatever its resident shows.
 
-// Chunks whose reading runs ahead of the call that takes them.
+// Fixed ticks between two chunks that take every sample in their turn: time
+// for the jobs that read the next, so that its tick does not wait for them.
+GROUND_TURN :: 4
+// Chunks whose reading runs ahead of their turn.
 GROUND_AHEAD :: 2
 
 // What the terrains collide with, chosen again: once in each fixed call,
 // after what each wants and shows (resident_cut).
 @(private)
-grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
+grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,worlds:^core.Table(core.World_Transform,.Read),time:core.Time,phase:core.Phase,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) {
     pass:=resident.pass
     // What this call writes is its own.
     defer {
@@ -68,22 +73,24 @@ grounds_update :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resi
                 continue
             }
             if ground.exact && !stale {continue}
-            // In this call: under a body, what had every sample and changed, and the first of the rest.
-            now:=node.ground<=GROUND_REACH || ground.near==pass || ground.exact
-            if !now {
-                now=ahead==0
-                ahead+=1
-            }
             slot:=ground_working(data,owner.entity,source.id,i)
             // Read before its chunk changed.
             if slot!=nil && (slot.version!=version || slot.key.join!=join) {
                 ground_let_go(data,resident,slot)
                 slot=nil
             }
+            // In this call: under a body, and what had every sample and changed.
+            now:=node.ground<=GROUND_REACH || ground.near==pass || ground.exact
+            if !now {
+                ahead+=1
+                // The first of the rest: in Play in the tick of its turn, read or not; out of it, where
+                // nothing simulates, once it was read.
+                if ahead==1 {now=time.playing?time.tick%GROUND_TURN==0:slot!=nil && !jobs.pending(&slot.counter)}
+            }
             if !now {
                 // Until every sample comes, the coarse grid: where nothing collided, or what did changed.
                 if stale && coarse {ground_coarse(c,data,resident,&owner,entry,source,i,physics,problems)}
-                if ahead>1+GROUND_AHEAD {continue}
+                if ahead>GROUND_AHEAD {continue}
                 // Read ahead, once its pages are in memory: jobs read them meanwhile.
                 if slot==nil && ground_slot(data)!=nil {
                     if !edged {edges,edged=owner_edges(resident,data,&owner),true}
@@ -157,8 +164,12 @@ ground_let_go :: proc(data:^Terrain_Data,resident:^Terrain_Resident,slot:^Work_S
 @(private)
 ground_start :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Resident,entry:^Data_Source,source:^Resident_Source,i:int,now:bool,phase:core.Phase,edges:[4]Edge_Read,physics:phys.Physics_Settings,problems:^core.Problems,terrains:^core.Table(Terrain,$A)) -> ^Work_Slot {
     s:=&entry.source
-    if low,high,paged:=chunk_pages_region(s,i);paged {
-        if ready,_:=pages_ready(data,resident,entry,low,high,now,phase,problems,terrains);!ready {return nil}
+    if low,high,paged:=chunk_pages_region(s,i);paged && !source_region_held(s,low,high) {
+        if !now {
+            pages_start(data,entry,low,high,phase,problems,source_owner(terrains,entry.id),resident.assets,ahead=true)
+            return nil
+        }
+        if ready,_:=pages_ready(data,resident,entry,low,high,true,phase,problems,terrains);!ready {return nil}
     }
     slot:=ground_slot(data)
     if slot==nil {

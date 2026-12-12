@@ -9,13 +9,16 @@ import "mirai:core"
 import "mirai:host"
 import "mirai:std/base"
 import "mirai:std/jobs"
+import phys "plugins:physics/runtime"
 
 // The frame that opens a scene with one terrain of the Landscape in
 // TERRAIN_LANDSCAPE, as the editor runs it: the call of the fixed phase and
 // the one of the frame phase, then frames until what it wants is built. Of
 // each of the first calls, the zones of the main thread and what it counted;
 // at the end, what the calls of each phase did, what the jobs cost and the
-// longest call. Optional: -define:TERRAIN_BENCH=true.
+// longest call. Optional: -define:TERRAIN_BENCH=true; -define:TERRAIN_BENCH_BODY=true
+// sets a body on the middle of it, -define:TERRAIN_BENCH_PLAY=true runs it in
+// Play, a tick a frame.
 @(test)
 bench_terrain_open :: proc(t:^testing.T) {
     when !TERRAIN_BENCH {return} else {
@@ -36,10 +39,13 @@ bench_terrain_open :: proc(t:^testing.T) {
         id,loaded:=source_load(&probe,fmt.tprintf("%s/Landscape.terrain",root),&assets.types)
         if !testing.expect(t,loaded) {return}
         fmt.printfln("Landscape: %v %v samples, cell %v m, %d cells a chunk, %d threads",probe.kind,probe.samples,probe.cell,probe.chunk_cells,TERRAIN_BENCH_THREADS+1)
+        cells:=int(probe.chunk_cells)
         middle:=source_origin(&probe)+[3]f32{f32(probe.samples.x),0,f32(probe.samples.z)}*probe.cell*0.5
+        floor:=f32(0) // the height of the ground in the middle
         // How far the ground of the root, the coarse grid, stands from that of the chunks, every sample.
         if testing.expect(t,source_coarse_build(&probe)) {
             origin:=source_origin(&probe)
+            floor,_,_,_=source_coarse_at(&probe,middle.x,middle.z)
             worst,sum,over:=f32(0),f64(0),0
             for z in 0..<int(probe.samples.z) {for x in 0..<int(probe.samples.x) {
                 coarse,_,_,_:=source_coarse_at(&probe,origin.x+f32(x)*probe.cell,origin.z+f32(z)*probe.cell)
@@ -67,6 +73,13 @@ bench_terrain_open :: proc(t:^testing.T) {
         core.add(&w.transforms,e,core.TRANSFORM_IDENTITY)
         core.add(&w.worlds,e,core.World_Transform{transform={rotation=1,scale=1}})
         core.add(&w.terrains,e,Terrain{source=id,solid=true})
+        // With TERRAIN_BENCH_BODY, something that stands on the middle of it.
+        when TERRAIN_BENCH_BODY {
+            body:=core.create(&w.entities)
+            core.add(&w.transforms,body,core.TRANSFORM_IDENTITY)
+            core.add(&w.worlds,body,core.World_Transform{transform={position=middle+{0,floor+1,0},rotation=1,scale=1}})
+            core.add(&w.rigids,body,phys.RIGID_BODY_KINEMATIC)
+        }
         test_world_settle(&w.w)
         w.settings={} // the defaults of Physics_Settings
         view:=core.VIEW_DEFAULT
@@ -76,7 +89,7 @@ bench_terrain_open :: proc(t:^testing.T) {
         cursor:u64
         call :: proc(w:^Terrain_Test_World,resident:^Terrain_Resident,app:^host.App,view:core.View,phase:core.Phase) -> f64 {
             start:=time.tick_now()
-            test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,{},{playing=false},{phase=phase},view)
+            test_step(&w.terrain,core.commands_of(test_world_ref(&w.w)),resident,app,&w.problems,{},{playing=TERRAIN_BENCH_PLAY,tick=app.stats.frames},{phase=phase},view)
             ms:=time.duration_milliseconds(time.tick_since(start))
             test_world_settle(&w.w)
             return ms
@@ -94,13 +107,17 @@ bench_terrain_open :: proc(t:^testing.T) {
                 count,next,_:=host.profile_read(&app,0,cursor,zones[:])
                 cursor=next
                 given:=(k==0?resident.stats.fixed:resident.stats.visual).colliders-(k==0?before.fixed:before.visual).colliders
-                if frames>1 && ms<4 && given==0 && shown==len(w.chunks.values) {continue}
+                // Past the first frames, a chunk that only takes its samples in its turn is not listed.
+                if frames>1 && ms<4 && (given==0 || frames>3) && shown==len(w.chunks.values) {continue}
                 fmt.printfln("at %.0f ms, %d pieces show, %d collide, %d built:",time.duration_milliseconds(time.tick_since(start)),len(w.chunks.values),len(w.colliders.values),resident.stats.built)
                 now:=k==0?resident.stats.fixed:resident.stats.visual
                 was:=k==0?before.fixed:before.visual
                 fmt.printfln("frame %d %v: %.3f ms | waited %d jobs %.3f ms | urgent %d in %d rounds | took %d, left %d | published %d meshes, %d vertices, %d indices | %d colliders",
                     frames,phase,ms,now.waited-was.waited,f64(now.wait_ns-was.wait_ns)*1e-6,now.urgent-was.urgent,now.rounds-was.rounds,now.taken-was.taken,now.left-was.left,
                     now.meshes-was.meshes,now.vertices-was.vertices,now.indices-was.indices,now.colliders-was.colliders)
+                if now.exact!=was.exact || now.coarse!=was.coarse {
+                    fmt.printfln("    ground: %d chunks took every sample, %d pieces the coarse grid",now.exact-was.exact,now.coarse-was.coarse)
+                }
                 for zone in zones[:count] {
                     if zone.duration<50_000 {continue}
                     fmt.printfln("    %*s%s %.3f ms",2*int(zone.depth),"",zone.name,f64(zone.duration)*1e-6)
@@ -124,8 +141,18 @@ bench_terrain_open :: proc(t:^testing.T) {
             n:=f64(job.count)
             fmt.printfln("jobs %s: %d | ran %.1f ms in all, %.3f each, longest %.3f | queued %.3f each | held %.3f each",names[k],job.count,f64(job.ran_ns)*1e-6,f64(job.ran_ns)*1e-6/n,f64(job.longest_ns)*1e-6,f64(job.queued_ns)*1e-6/n,f64(job.held_ns)*1e-6/n)
         }
+        exact:=0
+        for &source in resident.sources {for ground in source.grounds {if ground.exact {exact+=1}}}
+        fmt.printfln("ground: %d chunks took every sample, %d pieces the coarse grid, in %d fixed calls; %d colliders, %d with every sample: %.1f MB of heights and surfaces",
+            stats.fixed.exact+stats.visual.exact,stats.fixed.coarse+stats.visual.coarse,stats.fixed.calls,core.count(&w.grounds),exact,f64(exact*((cells+1)*(cells+1)*4+cells*cells))/1e6)
+        if job:=stats.grounds;job.count>0 {
+            n:=f64(job.count)
+            fmt.printfln("jobs grounds: %d | ran %.1f ms in all, %.3f each, longest %.3f | queued %.3f each | held %.3f each",job.count,f64(job.ran_ns)*1e-6,f64(job.ran_ns)*1e-6/n,f64(job.longest_ns)*1e-6,f64(job.queued_ns)*1e-6/n,f64(job.held_ns)*1e-6/n)
+        }
         for &p in core.problems_list(&w.problems) {fmt.println("   ",core.problem_text(&p))}
     }
 }
 
 TERRAIN_BENCH_THREADS :: #config(TERRAIN_BENCH_THREADS,8)
+TERRAIN_BENCH_BODY :: #config(TERRAIN_BENCH_BODY,false)
+TERRAIN_BENCH_PLAY :: #config(TERRAIN_BENCH_PLAY,false)
