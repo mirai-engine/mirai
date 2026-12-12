@@ -279,6 +279,9 @@ describe_without_arguments_shows_the_index_of_the_methods :: proc(t:^testing.T) 
     testing.expect(t,rpc_describe_is_plugin(listing,"animation") && rpc_describe_is_plugin(listing,"terrain") && rpc_describe_is_plugin(listing,"editor"))
     testing.expect(t,!rpc_describe_is_plugin(listing,"scene.") && !rpc_describe_is_plugin(listing,"scene.add"),"a prefix or a method is not a plugin")
     testing.expect_value(t,api.names_similar(rpc_listed_names(listing),"scene.ad",context.temp_allocator),"scene.add, scene.new, scene.open")
+    // What is said of a plugin comes before its methods, as it is.
+    card:=rpc_describe_text(`{"methods":[{"name":"water.inspect","summary":"Reads it."}],"card":["water: not active","  Water: How it looks."]}`,"water")
+    testing.expect(t,strings.has_prefix(card,"water: not active\n  Water: How it looks.\n") && strings.contains(card,"water.inspect"),card)
 }
 
 // Quoting a JSON object differs per shell: key=value arguments need none.

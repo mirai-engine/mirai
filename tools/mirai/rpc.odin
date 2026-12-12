@@ -483,7 +483,7 @@ rpc_describe_list_text :: proc(listing:string) -> string {
     if inactive:=rpc_texts(d.other_plugins);len(inactive)>0 {
         fmt.sbprintf(&b,"\ninactive plugins: %s\n",strings.join(inactive,", ",context.temp_allocator))
     }
-    strings.write_string(&b,"\nmirai rpc describe <method> gives its params and result; <plugin> or <prefix> the summaries of an area.\n")
+    strings.write_string(&b,"\nmirai rpc describe <method> gives its params and result; <prefix> the summaries of an area; <plugin>, active or not, what it gives, why it is on or what turns it on, its cost and its problems.\n")
     return strings.to_string(b)
 }
 
@@ -491,10 +491,12 @@ rpc_describe_list_text :: proc(listing:string) -> string {
 // method, or only the one named name when it is listed, with its params, an
 // example of valid params and the fields of its result.
 rpc_describe_text :: proc(result,name:string) -> string {
-    methods:=rpc_describe_read(result).methods
+    described:=rpc_describe_read(result)
+    methods:=described.methods
     exact:=false
     for &method in methods {exact||=base.text_get(method.name[:])==name}
     b:=strings.builder_make(context.temp_allocator)
+    for &line in described.card {fmt.sbprintf(&b,"%s\n",base.text_get(line[:]))}
     for &method in methods {
         method_name:=base.text_get(method.name[:])
         if exact && method_name!=name {continue}
