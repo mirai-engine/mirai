@@ -216,7 +216,7 @@ load_open :: proc(app:^App,kind:Load_Kind,name:string) -> u64 {
         p.startup_ns=0
     } else {
         r.pipelines_from=load_pipelines_now(app)
-        load_pipelines_open(app,r)
+        r.pipeline_span.from=load_pipelines_open(app)
     }
     p.current,p.loading=kind,true
     p.control_pending,p.control_frames=false,0
@@ -427,12 +427,14 @@ load_job_merge :: proc(app:^App,tally:^Load_Tally) {
 
 // A section joined the world, or failed to (why): its record, whole, and what
 // its jobs did, also into the current load.
-load_section :: proc(app:^App,name:string,started:time.Tick,tally:^Load_Tally,entities:int,why:="") {
+load_section :: proc(app:^App,name:string,started:time.Tick,pipelines_from:u64,tally:^Load_Tally,entities:int,why:="") {
     p:=&app.load_profile
     load_job_merge(app,tally)
     p.next+=1
     r:=&p.records[.Section]
     r^={id=p.next,kind=.Section,started=started,ready=why=="",entities=entities}
+    r.pipeline_span.from=pipelines_from
+    load_pipelines_close(app,r)
     r.tally=tally^
     r.name_length=copy(r.name[:],name)
     r.failure_length=copy(r.failure[:],why)
@@ -740,8 +742,8 @@ load_profile_text :: proc(app:^App,top:int,allocator:=context.allocator) -> stri
         r:=&p.records[kind]
         if r.state==.None || r.state==.Loading {continue}
         if r.control_frame>0 && !r.control_logged {
-            fmt.sbprintf(&b,"mirai: %v local control with collision at %.0f ms, load frame %d, body %v\n",
-                r.kind,load_ms(r.control_ns),r.control_frame,r.controlled_body)
+            fmt.sbprintf(&b,"mirai: %v local control with collision at %.0f ms, load frame %d, body %v, %d missing pipelines or programs\n",
+                r.kind,load_ms(r.control_ns),r.control_frame,r.controlled_body,r.pipeline_span.missing_at_control)
             r.control_logged=true
         }
         if r.logged {continue}

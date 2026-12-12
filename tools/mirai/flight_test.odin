@@ -257,6 +257,22 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
 }
 
 @(test)
+flight_keeps_variant_detail_and_rejects_lost_records :: proc(t:^testing.T) {
+    context.allocator=context.temp_allocator
+    for text,i in ([]string{
+        `{"loads":[{"kind":"Scene","variants":{"lost":0,"list":[{"name":"glass"}]}}]}`,
+        `{"loads":[{"kind":"Scene","variants":{"lost":1}},{"kind":"Section","variants":{"lost":0}}]}`,
+        `{"loads":[]}`,
+    }) {
+        run:=Flight_Run{comparable=true}
+        flight_load(&run,text)
+        testing.expect_value(t,string(run.load),text)
+        testing.expect_value(t,run.comparable,i==0)
+        testing.expect_value(t,len(run.warnings),0 if i==0 else 1)
+    }
+}
+
+@(test)
 flight_preserves_capture_indices_across_pages :: proc(t:^testing.T) {
     page:=[]Flight_Frame{{index=16},{index=17}}
     testing.expect(t,flight_page_valid(page,16,2))

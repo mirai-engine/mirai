@@ -17,7 +17,7 @@ Api_Profile_Load_Variant :: struct {
     state:render.Pipeline_Record_State,
     cache_hit:bool `mirai:"label=The driver confirmed it came from the pipelines kept across runs; false is a compile, or a backend that confirms none"`,
     after_resident:bool `mirai:"label=Asked for after the load ended: by the route after it"`,
-    asked_ms:f32 `mirai:"label=Since the load began, as the other times"`,
+    asked_ms:f32 `mirai:"label=Since the load began. Negative times belong to startup before the first scene opened"`,
     needed_ms:f32 `mirai:"label=A frame first needed it; 0: none did before it was in place"`,
     started_ms,ended_ms:f32 `mirai:"label=Into and out of the driver; 0 while not"`,
     placed_ms:f32 `mirai:"label=Where the frames find it; 0 while not"`,
@@ -27,8 +27,8 @@ Api_Profile_Load_Variant :: struct {
     missing_frames:int `mirai:"label=Frames drawn without it after one needed it, when none waited for it"`,
 }
 Api_Profile_Load_Variants :: struct {
-    asked:int `mirai:"label=Pipelines asked for since the load began, the route after it included"`,
-    after_resident:int `mirai:"label=Of them, asked for after the load ended"`,
+    asked:int `mirai:"label=Pipelines asked for across the load and route, including lost records"`,
+    after_resident:int `mirai:"label=Of the retained records, asked for after the load ended"`,
     blocked_ms:f32 `mirai:"label=Wall time the thread of the frames waited for the driver since the load began: overlapping waits count once"`,
     blocked_after_ms:f32 `mirai:"label=Of it, after the load ended"`,
     lost:int `mirai:"label=Records the renderer no longer keeps: it keeps the last 1024"`,
@@ -43,7 +43,7 @@ profile_load_variants :: proc(s:^Session,kind:host.Load_Kind,resident_ms:f32,don
     now:=time.tick_now()
     ms :: proc(started,at:time.Tick) -> f32 {return f32(time.duration_milliseconds(time.tick_diff(started,at))) if at!={} else 0}
     names:=abi.RENDER_FEATURE_NAMES
-    out.asked,out.lost=len(records),int(lost)
+    out.asked,out.lost=len(records)+int(lost),int(lost)
     out.list=make([]Api_Profile_Load_Variant,len(records))
     after:=len(records)
     for &r,i in records {

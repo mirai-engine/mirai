@@ -118,6 +118,7 @@ Load_Job :: struct {
     tally:host.Load_Tally,
     record:u64, // the record it opened (host.load_open); 0: a section or a far form
     started:time.Tick,
+    pipelines_from:u64, // section loads overlap and report their interval at join
 }
 
 @(private)
@@ -161,7 +162,9 @@ load_begin :: proc(app:^host.App,id:base.Asset_Id,request:Scene_Request={},salt:
     no_job:runtime.Allocator_Error
     if job,no_job=new(Load_Job,heap);no_job!=nil {return nil,.Out_Of_Memory}
     job^={app=app,request=request,root=id,salt=salt,cooked=a.indexed,far=far,phase=.Reading,started=time.tick_now()}
-    if salt==0 && !far {job.record=host.load_open(app,.Scene,file.path)}
+    if !far {
+        if salt==0 {job.record=host.load_open(app,.Scene,file.path)} else {job.pipelines_from=host.load_pipelines_open(app)}
+    }
     job.queue=make([dynamic]host.Assets_Source,heap)
     job.wanted=make([dynamic]base.Asset_Id,heap)
     job.documents=make(map[base.Asset_Id]^asset.Asset,heap)
@@ -698,7 +701,7 @@ section_record :: proc(job:^Load_Job,error:Error) {
     name:string
     if file,found:=asset.registry_find(&a.registry,job.root);found {name=file.path}
     entities:=core.world_entities(host.app_world_ref(job.app,job.world)).alive if job.world!=nil else 0
-    host.load_section(job.app,name,job.started,&job.tally,entities,error_text(error))
+    host.load_section(job.app,name,job.started,job.pipelines_from,&job.tally,entities,error_text(error))
 }
 
 // The Ids of its scene that a section load brought of its own: not those of

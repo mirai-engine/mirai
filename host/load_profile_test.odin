@@ -55,6 +55,16 @@ load_samples_distinguish_readiness_ticks_explicit_reports_and_residency :: proc(
     testing.expect_value(t,sections.until_ms,load_ms(frames[4].load.elapsed_ns))
 }
 
+@(test)
+section_pipeline_interval_starts_where_its_own_job_started :: proc(t:^testing.T) {
+    app:=App{allocator=context.allocator}
+    tally:Load_Tally
+    for first in ([]u64{19,7}) {
+        load_section(&app,"room",time.tick_now(),first,&tally,2)
+        testing.expect_value(t,app.load_profile.records[.Section].pipeline_span.from,first)
+    }
+}
+
 // A load says nothing of pipelines it did not compile, and of those it did,
 // why: a first start, an update of the driver, or a start that read the kept
 // pipelines and still compiled (keys that changed).
@@ -130,8 +140,10 @@ control_after_an_intro_keeps_the_original_residency :: proc(t:^testing.T) {
     testing.expect(t,last.control_frame==3 && last.controlled_body==9 && last.frames==1)
     testing.expect(t,last.resident_ms==first.resident_ms && last.control_ms>=last.resident_ms)
     testing.expect(t,!app.load_profile.control_pending)
+    app.load_profile.records[.Play].pipeline_span.missing_at_control=2
     late:=load_profile_text(&app,1,context.temp_allocator)
     testing.expect(t,strings.contains(late,"load frame 3") && !strings.contains(late,"resident"))
+    testing.expect(t,strings.contains(late,"2 missing pipelines or programs"))
     testing.expect_value(t,load_profile_text(&app,1,context.temp_allocator),"")
 }
 

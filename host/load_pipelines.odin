@@ -17,8 +17,7 @@ Load_Pipeline_Span :: struct {
     missing_at_control:int, // at the first frame with local control: pipelines its frames had asked for, and shaders of programs, not in place
 }
 
-@(private)
-load_pipelines_open :: proc(app:^App,r:^Load_Record) {r.pipeline_span.from=render.renderer_pipelines_asked(app.renderer)}
+load_pipelines_open :: proc(app:^App) -> u64 {return render.renderer_pipelines_asked(app.renderer)}
 
 @(private)
 load_pipelines_close :: proc(app:^App,r:^Load_Record) {r.pipeline_span.until=render.renderer_pipelines_asked(app.renderer)}

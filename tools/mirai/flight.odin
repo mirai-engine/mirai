@@ -609,9 +609,25 @@ flight_fly :: proc(e:^Flight_Editor,run:^Flight_Run,flight:Flight) -> bool {
     for s in flight.segments {
         if !flight_segment(e,run,s) {return false}
     }
-    load,loaded:=flight_call(e,run,"profile.load",struct {}{})
-    if loaded {run.load=serial.Json(load)}
+    load,loaded:=flight_call(e,run,"profile.load",struct {variants:bool}{true})
+    if loaded {flight_load(run,load)}
     return loaded
+}
+
+// A section can overlap its scene. Keep both spans without adding their losses.
+flight_load :: proc(run:^Flight_Run,text:string) {
+    run.load=serial.Json(text)
+    result:struct {loads:[]struct {kind:string,variants:struct {lost:u64}}}
+    if serial.text_decode(text,&result,skip_unknown=true)!="" || len(result.loads)==0 {
+        run.comparable=false
+        append(&run.warnings,"Missing pipeline coverage from profile.load.")
+        return
+    }
+    for load in result.loads {
+        if load.variants.lost==0 {continue}
+        run.comparable=false
+        append(&run.warnings,fmt.aprintf("%s lost %d pipeline records.",load.kind,load.variants.lost))
+    }
 }
 
 bench_flight :: proc(root:string,args:[]string) -> int {

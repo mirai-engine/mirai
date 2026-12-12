@@ -243,9 +243,10 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   programs not in place at `control_frame`: 0 means its materials drew as themselves).
   `variants:true` lists each pipeline asked for since the load began, the route after it
   included: `asker`, `feature`, `state`, `cache_hit`, `asked_ms`, `needed_ms`, `started_ms`,
-  `ended_ms`, `placed_ms`, `used_ms`, `driver_ms`, `waited_ms`, `missing_frames`. A headless
-  session waits where a window draws without: compare `blocked_ms` there with `late` and
-  `missing_ms` in a window.
+  `ended_ms`, `placed_ms`, `used_ms`, `driver_ms`, `waited_ms`, `missing_frames`. Negative times
+  belong to startup before the first scene opened. Section intervals can overlap the scene.
+  `asked` includes `lost` records. A headless session waits where a window draws without.
+  Compare `blocked_ms` there with `late` and `missing_ms` in a window.
 - `profile.cost`: counts one viewport frame by mesh and material (instances, clusters, triangles,
   opaque/translucent pixels, what the shadow maps drew); fails if viewport is occluded.
 - `profile.gpu_memory`: groups all device buffers/textures/BLAS by name (`held_bytes`,
@@ -294,8 +295,9 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
     The copy draws at Native in memory so Auto cannot shrink the requested view. The optional
     `preset` is checked against each capture. `flight.json` keeps resolved
-    poses, input segments, load data, capture conditions, per-frame transfers, notes, losses and GPU
-    coverage. Each frame includes the Profiler cause, waits and main-thread zones through depth 5
+    poses, input segments, load data with pipeline variants through the route, capture conditions,
+    per-frame transfers, notes, losses and GPU coverage. Lost pipeline records disqualify the run.
+    Each frame includes the Profiler cause, waits and main-thread zones through depth 5
     taking at least 0.005 ms. `hidden_zones` counts what the query left out. Use `self_ms` to avoid
     counting nested work twice. Frame times include memory sampling. The report shows world, private
     process and GPU MiB at the first and last frame ends, their change and each column's peak across
