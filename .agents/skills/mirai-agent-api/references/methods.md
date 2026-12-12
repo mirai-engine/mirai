@@ -217,16 +217,15 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     inherits its submitter. The per-frame totals can also include unknown requests outside
     zones. A capture keeps the originating step and plugin across reloads. The summary ranks
     up to 64 zones by the bytes requested in each, across all frames.
-- `profile.save` writes baselines to `.mirai/profiles/baselines` (version 4 keeps memory
-  sampling, losses, p99, worst frame, frames over 16.667 ms and their longest block). Older
-  baselines must be recorded again.
-  `profile.compare` takes either `base` or `baseline`. Record the same number of
-  frames with the same settings, scene, device, first drawn camera, starting tick and startup
-  pipeline store state. The store state describes what the device read at startup. It cannot
-  certify a hit for a particular pipeline. Engine and project fingerprints, entity counts and
-  worker counts are informational. Unequal lengths, different memory sampling, other blocking
-  differences or losses on either side yield `comparable:false`, `verdict:"Invalid"`,
-  `differences` and `losses` without deltas.
+- `profile.save` writes baselines to `.mirai/profiles/baselines` (version 5 keeps memory
+  sampling, losses including transfer overflow, p99, worst frame, frames over 16.667 ms and their
+  longest block). Older baselines must be recorded again. `profile.compare` takes either `base` or
+  `baseline`. Record the same number of frames with the same settings, scene, device, first drawn
+  camera, starting tick and startup pipeline store state. The store state describes what the device
+  read at startup. It cannot certify a hit for a particular pipeline. Engine and project
+  fingerprints, entity counts and worker counts are informational. Unequal lengths, different memory
+  sampling, other blocking differences or losses on either side yield `comparable:false`,
+  `verdict:"Invalid"`, `differences` and `losses` without deltas.
   - The verdict checks the mean, longest block and any p99 or maximum above the 60 Hz budget,
     with 3% tolerance on durations. Every change in the number of frames over budget counts.
     Improvements alone give `Saving`, including removing a hitch with a flat mean. Worsening
@@ -259,7 +258,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   are device copies. `prepare_ms` covers the producer's indexed inputs and may overlap a frame.
   Pair handles with serials. `Queue_Admitted` includes the wait for space. Ready records
   installation, independent of visibility. Check `drawn` and captures for appearance.
-  `lost` counts omitted events. Compare host zones such
+  `lost` counts omitted events. Their sum, `lost_transfers`, invalidates a comparison when
+  nonzero. Compare host zones such
   as `ray inputs` and `geometry staging` with GPU passes and submission waits separately.
 - CLI benchmarks (`bench compare` and `bench flight` set `MIRAI_NO_MACHINE_SETTINGS=1` for the
   editors they open unless it is set already, `0` to read the machine's file):
@@ -281,21 +281,23 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     `bench.md` and raw summaries in `bench.json` under `--out`. No deltas are published.
   - `mirai bench flight [project] <flight> [--limit MS]`: at the capture plan's size rendered, runs
     `tests/flights/<flight>.mirai` segments through `editor.input` + `profile.capture`, printing
-    hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang). Optional
-    The copy draws at Native in memory so Auto cannot shrink the requested view. The requested
+    hitch/settle tables (exit 1 past `--limit`, `rhi.WATCHDOG_EXIT_CODE` on GPU hang).
+    The copy draws at Native in memory so Auto cannot shrink the requested view. The optional
     `preset` is checked against each capture. `flight.json` keeps resolved
-    poses, input segments, load data, capture conditions, notes, losses and GPU coverage.
-    Frame times include memory sampling. The report shows world, private process and GPU MiB
-    at the first and last frame ends, their change and each column's peak across all frames.
-    Finish with a still segment at the opening view. `memory.returned` requires a completed route
-    and a matching first drawn camera in the last chunk after a different view was observed.
-    The last still segment before moving supplies `memory.origin_frame` when its last capture
-    is clean and the segment ends with no pending work. A quiet return reports the change
-    since that frame separately from initial loading. Without that pair the index is -1.
-    Use `--timings-only` to repeat the same route without sampling memory. Keep those
-    timings separate from flights that sampled memory.
-    A rejected chunk makes the flight diagnostic only. Check the loss codes in `flight.md` and
-    the details per chunk in `flight.json`. Compare only complete, matched chunks.
+    poses, input segments, load data, capture conditions, per-frame transfers, notes, losses and GPU
+    coverage. Each frame includes the Profiler cause, waits and main-thread zones through depth 5
+    taking at least 0.005 ms. `hidden_zones` counts what the query left out. Use `self_ms` to avoid
+    counting nested work twice. Frame times include memory sampling. The report shows world, private
+    process and GPU MiB at the first and last frame ends, their change and each column's peak across
+    all frames. Finish with a still segment at the opening view. `memory.returned` requires a
+    completed route and a matching first drawn camera in the last chunk after a different view was
+    observed. The last still segment before moving supplies `memory.origin_frame` when its last
+    capture is clean and the segment ends with no pending work, including texture levels. A quiet
+    return reports the change since that frame separately from initial loading. Without that pair
+    the index is -1. Use `--timings-only` to repeat the same route without sampling memory. Keep
+    those timings separate from flights that sampled memory. A rejected chunk makes the flight
+    diagnostic only. Check the loss codes in `flight.md` and the details per chunk in `flight.json`.
+    Compare only complete, matched chunks.
   - `mirai bench pipelines [project]`: cold/warm player runs checking pipeline cache hits.
 
 ## History

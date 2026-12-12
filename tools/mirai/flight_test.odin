@@ -104,7 +104,7 @@ frame_of :: proc(ms:f64,gpu:=0.0,bound:="Gpu",pass:="resolve",part:="render") ->
     passes:=make([]Flight_Pass,2,context.temp_allocator)
     passes[0],passes[1]={"tonemap",0.1},{pass,gpu*0.5}
     zones:=make([]Flight_Zone,2,context.temp_allocator)
-    zones[0],zones[1]={"editor",1,0.2},{part,1,ms*0.6}
+    zones[0],zones[1]={"editor",1,0.2,0.2},{part,1,ms*0.6,ms*0.5}
     return {ms=ms,cpu_ms=ms*0.7,wait_ms=ms*0.1,gpu_ms=gpu,gpu_measured=true,bound=bound,zones=zones,gpu=passes}
 }
 
@@ -176,7 +176,7 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
     page:struct {frames:[]Flight_Frame}
     text:=`{"frames":[
         {"memory":{"world_mb":20,"private_mb":300,"gpu_mb":400}},
-        {"memory":{"world_mb":60,"private_mb":350,"gpu_mb":900}},
+        {"memory":{"world_mb":60,"private_mb":350,"gpu_mb":900},"transfers":{"events":[{"kind":"Mesh","bytes":771}]}},
         {"memory":{"world_mb":45,"private_mb":800,"gpu_mb":700}},
         {"memory":{"world_mb":21,"private_mb":290,"gpu_mb":420}}]}`
     testing.expect_value(t,serial.text_decode(text,&page),"")
@@ -207,6 +207,7 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
     testing.expect_value(t,serial.text_decode(string(bytes),&saved),"")
     testing.expect_value(t,saved.memory,run.memory)
     testing.expect_value(t,saved.frames[1].memory,run.frames[1].memory)
+    testing.expect_value(t,string(saved.frames[1].transfers),`{"events":[{"kind":"Mesh","bytes":771}]}`)
 
     // No confirmed return if interrupted, still moving, or the drawn view did not come back.
     for i in 0..<3 {
@@ -228,7 +229,8 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
     testing.expect_value(t,run.memory.origin,run.frames[1].memory)
     testing.expect_value(t,run.memory.from_origin,Bench_Memory{-39,-60,-480})
     testing.expect(t,strings.contains(flight_markdown(run),"| Return vs settled origin | -39.00 | -60.00 | -480.00 |"))
-    for i in 0..<6 {
+    for i in 0..<7 {
+        run.segments[1].status.textures.pending=i==6?1:0
         run.segments[1].status.pending.assets=i==0?1:0
         run.segments[3].status.pending.pipelines=i==1?1:0
         run.chunks[1].problem=i==2?"Stand_Ins":""
@@ -240,6 +242,8 @@ flight_reports_memory_after_a_return_and_every_loss :: proc(t:^testing.T) {
         testing.expect(t,run.memory.returned && run.memory.origin_frame<0)
         testing.expect(t,!strings.contains(flight_markdown(run),"Return vs settled origin"))
     }
+    run.chunks[0].lost_transfers=37
+    testing.expect(t,strings.contains(flight_markdown(run),"Lost 37 transfer events."))
     run.timings_only=true
     flight_memory(&run)
     testing.expect(t,run.memory=={} && len(run.warnings)==0 && strings.contains(flight_markdown(run),"No memory sampling"))

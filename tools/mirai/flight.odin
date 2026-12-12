@@ -62,12 +62,12 @@ Flight_Segment :: struct {
     position,target:[]f64, // or the pose it jumps to
     fov:f64,               // degrees, vertical, with the pose; 0 keeps that of the editor
     frames:int,            // the frames it runs
-    settle:int,            // or the most it runs still until no programs, pipelines or assets are pending
+    settle:int,            // or the most it runs still until no programs, pipelines, assets or texture levels are pending
     keys:[]string,         // held all along, with the right button: W A S D Q E, Left_Shift...
     turn:[2]f64,           // mouse_delta of each frame, points
 }
 
-Flight_Zone :: struct {name:string,depth:int,ms:f64}
+Flight_Zone :: struct {name:string,depth:int,ms,self_ms:f64}
 Flight_Pass :: struct {name:string,ms:f64}
 
 // A frame as profile.frames gives it, with the parts of the frame.
@@ -77,6 +77,8 @@ Flight_Frame :: struct {
     gpu_measured:bool,
     bound:string,
     memory:Bench_Memory `mirai:"optional"`,
+    cause,waits,transfers:serial.Json `mirai:"optional"`,
+    hidden_zones:int, // filtered by depth, duration or response size, separate from recorder losses
     zones:[]Flight_Zone,
     gpu:[]Flight_Pass, // its passes
 }
@@ -84,6 +86,7 @@ Flight_Frame :: struct {
 // What engine.status says at the end of a segment.
 Flight_Status :: struct {
     pending:struct {programs,pipelines,assets:int},
+    textures:struct {pending:int},
     validation_errors:int,
     renderer_problem:string,
 }
@@ -101,7 +104,7 @@ Flight_Done :: struct {
 // A capture: its frames and the mean of its passes.
 Flight_Chunk :: struct {
     frames,gpu_frames:int,
-    lost_zones,lost_passes:u64,
+    lost_zones,lost_passes,lost_transfers:u64,
     losses:[]Bench_Loss,
     conditions:serial.Json,
     run:serial.Json,
@@ -482,17 +485,17 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
     }
     if run.device=="" {run.device=conditions.device}
     problem=bench_problem(summary,len(events))
-    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.lost_passes,summary.losses,summary.conditions,summary.run,strings.clone(problem),summary.notes,summary.gpu})
+    append(&run.chunks,Flight_Chunk{summary.frames_recorded,summary.frame.gpu_frames,summary.lost_zones,summary.lost_passes,summary.lost_transfers,summary.losses,summary.conditions,summary.run,strings.clone(problem),summary.notes,summary.gpu})
     if problem!="" {run.comparable=false}
     if summary.frames_recorded!=len(events) {
         run.stopped=fmt.aprintf("expected %d frames, recorded %d",len(events),summary.frames_recorded)
         e.code=1
         return false
     }
-    Frames :: struct {first,count,depth:int}
+    Frames :: struct {first,count,depth:int,min_ms:f64,transfers:bool}
     Page :: struct {frames:[]Flight_Frame}
     for first:=0;first<summary.frames_recorded;first+=FLIGHT_PAGE {
-        page_text,page_ok:=flight_call(e,run,"profile.frames",Frames{first,min(FLIGHT_PAGE,summary.frames_recorded-first),1})
+        page_text,page_ok:=flight_call(e,run,"profile.frames",Frames{first,min(FLIGHT_PAGE,summary.frames_recorded-first),5,0.005,true})
         if !page_ok {return false}
         page:Page
         if problem:=serial.text_decode(page_text,&page,skip_unknown=true);problem!="" {
@@ -520,17 +523,19 @@ flight_page_valid :: proc(frames:[]Flight_Frame,first,count:int) -> bool {
 flight_status :: proc(e:^Flight_Editor,run:^Flight_Run) -> (status:Flight_Status,ok:bool) {
     text:string
     text,ok=flight_call(e,run,"engine.status",struct {}{})
-    if ok && (api.json_member(text,"pending")=="" || serial.text_decode(text,&status,skip_unknown=true)!="") {
+    status.textures.pending=-1
+    if ok && (serial.text_decode(text,&status,skip_unknown=true)!="" || status.textures.pending<0 || api.json_member(text,"pending")=="") {
         run.stopped="unreadable pending work in engine.status"
         e.code=1
         return {},false
     }
+    if status.validation_errors>0 || status.renderer_problem!="" {run.comparable=false}
     return
 }
 
 // What the frames still wait for: what is being made.
 flight_busy :: proc(s:Flight_Status) -> int {
-    return s.pending.programs+s.pending.pipelines+s.pending.assets
+    return s.pending.programs+s.pending.pipelines+s.pending.assets+s.textures.pending
 }
 
 @(private="file")
@@ -772,14 +777,15 @@ flight_markdown :: proc(run:Flight_Run) -> string {
     fmt.sbprintfln(&b,"## %s: flight `%s` at `%s`",run.project,name,run.commit)
     strings.write_byte(&b,'\n')
     device:=run.device!=""?run.device:"an unnamed GPU"
-    bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until no programs, pipelines or assets are pending, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),FLIGHT_SETTLE_CHUNK),BENCH_LINE)
+    bench_wrap(&b,fmt.tprintf("`mirai bench flight` of %s on %s: scene `%s` at %dx%d, %d frames in %d segments, in a headless editor built `%s` that draws every frame with the same dt, without VSync or frame limit. Times in ms: the frame from its start to the start of the next, the CPU of the main thread while it did not wait, the GPU of its own submissions. A segment that names a place jumps the camera there first; one that settles stays still until no programs, pipelines, assets or texture levels are pending, at two looks %d frames apart.",run.date,device,run.scene,run.size.x,run.size.y,len(run.frames),len(run.segments),render_mode_name(run.release),FLIGHT_SETTLE_CHUNK),BENCH_LINE)
 
     if !run.comparable {
-        zones,passes,measured:=u64(0),u64(0),0
+        zones,passes,transfers,measured:=u64(0),u64(0),u64(0),0
         reasons:=make([dynamic]string,context.temp_allocator)
         for c in run.chunks {
             zones+=c.lost_zones
             passes+=c.lost_passes
+            transfers+=c.lost_transfers
             measured+=c.gpu_frames
             for loss in c.losses {
                 if !slice.contains(reasons[:],loss.code) {append(&reasons,loss.code)}
@@ -790,6 +796,7 @@ flight_markdown :: proc(run:Flight_Run) -> string {
         }
         strings.write_string(&b,"\nDiagnostic only.")
         if len(reasons)>0 {fmt.sbprintf(&b," %s.",strings.join(reasons[:],", ",context.temp_allocator))}
+        if transfers>0 {fmt.sbprintf(&b," Lost %d transfer events.",transfers)}
         fmt.sbprintfln(&b," Lost %d zones and %d GPU pass details. GPU times cover %d of %d frames.",
                        zones,passes,measured,len(run.frames))
     }

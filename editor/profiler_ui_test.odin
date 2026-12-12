@@ -1041,6 +1041,16 @@ the_panel_and_the_answers_say_the_same_frame_cause_and_losses :: proc(t:^testing
     }
     // Only the one that is whole compares.
     testing.expect_value(t,c.reading.losses,Profile_Losses{.Stopped})
+    c.state=.Done
+    c.frames[0].transfers.lost=3
+    c.frames[1].transfers.lost=2
+    profile_read(&c)
+    summary:=profile_summary(&c,4)
+    testing.expect_value(t,c.reading.losses,Profile_Losses{.Transfers_Lost})
+    testing.expect(t,!summary.comparable && summary.lost_transfers==5)
+    testing.expect(t,len(summary.losses)==1 && summary.losses[0].text==c.reading.loss_texts[0])
+    incomplete:=profile_digest(&c)
+    testing.expect(t,!profile_compare(&incomplete,&incomplete,4).comparable)
 }
 
 // The loads the panel shows are those profile.load answers, with its notes.

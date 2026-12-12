@@ -182,6 +182,7 @@ Api_Profile_Summary :: struct {
     workers:Api_Profile_Workers `mirai:"optional"`,
     memory:Api_Profile_Memory `mirai:"optional,label=Of a capture with memory"`,
     lost_zones:u64 `mirai:"optional,label=Zones the recorder had no room for"`,
+    lost_transfers:int `mirai:"optional,label=Transfer events omitted across the capture"`,
     lost_passes:u64 `mirai:"optional,label=GPU pass details omitted from the recording"`,
     allocation_sources:[]Profile_Allocation `mirai:"optional,label=Largest exclusive allocations across all frames, by bytes. profile.frames gives the full breakdown"`,
     hidden_allocation_sources:int,
@@ -530,6 +531,7 @@ profile_summary :: proc(c:^Profile_Capture,top:int,budget_ms:f32=PROFILE_BUDGET_
     out.notes=r.notes
     out.lost_zones=c.lost
     out.lost_passes=c.lost_passes
+    out.lost_transfers=r.lost_transfers
     out.allocation_sources=c.largest_sources[:clamp(top,0,len(c.largest_sources))]
     out.hidden_allocation_sources=c.source_count-len(out.allocation_sources)
     for f in c.frames {if f.allocations>0 {out.allocating_frames+=1}}
@@ -893,7 +895,7 @@ profile_compare :: proc(a,b:^Profile_Digest,top:int) -> (out:Api_Profile_Compare
     either:=a.losses+b.losses
     if either&{.Vsync,.Frame_Limit,.Validation,.Stand_Ins}!={} {append(&notes,"A capture was measured with VSync, a frame limit, graphics validation or stand-ins for what was being made (allow_limited): its frame time is not the cost")}
     if .Resized in either {append(&notes,"Render size changed during recording. Keep the viewport size fixed.")}
-    if either&{.Passes_Lost,.Zones_Lost,.Stopped,.No_Frames,.Gpu_Unmeasured}!={} {append(&notes,"A capture is not whole: it lost zones, passes or GPU times, or stopped before its frames. Record it again; profile.summary says what it lacks")}
+    if either&{.Passes_Lost,.Transfers_Lost,.Zones_Lost,.Stopped,.No_Frames,.Gpu_Unmeasured}!={} {append(&notes,"A capture is not whole: it lost zones, passes, transfers or GPU times, or stopped before its frames. Record it again; profile.summary says what it lacks")}
     if .Cold in either {append(&notes,"Gaps between frames may affect GPU timings. Record with advance before comparing times.")}
     if !out.comparable {
         append(&notes,"No change in time is given: a saving only counts between two captures that compare")

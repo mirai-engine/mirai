@@ -64,7 +64,7 @@ Bench_Summary :: struct {
     state:string,
     comparable:bool,
     frames_requested,frames_recorded:int,
-    lost_zones,lost_passes:u64,
+    lost_zones,lost_passes,lost_transfers:u64,
     losses:[]Bench_Loss,
     frame:struct {
         count,gpu_frames,over_budget:int,
@@ -96,6 +96,7 @@ bench_problem :: proc(s:Bench_Summary,frames:int) -> string {
     switch {
     case s.lost_zones>0: return fmt.tprintf("%d zones lost",s.lost_zones)
     case s.lost_passes>0: return fmt.tprintf("%d GPU pass details lost",s.lost_passes)
+    case s.lost_transfers>0: return fmt.tprintf("%d transfer events lost",s.lost_transfers)
     case len(s.losses)>0: return fmt.tprintf("%s: %s",s.losses[0].code,s.losses[0].text)
     case s.state!="Done" || s.frames_requested!=frames || s.frames_recorded!=frames || s.frame.count!=frames:
         return fmt.tprintf("capture %s with %d of %d frames",s.state,s.frames_recorded,frames)

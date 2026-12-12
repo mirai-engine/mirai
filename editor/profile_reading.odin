@@ -19,7 +19,7 @@ PROFILE_CAUSE_MS :: 0.3           // ms over its usual time from which what a fr
 // that idled, a wait for the display, a graphics API that checks every call,
 // frames that drew stand-ins) that keeps its times from being the cost of its
 // frames. With any of them it is not comparable.
-Profile_Loss :: enum u8 {No_Frames,Stopped,Zones_Lost,Passes_Lost,Resized,Gpu_Unmeasured,Cold,Vsync,Frame_Limit,Validation,Stand_Ins}
+Profile_Loss :: enum u8 {No_Frames,Stopped,Zones_Lost,Passes_Lost,Resized,Gpu_Unmeasured,Cold,Vsync,Frame_Limit,Validation,Stand_Ins,Transfers_Lost}
 Profile_Losses :: bit_set[Profile_Loss;u16]
 
 // Where the wall time of a frame went, in ms: wall = work + wait + unknown.
@@ -48,6 +48,7 @@ Profile_Cause :: struct {
 
 Profile_Reading :: struct {
     losses:Profile_Losses,
+    lost_transfers:int,
     loss_texts:[]string, // of each loss in losses, in the order of Profile_Loss
     notes:[]string,      // what else to know before reading the numbers
     spread:base.Profile_Times, // of the wall time of a frame
@@ -78,10 +79,12 @@ profile_read :: proc(c:^Profile_Capture) {
     if c.cold>0 {r.losses+={.Cold}}
     drawn:=0
     for f in c.frames {
+        r.lost_transfers+=f.transfers.lost
         if f.drawn {drawn+=1}
         if f.gpu_measured {r.gpu_frames+=1}
         r.bound[profile_frame_bound(f)]+=1
     }
+    if r.lost_transfers>0 {r.losses+={.Transfers_Lost}}
     if c.conditions.backend!="" && r.gpu_frames<drawn {
         r.gpu_unmeasured=drawn-r.gpu_frames
         r.losses+={.Gpu_Unmeasured}
@@ -300,6 +303,7 @@ loss_text :: proc(c:^Profile_Capture,loss:Profile_Loss) -> string {
     case .Stopped: return fmt.aprintf("Stopped after %d of %d frames: what the rest would have said is missing; record again and let it end",len(c.frames),c.requested)
     case .Zones_Lost: return fmt.aprintf("%d zones were lost: their time counts in the zone around them or in none, so no cause is confirmed; record fewer frames",c.lost)
     case .Passes_Lost: return fmt.aprintf("%d GPU pass details lost. Record fewer frames.",c.lost_passes)
+    case .Transfers_Lost: return fmt.aprintf("%d transfer events lost. Byte totals remain available. Record fewer frames.",c.reading.lost_transfers)
     case .Resized: return "Render size changed during recording. Keep the viewport size fixed."
     case .Gpu_Unmeasured: return fmt.aprintf("%d drawn frames lack GPU times (a submission did not come back): gpu_ms and gpu leave them out",c.reading.gpu_unmeasured)
     case .Cold: return fmt.aprintf("%d of %d frames began more than %v after the previous frame ended. The GPU may have slowed while idle. Use profile.capture with advance to warm up and record consecutive frames",c.cold,len(c.frames),PROFILE_SETTLE_GAP)

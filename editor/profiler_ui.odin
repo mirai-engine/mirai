@@ -1633,6 +1633,7 @@ profiler_frame_reading :: proc(s:^Session,c:^Profile_Capture) {
     for wait in profiler_frame_waits(f) {profiler_counter(ctx,fmt.tprintf("    %s",wait.name),fmt.tprintf("%.3f ms",wait.ms))}
     profiler_counter(ctx,"Unknown",fmt.tprintf("%s ms",profiler_ms_text(f32(split.unknown))),warn if split.unknown>=max(split.work,PROFILE_CAUSE_MS) else ui.Color{})
     profiler_counter(ctx,"Workers, beside the wall time",fmt.tprintf("%s ms",profiler_ms_text(f32(split.parallel))))
+    if f.transfers.lost>0 {profiler_counter(ctx,"Lost transfer events",fmt.tprintf("%d",f.transfers.lost),warn)}
     profiler_cause(s,c)
 }
 
