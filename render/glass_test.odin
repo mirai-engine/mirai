@@ -976,11 +976,30 @@ blended_light_is_the_same_from_the_lists_of_its_instance_as_from_those_of_its_ce
 		testing.expect(t, scene_given(r, {floor, blended}, lights[:], {}, {}), r.error)
 		seen[i] = shown(t, &f, camera, at, 4)
 		words := make([]u32, (abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE) * (u32(r.scene.translucent_draws_capacity + abi.TRANSLUCENT_CELLS) / abi.TRANSLUCENT_LIST_COLUMNS) * LIGHT_LIST_ROWS, context.temp_allocator)
-		testing.expect(t, golden_read_texture(f.device, r.scene.translucent_lists, mem.slice_data_cast([]u8, words)))
+		if !testing.expect(t, rhi.texture_read(f.device, r.scene.translucent_lists, mem.slice_data_cast([]u8, words))) {return}
 		lists[i] = words[0]
 		cells: [2][2]u32
 		testing.expect(t, rhi.buffer_read_slice(f.device, r.scene.translucent_entries, 0, cells[:]))
 		sides[i] = cells[1].y
+
+		// cell_list writes a count and its entries. The other texels retain unrelated GPU data.
+		// This flat sheet splits into 8 x 1 x 8 cells when the instance list overflows.
+		if !testing.expect_value(t, sides[i], u32(0x080108 if i == 1 else 0x010101)) {return}
+		WIDTH :: abi.TRANSLUCENT_LIST_COLUMNS * LIGHT_LIST_TILE
+		used := make([dynamic]u32, 0, 65 * abi.LIGHT_LIST_WORDS, context.temp_allocator)
+		for k in 0 ..< (65 if i == 1 else 1) {
+			block := 0 if k == 0 else int(cells[1].x) + k - 1
+			if !testing.expect(t, block < len(words) / abi.LIGHT_LIST_WORDS) {return}
+			row, col := block / abi.TRANSLUCENT_LIST_COLUMNS, block % abi.TRANSLUCENT_LIST_COLUMNS
+			start := row * WIDTH * LIGHT_LIST_ROWS + col * LIGHT_LIST_TILE
+			count := words[start]
+			if count == max(u32) {count = 0}
+			if !testing.expect(t, count < abi.LIGHT_LIST_WORDS) {return}
+			for j in 0 ..= int(count) {
+				append(&used, words[start + j / LIGHT_LIST_TILE * WIDTH + j % LIGHT_LIST_TILE])
+			}
+		}
+		golden_check(mem.slice_data_cast([]u8, used[:]), .R32_Uint)
 	}
 	WALK :: 0xFFFFFFFF
 	testing.expectf(t, lists[0] != WALK && lists[0] > 0, "the list of the sheet alone holds its shadowless lights: %v", lists[0])
