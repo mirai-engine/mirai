@@ -307,7 +307,7 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     per-frame transfers, notes, losses and GPU coverage. Lost pipeline records disqualify the run.
     The slowest frames and memory origin use zero-based positions in the full `frames` array.
     A frame's `index` and `cause.frame` belong to its capture and restart at each chunk.
-    Each frame includes the Profiler cause, waits and main-thread zones through depth 5
+    Each frame includes the Profiler cause, waits and up to 256 main-thread zones through depth 16
     taking at least 0.005 ms. `hidden_zones` counts what the query left out. Use `self_ms` to avoid
     counting nested work twice. Frame times include memory sampling. The report shows world, private
     process and GPU MiB at the first and last frame ends, their change and each column's peak across

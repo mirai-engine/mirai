@@ -495,7 +495,7 @@ flight_chunk :: proc(e:^Flight_Editor,run:^Flight_Run,events:[]Flight_Event) -> 
     Frames :: struct {first,count,depth:int,min_ms:f64,transfers:bool}
     Page :: struct {frames:[]Flight_Frame}
     for first:=0;first<summary.frames_recorded;first+=FLIGHT_PAGE {
-        page_text,page_ok:=flight_call(e,run,"profile.frames",Frames{first,min(FLIGHT_PAGE,summary.frames_recorded-first),5,0.005,true})
+        page_text,page_ok:=flight_call(e,run,"profile.frames",Frames{first,min(FLIGHT_PAGE,summary.frames_recorded-first),16,0.005,true})
         if !page_ok {return false}
         page:Page
         if problem:=serial.text_decode(page_text,&page,skip_unknown=true);problem!="" {
