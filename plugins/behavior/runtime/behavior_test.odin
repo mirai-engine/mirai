@@ -993,17 +993,29 @@ sight_shares_its_rays_among_perceivers_in_turns :: proc(t:^testing.T) {
     defer sight_world_destroy(&f)
     f.settings.rays=1
     guards:[3]core.Entity
+    guard:=PERCEIVER_DEFAULT
+    guard.notices=1
     for &g,i in guards {
         g=placed(&f,{f32(i)*2,0,0})
-        core.add(&f.perceivers,g,PERCEIVER_DEFAULT)
+        core.add(&f.perceivers,g,guard)
     }
     target:=placed(&f,{2,0,-6})
+    other:=placed(&f,{2,0,-7})
     core.add(&f.perceivables,target,Perceivable{point=1})
+    core.add(&f.perceivables,other,Perceivable{point=1,team=1})
     sight_tick(&f,0)
     for tick in 1..=3 {sight_tick(&f,f64(tick)*0.1)}
     for g in guards {
         mine:=core.edit(&f.perceptions,g)
         testing.expect(t,mine!=nil && ai.memory_find(&mine.memory,u64(target))!=nil)
+    }
+    // An ineligible subject after the last ray cannot reserve the next turn.
+    core.edit(&f.perceivables,target).team=1
+    core.edit(&f.perceivables,other).team=0
+    sight_tick(&f,0.4)
+    for g,i in guards {
+        mine:=core.edit(&f.perceptions,g)
+        testing.expect(t,mine!=nil && (ai.memory_find(&mine.memory,u64(other))!=nil)==(i==0))
     }
     // Fewer rays than candidates: each perceiver goes on from where the rays
     // stopped it, so every subject in sight is looked at again within
