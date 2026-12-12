@@ -633,7 +633,7 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 		return handle, fmt.tprintf("batch_set: the GPU has no memory for %d instances (renderer_stats().problem says what it holds); fewer sections loaded at once or fewer instances avoid it", len(instances))
 	}
 	mesh := s.meshes[desc.mesh]
-	if staged && !batch_table_room(b) {return 0, "batch_stage: out of memory for batch tables"}
+	if staged && !batch_table_room(s) {return 0, "batch_stage: out of memory for batch tables"}
 	if index < 0 {
 		if len(b.free) > 0 {index = int(pop(&b.free))} else {
 			if _, err := append(&b.records, Batch_Record{drawn = -1}); err != nil {return 0, "out of memory for batch records"}
@@ -708,9 +708,17 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 // Reserve one row in every list a material or tracer change can select.
 // The lists themselves still contain only the batches of the world drawn.
 @(private)
-batch_table_room :: proc(b: ^Batch_State) -> bool {
+batch_table_room :: proc(s: ^Scene_State) -> bool {
+	b := &s.batch
 	n := mm.next_pow2(max(16, len(b.records) + (1 if len(b.free) == 0 else 0)))
 	for &list in b.owners {if reserve(&list, n) != nil {return false}}
+	// Instances, colors, custom, order, material values and the group table.
+	for pool in ([]Mesh_Pool{.Index, .Node}) {
+		room := 6 if pool == .Index else 1
+		if !pool_reserve(&s.pool_dirty[pool], room) || !pool_reserve(&s.pool_free[pool], room) {
+			return false
+		}
+	}
 	return reserve(&b.queue, n) == nil && reserve(&b.free, n) == nil &&
 	       reserve(&b.rows, n) == nil && reserve(&b.drawn, n) == nil &&
 	       reserve(&b.boxes, n) == nil && reserve(&b.dirty, n) == nil &&
@@ -736,7 +744,7 @@ batch_prepare :: proc(r: ^Renderer, record: ^Batch_Record) -> bool {
 		b.reserved_rays += int(record.count)
 		if r.hardware_rt && r.device != nil && !tlas_room(r, b.reserved_rays) {return false}
 	}
-	return true
+	return r.device == nil || instance_tables_room(r, true)
 }
 
 // The anchor of instances: the multiple of ORIGIN_STEP nearest the middle of

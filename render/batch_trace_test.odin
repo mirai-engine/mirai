@@ -371,6 +371,11 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 				if !testing.expect(t, rhi.buffer_read(d, buffer^, u64(at) * u64(size), bytes), rhi.device_error(d)) {return}
 				testing.expect(t, mem.compare(bytes, held) == 0)
 			}
+			tables :: proc(s: ^Scene_State) -> [5]rhi.Buffer {
+				return {s.instance_buffer, s.candidate_buffer, s.tlas_instance_buffer,
+				        s.tlas_node_buffer, s.tlas_ref_buffer}
+			}
+			before_swap := tables(s)
 			report: Transfer_Report
 			r.transfers = &report
 			began := time.tick_now()
@@ -380,6 +385,7 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 			ok := renderer_frame(r, {camera = camera})
 			r.transfers = nil
 			if !testing.expect(t, ok, r.error) {return}
+			testing.expect_value(t, tables(s), before_swap)
 			publication = max(publication, report.geometry_bytes)
 			testing.expect_value(t, report.geometry_bytes, u64((COUNT + BATCH_GROUP - 1) / BATCH_GROUP * 4))
 			testing.expect_value(t, len(b.drawn), len(version))
