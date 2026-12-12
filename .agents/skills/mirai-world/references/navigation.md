@@ -208,15 +208,8 @@ mirai rpc nav.agent '{"entity":"Guard_1"}'
   without memory, jump arc and manual skip).
 - `mirai test std/ai`: coarse graph build and traversal.
 - `demand_test.odin`: who asks by space, late agents over collision changed meanwhile, lapse and
-  return of the game's and the tools' demand, reload.
-- Scale (`scale_bench_test.odin`, 0/100/500/1000 bodyless agents, seed 42, per-tick CPU by zone
-  `navigation.corridors|search|avoid|move|far`, delays, starvation, allocations, per-tick hash
-  across threads and 30/60 Hz): one batch per call, under 60 s each.
-
-```sh
-mirai test plugins/navigation/runtime bench_scale_queue_dispersed --no-gpu --timeout 60 \
-  -define:MIRAI_BENCH=true -define:ODIN_TEST_THREADS=1
-```
-
+  return of the game's and the tools' demand, reload and fresh-scene reset.
+- `navigation_test.odin`: includes deterministic crowd sharing (`Own_Point`, `Same_Point`, `Follow`)
+  across job thread counts with zero steady allocations and shared-slot invalidation on tile expiry.
 - `mirai test plugins/navigation/editor`: far `nav.agent` and `play.step` `drive`.
 - Demo session: `nav.status` settled, `nav.path`, Play `nav.agent`, and `Swarm` air arena.

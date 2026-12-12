@@ -300,7 +300,10 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     r:=api.call_result(call,Inspect_Result)
     r.navigation=navigation(world,e)
     r.perceiver=observed(world,e,behavior.Perceiver)!=nil
-    if r.perceiver {perception_read(s,call,world,e,p,&r.perception)}
+    if r.perceiver {
+        perception_read(s,call,world,e,p,&r.perception)
+        if call.failed {return}
+    }
     // Its state is of the mind that owns it, the old one until that exits what it ran.
     none:behavior.Mind_Name
     entry:=behavior.mind_of(minds_of(s),agent.owner if agent.owner!=none else agent.mind)

@@ -307,12 +307,9 @@ what it perceives; `think` only reads and proposes, and the actions write.
   action it plays played on the client within the delay it shows the server by, and the snapshot
   of the server world. The wiring of `@(mind)` and its
   errors: `mirai test cook/build` (`minds_test.odin`).
-- `mirai test plugins/behavior/runtime crowd_test.odin --no-gpu -define:BEHAVIOR_SCALE=true`
-  runs 0, 100, 500 and 1,000 simultaneous observers over 240 ticks. It checks both frame rates
-  against each other tick by tick, with and without a save round trip. Far motion is an input
-  at the navigation step, and the decision reads the propagated transform on the next tick.
-  The test times perception, wakes, minds and their settles. Its memory figures include the
-  test world and save buffers and exclude the fixed physics fixture.
+- `crowd_test.odin` checks local and far crowds under a saturated ray budget at 60 and 30 Hz
+  tick-for-tick with zero steady allocations, save/restore parity for far groups, and full-scan
+  equivalence on team switches.
 - In the demo, the [AI arenas](../../mirai-gameplay/references/demo.md#ai-arenas) in Play, with
   `behavior.minds`, `behavior.inspect`, `behavior.offers`, `behavior.influence`, `nav.agent` and
   `engine.diagnostics`.

@@ -536,6 +536,17 @@ NAV_WANT_TICKS :: 600
 // builds take it in their next tick.
 builds_want :: proc "contextless" (b:^Navigation_Builds) {if b!=nil {b.tools=true}}
 
+// Whether a tile or zone of class is within the resident reach of the builds
+// (or there is no reach limit): the same gate navigation_build applies before
+// starting a dirty mark.
+builds_in_reach :: proc "contextless" (n:^Navigation,b:^Navigation_Builds,class:int,key:u64) -> bool {
+    if b==nil || b.resident.count==0 {return true}
+    c:=&n.classes[class]
+    mark:=base.hash_map_ptr(&c.marks,key)
+    if mark!=nil && (mark.wanted || mark.instant) {return true}
+    return mark_distance(c,key,class_in_volume(n,class),&b.resident)==0
+}
+
 // Who asks for the meshes of each space now. The agents are read again only when the rows of
 // their tables are others: an agent without a Character walks the surface, one with it flies the
 // air with a Fly, swims the water with a Swim and walks the surface with a Walk or with neither.
@@ -647,6 +658,7 @@ navigation_build :: proc(
         b.bakes_seen={}
         fresh=true
         if copied {copied=static_resume(n,b,physics)}
+        if !copied {b.asked_until,b.tools_until,b.demand=0,0,{}}
     }
     bakes_update(n,b,bakes,app,problems,fresh && !reset)
     next,count,overflow:=phys.static_changes(physics,b.cursor,b.boxes[:])

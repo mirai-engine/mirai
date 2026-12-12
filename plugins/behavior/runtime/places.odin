@@ -546,26 +546,18 @@ place_waits :: proc(places:^Places,n:^nav.Navigation,b:^nav.Navigation_Builds,cl
     if kept {candidates,around=nil,0} else {places.want=true}
     // None of its tiles builds or can start a build: those marked wait for their collision to load.
     if c.pending==c.loading {return false}
-    // What waits for a build starts when its turn comes. In a run with a reach
-    // (Navigation_Builds.resident) what lies past it starts none: there, what the query asked
-    // for comes while builds run, and a tile no agent wants waits for no query.
-    queued:=true
-    if demand!={} && b.resident.count>0 {
-        queued=false
-        if !kept {
-            for &other in n.classes[:n.count] {queued||=other.pending>other.ready+other.loading}
-        }
-    }
-    coming :: proc "contextless" (c:^nav.Class_Mesh,key:u64,built,kept,queued:bool) -> bool {
+    coming :: proc "contextless" (n:^nav.Navigation,b:^nav.Navigation_Builds,class:int,key:u64,built,kept:bool) -> bool {
+        c:=&n.classes[class]
         mark:=base.hash_map_ptr(&c.marks,key)
         if mark==nil || built && kept {return false}
-        return mark.building || mark.dirty && !mark.unloaded && queued
+        if mark.building {return true}
+        return mark.dirty && !mark.unloaded && nav.builds_in_reach(n,b,class,key)
     }
     if c.class.space!=.Surface {
         for points in ([2][]mm.Vec3{origins,candidates}) {
             for point in points {
                 zone:=ai.nav_volume_coord(&c.volume,point)
-                if coming(c,nav.zone_key(zone),ai.nav_volume_zone_at(&c.volume,zone)!=nil,kept,queued) {return true}
+                if coming(n,b,class,nav.zone_key(zone),ai.nav_volume_zone_at(&c.volume,zone)!=nil,kept) {return true}
             }
         }
         return false
@@ -573,7 +565,7 @@ place_waits :: proc(places:^Places,n:^nav.Navigation,b:^nav.Navigation_Builds,cl
     for points in ([2][]mm.Vec3{origins,candidates}) {
         for point in points {
             coord:=ai.nav_mesh_coord(&c.mesh,point)
-            if coming(c,nav.coord_key(coord),ai.nav_mesh_tile_at(&c.mesh,coord)!=nil,kept,queued) {return true}
+            if coming(n,b,class,nav.coord_key(coord),ai.nav_mesh_tile_at(&c.mesh,coord)!=nil,kept) {return true}
         }
     }
     if !(around>0) {return false}
@@ -582,7 +574,7 @@ place_waits :: proc(places:^Places,n:^nav.Navigation,b:^nav.Navigation_Builds,cl
     low,high=linalg.max(low,middle-PLACE_MESH_TILES),linalg.min(high,middle+PLACE_MESH_TILES)
     for z in low.y..=high.y {
         for x in low.x..=high.x {
-            if coming(c,nav.coord_key({x,z}),ai.nav_mesh_tile_at(&c.mesh,{x,z})!=nil,kept,queued) {return true}
+            if coming(n,b,class,nav.coord_key({x,z}),ai.nav_mesh_tile_at(&c.mesh,{x,z})!=nil,kept) {return true}
         }
     }
     return false

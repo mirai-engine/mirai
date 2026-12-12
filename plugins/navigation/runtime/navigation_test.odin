@@ -2367,8 +2367,77 @@ a_shared_point_is_projected_again_when_its_tile_expires :: proc(t:^testing.T) {
         testing.expect(t,ai.nav_ref_valid(mesh,ai.nav_corridor_last(&r.corridor)))
         testing.expect(t,linalg.distance(r.corridor.target.xz,goal.xz)<0.01)
     }
+    for &tree in f.run.trees {
+        testing.expect(t,tree.first==core.NONE || ai.nav_ref_valid(mesh,tree.end_ref),"expired fixed-goal tree slot must be cleared")
+    }
     testing.expect_value(t,f.run.waiting_count,0)
     testing.expect_value(t,f.problems.count,0)
+}
+
+// Mixed crowds (own points, shared fixed point, shared moving target) retarget
+// cleanly with zero steady allocations, zero unserved agents, and identical
+// per-tick positions across job thread counts.
+@(test)
+crowds_share_goals_deterministically_without_steady_allocations :: proc(t:^testing.T) {
+    run :: proc(t:^testing.T,threads:int) -> (hash:u64,ok:bool) {
+        tracker:mem.Tracking_Allocator
+        if threads==0 {
+            mem.tracking_allocator_init(&tracker,context.allocator)
+            context.allocator=mem.tracking_allocator(&tracker)
+        }
+        defer if threads==0 {mem.tracking_allocator_destroy(&tracker)}
+        f:=new(Nav_Test);defer free(f)
+        if !nav_test_init(t,f,threads) {return 0,false}
+        defer nav_test_destroy(f)
+        f.builds.lockstep=true
+        nav_test_box(f,{0,-0.5,0},{20,0.5,12})
+        nav_test_box(f,{0,1,-3},{0.3,1,9})
+        nav_test_settled(t,f)
+        runner:=core.create(&f.entities)
+        core.add(&f.transforms,runner,core.Transform{{14,0,-8},1,{1,1,1}})
+        walkers:[48]core.Entity
+        for &e,i in walkers {
+            e=bodyless_walker(f,{-16+f32(i%8)*0.9,0,-8+f32(i/8)*0.9})
+            switch i%3 {
+            case 0: nav_move_to(&f.nav_requests,e,{14,0,-8+f32(i%6)*2})
+            case 1: nav_move_to(&f.nav_requests,e,{14,0,-6})
+            case 2: nav_follow(&f.nav_requests,e,runner,1)
+            }
+        }
+        nav_test_settle(f)
+        steady_allocs:i64
+        for tick in 0..<120 {
+            if tick==60 {
+                core.edit(&f.transforms,runner).position={14,0,6}
+                for e,i in walkers {
+                    switch i%3 {
+                    case 0: nav_move_to(&f.nav_requests,e,{12,0,8-f32(i%6)*2})
+                    case 1: nav_move_to(&f.nav_requests,e,{14,0,4})
+                    case 2:
+                    }
+                }
+            }
+            before:=tracker.total_allocation_count
+            agents_test_step(f)
+            if threads==0 && (tick>=20 && tick<60 || tick>=85) {steady_allocs+=tracker.total_allocation_count-before}
+            for e in walkers {
+                pose,_:=core.get(&f.transforms,e)
+                p,_:=core.get(&f.paths,e)
+                hash=base.hash_mix(hash,base.hash64(mem.ptr_to_bytes(&pose.position),u64(p.state)))
+            }
+        }
+        if threads==0 {testing.expect_value(t,steady_allocs,i64(0))}
+        testing.expect_value(t,f.run.waiting_count,0)
+        testing.expect_value(t,f.problems.count,0)
+        for e in walkers {
+            p,_:=core.get(&f.paths,e)
+            testing.expect(t,p.state==.Moving || p.state==.Arrived)
+        }
+        return hash,true
+    }
+    single,ok1:=run(t,0)
+    parallel,ok2:=run(t,4)
+    if ok1 && ok2 {testing.expect_value(t,parallel,single)}
 }
 
 // A crowd follows one target around a wall with a small budget: the ways read from the search

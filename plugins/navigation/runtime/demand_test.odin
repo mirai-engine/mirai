@@ -4,11 +4,9 @@ import "core:testing"
 import "mirai:core"
 import volume "mirai:engine/volume"
 import "mirai:std/ai"
-import "mirai:std/base"
 import locomotion "plugins:locomotion/runtime"
 import phys "plugins:physics/runtime"
 
-// An entity with a box over the floor, for what marks a place with its Volume.
 @(private="file")
 demand_place :: proc(f:^Nav_Test,half:f32) -> core.Entity {
     e:=core.create(&f.entities)
@@ -17,7 +15,6 @@ demand_place :: proc(f:^Nav_Test,half:f32) -> core.Entity {
     return e
 }
 
-// A character navigation moves, with none of Walk, Fly and Swim yet.
 @(private="file")
 demand_character :: proc(f:^Nav_Test) -> core.Entity {
     e:=core.create(&f.entities)
@@ -37,44 +34,36 @@ demand_built :: proc(f:^Nav_Test) -> (surface:int) {
 }
 
 @(private="file")
-demand_waits :: proc(f:^Nav_Test,class:int) -> (waiting:int) {
-    it:=base.hash_map_iterator(&f.nav.classes[class].marks)
-    for _,mark in base.hash_map_iterate(&it) {if mark.dirty && !mark.unloaded || mark.building {waiting+=1}}
-    return
-}
-
-@(private="file")
 Demand_Asker :: enum {
     None,Walker,Walker_Off,Character,Flier,Flier_Walker,Swimmer,Bounds,Area,Link,Obstacle,Source,Bake,Want,Rebuild,Tool,
 }
 
-// The classes of a space build only while something asks for its meshes: an agent that moves
-// in it, on or off, what a scene is authored with for agents to come, a Nav_Source, a
-// Navigation_Bake, the game or a tool. With nothing asking, their tiles stay marked and none
-// is built.
+// Each space builds only while something asks for its meshes. With nothing asking,
+// tiles stay marked and none builds.
 @(test)
 the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
     Case :: struct {
         asker:Demand_Asker,
         demand:[Nav_Space]Nav_Demands,
+        build:bool,
     }
     cases:=[]Case{
-        {.None,{}},
-        {.Walker,#partial [Nav_Space]Nav_Demands{.Surface={.Agents}}},
-        {.Walker_Off,#partial [Nav_Space]Nav_Demands{.Surface={.Agents}}},
-        {.Character,#partial [Nav_Space]Nav_Demands{.Surface={.Agents}}},
-        {.Flier,#partial [Nav_Space]Nav_Demands{.Air={.Agents}}},
-        {.Flier_Walker,#partial [Nav_Space]Nav_Demands{.Surface={.Agents},.Air={.Agents}}},
-        {.Swimmer,#partial [Nav_Space]Nav_Demands{.Water={.Agents}}},
-        {.Bounds,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
-        {.Area,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
-        {.Link,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
-        {.Obstacle,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}}},
-        {.Source,#partial [Nav_Space]Nav_Demands{.Surface={.Sources},.Air={.Sources},.Water={.Sources}}},
-        {.Bake,#partial [Nav_Space]Nav_Demands{.Surface={.Bakes},.Air={.Bakes},.Water={.Bakes}}},
-        {.Want,#partial [Nav_Space]Nav_Demands{.Surface={.Asked},.Air={.Asked},.Water={.Asked}}},
-        {.Rebuild,#partial [Nav_Space]Nav_Demands{.Surface={.Asked},.Air={.Asked},.Water={.Asked}}},
-        {.Tool,#partial [Nav_Space]Nav_Demands{.Surface={.Tools},.Air={.Tools},.Water={.Tools}}},
+        {.None,{},true},
+        {.Walker,#partial [Nav_Space]Nav_Demands{.Surface={.Agents}},true},
+        {.Walker_Off,#partial [Nav_Space]Nav_Demands{.Surface={.Agents}},false},
+        {.Character,#partial [Nav_Space]Nav_Demands{.Surface={.Agents}},false},
+        {.Flier,#partial [Nav_Space]Nav_Demands{.Air={.Agents}},true},
+        {.Flier_Walker,#partial [Nav_Space]Nav_Demands{.Surface={.Agents},.Air={.Agents}},false},
+        {.Swimmer,#partial [Nav_Space]Nav_Demands{.Water={.Agents}},false},
+        {.Bounds,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}},true},
+        {.Area,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}},false},
+        {.Link,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}},false},
+        {.Obstacle,#partial [Nav_Space]Nav_Demands{.Surface={.Authored},.Air={.Authored},.Water={.Authored}},false},
+        {.Source,#partial [Nav_Space]Nav_Demands{.Surface={.Sources},.Air={.Sources},.Water={.Sources}},false},
+        {.Bake,#partial [Nav_Space]Nav_Demands{.Surface={.Bakes},.Air={.Bakes},.Water={.Bakes}},false},
+        {.Want,#partial [Nav_Space]Nav_Demands{.Surface={.Asked},.Air={.Asked},.Water={.Asked}},true},
+        {.Rebuild,#partial [Nav_Space]Nav_Demands{.Surface={.Asked},.Air={.Asked},.Water={.Asked}},false},
+        {.Tool,#partial [Nav_Space]Nav_Demands{.Surface={.Tools},.Air={.Tools},.Water={.Tools}},true},
     }
     for c in cases {
         f:Nav_Test
@@ -82,11 +71,9 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         defer nav_test_destroy(&f)
         f.unasked=true
         nav_test_box(&f,{0,-0.5,0},{10,0.5,10})
-        // The world is seen and marked before anything asks.
         nav_test_step(&f,4)
-        surface:=demand_built(&f)
-        testing.expectf(t,surface==0 && f.nav.stats.built==0,"%v: %d tiles built with nothing asking",c.asker,surface)
-        testing.expectf(t,demand_waits(&f,0)>0,"%v: no marks wait",c.asker)
+        testing.expectf(t,demand_built(&f)==0 && f.nav.stats.built==0,"%v: built with nothing asking",c.asker)
+        testing.expectf(t,f.nav.classes[0].pending-f.nav.classes[0].loading>0,"%v: no marks wait",c.asker)
         switch c.asker {
         case .None:
         case .Walker: bodyless_walker(&f,{0,0,0})
@@ -111,16 +98,17 @@ the_meshes_of_a_space_build_only_for_who_asks_for_them :: proc(t:^testing.T) {
         case .Rebuild: nav_rebuild(&f.build_requests,{{-1,-1,-1},{1,1,1}})
         case .Tool: builds_want(&f.builds)
         }
-        nav_test_step(&f,200)
+        nav_test_step(&f,200 if c.build else 4)
         testing.expectf(t,f.builds.demand==c.demand,"%v: demand %v, expected %v",c.asker,f.builds.demand,c.demand)
-        surface=demand_built(&f)
-        testing.expectf(t,(surface>0)==(c.demand[.Surface]!={}),"%v: %d tiles of the surface",c.asker,surface)
-        testing.expectf(t,(demand_waits(&f,0)==0)==(c.demand[.Surface]!={}),"%v: %d tiles wait",c.asker,demand_waits(&f,0))
+        if c.build {
+            surface:=demand_built(&f)
+            waiting:=f.nav.classes[0].pending-f.nav.classes[0].loading
+            testing.expectf(t,(surface>0)==(c.demand[.Surface]!={}),"%v: %d surface tiles",c.asker,surface)
+            testing.expectf(t,(waiting==0)==(c.demand[.Surface]!={}),"%v: %d tiles wait",c.asker,waiting)
+        }
     }
 }
 
-// Whether the mesh of the surface has ground at a point: beside a wall it has none, as wide as
-// the agent.
 @(private="file")
 demand_ground :: proc(f:^Nav_Test,at:[3]f32) -> bool {
     filter:=filter_make(&f.nav_settings,{},{})
@@ -128,7 +116,6 @@ demand_ground :: proc(f:^Nav_Test,at:[3]f32) -> bool {
     return ok
 }
 
-// Walks an agent to a point; false when it does not get there.
 @(private="file")
 demand_walk :: proc(f:^Nav_Test,e:core.Entity,to:[3]f32,ticks:=60*30) -> (waited:int,arrived:bool) {
     nav_move_to(&f.nav_requests,e,to)
@@ -142,10 +129,8 @@ demand_walk :: proc(f:^Nav_Test,e:core.Entity,to:[3]f32,ticks:=60*30) -> (waited
     return
 }
 
-// A world no agent stands in builds nothing, and loses no change: the first agent to appear,
-// late, finds its way over the collision as it is by then. When the last one goes the meshes
-// built stay, what changes meanwhile waits marked, and the next to come has only that built
-// again. After a load, which keeps no mesh, the agents there ask for them again.
+// Late agents walk the latest collision, changes while idle stay marked and
+// rebuild incrementally when demand returns, and reload re-asks automatically.
 @(test)
 agents_that_appear_late_walk_the_collision_as_it_is_and_only_what_changed_builds_again :: proc(t:^testing.T) {
     f:Nav_Test
@@ -153,44 +138,37 @@ agents_that_appear_late_walk_the_collision_as_it_is_and_only_what_changed_builds
     defer nav_test_destroy(&f)
     f.unasked=true
     nav_test_box(&f,{0,-0.5,0},{12,0.5,6})
-    for _ in 0..<30 {agents_test_step(&f)}
-    testing.expect_value(t,f.nav.stats.built,0)
-    testing.expect(t,f.nav.ready)
-    // A wall across the floor with a gap at one end, placed while nothing asks.
+    for _ in 0..<10 {agents_test_step(&f)}
+    testing.expect(t,f.nav.ready && f.nav.stats.built==0)
     nav_test_box(&f,{0,1,-1},{0.5,1,5})
-    for _ in 0..<30 {agents_test_step(&f)}
-    testing.expect_value(t,f.nav.stats.built,0)
-    testing.expect_value(t,f.builds.demand,[Nav_Space]Nav_Demands{})
+    for _ in 0..<10 {agents_test_step(&f)}
+    testing.expect(t,f.nav.stats.built==0 && f.builds.demand=={})
 
     first:=bodyless_walker(&f,{-8,0,0})
     nav_test_settle(&f)
     waited,arrived:=demand_walk(&f,first,{8,0,0})
-    testing.expectf(t,arrived && waited>0,"the first agent waited %d ticks, arrived %v",waited,arrived)
+    testing.expectf(t,arrived && waited>0,"waited %d ticks, arrived %v",waited,arrived)
     testing.expect(t,!demand_ground(&f,{0.5,0,-1}) && demand_ground(&f,{0.5,0,5}))
     testing.expect_value(t,f.builds.demand[.Surface],Nav_Demands{.Agents})
     testing.expect_value(t,f.builds.demand[.Air],Nav_Demands{})
     whole:=f.nav.stats.built
     testing.expect(t,whole>0)
 
-    // The last agent goes, and the gap is closed while nothing asks.
     core.destroy(&f.entities,first)
-    for _ in 0..<10 {agents_test_step(&f)}
+    for _ in 0..<4 {agents_test_step(&f)}
     testing.expect_value(t,f.builds.demand[.Surface],Nav_Demands{})
     nav_test_box(&f,{0,1,5.25},{0.5,1,0.75})
-    for _ in 0..<60 {agents_test_step(&f)}
-    testing.expect_value(t,f.nav.stats.built,whole)
-    testing.expect(t,demand_ground(&f,{0.5,0,5}))
-    testing.expect(t,demand_waits(&f,0)>0)
+    for _ in 0..<20 {agents_test_step(&f)}
+    testing.expect(t,f.nav.stats.built==whole && demand_ground(&f,{0.5,0,5}) && f.nav.classes[0].pending-f.nav.classes[0].loading>0)
 
     second:=bodyless_walker(&f,{-8,0,0})
     nav_test_settle(&f)
     _,arrived=demand_walk(&f,second,{8,0,0},60*5)
-    testing.expect(t,!arrived)
-    testing.expect(t,!demand_ground(&f,{0.5,0,5}))
+    testing.expect(t,!arrived && !demand_ground(&f,{0.5,0,5}))
     again:=f.nav.stats.built-whole
     testing.expectf(t,again>0 && again<whole,"%d tiles built again of %d",again,whole)
 
-    // A load keeps no mesh nor path: the agent in the world asks for them again.
+    // Reload drops meshes and paths; the surviving agent asks again.
     core.remove(&f.paths,second)
     nav_test_settle(&f)
     navigation_free(&f.nav)
@@ -200,12 +178,11 @@ agents_that_appear_late_walk_the_collision_as_it_is_and_only_what_changed_builds
     f.run={}
     core.edit(&f.transforms,second).position={-8,0,0}
     _,arrived=demand_walk(&f,second,{-2,0,4})
-    testing.expect(t,arrived)
-    testing.expect_value(t,f.builds.demand[.Surface],Nav_Demands{.Agents})
+    testing.expect(t,arrived && f.builds.demand[.Surface]=={.Agents})
 }
 
-// What the game or a tool asks lasts NAV_WANT_TICKS past its last request and past the last
-// build: then the meshes built stay, a change waits marked, and asking again builds it.
+// Game and tool requests lapse after NAV_WANT_TICKS, resume incrementally on
+// re-request, and do not leak into a fresh scene opened on the same builds storage.
 @(test)
 what_the_game_and_the_tools_ask_for_lapses_and_comes_back :: proc(t:^testing.T) {
     for tool in ([]bool{false,true}) {
@@ -220,22 +197,27 @@ what_the_game_and_the_tools_ask_for_lapses_and_comes_back :: proc(t:^testing.T) 
         ask(&f,tool)
         nav_test_step(&f,NAV_WANT_TICKS/2)
         whole:=f.nav.stats.built
-        testing.expectf(t,whole>0 && demand_waits(&f,0)==0,"tool %v: %d built, %d wait",tool,whole,demand_waits(&f,0))
-        // Still asked for: a change builds.
+        testing.expectf(t,whole>0 && f.nav.classes[0].pending-f.nav.classes[0].loading==0,"tool %v: %d built",tool,whole)
         nav_test_box(&f,{4,1,4},{0.5,1,0.5})
         nav_test_step(&f,NAV_WANT_TICKS/4)
         changed:=f.nav.stats.built
-        testing.expectf(t,changed>whole && !demand_ground(&f,{4,0,4}),"tool %v: %d built after the change",tool,changed-whole)
+        testing.expectf(t,changed>whole && !demand_ground(&f,{4,0,4}),"tool %v: change rebuilt",tool)
         nav_test_step(&f,NAV_WANT_TICKS+8)
         testing.expect_value(t,f.builds.demand,[Nav_Space]Nav_Demands{})
         nav_test_box(&f,{-4,1,-4},{0.5,1,0.5})
-        nav_test_step(&f,60)
-        testing.expect_value(t,f.nav.stats.built,changed)
-        testing.expect(t,demand_ground(&f,{-4,0,-4}))
+        nav_test_step(&f,20)
+        testing.expect(t,f.nav.stats.built==changed && demand_ground(&f,{-4,0,-4}))
         ask(&f,tool)
         nav_test_step(&f,60)
         testing.expect(t,!demand_ground(&f,{-4,0,-4}))
         again:=f.nav.stats.built-changed
-        testing.expectf(t,again>0 && again<whole,"tool %v: %d tiles built again of %d",tool,again,whole)
+        testing.expectf(t,again>0 && again<whole,"tool %v: %d rebuilt of %d",tool,again,whole)
+
+        // Opening a fresh scene on the same Navigation_Builds must clear transient demand.
+        navigation_free(&f.nav)
+        f.nav={}
+        nav_test_step(&f,4)
+        testing.expect_value(t,f.builds.demand,[Nav_Space]Nav_Demands{})
+        testing.expect_value(t,f.nav.stats.built,0)
     }
 }

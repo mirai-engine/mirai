@@ -183,16 +183,6 @@ want :: proc(s:^editor.Session,w:core.World_Ref) {
     if s.app!=nil && w.data!=nil {nav.builds_want(host.app_world_storage(s.app,w.data,nav.Navigation_Builds))}
 }
 
-// The tiles or zones of a class that wait for a build or build.
-@(private)
-class_waiting :: proc(c:^nav.Class_Mesh) -> (waiting:int) {
-    it:=base.hash_map_iterator(&c.marks)
-    for _,mark in base.hash_map_iterate(&it) {
-        if mark.dirty && !mark.unloaded || mark.building {waiting+=1}
-    }
-    return
-}
-
 @(private)
 class_of :: proc(call:^api.Call,n:^nav.Navigation,name:[]u8) -> (class:int,ok:bool) {
     wanted:=base.text_get(name)
@@ -279,7 +269,7 @@ inspect :: proc(s:^editor.Session,call:^api.Call) {
     limit:=int(p.limit)
     r:=api.call_result(call,Nav_Inspect_Result)
     r.class=base.text_get(n.classes[class].class.name[:])
-    r.waiting=class_waiting(&n.classes[class])
+    r.waiting=n.classes[class].pending-n.classes[class].loading
     tiles:=make([dynamic]Nav_Tile_Result,call.allocator)
     for &tile in mesh.tiles {
         if !tile.used || !overlaps(tile.data.bounds,box) {continue}
@@ -341,7 +331,7 @@ inspect_volume :: proc(call:^api.Call,n:^nav.Navigation,class:int,box:mm.Aabb,li
     volume:=&n.classes[class].volume
     r:=api.call_result(call,Nav_Inspect_Result)
     r.class,r.space=base.text_get(n.classes[class].class.name[:]),"Air"
-    r.waiting=class_waiting(&n.classes[class])
+    r.waiting=n.classes[class].pending-n.classes[class].loading
     zones:=make([dynamic]Nav_Zone_Result,call.allocator)
     for &zone in volume.zones {
         if !zone.used || !overlaps(ai.nav_volume_zone_box(volume,zone.data.coord),box) {continue}
@@ -377,7 +367,7 @@ path_volume :: proc(call:^api.Call,n:^nav.Navigation,class:int,from_point,to_poi
     from,start,found_from:=ai.nav_volume_find_nearest(volume,from_point,extents)
     to,end,found_to:=ai.nav_volume_find_nearest(volume,to_point,extents)
     if !found_from || !found_to {
-        if waiting:=class_waiting(&n.classes[class]);waiting>0 {
+        if waiting:=n.classes[class].pending-n.classes[class].loading;waiting>0 {
             api.call_failf(call,api.INVALID_PARAMS,"%s is not near the free space of the volume of class %q, of which %d zones are still to build: call again once nav.status shows none waiting",!found_from?"from":"to",base.text_get(settings.name[:]),waiting)
             return
         }
@@ -421,7 +411,7 @@ path :: proc(s:^editor.Session,call:^api.Call) {
     from,start,found_from:=ai.nav_find_nearest(mesh,p.from,extents,&filter)
     to,end,found_to:=ai.nav_find_nearest(mesh,p.to,extents,&filter)
     if !found_from || !found_to {
-        if waiting:=class_waiting(&n.classes[class]);waiting>0 {
+        if waiting:=n.classes[class].pending-n.classes[class].loading;waiting>0 {
             api.call_failf(call,api.INVALID_PARAMS,"%s is not near the mesh of class %q, of which %d tiles are still to build: call again once nav.status shows none waiting",!found_from?"from":"to",base.text_get(settings.name[:]),waiting)
             return
         }

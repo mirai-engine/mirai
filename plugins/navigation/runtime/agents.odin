@@ -1077,7 +1077,8 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,pa
         if tree.first==core.NONE {continue}
         tree.age+=dt
         tree.idle+=dt
-        if tree.idle>NAV_FOLLOW_IDLE && int(a.searching_tree)!=i+1 {tree.first,tree.built=core.NONE,false}
+        expired:=tree.target==core.NONE && tree.class>=0 && int(tree.class)<n.count && !ai.nav_ref_valid(&n.classes[tree.class].mesh,tree.end_ref)
+        if (tree.idle>NAV_FOLLOW_IDLE || expired) && int(a.searching_tree)!=i+1 {tree.first,tree.built=core.NONE,false}
     }
     left:=budget
     deferred:=0
@@ -1214,6 +1215,10 @@ agents_search :: proc(n:^Navigation,a:^Navigation_Agents,b:^Navigation_Builds,pa
             from:=ai.nav_corridor_first(&r.corridor)
             if !ai.nav_ref_valid(mesh,tree.end_ref) || !ai.nav_ref_valid(mesh,from) {
                 // Reproject on the next turn if a tile changed during a sliced search.
+                if !ai.nav_ref_valid(mesh,tree.end_ref) {
+                    tree.built=false
+                    if tree.target==core.NONE {tree.first=core.NONE}
+                }
                 a.searching,a.searching_tree=core.NONE,0
                 agent_enqueue(a,r,e)
                 deferred+=1
