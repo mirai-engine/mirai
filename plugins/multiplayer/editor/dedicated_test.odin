@@ -160,7 +160,7 @@ the_first_player_of_a_dedicated_game_opens_the_scene_of_the_server :: proc(t:^te
         if !testing.expect(t,started==nil) {return}
         n:=&tools.play
         n^={phase=.Waiting,role=.Server,port=27501,serial=1}
-        n.server={handle=child,deadline=platform.clock_ns()+30_000_000_000,library=7}
+        n.server={handle=child,library=7}
         n.invite={public=key.public,secret=key.secret}
         switch c.name {
         case "build":   build.phase=.Running

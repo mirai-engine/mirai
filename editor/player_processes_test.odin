@@ -112,7 +112,6 @@ two_clients_receive_separate_gamepads_regardless_of_keyboard_focus :: proc(t:^te
         read,write,err:=os.pipe()
         if !testing.expect(t,err==nil) {return}
         process.handle.pid,process.handle.stdin=1,write
-        player_surface_line(&s,&process,"input")
         pipes[i]=read
         platform.input_inject(p,platform.Gamepad_Device_Event{gamepad=u8(i),connected=true})
         platform.input_inject(p,platform.Gamepad_Axis_Event{gamepad=u8(i),axis=.Left_X,value=f32(i)-0.5})

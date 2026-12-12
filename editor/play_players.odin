@@ -105,15 +105,8 @@ play_gamepads :: proc(s:^Session) -> (local:host.Gamepad_Sources) {
     }
     local=play_gamepad_sources(players.devices,count)
     if p!=nil && p.count>0 {
-        for &process,i in p.processes[:p.count] {
-            slot:=p.first+i
-            if process.ready && process.handle.pid!=0 {
-                pad:platform.Gamepad_State
-                if source:=local[slot];source!=0 {pad=platform.input_frame(s.app.platform).gamepads[source-1]}
-                player_gamepad_send(&process,pad)
-            }
-            local[slot]=0
-        }
+        player_processes_gamepads(s,p,local)
+        for i in p.first..<p.first+p.count {local[i]=0}
     } else if count==1 && players.devices[0]==.Automatic {
         // The ordinary one-player game accepts every controller, including numbered bindings.
         for &source,i in local {source=u8(i+1)}

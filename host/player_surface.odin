@@ -12,7 +12,6 @@ import "mirai:rhi"
 // the next of SURFACE_RING shared textures and says on stdout which one is
 // ready, in lines that start with SURFACE_PREFIX:
 //
-//   mirai-input                              the stdin reader is ready
 //   mirai-surface <width> <height> <id>...  the textures; again after a resize
 //   mirai-frame <index>                     the texture the last frame finished
 //   mirai-relative <0|1>                    the game asks for the mouse relative or not

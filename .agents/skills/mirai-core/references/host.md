@@ -173,8 +173,8 @@ if idx, ok := host.launch_flag(&app.launch, "--port"); ok {
 
 `--surface` (`host/player_surface.odin`) renders into a shared texture ring for the parent
 process (editor), reads input from stdin, mutes audio when unfocused, and exits on stdin EOF.
-An attached window with `--gamepad-stdin` takes only its controller from that pipe. Both report
-`mirai-input` when ready and inject the editor's controller samples into local slot 0, including
+An attached window with `--gamepad-stdin` takes only its controller from that pipe. Both inject
+the editor's controller samples from launch into local slot 0, including
 UI. A full 64 KiB input buffer pauses the pipe reader until the next frame drains commands.
 Ordinary windowed players read controllers from SDL.
 

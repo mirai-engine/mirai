@@ -8,7 +8,6 @@ import "core:time"
 import "mirai:asset"
 import "mirai:editor"
 import wire "mirai:net"
-import "mirai:platform"
 import "mirai:std/subprocess"
 import multiplayer "plugins:multiplayer/runtime"
 
@@ -16,7 +15,6 @@ import multiplayer "plugins:multiplayer/runtime"
 Dedicated_Server :: struct {
     handle:subprocess.Process,
     output:editor.Process_Output,
-    deadline:u64, // platform clock, ns
     library:u64,  // code_fingerprint of the library the server loaded (Build_State.sources)
 }
 
@@ -36,7 +34,7 @@ dedicated_start :: proc(s:^editor.Session,n:^Net_Play) -> string {
     if !os.is_file(command[0]) {return "The player program is missing"}
     child,error:=subprocess.start({command=command,working_dir=s.project_root},pipes=.Merged)
     if error!=nil {return "The dedicated server could not start"}
-    n.server={handle=child,deadline=platform.clock_ns()+30_000_000_000,library=s.build.sources}
+    n.server={handle=child,library=s.build.sources}
     return ""
 }
 
@@ -83,9 +81,6 @@ dedicated_poll :: proc(n:^Net_Play) -> string {
     if state.exited {return fmt.tprintf("The dedicated server exited with code %d",state.exit_code)}
     if read.error!="" {return read.error}
     if error!=nil && error!=os.General_Error.Timeout {return "Lost the dedicated server process"}
-    if n.invite.secret==0 && platform.clock_ns()>=server.deadline {
-        return "The dedicated server did not send an invitation within 30 seconds"
-    }
     return ""
 }
 

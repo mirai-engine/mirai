@@ -470,7 +470,6 @@ player_run :: proc(info:^core.World_Info,project_root,engine_root:string,args:[]
         }
     }
 
-    if surfaced || options.gamepad_stdin {fmt.println(SURFACE_PREFIX+"input")}
     code:=PLAYER_OK
     scripted:=0
     times:[]f64

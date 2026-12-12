@@ -209,12 +209,12 @@ dedicated_probe :: proc "contextless" () {
 }
 
 @(test)
-stop_timeout_and_server_exit_release_the_dedicated_game :: proc(t:^testing.T) {
+slow_start_waits_until_stop_or_server_exit :: proc(t:^testing.T) {
     exe,_:=os.get_executable_path(context.temp_allocator)
     info:=core.World_Info{storages={{place=.Editor,type=Net_Play}}}
     app:host.App
     processes:editor.Player_Processes
-    for action in ([]string{"stop","timeout","exit","client"}) {
+    for action in ([]string{"stop","slow","exit","client"}) {
         n:=Net_Play{phase=.Waiting,role=.Server,port=27501,serial=1}
         s:=editor.Session{app=&app,info=&info,editor_world=&n,processes=&processes}
         editor.player_processes_reserve(&s,1,3)
@@ -222,7 +222,11 @@ stop_timeout_and_server_exit_release_the_dedicated_game :: proc(t:^testing.T) {
         if !testing.expect(t,error==nil) {return}
         n.server.handle=child
         defer dedicated_close(&n.server)
-        if action=="stop" {
+        if action=="stop" || action=="slow" {
+            if action=="slow" {
+                net_play_poll(&s)
+                testing.expect(t,n.phase==.Waiting && n.server.handle.pid==child.pid && n.reason[0]==0)
+            }
             net_play_stop(&s)
         } else {
             if action=="exit" {
@@ -242,7 +246,7 @@ stop_timeout_and_server_exit_release_the_dedicated_game :: proc(t:^testing.T) {
                 testing.expect(t,n.reason[0]==0)
             } else {
                 net_play_poll(&s)
-                testing.expect(t,strings.contains(base.text_get(n.reason[:]),action=="timeout"?"30 seconds":"code 5"))
+                testing.expect(t,strings.contains(base.text_get(n.reason[:]),"code 5"))
             }
         }
         testing.expect(t,n.phase==.Idle && n.port==0 && n.serial==0 && n.invite=={})

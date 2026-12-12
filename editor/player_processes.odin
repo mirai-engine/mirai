@@ -41,7 +41,6 @@ Player_Process :: struct {
     asked:[2]i32, // pixels it was told to draw
     shown:int,    // the texture of its last frame, plus one; 0: none yet
     relative:bool, // its game asks for the mouse relative
-    ready:bool, // the player reads stdin
     // Every line of input goes through queue, in order, and only whole lines
     // enter it: a pipe that takes part of a write never splits or mixes them.
     queue:[PLAYER_PROCESS_QUEUE]u8,
@@ -265,7 +264,6 @@ player_surface_line :: proc(s:^Session,process:^Player_Process,line:string) {
     fields:=strings.fields(line,context.temp_allocator)
     if len(fields)==0 {return}
     switch fields[0] {
-    case "input":process.ready=true
     case "surface":
         if len(fields)!=3+host.SURFACE_RING || s.app.renderer==nil {return}
         width,_:=strconv.parse_int(fields[1])
@@ -438,6 +436,17 @@ player_processes_input :: proc(s:^Session) {
         }
     }
     app.ui_input={size=app.ui_input.size,scale=app.ui_input.scale,safe=app.ui_input.safe,dt=app.ui_input.dt,pointer=app.ui_input.pointer,pointer_absent=true,view=app.ui_input.view}
+}
+
+// The pipe buffers input from launch, including the first sample before the reader starts.
+@(private)
+player_processes_gamepads :: proc(s:^Session,p:^Player_Processes,sources:host.Gamepad_Sources) {
+    for &process,i in p.processes[:p.count] {
+        if process.handle.pid==0 {continue}
+        pad:platform.Gamepad_State
+        if source:=sources[p.first+i];source!=0 {pad=platform.input_frame(s.app.platform).gamepads[source-1]}
+        player_gamepad_send(&process,pad)
+    }
 }
 
 // The controller of a process, each frame in either layout: a sample when it
