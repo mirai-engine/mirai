@@ -997,9 +997,11 @@ batch_cancel_and_failure_release_the_block_and_invalidate_its_generation :: proc
 		testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, initial)
 		testing.expect(t, len(s.pool_dirty[.Index]) == 0 && len(s.pool_dirty[.Node]) == 0)
 	}
+	released_before := s.released
 	b.slots = BATCH_INDICES_MAX
 	refused, error := batch_stage(r, 0, desc, one[:])
 	testing.expect(t, refused == 0 && error != "" && b.reserved_rays == 0)
+	testing.expect_value(t, s.released, released_before)
 	testing.expect_value(t, [2]int{len(s.indices), len(s.blas_nodes)}, initial)
 	b.slots = 0
 	empty, invalid := batch_stage(r, 0, desc, nil)

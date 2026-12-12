@@ -690,7 +690,7 @@ batch_write :: proc(r: ^Renderer, handle: Batch_Handle, world: u64, desc: Batch_
 	result := Batch_Handle(u64(record.generation) << 32 | u64(index + 1))
 	if staged {
 		if !batch_prepare(r, record) {
-			batch_remove(r, result)
+			batch_discard(r, result, false)
 			return 0, "batch_stage: no room for the tree, materials or groups of the batch"
 		}
 	} else {
@@ -882,15 +882,22 @@ batch_swayed :: proc "contextless" (b: ^Batch_State, record: ^Batch_Record) -> f
 // Takes a batch out of the renderer: its instances leave the pool and the
 // light changes around those rays met. False for a handle that names none.
 batch_remove :: proc(r: ^Renderer, handle: Batch_Handle) -> bool {
+	return batch_discard(r, handle, true)
+}
+
+@(private)
+batch_discard :: proc(r: ^Renderer, handle: Batch_Handle, count_released: bool) -> bool {
 	s := &r.scene
 	index, ok := batch_index(s, handle)
 	if !ok {return false}
 	record := &s.batch.records[index]
 	staged := record.staged
 	if !staged {batch_changed_near(r, record)}
-	words := batch_pool_words(record) + (record.count if record.tree_nodes > 0 else 0) +
-	         (record.count if record.colored else 0) + (record.count * 4 if record.customized else 0)
-	geometry_released(s, u64(words) * 4 + u64(record.tree_nodes) * size_of(Gpu_Bvh_Node))
+	if count_released {
+		words := batch_pool_words(record) + (record.count if record.tree_nodes > 0 else 0) +
+		         (record.count if record.colored else 0) + (record.count * 4 if record.customized else 0)
+		geometry_released(s, u64(words) * 4 + u64(record.tree_nodes) * size_of(Gpu_Bvh_Node))
+	}
 	batch_release(s, record)
 	if record.drawn >= 0 {batch_unplace(s, record)}
 	generation := record.generation + 1

@@ -671,7 +671,8 @@ cell_crown_build :: proc(placed:[]pcg.Placed,crowns:[]Crown_Triangles,out:^geom.
     g:=CROWN_GRID_EMPTY
     if _,_,fits:=cell_crown_add(&g,placed,crowns,max(int));!fits || !crown_voxels(&g) {return false}
     if _,_,fits:=cell_crown_add(&g,placed,crowns,max(int));!fits {return false}
-    return crown_surface(&g,out)
+    built,_:=crown_surface(&g,out)
+    return built
 }
 
 // Adds the crowns of the first of the instances placed to the grid of the
