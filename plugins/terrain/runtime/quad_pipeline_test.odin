@@ -589,7 +589,7 @@ heightfield_visual_completion_does_not_choose_the_next_body :: proc(t:^testing.T
 // its coarser mesh has ever shown, jobs end when they end, and another camera
 // wants other pieces, and what is made after takes the same handle.
 @(test)
-heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^testing.T) {
+heightfield_streaming_bounds_draw_slots_and_preserves_spawn_handles_while_branches_close :: proc(t:^testing.T) {
     root:=base.test_folder(t,"terrain")
     id:=base.Asset_Id{733,734}
     quad_source(t,root,257,16,id)
@@ -605,7 +605,7 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
         defer terrain_test_world_free(&w)
         resident:Terrain_Resident;defer terrain_resident_free(&resident)
         terrain:=quad_owner(&w,id)
-        settings:=Terrain_Settings{resident_distance=30}
+        settings:=Terrain_Settings{resident_distance=30,chunks=32}
         view:=core.VIEW_DEFAULT
         view.size={1280,720}
         for tick in 0..<len(reference) {
@@ -620,11 +620,18 @@ heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^
             holes,overlaps:=quad_coverage(&resident.owners[0])
             testing.expect(t,holes==0 && overlaps==0)
             owner:=&resident.owners[0]
-            for e in owner.chunks[:256] {testing.expect(t,e!=core.NONE)}
-            testing.expect_value(t,len(w.chunks.values),256)
+            if !testing.expectf(t,len(w.chunks.values)<=2*int(settings.chunks),"%d pieces budgeted, %d slots",settings.chunks,len(w.chunks.values)) {return}
+            for row in 0..<core.count(&w.chunks) {
+                piece:=core.at(&w.chunks,row)
+                child:=core.entity_at(&w.chunks,row)
+                pose,placed:=core.get(&w.transforms,child)
+                mesh,drawn:=core.get(&w.generated,child)
+                testing.expect(t,placed && pose==core.TRANSFORM_IDENTITY)
+                testing.expect(t,drawn && mesh.origin==chunk_origin(&w.data.entries[0].source,piece.coord))
+            }
             shown:=0
             for node in owner.nodes {if node.visible {shown+=1}}
-            testing.expect(t,shown>0 && shown<128)
+            testing.expect(t,shown>0 && shown<128 && shown==core.count(&w.chunks))
             spawn:=core.create(&w.entities)
             if run==0 {reference[tick]=spawn;continue}
             testing.expectf(t,spawn==reference[tick],"run %d, tick %d: %v instead of %v",run,tick,spawn,reference[tick])

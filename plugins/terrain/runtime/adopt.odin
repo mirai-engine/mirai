@@ -206,6 +206,8 @@ resident_adopt :: proc(resident,donor:^Terrain_Resident,data:^Terrain_Data,alloc
     for &from in donor.owners {
         if resident_source_find(resident,from.source,from.entity)==nil {continue}
         owner:=from
+        owner.spare=nil
+        owner.reserved=false
         e0,e1,e2,e3,e4:runtime.Allocator_Error
         owner.chunks,e0=make([]core.Entity,len(from.chunks),lists)
         owner.nodes,e1=make([]Owner_Node,len(from.nodes),lists)

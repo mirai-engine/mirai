@@ -152,13 +152,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             cut:=!node.open && (parent<0 || owner.nodes[parent].open)
             if field {
                 if cut!=node.cut {append(&owner.changed,i)}
-                if !owner.started {
-                    node.initial=node.open
-                    if cut {
-                        slot:=chunk_index(s,quad_place(s,q,int(i)))
-                        owner.nodes[slot].first=u8(quad_depth(q,int(i))+1)
-                    }
-                }
+                if !owner.started {node.initial=node.open}
             }
             node.cut=cut
             node.preview=false
