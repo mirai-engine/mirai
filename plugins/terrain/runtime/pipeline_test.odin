@@ -135,11 +135,11 @@ an_edit_collides_in_its_tick_whatever_the_threads_and_shows_once_rebuilt_and_sta
         for _ in 0..<2 {work_wait(&w.data,nil);pipeline_tick(&w,&resident,&app,playing=false)}
         hit,ok=phys.raycast({&w.state},{-12,20,-12},{0,-1,0})
         testing.expect(t,ok && abs(hit.point.y-3)<1e-4,"the chunk shows both edits once its stale build is done again")
-        calls,built,version:=counter.requests,resident.stats.built,w.statics.version
+        calls,built,version:=counter.requests,resident.stats.built,w.generated.version
         for _ in 0..<10 {pipeline_tick(&w,&resident,&app)}
         testing.expect_value(t,counter.requests,calls)
         testing.expect_value(t,resident.stats.built,built)
-        testing.expect_value(t,w.statics.version,version)
+        testing.expect_value(t,w.generated.version,version)
         testing.expect_value(t,w.problems.count,0)
     }
 }
@@ -332,7 +332,7 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
     view.position,view.size={-14,5,-14},{64,64}
     pipeline_settle(&w,&resident,&app,view=view)
     // Every chunk shows its ground; Physics_Settings has room for six colliders: the nearest take them.
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),6)
     s:=&w.data.entries[0].source
     farthest_with:=f32(0)
@@ -341,7 +341,7 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
         low,high:=chunk_box(s,source_origin(s),i,{-1,1})
         distance:=scene_distance(low,high,view.position)
         e:=resident.owners[0].chunks[i]
-        testing.expect(t,core.has(&w.statics,e),"no chunk waits for its collider to show its ground")
+        testing.expect(t,core.has(&w.generated,e),"no chunk waits for its collider to show its ground")
         if resident.sources[0].grounds[i].entity!=core.NONE {farthest_with=max(farthest_with,distance)} else {nearest_without=min(nearest_without,distance)}
         _=chunk
     }
@@ -355,20 +355,20 @@ chunks_without_a_slot_for_their_collider_still_show_their_ground_and_the_nearest
     core.add(&w.colliders,holder,phys.collider_heightfield())
     test_world_settle(&w.w)
     for _ in 0..<3 {pipeline_tick(&w,&resident,&app,view=view)}
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),6)
     // A terrain that does not collide shows all of it.
     core.remove(&w.colliders,holder);test_world_settle(&w.w)
     core.edit(&w.terrains,owner).solid=false
     for _ in 0..<2 {pipeline_tick(&w,&resident,&app,view=view)}
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),0)
 
     // A collision distance past what the slots admit takes no more: the nearest still collide.
     core.edit(&w.terrains,owner).solid=true
     problems:=w.problems.count
     for _ in 0..<4 {pipeline_tick(&w,&resident,&app,Terrain_Settings{collision_distance=1000},view)}
-    testing.expect_value(t,len(w.statics.values),16)
+    testing.expect_value(t,len(w.generated.values),16)
     testing.expect_value(t,len(w.colliders.values),6)
     testing.expect_value(t,w.problems.count,problems)
     hit,ok=phys.raycast({&w.state},{-14,20,-14},{0,-1,0})

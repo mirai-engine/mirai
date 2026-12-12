@@ -367,10 +367,10 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     test_world_settle(&w.w)
     terrain_test_update(&w,&resident,&app)
     // A new source shows its one layer in every chunk.
-    testing.expect(t,core.count(&w.statics)>0)
+    testing.expect(t,core.count(&w.generated)>0)
     testing.expect_value(t,layered_chunks(&w),16)
-    for row in 0..<core.count(&w.statics) {
-        if w.statics.entities[row]!=owner {testing.expect_value(t,w.statics.values[row].material,LAYERS_MATERIAL)}
+    for row in 0..<core.count(&w.generated) {
+        if w.generated.entities[row]!=owner {testing.expect_value(t,w.generated.values[row].renderer.material,LAYERS_MATERIAL)}
     }
     grass,rock:=LAYER_DEFAULT,LAYER_DEFAULT
     rock.tiling=8
@@ -386,12 +386,12 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     testing.expect_value(t,w.data.entries[0].source.layer_count,u32(2))
     testing.expect_value(t,w.data.entries[0].source.layers[0],grass)
     testing.expect_value(t,layered_chunks(&w),16)
-    for row in 0..<core.count(&w.statics) {
-        e:=w.statics.entities[row]
+    for row in 0..<core.count(&w.generated) {
+        e:=w.generated.entities[row]
         if e==owner {continue}
-        shown:=w.statics.values[row]
+        shown:=w.generated.values[row].renderer
         testing.expect_value(t,shown.material,LAYERS_MATERIAL)
-        look,_:=core.get(&w.looks,e)
+        look:=w.generated.values[row].values
         control,has:=render.material_texture_of(&look,0,base.name_hash("control"))
         testing.expect(t,has && control!={},"each chunk shows its maps")
     }
@@ -402,10 +402,10 @@ layered_terrains_show_the_layered_material_and_repaint_only_touched_chunks :: pr
     changed:=0
     for chunk,i in resident.sources[0].chunks[:resident.sources[0].quad.first[1]] {if chunk.mesh!=before[i] {changed+=1}}
     testing.expect_value(t,changed,1)
-    calls,temps,version:=allocator.requests,temporary.requests,w.statics.version
+    calls,temps,version:=allocator.requests,temporary.requests,w.generated.version
     for _ in 0..<10 {terrain_test_update(&w,&resident,&app)}
     testing.expect_value(t,allocator.requests,calls);testing.expect_value(t,temporary.requests,temps)
-    testing.expect_value(t,w.statics.version,version)
+    testing.expect_value(t,w.generated.version,version)
     // The last layer stays.
     core.problems_clear(&w.problems)
     request_layer_remove(&w.terrain_requests,owner,0)
@@ -447,8 +447,8 @@ a_program_of_the_source_blends_its_layers_in_place_of_terrain_layers :: proc(t:^
     core.add(&w.terrains,owner,Terrain{source=id,solid=true})
     test_world_settle(&w.w)
     terrain_test_update(&w,&resident,&app)
-    testing.expect(t,core.count(&w.statics)>0)
-    for row in 0..<core.count(&w.statics) {testing.expect_value(t,w.statics.values[row].material,blend)}
+    testing.expect(t,core.count(&w.generated)>0)
+    for row in 0..<core.count(&w.generated) {testing.expect_value(t,w.generated.values[row].renderer.material,blend)}
     testing.expect_value(t,layered_chunks(&w),0)
     // Without it, the layers blend their materials again.
     read.layers_material={}

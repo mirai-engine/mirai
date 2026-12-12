@@ -28,6 +28,7 @@ Chunk_Tables :: struct {
     colliders:^core.Table(phys.Collider),
     meshes:^core.Table(render.Mesh_Renderer),
     looks:^core.Table(render.Material_Values),
+    generated:^core.Table(render.Generated_Mesh),
     grounds:^core.Table(Terrain_Collider),
     fields:^core.Table(phys.Collider_Field),
 }
@@ -916,22 +917,22 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         if created || core.has(c.chunks,e) {
             core.add(c.chunks,e,Terrain_Chunk{owner=owner.entity,coord=coord,first=first})
             core.disable(c.chunks,e)
-            if core.has(c.meshes,e) {core.remove(c.meshes,e)}
-            if core.has(c.looks,e) {core.remove(c.looks,e)}
+            piece_hide(c,e)
         }
         return
     }
     kind:=collider_kind(s.kind)
     wants:=owner.solid && chunk.built.collision && node.collide && chunk.mesh!={}
     old,has_old:=core.get(c.chunks,e)
-    held,_:=core.get(c.meshes,e)
+    generated:=field && !resident.picking
+    held,_:=render.mesh_of(c.meshes,c.generated,e)
     collider,has:=core.get(c.colliders,e)
     joined:=depth==0 && chunk.built.join!=0
-    if has_old && old.depth==depth && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && (has && collider.kind==kind)==wants && !appearance && !created {resident.stats.reused+=1;return}
+    if has_old && old.depth==depth && old.revision==chunk.revision && old.lod==chunk.built.lod && old.joined==joined && held.mesh==chunk.mesh && core.has(c.generated,e)==generated && (has && collider.kind==kind)==wants && !appearance && !created {resident.stats.reused+=1;return}
     core.add(c.chunks,e,Terrain_Chunk{owner.entity,coord,chunk.revision,chunk.built.lod,depth,first,joined})
     if field && !has_old {core.enable(c.chunks,e)}
     if chunk.mesh=={} {
-        if core.has(c.meshes,e) {core.remove(c.meshes,e)}
+        piece_hide(c,e)
         if has {core.remove(c.colliders,e);room_give(resident,collider.kind)}
         return
     }
@@ -945,17 +946,33 @@ owner_chunk_show :: proc(c:^Chunk_Tables,data:^Terrain_Data,resident:^Terrain_Re
         } else if has {room_give(resident,collider.kind)}
     }
     material:=chunk.shape.holed?piece_material(s,true):owner.material
-    core.add(c.meshes,e,render.Mesh_Renderer{mesh=chunk.mesh,shape=.None,material=material,shadows=true})
+    mesh:=render.Mesh_Renderer{mesh=chunk.mesh,shape=.None,material=material,shadows=true}
     look:=owner.tint
     render.material_values_over(&look,&owner.override)
     piece_values(&look,chunk.maps,chunk.shape)
-    core.add(c.looks,e,look)
+    if generated {
+        // Play can start with the rows of the edited World.
+        if core.has(c.meshes,e) {core.remove(c.meshes,e)}
+        if core.has(c.looks,e) {core.remove(c.looks,e)}
+        core.add(c.generated,e,render.Generated_Mesh{mesh,look})
+    } else {
+        if core.has(c.generated,e) {core.remove(c.generated,e)}
+        core.add(c.meshes,e,mesh)
+        core.add(c.looks,e,look)
+    }
     if wants {
         made:=phys.COLLIDER_DEFAULT
         made.kind=kind
         core.add(c.colliders,e,made)
         if !has && data.phase!=nil {data.phase.colliders+=1}
     } else if has {core.remove(c.colliders,e);room_give(resident,collider.kind)}
+}
+
+@(private)
+piece_hide :: proc(c:^Chunk_Tables,e:core.Entity) {
+    if core.has(c.meshes,e) {core.remove(c.meshes,e)}
+    if core.has(c.looks,e) {core.remove(c.looks,e)}
+    if core.has(c.generated,e) {core.remove(c.generated,e)}
 }
 
 // The loaded source of the terrain a request names; without it the request is a problem of that entity.
@@ -1095,13 +1112,14 @@ terrain_update :: proc(
     commands:core.Commands,terrains:^core.Table(Terrain),chunks:^core.Table(Terrain_Chunk),
     locals:^core.Table(core.Transform,.Read),parents:^core.Table(core.Parent,.Read),ids:^core.Table(core.Id,.Read),colliders:^core.Table(phys.Collider),
     meshes:^core.Table(render.Mesh_Renderer),looks:^core.Table(render.Material_Values),
+    generated:^core.Table(render.Generated_Mesh),
     data:^Terrain_Data,resident:^Terrain_Resident,requests:^Terrain_Requests,digs:^Terrain_Digs,settings:Terrain_Settings,app:^host.App,time:core.Time,frame:core.Frame_Time,
     view:core.View,camera_views:core.Ref(camera.Camera_Views),worlds:^core.Table(core.World_Transform,.Read),sources:core.Ref(scene.Streaming_Sources),simulation:core.Ref(scene.Simulation_Sources),kept:^core.Table(scene.Far_Kept,.Read),physics:phys.Physics_Settings,
     loads:core.Ref(scene.Section_Loads),waits:^scene.Load_Waits,problems:^core.Problems,focus:Terrain_Focus,queries:^core.Ground_Queries,ground:^Terrain_Ground,
     rigids:^core.Table(phys.Rigid_Body,.Read),characters:^core.Table(phys.Character,.Read),
     grounds:^core.Table(Terrain_Collider),fields:^core.Table(phys.Collider_Field),
 ) {
-    c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,grounds,fields}
+    c:=Chunk_Tables{commands,chunks,locals,parents,ids,colliders,meshes,looks,generated,grounds,fields}
     if queries.open==nil {queries.open=ground_open}
     if resident==nil || app.assets==nil {return}
     if !data_ready(data,settings,app.allocator) || !work_ready(data,&app.jobs,app.allocator) {

@@ -155,7 +155,7 @@ a_streamed_terrain_never_disappears_far_away_and_covers_itself_once_as_the_viewe
     }
     testing.expectf(t,nodes>0 && chunks>0 && chunks<64,"chunks near the viewer, nodes far from it: %d and %d",chunks,nodes)
     testing.expect(t,resident.sources[0].chunks[quad_total(&o.quad)-1].shown,"the root of a streamed source stays built")
-    testing.expect_value(t,len(w.statics.values),nodes+chunks)
+    testing.expect_value(t,len(w.generated.values),nodes+chunks)
     s:=&w.data.entries[0].source
     testing.expect(t,grid_dense(&s.field)<len(s.field.pages)*PAGE*PAGE/2,"the pages far from the viewer are not in memory")
     hit,ok:=phys.raycast({&w.state},corner+{0,20,0},{0,-1,0})
@@ -238,7 +238,7 @@ past_the_chunk_budget_far_chunks_show_as_nodes_by_distance_not_by_index :: proc(
     testing.expectf(t,visible<=20 && chunks>0,"%d pieces, %d chunks",visible,chunks)
     testing.expect(t,o.nodes[63].visible,"the nearest chunk shows")
     testing.expect(t,!o.nodes[0].visible,"the farthest shows in a node")
-    testing.expect_value(t,len(w.statics.values),visible)
+    testing.expect_value(t,len(w.generated.values),visible)
     // The far ground collides with the triangles its node shows: a long ray from the view stops on it.
     hit,ok:=phys.raycast({&w.state},view.position,linalg.normalize([3]f32{-57,0,-57}-view.position),400)
     testing.expectf(t,ok && piece_depth(&w,hit)>0 && hit.point.x<-30 && hit.point.y>-0.01 && hit.point.y<0.51,"the ray hits the node of the far corner: %v",hit.point)
@@ -286,7 +286,7 @@ sixty_four_terrains_of_one_source_stream_without_holes_caps_or_allocations :: pr
     }
     testing.expectf(t,roots>32,"the far terrains show their roots: %d",roots)
     testing.expectf(t,pieces<64*64/4,"far from the viewer a terrain is a few pieces: %d",pieces)
-    testing.expect_value(t,len(w.statics.values),pieces)
+    testing.expect_value(t,len(w.generated.values),pieces)
     testing.expect(t,len(w.colliders.values)>0 && len(w.colliders.values)<=256)
     hit,ok:=phys.raycast({&w.state},viewer+{0,20,0},{0,-1,0})
     testing.expect(t,ok && abs(hit.point.y)<1,"the viewer stands on ground")

@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:testing"
 import "mirai:asset"
 import "mirai:core"
+import render "mirai:engine/render"
 import phys "plugins:physics/runtime"
 import "mirai:host"
 import "mirai:std/base"
@@ -39,7 +40,10 @@ chunks_without_a_collider_keep_their_triangles_on_the_cpu_only_while_the_world_d
         held,bare:=0,0
         for row in 0..<core.count(&w.chunks) {
             e:=core.entity_at(&w.chunks,row)
-            renderer,shown:=core.get(&w.statics,e)
+            renderer,shown:=render.mesh_of(&w.statics,&w.generated,e)
+            testing.expect_value(t,core.has(&w.generated,e),playing)
+            testing.expect_value(t,core.has(&w.statics,e),!playing)
+            testing.expect_value(t,core.has(&w.looks,e),!playing)
             if !shown || core.has(&w.colliders,e) {continue}
             geometry:geom.Mesh_Buffer
             geom.mesh_buffer_init(&geometry,context.temp_allocator)

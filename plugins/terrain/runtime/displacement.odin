@@ -153,7 +153,7 @@ Displace_Candidate :: struct {entity,owner:core.Entity,coord:[3]i32,source:base.
 @(step="render",loops="game editor",before="render_sync")
 terrain_displace :: proc(
     d:^Terrain_Displacement,data:core.Ref(Terrain_Data),settings:Terrain_Settings,terrains:^core.Table(Terrain,.Read),chunks:^core.Table(Terrain_Chunk,.Read),
-    meshes:^core.Table(render.Mesh_Renderer,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),
+    meshes:^core.Table(render.Mesh_Renderer,.Read),generated:^core.Table(render.Generated_Mesh,.Read),worlds:^core.Table(core.World_Transform,.Read),parents:^core.Table(core.Parent,.Read),hidden:^core.Table(render.Hidden,.Read),
     offsets:^core.Table(render.Draw_Offset,.Read),assets:^host.Assets,renderer:^render.Renderer,allocator:runtime.Allocator,frame:core.Frame_Time,view:core.View,poses:^render.Posed_Meshes,
 ) {
     if renderer==nil || assets==nil {return}
@@ -253,7 +253,7 @@ terrain_displace :: proc(
         entry:=data_find(data.ptr,item.source)
         rest:=host.assets_mesh(assets,item.mesh)
         // One not shown draws the mesh of its entity.
-        if !item.shown || !core.has(meshes,e) || !placed || entry==nil || rest==nil || rest.handle==host.ASSETS_MESH_NONE || render.is_hidden(hidden,parents,e) {
+        if !item.shown || !(core.has(meshes,e) || core.has(generated,e)) || !placed || entry==nil || rest==nil || rest.handle==host.ASSETS_MESH_NONE || render.is_hidden(hidden,parents,e) {
             render.posed_drop(poses,e)
             continue
         }

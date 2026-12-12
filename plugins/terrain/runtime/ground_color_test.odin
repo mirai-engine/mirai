@@ -46,7 +46,7 @@ the_nearest_heightfield_chunks_keep_the_color_of_their_ground :: proc(t:^testing
         place:=core.World_Transform{transform={position={piece.low.x,0,piece.low.y},rotation=piece.owner==2?quaternion(w=0.92387953,x=0,y=0.38268343,z=0):1,scale=1}}
         core.add(&w.chunks,e,Terrain_Chunk{owner=owners[piece.owner],depth=piece.depth,revision=1})
         core.add(&w.worlds,e,place)
-        core.add(&w.statics,e,render.Mesh_Renderer{})
+        if i%2==0 {core.add(&w.statics,e,render.Mesh_Renderer{})} else {core.add(&w.generated,e,render.Generated_Mesh{values=render.MATERIAL_VALUES_DEFAULT})}
         _,drawn:=core.entity_map_put(&sync.drawn,e,render.Drawn{})
         testing.expect(t,drawn)
     }
@@ -73,7 +73,7 @@ the_nearest_heightfield_chunks_keep_the_color_of_their_ground :: proc(t:^testing
         view:=core.VIEW_DEFAULT
         view.position={step.view.x,3,step.view.y}
         r.error=""
-        terrain_ground_color(&ground,core.ref(&w.data),core.read(&w.terrains),core.read(&w.chunks),core.read(&w.worlds),core.read(&w.looks),core.read(&w.statics),core.ref(&sync),r,view)
+        terrain_ground_color(&ground,core.ref(&w.data),core.read(&w.terrains),core.read(&w.chunks),core.read(&w.worlds),core.read(&w.looks),core.read(&w.statics),core.read(&w.generated),core.ref(&sync),r,view)
         testing.expectf(t,r.error=="","step %d: %s",i,r.error)
         if !testing.expectf(t,ground.count==4,"step %d: %d chunks keep their color",i,ground.count) {continue}
         for low in step.kept {

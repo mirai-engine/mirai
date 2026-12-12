@@ -105,7 +105,7 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
         for chunk,row in w.chunks.values {
             e:=w.chunks.entities[row]
             testing.expect(t,chunk_entity_matches(&tables,e,chunk.owner,chunk.coord,chunk.depth))
-            shown,_:=core.get(&w.statics,e)
+            shown,_:=render.mesh_of(&w.statics,&w.generated,e)
             testing.expect(t,host.assets_mesh_generated(&assets,shown.mesh))
         }
         if author!=core.NONE {
@@ -123,11 +123,11 @@ incomplete_terrain_chunks_are_reconstructed_without_ghosts_or_changes_to_authors
             } else {testing.expect(t,!core.has(&w.colliders,author))}
         }
         terrain_test_update(&w,&resident,&app)
-        shapes,parents,structure,version:=resident.gc_shapes,resident.gc_parents,assets.structure,w.statics.version
+        shapes,parents,structure,version:=resident.gc_shapes,resident.gc_parents,assets.structure,w.generated.version
         for _ in 0..<5 {terrain_test_update(&w,&resident,&app)}
         testing.expect(t,resident.gc_shapes==shapes && resident.gc_parents==parents)
         testing.expect_value(t,assets.structure,structure)
-        testing.expect_value(t,w.statics.version,version)
+        testing.expect_value(t,w.generated.version,version)
         testing.expect_value(t,w.entities.alive,len(w.ids.values)+2*expected)
     }
 }

@@ -108,7 +108,7 @@ bodies_fall_through_holes_cut_at_run_time_and_far_chunks_leave_out_their_triangl
     chunk:=resident.sources[0].chunks[far]
     testing.expect(t,!chunk.shape.holed)
     shown:=resident.owners[0].chunks[far]
-    if static,has:=core.get(&w.statics,shown);testing.expect(t,has) {testing.expect_value(t,static.material,LAYERS_MATERIAL)}
+    if static,has:=render.mesh_of(&w.statics,&w.generated,shown);testing.expect(t,has) {testing.expect_value(t,static.material,LAYERS_MATERIAL)}
     testing.expect(t,w.data.entries[0].source.revision==2)
     _,hit=phys.raycast({&w.state},{28.5,10,28.5},{0,-1,0})
     testing.expect(t,!hit,"the collider has the hole")

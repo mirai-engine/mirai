@@ -42,6 +42,8 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
     hierarchies:[2]core.Hierarchy;defer for &hierarchy in hierarchies {core.value_free(&hierarchy,type_info_of(core.Hierarchy))}
     propagations:[2]core.Propagation;defer for &propagation in propagations {core.value_free(&propagation,type_info_of(core.Propagation))}
     jumps:core.Jumps
+    slots:core.Table(render.Material_Slots);defer core.table_destroy(&slots)
+    viewmodels:core.Table(render.Viewmodel);defer core.table_destroy(&viewmodels)
     hidden:core.Table(render.Hidden);defer core.table_destroy(&hidden)
     carried:core.Table(core.Carried);defer core.table_destroy(&carried)
     elsewhere:core.Table(render.Drawn_Elsewhere);defer core.table_destroy(&elsewhere)
@@ -99,7 +101,7 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
                     if marker.coord!=([3]i32{}) {continue}
                     e:=w.chunks.entities[row]
                     world,_:=core.get(&poses[current],e)
-                    tint,_:=core.get(&w.looks,e)
+                    tint:=render.appearance_of(&w.looks,&w.generated,e)
                     instance,usable:=render.mesh_instance(app.assets,{mesh=preview},mm.transform_matrix(world.transform),tint)
                     testing.expect(t,usable)
                     instance.object_id,instance.copy_owner,instance.copy_variant,instance.replace_source=u64(e),99,1,true
@@ -110,7 +112,7 @@ shared_terrain_chunks_remain_visible_after_duplicate_copy_and_preview_retirement
             outlines:core.Table(render.Outline);defer core.table_destroy(&outlines)
             outline_styles:=render.OUTLINE_STYLES_DEFAULT
             lives:core.Table(render.Material_Live);defer core.table_destroy(&lives)
-            render.render_sync(&sync,app,{},core.FRAME_TIME_DEFAULT,{},core.read(&poses[current]),core.read(&w.statics),core.read(&w.looks),core.read(&lives),core.read(&hidden),core.read(&carried),core.read(&elsewhere),core.read(&w.parents),{},core.read(&suns),core.read(&points),core.read(&spots),core.read(&rects),core.read(&emissions),core.read(&skies),{},core.read(&posts),{},{},{},core.read(&highlights),core.read(&outlines),{&outline_styles},core.read(&offsets),core.read(&layers),{},{},{},{},nil,nil,nil,{})
+            render.render_sync(&sync,app,{},core.FRAME_TIME_DEFAULT,{},core.read(&poses[current]),core.read(&w.statics),core.read(&w.generated),core.read(&slots),core.read(&w.looks),core.read(&lives),core.read(&hidden),core.read(&carried),core.read(&elsewhere),core.read(&w.parents),{},core.read(&suns),core.read(&points),core.read(&spots),core.read(&rects),core.read(&emissions),core.read(&skies),{},core.read(&posts),{},{},{},core.read(&highlights),core.read(&outlines),{&outline_styles},core.read(&offsets),core.read(&layers),{},{},{},{},nil,nil,core.read(&viewmodels),{})
             host.app_frame_end(app)
         }
         if pass==4 {continue}
@@ -207,7 +209,7 @@ restored_entity_handles_do_not_turn_authors_into_cached_terrain_chunks :: proc(t
     epoch:=w.data.epoch
     core.entities_copy(&w.entities,&authors)
     core.table_clear(&w.chunks);core.table_clear(&w.parents);core.table_clear(&w.transforms)
-    core.table_clear(&w.statics);core.table_clear(&w.colliders);core.table_clear(&w.looks)
+    core.table_clear(&w.statics);core.table_clear(&w.generated);core.table_clear(&w.colliders);core.table_clear(&w.looks)
     core.add(&w.transforms,owner,core.TRANSFORM_IDENTITY)
     core.add(&w.statics,owner,render.Mesh_Renderer{})
     duplicate:=core.create(&w.entities)
@@ -235,7 +237,7 @@ restored_entity_handles_do_not_turn_authors_into_cached_terrain_chunks :: proc(t
             parent,_:=core.get(&w.parents,e)
             testing.expect(t,!core.has(&w.ids,e) && parent.entity==author)
             if chunk.coord==([3]i32{}) {
-                shown,_:=core.get(&w.statics,e)
+                shown,_:=render.mesh_of(&w.statics,&w.generated,e)
                 testing.expect_value(t,shown.mesh,resident_source_find(&resident,id,author).chunks[0].mesh)
             }
             count+=1
@@ -308,14 +310,14 @@ changing_the_source_retires_only_previous_chunks_before_publishing_the_new_shape
     for e in current {
         chunk,_:=core.get(&w.chunks,e)
         parent,_:=core.get(&w.parents,e)
-        shown,_:=core.get(&w.statics,e)
+        shown,_:=render.mesh_of(&w.statics,&w.generated,e)
         testing.expect(t,core.alive(&w.entities,e) && !core.has(&w.ids,e) && chunk.owner==owner && parent.entity==owner && host.assets_mesh_generated(&assets,shown.mesh))
     }
-    built,structure,version,loads,markers_version:=resident.stats.built,assets.structure,w.statics.version,w.data.stats.loads,w.terrains.version
+    built,structure,version,loads,markers_version:=resident.stats.built,assets.structure,w.generated.version,w.data.stats.loads,w.terrains.version
     for _ in 0..<10 {terrain_test_update(&w,&resident,&app)}
     testing.expect_value(t,resident.stats.built,built)
     testing.expect_value(t,assets.structure,structure)
-    testing.expect_value(t,w.statics.version,version)
+    testing.expect_value(t,w.generated.version,version)
     testing.expect_value(t,w.data.stats.loads,loads)
     testing.expect_value(t,w.terrains.version,markers_version)
     testing.expect(t,len(w.chunks.values)==(preloaded?6:2) && len(w.colliders.values)==(preloaded?6:2),"stable updates keep the replacement source and its colliders")
@@ -368,7 +370,7 @@ terrain_test_write :: proc(t:^testing.T,assets:^host.Assets,path:string,source:^
 }
 
 terrain_test_tables :: proc(w:^Terrain_Test_World) -> Chunk_Tables {
-    return {core.commands_of(test_world_ref(&w.w)),&w.chunks,core.read(&w.transforms),core.read(&w.parents),core.read(&w.ids),&w.colliders,&w.statics,&w.looks,&w.grounds,&w.collider_fields}
+    return {core.commands_of(test_world_ref(&w.w)),&w.chunks,core.read(&w.transforms),core.read(&w.parents),core.read(&w.ids),&w.colliders,&w.statics,&w.looks,&w.generated,&w.grounds,&w.collider_fields}
 }
 
 // A dig in the world edits the terrain it touches, in the space of its source;
@@ -677,11 +679,11 @@ terrain_runtime_publishes_only_dirty_chunks_and_copies_play_and_rollback_with_co
     _,loaded:=source_load(&disk,path,&types);testing.expect(t,loaded)
     testing.expect_value(t,source_value(&disk,{2,0,2}) or_else 0,f32(0))
     calls,temps:=allocator.requests,temporary.requests
-    version,structure,built:=w.statics.version,assets.structure,resident.stats.built
+    version,structure,built:=w.generated.version,assets.structure,resident.stats.built
     for _ in 0..<10 {terrain_test_update(w,&resident,&app)}
     stable_calls,stable_temps:=allocator.requests,temporary.requests
     testing.expect_value(t,stable_calls,calls);testing.expect_value(t,stable_temps,temps)
-    testing.expect_value(t,w.statics.version,version);testing.expect_value(t,assets.structure,structure)
+    testing.expect_value(t,w.generated.version,version);testing.expect_value(t,assets.structure,structure)
     testing.expect_value(t,resident.stats.built,built);testing.expect_value(t,w.data.stats.loads,u64(1))
     copy_world:=&worlds[1]
     test_world_copy(&copy_world.w,&w.w)
