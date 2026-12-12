@@ -1,5 +1,6 @@
 package host
 
+import "core:fmt"
 import "core:testing"
 import "core:time"
 import "mirai:asset"
@@ -7,6 +8,8 @@ import "mirai:core"
 import render "mirai:render"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
+import "mirai:std/base"
+import mm "mirai:std/math"
 
 @(private="file")
 Capture_Seen :: struct {scene:[4]f32,player:[4]i32,ran:bool}
@@ -60,4 +63,63 @@ a_world_drawn_off_the_window_fills_the_image :: proc(t:^testing.T) {
     defer delete(after,app.allocator)
     testing.expect(t,complete && app.stats.frames>before+1,"the capture settles after the upload")
     testing.expect(t,!app_assets_uploading(app) && !render.mesh_upload_pending(app.renderer,request))
+}
+
+@(test)
+opening_waits_for_the_arriving_mesh_and_its_first_glass_pass :: proc(t:^testing.T) {
+    shared_device.hold(t)
+    root:=base.test_folder(t,"opening-glass")
+    if root=="" {return}
+    pane:=base.Asset_Id{9,1}
+    types:asset.Types
+    asset.types_init(&types)
+    defer asset.types_destroy(&types)
+    points:=[3][3]f32{{-2,0,-2},{2,0,-2},{0,0,2}}
+    vertices:[3]asset.Vertex
+    for p,i in points {vertices[i]={position=p,normal=mm.normal_pack({0,1,0}),color=0xffffffff}}
+    if !testing.expect_value(t,mesh_save_test(fmt.tprintf("%s/pane.mesh",root),&types,pane,vertices[:],{0,2,1}),asset.Error.None) {return}
+    info,ok:=test_info(t,Input_Test_World)
+    if !ok {return}
+    defer test_info_destroy(&info)
+    info.loops[.Game][.Render]=proc(_,_,_,_:rawptr) {}
+    app,error,cause:=app_create({info=&info,window=true,window_desc={size={96,64},hidden=true},
+        fixed_dt=1.0/60,threads=1,assets_root=root,render_later={.Glass}})
+    if app==nil {
+        testing.expectf(t,rhi.gpu_skip_allowed(),"GPU application: %v %s",error,cause)
+        return
+    }
+    defer app_destroy(app)
+    app.world=app_world_create(app)
+    if !testing.expect(t,app.world!=nil) {return}
+    w:=cast(^Input_Test_World)app.world
+    r:=app.renderer
+    app.camera={position={0,5,0},forward={0,-1,0},up={0,0,-1},fov_y=60,near=0.05,far=100,exposure=CAMERA_DEFAULT.exposure}
+    before:=render.renderer_pipelines_asked(r)
+    glass:=render.DEFAULT_MATERIAL
+    glass.opacity,glass.alpha_mode,glass.transmission=0.6,.Blend,1
+    if !testing.expect(t,render.materials_set(r,{glass}) && r.pipelines_async && app.assets.arrive) {return}
+    render.scene_set_environment(r,{},{})
+    start:=time.tick_now()
+    shown:=false
+    for !w.frame.view_ready && time.tick_since(start)<60*time.Second {
+        if !testing.expect(t,app_frame_begin(app)) {return}
+        app_game_frame(app,app.world)
+        if !shown {
+            if mesh:=assets_mesh_shown(app.assets,pane);mesh!=nil {
+                shown=render.scene_update(r,0,{{object_id=1,mesh=mesh.handle,transform=1,material=1,tint=1}},true)
+            }
+        }
+        app_frame_end(app)
+        if !testing.expect(t,app.stats.ticks==0 && (!w.frame.view_ready || shown && app_pending(app)=={})) {return}
+    }
+    if !testing.expect(t,w.frame.view_ready,app_draw_problem(app)) {return}
+    records:[64]render.Pipeline_Record
+    n,lost:=render.renderer_pipeline_records(r,before,render.renderer_pipelines_asked(r),records[:])
+    bound:=false
+    for record in records[:n] {
+        if record.featured && record.feature==.Glass && record.used!={} {bound=true}
+    }
+    testing.expect(t,bound && lost==0,"the first complete draw bound glass before accepting input")
+    testing.expect(t,app_frame(app) && app.stats.ticks==1 && !w.input.awaiting_view)
+    testing.expectf(t,rhi.device_validation_errors(app.device)==0,"%s",rhi.device_validation_message(app.device))
 }
