@@ -227,8 +227,9 @@ batch that casts shadows.
   Uses host `rhi.Memory.Staging` per flight + immediate; failed reservation keeps dirty ranges.
 - **Pools (`render/pools.odin`).** `pool_room`/`pool_reserve` grow with slack and GPU-copy old
   contents. OOM skips the request, sets `Stats.problem`, and blocks retries of that size until
-  equal bytes are freed. The CPU vertex and index mirrors reserve virtual address space up to
-  the device storage range, commit pages as needed and decommit them on `meshes_clear`.
+  equal bytes are freed. The CPU mirrors of vertices, indices and software BVH nodes reserve
+  virtual address space up to the device storage range, commit pages on demand and decommit
+  them on `meshes_clear`.
   Native BLAS refinements share a `BLAS_INPUT_TRIANGLES` target. Immediate geometry includes
   the mandatory cut in its submission. After a refusal the mesh keeps its pooled source, releases
   its upload slot and waits for at least `POOL_RETRY_BYTES` to go. Other meshes can proceed.

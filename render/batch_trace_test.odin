@@ -8,6 +8,7 @@ import "core:math/linalg"
 import "core:testing"
 import "mirai:rhi"
 import "mirai:rhi/shared_device"
+import "mirai:std/base"
 
 // A box of size 1, counter-clockwise seen from outside.
 @(private = "file")
@@ -404,8 +405,23 @@ gpu_batch_blocks_upload_before_the_swap :: proc(t: ^testing.T) {
 		fmt.printfln("%v gpu_resource_start=%d peak=%d node_bytes=%d node_commit=%d worst_node_resize_ms=%.3f",
 		             mode, start.resource_bytes, peak_live, len(s.blas_nodes) * size_of(Gpu_Bvh_Node),
 		             s.pool_regions[.Node].committed, worst_growth)
+		if !r.hardware_rt {
+			held := s.pool_regions[.Node].committed
+			used := len(s.blas_nodes) * size_of(Gpu_Bvh_Node)
+			testing.expect(t, held >= used && held <= used + base.REGION_STEP)
+			for _ in 0..<3 {
+				cancelled, error := batch_stage(r, r.world_key, desc, items[:min(BLOCK, COUNT)])
+				if !testing.expect_value(t, error, "") {return}
+				testing.expect(t, batch_remove(r, cancelled))
+				testing.expect_value(t, len(b.drawn), len(blocks[1]))
+			}
+			// Appending before pool_store reuses a hole takes at most one block of scratch.
+			testing.expect(t, s.pool_regions[.Node].committed <= held + 2 * BLOCK * size_of(Gpu_Bvh_Node))
+		}
 		for handle in blocks[1] {testing.expect(t, batch_remove(r, handle))}
 		testing.expect(t, b.slots == 0 && len(b.drawn) == 0 && len(b.hw) == 0 && len(b.traced) == 0)
+		meshes_clear(r)
+		testing.expect_value(t, s.pool_regions[.Node].committed, 0)
 		testing.expectf(t, rhi.device_validation_errors(d) == 0, "%s", rhi.device_validation_message(d))
 	}
 }

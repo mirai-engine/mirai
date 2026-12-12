@@ -589,13 +589,16 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	pools_ok := true
 	if r.device != nil {
 		words := int(min(rhi.device_info(r.device).max_storage_range / 4, u64(max(u32))))
-		v, i: bool
+		v, i, n: bool
 		s.vertices, v = base.region_dynamic(&s.pool_regions[.Vertex], u32, words)
 		s.indices, i = base.region_dynamic(&s.pool_regions[.Index], u32, words)
-		pools_ok = v && i
+		nodes := words * size_of(u32) / size_of(Gpu_Bvh_Node)
+		s.blas_nodes, n = base.region_dynamic(&s.pool_regions[.Node], Gpu_Bvh_Node, nodes)
+		pools_ok = v && i && n
 	} else {
 		s.vertices = make([dynamic]u32, a)
 		s.indices = make([dynamic]u32, a)
+		s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	}
 	s.meshes = make([dynamic]Mesh_Record, a)
 	s.poses = make([dynamic]Pose_Slot, a)
@@ -607,7 +610,6 @@ scene_init :: proc(r: ^Renderer) -> bool {
 	skin_pool_init(&s.morph_deltas, a)
 	skin_pool_init(&s.morph_weights, a)
 	skin_pool_init(&s.tangent_welds, a)
-	s.blas_nodes = make([dynamic]Gpu_Bvh_Node, a)
 	s.blas_triangles = make([dynamic]Gpu_Bvh_Triangle, a)
 	s.free_meshes = make([dynamic]u32,a)
 	s.colors = make([dynamic]Pool_Range,a)
@@ -3532,7 +3534,7 @@ scene_destroy :: proc(r: ^Renderer) {
 	delete(s.poses)
 	delete(s.free_poses)
 	delete(s.pose_active)
-	delete(s.blas_nodes)
+	if s.pool_regions[.Node].data != nil {base.region_release(&s.pool_regions[.Node])} else {delete(s.blas_nodes)}
 	delete(s.blas_triangles)
 	delete(s.free_meshes);delete(s.mesh_dirty);delete(s.colors)
 	for ranges in s.pool_free {delete(ranges)}
