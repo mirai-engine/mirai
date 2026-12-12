@@ -93,8 +93,9 @@ Locomotion is the `Match_Profile` of `Animation.asset` (`.character`):
   automatically (model faces `-Z`, [facing](../../mirai-physics/SKILL.md#library-invariants)) and
   drives `mantle` warp/root motion. Matching and stride warping use velocity relative to the
   standing contact point when walking or crouching, and to the current when swimming in fluid.
-  A jump keeps the last support velocity as its inertial frame, even beyond probe reach. The
-  takeoff wish is already relative. Later air control gives a world velocity, so the bridge
+  A jump keeps the takeoff velocity of the support as its inertial frame until physics lands.
+  On contact, measured motion uses the new support even before locomotion leaves the air mode.
+  The takeoff wish is already relative. Later air control gives a world velocity, so the bridge
   subtracts the inherited motion across the character's up. A fall without a jump uses world
   motion. A probe below a detached character never chooses its frame. `Match_Goal.reference`
   records the frame velocity in world axes. `animation_match` returns it through rollback.

@@ -187,6 +187,7 @@ a_bodyless_walker_feeds_the_matching_from_its_motion :: proc(t:^testing.T) {
 @(test)
 matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) {
     deck:=mm.Vec3{30,2,-6}
+    landing:=mm.Vec3{-10,0,4}
     current:=mm.Vec3{-4,0,1}
     step:=mm.Vec3{0,0,-2}
     b:Bridge
@@ -207,7 +208,8 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
         // The jump carries the speed of the deck even when the probe loses it.
         {locomotion.MODE_FALLING,false,false,true,deck+rise,step,rise,false},
         {locomotion.MODE_FALLING,false,false,true,deck+step,air,step,false},
-        {locomotion.MODE_FALLING,true,false,true,deck,air,{},false},
+        // Physics has landed on another support. The wish still came from air control.
+        {locomotion.MODE_FALLING,true,false,true,landing,air,{},false},
         {locomotion.MODE_WALKING,true,false,false,deck,step,{},true},
         {locomotion.MODE_CROUCHING,true,false,false,deck+step,step,step,true},
         {locomotion.MODE_WALKING,true,true,false,deck+step,step,step,true},
@@ -218,6 +220,7 @@ matching_and_stride_follow_motion_relative_to_the_support :: proc(t:^testing.T) 
         ground:=core.edit(&b.tables.found,b.actor)
         ground.standing=c.standing
         ground.ground_velocity=deck if c.standing else {}
+        if c.jumped && c.standing {ground.ground_velocity=landing}
         ground.fluid={.In_Fluid} if c.wet else {}
         state:=core.edit(&b.tables.states,b.actor)
         state.mode,state.desired,state.jumped=c.mode,c.desired,c.jumped
