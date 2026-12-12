@@ -23,7 +23,7 @@ import "mirai:std/jobs"
 // renderer sharing their turn with the reads of larger levels. The
 // rows of the materials that waited take it (assets_arrivals_settle) and what
 // the GPU samples asks for its larger levels. A mesh render sync draws
-// arrives so too, its geometry over frames when it is large, and a structure
+// arrives so too, its geometry over frames, and a structure
 // change names it to what waited. No frame reads, decodes or uploads a whole
 // texture for a material or a mesh for what draws it.
 
@@ -91,7 +91,7 @@ app_textures_stream :: proc(app:^App) {
                 if !texture_read_take(app,read) {continue}
             } else {
                 if assets_arriving(a,id) {
-                    // A large mesh waits for room in the uploads of the renderer; what follows it goes.
+                    // A mesh waits for room in the uploads of the renderer; what follows it goes.
                     if !app_assets_take(app,&read.prepared,over_frames=mesh) {continue}
                     if assets_loaded(a,id) && mesh {assets_structure_changed(a,id)}
                     // Its file changed after the job read it: it is read again.

@@ -515,6 +515,7 @@ gpu_deferred_geometry_draws_and_traces_together :: proc(t: ^testing.T) {
 		scene_given(r, nil, nil, sun, sky)
 		meshes_clear(r)
 		if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+		testing.expect_value(t, r.hardware_rt, mode != .Software && r.hardware_rt_verified)
 		empty, _, _, blank := golden_capture(r)
 		defer delete(empty)
 		ahead, made := mesh_ahead_make(g, 1, !r.hardware_rt, context.allocator, generated = true)
@@ -602,4 +603,83 @@ gpu_deferred_geometry_draws_and_traces_together :: proc(t: ^testing.T) {
 	}
 	testing.expectf(t, rhi.device_validation_errors(f.device) == 0, "validation: %s",
 		rhi.device_validation_message(f.device))
+}
+
+// One setting change starts the migration. The old tracer covers every frame
+// until the entire set is ready, including a turn away and back.
+@(test)
+gpu_native_migration_keeps_software_coverage_and_can_reverse :: proc(t: ^testing.T) {
+	if !SOFTWARE_TRACER {return}
+	f: Fixture
+	settings := DEFAULT_SETTINGS
+	settings.trace_mode, settings.gi_enabled, settings.taa = .Software, false, false
+	if !fixture_init(t, &f, 96, 64, settings) {return}
+	defer fixture_destroy(&f)
+	r := f.renderer
+	if !r.hardware_rt_verified {return}
+	g, built := uploads_grid(84)
+	if !testing.expect(t, built) {return}
+	COUNT :: 32
+	instances: [COUNT]Instance_Desc
+	for &desc, i in instances {
+		mesh, ok := mesh_add_geometry(r, g, nil)
+		if !testing.expect(t, ok) {return}
+		desc = {object_id = u64(i+1), mesh = mesh, transform = 1, tint = {1, 0.1, 0.05}}
+		desc.transform[0, 3] = f32(i * 100)
+	}
+	sun := Sun_Desc{direction = {0.05, 1, 0.02}, color = 1, illuminance = 3, enabled = true}
+	camera := Camera{position = {42, 90, 42}, forward = {0, -1, 0}, up = {0, 0, -1},
+		fov_y = 60, near = 0.1, far = 1000, exposure = UNIT_EXPOSURE}
+	if !testing.expect(t, scene_given(r, instances[:], nil, sun, {sky = {0.1, 0.3, 0.7}})) {return}
+	if !testing.expect(t, renderer_frame(r, {camera = camera}), r.error) {return}
+	reference, _, _, captured := renderer_capture(r, context.allocator)
+	defer delete(reference)
+	if !testing.expect(t, captured) {return}
+	for reverse in ([]bool{true, false}) {
+		settings.trace_mode = .Hardware if reverse else .Auto
+		if !testing.expect(t, renderer_apply_settings(r, settings), r.error) {return}
+		testing.expect_value(t, r.settings.trace_mode, settings.trace_mode)
+		testing.expect(t, !hardware_ray_tracing_active(r) && r.hardware_rt_note != "")
+		if !reverse {r.scene.pool_bytes_max = 4096}
+		peak, total, frames := 0, 0, 0
+		peak_bytes: u64
+		variant := camera
+		start := time.tick_now()
+		for i in 1..=24 {
+			report: Transfer_Report
+			r.transfers = &report
+			if i == 2 {variant.forward = {0, 1, 0}} else {variant = camera}
+			ok := renderer_frame(r, {camera = variant, camera_cut = true})
+			r.transfers = nil
+			if !testing.expect(t, ok, r.error) {return}
+			frames = i
+			total += report.blases
+			peak = max(peak, report.blases)
+			peak_bytes = max(peak_bytes, report.geometry_bytes)
+			testing.expect(t, report.geometry_bytes <= UPLOAD_FRAME_BYTES)
+			testing.expect(t, report.deferred_bytes <= UPLOAD_FRAME_BYTES)
+			testing.expect_value(t, r.scene.hidden_count, 0)
+			for &m in r.scene.meshes {
+				testing.expect(t, ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt))
+			}
+			pixels, _, _, read := renderer_capture(r, context.allocator)
+			defer delete(pixels)
+			testing.expect(t, read && (mem.compare(pixels, reference) == 0) == (i != 2))
+			if !reverse && i == 2 {
+				testing.expect(t, !r.hardware_rt && total == 0 && r.scene.refused.blases > 0)
+				r.scene.pool_bytes_max = 0
+				geometry_released(&r.scene, 1 << 30)
+			}
+			if reverse && i == 1 {
+				settings.trace_mode = .Software
+				testing.expect(t, renderer_apply_settings(r, settings), r.error)
+				testing.expect(t, !geometry_uploads_left(&r.scene))
+			}
+			if reverse && i == 3 || !reverse && r.hardware_rt {break}
+		}
+		fmt.printfln("switch reverse=%v frames=%d builds=%d peak=%d bytes=%d with readback %.3f ms",
+			reverse, frames, total, peak, peak_bytes, time.duration_milliseconds(time.tick_since(start)))
+		testing.expect(t, frames >= 3 && peak <= GEOMETRY_UPLOADS && total > 0)
+		testing.expect_value(t, hardware_ray_tracing_active(r), !reverse)
+	}
 }

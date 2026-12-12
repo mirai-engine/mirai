@@ -1940,9 +1940,9 @@ Assets_Take :: enum u8 {
 // what asks for it then loads it. over_frames: a texture whose levels take
 // more than LOAD_FRAME_BYTES gets those of side render.TEXTURE_TAIL at once
 // and the others over the frames that follow (render.texture_add_over_frames);
-// a mesh that gives the pools more than that at once gives them its geometry
-// over the frames that follow, the copy of the CPU too, and no instance draws
-// it until all of it went (render.mesh_add_over_frames). What is taken so is
+// every mesh gives the pools its geometry over frames, including the CPU
+// copy. No instance draws it before its mandatory ray cut is ready
+// (render.mesh_add_over_frames). What is taken so is
 // read from prepared until then. Call assets_commit before the next frame.
 assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false,caller:=#caller_location) -> Assets_Take {
     id:=prepared.source.id
@@ -2010,12 +2010,12 @@ assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false,calle
     return taken
 }
 
-// Whether a prepared asset goes over frames when it is taken so: it gives
-// a renderer more than LOAD_FRAME_BYTES at once, and is a mesh or a texture
-// with levels larger than render.TEXTURE_TAIL.
+// Even small meshes can fill a frame together. The renderer meters their
+// actual ranges, including native inputs, alongside streamed texture levels.
 assets_prepared_split :: proc(prepared:^Assets_Prepared) -> bool {
-    if !prepared.ok || !prepared.renderer || prepared.cost<=LOAD_FRAME_BYTES {return false}
-    return prepared.kind==.Mesh || prepared.kind==.Texture && render.texture_tail_first(prepared.levels.data)>0
+    if !prepared.ok || !prepared.renderer {return false}
+    return prepared.kind==.Mesh || prepared.kind==.Texture && prepared.cost>LOAD_FRAME_BYTES &&
+        render.texture_tail_first(prepared.levels.data)>0
 }
 
 // The bytes a prepared asset gives the renderer in the frame it is taken:

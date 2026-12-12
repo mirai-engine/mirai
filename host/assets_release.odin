@@ -29,7 +29,7 @@ Release_Call :: struct {
 
 // Gives the assets what a job prepared (assets_take) and takes it from the
 // caller, which finds it zeroed: what it read is freed in a job once the
-// renderer no longer reads it. over_frames: a texture or a mesh larger than
+// renderer no longer reads it. over_frames: a mesh or a texture larger than
 // LOAD_FRAME_BYTES goes over the frames that follow (app_assets_uploading).
 // False, with prepared as it was and nothing taken, when it waits for a
 // later frame: the renderer takes the levels of other textures. What it

@@ -42,7 +42,7 @@ Upload_Range :: struct {
 // Its block of each pool (its clusters apart from the rest of its block of
 // the index pool), the tables and trees of its cuts.
 @(private)
-UPLOAD_RANGES :: 3 + 3 * asset.MESH_RAY_LEVELS
+UPLOAD_RANGES :: 3 + 5 * asset.MESH_RAY_LEVELS
 
 @(private)
 Geometry_Upload :: struct {
@@ -89,11 +89,15 @@ mesh_upload_pending :: proc(r: ^Renderer, request: Mesh_Upload) -> bool {
 	return false
 }
 
-// Whether a mesh is not drawn yet because its geometry still goes to the GPU.
+// Whether a mesh is unavailable for drawing, including a refused native cut.
 mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {return mesh_pending(&r.scene, u32(mesh))}
 
 @(private)
 mesh_pending :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
+	if s.tlas_off && int(mesh) < len(s.meshes) {
+		m := &s.meshes[mesh]
+		if m.blas_retry != 0 && !ray_cut_traceable(m^, ray_cut_always(m^), true) {return true}
+	}
 	return mesh_transfer(s, mesh) != nil
 }
 
@@ -221,7 +225,11 @@ upload_start :: proc(r: ^Renderer, e: Geometry_Upload) -> Mesh_Upload {
 // half while geometry waits too. The geometry takes what they left.
 @(private)
 textures_upload_budget :: proc "contextless" (s: ^Scene_State) -> u64 {
-	return UPLOAD_FRAME_BYTES / 2 if geometry_uploads_left(s) else UPLOAD_FRAME_BYTES
+	if s.geometry_dirty && (s.migrating || s.refused.blases > 0) {return UPLOAD_FRAME_BYTES / 2}
+	for &e in s.uploads.entries {if e.active {return UPLOAD_FRAME_BYTES / 2}}
+	// A refinement can enter during publication, after the texture copies.
+	if s.tlas_off && s.geometry_dirty {return UPLOAD_FRAME_BYTES - GEOMETRY_UPLOADS * size_of(Gpu_Mesh)}
+	return UPLOAD_FRAME_BYTES
 }
 @(private)
 geometry_upload_budget :: proc "contextless" (s: ^Scene_State) -> u64 {
@@ -323,35 +331,39 @@ mesh_filled :: proc(s: ^Scene_State, mesh: u32) {
 	}
 }
 
-// Whether the inputs blas_inputs_add would give the cuts of a mesh now take
-// more than a frame uploads.
-@(private)
-blas_inputs_over :: proc(r: ^Renderer, m: ^Mesh_Record) -> bool {
-	return u64(blas_inputs_cost(r, m)) * 12 * size_of(u32) > UPLOAD_FRAME_BYTES
-}
-
 // The inputs whose room blas_inputs_add just took for the cuts of a mesh are
 // decoded and go to the GPU with the uploads of the frames, and its BLAS is
 // built once they went (inputs_queued). The queue has room.
 @(private)
-blas_inputs_queue :: proc(r: ^Renderer, mesh: u32, staged: ^Geometry_Upload) -> u64 {
+blas_inputs_queue :: proc(r: ^Renderer, mesh: u32, staged: ^Geometry_Upload, tables: bool) -> u64 {
 	m := r.scene.meshes[mesh]
 	e := Geometry_Upload{inputs = true}
 	e.request.mesh = Mesh_Handle(mesh)
+	// A small mesh can send both phases in its first turn. Its tables are
+	// already among these ranges and have just been partitioned in place.
+	together := staged != nil && !staged.done
+	if together {
+		e = staged^
+		e.inputs = true
+	}
 	for ray, k in m.rays[:m.ray_count] {
+		if !together && (tables || m.tested != 0 && ray.input_indices > 0 && ray.blas == 0) {
+			if staged != nil {range_remove(&r.scene.pool_dirty[.Index], {ray.table_word, ray.table_count})}
+			upload_add(&e, {pool = .Index, first = ray.table_word, count = ray.table_count})
+		}
 		if ray.blas != 0 || ray.input_indices == 0 {continue}
 		upload_add(&e, {pool = .Vertex, first = ray.input_vertex, count = ray.input_vertices, fill = .Inputs, ray = u8(k)})
 		upload_add(&e, {pool = .Index, first = ray.input_index, count = ray.input_indices, fill = .Inputs, ray = u8(k)})
 	}
 	if staged == nil {
-		e.refinement = true
+		e.refinement = !r.hardware_rt || ray_cut_traceable(m, ray_cut_always(m), true)
 		return upload_start(r, e).serial
 	}
 	e.active, e.request, e.start = true, staged.request, staged.start
 	staged^ = e
 	return e.request.serial
 }
-#assert(UPLOAD_RANGES >= 2 * asset.MESH_RAY_LEVELS)
+#assert(UPLOAD_RANGES >= 3 * asset.MESH_RAY_LEVELS)
 
 @(private)
 upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -> []u8 {
@@ -364,17 +376,24 @@ upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -
 	return nil
 }
 
-// Only expose a complete mesh between frames. Native input decoding
-// needs the tables and pages, so it follows the last geometry range.
+// Only expose a complete mesh between frames. After a refusal the source
+// is in the pools, so the caller and the slot can move on independently.
 @(private)
 geometry_uploads_install :: proc(r: ^Renderer) {
 	s := &r.scene
+	changed := s.geometry_dirty
 	for &e in s.uploads.entries {
 		if !e.active || !e.done {continue}
+		changed = true
 		mesh := u32(e.request.mesh)
 		m := s.meshes[mesh]
 		if !e.refinement && !ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt) {
-			s.geometry_dirty = true
+			if m.blas_retry != 0 && m.blas_retry > s.released {
+				transfer_event(r, .Mesh_Cancelled, mesh, 0, e.request.serial, e.start)
+				e = {}
+			} else {
+				s.geometry_dirty = true
+			}
 			continue
 		}
 		if e.inputs {transfer_event(r, .Inputs_Ready, mesh, 0, e.request.serial, e.start)}
@@ -382,6 +401,13 @@ geometry_uploads_install :: proc(r: ^Renderer) {
 		refinement := e.refinement
 		e = {}
 		if !refinement {mesh_shown(r, mesh)}
+	}
+	// Continuous instance edits or refused optional cuts need not delay the switch.
+	if s.migrating && changed {
+		for &m in s.meshes {
+			if m.vertex_count > 0 && !ray_cut_traceable(m, ray_cut_always(m), true) {return}
+		}
+		renderer_apply_settings(r, r.settings)
 	}
 }
 

@@ -153,7 +153,7 @@ a_mesh_prepared_on_another_thread_loads_as_asking_for_it :: proc(t:^testing.T) {
     big.renderer=false
     small:=&work.prepared[1]
     small.renderer=true
-    testing.expect(t,!assets_prepared_split(small) && assets_prepared_cost(small,over_frames=true)==small.cost)
+    testing.expect(t,assets_prepared_split(small) && assets_prepared_cost(small,over_frames=true)==0)
     assets_take(&a,big)
     testing.expect(t,assets_loaded(&a,BIG))
     mesh:=assets_mesh(&a,BIG)

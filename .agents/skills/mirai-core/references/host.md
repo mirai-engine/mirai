@@ -215,8 +215,8 @@ allocate.
   `LOAD_FRAME_SECONDS` and `LOAD_FRAME_BYTES` (`assets_load_share`/`alone`/`whole` with
   `LOAD_WHOLE_FRAME_SECONDS`, `load_under_way`). A reserved first asset takes its turn even
   during an urgent load. A section gives back priority when the source leaves and releases its
-  reservation on cancellation, before background reads finish. Oversized textures
-  (`over_frames=true`, `TEXTURE_TAIL`) and meshes upload over frames
+  reservation on cancellation, before background reads finish. With `over_frames=true`,
+  oversized textures (above `TEXTURE_TAIL`) and **all** prepared meshes upload over frames
   ([residency](../../mirai-rendering/references/materials.md#residency-by-sampling), [several
   frames](../../mirai-rendering/references/scene.md#geometry-over-several-frames),
   `app_assets_uploading`); far meshes publish whole via `assets_mesh_publish` +
@@ -224,9 +224,9 @@ allocate.
 - **Arrival streaming (`assets_streaming.odin`):** with jobs + renderer (`Assets.arrive`),
   materials/meshes stream in background (`ASSET_ARRIVALS`, `assets_arrivals_settle`,
   `assets_mesh_shown`, `app_assets_arriving`) without blocking a frame; while a load is under
-  way they have the whole frame (`assets_load_follow`), a large mesh costs its frame nothing and
-  one waiting for upload room lets the next go. Resume at the first ready arrival or level
-  the budget missed. Direct `assets_texture`/`assets_mesh` loads whole.
+  way they have the whole frame (`assets_load_follow`). The renderer charges mesh copies to its
+  shared upload budget. An arrival waiting for upload room lets the next go. Resume at the first
+  ready arrival or level the budget missed. Direct `assets_texture`/`assets_mesh` loads whole.
 - **Job release (`assets_release.odin`):** `app_assets_take`/`release`/`release_file`/
   `app_release` free prepared data in background (`app_assets_releases_step` in
   `app_frame_begin`). Reserve ownership before lending any source to the renderer. Keep it
