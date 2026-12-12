@@ -72,6 +72,7 @@ Sync :: struct {
     written:core.Changes,    // of Transform since the last tick: what another function wrote
     budget:int,   // what the tick may still make or let go
     waiting:bool, // something waits for the next tick
+    reason:Full_Sync_Reason, // when changed_sync returned false
     retry_all:bool, // a pending change cannot be recovered from the empty links
     resimulating:bool, // the tick ran before: what a job prepares is waited for here (Collider_Meshes)
     unmade:bool,  // a body, a character or a shape found no room
@@ -197,7 +198,7 @@ physics_step :: proc(
         }
         // Without room for their links the bodies wait for the next tick.
         if synced=links_reserve(&s);synced {
-            creating:=host.profile_part(app,"physics bodies and shapes")
+            creating:=full_body_scope(app,s.reason)
             // What does not move first: a body waits for the ground it would fall through.
             for row in 0..<core.count(colliders) {
                 if e:=core.entity_at(colliders,row);!core.has(rigids,e) && !core.has(characters,e) {entity_sync(&s,e)}
@@ -414,8 +415,27 @@ sealed_key :: proc(s:^Sync) -> u64 {
 
 @(private)
 require_full_sync :: proc(s:^Sync,reason:Full_Sync_Reason) -> bool {
+    s.reason=reason
     s.state.full_syncs[reason]+=1
     return false
+}
+
+@(private)
+full_body_scope :: proc "contextless" (app:^host.App,reason:Full_Sync_Reason) -> base.Profile_Scope {
+    switch reason {
+    case .Initial:       return host.profile_part(app,"physics bodies initial")
+    case .Retry:         return host.profile_part(app,"physics bodies retry")
+    case .Hierarchy:     return host.profile_part(app,"physics bodies hierarchy")
+    case .Capacity:      return host.profile_part(app,"physics bodies capacity")
+    case .Settings:      return host.profile_part(app,"physics bodies settings")
+    case .Rows:          return host.profile_part(app,"physics bodies row history")
+    case .Bindings:      return host.profile_part(app,"physics bodies bindings")
+    case .Asset_History: return host.profile_part(app,"physics bodies asset history")
+    case .Reload:        return host.profile_part(app,"physics bodies reload")
+    case .Mesh_Limit:    return host.profile_part(app,"physics bodies mesh limit")
+    case .Scratch:       return host.profile_part(app,"physics bodies scratch")
+    }
+    return {}
 }
 
 // Syncs only what the rows written since the last sync reach, in the order a
