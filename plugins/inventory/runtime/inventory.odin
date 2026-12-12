@@ -71,11 +71,16 @@ inventory_apply :: proc(
         core.report(problems,core.NONE,"inventory.memory","out of memory for inventory results")
         return
     }
-    lost:=false
+    dropped:=false
     for r in core.take(&requests.queue) {
-        if !core.events_push(&results.events,Result{r,transaction(bags,tags,data,r,time)},cap(results.items)) {lost=true}
+        if len(results.items)>=cap(results.items) {
+            results.lost+=1
+            dropped=true
+            continue
+        }
+        core.events_push(&results.events,Result{r,transaction(bags,tags,data,r,time)},cap(results.items))
     }
-    if lost {
+    if dropped {
         core.report(problems,core.NONE,"inventory.results","inventory results full, submit fewer requests")
     }
 }

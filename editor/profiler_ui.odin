@@ -34,7 +34,7 @@ PROFILER_TEXT_SECONDS :: f64(0.125) // between two changes of the numbers shown 
 PROFILER_SMOOTH :: f32(0.1)   // what each new frame weighs in the numbers shown live
 PROFILER_NOTICE_MS :: f32(PROFILE_CAUSE_MS) // the least a zone or a pass takes over its usual time to be named
 PROFILER_LOAD_TEXT :: 1536    // bytes of the notes of a load, a line each
-PROFILER_ROW :: f32(22)       // of a row of the breakdown
+PROFILER_ROW :: f32(24)       // of a row of the breakdown
 PROFILER_GRAPH :: f32(28)     // of the graph of a card
 PROFILER_STRIP :: f32(58)     // of the history
 PROFILER_OVERVIEW :: f32(18)  // of the strip of a capture longer than the history
@@ -909,12 +909,14 @@ profiler_frame_color :: proc(ctx:^ui.Context,p:^Live_Profiler,sample:^Profiler_S
 // A line across an area at a height, as dashes.
 @(private)
 profiler_dashes :: proc(ctx:^ui.Context,rect:ui.Rect,y:f32,color:ui.Color) {
-    for x:=rect.x;x<rect.x+rect.w;x+=6 {ui.draw_rect(ctx,{x,y,min(3,rect.x+rect.w-x),1},color)}
+    top:=math.round(y*ctx.draw.ppu)*ctx.draw.pixel
+    for x:=rect.x;x<rect.x+rect.w;x+=6 {
+        ui.draw_rect(ctx,{x,top,min(3,rect.x+rect.w-x),ctx.draw.pixel},color)
+    }
 }
 
 // The history: a bar a frame, the newest at the right edge whatever it holds,
-// with no gap between bars and their edges on whole pixels, the budget as a
-// line across them and the frame shown marked.
+// with one device pixel between bars whenever the slot has room for it.
 @(private)
 profiler_history_draw :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
     p:=(^Live_Profiler)(user)
@@ -938,9 +940,26 @@ profiler_history_draw :: proc(ctx:^ui.Context,rect:ui.Rect,user:rawptr) {
         color:=profiler_frame_color(ctx,p,sample)
         if p.paused && i==p.selected {ui.draw_rect(ctx,{x0,inner.y,x1-x0,inner.h},ui.color_alpha(ui.tone(ctx,"text"),40))}
         if p.paused && i!=p.selected {color=ui.color_alpha(color,150)}
-        ui.draw_rect(ctx,{x0,inner.y+inner.h-height,x1-x0,height},color)
+        width:=x1-x0
+        if math.round(width*ppu)>=2 {width-=ctx.draw.pixel}
+        ui.draw_rect(ctx,{x0,inner.y+inner.h-height,width,height},color)
     }
-    profiler_dashes(ctx,inner,math.round(inner.y+inner.h-p.budget_ms/high*inner.h),ui.color_alpha(ui.tone(ctx,"text"),90))
+    target:=inner.y+inner.h-p.budget_ms/high*inner.h
+    profiler_dashes(ctx,inner,target,ui.color_alpha(ui.tone(ctx,"text"),120))
+    axis:=ui.metric(ctx,"font_axis")
+    buffer:[16]u8
+    label:=fmt.bprintf(buffer[:],"%.1f ms",p.budget_ms)
+    w:=ui.text_width(&ctx.font,label,axis,ui.FONT_MONO)+6
+    h:=axis*ui.TEXT_LINE
+    if inner.w>=w && inner.h>=h {
+        x:=inner.x
+        if p.paused && edge(inner,p.selected+PROFILER_HISTORY-kept,ppu)<x+w+2 {
+            x+=inner.w-w
+        }
+        y:=max(inner.y,target-h-ctx.draw.pixel)
+        ui.draw_rect(ctx,{x,y,w,h},ui.color_alpha(ui.tone(ctx,"well"),210))
+        ui.draw_text(ctx,label,x+3,y,axis,ui.tone(ctx,"text_muted"),ui.FONT_MONO)
+    }
     if p.paused {
         slot:=p.selected+PROFILER_HISTORY-kept
         x0,x1:=edge(inner,slot,ppu),edge(inner,slot+1,ppu)
@@ -1027,17 +1046,20 @@ profiler_line_draw :: proc(ctx:^ui.Context,rect:ui.Rect,p:^Live_Profiler,value:p
         v:=clamp((value(profiler_sample_at(p,i))-low)/span,0,1)
         points[i]={profiler_graph_x(rect,kept,i),bottom-v*(rect.h-3)}
     }
-    under,clear:=ui.color_alpha(color,34),ui.color_alpha(color,0)
+    under,clear:=ui.color_alpha(color,44),ui.color_alpha(color,10)
     for i in 0..<kept-1 {
         a,b:=points[i],points[i+1]
         ui.draw_quad_colors(ctx,{a,b,{b.x,bottom},{a.x,bottom}},{under,under,clear,clear})
     }
     if budget {
-        profiler_dashes(ctx,rect,math.round(bottom-(p.budget_ms-low)/span*(rect.h-3)),ui.tone(ctx,"rule"))
+        profiler_dashes(ctx,rect,bottom-(p.budget_ms-low)/span*(rect.h-3),ui.tone(ctx,"rule"))
+        colors:[PROFILER_HISTORY-1]ui.Color
         for i in 0..<kept-1 {
-            worst:=profiler_sample_at(p,i) if value(profiler_sample_at(p,i))>=value(profiler_sample_at(p,i+1)) else profiler_sample_at(p,i+1)
-            ui.draw_line(ctx,points[i],points[i+1],1.25,profiler_frame_color(ctx,p,worst) if worst.frame_ms>p.budget_ms else color)
+            a,b:=profiler_sample_at(p,i),profiler_sample_at(p,i+1)
+            worst:=a if a.frame_ms>=b.frame_ms else b
+            colors[i]=profiler_frame_color(ctx,p,worst) if worst.frame_ms>p.budget_ms else color
         }
+        ui.draw_polyline(ctx,points[:kept],1.25,color,segment_colors=colors[:kept-1])
     } else {
         ui.draw_polyline(ctx,points[:kept],1.25,color)
     }
@@ -1214,7 +1236,7 @@ profiler_build :: proc(s:^Session,w:core.World_Ref,width,room:f32) {
         ui.spacer(ctx)
         profiler_budget_menu(s,row,width)
     }
-    if ui.scroll_area(ctx,ui.id(ctx,"profiler_scroll"),&p.scroll,{height=ui.fixed(max(room-row-8,40)),gap=8,fade=ui.tone(ctx,"panel")}) {
+    if ui.scroll_area(ctx,ui.id(ctx,"profiler_scroll"),&p.scroll,{height=ui.fixed(max(room-row-8,40)),gap=6,fade=ui.tone(ctx,"panel")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(row),gap=6,align_y=.Center}) {
             if p.frames==0 {p.frames=PROFILER_HISTORY}
             recording:=s.profiles.recording!=0
@@ -1398,7 +1420,7 @@ profiler_history :: proc(s:^Session,c:^Profile_Capture) {
         key :: proc(ctx:^ui.Context,color:ui.Color,text:string) {
             if ui.box(ctx,{width=ui.FIT,height=ui.FIT,gap=4,align_y=.Center}) {
                 if ui.box(ctx,{width=ui.fixed(7),height=ui.fixed(7),fill=color,radius=1.5}) {}
-                ui.label(ctx,text,ui.metric(ctx,"font_axis"),ui.tone(ctx,"text_faint"))
+                ui.label(ctx,text,ui.metric(ctx,"font_axis"),ui.tone(ctx,"text_muted"))
             }
         }
         key(ctx,ui.tone(ctx,"profile_cpu"),"CPU")
@@ -1426,22 +1448,22 @@ profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32,capture:^Profile_Ca
     shown:=&p.shown
     names:=PROFILER_CARD_NAMES
     small,caption,axis:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption"),ui.metric(ctx,"font_axis")
-    faint,muted:=ui.tone(ctx,"text_faint"),ui.tone(ctx,"text_muted")
+    muted:=ui.tone(ctx,"text_muted")
     value,unit,meta,foot:string
     color:=ui.tone(ctx,"text")
     graph:Drawing_Proc
     #partial switch card {
     case .Frame:
-        value,unit,meta=profiler_ms_text(shown.frame_ms),"ms",fmt.tprintf("%.0f fps",shown.fps)
+        value,unit,meta=fmt.tprintf("%.2f",shown.frame_ms),"ms",fmt.tprintf("%.0f fps",shown.fps)
         if shown.frame_ms>2*p.budget_ms {color=ui.tone(ctx,"danger")} else if shown.frame_ms>p.budget_ms {color=ui.tone(ctx,"profile_warn")}
         foot=fmt.tprintf("p95 %s · max %s",profiler_ms_text(p.p95_ms),profiler_ms_text(p.peak_ms))
         graph=profiler_frame_graph
     case .Cpu:
         // What the main thread waited for the GPU and for job counters; the pacing is no wait of its work.
-        value,unit,meta=profiler_ms_text(shown.cpu_ms),"ms",fmt.tprintf("+%s wait",profiler_ms_text(shown.wait_ms+shown.job_wait_ms))
+        value,unit,meta=fmt.tprintf("%.2f",shown.cpu_ms),"ms",fmt.tprintf("+%s wait",profiler_ms_text(shown.wait_ms+shown.job_wait_ms))
         graph=profiler_cpu_graph
     case .Gpu:
-        value,unit=profiler_ms_text(shown.gpu_ms),"ms"
+        value,unit=fmt.tprintf("%.2f",shown.gpu_ms),"ms"
         foot=fmt.tprintf("%d × %d",shown.counters.render_width,shown.counters.render_height)
         graph=profiler_gpu_graph
     case .Memory:
@@ -1456,7 +1478,7 @@ profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32,capture:^Profile_Ca
         foot=fmt.tprintf("%s triangles",profiler_count_text(profiler_triangles(&shown.counters)))
         graph=profiler_scene_graph
     case .Workers:
-        value,unit,meta=profiler_ms_text(shown.worker_ms),"ms",fmt.tprintf("%d jobs",shown.jobs)
+        value,unit,meta=fmt.tprintf("%.2f",shown.worker_ms),"ms",fmt.tprintf("%d jobs",shown.jobs)
         foot="no allocations" if shown.allocations==0 else fmt.tprintf("%s allocations",profiler_count_text(shown.allocations))
         graph=profiler_workers_graph
     }
@@ -1466,7 +1488,7 @@ profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32,capture:^Profile_Ca
     }
     if ui.box(ctx,{id=id,width=ui.GROW,height=ui.FIT,direction=.Column,padding={8,6,8,6},fill=fill,stroke=stroke,radius=ui.metric(ctx,"radius_control")}) {
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(16),gap=6,align_y=.Center}) {
-            ui.label(ctx,names[card],small,muted)
+            ui.label(ctx,names[card],small,ui.tone(ctx,"text_body"))
             ui.spacer(ctx)
             if card==.Gpu && graph!=nil {
                 // What bounds the frame: the GPU, the main thread, or the limit of the frames.
@@ -1477,17 +1499,17 @@ profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32,capture:^Profile_Ca
                     ui.label(ctx,profiler_bound_text(bound),axis,muted)
                 }
             } else {
-                ui.label(ctx,meta,caption,faint,font=ui.FONT_MONO)
+                ui.label(ctx,meta,caption,muted,font=ui.FONT_MONO)
             }
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.fixed(24),gap=5,align_y=.Baseline}) {
-            ui.label(ctx,value,ui.metric(ctx,"font_title"),color,font=ui.FONT_SEMIBOLD)
-            ui.label(ctx,unit,caption,faint,font=ui.FONT_MONO)
+            ui.label(ctx,value,ui.metric(ctx,"font_title"),color,font=ui.FONT_MONO)
+            ui.label(ctx,unit,caption,muted,font=ui.FONT_MONO)
         }
         ui.spacer(ctx,-1,3)
         if graph==nil {
             ui.spacer(ctx,-1,PROFILER_GRAPH+4)
-            ui.label(ctx,foot,axis,faint)
+            ui.label(ctx,foot,axis,muted)
         } else if card==.Memory && capture==nil {
             // Under a shorter graph, what the memory of the GPU and of the process is of.
             drawing(g,ui.id(ctx,"profiler_graph",int(card)),ui.GROW,ui.fixed(PROFILER_GRAPH-9),graph,p,{.Passive})
@@ -1508,7 +1530,7 @@ profiler_card :: proc(s:^Session,card:Profiler_Card,room:f32,capture:^Profile_Ca
                 profiler_card_keys(ctx,colors[:],{"game","render","editor","rest"},room)
             } else {
                 ui.spacer(ctx,-1,4)
-                ui.label(ctx,foot,axis,faint,0,font=ui.FONT_MONO)
+                ui.label(ctx,foot,axis,muted,0,font=ui.FONT_MONO)
             }
         }
     }
@@ -1528,7 +1550,7 @@ profiler_card_keys :: proc(ctx:^ui.Context,colors:[]ui.Color,names:[]string,room
         for name,k in names[:count] {
             if ui.box(ctx,{width=ui.FIT,height=ui.FIT,gap=3,align_y=.Center}) {
                 if ui.box(ctx,{width=ui.fixed(6),height=ui.fixed(6),fill=colors[k],radius=1.5}) {}
-                ui.label(ctx,name,ui.metric(ctx,"font_axis"),ui.tone(ctx,"text_faint"))
+                ui.label(ctx,name,ui.metric(ctx,"font_axis"),ui.tone(ctx,"text_muted"))
             }
         }
     }
@@ -1863,32 +1885,42 @@ profiler_row :: proc(ctx:^ui.Context,id:ui.Id,r:Profiler_Row) -> (clicked:bool) 
     small,caption:=ui.metric(ctx,"font_small"),ui.metric(ctx,"font_caption")
     if ui.box(ctx,{id=id if r.foldable || r.tip!="" else 0,width=ui.GROW,height=ui.fixed(PROFILER_ROW),direction=.Stack,fill=ui.tone(ctx,"chip") if hot else {},radius=4}) {
         if r.bar>0 {
-            if ui.box(ctx,{width=ui.percent(clamp(r.bar,0.01,1)),height=ui.fixed(PROFILER_ROW-8),self_y=.Center,fill=ui.color_alpha(ui.tone(ctx,"text_faint") if r.idle else r.color,44),radius=3}) {}
+            tint:=ui.tone(ctx,"text_faint") if r.idle else r.color
+            if ui.box(ctx,{width=ui.percent(clamp(r.bar,0.01,1)),height=ui.fixed(PROFILER_ROW-6),
+                self_y=.Center,fill=ui.color_alpha(tint,56),radius=3}) {}
         }
         if ui.box(ctx,{width=ui.GROW,height=ui.GROW,gap=6,padding={6+f32(r.indent)*10,0,6,0},align_y=.Center}) {
             if r.foldable {ui.icon(ctx,.Chevron_Down if r.open else .Chevron_Right,ui.tone(ctx,"text_faint"),10)} else if r.indent==0 {ui.spacer(ctx,10,0)}
             if r.swatch {
                 if ui.box(ctx,{width=ui.fixed(8),height=ui.fixed(8),fill=r.color,radius=2}) {}
             }
-            ui.label(ctx,r.name,small,ui.tone(ctx,"text_faint" if r.idle else "text_body"),0,font=ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR,fade=true)
-            if r.note!="" {ui.label(ctx,r.note,caption,ui.tone(ctx,"text_faint"))}
+            ui.label(ctx,r.name,small,ui.tone(ctx,"text_muted" if r.idle else "text_body"),0,font=ui.FONT_ITALIC if r.idle else ui.FONT_REGULAR,fade=true)
+            if r.note!="" {ui.label(ctx,r.note,caption,ui.tone(ctx,"text_muted"))}
             if r.over!="" {ui.label(ctx,r.over,caption,ui.tone(ctx,"profile_warn"),font=ui.FONT_MONO)}
-            ui.label(ctx,r.value,small,ui.tone(ctx,"text"),44,font=ui.FONT_MONO)
-            if r.share!="" {ui.label(ctx,r.share,caption,ui.tone(ctx,"text_faint"),34,font=ui.FONT_MONO)}
+            profiler_cell(ctx,r.value,44,small,ui.tone(ctx,"text"),ui.FONT_MONO)
+            if r.share!="" {
+                profiler_cell(ctx,r.share,42,caption,ui.tone(ctx,"text_muted"),ui.FONT_MONO)
+            }
         }
     }
     return
+}
+
+@(private)
+profiler_cell :: proc(ctx:^ui.Context,text:string,width,size:f32,color:ui.Color,font:u8=0) {
+    ui.text(ctx,text,{size=size,color=color,font=font,align_x=.End,align_y=.Center},
+            ui.fixed(width),ui.fixed(size+6))
 }
 
 // The head of the columns of a list of rows.
 @(private)
 profiler_columns :: proc(ctx:^ui.Context,name,value,share:string) {
     caption:=ui.metric(ctx,"font_caption")
-    faint:=ui.tone(ctx,"text_faint")
+    muted:=ui.tone(ctx,"text_muted")
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(20),gap=6,padding={22,0,6,0},align_y=.Center}) {
-        ui.label(ctx,name,caption,faint,0)
-        ui.label(ctx,value,caption,faint,44)
-        if share!="" {ui.label(ctx,share,caption,faint,34)}
+        ui.label(ctx,name,caption,muted,0)
+        profiler_cell(ctx,value,44,caption,muted)
+        if share!="" {profiler_cell(ctx,share,42,caption,muted)}
     }
     if ui.box(ctx,{width=ui.GROW,height=ui.fixed(1),fill=ui.tone(ctx,"row_rule")}) {}
 }
@@ -1921,7 +1953,7 @@ profiler_over_text :: proc(p:^Live_Profiler,shown,usual:f32) -> string {
 @(private)
 profiler_share_text :: proc(part,whole:f32) -> string {
     if whole<=0 {return ""}
-    return fmt.tprintf("%.0f%%",clamp(part/whole,0,9.99)*100)
+    return fmt.tprintf("%.1f%%",clamp(part/whole,0,9.99)*100)
 }
 
 // All a pass sent to the GPU, each by its kind; the GPU may find the records
@@ -1973,7 +2005,7 @@ profiler_gpu_rows :: proc(s:^Session) {
     }
     largest:=max(totals[order[0]],1e-6)
     names,colors:=PROFILER_CATEGORY_NAMES,PROFILER_CATEGORY_COLORS
-    profiler_columns(ctx,"Pass","ms","GPU")
+    profiler_columns(ctx,"Pass","ms","% GPU")
     for category in order[:count] {
         open:=category in p.category_open
         if profiler_row(ctx,ui.id(ctx,"profiler_category",int(category)+1),{name=names[category],value=profiler_ms_text(totals[category]),share=profiler_share_text(totals[category],shown.gpu_ms),

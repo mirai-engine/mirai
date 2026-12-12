@@ -279,9 +279,13 @@ pipeline_make :: proc(r: ^Renderer, owner: ^rhi.Pipeline, graphics: rhi.Graphics
 		record := pipeline_record_ask(r.pipeline_log, graphics, compute, who, feature, r.frame, needed, making = true)
 		started := time.tick_now()
 		owner^ = rhi.pipeline_create_compute(r.device, compute) if compute.shader != nil else rhi.pipeline_create_graphics(r.device, graphics)
-		if kept_sync && time.tick_since(started) >= PIPELINE_KEPT_HITCH {
-			t.kept_slow += 1
-			if t.kept_slow >= PIPELINE_KEPT_HITCHES {t.kept_unhealthy = true}
+		if kept_sync {
+			if time.tick_since(started) >= PIPELINE_KEPT_HITCH {
+				t.kept_slow += 1
+				if t.kept_slow >= PIPELINE_KEPT_HITCHES {t.kept_unhealthy = true}
+			} else {
+				t.kept_slow = 0
+			}
 		}
 		pipeline_record_made(r.pipeline_log, record, owner^, rhi.pipeline_kept(r.device, owner^), placed = true, frame = r.frame)
 		return true

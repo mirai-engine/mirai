@@ -62,7 +62,7 @@ FONT_DENSITY_MAX :: f32(4)
 
 // The faces of the editor, in CSS pixels: the sizes of the editor's theme and those
 // a step around them.
-Face_Desc :: struct {font:u8,size:i32}
+Face_Desc :: struct {font:u8,size:f32}
 FONT_FACES_EDITOR :: [?]Face_Desc{
     {FONT_REGULAR,9},{FONT_REGULAR,10},{FONT_REGULAR,11},{FONT_REGULAR,12},{FONT_REGULAR,13},
     {FONT_REGULAR,14},{FONT_REGULAR,15},{FONT_REGULAR,16},{FONT_REGULAR,17},{FONT_REGULAR,20},
@@ -86,7 +86,7 @@ Glyph :: struct {
 Face :: struct {
     font:u8,
     phases:u8,      // of the glyphs that have phases
-    size:i32,       // em, in layout units
+    size:f32,       // em, in layout units
     pixel_size:f32, // em in device pixels
     glyphs:[FONT_GLYPHS]Glyph,
 }
@@ -154,7 +154,7 @@ font_init :: proc(font:^Font,fonts:[][]byte,sizes:[]i32,density:f32,allocator:=c
     if font.faces,error=make([]Face,count,allocator);error!=nil {font_destroy(font);return false}
     for &face,i in font.faces {
         if len(sizes)==0 && len(fonts)==0 {face.font,face.size=editor[i].font,editor[i].size} else {
-            face.font,face.size=u8(i/len(chosen)),chosen[i%len(chosen)]
+            face.font,face.size=u8(i/len(chosen)),f32(chosen[i%len(chosen)])
         }
         // The faces of a font are together.
         m:=&font.metrics[face.font]
@@ -187,18 +187,23 @@ font_destroy :: proc(font:^Font) {
 
 // Asks the owner of a font on demand for a face of font f at pixels device
 // pixels per em: what draw_text does when no face is close to a size. Sizes
-// are whole em at the density of the font.
+// are in half layout units at the density of the font.
 font_face_ask :: proc "contextless" (font:^Font,f:int,pixels:f32) {
-    if !font.on_demand || f<0 || f>=len(font.metrics) || font.metrics[f].faces[1]>=FONT_FACES_MAX {return}
-    size:=i32(math.round(pixels/max(font.density,FONT_DENSITY_MIN)))
-    if size<4 || size>512 {return}
-    for face in font.faces {if int(face.font)==f && face.size==size {return}}
+    if !font.on_demand || f<0 || f>=len(font.metrics) {return}
+    first,count:=font.metrics[f].faces[0],font.metrics[f].faces[1]
+    size:=math.round(2*pixels/max(font.density,FONT_DENSITY_MIN))*0.5
+    if !(size>=4 && size<=512) || count>=FONT_FACES_MAX {return}
+    for &face in font.faces[first:][:count] {if face.size==size {return}}
     free:=-1
     for ask,i in font.asked {
-        if ask.size==size && int(ask.font)==f {return}
-        if ask.size==0 && free<0 {free=i}
+        if ask.size==0 {
+            if free<0 {free=i}
+        } else if int(ask.font)==f {
+            if ask.size==size {return}
+            count+=1
+        }
     }
-    if free>=0 {font.asked[free]={u8(f),size}}
+    if free>=0 && count<FONT_FACES_MAX {font.asked[free]={u8(f),size}}
 }
 
 // Gives a font on demand the faces its contexts asked for, each beside the
@@ -372,16 +377,19 @@ font_metrics_read :: proc(m:^Font_Metrics,face:^ft.Face,data:[]byte,allocator:ru
 }
 
 // Adds a font from its TrueType or OpenType bytes, which must outlive the
-// font, with a face at each size the font has. A font on demand opens it and
-// rasterizes its glyphs as they are asked for; any other is rasterized again
+// font, with a face at each size up to FONT_FACES_MAX on demand. A font on
+// demand rasterizes glyphs as they are asked for. Others are rasterized again
 // whole. Faces, glyphs and wanted bits keep their indices. A transaction,
 // between the frames of the contexts that borrow the font: its tables move,
 // and they copy them at frame_begin. index: of the font, for Text_Style.font.
 font_add :: proc(font:^Font,data:[]byte) -> (index:u8,ok:bool) {
     if !font.ready || font.font_count>=FONT_CAPACITY || len(font.faces)==0 {return}
     f:=font.font_count
-    sizes:=make([dynamic]i32,context.temp_allocator)
-    for face in font.faces {if !slice.contains(sizes[:],face.size) {append(&sizes,face.size)}}
+    sizes:=make([dynamic]f32,context.temp_allocator)
+    for &face in font.faces {
+        if font.on_demand && len(sizes)>=FONT_FACES_MAX {break}
+        if !slice.contains(sizes[:],face.size) {append(&sizes,face.size)}
+    }
     count:=len(font.faces)+len(sizes)
     metrics,error:=make([]Font_Metrics,f+1,font.allocator)
     faces,face_error:=make([]Face,count,font.allocator)
@@ -465,7 +473,7 @@ font_phases :: proc "contextless" (pixels:f32) -> u8 {
 @(private="file")
 font_faces_reset :: proc(faces:[]Face,density:f32) {
     for &face in faces {
-        face.pixel_size=f32(face.size)*density
+        face.pixel_size=face.size*density
         face.phases=font_phases(face.pixel_size)
         face.glyphs={}
     }

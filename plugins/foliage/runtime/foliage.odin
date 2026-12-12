@@ -1006,7 +1006,7 @@ owner_publish :: proc(resident:^Foliage_Resident,owner:^Resident_Owner,f:Foliage
         // Where the zones of wind changed, a cell whose zone is another sways in that one.
         rezoned:=rezone && (held.built && wind_zone_at(resident,held.at)!=held.zone || held.next.preparing && wind_zone_at(resident,held.next.at)!=held.next.zone)
         // What a version refused was prepared from changed: the next one does not wait.
-        if held.wait>0 && (all || banded || rezoned || held.next.revision!=cell.revision || held.next.marked!=marked_hash) {held.wait=0}
+        if held.wait>0 && (all || (held.built && banded) || rezoned || held.next.revision!=cell.revision || held.next.marked!=marked_hash) {held.wait=0}
         // What its next version is prepared from changed: that one is let go, and the cell keeps what it shows.
         if held.next.preparing && (next_banded || rezoned || held.next.revision!=cell.revision || held.next.marked!=marked_hash) {cell_next_cancel(resident,&held)}
         if all || banded || rezoned || held.stale || !held.built || held.revision!=cell.revision || held.marked!=marked_hash {

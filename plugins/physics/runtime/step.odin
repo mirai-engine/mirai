@@ -385,7 +385,9 @@ sync_seen :: proc(s:^Sync,structure:u64) -> u64 {return structure+core.version(s
 @(private)
 collider_versions :: proc(s:^Sync) -> u64 {
     seen:=core.version(s.rigids)+core.layout(s.rigids)+core.version(s.colliders)+core.layout(s.colliders)+core.version(s.characters)+core.layout(s.characters)
-    return seen+core.version(s.statics)+core.layout(s.statics)+core.version(s.parents)+core.layout(s.parents)
+    seen+=core.version(s.statics)+core.layout(s.statics)+core.version(s.parents)+core.layout(s.parents)
+    if s.fields!=nil {seen+=core.version(s.fields)+core.layout(s.fields)}
+    return seen
 }
 
 // Those versions but the values of Transform.

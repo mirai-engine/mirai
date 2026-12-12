@@ -71,6 +71,14 @@ icon_custom_set :: proc(ctx:^Context,index:int,drawing:Icon_Drawing) -> bool {
     return true
 }
 
+// The short strokes of icons have square ends at each grid point. Extending
+// them to a miter would change their silhouette at small sizes.
+@(private)
+icon_strokes :: proc(ctx:^Context,points:[][2]f32,width:f32,color:Color,closed:=false) {
+    for i in 1..<len(points) {draw_line(ctx,points[i-1],points[i],width,color)}
+    if closed && len(points)>2 {draw_line(ctx,points[len(points)-1],points[0],width,color)}
+}
+
 @(private)
 draw_icon_drawing :: proc(ctx:^Context,drawing:^Icon_Drawing,r:Rect,color:Color) {
     u:=min(r.w,r.h)/16
@@ -82,8 +90,8 @@ draw_icon_drawing :: proc(ctx:^Context,drawing:^Icon_Drawing,r:Rect,color:Color)
         for point,i in part.points[:count] {points[i]=c+point*u}
         width:=max(part.width*u,1)
         switch part.kind {
-        case .Line: if count>=2 {draw_polyline(ctx,points[:count],width,shaded)}
-        case .Loop: if count>=3 {draw_polyline(ctx,points[:count],width,shaded,true)}
+        case .Line: if count>=2 {icon_strokes(ctx,points[:count],width,shaded)}
+        case .Loop: if count>=3 {icon_strokes(ctx,points[:count],width,shaded,true)}
         case .Fill: for i in 2..<count {draw_triangle(ctx,points[0],points[i-1],points[i],shaded)}
         case .Disc: draw_circle(ctx,c+part.points[0]*u,part.radius*u,shaded)
         case .Ring: draw_ring(ctx,c+part.points[0]*u,part.radius*u,width,shaded)
@@ -118,20 +126,20 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         // A prefab is the cube with its top face solid: one look for the
         // asset, an instance in the scene and its actions.
         draw_quad_colors(ctx,{top,tr,mid,tl},icon==.Prefab?{color,color,color,color}:{face,face,face,face})
-        draw_polyline(ctx,{top,tr,br,bottom,bl,tl},line,color,true)
+        icon_strokes(ctx,{top,tr,br,bottom,bl,tl},line,color,true)
         draw_line(ctx,mid,tl,line,color);draw_line(ctx,mid,tr,line,color);draw_line(ctx,mid,bottom,line,color)
     case .Mesh:
         // A net of triangles around one vertex, its corners marked.
         ring:=[5][2]f32{c+{0,-7*u},c+{6.5*u,-2.5*u},c+{4.5*u,6*u},c+{-4*u,6.5*u},c+{-7*u,-0.5*u}}
         m:=c+{0,u}
-        draw_polyline(ctx,ring[:],line,color,true)
+        icon_strokes(ctx,ring[:],line,color,true)
         for p in ring {draw_line(ctx,m,p,line*0.7,color)}
         for p in ring {draw_circle(ctx,p,1.5*u,color)}
         draw_circle(ctx,m,1.5*u,color)
     case .Light:
         bulb:[13][2]f32
         for &p,i in bulb {a:=math.to_radians(f32(225)-f32(270)*f32(i)/12);p=c+{0,-1.5*u}+[2]f32{math.cos(a),-math.sin(a)}*5*u}
-        draw_polyline(ctx,bulb[:],line,color)
+        icon_strokes(ctx,bulb[:],line,color)
         draw_line(ctx,bulb[0],c+{-2.5*u,4*u},line,color);draw_line(ctx,bulb[12],c+{2.5*u,4*u},line,color)
         draw_line(ctx,c+{-2.5*u,4.5*u},c+{2.5*u,4.5*u},line,color)
         draw_line(ctx,c+{-1.5*u,7*u},c+{1.5*u,7*u},line,color)
@@ -142,14 +150,14 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Plane:
         quad:=[4][2]f32{c+{0,-4.5*u},c+{7.5*u,0},c+{0,4.5*u},c+{-7.5*u,0}}
         draw_quad_colors(ctx,quad,{face,face,face,face})
-        draw_polyline(ctx,quad[:],line,color,true)
+        icon_strokes(ctx,quad[:],line,color,true)
         draw_line(ctx,c+{-3.75*u,-2.25*u},c+{3.75*u,2.25*u},line*0.6,color)
         draw_line(ctx,c+{3.75*u,-2.25*u},c+{-3.75*u,2.25*u},line*0.6,color)
     case .Scene:
         // A folded map.
         sheet:=[8][2]f32{c+{-7*u,-5*u},c+{-2.3*u,-7*u},c+{2.3*u,-5*u},c+{7*u,-7*u},c+{7*u,5*u},c+{2.3*u,7*u},c+{-2.3*u,5*u},c+{-7*u,7*u}}
         draw_quad_colors(ctx,{sheet[1],sheet[2],sheet[5],sheet[6]},{face,face,face,face})
-        draw_polyline(ctx,sheet[:],line,color,true)
+        icon_strokes(ctx,sheet[:],line,color,true)
         draw_line(ctx,sheet[1],sheet[6],line,color);draw_line(ctx,sheet[2],sheet[5],line,color)
     case .Particles:
         centers:=[3][2]f32{c+{-2*u,1*u},c+{4.5*u,-4.5*u},c+{5*u,5*u}}
@@ -157,7 +165,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         for center,i in centers {
             r:=radii[i];k:=r*.27
             points:=[8][2]f32{center+{0,-r},center+{k,-k},center+{r,0},center+{k,k},center+{0,r},center+{-k,k},center+{-r,0},center+{-k,-k}}
-            draw_polyline(ctx,points[:],1.2*u,color,true)
+            icon_strokes(ctx,points[:],1.2*u,color,true)
         }
     case .Sun:
         draw_circle(ctx,c,3.5*u,color)
@@ -168,7 +176,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Group:
         // The corners of a selection around the entities it holds.
         for corner in ([4][2]f32{{-1,-1},{1,-1},{1,1},{-1,1}}) {
-            draw_polyline(ctx,{c+{corner.x*7,corner.y*3.5}*u,c+corner*7*u,c+{corner.x*3.5,corner.y*7}*u},line,color)
+            icon_strokes(ctx,{c+{corner.x*7,corner.y*3.5}*u,c+corner*7*u,c+{corner.x*3.5,corner.y*7}*u},line,color)
         }
         draw_rounded(ctx,{c.x-3.5*u,c.y-3.5*u,3*u,3*u},0.8*u,color)
         draw_rounded(ctx,{c.x+0.5*u,c.y-3.5*u,3*u,3*u},0.8*u,color)
@@ -176,7 +184,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Eye,.Eye_Off:
         points:[17][2]f32
         for i in 0..<9 {t:=f32(i)/8;x:=(t*2-1)*7*u;h:=(1-(t*2-1)*(t*2-1))*4.5*u;points[i]=c+{x,-h};points[16-i]=c+{x,h}}
-        draw_polyline(ctx,points[:16],1.5,color,true)
+        icon_strokes(ctx,points[:16],1.5,color,true)
         draw_circle(ctx,c,2.2*u,color)
         if icon==.Eye_Off {draw_line(ctx,c+{-7*u,-6*u},c+{7*u,6*u},1.8,color)}
     case .Plus:
@@ -189,34 +197,34 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         draw_rounded(ctx,{c.x-5*u,c.y-5*u,10*u,10*u},1.5*u,color)
     case .Check:
         points:=[3][2]f32{c+{-5*u,0},c+{-1.5*u,4*u},c+{5.5*u,-4.5*u}}
-        draw_polyline(ctx,points[:],1.8,color)
+        icon_strokes(ctx,points[:],1.8,color)
     case .Checkbox,.Checkbox_Checked:
         draw_rounded_stroke(ctx,{c.x-6*u,c.y-6*u,12*u,12*u},1.5*u,1.3,color)
         if icon==.Checkbox_Checked {
             points:=[3][2]f32{c+{-3.5*u,0},c+{-0.8*u,2.7*u},c+{3.5*u,-2.8*u}}
-            draw_polyline(ctx,points[:],1.5,color)
+            icon_strokes(ctx,points[:],1.5,color)
         }
     case .Filter:
         points:=[6][2]f32{c+{-6*u,-5*u},c+{6*u,-5*u},c+{1.5*u,0.5*u},c+{1.5*u,5.5*u},c+{-1.5*u,4*u},c+{-1.5*u,0.5*u}}
-        draw_polyline(ctx,points[:],1.5,color,true)
+        icon_strokes(ctx,points[:],1.5,color,true)
     case .Save_Prefab:
         // Leave the lower-right corner open for the outlined cube badge.
         body:=[6][2]f32{c+{-1*u,7*u},c+{-7*u,7*u},c+{-7*u,-7*u},c+{3*u,-7*u},c+{5*u,-5*u},c+{5*u,-1*u}}
-        draw_polyline(ctx,body[:],1.3*u,color)
+        icon_strokes(ctx,body[:],1.3*u,color)
         slot:=[4][2]f32{c+{-4*u,-7*u},c+{-4*u,-3*u},c+{2*u,-3*u},c+{2*u,-7*u}}
-        draw_polyline(ctx,slot[:],1.2*u,color)
+        icon_strokes(ctx,slot[:],1.2*u,color)
         label:=[4][2]f32{c+{-4*u,7*u},c+{-4*u,1*u},c+{-1*u,1*u},c+{-1*u,5*u}}
-        draw_polyline(ctx,label[:],1.2*u,color)
+        icon_strokes(ctx,label[:],1.2*u,color)
         top,left,right,mid:=c+{3.5*u,0.5*u},c+{0,2.5*u},c+{7*u,2.5*u},c+{3.5*u,4.5*u}
         bottom,bl,br:=c+{3.5*u,8*u},c+{0,6*u},c+{7*u,6*u}
         cube:=[6][2]f32{top,right,br,bottom,bl,left}
-        draw_polyline(ctx,cube[:],1.2*u,color,true)
+        icon_strokes(ctx,cube[:],1.2*u,color,true)
         draw_line(ctx,left,mid,1.2*u,color);draw_line(ctx,right,mid,1.2*u,color);draw_line(ctx,mid,bottom,1.2*u,color)
     case .Import:
         draw_line(ctx,c+{0,-7*u},c+{0,2*u},1.6,color)
         draw_line(ctx,c+{-3.5*u,-1.5*u},c+{0,2*u},1.6,color);draw_line(ctx,c+{3.5*u,-1.5*u},c+{0,2*u},1.6,color)
         points:=[4][2]f32{c+{-6.5*u,1*u},c+{-6.5*u,6.5*u},c+{6.5*u,6.5*u},c+{6.5*u,1*u}}
-        draw_polyline(ctx,points[:],1.6,color)
+        icon_strokes(ctx,points[:],1.6,color)
     case .Move:
         draw_line(ctx,c+{-7*u,0},c+{7*u,0},1.5,color);draw_line(ctx,c+{0,-7*u},c+{0,7*u},1.5,color)
         for d in ([4][2]f32{{1,0},{-1,0},{0,1},{0,-1}}) {
@@ -226,14 +234,14 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Rotate,.Refresh:
         points:[13][2]f32
         for i in 0..<13 {a:=math.PI*(-0.15+1.55*f32(i)/12);points[i]=c+[2]f32{math.cos(a),math.sin(a)}*5.5*u}
-        draw_polyline(ctx,points[:],1.6,color)
+        icon_strokes(ctx,points[:],1.6,color)
         tip:=points[12];d:=points[12]-points[11]
         d/=math.sqrt(d.x*d.x+d.y*d.y)
         p:=[2]f32{-d.y,d.x}
         draw_triangle(ctx,tip+d*3*u,tip-p*3*u,tip+p*3*u,color)
     case .Revert:
         points:=[4][2]f32{c+{-6*u,-2*u},c+{2*u,-2*u},c+{5*u,1*u},c+{5*u,5*u}}
-        draw_polyline(ctx,points[:],1.5,color)
+        icon_strokes(ctx,points[:],1.5,color)
         draw_line(ctx,c+{-6*u,-2*u},c+{-2*u,-6*u},1.5,color)
         draw_line(ctx,c+{-6*u,-2*u},c+{-2*u,2*u},1.5,color)
     case .Edit:
@@ -257,7 +265,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         body:[38][2]f32
         body[0],body[18],body[19],body[37]=c+{-6.5*u,-3*u},c+{6.5*u,-3*u},c+{2.5*u,-3*u},c+{-2.5*u,-3*u}
         copy(body[1:18],outer[:]);copy(body[20:37],inner[:])
-        draw_polyline(ctx,body[:],1.3*u,color,true)
+        icon_strokes(ctx,body[:],1.3*u,color,true)
         // Round joints: the segments of a curve leave seams between their ends at large sizes.
         for p in body {draw_circle(ctx,p,0.65*u,color)}
         for x in ([2]f32{-7.15,1.85}) {draw_rounded(ctx,{c.x+x*u,c.y-7.5*u,5.3*u,2.9*u},0.6*u,color)}
@@ -272,7 +280,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Relative:
         draw_rounded_stroke(ctx,{c.x-7*u,c.y-7*u,6*u,6*u},1,1.5,color)
         elbow:=[3][2]f32{c+{-4*u,-1*u},c+{-4*u,4*u},c+{0.5*u,4*u}}
-        draw_polyline(ctx,elbow[:],1.5,color)
+        icon_strokes(ctx,elbow[:],1.5,color)
         draw_rect(ctx,{c.x+1*u,c.y+1*u,6*u,6*u},color)
     // A globe.
     case .Absolute:
@@ -280,35 +288,35 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         draw_line(ctx,c+{-6.5*u,0},c+{6.5*u,0},1.2,color)
         meridian:[16][2]f32
         for i in 0..<16 {a:=2*math.PI*f32(i)/16;meridian[i]=c+{math.cos(a)*3*u,math.sin(a)*6.5*u}}
-        draw_polyline(ctx,meridian[:],1.2,color,true)
+        icon_strokes(ctx,meridian[:],1.2,color,true)
     case .Sphere:
         draw_circle(ctx,c,7*u,face)
         draw_ring(ctx,c,7*u,line,color)
         equator,meridian:=icon_arc(c,7*u,2.6*u,0,180),icon_arc(c,2.6*u,7*u,-90,90)
-        draw_polyline(ctx,equator[:],line,color)
-        draw_polyline(ctx,meridian[:],line*0.7,color)
+        icon_strokes(ctx,equator[:],line,color)
+        icon_strokes(ctx,meridian[:],line*0.7,color)
     case .Cylinder:
         draw_ellipse(ctx,c+{0,-4.5*u},6*u,2.2*u,face)
         lid,base:=icon_arc(c+{0,-4.5*u},6*u,2.2*u,0,360),icon_arc(c+{0,4.5*u},6*u,2.2*u,0,180)
-        draw_polyline(ctx,lid[:],line,color,true)
+        icon_strokes(ctx,lid[:],line,color,true)
         draw_line(ctx,c+{-6*u,-4.5*u},c+{-6*u,4.5*u},line,color);draw_line(ctx,c+{6*u,-4.5*u},c+{6*u,4.5*u},line,color)
-        draw_polyline(ctx,base[:],line,color)
+        icon_strokes(ctx,base[:],line,color)
     case .Cone:
         apex:=c+{0,-7.5*u}
         front,back:=icon_arc(c+{0,4.5*u},6.5*u,2.2*u,0,180),icon_arc(c+{0,4.5*u},6.5*u,2.2*u,180,360)
-        draw_polyline(ctx,front[:],line,color)
-        draw_polyline(ctx,back[:],line*0.6,color_alpha(color,140))
+        icon_strokes(ctx,front[:],line,color)
+        icon_strokes(ctx,back[:],line*0.6,color_alpha(color,140))
         draw_line(ctx,apex,c+{-6.5*u,4.5*u},line,color);draw_line(ctx,apex,c+{6.5*u,4.5*u},line,color)
     case .Prism:
         f1,f2,f3:=c+{-7*u,6*u},c+{2*u,6*u},c+{-2.5*u,-2*u}
         d:=[2]f32{5*u,-3.5*u}
         draw_quad_colors(ctx,{f3,f3+d,f2+d,f2},{face,face,face,face})
-        draw_polyline(ctx,{f1,f2,f3},line,color,true)
-        draw_polyline(ctx,{f3,f3+d,f2+d,f2},line,color)
+        icon_strokes(ctx,{f1,f2,f3},line,color,true)
+        icon_strokes(ctx,{f3,f3+d,f2+d,f2},line,color)
     case .Pyramid:
         apex,left,front,right:=c+{0,-7.5*u},c+{-7*u,3.5*u},c+{-1*u,7*u},c+{7*u,3*u}
         draw_triangle(ctx,apex,left,front,face)
-        draw_polyline(ctx,{apex,left,front,right},line,color,true)
+        icon_strokes(ctx,{apex,left,front,right},line,color,true)
         draw_line(ctx,apex,front,line,color)
     case .Spot:
         draw_rounded_stroke(ctx,{c.x-3.5*u,c.y-7.5*u,7*u,4.5*u},u,line,color)
@@ -325,7 +333,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .Gauge:
         arc:[17][2]f32
         for &p,i in arc {a:=math.to_radians(f32(149)+f32(242)*f32(i)/16);p=c+([2]f32{math.cos(a),math.sin(a)}*7+{0,1.4})*u}
-        draw_polyline(ctx,arc[:],1.5*u,color)
+        icon_strokes(ctx,arc[:],1.5*u,color)
         draw_line(ctx,c,c+{4*u,-3*u},1.5*u,color)
         for tick in ([4][2][2]f32{{{-6,1},{-4,1}},{{-3,-5},{-2,-3}},{{3,-5},{2,-3}},{{4,1},{6,1}}}) {draw_line(ctx,c+tick[0]*u,c+tick[1]*u,1.5*u,color)}
         draw_circle(ctx,c,u,color)
@@ -339,12 +347,12 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         small:=[8][2]f32{{4.67,2},{5.2,3.47},{6.67,4},{5.2,4.53},{4.67,6},{4.13,4.53},{2.67,4},{4.13,3.47}}
         for &p in big {p=c+p*u}
         for &p in small {p=c+p*u}
-        draw_polyline(ctx,big[:],1.3*u,color,true)
-        draw_polyline(ctx,small[:],1.1*u,color,true)
+        icon_strokes(ctx,big[:],1.3*u,color,true)
+        icon_strokes(ctx,small[:],1.1*u,color,true)
     case .Lightning:
         bolt:=[6][2]f32{{0.67,-6.67},{-5.33,1.33},{-0.67,1.33},{-1.33,6.67},{5.33,-2},{0.67,-2}}
         for &p in bolt {p=c+p*u}
-        draw_polyline(ctx,bolt[:],1.3*u,color,true)
+        icon_strokes(ctx,bolt[:],1.3*u,color,true)
     case .Target:
         draw_ring(ctx,c,6*u,1.3*u,color)
         draw_ring(ctx,c,3.33*u,1.3*u,color)
@@ -356,12 +364,12 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         for &p in top {p=c+p*u}
         for &p in middle {p=c+p*u}
         for &p in bottom {p=c+p*u}
-        draw_polyline(ctx,top[:],1.3*u,color,true)
-        draw_polyline(ctx,middle[:],1.3*u,color)
-        draw_polyline(ctx,bottom[:],1.3*u,color)
+        icon_strokes(ctx,top[:],1.3*u,color,true)
+        icon_strokes(ctx,middle[:],1.3*u,color)
+        icon_strokes(ctx,bottom[:],1.3*u,color)
     case .Copy:
         // A sheet over the one it copies.
-        draw_polyline(ctx,{c+{-2.5*u,2.5*u},c+{-6*u,2.5*u},c+{-6*u,-6*u},c+{2.5*u,-6*u},c+{2.5*u,-2.5*u}},1.3*u,color)
+        icon_strokes(ctx,{c+{-2.5*u,2.5*u},c+{-6*u,2.5*u},c+{-6*u,-6*u},c+{2.5*u,-6*u},c+{2.5*u,-2.5*u}},1.3*u,color)
         draw_rounded_stroke(ctx,{c.x-2.5*u,c.y-2.5*u,8.5*u,8.5*u},1.33*u,1.3*u,color)
     case .Split:
         draw_rounded_stroke(ctx,{c.x-6*u,c.y-6*u,12*u,12*u},1.33*u,1.3*u,color)
@@ -372,7 +380,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         e,k:=f32(5.33),f32(3.2)
         for corner in ([4][2]f32{{-1,-1},{1,-1},{1,1},{-1,1}}) {
             bend:=[3][2]f32{c+{corner.x*e,corner.y*k}*u,c+corner*e*u,c+{corner.x*k,corner.y*e}*u}
-            draw_polyline(ctx,bend[:],1.3*u,color)
+            icon_strokes(ctx,bend[:],1.3*u,color)
         }
         for side in ([4][2]f32{{0,-1},{1,0},{0,1},{-1,0}}) {
             along:=[2]f32{-side.y,side.x}
@@ -383,8 +391,8 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         for corner in ([4][2]f32{{-1,-1},{1,-1},{1,1},{-1,1}}) {
             bend:=[4][2]f32{c+{corner.x*6,corner.y*3.33}*u,c+{corner.x*6,corner.y*4.67}*u,c+corner*5.6*u,c+{corner.x*4.67,corner.y*6}*u}
             tail:=[2][2]f32{bend[3],c+{corner.x*3.33,corner.y*6}*u}
-            draw_polyline(ctx,bend[:],1.3*u,color)
-            draw_polyline(ctx,tail[:],1.3*u,color)
+            icon_strokes(ctx,bend[:],1.3*u,color)
+            icon_strokes(ctx,tail[:],1.3*u,color)
         }
     case .Dot:
         draw_circle(ctx,c,2.67*u,color)
@@ -392,16 +400,16 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     case .History:
         rim:[17][2]f32
         for &p,i in rim {a:=math.to_radians(f32(180)-f32(311.8)*f32(i)/16);p=c+[2]f32{math.cos(a),math.sin(a)}*6*u}
-        draw_polyline(ctx,rim[:],1.3*u,color)
+        icon_strokes(ctx,rim[:],1.3*u,color)
         corner:=[3][2]f32{c+{-6*u,-6*u},c+{-6*u,-2.67*u},c+{-2.67*u,-2.67*u}}
-        draw_polyline(ctx,corner[:],1.3*u,color)
+        icon_strokes(ctx,corner[:],1.3*u,color)
         draw_line(ctx,rim[16],c+{-6*u,-2.67*u},1.3*u,color)
         hands:=[3][2]f32{c+{0,-3.33*u},c,c+{2.67*u,1.33*u}}
-        draw_polyline(ctx,hands[:],1.3*u,color)
+        icon_strokes(ctx,hands[:],1.3*u,color)
     case .Material:
         draw_ring(ctx,c,6*u,1.3*u,color)
         shine:=[4][2]f32{c+{-3*u,-1.67*u},c+{-2.5*u,-2.7*u},c+{-1.5*u,-3.4*u},c+{-0.33*u,-3.67*u}}
-        draw_polyline(ctx,shine[:],1.3*u,color)
+        icon_strokes(ctx,shine[:],1.3*u,color)
     // A speaker and the waves it gives.
     case .Sound:
         draw_quad_colors(ctx,{c+{-7*u,-2.5*u},c+{-3.5*u,-2.5*u},c+{-3.5*u,2.5*u},c+{-7*u,2.5*u}},{color,color,color,color})
@@ -409,14 +417,14 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
         for radius in ([2]f32{3.5,6.5}) {
             arc:[9][2]f32
             for &p,i in arc {a:=math.to_radians(f32(-50)+f32(100)*f32(i)/8);p=c+{u,0}+[2]f32{math.cos(a),math.sin(a)}*radius*u}
-            draw_polyline(ctx,arc[:],1.3*u,color)
+            icon_strokes(ctx,arc[:],1.3*u,color)
         }
     // A picture in its frame: the sun over two hills.
     case .Texture:
         draw_rounded_stroke(ctx,{c.x-7*u,c.y-6*u,14*u,12*u},1.5*u,1.4,color)
         draw_circle(ctx,c+{-3.3*u,-2.5*u},1.5*u,color)
         hills:=[5][2]f32{c+{-6.3*u,4*u},c+{-3.2*u,1.2*u},c+{-1.2*u,3*u},c+{2.6*u,-1.2*u},c+{6.3*u,3.2*u}}
-        draw_polyline(ctx,hills[:],1.4,color)
+        icon_strokes(ctx,hills[:],1.4,color)
     // The widgets of an interface, as their kinds look.
     case .Rows:
         draw_rounded_stroke(ctx,{c.x-6*u,c.y-6*u,12*u,12*u},1.33*u,1.3*u,color)
@@ -469,7 +477,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
     // A bubble of speech with a tail: a text of the game in its languages.
     case .Speech,.Speech_Empty:
         draw_rounded_stroke(ctx,{c.x-7*u,c.y-6*u,14*u,9.5*u},3*u,1.3*u,color)
-        draw_polyline(ctx,{c+{-3.5*u,3.5*u},c+{-4.5*u,6.5*u},c+{-0.5*u,3.5*u}},1.3*u,color)
+        icon_strokes(ctx,{c+{-3.5*u,3.5*u},c+{-4.5*u,6.5*u},c+{-0.5*u,3.5*u}},1.3*u,color)
         if icon==.Speech {
             draw_line(ctx,c+{-3.5*u,-2.5*u},c+{3.5*u,-2.5*u},1.2*u,color)
             draw_line(ctx,c+{-3.5*u,0},c+{1.5*u,0},1.2*u,color)
@@ -484,7 +492,7 @@ draw_icon :: proc(ctx:^Context,icon:Icon,r:Rect,color:Color) {
                 a:=f32(i)/12*2*math.PI
                 p=c+(middle+along*math.cos(a)*4.6+across*math.sin(a)*2.2)*u
             }
-            draw_polyline(ctx,loop[:12],1.4*u,color,true)
+            icon_strokes(ctx,loop[:12],1.4*u,color,true)
         }
     case .Spacer:
         draw_line(ctx,c+{-6.5*u,-5*u},c+{-6.5*u,5*u},1.3*u,color)

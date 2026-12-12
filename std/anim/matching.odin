@@ -799,6 +799,7 @@ match_search_lanes :: proc "contextless" (db:^Match_Database,request:Match_Reque
     if candidates!=nil {
         for &item in candidates.items[:clamp(candidates.count,0,MATCH_CANDIDATES)] {if int(item.row)==best && item.reason==.Cost {item.reason=.None;break}}
     }
+    if best<0 {cost=max(f32)}
     return
 }
 
