@@ -72,18 +72,18 @@ vault :: proc(a:^ai.Act(Act)) -> ai.Status {
 
 ## Choosing a place (cover, flank)
 
-An action runs a query now with `place_pick`, binding `behavior.Place_World`: it answers within
-the queries of the tick (`Behavior_Settings.queries`), or says `Waiting` when they are spent, to
-ask again at the next tick. A fixed step submits a query with `place_query`, and the answer
-arrives in the querier's `Place_Result`: bind `^behavior.Place_Requests` to submit and
-`^core.Table(behavior.Place_Result,.Read)` to read it. Layouts and tests are also available via
-`behavior.query`. Layout
-`Remembered` takes what the agent remembers (the enemies of the teams asked and the noises with no
-maker), where it last perceived it, so it does not flank someone it never saw; `arc` (radians)
-keeps `Rings` to a span around where the center faces.
-Order the tests freely. Rays and path searches run only where they can change the answer.
+Bind `behavior.Place_World` to run `place_pick` in an action. It returns `Waiting` when the
+tick's `Behavior_Settings.queries` are spent. Ask again next tick. A fixed step submits
+`place_query` through `^behavior.Place_Requests` and reads the answer from
+`^core.Table(behavior.Place_Result,.Read)`. Try layouts and tests with `behavior.query`.
+`Remembered` uses last known positions of enemies of the chosen teams and anonymous noises.
+`arc` limits `Rings` to a span in radians around the center's facing direction.
+Order tests freely. Rays and path searches run only where they can change the answer.
 Set `Place_Test.sight_layers` to choose the blockers for a visibility test. For influence or
-cover scores, set `Behavior_Settings.influence_enabled` in project settings.
+cover scores, set `Behavior_Settings.influence_enabled` in project settings. Place
+`influence_center` between the groups you want to sample. The grid spans
+`influence_size * influence_cell` meters on each side. It also serves queries without NPCs.
+Cover needs room for nine rays per cell. Disabling the map clears both influence and cover.
 
 ```odin
 @(act="Take_Cover")

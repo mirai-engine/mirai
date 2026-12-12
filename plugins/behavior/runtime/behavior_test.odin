@@ -1716,14 +1716,14 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
     {
         context.allocator=refusing_allocator(&calls)
         influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),
-            core.read(&world.worlds),core.ref(&world.physics),{dt=1.0/60,playing=true})
+            core.read(&world.worlds),core.ref(&world.physics),{dt=1.0/60,playing=true},{})
     }
     testing.expect_value(t,calls,0)
     testing.expect(t,!ai.influence_ready(&influence.grid) && influence.sweep==0)
     world.settings.influence_enabled=true
     world.settings.influence_size,world.settings.influence_cells=32,32*32*INFLUENCE_TEAMS
     influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),
-        core.read(&world.worlds),core.ref(&world.physics),{tick=1,dt=1.0/60,playing=true})
+        core.read(&world.worlds),core.ref(&world.physics),{tick=1,dt=1.0/60,playing=true},{})
     testing.expect(t,ai.influence_ready(&influence.grid) && influence.sweep>0)
     testing.expect(t,influence.grid.known[0]==1,"the enabled cover pass measured the grid")
     world.settings.influence_rays=0
@@ -1737,7 +1737,7 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
         // Made on the first tick; the others do not allocate.
         saved:=context.allocator
         if tick>0 {context.allocator=refusing_allocator(&calls)}
-        influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=u64(tick),dt=1.0/60,playing=true})
+        influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=u64(tick),dt=1.0/60,playing=true},{})
         context.allocator=saved
     }
     testing.expect_value(t,calls,0)
@@ -1748,7 +1748,7 @@ influence_maps_follow_the_teams :: proc(t:^testing.T) {
     testing.expect(t,influence_at(&influence,{-10,0,0},reds|Teams(1<<2))>=influence_at(&influence,{-10,0,0},reds))
     testing.expect_value(t,cover_at(&influence,{-10,0,0},{10,0,0}),0)
     world.settings.influence_enabled=false
-    influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=20,dt=1.0/60,playing=true})
+    influence_update(&influence,core.ref(&world.settings),core.read(&world.perceivables),core.read(&world.worlds),core.ref(&world.physics),{tick=20,dt=1.0/60,playing=true},{})
     testing.expect_value(t,influence_at(&influence,{-10,0,0},reds),0)
 }
 
@@ -1850,6 +1850,13 @@ a_tick_with_nothing_to_do_goes_through_no_row :: proc(t:^testing.T) {
     noise(&f.noises,{position={0,0,2},loudness=10})
     sight_tick(&f,71)
     testing.expect_value(t,f.turns.remembering,1)
+
+    core.disable(&f.perceivers,guard)
+    sight_tick(&f,72)
+    testing.expect(t,!core.has(&f.perceptions,guard) && f.turns.remembering==0)
+    core.enable(&f.perceivers,guard)
+    sight_tick(&f,73)
+    testing.expect(t,core.has(&f.perceptions,guard) && len(perceived(&f.perceptions,guard))==0)
 
     // No request and none waiting: no table is looked at, the results least of all.
     places:Places
@@ -2075,4 +2082,162 @@ a_step_can_perceive_take_a_token_query_places_and_patrol_without_a_mind :: proc(
     testing.expect(t,found && answer.status==.Found && answer.count>0)
     testing.expect(t,abs(answer.points[0].x-6)<=1)
     testing.expect_value(t,core.count(&f.mind_agents),0)
+}
+
+// Eye y=-32. Both points land on a grid boundary after the offset, in the reverse
+// of the order of their cells. Their origins alone are outside sight.
+@(test)
+sight_uses_the_aim_point_and_the_table_order_across_floors :: proc(t:^testing.T) {
+    f:=new(Sight_World)
+    defer free(f)
+    if !test_world_init(t,&f.behavior) {return}
+    defer sight_world_destroy(f)
+    if !testing.expect(t,phys.test_state_make(&f.physics)) {return}
+    f.settings.rays=1
+    e:=placed(f,{-16,-72,-32})
+    p:=PERCEIVER_DEFAULT
+    p.sight,p.angle,p.eyes,p.notices=16,mm.PI,40,2
+    core.add(&f.perceivers,e,p)
+    a,b,out:=placed(f,{-16,40,-32}),placed(f,{-16,-110,-32}),placed(f,{-16,-48.01,-32})
+    core.add(&f.perceivables,a,Perceivable{team=1,point=-56})
+    core.add(&f.perceivables,b,Perceivable{team=1,point=62})
+    core.add(&f.perceivables,out,Perceivable{team=1})
+    sight_tick(f,0)
+    for tick in 1..=2 {
+        sight_tick(f,f64(tick)/60)
+        seen:=perceived(&f.perceptions,e)
+        if !testing.expect_value(t,len(seen),tick) {return}
+        testing.expect_value(t,core.Entity(seen[tick-1].subject),a if tick==1 else b)
+        testing.expect_value(t,seen[tick-1].last,u64(tick))
+    }
+    // The previous target stays in the wider cone. A new team takes effect immediately.
+    core.edit(&f.worlds,b).position.y-=1
+    core.edit(&f.perceivables,a).team=2
+    core.edit(&f.perceivables,out).team=2
+    f.settings.rays=4
+    sight_tick(f,3.0/60)
+    testing.expect_value(t,perceived(&f.perceptions,e)[1].last,u64(3))
+    testing.expect_value(t,perceived(&f.perceptions,e)[0].last,u64(1))
+    core.edit(&f.perceivers,e).notices=4
+    core.edit(&f.worlds,out).position.y=-47
+    sight_tick(f,4.0/60)
+    seen:=perceived(&f.perceptions,e)
+    if !testing.expect_value(t,len(seen),3) {return}
+    testing.expect(t,seen[0].last==4 && seen[1].last==3 && seen[2].subject==u64(out))
+}
+
+@(test)
+two_distant_groups_and_a_step_without_minds_read_fresh_cover :: proc(t:^testing.T) {
+    w:=new(Behavior_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    if !testing.expect(t,phys.test_state_make(&w.physics)) {return}
+    maps:Influence
+    defer influence_free(&maps)
+    center:=mm.Vec3{3000,120,-4000}
+    w.settings.influence_enabled=true
+    w.settings.influence_center=center
+    w.settings.influence_size,w.settings.influence_cells,w.settings.influence_rays=64,64*64*INFLUENCE_TEAMS,450
+    spots:=[2]mm.Vec3{center+{-39,0,1},center+{39,0,1}}
+    collision:=phys.COLLISION_SETTINGS_DEFAULT
+    for at,i in spots {
+        source:=placed(w,at)
+        core.add(&w.perceivables,source,Perceivable{team=Team(i+1)})
+        ground,err:=phys.owned_body_create(&w.physics,{1,source,0},at,1)
+        if !testing.expect_value(t,err,phys.Owned_Error.None) {return}
+        for shape in ([2]phys.Owned_Shape{
+            {position={0,-0.5,0},rotation=1,collider=phys.collider_box({8,0.5,8})},
+            {position={1.25,1,0},rotation=1,collider=phys.collider_box({0.1,1,2})},
+        }) {
+            if !testing.expect(t,phys.owned_shape_create(&w.physics,&collision,ground,shape)!=0) {return}
+        }
+    }
+    test_world_settle(w)
+    run :: proc(w:^Behavior_World,maps:^Influence,generation:u32=1) {
+        influence_update(maps,core.ref(&w.settings),core.read(&w.perceivables),core.read(&w.worlds),
+            core.ref(&w.physics),{dt=1.0/60,playing=true},{changes=generation})
+    }
+    run(w,&maps)
+    for at,i in spots {
+        testing.expect_value(t,place_measure({measure=.Cover},{position=at+{5,0,0}},at,core.NONE,
+            core.read(&w.perceivers),core.ref(&w.physics),&maps),f32(1))
+        testing.expect(t,influence_at(&maps,at,Teams(2<<uint(i)))>0.5)
+        testing.expect_value(t,cover_at(&maps,at,at-{5,0,0}),0)
+    }
+    core.edit_dirty_at(&w.perceivables,0).team=3
+    test_world_settle(w)
+    w.settings.influence_rays=0
+    run(w,&maps)
+    testing.expect(t,influence_at(&maps,spots[0],8)>0.5)
+    for at in spots {testing.expect_value(t,cover_at(&maps,at,at+{5,0,0}),0)}
+    w.settings.influence_rays=450
+    run(w,&maps)
+    for at in spots {testing.expect_value(t,cover_at(&maps,at,at+{5,0,0}),1)}
+    for e in w.perceivables.entities {core.remove(&w.perceivables,e)}
+    test_world_settle(w)
+    // No sources, still a cover reader. A new scene cannot inherit any layer of the old map.
+    run(w,&maps,2)
+    for at in spots {
+        testing.expect_value(t,influence_at(&maps,at,6),0)
+        testing.expect_value(t,cover_at(&maps,at,at+{5,0,0}),0)
+    }
+    w.settings.influence_enabled=false
+    run(w,&maps,2)
+    testing.expect(t,!ai.influence_ready(&maps.grid))
+    w.settings.influence_enabled=true
+    w.settings.influence_center=spots[0]-{1,0,1}
+    w.settings.influence_size=4
+    run(w,&maps,2)
+    testing.expect_value(t,cover_at(&maps,spots[0],spots[0]+{5,0,0}),1)
+    testing.expect_value(t,influence_at(&maps,spots[0],6),0)
+}
+
+// The remote observer sees both active and remote subjects. A sleeping section
+// contributes neither a subject nor an observer, and a local ray never sees a remote row.
+@(test)
+far_sight_reads_disabled_rows_only_when_the_agent_is_roaming :: proc(t:^testing.T) {
+    w:=new(Crowd_World)
+    defer free(w)
+    if !test_world_init(t,w) {return}
+    defer test_world_destroy(w)
+    local,remote,sleeping:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
+    for e,i in ([3]core.Entity{local,remote,sleeping}) {
+        p:=PERCEIVER_DEFAULT
+        p.angle=mm.PI
+        core.add(&w.observers,e,p)
+        core.add(&w.targets,e,PERCEIVABLE_DEFAULT)
+        core.add(&w.worlds,e,core.World_Transform{transform={position={0,0,-f32(i)*2},rotation=1,scale=1}})
+        if e!=local {core.add(&w.disabled,e,core.Disabled{})}
+    }
+    core.add(&w.fars,remote,nav.Nav_Far{})
+    core.add(&w.memories,remote,Perception{})
+    test_world_settle(w)
+    s:Sight
+    defer sight_free(&s)
+    problems:core.Problems
+    for tick in ([3]u64{1,2,31}) {
+        perception_update(core.read(&w.observers),&w.memories,core.read(&w.targets),
+            core.read(&w.worlds),{},&w.turns,&s,&w.noises,&w.events,{},core.read(&w.fars),
+            core.ref(&w.entities),{tick=tick,dt=1.0/60,playing=true},&problems)
+        test_world_settle(w)
+        seen:=perceived(&w.memories,remote)
+        if !testing.expect_value(t,len(seen),1) {return}
+        testing.expect(t,seen[0].subject==u64(local) && seen[0].last==(1 if tick==2 else tick))
+        testing.expect_value(t,len(perceived(&w.memories,local)),0)
+        testing.expect_value(t,len(perceived(&w.memories,sleeping)),0)
+    }
+    why :: proc(w:^Crowd_World,e,subject:core.Entity) -> Sight_Reason {
+        return sight_why(core.read(&w.observers),core.read(&w.memories),core.read(&w.targets),
+            core.read(&w.worlds),core.read(&w.fars),{},{},e,subject).reason
+    }
+    testing.expect_value(t,why(w,remote,local),Sight_Reason.Seen)
+    testing.expect_value(t,why(w,local,remote),Sight_Reason.Unseeable)
+    testing.expect_value(t,why(w,remote,sleeping),Sight_Reason.Unseeable)
+    core.add(&w.fars,sleeping,nav.Nav_Far{})
+    test_world_settle(w)
+    testing.expect_value(t,why(w,remote,sleeping),Sight_Reason.Seen)
+    core.disable(&w.targets,sleeping)
+    test_world_settle(w)
+    testing.expect_value(t,why(w,remote,sleeping),Sight_Reason.Unseeable)
 }

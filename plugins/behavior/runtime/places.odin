@@ -233,7 +233,7 @@ place_pick :: proc(a:^$T,w:Place_World,query:Place_Query) -> (result:Place_Resul
 place_spend :: proc "contextless" (w:Place_World) -> bool {
     places:=w.places
     if places.tick!=w.time.tick {places.tick,places.spent=w.time.tick,0}
-    budget:=int(w.settings.queries) if w.settings.ptr!=nil else 4
+    budget:=int(w.settings.ptr.queries) if w.settings.ptr!=nil else 4
     if places.spent>=budget {return false}
     places.spent+=1
     return true

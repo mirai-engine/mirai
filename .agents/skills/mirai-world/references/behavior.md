@@ -127,14 +127,18 @@ what it perceives; `think` only reads and proposes, and the actions write.
 ## Influence maps
 
 - Set `Behavior_Settings.influence_enabled` to use influence and cover maps. Disabling it frees
-  the grids and skips cover rays. The cell size, map size and center place the grid in the world.
+  the grid and skips cover rays. Its center, size and cell width define a fixed footprint. Place
+  it over the areas queries need, including both groups if they can be far apart. The map stays
+  active without minds or observers. Plain steps, place queries, `behavior.query` and
+  `behavior.influence` can still read it. Replacing the scene starts the map empty.
 - One layer for each of the first `INFLUENCE_TEAMS` teams: each pass stamps its `Perceivable`s
   and the influence spreads `influence_falloff` less per meter. `influence_cells` cells are
   processed per tick.
 - Cover is measured with physics rays, `influence_rays` per tick: the ground of each cell from
   above and eight directions at the height of a body; first around each `Perceivable`, in turns,
   and then over the whole map. `Behavior_Settings.sight_layers` selects the blockers for both
-  the ground and cover rays.
+  the ground and cover rays. Without ready physics or room for a whole cell (nine rays), cover
+  becomes unknown until measured again. The team layers keep spreading.
 - `influence_at(maps, point, teams)` is the threat (the teams the agent fears) or the allies
   (its own); `cover_at` says how covered a point is from another. Place queries measure them with
   `Influence` and `Cover`.
@@ -159,16 +163,22 @@ what it perceives; `think` only reads and proposes, and the actions write.
   Memory lowers confidence until forgetting, only on the perceiver's turn: what it could not look
   at it does not forget before looking at it again. A destroyed subject is forgotten at once.
 - Each perceiver looks only at the `Perceivable`s around it: those of the tick are put in a
-  [grid](../../mirai-std/references/spatial.md#grid-uniform-grid-and-spatial-hash) over the ground
-  (`Sight`, of the application) and each takes those within its range, in the order of their table,
-  so the turns of the rays and what a full memory keeps do not depend on the grid. The grid and
-  candidate scratch are reserved together at the perceivable table's capacity.
+  [grid](../../mirai-std/references/spatial.md#grid-uniform-grid-and-spatial-hash) at the height
+  of the aim point. Each eye searches across floors up to the wider range, then tests candidates
+  in table order. Only teams an observer can notice this tick enter this private grid. Other
+  readers still see the whole table. The grid and candidate scratch are reserved together at
+  the perceivable table's capacity. After the last ray, only observers hearing noises need
+  further work that tick.
 - With nobody to look at or hear and nothing remembered, the tick looks at no perceiver. The same
   holds for the place queries without a request and for the smart objects whose tables did not
   change.
 - A far perceiver (`nav.Nav_Far`) perceives when its mind decides: what is in its cone and range,
   enabled or far as well, without rays (the collision there is not loaded), and the noises of
-  that tick.
+  that tick. Only a component disabled with its entity takes part in far sight. Turning it off
+  explicitly excludes it and clears that observer's memory. With all slots at full confidence
+  only known subjects can refresh them. A far scan can also stop once every slot was refreshed.
+  Local observers still take their ray turns. `behavior_row` and `far_of` also serve the editor
+  when it reads disabled rows. Memory and the ray cursor restart on loading a saved game.
 - `Perception_Events` reports what was noticed and what was forgotten in the tick.
 
 ## Places
@@ -275,6 +285,12 @@ what it perceives; `think` only reads and proposes, and the actions write.
   action it plays played on the client within the delay it shows the server by, and the snapshot
   of the server world. The wiring of `@(mind)` and its
   errors: `mirai test cook/build` (`minds_test.odin`).
+- `mirai test plugins/behavior/runtime crowd_test.odin --no-gpu -define:BEHAVIOR_SCALE=true`
+  runs 0, 100, 500 and 1,000 simultaneous observers over 240 ticks. It checks both frame rates
+  against each other tick by tick, with and without a save round trip. Far motion is an input
+  at the navigation step, and the decision reads the propagated transform on the next tick.
+  The test times perception, wakes, minds and their settles. Its memory figures include the
+  test world and save buffers and exclude the fixed physics fixture.
 - In the demo, the [AI arenas](../../mirai-gameplay/references/demo.md#ai-arenas) in Play, with
   `behavior.minds`, `behavior.inspect`, `behavior.offers`, `behavior.influence`, `nav.agent` and
   `engine.diagnostics`.
