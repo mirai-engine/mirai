@@ -57,7 +57,6 @@ Section_Fixture :: struct {
     folder:string,
     types:asset.Types,
     info:core.World_Info,
-    assets:host.Assets,
     app:host.App,
     world:^Section_World,
     loads:Section_Loads,
@@ -74,8 +73,13 @@ section_fixture_open :: proc(t:^testing.T,f:^Section_Fixture,name:string) -> boo
     if f.folder=="" {return false}
     f.info=test_info(t,Section_World) or_return
     asset.types_init(&f.types)
-    if !testing.expect(t,host.assets_init(&f.assets,{root=f.folder,capacity=8})) {return false}
-    f.app={info=&f.info,assets=&f.assets,allocator=context.allocator}
+    f.app={info=&f.info,assets=new(host.Assets),allocator=context.allocator}
+    if !testing.expect(t,f.app.assets!=nil && host.assets_init(f.app.assets,{root=f.folder,capacity=8})) {
+        free(f.app.assets)
+        asset.types_destroy(&f.types)
+        test_info_destroy(&f.info)
+        return false
+    }
     f.world=cast(^Section_World)host.app_world_create(&f.app)
     f.problems=new(core.Problems)
     return testing.expect(t,f.world!=nil)
@@ -89,7 +93,8 @@ section_fixture_close :: proc(f:^Section_Fixture) {
     free(f.problems)
     host.app_world_free(&f.app,f.world)
     delete(f.app.worlds)
-    host.assets_destroy(&f.assets)
+    host.assets_destroy(f.app.assets)
+    free(f.app.assets)
     asset.types_destroy(&f.types)
     test_info_destroy(&f.info)
 }
@@ -393,14 +398,14 @@ a_section_cancelled_mid_load_does_not_wait_for_its_jobs :: proc(t:^testing.T) {
         if !testing.expect(t,job!=nil && f.loads.items[0].entity==room,"the room is loading") {return}
         job.phase=stage
         if stage==.Warming {
-            job.budget=host.assets_load_open(&f.assets)
-            host.assets_load_alone(&f.assets,job.budget)
+            job.budget=host.assets_load_open(f.app.assets)
+            host.assets_load_alone(f.app.assets,job.budget)
         }
         job.counter.pending+=1
         section_stream(&f.requests,room,.Unloaded)
         section_frame(&f)
         for l in f.loads.items {testing.expect(t,l.job==nil,"its place is free")}
-        testing.expect_value(t,f.assets.loads.alone,u64(0))
+        testing.expect_value(t,f.app.assets.loads.alone,u64(0))
         testing.expect(t,len(f.loads.cancelled)==1 && f.loads.cancelled[0]==job,"it goes once its jobs end")
         section_stream(&f.requests,room,.Active)
         section_frame(&f)
@@ -431,7 +436,7 @@ the_section_a_player_stands_in_loads_first_and_holds_it_until_it_joins :: proc(t
     asset.scene_entity_add(&cell,1,0,"Lamp")
     asset.scene_set(&cell,1,"Section_Test_Lamp",&Section_Test_Lamp{1})
     section_save(t,&f,&cell,"cell.scene")
-    host.assets_scan(&f.assets)
+    host.assets_scan(f.app.assets)
     w:=f.world
     cells:[10]core.Entity
     for &c,i in cells {
@@ -534,7 +539,7 @@ a_section_whose_file_goes_while_it_loads_fails_and_lets_its_player_go :: proc(t:
         asset.scene_entity_add(&inner,1,0,"Lamp")
         asset.scene_set(&inner,1,"Section_Test_Lamp",&Section_Test_Lamp{1})
         section_save(t,&f,&inner,"inner.scene")
-        host.assets_scan(&f.assets)
+        host.assets_scan(f.app.assets)
         w:=f.world
         e,body,seat:=core.create(&w.entities),core.create(&w.entities),core.create(&w.entities)
         core.add(&w.ids,e,core.Id{1})
@@ -1000,10 +1005,10 @@ a_prefab_spawns_by_its_one_root_and_any_scene_hangs_as_a_section :: proc(t:^test
     section_save(t,&f,&house,"house.scene")
     empty:asset.Scene;asset.scene_init(&empty,&f.types,{0x6a,10})
     section_save(t,&f,&empty,"empty.scene")
-    testing.expect(t,host.assets_scan(&f.assets))
-    for id in ([]base.Asset_Id{SECTION_CELLAR,SECTION_HOUSE}) {testing.expect(t,host.assets_scene(&f.assets,id)!=nil)}
+    testing.expect(t,host.assets_scan(f.app.assets))
+    for id in ([]base.Asset_Id{SECTION_CELLAR,SECTION_HOUSE}) {testing.expect(t,host.assets_scene(f.app.assets,id)!=nil)}
     w:=section_ref(&f)
-    s:=Spawner{core.commands_of(w),&f.assets,f.problems}
+    s:=Spawner{core.commands_of(w),f.app.assets,f.problems}
 
     lone:=spawn(s,"cellar.scene")
     testing.expect(t,lone!=core.NONE && f.problems.count==0)
