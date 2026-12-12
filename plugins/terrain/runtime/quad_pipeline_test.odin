@@ -533,3 +533,90 @@ play_opens_on_the_edited_ground_even_if_the_editor_still_shows_its_old_mesh :: p
     testing.expect_value(t,edit.sources[0].chunks[i].mesh,old)
     testing.expect_value(t,game.problems.count,0)
 }
+
+// The same ticks with visual jobs ready immediately or still pending at the spawn.
+// No workers run here: holding their completion counters controls exactly what work_due sees.
+@(test)
+heightfield_visual_completion_does_not_choose_the_next_body :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{731,732}
+    quad_source(t,root,129,16,id)
+    view:=core.VIEW_DEFAULT
+    view.position,view.size={40,6,40},{1280,720}
+    Sample :: struct {body,ground:core.Entity,place:core.Transform,point:[3]f32,contacts:int}
+    reference:[24]Sample
+    built:u64
+    for delayed in ([2]bool{false,true}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=512}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        quad_owner(&w,id)
+        body:=core.NONE
+        for tick in 0..<len(reference) {
+            if delayed && tick<=6 {
+                for slot in w.data.work {
+                    if slot.kind==.Build && !slot.urgent && !slot.waits {slot.counter.pending=1}
+                }
+            }
+            terrain_test_tick(&w,&resident,&app,{playing=true,dt=1.0/60,tick=u64(tick)},view)
+            for slot in w.data.work {slot.counter.pending=0}
+            if tick==5 {
+                if delayed {testing.expect(t,resident.stats.built<built)} else {built=resident.stats.built}
+                body=core.create(&w.entities)
+                core.add(&w.transforms,body,core.Transform{position={0,0.49,0},rotation=1,scale=1})
+                core.add(&w.rigids,body,phys.RIGID_BODY_DYNAMIC)
+                core.add(&w.colliders,body,phys.collider_sphere(0.5))
+                test_world_settle(&w.w)
+            }
+            if tick<=5 {continue}
+            hit,ok:=phys.raycast({&w.state},{4,10,4},{0,-1,0})
+            testing.expect(t,ok && core.has(&w.grounds,hit.entity))
+            placed,_:=core.get(&w.transforms,body)
+            info,_:=phys.body_info({&w.state},phys.body_of({&w.state},body))
+            sample:=Sample{body,hit.entity,placed,hit.point,int(info.contacts)}
+            if !delayed {reference[tick]=sample;continue}
+            testing.expect_value(t,sample,reference[tick])
+        }
+        testing.expect_value(t,w.problems.count,0)
+    }
+}
+
+// A jump can close a branch before its coarser mesh has ever shown.
+@(test)
+heightfield_streaming_reserves_the_same_origins_while_branches_close :: proc(t:^testing.T) {
+    root:=base.test_folder(t,"terrain")
+    id:=base.Asset_Id{733,734}
+    quad_source(t,root,257,16,id)
+    reference:[40]core.Entity
+    for delayed in ([2]bool{false,true}) {
+        assets:host.Assets;testing.expect(t,host.assets_init(&assets,{root=root,capacity=1024}));defer host.assets_destroy(&assets)
+        app:=host.App{assets=&assets,allocator=context.allocator}
+        w:Terrain_Test_World
+        if !terrain_test_world_init(t,&w) {return}
+        defer terrain_test_world_free(&w)
+        resident:Terrain_Resident;defer terrain_resident_free(&resident)
+        quad_owner(&w,id)
+        settings:=Terrain_Settings{resident_distance=30}
+        view:=core.VIEW_DEFAULT
+        view.size={1280,720}
+        for tick in 0..<len(reference) {
+            route:=[4][3]f32{{-110,3,-110},{110,3,110},{-110,3,110},{-110,3,-110}}
+            view.position=route[tick/10]
+            quad_viewer(&w,view.position)
+            if delayed {
+                for slot in w.data.work {if slot.kind==.Build && slot.index>=256 && !slot.urgent && !slot.waits {slot.counter.pending=1}}
+            }
+            quad_tick(&w,&resident,&app,settings,view)
+            for slot in w.data.work {slot.counter.pending=0}
+            holes,overlaps:=quad_coverage(&resident.owners[0])
+            testing.expect(t,holes==0 && overlaps==0)
+            testing.expect(t,len(w.chunks.values)<128)
+            spawn:=core.create(&w.entities)
+            if !delayed {reference[tick]=spawn;continue}
+            testing.expectf(t,spawn==reference[tick],"tick %d: %v instead of %v",tick,spawn,reference[tick])
+        }
+    }
+}

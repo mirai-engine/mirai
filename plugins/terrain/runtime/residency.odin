@@ -142,14 +142,28 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         budget-=cost
         node.open=true
     }
-    for &owner in resident.owners {
+    for &owner,o in resident.owners {
         q:=&owner.quad
+        s:=resident.places[o].s
+        field:=s!=nil && s.kind==.Heightfield
         for i in owner.visit {
             parent:=quad_parent(q,int(i))
             node:=&owner.nodes[i]
-            node.cut=!node.open && (parent<0 || owner.nodes[parent].open)
+            cut:=!node.open && (parent<0 || owner.nodes[parent].open)
+            if field {
+                if cut!=node.cut {append(&owner.changed,i)}
+                if !owner.started {
+                    node.initial=node.open
+                    if cut {
+                        slot:=chunk_index(s,quad_place(s,q,int(i)))
+                        owner.nodes[slot].first=u8(quad_depth(q,int(i))+1)
+                    }
+                }
+            }
+            node.cut=cut
             node.preview=false
         }
+        if field {owner.started=true}
     }
     resident_colliders(resident,data,terrains,c,settings,physics)
     // How each terrain builds what it wants: which chunks are deep, then each piece.
@@ -181,7 +195,7 @@ resident_lod :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
             chunk.wanted.preview=standing
             // Play can adopt an editor cut that still shows an earlier stroke.
             node.preview&&=entering || !node.covered
-            chunk.resident=node.cut || standing || stream && (node.open || root)
+            chunk.resident=node.cut || standing || stream && (node.open || root) || s.kind==.Heightfield && node.open && !node.initial
             // A Heightfield collides apart from what it shows (collision.odin): its pieces are built without it.
             chunk.wanted.collision=s.kind!=.Heightfield && (node.cut || standing || node.visible) && node.collide
             // One kept only to stand in again keeps what it was built with: a collider alone builds nothing.
@@ -534,7 +548,7 @@ resident_cut :: proc(resident:^Terrain_Resident,data:^Terrain_Data,worlds:^core.
         if source==nil || len(source.chunks)!=len(entry.dirty) || len(owner.nodes)!=len(source.chunks) {continue}
         for i in owner.visit {source.chunks[i].urgent=false}
         stream:=resident.lod_distances[1]>0
-        owner_cut(&owner,source,stream)
+        owner_cut(&owner,source,stream,entry.source.kind==.Heightfield)
         chunks:=owner.quad.first[1]
         field:=entry.source.kind==.Heightfield
         bodies:=Bodies_Near{}
@@ -723,7 +737,7 @@ node_measure :: proc "contextless" (owner:^Resident_Owner,place:^Lod_Place,i,cou
 }
 
 @(private)
-owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
+owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream,field:bool) {
     q:=&owner.quad
     nodes:=owner.nodes
     chunks:=q.first[1]
@@ -740,6 +754,9 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
         node.can=false
         if node.cut {node.can=source.chunks[i].shown;continue}
         if i<chunks || !node.open {continue}
+        // Branches beyond the first cut must be able to close immediately:
+        // the parent stays built while its children use temporary origins.
+        if field && !node.initial && !source.chunks[i].shown {continue}
         node.can=true
         for child in quad_children(q,i) {if child>=0 && !stands(source,nodes,chunks,child) {node.can=false;break}}
     }
@@ -756,11 +773,13 @@ owner_cut :: proc(owner:^Resident_Owner,source:^Resident_Source,stream:bool) {
         switch {
         case parent>=0 && nodes[parent].covering: node.visible,node.covering=false,true
         case node.can: node.visible,node.covering=node.cut,node.cut
+        case field && !node.initial && !node.open && node.covered && !node.covering && source.chunks[i].shown:
+            node.visible,node.covering=true,true
         case opened && i>=chunks && source.chunks[i].shown: node.visible,node.covering=true,true
         case: node.covering=node.visible
         }
         if node.visible!=was {append(&owner.changed,u32(i))}
-        if !stream && node.open && node.can && source.chunks[i].wanted.preview {
+        if !stream && node.open && node.can && (!field || node.initial) && source.chunks[i].wanted.preview {
             source.chunks[i].resident=false
         }
     }

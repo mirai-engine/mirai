@@ -93,13 +93,13 @@ cover_paths :: proc() -> [6]Cover_Path {
 }
 
 // What a tick left to collide with: which heights each node took, and where
-// rays from above over the whole terrain end. Not which entity holds each: the
-// pieces a terrain shows are entities too, made when their jobs end.
+// rays from above over the whole terrain end, the handles of the colliders
+// and the state of the simulation.
 @(private="file")
 cover_digest :: proc(t:^testing.T,w:^Terrain_Test_World,resident:^Terrain_Resident,side:f32,name:string,tick:int) -> u64 {
-    h:=u64(0x9e3779b97f4a7c15)
+    h:=phys.state_hash({&w.state})
     for &source in resident.sources {
-        for ground in source.grounds {h=base.hash_mix(h,u64(ground.entity!=core.NONE?1:0)|u64(ground.exact?2:0))}
+        for ground in source.grounds {h=base.hash_mix(base.hash_mix(h,u64(ground.entity)),u64(ground.exact?1:0))}
     }
     for j in 0..<9 {
         for i in 0..<9 {

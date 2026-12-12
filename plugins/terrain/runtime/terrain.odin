@@ -29,6 +29,7 @@ Terrain_Chunk :: struct {
     revision:u32 `mirai:"transient"`,
     lod:Chunk_Lod `mirai:"transient"`, // the level its mesh shows, and of its sides
     depth:u8 `mirai:"transient"`,      // 0: a chunk; above, a node of the quadtree that covers 2^depth chunks a side
+    first:u8 `mirai:"transient"`,       // depth + 1 of the opening destination at this origin; 0 outside it
     joined:bool `mirai:"transient"`,   // built from a join: a Heightfield chunk with cells a Volume takes, or a Volume chunk in its band; neither displaced nor replaced by a preview
 }
 
@@ -411,7 +412,7 @@ Resident_Owner :: struct {
     entity:core.Entity,
     source:base.Asset_Id,
     quad:Quad,
-    chunks:[]core.Entity, // by node: the entity that shows it, NONE while it does not
+    chunks:[]core.Entity, // by node of a Volume, by first chunk of a Heightfield: the entity at its origin
     nodes:[]Owner_Node,   // by node: what this terrain wants and shows of it
     changed:[dynamic]u32, // nodes it began or stopped showing since it last published
     visit:[dynamic]u32,   // the nodes the last evaluation looked at, by index: those the walk from its roots reached, with what holds a state
@@ -423,6 +424,7 @@ Resident_Owner :: struct {
     solid:bool,
     far:bool,  // of a section that is not loaded (scene.Far_Kept): its far form alone, without colliders
     pass:u32,
+    started:bool, // the first cut has reserved its origins
     full:bool, // shows every chunk again, not only the changed ones
 }
 // A node as one terrain sees it. The pieces it wants (cut) cover its source
@@ -436,6 +438,8 @@ Owner_Node :: struct {
     want:bool,          // a node that would open: a chunk under it is resident
     preview:bool,       // part of the first visible cut while the chunks arrive
     open:bool,          // its children are wanted in its place
+    first:u8,           // Terrain_Chunk.first, at the leaf of a reserved origin
+    initial:bool,       // open in the first cut
     cut:bool,           // wanted as a piece
     visible:bool,       // shown
     covering:bool,      // it or a node above it is shown
