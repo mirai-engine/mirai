@@ -940,8 +940,8 @@ a_call_counts_and_names_its_parts_by_phase_and_never_by_piece :: proc(t:^testing
                 case "terrain ground":found.ground+=1
                 case "terrain commit":found.commit+=1
                 case "terrain chunk build","terrain node build","terrain ground build","terrain render geometry","terrain page","terrain levels","terrain source read","terrain source pieces":found.builds+=1
-                case "job","jobs.wait":
-                case:found.other+=1
+                // Of the terrain, with a name that is none of its parts: what else ran on the main thread is not its own.
+                case:if len(zone.name)>8 && zone.name[:8]=="terrain " {found.other+=1}
                 }
             }
             return
