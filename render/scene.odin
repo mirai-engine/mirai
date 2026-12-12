@@ -1423,12 +1423,14 @@ geometry_migrate :: proc(r: ^Renderer, hardware: bool) -> bool {
 				}
 				e.inputs, e.done = false, e.at >= e.count
 			}
+			shown := false
 			for &m, index in s.meshes {
 				for &ray in m.rays[:m.ray_count] {blas_input_free(s, &ray)}
 				if m.blas_retry == 0 {continue}
 				m.blas_retry = 0
-				mesh_shown(r, u32(index))
+				if mesh_shown(r, u32(index)) {shown = true}
 			}
+			if shown {mesh_visibility_changed(r)}
 			s.refused.blases = 0
 			if s.migrating {r.hardware_rt_note = ""}
 			s.migrating = false
@@ -1568,7 +1570,7 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 	if !r.hardware_rt && !s.migrating {return true}
 	render_zone(r, "BLAS create")
 	s.refused.blases = 0
-	hidden := false
+	changed := false
 	for &m, index in s.meshes {
 		if m.vertex_count == 0 || inputs_queued(s, u32(index)) {continue}
 		for &ray in m.rays[:m.ray_count] {
@@ -1598,7 +1600,7 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 		s.refused.blases += missing
 		if missing == 0 {
 			m.blas_retry = 0
-			if !mesh_pending(s, u32(index)) {mesh_shown(r, u32(index))}
+			if !mesh_pending(s, u32(index)) && mesh_shown(r, u32(index)) {changed = true}
 			continue
 		}
 		if !r.hardware_rt || ray_cut_traceable(m, ray_cut_always(m), true) {continue}
@@ -1615,10 +1617,10 @@ geometry_blases_prepare :: proc(r: ^Renderer, pending: ^[dynamic]rhi.Accel) -> b
 			occluder_moved(s, u32(at), before, inst^)
 			s.hw_instances[at].mask_flags = 0
 			instance_touch(s, u32(at))
-			hidden = true
+			changed = true
 		}
 	}
-	if hidden {instances_classify(s);instances_moved(s)}
+	if changed {mesh_visibility_changed(r)}
 	if s.refused.blases > 0 {
 		for at in s.batch.drawn {
 			if mesh_pending(s, u32(s.batch.records[at].desc.mesh)) {
@@ -2015,7 +2017,7 @@ instance_uncollapse :: proc(s: ^Scene_State, index: u32) -> bool {
 // instances, as a move shows one whose transform has an inverse again, and
 // its batches, which are built again. The light changes around them.
 @(private)
-mesh_shown :: proc(r: ^Renderer, handle: u32) {
+mesh_shown :: proc(r: ^Renderer, handle: u32) -> (shown: bool) {
 	s := &r.scene
 	if int(handle) >= len(s.meshes) || s.meshes[handle].vertex_count == 0 {return}
 	m := &s.meshes[handle]
@@ -2030,7 +2032,6 @@ mesh_shown :: proc(r: ^Renderer, handle: u32) {
 	s.batch.built = false
 	// The next publication can recycle the native build inputs.
 	s.geometry_dirty = true
-	shown := false
 	for index := m.first_instance; index >= 0; index = s.instance_next[index] {
 		inst := &s.instances[index]
 		before := inst^
@@ -2040,11 +2041,16 @@ mesh_shown :: proc(r: ^Renderer, handle: u32) {
 		instance_touch(s, u32(index))
 		shown = true
 	}
-	if shown {
-		instances_classify(s)
-		instances_moved(s)
-		s.ray_cuts_stale = true
-	}
+	return
+}
+
+// Classify the scene and refit its tree once for all meshes published together.
+@(private)
+mesh_visibility_changed :: proc(r: ^Renderer) {
+	render_zone(r, "mesh visibility")
+	instances_classify(&r.scene)
+	instances_moved(&r.scene)
+	r.scene.ray_cuts_stale = true
 }
 
 // The bounds of the scene and the tree of the instances once some instances

@@ -300,6 +300,8 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
     `preset` is checked against each capture. `flight.json` keeps resolved
     poses, input segments, load data with pipeline variants through the route, capture conditions,
     per-frame transfers, notes, losses and GPU coverage. Lost pipeline records disqualify the run.
+    The slowest frames and memory origin use zero-based positions in the full `frames` array.
+    A frame's `index` and `cause.frame` belong to its capture and restart at each chunk.
     Each frame includes the Profiler cause, waits and main-thread zones through depth 5
     taking at least 0.005 ms. `hidden_zones` counts what the query left out. Use `self_ms` to avoid
     counting nested work twice. Frame times include memory sampling. The report shows world, private

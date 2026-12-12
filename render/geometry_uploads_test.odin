@@ -4,6 +4,7 @@ import "core:mem"
 import "core:slice"
 import "core:testing"
 import "mirai:asset"
+import "mirai:std/base"
 import mm "mirai:std/math"
 
 // A flat grid of quads of side cells, as a file or a job encodes it.
@@ -397,4 +398,41 @@ range_remove_keeps_what_lies_around_the_range :: proc(t: ^testing.T) {
 	testing.expect_value(t, total, u32(5 + 7))
 	range_remove(&ranges, {100, 4})
 	testing.expect_value(t, len(ranges), 2)
+}
+
+@(test)
+meshes_finishing_together_update_visibility_once :: proc(t: ^testing.T) {
+	r := uploads_renderer()
+	defer uploads_free(r)
+	grid, ok := uploads_grid(2)
+	if !testing.expect(t, ok) {return}
+	instances: [GEOMETRY_UPLOADS]Instance_Desc
+	for &inst, i in instances {
+		mesh, _, added := mesh_add_over_frames(r, grid, nil)
+		if !testing.expect(t, added) {return}
+		inst = {mesh = mesh, object_id = u64(i + 1), transform = 1}
+	}
+	if !testing.expect(t, scene_given(r, instances[:], nil, {}, {})) {return}
+	s := &r.scene
+	testing.expect_value(t, s.hidden_count, len(instances))
+	sent: u64
+	uploads_frame(t, r, UPLOAD_FRAME_BYTES, uploads_held(s), &sent)
+	profile: base.Profile
+	when base.PROFILE_COMPILED {
+		if !testing.expect(t, base.profile_init(&profile, {threads = 1, zones_per_thread = 32})) {return}
+		r.profile = &profile
+	}
+	defer if r.profile != nil {r.profile = nil; base.profile_destroy(&profile)}
+	geometry_uploads_install(r)
+	testing.expect_value(t, s.hidden_count, 0)
+	for inst, i in s.instances {
+		testing.expect(t, inst.meta.w & INSTANCE_FLAG_COLLAPSED == 0 && s.hw_instances[i].mask_flags != 0)
+	}
+	when base.PROFILE_COMPILED {
+		zones: [32]base.Profile_Zone
+		n := base.profile_read(&profile, 0, zones[:])
+		updates := 0
+		for z in zones[:n] {if z.name == "mesh visibility" {updates += 1}}
+		testing.expect_value(t, updates, 1)
+	}
 }

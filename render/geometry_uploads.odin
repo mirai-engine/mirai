@@ -381,7 +381,7 @@ upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -
 // source is in the pools, so the caller and the slot can move on independently.
 geometry_uploads_install :: proc(r: ^Renderer) {
 	s := &r.scene
-	changed := s.geometry_dirty
+	changed, shown := s.geometry_dirty, false
 	for &e in s.uploads.entries {
 		if !e.active || !e.done {continue}
 		changed = true
@@ -400,8 +400,9 @@ geometry_uploads_install :: proc(r: ^Renderer) {
 		if !e.refinement {transfer_event(r, .Mesh_Ready, mesh, 0, e.request.serial, e.start)}
 		refinement := e.refinement
 		e = {}
-		if !refinement {mesh_shown(r, mesh)}
+		if !refinement && mesh_shown(r, mesh) {shown = true}
 	}
+	if shown {mesh_visibility_changed(r)}
 	// Continuous instance edits or refused optional cuts need not delay the switch.
 	if s.migrating && changed {
 		for &m in s.meshes {
