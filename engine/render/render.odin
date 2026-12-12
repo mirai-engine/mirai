@@ -554,6 +554,7 @@ Drawn :: struct {
 Posed_Mesh :: struct {
     pose:   Pose_Handle,
     source: Mesh_Handle,
+    replace_source:bool, // a deformer supplies its own topology with the same material slots
     skin:   bool,
     deform: u32,
 }
@@ -1315,9 +1316,11 @@ instance_make :: proc(
     instance,ok=mesh_instance(a,static,transform,values,&live,entity_slots(t,e))
     instance.anchor=anchor
     if !ok {return}
-    // Attach the entity's live Pose_Slot while keeping its shared source Mesh_Handle.
     if pose:=t.posed!=nil?core.entity_map_get(&t.posed.poses,e):nil;pose!=nil {
-        if gpu.pose_valid(a.renderer,pose.pose) && gpu.pose_source(a.renderer,pose.pose)==instance.mesh {instance.pose=pose.pose}
+        if (pose.replace_source || pose.source==instance.mesh) && gpu.pose_valid(a.renderer,pose.pose) &&
+           gpu.pose_source(a.renderer,pose.pose)==pose.source {
+            instance.mesh,instance.pose=pose.source,pose.pose
+        }
     }
     instance.object_id=u64(e)
     instance.hidden=is_hidden(t.hidden,t.parents,e) || rider_hidden(t.carried,t.parents,e)
@@ -1611,11 +1614,6 @@ camera_carried :: proc(frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A)
         carried=mm.transform_compose(carried,core.to_math(local))
     }
     return shown.position,carried,true
-}
-
-instance_matrix :: proc(world:core.World_Transform,frame:core.Frame_Time,offsets:^core.Table(Draw_Offset,$A),parents:^core.Table(core.Parent,$B),worlds:^core.Table(core.World_Transform,$C),e:core.Entity,draws:core.Ref(Draw_Transforms)={}) -> mm.Mat4 {
-    return mm.transform_matrix(draw_offset_apply(drawn_entity(world,frame,parents,worlds,e,draws),
-        offsets,parents,worlds,e))
 }
 
 @(private)

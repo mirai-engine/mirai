@@ -1990,7 +1990,11 @@ scene_move :: proc(r: ^Renderer, descs: []u32, transforms: []Mat4, anchors: []Ve
 		world := rows_3x4(transform)
 		if inst.world == world {continue}
 		mesh := &s.meshes[inst.meta.x & INSTANCE_MESH_MASK]
-		inverse, bmin, bmax, invertible := instance_placement(transform, mesh.bounds_min, mesh.bounds_max)
+		low, high := mesh.bounds_min, mesh.bounds_max
+		if inst.pose_slot != GPU_NONE {
+			low, high = pose_bounds_of(s, mesh^, s.instance_pose[index])
+		}
+		inverse, bmin, bmax, invertible := instance_placement(transform, low, high)
 		before := inst^
 		inst.prev_world = inst.world
 		inst.world = world

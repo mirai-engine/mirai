@@ -99,15 +99,16 @@ render.materials_update(r, materials[:], []u32{row}) // row n reads materials[n 
   (an authored renderer takes precedence). `mesh_transform` applies it after sampling the owner,
   with signed scale and rotation. `instance_place` keeps the anchor separate for precision.
   Changing the origin starts a fresh motion history for the same object, even during compaction.
-
 - `copy_owner` / `copy_variant` separate motion histories for extra instances of one entity while
   keeping its GPU `object_id`. `uniform_color` skips vertex-color tinting (programs still read it)
   and shares resident geometry.
 - **Replacement** (`host.extras_instance_add` with `replace_source = true`, `hidden = true` hides
   source too): one-frame visual substitute; leaves picking, colliders, scenes and undo untouched.
 - **Posed mesh** (`engine/render` `Posed_Meshes`, `posed_set`/`posed_drop`): GPU-posed copy (skin,
-  `Deform`, imprint, displaced terrain) becomes the entity's mesh; owner drops pose before removing
-  the mesh.
+  `Deform`, imprint, displaced terrain) becomes the entity's mesh. Poses normally match its source.
+  A deformer with its own topology and the same material slots sets `Posed_Mesh.replace_source`.
+  Drawing and ray bounds follow the pose. Picking keeps the entity's mesh. Drop the pose before
+  removing its source.
 
 ## Instance batches
 

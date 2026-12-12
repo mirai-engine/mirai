@@ -37,4 +37,9 @@ rendered_copies_keep_motion_history_by_source_owner_and_variant :: proc(t:^testi
     moved[3].copy_variant=3
     testing.expect(t,scene_update(r,3,moved[3:]))
     testing.expect_value(t,r.scene.instances[3].prev_world,r.scene.instances[3].world)
+    // Closing a gap while reassigning a slot does not revive the displaced variant.
+    moved[3].copy_variant=4
+    moved[3].transform[0,3]=100
+    testing.expect(t,scene_update(r,1,{moved[3]}) && scene_instance_was(r,1,3))
+    testing.expect_value(t,r.scene.instances[1].prev_world,r.scene.instances[1].world)
 }
