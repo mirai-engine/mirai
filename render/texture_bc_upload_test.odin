@@ -59,7 +59,12 @@ the_gpu_reassembles_bc_fields_bit_for_bit :: proc(t: ^testing.T) {
 		record :: proc(t: ^testing.T, r: ^Renderer, loc := #caller_location) {
 			cmd, ok := rhi.frame_begin(r.device, false)
 			if !testing.expect(t, ok, rhi.device_error(r.device), loc = loc) {return}
+			report: Transfer_Report
+			r.transfers = &report
 			texture_uploads_record(r, cmd)
+			r.transfers = nil
+			testing.expect_value(t, r.scene.uploads.textures_spent, report.levels_bytes)
+			testing.expect(t, report.levels_bytes <= UPLOAD_FRAME_BYTES)
 			testing.expect(t, rhi.frame_end(r.device, cmd), rhi.device_error(r.device), loc = loc)
 			texture_uploads_install(r)
 		}

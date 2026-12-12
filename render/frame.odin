@@ -649,9 +649,15 @@ renderer_frame :: proc(r:^Renderer,frame:Frame_Desc) -> bool {
     s.lights_changed=false
     base.profile_end(zone)
     zone=render_zone_begin(r,"uploads")
-    texture_uploads_record(r,cmd)
-    texture_writes_record(r,cmd,frame.texture_writes)
-    recorded_ok:=renderer_commit_geometry(r,cmd,slot) && font_record(r,cmd,slot) && ground_table_record(r,cmd)
+    {
+        render_zone(r,"texture copies")
+        rhi.cmd_timestamp(cmd,"texture copies")
+        texture_uploads_record(r,cmd)
+        texture_writes_record(r,cmd,frame.texture_writes)
+    }
+    recorded_ok:=renderer_commit_geometry(r,cmd,slot)
+    rhi.cmd_timestamp(cmd,"scene setup")
+    recorded_ok=recorded_ok && font_record(r,cmd,slot) && ground_table_record(r,cmd)
     base.profile_end(zone)
     zone=render_zone_begin(r,"scene tables")
     recorded_ok=recorded_ok && upload_scene(r,cmd,frame) && viewmodels_place(r,cmd,frame)

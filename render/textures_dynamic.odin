@@ -101,7 +101,8 @@ texture_dynamic_error :: proc(r: ^Renderer, problem: Texture_Dynamic_Problem, na
 // A dynamic texture of one level, of the pixels (rows from the top, tightly
 // packed) or of zeros without them. srgb only for RGBA8. texture_remove
 // frees it. Between frames.
-texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Texture_Format, srgb: bool, name: string, pixels: []u8 = nil) -> (Texture_Handle, bool) {
+texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Texture_Format, srgb: bool, name: string, pixels: []u8 = nil, caller := #caller_location) -> (Texture_Handle, bool) {
+	render_zone(r, "texture load")
 	if problem := texture_dynamic_check(width, height, rhi.device_info(r.device).max_texture_size, format, srgb, pixels); problem != .None {
 		texture_dynamic_error(r, problem, name, bytes = len(pixels))
 		return 0, false
@@ -141,6 +142,7 @@ texture_add_dynamic :: proc(r: ^Renderer, width, height: u32, format: asset.Text
 	state.dynamic_format[index] = gpu_format
 	texture_stream_forget(state, index)
 	state.count = max(state.count, index + 1)
+	texture_uploaded(r, Texture_Handle(index + 1), u64(len(data)), caller)
 	return Texture_Handle(index + 1), true
 }
 
@@ -170,6 +172,7 @@ texture_writes_record :: proc(r: ^Renderer, cmd: ^rhi.Command_List, writes: []Te
 			set_error(r, "texture write to %d: %s", write.texture, rhi.device_error(r.device))
 			continue
 		}
+		if t := r.transfers; t != nil {t.write_bytes += u64(len(write.texels));t.write_copies += 1}
 		copy(([^]u8)(ring.ptr)[:len(write.texels)], write.texels)
 		texture := state.textures[write.texture - 1]
 		rhi.cmd_copy_buffer_to_texture(cmd, ring.buffer, ring.offset, texture, 0, region)

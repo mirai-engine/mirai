@@ -2,6 +2,7 @@ package host
 
 import "core:sync"
 import "core:testing"
+import render "mirai:render"
 import "mirai:rhi"
 import "mirai:std/base"
 import "mirai:std/jobs"
@@ -286,4 +287,34 @@ the_live_passes_are_the_submissions_of_a_frame_summed_by_name :: proc(t:^testing
     testing.expect_value(t,profile_live_pass_name(&live.passes[PROFILE_LIVE_PASSES-1]),"other")
     testing.expect_value(t,live.passes[PROFILE_LIVE_PASSES-1].ms,f32(9))
     testing.expect_value(t,live.gpu_ms,f32(PROFILE_LIVE_PASSES+8))
+}
+
+@(test)
+transfer_events_are_bounded_by_the_recording_and_owned_by_their_frame :: proc(t:^testing.T) {
+    r:=new(render.Renderer)
+    defer free(r)
+    app:=App{allocator=context.allocator,renderer=r}
+    defer profile_release(&app)
+    if !testing.expect(t,profile_start(&app,2)) {return}
+    p:=&app.profiler
+    storage:=p.transfers
+    defer p.transfers=storage
+    p.transfers=storage[:1]
+    for i in 0..<2 {
+        profile_frame_open(&app)
+        render.transfer_event(r,.Mesh,u32(i),256)
+        r.transfers.geometry_bytes=u64(i+1)*256
+        profile_frame_end(&app,false)
+        testing.expect(t,r.transfers==nil)
+    }
+    frames:=profile_recording(&app).frames
+    if !testing.expect(t,len(frames)==2 && len(frames[0].transfers.events)==1) {return}
+    testing.expect_value(t,frames[0].transfers.events[0].handle,u32(0))
+    testing.expect_value(t,frames[1].transfers.geometry_bytes,u64(512))
+    testing.expect_value(t,frames[1].transfers.lost,1)
+    testing.expect(t,profile_start(&app,1))
+    profile_frame_open(&app)
+    render.transfer_event(r,.Mesh,3,256)
+    profile_frame_end(&app,false)
+    testing.expect_value(t,profile_recording(&app).frames[0].transfers.events[0].handle,u32(3))
 }

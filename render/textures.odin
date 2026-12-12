@@ -305,7 +305,8 @@ textures_room :: proc(r: ^Renderer, index: int, name: string) -> bool {
 // levels are left out: the texture is still there, less sharp, and one with
 // a source gets them back when there is room. Fails when the table is full
 // (texture_capacity).
-texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64=0) -> (Texture_Handle, bool) {
+texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64=0, caller := #caller_location) -> (Texture_Handle, bool) {
+	render_zone(r, "texture load")
 	state := &r.textures
 	if handle,_,_,found:=texture_find(r,key);found {return handle,true}
 	d := r.device
@@ -347,6 +348,7 @@ texture_add_data :: proc(r: ^Renderer, data: Texture_Data, name: string, key:u64
 	if state.partial[index] {state.reduced += 1}
 	state.count = max(state.count, index + 1)
 	state.bytes += bytes
+	texture_uploaded(r, Texture_Handle(index + 1), bytes, caller)
 	return Texture_Handle(index + 1), true
 }
 
@@ -401,7 +403,7 @@ texture_add_shared :: proc(r: ^Renderer, shared: rhi.Shared_Texture, width, heig
 
 // Builds a texture from its pixels and adds it: texture_build and
 // texture_add_data in one step, for callers that keep no cache.
-texture_add :: proc(r: ^Renderer, desc: Texture_Desc) -> (Texture_Handle, bool) {
+texture_add :: proc(r: ^Renderer, desc: Texture_Desc, caller := #caller_location) -> (Texture_Handle, bool) {
 	// Scratch lives on the heap: an image can exceed the per-frame arena.
 	data, built := texture_build(desc, texture_limits(r).max_size)
 	if !built {
@@ -413,25 +415,27 @@ texture_add :: proc(r: ^Renderer, desc: Texture_Desc) -> (Texture_Handle, bool) 
 		return 0, false
 	}
 	defer texture_data_destroy(&data)
-	return texture_add_data(r, data, desc.name)
+	return texture_add_data(r, data, desc.name, caller = caller)
 }
 
 // An image its owner draws again, as an editor preview: the entry of the table
 // with that key, added the first time as one level of sRGB RGBA8 and given
 // the new pixels after. Fails when the entry has another size. Between frames.
-texture_image :: proc(r: ^Renderer, key: u64, pixels: []u8, width, height: int, name: string) -> (Texture_Handle, bool) {
+texture_image :: proc(r: ^Renderer, key: u64, pixels: []u8, width, height: int, name: string, caller := #caller_location) -> (Texture_Handle, bool) {
 	if key == 0 || width <= 0 || height <= 0 || len(pixels) < width * height * 4 {return 0, false}
 	handle, w, h, found := texture_find(r, key)
 	if !found {
 		data := Texture_Data{format = .RGBA8_Srgb, width = width, height = height, levels = make([dynamic][]u8, 0, 1, context.temp_allocator)}
 		append(&data.levels, pixels[:width * height * 4])
-		return texture_add_data(r, data, name, key)
+		return texture_add_data(r, data, name, key, caller)
 	}
 	if w != width || h != height {return 0, false}
+	render_zone(r, "texture load")
 	if !rhi.texture_upload(r.device, r.textures.textures[handle - 1], pixels, u32(width) * 4) {
 		set_error(r, "texture %s: %s", name, rhi.device_error(r.device))
 		return 0, false
 	}
+	texture_uploaded(r, handle, u64(width * height * 4), caller)
 	return handle, true
 }
 
@@ -439,7 +443,8 @@ texture_image :: proc(r: ^Renderer, key: u64, pixels: []u8, width, height: int, 
 // copied in from a buffer: it covers nothing until then. Its levels halve to
 // one texel along each side.
 @(private)
-written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Format, name: string) -> (texture: rhi.Texture, handle: Texture_Handle) {
+written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Format, name: string, caller := #caller_location) -> (texture: rhi.Texture, handle: Texture_Handle) {
+	render_zone(r, "texture load")
 	state := &r.textures
 	index := texture_slot(state)
 	if !textures_room(r, index, name) {return}
@@ -463,6 +468,11 @@ written_texture :: proc(r: ^Renderer, width, height, levels: u32, format: rhi.Fo
 	state.dynamic_format[index] = .Undefined
 	state.sizes[index] = {int(width), int(height)}
 	state.count = max(state.count, index + 1)
+	if r.transfers != nil {
+		bytes: u64
+		for mip in each {bytes += u64(len(mip))}
+		texture_uploaded(r, Texture_Handle(index + 1), bytes, caller)
+	}
 	return texture, Texture_Handle(index + 1)
 }
 

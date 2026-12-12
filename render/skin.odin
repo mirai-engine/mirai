@@ -1043,7 +1043,7 @@ pose_hw_indices_ensure :: proc(r: ^Renderer, p: ^Pose_Slot) -> (index_word, inde
 	if !taken {return 0, 0, false}
 	primitives := s.indices[ray.table_word:][:ray.table_count]
 	for primitive, t in primitives {
-		blas_input_indices(pm, primitive, u32(t), true, p.first_vertex, s.indices[first + u32(t) * 3:][:3])
+		posed_input_indices(pm, primitive, p.first_vertex, s.indices[first + u32(t) * 3:][:3])
 	}
 	range_add(&s.pool_dirty[.Index], {first, need})
 	s.geometry_dirty = true

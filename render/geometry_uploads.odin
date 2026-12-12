@@ -1,27 +1,13 @@
 package mirai_render
 
 import "mirai:asset"
-import "mirai:rhi"
 
-// Geometry that goes to the GPU over frames: a mesh added so
-// (mesh_add_over_frames), a pose larger than what a frame uploads or of a
-// mesh or a binding that still go (skin_create), and the inputs of the native
-// BLAS of a mesh larger than that (blas_inputs_queue) keep their ranges of
-// the pools out of the dirty ranges, and the publication of each frame sends
-// the next of them, sharing UPLOAD_FRAME_BYTES with the levels of textures
-// (texture_uploads_record). A publication without a frame sends them all.
-// The buffers of the influences and targets of a pose go with it. Until all
-// of a mesh or a pose went, nothing reads it on the GPU: its instances are
-// hidden (INSTANCE_FLAG_COLLAPSED), its batches are not built, extensions do
-// not draw it, its BLAS is not built and its pose is not posed. Before the
-// frame after its last range it shows at once (geometry_uploads_install); a
-// BLAS whose inputs went is built then.
-// A range goes as the copy of the pools of the CPU holds it then, so a mesh
-// that takes the slot or the ranges another left never shows what that one
-// had. Of a mesh added over frames with its cuts, the copy of the CPU is
-// written as its ranges go (Upload_Fill), from the geometry and the cuts the
-// caller keeps meanwhile; what reads it on the CPU before writes it first
-// (mesh_filled).
+// Deferred geometry and texture levels share UPLOAD_FRAME_BYTES. A mesh
+// keeps its slot and serial through the native BLAS inputs, if required.
+// Until both drawing and tracing are ready, no instance, batch or pose reads
+// it. Optional cuts can stream while the mandatory cut is already traceable.
+// A publication outside a frame drains the queue. The CPU pools are filled
+// as ranges go, or earlier for a CPU reader (mesh_filled).
 
 GEOMETRY_UPLOADS :: 8 // meshes that go over frames at once
 UPLOAD_FRAME_BYTES :: 4 << 20 // of what goes over frames, recorded in a frame: levels of textures and geometry together
@@ -42,13 +28,11 @@ Upload_Fill :: enum u8 {
 	Inputs, // the inputs of the native BLAS of a cut of its mesh (Upload_Range.ray), decoded as the range goes
 }
 
-// Elements of a pool, or words of a buffer that is not a pool.
+// Elements of one pool.
 @(private)
 Upload_Range :: struct {
 	pool:         Mesh_Pool,
 	first, count: u32,
-	buffer:       rhi.Buffer, // 0: the pool; else first and count are words of it
-	bytes:        []u8,       // of buffer, the copy of the CPU, from byte 0
 	fill:         Upload_Fill,
 	source:       []u8, // of fill .Bytes
 	filled:       u32,  // of fill other than .Held, the elements written into the pool
@@ -56,18 +40,20 @@ Upload_Range :: struct {
 }
 
 // Its block of each pool (its clusters apart from the rest of its block of
-// the index pool), the tables and trees of its cuts, and the buffers of a binding.
+// the index pool), the tables and trees of its cuts.
 @(private)
-UPLOAD_RANGES :: 3 + 3 * asset.MESH_RAY_LEVELS + 3
+UPLOAD_RANGES :: 3 + 3 * asset.MESH_RAY_LEVELS
 
 @(private)
 Geometry_Upload :: struct {
 	request:  Mesh_Upload,
+	start:    Transfer_Start,
 	ranges:   [UPLOAD_RANGES]Upload_Range,
 	count:    int,
 	at:       int, // the range that goes next
 	sent:     u32, // of it, the elements, or words, that went
-	inputs:   bool, // the inputs of the native BLAS of a mesh that is drawn
+	inputs:   bool, // the native input phase
+	refinement: bool, // an additional cut of a mesh already drawn
 	geometry: asset.Mesh_Geometry, // whose pages a range of fill .Pages gathers
 	page:     u32, // the next of them
 	active:   bool,
@@ -85,6 +71,7 @@ Upload_From :: struct {
 @(private)
 Geometry_Uploads :: struct {
 	entries:        [GEOMETRY_UPLOADS]Geometry_Upload,
+	next:           int, // first slot to try on the next turn
 	serial:         u64,
 	textures_spent: u64, // of UPLOAD_FRAME_BYTES, what the levels of textures took in the frame being recorded
 }
@@ -98,7 +85,7 @@ mesh_upload_room :: proc(r: ^Renderer) -> bool {
 // Whether the geometry of a mesh added over frames still goes to the GPU.
 mesh_upload_pending :: proc(r: ^Renderer, request: Mesh_Upload) -> bool {
 	if request == {} {return false}
-	for &e in r.scene.uploads.entries {if e.active && !e.inputs && e.request == request {return true}}
+	for &e in r.scene.uploads.entries {if e.active && !e.refinement && e.request == request {return true}}
 	return false
 }
 
@@ -107,14 +94,19 @@ mesh_uploading :: proc(r: ^Renderer, mesh: Mesh_Handle) -> bool {return mesh_pen
 
 @(private)
 mesh_pending :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
-	for &e in s.uploads.entries {if e.active && !e.inputs && u32(e.request.mesh) == mesh {return true}}
-	return false
+	return mesh_transfer(s, mesh) != nil
+}
+
+@(private)
+mesh_transfer :: proc "contextless" (s: ^Scene_State, mesh: u32) -> ^Geometry_Upload {
+	for &e in s.uploads.entries {if e.active && !e.refinement && u32(e.request.mesh) == mesh {return &e}}
+	return nil
 }
 
 // Whether the inputs of the native BLAS of a mesh still go to the GPU.
 @(private)
 inputs_queued :: proc "contextless" (s: ^Scene_State, mesh: u32) -> bool {
-	for &e in s.uploads.entries {if e.active && e.inputs && u32(e.request.mesh) == mesh {return true}}
+	for &e in s.uploads.entries {if e.active && e.inputs && !e.done && u32(e.request.mesh) == mesh {return true}}
 	return false
 }
 
@@ -130,16 +122,19 @@ geometry_uploads_left :: proc "contextless" (s: ^Scene_State) -> bool {
 // it and no ray meets it, and then it shows at once. With the cuts of
 // ahead, the copy of the CPU is written as it goes too, and g and the cuts
 // are read until then: the caller keeps them while mesh_upload_pending.
-// request names it while mesh_upload_pending; none when the queue had no
-// room (mesh_upload_room) and it went at once.
-mesh_add_over_frames :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, ahead: ^Mesh_Ahead = nil) -> (handle: Mesh_Handle, request: Mesh_Upload, ok: bool) {
+// When the queue is full nothing is taken. Retry when mesh_upload_room.
+mesh_add_over_frames :: proc(r: ^Renderer, g: asset.Mesh_Geometry, given_words: []u32, ahead: ^Mesh_Ahead = nil, caller := #caller_location) -> (handle: Mesh_Handle, request: Mesh_Upload, ok: bool) {
 	if !mesh_upload_room(r) {
-		handle, ok = mesh_add_geometry(r, g, given_words, ahead)
+		transfer_event(r, .Queue_Full, 0, 0, caller = caller)
 		return
 	}
+	render_zone(r, "mesh reserve")
 	later: Geometry_Upload
 	if handle, ok = mesh_register(r, g, given_words, ahead, &later); !ok {return}
 	request = upload_start(r, later)
+	if r.transfers != nil {
+		transfer_event(r, .Mesh_Queued, u32(handle), upload_bytes(&later), request.serial, caller = caller)
+	}
 	return
 }
 
@@ -154,7 +149,7 @@ upload_add :: proc(e: ^Geometry_Upload, range: Upload_Range) {
 	e.count += 1
 }
 
-// The ranges of a mesh and of the buffers of a binding, as they go. from:
+// The ranges of a mesh as they go. from:
 // where the copy of the CPU of a mesh registered over frames comes from.
 @(private)
 upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, from: ^Upload_From = nil) -> (e: Geometry_Upload) {
@@ -180,18 +175,14 @@ upload_make :: proc(s: ^Scene_State, handle: Mesh_Handle, from: ^Upload_From = n
 	}
 	return
 }
-#assert(size_of(Skin_Influence) % 4 == 0 && size_of(Morph_Range) % 4 == 0 && size_of(Morph_Delta) % 4 == 0)
 
 // The bytes of a range, and those of one of its elements.
 @(private)
 upload_range_bytes :: proc "contextless" (range: Upload_Range) -> (bytes, element: u64) {
-	element = 4
-	if range.buffer == 0 {
-		switch range.pool {
-		case .Vertex, .Index: element = size_of(u32)
-		case .Node:           element = size_of(Gpu_Bvh_Node)
-		case .Triangle:       element = size_of(Gpu_Bvh_Triangle)
-		}
+	switch range.pool {
+	case .Vertex, .Index: element = size_of(u32)
+	case .Node:           element = size_of(Gpu_Bvh_Node)
+	case .Triangle:       element = size_of(Gpu_Bvh_Triangle)
 	}
 	return u64(range.count) * element, element
 }
@@ -206,8 +197,7 @@ upload_bytes :: proc "contextless" (e: ^Geometry_Upload) -> (bytes: u64) {
 }
 
 // Takes the ranges of e out of the dirty ranges, which the next publication
-// would send whole, into the queue. None, with everything left to go at
-// once, when the queue has no room.
+// would send whole, into the queue. The caller has checked for room.
 @(private)
 upload_start :: proc(r: ^Renderer, e: Geometry_Upload) -> Mesh_Upload {
 	s := &r.scene
@@ -215,10 +205,11 @@ upload_start :: proc(r: ^Renderer, e: Geometry_Upload) -> Mesh_Upload {
 		if slot.active {continue}
 		slot = e
 		slot.active = true
+		slot.start = transfer_start(r)
 		s.uploads.serial += 1
 		slot.request.serial = s.uploads.serial
 		for range in slot.ranges[:slot.count] {
-			if range.buffer == 0 {range_remove(&s.pool_dirty[range.pool], {range.first, range.count})}
+			range_remove(&s.pool_dirty[range.pool], {range.first, range.count})
 		}
 		s.geometry_dirty = true
 		return slot.request
@@ -237,33 +228,32 @@ geometry_upload_budget :: proc "contextless" (s: ^Scene_State) -> u64 {
 	return UPLOAD_FRAME_BYTES - min(s.uploads.textures_spent, UPLOAD_FRAME_BYTES)
 }
 
-// The next ranges of the queue, in the order of its slots, budget bytes of
-// them at most, as copies of the publication of a frame: what the budget
-// leaves of one goes to none after it. held: the elements the buffer of each
+// Continue after the last slot served so that reusing a low slot cannot
+// starve later ones. At most budget bytes. held: what the buffer of each
 // pool holds; a range past it waits for the pool to grow, and the next mesh
 // goes meanwhile. An entry whose ranges all went is done. What the copies
 // took.
 @(private)
 geometry_uploads_take :: proc(r: ^Renderer, copies: ^[dynamic]Geometry_Copy, held: [Mesh_Pool]int, budget: u64) -> (spent: u64, ok: bool) {
+	render_zone(r, "deferred fill")
 	s := &r.scene
-	for &e in s.uploads.entries {
+	first := s.uploads.next
+	for i in 0..<GEOMETRY_UPLOADS {
+		slot := (first + i) % GEOMETRY_UPLOADS
+		e := &s.uploads.entries[slot]
 		if !e.active || e.done {continue}
 		for e.at < e.count {
 			range := e.ranges[e.at]
 			_, element := upload_range_bytes(range)
-			reach := range.count
-			if range.buffer == 0 {reach = u32(clamp(held[range.pool] - int(range.first), 0, int(range.count)))}
+			reach := u32(clamp(held[range.pool] - int(range.first), 0, int(range.count)))
 			count := u32(min(u64(reach - min(e.sent, reach)), (budget - spent) / element))
 			if count > 0 {
-				upload_fill(s, &e, &e.ranges[e.at], e.sent + count)
-				copy := Geometry_Copy{buffer = range.buffer, offset = u64(e.sent) * element}
-				if range.buffer == 0 {
-					buffer, _, _, _, _ := pool_gpu(s, range.pool)
-					copy.buffer = buffer^
-					copy.offset += u64(range.first) * element
-					copy.bytes = upload_pool_bytes(s, range.pool, range.first + e.sent, count)
-				} else {
-					copy.bytes = range.bytes[e.sent * 4:][:count * 4]
+				s.uploads.next = (slot + 1) % GEOMETRY_UPLOADS
+				upload_fill(s, e, &e.ranges[e.at], e.sent + count)
+				buffer, _, _, _, _ := pool_gpu(s, range.pool)
+				copy := Geometry_Copy{
+					buffer = buffer^, offset = u64(range.first + e.sent) * element,
+					bytes = upload_pool_bytes(s, range.pool, range.first + e.sent, count),
 				}
 				if _, error := append(copies, copy); error != nil {set_error(r, "geometry copy allocation failed");return spent, false}
 				spent += u64(count) * element
@@ -306,15 +296,15 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 		ray := m.rays[range.ray]
 		p := record_pooled(s, m)
 		primitives := s.indices[ray.table_word:][:ray.table_count]
-		// Whole primitives: nine positions or three indices each.
-		for range.filled < until {
-			if range.pool == .Vertex {
-				blas_input_positions(p, primitives[range.filled / 9], s.vertices[range.first + range.filled:][:9])
-				range.filled += 9
-			} else {
-				blas_input_indices(p, primitives[range.filled / 3], range.filled / 3, false, 0, s.indices[range.first + range.filled:][:3])
-				range.filled += 3
-			}
+		if range.filled >= until {return}
+		if range.pool == .Vertex {
+			end := (until + 8) / 9
+			blas_input_positions(p, primitives[range.filled / 9:end],
+				s.vertices[range.first:][range.filled:end * 9])
+			range.filled = end * 9
+		} else {
+			blas_input_indices(s.indices[range.first:][range.filled:until], range.filled)
+			range.filled = until
 		}
 	}
 }
@@ -325,7 +315,11 @@ upload_fill :: proc(s: ^Scene_State, e: ^Geometry_Upload, range: ^Upload_Range, 
 mesh_filled :: proc(s: ^Scene_State, mesh: u32) {
 	for &e in s.uploads.entries {
 		if !e.active || e.inputs || u32(e.request.mesh) != mesh {continue}
-		for &range in e.ranges[:e.count] {upload_fill(s, &e, &range, range.count)}
+		for &range in e.ranges[:e.count] {
+			upload_fill(s, &e, &range, range.count)
+			range.fill, range.source = .Held, nil
+		}
+		e.geometry = {}
 	}
 }
 
@@ -340,7 +334,7 @@ blas_inputs_over :: proc(r: ^Renderer, m: ^Mesh_Record) -> bool {
 // decoded and go to the GPU with the uploads of the frames, and its BLAS is
 // built once they went (inputs_queued). The queue has room.
 @(private)
-blas_inputs_queue :: proc(r: ^Renderer, mesh: u32) {
+blas_inputs_queue :: proc(r: ^Renderer, mesh: u32, staged: ^Geometry_Upload) -> u64 {
 	m := r.scene.meshes[mesh]
 	e := Geometry_Upload{inputs = true}
 	e.request.mesh = Mesh_Handle(mesh)
@@ -349,7 +343,13 @@ blas_inputs_queue :: proc(r: ^Renderer, mesh: u32) {
 		upload_add(&e, {pool = .Vertex, first = ray.input_vertex, count = ray.input_vertices, fill = .Inputs, ray = u8(k)})
 		upload_add(&e, {pool = .Index, first = ray.input_index, count = ray.input_indices, fill = .Inputs, ray = u8(k)})
 	}
-	upload_start(r, e)
+	if staged == nil {
+		e.refinement = true
+		return upload_start(r, e).serial
+	}
+	e.active, e.request, e.start = true, staged.request, staged.start
+	staged^ = e
+	return e.request.serial
 }
 #assert(UPLOAD_RANGES >= 2 * asset.MESH_RAY_LEVELS)
 
@@ -364,24 +364,35 @@ upload_pool_bytes :: proc(s: ^Scene_State, pool: Mesh_Pool, first, count: u32) -
 	return nil
 }
 
-// The meshes whose last ranges went with the publication before show,
-// between frames: the frame after them reads them. The BLAS of one whose
-// inputs went is built with the next publication.
+// Only expose a complete mesh between frames. Native input decoding
+// needs the tables and pages, so it follows the last geometry range.
 @(private)
 geometry_uploads_install :: proc(r: ^Renderer) {
-	for &e in r.scene.uploads.entries {
+	s := &r.scene
+	for &e in s.uploads.entries {
 		if !e.active || !e.done {continue}
-		mesh, inputs := e.request.mesh, e.inputs
+		mesh := u32(e.request.mesh)
+		m := s.meshes[mesh]
+		if !e.refinement && !ray_cut_traceable(m, ray_cut_always(m), r.hardware_rt) {
+			s.geometry_dirty = true
+			continue
+		}
+		if e.inputs {transfer_event(r, .Inputs_Ready, mesh, 0, e.request.serial, e.start)}
+		if !e.refinement {transfer_event(r, .Mesh_Ready, mesh, 0, e.request.serial, e.start)}
+		refinement := e.refinement
 		e = {}
-		if inputs {r.scene.geometry_dirty = true} else {mesh_shown(r, u32(mesh))}
+		if !refinement {mesh_shown(r, mesh)}
 	}
 }
 
 // A mesh leaves the queue: it goes, or all of them do (handle -1).
 @(private)
-geometry_uploads_cancel :: proc "contextless" (s: ^Scene_State, handle: i64 = -1) {
-	for &e in s.uploads.entries {
-		if e.active && (handle < 0 || i64(e.request.mesh) == handle) {e = {}}
+geometry_uploads_cancel :: proc(r: ^Renderer, handle: i64 = -1) {
+	for &e in r.scene.uploads.entries {
+		if e.active && (handle < 0 || i64(e.request.mesh) == handle) {
+			transfer_event(r, .Mesh_Cancelled, u32(e.request.mesh), 0, e.request.serial, e.start)
+			e = {}
+		}
 	}
 }
 

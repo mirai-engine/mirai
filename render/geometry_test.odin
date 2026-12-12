@@ -233,3 +233,31 @@ blas_inputs_take_the_triangles_of_their_cut_while_the_pools_move :: proc(t: ^tes
 		}
 	}
 }
+
+// Tested slots reorder the triangle table when the producer is already gone.
+@(test)
+generated_indices_follow_the_partition_of_the_ray_table :: proc(t: ^testing.T) {
+	r := uploads_renderer()
+	defer uploads_free(r)
+	r.hardware_rt = true
+	g, built := uploads_grid(32)
+	ahead, ready := mesh_ahead_make(g, 1, false, context.allocator, generated = true)
+	defer mesh_ahead_destroy(&ahead)
+	if !testing.expect(t, built && ready) {return}
+	mesh, added := mesh_add_geometry(r, g, nil, &ahead)
+	if !testing.expect(t, added) {return}
+	s := &r.scene
+	m := s.meshes[mesh]
+	p := record_pooled(s, m)
+	ray := m.rays[0]
+	positions := mem.slice_data_cast([]Vec3, s.vertices[ray.input_vertex:][:ray.input_vertices])
+	indices := s.indices[ray.input_index:][:ray.input_indices]
+	table := s.indices[ray.table_word:][:ray.table_count]
+	testing.expect_value(t, table_partition(p, 1, table, indices), u32(0))
+	for primitive, i in table {
+		a, b, c := pooled_primitive_positions(p, primitive)
+		for want, j in ([3]Vec3{a, b, c}) {
+			if !testing.expect_value(t, positions[indices[3*i+j]], want) {return}
+		}
+	}
+}

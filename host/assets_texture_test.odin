@@ -316,7 +316,30 @@ a_mesh_a_load_takes_over_frames_and_its_skinned_copy_are_drawn_once_all_of_them_
     assets_prepare(&prepared,assets_limits(&a),&types)
     defer assets_prepared_free(&prepared)
     if !testing.expect(t,assets_prepared_split(&prepared)) {return}
+    // A full queue leaves the source with the caller. Retry exactly once
+    // after a slot is freed, and associate the wait with the resulting serial.
+    small:asset.Mesh_Geometry
+    if !testing.expect(t,asset.mesh_build({vertices=vertices[:3]},indices[:3],&small,context.temp_allocator)) {return}
+    slots:[render.GEOMETRY_UPLOADS]render.Mesh_Handle
+    for &slot in slots {
+        queued:bool
+        slot,_,queued=render.mesh_add_over_frames(r,small,nil)
+        if !testing.expect(t,queued) {return}
+    }
+    events:[16]render.Transfer_Event
+    report:=render.Transfer_Report{events=events[:]}
+    r.transfers=&report
+    defer r.transfers=nil
+    testing.expect_value(t,assets_take(&a,&prepared,over_frames=true),Assets_Take.Wait)
+    testing.expect(t,prepared.opened && prepared.waiting!={} && !assets_loaded(&a,id))
+    for slot in slots {testing.expect(t,render.mesh_remove(r,slot))}
     if !testing.expect_value(t,assets_take(&a,&prepared,over_frames=true),Assets_Take.Uploading) {return}
+    r.transfers=nil
+    admitted:=false
+    for event in events[:report.count] {
+        if event.kind==.Queue_Admitted {admitted=event.serial==prepared.mesh_upload.serial}
+    }
+    testing.expect(t,admitted && events[0].kind==.Queue_Full)
     mesh:=assets_mesh(&a,id)
     if !testing.expect(t,mesh!=nil && !mesh.failed) {return}
     handle:=mesh.handle
@@ -560,5 +583,27 @@ a_large_arriving_mesh_lets_what_follows_it_arrive_in_its_frame :: proc(t:^testin
     app_textures_stream(&app)
     testing.expect(t,!assets_arriving(&a,big),"the mesh goes over the frames that follow")
     testing.expect(t,!assets_arriving(&a,stone),"the texture after it arrives in the same frame")
+    if !testing.expect_value(t,len(app.asset_releases.uploading),1) {return}
+    request:=app.asset_releases.uploading[0].mesh_upload
+    camera:=render.Camera{position={0,2,2},forward={0,0,-1},up={0,1,0},fov_y=60,near=0.1,far=200}
+    if !testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error) {return}
+    app_assets_releases_step(&app)
+    testing.expect(t,app_assets_uploading(&app) && render.mesh_upload_pending(r,request))
+    testing.expect(t,render.mesh_remove(r,request.mesh))
+    app_assets_releases_step(&app)
+    testing.expect(t,!app_assets_uploading(&app) && !render.mesh_upload_pending(r,request))
+    testing.expect(t,render.renderer_frame(r,{camera=camera}),r.error)
+
+    // Two expired reads use a whole share each. A fresh arrival must not
+    // keep the older mip read waiting by reusing the first slot every frame.
+    st.next=0
+    st.reads[0]={busy=true,ready=true,prepared={cost=LOAD_FRAME_BYTES}}
+    for i in 0..<2 {
+        app.stats.frames+=1
+        st.arrivals[0]={busy=true,ready=true,prepared={cost=LOAD_FRAME_BYTES}}
+        app_textures_stream(&app)
+        testing.expect_value(t,st.reads[0].busy,i==0)
+        testing.expect_value(t,st.arrivals[0].busy,i!=0)
+    }
     testing.expectf(t,rhi.device_validation_errors(device)==0,"validation: %s",rhi.device_validation_message(device))
 }

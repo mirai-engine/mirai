@@ -253,6 +253,14 @@ Records frame CPU zones, `std/jobs` tasks, GPU slot waits, GPU passes and measur
   `visible` by kind, culled and occluded instances, `rastered_triangles`, `small_triangles`, and
   the `shadow` maps, instances, clusters, triangles and small ones) and its `allocations`;
   `profile.summary` `allocating_frames` counts the frames that allocated.
+- Request `profile.frames` with `transfers:true` for per-frame bytes, copy counts, growth,
+  native builds and resource events. `deferred_bytes` plus `levels_bytes` share 4 MiB per
+  renderer submission. `geometry_bytes` includes deferred ranges. Pool moves and retained mips
+  are device copies. `prepare_ms` covers the producer's indexed inputs and may overlap a frame.
+  Pair handles with serials. `Queue_Admitted` includes the wait for space. Ready records
+  installation, independent of visibility. Check `drawn` and captures for appearance.
+  `lost` counts omitted events. Compare host zones such
+  as `ray inputs` and `geometry staging` with GPU passes and submission waits separately.
 - CLI benchmarks (`bench compare` and `bench flight` set `MIRAI_NO_MACHINE_SETTINGS=1` for the
   editors they open unless it is set already, `0` to read the machine's file):
   - `mirai bench compare <project> --base <ref|checkout> [--size WxH] [--scene S] [--camera

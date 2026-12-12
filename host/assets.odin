@@ -650,7 +650,7 @@ assets_mesh_view :: proc(file:^asset.Asset,types:^asset.Types) -> (view:asset.Me
 // the GPU over the frames that follow (render.mesh_add_over_frames), with
 // upload naming it while it goes.
 @(private="file")
-assets_mesh_install :: proc(a:^Assets,view:asset.Mesh_View,entry:^Assets_Mesh,replace:=ASSETS_MESH_NONE,removed:^bool=nil,ahead:^render.Mesh_Ahead=nil,over_frames:=false,upload:^render.Mesh_Upload=nil) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
+assets_mesh_install :: proc(a:^Assets,view:asset.Mesh_View,entry:^Assets_Mesh,replace:=ASSETS_MESH_NONE,removed:^bool=nil,ahead:^render.Mesh_Ahead=nil,over_frames:=false,upload:^render.Mesh_Upload=nil,caller:=#caller_location) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
     loaded:=Assets_Mesh{
         handle=ASSETS_MESH_NONE,bounds_min=view.info.bounds_min,bounds_max=view.info.bounds_max,
         slot_count=u32(len(view.slots)),skeleton=view.info.skeleton,morphs=u32(len(view.morphs)),levels=u32(len(view.levels)-1),
@@ -666,9 +666,9 @@ assets_mesh_install :: proc(a:^Assets,view:asset.Mesh_View,entry:^Assets_Mesh,re
         if replace!=ASSETS_MESH_NONE && render.mesh_remove(a.renderer,replace) && removed!=nil {removed^=true}
         added:bool
         if over_frames && upload!=nil {
-            loaded.handle,upload^,added=render.mesh_add_over_frames(a.renderer,view.geometry,words[:max(len(view.slots),1)],ahead)
+            loaded.handle,upload^,added=render.mesh_add_over_frames(a.renderer,view.geometry,words[:max(len(view.slots),1)],ahead,caller)
         } else {
-            loaded.handle,added=render.mesh_add_geometry(a.renderer,view.geometry,words[:max(len(view.slots),1)],ahead)
+            loaded.handle,added=render.mesh_add_geometry(a.renderer,view.geometry,words[:max(len(view.slots),1)],ahead,caller)
         }
         if !added {return .Rejected,.Invalid,false}
     }
@@ -752,7 +752,7 @@ assets_file_bytes :: proc(a:^Assets,id:base.Asset_Id) -> i64 {
 // and mesh.materials is not read.
 // Normals are computed when the mesh brings none. It lives until
 // assets_mesh_release. A transaction: between frames.
-assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asset_Id=nil,uv1s:[]geom.Vec2=nil,options:Mesh_Generate_Options={}) -> (id:base.Asset_Id,ok:bool) {
+assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asset_Id=nil,uv1s:[]geom.Vec2=nil,options:Mesh_Generate_Options={},caller:=#caller_location) -> (id:base.Asset_Id,ok:bool) {
     count,slots:=len(mesh.positions),len(slot_materials)
     if count==0 || len(mesh.indices)<3 || len(mesh.indices)%3!=0 || slots>asset.MESH_MAX_SLOTS {return}
     if len(mesh.normals)!=0 && len(mesh.normals)!=count || len(mesh.uvs)!=0 && len(mesh.uvs)!=count || len(mesh.colors)!=0 && len(mesh.colors)!=count {return}
@@ -878,7 +878,7 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
             return
         }
         added:bool
-        if entry.handle,added=assets_render_geometry_add(a,made,slot_materials);!added {
+        if entry.handle,added=assets_render_geometry_add(a,made,slot_materials,caller);!added {
             assets_fail(a,{},.Mesh,.Rejected)
             return
         }
@@ -904,10 +904,10 @@ assets_mesh_generate :: proc(a:^Assets,mesh:geom.Mesh,slot_materials:[]base.Asse
 // the new one. It takes what assets_mesh_generate takes; false, with the mesh
 // as it was, for an id that is not a generated mesh or a mesh that
 // assets_mesh_generate refuses. A transaction: between frames.
-assets_mesh_regenerate :: proc(a:^Assets,id:base.Asset_Id,mesh:geom.Mesh,slot_materials:[]base.Asset_Id=nil,uv1s:[]geom.Vec2=nil,options:Mesh_Generate_Options={}) -> bool {
+assets_mesh_regenerate :: proc(a:^Assets,id:base.Asset_Id,mesh:geom.Mesh,slot_materials:[]base.Asset_Id=nil,uv1s:[]geom.Vec2=nil,options:Mesh_Generate_Options={},caller:=#caller_location) -> bool {
     ref,known:=a.index[id]
     if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
-    made:=assets_mesh_generate(a,mesh,slot_materials,uv1s,options) or_return
+    made:=assets_mesh_generate(a,mesh,slot_materials,uv1s,options,caller) or_return
     assets_mesh_take_place(a,ref.index,made)
     assets_structure_changed(a,id)
     return true
@@ -920,7 +920,7 @@ assets_mesh_regenerate :: proc(a:^Assets,id:base.Asset_Id,mesh:geom.Mesh,slot_ma
 assets_render_geometry_rays :: proc(out:^Mesh_Render_Geometry,limits:Assets_Limits) -> bool {
     render.mesh_ahead_destroy(&out.ahead)
     if !limits.renderer {return true}
-    ahead,made:=render.mesh_ahead_make(out.geometry,max(out.slots,1),limits.software_rays,runtime.heap_allocator(),mem.dynamic_arena_allocator(&out.arena))
+    ahead,made:=render.mesh_ahead_make(out.geometry,max(out.slots,1),limits.software_rays,runtime.heap_allocator(),mem.dynamic_arena_allocator(&out.arena),generated=true)
     out.ahead=ahead
     return made
 }
@@ -933,7 +933,7 @@ assets_render_geometry_rays :: proc(out:^Mesh_Render_Geometry,limits:Assets_Limi
 // slots; none for a mesh of one slot of the default material. Like
 // assets_mesh_generate it lives until assets_mesh_release; label says what it
 // is, as for assets_mesh_generate. A transaction: between frames.
-assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static) -> (id:base.Asset_Id,ok:bool) {
+assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static,caller:=#caller_location) -> (id:base.Asset_Id,ok:bool) {
     g:=made.geometry
     if len(g.clusters)==0 || len(g.levels)==0 || made.slots>asset.MESH_MAX_SLOTS || len(slot_materials)>0 && len(slot_materials)!=made.slots || len(slot_materials)==0 && made.slots>1 {return}
     if len(a.free_meshes)==0 && !base.region_grow(&a.regions[0],&a.meshes) {
@@ -947,7 +947,7 @@ assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="",slot_
     entry.bounds_min,entry.bounds_max=g.bounds_min,g.bounds_max
     if a.renderer!=nil {
         added:bool
-        if entry.handle,added=assets_render_geometry_add(a,made,slot_materials);!added {
+        if entry.handle,added=assets_render_geometry_add(a,made,slot_materials,caller);!added {
             assets_fail(a,{},.Mesh,.Rejected)
             return
         }
@@ -972,10 +972,10 @@ assets_mesh_publish :: proc(a:^Assets,made:^Mesh_Render_Geometry,label:="",slot_
 // assets_mesh_regenerate gives it a mesh: what assets_mesh_publish takes.
 // False, with the mesh as it was, for an id that is not a generated mesh or
 // geometry that assets_mesh_publish refuses. A transaction: between frames.
-assets_mesh_republish :: proc(a:^Assets,id:base.Asset_Id,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static) -> bool {
+assets_mesh_republish :: proc(a:^Assets,id:base.Asset_Id,made:^Mesh_Render_Geometry,label:="",slot_materials:[]base.Asset_Id=nil,kind:=render.Draw_Kind.Static,caller:=#caller_location) -> bool {
     ref,known:=a.index[id]
     if !known || ref.kind!=.Mesh || !a.meshes[ref.index].generated {return false}
-    fresh:=assets_mesh_publish(a,made,label,slot_materials,kind) or_return
+    fresh:=assets_mesh_publish(a,made,label,slot_materials,kind,caller) or_return
     assets_mesh_take_place(a,ref.index,fresh)
     assets_structure_changed(a,id)
     return true
@@ -1000,10 +1000,10 @@ assets_mesh_take_place :: proc(a:^Assets,at:u32,fresh:base.Asset_Id) {
 
 // Registers render geometry with the rows of the materials of its slots.
 @(private="file")
-assets_render_geometry_add :: proc(a:^Assets,made:^Mesh_Render_Geometry,slot_materials:[]base.Asset_Id) -> (render.Mesh_Handle,bool) {
+assets_render_geometry_add :: proc(a:^Assets,made:^Mesh_Render_Geometry,slot_materials:[]base.Asset_Id,caller:runtime.Source_Code_Location) -> (render.Mesh_Handle,bool) {
     words:[asset.MESH_MAX_SLOTS]u32
     for material,slot in slot_materials {words[slot]=assets_material_row(a,material)|u32(slot+1)<<24}
-    return render.mesh_add_geometry(a.renderer,made.geometry,words[:max(made.slots,1)],&made.ahead)
+    return render.mesh_add_geometry(a.renderer,made.geometry,words[:max(made.slots,1)],&made.ahead,caller)
 }
 
 // The render geometry of a mesh, into out, initialized: one vertex per source
@@ -1078,7 +1078,7 @@ assets_render_geometry :: proc(mesh:geom.Mesh,normals:[]geom.Vec3,uv1s:[]geom.Ve
         for &o in origins_out^ {o=vert_source[o]}
     }
     if !limits.renderer {return true}
-    ahead,made:=render.mesh_ahead_make(out.geometry,max(slots,1),limits.software_rays,runtime.heap_allocator(),allocator)
+    ahead,made:=render.mesh_ahead_make(out.geometry,max(slots,1),limits.software_rays,runtime.heap_allocator(),allocator,generated=true)
     out.ahead=ahead
     return made
 }
@@ -1184,7 +1184,7 @@ assets_missing_texture :: proc(a:^Assets) -> ^Assets_Texture {
 }
 
 @(private="file")
-assets_texture_load :: proc(a:^Assets,id:base.Asset_Id,entry:^Assets_Texture,replace:=render.Texture_Handle(0),removed:^bool=nil) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
+assets_texture_load :: proc(a:^Assets,id:base.Asset_Id,entry:^Assets_Texture,replace:=render.Texture_Handle(0),removed:^bool=nil,caller:=#caller_location) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
     file:asset.Asset
     if problem,detail,ok=assets_open(a,id,.Texture,&file);!ok {return}
     defer asset.asset_close(&file)
@@ -1205,7 +1205,7 @@ assets_texture_load :: proc(a:^Assets,id:base.Asset_Id,entry:^Assets_Texture,rep
     if a.renderer!=nil {
         if problem,detail,ok=assets_texture_levels(view,limits,0,&levels,a.allocator);!ok {return}
     }
-    return assets_texture_install(a,id,view.info^,&levels,entry,replace,removed)
+    return assets_texture_install(a,id,view.info^,&levels,entry,replace,removed,caller)
 }
 
 // The levels of a texture the renderer takes, and the texels they decode to.
@@ -1318,14 +1318,14 @@ assets_texture_given :: proc(a:^Assets,handle:render.Texture_Handle,id:base.Asse
 
 // The entry of a texture of info, its levels given to the renderer.
 @(private="file")
-assets_texture_install :: proc(a:^Assets,id:base.Asset_Id,info:asset.Texture_Info,levels:^Assets_Levels,entry:^Assets_Texture,replace:=render.Texture_Handle(0),removed:^bool=nil) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
+assets_texture_install :: proc(a:^Assets,id:base.Asset_Id,info:asset.Texture_Info,levels:^Assets_Levels,entry:^Assets_Texture,replace:=render.Texture_Handle(0),removed:^bool=nil,caller:=#caller_location) -> (problem:Assets_Problem,detail:asset.Error,ok:bool) {
     loaded:=Assets_Texture{width=info.width,height=info.height,layers=info.layers,format=info.format,flags=info.flags}
     if r:=a.renderer;r!=nil {
         name:="texture"
         if record,found:=asset.registry_find(&a.registry,id);found {name=record.path}
         if replace!=0 && render.texture_remove(r,replace) && removed!=nil {removed^=true}
         added:bool
-        loaded.handle,added=render.texture_add_data(r,levels.data,name)
+        loaded.handle,added=render.texture_add_data(r,levels.data,name,caller=caller)
         if !added {return .Rejected,.Invalid,false}
         assets_texture_given(a,loaded.handle,id)
     }
@@ -1337,15 +1337,15 @@ assets_texture_install :: proc(a:^Assets,id:base.Asset_Id,info:asset.Texture_Inf
 // renderer takes now and the others over frames: the request they go with
 // while they go (none when they do not).
 @(private="file")
-assets_texture_install_over_frames :: proc(a:^Assets,id:base.Asset_Id,prepared:^Assets_Prepared,entry:^Assets_Texture) -> (problem:Assets_Problem,detail:asset.Error,ok:bool,upload:render.Texture_Request) {
+assets_texture_install_over_frames :: proc(a:^Assets,id:base.Asset_Id,prepared:^Assets_Prepared,entry:^Assets_Texture,caller:runtime.Source_Code_Location) -> (problem:Assets_Problem,detail:asset.Error,ok:bool,upload:render.Texture_Request) {
     info:=prepared.texture
     loaded:=Assets_Texture{width=info.width,height=info.height,layers=info.layers,format=info.format,flags=info.flags}
     name:="texture"
     if record,found:=asset.registry_find(&a.registry,id);found {name=record.path}
-    handle,request,result:=render.texture_add_over_frames(a.renderer,&prepared.levels.data,name)
+    handle,request,result:=render.texture_add_over_frames(a.renderer,&prepared.levels.data,name,caller)
     if handle==0 && result==.Mismatch {
         // The pool left no level to give later: the texture goes whole.
-        problem,detail,ok=assets_texture_install(a,id,info,&prepared.levels,entry)
+        problem,detail,ok=assets_texture_install(a,id,info,&prepared.levels,entry,caller=caller)
         return
     }
     if handle==0 {return .Rejected,.Invalid,false,{}}
@@ -1836,9 +1836,10 @@ Assets_Prepared :: struct {
     problem:Assets_Problem,
     detail:asset.Error,
     ok:bool,
-    cost:int, // bytes it gives the renderer at once: of a mesh, the pages it keeps and the trees of its rays (render.mesh_add_bytes); of a texture, its levels
+    cost:int, // bytes it gives the renderer at once: of a mesh, the pages it keeps and the mandatory tracing data (render.mesh_add_bytes); of a texture, its levels
     level:int, // of a texture: the first level of its file it reads; 0: the largest the limits take
     upload:render.Texture_Request, // of a texture taken over frames: its levels go to the GPU while render.texture_upload_pending
+    waiting:render.Transfer_Start,
     mesh_upload:render.Mesh_Upload, // of a mesh taken over frames: its geometry goes to the GPU while render.mesh_upload_pending
     mesh:asset.Mesh_View,
     ahead:render.Mesh_Ahead, // of mesh, with a renderer
@@ -1943,13 +1944,17 @@ Assets_Take :: enum u8 {
 // over the frames that follow, the copy of the CPU too, and no instance draws
 // it until all of it went (render.mesh_add_over_frames). What is taken so is
 // read from prepared until then. Call assets_commit before the next frame.
-assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false) -> Assets_Take {
+assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false,caller:=#caller_location) -> Assets_Take {
     id:=prepared.source.id
     if id=={} || assets_loaded(a,id) {return .Taken}
     record,found:=asset.registry_find(&a.registry,id)
     if !found || record.content_hash!=prepared.source.hash || record.kind!=prepared.source.kind {return .Taken}
     split:=over_frames && a.renderer!=nil && assets_prepared_split(prepared)
-    if split && !(render.mesh_upload_room(a.renderer) if prepared.kind==.Mesh else render.texture_upload_room(a.renderer)) {return .Wait}
+    if split && !(render.mesh_upload_room(a.renderer) if prepared.kind==.Mesh else render.texture_upload_room(a.renderer)) {
+        if prepared.waiting=={} {prepared.waiting=render.transfer_start(a.renderer)}
+        render.transfer_event(a.renderer,.Queue_Full,0,u64(prepared.cost),since=prepared.waiting,caller=caller)
+        return .Wait
+    }
     if prepared.opened {a.stats.loads+=1}
     problem,detail,ok:=prepared.problem,prepared.detail,prepared.ok
     taken:=Assets_Take.Taken
@@ -1957,7 +1962,7 @@ assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false) -> A
     case .Mesh:
         entry:=assets_mesh_entry(a,id)
         if entry==nil {return .Taken}
-        if ok {problem,detail,ok=assets_mesh_install(a,prepared.mesh,entry,ahead=&prepared.ahead,over_frames=split,upload=&prepared.mesh_upload)}
+        if ok {problem,detail,ok=assets_mesh_install(a,prepared.mesh,entry,ahead=&prepared.ahead,over_frames=split,upload=&prepared.mesh_upload,caller=caller)}
         if ok && prepared.mesh_upload!={} {taken=.Uploading}
         if !ok {
             assets_fail(a,id,.Mesh,problem,detail)
@@ -1967,10 +1972,10 @@ assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false) -> A
         entry:=assets_texture_entry(a,id)
         if entry==nil {return .Taken}
         if ok && split {
-            problem,detail,ok,prepared.upload=assets_texture_install_over_frames(a,id,prepared,entry)
+            problem,detail,ok,prepared.upload=assets_texture_install_over_frames(a,id,prepared,entry,caller)
             if prepared.upload.handle!=0 {taken=.Uploading}
         } else if ok {
-            problem,detail,ok=assets_texture_install(a,id,prepared.texture,&prepared.levels,entry)
+            problem,detail,ok=assets_texture_install(a,id,prepared.texture,&prepared.levels,entry,caller=caller)
         }
         if !ok {
             assets_fail(a,id,.Texture,problem,detail)
@@ -1996,6 +2001,11 @@ assets_take :: proc(a:^Assets,prepared:^Assets_Prepared,over_frames:=false) -> A
         } else {
             assets_fail(a,id,.Scene,problem,detail)
         }
+    }
+    if taken==.Uploading && prepared.waiting!={} {
+        handle,serial:=u32(prepared.mesh_upload.mesh),prepared.mesh_upload.serial
+        if prepared.kind==.Texture {handle,serial=u32(prepared.upload.handle),u64(prepared.upload.stamp)}
+        render.transfer_event(a.renderer,.Queue_Admitted,handle,u64(prepared.cost),serial,prepared.waiting,caller)
     }
     return taken
 }
