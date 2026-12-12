@@ -119,6 +119,26 @@ a_texture_holds_the_levels_the_frames_sample :: proc(t:^testing.T) {
     width :: proc(r:^render.Renderer,texture:^Assets_Texture) -> u32 {
         return rhi.texture_desc(r.device,r.textures.textures[texture.handle-1]).width
     }
+    if render.texture_limits(r).blocks {
+        tail:Assets_Prepared
+        found:bool
+        tail.source,found=assets_source(&a,id,context.allocator)
+        if !testing.expect(t,found) {return}
+        defer assets_prepared_free(&tail)
+        assets_prepare(&tail,assets_limits(&a,tail=true),&types)
+        data:=tail.levels.data
+        if !testing.expect(t,tail.ok && .Fields in tail.texture.flags && !data.fields) {return}
+        testing.expect_value(t,data.width,render.TEXTURE_TAIL)
+        for level,i in data.levels {
+            testing.expect_value(t,mem.compare(level,mips[data.level+i]),0)
+        }
+        small,ok:=render.texture_add_data(r,data,"tail")
+        if !testing.expect(t,ok,r.error) {return}
+        got:=make([]u8,len(data.levels[0]),context.temp_allocator)
+        testing.expect(t,rhi.texture_read(device,r.textures.textures[small-1],got),rhi.device_error(device))
+        testing.expect_value(t,mem.compare(got,mips[data.level]),0)
+        testing.expect(t,render.texture_remove(r,small))
+    }
     texture:=assets_texture(&a,id)
     if !testing.expect(t,texture!=nil && !texture.failed && texture.handle!=0) {return}
     handle:=texture.handle
